@@ -572,13 +572,13 @@ fn initial_catalog() -> Catalog {
     Catalog::default()
 }
 
-/// Unit tests read one fixed catalog, the demo's.
+/// Unit tests read one fixed catalog, the fixtures'.
 #[cfg(test)]
 fn initial_catalog() -> Catalog {
     test_catalog()
 }
 
-/// The demo's list (`crate::app::demo::agent_models`), so tests and the demo read the same rows.
+/// The fixtures' list (`crate::app::demo::agent_models`).
 #[cfg(test)]
 pub fn test_catalog() -> Catalog {
     catalog_from_server(&crate::app::demo::agent_models())
@@ -1213,9 +1213,7 @@ fn day_string(n: i64) -> String {
 
 /// Today's UTC date as `YYYY-MM-DD`.
 pub fn today_utc() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
+    let secs = crate::app::clock::now_ms().div_euclid(1000);
     day_string(secs.div_euclid(86_400))
 }
 

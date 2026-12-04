@@ -3,8 +3,7 @@
 //!
 //! The decisions (name rules, members subset, hint, error sentences) are
 //! `ui::channels::NewChannelDraft` and its functions. This file draws the sheet and sends
-//! `Api::create_channel`. In demo mode and in review captures there is no channel list to write
-//! to, so the button tells why instead of opening a form that cannot create.
+//! `Api::create_channel`. In review captures there is no channel list to write to, so the button tells why instead of opening a form that cannot create.
 
 #![allow(non_snake_case)]
 
@@ -17,7 +16,7 @@ use super::components::{AppButton, ButtonKind, EmberField, EmberSheet, FieldOpti
 use super::notice;
 use super::theme::*;
 use crate::app::ui::channels::{
-    agent_choices, create_error_text, default_new_project, AgentChoice, NewChannelDraft, Room, DEMO_NO_CREATE,
+    agent_choices, create_error_text, default_new_project, AgentChoice, NewChannelDraft, Room, SAMPLE_NO_CREATE,
 };
 use crate::app::ui::project::{display_name, CloseAction, SettingsGuard, DISCARD_QUESTION};
 
@@ -81,8 +80,8 @@ impl NewChannelState {
 /// The review hook (debug builds only): `EMBER_CR_NEWCHANNEL=1` with `EMBER_CR_ROUTE=channels`.
 fn review_hook() -> bool {
     crate::app::ui::channels::new_channel_review_hook(
-        std::env::var("EMBER_CR_NEWCHANNEL").ok().as_deref(),
-        std::env::var("EMBER_CR_ROUTE").ok().as_deref(),
+        crate::app::ui::review::var("EMBER_CR_NEWCHANNEL").ok().as_deref(),
+        crate::app::ui::review::var("EMBER_CR_ROUTE").ok().as_deref(),
         cfg!(debug_assertions),
     )
 }
@@ -133,23 +132,23 @@ fn all_sessions() -> Vec<crate::core::wire::SessionRecord> {
         .unwrap_or_default()
 }
 
-/// The demo name of the list header's `+`: 새 채널 and [`DEMO_NO_CREATE`], written out because a
+/// The sample name of the list header's `+`: 새 채널 and [`SAMPLE_NO_CREATE`], written out because a
 /// name on a container is one of a fixed set (`components::NamedClickable`). A test keeps the
 /// two in step.
-pub const NEW_CHANNEL_DEMO_LABEL: &str = "새 채널, 데모에서는 채널을 만들 수 없습니다";
+pub const NEW_CHANNEL_SAMPLE_LABEL: &str = "새 채널, 예시 채널 목록에서는 채널을 만들 수 없습니다";
 
-/// The round `+` of the list header. `live` is false in demo mode and for review captures: a tap
+/// The round `+` of the list header. `live` is false for review captures and without services: a tap
 /// then says why nothing is created. The ring itself is the control: a clickable container named
 /// with `Modifier::label` (compose-rust#429, `components::NamedClickable`), so the press and the
 /// focus ring follow the 32 px circle.
 ///
 /// The button is the mockup's `.icon-btn.sm` at full opacity in every mode (review row CH6,
-/// #894): it is never disabled, so it is not dimmed; in demo mode the toast and the accessible
-/// name say why nothing is created.
+/// #894): it is never disabled, so it is not dimmed; when it cannot create, the toast and the
+/// accessible name say why nothing is created.
 pub fn NewChannelButton(st: &NewChannelState, live: bool, filter: Option<String>) {
     let p = ember_theme().palette;
     let st = st.clone();
-    let label = if live { "새 채널" } else { NEW_CHANNEL_DEMO_LABEL };
+    let label = if live { "새 채널" } else { NEW_CHANNEL_SAMPLE_LABEL };
     NamedClickable(
         label,
         Modifier::new()
@@ -162,7 +161,7 @@ pub fn NewChannelButton(st: &NewChannelState, live: bool, filter: Option<String>
             if live {
                 st.start(filter.as_deref());
             } else {
-                notice::post(DEMO_NO_CREATE);
+                notice::post(SAMPLE_NO_CREATE);
             }
         },
         move || {
@@ -306,7 +305,7 @@ pub(super) fn NewChannelSheet(st: &NewChannelState, rooms: &[Room], feed: Option
                     Label(f, Fs::Sm, Weight::Regular, Some(paint(p.red.strong)), None);
                 }
                 if feed.is_none() && !review {
-                    Label(DEMO_NO_CREATE, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
+                    Label(SAMPLE_NO_CREATE, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
                 }
             }) };
         }) };
@@ -316,7 +315,7 @@ pub(super) fn NewChannelSheet(st: &NewChannelState, rooms: &[Room], feed: Option
             let (rooms2, agents2) = (rooms.to_vec(), agents.clone());
             AppButton(if busy { "만드는 중" } else { "만들기" }, None, ButtonKind::Primary, true, valid, false, move || {
                 if s2.review {
-                    notice::post(DEMO_NO_CREATE);
+                    notice::post(SAMPLE_NO_CREATE);
                 } else if let Some(f) = &f2 {
                     create(&s2, f, &o2, &rooms2, &agents2);
                 }
@@ -370,7 +369,7 @@ mod review_tests {
     }
 
     #[test]
-    fn fr_l12_new_channel_button_keeps_full_opacity_in_demo_mode() {
+    fn fr_l12_new_channel_button_keeps_full_opacity_in_every_mode() {
         let _guard = crate::app::services::test_guard();
         for live in [false, true] {
             let (mods, _) = sent(live);
@@ -390,12 +389,12 @@ mod review_tests {
     }
 
     #[test]
-    fn fr_l12_new_channel_button_says_why_in_demo_mode() {
+    fn fr_l12_new_channel_button_says_why_over_sample_rooms() {
         let _guard = crate::app::services::test_guard();
-        let (_, demo) = sent(false);
-        let name = format!("AccessibleName=String({:?})", format!("새 채널, {DEMO_NO_CREATE}"));
-        assert!(demo.contains(&name), "the demo name carries the reason: {demo:?}");
-        assert_eq!(NEW_CHANNEL_DEMO_LABEL, format!("새 채널, {DEMO_NO_CREATE}"));
+        let (_, sample) = sent(false);
+        let name = format!("AccessibleName=String({:?})", format!("새 채널, {SAMPLE_NO_CREATE}"));
+        assert!(sample.contains(&name), "the sample name carries the reason: {sample:?}");
+        assert_eq!(NEW_CHANNEL_SAMPLE_LABEL, format!("새 채널, {SAMPLE_NO_CREATE}"));
         let (_, live) = sent(true);
         assert!(live.contains(&"AccessibleName=String(\"새 채널\")".to_string()), "{live:?}");
         // The ring is the control (compose-rust#429, #673): one clickable box, no button over it.

@@ -5,7 +5,7 @@
 //! (`GET`/`PUT /api/computers/{id}/editor/settings`).
 //!
 //! Only the owner edits (both PUTs are owner routes, `FR-S12`): on this server's own door that is
-//! the app holding the owner key, over the transport a device with scope `full`, and the demo.
+//! the app holding the owner key, and over the transport a device with scope `full`.
 //! Everyone else sees one line saying so; the computer's page still shows them the report.
 //! The pure parts (who may edit, the inherit toggles, the merged values, the report lines) are
 //! here beside the composables and tested without a server.
@@ -74,7 +74,7 @@ pub fn license_line(rec: &EditorSettings) -> Option<String> {
         return None;
     }
     let by = rec.vscode_license_accepted_by.as_deref().map(str::trim).filter(|b| !b.is_empty());
-    let day = rec.vscode_license_accepted_at.map(crate::app::demo::day_string);
+    let day = rec.vscode_license_accepted_at.map(crate::app::clock::day_string);
     match (by, day) {
         (Some(by), Some(day)) => Some(format!("{by}님이 {day}에 동의함")),
         (Some(by), None) => Some(format!("{by}님이 동의함")),
@@ -83,20 +83,13 @@ pub fn license_line(rec: &EditorSettings) -> Option<String> {
     }
 }
 
-/// Whether this app may edit the editor settings: the demo; over the transport a device with
-/// scope `full`; on this server's own door, while the owner key is held.
-pub fn can_edit(demo: bool, claim: &ClaimState, who: Option<&Whoami>) -> bool {
-    if demo {
-        return true;
-    }
+/// Whether this app may edit the editor settings: over the transport a device with scope
+/// `full`; on this server's own door, while the owner key is held.
+pub fn can_edit(claim: &ClaimState, who: Option<&Whoami>) -> bool {
     match who {
         Some(w) if w.door == "transport" => w.scope == "full",
         _ => matches!(claim, ClaimState::Held | ClaimState::PendingOther { .. }),
     }
-}
-
-fn is_demo() -> bool {
-    try_services().is_none_or(|s| s.demo.is_some())
 }
 
 /// The record's checks the server also makes, so the owner sees them before the PUT.
@@ -362,21 +355,7 @@ pub fn report_rows(report: Option<&ApplyReport>) -> Vec<ReportRow> {
 
 /// "마지막 적용: <day>" when there is a report (every report has its time).
 pub fn report_time(report: Option<&ApplyReport>) -> Option<String> {
-    report.map(|r| format!("{REPORT_LABEL}: {}", crate::app::demo::day_string(r.applied_at)))
-}
-
-/// The demo's computer: nothing overridden, the defaults, every field applied.
-pub fn demo_computer() -> ComputerEditorSettings {
-    let mut fields = std::collections::BTreeMap::new();
-    for key in APPLY_FIELDS {
-        fields.insert(key.to_string(), crate::core::api::FieldApply { applied: true, reason: None, pending: false });
-    }
-    ComputerEditorSettings {
-        overrides: EditorOverrides::default(),
-        effective: EditorSettings::default(),
-        applied: Some(ApplyReport { applied_at: crate::app::demo::now_ms(), fields }),
-        reachable: true,
-    }
+    report.map(|r| format!("{REPORT_LABEL}: {}", crate::app::clock::day_string(r.applied_at)))
 }
 
 // ---- loading --------------------------------------------------------------------------------
@@ -397,20 +376,14 @@ fn failure(e: &ApiError) -> String {
 }
 
 fn load_who(who: MutableState<Option<Whoami>>) {
-    if is_demo() {
+    if try_services().is_none() {
         return;
     }
     run_shared(async move { crate::app::services::services().whoami().await }, move |w| who.set(w));
 }
 
-/// The record as the section starts: the demo's defaults at once (it has no server), else
-/// loading.
-fn initial_server() -> Load<EditorSettings> {
-    if is_demo() { Load::Ready(EditorSettings::default()) } else { Load::Loading }
-}
-
 fn load_server(rec: MutableState<Load<EditorSettings>>, draft: MutableState<EditorSettings>) {
-    if is_demo() {
+    if try_services().is_none() {
         return;
     }
     run_shared(async move { crate::app::services::services().client.api().editor_settings().await }, move |r| match r {
@@ -435,10 +408,7 @@ fn save_server(
         return;
     }
     error.set(None);
-    if is_demo() {
-        draft.set(body.clone());
-        rec.set(Load::Ready(body));
-        saved.set(true);
+    if try_services().is_none() {
         return;
     }
     run_shared(async move { crate::app::services::services().client.api().put_editor_settings(&body).await }, move |r| match r {
@@ -459,14 +429,14 @@ pub fn EditorServerSection() {
     let ui = shared_ui().clone();
     let who = remember(|| mutable_state_of(None::<Whoami>));
     launched_effect(("editor-who",), move || async move { load_who(who) });
-    let owner = can_edit(is_demo(), &ui.owner_claim.get().state, who.get().as_ref());
+    let owner = can_edit(&ui.owner_claim.get().state, who.get().as_ref());
     EditorServerSectionAs(owner);
 }
 
 /// [`EditorServerSection`] with who may edit already decided.
 pub fn EditorServerSectionAs(owner: bool) {
     let p = ember_theme().palette;
-    let rec = remember(|| mutable_state_of(initial_server()));
+    let rec = remember(|| mutable_state_of(Load::<EditorSettings>::Loading));
     let draft = remember(|| mutable_state_of(EditorSettings::default()));
     let new_ext = remember(|| mutable_state_of(String::new()));
     let error = remember(|| mutable_state_of(None::<String>));
@@ -629,18 +599,13 @@ fn DefaultIdeField(d: &EditorSettings, sink: Draft, enabled: bool) {
 
 // ---- a computer's page ----------------------------------------------------------------------
 
-/// A computer's settings as its page starts: the demo's at once, else loading.
-fn initial_computer() -> Load<ComputerEditorSettings> {
-    if is_demo() { Load::Ready(demo_computer()) } else { Load::Loading }
-}
-
 fn load_computer(
     id: String,
     server: MutableState<Option<EditorSettings>>,
     node: MutableState<Load<ComputerEditorSettings>>,
     draft: MutableState<EditorOverrides>,
 ) {
-    if is_demo() {
+    if try_services().is_none() {
         return;
     }
     run_shared(async move { crate::app::services::services().client.api().editor_settings().await }, move |r| {
@@ -672,12 +637,7 @@ fn save_computer(
         return;
     }
     error.set(None);
-    if is_demo() {
-        let mut c = demo_computer();
-        c.effective = merged(&server, &body);
-        c.overrides = body;
-        node.set(Load::Ready(c));
-        saved.set(true);
+    if try_services().is_none() {
         return;
     }
     run_shared(
@@ -700,16 +660,27 @@ pub fn ComputerEditorSection(computer: &str) {
     let ui = shared_ui().clone();
     let who = remember(|| mutable_state_of(None::<Whoami>));
     launched_effect(("computer-editor-who",), move || async move { load_who(who) });
-    let owner = can_edit(is_demo(), &ui.owner_claim.get().state, who.get().as_ref());
+    let owner = can_edit(&ui.owner_claim.get().state, who.get().as_ref());
     ComputerEditorSectionAs(computer, owner);
 }
 
 /// [`ComputerEditorSection`] with who may edit already decided.
 pub fn ComputerEditorSectionAs(computer: &str, owner: bool) {
+    ComputerEditorSectionFrom(computer, owner, None, Load::Loading);
+}
+
+/// [`ComputerEditorSectionAs`] starting from the given server record and computer settings,
+/// which the loads then replace.
+fn ComputerEditorSectionFrom(
+    computer: &str,
+    owner: bool,
+    initial_server: Option<EditorSettings>,
+    initial_node: Load<ComputerEditorSettings>,
+) {
     let p = ember_theme().palette;
     let id = computer.to_string();
-    let server = remember(|| mutable_state_of(is_demo().then(EditorSettings::default)));
-    let node = remember(|| mutable_state_of(initial_computer()));
+    let server = remember(move || mutable_state_of(initial_server));
+    let node = remember(move || mutable_state_of(initial_node));
     let draft = remember(|| mutable_state_of(EditorOverrides::default()));
     let new_ext = remember(|| mutable_state_of(String::new()));
     let error = remember(|| mutable_state_of(None::<String>));
@@ -832,23 +803,36 @@ mod tests {
             .collect()
     }
 
+    /// A computer with nothing overridden, the defaults, every field applied.
+    fn fixture_computer() -> ComputerEditorSettings {
+        let mut fields = std::collections::BTreeMap::new();
+        for key in APPLY_FIELDS {
+            fields.insert(key.to_string(), crate::core::api::FieldApply { applied: true, reason: None, pending: false });
+        }
+        ComputerEditorSettings {
+            overrides: EditorOverrides::default(),
+            effective: EditorSettings::default(),
+            applied: Some(ApplyReport { applied_at: crate::app::clock::now_ms(), fields }),
+            reachable: true,
+        }
+    }
+
     fn whoami(door: &str, scope: &str) -> Whoami {
         Whoami { door: door.into(), peer_id: Some("p".into()), scope: scope.into() }
     }
 
-    /// SPEC FR-W7 (owner only, FR-S12): the demo edits; on this server's door only while the owner
-    /// key is held; over the transport only a device with scope `full`.
+    /// SPEC FR-W7 (owner only, FR-S12): on this server's door only while the owner key is held;
+    /// over the transport only a device with scope `full`.
     #[test]
     fn fr_w7_only_the_owner_edits_the_editor_settings() {
-        assert!(can_edit(true, &ClaimState::Off, None));
-        assert!(can_edit(false, &ClaimState::Held, None));
-        assert!(can_edit(false, &ClaimState::PendingOther { claims: vec![] }, None));
+        assert!(can_edit(&ClaimState::Held, None));
+        assert!(can_edit(&ClaimState::PendingOther { claims: vec![] }, None));
         for not_held in [ClaimState::Off, ClaimState::Connecting, ClaimState::NeedCode { holders: 0 }, ClaimState::Lost { retry_in_ms: 1 }] {
-            assert!(!can_edit(false, &not_held, None), "{not_held:?}");
+            assert!(!can_edit(&not_held, None), "{not_held:?}");
         }
-        assert!(can_edit(false, &ClaimState::Off, Some(&whoami("transport", "full"))));
-        assert!(!can_edit(false, &ClaimState::Held, Some(&whoami("transport", "chat_only"))));
-        assert!(!can_edit(false, &ClaimState::Off, Some(&whoami("local", "full"))), "the local door needs the key");
+        assert!(can_edit(&ClaimState::Off, Some(&whoami("transport", "full"))));
+        assert!(!can_edit(&ClaimState::Held, Some(&whoami("transport", "chat_only"))));
+        assert!(!can_edit(&ClaimState::Off, Some(&whoami("local", "full"))), "the local door needs the key");
     }
 
     /// SPEC FR-W7: the record's own checks before the PUT, the extension list, and what is sent.
@@ -892,7 +876,7 @@ mod tests {
         };
         assert_eq!(license_line(&d), None, "not accepted");
         d.vscode_license_accepted = true;
-        let day = crate::app::demo::day_string(1_795_559_536_184);
+        let day = crate::app::clock::day_string(1_795_559_536_184);
         assert_eq!(license_line(&d), Some(format!("brew님이 {day}에 동의함")));
         d.vscode_license_accepted_by = None;
         assert_eq!(license_line(&d), Some(format!("{day}에 동의함")));
@@ -940,7 +924,7 @@ mod tests {
             ..Default::default()
         };
         let all = compose_section(true, Some(d.clone()));
-        let day = crate::app::demo::day_string(1_795_559_536_184);
+        let day = crate::app::clock::day_string(1_795_559_536_184);
         for want in [
             KIND_LABEL,
             "Code OSE",
@@ -1034,7 +1018,7 @@ mod tests {
                 ReportRow { label: "기타 설정", text: APPLIED.into(), applied: true, pending: false },
             ]
         );
-        let mut c = demo_computer();
+        let mut c = fixture_computer();
         c.applied = Some(r);
         let mut host = Host::new(move || {
             let c = c.clone();
@@ -1104,16 +1088,16 @@ mod tests {
                 ReportRow { label: THEME_LABEL, text: APPLIED.into(), applied: true, pending: false },
             ]
         );
-        assert_eq!(report_time(Some(&r)), Some(format!("{REPORT_LABEL}: {}", crate::app::demo::day_string(1_795_559_536_184))));
+        assert_eq!(report_time(Some(&r)), Some(format!("{REPORT_LABEL}: {}", crate::app::clock::day_string(1_795_559_536_184))));
     }
 
     /// SPEC FR-W7a: the computer's page shows the reason of a failed field and "연결할 수 없음"
-    /// when the node could not be asked; in the demo the page lists every group with its
-    /// inherit toggle on.
+    /// when the node could not be asked; with the computer's settings loaded the page lists
+    /// every group with its inherit toggle on.
     #[test]
     fn fr_w7_the_computer_page_shows_the_report_and_the_toggles() {
         let _guard = crate::app::services::test_guard();
-        let mut c = demo_computer();
+        let mut c = fixture_computer();
         c.reachable = false;
         c.applied.as_mut().unwrap().fields.insert(
             "extensions".into(),
@@ -1128,7 +1112,9 @@ mod tests {
             assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
         }
 
-        let mut host = Host::new(|| Box::new(Recomposer::new(|| ComputerEditorSectionAs("c1", true))));
+        let mut host = Host::new(|| {
+            Box::new(Recomposer::new(|| ComputerEditorSectionFrom("c1", true, Some(EditorSettings::default()), Load::Ready(fixture_computer()))))
+        });
         let all = texts(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
         assert!(all.iter().any(|t| t == TITLE), "{all:?}");
         assert_eq!(all.iter().filter(|t| *t == INHERIT).count(), OverrideField::ALL.len(), "{all:?}");
@@ -1138,10 +1124,12 @@ mod tests {
         // Inheriting groups show the server's values, not their controls.
         assert!(all.iter().any(|t| t == "Code OSE") && !all.iter().any(|t| t == KIND_LABEL), "{all:?}");
         assert!(all.iter().any(|t| t == SAVE));
-        assert!(!all.iter().any(|t| t == UNREACHABLE), "the demo computer is reachable");
+        assert!(!all.iter().any(|t| t == UNREACHABLE), "the fixture computer is reachable");
 
         // A non-owner sees the report and the values, and no 저장.
-        let mut host = Host::new(|| Box::new(Recomposer::new(|| ComputerEditorSectionAs("c1", false))));
+        let mut host = Host::new(|| {
+            Box::new(Recomposer::new(|| ComputerEditorSectionFrom("c1", false, Some(EditorSettings::default()), Load::Ready(fixture_computer()))))
+        });
         let other = texts(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
         assert!(other.iter().any(|t| t == OWNER_ONLY) && !other.iter().any(|t| t == SAVE), "{other:?}");
     }

@@ -34,7 +34,7 @@ pub use crate::app::ui::session::{
     INFO_PANEL_W, IdeChoice, status_card_width, status_grid_columns, status_page_pad, token_tile, ComputerRow, NodeStatus, PrList, PrRow, StatusTone, SubNode, TokenRow,
     COMPUTERS_CAPTION, COMPUTERS_EMPTY, LOAD_CARD_TITLE, PR_CARD_TITLE, SUBAGENT_CARD_TITLE,
     TOKENS_CAPTION, TOKENS_EMPTY, computer_fill_pct, computer_rows, computer_value_text,
-    cpu_fill_tone, pr_count_text, running_by_computer, session_count_rows, subagent_empty_text, subagent_tree, token_rows,
+    cpu_fill_tone, pr_count_text, running_by_computer, session_count_rows, subagent_empty_text, subagent_tree,
     token_value_text, token_width_pct, vendor_accent, InfoCard, KanbanColumn, PANE_H, PaneMove, PaneTab,
     PaneToggle, ProjectPanes, SIDE_LIST_W, SOON, Section, SessionView, SideListMode, UI_STRINGS,
     add_pane, can_move, close_pane, current_mode, environment_rows, ide_choices, kanban, SessionBranch,
@@ -90,7 +90,6 @@ pub const ICON_CHECK_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke=
 pub const ICON_PLAY_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="currentColor"><path d="M5.25 5.65c0-1.42 1.52-2.31 2.76-1.62l11.54 6.35c1.29.71 1.29 2.53 0 3.24L8.01 19.97c-1.24.69-2.76-.2-2.76-1.62V5.65Z"/></svg>"#;
 pub const ICON_PAUSE_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6.75 5.25a.75.75 0 0 1 .75-.75H9a.75.75 0 0 1 .75.75v13.5a.75.75 0 0 1-.75.75H7.5a.75.75 0 0 1-.75-.75V5.25Zm7.5 0a.75.75 0 0 1 .75-.75h1.5a.75.75 0 0 1 .75.75v13.5a.75.75 0 0 1-.75.75H15a.75.75 0 0 1-.75-.75V5.25Z"/></svg>"#;
 pub const ICON_REPEAT_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 12c0-1.23-.05-2.45-.14-3.66a4.11 4.11 0 0 0-3.7-3.7 48.66 48.66 0 0 0-7.32 0 4.11 4.11 0 0 0-3.7 3.7c-.09 1.21-.14 2.43-.14 3.66 0 1.23.05 2.45.14 3.66a4.11 4.11 0 0 0 3.7 3.7c2.43.2 4.89.2 7.32 0a4.11 4.11 0 0 0 3.7-3.7c.09-1.21.14-2.43.14-3.66Z"/></svg>"#;
-pub const ICON_EDIT_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m16.86 4.49 1.69-1.69a1.88 1.88 0 1 1 2.65 2.65L10.58 16.07a4.5 4.5 0 0 1-1.9 1.13L6 18l.8-2.68a4.5 4.5 0 0 1 1.13-1.9l8.93-8.93ZM19.5 7.13 16.86 4.49M18 14v4.75A2.25 2.25 0 0 1 15.75 21H5.25A2.25 2.25 0 0 1 3 18.75V8.25A2.25 2.25 0 0 1 5.25 6H10"/></svg>"#;
 pub const ICON_EXPAND_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15"/></svg>"#;
 pub const ICON_LIST_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5"/></svg>"#;
 pub const ICON_MORE_H_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.75 12a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0ZM12.75 12a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0ZM18.75 12a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0Z"/></svg>"#;
@@ -104,7 +103,7 @@ const MODEL_LOCKED: &str = "실행 중인 세션의 모델은 바꿀 수 없습�
 const NO_SESSION: &str = "세션이 없습니다";
 const TIMELINE_TITLE: &str = "에이전트 간 통신";
 use crate::app::ui::session::{
-    ComputerHost, TimelinePlayback, WebPagesLoad, WebTap, computer_host, timeline_summary,
+    ComputerHost, TimelinePlayback, WebPagesLoad, WebTap, computer_host, TIMELINE_SUMMARY,
     web_pages_from, web_tap,
 };
 
@@ -118,20 +117,7 @@ fn ide_label(kind: IdeKind) -> &'static str {
     }
 }
 
-fn default_panes_for(project: &str) -> ProjectPanes {
-    if services().demo.is_some() {
-        ProjectPanes {
-            tabs: vec![
-                PaneTab::all("탭 1"),
-                PaneTab::all("리더와 검토"),
-            ],
-            active: 0,
-        }
-    } else {
-        let _ = project;
-        ProjectPanes::default()
-    }
-}
+
 
 /// Change the saved panes of a project in [`SharedUi`].
 fn edit_panes(ui: &SharedUi, project: &str, f: impl FnOnce(&mut ProjectPanes)) {
@@ -141,7 +127,7 @@ fn edit_panes(ui: &SharedUi, project: &str, f: impl FnOnce(&mut ProjectPanes)) {
             .panes
             .get(&project)
             .cloned()
-            .unwrap_or_else(|| default_panes_for(&project))
+            .unwrap_or_default()
             .normalized();
         f(&mut cur);
         p.panes.insert(project, cur);
@@ -154,7 +140,7 @@ fn panes_of(ui: &SharedUi, project: &str) -> ProjectPanes {
         .panes
         .get(project)
         .cloned()
-        .unwrap_or_else(|| default_panes_for(project))
+        .unwrap_or_default()
         .normalized()
 }
 
@@ -313,7 +299,7 @@ pub fn ModelChip(session: &str, compact_label: bool) {
     let p = ember_theme().palette;
     let sid = session.to_string();
     let model_menu = remember_with_key(format!("{sid}:model"), || {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("model"))
+        mutable_state_of(crate::app::ui::review::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("model"))
     });
 
     let info = {
@@ -392,7 +378,7 @@ pub fn ModeChip(session: &str, _compact_label: bool) {
     let p = ember_theme().palette;
     let sid = session.to_string();
     let mode_menu = remember_with_key(format!("{sid}:mode"), || {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("mode"))
+        mutable_state_of(crate::app::ui::review::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("mode"))
     });
 
     let (agent, approve_all) = {
@@ -537,10 +523,6 @@ pub fn FixedChips(session: &str, icon_only: bool) {
     {
         let (device, sid) = (device, sid.clone());
         launched_effect(format!("{sid}:fixed-device"), move || async move {
-            if services().demo.is_some() {
-                device.set("mac-mini".to_string());
-                return;
-            }
             let (device, sid) = (device, sid.clone());
             run_shared(
                 async move { services().client.api().session_computer(&sid).await.map_err(|e| e.to_string()) },
@@ -714,16 +696,8 @@ pub fn with_ember_notice(
     rows
 }
 
-/// The demo's own computer, as the mockup names it.
-pub(crate) const DEMO_COMPUTER: &str = "mac-mini";
-
-/// Reads the name of the session's computer into `into` (the demo's own computer in the demo),
-/// for the IDE menu's `computer:~/project` line. A failed read leaves it unset.
+/// Reads the name of the session's computer into `into`, for the IDE menu's `computer:~/project` line. A failed read leaves it unset.
 pub(crate) fn load_session_computer(session: String, into: MutableState<Option<String>>) {
-    if services().demo.is_some() {
-        into.set(Some(DEMO_COMPUTER.to_string()));
-        return;
-    }
     run_shared(
         async move { services().client.api().session_computer(&session).await.map_err(|e| e.to_string()) },
         move |r: Result<CurrentComputer, String>| {
@@ -749,7 +723,7 @@ pub fn IdeMenu(session: &str) {
     });
     // `EMBER_CR_SESSION_MENU=ide` opens the chooser at start, for captures.
     let open = remember_with_key(sid.clone(), || {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("ide"))
+        mutable_state_of(crate::app::ui::review::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("ide"))
     });
     let is_phone = window.width_dp <= 560.0;
     let show_cur = window.width_dp >= 1280.0;
@@ -761,17 +735,6 @@ pub fn IdeMenu(session: &str) {
         let computer_load = computer;
         launched_effect(sid.clone(), move || async move {
             load_session_computer(sid_load.clone(), computer_load);
-            if services().demo.is_some() {
-                let (project, cwd) = services()
-                    .client
-                    .read(|s| {
-                        s.session(&sid_load)
-                            .map(|v| (v.record.project.clone(), v.record.cwd.clone()))
-                    })
-                    .unwrap_or_default();
-                ide_load.set(Some(Ok(crate::app::demo::ide_launch(&sid_load, &project, &cwd))));
-                return;
-            }
             let s_id = sid_load.clone();
             let ide_st = ide_load;
             run_shared(
@@ -1301,25 +1264,24 @@ pub fn PaneTranscript(session: &str, agent: &str) {
 }
 
 /// The Terminal side of a pane: the member's terminal, read-only, in the mockup's `.term` colours
-/// (FR-L18). Outside the demo the client has no stream to attach to for a member, so it says so.
+/// (FR-L18).
 ///
 /// The rows are one selection (`SelectionContainer`, compose-rust#5): the reader can select
 /// across lines and copy them, as in a terminal.
 /// New output is followed with the toolkit's scroll state, as the transcript is
 /// (compose-rust#385, `FollowNewest`): the pane opens at its newest line and stays there unless
 /// the reader scrolled up.
-/// Outside the demo it attaches as a read-only viewer to the project's one running agent terminal on
+/// It attaches as a read-only viewer to the project's one running agent terminal on
 /// the session's computer, and detaches when the pane leaves the screen (the terminal keeps running).
 pub fn PaneTerminal(member: &Member, project: &str) {
     use crate::app::terminal_stream::{start_view_with, TermReach, TerminalHandle};
     use crate::app::ui::term_pane::{self as tp, TermRole, TermView};
     let p = ember_theme().palette;
-    let demo = services().demo.is_some();
     let sid = member.session_id.clone();
     let computer = remember_with_key(sid.clone(), || mutable_state_of(None::<String>));
     let revision = remember_with_key(sid.clone(), || mutable_state_of(0u64));
     let handle = remember_with_key(sid.clone(), || Rc::new(RefCell::new(None::<TerminalHandle>)));
-    if !demo {
+    {
         {
             let (sid, computer) = (sid.clone(), computer);
             launched_effect(sid.clone(), move || async move {
@@ -1364,9 +1326,7 @@ pub fn PaneTerminal(member: &Member, project: &str) {
     let attached = handle.borrow().clone();
     let state = attached.as_ref().map(TerminalHandle::snapshot);
     let pick = attached.as_ref().and_then(TerminalHandle::pick);
-    let view = if demo {
-        tp::view_for_member(true, None, &member.agent, &member.agent, project, &member.task)
-    } else if computer.get().is_none() {
+    let view = if computer.get().is_none() {
         TermView::Connecting
     } else {
         tp::view_for_attached(state.as_ref(), pick.as_ref())
@@ -2245,16 +2205,11 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
     let computer = remember_with_key(sid.clone(), || mutable_state_of(None::<String>));
     let branch = remember_with_key(sid.clone(), || mutable_state_of(SessionBranch::Loading));
     let collapsed = remember_with_key(sid.clone(), || mutable_state_of(HashSet::<usize>::new()));
-    let is_demo = services().demo.is_some();
 
     {
         let sid_load = sid.clone();
         let comp_load = computer;
         launched_effect(sid.clone(), move || async move {
-            if services().demo.is_some() {
-                comp_load.set(Some("mac-mini".to_string()));
-                return;
-            }
             let s_id = sid_load.clone();
             let c_st = comp_load;
             run_shared(
@@ -2313,16 +2268,6 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
         .as_ref()
         .map(|r| environment_rows(r, comp_now.as_deref(), approve_all, repository.as_deref(), &branch_now))
         .unwrap_or_default();
-    let agent_str = rec
-        .as_ref()
-        .map(|r| r.agent.clone())
-        .unwrap_or_else(|| "claude-code".to_string());
-    let model_str = model_chip_label(
-        &agent_str,
-        rec.as_ref().and_then(|r| r.model.as_deref()),
-    );
-    let mode_str = mode_chip_label(approve_all);
-    let comp_str = comp_now.unwrap_or_else(|| "mac-mini".to_string());
     // 도구 접근 (FR-L38, owner 2026-11-29): the card's counts; its 설정 opens the sheet.
     let tools_member = super::tools::session_member(&sid);
 
@@ -2337,20 +2282,7 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
                         let (tm_c, to_c) = (tools_member.clone(), tools_open);
                         let is_off = collapsed.get().contains(&idx);
                         let col_toggle = collapsed;
-                        let ag_c = agent_str.clone();
-                        let md_c = model_str.clone();
-                        let comp_c = comp_str.clone();
-                        let right_summary = match card {
-                            InfoCard::Environment => "",
-                            InfoCard::Context if is_demo => "31%",
-                            InfoCard::Outputs if is_demo => "2",
-                            InfoCard::Changes if is_demo => "+23 -6",
-                            _ => "",
-                        };
-                        let title_text = match card {
-                            InfoCard::Context if is_demo => "컨텍스트 구성",
-                            _ => card.label(),
-                        };
+                        let title_text = card.label();
 
                         EmberCard(false, true, None, Some(SP[2]), None, move || {
                             { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new().fill_max_width(), content = move || {
@@ -2382,49 +2314,12 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
                                                         p.muted.to_argb(),
                                                         12.0,
                                                     );
-                                                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                                    if !right_summary.is_empty() {
-                                                        Label(
-                                                            right_summary,
-                                                            Fs::Xs,
-                                                            Weight::Medium,
-                                                            Some(paint(p.muted)),
-                                                            Some(1),
-                                                        );
-                                                    }
                                                 }) };
                                         },
                                     );
                                     if !is_off {
                                         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(2.0)) };
                                         match card {
-                                            InfoCard::Environment if is_demo => {
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), content = move || {
-                                                        NavIcon(ICON_PC_SVG, p.muted.to_argb(), 16.0);
-                                                        Label(&comp_c, Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
-                                                        Label("· macOS 26", Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
-                                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                                        Label("192.168.0.10", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                                                    }) };
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), {
-                                                        NavIcon(ICON_FOLDER_SVG, p.muted.to_argb(), 16.0);
-                                                        Label("DarkPyonix/darkpyonix-ember", Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
-                                                    }) };
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), {
-                                                        NavIcon(ICON_GIT_SVG, p.muted.to_argb(), 16.0);
-                                                        Label("feat/shim-wiring", Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
-                                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                                        Pill("worktree", PillTone::Grey, true);
-                                                    }) };
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), content = move || {
-                                                        Character(&ag_c, false, 18.0, "에이전트", "demo", CharState::Run, None);
-                                                        Label(&md_c, Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
-                                                    }) };
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), content = move || {
-                                                        NavIcon(ICON_SHIELD_SVG, p.muted.to_argb(), 16.0);
-                                                        Label(&format!("{mode_str} · Claude 개인"), Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
-                                                    }) };
-                                            }
                                             InfoCard::Environment => {
                                                 for (k, v) in rows_c.iter() {
                                                     let ico = env_row_icon(k);
@@ -2456,75 +2351,6 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
                                                     Label(SOON, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
                                                 }
                                             }
-                                            InfoCard::Context if is_demo => {
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                                                        Label("31.2% 사용됨", Fs::Sm, Weight::Semibold, Some(paint(p.text)), Some(1));
-                                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                                        Label("312.0k / 1M", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                                                    }) };
-                                                { use ::compose_rust::ui::Row; Row!(spacing = 1.0, modifier = Modifier::new()
-                                                            .fill_max_width()
-                                                            .height(6.0)
-                                                            .background(paint(p.surface_2))
-                                                            .corner_radius(3.0), {
-                                                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(24.4).fill_max_height().background(paint(p.blue.strong))) };
-                                                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(2.8).fill_max_height().background(paint(p.sky.strong))) };
-                                                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(4.0).fill_max_height().background(paint(p.orange.strong))) };
-                                                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(68.8).fill_max_height()) };
-                                                    }) };
-                                                for (col, lbl, tok, pct) in [
-                                                    (p.blue.strong, "메시지", "244.0k", "24.4%"),
-                                                    (p.sky.strong, "시스템 도구", "18.0k", "1.8%"),
-                                                    (p.green.strong, "스킬", "6.0k", "0.6%"),
-                                                    (p.orange.strong, "자동 압축 버퍼", "33.0k", "3.3%"),
-                                                    (p.line, "남은 공간", "688.0k", "68.8%"),
-                                                ] {
-                                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, modifier = Modifier::new().fill_max_width().padding(2.0), content = move || {
-                                                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(10.0, 10.0).background(paint(col)).corner_radius(3.0)) };
-                                                            Label(lbl, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(1));
-                                                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                                            Label(tok, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                                                            Label(pct, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
-                                                        }) };
-                                                }
-                                            }
-                                            InfoCard::Outputs if is_demo => {
-                                                for (ico, lbl, kind) in [
-                                                    (ICON_GIT_SVG, "#139 Wire shim into proxy", "PR"),
-                                                    (ICON_GLOBE_SVG, "http://192.168.0.10:3000", "웹 페이지"),
-                                                ] {
-                                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), content = move || {
-                                                            NavIcon(ico, p.muted.to_argb(), 15.0);
-                                                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), content = move || {
-                                                                Label(lbl, Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
-                                                            }) };
-                                                            Label(kind, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                                                        }) };
-                                                }
-                                            }
-                                            InfoCard::Changes if is_demo => {
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, modifier = Modifier::new().fill_max_width().padding(2.0), {
-                                                        NavIcon(ICON_EDIT_SVG, p.muted.to_argb(), 15.0);
-                                                        Label("+23", Fs::Sm, Weight::Medium, Some(paint(p.green.strong)), Some(1));
-                                                        Label("-6", Fs::Sm, Weight::Medium, Some(paint(p.red.strong)), Some(1));
-                                                        Label("· 파일 3개", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                                        Pill("PR #139 보기", PillTone::Grey, true);
-                                                    }) };
-                                                for (f_path, add_s, del_s) in [
-                                                    ("ember-units/ember-server/src/session_shim.rs", "+14", "-3"),
-                                                    ("ember-units/ember-server/src/session.rs", "+6", "-2"),
-                                                    ("docs/SPEC.md", "+3", "-1"),
-                                                ] {
-                                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, modifier = Modifier::new().fill_max_width().padding(2.0), content = move || {
-                                                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), content = move || {
-                                                                Label(f_path, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(1));
-                                                            }) };
-                                                            Label(add_s, Fs::Xs, Weight::Medium, Some(paint(p.green.strong)), Some(1));
-                                                            Label(del_s, Fs::Xs, Weight::Medium, Some(paint(p.red.strong)), Some(1));
-                                                        }) };
-                                                }
-                                            }
                                             _ => {
                                                 Label(
                                                     SOON,
@@ -2549,7 +2375,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
     let window = current_window_size();
     let p = ember_theme().palette;
     let sid = session.to_string();
-    let env_info = std::env::var("EMBER_CR_SESSION_INFO").ok();
+    let env_info = crate::app::ui::review::var("EMBER_CR_SESSION_INFO").ok();
     let info_open = remember_with_key(sid.clone(), || {
         mutable_state_of(env_info.as_deref() == Some("1"))
     });
@@ -3139,7 +2965,7 @@ fn TimelineCard(project: &str) {
                                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, {
                                             NavIcon(ICON_CHECK_SVG, p.green.strong.to_argb(), 15.0);
                                             Label(
-                                                timeline_summary(services().demo.is_some()),
+                                                TIMELINE_SUMMARY,
                                                 Fs::Xs,
                                                 Weight::Regular,
                                                 Some(paint(p.muted)),
@@ -3853,7 +3679,7 @@ pub fn StatusView(
 
     let page_scroll = cu::remember_scroll_state();
     let cards_size = compose_rust::runtime::remember_node_size();
-    if status_capture_at_cards(std::env::var("EMBER_CR_SCROLL").ok().as_deref()) {
+    if status_capture_at_cards(crate::app::ui::review::var("EMBER_CR_SCROLL").ok().as_deref()) {
         ScrollToStatusCards(page_scroll.clone(), cards_size, status_page_pad(window.width_dp));
     }
     { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &page_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
@@ -3932,7 +3758,6 @@ pub fn StatusView(
                     // Rows come from the pure view-model; no data shows an honest empty state (#324).
                     // The cards and the room under them, measured for `EMBER_CR_SCROLL=cards`.
                     { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Md, modifier = Modifier::new().fill_max_width().observe_size_every_dp(cards_size.token()), content = move || {
-                        let demo_cards = services().demo.is_some();
                         let (computers, running) = services()
                             .client
                             .read(|st| (st.computers().to_vec(), running_by_computer(st, &members_for_cards)));
@@ -3954,7 +3779,7 @@ pub fn StatusView(
                                 },
                                 tree: subagent_tree(&members_for_cards, &subagents),
                                 tree_empty: subagent_empty_text(&members_for_cards, &subagents),
-                                tokens: token_rows(demo_cards, &members_for_cards),
+                                tokens: Vec::new(),
                                 computers: computer_rows(&computers, &proj_owned, &load, &running),
                                 counts: session_count_rows(&members_for_cards),
                                 compact: window.width_dp <= 560.0,
@@ -4388,11 +4213,6 @@ pub(super) fn NewMemberSheet(
                     t
                 }
             };
-            if services().demo.is_some() {
-                notice::post(format!("{r_title} 팀원을 추가했습니다"));
-                close_done();
-                return;
-            }
             let chosen_opt = model_c.get_untracked();
             let chosen_mode = mode_c.get_untracked();
             let cwd = services()
@@ -4835,7 +4655,7 @@ pub fn SessionScreen(focus: Option<String>) {
     });
 
     let view = remember(|| {
-        if let Ok(env_v) = std::env::var("EMBER_CR_SESSION_VIEW")
+        if let Ok(env_v) = crate::app::ui::review::var("EMBER_CR_SESSION_VIEW")
             && let Some(v) = SessionView::from_key(env_v.trim()) {
                 return mutable_state_of(v);
             }
@@ -4845,7 +4665,7 @@ pub fn SessionScreen(focus: Option<String>) {
     });
 
     let project = remember(|| {
-        if let Ok(env_p) = std::env::var("EMBER_CR_SESSION_PROJECT")
+        if let Ok(env_p) = crate::app::ui::review::var("EMBER_CR_SESSION_PROJECT")
             && !env_p.trim().is_empty() {
                 return mutable_state_of(Some(env_p.trim().to_string()));
             }
@@ -4858,19 +4678,19 @@ pub fn SessionScreen(focus: Option<String>) {
 
     let query = remember(|| mutable_state_of(String::new()));
     let drawer = remember(|| {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_DRAWER").as_deref() == Ok("1"))
+        mutable_state_of(crate::app::ui::review::var("EMBER_CR_SESSION_DRAWER").as_deref() == Ok("1"))
     });
     let drawer_focus = cu::use_focus_handle();
     let rail_collapsed = remember(|| mutable_state_of(false));
     let new_member_open = remember(|| {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_NEW_MEMBER").as_deref() == Ok("1"))
+        mutable_state_of(crate::app::ui::review::var("EMBER_CR_SESSION_NEW_MEMBER").as_deref() == Ok("1"))
     });
     // `EMBER_CR_SESSION_MENU=project` opens the project menu at start, for captures.
-    let project_menu = remember(|| mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("project")));
+    let project_menu = remember(|| mutable_state_of(crate::app::ui::review::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("project")));
     let web_menu = remember(|| mutable_state_of(false));
     // 버전 관리 opens as a sheet over the conversation (FR-L18, #495); `EMBER_CR_SESSION_VCS=1`
     // opens it at start for captures.
-    let vcs_open = remember(|| mutable_state_of(std::env::var("EMBER_CR_SESSION_VCS").as_deref() == Ok("1")));
+    let vcs_open = remember(|| mutable_state_of(crate::app::ui::review::var("EMBER_CR_SESSION_VCS").as_deref() == Ok("1")));
     let web_pages = remember(|| mutable_state_of(WebPagesLoad::Loading));
     // The 웹 페이지 menu's `computer · ip` line, read with the ports.
     let web_sub = remember(|| mutable_state_of(None::<String>));
@@ -4946,13 +4766,6 @@ pub fn SessionScreen(focus: Option<String>) {
             sub.set(None);
             let host_state = web_host;
             host_state.set(None);
-            if services().demo.is_some() {
-                let host = ComputerHost { host: Some(crate::app::demo::DEMO_HOST.to_string()), ..Default::default() };
-                host_state.set(Some(host.clone()));
-                sub.set(crate::app::ui::session::web_menu_subtitle(Some(DEMO_COMPUTER), &host));
-                done.set(web_pages_from(Ok(crate::app::demo::ports()), &host));
-                return;
-            }
             let Some(sid) = sid.clone() else {
                 done.set(WebPagesLoad::Failed(NO_SESSION.to_string()));
                 return;
@@ -4981,7 +4794,7 @@ pub fn SessionScreen(focus: Option<String>) {
     };
 
     // `EMBER_CR_SESSION_WEB=1` opens the 웹 페이지 list at start, for captures without clicks.
-    if std::env::var("EMBER_CR_SESSION_WEB").as_deref() == Ok("1") {
+    if crate::app::ui::review::var("EMBER_CR_SESSION_WEB").as_deref() == Ok("1") {
         let open = open_web_menu.clone();
         launched_effect((), move || {
             let open = open.clone();

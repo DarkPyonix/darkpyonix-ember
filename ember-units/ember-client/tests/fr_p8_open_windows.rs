@@ -40,7 +40,7 @@ fn computer(id: &str, reachability: Reachability) -> Computer {
     Computer { id: id.into(), name: id.into(), reachability, ..Default::default() }
 }
 
-const SHELL: ReopenContext = ReopenContext { desktop_shell: true, demo: false };
+const SHELL: ReopenContext = ReopenContext { desktop_shell: true };
 
 #[test]
 fn fr_p8_windows_round_trip() {
@@ -206,10 +206,9 @@ fn fr_p8_windows_atomic_0600() {
 /// The record is kept by the desktop app with a server only.
 #[test]
 fn fr_p8_windows_recorded_on_the_desktop_with_a_server_only() {
-    assert!(records(AppPlatform::Desktop, false));
-    assert!(!records(AppPlatform::Desktop, true), "the demo");
-    assert!(!records(AppPlatform::Android, false));
-    assert!(!records(AppPlatform::Ios, false));
+    assert!(records(AppPlatform::Desktop));
+    assert!(!records(AppPlatform::Android));
+    assert!(!records(AppPlatform::Ios));
 }
 
 /// What the reopen does for each state: an online computer (or none named) opens, an offline or
@@ -261,16 +260,12 @@ fn fr_p8_windows_reopen_plan_per_state() {
     assert_eq!(reopen_plan(&[], SHELL, &ConnectionState::Connected, &computers), Plan::Nothing);
 }
 
-/// Android (one window), the demo and the `--vscode-window` helper or gallery reopen nothing.
+/// Android (one window) and the `--vscode-window` helper or gallery reopen nothing.
 #[test]
-fn fr_p8_windows_android_and_demo_have_an_empty_plan() {
+fn fr_p8_windows_android_and_helper_have_an_empty_plan() {
     let entries = vec![entry(WindowKind::Ember, "online", "a", "/a")];
     let computers = vec![computer("online", Reachability::Online)];
-    for context in [
-        ReopenContext { desktop_shell: false, demo: false },
-        ReopenContext { desktop_shell: true, demo: true },
-        ReopenContext { desktop_shell: false, demo: true },
-    ] {
+    for context in [ReopenContext { desktop_shell: false }] {
         assert!(!context.applies());
         assert_eq!(reopen_plan(&entries, context, &ConnectionState::Connected, &computers), Plan::Nothing, "{context:?}");
     }

@@ -26,7 +26,6 @@ use crate::core::api::{
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
-use crate::app::demo::GitError;
 use crate::app::services::services;
 use crate::app::ui::project::{is_default_project, ProjectBox};
 
@@ -1113,33 +1112,16 @@ pub fn build_snapshot(
     }
 }
 
-/// A demo source answer as an API result: the status and message of its error become an
-/// [`ApiError::Status`], so the demo and the server share the same load states.
-pub fn git_result<T: DeserializeOwned>(r: Result<Value, GitError>) -> Result<T, ApiError> {
-    let v = r.map_err(|e| ApiError::Status { status: e.status, message: format!("{}: {}", e.code, e.message), code: None })?;
-    serde_json::from_value(v).map_err(|e| ApiError::Decode(e.to_string()))
-}
-
-/// One git operation of a project: the demo source when the app serves itself, else the main
-/// server. `body` is the contract's body without `repo`; the answer is decoded into `T` (use
-/// `Value` for the operations that answer 204).
+/// One git operation of a project, on the main server. `body` is the contract's body without
+/// `repo`; the answer is decoded into `T` (use `Value` for the operations that answer 204).
 pub async fn git_call<T: DeserializeOwned>(project: &str, op: &str, body: Value) -> Result<T, ApiError> {
-    let svc = services();
-    let v = match &svc.demo {
-        Some(demo) => return git_result(demo.git(project, op, &body)),
-        None => svc.client.api().git_raw(project, op, body).await?,
-    };
+    let v = services().client.api().git_raw(project, op, body).await?;
     serde_json::from_value(v).map_err(|e| ApiError::Decode(e.to_string()))
 }
 
-/// [`git_call`] in the folder of one session of the project (FR-L18.3). The demo answers as for
-/// the project, since its sessions share one sample repository.
+/// [`git_call`] in the folder of one session of the project (FR-L18.3).
 pub async fn git_call_in<T: DeserializeOwned>(project: &str, session: &str, op: &str, body: Value) -> Result<T, ApiError> {
-    let svc = services();
-    let v = match &svc.demo {
-        Some(demo) => return git_result(demo.git(project, op, &body)),
-        None => svc.client.api().git_raw_in(project, session, op, body).await?,
-    };
+    let v = services().client.api().git_raw_in(project, session, op, body).await?;
     serde_json::from_value(v).map_err(|e| ApiError::Decode(e.to_string()))
 }
 
@@ -3240,19 +3222,13 @@ pub fn resolve_team_pr_load(team_pr_load: &PrLoad, shared_prs: Option<&[PrEntry]
     }
 }
 
-/// Apply the loaded repository snapshot and demo flags to [`TeamRow`] entries:
-/// - In real mode (`is_demo == false`), `computer` stays `None` ("알 수 없음"), the current
-///   checkout gets `snap.changes.len()` and `!snap.conflicts.is_empty()` when `snap` is `Some`,
-///   and non-current worktrees stay `dirty_count: None` ("확인 안 됨").
-/// - In demo mode (`is_demo == true`), `computer` becomes `Some("mac-mini")` and non-current
-///   worktrees also stay `dirty_count: None` ("확인 안 됨").
-pub fn apply_team_row_snapshot_and_mode(rows: &mut [TeamRow], snap: Option<&RepoSnapshot>, is_demo: bool) {
+/// Apply the loaded repository snapshot to [`TeamRow`] entries: `computer` stays `None`
+/// ("알 수 없음"), the current checkout gets `snap.changes.len()` and `!snap.conflicts.is_empty()`
+/// when `snap` is `Some`, and non-current worktrees stay `dirty_count: None` ("확인 안 됨").
+pub fn apply_team_row_snapshot(rows: &mut [TeamRow], snap: Option<&RepoSnapshot>) {
     let snap_dirty = snap.map(|s| s.changes.len());
     let snap_conflict = snap.is_some_and(|s| !s.conflicts.is_empty());
     for r in rows {
-        if is_demo {
-            r.computer = Some("mac-mini".to_string());
-        }
         if r.current
             && let Some(d) = snap_dirty {
                 r.dirty_count = Some(d);
@@ -3261,18 +3237,17 @@ pub fn apply_team_row_snapshot_and_mode(rows: &mut [TeamRow], snap: Option<&Repo
     }
 }
 
-/// Build the full list of [`TeamRow`] entries for `TeamPane` in live/demo mode (`has_actions == true`).
+/// Build the full list of [`TeamRow`] entries for `TeamPane` when it has actions (`has_actions == true`).
 pub fn resolve_team_rows(
     branches: &[BranchEntry],
     members: &[MemberCwd],
     team_pr_load: &PrLoad,
     shared_prs: Option<&[PrEntry]>,
     snap: Option<&RepoSnapshot>,
-    is_demo: bool,
 ) -> Vec<TeamRow> {
     let pr_load = resolve_team_pr_load(team_pr_load, shared_prs);
     let mut rows = team_rows_with_pr_load(branches, members, &pr_load);
-    apply_team_row_snapshot_and_mode(&mut rows, snap, is_demo);
+    apply_team_row_snapshot(&mut rows, snap);
     rows
 }
 
@@ -4687,27 +4662,6 @@ rename to new.txt
         }
     }
 
-    #[test]
-    fn a_demo_answer_maps_to_the_same_load_states() {
-        let not_repo = GitError { status: 404, code: "not_a_repo".into(), message: "no".into() };
-        let r: Result<GitStatus, ApiError> = git_result(Err(not_repo));
-        let snap = r.map(|_| RepoSnapshot::default());
-        assert_eq!(load_from(snap), Load::NotRepo);
-
-        let st: GitStatus = git_result(Ok(json!({ "branch": "main", "files": [] }))).unwrap();
-        assert_eq!(st.branch, "main");
-        // A 204 operation answers null and is read as a plain value.
-        assert_eq!(git_result::<Value>(Ok(Value::Null)).unwrap(), Value::Null);
-        let c: GitCommitted = git_result(Ok(json!({ "sha": "abc" }))).unwrap();
-        assert_eq!(c.sha, "abc");
-        let bad: Result<GitStatus, _> = git_result(Ok(json!({ "nope": 1 })));
-        assert!(matches!(bad, Err(ApiError::Decode(_))));
-        let conflict = GitError { status: 409, code: "conflict".into(), message: "diverged".into() };
-        let e = git_result::<Value>(Err(conflict)).unwrap_err();
-        assert_eq!(e.status(), Some(409));
-        assert!(e.to_string().contains("diverged"));
-    }
-
     // ---- FR-G5: history ----
 
     fn commit(sha: &str, parents: &[&str], time: i64, refs: &[(&str, GitLogRefKind)]) -> GitLogCommit {
@@ -5623,11 +5577,11 @@ rename to new.txt
             ..Default::default()
         };
 
-        // 1. Real mode (is_demo == false) with loaded snapshot and shared PR fallback while team_pr_load is Loading:
+        // 1. A loaded snapshot and shared PR fallback while team_pr_load is Loading:
         //    - current worktree ("main") gets dirty_count = Some(2), conflict = true, computer = None ("알 수 없음")
         //    - other worktree ("feat/x") stays dirty_count = None ("확인 안 됨"), conflict = false, computer = None ("알 수 없음")
         let shared = [pr_entry(&a_pr(42, GitPrState::Merged, GitPrReview::None, (1, 0, 0), (false, "")), 0)];
-        let rows_real = resolve_team_rows(&b, &[], &PrLoad::Loading, Some(&shared), Some(&snap), false);
+        let rows_real = resolve_team_rows(&b, &[], &PrLoad::Loading, Some(&shared), Some(&snap));
         let main_row = rows_real.iter().find(|r| r.branch == "main").unwrap();
         let other_row = rows_real.iter().find(|r| r.branch == "feat/x").unwrap();
 
@@ -5644,24 +5598,15 @@ rename to new.txt
         assert!(!other_row.conflict);
         assert_eq!(other_row.pr_status.chip_text(), "#42 병합됨");
 
-        // 2. Real mode when PR fetch fails (`PrLoad::Failed`): chip becomes `TeamPrStatus::Failed` ("PR 확인 실패")
+        // 2. When the PR fetch fails (`PrLoad::Failed`): chip becomes `TeamPrStatus::Failed` ("PR 확인 실패")
         //    even if `shared_prs` had an earlier value.
-        let rows_failed = resolve_team_rows(&b, &[], &PrLoad::Failed("오류".into()), Some(&shared), None, false);
+        let rows_failed = resolve_team_rows(&b, &[], &PrLoad::Failed("오류".into()), Some(&shared), None);
         for r in &rows_failed {
             assert_eq!(r.pr_status, TeamPrStatus::Failed);
             assert_eq!(r.pr_status.chip_text(), "PR 확인 실패");
             assert_eq!(r.dirty_count, None);
             assert_eq!(r.dirty_text(), "확인 안 됨");
         }
-
-        // 3. Demo mode (is_demo == true): sets computer to "mac-mini" while non-current worktree stays "확인 안 됨".
-        let rows_demo = resolve_team_rows(&b, &[], &PrLoad::Ready(vec![]), None, Some(&RepoSnapshot::default()), true);
-        let demo_main = rows_demo.iter().find(|r| r.branch == "main").unwrap();
-        let demo_other = rows_demo.iter().find(|r| r.branch == "feat/x").unwrap();
-        assert_eq!(demo_main.computer_text(), "mac-mini");
-        assert_eq!(demo_main.dirty_text(), "깨끗함");
-        assert_eq!(demo_other.computer_text(), "mac-mini");
-        assert_eq!(demo_other.dirty_text(), "확인 안 됨");
     }
 
     // ---- FR-G10 to FR-G12: pull request detail, review, merge, create (#483) ----

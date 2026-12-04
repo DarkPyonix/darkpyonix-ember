@@ -109,9 +109,6 @@ fn save_server_defaults(defaults: crate::core::api::AgentDefaults) {
     crate::app::services::run_shared(
         async move {
             let s = crate::app::services::services();
-            if s.demo.is_some() {
-                return None;
-            }
             match s.client.api().put_agent_defaults(&defaults).await {
                 Ok(saved) => {
                     s.ui.live.agent_defaults.set(saved);
@@ -133,7 +130,7 @@ fn save_server_defaults(defaults: crate::core::api::AgentDefaults) {
 
 /// Write what changed between `before` and `after` to the server: each harness's settings
 /// (`PUT /api/agents/{agent}/settings`) and the profiles (`PUT` / `DELETE
-/// /api/agents/profiles/{id}`). The demo and the sample capture write nothing. After a failure
+/// /api/agents/profiles/{id}`). The sample capture writes nothing. After a failure
 /// the next refresh shows the server's values again.
 fn push_changes(before: &AgentStore, after: &AgentStore) {
     if crate::app::services::try_services().is_none() || SAMPLE.load(std::sync::atomic::Ordering::Relaxed) {
@@ -158,9 +155,6 @@ fn push_changes(before: &AgentStore, after: &AgentStore) {
     crate::app::services::run_shared(
         async move {
             let s = crate::app::services::services();
-            if s.demo.is_some() {
-                return None;
-            }
             let mut failed = None;
             for (agent, patch) in patches {
                 if let Err(e) = s.client.api().put_agent_settings(&agent, patch).await {
@@ -246,8 +240,6 @@ pub struct AgentsLive {
     pub default_ids: Vec<String>,
     /// Review-capture sample data (`EMBER_CR_ROUTE=agents`): numbers are flagged 예시.
     pub sample: bool,
-    /// Demo mode (`--demo`): agents, versions and counts are canned, so they carry 예시.
-    pub demo: bool,
 }
 
 fn account_infos(accounts: &[Account]) -> Vec<AccountInfo> {
@@ -285,10 +277,10 @@ fn effective_profiles(store: &AgentStore) -> Vec<Profile> {
 pub fn AgentsScreen() {
     // `EMBER_CR_AGENTS_LIVE=1` (debug builds, with `EMBER_CR_ROUTE=agents`) opens the screen on
     // the real data path, so a capture can show the honest empty state with no server.
-    let live_path = cfg!(debug_assertions) && std::env::var("EMBER_CR_AGENTS_LIVE").as_deref() == Ok("1");
-    let is_sample = std::env::var("EMBER_CR_ROUTE").as_deref() == Ok("agents") && !live_path;
+    let live_path = cfg!(debug_assertions) && crate::app::ui::review::var("EMBER_CR_AGENTS_LIVE").as_deref() == Ok("1");
+    let is_sample = crate::app::ui::review::var("EMBER_CR_ROUTE").as_deref() == Ok("agents") && !live_path;
     let (live, computers, bars, usage_load) = if is_sample {
-        (sample_live(), sample_computers(), sample_bars(), Load::Ready(crate::app::demo::usage_summary(crate::app::demo::now_ms())))
+        (sample_live(), sample_computers(), sample_bars(), crate::app::services::try_services().map_or(Load::Loading, |s| s.ui.live.usage_summary.get()))
     } else if let Some(s) = crate::app::services::try_services() {
         let _ = s.ui.live.launcher.get();
         let accounts_raw = s.ui.live.accounts.get();
@@ -306,7 +298,6 @@ pub fn AgentsScreen() {
             chatgpt: chatgpt.clone(),
             default_ids,
             sample: false,
-            demo: s.demo.is_some(),
         };
         let computers = s.client.read(|st| {
             st.computers()
@@ -321,7 +312,7 @@ pub fn AgentsScreen() {
         (AgentsLive::default(), Vec::new(), Vec::new(), Load::Loading)
     };
 
-    let initial_section = std::env::var("EMBER_CR_AGENTS_SECTION")
+    let initial_section = crate::app::ui::review::var("EMBER_CR_AGENTS_SECTION")
         .ok()
         .map(|sec| resolve_section(&sec))
         .unwrap_or_else(|| match crate::app::ui::agents::sheet_hook() {
@@ -1071,9 +1062,9 @@ fn HarnessSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact: 
     let last_detect = if live.sample {
         "방금".to_string()
     } else {
-        crate::app::ui::agents::last_detect_label(crate::app::demo::now_ms().max(0) as u64, checked)
+        crate::app::ui::agents::last_detect_label(crate::app::clock::now_ms().max(0) as u64, checked)
     };
-    let example = live.sample || live.demo;
+    let example = live.sample;
     let sample_pill = |on: bool| on.then_some(("예시", PillTone::Orange));
     let total = format!("전체 {}", AgentHarness::ALL.len());
     let kpis = [
@@ -1481,8 +1472,8 @@ fn model_name(h: AgentHarness, id: &str) -> String {
 fn ModelsSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact: bool) {
     // The chips show what is stored: the harness and model the owner chose on this device
     // and the account the server marks default; with none, they say so (FR-L20).
-    let example = live.sample || live.demo;
-    // The demo's account pick stays on this screen (no server call), like its harness pick.
+    let example = live.sample;
+    // The sample's account pick stays on this screen (no server call), like its harness pick.
     let local_account = remember(|| mutable_state_of(None::<String>));
     let chips = crate::app::ui::agents::default_chips(&live.accounts, &live.default_ids, &store.get());
     let chips = if example { crate::app::ui::agents::with_local_account(chips, local_account.get()) } else { chips };
@@ -2071,7 +2062,7 @@ fn ProfilesSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact:
             AppButton("계정 추가", Some(IconRole::Add), ButtonKind::Default, true, true, false, move || {
                 open_add.set(crate::app::ui::agents::AddAccount { open: true, ..crate::app::ui::agents::AddAccount::closed() });
             });
-            AddAccountSheet(&add, live.sample || live.demo);
+            AddAccountSheet(&add, live.sample);
         },
         || {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
@@ -2877,7 +2868,6 @@ pub fn sample_live() -> AgentsLive {
         chatgpt,
         default_ids,
         sample: true,
-        demo: false,
     }
 }
 
@@ -3615,7 +3605,7 @@ mod tests {
                     sample_live(),
                     sample_computers(),
                     sample_bars(),
-                    Load::Ready(crate::app::demo::usage_summary(crate::app::demo::now_ms())),
+                    Load::Ready(crate::app::demo::usage_summary(crate::app::clock::now_ms())),
                     section,
                 )
             }))
@@ -4256,7 +4246,7 @@ mod tests {
         compose_rust::window::reset_window_size();
         let mut host = Host::new(move || {
             Box::new(Recomposer::new(move || {
-                AgentsScreenWith(sample_live(), sample_computers(), sample_bars(), Load::Ready(crate::app::demo::usage_summary(crate::app::demo::now_ms())), section)
+                AgentsScreenWith(sample_live(), sample_computers(), sample_bars(), Load::Ready(crate::app::demo::usage_summary(crate::app::clock::now_ms())), section)
             }))
         });
         let mut nodes: HashSet<u32> = HashSet::new();

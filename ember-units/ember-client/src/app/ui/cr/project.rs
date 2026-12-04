@@ -42,7 +42,7 @@ use crate::app::services::{run_shared, services};
 use crate::app::ui::project::{
     archive_patch, danger_hint, danger_rows_for, delete_armed, delete_error_message, delete_step, full_after_removal,
     is_owner_refusal, member_default_mode_choices, member_default_mode_label, member_default_model_choices,
-    member_default_model_label, project_channel_tile, project_links_from, project_routine_tile, ChannelTileLoad,
+    member_default_model_label, project_channel_tile, project_routine_tile, ChannelTileLoad,
     DeleteStep, ProjectLinks, TileLoad,
 };
 use crate::app::ui::coexist::{shared_ui, SharedUi};
@@ -188,16 +188,16 @@ fn search_hook_open(debug: bool, value: Option<&str>) -> bool {
 impl Ui {
     pub(super) fn new(boxes: &[ProjectBox], chips: &[ComputerChip]) -> Ui {
         let first = boxes.first().map(|b| b.id.clone());
-        let full = match std::env::var("EMBER_CR_PROJECT").ok() {
+        let full = match crate::app::ui::review::var("EMBER_CR_PROJECT").ok() {
             Some(id) if !id.is_empty() => Some(id),
-            _ if std::env::var("EMBER_CR_ROUTE").as_deref() == Ok("project-detail") => first.clone(),
+            _ if crate::app::ui::review::var("EMBER_CR_ROUTE").as_deref() == Ok("project-detail") => first.clone(),
             _ => None,
         };
-        let sheet = std::env::var("EMBER_CR_PROJECT_SHEET").ok();
-        let expand = std::env::var("EMBER_CR_PROJECT_EXPAND").as_deref() == Ok("1");
+        let sheet = crate::app::ui::review::var("EMBER_CR_PROJECT_SHEET").ok();
+        let expand = crate::app::ui::review::var("EMBER_CR_PROJECT_EXPAND").as_deref() == Ok("1");
         let search = search_hook_open(
             cfg!(debug_assertions),
-            std::env::var("EMBER_CR_PROJECT_SEARCH").ok().as_deref(),
+            crate::app::ui::review::var("EMBER_CR_PROJECT_SEARCH").ok().as_deref(),
         );
         Ui {
             settings: mutable_state_of(opens_settings(sheet.as_deref()).then(|| full.clone().or(first.clone())).flatten()),
@@ -410,7 +410,7 @@ fn ListActions(st: &Ui, ui: &SharedUi, w: f32) {
         );
     }
     let n = st.new_project;
-    // FR-L26: 새 프로젝트 opens the creation sheet in live mode as well as demo mode.
+    // FR-L26: 새 프로젝트 opens the creation sheet.
     let open_new = move || n.set(true);
     if w > 900.0 {
         AppButton("새 프로젝트", Some(IconRole::Library), ButtonKind::Default, false, true, false, open_new);
@@ -876,18 +876,10 @@ fn FullProject(b: &ProjectBox, chips: &[ComputerChip], st: &Ui, ui: &SharedUi, w
         ComputerStrip(&assigned, st);
     }
     KpiStrip(b, ui, w);
-    // The project's routines and channels from the server (FR-L26, #327); the demo lists its samples.
-    let routines = remember_with_key(b.id.clone(), || {
-        mutable_state_of(if services().demo.is_some() { TileLoad::Loaded(crate::app::demo::demo_routines()) } else { TileLoad::Loading })
-    });
-    let channels = remember_with_key(b.id.clone(), || {
-        mutable_state_of(if services().demo.is_some() {
-            ChannelTileLoad::Loaded(crate::app::demo::demo_channels())
-        } else {
-            ChannelTileLoad::Loading
-        })
-    });
-    if services().demo.is_none() {
+    // The project's routines and channels from the server (FR-L26, #327).
+    let routines = remember_with_key(b.id.clone(), || mutable_state_of(TileLoad::Loading));
+    let channels = remember_with_key(b.id.clone(), || mutable_state_of(ChannelTileLoad::Loading));
+    {
         let (slot, id) = (routines, b.id.clone());
         launched_effect(b.id.clone(), move || async move {
             run_shared(async move { crate::app::ui::project::load_project_tile(services().client.api(), &id).await }, move |l| slot.set(l));
@@ -952,31 +944,23 @@ fn FullProject(b: &ProjectBox, chips: &[ComputerChip], st: &Ui, ui: &SharedUi, w
 // --- IDE 열기 ---------------------------------------------------------------------------------
 
 /// "IDE 열기" with the three-entry chooser. It asks the server for the targets of the project's
-/// first session when it appears (the demo serves the list itself); a project without a session
+/// first session when it appears; a project without a session
 /// has nothing to open.
 fn IdeMenu(b: &ProjectBox, ui: &SharedUi, compact: bool) {
     let session = b.members.first().map(|m| m.session_id.clone());
     let key = session.clone().unwrap_or_default();
     // `EMBER_CR_IDE_MENU=1` opens the chooser at the start, for review captures.
-    let open = remember_with_key(key.clone(), || mutable_state_of(std::env::var("EMBER_CR_IDE_MENU").as_deref() == Ok("1")));
+    let open = remember_with_key(key.clone(), || mutable_state_of(crate::app::ui::review::var("EMBER_CR_IDE_MENU").as_deref() == Ok("1")));
     let ide = remember_with_key(key.clone(), || mutable_state_of(None::<Result<IdeLaunch, String>>));
     let computer = remember_with_key(key.clone(), || mutable_state_of(None::<String>));
     let started = remember_with_key(key, || mutable_state_of(false));
     if let (Some(sid), false) = (session.clone(), started.get_untracked()) {
         started.set(true);
         crate::app::ui::cr::session::load_session_computer(sid.clone(), computer);
-        if services().demo.is_some() {
-            let (project, cwd) = services()
-                .client
-                .read(|s| s.session(&sid).map(|v| (v.record.project.clone(), v.record.cwd.clone())))
-                .unwrap_or_default();
-            ide.set(Some(Ok(crate::app::demo::ide_launch(&sid, &project, &cwd))));
-        } else {
-            run_shared(
-                async move { services().client.api().ide_targets(&sid, None).await.map_err(|e| e.to_string()) },
-                move |r| ide.set(Some(r)),
-            );
-        }
+        run_shared(
+            async move { services().client.api().ide_targets(&sid, None).await.map_err(|e| e.to_string()) },
+            move |r| ide.set(Some(r)),
+        );
     }
     // This project's pick, else its session's computer's default (FR-W7b, D56).
     let project = b.id.clone();
@@ -1174,10 +1158,7 @@ fn MemberRow(m: &Member, project_id: &str, ui: &SharedUi, rule: bool) {
     // The task line names the computer the member's session runs on (FR-X7b), as the mockup's
     // `title · agent · computer`; under it the `.act` line: the open approval's request or the
     // last message, with its time (FR-S17), kept live by the event pushes.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
+    let now = crate::app::clock::now_ms();
     let (computer, (act, act_time)) = services().client.read(|s| {
         (
             crate::app::ui::project::session_computer_name(s, &m.session_id),
@@ -1472,7 +1453,7 @@ pub fn new_project_fields_stacked(window_width_dp: f32) -> bool {
 /// The new-project sheet's review setting: `EMBER_CR_SHEET_SCROLL=end` scrolls its body to the
 /// end (debug builds only), so the end state can be captured as the settings sheet's can.
 fn new_sheet_review_end() -> bool {
-    let value = if cfg!(debug_assertions) { std::env::var("EMBER_CR_SHEET_SCROLL").ok() } else { None };
+    let value = if cfg!(debug_assertions) { crate::app::ui::review::var("EMBER_CR_SHEET_SCROLL").ok() } else { None };
     sheet_scroll_is_end(value.as_deref())
 }
 
@@ -1499,8 +1480,8 @@ pub(super) fn ScrollToOnce(scroll: cu::ScrollState, dp: f32) {
 fn settings_sheet_review_scroll() -> Option<SheetScroll> {
     let value = if cfg!(debug_assertions) {
         sheet_scroll_value(
-            std::env::var("EMBER_CR_SHEET_SCROLL").ok().as_deref(),
-            std::env::var("EMBER_CR_PROJECT_SHEET").ok().as_deref(),
+            crate::app::ui::review::var("EMBER_CR_SHEET_SCROLL").ok().as_deref(),
+            crate::app::ui::review::var("EMBER_CR_PROJECT_SHEET").ok().as_deref(),
         )
     } else {
         None
@@ -1549,16 +1530,6 @@ fn create_project(
     run_shared(
         async move {
             let s = services();
-            if let Some(d) = &s.demo {
-                let mut project = d.create_project(&s.client, &name)?;
-                if !patch.is_empty() {
-                    project.repository = patch.repository.clone();
-                    project.default_branch = patch.default_branch.clone();
-                    project.character_style = patch.character_style.clone();
-                    s.client.apply(crate::core::state::Input::Push(crate::core::wire::Push::ProjectUpdated { project }));
-                }
-                return Ok(false);
-            }
             s.client
                 .api()
                 .create_project(&name)
@@ -1684,18 +1655,8 @@ pub(super) fn SettingsSheet(
     // 도구 접근 (FR-L38, owner 2026-11-29): only the owner changes tool access.
     let tools_editable = super::tools::may_edit();
     let confirm = remember_with_key(b.id.clone(), || mutable_state_of(false));
-    let links = remember_with_key(b.id.clone(), || {
-        mutable_state_of(if services().demo.is_some() {
-            project_links_from(
-                &b.id,
-                &crate::app::demo::demo_routines(),
-                &crate::app::demo::demo_channels(),
-            )
-        } else {
-            ProjectLinks::loading()
-        })
-    });
-    if services().demo.is_none() {
+    let links = remember_with_key(b.id.clone(), || mutable_state_of(ProjectLinks::loading()));
+    {
         let (slot, id) = (links, b.id.clone());
         launched_effect(b.id.clone(), move || async move {
             run_shared(
@@ -1953,7 +1914,7 @@ pub(super) fn SettingsSheet(
                             Label("팀원이 없습니다", Fs::Md, Weight::Regular, Some(paint(p.text_2)), Some(1));
                         }
                         let cols = crate::app::ui::project::leader_cols(window.width_dp);
-                        let review = if cfg!(debug_assertions) { std::env::var("EMBER_CR_LEADER").ok() } else { None };
+                        let review = if cfg!(debug_assertions) { crate::app::ui::review::var("EMBER_CR_LEADER").ok() } else { None };
                         { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                             for row in b.members.chunks(cols) {
                                 { use ::compose_rust::ui::Row; Row!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
@@ -2026,7 +1987,7 @@ pub(super) fn SettingsSheet(
                     { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                         // 보관 is one tap (it can be undone); 삭제 asks twice (`delete_step`).
                         let armed = remember_with_key(b.id.clone(), || mutable_state_of(None::<i64>));
-                        let (archived, now) = (server.archived, crate::app::demo::now_ms());
+                        let (archived, now) = (server.archived, crate::app::clock::now_ms());
                         for row in danger_rows_for(&b.id, b.members.len(), archived, delete_armed(armed.get(), now)) {
                             let (project, closed, full, saving, failure, armed) = (b.id.clone(), closed, full, saving, failure, armed);
                             let part = row.part;
@@ -2035,7 +1996,7 @@ pub(super) fn SettingsSheet(
                                     save_settings(project.clone(), archive_patch(archived), closed, full, saving, failure);
                                     return;
                                 }
-                                let now = crate::app::demo::now_ms();
+                                let now = crate::app::clock::now_ms();
                                 match delete_step(armed.get_untracked(), now) {
                                     DeleteStep::Arm => armed.set(Some(now)),
                                     DeleteStep::Wait => {}
@@ -2244,7 +2205,7 @@ mod tests {
     fn fr_s17_demo_member_rows_show_their_activity() {
         let _guard = crate::app::services::test_guard();
         let s = crate::app::services::test_services();
-        let now = crate::app::demo::now_ms();
+        let now = crate::app::clock::now_ms();
         let data = tempfile::tempdir().unwrap();
         crate::app::demo::DemoSource::new(now, data.path().to_path_buf()).reset(&s.client, now);
         let members: Vec<Member> = s.client.read(|st| {
@@ -2350,7 +2311,7 @@ mod tests {
         assert!(review_leader(Some("first"), &all, &a) && !review_leader(Some("first"), &all, &b));
         assert!(!review_leader(Some("m-b"), &all, &a) && review_leader(Some("m-b"), &all, &b), "by name");
         let production = include_str!("project.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(production.contains("if cfg!(debug_assertions) { std::env::var(\"EMBER_CR_LEADER\")"), "debug builds only");
+        assert!(production.contains("if cfg!(debug_assertions) { crate::app::ui::review::var(\"EMBER_CR_LEADER\")"), "debug builds only");
     }
 
     #[test]

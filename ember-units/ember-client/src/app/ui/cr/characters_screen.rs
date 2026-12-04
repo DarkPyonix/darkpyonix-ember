@@ -229,7 +229,7 @@ pub fn capture_member(character: Option<&str>, team: &[crate::app::ui::character
 /// Review captures only: release builds ignore both variables.
 fn capture_env(name: &str) -> Option<String> {
     if cfg!(debug_assertions) {
-        std::env::var(name).ok()
+        crate::app::ui::review::var(name).ok()
     } else {
         None
     }
@@ -687,7 +687,7 @@ mod tests {
     fn fr_l22_the_characters_screen_lists_the_catalog_and_marks_previews() {
         let _guard = crate::app::services::test_guard();
         let svc = crate::app::services::test_services();
-        svc.reset_demo();
+        svc.reset_fixtures();
         let text = rendered();
         for s in CharStyle::ALL {
             assert!(text.contains(s.label()), "missing {}", s.label());
@@ -909,7 +909,7 @@ mod tests {
         use compose_rust::EventPayload;
         let _guard = crate::app::services::test_guard();
         let svc = crate::app::services::test_services();
-        svc.reset_demo();
+        svc.reset_fixtures();
         shared_ui().open_characters("demo-project");
 
         let mut host = Host::new(|| Box::new(Recomposer::new(CharactersScreen)));
@@ -947,7 +947,7 @@ mod tests {
         use compose_rust::EventPayload;
         let _guard = crate::app::services::test_guard();
         let svc = crate::app::services::test_services();
-        svc.reset_demo();
+        svc.reset_fixtures();
         shared_ui().open_characters("demo-project");
 
         let mut host = Host::new(|| Box::new(Recomposer::new(CharactersScreen)));

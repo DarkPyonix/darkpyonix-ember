@@ -948,22 +948,22 @@ pub fn parse_sheet(v: Option<&str>) -> Option<SheetTarget> {
 }
 
 pub fn filter_from_env() -> Filter {
-    parse_filter(std::env::var("EMBER_CR_TOOLS_FILTER").ok().as_deref())
+    parse_filter(crate::app::ui::review::var("EMBER_CR_TOOLS_FILTER").ok().as_deref())
 }
 
 pub fn sheet_from_env() -> Option<SheetTarget> {
-    parse_sheet(std::env::var("EMBER_CR_TOOLS_SHEET").ok().as_deref())
+    parse_sheet(crate::app::ui::review::var("EMBER_CR_TOOLS_SHEET").ok().as_deref())
 }
 
 /// `EMBER_CR_TOOLS_READONLY=1` shows the view another member sees.
 pub fn read_only_from_env() -> bool {
-    std::env::var("EMBER_CR_TOOLS_READONLY").as_deref() == Ok("1")
+    crate::app::ui::review::var("EMBER_CR_TOOLS_READONLY").as_deref() == Ok("1")
 }
 
 /// `EMBER_CR_SESSION_TOOLS=1` opens the conversation's 도구 접근 sheet (mockup
 /// `conversation.html#s1/tools`).
 pub fn session_sheet_from_env() -> bool {
-    std::env::var("EMBER_CR_SESSION_TOOLS").as_deref() == Ok("1")
+    crate::app::ui::review::var("EMBER_CR_SESSION_TOOLS").as_deref() == Ok("1")
 }
 
 #[cfg(test)]

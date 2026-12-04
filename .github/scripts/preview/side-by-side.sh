@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Captures every client screen next to its mockup render and writes one joined image per
-# screen, size and theme (FR-L37, #222). macOS only for now: the capture uses screencapture,
-# CoreGraphics window ids and sips. On any other OS it stops with an error.
+# screen, size and theme (FR-L37, #222). The app runs with no server and a fresh data folder,
+# so a screen shows what the client shows then: its not connected and empty states, or the
+# sample of a screen's own EMBER_CR_* review hook. Captures with the fixture data come from the
+# `#[Preview]` entries once `compose-rust-preview export` calls them (compose-rust#1183).
+# macOS only for now: the capture uses screencapture, CoreGraphics window ids and sips. On any other OS it stops with an error.
 #
 # usage: [MOCKUP_DIR=<mockup folder>] .github/scripts/preview/side-by-side.sh [options]
 #   --only <screen>[,<screen>]   only these rows of screens.tsv (may be repeated)
@@ -46,7 +49,7 @@ ALL_SIZES="1440x900 1024x800 768x900 390x844"
 ALL_THEMES="light dark"
 
 die() { echo "error: $*" >&2; exit 2; }
-usage() { sed -n '2,35p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,38p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 only="" sizes="" themes="" list=0
 while [[ $# -gt 0 ]]; do
@@ -217,7 +220,7 @@ capture() {
     [[ "$envs" == "-" ]] && envs=""
     # $envs is split on purpose: it holds NAME=value words from the table.
     # shellcheck disable=SC2086
-    env EMBER_DEMO_DATA=1 EMBER_DATA_DIR="$data" EMBER_CR_SHELL="$theme" EMBER_CR_SIZE="$size" \
+    env EMBER_DATA_DIR="$data" EMBER_CR_SHELL="$theme" EMBER_CR_SIZE="$size" \
         EMBER_CR_ROUTE="$route" $envs "$APP_BIN" > "$log" 2>&1 < /dev/null &
     APP_PID=$!
     tries=$(( WINDOW_TIMEOUT * 5 ))

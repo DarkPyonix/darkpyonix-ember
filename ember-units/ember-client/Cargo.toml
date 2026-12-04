@@ -160,3 +160,8 @@ axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }
 # Compile-fail cases (`tests/compile_fail.rs`): calls the UI API must refuse to build.
 trybuild = "1"
+
+# `compose_rust_preview` is the cfg compose-rust-preview builds with; the test and preview
+# fixtures (`app::demo`) exist only under it or in tests.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(compose_rust_preview)'] }

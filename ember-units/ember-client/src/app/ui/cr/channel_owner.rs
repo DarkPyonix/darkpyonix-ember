@@ -146,7 +146,7 @@ fn review_sample() -> Option<ReviewSample> {
 
 #[cfg(debug_assertions)]
 fn review_sample() -> Option<ReviewSample> {
-    let get = |k: &str| std::env::var(k).ok();
+    let get = |k: &str| crate::app::ui::review::var(k).ok();
     review_sample_from(
         get("EMBER_CR_ROUTE").as_deref(),
         get("EMBER_CR_OWNER_SHEET").as_deref(),

@@ -62,30 +62,21 @@ fn muted() -> Option<Paint> {
 
 pub fn SearchScreen() {
     let ui = shared_ui().clone();
-    let query = remember(|| mutable_state_of(std::env::var("EMBER_CR_QUERY").unwrap_or_default()));
+    let query = remember(|| mutable_state_of(crate::app::ui::review::var("EMBER_CR_QUERY").unwrap_or_default()));
     // The hits for `hits_for`; stale answers (an older query) are dropped.
     let hits = remember(|| mutable_state_of(Vec::<SearchHit>::new()));
     let hits_for = remember(|| mutable_state_of(String::new()));
     let error = remember(|| mutable_state_of(None::<String>));
     let generation = remember(|| Arc::new(AtomicU64::new(0)));
-    // The demo says once that search is unavailable, not on every keystroke (#202).
-    let told = remember(|| mutable_state_of(false));
 
     let on_change = {
-        let (query, hits, hits_for, error, told, generation) =
-            (query, hits, hits_for, error, told, generation.clone());
+        let (query, hits, hits_for, error, generation) =
+            (query, hits, hits_for, error, generation.clone());
         move |v: String| {
             query.set(v.clone());
             let my_gen = generation.fetch_add(1, Ordering::SeqCst) + 1;
             let current = generation.clone();
             let q = v.trim().to_string();
-            if !q.is_empty() && services().demo.is_some() {
-                if !told.get_untracked() {
-                    told.set(true);
-                    services().demo_blocked();
-                }
-                return;
-            }
             if q.is_empty() {
                 hits.set(Vec::new());
                 hits_for.set(String::new());

@@ -98,7 +98,7 @@ impl AddUi {
 
     /// The debug review hook (`EMBER_CR_PROJECT_SHEET=add-computer|enrol-name|enrol-waiting|enrol-confirm|enrol-confirm-peer|enrol-joined`).
     pub fn for_review() -> AddUi {
-        let sheet = std::env::var("EMBER_CR_PROJECT_SHEET").ok();
+        let sheet = crate::app::ui::review::var("EMBER_CR_PROJECT_SHEET").ok();
         let debug = cfg!(debug_assertions);
         let mode = review_mode(sheet.as_deref(), debug);
         let stage = flow::review_stage(sheet.as_deref(), debug);
@@ -145,7 +145,7 @@ impl AddUi {
     }
 
     fn sample(&self) -> bool {
-        self.review || services().demo.is_some()
+        self.review
     }
 
     fn reset_flow(&self) {
@@ -232,17 +232,13 @@ fn cancel_on_server(id: String) {
     });
 }
 
-/// Reads the devices; the demo serves samples and calls nothing.
+/// Reads the devices from the server.
 fn load_devices(state: MutableState<DevicesState>) {
-    if services().demo.is_some() {
-        state.set(DevicesState::Ready(demo_devices()));
-        return;
-    }
     state.set(DevicesState::Loading);
     run_shared(async move { services().client.api().hub_devices().await }, move |r| state.set(devices_state(r)));
 }
 
-/// Mints the code for `name`; the demo shows a sample and calls nothing.
+/// Mints the code for `name`; a review sample shows a sample and calls nothing.
 fn mint(ui: AddUi, name: String) {
     if ui.sample() {
         ui.show_demo(Stage::Waiting);

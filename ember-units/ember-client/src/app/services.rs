@@ -29,9 +29,6 @@ pub struct Services {
     pub config: AppConfig,
     pub rt: Runtime,
     pub client: Client,
-    /// Demo only (#199): `Some` when the app serves itself (no server). The one place the
-    /// app decides between the demo source and the server.
-    pub demo: Option<crate::app::demo::DemoSource>,
     pub outbox: Arc<Mutex<Outbox>>,
     /// Prefs as read from disk at start-up; the UI owns them from then on.
     pub initial_prefs: crate::app::prefs::Prefs,
@@ -76,18 +73,10 @@ impl Services {
 
     /// Open a conversation in the client (load transcript, mark seen, renew lease).
     pub fn open_session(&self, id: &str) {
-        if let Some(d) = &self.demo {
-            d.open(&self.client, id);
-            return;
-        }
         self.enter(|| self.client.open_session(id));
     }
 
     pub fn close_session(&self, id: &str) {
-        if self.demo.is_some() {
-            self.client.apply(crate::core::Input::Closed(id.to_string()));
-            return;
-        }
         self.enter(|| self.client.close_session(id));
     }
 
@@ -106,10 +95,6 @@ impl Services {
             let sid = id.to_string();
             self.spawn(async move {
                 let s = services();
-                if let Some(d) = &s.demo {
-                    d.send_message(&s.client, &sid, &text);
-                    return;
-                }
                 if let Err(e) = s.client.send_message(&sid, &text).await {
                     tracing::warn!(session = %sid, "send failed: {e}");
                     s.outbox.lock().unwrap().failed(&sid, text, e.to_string());
@@ -121,36 +106,26 @@ impl Services {
 }
 
 impl Services {
-    /// The admitted devices with their scope (FR-N8, #817): the server, or the demo list.
+    /// The admitted devices with their scope (FR-N8, #817), from the server.
     pub async fn devices(&self) -> Result<Vec<crate::core::api::DeviceRecord>, crate::core::api::ApiError> {
-        if self.demo.is_some() {
-            return Ok(crate::app::ui::device_scope::demo_devices());
-        }
         self.client.api().devices().await
     }
 
-    /// Sets a device's scope (FR-N8, #817): on the server, or in the demo list.
+    /// Sets a device's scope (FR-N8, #817) on the server.
     pub async fn set_device_scope(
         &self,
         peer_id: &str,
         scope: crate::core::api::DeviceScope,
     ) -> Result<crate::core::api::DeviceRecord, crate::core::api::ApiError> {
-        if self.demo.is_some() {
-            return crate::app::ui::device_scope::demo_set_scope(peer_id, scope)
-                .ok_or_else(|| crate::core::api::ApiError::Decode(format!("unknown device {peer_id}")));
-        }
         self.client.api().set_device_scope(peer_id, scope).await
     }
 
-    /// What the server says this app is (`Api::whoami`, FR-N8a), asked once and cached. The
-    /// demo is the local door. `None` when the call failed: no self row then.
+    /// What the server says this app is (`Api::whoami`, FR-N8a), asked once and cached. `None`
+    /// when the call failed: no self row then.
     pub async fn whoami(&self) -> Option<crate::core::api::Whoami> {
         static CACHE: tokio::sync::OnceCell<Option<crate::core::api::Whoami>> = tokio::sync::OnceCell::const_new();
         CACHE
             .get_or_init(|| async {
-                if self.demo.is_some() {
-                    return Some(crate::app::ui::device_scope::demo_whoami());
-                }
                 match self.client.api().whoami().await {
                     Ok(w) => Some(w),
                     Err(e) => {
@@ -165,55 +140,39 @@ impl Services {
 }
 
 impl Services {
-    /// Answer an approval: on the server, or in the demo state (#199).
+    /// Answer an approval on the server.
     pub async fn answer(
         &self,
         sid: &str,
         approval_id: &str,
         decision: crate::core::wire::ApprovalDecision,
     ) -> Result<(), String> {
-        if let Some(d) = &self.demo {
-            d.answer(&self.client, sid, approval_id, decision);
-            return Ok(());
-        }
         self.client.answer(sid, approval_id, decision).await.map_err(|e| e.to_string())
     }
 
-    /// Answer or skip an agent's question (FR-T11): on the server, or in the demo state, which
-    /// calls nothing. The error is the kind of failure only; the server's text never reaches
-    /// the UI.
+    /// Answer or skip an agent's question (FR-T11) on the server. The error is the kind of
+    /// failure only; the server's text never reaches the UI.
     pub async fn answer_question(
         &self,
         sid: &str,
         question_id: &str,
         reply: &crate::core::api::QuestionReply,
     ) -> Result<(), crate::core::api::QuestionCallError> {
-        if let Some(d) = &self.demo {
-            d.answer_question(&self.client, sid, question_id, reply);
-            return Ok(());
-        }
         self.client
             .answer_question(sid, question_id, reply)
             .await
             .map_err(|e| crate::core::api::QuestionCallError::from_error(&e))
     }
 
-    /// Create a session: on the server, or in the demo state (#199).
+    /// Create a session on the server.
     pub async fn create_session(&self, body: &crate::core::wire::NewSession) -> Result<crate::core::wire::SessionRecord, String> {
-        if let Some(d) = &self.demo {
-            return Ok(d.create_session(&self.client, body));
-        }
         let rec = self.client.api().create_session(body).await.map_err(|e| e.to_string())?;
         self.client.apply(crate::core::Input::SessionLoaded(rec.clone()));
         Ok(rec)
     }
 
-    /// 에이전트 만들기 on a 지식 conversation (FR-S19 (3)). The demo has no server to keep the
-    /// agents, so it says so.
+    /// 에이전트 만들기 on a 지식 conversation (FR-S19 (3)).
     pub async fn make_agent(&self, session: &str, name: &str, instructions: &str) -> Result<crate::core::api::KnowledgeAgent, String> {
-        if self.demo.is_some() {
-            return Err("데모에서는 에이전트를 만들 수 없습니다".to_string());
-        }
         self.client.api().make_agent(session, name, instructions).await.map_err(|e| e.to_string())
     }
 
@@ -227,64 +186,23 @@ impl Services {
         self.client.api().conversation_agents(session).await.map_err(|e| e.to_string())
     }
 
-    /// Rename, pin or archive: on the server, or in the demo state (#199).
+    /// Rename, pin or archive on the server.
     pub async fn patch_session(&self, id: &str, patch: &crate::core::wire::SessionPatch) -> Result<(), String> {
-        if let Some(d) = &self.demo {
-            d.patch_session(&self.client, id, patch);
-            return Ok(());
-        }
         self.client.patch_session(id, patch).await.map(|_| ()).map_err(|e| e.to_string())
     }
 
-    /// Update a project's settings: on the server, or in the demo state (FR-L26, FR-L22, #489).
+    /// Update a project's settings on the server (FR-L26, FR-L22, #489).
     pub async fn patch_project(
         &self,
         name: &str,
         patch: &crate::core::wire::ProjectPatch,
     ) -> Result<crate::core::wire::Project, crate::core::api::ProjectPatchError> {
-        if let Some(d) = &self.demo {
-            return d.patch_project(&self.client, name, patch);
-        }
         self.client.patch_project(name, patch).await
     }
 
-    /// Switch approve-everything: on the server, or in the demo state (#199).
+    /// Switch approve-everything on the server.
     pub async fn set_approve_all(&self, id: &str, enabled: bool) -> Result<(), String> {
-        if self.demo.is_some() {
-            self.client.apply(crate::core::Input::ApproveAllLoaded { session_id: id.to_string(), enabled });
-            return Ok(());
-        }
         self.client.set_approve_all(id, enabled).await.map_err(|e| e.to_string())
-    }
-
-    /// In the demo, say the action is not available and return true; the caller then returns
-    /// without calling the server (#202).
-    pub fn demo_blocked(&self) -> bool {
-        match crate::app::demo::unavailable(self.demo.is_some()) {
-            Some(m) => {
-                show_message(m);
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Reset the demo state, outbox, and session pane prefs to the initial seed. Returns `true`
-    /// when demo mode is active.
-    pub fn reset_demo(&self) -> bool {
-        let Some(d) = &self.demo else {
-            return false;
-        };
-        d.reset(&self.client, crate::app::demo::now_ms());
-        crate::app::ui::cr::routines::clear_local_store();
-        self.ui.routine_form_dirty.set(false);
-        self.ui.routine_pending_leave.set(None);
-        *self.outbox.lock().unwrap() = Outbox::default();
-        self.ui.update_prefs(|p| {
-            p.panes.clear();
-        });
-        self.ui.live.bump_all();
-        true
     }
 
     /// Tell the UI the outbox changed (queued-message indicator).
@@ -323,15 +241,25 @@ pub(crate) fn prefs_write_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Services for unit tests that compose screens: demo data, no server contacted, data under
-/// `.scratch/`. Installed once per test process; tests that change shared UI state take
+/// Services for unit tests that compose screens: the client's state seeded from the test
+/// fixtures, a server address nothing listens on, data under `.scratch/`. Installed once per test process; tests that change shared UI state take
 /// [`test_guard`] first so they do not see each other's.
 #[cfg(test)]
 pub fn test_services() -> &'static Services {
+    fixture_services(test_data_dir())
+}
+
+/// Services with the client's state seeded from the test and preview fixtures (`app::demo`)
+/// and a server address nothing listens on, with `data` as the data directory, for what
+/// composes screens without the app's launch: the screen previews (FR-L37) and the unit tests.
+/// Installed once per process; a later call returns the installed services whatever `data` it
+/// names. Built only for tests and the preview build (`--cfg compose_rust_preview`), so the
+/// shipping app cannot reach it.
+#[cfg(any(test, compose_rust_preview))]
+pub fn fixture_services(data: std::path::PathBuf) -> &'static Services {
     use std::sync::Once;
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/test-data");
         let config = crate::app::config::AppConfig::from_values(
             Some("http://127.0.0.1:9".to_string()),
             Some(data.clone()),
@@ -343,23 +271,44 @@ pub fn test_services() -> &'static Services {
             .build()
             .expect("tokio runtime");
         let client = rt.block_on(crate::core::Client::new(config.client_config())).expect("client");
-        let now = crate::app::demo::now_ms();
-        let source = crate::app::demo::DemoSource::new(now, data);
-        for input in source.inputs(now) {
-            client.apply(input);
-        }
+        let now = crate::app::clock::now_ms();
+        crate::app::demo::DemoSource::new(now, data).reset(&client, now);
         let initial_prefs = crate::app::prefs::Prefs::default();
         install(Services {
             config,
             rt,
             client,
-            demo: Some(source),
             outbox: Arc::new(Mutex::new(crate::app::model::Outbox::default())),
             ui: crate::app::ui::coexist::SharedUi::new(initial_prefs.clone()),
             initial_prefs,
         });
     });
     services()
+}
+
+/// The data folder of [`test_services`], inside this repository.
+#[cfg(test)]
+fn test_data_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/test-data")
+}
+
+#[cfg(any(test, compose_rust_preview))]
+impl Services {
+    /// Puts the client's state, the outbox and the session pane prefs back to the fixture seed,
+    /// for tests that changed them and for each screen a preview opens.
+    pub fn reset_fixtures(&self) {
+        let now = crate::app::clock::now_ms();
+        let data = self.config.data_dir.clone().expect("fixture services have a data directory");
+        crate::app::demo::DemoSource::new(now, data).reset(&self.client, now);
+        crate::app::ui::cr::routines::clear_local_store();
+        self.ui.routine_form_dirty.set(false);
+        self.ui.routine_pending_leave.set(None);
+        *self.outbox.lock().unwrap() = Outbox::default();
+        self.ui.update_prefs(|p| {
+            p.panes.clear();
+        });
+        self.ui.live.bump_all();
+    }
 }
 
 /// Serialises tests that touch the shared UI state and resets what they change.

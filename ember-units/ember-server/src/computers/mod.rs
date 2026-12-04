@@ -1078,23 +1078,30 @@ impl Computers {
 
     /// Mount (or release) the session's project directory for its next agent start: a Claude
     /// Code or ACP session on a node gets its cwd mounted here; on this server it needs none.
-    pub async fn prepare_start(&self, rec: &SessionRecord) -> anyhow::Result<()> {
-        let Some(mounts) = self.mounts() else { return Ok(()) };
+    ///
+    /// Returns the directory the agent runs in when it is not the record's cwd: where the mounter
+    /// placed the project (ProjFS on a Windows server, FR-X8), `None` for a mount at the node's
+    /// path or none at all.
+    pub async fn prepare_start(&self, rec: &SessionRecord) -> anyhow::Result<Option<std::path::PathBuf>> {
+        let Some(mounts) = self.mounts() else { return Ok(None) };
         // Claude Code's own file tools need the project here. An ACP agent's file and shell tools
         // go through the ACP client methods (served on the computer), but its other built-in
         // tools (search, LSP, …) read the cwd directly, so it gets the same mount.
         if !matches!(rec.agent, AgentKind::ClaudeCode | AgentKind::Acp(_)) {
-            return Ok(());
+            return Ok(None);
         }
         let computer = match self.registry.session_computer(&rec.id)? {
             Some(sc) => self.resolve(&sc.computer_id)?,
             None => None,
         };
         match computer {
-            Some(c) => Ok(mounts.acquire(&rec.id, &c, std::path::Path::new(&rec.cwd)).await.map(drop)?),
+            Some(c) => {
+                let at = mounts.acquire(&rec.id, &c, std::path::Path::new(&rec.cwd)).await?;
+                Ok(Some(at).filter(|at| at != std::path::Path::new(&rec.cwd)))
+            }
             None => {
                 mounts.release(&rec.id).await;
-                Ok(())
+                Ok(None)
             }
         }
     }
@@ -2423,6 +2430,38 @@ mod tests {
             archived: false,
             chat_mode: crate::store::ChatMode::Agent,
         }
+    }
+
+    /// FR-X8, D63: where the mounter places the project (ProjFS on a Windows server), the start
+    /// is told that directory, for Claude Code and ACP sessions alike.
+    #[tokio::test]
+    async fn prepare_start_returns_the_directory_the_mounter_placed() {
+        let f = mount::tests::fx_with(false, true);
+        let proj = f.base.join("proj");
+        let net = ember_network::transport::mem::MemNetwork::new();
+        let st = crate::transport::ServerTransport::new(net.transport());
+        let c = Computers::with_transport(
+            Registry::open_in_memory().unwrap(),
+            default_connector(),
+            Some("/x/ember-exec".into()),
+            Some(st.dialer.clone()),
+        );
+        let sockets = ember_platform::test_support::ScratchSocketDir::new();
+        c.set_runtime_dir(sockets.path().to_path_buf());
+        c.enable_mounts(f.mounts.clone(), Some(sockets.path())).unwrap();
+        let node = PeerAddr::new(ember_network::transport::SecretKey::generate().peer_id());
+        let pi = c.register("pi", &node).unwrap();
+        for s in ["claude", "acp"] {
+            c.registry().set_session_computer(s, &pi.id, Some(&sample_env()), None).unwrap();
+        }
+        let placed = f.base.join("mounts").join("proj");
+        let claude = c.prepare_start(&record("claude", AgentKind::ClaudeCode, &proj)).await.unwrap();
+        assert_eq!(claude, Some(placed.clone()));
+        // A second session on the same project shares the mount and gets the same directory.
+        let acp_kind = AgentKind::Acp(crate::agents::AcpName::register("acp-x8-placed").unwrap());
+        let acp = c.prepare_start(&record("acp", acp_kind, &proj)).await.unwrap();
+        assert_eq!(acp, Some(placed));
+        c.shutdown().await;
     }
 
     #[tokio::test]

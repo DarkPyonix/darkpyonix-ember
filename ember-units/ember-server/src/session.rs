@@ -1226,6 +1226,21 @@ impl Sessions {
         Ok(())
     }
 
+    /// Hand `text` to the turn `id` is running now (FR-T3 mid-turn delivery, #997), through
+    /// [`AgentRun::steer`](crate::agents::AgentRun::steer). `Ok(None)` when the session has no
+    /// running agent or its harness takes no input mid-turn. Nothing is recorded here: the caller
+    /// records the message once the receiver resolves to `true`.
+    pub async fn steer(
+        &self,
+        id: &str,
+        text: &str,
+    ) -> Result<Option<tokio::sync::oneshot::Receiver<bool>>, SessionError> {
+        let live = self.live.lock().await.get(id).cloned();
+        let Some(live) = live else { return Ok(None) };
+        let rx = live.run.lock().await.steer(text).await?;
+        Ok(rx)
+    }
+
     /// A message the user typed: [`Sessions::send`], then the user-message hooks (mentions,
     /// FR-T6). The HTTP API's `POST /sessions/{id}/messages` comes here.
     pub async fn send_from_user(self: &Arc<Self>, id: &str, text: &str) -> Result<(), SessionError> {

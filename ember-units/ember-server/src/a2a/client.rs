@@ -550,7 +550,7 @@ fn run_inner(args: &[String]) -> Result<String, CliError> {
             Ok(match v.get("status").and_then(Value::as_str) {
                 Some("delivered") => format!("Sent message {id} to {to}: delivered."),
                 _ => format!(
-                    "Sent message {id} to {to}: queued; it is delivered when that session's \
+                    "Sent message {id} to {to}: queued; it reaches that session at its next tool step or when its \
                      current turn ends."
                 ),
             })

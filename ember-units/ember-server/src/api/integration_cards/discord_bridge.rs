@@ -554,7 +554,7 @@ impl DiscordBridge {
     async fn catch_up(&self, id: &str, bot: Option<&str>) -> anyhow::Result<()> {
         let Some(Some(credentials)) = self.credentials(id)? else { return Ok(()) };
         for start in self.bridges(id)? {
-            if !credentials.channels.iter().any(|c| *c == start.discord_channel_id) {
+            if !credentials.channels.contains(&start.discord_channel_id) {
                 continue;
             }
             for _ in 0..MAX_PAGES {
@@ -612,6 +612,7 @@ impl DiscordBridge {
             .map(|row| row.is_some())
     }
 
+    #[expect(clippy::result_large_err, reason = "return the Axum error response directly without boxing it")]
     fn listing(&self, id: &str) -> Result<Response, Response> {
         let bridges = self.bridges(id).map_err(storage)?;
         let outcomes = self.outcomes(id).map_err(storage)?;

@@ -1045,11 +1045,15 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
             shell
         }
         Some("conversation") => {
-            let sid = std::env::var("EMBER_CR_SESSION")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .unwrap_or_else(|| "demo-s1".to_string());
-            ui.open_conversation(&sid);
+            // `EMBER_CR_SESSION` names the session; without it the most recent one the client
+            // knows opens, and with none the shell opens as it is.
+            let asked = std::env::var("EMBER_CR_SESSION").ok().filter(|v| !v.trim().is_empty());
+            let sid = asked.or_else(|| {
+                crate::app::services::try_services().and_then(|s| s.client.read(most_recent_session))
+            });
+            if let Some(sid) = sid {
+                ui.open_conversation(&sid);
+            }
             shell
         }
         _ => shell,
@@ -1118,6 +1122,18 @@ pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Eleme
     for editor in editors {
         compose_rust::runtime::key(editor.key, || EditorWindow(editor.clone(), editor_app));
     }
+}
+
+/// The most recently active agent session the client knows, not archived: what the
+/// conversation route opens when no session is named.
+fn most_recent_session(st: &crate::core::state::State) -> Option<String> {
+    st.projects()
+        .iter()
+        .flat_map(|p| p.sessions.iter())
+        .filter_map(|id| st.session(id))
+        .filter(|v| !v.record.archived)
+        .max_by(|a, b| a.record.updated_at.cmp(&b.record.updated_at).then_with(|| b.record.id.cmp(&a.record.id)))
+        .map(|v| v.record.id.clone())
 }
 
 /// The opening size of an editor window: `EMBER_CR_SIZE=1100x400` opens a check window of that
@@ -1217,6 +1233,37 @@ pub fn SingleWindowRoot(main_screen: fn(), editor_app: fn() -> dioxus_compose::E
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fr_l37_conversation_route_opens_the_most_recent_real_session() {
+        use crate::core::state::{Input, State};
+        use crate::core::wire::{ChatMode, SessionRecord, SessionStatus};
+        let rec = |id: &str, project: &str, updated_at: i64, archived: bool| SessionRecord {
+            id: id.into(),
+            project: project.into(),
+            agent: "claude-code".into(),
+            cwd: "/w".into(),
+            model: None,
+            native_id: None,
+            status: SessionStatus::Idle,
+            title: id.into(),
+            created_at: 0,
+            updated_at,
+            last_seq: 0,
+            account_id: None,
+            account_reason: None,
+            pinned: false,
+            archived,
+            chat_mode: ChatMode::Agent,
+        };
+        let mut st = State::new();
+        // No session known: the route opens the shell as it is, never a made-up id.
+        assert_eq!(super::most_recent_session(&st), None);
+        st.apply(Input::SessionsLoaded(vec![rec("a", "p1", 10, false), rec("b", "p2", 30, false), rec("c", "p1", 20, false), rec("z", "p2", 99, true)]));
+        assert_eq!(super::most_recent_session(&st).as_deref(), Some("b"));
+        let production = include_str!("shell.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains("\"demo-s1\""));
+    }
+
     /// FR-L10.6: collapsing changes only the width. Every icon (nav rows, tool rows, the
     /// avatar, the brand mark) starts at the same x collapsed and expanded, and the two share
     /// the one row layout: the rows have no rail-only branch for the icon.

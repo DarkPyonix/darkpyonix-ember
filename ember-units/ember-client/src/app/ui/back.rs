@@ -130,6 +130,26 @@ mod tests {
         assert!(!event.consumed(), "홈 with nothing open is left to the platform");
     }
 
+    /// iOS: the edge swipe is the same request in the same order, and on 홈 with
+    /// nothing open it is not consumed, so nothing happens (an iOS app does not quit itself).
+    #[test]
+    fn fr_l36_1_back_order_matches_android() {
+        let ui = SharedUi::new(Prefs::default());
+        ui.open_conversation("s1");
+        ui.open_new_session(None);
+        let mut steps = Vec::new();
+        for source in [BackSource::EdgeSwipe, BackSource::EdgeSwipe, BackSource::EdgeSwipe] {
+            let event = BackRequested::new(source);
+            on_back_requested(&ui, &event);
+            steps.push(event.consumed());
+        }
+        assert_eq!(steps, [true, true, false], "sheet, then the conversation, then 홈 is left alone");
+        assert_eq!(ui.new_session.get_untracked(), None);
+        assert_eq!(ui.menu.get_untracked(), NavMenu::Home);
+        let ios = include_str!("../ios.rs");
+        assert!(!ios.contains("on_back_requested"), "the iOS entry keeps no back of its own");
+    }
+
     #[test]
     fn fr_l36_the_shell_root_hears_back_and_the_activity_keeps_no_back_of_its_own() {
         let shell = include_str!("cr/shell.rs");

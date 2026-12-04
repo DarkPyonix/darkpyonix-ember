@@ -1022,8 +1022,9 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
     let scheme = pref.color_scheme();
     let (w, h) = requested_size();
     // Until the renderer reports the window's size, a desktop window lays out at this size, not
-    // at the phone layout (FR-L10.3). Android's window is the screen, so it records nothing.
-    if ember_platform::os::current() != ember_platform::os::Os::Android {
+    // at the phone layout (FR-L10.3). A phone's window is the screen (Android, iOS), so it records
+    // nothing.
+    if !ember_platform::os::current().is_mobile() {
         crate::app::ui::window_size::record_opened(f32::from(w), f32::from(h));
     }
     // `EMBER_CR_ROUTE` opens a screen directly, for review captures.

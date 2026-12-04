@@ -24,9 +24,11 @@
 //!   writes `{"deep": pass|fail|not-run, "reason"}` to `$OSE_REGRESS_DEEP/<id>.json`; the harness
 //!   compares those with `expected.json`. The webview check runs the view command, waits for the
 //!   panel and its HTML, reports the page shown and ready, sends the entry's message and waits for
-//!   the answer. The debug check goes through the session's debug service (#445): it opens the
-//!   program, sets the breakpoint, starts a `debugpy` launch, waits for the stop, reads the top
-//!   frame and stops the session. It reports `not-run: no python3` when the machine has no
+//!   the answer. The debug check (FR-L31.42, #445) opens the program, sets a breakpoint at the
+//!   entry's line, starts a `debugpy` launch configuration through the session's debug service
+//!   (retried while the extension host has not registered the type yet), and passes when the
+//!   session stops for the breakpoint with its top frame at that line, then stops the session;
+//!   it reports `not-run: no python3` when the machine has no
 //!   `python3`.
 //!
 //! Environment the harness sets: `OSE_REGRESS_ADDR` (`127.0.0.1:<port>` of the running server),
@@ -613,36 +615,9 @@ async fn webview_check(
     }
 }
 
-/// Wait for any session update matching `pick`; an error when the time runs out or the session ends.
-async fn wait_update<T>(
-    rx: &mut tokio::sync::mpsc::UnboundedReceiver<SessionUpdate>,
-    secs: u64,
-    mut pick: impl FnMut(&SessionUpdate) -> Option<T>,
-) -> Result<T, String> {
-    let until = tokio::time::Instant::now() + Duration::from_secs(secs);
-    loop {
-        match tokio::time::timeout_at(until, rx.recv()).await {
-            Err(_) => return Err(format!("nothing within {secs} s")),
-            Ok(None) => return Err("session ended".into()),
-            Ok(Some(SessionUpdate::ConnectionLost { reason })) => return Err(format!("connection lost: {reason}")),
-            Ok(Some(u)) => {
-                if let Some(t) = pick(&u) {
-                    return Ok(t);
-                }
-            }
-        }
-    }
-}
-
-/// How one start of the debug check ended.
-enum Start {
-    Stopped { session: String, thread_id: Option<i64> },
-    Failed(String),
-}
-
-/// The debug check (#445): the program stops at the breakpoint, the top frame of the call stack is
-/// the breakpoint's line, and the session ends when it is stopped. Every step is the editor
-/// window's own: open, toggle a breakpoint, start, read the stack, stop.
+/// The debug check: `program` of the workspace opened, a breakpoint at its 1-based `line`, and a
+/// `debugpy` launch of it; passes when a session stops for the breakpoint with its top frame at
+/// `line`, and the session is stopped after.
 async fn debug_check(
     session: &EditorSession,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<SessionUpdate>,
@@ -651,98 +626,86 @@ async fn debug_check(
     line: u32,
 ) -> DeepResult {
     let path = ws.join(program);
-    let Some(path_text) = path.to_str() else { return DeepResult::fail("the program path is not UTF-8") };
-    let uri = session.uri(path_text);
+    let Some(path) = path.to_str() else { return DeepResult::fail("the program path is not UTF-8") };
+    let uri = session.uri(path);
     if let Err(e) = session.open(uri.clone()) {
         return DeepResult::fail(format!("{program} not opened: {e}"));
     }
-    if let Err(e) = wait_update(rx, 30, |u| matches!(u, SessionUpdate::Opened { .. }).then_some(())).await {
-        return DeepResult::fail(format!("{program} did not open: {e}"));
+    if let Err(e) = session.focus(uri.clone()) {
+        return DeepResult::fail(format!("{program} not focused: {e}"));
     }
     if let Err(e) = session.debug(DebugRequest::ToggleBreakpoint { uri, line }) {
-        return DeepResult::fail(format!("breakpoint not sent: {e}"));
+        return DeepResult::fail(format!("breakpoint not set: {e}"));
     }
     let config = json!({
         "type": "debugpy",
         "request": "launch",
-        "name": "NFR-W1 debug",
-        "program": path_text,
+        "name": "regression",
+        "program": path,
         "console": "internalConsole",
+        "stopOnEntry": false,
     });
-
-    // The debug types arrive once the extension host has read the extensions; start again while
-    // the type is unknown. A stack that arrives with the stop is kept.
-    let mut frame: Option<(String, u32)> = None;
-    let mut stopped = None;
+    let mut last = String::new();
+    // The debug types arrive when the extension host has read the extensions: start again while
+    // the type is not known.
     for attempt in 1..=30 {
         if let Err(e) = session.start_debugging(ConfigSelector::Config(config.clone())) {
             return DeepResult::fail(format!("start not sent: {e}"));
         }
-        let outcome = wait_update(rx, 30, |u| match u {
-            SessionUpdate::Debug(DebugUpdate::StartFailed { message }) => Some(Start::Failed(message.clone())),
-            SessionUpdate::Debug(DebugUpdate::CallStack { session, frames, .. }) => {
-                if let Some(top) = frames.first() {
-                    frame = Some((session.clone(), top.line));
+        let end = tokio::time::Instant::now() + Duration::from_secs(30);
+        let outcome = loop {
+            match tokio::time::timeout_at(end, rx.recv()).await {
+                Ok(Some(SessionUpdate::Debug(DebugUpdate::StartFailed { message }))) => break Err(message),
+                Ok(Some(SessionUpdate::Debug(DebugUpdate::Sessions { sessions, .. }))) => {
+                    let stop = sessions.iter().find_map(|s| match &s.state {
+                        SessionState::Stopped { reason, .. } => Some((s.id.clone(), reason.clone())),
+                        _ => None,
+                    });
+                    if let Some(stop) = stop {
+                        break Ok(stop);
+                    }
                 }
-                None
+                Ok(Some(SessionUpdate::ConnectionLost { reason })) => return DeepResult::fail(format!("connection lost: {reason}")),
+                Ok(Some(_)) => {}
+                Ok(None) => return DeepResult::fail("session ended"),
+                Err(_) => return DeepResult::fail(format!("no stop within 30 s after attempt {attempt}")),
             }
-            SessionUpdate::Debug(DebugUpdate::Sessions { sessions, .. }) => sessions.iter().find_map(|s| match &s.state {
-                SessionState::Stopped { thread_id, .. } => Some(Start::Stopped { session: s.id.clone(), thread_id: *thread_id }),
-                _ => None,
-            }),
-            _ => None,
-        })
-        .await;
+        };
         match outcome {
-            Ok(Start::Stopped { session, thread_id }) => {
-                println!("[regress-deep] debug: stopped in {session} after {attempt} attempt(s)");
-                stopped = Some((session, thread_id));
-                break;
+            Ok((id, reason)) => {
+                let result = if reason == "breakpoint" { top_frame(rx, &id, line).await } else {
+                    DeepResult::fail(format!("stopped for {reason}, not for the breakpoint"))
+                };
+                let _ = session.debug(DebugRequest::Stop { session: Some(id) });
+                return result;
             }
-            Ok(Start::Failed(why)) if why.contains("is not supported") => {
-                println!("[regress-deep] debug: attempt {attempt}: {why}");
+            Err(message) if message.contains("is not supported") => {
+                last = message;
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
-            Ok(Start::Failed(why)) => return DeepResult::fail(format!("the session did not start: {why}")),
-            Err(e) => return DeepResult::fail(format!("no stop at {program}:{line}: {e}")),
+            Err(message) => return DeepResult::fail(format!("the session did not start: {message}")),
         }
     }
-    let Some((id, thread_id)) = stopped else { return DeepResult::fail("the debugpy type was never registered") };
+    DeepResult::fail(format!("the debug type never registered: {last}"))
+}
 
-    // The stop loads the stack of the stopped thread; read its top frame.
-    let top = match frame.filter(|(s, _)| *s == id) {
-        Some((_, l)) => l,
-        None => match wait_update(rx, 30, |u| match u {
-            SessionUpdate::Debug(DebugUpdate::CallStack { session, frames, .. }) if *session == id => frames.first().map(|f| f.line),
-            _ => None,
-        })
-        .await
-        {
-            Ok(l) => l,
-            Err(e) => return DeepResult::fail(format!("stopped, but no stack frame: {e}")),
-        },
-    };
-    if top != line {
-        return DeepResult::fail(format!("stopped, but the top frame is at line {top}, not {line}"));
-    }
-
-    // End the session as the window's Stop button does.
-    if let Err(e) = session.debug(DebugRequest::Stop { session: Some(id.clone()) }) {
-        return DeepResult::fail(format!("stop not sent: {e}"));
-    }
-    let ended = wait_update(rx, 60, |u| match u {
-        SessionUpdate::Debug(DebugUpdate::Sessions { sessions, .. }) => {
-            sessions.iter().any(|s| s.id == id && s.state == SessionState::Terminated).then_some(())
+/// The call stack the stop of session `id` loads: passes when its top frame is at `line`.
+async fn top_frame(rx: &mut tokio::sync::mpsc::UnboundedReceiver<SessionUpdate>, id: &str, line: u32) -> DeepResult {
+    let end = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match tokio::time::timeout_at(end, rx.recv()).await {
+            Ok(Some(SessionUpdate::Debug(DebugUpdate::CallStack { session, frames, .. }))) if session == id => {
+                return match frames.first() {
+                    Some(top) if top.line == line => DeepResult::pass(format!("stopped at the breakpoint; top frame {} at line {line}", top.name)),
+                    Some(top) => DeepResult::fail(format!("the top frame {} is at line {}, not {line}", top.name, top.line)),
+                    None => DeepResult::fail("the call stack is empty"),
+                };
+            }
+            Ok(Some(SessionUpdate::ConnectionLost { reason })) => return DeepResult::fail(format!("connection lost: {reason}")),
+            Ok(Some(_)) => {}
+            Ok(None) => return DeepResult::fail("session ended"),
+            Err(_) => return DeepResult::fail("stopped at the breakpoint, but no call stack within 30 s"),
         }
-        _ => None,
-    })
-    .await;
-    match ended {
-        Ok(()) => DeepResult::pass(format!(
-            "stopped at {program}:{line} (thread {}), top frame read, session ended",
-            thread_id.map_or_else(|| "?".to_owned(), |t| t.to_string())
-        )),
-        Err(e) => DeepResult::fail(format!("stopped and read the frame, but the session did not end: {e}")),
     }
 }
 

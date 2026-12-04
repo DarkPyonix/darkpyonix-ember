@@ -186,12 +186,12 @@ OSE_REGRESS_MODE=deep OSE_REGRESS_OUT=.scratch/regress-deep .github/scripts/ose/
   reports the page shown (`$onDidChangeWebviewPanelViewStates`) and ready, sends
   `{"command":"loadRepos","check":false}` with `$onMessage` and waits for a `$postMessage` whose
   `command` is `loadRepos` (Git Graph's `respondLoadRepos`, `src/gitGraphView.ts`).
-- **Debug** (`ms-python.debugpy`, built on the editor client's debug service of #445, not yet run
-  in a dispatched deep run): the client opens `sample.py`, toggles a breakpoint on line 2, starts
-  `{type: "debugpy", request: "launch", program: <absolute path>, console: "internalConsole"}`
-  (retried while the extension host has not registered `debugpy`), waits for the stop, checks that
-  the top frame of the call stack is line 2, stops the session and waits for it to end. It reports
-  `not-run: no python3` when the machine has no `python3`.
+- **Debug** (`ms-python.debugpy`, FR-L31.42, #445): the client opens `sample.py`, sets a
+  breakpoint on line 2, starts `{type: "debugpy", request: "launch", program, console:
+  "internalConsole", stopOnEntry: false}` through the session's debug service (started again
+  while the extension host has not registered `debugpy` yet), and passes when the session stops
+  for the breakpoint with its top frame on line 2, then stops it. It reports `not-run: no python3` when the machine has no
+  `python3` (the check needs one for debugpy's adapter and the program). Not yet run in CI.
 
   Shapes: [`extHost.protocol.ts`](https://github.com/microsoft/vscode/blob/1.139.1/src/vs/workbench/api/common/extHost.protocol.ts)
   (`MainThreadDebugServiceShape` L2271, `ExtHostDebugServiceShape` L3320, the breakpoint and

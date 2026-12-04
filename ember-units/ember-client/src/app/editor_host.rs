@@ -110,6 +110,8 @@ pub enum HostCommand {
     SetIndentation { path: String, action: crate::editor::IndentationAction },
     /// The answer to the workspace trust prompt (FR-L31.18); the window has saved it already.
     DecideTrust(bool),
+    /// The window's resolved colour scheme changed: `true` is dark (FR-L31.43).
+    ColorTheme(bool),
     /// Answer extension message `id` with the chosen button's handle, or `undefined` (FR-L31.16).
     AnswerMessage { id: u64, handle: Option<i64> },
     /// The output channel the window shows (FR-L31.16).
@@ -185,6 +187,9 @@ pub struct HostState {
     pub updates: Vec<SessionUpdate>,
     /// Workspace trust of the folder: the prompt and the restricted-mode banner (FR-L31.18).
     pub trust: crate::app::ui::workspace_trust::TrustState,
+    /// The window's resolved colour scheme, `true` dark, once the page has drawn (FR-L31.43); a
+    /// connection starts the extension host with it.
+    pub color_theme_dark: Option<bool>,
     /// The server is a Code-OSS commit this editor does not support (or one it cannot read), so the
     /// window does not connect and offers VS Code instead (SPEC FR-E10, #32). Never set for a
     /// network or auth error, which stay [`HostState::error`].
@@ -461,6 +466,10 @@ impl EditorHost {
                 config.app_language = "ko".into();
                 // The answer given since the window opened holds across a reconnect (FR-L31.18, FR-L31.6).
                 config.workspace_trusted = shared.lock().unwrap().trust.trusted;
+                // The scheme the page drew last holds across a reconnect (FR-L31.43).
+                if let Some(dark) = shared.lock().unwrap().color_theme_dark {
+                    config.color_theme_dark = dark;
+                }
                 config.disabled_extensions = disabled_extensions.clone();
                 // Settings (FR-L31.17): the user's files are on this machine, the workspace's and the
                 // server's own are read by the session while it connects.
@@ -759,6 +768,7 @@ impl EditorHost {
                                 shared.lock().unwrap().trust.answer(trusted);
                                 let _ = session.decide_workspace_trust(trusted);
                             }
+                            Some(HostCommand::ColorTheme(dark)) => { let _ = session.set_color_theme(dark); }
                             Some(HostCommand::SetEol { path, eol }) => { let _ = session.set_eol(session.document_uri(&path), eol); }
                             Some(HostCommand::SetEncoding { path, encoding, mode }) => { let _ = session.set_encoding(session.document_uri(&path), encoding, mode); }
                             Some(HostCommand::SetLanguage { path, language_id }) => { let _ = session.set_language(session.document_uri(&path), language_id); }
@@ -827,6 +837,22 @@ impl EditorHost {
     }
 
     pub fn send(&self, command: HostCommand) -> bool { self.tx.send(command).is_ok() }
+
+    /// The page drew the window in `dark` or light (FR-L31.43). A change is remembered for the
+    /// next connection and sent to the extension host; the same scheme again sends nothing.
+    pub fn set_color_theme(&self, dark: bool) {
+        let changed = crate::app::editor_host::note_color_theme(&mut self.state.lock().unwrap().color_theme_dark, dark);
+        if changed {
+            self.send(HostCommand::ColorTheme(dark));
+        }
+    }
+}
+
+/// Records the window's scheme; `true` when it differs from the one recorded (FR-L31.43). Pure.
+pub fn note_color_theme(recorded: &mut Option<bool>, dark: bool) -> bool {
+    let changed = *recorded != Some(dark);
+    *recorded = Some(dark);
+    changed
 }
 
 #[cfg(test)]

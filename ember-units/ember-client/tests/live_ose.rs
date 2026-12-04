@@ -659,7 +659,7 @@ async fn live_ose_end_to_end() {
     let defaults = exthost::contributed_configuration_defaults(&extensions);
     let configuration = exthost::configuration_init_data(&defaults, &[]);
     println!("[live-ose]   configuration defaults: {} keys from extension manifests", defaults.len());
-    for call in exthost::bootstrap_calls(Some(&workspace), true, &configuration) {
+    for call in exthost::bootstrap_calls(Some(&workspace), true, &configuration, true) {
         let name = format!("{}.{}", call.proxy, call.method);
         let pending = call.start(&peer).unwrap_or_else(|e| panic!("{name}: {e}"));
         within(&name, 30, pending.wait()).await.unwrap_or_else(|e| panic!("{name}: {e}"));

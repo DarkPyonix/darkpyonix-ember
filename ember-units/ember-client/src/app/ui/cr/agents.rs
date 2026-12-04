@@ -1235,6 +1235,9 @@ pub fn usage_hero_side_by_side(window_dp: f32) -> bool {
 const USAGE_FIGURES_W: f32 = 320.0;
 const USAGE_BARS_W: f32 = 440.0;
 
+/// The memory limit slider's thumb diameter: the mockup's range input draws a 16 px knob.
+const MEM_THUMB_DP: f32 = 16.0;
+
 fn HarnessCard(
     h: AgentHarness,
     store: &MutableState<AgentStore>,
@@ -1415,11 +1418,12 @@ fn HarnessCard(
                     move || {
                         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], {
                             // The Slider takes the mockup's colours and its name (compose-rust v0.0.7, #428).
+                            // The thumb is the mockup's 16 px range knob, not the design system's larger one (#517).
                             { use ::compose_rust::ui::Slider; Slider!(cur_gb, move |v| {
                                     let gb = v.round().clamp(1.0, 16.0) as u32;
                                     let mb = gb * 1024;
                                     edit(&store_mem, |s| s.settings_mut(h).mem_limit_mb = Some(mb));
-                                }, range = (1.0, 16.0), steps = 15, track_color = paint(p.line), active_track_color = paint(p.ink), thumb_color = paint(p.ink), accessible_name = "세션당 메모리 한도", modifier = Modifier::new().width(120.0)) };
+                                }, range = (1.0, 16.0), steps = 15, track_color = paint(p.line), active_track_color = paint(p.ink), thumb_color = paint(p.ink), thumb_size = MEM_THUMB_DP, accessible_name = "세션당 메모리 한도", modifier = Modifier::new().width(120.0)) };
                             Label(&format!("{} GB", cur_gb as u32), Fs::Sm, Weight::Medium, None, Some(1));
                         }) };
                     },
@@ -4356,5 +4360,15 @@ mod tests {
         let button = button.split("ButtonKind::Default").next().unwrap();
         assert!(button.contains("Some(IconRole::Refresh)"), "{button}");
         assert!(!production.contains("IconRole::History"), "the 에이전트 screen has no clock icon");
+    }
+
+    #[test]
+    fn fr_l20_memory_slider_thumb_is_the_mockup_size() {
+        // #517: the design system's thumb was oversized next to the mockup's 16 px knob.
+        assert_eq!(MEM_THUMB_DP, 16.0);
+        let production = include_str!("agents.rs").split("#[cfg(test)]").next().unwrap();
+        let slider = production.split("use ::compose_rust::ui::Slider; Slider!(cur_gb").nth(1).unwrap();
+        let slider = slider.split("accessible_name").next().unwrap();
+        assert!(slider.contains("thumb_size = MEM_THUMB_DP"), "{slider}");
     }
 }

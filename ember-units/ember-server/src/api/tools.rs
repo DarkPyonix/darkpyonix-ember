@@ -135,6 +135,15 @@ pub fn router_with_integrations(
     mcp: Arc<McpRegistry>,
     provisioning: Provisioning,
 ) -> Router {
+    router_with_shared_integrations(store, mcp, Arc::new(provisioning))
+}
+
+/// The same router over provider connections that a background task also uses (FR-S14g).
+pub fn router_with_shared_integrations(
+    store: Arc<Store>,
+    mcp: Arc<McpRegistry>,
+    integrations: Arc<Provisioning>,
+) -> Router {
     Router::new()
         .route("/api/tools", get(catalogue))
         .route("/api/tools/clis", post(register_cli))
@@ -144,7 +153,7 @@ pub fn router_with_integrations(
         .with_state(Tools {
             store,
             mcp,
-            integrations: Arc::new(provisioning),
+            integrations,
         })
 }
 
@@ -286,7 +295,11 @@ async fn integration_metrics(
     let entry = integration_cards::get(&tools.store.conn(), &id)
         .map_err(storage_error)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
-    Ok(Json(tools.integrations.metrics(entry).await))
+    let summary = tools
+        .integrations
+        .summary_card(&tools.store.conn(), &entry, chrono::Utc::now())
+        .map_err(storage_error)?;
+    Ok(Json(tools.integrations.metrics(entry).await.with_summary(summary)))
 }
 
 async fn update_access(

@@ -9,8 +9,8 @@
 //!
 //! Rivet is found only at that fixed place, never by searching `PATH`, so a stray program of the
 //! same name is never run, and there is no path setting (owner, Q-R19). Where it is not found a
-//! person's link opens in the system browser and an agent gets no browser, with the reason shown
-//! (owner, Q-R16 and Q-R18, `FR-R6` (3)). A loopback address of another computer is refused with
+//! person's link opens in the system browser (owner, Q-R16 and Q-R18, `FR-R6` (3)); the rule that an
+//! agent gets no browser there comes with agent browser use. A loopback address of another computer is refused with
 //! the reason shown, never opened on this device's own network, until Rivet takes a proxy (owner,
 //! Q-R20, `FR-R6` (4)).
 
@@ -98,15 +98,6 @@ pub fn open_with(
     }
 }
 
-/// Who asks for a page: a person in the client, or an agent (D6 agent browser use).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Opener {
-    Person,
-    Agent,
-}
-
-/// Shown when an agent asks for a browser on a device without Rivet (`FR-R6` (3), Q-R16).
-pub const AGENT_NEEDS_RIVET: &str = "이 기기에 Rivet이 없어 에이전트가 브라우저를 쓸 수 없습니다";
 /// Shown when a page is another computer's loopback address (`FR-R6` (4), Q-R20).
 pub const REMOTE_LOOPBACK: &str =
     "다른 컴퓨터의 루프백 주소는 Rivet이 그 컴퓨터를 거쳐 열 수 있을 때까지 열 수 없습니다";
@@ -114,8 +105,6 @@ pub const REMOTE_LOOPBACK: &str =
 /// Why a page was not opened; the text is shown to the user as it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
-    /// An agent asked on a device without Rivet.
-    AgentNeedsRivet,
     /// The address is a loopback address and the computer is not this device.
     RemoteLoopback,
 }
@@ -123,7 +112,6 @@ pub enum Refused {
 impl Refused {
     pub fn reason(self) -> &'static str {
         match self {
-            Refused::AgentNeedsRivet => AGENT_NEEDS_RIVET,
             Refused::RemoteLoopback => REMOTE_LOOPBACK,
         }
     }
@@ -146,15 +134,11 @@ pub fn has_loopback_host(url: &str) -> bool {
         || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-/// The rules before any program runs: another computer's loopback address is refused for
-/// everyone (no direct connection on this device's network), and an agent is refused where Rivet
-/// is missing. A person's ordinary link is never refused here.
-pub fn check(url: &str, opener: Opener, on_this_device: bool, rivet_found: bool) -> Result<(), Refused> {
+/// The rule before any program runs: another computer's loopback address is refused (no direct
+/// connection on this device's network). Any other link is never refused here.
+pub fn check(url: &str, on_this_device: bool) -> Result<(), Refused> {
     if !on_this_device && has_loopback_host(url) {
         return Err(Refused::RemoteLoopback);
-    }
-    if opener == Opener::Agent && !rivet_found {
-        return Err(Refused::AgentNeedsRivet);
     }
     Ok(())
 }
@@ -171,8 +155,8 @@ pub enum OpenError {
 /// the system browser. `on_this_device` says whether the page's computer is this device. The
 /// launcher's own error goes to the debug log, not the screen.
 pub fn open_page(url: &str, on_this_device: bool) -> Result<Opened, OpenError> {
+    check(url, on_this_device).map_err(OpenError::Refused)?;
     let found = launcher();
-    check(url, Opener::Person, on_this_device, found.is_some()).map_err(OpenError::Refused)?;
     open_with(
         url,
         found.as_deref(),
@@ -313,19 +297,10 @@ mod tests {
     }
 
     #[test]
-    fn fr_r6_an_agent_gets_no_browser_where_rivet_is_missing() {
-        let url = "https://example.com/";
-        assert_eq!(check(url, Opener::Agent, true, false), Err(Refused::AgentNeedsRivet));
-        assert_eq!(Refused::AgentNeedsRivet.reason(), AGENT_NEEDS_RIVET);
-        assert!(!AGENT_NEEDS_RIVET.is_empty());
-        assert_eq!(check(url, Opener::Agent, true, true), Ok(()));
-    }
-
-    #[test]
     fn fr_r6_a_person_keeps_the_system_browser_where_rivet_is_missing() {
-        assert_eq!(check("https://example.com/", Opener::Person, false, false), Ok(()));
-        assert_eq!(check("http://10.0.0.5:3000/", Opener::Person, false, false), Ok(()));
-        assert_eq!(check("http://127.0.0.1:3000/", Opener::Person, true, false), Ok(()));
+        assert_eq!(check("https://example.com/", false), Ok(()));
+        assert_eq!(check("http://10.0.0.5:3000/", false), Ok(()));
+        assert_eq!(check("http://127.0.0.1:3000/", true), Ok(()));
     }
 
     #[test]
@@ -337,9 +312,7 @@ mod tests {
             "http://app.localhost:8080",
             "http://[::1]:8080/",
         ] {
-            for (opener, rivet) in [(Opener::Person, true), (Opener::Person, false), (Opener::Agent, true)] {
-                assert_eq!(check(url, opener, false, rivet), Err(Refused::RemoteLoopback), "{url}");
-            }
+            assert_eq!(check(url, false), Err(Refused::RemoteLoopback), "{url}");
         }
         assert_eq!(Refused::RemoteLoopback.reason(), REMOTE_LOOPBACK);
         assert!(!has_loopback_host("http://192.168.0.2:3000/"));

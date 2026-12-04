@@ -1,7 +1,6 @@
 # What Ember asks of Rivet
 
-Status: written 2026-12-04 for #12, not filed in the Rivet repository. The leader carries these
-to Rivet (LogitAI/rivet-browser). Basis: owner answers of 2026-12-04 (`docs/INTENT.md`, D6 and
+Status: filed 2026-12-04 for #12 as LogitAI/rivet-browser#248 (a) and LogitAI/rivet-browser#249 (b). Basis: owner answers of 2026-12-04 (`docs/INTENT.md`, D6 and
 "Rivet answers"), SPEC `FR-R2` and `FR-R6`.
 
 Rivet is Ember's browser on the user's device (`FR-R6`). Two things Ember needs cannot be built
@@ -9,7 +8,7 @@ on Ember's side alone, because Rivet owns the browser's launch path and its prof
 Rivet (copying Chromium's User Data by hand, or passing `--proxy-server` to Chromium directly)
 would bypass that launch path, so Ember asks instead.
 
-## (a) Server-backed profile mode
+## (a) Server-backed profile mode (LogitAI/rivet-browser#248)
 
 **Why.** D6 stands (owner, 2026-12-04: "메인 서버에 두기 유지"): browser data, logins included,
 lives on Ember's main server, so the same logged-in browser follows the user from device to
@@ -46,7 +45,7 @@ main server stores only an opaque blob it cannot read.
 - The archive or store contents read on the server show no cookie or password in plain text.
 - The profile is never placed inside the browser's own User Data.
 
-## (b) `--proxy socks5://...`, failing closed
+## (b) `--proxy socks5://...`, failing closed (LogitAI/rivet-browser#249)
 
 **Why.** A page should see the network of the computer the user chose (D6, `FR-R1`). Ember runs a
 SOCKS5 listener on the device's loopback and carries each connection to that computer's node

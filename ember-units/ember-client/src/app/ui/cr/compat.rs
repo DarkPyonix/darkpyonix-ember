@@ -289,6 +289,21 @@ pub fn parse_markdown_blocks(text: &str) -> Vec<MdBlock> {
     blocks
 }
 
+/// The glyph drawn after a reply that is still arriving.
+pub const STREAM_CURSOR: char = '\u{2589}';
+
+/// `text` with the streaming cursor after it. After a fence line the cursor goes on a line of
+/// its own: glued to a closing fence it would make the fence a code line and keep a finished
+/// block open, and glued to an opening fence it would change the block's language.
+pub fn with_stream_cursor(text: &str) -> String {
+    let last = text.lines().last().unwrap_or("").trim_start();
+    if !text.ends_with('\n') && (last.starts_with("```") || last.starts_with("~~~")) {
+        format!("{text}\n{STREAM_CURSOR}")
+    } else {
+        format!("{text}{STREAM_CURSOR}")
+    }
+}
+
 /// Conversation text rendered as structured Markdown blocks (FR-L5).
 ///
 /// The text sits in a `SelectionContainer` so it can be selected and copied (compose-rust#5).
@@ -461,6 +476,21 @@ mod tests {
         let has = |t: &str| batch.iter().any(|m| matches!(m, Mutation::SetProp { value: PropertyValue::String(s), .. } if *s == t));
         assert!(has(super::super::a2ui_view::RECEIVING), "{batch:?}");
         assert!(!has("{\"version\":\"1.0\""), "an open block is not drawn as code");
+    }
+
+    #[test]
+    fn fr_l43_a2_the_streaming_cursor_does_not_reopen_a_closed_block() {
+        let closed = with_stream_cursor("보세요\n```a2ui\n{}\n```");
+        assert!(
+            parse_markdown_blocks(&closed).iter().any(|b| matches!(b, MdBlock::Code { closed: true, .. })),
+            "{closed:?}"
+        );
+        let opening = with_stream_cursor("```a2ui");
+        assert!(matches!(
+            parse_markdown_blocks(&opening).as_slice(),
+            [MdBlock::Code { lang: Some(lang), closed: false, .. }] if lang == "a2ui"
+        ));
+        assert_eq!(with_stream_cursor("hello"), format!("hello{STREAM_CURSOR}"));
     }
 
     #[test]

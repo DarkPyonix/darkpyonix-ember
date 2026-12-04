@@ -10,7 +10,7 @@
 #![allow(non_snake_case)]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use chrono::{NaiveDate, NaiveTime, Timelike};
@@ -26,7 +26,8 @@ use super::compat::{MdBlock, MessageText, parse_markdown_blocks};
 use super::components::{AppButton, ButtonKind, EmberField, FieldOptions, Txt};
 use super::theme::*;
 use crate::app::a2ui::{
-    Children, Component, ComponentKind, Surface, SurfaceStore, is_a2ui_lang, parse_block, pointer,
+    Children, Component, ComponentKind, Message, Surface, SurfaceStore, is_a2ui_lang, parse_block,
+    pointer,
 };
 use crate::app::services::services;
 use crate::core::transcript::TranscriptItem;
@@ -80,6 +81,8 @@ pub fn error_line(error: &str) -> String {
 pub struct BlockInfo {
     pub surfaces: Vec<String>,
     pub error: Option<String>,
+    /// Surfaces this block deleted and did not create again: their pictures can be let go.
+    pub deleted: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -90,6 +93,13 @@ struct TurnsInner {
     blocks: HashMap<(i64, usize), BlockInfo>,
     /// The block that last touched each surface.
     last: HashMap<String, (i64, usize)>,
+    /// The bodies of the blocks applied, so a sent edit can tell when it has come back.
+    bodies: HashSet<String>,
+}
+
+thread_local! {
+    /// The deletes whose pictures were released: (conversation, seq, block index, surface).
+    static RELEASED: RefCell<HashSet<(String, i64, usize, String)>> = RefCell::new(HashSet::new());
 }
 
 /// The surfaces of one conversation, rebuilt from its messages, and which block draws each.
@@ -131,6 +141,15 @@ impl A2uiTurns {
                         if let Err(e) = inner.store.apply_block(&code) {
                             info.error = Some(e.to_string());
                         }
+                        for m in &messages {
+                            if let Message::DeleteSurface { surface_id } = m
+                                && inner.store.get(surface_id).is_none()
+                                && !info.deleted.contains(surface_id)
+                            {
+                                info.deleted.push(surface_id.clone());
+                            }
+                        }
+                        inner.bodies.insert(code.clone());
                     }
                     Err(e) => info.error = Some(e.to_string()),
                 }
@@ -141,6 +160,32 @@ impl A2uiTurns {
             }
         }
         Self(Rc::new(inner))
+    }
+
+    /// [`A2uiTurns::build`] for the screen: the pictures of surfaces deleted since the last
+    /// build are released, once per deleting block.
+    pub fn for_view(sid: &str, items: &[TranscriptItem]) -> Self {
+        let turns = Self::build(sid, items);
+        turns.release_deleted(&mut |id: &str| crate::app::a2ui_assets::release_surface(id));
+        turns
+    }
+
+    /// Call `release` for every surface a block deleted, the first time that block is seen on
+    /// this thread. A rebuild of the same transcript releases nothing again.
+    pub fn release_deleted(&self, release: &mut dyn FnMut(&str)) {
+        for (&(seq, index), info) in &self.0.blocks {
+            for id in &info.deleted {
+                let mark = (self.0.sid.clone(), seq, index, id.clone());
+                if RELEASED.with(|r| r.borrow_mut().insert(mark)) {
+                    release(id);
+                }
+            }
+        }
+    }
+
+    /// Whether a block with this body has been applied.
+    pub fn applied(&self, body: &str) -> bool {
+        self.0.bodies.contains(body)
     }
 
     pub fn sid(&self) -> &str {
@@ -172,6 +217,69 @@ pub fn send_to_conversation(sid: &str, text: String) {
 /// The message that carries a pressed Button's action to the agent.
 pub fn action_message(action: &Value) -> String {
     format!("```a2ui-action\n{action}\n```")
+}
+
+/// What pressing a Button does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ButtonAction {
+    /// An `event` action: this message goes to the conversation.
+    Send(String),
+    /// The `openUrl` client function: open this link in the person's browser.
+    OpenUrl(String),
+    /// Nothing can run; the line is drawn under the button so the press is not silently lost.
+    Note(String),
+    /// The button has no action.
+    None,
+}
+
+/// The note for a `functionCall` action this client cannot run.
+pub fn function_note(name: &str, why: &str) -> String {
+    format!("동작 \"{name}\": {why}")
+}
+
+/// What pressing `component_id` does now. An `event` action becomes the message to send; a
+/// `functionCall` runs a client function locally. `openUrl` is the one basic-catalog function
+/// meant for actions, and it opens only `http` and `https` links.
+pub fn button_action(surface: &Surface, component_id: &str, base: Option<&str>) -> ButtonAction {
+    let Some(action) = surface.component(component_id).and_then(|c| c.prop("action")) else {
+        return ButtonAction::None;
+    };
+    if action.get("event").is_some() {
+        return match surface.action_now(component_id, base) {
+            Ok(message) => ButtonAction::Send(action_message(&message)),
+            Err(e) => ButtonAction::Note(error_line(&e.to_string())),
+        };
+    }
+    let Some(call) = action.get("functionCall") else {
+        return ButtonAction::None;
+    };
+    let name = call.get("@call").or_else(|| call.get("call")).and_then(Value::as_str).unwrap_or_default();
+    let args = match call.get("args") {
+        Some(args) => match surface.resolve(args, base) {
+            Ok(args) => args,
+            Err(e) => return ButtonAction::Note(function_note(name, &e.to_string())),
+        },
+        None => Value::Null,
+    };
+    match name {
+        "openUrl" => {
+            let url = args.get("url").and_then(Value::as_str).unwrap_or_default();
+            let lower = url.to_ascii_lowercase();
+            if lower.starts_with("https://") || lower.starts_with("http://") {
+                ButtonAction::OpenUrl(url.to_string())
+            } else {
+                ButtonAction::Note(function_note(name, "http 또는 https 주소만 열 수 있음"))
+            }
+        }
+        _ => ButtonAction::Note(function_note(name, "이 클라이언트에서 실행할 수 없는 함수")),
+    }
+}
+
+/// Open a link from an `openUrl` action with the OS handler.
+fn open_url(url: &str) {
+    if let Err(err) = ember_platform::open::url(url) {
+        tracing::warn!(url = %url, error = %err, "failed to open an A2UI link");
+    }
 }
 
 /// One `a2ui` block in a turn: a quiet line while it arrives, its error, and the surfaces it is
@@ -206,22 +314,23 @@ fn A2uiSurfaceEditable(turns: &A2uiTurns, surface: &Surface) {
     let sid = turns.sid().to_string();
     let key = model_key(&sid, &surface.id);
     let editing = remember_with_key(format!("{key}/edit"), || mutable_state_of(false));
+    let pending = remember_with_key(format!("{key}/pending"), || mutable_state_of(None::<PendingEdit>));
     let overrides = remember_with_key(key.clone(), || mutable_state_of(Vec::<Override>::new()));
+    let shown = shown_surface(turns, surface, pending.get().as_ref());
     let on_action: Rc<dyn Fn(String)> = {
         let sid = sid.clone();
         Rc::new(move |text: String| send_to_conversation(&sid, text))
     };
     let on_edit: Rc<dyn Fn(String)> = Rc::new(move |_id: String| editing.set(true));
-    SurfaceBody(&sid, surface, overrides, on_action, on_edit);
+    SurfaceBody(&sid, &shown, overrides, on_action, on_edit);
     if editing.get() {
-        let initial = effective_surface(surface, &overrides.get_untracked()).to_edit_json();
-        let store = turns.store().clone();
-        let surface_id = surface.id.clone();
+        let initial = effective_surface(&shown, &overrides.get_untracked()).to_edit_json();
         super::a2ui_edit::A2uiEditSheet(
             initial,
             move |text: String| {
-                let mut store = store.clone();
-                if let Ok(block) = store.apply_edit(&surface_id, &text) {
+                if let Ok(edited) = shown.parse_edit(&text) {
+                    let block = edited.recreate_block();
+                    pending.set(Some(PendingEdit { body: block_body(&block), surface: edited }));
                     overrides.set(Vec::new());
                     editing.set(false);
                     send_to_conversation(&sid, block);
@@ -229,6 +338,35 @@ fn A2uiSurfaceEditable(turns: &A2uiTurns, surface: &Surface) {
             },
             move || editing.set(false),
         );
+    }
+}
+
+/// A structure edit the person applied and sent, drawn at once while its message is on the
+/// way. `body` is the sent block's body: once a block with that body is in the transcript the
+/// transcript's surface is the edited one, and this is no longer used.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingEdit {
+    pub body: String,
+    pub surface: Surface,
+}
+
+/// The body of the first fenced block of `block`.
+pub fn block_body(block: &str) -> String {
+    parse_markdown_blocks(block)
+        .into_iter()
+        .find_map(|b| match b {
+            MdBlock::Code { code, .. } => Some(code),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// The surface to draw: a sent edit until its message has come back, else the transcript's.
+/// The edit is never applied on top of its own returned message.
+pub fn shown_surface(turns: &A2uiTurns, surface: &Surface, pending: Option<&PendingEdit>) -> Surface {
+    match pending {
+        Some(p) if p.surface.id == surface.id && !turns.applied(&p.body) => p.surface.clone(),
+        _ => surface.clone(),
     }
 }
 
@@ -658,11 +796,15 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                 Some("borderless") => ButtonVariant::Text,
                 _ => ButtonVariant::Outlined,
             };
+            let note = match button_action(&ctx.eff, &c.id, base) {
+                ButtonAction::Note(note) => Some(note),
+                _ => None,
+            };
             let (eff, on_action, id, item) = (ctx.eff.clone(), ctx.on_action.clone(), c.id.clone(), base.map(str::to_string));
-            let click = move || {
-                if let Ok(action) = eff.action_now(&id, item.as_deref()) {
-                    on_action(action_message(&action));
-                }
+            let click = move || match button_action(&eff, &id, item.as_deref()) {
+                ButtonAction::Send(text) => on_action(text),
+                ButtonAction::OpenUrl(url) => open_url(&url),
+                ButtonAction::Note(_) | ButtonAction::None => {}
             };
             let draw_child = text.is_empty() && icon.is_none();
             let inner2 = inner.clone();
@@ -671,6 +813,9 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                     draw(&inner2, k, base);
                 }
             }) };
+            if let Some(note) = &note {
+                Txt(note, TypeRole::Caption, Some(paint(p.muted)), None, None, None, None);
+            }
             check_lines(&failed);
         }
         ComponentKind::CheckBox => {
@@ -798,8 +943,8 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
             }
             use crate::app::a2ui_assets::{asset_state, AssetState};
             match asset_state(&ctx.base.id, &url) {
-                AssetState::Unsupported(_) => return placeholder(&gap_label("Image", "Image.format")),
-                AssetState::Failed(why) => return placeholder(&format!("Image: {why}")),
+                AssetState::Unsupported(_) => placeholder(&gap_label("Image", "Image.format")),
+                AssetState::Failed(why) => placeholder(&format!("Image: {why}")),
                 AssetState::Loading => {
                     let name = if description.is_empty() { url } else { description };
                     placeholder(&format!("Image: {name}"));
@@ -1144,6 +1289,34 @@ mod tests {
     }
 
     #[test]
+    fn fr_l43_a4_a_function_call_opens_a_link_or_says_why_not() {
+        let components = r#"[
+            {"id":"root","component":"Column","children":["open","bad","other","none"]},
+            {"id":"open","component":"Button","child":"t","action":{"functionCall":{"@call":"openUrl","args":{"url":{"@path":"/url"}}}}},
+            {"id":"bad","component":"Button","child":"t","action":{"functionCall":{"@call":"openUrl","args":{"url":"file:///etc/passwd"}}}},
+            {"id":"other","component":"Button","child":"t","action":{"functionCall":{"@call":"formatString","args":{}}}},
+            {"id":"none","component":"Button","child":"t"},
+            {"id":"t","component":"Text","text":"go"}
+        ]"#;
+        let s = surface(&create(components, r#"{"url":"https://example.com/a"}"#));
+        assert_eq!(button_action(&s, "open", None), ButtonAction::OpenUrl("https://example.com/a".to_string()));
+        assert!(matches!(button_action(&s, "bad", None), ButtonAction::Note(n) if n.contains("openUrl")));
+        assert!(matches!(button_action(&s, "other", None), ButtonAction::Note(n) if n.contains("formatString")));
+        assert_eq!(button_action(&s, "none", None), ButtonAction::None);
+    }
+
+    #[test]
+    fn fr_l43_a4_an_unsupported_function_call_is_labelled_on_screen() {
+        let _guard = crate::app::services::test_guard();
+        let components = r#"[
+            {"id":"root","component":"Button","child":"t","action":{"functionCall":{"@call":"formatString","args":{}}}},
+            {"id":"t","component":"Text","text":"go"}
+        ]"#;
+        let (_host, tree) = host_for(&create(components, "{}"));
+        assert!(tree.has_text(&function_note("formatString", "이 클라이언트에서 실행할 수 없는 함수")), "{}", tree.dump);
+    }
+
+    #[test]
     fn fr_l43_a4_actions_go_through_the_conversation_outbox() {
         let src = include_str!("a2ui_view.rs");
         let send = src.split("pub fn send_to_conversation").nth(1).unwrap();
@@ -1180,6 +1353,51 @@ mod tests {
         let turns = A2uiTurns::build("sid", &items);
         assert_eq!(turns.store().get("s").unwrap().root().unwrap().prop("text"), Some(&json!("new")));
         assert!(turns.draws("s", 2, 0));
+    }
+
+    #[test]
+    fn fr_l43_a6_a_deleted_surface_is_released_once() {
+        let first = format!("```a2ui\n{}\n```", create(r#"[{"id":"root","component":"Text","text":"x"}]"#, "{}"));
+        let delete = "```a2ui\n{\"version\":\"1.0\",\"deleteSurface\":{\"surfaceId\":\"s\"}}\n```";
+        let items = vec![assistant(1, &first, false), assistant(2, delete, false)];
+        let mut released = Vec::new();
+        for _ in 0..3 {
+            A2uiTurns::build("release-once", &items).release_deleted(&mut |id: &str| released.push(id.to_string()));
+        }
+        assert_eq!(released, vec!["s".to_string()], "released once, not on every rebuild");
+    }
+
+    #[test]
+    fn fr_l43_a6_a_delete_followed_by_a_create_in_the_same_block_keeps_the_pictures() {
+        let first = format!("```a2ui\n{}\n```", create(r#"[{"id":"root","component":"Text","text":"x"}]"#, "{}"));
+        let mut store = A2uiTurns::build("sid", &[assistant(1, &first, false)]).store().clone();
+        let edit = r#"{"surfaceId":"s","components":[{"id":"root","component":"Text","text":"y"}],"dataModel":{}}"#;
+        let recreate = store.apply_edit("s", edit).unwrap();
+        let items = vec![assistant(1, &first, false), TranscriptItem::User { seq: 2, text: recreate }];
+        let turns = A2uiTurns::build("recreate-keeps", &items);
+        assert!(turns.block(2, 0).unwrap().deleted.is_empty());
+        let mut released = Vec::new();
+        turns.release_deleted(&mut |id: &str| released.push(id.to_string()));
+        assert!(released.is_empty(), "{released:?}");
+    }
+
+    #[test]
+    fn fr_l43_a5_an_applied_edit_shows_at_once_and_gives_way_to_its_message() {
+        let first = format!("```a2ui\n{}\n```", create(r#"[{"id":"root","component":"Text","text":"old"}]"#, "{}"));
+        let before = A2uiTurns::build("sid", &[assistant(1, &first, false)]);
+        let current = before.store().get("s").unwrap().clone();
+        let edit = r#"{"surfaceId":"s","components":[{"id":"root","component":"Text","text":"new"}],"dataModel":{}}"#;
+        let edited = current.parse_edit(edit).unwrap();
+        let block = edited.recreate_block();
+        let pending = PendingEdit { body: block_body(&block), surface: edited };
+        let shown = shown_surface(&before, &current, Some(&pending));
+        assert_eq!(shown.root().unwrap().prop("text"), Some(&json!("new")), "drawn before the message returns");
+
+        let items = vec![assistant(1, &first, false), TranscriptItem::User { seq: 2, text: block }];
+        let after = A2uiTurns::build("sid", &items);
+        assert!(after.applied(&pending.body));
+        let from_transcript = after.store().get("s").unwrap();
+        assert_eq!(&shown_surface(&after, from_transcript, Some(&pending)), from_transcript, "not applied twice");
     }
 
     #[test]

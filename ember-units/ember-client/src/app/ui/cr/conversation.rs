@@ -53,7 +53,9 @@ use crate::app::ui::tool_card;
 use crate::app::ui::Route;
 
 use super::a2ui_view::A2uiTurns;
-use super::compat::{Badge, Banner, CodeText, MessageTextIn, Spinner, StatusIndicator};
+use super::compat::{
+    Badge, Banner, CodeText, MessageTextIn, Spinner, StatusIndicator, with_stream_cursor,
+};
 use super::components::{
     AppButton, BackButton, ButtonKind, Clickable, EmberCard, EmberField, FieldOptions,
     Label, NameThenPill, NamedClickable, Pill, PillTone, PopKind, PopMenu, PopRow, PopoverMenu,
@@ -861,7 +863,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
         None => (items, keys),
     };
     // The conversation's A2UI surfaces, rebuilt from its messages whenever the transcript changes.
-    let a2ui = A2uiTurns::build(&sid, &items);
+    let a2ui = A2uiTurns::for_view(&sid, &items);
     let count = items.len();
 
     // ---- fork (FR-S5) --------------------------------------------------------------------------
@@ -1854,11 +1856,7 @@ pub fn TranscriptRow(
             let a2ui = a2ui.clone();
             { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().padding(2.0), content = move || {
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], content = move || {
-                            let shown = if streaming {
-                                format!("{text}\u{2589}")
-                            } else {
-                                text.clone()
-                            };
+                            let shown = if streaming { with_stream_cursor(&text) } else { text.clone() };
                             MessageTextIn(&shown, None, Some((&a2ui, seq)));
                             if streaming {
                                 Spinner(10.0);

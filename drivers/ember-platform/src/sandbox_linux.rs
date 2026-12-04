@@ -1799,9 +1799,10 @@ mod tests {
 
     #[test]
     fn fr_x9l_linux_root_node_runs_the_command_unprivileged() {
-        let (_d, root) = scratch();
-        let proj = root.join("proj");
-        std::fs::create_dir(&proj).unwrap();
+        // Only the arguments are built, nothing is written. A root node refuses a folder whose
+        // ancestors its sandbox cannot search (a runner's home is 0750), so the folder is one
+        // every user can search.
+        let proj = PathBuf::from("/usr");
         let sandbox = Sandbox { read_all: true, paths: vec![entry(&proj, Access::Write)], network: false, deny_read_globs: vec![] };
         let as_root = Host { root: true, ..unit_host() };
         let args = bwrap_args(&sandbox, &proj, &as_root, false).unwrap().unwrap().args;

@@ -236,6 +236,16 @@ impl Page {
     }
 }
 
+// The window does this when the shell stops composing it (`open_editors::unregister`): the
+// values kept per window (signals owned by this page's tree, such as the auto-save state of
+// `editor_states`) go with the tree. Without it a second page on the same thread (window 0 outside
+// a renderer) reads the first page's dropped signals.
+impl Drop for Page {
+    fn drop(&mut self) {
+        crate::app::open_editors::release(crate::app::open_editors::current());
+    }
+}
+
 fn opened(generation: u64) -> SessionUpdate {
     SessionUpdate::Opened { uri: uri(), generation, text: "fn main() {}\n".into(), language_id: "rust".into(), tab_width: 4 }
 }

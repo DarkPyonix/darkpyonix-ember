@@ -85,6 +85,7 @@ fn describe(command: &HostCommand) -> String {
             crate::editor::webview::WebviewEvent::Focus { handle, focused } => format!("webview focus {handle} {focused}"),
             _ => "webview other".to_string(),
         },
+        HostCommand::Reconnect => "reconnect".to_string(),
         _ => "other".to_string(),
     }
 }
@@ -2109,4 +2110,72 @@ fn fr_l31_editor_chrome_is_evenly_spaced() {
 fn doc_parent_has(page: &Page, id: NodeId, class: &str) -> bool {
     let parent = page.dom.document().get_node(id).and_then(|n| n.parent);
     parent.is_some_and(|p| page.has_class(p, class))
+}
+
+/// The page in `theme` whose first connection failed with `reason`, as the host leaves it.
+fn open_without_connection(theme: crate::app::ui::theme::ThemePref, reason: &str) -> Page {
+    crate::app::ui::coexist::shared_ui().theme_pref.set(theme);
+    let mut page = Page::open();
+    {
+        let host = page.host();
+        let mut state = host.state.lock().unwrap();
+        state.connected = false;
+        state.listings.clear();
+        state.connect_failed(reason);
+    }
+    page.redraw();
+    page
+}
+
+/// Whether `node` is `ancestor` or below it.
+fn is_inside(page: &Page, node: NodeId, ancestor: NodeId) -> bool {
+    let doc = page.dom.document();
+    let mut at = Some(node);
+    while let Some(id) = at {
+        if id == ancestor {
+            return true;
+        }
+        at = doc.get_node(id).and_then(|n| n.parent);
+    }
+    false
+}
+
+// FR-L31.6 (7) (#477): without a connection the window still draws its chrome (top bar, both
+// stripes, status bar) in the theme the app shows, and the message is an alert inside the code
+// area whose 다시 시도 asks the host to connect again.
+#[test]
+fn fr_l31_6_no_connection_keeps_the_chrome_and_the_theme() {
+    use crate::app::ui::theme::ThemePref;
+    let _guard = crate::app::services::test_guard();
+    let before = crate::app::ui::coexist::shared_ui().theme_pref.get_untracked();
+    for (theme, expected) in [(ThemePref::Dark, "dark"), (ThemePref::Light, "light")] {
+        let mut page = open_without_connection(theme, "refused");
+        let ed = page.find_where("the page grid (.ed)", |id| page.attr(id, "data-theme").is_some()).unwrap_or_else(|| panic!("{expected}: the page grid (.ed)"));
+        assert_eq!(page.attr(ed, "data-theme").as_deref(), Some(expected), "the page takes the app's theme");
+        for chrome in ["ed-top", "ed-stripe ed-stripe-l", "ed-stripe ed-stripe-r"] {
+            assert!(page.find("class", chrome).is_some(), "{expected}: no {chrome} without a connection");
+        }
+        assert!(page.find("aria-label", "상태 표시줄").is_some(), "{expected}: the status bar");
+        let main = page.find("aria-label", "편집기").expect("the code area");
+        let alert = page.find("data-ed", "no-connection").expect("the no-connection block");
+        assert!(is_inside(&page, alert, main), "the message is inside the code area");
+        assert_eq!(page.attr(alert, "role").as_deref(), Some("alert"));
+        assert_eq!(page.attr(alert, "class").as_deref(), Some("ed-empty"));
+        let text = page.dom.document().get_node(alert).expect("the block").text_content();
+        assert!(text.contains("서버에 연결할 수 없습니다") && text.contains("refused"), "{text}");
+        assert!(page.find("aria-label", "에디터 닫기").is_some());
+        page.sent();
+        page.click("aria-label", "다시 시도");
+        assert!(page.sent().contains(&"reconnect".to_string()), "다시 시도 asks the host to connect again");
+        page.host().state.lock().unwrap().reconnecting = true;
+        page.redraw();
+        assert!(page.find("aria-label", "연결하는 중입니다").is_some(), "a running retry says so");
+    }
+    // An empty endpoint has nothing to retry.
+    let mut page = open_without_connection(ThemePref::Light, "x");
+    *page.host().state.lock().unwrap() = crate::app::editor_host::HostState::missing_endpoint();
+    page.redraw();
+    assert!(page.find("data-ed", "no-connection").is_some());
+    assert!(page.find("aria-label", "다시 시도").is_none());
+    crate::app::ui::coexist::shared_ui().theme_pref.set(before);
 }

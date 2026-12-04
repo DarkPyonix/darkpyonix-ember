@@ -232,7 +232,8 @@ fn init(target: EditorTarget) {
     let tabs = use_hook(|| Signal::new_in_scope(EditorTabs::default(), root));
     let directory = use_hook(|| Signal::new_in_scope(target.folder.clone(), root));
     let expanded = use_hook(|| Signal::new_in_scope(std::collections::HashSet::<String>::new(), root));
-    let theme = use_hook(|| Signal::new_in_scope(crate::app::services::services().ui.prefs.get_untracked().theme, root));
+    // The theme the app shows, `EMBER_CR_SHELL` included (FR-L31.6 (7)), not only the saved one.
+    let theme = use_hook(|| Signal::new_in_scope(crate::app::ui::coexist::shared_ui().theme_pref.get_untracked(), root));
     let tree_sel = use_hook(|| Signal::new_in_scope(None::<(String, bool)>, root));
     let tree_multi_sel = use_hook(|| Signal::new_in_scope(Vec::<(String, bool)>::new(), root));
     let tree_clipboard = use_hook(|| Signal::new_in_scope(None::<crate::app::ui::editor::TreeClipboard>, root));
@@ -1635,9 +1636,9 @@ pub mod page {
         let window_safe = dioxus_compose::use_window_safe_area();
         let safe = crate::app::ui::safe_area::safe_area_from_toolkit(window_safe.top, window_safe.leading, window_safe.trailing);
         let _ = *s.revision.read();
-        let (error, fallback, updates, edit_errors, gone, renamed) = {
+        let (error, can_retry, retrying, fallback, updates, edit_errors, gone, renamed) = {
             let mut state = s.host.state.lock().unwrap();
-            (state.error.clone(), state.fallback.clone(), std::mem::take(&mut state.updates), std::mem::take(&mut state.edit_errors), std::mem::take(&mut state.gone), std::mem::take(&mut state.renamed))
+            (state.error.clone(), state.can_retry, state.reconnecting, state.fallback.clone(), std::mem::take(&mut state.updates), std::mem::take(&mut state.edit_errors), std::mem::take(&mut state.gone), std::mem::take(&mut state.renamed))
         };
         // SPEC FR-E10, Q-E2 (#32): an unsupported server shows one sentence and the VS Code button
         // instead of the editor; the user chooses, nothing switches by itself.
@@ -1881,8 +1882,6 @@ pub mod page {
                         }
                         button { onclick: move |_| crate::app::services::services().ui.close_editor(crate::app::open_editors::current()), "닫기" }
                     }
-                } else if let Some(error) = error {
-                    div { style: "{error_style}", "{error}" button { onclick: move |_| crate::app::services::services().ui.close_editor(crate::app::open_editors::current()), "닫기" } }
                 } else {
                     {top_bar(&s, &branch, keymap, safe)}
                     div { class: "ed-rail",
@@ -1935,6 +1934,8 @@ pub mod page {
                             }
                             // FR-L31.27: the code editor fills the panel; the mockup's 8px padding (`editor.css:68`) is
                             // its own `content_padding_dp`, which scrolls with the text.
+                            // FR-L31.6 (7): no connection is a state of the code area, inside the chrome.
+                            else if let Some(error) = error.as_deref() { {no_connection(&s, error, can_retry, retrying)} }
                             else if active.is_some() { WidgetView { app: editor_pane, style: "flex:1; min-width:0; height:100%;" } }
                             else if let Some(error) = current.as_ref().and_then(|p| open_error.clone().map(|e| (p.clone(), e))) {
                                 div { class: "ed-empty", role: "alert",
@@ -1988,6 +1989,32 @@ pub mod page {
                         {crate::app::ui::editor_debug_hover::view::card(&s)}
                     }
                     {status_bar(&s, &agent_state, &branch, current.as_deref().filter(|_| active.is_some()), line, col, active.as_ref().map_or(4, |d| d.tab_width))}
+                }
+            }
+        }
+    }
+
+    /// The code area when the window has no connection (FR-L31.6 (7)): the headline, the reason,
+    /// 다시 시도 after a failed connection and 에디터 닫기, on the mockup's `.ed-empty` state.
+    fn no_connection(s: &Shared, error: &str, can_retry: bool, retrying: bool) -> Element {
+        let (headline, reason) = crate::app::editor_host::HostState::error_lines(error);
+        let (headline, reason) = (headline.to_owned(), reason.map(str::to_owned));
+        let retry_s = s.clone();
+        let retry_label = if retrying { "연결하는 중입니다" } else { "다시 시도" };
+        rsx! {
+            div { class: "ed-empty", role: "alert", "data-ed": "no-connection",
+                div { style: "display:flex; justify-content:center;", {icon_tone("warn", 24, "muted")} }
+                b { "{headline}" }
+                if let Some(reason) = reason { p { class: "muted", "{reason}" } }
+                div { style: "display:flex; gap:var(--sp2); justify-content:center;",
+                    if can_retry {
+                        button { class: "btn sm primary", "aria-label": "{retry_label}", disabled: retrying,
+                            onclick: move |_| { retry_s.host.send(HostCommand::Reconnect); },
+                            "{retry_label}" }
+                    }
+                    button { class: "btn sm", "aria-label": "에디터 닫기",
+                        onclick: move |_| crate::app::services::services().ui.close_editor(crate::app::open_editors::current()),
+                        "에디터 닫기" }
                 }
             }
         }
@@ -2054,7 +2081,8 @@ pub mod page {
                 button { class: "ed-ib", title: "{theme_title}", "aria-label": "{theme_title}", onclick: move |_| {
                     let next = theme_pref.next();
                     theme.set(next);
-                    crate::app::services::services().ui.update_prefs(|p| p.theme = next);
+                    // The app's theme and the saved one, so the next editor window opens in it.
+                    crate::app::ui::coexist::shared_ui().set_theme_pref(next);
                 }, {icon(if super::ICON_DARK.with(|d| d.get()) { "moon" } else { "sun" })} }
             }
         }

@@ -266,7 +266,8 @@ async fn fr_x9m_the_node_has_no_job_or_event_route() {
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND, "{method} {path}");
     }
-    // The routes the node still serves answer with the same token.
-    let env = within(http.get(format!("{}/env", f.base)).bearer_auth(TOKEN).send()).await.unwrap();
-    assert_eq!(env.status(), reqwest::StatusCode::OK);
+    // A route the node still serves (`GET /metrics`, FR-X7) answers with the same token;
+    // `/env` became Describe work (FR-X9n).
+    let metrics = within(http.get(format!("{}/metrics?top=1", f.base)).bearer_auth(TOKEN).send()).await.unwrap();
+    assert_eq!(metrics.status(), reqwest::StatusCode::OK);
 }

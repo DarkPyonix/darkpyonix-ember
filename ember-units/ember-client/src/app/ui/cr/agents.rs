@@ -534,24 +534,27 @@ fn SectionNav(current: Section, shape: NavShape, on_pick: impl FnMut(Section) + 
     }
 }
 
-/// A 36x20 toggle switch matching the mockup (ink track when on, `surface-2` when off, `line`
+/// A 36x20 toggle switch matching the mockup (ink track when on, `--track` when off, `line`
 /// when disabled, a `surface` thumb). The toolkit `Switch` takes the size, the colours and the
 /// accessible name since compose-rust v0.0.7 (#426, #372); the switch announces its own on or
-/// off state, so its name is `label` alone. The mockup's 1 px `line` ring on an enabled, off
-/// switch has no builder and is not drawn.
+/// off state, so its name is `label` alone. The thumb carries the mockup's `0 1px 2px` shadow
+/// (`thumb_elevation`, compose-rust#818) and the track has no ring (`.switch{border:0}`).
 fn MockSwitch(label: &str, checked: bool, enabled: bool, on_change: impl FnMut(bool) + 'static) {
     let p = ember_theme().palette;
-    { use ::compose_rust::ui::Switch; Switch!(checked, on_change, enabled = enabled, size = (36.0, 20.0), track_color = paint(switch_track(checked, enabled, p)), thumb_color = paint(p.surface), accessible_name = label) };
+    { use ::compose_rust::ui::Switch; Switch!(checked, on_change, enabled = enabled, size = (36.0, 20.0), track_color = paint(switch_track(checked, enabled, p)), thumb_color = paint(p.surface), thumb_elevation = SWITCH_THUMB_ELEVATION, track_border = (0.0, paint(p.line)), accessible_name = label) };
 }
 
 /// The track colour of [`MockSwitch`]: `line` when disabled, `ink` when on, `surface-2` when off.
+/// The lift of a switch thumb in dp: the mockup's `.switch::after{box-shadow:0 1px 2px}`.
+pub(crate) const SWITCH_THUMB_ELEVATION: f32 = 1.0;
+
 fn switch_track(checked: bool, enabled: bool, p: &Palette) -> Color {
     if !enabled {
         p.line
     } else if checked {
         p.ink
     } else {
-        p.surface_2
+        p.track
     }
 }
 
@@ -4236,7 +4239,10 @@ mod tests {
         // compose-rust#426 (v0.0.7): the toolkit Switch takes the mockup's track colours.
         let p = LIGHT;
         assert_eq!(switch_track(true, true, &p), p.ink);
-        assert_eq!(switch_track(false, true, &p), p.surface_2);
+        // `.switch{background:var(--track)}`: #ecebe6 light, #2f2e2b dark.
+        assert_eq!(switch_track(false, true, &p), p.track);
+        assert_eq!(switch_track(false, true, &DARK), DARK.track);
+        assert_ne!(switch_track(false, true, &p), p.surface_2);
         assert_eq!(switch_track(true, false, &p), p.line);
         let src = include_str!("agents.rs").split("mod tests").next().unwrap();
         let switch = src.split("fn MockSwitch(").nth(1).unwrap().split("fn switch_track(").next().unwrap();
@@ -4244,6 +4250,16 @@ mod tests {
         assert!(switch.contains("accessible_name = label"));
 
         assert!(!switch.contains("Canvas"), "the switch is the toolkit's, not a painted stand-in");
+    }
+
+    #[test]
+    fn fr_l20_switch_thumb_has_the_mockup_shadow_and_no_ring() {
+        // `.switch::after{box-shadow:0 1px 2px}` over `.switch{border:0}`, in light and dark.
+        assert_eq!(SWITCH_THUMB_ELEVATION, 1.0);
+        let src = include_str!("agents.rs").split("mod tests").next().unwrap();
+        let switch = src.split("fn MockSwitch(").nth(1).unwrap().split("fn switch_track(").next().unwrap();
+        assert!(switch.contains("thumb_elevation = SWITCH_THUMB_ELEVATION"), "{switch}");
+        assert!(switch.contains("track_border = (0.0, "), "{switch}");
     }
 
     /// `(node, name)` of every Button, `Role::Button` control (`NamedClickable`), Switch and Slider

@@ -303,7 +303,13 @@ Ember.screens=Ember.screens||{};
 Ember.data=D;
 Ember.__press={pressTarget:pressTarget,ripple:ripple,pressStart:pressStart,selector:PRESS_SEL};
 /* 설정 sheet: 로그인할 때 Ember 시작 (FR-P8 (4b), #1259), on by default */
-function settingsSheet(){var on=lsGet("ember.loginStart","1")==="1"; sheet('<div class="sheet-h"><b class="sheet-t">설정</b><div class="sheet-acts"></div><button class="icon-btn sm" data-act="closemodal" aria-label="닫기">'+I("close")+'</button></div><div class="list-row" style="cursor:default"><div class="tile">'+I("refresh")+'</div><div class="col spacer" style="min-width:0"><span class="t">로그인할 때 Ember 시작</span><span class="s">재부팅한 뒤에도 세션과 창이 다시 열립니다</span></div><button class="switch'+(on?" on":"")+'" data-act="loginstart" role="switch" aria-checked="'+on+'" aria-label="로그인할 때 Ember 시작"></button></div>',"setmodal")}
+function settingsSheet(){var on=lsGet("ember.loginStart","1")==="1", tz=lsGet("ember.prefTz",""), lang=lsGet("ember.prefLang","ko"); sheet('<div class="sheet-h"><b class="sheet-t">설정</b><div class="sheet-acts"></div><button class="icon-btn sm" data-act="closemodal" aria-label="닫기">'+I("close")+'</button></div><div class="list-row" style="cursor:default"><div class="tile">'+I("refresh")+'</div><div class="col spacer" style="min-width:0"><span class="t">로그인할 때 Ember 시작</span><span class="s">재부팅한 뒤에도 세션과 창이 다시 열립니다</span></div><button class="switch'+(on?" on":"")+'" data-act="loginstart" role="switch" aria-checked="'+on+'" aria-label="로그인할 때 Ember 시작"></button></div>'+
+ /* Owner preferences on the server (FR-S27): the time zone that day and week counts use (usage,
+    weekly summary mail, routines' default) and the language of what the server writes (mail, notes). */
+ '<div class="list-row" style="cursor:default"><div class="tile">'+I("clock")+'</div><div class="col spacer" style="min-width:0"><span class="t">시간대</span><span class="s">사용량 집계와 주간 요약 메일의 하루와 한 주를 이 시간대로 셉니다</span></div><select class="field" data-pref="tz" aria-label="시간대">'+
+   [["","서버 시간대 (Asia/Seoul)"],["Asia/Seoul","Asia/Seoul"],["Asia/Tokyo","Asia/Tokyo"],["UTC","UTC"],["Europe/London","Europe/London"],["America/New_York","America/New_York"],["America/Los_Angeles","America/Los_Angeles"]].map(function(x){return '<option value="'+x[0]+'"'+(tz===x[0]?" selected":"")+'>'+x[1]+'</option>'}).join("")+'</select></div>'+
+ '<div class="list-row" style="cursor:default"><div class="tile">'+I("globe")+'</div><div class="col spacer" style="min-width:0"><span class="t">언어</span><span class="s">서버가 보내는 메일과 안내문의 언어입니다</span></div><div class="seg" role="radiogroup" aria-label="언어">'+
+   [["ko","한국어"],["en","English"]].map(function(x){return '<button role="radio" aria-checked="'+(lang===x[0])+'" class="'+(lang===x[0]?"on":"")+'" data-act="setlang" data-v="'+x[0]+'">'+x[1]+'</button>'}).join("")+'</div></div>',"setmodal")}
 function screenName(){return document.body.dataset.screen}
 function curScreen(){return Ember.screens[screenName()]||{}}
 document.addEventListener("click",function(e){
@@ -321,6 +327,7 @@ document.addEventListener("click",function(e){
   else if(act==="dash"){ if(Ember.dash&&screenName()==="home") Ember.dash.toggle(); else location.href="home.html#dash"}
   else if(act==="pmenu"){a.parentNode.classList.toggle("open")}
   else if(act==="settings") settingsSheet();
+  else if(act==="setlang"){var v=a.dataset.v; lsSet("ember.prefLang",v); [].forEach.call(a.parentNode.children,function(b){var on=b===a; b.classList.toggle("on",on); b.setAttribute("aria-checked",String(on))}); toast(v==="ko"?"서버가 보내는 글을 한국어로 씁니다":"서버가 보내는 글을 English로 씁니다")}
   else if(act==="loginstart"){var lo=lsGet("ember.loginStart","1")!=="1"; lsSet("ember.loginStart",lo?"1":"0"); a.classList.toggle("on",lo); a.setAttribute("aria-checked",String(lo)); toast(lo?"로그인할 때 Ember를 시작합니다":"로그인할 때 Ember를 시작하지 않습니다")}
   else if(act==="closemodal"){var md=$(".modal"); if(md){if(sc.onModalClose) sc.onModalClose(md); md.remove()}}
   else if(act==="attach") toast("파일 첨부 (데모)");
@@ -459,6 +466,7 @@ Ember.profileOf=function(harness,projectId){var pr=(D.projects||[]).filter(funct
  document.addEventListener("click",function(e){var b=e.target.closest&&e.target.closest("[data-mpick],[data-mdpick]"); if(!b) return; e.stopPropagation(); e.preventDefault(); if(cur===b){close(true); return} if(b.dataset.mpick) open(b); else mdOpen(b)},true);
  document.addEventListener("keydown",function(e){var b=e.target.closest&&e.target.closest("[data-mpick],[data-mdpick]"); if(b&&(e.key==="ArrowDown"||e.key==="Enter"||e.key===" ")){e.preventDefault(); e.stopPropagation(); if(b.dataset.mpick) open(b); else mdOpen(b)}},true);
  /* a project select in the same form moves the model chip to that project (profile override, plan check, profile name) */
+ document.addEventListener("change",function(e){var t=e.target; if(t.dataset.pref!=="tz") return; lsSet("ember.prefTz",t.value); toast(t.value?"시간대를 "+t.value+"(으)로 바꿨습니다":"서버 시간대를 씁니다")});
  document.addEventListener("change",function(e){var t=e.target; if(t.name!=="project"||!t.form) return; [].forEach.call(t.form.querySelectorAll(".mpick"),function(b){var v=read(b); b.dataset.proj=t.value; var n=norm({harness:v.harness,model:v.model,effort:v.effort,account:b.dataset.acct,project:t.value}); if(n.model!==v.model) toast(v.modelName+"은(는) 이 프로젝트의 프로필 플랜에서 쓸 수 없어 "+n.modelName+"(으)로 바꿨습니다"); apply(b,n)})});
  document.addEventListener("change",function(e){var t=e.target; if(t.name!=="account"||!t.form) return; [].forEach.call(t.form.querySelectorAll(".mpick"),function(b){var v=read(b); b.dataset.acct=t.value; var n=norm({harness:v.harness,model:v.model,effort:v.effort,account:t.value,project:b.dataset.proj}); if(n.model!==v.model) toast(v.modelName+"은(는) 이 계정 플랜에서 쓸 수 없어 "+n.modelName+"(으)로 바꿨습니다"); apply(b,n)})});
  addEventListener("resize",place); addEventListener("scroll",function(e){if(pop&&!pop.contains(e.target)) place()},true);

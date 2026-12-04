@@ -26,8 +26,8 @@ use super::compat::{MdBlock, MessageText, parse_markdown_blocks};
 use super::components::{AppButton, ButtonKind, EmberField, FieldOptions, Txt};
 use super::theme::*;
 use crate::app::a2ui::{
-    Children, Component, ComponentKind, Message, Surface, SurfaceStore, is_a2ui_lang, parse_block,
-    pointer,
+    Children, Component, ComponentKind, Message, Press, Surface, SurfaceStore, is_a2ui_lang,
+    parse_block, pointer,
 };
 use crate::app::services::services;
 use crate::core::transcript::TranscriptItem;
@@ -166,18 +166,19 @@ impl A2uiTurns {
     /// build are released, once per deleting block.
     pub fn for_view(sid: &str, items: &[TranscriptItem]) -> Self {
         let turns = Self::build(sid, items);
-        turns.release_deleted(&mut |id: &str| crate::app::a2ui_assets::release_surface(id));
+        turns.release_deleted(&mut |key: &str| crate::app::a2ui_assets::release_surface(key));
         turns
     }
 
-    /// Call `release` for every surface a block deleted, the first time that block is seen on
-    /// this thread. A rebuild of the same transcript releases nothing again.
+    /// Call `release` with the surface key ([`model_key`]) of every surface a block deleted, the
+    /// first time that block is seen on this thread. A rebuild of the same transcript releases
+    /// nothing again.
     pub fn release_deleted(&self, release: &mut dyn FnMut(&str)) {
         for (&(seq, index), info) in &self.0.blocks {
             for id in &info.deleted {
                 let mark = (self.0.sid.clone(), seq, index, id.clone());
                 if RELEASED.with(|r| r.borrow_mut().insert(mark)) {
-                    release(id);
+                    release(&model_key(&self.0.sid, id));
                 }
             }
         }
@@ -214,9 +215,22 @@ pub fn send_to_conversation(sid: &str, text: String) {
     s.drive_outbox(sid);
 }
 
-/// The message that carries a pressed Button's action to the agent.
-pub fn action_message(action: &Value) -> String {
-    format!("```a2ui-action\n{action}\n```")
+/// The transport key the surface's data model rides under, beside the action message.
+pub const RENDERER_DATA_MODEL_KEY: &str = "a2uiRendererDataModel";
+
+/// The message that carries a pressed Button's action to the agent: the A2UI `action` message on
+/// the first line and, for a surface created with `sendDataModel`, the transport metadata
+/// `{"a2uiRendererDataModel": ...}` on the second.
+pub fn action_message(action: &Value, data_model: Option<&Value>) -> String {
+    match data_model {
+        Some(model) => {
+            let mut meta = serde_json::Map::new();
+            meta.insert(RENDERER_DATA_MODEL_KEY.into(), model.clone());
+            let meta = Value::Object(meta);
+            format!("```a2ui-action\n{action}\n{meta}\n```")
+        }
+        None => format!("```a2ui-action\n{action}\n```"),
+    }
 }
 
 /// What pressing a Button does.
@@ -226,52 +240,31 @@ pub enum ButtonAction {
     Send(String),
     /// The `openUrl` client function: open this link in the person's browser.
     OpenUrl(String),
-    /// Nothing can run; the line is drawn under the button so the press is not silently lost.
+    /// The press cannot run; this line is drawn under the button so it is not silently lost.
     Note(String),
-    /// The button has no action.
+    /// Nothing to do: no action, or a local function call that ran.
     None,
 }
 
-/// The note for a `functionCall` action this client cannot run.
-pub fn function_note(name: &str, why: &str) -> String {
-    format!("동작 \"{name}\": {why}")
+/// The line drawn under a button whose press failed.
+pub fn press_error(error: &str) -> String {
+    format!("동작 오류: {error}")
 }
 
-/// What pressing `component_id` does now. An `event` action becomes the message to send; a
-/// `functionCall` runs a client function locally. `openUrl` is the one basic-catalog function
-/// meant for actions, and it opens only `http` and `https` links.
+/// What pressing `component_id` does now, from [`Surface::press_now`]. An `event` action becomes
+/// the message to send, with the surface's data model when it asked for that; `openUrl` gives an
+/// `http` or `https` link to open; any other function call runs locally and shows nothing.
 pub fn button_action(surface: &Surface, component_id: &str, base: Option<&str>) -> ButtonAction {
-    let Some(action) = surface.component(component_id).and_then(|c| c.prop("action")) else {
+    if surface.component(component_id).and_then(|c| c.prop("action")).is_none() {
         return ButtonAction::None;
-    };
-    if action.get("event").is_some() {
-        return match surface.action_now(component_id, base) {
-            Ok(message) => ButtonAction::Send(action_message(&message)),
-            Err(e) => ButtonAction::Note(error_line(&e.to_string())),
-        };
     }
-    let Some(call) = action.get("functionCall") else {
-        return ButtonAction::None;
-    };
-    let name = call.get("@call").or_else(|| call.get("call")).and_then(Value::as_str).unwrap_or_default();
-    let args = match call.get("args") {
-        Some(args) => match surface.resolve(args, base) {
-            Ok(args) => args,
-            Err(e) => return ButtonAction::Note(function_note(name, &e.to_string())),
-        },
-        None => Value::Null,
-    };
-    match name {
-        "openUrl" => {
-            let url = args.get("url").and_then(Value::as_str).unwrap_or_default();
-            let lower = url.to_ascii_lowercase();
-            if lower.starts_with("https://") || lower.starts_with("http://") {
-                ButtonAction::OpenUrl(url.to_string())
-            } else {
-                ButtonAction::Note(function_note(name, "http 또는 https 주소만 열 수 있음"))
-            }
+    match surface.press_now(component_id, base) {
+        Ok(Press::Send(action)) => {
+            ButtonAction::Send(action_message(&action, surface.renderer_data_model().as_ref()))
         }
-        _ => ButtonAction::Note(function_note(name, "이 클라이언트에서 실행할 수 없는 함수")),
+        Ok(Press::OpenUrl(url)) => ButtonAction::OpenUrl(url),
+        Ok(Press::Ran(_)) => ButtonAction::None,
+        Err(e) => ButtonAction::Note(press_error(&e.to_string())),
     }
 }
 
@@ -447,6 +440,15 @@ impl Ctx {
 
     fn text(&self, c: &Component, prop: &str, base: Option<&str>) -> String {
         as_text(&self.resolved(c, prop, base))
+    }
+
+    /// A boolean property, coerced the way A2UI coerces booleans; `default` when it is absent
+    /// or cannot be resolved.
+    fn flag(&self, c: &Component, prop: &str, base: Option<&str>, default: bool) -> bool {
+        match c.prop(prop) {
+            Some(v) => self.eff.resolve_bool(v, base).unwrap_or(default),
+            None => default,
+        }
     }
 
     fn checks(&self, id: &str, base: Option<&str>) -> Vec<String> {
@@ -820,7 +822,7 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
         }
         ComponentKind::CheckBox => {
             let label = label_of("label");
-            let checked = ctx.resolved(&c, "value", base).as_bool().unwrap_or(false);
+            let checked = ctx.flag(&c, "value", base, false);
             let path = bound_path(&c, "value", base);
             let failed = ctx.checks(&c.id, base);
             let w = ctx.clone();
@@ -901,8 +903,8 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
         ComponentKind::DateTimeInput => {
             let value = label_of("value");
             let (days, minutes) = parse_date_time(&value);
-            let enable_date = c.prop("enableDate").and_then(Value::as_bool).unwrap_or(days.is_some() || minutes.is_none());
-            let enable_time = c.prop("enableTime").and_then(Value::as_bool).unwrap_or(minutes.is_some());
+            let enable_date = ctx.flag(&c, "enableDate", base, days.is_some() || minutes.is_none());
+            let enable_time = ctx.flag(&c, "enableTime", base, minutes.is_some());
             let (min_days, min_minutes) = parse_date_time(&label_of("min"));
             let (max_days, max_minutes) = parse_date_time(&label_of("max"));
             let label = label_of("label");
@@ -942,7 +944,7 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                 return placeholder(&gap_label("Image", "Image.format"));
             }
             use crate::app::a2ui_assets::{asset_state, AssetState};
-            match asset_state(&ctx.base.id, &url) {
+            match asset_state(&ctx.key, &url) {
                 AssetState::Unsupported(_) => placeholder(&gap_label("Image", "Image.format")),
                 AssetState::Failed(why) => placeholder(&format!("Image: {why}")),
                 AssetState::Loading => {
@@ -983,7 +985,7 @@ fn draw_choice_picker(ctx: &Ctx, c: &Component, base: Option<&str>) {
     let label = ctx.text(c, "label", base);
     let exclusive = c.prop("variant").and_then(Value::as_str) == Some("mutuallyExclusive");
     let chips = c.prop("displayStyle").and_then(Value::as_str) == Some("chips");
-    let filterable = c.prop("filterable").and_then(Value::as_bool).unwrap_or(false);
+    let filterable = ctx.flag(c, "filterable", base, false);
     let selected: Vec<String> = match ctx.resolved(c, "value", base) {
         Value::Array(list) => list.iter().map(as_text).collect(),
         Value::Null => Vec::new(),
@@ -1291,17 +1293,19 @@ mod tests {
     #[test]
     fn fr_l43_a4_a_function_call_opens_a_link_or_says_why_not() {
         let components = r#"[
-            {"id":"root","component":"Column","children":["open","bad","other","none"]},
+            {"id":"root","component":"Column","children":["open","bad","other","ran","none"]},
             {"id":"open","component":"Button","child":"t","action":{"functionCall":{"@call":"openUrl","args":{"url":{"@path":"/url"}}}}},
             {"id":"bad","component":"Button","child":"t","action":{"functionCall":{"@call":"openUrl","args":{"url":"file:///etc/passwd"}}}},
-            {"id":"other","component":"Button","child":"t","action":{"functionCall":{"@call":"formatString","args":{}}}},
+            {"id":"other","component":"Button","child":"t","action":{"functionCall":{"@call":"noSuchFunction","args":{}}}},
+            {"id":"ran","component":"Button","child":"t","action":{"functionCall":{"@call":"required","args":{"value":"x"}}}},
             {"id":"none","component":"Button","child":"t"},
             {"id":"t","component":"Text","text":"go"}
         ]"#;
         let s = surface(&create(components, r#"{"url":"https://example.com/a"}"#));
         assert_eq!(button_action(&s, "open", None), ButtonAction::OpenUrl("https://example.com/a".to_string()));
         assert!(matches!(button_action(&s, "bad", None), ButtonAction::Note(n) if n.contains("openUrl")));
-        assert!(matches!(button_action(&s, "other", None), ButtonAction::Note(n) if n.contains("formatString")));
+        assert!(matches!(button_action(&s, "other", None), ButtonAction::Note(n) if n.contains("noSuchFunction")));
+        assert_eq!(button_action(&s, "ran", None), ButtonAction::None, "a local call that ran shows nothing");
         assert_eq!(button_action(&s, "none", None), ButtonAction::None);
     }
 
@@ -1309,11 +1313,74 @@ mod tests {
     fn fr_l43_a4_an_unsupported_function_call_is_labelled_on_screen() {
         let _guard = crate::app::services::test_guard();
         let components = r#"[
-            {"id":"root","component":"Button","child":"t","action":{"functionCall":{"@call":"formatString","args":{}}}},
+            {"id":"root","component":"Button","child":"t","action":{"functionCall":{"@call":"noSuchFunction","args":{}}}},
             {"id":"t","component":"Text","text":"go"}
         ]"#;
         let (_host, tree) = host_for(&create(components, "{}"));
-        assert!(tree.has_text(&function_note("formatString", "이 클라이언트에서 실행할 수 없는 함수")), "{}", tree.dump);
+        let line = press_error("unknown client function \"noSuchFunction\"");
+        assert!(tree.has_text(&line), "{}", tree.dump);
+    }
+
+    #[test]
+    fn fr_l43_a4_a_send_data_model_surface_sends_its_model_beside_the_action() {
+        let _guard = crate::app::services::test_guard();
+        let block = r#"{"version":"1.0","createSurface":{"surfaceId":"s","sendDataModel":true,"dataModel":{"name":"Kim"},"components":[
+            {"id":"root","component":"Button","child":"bt","action":{"event":{"name":"book"}}},
+            {"id":"bt","component":"Text","text":"예약"}
+        ]}}"#;
+        let (mut host, tree) = host_for(block);
+        let (node, handler) = tree.handler(PropertyKind::OnClick, None);
+        host.dispatch(HostEvent::new(node, handler, EventPayload::Clicked)).expect("click");
+        let sent = SENT.with(|v| v.borrow().clone());
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let body = sent[0].trim_start_matches("```a2ui-action\n").trim_end_matches("\n```");
+        let lines: Vec<Value> = body.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 2, "{body}");
+        assert_eq!(lines[0]["action"]["name"], "book");
+        assert!(lines[0].get(RENDERER_DATA_MODEL_KEY).is_none(), "the action message stays clean");
+        assert_eq!(
+            lines[1],
+            json!({"a2uiRendererDataModel": {"version": "1.0", "surfaces": {"s": {"name": "Kim"}}}})
+        );
+        let quiet = surface(&create(
+            r#"[{"id":"root","component":"Button","child":"t","action":{"event":{"name":"go"}}},{"id":"t","component":"Text","text":"go"}]"#,
+            "{}",
+        ));
+        let ButtonAction::Send(text) = button_action(&quiet, "root", None) else { panic!("send") };
+        assert_eq!(text.lines().count(), 3, "no data model without sendDataModel: {text}");
+    }
+
+    #[test]
+    fn fr_l43_a4_a_press_that_opens_a_link_goes_through_one_path() {
+        let src = include_str!("a2ui_view.rs");
+        assert_eq!(src.matches(&["ember_platform::open::", "url("].concat()).count(), 1);
+        assert_eq!(src.matches(&["ButtonAction::OpenUrl(url) => ", "open_url(&url)"].concat()).count(), 1);
+    }
+
+    /// The drawn tree without handler ids, which differ between hosts.
+    fn shape(block: &str) -> String {
+        let (_host, tree) = host_for(block);
+        tree.dump.lines().filter(|l| !l.contains("Integer(")).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn fr_l43_a3_boolean_props_are_coerced_the_a2ui_way() {
+        let _guard = crate::app::services::test_guard();
+        let check = |value: &str| {
+            shape(&create(&format!(r#"[{{"id":"root","component":"CheckBox","label":"ok","value":{value}}}]"#), "{}"))
+        };
+        let on = check("true");
+        let off = check("false");
+        assert_ne!(on, off);
+        assert_eq!(check(r#""TRUE""#), on, "the string \"TRUE\" is true");
+        assert_eq!(check("1"), on, "a non-zero number is true");
+        assert_eq!(check(r#"{"@call":"required","args":{"value":"x"}}"#), on, "a validation result gives its valid");
+        assert_eq!(check(r#""yes""#), off, "any other string is false");
+        assert_eq!(check("0"), off);
+        let src = include_str!("a2ui_view.rs");
+        let draw_code = &src[..src.find("#[cfg(test)]").unwrap()];
+        assert!(!draw_code.contains(&[".as_bool", "()"].concat()), "every boolean prop goes through resolve_bool");
+        assert!(!draw_code.contains(&["Value::", "as_bool"].concat()), "every boolean prop goes through resolve_bool");
     }
 
     #[test]
@@ -1364,7 +1431,7 @@ mod tests {
         for _ in 0..3 {
             A2uiTurns::build("release-once", &items).release_deleted(&mut |id: &str| released.push(id.to_string()));
         }
-        assert_eq!(released, vec!["s".to_string()], "released once, not on every rebuild");
+        assert_eq!(released, vec![model_key("release-once", "s")], "released once, by its surface key");
     }
 
     #[test]

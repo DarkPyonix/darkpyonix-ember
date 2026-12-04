@@ -46,9 +46,9 @@ jobs:
     if: ${{ !inputs.browser_loop }}
     uses: ./.github/workflows/test-previews.yml
     secrets: inherit
-  test_nfr_l1:
+  test_nfr:
     if: ${{ !inputs.browser_loop }}
-    uses: ./.github/workflows/test-nfr-l1.yml
+    uses: ./.github/workflows/test-nfr.yml
     secrets: inherit
   test_browser_loop:
     if: ${{ inputs.browser_loop }}

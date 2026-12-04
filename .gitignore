@@ -58,3 +58,4 @@ dist-ssr
 # Editor extension build outputs
 *.vsix
 .vscode-test/
+__pycache__/

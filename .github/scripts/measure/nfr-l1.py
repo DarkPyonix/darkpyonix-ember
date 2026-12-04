@@ -19,8 +19,9 @@ It prints per-run lines and then one machine-readable line, the median of the ru
 The line goes to stdout and to $GITHUB_STEP_SUMMARY when set. The metrics differ per OS, so the
 numbers are recorded per OS and not compared across OSes.
 
-Exit status: 1 when the app exits early or never draws a frame. NFR-L1's 56 MB line is a
-[provisional] report, not a gate: it fails only when --gate-mb (or NFR_L1_GATE_MB) is given.
+Exit status: 1 when the app exits early or never draws a frame, or when idle_mb is above
+--gate-mb (or NFR_L1_GATE_MB; 0 or unset only reports). test-nfr.yml sets it to 56, NFR-L1's line
+(red is the truth, see compose-rust#939).
 
 Usage: nfr-l1.py --app <path to ember-app> [--runs 5] [--idle-secs 5] [--timeout 60] [--gate-mb 56]
 On headless Linux run it under `xvfb-run -a`. Reads the standard library only.
@@ -161,7 +162,8 @@ def main(argv=None):
         with open(summary, "a") as f:
             f.write("```\n%s\n```\n" % line)
     if args.gate_mb and idle > args.gate_mb:
-        print("error: idle_mb %.2f is above the %.0f MB gate" % (idle, args.gate_mb), file=sys.stderr)
+        print("error: idle_mb %.2f is above the %.0f MB gate (NFR-L1; the toolkit memory work is "
+              "tracked in compose-rust#939)" % (idle, args.gate_mb), file=sys.stderr)
         return 1
     return 0
 

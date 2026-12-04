@@ -21,7 +21,7 @@ use compose_rust::{Alignment, SpaceRole};
 
 pub use crate::app::ui::channels::{
     bubble_side, compact_shows_room, draft_after_send, empty_text, SendState, feed, filter_chips, group_rooms, last_seq,
-    me_id, merge_messages, message_from, room_from, rooms_from, rooms_snapshot, split_view,
+    me_id, merge_messages, message_from, room_from, rooms_from, split_view,
     time_label, BubbleView, FeedItem, ListFilter, Load, Member, Message, Room, RoomRow, Section,
     should_mark_read, Side, room_head_shows_project, room_title_max, LIST_HEAD_PAD_BOTTOM, LIST_HEAD_PAD_SIDE,
     LIST_HEAD_PAD_TOP, LIST_PANE_INSET, ROOM_HEAD_H, ROOM_HEAD_ICON, ROOM_HEAD_PAD, ROOM_ROW_GAP, ROOM_ROW_PAD_H,
@@ -113,7 +113,7 @@ impl Feed {
                 tracing::warn!("channel list failed: {e}");
                 self.load.set(Load::Failed(String::new()))
             }
-            None => self.load.set(Load::Failed("연결이 끊겼습니다".to_string())),
+            None => self.load.set(Load::Failed(NOT_CONNECTED.to_string())),
         }
     }
 
@@ -216,14 +216,13 @@ impl Feed {
     }
 }
 
-/// The screen: the server's channels, or the sample rooms for review captures
-/// (`EMBER_CR_ROUTE=channels`).
+/// What the list says when there is no server to read channels from.
+pub const NOT_CONNECTED: &str = "연결이 끊겼습니다";
+
+/// The screen: the server's channels. Without a server it says it is not connected.
 pub fn ChannelsScreen() {
-    let sample = std::env::var("EMBER_CR_ROUTE").as_deref() == Ok("channels");
-    let live = crate::app::services::try_services().filter(|_| !sample);
-    if live.is_none() {
-        let rooms = if sample { sample_rooms() } else { rooms_snapshot() };
-        ChannelsView(rooms, Load::Ready, None);
+    if crate::app::services::try_services().is_none() {
+        ChannelsView(Vec::new(), Load::Failed(NOT_CONNECTED.to_string()), None);
         return;
     }
     let feed = remember(|| Feed { rooms: mutable_state_of(Vec::new()), load: mutable_state_of(Load::Loading) });
@@ -782,8 +781,9 @@ fn BubbleRow(bubble: &BubbleView, harness: &str, project: &str) {
     }
 }
 
-/// Sample rooms for the preview window: two projects, an agent member, unread counts and two
+/// Fixture rooms for tests and previews: two projects, an agent member, unread counts and two
 /// days of messages.
+#[cfg(any(test, compose_rust_preview))]
 pub fn sample_rooms() -> Vec<Room> {
     let now = crate::app::model::now_ms() / 1000;
     let member = |id: &str, name: &str, is_agent: bool, harness: &str| Member {

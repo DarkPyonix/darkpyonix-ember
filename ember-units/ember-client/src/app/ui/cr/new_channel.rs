@@ -3,7 +3,8 @@
 //!
 //! The decisions (name rules, members subset, hint, error sentences) are
 //! `ui::channels::NewChannelDraft` and its functions. This file draws the sheet and sends
-//! `Api::create_channel`. In review captures there is no channel list to write to, so the button tells why instead of opening a form that cannot create.
+//! `Api::create_channel`. Without a server there is no channel list to write to, so the button
+//! tells why instead of opening a form that cannot create.
 
 #![allow(non_snake_case)]
 
@@ -16,7 +17,7 @@ use super::components::{AppButton, ButtonKind, EmberField, EmberSheet, FieldOpti
 use super::notice;
 use super::theme::*;
 use crate::app::ui::channels::{
-    agent_choices, create_error_text, default_new_project, AgentChoice, NewChannelDraft, Room, SAMPLE_NO_CREATE,
+    agent_choices, create_error_text, default_new_project, AgentChoice, NewChannelDraft, Room, NOT_CONNECTED_NO_CREATE,
 };
 use crate::app::ui::project::{display_name, CloseAction, SettingsGuard, DISCARD_QUESTION};
 
@@ -29,8 +30,6 @@ pub struct NewChannelState {
     /// The last failure, a fixed sentence.
     failure: MutableState<Option<String>>,
     pub(super) confirm: MutableState<bool>,
-    /// A review window (debug builds, `EMBER_CR_NEWCHANNEL=1`): sample choices, 만들기 never sends.
-    review: bool,
 }
 
 impl Default for NewChannelState {
@@ -41,24 +40,12 @@ impl Default for NewChannelState {
 
 impl NewChannelState {
     pub fn new() -> NewChannelState {
-        remember(|| {
-            let review = review_hook();
-            let draft = if review {
-                let (projects, _) = review_sources();
-                let mut d = NewChannelDraft::new(projects.first().map(String::as_str).unwrap_or(""));
-                d.name = "리뷰 채널 (예시)".to_string();
-                d
-            } else {
-                NewChannelDraft::default()
-            };
-            NewChannelState {
-                open: mutable_state_of(review),
-                draft: mutable_state_of(draft),
-                busy: mutable_state_of(false),
-                failure: mutable_state_of(None),
-                confirm: mutable_state_of(false),
-                review,
-            }
+        remember(|| NewChannelState {
+            open: mutable_state_of(false),
+            draft: mutable_state_of(NewChannelDraft::default()),
+            busy: mutable_state_of(false),
+            failure: mutable_state_of(None),
+            confirm: mutable_state_of(false),
         })
     }
 
@@ -75,32 +62,6 @@ impl NewChannelState {
         self.open.set(false);
         self.confirm.set(false);
     }
-}
-
-/// The review hook (debug builds only): `EMBER_CR_NEWCHANNEL=1` with `EMBER_CR_ROUTE=channels`.
-fn review_hook() -> bool {
-    crate::app::ui::channels::new_channel_review_hook(
-        std::env::var("EMBER_CR_NEWCHANNEL").ok().as_deref(),
-        std::env::var("EMBER_CR_ROUTE").ok().as_deref(),
-        cfg!(debug_assertions),
-    )
-}
-
-/// Review sample choices: the sample rooms' projects and their agent members.
-fn review_sources() -> (Vec<String>, Vec<AgentChoice>) {
-    let mut projects: Vec<String> = Vec::new();
-    let mut agents: Vec<AgentChoice> = Vec::new();
-    for r in super::channels::sample_rooms() {
-        if !projects.contains(&r.project) {
-            projects.push(r.project.clone());
-        }
-        for m in r.members.iter().filter(|m| m.is_agent) {
-            if !agents.iter().any(|a| a.id == m.id && a.project == r.project) {
-                agents.push(AgentChoice { id: m.id.clone(), project: r.project.clone(), label: m.name.clone(), harness: m.harness.clone() });
-            }
-        }
-    }
-    (projects, agents)
 }
 
 fn project_names() -> Vec<String> {
@@ -132,12 +93,12 @@ fn all_sessions() -> Vec<crate::core::wire::SessionRecord> {
         .unwrap_or_default()
 }
 
-/// The sample name of the list header's `+`: 새 채널 and [`SAMPLE_NO_CREATE`], written out because a
-/// name on a container is one of a fixed set (`components::NamedClickable`). A test keeps the
-/// two in step.
-pub const NEW_CHANNEL_SAMPLE_LABEL: &str = "새 채널, 예시 채널 목록에서는 채널을 만들 수 없습니다";
+/// The name of the list header's `+` without a server: 새 채널 and [`NOT_CONNECTED_NO_CREATE`],
+/// written out because a name on a container is one of a fixed set
+/// (`components::NamedClickable`). A test keeps the two in step.
+pub const NEW_CHANNEL_OFFLINE_LABEL: &str = "새 채널, 서버에 연결되어 있지 않아 채널을 만들 수 없습니다";
 
-/// The round `+` of the list header. `live` is false for review captures and without services: a tap
+/// The round `+` of the list header. `live` is false without services: a tap
 /// then says why nothing is created. The ring itself is the control: a clickable container named
 /// with `Modifier::label` (compose-rust#429, `components::NamedClickable`), so the press and the
 /// focus ring follow the 32 px circle.
@@ -148,7 +109,7 @@ pub const NEW_CHANNEL_SAMPLE_LABEL: &str = "새 채널, 예시 채널 목록에�
 pub fn NewChannelButton(st: &NewChannelState, live: bool, filter: Option<String>) {
     let p = ember_theme().palette;
     let st = st.clone();
-    let label = if live { "새 채널" } else { NEW_CHANNEL_SAMPLE_LABEL };
+    let label = if live { "새 채널" } else { NEW_CHANNEL_OFFLINE_LABEL };
     NamedClickable(
         label,
         Modifier::new()
@@ -161,7 +122,7 @@ pub fn NewChannelButton(st: &NewChannelState, live: bool, filter: Option<String>
             if live {
                 st.start(filter.as_deref());
             } else {
-                notice::post(SAMPLE_NO_CREATE);
+                notice::post(NOT_CONNECTED_NO_CREATE);
             }
         },
         move || {
@@ -226,15 +187,9 @@ pub(super) fn NewChannelSheet(st: &NewChannelState, rooms: &[Room], feed: Option
             CloseAction::Close => st.close(),
         }
     };
-    let review = st.review;
-    let (projects, agents) = if review {
-        let (ps, all) = review_sources();
-        (ps, all.into_iter().filter(|a| a.project == draft.project).collect::<Vec<_>>())
-    } else {
-        (project_names(), agent_choices(&all_sessions(), &draft.project))
-    };
+    let (projects, agents) = (project_names(), agent_choices(&all_sessions(), &draft.project));
     let problem = draft.problem(rooms);
-    let valid = problem.is_none() && (feed.is_some() || review) && !busy;
+    let valid = problem.is_none() && feed.is_some() && !busy;
     let failure = st.failure.get();
     let sheet_open = st.open.get();
 
@@ -304,8 +259,8 @@ pub(super) fn NewChannelSheet(st: &NewChannelState, rooms: &[Room], feed: Option
                 if let Some(f) = failure.as_ref() {
                     Label(f, Fs::Sm, Weight::Regular, Some(paint(p.red.strong)), None);
                 }
-                if feed.is_none() && !review {
-                    Label(SAMPLE_NO_CREATE, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
+                if feed.is_none() {
+                    Label(NOT_CONNECTED_NO_CREATE, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
                 }
             }) };
         }) };
@@ -314,9 +269,7 @@ pub(super) fn NewChannelSheet(st: &NewChannelState, rooms: &[Room], feed: Option
             let (s2, f2, o2) = (st.clone(), feed.clone(), *open);
             let (rooms2, agents2) = (rooms.to_vec(), agents.clone());
             AppButton(if busy { "만드는 중" } else { "만들기" }, None, ButtonKind::Primary, true, valid, false, move || {
-                if s2.review {
-                    notice::post(SAMPLE_NO_CREATE);
-                } else if let Some(f) = &f2 {
+                if let Some(f) = &f2 {
                     create(&s2, f, &o2, &rooms2, &agents2);
                 }
             });
@@ -389,12 +342,13 @@ mod review_tests {
     }
 
     #[test]
-    fn fr_l12_new_channel_button_says_why_over_sample_rooms() {
+    fn fr_l12_new_channel_button_says_why_without_a_server() {
         let _guard = crate::app::services::test_guard();
-        let (_, sample) = sent(false);
-        let name = format!("AccessibleName=String({:?})", format!("새 채널, {SAMPLE_NO_CREATE}"));
-        assert!(sample.contains(&name), "the sample name carries the reason: {sample:?}");
-        assert_eq!(NEW_CHANNEL_SAMPLE_LABEL, format!("새 채널, {SAMPLE_NO_CREATE}"));
+        let (_, offline) = sent(false);
+        let name = format!("AccessibleName=String({:?})", format!("새 채널, {NOT_CONNECTED_NO_CREATE}"));
+        assert!(offline.contains(&name), "the name carries the reason: {offline:?}");
+        assert_eq!(NEW_CHANNEL_OFFLINE_LABEL, format!("새 채널, {NOT_CONNECTED_NO_CREATE}"));
+        assert!(!NEW_CHANNEL_OFFLINE_LABEL.contains("예시"));
         let (_, live) = sent(true);
         assert!(live.contains(&"AccessibleName=String(\"새 채널\")".to_string()), "{live:?}");
         // The ring is the control (compose-rust#429, #673): one clickable box, no button over it.

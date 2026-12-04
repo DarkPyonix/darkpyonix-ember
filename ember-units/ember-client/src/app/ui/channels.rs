@@ -585,15 +585,8 @@ pub const TAKEN_TEXT: &str = "이미 있는 채널 이름입니다";
 /// agents and none other).
 pub const NO_MEMBERS_HINT: &str = "고른 에이전트가 없으면 에이전트 없이 만들어집니다. 나중에 멤버를 추가할 수 있습니다";
 
-/// The reason the 만들기 button is off over the sample rooms, which have no channel list to
-/// write to.
-pub const SAMPLE_NO_CREATE: &str = "예시 채널 목록에서는 채널을 만들 수 없습니다";
-
-/// Whether the 새 채널 sheet opens at start for a review capture: `EMBER_CR_NEWCHANNEL=1` with
-/// `EMBER_CR_ROUTE=channels`, in debug builds only.
-pub fn new_channel_review_hook(env: Option<&str>, route: Option<&str>, debug: bool) -> bool {
-    debug && env == Some("1") && route == Some("channels")
-}
+/// The reason nothing is created without a server: there is no channel list to write to.
+pub const NOT_CONNECTED_NO_CREATE: &str = "서버에 연결되어 있지 않아 채널을 만들 수 없습니다";
 
 /// The server's `is_forbidden_name_char` (`ember-units/ember-server/src/channels/invites.rs`): a channel name
 /// is placed in headers an agent reads, so no control, format or line-separator character.
@@ -1297,15 +1290,6 @@ mod layout_tests {
         d.set_project("other");
         assert!(d.members.is_empty());
         assert_eq!(d.project, "other");
-    }
-
-    #[test]
-    fn fr_t10_new_channel_review_hook_is_debug_only() {
-        assert!(new_channel_review_hook(Some("1"), Some("channels"), true));
-        assert!(!new_channel_review_hook(Some("1"), Some("channels"), false));
-        assert!(!new_channel_review_hook(None, Some("channels"), true));
-        assert!(!new_channel_review_hook(Some("1"), Some("agents"), true));
-        assert!(!new_channel_review_hook(Some("0"), Some("channels"), true));
     }
 
     #[test]

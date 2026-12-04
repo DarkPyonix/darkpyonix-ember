@@ -245,17 +245,20 @@
     try { return performance.timeOrigin + performance.now(); } catch (e) { return Date.now(); }
   }
 
+  /** VS Code's own "workbench restored" performance mark (workbench.ts, Code-OSS 1.139.1). */
+  var WORKBENCH_READY_MARK = 'code/didStartWorkbench';
+
   /**
-   * NFR-B1: is the VS Code Web workbench usable? True when the workbench root, an editor group
-   * (the editor part is laid out) and a status bar item (the status bar is populated, which
-   * happens when the workbench restores) are all in the DOM. A DOM heuristic: VS Code exposes
-   * no "restored" event to page script.
+   * NFR-B1: is the VS Code Web workbench usable? True once VS Code has set the performance mark
+   * `code/didStartWorkbench`. It sets the mark right before it moves the lifecycle to
+   * `Restored` (after the layout, including the visible editors, has restored, or after
+   * the restore finished if that took longer than 2 s). No DOM node or class marks that point:
+   * `.monaco-workbench` is added at the first render, and editor groups and status bar items
+   * appear before and after it. The mark is in the page's own performance timeline.
    */
-  function isWorkbenchReady(doc) {
+  function isWorkbenchReady(win) {
     try {
-      return !!(doc.querySelector('.monaco-workbench') &&
-                doc.querySelector('.monaco-workbench .part.editor .editor-group-container') &&
-                doc.querySelector('.monaco-workbench .part.statusbar .statusbar-item'));
+      return win.performance.getEntriesByName(WORKBENCH_READY_MARK, 'mark').length > 0;
     } catch (e) { return false; }
   }
 
@@ -583,19 +586,15 @@
 
     // ---- workbench ready (NFR-B1): once per page, native host only ----
     (function watchWorkbenchReady() {
-      var done = false;
+      var timer = null;
       function check() {
-        if (done || !isWorkbenchReady(doc)) return;
-        done = true;
-        if (obs) obs.disconnect();
+        if (!isWorkbenchReady(win)) return false;
+        if (timer !== null) win.clearInterval(timer);
         send(win, buildWorkbenchReadyMessage(windowId()), null);
+        return true;
       }
-      var obs = null;
-      if (typeof win.MutationObserver === 'function') {
-        obs = new win.MutationObserver(check);
-        obs.observe(doc.documentElement, { childList: true, subtree: true });
-      }
-      check();
+      // A performance mark raises no event, so poll until it exists (once per page).
+      if (!check() && typeof win.setInterval === 'function') timer = win.setInterval(check, 25);
     })();
 
     // ---- native → webview (FR-B4) ----

@@ -1030,10 +1030,13 @@ reliability are in the header comment of `detach.js`; its node test
   `NFR-B2 p50_us=<n> p99_us=<n> n=<n>` (`cargo test --test nfr_b2_bridge_latency -- --nocapture`)
   and fails above 5 ms p99. It covers the in-process path only, not the OS hop between a real
   webview and the host. Not yet run; the on-machine p99 is not measured yet.
-- **NFR-B1** `detach.js` posts one `workbench_ready` message per page when the workbench is
-  usable: `.monaco-workbench`, an editor group (`.part.editor .editor-group-container`) and a
-  status bar item (`.part.statusbar .statusbar-item`) are all in the DOM. VS Code gives page
-  script no "restored" event, so this is a DOM heuristic, not yet checked against a real
+- **NFR-B1** `detach.js` posts one `workbench_ready` message per page when VS Code has set the
+  performance mark `code/didStartWorkbench`. `workbench.ts` (Code-OSS 1.139.1) sets it right
+  before the lifecycle phase becomes `Restored`, after the layout and the visible editors have
+  restored (or after the restore finished, if it took longer than 2 s). `detach.js` polls for
+  the mark every 25 ms, because a mark raises no event. No DOM selector is used: `.monaco-workbench`
+  is added at the first render, and editor groups and status bar items appear before and after
+  `Restored`. The mark is verified against the 1.139.1 source, not yet against a running
   workbench. `ember-ide-webview` prints `NFR-B1 window=<id> ready_ms=<n>` on receipt (from the
   start of the window's creation) if `EMBER_IDE_WEBVIEW_TIMING=1`.
   `.github/scripts/measure/nfr-b1.sh --bin <binary> --url <serve-web url> --plain-ms <ms>` runs

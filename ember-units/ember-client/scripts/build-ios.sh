@@ -17,7 +17,7 @@
 #                     bundle signed by a certificate Apple issued, and that signing waits for
 #                     the owner's Apple team (darkpyonix#141).
 #   --release         the release profile. A release build ignores the launch settings
-#                     (EMBER_DEMO_DATA and the others), so CI's demo launch uses a debug build.
+#                     (EMBER_CR_SHELL and the others), so CI's simulator launch uses a debug build.
 #   --locked          passed to cargo.
 #   --bundle-id <id>  CFBundleIdentifier. Default: $EMBER_IOS_BUNDLE_ID, else the placeholder
 #                     below.

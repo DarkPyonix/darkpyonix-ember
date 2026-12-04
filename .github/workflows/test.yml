@@ -36,8 +36,8 @@
 #                        ProjFS provider runs a real projection with ProjFS turned on
 #   android              build the release-profile arm64 Android APK (FR-L36, #770)
 #   ios                  build the iOS app for the simulator against compose-rust's prebuilt iOS
-#                        renderer, run the fr_l36_1 tests, and launch it in demo mode on a
-#                        booted simulator (FR-L36.1, #1333)
+#                        renderer, run the fr_l36_1 tests, and launch it on a booted
+#                        simulator (FR-L36.1, #1333)
 name: Test
 
 on:
@@ -574,12 +574,12 @@ jobs:
       - name: Run the fr_l36_1 tests
         working-directory: ember-units/ember-client
         run: cargo test --locked --lib fr_l36_1
-      # A debug build: a release build ignores the launch settings, and the launch below asks
-      # for demo mode through them. The renderer is compose-rust's prebuilt XCFramework.
+      # A debug build: a release build ignores the launch settings, and the launch below sets
+      # the colour scheme through them. The renderer is compose-rust's prebuilt XCFramework.
       - name: Build the app bundle
         working-directory: ember-units/ember-client
         run: ./scripts/build-ios.sh --target sim --locked
-      - name: Launch it in demo mode on a simulator
+      - name: Launch it on a simulator
         run: |
           set -euo pipefail
           app=ember-units/ember-client/target/ios/sim/debug/Ember.app
@@ -596,7 +596,7 @@ jobs:
           for scheme in light dark; do
             xcrun simctl ui "$udid" appearance "$scheme"
             # simctl passes SIMCTL_CHILD_<name> to the app as <name>.
-            out="$(SIMCTL_CHILD_EMBER_DEMO_DATA=1 SIMCTL_CHILD_EMBER_CR_SHELL="$scheme" \
+            out="$(SIMCTL_CHILD_EMBER_CR_SHELL="$scheme" \
               xcrun simctl launch --terminate-running-process "$udid" "$bundle_id")"
             echo "$out"
             pid="${out##*: }"

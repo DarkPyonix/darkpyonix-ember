@@ -12,17 +12,16 @@
 //! Everything comes from the launch environment, so nothing here calls a platform function:
 //! iOS sets `HOME` to the app's container, and the data directory is its
 //! `Library/Application Support`. A debug build keeps the launch settings `simctl launch`
-//! passes (`SIMCTL_CHILD_EMBER_DEMO_DATA=1` arrives as `EMBER_DEMO_DATA=1`), and a release
+//! passes (`SIMCTL_CHILD_EMBER_CR_SHELL=dark` arrives as `EMBER_CR_SHELL=dark`), and a release
 //! build removes them before anything reads them. The screens are the desktop's.
 
 use std::path::PathBuf;
 
 use crate::app::config::AppConfig;
 
-/// The settings a debug build accepts from the launch environment. The same list the Android
-/// Activity takes from its intent ([`crate::app::android::INTENT_SETTINGS`]).
-pub const LAUNCH_SETTINGS: [&str; 4] =
-    ["EMBER_DEMO_DATA", "EMBER_SERVER_URL", "EMBER_CR_SHELL", "EMBER_CR_ROUTE"];
+/// The settings a debug build accepts from the launch environment. Each is one the Android
+/// Activity also takes from its intent ([`crate::app::android::INTENT_SETTINGS`]).
+pub const LAUNCH_SETTINGS: [&str; 3] = ["EMBER_SERVER_URL", "EMBER_CR_SHELL", "EMBER_CR_ROUTE"];
 
 /// The launch settings a build keeps: every one in a debug build, none in a release build.
 pub fn kept_settings(debug: bool) -> &'static [&'static str] {
@@ -106,7 +105,10 @@ mod tests {
     fn fr_l36_1_release_build_ignores_launch_settings() {
         assert!(kept_settings(false).is_empty(), "a release build keeps no launch setting");
         assert_eq!(kept_settings(true), &LAUNCH_SETTINGS);
-        assert_eq!(LAUNCH_SETTINGS, crate::app::android::INTENT_SETTINGS, "the same settings as Android");
+        for name in LAUNCH_SETTINGS {
+            assert!(crate::app::android::INTENT_SETTINGS.contains(&name), "{name} is an Android setting too");
+        }
+        assert!(!LAUNCH_SETTINGS.contains(&"EMBER_DEMO_DATA"), "there is no demo data to ask for");
         // The entry removes what it does not keep before `prepare` reads the environment.
         let source = include_str!("ios.rs");
         let entry = source.split("pub fn launch()").nth(1).unwrap();

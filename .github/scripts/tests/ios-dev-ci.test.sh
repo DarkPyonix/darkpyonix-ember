@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Check that the development job builds the iOS app as the client spec asks: on macos-26, from
-# compose-rust's prebuilt renderer (never a renderer build), with no secret, launched in demo
-# mode on a simulator.
+# compose-rust's prebuilt renderer (never a renderer build), with no secret, launched on a
+# simulator with no server.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
 
@@ -39,13 +39,14 @@ check(steps.any? { |s| s.fetch('run', '').include?('cargo test --locked --lib fr
       'the iOS job runs the fr_l36_1 tests')
 check(steps.any? { |s| s.fetch('run', '').include?('./scripts/build-ios.sh --target sim --locked') },
       'the iOS job builds the simulator bundle')
-launch = steps.find { |s| s['name'] == 'Launch it in demo mode on a simulator' }
+launch = steps.find { |s| s['name'] == 'Launch it on a simulator' }
 check(launch, 'the iOS job launches the app')
 run = launch.fetch('run')
-['xcrun simctl boot', 'xcrun simctl install', 'SIMCTL_CHILD_EMBER_DEMO_DATA=1', 'xcrun simctl launch',
+['xcrun simctl boot', 'xcrun simctl install', 'SIMCTL_CHILD_EMBER_CR_SHELL=', 'xcrun simctl launch',
  'kill -0', 'xcrun simctl io "$udid" screenshot'].each do |piece|
   check(run.include?(piece), "the launch step must contain #{piece}")
 end
+check(!run.include?('EMBER_DEMO_DATA'), 'the launch step asks for no demo data')
 check(steps.any? { |s| s['uses'] == 'actions/upload-artifact@v4' && s['if'] == 'always()' },
       'the iOS job keeps its screenshots')
 check(dispatch.fetch('test').fetch('uses') == './.github/workflows/test.yml' && !dispatch.key?('test_ios'),

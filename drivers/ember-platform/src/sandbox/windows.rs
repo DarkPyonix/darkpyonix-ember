@@ -449,6 +449,7 @@ impl Holds {
 }
 
 /// The arguments of an elevated run.
+#[derive(Debug)]
 struct ElevatedArgs {
     account: Account,
     state: PathBuf,
@@ -458,6 +459,7 @@ struct ElevatedArgs {
     deny_globs: Vec<String>,
 }
 
+#[derive(Debug)]
 struct SupervisorArgs {
     /// `None` for the second supervisor of an elevated run (`--as-account`).
     registry: Option<PathBuf>,

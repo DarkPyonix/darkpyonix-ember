@@ -351,3 +351,36 @@ async fn fr_t7_live_team() {
         ),
     }
 }
+
+// ---- gaps (#82, SPEC §T status "Plan: teams across real computers") ---------------------------
+//
+// These pin behaviour the runner does not have yet. They fail today and are ignored with the gap
+// named so CI stays green; closing a gap removes its `ignore`.
+
+/// G1: FR-T8 is built, so I6 is judged from the report the leader received without polling,
+/// not skipped.
+#[tokio::test]
+#[ignore = "gap G1 (#82): the runner still skips I6 although the FR-T8 report is built"]
+async fn fr_t7_gap_runner_judges_i6_from_the_report() {
+    let root = scratch();
+    let (ev, _) = run_scripted_team(&root).await;
+    std::fs::remove_dir_all(&root).ok();
+    let i6 = &ev.invariants["I6"];
+    assert_eq!(i6.result, "pass", "I6 must be judged from the leader's FR-T8 report: {}", i6.detail);
+    assert!(!i6.detail.contains("not built"), "I6 still names FR-T8 as missing: {}", i6.detail);
+}
+
+/// G2: the runner stops the teammate's computer mid-run and restores it; I7 passes when the
+/// teammate fell back to the main server and returned, with one leader notice per move, and the
+/// evidence names both computers.
+#[tokio::test]
+#[ignore = "gap G2 (#82): the runner does not stop and restore the teammate's computer (I7)"]
+async fn fr_t7_gap_runner_judges_i7_fall_back_and_return() {
+    let root = scratch();
+    let (ev, _) = run_scripted_team(&root).await;
+    std::fs::remove_dir_all(&root).ok();
+    let i7 = ev.invariants.get("I7").map(|v| (v.result, v.detail.clone()));
+    assert_eq!(i7.as_ref().map(|v| v.0), Some("pass"), "I7 is not judged: {i7:?}");
+    let mate = ev.members.iter().find(|m| m.role == "teammate").expect("a teammate in the evidence");
+    assert!(mate.designated_computer.is_some(), "the teammate names no designated computer: {mate:?}");
+}

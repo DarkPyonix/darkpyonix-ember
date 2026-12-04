@@ -2588,8 +2588,8 @@ mod tests {
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
                 let scroll = cu::remember_scroll_state();
-                StripArrow(ICON_ARROW_LEFT_SVG, crate::app::ui::cr::a11y::SCROLL_LEFT, -1.0, &scroll, 500.0);
-                StripArrow(ICON_ARROW_RIGHT_SVG, crate::app::ui::cr::a11y::SCROLL_RIGHT, 1.0, &scroll, 500.0);
+                StripArrow(ICON_ARROW_LEFT_SVG, crate::app::ui::cr::a11y::SCROLL_LEFT, -1.0, &scroll);
+                StripArrow(ICON_ARROW_RIGHT_SVG, crate::app::ui::cr::a11y::SCROLL_RIGHT, 1.0, &scroll);
             }))
         });
         let all = texts(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));

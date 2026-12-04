@@ -289,3 +289,26 @@ test('transport: a throwing host reports failure instead of falling back', () =>
   assert.equal(r.ok, false);
   assert.equal(r.transport, 'webview2');
 });
+
+// ---------------------------------------------------------------- NFR-B1 workbench ready
+function fakeDoc(present) {
+  return { querySelector: (sel) => (present.includes(sel) ? {} : null) };
+}
+const WB = '.monaco-workbench';
+const GROUP = '.monaco-workbench .part.editor .editor-group-container';
+const ITEM = '.monaco-workbench .part.statusbar .statusbar-item';
+
+test('workbench ready needs the root, an editor group and a status bar item', () => {
+  assert.equal(d.isWorkbenchReady(fakeDoc([])), false);
+  assert.equal(d.isWorkbenchReady(fakeDoc([WB])), false);
+  assert.equal(d.isWorkbenchReady(fakeDoc([WB, GROUP])), false);
+  assert.equal(d.isWorkbenchReady(fakeDoc([WB, ITEM])), false);
+  assert.equal(d.isWorkbenchReady(fakeDoc([WB, GROUP, ITEM])), true);
+  assert.equal(d.isWorkbenchReady({ querySelector() { throw new Error('x'); } }), false);
+});
+
+test('the workbench_ready message is a known kind with the window id only', () => {
+  const m = d.buildWorkbenchReadyMessage('w-1');
+  assert.deepEqual(m, { kind: 'workbench_ready', sourceWindowId: 'w-1' });
+  assert.equal(d.KINDS.workbench_ready, true);
+});

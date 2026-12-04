@@ -15,10 +15,11 @@
 #             real p99)
 #
 # Each run starts the window with EMBER_IDE_WEBVIEW_TIMING=1 (it prints `NFR-B1 window=<id>
-# load_ms=<n>` when the page finishes loading, from the start of window creation) and a fresh
-# data dir, so no cache helps it. The window exits by itself after 15 s (--smoke-exit-ms).
-# "Finished" is the page load event, which is earlier than the workbench being usable; a stricter
-# marker is open (#30), so a PASS here is an upper bound on the claim, not proof of it.
+# ready_ms=<n>` when detach.js reports the workbench usable, from the start of window creation:
+# the workbench root, an editor group and a status bar item are in the DOM) and a fresh data dir,
+# so no cache helps it. The window exits by itself after 15 s (--smoke-exit-ms). The marker is a
+# DOM heuristic (VS Code has no "restored" event for page script); take --plain-ms to the same
+# point in a normal browser (the status bar showing), not to the load event.
 set -euo pipefail
 
 bin="" url="" plain="" runs=30
@@ -49,12 +50,12 @@ for i in $(seq 1 "$runs"); do
   # The URL goes in the environment only, as the helper passes it (FR-L7).
   out="$(EMBER_IDE_WEBVIEW_URL="$url" EMBER_IDE_WEBVIEW_TIMING=1 \
     "$bin" --data-dir "$data" --smoke-exit-ms 15000 2>&1 | grep -m1 '^NFR-B1 ' || true)"
-  ms="$(printf '%s\n' "$out" | sed -n 's/.*load_ms=\([0-9.]*\).*/\1/p')"
+  ms="$(printf '%s\n' "$out" | sed -n 's/.*ready_ms=\([0-9.]*\).*/\1/p')"
   if [ -z "$ms" ]; then
-    echo "run $i: no NFR-B1 line (the page did not finish loading in 15 s)" >&2
+    echo "run $i: no NFR-B1 line (the workbench was not ready in 15 s)" >&2
     continue
   fi
-  echo "run $i: window load_ms=$ms"
+  echo "run $i: window ready_ms=$ms"
   echo "$ms" >> "$samples"
   rm -rf "$data"
 done

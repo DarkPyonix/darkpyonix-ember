@@ -26,6 +26,7 @@ pub const HANDLER_NAME: &str = "emberBridge";
 pub const KIND_TAB_DETACH: &str = "tab_detach";
 pub const KIND_SIBLING_WINDOW_CLOSED: &str = "sibling_window_closed";
 pub const KIND_OPEN_WINDOW: &str = "open_window";
+pub const KIND_WORKBENCH_READY: &str = "workbench_ready";
 
 /// 0-based line and column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +102,15 @@ impl TabDetach {
     pub fn latency_ms(&self, now_ms: f64) -> Option<f64> {
         self.sent_at_ms.map(|sent| now_ms - sent)
     }
+}
+
+/// webview → native: the VS Code workbench of a window is usable (NFR-B1). `detach.js` posts it
+/// once per page, when the workbench, an editor group and the status bar are in the DOM. The
+/// host times it from the start of the window's creation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbenchReady {
+    pub source_window_id: String,
 }
 
 /// native → webview: another IDE window was closed (FR-B4 cross-window sync push).
@@ -186,6 +196,7 @@ pub enum BridgeMessage {
     TabDetach(TabDetach),
     SiblingWindowClosed(SiblingWindowClosed),
     OpenWindow(OpenWindow),
+    WorkbenchReady(WorkbenchReady),
 }
 
 impl BridgeMessage {
@@ -194,6 +205,7 @@ impl BridgeMessage {
             BridgeMessage::TabDetach(_) => KIND_TAB_DETACH,
             BridgeMessage::SiblingWindowClosed(_) => KIND_SIBLING_WINDOW_CLOSED,
             BridgeMessage::OpenWindow(_) => KIND_OPEN_WINDOW,
+            BridgeMessage::WorkbenchReady(_) => KIND_WORKBENCH_READY,
         }
     }
 
@@ -202,6 +214,7 @@ impl BridgeMessage {
             BridgeMessage::TabDetach(m) => serde_json::to_value(m),
             BridgeMessage::SiblingWindowClosed(m) => serde_json::to_value(m),
             BridgeMessage::OpenWindow(m) => serde_json::to_value(m),
+            BridgeMessage::WorkbenchReady(m) => serde_json::to_value(m),
         };
         v.expect("bridge message structs always serialize")
     }
@@ -258,6 +271,7 @@ fn decode_body(kind: &str, raw: &Value) -> Option<Result<BridgeMessage, serde_js
         KIND_TAB_DETACH => serde_json::from_value(v).map(BridgeMessage::TabDetach),
         KIND_SIBLING_WINDOW_CLOSED => serde_json::from_value(v).map(BridgeMessage::SiblingWindowClosed),
         KIND_OPEN_WINDOW => serde_json::from_value(v).map(BridgeMessage::OpenWindow),
+        KIND_WORKBENCH_READY => serde_json::from_value(v).map(BridgeMessage::WorkbenchReady),
         _ => return None,
     })
 }
@@ -313,6 +327,7 @@ mod tests {
             BridgeMessage::TabDetach(detach()),
             BridgeMessage::SiblingWindowClosed(SiblingWindowClosed { window_id: "w2".into() }),
             BridgeMessage::OpenWindow(OpenWindow::from_detach(&detach(), "w3")),
+            BridgeMessage::WorkbenchReady(WorkbenchReady { source_window_id: "w4".into() }),
         ];
         for m in msgs {
             let text = encode(&m);

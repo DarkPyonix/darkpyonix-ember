@@ -263,12 +263,7 @@ pub fn run(config: Config) -> Result<(), String> {
             Event::UserEvent(UserEvent::PageLoaded { logical_id, url }) => {
                 if let Some(managed) = registry.get(&logical_id) {
                     let next = window_title_for_page(&url, &managed.fallback_title);
-                    managed.window.set_title(&next);
-                    let timing_env = std::env::var(TIMING_ENV).ok();
-                    if let Some(line) = timing_line(timing_env.as_deref(), &logical_id, managed.created.elapsed()) {
-                        println!("{line}");
-                    }
-                }
+                    managed.window.set_title(&next);                }
             }
             Event::UserEvent(UserEvent::Ipc {
                 source_window_id,
@@ -298,6 +293,18 @@ pub fn run(config: Config) -> Result<(), String> {
                             reason = %reason,
                             "ignored bridge message"
                         );
+                    }
+                    HostOutcome::WorkbenchReady { source_window_id: ready_id } => {
+                        // The id is the logical one `detach.js` read from the shim, the key
+                        // of the registry.
+                        if let Some(managed) = registry.get(&ready_id) {
+                            let timing_env = std::env::var(TIMING_ENV).ok();
+                            if let Some(line) =
+                                timing_line(timing_env.as_deref(), &ready_id, managed.created.elapsed())
+                            {
+                                println!("{line}");
+                            }
+                        }
                     }
                     HostOutcome::Rejected(err) => {
                         tracing::warn!(

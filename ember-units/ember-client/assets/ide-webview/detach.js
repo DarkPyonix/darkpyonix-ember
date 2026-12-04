@@ -51,7 +51,8 @@
   // ---------------------------------------------------------------------------------------
   // Protocol constants: keep in sync with ember-units/ember-client/bridge/src/messages.rs
   // ---------------------------------------------------------------------------------------
-  var KINDS = { tab_detach: true, sibling_window_closed: true, open_window: true };
+  var KINDS = { tab_detach: true, sibling_window_closed: true, open_window: true,
+                workbench_ready: true };
   var HANDLER_NAME = 'emberBridge';
   var EDITOR_KIND = 'vscode-web';
   // How far (CSS px) past the tab strip's rectangle the drop must land to count as a detach.
@@ -242,6 +243,24 @@
   // ---------------------------------------------------------------------------------------
   function now() {
     try { return performance.timeOrigin + performance.now(); } catch (e) { return Date.now(); }
+  }
+
+  /**
+   * NFR-B1: is the VS Code Web workbench usable? True when the workbench root, an editor group
+   * (the editor part is laid out) and a status bar item (the status bar is populated, which
+   * happens when the workbench restores) are all in the DOM. A DOM heuristic: VS Code exposes
+   * no "restored" event to page script.
+   */
+  function isWorkbenchReady(doc) {
+    try {
+      return !!(doc.querySelector('.monaco-workbench') &&
+                doc.querySelector('.monaco-workbench .part.editor .editor-group-container') &&
+                doc.querySelector('.monaco-workbench .part.statusbar .statusbar-item'));
+    } catch (e) { return false; }
+  }
+
+  function buildWorkbenchReadyMessage(sourceWindowId) {
+    return { kind: 'workbench_ready', sourceWindowId: sourceWindowId };
   }
 
   function buildDetachMessage(o) {
@@ -562,6 +581,23 @@
       if (!r.ok) log('ember-bridge: detach not delivered', r);
     }, true);
 
+    // ---- workbench ready (NFR-B1): once per page, native host only ----
+    (function watchWorkbenchReady() {
+      var done = false;
+      function check() {
+        if (done || !isWorkbenchReady(doc)) return;
+        done = true;
+        if (obs) obs.disconnect();
+        send(win, buildWorkbenchReadyMessage(windowId()), null);
+      }
+      var obs = null;
+      if (typeof win.MutationObserver === 'function') {
+        obs = new win.MutationObserver(check);
+        obs.observe(doc.documentElement, { childList: true, subtree: true });
+      }
+      check();
+    })();
+
     // ---- native → webview (FR-B4) ----
     function receive(data) {
       var res = decodeIncoming(data, log);
@@ -594,6 +630,8 @@
     extractFromTransfer: extractFromTransfer,
     parseStatusSelection: parseStatusSelection,
     buildDetachMessage: buildDetachMessage,
+    isWorkbenchReady: isWorkbenchReady,
+    buildWorkbenchReadyMessage: buildWorkbenchReadyMessage,
     decodeIncoming: decodeIncoming,
     buildWorkspaceQuery: buildWorkspaceQuery,
     pickTransport: pickTransport,

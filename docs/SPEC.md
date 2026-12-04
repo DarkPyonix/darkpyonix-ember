@@ -1030,13 +1030,16 @@ reliability are in the header comment of `detach.js`; its node test
   `NFR-B2 p50_us=<n> p99_us=<n> n=<n>` (`cargo test --test nfr_b2_bridge_latency -- --nocapture`)
   and fails above 5 ms p99. It covers the in-process path only, not the OS hop between a real
   webview and the host. Not yet run; the on-machine p99 is not measured yet.
-- **NFR-B1** `ember-ide-webview` prints `NFR-B1 window=<id> load_ms=<n>` when a window's page
-  finishes loading (from the start of window creation) if `EMBER_IDE_WEBVIEW_TIMING=1`.
+- **NFR-B1** `detach.js` posts one `workbench_ready` message per page when the workbench is
+  usable: `.monaco-workbench`, an editor group (`.part.editor .editor-group-container`) and a
+  status bar item (`.part.statusbar .statusbar-item`) are all in the DOM. VS Code gives page
+  script no "restored" event, so this is a DOM heuristic, not yet checked against a real
+  workbench. `ember-ide-webview` prints `NFR-B1 window=<id> ready_ms=<n>` on receipt (from the
+  start of the window's creation) if `EMBER_IDE_WEBVIEW_TIMING=1`.
   `.github/scripts/measure/nfr-b1.sh --bin <binary> --url <serve-web url> --plain-ms <ms>` runs
-  the window N times with a fresh data dir and compares the window p99 with the plain page load
-  plus 100 ms. Needs the reference machine and a person (a screen, a browser for the plain
-  number); not yet measured. The page load event is earlier than the workbench being usable, so
-  a pass is an upper bound; a stricter ready marker is open (#30).
+  the window N times with a fresh data dir and compares the window p99 with the plain load plus
+  100 ms. Needs the reference machine and a person (a screen, a browser for the plain number,
+  taken to the same status-bar-showing point); not yet measured.
 
 ---
 

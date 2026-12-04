@@ -737,12 +737,14 @@ mod tests {
         });
         let text = rendered();
         if members.is_empty() {
-            assert!(text.contains("예시 팀원 18명"), "a project without members says the team is a sample");
+            assert!(text.contains(TEAM_EMPTY), "a project without members says it has none yet");
         } else {
             assert!(text.contains("프로젝트의 팀원을 고른 스타일로 그립니다"));
             assert!(text.contains(&members[0].name), "missing the member {}", members[0].name);
-            assert!(!text.contains("예시 팀원 18명"));
+            assert!(!text.contains(TEAM_EMPTY));
         }
+        // No made-up team is drawn in either case.
+        assert!(!text.contains("\u{c608}\u{c2dc} \u{d300}\u{c6d0}"), "{text}");
     }
 
     fn texts_of<'a>(batch: &'a [compose_rust::protocol::Mutation<'a>]) -> Vec<(u32, &'a str)> {

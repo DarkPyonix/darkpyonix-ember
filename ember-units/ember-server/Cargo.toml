@@ -15,11 +15,11 @@ ember-platform = { path = "../../drivers/ember-platform" }
 # The network driver, one crate (INTENT D58). Its transport (SPEC FR-N1, FR-N3, FR-N5) with the
 # default features (`letify`, `http`). `hub`: the darkpyonix.dev hub (registration, device list,
 # address directory, SPEC FR-N2). `transfer`: device-to-device file transfer over transport
-# streams (SPEC FR-F1..FR-F10, #487). `node-client`: the node API's messages, the key store, the
-# enrolment seal and the one typed node client (SPEC FR-D1, #1182). `work`: the node work wire and
+# streams (SPEC FR-F1..FR-F10, #487). `node-proto`: the shared JSON types, the key store and the
+# enrolment seal (SPEC FR-D1, #1182). `work`: the node work wire and
 # its client (SPEC FR-X9a, FR-X9b, FR-X9i), and
 # the server CLI calls nodes make (SPEC FR-X8).
-ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-client", "work"] }
+ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-proto", "work"] }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
@@ -139,11 +139,6 @@ required-features = ["local-node"]
 [[test]]
 name = "fr_w4_local_node_hardening"
 path = "tests/composed/fr_w4_local_node_hardening.rs"
-required-features = ["local-node"]
-
-[[test]]
-name = "fr_w4_local_node_no_proxy"
-path = "tests/composed/fr_w4_local_node_no_proxy.rs"
 required-features = ["local-node"]
 
 [[test]]

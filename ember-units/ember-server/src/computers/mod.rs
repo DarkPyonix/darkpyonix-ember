@@ -43,7 +43,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ember_network::node_proto::client::NodeClient;
 use ember_network::node_proto::Health;
 use ember_platform::types::EnvInfo;
 use ember_network::transport::{Dialer, PeerAddr};
@@ -254,13 +253,13 @@ pub struct ComputerStatus {
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<EnvInfo>,
-    /// What the node announced in its health answer: OS and kinds of work (FR-X10a). Empty when
+    /// What the node announced in its description: OS and kinds of work (FR-X10a). Empty when
     /// not probed, unreachable, or not sent.
     #[serde(flatten)]
     pub about: NodeAbout,
 }
 
-/// The part of a node's health answer that says what the computer is (SPEC FR-X10a). Each field
+/// The part of a node's description that says what the computer is (SPEC FR-X10a). Each field
 /// is left out of the JSON when the node did not send it.
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct NodeAbout {
@@ -680,17 +679,17 @@ pub trait NodeApi: Send + Sync {
     }
 }
 
-/// A registered computer's node over the transport: health through its node client, its
-/// environment as `Describe` work (FR-X9n), file hashes as file work (FR-X9j).
+/// A registered computer's node over the transport: its health as a fresh `Describe` (FR-X10a),
+/// its environment as `Describe { environment: true }` work (FR-X9n), file hashes as file work
+/// (FR-X9j).
 pub struct RemoteNode {
-    pub node: NodeClient,
     pub work: WorkClient,
 }
 
 #[async_trait]
 impl NodeApi for RemoteNode {
     async fn health(&self) -> anyhow::Result<Health> {
-        Ok(self.node.health().await?)
+        Ok(health_of(self.work.describe_now().await?))
     }
 
     async fn env(&self) -> anyhow::Result<EnvInfo> {
@@ -712,6 +711,34 @@ impl NodeApi for RemoteNode {
             }
             Err(e) => Err(e.into()),
         }
+    }
+}
+
+/// A node's health from its description (SPEC FR-X10a): a node that answers is healthy; what it
+/// does not send stays empty, and a kind this server does not know is left out.
+pub fn health_of(d: ember_network::work::NodeDescription) -> Health {
+    use ember_network::node_proto::NodeKind;
+    use ember_network::work::NodeKind as Wire;
+    let some = |s: String| (!s.is_empty()).then_some(s);
+    let kinds = d
+        .kinds
+        .iter()
+        .filter_map(|k| match Wire::try_from(*k).ok()? {
+            Wire::CommonAgent => Some(NodeKind::CommonAgent),
+            Wire::ComputerUse => Some(NodeKind::ComputerUse),
+            Wire::MobileUse => Some(NodeKind::MobileUse),
+            Wire::BrowserUse => Some(NodeKind::BrowserUse),
+            _ => None,
+        })
+        .collect();
+    Health {
+        ok: true,
+        version: d.node_version,
+        os: some(d.os),
+        os_name: d.os_name,
+        os_version: d.os_version,
+        arch: some(d.arch),
+        kinds,
     }
 }
 
@@ -754,9 +781,6 @@ impl NodeApi for LocalNode {
 /// This machine's node as the composing binary hands it to the server (SPEC FR-D1 process
 /// structure). The server never links the node: it reaches it through this.
 pub trait LocalComputer: Send + Sync {
-    /// The node API on its loopback listener, which serves only `/health` now that every
-    /// route group is work (#1171, `docs/design/NODE-WORK.md` step 6).
-    fn node_client(&self) -> anyhow::Result<NodeClient>;
     /// The node's work, handed over in memory ([`WorkClient::in_process`]).
     fn work(&self) -> WorkClient;
 }
@@ -797,14 +821,8 @@ fn need_dialer<'a>(c: &Computer, dialer: Option<&'a Dialer>) -> anyhow::Result<&
     })
 }
 
-/// A [`NodeClient`] for `c` over the transport, through `dialer` (FR-X9h). Without a transport
-/// no computer is reachable.
-pub fn node_client(c: &Computer, dialer: Option<&Dialer>) -> anyhow::Result<NodeClient> {
-    let addr = peer_addr(c)?;
-    Ok(NodeClient::over_transport(need_dialer(c, dialer)?.clone(), addr))
-}
-
-/// The work client of `c` (FR-X9b): its work wire over the server's transport.
+/// The work client of `c` (FR-X9b): its work wire over the server's transport (FR-X9h). Without
+/// a transport no computer is reachable.
 pub fn work_client(c: &Computer, dialer: Option<&Dialer>) -> anyhow::Result<WorkClient> {
     let peer = peer_addr(c)?;
     Ok(WorkClient::new(need_dialer(c, dialer)?.clone(), peer))
@@ -821,10 +839,7 @@ pub fn default_connector() -> Connector {
 pub fn connector(dialer: Option<Dialer>) -> Connector {
     Arc::new(move |c: Option<&Computer>| -> anyhow::Result<Arc<dyn NodeApi>> {
         match c {
-            Some(c) => Ok(Arc::new(RemoteNode {
-                node: node_client(c, dialer.as_ref())?,
-                work: work_client(c, dialer.as_ref())?,
-            })),
+            Some(c) => Ok(Arc::new(RemoteNode { work: work_client(c, dialer.as_ref())? })),
             None => Ok(Arc::new(LocalNode {
                 roots: std::env::var_os("HOME").map(PathBuf::from).into_iter().collect(),
             })),
@@ -1107,14 +1122,6 @@ impl Computers {
         mount::node_fs(self.dialer.clone())
     }
 
-    /// A [`NodeClient`] for a registered computer, over the transport.
-    pub fn client(&self, id: &str) -> Result<NodeClient, ComputerError> {
-        let c = self.resolve(id)?.ok_or_else(|| {
-            ComputerError::BadRequest("the local computer has no node client".into())
-        })?;
-        Ok(node_client(&c, self.dialer.as_ref())?)
-    }
-
     /// Hands this server the start of this machine's node (SPEC FR-D1 process structure): the
     /// binary that composes the server and the node calls it before serving. The node starts on
     /// first use, or at once with [`Computers::start_local`].
@@ -1134,11 +1141,6 @@ impl Computers {
         let local = start()?;
         *slot = Some(local.clone());
         Ok(local)
-    }
-
-    /// A [`NodeClient`] for this machine's node's loopback listener (`/health` only).
-    pub fn local_node_client(&self) -> Result<NodeClient, ComputerError> {
-        Ok(self.start_local()?.node_client()?)
     }
 
     /// The work client of computer `id` (FR-X9b, FR-X9j): this machine's node in memory for
@@ -1322,7 +1324,7 @@ impl Computers {
         }
     }
 
-    /// Probe one computer: `/health`, and its environment when `with_env`.
+    /// Probe one computer: a fresh `Describe` (FR-X10a), and its environment when `with_env`.
     async fn probe(&self, c: Option<&Computer>, with_env: bool) -> ComputerStatus {
         let view = c.map(ComputerView::of).unwrap_or_else(ComputerView::local);
         let api = match (self.connector)(c) {
@@ -1864,6 +1866,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn fr_x10a_health_of_a_description_copies_what_it_names_and_nothing_else() {
+        use ember_network::node_proto::NodeKind;
+        use ember_network::work::{NodeDescription, NodeKind as Wire};
+        let d = NodeDescription {
+            node_version: "0.1.0".into(),
+            os: "linux".into(),
+            arch: "aarch64".into(),
+            os_name: Some("Ubuntu".into()),
+            os_version: Some("24.04".into()),
+            kinds: vec![Wire::CommonAgent as i32, Wire::Unspecified as i32, 99, Wire::BrowserUse as i32],
+            ..Default::default()
+        };
+        let h = health_of(d);
+        assert!(h.ok);
+        assert_eq!(h.version, "0.1.0");
+        assert_eq!((h.os.as_deref(), h.arch.as_deref()), (Some("linux"), Some("aarch64")));
+        assert_eq!((h.os_name.as_deref(), h.os_version.as_deref()), (Some("Ubuntu"), Some("24.04")));
+        assert_eq!(h.kinds, vec![NodeKind::CommonAgent, NodeKind::BrowserUse]);
+
+        let bare = health_of(NodeDescription::default());
+        assert_eq!(bare, Health { ok: true, ..Default::default() });
+    }
+
     #[tokio::test]
     async fn fr_x10a_probing_the_local_computer_copies_its_health_answer() {
         let computers = Computers::new(Registry::open_in_memory().unwrap(), default_connector());
@@ -1949,7 +1975,6 @@ mod tests {
         let view = serde_json::to_value(ComputerView::of(&back)).unwrap();
         assert_eq!(view["peer"], peer.to_string());
         // Without a transport, no computer can be reached.
-        assert!(node_client(&back, None).is_err());
         assert!(work_client(&back, None).is_err());
         // FR-L18 (#519): the host is the IP of its first transport address, never the port.
         assert_eq!(view["address"], serde_json::json!({ "kind": "host", "host": "192.0.2.1" }));

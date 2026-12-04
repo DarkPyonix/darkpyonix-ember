@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ember_node::api::{self, Node};
+use ember_node::api::Node;
 use ember_network::transport::{mem::MemNetwork, Dialer, PeerGate, Transport};
 use ember_network::work::{client::WorkClient, job_start, JobStart, JobState, ListeningPortOwner, ListeningPortScope};
 use ember_node::config::NodeConfig;
@@ -16,7 +16,6 @@ struct Fixture {
     work: WorkClient,
     _node_transport: Transport,
     _net: MemNetwork,
-    base: String,
     root: PathBuf,
     _dir: tempfile::TempDir,
 }
@@ -26,16 +25,13 @@ async fn start() -> Fixture {
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
     let net = MemNetwork::new();
     let (server, node_transport) = (net.transport(), net.transport());
     let gate = PeerGate::allow_list([server.peer_id()]);
     gate.attach(&node_transport);
-    tokio::spawn(ember_node::work::serve(&node_transport, node.clone(), gate).unwrap());
+    tokio::spawn(ember_node::work::serve(&node_transport, node, gate).unwrap());
     let work = WorkClient::new(Dialer::new(server), node_transport.peer_id());
-    tokio::spawn(api::serve(listener, node));
-    Fixture { work, _node_transport: node_transport, _net: net, base, root, _dir: dir }
+    Fixture { work, _node_transport: node_transport, _net: net, root, _dir: dir }
 }
 
 async fn within<T>(fut: impl std::future::Future<Output = T>) -> T {
@@ -47,14 +43,6 @@ fn python_available() -> bool {
 }
 
 const LISTENER: &str = "python3 -c 'import socket,time;s=socket.socket();s.bind((\"127.0.0.1\",0));s.listen();print(s.getsockname()[1],flush=True);time.sleep(60)'";
-
-#[tokio::test]
-async fn fr_p7_node_has_no_ports_http_route() {
-    let f = start().await;
-    let response = reqwest::Client::new().get(format!("{}/ports", f.base))
-        .bearer_auth(TOKEN).send().await.unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
-}
 
 #[tokio::test]
 async fn fr_p7_no_sessions_means_no_ports() {

@@ -284,9 +284,14 @@ request. Each group's HTTP routes are removed in the pull request that moves its
 3. Files and file watching (`FR-X9j`: the `Fs*` kinds, `FileChunk` data on bulk streams, `FsWatch`).
 4. Git, including the `gh` routes.
 5. Transfers, metrics (done: `MetricsGet`, FR-X7), ports, jobs and node events (done: `FR-X9m`), egress, the editor and OSE
-   routes, health and environment (environment done: `Describe { environment: true }`, FR-X9n).
+   routes, health and environment (environment done: `Describe { environment: true }`, FR-X9n;
+   health done: the server's probe is a fresh `Describe`, whose `NodeDescription` carries
+   `os_name` and `os_version`, FR-X10a).
 6. The router, the TCP listener, `local.json` and the axum and hyper dependencies leave
-   ember-node. The repository check of FR-X9 criterion 1 is added.
+   ember-node (done, 2026-12-04: with them go the `ember-node` transport service, the node
+   client and its token, and the local node's loopback listener in ember-server; FR-X9h,
+   FR-W4). The repository check of FR-X9 criterion 1 is added
+   (`fr_x9_node_depends_on_no_http_server_framework`).
 
 Local terminal clients do not need the node's HTTP: a local user's terminals are core terminal
 keepers, which `darkpyonix term` and the VS Code extension reach directly (`FR-P9`). How other

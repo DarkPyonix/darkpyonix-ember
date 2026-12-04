@@ -6,8 +6,8 @@
 //! - [`transfer`] (feature `transfer`): file transfer between the user's devices (SPEC
 //!   `FR-F1`..`FR-F10`).
 //! - [`node_proto`] (feature `node-proto`): what ember-server and ember-node share to talk to each
-//!   other: the node API's wire types, the node service name, the key store and the enrolment seal
-//!   (SPEC `FR-D1`, #1182); with the feature `node-client`, the one typed client of the node API.
+//!   other besides the work wire: the JSON types the server keeps from the node API, the key store
+//!   and the enrolment seal (SPEC `FR-D1`, #1182).
 //! - [`work`] (feature `work`): the work ember-server sends to ember-node, its protobuf schema
 //!   and framing (SPEC `FR-X9a`..`FR-X9g`).
 //!

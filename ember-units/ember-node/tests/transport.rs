@@ -1,27 +1,22 @@
-//! The node API over the in-memory fake transport (SPEC FR-N1, FR-N3, FR-N5, FR-X9h): the same
-//! routes and the same `NodeClient` API as over TCP, reached by peer id with no bearer token;
-//! unknown and revoked peers are refused.
+//! The node on the in-memory fake transport (SPEC FR-N1, FR-N3, FR-N5, FR-X9, FR-X9h): it serves
+//! work to allow-listed peers with no bearer token, refuses unknown and revoked peers, and serves
+//! no HTTP at all.
 
 use std::time::Duration;
 
-use ember_node::api::Node;
-use ember_network::node_proto::client::{ClientError, NodeClient};
-use ember_node::config::NodeConfig;
-use ember_network::node_proto::*;
-use ember_node::transport;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerGate, Transport};
-
-const TOKEN: &str = "test-token";
+use ember_network::transport::{Dialer, PeerAddr, PeerGate, Transport};
+use ember_network::work::client::WorkClient;
+use ember_network::work::NodeDescription;
+use ember_node::api::Node;
+use ember_node::config::NodeConfig;
 
 struct Fixture {
     net: MemNetwork,
     node_t: Transport,
     server_t: Transport,
     gate: PeerGate,
-    client: NodeClient,
-    /// The same node's loopback TCP listener.
-    tcp_url: String,
+    client: WorkClient,
     _dir: tempfile::TempDir,
 }
 
@@ -29,118 +24,81 @@ async fn start() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
-    let node = Node::new(NodeConfig::new(TOKEN, vec![root])).unwrap();
-    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let tcp_url = format!("http://{}", tcp.local_addr().unwrap());
-    tokio::spawn(ember_node::api::serve(tcp, node.clone()));
-
+    let node = Node::new(NodeConfig::new("test-token", vec![root])).unwrap();
     let net = MemNetwork::new();
     let (node_t, server_t) = (net.transport(), net.transport());
     // The node admits only the server.
     let gate = PeerGate::allow_list([server_t.peer_id()]);
-    tokio::spawn(transport::serve(&node_t, node, gate.clone()).unwrap());
-
-    let client = NodeClient::over_transport(Dialer::new(server_t.clone()), node_t.peer_id());
-    Fixture { net, node_t, server_t, gate, client, tcp_url, _dir: dir }
+    tokio::spawn(ember_node::work::serve(&node_t, node, gate.clone()).unwrap());
+    let client = WorkClient::new(Dialer::new(server_t.clone()), node_t.peer_id());
+    Fixture { net, node_t, server_t, gate, client, _dir: dir }
 }
 
 async fn within<T>(fut: impl std::future::Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(20), fut).await.expect("timed out")
 }
 
-/// The first health check (retried briefly, though the listener is registered synchronously).
-async fn wait_up(c: &NodeClient) -> Health {
+/// The first description (retried briefly, though the listener is registered synchronously).
+async fn wait_up(c: &WorkClient) -> NodeDescription {
     for _ in 0..200 {
-        if let Ok(h) = c.health().await {
-            return h;
+        if let Ok(d) = c.describe_now().await {
+            return d;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("node never came up over the transport");
 }
 
+/// FR-X9h (4): an allow-listed peer is served work with no token, and the node listens on no
+/// `ember-node` service: there is no HTTP to reach.
 #[tokio::test]
-async fn http_works_over_the_transport() {
+async fn fr_x9h_the_node_serves_work_and_no_http_service() {
     let f = start().await;
-    let h = within(wait_up(&f.client)).await;
-    assert!(h.ok);
-    assert!(f.client.peer().is_some());
-    assert!(f.client.to_string().starts_with("peer:"));
+    let d = within(wait_up(&f.client)).await;
+    assert_eq!(d.os, std::env::consts::OS);
 
-    // `/health` is the API's one route. Files, commands, terminals, the environment, metrics,
-    // jobs and node events run over the work wire, not this API (tests/fr_x9j_file_work.rs,
-    // tests/fr_x9b_work_client.rs, tests/terms.rs, tests/fr_x9n_environment_work.rs,
-    // tests/fr_x7_metrics_work.rs, tests/fr_x9m_job_work.rs).
+    let dialer = Dialer::new(f.server_t.clone());
+    let addr = PeerAddr::from(f.node_t.peer_id());
+    assert!(within(dialer.connection(&addr, "ember-node")).await.is_err(), "the node serves no ember-node service");
 }
 
+/// FR-N3: a peer that is not on the allow-list is refused; revoking the server closes its
+/// connection, and allowing it again restores access.
 #[tokio::test]
-async fn fr_x9h_the_transport_checks_no_bearer_token() {
-    let f = start().await;
-    // The client over the transport sends no Authorization header; the allow-listed peer id is
-    // the identity.
-    assert!(within(wait_up(&f.client)).await.ok);
-
-    // The same node's loopback TCP listener serves the same one route, `/health`, which checks
-    // no token either.
-    let tcp = NodeClient::new(&f.tcp_url, "wrong").unwrap();
-    assert!(within(tcp.health()).await.unwrap().ok);
-}
-
-#[tokio::test]
-async fn unknown_peers_are_refused_and_revocation_disconnects() {
+async fn fr_n3_unknown_peers_are_refused_and_revocation_disconnects() {
     let f = start().await;
     within(wait_up(&f.client)).await;
 
-    // A peer that is not on the node's allow-list cannot even read /health.
-    let stranger = f.net.transport();
-    let s = NodeClient::over_transport(Dialer::new(stranger), f.node_t.peer_id());
-    assert!(within(s.health()).await.is_err());
+    let stranger = WorkClient::new(Dialer::new(f.net.transport()), f.node_t.peer_id());
+    assert!(within(stranger.describe_now()).await.is_err());
 
-    // Revoking the server closes its connection (the node keeps no HTTP stream open that
-    // outlives a request any more: terminals, jobs and events are work, FR-X9b, FR-X9m), and new
-    // requests fail.
     assert_eq!(f.gate.revoke(&f.server_t.peer_id()), 1);
-    assert!(within(f.client.health()).await.is_err());
+    assert!(within(f.client.describe_now()).await.is_err());
 
-    // Re-allowing restores access.
     f.gate.allow(f.server_t.peer_id());
     within(wait_up(&f.client)).await;
 }
 
-#[tokio::test]
-async fn deadlines_bound_requests_over_the_transport() {
-    let f = start().await;
-    within(wait_up(&f.client)).await;
-
-    // A deadline does not get in the way of a healthy node: `/health` answers at once.
-    let bounded = f.client.clone().with_deadline(Duration::from_secs(5));
-    assert_eq!(bounded.deadline(), Some(Duration::from_secs(5)));
-    assert!(within(bounded.health()).await.unwrap().ok);
-
-    // A peer that accepts streams for the node service but never answers.
-    let stuck = f.net.transport();
-    let mut listener = stuck.listen(ember_network::node_proto::NODE_SERVICE).unwrap();
-    let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let h = held.clone();
-    tokio::spawn(async move {
-        while let Some(conn) = listener.accept().await {
-            let h = h.clone();
-            tokio::spawn(async move {
-                while let Ok(s) = conn.accept_bi().await {
-                    h.lock().unwrap().push(s);
-                }
-            });
+/// FR-X9 criterion 1: ember-node depends on no HTTP server framework. Only its dev-dependencies
+/// may (the stand-in enrol door of the `ember-node enrol` unit tests).
+#[test]
+fn fr_x9_node_depends_on_no_http_server_framework() {
+    const SERVERS: &[&str] = &["axum", "hyper", "hyper-util", "tower-http", "actix-web", "warp"];
+    let manifest = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+    let mut non_dev = false;
+    let mut found = Vec::new();
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            non_dev = line.ends_with("dependencies]") && !line.ends_with("dev-dependencies]");
+            continue;
         }
-    });
-    let dialer = Dialer::new(f.server_t.clone());
-    let unbounded = NodeClient::over_transport(dialer, stuck.peer_id());
-    assert!(tokio::time::timeout(Duration::from_millis(300), unbounded.health()).await.is_err(), "no deadline: waits");
-
-    let bounded = unbounded.with_deadline(Duration::from_millis(200));
-    let started = std::time::Instant::now();
-    let e = within(bounded.health()).await.unwrap_err();
-    assert!(matches!(e, ClientError::Timeout(d) if d == Duration::from_millis(200)), "{e:?}");
-    assert!(e.is_timeout() && e.is_transport());
-    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
-    drop(held);
+        if !non_dev || line.starts_with('#') {
+            continue;
+        }
+        let name = line.split(['=', '.', ' ']).next().unwrap_or_default().trim_matches('"');
+        if SERVERS.contains(&name) {
+            found.push(name.to_string());
+        }
+    }
+    assert!(found.is_empty(), "ember-node depends on an HTTP server framework: {found:?}");
 }

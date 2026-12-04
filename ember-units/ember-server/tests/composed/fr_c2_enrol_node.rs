@@ -1261,9 +1261,7 @@ async fn fr_c2_enrolled_node_authenticates_and_is_listed_online() {
     cfg.state_dir = Some(node_dir.path().to_path_buf());
     let node = Node::new(cfg).unwrap();
     let gate = PeerGate::allow_list(allowed);
-    let node_srv = tokio::spawn(ember_node::transport::serve(&node_t, node.clone(), gate.clone()).unwrap());
-    // The environment is `Describe` work on the work wire (FR-X9n).
-    let work_srv = tokio::spawn(ember_node::work::serve(&node_t, node, gate).unwrap());
+    let node_srv = tokio::spawn(ember_node::work::serve(&node_t, node, gate).unwrap());
 
     // 6. `GET /api/computers` and `GET /api/computers/{id}` list the transport-only node online!
     let (st, list) = app_req(&owner_app, "GET", "/api/computers", None).await;
@@ -1284,7 +1282,6 @@ async fn fr_c2_enrolled_node_authenticates_and_is_listed_online() {
     assert!(status["env"]["hostname"].as_str().is_some(), "{status}");
 
     node_srv.abort();
-    work_srv.abort();
 }
 
 /// FR-C2: a revoked computer needs a new code; a fresh code with `--replace` re-enrols the node
@@ -1430,7 +1427,7 @@ async fn fr_c2_a_revoked_computer_needs_a_new_code() {
     let node_t = net.transport_with_key(node_key.clone());
     let allowed = ember_node::transport::allowed_peers(Some(node_dir.path())).unwrap();
     let node = Node::new(NodeConfig::new(new_token, vec![node_dir.path().to_path_buf()])).unwrap();
-    let node_srv = tokio::spawn(ember_node::transport::serve(&node_t, node, PeerGate::allow_list(allowed)).unwrap());
+    let node_srv = tokio::spawn(ember_node::work::serve(&node_t, node, PeerGate::allow_list(allowed)).unwrap());
 
     let (st, status) = app_req(&owner_app, "GET", &format!("/api/computers/{}", out2.computer_id), None).await;
     assert_eq!(st, StatusCode::OK, "{status}");

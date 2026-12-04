@@ -1,28 +1,22 @@
-use std::future::Future;
-use std::pin::Pin;
 use std::time::Duration;
 
-use ember_node::api::{self, Node};
-use ember_node::config::{self, LocalEndpoint, NodeConfig};
+use ember_node::api::Node;
+use ember_node::config::{self, NodeConfig};
 use ember_node::hub;
 use ember_node::transport;
 use ember_network::transport::PeerGate;
 
 /// Configuration from the environment:
-/// - `EMBER_NODE_LISTEN`: the loopback TCP listener for programs on this computer (default
-///   `127.0.0.1:8741`)
 /// - `EMBER_NODE_TOKEN`: the node's local token, the SOCKS5 listener's password (default: the
-///   `node_token` of `enrol.json`, else random for this run; written to `local.json`). The TCP
-///   listener serves only `/health`; nothing served over the transport checks a token: the
-///   allow-listed peer id is the identity (FR-X9h)
+///   `node_token` of `enrol.json`, else random for this run). The node serves no HTTP; nothing
+///   served over the transport checks a token: the allow-listed peer id is the identity (FR-X9h)
 /// - `EMBER_NODE_ROOTS`: colon-separated allowed roots (default `$HOME`)
 /// - `EMBER_NODE_DENY`: colon-separated paths inside the roots that the file API refuses (default
 ///   none; a node refuses nothing beyond its roots unless asked)
-/// - `EMBER_NODE_STATE_DIR`: `local.json` and the transport key (default
-///   `$HOME/.ember/node`)
-/// - The peer-to-peer transport always runs (FR-X9h): work on service `ember-work` and the API on
-///   `ember-node`, key in `<state dir>/transport.key`; the peer id and address are printed at
-///   start. `EMBER_NODE_TRANSPORT=only` drops the TCP listener; no value turns the transport off
+/// - `EMBER_NODE_STATE_DIR`: the transport key, the enrolment and the node's other state
+///   (default `$HOME/.ember/node`)
+/// - The peer-to-peer transport always runs (FR-X9h): work on service `ember-work`, key in
+///   `<state dir>/transport.key`; the peer id and address are printed at start
 /// - `EMBER_NODE_ALLOWED_PEERS` and `<state dir>/allowed-peers`: peer ids (ember servers) allowed
 ///   to connect over the transport (FR-N3); SIGHUP reloads the file and disconnects removed peers
 /// - `EMBER_RELAY_URL`: relay server(s) for the transport (overrides the hub's relay)
@@ -130,7 +124,6 @@ async fn serve() -> anyhow::Result<()> {
     let cfg = NodeConfig::from_env()?;
     let state_dir = cfg.state_dir.clone();
     let token = cfg.token.clone();
-    let mode = transport::TransportMode::from_env();
     // FR-W4b (D55): the editor server is the DarkPyonix manager's; the node only asks it for
     // launches and relays bytes to it.
     let node = Node::new(cfg)?;
@@ -143,28 +136,10 @@ async fn serve() -> anyhow::Result<()> {
         tokio::spawn(ember_node::egress::serve_listener(listener, token.clone(), node.egress_policy().clone()));
     }
 
-    // Every listener serves the same router (`api::serve` takes any `axum::serve::Listener`).
-    let mut servers: Vec<Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>> = Vec::new();
-
-    if mode.tcp() {
-        let addr = config::listen_addr()?;
-        let listener = tokio::net::TcpListener::bind(addr).await?;
-        let local = listener.local_addr()?;
-        tracing::info!(roots = ?node.policy().roots(), "ember node listening on http://{local}");
-        if let Some(dir) = &state_dir {
-            // How programs on this computer find us.
-            if let Err(e) = LocalEndpoint::for_addr(local, &token).write(dir) {
-                tracing::warn!("could not write {}: {e}", dir.join(config::LOCAL_ENDPOINT_FILE).display());
-            }
-        }
-        servers.push(Box::pin(api::serve(listener, node.clone())));
-    }
-
-    let bound;
     // Every node is on the transport (FR-X9h): it takes work only from its enrolled server.
-    {
+    let (t, taking_work) = {
         let dir = state_dir.clone().ok_or_else(|| {
-            anyhow::anyhow!("{} needs a state dir for its key (EMBER_NODE_STATE_DIR or HOME)", transport::ENABLE_ENV)
+            anyhow::anyhow!("the node's transport needs a state dir for its key (EMBER_NODE_STATE_DIR or HOME)")
         })?;
         let t = transport::bind(&dir).await?;
         let allowed = transport::allowed_peers(Some(&dir))?;
@@ -190,7 +165,8 @@ async fn serve() -> anyhow::Result<()> {
         println!("ember node peer addr: {}", serde_json::to_string(&addr)?);
         tracing::info!(
             peer = %t.peer_id(),
-            service = ember_network::node_proto::NODE_SERVICE,
+            service = ember_network::work::SERVICE,
+            roots = ?node.policy().roots(),
             allowed = allowed.len(),
             "ember node serving over the transport"
         );
@@ -228,24 +204,16 @@ async fn serve() -> anyhow::Result<()> {
                 }
             });
         }
-        // The work receiver (FR-X9a), beside the HTTP routes of the groups that have not moved.
-        let taking_work = ember_node::work::serve(&t, node.clone(), gate.clone())?;
-        servers.push(Box::pin(async move {
-            taking_work.await;
-            Ok(())
-        }));
-        servers.push(Box::pin(transport::serve(&t, node.clone(), gate)?));
-        bound = Some(t);
-    }
-
-    let served = tokio::select! {
-        (result, _, _) = futures::future::select_all(servers) => Some(result),
-        _ = shutdown_signal() => None,
+        // The work receiver (FR-X9a), the node's one service.
+        let taking_work = ember_node::work::serve(&t, node, gate)?;
+        (t, taking_work)
     };
-    if let Some(t) = bound {
-        t.close().await;
+
+    tokio::select! {
+        _ = taking_work => {}
+        _ = shutdown_signal() => {}
     }
-    served.unwrap_or(Ok(()))?;
+    t.close().await;
     Ok(())
 }
 

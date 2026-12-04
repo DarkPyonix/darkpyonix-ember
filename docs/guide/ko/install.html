@@ -362,10 +362,9 @@ cargo build --release --locked
       HTTP 포트도 필요 없습니다.
     </p>
     <p>
-      노드는 이 컴퓨터의 프로그램을 위해 같은 기계에서만 닿는
-      <code>http://127.0.0.1:8741</code> 에서도 듣습니다. 이 리스너는 그 컴퓨터를 벗어나지 않는 토큰을
-      확인하는데, 노드가 시작할 때 만들어 <code>local.json</code> 에 씁니다. 노드를 피어 id로 메인 서버에
-      등록하는 방법은 <a href="computers.html">컴퓨터와 허브</a>에서 설명합니다.
+      노드는 HTTP를 제공하지 않고, 다른 포트도 열지 않습니다(<code>EMBER_NODE_SOCKS_LISTEN</code> 의
+      선택적 SOCKS5 리스너는 예외). 노드를 피어 id로 메인 서버에 등록하는 방법은
+      <a href="computers.html">컴퓨터와 허브</a>에서 설명합니다.
     </p>
     <p>
       <strong>Linux 노드에는 bubblewrap이 필요합니다.</strong> 노드는 Codex의 샌드박스 명령을
@@ -381,19 +380,16 @@ cargo build --release --locked
       <table>
         <thead><tr><th scope="col">변수</th><th scope="col">기본값</th><th scope="col">뜻</th></tr></thead>
         <tbody>
-          <tr><td><code>EMBER_NODE_LISTEN</code></td><td><code>127.0.0.1:8741</code></td><td>이 컴퓨터의 프로그램을 위한 루프백 리스너.</td></tr>
-          <tr><td><code>EMBER_NODE_TOKEN</code></td><td>시작할 때 만듦</td><td>그 루프백 리스너의 토큰. 선택 사항이며, 전송으로 오는 요청은 토큰을 확인하지 않습니다.</td></tr>
+          <tr><td><code>EMBER_NODE_TOKEN</code></td><td>시작할 때 만듦</td><td>루프백이 아닌 클라이언트가 쓰는 선택적 SOCKS5 리스너의 비밀번호. 전송으로 오는 작업은 토큰을 확인하지 않습니다.</td></tr>
           <tr><td><code>EMBER_NODE_ROOTS</code></td><td><code>$HOME</code></td><td>노드가 다룰 수 있는 폴더(콜론으로 구분). 그 밖의 파일 작업과 작업 디렉터리는 거부합니다.</td></tr>
           <tr><td><code>EMBER_NODE_STATE_DIR</code></td><td><code>~/.ember/node</code></td><td>에디터 설정, 키, 허브 등록.</td></tr>
-          <tr><td><code>EMBER_NODE_TRANSPORT</code></td><td>둘 다</td><td>전송은 언제나 켜져 있습니다. <code>only</code> 면 루프백 리스너를 열지 않습니다.</td></tr>
           <tr><td><code>EMBER_NODE_ALLOWED_PEERS</code></td><td>없음</td><td>전송으로 들어올 수 있는 서버의 피어 id(상태 디렉터리의 <code>allowed-peers</code> 에서도 읽습니다).</td></tr>
           <tr><td><code>EMBER_NODE_EGRESS</code></td><td>켜짐</td><td><code>off</code> 면 이 컴퓨터를 거치는 원격 브라우저 트래픽을 거부합니다.</td></tr>
         </tbody>
       </table>
     </div>
     <p>
-      상태 디렉터리에는 <code>local.json</code>(이 컴퓨터의 프로그램이 노드를 찾는 방법),
-      <code>transport.key</code>(피어 신원), <code>allowed-peers</code>, 그리고 등록한 뒤에는
+      상태 디렉터리에는 <code>transport.key</code>(노드의 피어 신원), <code>allowed-peers</code>, 그리고 등록한 뒤에는
       <code>hub.json</code> 이 들어 있습니다. 변수 전체 목록은
       <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/ember-units/ember-node/src/main.rs"><code>ember-units/ember-node/src/main.rs</code></a>
       맨 위의 주석에 있습니다.

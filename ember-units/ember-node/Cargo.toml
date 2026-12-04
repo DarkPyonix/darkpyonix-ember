@@ -9,20 +9,18 @@ license = "Apache-2.0"
 # VT model of persistent terminals (screen state + scrollback harvest); see src/term/screen.rs.
 alacritty_terminal = { version = "0.26", default-features = false }
 anyhow = "1"
-axum = "0.8"
 # The network driver, one crate (INTENT D58). Its transport (SPEC FR-N1, FR-N5): serve the API
 # and dial nodes by peer id, with the default features (`letify`, `http`). `transfer`: the shared
 # receive store for files sent to this computer (SPEC FR-F13). `hub`: the darkpyonix.dev hub,
-# registering this computer to the user's account (SPEC FR-N2). `node-client`: the node API's
-# messages, the key store, the enrolment seal and the typed client the API tests
-# use (SPEC FR-D1, #1182). `work`: the work the server sends this node, and its framing
+# registering this computer to the user's account (SPEC FR-N2). `node-proto`: the shared JSON
+# types (metrics samples), the key store and the enrolment seal (SPEC FR-D1, #1182). `work`: the work the server sends this node, and its framing
 # (SPEC FR-X9a), and the server CLI
 # calls its shims make (SPEC FR-X8).
-ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-client", "work"] }
+ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-proto", "work"] }
 # The platform driver (SPEC FR-D3, #1178): exec, fs helpers, fs kind, env, ports.
 ember-platform = { path = "../../drivers/ember-platform" }
 futures = "0.3"
-# The loopback listener's token when none is configured (SPEC FR-X9h).
+# The SOCKS5 listener's local token when none is configured (SPEC FR-X9h).
 getrandom = "0.3"
 globset = "0.4"
 grep-regex = "0.1"
@@ -30,7 +28,7 @@ grep-searcher = "0.1"
 hex = "0.4"
 ignore = "0.4"
 libc = "0.2"
-# File watching for `GET /fs/watch` (SPEC FR-W4d, #460): FSEvents, inotify, ReadDirectoryChangesW, and a polling watcher for network shares.
+# File watching as `FsWatch` work (SPEC FR-W4d, FR-X9j, #460): FSEvents, inotify, ReadDirectoryChangesW, and a polling watcher for network shares.
 notify = "8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
@@ -69,6 +67,8 @@ ember-platform = { path = "../../drivers/ember-platform", features = ["test-supp
 # The in-process hub for the hub tests.
 ember-network = { path = "../../drivers/ember-network", features = ["fake"] }
 tempfile = "3"
-# The node API tests open its WebSockets through the node client.
+# The stand-in enrol door of the `ember-node enrol` unit tests; the node itself serves no HTTP
+# (SPEC FR-X9 criterion 1).
+axum = "0.8"
 # A paused clock for the merging tests (SPEC FR-X9f).
 tokio = { version = "1", features = ["full", "test-util"] }

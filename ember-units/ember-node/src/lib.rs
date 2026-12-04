@@ -4,16 +4,16 @@
 //! search, commands (with pipes or a PTY) and background jobs, and describes its environment.
 //! It never runs agent CLIs or stores transcripts (FR-X5).
 //!
-//! - [`api`]: the authenticated HTTP API and [`api::serve`], generic over the listener:
-//!   TCP, or the peer-to-peer transport via [`transport`].
-//! - [`transport`]: serving the API over the transport (service `ember-node`) to allowed
-//!   peers only (SPEC `FR-N1`, `FR-N3`).
-//! - [`work`]: the work receiver on service `ember-work` (SPEC `FR-X9a`): commands, terminals and
-//!   file operations ([`fs`], SPEC `FR-X9j`) as units of work from the enrolled server.
+//! - [`api`]: the node's state, [`api::Node`]. The node serves no HTTP (SPEC `FR-X9h`).
+//! - [`transport`]: the node's transport key, listen address and allow-list (SPEC `FR-N1`,
+//!   `FR-N3`).
+//! - [`work`]: the work receiver on service `ember-work`, the node's one service (SPEC
+//!   `FR-X9a`): its description, commands, terminals and file operations ([`fs`], SPEC
+//!   `FR-X9j`) as units of work from the enrolled server.
 //! - [`hub`]: registering this computer to the user's darkpyonix.dev account, and the hub's
 //!   address directory and relay (SPEC `FR-N2`).
-//! - The typed client of this API and its wire types are the network driver's
-//!   (`ember_network::node_proto`, SPEC `FR-D1`), shared with ember server.
+//! - The work wire and its client are the network driver's (`ember_network::work`, SPEC
+//!   `FR-D1`), shared with ember server.
 //! - [`term`]: persistent terminal sessions (SPEC §P), each a client of a core darkpyonix
 //!   terminal keeper (FR-P9), attachable by many clients, with a terminal model for redraw on
 //!   attach.

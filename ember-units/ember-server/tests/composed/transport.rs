@@ -1,5 +1,5 @@
 //! ember server on the in-memory fake transport (SPEC FR-N1, FR-N3, FR-N5): a real ember node
-//! registered by peer and reached through the server's dialer (health, env; commands and a
+//! registered by peer and reached through the server's dialer (its description, env; commands and a
 //! terminal attach over the work wire, FR-X9b, and through the shim's bridge, FR-X9i), and the server's
 //! own API served to allowed devices only.
 
@@ -75,7 +75,6 @@ fn start_node(net: &MemNetwork, server: &Transport) -> NodeFixture {
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap().with_darkpyonix_bin(keepers.bin());
     let node_t = net.transport();
     let gate = PeerGate::allow_list([server.peer_id()]);
-    tokio::spawn(ember_node::transport::serve(&node_t, node.clone(), gate.clone()).unwrap());
     tokio::spawn(ember_node::work::serve(&node_t, node, gate.clone()).unwrap());
     NodeFixture { node_t, gate, root, _dir: dir, _keepers: keepers }
 }
@@ -324,19 +323,19 @@ async fn node_refuses_a_revoked_server() {
     let s = start_server(server_t.clone());
     let gpu = s.computers.register("gpu", &PeerAddr::new(n.node_t.peer_id())).unwrap();
     assert_eq!(s.st.dialer.transport().peer_id(), server_t.peer_id());
-    let client = s.computers.client(&gpu.id).unwrap();
-    assert!(within(client.health()).await.unwrap().ok);
+    let work = s.computers.work(&gpu.id).unwrap();
+    within(work.describe_now()).await.unwrap();
 
     // The node revokes the server: its connection is closed and new ones are refused.
     n.gate.revoke(&server_t.peer_id());
-    assert!(within(client.health()).await.is_err());
+    assert!(within(work.describe_now()).await.is_err());
     let status = within(s.computers.status(&gpu.id)).await.unwrap();
     assert_eq!(status.reachable, Some(false));
 
     // Another server (unknown peer) is refused too.
     let other = start_server(net.transport());
     let gpu = other.computers.register("gpu", &PeerAddr::new(n.node_t.peer_id())).unwrap();
-    assert!(within(other.computers.client(&gpu.id).unwrap().health()).await.is_err());
+    assert!(within(other.computers.work(&gpu.id).unwrap().describe_now()).await.is_err());
 }
 
 #[tokio::test]

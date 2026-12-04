@@ -1,32 +1,18 @@
 //! This machine's node, composed into the server binary (SPEC FR-D1 process structure, the one
 //! exception; FR-W4, #455). The server reaches it only through [`LocalComputer`]: its work in
-//! memory ([`WorkClient::in_process`]): exec, terminals, files and metrics go there. It also
-//! serves its node API, now only `/health`, behind a loopback listener. This starts ONE
-//! node for the server's own machine on `127.0.0.1:0`, the first time the local computer is used
-//! (a server that never uses it binds nothing). Dropping the value aborts the accept task and
-//! closes the port.
-//!
-//! Security: the listener is loopback only. Its Bearer token is 32 bytes from the OS random source
-//! (`getrandom`, 256 bits, 64 hex characters), held in memory only and never logged or written. The
-//! client ignores proxy variables ([`NodeClient::new_local`]), so the token never goes to a proxy
-//! named in the server's environment. Another OS user on the machine can connect to the port but
-//! cannot authenticate. The node serves file and terminal operations as the server user within its
-//! roots (`$HOME`), so the token equals the server token in power. It is reachable only through the
-//! relay routes, which stay behind `auth::protect`.
+//! memory ([`WorkClient::in_process`]): description, exec, terminals, files and metrics go there.
+//! This starts ONE node for the server's own machine, rooted at `$HOME`, the first time the local
+//! computer is used. It binds no port and holds no token: the node serves no HTTP (SPEC FR-X9h,
+//! `docs/design/NODE-WORK.md` step 6), so nothing on this machine reaches it but the server's own
+//! routes, which stay behind `auth::protect`.
 //!
 //! Terminals (FR-P9, FR-X9b): each local terminal is a terminal keeper of the core `darkpyonix`
 //! package, which outlives this server. A restarted server's local node finds the running keepers
-//! when its terminals are next listed and attaches to them. They are work in memory, never on the
-//! loopback listener: an attach in flight holds the node's work handler and keeps running after
-//! [`LocalNode`] is dropped. Dropping it aborts the accept task, which closes the listener;
-//! connections already accepted are separate tasks and keep running until they end. At most
-//! [`MAX_LOCAL_TERMS`] terminals run at once.
+//! when its terminals are next listed and attaches to them. An attach in flight holds the node's
+//! work handler and keeps running after [`LocalNode`] is dropped. At most [`MAX_LOCAL_TERMS`]
+//! terminals run at once.
 
-use std::net::SocketAddr;
-
-use anyhow::Context;
-use ember_node::api::{self, Node};
-use ember_network::node_proto::client::NodeClient;
+use ember_node::api::Node;
 use ember_network::work::client::WorkClient;
 use ember_node::config::NodeConfig;
 use ember_server::computers::{LocalComputer, LocalStart};
@@ -80,13 +66,6 @@ fn denied_from_env() -> Vec<std::path::PathBuf> {
     denied_paths(var("EMBER_DATA_DIR"), var("EMBER_OSE_DATA_DIR"), var("HOME"))
 }
 
-/// 32 bytes from the OS random source as 64 lowercase hex characters (#474).
-pub fn new_token() -> anyhow::Result<String> {
-    let mut b = [0u8; 32];
-    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("no OS randomness for the local node token: {e}"))?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
-}
-
 /// The local node's state dir (editor settings, received files) and socket dir (`None`: the
 /// per-user socket directory, SPEC FR-D3a; tests give their own).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -111,24 +90,13 @@ impl LocalNodeOptions {
 }
 
 pub struct LocalNode {
-    /// Where the node listens (the composed tests probe it).
-    pub addr: SocketAddr,
-    token: String,
     /// The node's work, handed over in memory (SPEC FR-D1 process structure).
     work: WorkClient,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for LocalNode {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
 }
 
 impl LocalNode {
-    /// Bind `127.0.0.1:0` and serve a node rooted at `$HOME`, refusing the server data dir and the
-    /// OSE data root ([`denied_paths`]), with the dirs of [`LocalNodeOptions`].
-    /// Needs a Tokio runtime.
+    /// A node rooted at `$HOME`, refusing the server data dir and the OSE data root
+    /// ([`denied_paths`]), with the dirs of [`LocalNodeOptions`].
     pub fn start_with(opts: &LocalNodeOptions) -> anyhow::Result<LocalNode> {
         Self::start_node(opts, Node::new)
     }
@@ -136,36 +104,19 @@ impl LocalNode {
     /// [`LocalNode::start_with`] with the node built by `make` from its configuration (a test
     /// gives the node a fixed DarkPyonix manager with `Node::with_editor`, or its own `darkpyonix`).
     pub fn start_node(opts: &LocalNodeOptions, make: impl FnOnce(NodeConfig) -> anyhow::Result<Node>) -> anyhow::Result<LocalNode> {
-        let handle = tokio::runtime::Handle::try_current().context("the local node needs a Tokio runtime")?;
-        let token = new_token()?;
         let roots = std::env::var_os("HOME").map(std::path::PathBuf::from).map(|p| absolute("HOME", p)).into_iter().collect();
-        let mut config = NodeConfig::new(token.clone(), roots).with_denied(denied_from_env());
+        // The local token is only the SOCKS5 listener's password (FR-X9h), and this node runs none.
+        let mut config = NodeConfig::new("local", roots).with_denied(denied_from_env());
         config.state_dir = opts.state_dir.clone();
         config.socket_dir = opts.socket_dir.clone();
         let node = make(config)?;
         node.terms().set_max_running(MAX_LOCAL_TERMS);
-        let work = WorkClient::in_process(ember_node::work::handler(node.clone()));
-        let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-        std_listener.set_nonblocking(true)?;
-        let addr = std_listener.local_addr()?;
-        let listener = {
-            let _guard = handle.enter();
-            tokio::net::TcpListener::from_std(std_listener)?
-        };
-        let task = handle.spawn(async move {
-            if let Err(e) = api::serve(listener, node).await {
-                tracing::warn!("local node stopped: {e}");
-            }
-        });
-        Ok(LocalNode { addr, token, work, task })
+        let work = WorkClient::in_process(ember_node::work::handler(node));
+        Ok(LocalNode { work })
     }
 }
 
 impl LocalComputer for LocalNode {
-    fn node_client(&self) -> anyhow::Result<NodeClient> {
-        Ok(NodeClient::new_local(format!("http://{}", self.addr), self.token.clone())?)
-    }
-
     fn work(&self) -> WorkClient {
         self.work.clone()
     }

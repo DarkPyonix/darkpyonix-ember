@@ -82,8 +82,8 @@ pub fn serve_with(
 ) -> io::Result<impl Future<Output = ()> + Send + 'static> {
     let mut listener = transport.listen(wire::SERVICE).map_err(io::Error::other)?;
     let handler = handler_with(node, times);
-    // The gate is attached to the transport once, by `transport::serve`, which still serves the
-    // HTTP routes beside this; it moves here with the last of them.
+    // A backend that enforces admission below the gate is told about every allow and revoke.
+    gate.attach(transport);
     Ok(async move {
         while let Some(conn) = listener.accept().await {
             // A peer that is not on the allow-list is closed here, before any frame is read.
@@ -393,20 +393,25 @@ fn no_term(id: &str) -> wire::Output {
 /// The kinds that get one answer.
 async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
     match kind {
-        work::Kind::Describe(describe) => out(output::Kind::Description(wire::NodeDescription {
-            versions: vec![wire::VERSION.into()],
-            kinds: vec![wire::NodeKind::CommonAgent as i32],
-            node_version: env!("CARGO_PKG_VERSION").into(),
-            os: std::env::consts::OS.into(),
-            arch: std::env::consts::ARCH.into(),
-            encodings: wire::ENCODINGS.iter().map(|encoding| *encoding as i32).collect(),
-            environment: if describe.environment {
-                let env = ember_platform::envinfo::describe(node.policy().roots().to_vec()).await;
-                Some(wire::environment::encode(&env))
-            } else {
-                None
-            },
-        })),
+        work::Kind::Describe(describe) => {
+            let (os_name, os_version) = crate::metrics::os_about();
+            out(output::Kind::Description(wire::NodeDescription {
+                versions: vec![wire::VERSION.into()],
+                kinds: vec![wire::NodeKind::CommonAgent as i32],
+                node_version: env!("CARGO_PKG_VERSION").into(),
+                os: std::env::consts::OS.into(),
+                arch: std::env::consts::ARCH.into(),
+                encodings: wire::ENCODINGS.iter().map(|encoding| *encoding as i32).collect(),
+                environment: if describe.environment {
+                    let env = ember_platform::envinfo::describe(node.policy().roots().to_vec()).await;
+                    Some(wire::environment::encode(&env))
+                } else {
+                    None
+                },
+                os_name,
+                os_version,
+            }))
+        }
         work::Kind::ListPorts(_) => out(output::Kind::PortList(list_ports(node).await)),
         work::Kind::Metrics(get) => metrics(get).await,
         work::Kind::EditorSettingsGet(_) => {

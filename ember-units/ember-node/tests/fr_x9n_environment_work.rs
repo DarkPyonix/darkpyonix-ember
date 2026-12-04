@@ -1,19 +1,18 @@
-//! The node describes its computer as `Describe` work on the work wire, and serves no `/env`
-//! route (SPEC `FR-X9n`).
+//! The node describes its computer as `Describe` work on the work wire (SPEC `FR-X9n`), and
+//! announces its OS and the kinds of work it takes there (SPEC `FR-X10a`).
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use ember_network::transport::{mem::MemNetwork, Dialer, PeerGate, Transport};
 use ember_network::work::client::WorkClient;
-use ember_node::api::{self, Node};
+use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 
 const TOKEN: &str = "test-token";
 
 struct Fixture {
     work: WorkClient,
-    base: String,
     root: PathBuf,
     _node_transport: Transport,
     _net: MemNetwork,
@@ -25,16 +24,13 @@ async fn start() -> Fixture {
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
     let net = MemNetwork::new();
     let (server, node_transport) = (net.transport(), net.transport());
     let gate = PeerGate::allow_list([server.peer_id()]);
     gate.attach(&node_transport);
-    tokio::spawn(ember_node::work::serve(&node_transport, node.clone(), gate).unwrap());
+    tokio::spawn(ember_node::work::serve(&node_transport, node, gate).unwrap());
     let work = WorkClient::new(Dialer::new(server), node_transport.peer_id());
-    tokio::spawn(api::serve(listener, node));
-    Fixture { work, base, root, _node_transport: node_transport, _net: net, _dir: dir }
+    Fixture { work, root, _node_transport: node_transport, _net: net, _dir: dir }
 }
 
 async fn within<T>(fut: impl std::future::Future<Output = T>) -> T {
@@ -69,9 +65,19 @@ async fn fr_x9n_describe_carries_the_environment_on_request() {
     assert_eq!(env.toolchains["git"].path, PathBuf::from(&git.path));
 }
 
+/// FR-X10a: the description, asked anew for the server's health probe, names the OS, its name and
+/// version where the node can read them, the architecture and `common_agent`, and nothing else.
 #[tokio::test]
-async fn fr_x9n_node_serves_no_env_route() {
+async fn fr_x10a_describe_announces_the_os_and_kinds() {
     let f = start().await;
-    let response = reqwest::Client::new().get(format!("{}/env", f.base)).bearer_auth(TOKEN).send().await.unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+    let description = within(f.work.describe_now()).await.unwrap();
+    assert_eq!(description.os, std::env::consts::OS);
+    assert_eq!(description.arch, std::env::consts::ARCH);
+    assert_eq!(description.kinds, vec![ember_network::work::NodeKind::CommonAgent as i32]);
+    let (os_name, os_version) = ember_platform::machine::os_name_version();
+    assert_eq!((description.os_name.clone(), description.os_version.clone()), (os_name, os_version));
+    if ember_platform::os::current() == ember_platform::os::Os::MacOs {
+        assert_eq!(description.os_name.as_deref(), Some("macOS"));
+    }
+    assert!(description.environment.is_none(), "a plain Describe carries no environment");
 }

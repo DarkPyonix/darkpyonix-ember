@@ -372,6 +372,12 @@ impl FrameReader {
     }
 }
 
+/// The bytes `output` takes encoded: what a node counts against the bound on the answers it keeps
+/// by work id (SPEC FR-X9c).
+pub fn encoded_len(output: &Output) -> usize {
+    output.encoded_len()
+}
+
 /// An [`Output`] refusing the work.
 pub fn refused(code: RefusalCode, message: impl Into<String>) -> Output {
     Output {

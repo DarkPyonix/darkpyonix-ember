@@ -3,7 +3,9 @@
 //! enforced. The test binary is its own supervisor (`harness = false`): the enforcer starts
 //! `<this binary> __sandbox-run ...`, and `main` hands that to the driver as ember-node's `main`
 //! does; it is also the probe the sandboxed runs start (`__probe-connect`, `__probe-read`). The
-//! setup test needs an administrator, as the CI runner is. Every path, the node state directory
+//! setup tests change the machine (local accounts, groups, a logon right, WFP filters) and need
+//! an administrator, so they run only when `EMBER_TEST_WINDOWS_SANDBOX_SETUP=1` is set, as the
+//! CI runner sets it; otherwise they report that they are skipped. Every path, the node state directory
 //! included, is in the repository's `.scratch/`. Elsewhere than Windows the test reports that it
 //! does not apply.
 
@@ -168,6 +170,17 @@ mod windows {
             let out = Command::new("reg").args(["query", &key, "/v", account.username()]).output().unwrap();
             let text = String::from_utf8_lossy(&out.stdout);
             assert!(out.status.success() && text.contains("REG_DWORD") && text.contains("0x0"), "{} is hidden: {text}", account.username());
+        }
+        // Only the accounts that read everything are in Users (S-1-5-32-545).
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-Command", "Get-LocalGroupMember -SID S-1-5-32-545 | ForEach-Object { $_.Name }"])
+            .output()
+            .unwrap();
+        let members = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "Users members: {}", String::from_utf8_lossy(&out.stderr));
+        for account in setup::Account::ALL {
+            let listed = members.lines().any(|line| line.trim().rsplit('\\').next() == Some(account.username()));
+            assert_eq!(listed, account.reads_all(), "{} in Users: {members}", account.username());
         }
         let (port, accepted) = listener();
         let port = port.to_string();
@@ -374,6 +387,10 @@ fn probe_main(args: &[String]) -> Option<i32> {
     }
 }
 
+/// The setup tests change the machine, so they run only when this is `1`.
+#[cfg(windows)]
+const SETUP_OPT_IN: &str = "EMBER_TEST_WINDOWS_SANDBOX_SETUP";
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some(ember_platform::sandbox::SUPERVISOR_SUBCOMMAND) {
@@ -411,9 +428,14 @@ fn main() {
             ),
         ];
         let filter = args.iter().skip(1).find(|a| !a.starts_with('-')).cloned();
+        let setup_opted_in = std::env::var_os(SETUP_OPT_IN).is_some_and(|v| v == "1");
         let mut failed = 0;
         for (name, test) in tests {
             if filter.as_deref().is_some_and(|f| !name.contains(f)) {
+                continue;
+            }
+            if name.contains("_after_setup_") && !setup_opted_in {
+                println!("test {name} ... skipped ({SETUP_OPT_IN} is not 1)");
                 continue;
             }
             match std::panic::catch_unwind(test) {

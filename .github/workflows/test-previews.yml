@@ -1,11 +1,13 @@
-# Screen previews of the client (FR-L37, #222): the debug client with demo data is captured on
-# every screen of .github/scripts/preview/screens.tsv at four sizes in light and dark, and the
+# Screen previews of the client (FR-L37, #222): the debug client, with no server and a fresh
+# data folder, is captured on every screen of .github/scripts/preview/screens.tsv at four sizes in light and dark, and the
 # images are uploaded as a run artifact, so a reviewer (or a sub-agent without cargo) can look
 # at every screen without building. Called by ci.yml (the leader dispatches it).
 #
 # Pairs with the mockup: side-by-side.sh joins each capture with its render of the mockup in
 # docs/design/mockup/ (committed with the owner's approval, 2026-11-21), so the artifact holds
-# the app captures, the mockup renders and the side-by-side pairs.
+# the app captures, the mockup renders and the side-by-side pairs. The client has no demo data:
+# captures with the fixture data come from the #[Preview] entries once compose-rust-preview
+# export calls them (compose-rust#1183).
 name: Screen previews
 
 on:

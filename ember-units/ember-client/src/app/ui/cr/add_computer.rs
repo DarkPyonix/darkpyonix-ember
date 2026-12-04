@@ -145,7 +145,7 @@ impl AddUi {
     }
 
     fn sample(&self) -> bool {
-        self.review || services().demo.is_some()
+        self.review
     }
 
     fn reset_flow(&self) {
@@ -232,17 +232,13 @@ fn cancel_on_server(id: String) {
     });
 }
 
-/// Reads the devices; the demo serves samples and calls nothing.
+/// Reads the devices from the server.
 fn load_devices(state: MutableState<DevicesState>) {
-    if services().demo.is_some() {
-        state.set(DevicesState::Ready(demo_devices()));
-        return;
-    }
     state.set(DevicesState::Loading);
     run_shared(async move { services().client.api().hub_devices().await }, move |r| state.set(devices_state(r)));
 }
 
-/// Mints the code for `name`; the demo shows a sample and calls nothing.
+/// Mints the code for `name`; a review sample shows a sample and calls nothing.
 fn mint(ui: AddUi, name: String) {
     if ui.sample() {
         ui.show_demo(Stage::Waiting);

@@ -1,7 +1,7 @@
 //! Screen previews (FR-L37, #222): one `#[Preview]` per row of the screen table
 //! (`.github/scripts/preview/screens.tsv`), at the four capture sizes in light and dark.
 //!
-//! A preview opens its screen as the side-by-side capture does: the demo data (#199), the row's
+//! A preview opens its screen as the side-by-side capture does: the test and preview fixtures, the row's
 //! route and review hooks, the theme of the preview's scheme. It holds the clock at the preview
 //! context's fixed timestamp, so a screen's relative times ("5분", a day divider, a usage week)
 //! are the same on every run. The hooks and the clock are set for the composing thread only.
@@ -73,7 +73,7 @@ thread_local! {
     static PREPARED: Cell<Option<(&'static str, bool, fn())>> = const { Cell::new(None) };
 }
 
-/// The data directory of the previews' demo services, inside this repository.
+/// The data directory of the previews' fixture services, inside this repository.
 fn preview_data_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/preview-data")
 }
@@ -102,14 +102,13 @@ fn prepare(screen: &ScreenPreview, ctx: &PreviewContext, dark: bool) -> fn() {
     let size = format!("{}x{}", ctx.width_dp(), ctx.height_dp());
     let theme = if dark { "dark" } else { "light" };
     let mut hooks: Vec<(&str, &str)> = vec![
-        ("EMBER_DEMO_DATA", "1"),
         ("EMBER_CR_ROUTE", screen.route),
         ("EMBER_CR_SHELL", theme),
         ("EMBER_CR_SIZE", size.as_str()),
     ];
     hooks.extend_from_slice(screen.hooks);
     crate::app::ui::review::set(Some(&hooks));
-    crate::app::services::demo_services(preview_data_dir());
+    crate::app::services::fixture_services(preview_data_dir()).reset_fixtures();
     let ui = shared_ui();
     ui.new_session.set(None);
     ui.notice.set(None);
@@ -402,7 +401,7 @@ mod tests {
         compose_rust::window::reset_window_size();
     }
 
-    /// The previews' demo services, pinned clock and hooks are built only for tests and the
+    /// The previews' fixture services and fixtures, pinned clock and hooks are built only for tests and the
     /// preview build, so the shipping app cannot reach them: each item carries the gate, and no
     /// other source file names them.
     #[test]
@@ -411,7 +410,9 @@ mod tests {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let read = |rel: &str| std::fs::read_to_string(src.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
         for (file, item) in [
-            ("app/services.rs", "pub fn demo_services("),
+            ("app/services.rs", "pub fn fixture_services("),
+            ("app/services.rs", "impl Services {\n    /// Puts the client's state"),
+            ("app/mod.rs", "pub mod demo;"),
             ("app/ui/cr/mod.rs", "pub mod previews;"),
             ("app/clock.rs", "pub fn pin("),
             ("app/ui/review.rs", "pub fn set("),
@@ -439,7 +440,7 @@ mod tests {
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
                 let shipping = text.split("#[cfg(test)]").next().unwrap_or_default();
-                for name in ["demo_services(", "clock::pin(", "review::set(", "previews::"] {
+                for name in ["fixture_services(", "clock::pin(", "review::set(", "previews::"] {
                     assert!(!shipping.contains(name), "{rel} reaches preview-only {name} outside tests");
                 }
             }

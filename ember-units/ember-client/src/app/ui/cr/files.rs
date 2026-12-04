@@ -26,7 +26,7 @@ pub use crate::app::ui::files::{
     offer_card_shown, user_actions, visible_offers, Answer, Device, DeviceKind, Direction, FilesKpi, FilesModel,
     HistoryEntry, HistoryResult, Offer, PathKind, Presence, ReceivedFile, SendDraft, SendTarget,
     Transfer, TransferAction, TransferService, action_button_name, TransferState, FILE_DIALOG_TITLE, file_picker_available, note_file_picker_unavailable, FILE_PICK_REASON, PickOutcome, pick_outcome,
-    FILE_PICK_UNAVAILABLE, LOCK_LINE, UNAVAILABLE, clean_member_name, demo_files, is_demo,
+    FILE_PICK_UNAVAILABLE, LOCK_LINE, UNAVAILABLE, clean_member_name, demo_files, is_sample,
 };
 use crate::app::ui::files::{choose_target, chip_avail, chip_label, chip_rows, chip_text_max_for, chip_width_est, files_line, fit_chip_text, send_state_at, server_status, share_tap_at, tile_tap_notice};
 use super::compat::Banner;
@@ -316,7 +316,7 @@ pub fn sample_model() -> (FilesModel, Vec<Offer>) {
         ReceivedFile { name: "screenshot-0925.png".into(), size: 2 << 20, from: "BREW의 iPhone".into() },
         ReceivedFile { name: "notes.pdf".into(), size: 640 << 10, from: "iPad Pro".into() },
     ];
-    let now = crate::app::demo::now_ms();
+    let now = crate::app::clock::now_ms();
     let history = vec![
         HistoryEntry { name: "release-notes.md".into(), device: "ws-linux-01".into(), direction: Direction::Send, size: 12 << 10, result: HistoryResult::Done, when: "오늘 09:41".into(), timestamp_ms: Some(now - 3 * 3_600_000) },
         HistoryEntry { name: "dump.sql".into(), device: "iPad Pro".into(), direction: Direction::Receive, size: 48 << 20, result: HistoryResult::Failed, when: "어제 22:10".into(), timestamp_ms: Some(now - 86_400_000) },
@@ -373,7 +373,7 @@ pub fn FilesScreen() {
     // The service has no change signal yet: redraw with the launcher state.
     let _ = ui.live.launcher.get();
     let svc = transfer_service();
-    let demo = is_demo();
+    let demo = is_sample();
     let extras = if demo { sample_extras() } else { Extras::default() };
     let (computers, members): (Vec<Computer>, Vec<CrewMember>) =
         services().client.read(|s| (s.computers().to_vec(), crew(s, 4)));
@@ -541,7 +541,7 @@ pub struct KpiCell {
 
 /// The four KPIs as the mockup draws them. What the service cannot say is "준비 중입니다".
 pub fn kpi_cells(m: &FilesModel) -> [KpiCell; 4] {
-    kpi_cells_at(m, crate::app::demo::now_ms())
+    kpi_cells_at(m, crate::app::clock::now_ms())
 }
 
 /// [`kpi_cells`] evaluated at `now_ms`.
@@ -694,7 +694,7 @@ fn Stage(model: &FilesModel, members: &[CrewMember], extras: &Extras, st: &State
             let cols = device_cols(w);
             // The card's inner width, for the spanning tiles to line up with the columns.
             let avail = super::home::content_width(w, page_pad(w)) - 2.0 * PAD_CARD_H;
-            let demo = is_demo();
+            let demo = is_sample();
             let sender = if demo { "mac-mini".to_string() } else { crate::app::terminal_stream::device_name() };
             { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                 NavIcon(ICON_DESKTOP, p.text_2.to_argb(), 28.0);
@@ -726,7 +726,7 @@ fn Stage(model: &FilesModel, members: &[CrewMember], extras: &Extras, st: &State
                         let d_name = d.name.clone();
                         let presence = d.presence;
                         let lost = model.lost;
-                        let demo = is_demo();
+                        let demo = is_sample();
                         let tile_device = d.clone();
                         Box::new(move || {
                             DeviceTile(&tile_device, extras.devices.get(&tile_device.id), move |dropped: Vec<String>| {
@@ -781,7 +781,7 @@ fn Stage(model: &FilesModel, members: &[CrewMember], extras: &Extras, st: &State
                 Label("보낼 파일", Fs::Md, Weight::Semibold, None, Some(1));
                 Label(if w > 560.0 { "장비를 누르면 받는 곳을 고르고 파일을 보냅니다." } else { "장비를 누르면 보낼 파일을 고릅니다." }, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
             }) };
-            let demo = is_demo();
+            let demo = is_sample();
             let can_pick = file_picker_available() || demo;
             let (s, version) = (st.sheet, st.version);
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], {
@@ -1048,13 +1048,10 @@ enum ReceivedAt {
     Remote,
 }
 
-/// Where the received file `name` is reached; `None` in the demo and before the receiving
-/// computer's folder is known (`FR-F8`).
+/// Where the received file `name` is reached; `None` before the receiving computer's folder is
+/// known (`FR-F8`).
 fn received_at(name: &str) -> Option<ReceivedAt> {
     let s = crate::app::services::try_services()?;
-    if s.demo.is_some() {
-        return None;
-    }
     let inbox = inbox()?;
     if receiver_is_this_device(&s.config.server_url, s.client.api().peer().is_some()) {
         return received_path(&inbox, name).map(ReceivedAt::Here);
@@ -1634,7 +1631,7 @@ pub(super) fn SendSheet(st: &State, devices: &[Device], members: &[CrewMember], 
     let draft = st.sheet.get();
     let open = draft.is_some();
     let d = draft.unwrap_or_default();
-    let demo = is_demo();
+    let demo = is_sample();
     let picker = file_picker_available();
     let (blocker, can_send) = send_state_at(&d, devices, picker || demo, ready, lost);
     let target_device = match &d.target {
@@ -2511,7 +2508,7 @@ mod tests {
     fn fr_l27_2_the_devices_card_names_the_sending_device() {
         let _guard = crate::app::services::test_guard();
         let (model, _) = sample_model();
-        let sender = if is_demo() { "mac-mini".to_string() } else { crate::app::terminal_stream::device_name() };
+        let sender = if is_sample() { "mac-mini".to_string() } else { crate::app::terminal_stream::device_name() };
         let all = screen_texts(model);
         assert!(all.iter().any(|t| t == "보내는 장비"), "sending-device label: {all:?}");
         assert!(all.contains(&sender), "missing sending device {sender}: {all:?}");

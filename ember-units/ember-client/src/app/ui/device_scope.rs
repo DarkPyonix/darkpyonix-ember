@@ -3,7 +3,6 @@
 //! sentence a refused call (403 `scope_denied`) shows. Pure logic; the settings sheet
 //! (`ui/cr/device_scope.rs`) draws it and `Services` makes the calls.
 
-use std::sync::Mutex;
 
 use crate::core::api::{ApiError, DeviceRecord, DeviceScope, Whoami};
 
@@ -41,10 +40,6 @@ pub fn own_scope_line(who: Option<&Whoami>) -> Option<String> {
         _ => return None,
     };
     Some(format!("이 기기 권한: {label}"))
-}
-
-pub fn demo_whoami() -> Whoami {
-    Whoami { door: "local".into(), peer_id: None, scope: "full".into() }
 }
 
 /// The picker order, widest first.
@@ -171,40 +166,6 @@ pub fn set_error_text(e: &ApiError) -> &'static str {
     }
 }
 
-// ---- demo source (#199) -----------------------------------------------------------------
-
-static DEMO: Mutex<Option<Vec<DeviceRecord>>> = Mutex::new(None);
-
-/// The demo's peer id for its laptop row (not the app's own device: see `Services::whoami`).
-pub const DEMO_SELF_PEER: &str = "12D3KooWDemoThisLaptop";
-
-fn demo_seed() -> Vec<DeviceRecord> {
-    let d = |peer: &str, name: &str, scope| DeviceRecord {
-        peer_id: peer.into(),
-        name: name.into(),
-        created_at: 1_760_000_000_000,
-        source: "enrol".into(),
-        scope,
-    };
-    vec![
-        d(DEMO_SELF_PEER, "내 노트북", DeviceScope::Full),
-        d("12D3KooWDemoLabDesktop", "연구실 컴퓨터", DeviceScope::ReadOnly),
-        d("12D3KooWDemoPhone", "휴대폰", DeviceScope::ChatOnly),
-    ]
-}
-
-pub fn demo_devices() -> Vec<DeviceRecord> {
-    DEMO.lock().unwrap().get_or_insert_with(demo_seed).clone()
-}
-
-pub fn demo_set_scope(peer_id: &str, scope: DeviceScope) -> Option<DeviceRecord> {
-    let mut g = DEMO.lock().unwrap();
-    let list = g.get_or_insert_with(demo_seed);
-    let d = list.iter_mut().find(|d| d.peer_id == peer_id)?;
-    d.scope = scope;
-    Some(d.clone())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,7 +217,6 @@ mod tests {
         assert_eq!(self_peer(Some(&who("transport", Some("p1"), "read_only"))).as_deref(), Some("p1"));
         assert_eq!(self_peer(Some(&who("transport", None, "full"))), None);
         assert_eq!(self_peer(None), None, "error: unknown, no self row");
-        assert_eq!(self_peer(Some(&demo_whoami())), None, "demo is the local door");
         assert_eq!(own_scope_line(Some(&who("transport", Some("p1"), "chat_only"))).as_deref(), Some("이 기기 권한: 채팅만"));
         assert_eq!(own_scope_line(Some(&who("local", None, "full"))), None);
         assert_eq!(own_scope_line(None), None);
@@ -287,14 +247,5 @@ mod tests {
         assert_eq!(failure_text(server), SCOPE_DENIED);
         assert_eq!(failure_text("server answered 500: boom"), "server answered 500: boom");
         assert!(!SCOPE_DENIED.contains('\u{2014}'));
-    }
-
-    #[test]
-    fn fr_n8_app_demo_source_changes_the_scope() {
-        assert!(demo_devices().iter().any(|d| d.peer_id == DEMO_SELF_PEER));
-        let r = demo_set_scope("12D3KooWDemoPhone", DeviceScope::ReadOnly).unwrap();
-        assert_eq!(r.scope, DeviceScope::ReadOnly);
-        assert!(demo_set_scope("nope", DeviceScope::Full).is_none());
-        demo_set_scope("12D3KooWDemoPhone", DeviceScope::ChatOnly);
     }
 }

@@ -277,22 +277,9 @@ fn ApprovalButton(text: &'static str, primary: bool, danger: bool, on_click: imp
     );
 }
 
-fn demo_blocked_cr() -> bool {
-    match crate::app::demo::unavailable(services().demo.is_some()) {
-        Some(m) => {
-            notice::post(m);
-            true
-        }
-        None => false,
-    }
-}
-
 /// Fork `id` after its completed turn `seq` (the last one when `None`) and open the new
 /// session (FR-S5).
 pub fn fork_from(ui: &SharedUi, id: String, seq: Option<i64>) {
-    if demo_blocked_cr() {
-        return;
-    }
     let ui = ui.clone();
     run_shared(
         async move {
@@ -392,8 +379,7 @@ pub fn ConversationActionsMenu(id: &str) {
 }
 
 /// The computer menu's rows. The session's current computer is checked, as the IDE menu checks
-/// its current IDE. Before the session's computer is known (and in the demo, which never asks),
-/// the current one is the local computer, the same fallback the trigger label uses.
+/// its current IDE. Before the session's computer is known, the current one is the local computer, the same fallback the trigger label uses.
 pub(crate) fn computer_pop_rows(computers: &[crate::core::state::Computer], current_id: Option<&str>) -> Vec<PopRow> {
     if computers.is_empty() {
         return vec![PopRow { title: "등록된 컴퓨터가 없습니다".into(), ..Default::default() }];
@@ -429,9 +415,6 @@ pub fn SessionComputerMenu(id: &str, compact_trigger: bool) {
         let sid_load = sid.clone();
         let comp_load = computer;
         launched_effect(sid.clone(), move || async move {
-            if services().demo.is_some() {
-                return;
-            }
             let a = sid_load.clone();
             let comp = comp_load;
             run_shared(
@@ -494,9 +477,6 @@ pub fn SessionComputerMenu(id: &str, compact_trigger: bool) {
             let Some(c) = comps_for_pick.get(idx) else {
                 return;
             };
-            if demo_blocked_cr() {
-                return;
-            }
             let cid = c.id.clone();
             let s_id = sid_comp.clone();
             let comp_out = comp_state;
@@ -601,9 +581,6 @@ pub fn ConversationView(id: &str, embedded: bool) {
     let load_candidates = {
         let sid = sid.clone();
         move || {
-            if services().demo.is_some() {
-                return;
-            }
             let s_id = sid.clone();
             let c_state = candidates;
             run_shared(
@@ -677,17 +654,6 @@ pub fn ConversationView(id: &str, embedded: bool) {
                     }
                 },
             );
-            if services().demo.is_some() {
-                let (proj, cwd) = services()
-                    .client
-                    .read(|st| {
-                        st.session(&sid)
-                            .map(|v| (v.record.project.clone(), v.record.cwd.clone()))
-                    })
-                    .unwrap_or_default();
-                ide.set(Some(Ok(crate::app::demo::ide_launch(&sid, &proj, &cwd))));
-                return;
-            }
             let a = sid.clone();
             let comp = computer;
             run_shared(
@@ -1325,9 +1291,6 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                                 if busy {
                                                     let sid_int = sid.clone();
                                                     super::session::StopCircleButton(move || {
-                                                        if demo_blocked_cr() {
-                                                            return;
-                                                        }
                                                         let id_c = sid_int.clone();
                                                         run_shared(
                                                             async move {
@@ -1391,9 +1354,6 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                         true,
                                         false,
                                         move || {
-                                            if demo_blocked_cr() {
-                                                return;
-                                            }
                                             let id_c = sid_int.clone();
                                             run_shared(
                                                 async move {
@@ -2304,9 +2264,6 @@ pub fn TeamPanel(session: &str) {
                                         true,
                                         false,
                                         move || {
-                                            if demo_blocked_cr() {
-                                                return;
-                                            }
                                             let (t_id, s_id, n_str) =
                                                 (tid.clone(), sid.clone(), mname.clone());
                                             run_shared(

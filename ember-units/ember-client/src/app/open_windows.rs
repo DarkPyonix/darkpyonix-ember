@@ -247,22 +247,22 @@ pub fn now_ms() -> u64 {
     crate::app::clock::now_ms().max(0) as u64
 }
 
-/// Whether this process keeps the record: the desktop app with a server (not the demo, not
-/// Android or iOS, whose one window is the screen).
-pub fn records(platform: crate::app::config::AppPlatform, demo: bool) -> bool {
-    platform == crate::app::config::AppPlatform::Desktop && !demo
+/// Whether this process keeps the record: the desktop app (not Android or iOS, whose one
+/// window is the screen).
+pub fn records(platform: crate::app::config::AppPlatform) -> bool {
+    platform == crate::app::config::AppPlatform::Desktop
 }
 
 /// The record's path when this process keeps it.
 fn record_path() -> Option<PathBuf> {
     let s = crate::app::services::try_services()?;
-    if !records(s.config.platform, s.demo.is_some()) {
+    if !records(s.config.platform) {
         return None;
     }
     s.config.open_windows_path()
 }
 
-/// Records a window that opened. Nothing in the demo, on a phone, or without a data folder.
+/// Records a window that opened. Nothing on a phone, or without a data folder.
 pub fn record(entry: WindowEntry) {
     if let Some(path) = record_path()
         && let Err(e) = record_in(&path, entry)
@@ -288,12 +288,11 @@ pub struct ReopenContext {
     /// The desktop shell (not the `--vscode-window` helper or the gallery), on an OS with more
     /// than one window (not Android).
     pub desktop_shell: bool,
-    pub demo: bool,
 }
 
 impl ReopenContext {
     pub fn applies(self) -> bool {
-        self.desktop_shell && !self.demo
+        self.desktop_shell
     }
 }
 
@@ -311,7 +310,7 @@ pub enum Step {
 /// What the reopen does now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Plan {
-    /// Nothing to open, or not here (the demo, a phone, the helper).
+    /// Nothing to open, or not here (a phone, the helper).
     Nothing,
     /// Not connected yet: wait (bounded by [`CONNECT_WAIT`]).
     WaitForConnection,
@@ -546,7 +545,7 @@ async fn reopen(s: &'static crate::app::services::Services, path: PathBuf, conte
 /// that holds the single-instance lock. Called after the bridge started; returns at once.
 pub fn start(desktop_shell: bool) {
     let Some(s) = crate::app::services::try_services() else { return };
-    let context = ReopenContext { desktop_shell, demo: s.demo.is_some() };
+    let context = ReopenContext { desktop_shell };
     if !context.applies() {
         return;
     }

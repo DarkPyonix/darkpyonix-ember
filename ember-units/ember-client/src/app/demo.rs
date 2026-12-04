@@ -1,16 +1,10 @@
-//! Demo only (#199): the data ember-app serves itself when there is no server.
+//! Test and preview fixtures: sample projects, sessions, transcripts, usage, a sample git
+//! repository and the other data the screen tests and the `#[Preview]` entries draw with.
 //!
-//! Replaced when a server is given. It is on only when `EMBER_DEMO_DATA=1` and `EMBER_SERVER_URL`
-//! is unset, so a single Windows PC without ember-server (the server and node are not Windows
-//! targets yet) can still show every screen. [`active`] is the one place that decides between
-//! this source and the server; [`crate::app::services::Services::demo`] holds the answer.
-//!
-//! The source fills the same places the server fills: the client's [`State`](crate::core::State)
-//! through [`Input`]s (projects, sessions, computers, transcripts) and the bridge's live signals
-//! (accounts, ChatGPT plan account, usage, agents). Routines and agent settings already fall back
-//! to their local stores when no server answers. Actions that would reach the server (send a
-//! message, answer an approval, create or rename a session) change this state instead, so
-//! nothing waits for a server that is not there.
+//! Built only for tests and preview builds (`cfg(any(test, compose_rust_preview))`); the app has
+//! no path to it. [`DemoSource`] fills a [`Client`]'s [`State`](crate::core::State) through
+//! [`Input`]s and changes that state for the actions a test drives, so a composed screen has
+//! something to show without a server.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -19,6 +13,7 @@ use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
+use crate::app::clock::{day_string, now_ms};
 use crate::core::Client;
 use crate::core::state::{Computer, ConnectionState, Input, Reachability};
 use crate::core::wire::{
@@ -29,9 +24,7 @@ use crate::core::wire::{
 use crate::core::api::{Account, ChatGptAccount};
 use crate::core::wire::NewSession;
 
-/// The switch the demo launch sets (the server and the editor read the same one).
-pub const DEMO_ENV: &str = "EMBER_DEMO_DATA";
-/// The fixed id of the demo ChatGPT plan account (the same as the server's demo seed).
+/// The fixed id of the fixture ChatGPT plan account.
 pub const CHATGPT_ID: &str = "demo-chatgpt-plan";
 /// How many days of usage the demo carries.
 pub const DAYS: i64 = 14;
@@ -44,33 +37,10 @@ const APPROVAL_ID: &str = "demo-approval-1";
 /// The toast for actions that need a server.
 pub const UNAVAILABLE: &str = "데모에서는 쓸 수 없습니다";
 
-/// The message to show instead of calling the server: `Some` in the demo, `None` otherwise.
-/// Pure, for tests.
-pub fn unavailable(demo_active: bool) -> Option<&'static str> {
-    demo_active.then_some(UNAVAILABLE)
-}
-
 /// The IDE list the demo serves itself (#218): Ember 에디터 opens the session's folder, the
 /// other two say they are not available. Pure, for tests.
 pub fn ide_launch(session: &str, project: &str, cwd: &str) -> crate::core::api::IdeLaunch {
-    ide_launch_with(session, project, cwd, demo_ose_from_env())
-}
-
-/// Env var that names a running OSE server (`host:port`, at the root, started without a connection token)
-/// for the demo's Ember 에디터 to connect to, since the demo has no node to start one.
-pub const DEMO_OSE_ENV: &str = "EMBER_DEMO_OSE";
-
-fn demo_ose_from_env() -> Option<crate::core::wire::EmberOseConnection> {
-    let raw = std::env::var(DEMO_OSE_ENV).ok()?;
-    let raw = raw.trim();
-    (!raw.is_empty()).then(|| crate::core::wire::EmberOseConnection {
-        endpoint: format!("http://{raw}"),
-        // The demo's OSE is dialed directly: there is no server relay in demo mode.
-        relay: None,
-        path: String::new(),
-        ticket: String::new(),
-        ose_commit: None,
-    })
+    ide_launch_with(session, project, cwd, None)
 }
 
 /// [`ide_launch`] with the OSE connection given. Pure, for tests.
@@ -161,40 +131,6 @@ pub fn new_project_name(raw: &str, existing: &[String]) -> Result<String, &'stat
     } else {
         Ok(name.to_string())
     }
-}
-
-/// Whether the demo source is used: the switch is `1` and no server URL is given (an empty one
-/// counts as not given, like `AppConfig`). Pure, for tests.
-pub fn active(demo_switch: Option<&str>, server_url: Option<&str>) -> bool {
-    demo_switch == Some("1") && server_url.map(str::trim).is_none_or(str::is_empty)
-}
-
-/// [`active`] read from the environment.
-pub fn active_from_env() -> bool {
-    active(
-        std::env::var(DEMO_ENV).ok().as_deref(),
-        std::env::var("EMBER_SERVER_URL").ok().as_deref(),
-    )
-}
-
-pub fn now_ms() -> i64 {
-    crate::app::clock::now_ms()
-}
-
-/// `YYYY-MM-DD` (UTC) of a time in milliseconds.
-pub fn day_string(ms: i64) -> String {
-    // Civil-from-days (Howard Hinnant's algorithm), so no date crate is needed.
-    let z = ms.div_euclid(DAY_MS) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02}")
 }
 
 /// 14 days of usage for the demo account, today first, same rows as the server's demo seed.
@@ -2597,40 +2533,6 @@ mod tests {
     }
 
     #[test]
-    fn server_only_actions_are_blocked_only_in_the_demo() {
-        assert_eq!(super::unavailable(true), Some("데모에서는 쓸 수 없습니다"));
-        assert_eq!(super::unavailable(false), None);
-    }
-
-    #[test]
-    fn the_switch_off_means_no_demo() {
-        assert!(!active(None, None));
-        assert!(!active(Some("0"), None));
-        assert!(!active(Some("true"), None));
-        assert!(!active(Some(""), Some("")));
-    }
-
-    #[test]
-    fn the_switch_on_without_a_url_uses_the_demo() {
-        assert!(active(Some("1"), None));
-        assert!(active(Some("1"), Some("")));
-        assert!(active(Some("1"), Some("  ")));
-    }
-
-    #[test]
-    fn a_given_server_url_keeps_the_server_path() {
-        assert!(!active(Some("1"), Some("http://127.0.0.1:8740")));
-        assert!(!active(None, Some("http://127.0.0.1:8740")));
-    }
-
-    #[test]
-    fn day_strings_are_utc_dates() {
-        assert_eq!(day_string(0), "1970-01-01");
-        assert_eq!(day_string(951_782_400_000), "2000-02-29");
-        assert_eq!(day_string(1_788_000_000_000), "2026-08-29");
-    }
-
-    #[test]
     fn ide_list_serves_ember_and_blocks_the_others() {
         let l = ide_launch("demo-s1", "demo-project", "C:/demo/demo-project");
         assert!(l.target("ember").unwrap().available);
@@ -3491,5 +3393,54 @@ mod tests {
         );
         assert_eq!(links.routine_button_label(), "루틴 (1)");
         assert_eq!(links.channel_button_label(), "채널 (1)");
+    }
+
+    // FR-L31.2: the editor's source control rules against the fixture git source, which takes the same
+    // op names and bodies the project relay (FR-G4) does: grouping, stage and unstage per file (a rename
+    // with its old path), the commit gate and the commit body.
+    #[test]
+    fn fr_l31_2_stage_unstage_and_commit_against_the_fixture_repository() {
+        use crate::app::ui::editor_scm::{commit_gate, groups, op_paths, Group, ScmLoad, NEED_MESSAGE};
+        use crate::app::ui::vcs::commit_body;
+        use crate::core::api::{GitCommitted, GitStatus};
+        use serde_json::json;
+
+        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let dir = tempfile::tempdir_in(scratch).unwrap();
+        let d = DemoSource::new(0, dir.path().to_path_buf());
+        let status = |d: &DemoSource| -> GitStatus { serde_json::from_value(d.git("demo-project", "status", &json!({})).unwrap()).unwrap() };
+
+        let g = groups(&status(&d));
+        // A file with staged and unstaged hunks is listed in both groups.
+        assert!(g.staged.iter().any(|e| e.path == "ember-units/ember-client/src/app/ui/vcs.rs" && e.letter == 'M'));
+        assert!(g.changes.iter().any(|e| e.path == "ember-units/ember-client/src/app/ui/vcs.rs" && e.letter == 'M'));
+        let docs = g.changes.iter().find(|e| e.path == "docs/GIT.md").unwrap().clone();
+        assert_eq!(docs.letter, 'U');
+
+        d.git("demo-project", "stage", &json!({ "paths": op_paths(&[docs]) })).unwrap();
+        let g = groups(&status(&d));
+        assert!(g.staged.iter().any(|e| e.path == "docs/GIT.md" && e.letter == 'A' && e.group == Group::Staged));
+        assert!(!g.changes.iter().any(|e| e.path == "docs/GIT.md"));
+
+        // A rename staged, then unstaged with its old path.
+        let renamed = g.changes.iter().find(|e| e.old_path.is_some()).unwrap().clone();
+        d.git("demo-project", "stage", &json!({ "paths": op_paths(std::slice::from_ref(&renamed)) })).unwrap();
+        let g = groups(&status(&d));
+        let staged_rename = g.staged.iter().find(|e| e.path == renamed.path).unwrap().clone();
+        assert_eq!(op_paths(std::slice::from_ref(&staged_rename)).len(), 2);
+        d.git("demo-project", "unstage", &json!({ "paths": op_paths(&[staged_rename]) })).unwrap();
+        assert!(groups(&status(&d)).changes.iter().any(|e| e.path == renamed.path));
+
+        // Commit what is staged; the committed file leaves the staged group and the branch is one ahead more.
+        let load = ScmLoad::Ready(status(&d));
+        let ahead = load.status().unwrap().ahead;
+        let req = commit_gate(&load, "Docs: Add GIT.md\n\nWhy.", false).unwrap();
+        let done: GitCommitted = serde_json::from_value(d.git("demo-project", "commit", &commit_body(&req)).unwrap()).unwrap();
+        assert_eq!(done.sha.len(), 40);
+        let after = ScmLoad::Ready(status(&d));
+        assert!(!groups(after.status().unwrap()).staged.iter().any(|e| e.path == "docs/GIT.md"));
+        assert_eq!(after.status().unwrap().ahead, ahead + 1);
+        assert_eq!(commit_gate(&after, "\n  \n", false).unwrap_err(), NEED_MESSAGE);
     }
 }

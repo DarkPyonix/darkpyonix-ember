@@ -149,10 +149,10 @@ impl Backoff {
     }
 }
 
-/// Whether the app claims at all: a real server (not the demo), over plain HTTP (not the
+/// Whether the app claims at all: a real server over plain HTTP (not the
 /// transport), on this computer (a loopback host), with a claim door known.
-pub fn applicable(demo: bool, base_url: &str, over_transport: bool, endpoint: Option<&OwnerEndpoint>) -> bool {
-    if demo || over_transport || endpoint.is_none() || !cfg!(any(unix, windows)) {
+pub fn applicable(base_url: &str, over_transport: bool, endpoint: Option<&OwnerEndpoint>) -> bool {
+    if over_transport || endpoint.is_none() || !cfg!(any(unix, windows)) {
         return false;
     }
     let web = base_url.starts_with("http://") || base_url.starts_with("https://");
@@ -519,17 +519,16 @@ mod tests {
     #[test]
     fn fr_s12_claim_only_for_a_real_local_server_over_http() {
         let ep = OwnerEndpoint::Socket("/d/owner.sock".into());
-        assert!(applicable(false, "http://127.0.0.1:8740", false, Some(&ep)));
-        assert!(applicable(false, "http://localhost:8740", false, Some(&ep)));
-        assert!(applicable(false, "http://[::1]:8740", false, Some(&ep)));
-        // Demo, transport, a remote host, no door, or not a URL: never claim.
-        assert!(!applicable(true, "http://127.0.0.1:8740", false, Some(&ep)));
-        assert!(!applicable(false, "http://127.0.0.1:8740", true, Some(&ep)));
-        assert!(!applicable(false, "peer:abc", true, Some(&ep)));
-        assert!(!applicable(false, "http://192.0.2.1:8740", false, Some(&ep)));
-        assert!(!applicable(false, "http://studio.local:8740", false, Some(&ep)));
-        assert!(!applicable(false, "http://127.0.0.1:8740", false, None));
-        assert!(!applicable(false, "not a url", false, Some(&ep)));
+        assert!(applicable("http://127.0.0.1:8740", false, Some(&ep)));
+        assert!(applicable("http://localhost:8740", false, Some(&ep)));
+        assert!(applicable("http://[::1]:8740", false, Some(&ep)));
+        // Transport, a remote host, no door, or not a URL: never claim.
+        assert!(!applicable("http://127.0.0.1:8740", true, Some(&ep)));
+        assert!(!applicable("peer:abc", true, Some(&ep)));
+        assert!(!applicable("http://192.0.2.1:8740", false, Some(&ep)));
+        assert!(!applicable("http://studio.local:8740", false, Some(&ep)));
+        assert!(!applicable("http://127.0.0.1:8740", false, None));
+        assert!(!applicable("not a url", false, Some(&ep)));
     }
 
     #[test]

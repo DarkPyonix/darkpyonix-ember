@@ -68,15 +68,9 @@ const PR_LOADING: &str = "불러오는 중입니다";
 const PR_NONE_OPEN: &str = "열린 풀 리퀘스트가 없습니다";
 
 /// Every sentence this screen shows, checked for plain "~다" endings (NFR-L4).
-/// The summary line of the agent-to-agent timeline card. The figures are demo data; a real
-/// session has no duration comparison and no cost (FR-U7: cost is unknown, never invented).
-pub fn timeline_summary(demo: bool) -> &'static str {
-    if demo {
-        "5명 · 16.4s · 순차 실행보다 2.4배 빠름 · $0.24"
-    } else {
-        "비용은 알 수 없습니다"
-    }
-}
+/// The summary line of the agent-to-agent timeline card. A session has no duration comparison
+/// and no cost (FR-U7: cost is unknown, never invented).
+pub const TIMELINE_SUMMARY: &str = "비용은 알 수 없습니다";
 
 /// Playback state for the agent communication timeline (FR-L18).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1842,22 +1836,6 @@ pub struct TokenRow {
     pub k: u32,
 }
 
-/// Token rows, biggest first. The server sends no per-member usage yet (TODO(server): FR-U7), so
-/// outside the demo there are none.
-pub fn token_rows(demo: bool, members: &[Member]) -> Vec<TokenRow> {
-    if !demo {
-        return Vec::new();
-    }
-    const SAMPLE: [u32; 4] = [360, 210, 90, 40];
-    let mut rows: Vec<TokenRow> = members
-        .iter()
-        .enumerate()
-        .map(|(i, m)| TokenRow { member: m.clone(), k: SAMPLE[i % SAMPLE.len()] })
-        .collect();
-    rows.sort_by_key(|r| std::cmp::Reverse(r.k));
-    rows
-}
-
 /// The bar fill width in percent, relative to the biggest value; 0 when there is none.
 pub fn token_width_pct(k: u32, max: u32) -> f32 {
     if max == 0 { 0.0 } else { (k.min(max) as f32 / max as f32) * 100.0 }
@@ -3223,10 +3201,9 @@ mod tests {
     }
 
     #[test]
-    fn fr_u7_timeline_cost_is_demo_only() {
-        assert!(timeline_summary(true).contains("$0.24"));
-        assert!(!timeline_summary(false).contains('$'));
-        assert_eq!(timeline_summary(false), "비용은 알 수 없습니다");
+    fn fr_u7_timeline_cost_is_never_invented() {
+        assert!(!TIMELINE_SUMMARY.contains('$'));
+        assert_eq!(TIMELINE_SUMMARY, "비용은 알 수 없습니다");
     }
 
     #[test]
@@ -3244,7 +3221,6 @@ mod tests {
     fn fr_l18_status_no_data_is_honest() {
         let ms = two_members();
         assert!(subagent_tree(&ms, &Default::default()).is_empty());
-        assert!(token_rows(false, &ms).is_empty());
         assert_eq!(TOKENS_EMPTY, "아직 없습니다");
         use crate::app::ui::usage::Load;
         assert_eq!(token_tile(&Load::Loading, "2026-11-06"), ("-".to_string(), "불러오는 중입니다".to_string()));
@@ -3254,12 +3230,10 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_status_demo_mode_shows_samples() {
-        let ms = two_members();
-        assert!(!token_rows(true, &ms).is_empty());
-        let now = crate::app::demo::now_ms();
+    fn fr_l18_status_token_tile_reads_todays_usage() {
+        let now = crate::app::clock::now_ms();
         let mut sample = crate::app::demo::usage_summary(now);
-        let today = crate::app::demo::day_string(now);
+        let today = crate::app::clock::day_string(now);
         sample.days.retain(|d| d.day == today);
         let (value, sub) = token_tile(&crate::app::ui::usage::Load::Ready(sample), &today);
         assert_ne!(value, "-");
@@ -3405,25 +3379,11 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_status_token_rows_sorted_descending() {
-        let mut ms = two_members();
-        ms.push(member("c", LauncherStatus::Idle, false, 3));
-        let rows = token_rows(true, &ms);
-        assert_eq!(rows.len(), 3);
-        assert!(rows.windows(2).all(|w| w[0].k >= w[1].k));
-    }
-
-    #[test]
     fn fr_l18_status_token_bar_width_is_relative_to_max() {
         assert_eq!(token_width_pct(50, 100), 50.0);
         assert_eq!(token_width_pct(100, 100), 100.0);
         assert_eq!(token_width_pct(5, 0), 0.0);
         assert_eq!(token_value_text(360), "360k");
-    }
-
-    #[test]
-    fn fr_l18_status_token_rows_empty_without_demo() {
-        assert!(token_rows(false, &two_members()).is_empty());
     }
 
     #[test]

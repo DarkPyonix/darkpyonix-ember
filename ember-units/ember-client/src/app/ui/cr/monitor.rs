@@ -5,7 +5,7 @@
 //! (FR-X7, `GET /api/computers/{id}/metrics`) and draws them: the pure feed, formats and sort
 //! are `ui::monitor`'s. An offline computer is not asked and says so; a failed request keeps the
 //! last values dimmed (the cards at 55 percent opacity). The temperature meter runs on a fixed
-//! 0 to 100 degree Celsius scale (hottest sensor). Demo mode takes its samples from `demo::metrics_sample`.
+//! 0 to 100 degree Celsius scale (hottest sensor).
 //! Under the metrics, the computer's editor settings (FR-W7a, `editor_settings`): each field
 //! inherited or overridden, and the node's last apply report.
 
@@ -22,9 +22,9 @@ pub use crate::app::ui::monitor::{
     SortState,
 };
 use crate::app::ui::monitor::{
-    bar_fraction, bar_max, card_view, chip_badge, demo_varied_sample, hero_triple, max_process_cpu,
+    bar_fraction, bar_max, card_view, chip_badge, hero_triple, max_process_cpu,
     member_note, member_rows, meter_fraction, metric_badge, net_graph_svg, no_unit_wrap,
-    empty_text, health_score, power_text, process_footer, score_tone, seed_demo_feed,
+    empty_text, health_score, power_text, process_footer, score_tone,
     sparkline_svg, status_badges, table_layout, temperature_readings, title_os,
     CORE_BARS_GAP, CORE_BARS_H, CORE_BAR_ALPHA, CORE_BAR_RADIUS, GRAPH_HEIGHT,
     score_word, status_line, storage_line, CardView, FeedStatus, TableLayout,
@@ -73,13 +73,9 @@ pub fn mon_columns(width_dp: f32) -> usize {
 
 const ROW_H: f32 = 36.0;
 
-/// One metrics request: the demo source, or the server through the client API on the runtime.
+/// One metrics request to the server, through the client API on the runtime.
 async fn fetch_metrics(id: String) -> Result<crate::core::api::MetricsSample, String> {
     let s = crate::app::services::services();
-    if s.demo.is_some() || crate::app::demo::active_from_env() {
-        let now = crate::app::demo::now_ms().max(0) as u64;
-        return Ok(demo_varied_sample(crate::app::demo::metrics_sample(now)));
-    }
     let job = s.rt.spawn(async move {
         crate::app::services::services().client.api().metrics(&id, TOP_PROCESSES).await.map_err(|e| e.to_string())
     });
@@ -96,16 +92,9 @@ pub fn MonitorSheet(chip: Option<&ComputerChip>, boxes: &[ProjectBox], on_close:
         let poll = chip.is_some_and(|c| !matches!(c.reachability, Reachability::Offline));
         let id = chip.map(|c| c.id.clone()).unwrap_or_default();
         let feed_w = feed_state;
-        let demo = crate::app::services::services().demo.is_some() || crate::app::demo::active_from_env();
         launched_effect((id.clone(), poll), move || async move {
             if !poll || id.is_empty() {
                 return;
-            }
-            if demo {
-                // Seed a varied history so the GPU, memory, and network graphs render full curves
-                // on the first frame instead of flat lines.
-                let now = crate::app::demo::now_ms().max(0) as u64;
-                feed_w.update(|f| seed_demo_feed(f, now, crate::app::demo::metrics_sample));
             }
             loop {
                 match fetch_metrics(id.clone()).await {

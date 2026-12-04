@@ -53,7 +53,7 @@ enum Step {
 pub fn HubPairingSection(typed_peer: MutableState<String>, typed_relay: MutableState<String>, saved: MutableState<bool>) {
     let p = ember_theme().palette;
     let data_dir: Option<PathBuf> = try_services().and_then(|s| s.config.data_dir.clone());
-    let live = try_services().is_some_and(|s| s.demo.is_none());
+    let live = try_services().is_some();
     let reg = {
         let d = data_dir.clone();
         remember(move || mutable_state_of(d.as_deref().and_then(hub_pairing::load)))

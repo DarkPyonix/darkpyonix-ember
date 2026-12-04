@@ -488,8 +488,8 @@ pub fn server_line(host: &str, state: &crate::core::state::ConnectionState) -> (
 /// The main server's name as the footer shows it: its host, without the scheme.
 fn server_host() -> String {
     match crate::app::services::try_services() {
-        Some(s) if s.demo.is_none() => crate::core::api::host_port(s.client.api().base_url()),
-        _ => "demo".to_string(),
+        Some(s) => crate::core::api::host_port(s.client.api().base_url()),
+        None => String::new(),
     }
 }
 
@@ -504,7 +504,7 @@ pub fn UserRow(rail: bool) {
             let (host, state) = (server_host(), s.client.read(|st| st.connection().clone()));
             server_line(&host, &state)
         }
-        None => server_line("demo", &crate::core::state::ConnectionState::Offline),
+        None => server_line("", &crate::core::state::ConnectionState::Offline),
     };
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
             let centred = rail && auto_rail();
@@ -542,11 +542,6 @@ pub fn UserRow(rail: bool) {
         }) };
 }
 
-/// Whether the demo-only sidebar/phone-menu rows (`플랫폼: 기타`, `데모 초기화`) are shown.
-pub fn show_demo_tools() -> bool {
-    crate::app::demo::active_from_env()
-}
-
 /// The sidebar's width: [`SIDE_W`] expanded, [`COLLAPSED_W`] desktop-collapsed (1280 dp and
 /// wider), [`RAIL_W`] for the automatic rail below 1280 dp (FR-L10.6).
 pub fn sidebar_width(rail: bool, auto: bool) -> f32 {
@@ -575,9 +570,6 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
     let below_brand = if legacy { 10.0 } else { 20.0 };
     // `.side` bottom padding 8 dp (was 20); the column's 2 dp gap is part of it.
     let bottom = if legacy { 26.0 } else { SP[1] - 2.0 };
-    let demo_tools = show_demo_tools();
-    let plat_ios = remember(|| mutable_state_of(false));
-    let plat_label = if plat_ios.get() { "플랫폼: iOS" } else { "플랫폼: 기타" };
     { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_height(), {
         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(width - 1.0).fill_max_height().background(paint(p.bg)), {
                 { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
@@ -606,18 +598,6 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
                             let us = ui.clone();
                             ToolRow(ICON_SEARCH_SVG, "검색", rail, move || open_search(&us));
                             ToolRow(ICON_GEAR_SVG, "설정", rail, on_settings);
-                            if demo_tools {
-                                let pl = plat_ios;
-                                ToolRow(ICON_CPU_SVG, plat_label, rail, move || {
-                                    pl.set(!pl.get_untracked());
-                                });
-                                ToolRow(NavMenu::Routines.svg(), "데모 초기화", rail, || {
-                                    if let Some(s) = crate::app::services::try_services()
-                                        && s.reset_demo() {
-                                            super::notice::post("데모를 초기 상태로 되돌렸습니다");
-                                        }
-                                });
-                            }
                             // `.me`: 8 margin and 8 padding above the avatar.
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(if legacy { 16.0 } else { ME_PAD + ME_PAD })) };
                             UserRow(rail);
@@ -731,15 +711,12 @@ pub fn bottom_bar_shown(detail_open: bool) -> bool {
 }
 
 /// The phone's top-right tool menu (`.phonemenu`): a 32 px round button at top 10 / right 12 that
-/// opens a popover with the theme switch, settings, and (in demo mode) platform toggle and demo reset.
+/// opens a popover with the theme switch and settings.
 pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: impl FnMut() + Clone + 'static) {
     let theme = ember_theme();
     let p = theme.palette;
     let ui = shared_ui().clone();
     let theme_svg = if ember_theme().scheme == Scheme::Dark { ICON_MOON_SVG } else { ICON_SUN_SVG };
-    let demo_tools = show_demo_tools();
-    let plat_ios = remember(|| mutable_state_of(false));
-    let plat_label = if plat_ios.get() { "플랫폼: iOS" } else { "플랫폼: 기타" };
     { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), alignment = Alignment::TopStart, {
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
         { use ::compose_rust::ui::Column; Column!(alignment = Alignment::TopEnd, {
@@ -780,21 +757,6 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
                                 o.set(false);
                                 s();
                             });
-                            if demo_tools {
-                                let (pl, o) = (plat_ios, open);
-                                menu_item(ICON_CPU_SVG, plat_label, move || {
-                                    pl.set(!pl.get_untracked());
-                                    o.set(false);
-                                });
-                                let o = open;
-                                menu_item(NavMenu::Routines.svg(), "데모 초기화", move || {
-                                    o.set(false);
-                                    if let Some(s) = crate::app::services::try_services()
-                                        && s.reset_demo() {
-                                            super::notice::post("데모를 초기 상태로 되돌렸습니다");
-                                        }
-                                });
-                            }
                         }) };
                     }) };
             }
@@ -1785,37 +1747,22 @@ mod tests {
     }
 
     #[test]
-    fn fr_l28_demo_sidebar_tools_are_hidden_outside_demo_mode_and_reset_works() {
+    fn fr_l28_the_sidebar_and_phone_menu_carry_no_demo_rows() {
         use compose_rust::protocol::decode_batch;
         use compose_rust::{Host, Recomposer};
 
         let _guard = crate::app::services::test_guard();
-        // Outside demo mode (when EMBER_DEMO_DATA is not "1"), neither Sidebar nor PhoneMenu
-        // renders the demo-only rows ("플랫폼: 기타", "데모 초기화").
-        if std::env::var(crate::app::demo::DEMO_ENV).ok().as_deref() != Some("1") {
-            assert!(!show_demo_tools());
-            let mut host_s = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
-            let batch_s = decode_batch(host_s.rebuild().expect("rebuild")).expect("decode");
-            assert!(has_text(&batch_s, "설정"));
-            assert!(!has_text(&batch_s, "플랫폼: 기타"));
-            assert!(!has_text(&batch_s, "데모 초기화"));
+        let mut host_s = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
+        let batch_s = decode_batch(host_s.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch_s, "설정"));
+        assert!(!has_text(&batch_s, "플랫폼: 기타"));
+        assert!(!has_text(&batch_s, "데모 초기화"));
 
-            let mut host_p = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
-            let batch_p = decode_batch(host_p.rebuild().expect("rebuild")).expect("decode");
-            assert!(has_text(&batch_p, "설정"));
-            assert!(!has_text(&batch_p, "플랫폼: 기타"));
-            assert!(!has_text(&batch_p, "데모 초기화"));
-        }
-
-        // Verify `services().reset_demo()` genuinely restores demo state after a mutation.
-        let s = crate::app::services::services();
-        let d = s.demo.as_ref().expect("test_services installs DemoSource");
-        let initial = d.events_for("demo-s1").len();
-        d.send_message(&s.client, "demo-s1", "mutated message");
-        let len_after_send = d.events_for("demo-s1").len();
-        assert!(len_after_send > initial);
-        assert!(s.reset_demo());
-        assert_eq!(d.events_for("demo-s1").len(), initial);
+        let mut host_p = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
+        let batch_p = decode_batch(host_p.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch_p, "설정"));
+        assert!(!has_text(&batch_p, "플랫폼: 기타"));
+        assert!(!has_text(&batch_p, "데모 초기화"));
     }
 
     /// Every `SetModifier` one composition sends, as debug text.
@@ -2176,7 +2123,7 @@ mod tests {
     /// What the child prints once the user's close is in the record.
     const P8_CLOSED: &str = "the user's close is recorded";
 
-    /// The child half (FR-P8 (3)): services with a server (not the demo) on their own data folder,
+    /// The child half (FR-P8 (3)): services with a server on their own data folder,
     /// the shell's windows composed, two editors opened (two windows, each recorded), the first
     /// closed by its window's own close request (forgotten), then the process ends the way the
     /// launch ends it, with the second still open.
@@ -2196,7 +2143,6 @@ mod tests {
             config,
             rt,
             client,
-            demo: None,
             outbox: std::sync::Arc::new(std::sync::Mutex::new(crate::app::model::Outbox::default())),
             ui: crate::app::ui::coexist::SharedUi::new(initial_prefs.clone()),
             initial_prefs,

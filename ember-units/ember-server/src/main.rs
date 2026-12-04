@@ -42,7 +42,6 @@ use ember_server::store::Store;
 /// - `EMBER_AGENT_SANDBOX=off`: start agents without the OS sandbox that hides the data dir
 ///   (FR-A11; macOS `sandbox-exec`, Linux `bwrap`, used when found and working)
 /// - `EMBER_SCRIPTED_AGENT=1`: also offer the test agent (development only)
-/// - `EMBER_DEMO_DATA=1`: add a demo ChatGPT plan account with 14 days of usage (screenshots only)
 /// - `EMBER_ACP_AGENTS`: Agent Client Protocol agents to offer, as JSON: a list of preset names
 ///   (`["omp"]`) and/or objects `{"name", "command", "args", "model_args", "instructions_args",
 ///   "version_args", "env"}`; `EMBER_ACP_AGENTS_FILE` reads the same JSON from a file. Presets:
@@ -183,8 +182,6 @@ async fn serve_main() -> anyhow::Result<()> {
             None
         }
     };
-    // Demo only (#193): off unless EMBER_DEMO_DATA=1.
-    ember_server::chatgpt::demo::seed(&store, std::env::var(ember_server::chatgpt::demo::ENV).ok().as_deref())?;
     // The statuses of sessions that were mid-turn are settled further down, by
     // `Sessions::recover_after_restart`, once the session manager and its hooks exist (FR-S8).
     // Repair the per-channel JSONL files against the store before any router serves (FR-T16).

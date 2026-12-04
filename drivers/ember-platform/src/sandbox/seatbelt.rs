@@ -987,9 +987,10 @@ mod tests {
         let Program::Argv(argv) = &command.program else { panic!("the command is an argv now") };
         assert_eq!(argv[0], SANDBOX_EXEC);
         assert!(argv[2].contains("(deny default)"));
-        let tail = &argv[argv.len() - 3..];
+        let shell = crate::exec::argv(&Program::Shell("echo hi".into())).unwrap();
+        let tail = &argv[argv.len() - shell.len() - 1..];
         assert_eq!(tail[0], "--");
-        assert_eq!(&tail[1..], &crate::exec::argv(&Program::Shell("echo hi".into())).unwrap()[1..]);
+        assert_eq!(&tail[1..], &shell[..]);
     }
 
     #[test]

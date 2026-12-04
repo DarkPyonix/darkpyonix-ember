@@ -319,6 +319,30 @@ fn init(target: EditorTarget) {
     let agent = use_hook(|| crate::app::ui::editor_agent::AgentTool::new(&target.project, &target.folder, revision));
     let vscode = crate::app::ide::VsCodeFallback::for_editor(&target);
     SHARED.with(|s| *s.borrow_mut() = Some(Shared { extensions, agent, host, bridge, revision, debug, debug_view, tabs, directory, expanded, bottom_max, tree_sel, tree_multi_sel, tree_clipboard, tree_drag_src, prompt, prompt_text, prompt_at, palette_open, find, palette_mode, palette_query, palette_sel, picker_scroll, recent_files, theme, position, stripes, menu_open, tab_menu, close_confirm, term_paste_confirm, keymap, project_name: crate::app::ui::project::display_name(&target.project), project: target.project, folder: target.folder, vscode, server_url: target.server_url, computer: target.computer, uris, open_errors, editor_versions, last_find_cmd, pending_goto, next_goto_id, last_goto_id, problems_limit, selected_output_channel, workbench_logs, scm, notifications }));
+    // The `editor` review route's tabs (FR-L37 (b)), opened as a double click opens a file.
+    if cfg!(debug_assertions) {
+        let paths = crate::app::ui::cr::shell::take_preview_tabs();
+        if let Some(first) = paths.first() {
+            let s = shared();
+            let mut tabs = s.tabs;
+            open_preview_tabs_in(&mut tabs.write(), &paths);
+            for path in &paths {
+                s.host.send(HostCommand::Open(path.clone()));
+            }
+            s.host.send(HostCommand::Focus(first.clone()));
+        }
+    }
+}
+
+/// Opens `paths` as full tabs in order and makes the first one current: the tabs the `editor`
+/// review route asks for (FR-L37 (b)). Pure, for tests.
+pub fn open_preview_tabs_in(tabs: &mut EditorTabs, paths: &[String]) {
+    for path in paths {
+        tabs.open(path);
+    }
+    if let Some(first) = paths.first() {
+        tabs.activate(first);
+    }
 }
 
 pub(crate) fn join_path(dir: &str, name: &str) -> String {

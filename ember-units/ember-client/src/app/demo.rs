@@ -117,13 +117,42 @@ pub fn ide_launch_with(
     }
 }
 
-/// Seed missing files without replacing files edited in an earlier demo run.
+/// The files of the mockup's project tree (`docs/design/mockup/editor.js` `ED_TREE` and
+/// `ED_FILES`), so the editor capture shows the tree and the text the mockup draws (FR-L37, #477).
+pub const MOCKUP_FILES: &[(&str, &str)] = &[
+    ("ember-units/ember-server/src/session_shim.rs", "use crate::router::Router;\nuse crate::session::{Session, SessionId};\n\n/// Attaches a session to the IDE router (#128).\npub struct SessionShim {\n    router: Router,\n    egress: Egress,\n}\n\nimpl SessionShim {\n    pub fn attach(&mut self, session: &Session) -> Result<()> {\n        let id = session.id().clone();\n        // Clone before the IDE router takes ownership (#128).\n        let handle = session.handle().clone();\n        self.router.insert(id.clone(), handle);\n        self.egress.watch(&id)?;\n        Ok(())\n    }\n\n    pub fn detach(&mut self, id: &SessionId) {\n        if let Some(h) = self.router.remove(id) {\n            h.close();\n        }\n        self.egress.stop(id);\n        tracing::debug!(%id, \"shim detached\");\n    }\n}\n"),
+    ("ember-units/ember-server/src/session.rs", "use std::collections::HashMap;\n\npub struct Router {\n    routes: HashMap<SessionId, Handle>,\n}\n\nimpl Router {\n    pub fn new() -> Self {\n        Self { routes: HashMap::new() }\n    }\n\n    pub fn insert(&mut self, id: SessionId, h: Handle) {\n        self.routes.insert(id, h);\n    }\n}\n"),
+    ("ember-units/ember-server/Cargo.toml", "[package]\nname = \"ember-server\"\nversion = \"0.4.0\"\nedition = \"2021\"\n\n[dependencies]\ntokio = { version = \"1\", features = [\"full\"] }\ntracing = \"0.1\"\n"),
+    ("docs/SPEC.md", "# Ember SPEC\n\n## FR-L28 Editor\n\nThe native editor opens files from the project worktree.\nStatus: draft (#151).\n"),
+    ("AGENTS.md", "# AGENTS.md\n\nGuidance for working in this repository.\n"),
+];
+
+/// The mockup tree's folders that hold no file of their own (`ED_TREE`, FR-L37).
+pub const MOCKUP_DIRS: &[&str] = &[".github", "ember-units/ember-server/tests", "ember-units/ember-client"];
+
+/// The mockup's open tabs, the first one current (`editor.js` `st.tabs`, FR-L37).
+pub const PREVIEW_TABS: &[&str] = &[
+    "ember-units/ember-server/src/session_shim.rs",
+    "ember-units/ember-server/src/session.rs",
+    "ember-units/ember-server/Cargo.toml",
+];
+
+/// [`PREVIEW_TABS`] as the paths of a demo folder. Pure, for tests.
+pub fn preview_tab_paths(folder: &str) -> Vec<String> {
+    PREVIEW_TABS.iter().map(|p| format!("{}/{p}", folder.trim_end_matches('/'))).collect()
+}
+
+/// Seed missing files without replacing files edited in an earlier demo run: the sample files and
+/// the mockup's tree ([`MOCKUP_FILES`], [`MOCKUP_DIRS`]).
 pub fn prepare_folder(data_dir: &Path, project: &str) -> io::Result<PathBuf> {
     let folder = data_dir
         .join("demo")
         .join(crate::app::config::safe_file_stem(project));
     std::fs::create_dir_all(folder.join("src"))?;
-    for (name, contents) in [
+    for dir in MOCKUP_DIRS {
+        std::fs::create_dir_all(folder.join(dir))?;
+    }
+    for (name, contents) in MOCKUP_FILES.iter().copied().chain([
         ("README.md", "# 데모 프로젝트\n\nEmber 편집기 예제입니다.\n"),
         (
             "Cargo.toml",
@@ -137,7 +166,10 @@ pub fn prepare_folder(data_dir: &Path, project: &str) -> io::Result<PathBuf> {
             "package.json",
             "{\n  \"name\": \"demo\",\n  \"version\": \"0.1.0\"\n}\n",
         ),
-    ] {
+    ]) {
+        if let Some(parent) = folder.join(name).parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -2585,6 +2617,24 @@ mod tests {
             assert!(folder.join(name).is_file(), "missing {name}");
         }
         assert!(folder.starts_with(data.path()));
+    }
+
+    /// FR-L37 (#477): the demo folder holds the mockup's tree and text beside the sample files.
+    #[test]
+    fn fr_l37_demo_folder_holds_the_mockup_tree() {
+        let data = tempfile::tempdir().unwrap();
+        let folder = prepare_folder(data.path(), "demo-project").unwrap();
+        for (name, contents) in MOCKUP_FILES {
+            assert_eq!(std::fs::read_to_string(folder.join(name)).unwrap(), *contents, "{name}");
+        }
+        for dir in MOCKUP_DIRS {
+            assert!(folder.join(dir).is_dir(), "missing {dir}");
+        }
+        for tab in PREVIEW_TABS {
+            assert!(MOCKUP_FILES.iter().any(|(n, _)| n == tab), "tab {tab} is a mockup file");
+        }
+        assert!(MOCKUP_FILES.iter().any(|(_, c)| c.contains("pub struct SessionShim")));
+        assert!(folder.join("src/main.rs").is_file(), "the sample files stay");
     }
 
     #[test]

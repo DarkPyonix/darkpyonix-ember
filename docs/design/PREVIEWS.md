@@ -77,7 +77,9 @@ Known limits:
 - `editor`: `EMBER_CR_ROUTE=editor` (debug builds, demo data) opens the Ember editor window alone
   on the demo project's sample folder, so the window found by the pid is the editor's. Without
   `EMBER_DEMO_OSE` (a running OSE's `host:port`, passed through from the caller) the editor shows
-  its no-connection state, and the pair compares the chrome only (#477).
+  its no-connection state, and the pair compares the chrome only (#477). The route stores trust for
+  the demo folder as the prompt's 신뢰 does, the folder holds the mockup's tree, and the window opens
+  the mockup's three tabs (FR-L37 (a), (b)).
 - A sheet that is opened by a click in the mockup (`project-sheet-*`, `files-share`,
   `vcs-pr-detail`) depends on that control being present at every width.
 
@@ -159,7 +161,8 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
 - `editor`: `EMBER_CR_ROUTE=editor`(디버그 빌드, 데모 데이터)는 셸 창 없이 데모 프로젝트의 예제 폴더로
   Ember 에디터 창 하나만 연다. 그래서 pid로 찾은 창이 에디터 창이다. `EMBER_DEMO_OSE`(실행 중인 OSE의
   `host:port`, 호출한 쪽 환경에서 그대로 전달)가 없으면 에디터는 연결 없음 상태를 보여 주고, 쌍은 크롬만
-  비교한다 (#477).
+  비교한다 (#477). 이 경로는 신뢰 프롬프트의 신뢰 응답과 같은 방식으로 데모 폴더의 신뢰를 저장하고, 폴더에는
+  목업의 트리가 있으며, 창은 목업의 탭 세 개를 연다 (FR-L37 (a), (b)).
 - 목업에서 클릭으로 여는 시트(`project-sheet-*`, `files-share`, `vcs-pr-detail`)는 그 컨트롤이
   모든 폭에 있어야 열린다.
 

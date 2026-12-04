@@ -1646,7 +1646,6 @@ pub mod page {
         // The session whose VS Code launch the button asks for (FR-W4c (1c), INTENT D55,
         // `VsCodeFallback::for_editor`).
         let fallback_vscode = fallback.as_ref().and(s.vscode.clone());
-        let fallback_button = crate::app::ui::editor::FALLBACK_BUTTON;
         let fallback_text = fallback_text_for(fallback_vscode.is_some());
         for (old, new) in renamed {
             // The tabs below the renamed path follow it (clean ones only: a rename with unsaved
@@ -1821,7 +1820,6 @@ pub mod page {
         // The page is the viewport on every system, and the viewport follows the window's content
         // box on every dp change, so growing and shrinking both lay the page out again.
         let ed_style = format!("{} {grid}", crate::app::ui::editor::editor_page_size_style());
-        let error_style = format!("{} grid-column:1 / -1;", crate::app::ui::editor::editor_error_padding(safe.top));
         rsx! {
             div { class: "{ed_class}", "data-theme": if dark { "dark" } else { "light" }, tabindex: "-1", style: "{ed_style}",
                 onkeydown: move |event| {
@@ -1864,25 +1862,6 @@ pub mod page {
                         }
                     }
                 },
-                if let Some(text) = fallback_text {
-                    div { style: "{error_style}", "{text}"
-                        if let Some(vscode) = fallback_vscode {
-                            button {
-                                onclick: move |_| {
-                                    // A relay launch starts the `ember-app --vscode-window` helper with no
-                                    // credential in argv (`crate::app::ide::open_ide_relay`); a target with no launch
-                                    // asks the server for one first (`crate::app::ide::start_vscode`).
-                                    if let Err(e) = vscode.open() {
-                                        tracing::warn!("could not open the VS Code target: {e}");
-                                        notice(format!("VS Code: 열지 못했습니다: {e}"));
-                                    }
-                                },
-                                "{fallback_button}"
-                            }
-                        }
-                        button { onclick: move |_| crate::app::services::services().ui.close_editor(crate::app::open_editors::current()), "닫기" }
-                    }
-                } else {
                     {top_bar(&s, &branch, keymap, safe)}
                     div { class: "ed-rail",
                         {stripe_column(&s, sel, keymap, Strip::Left)}
@@ -1935,6 +1914,8 @@ pub mod page {
                             // FR-L31.27: the code editor fills the panel; the mockup's 8px padding (`editor.css:68`) is
                             // its own `content_padding_dp`, which scrolls with the text.
                             // FR-L31.6 (7): no connection is a state of the code area, inside the chrome.
+                            // FR-E10: the unsupported-server sentence is a state of the code area too.
+                            else if let Some(text) = fallback_text.clone() { {fallback_block(text, fallback_vscode.clone())} }
                             else if let Some(error) = error.as_deref() { {no_connection(&s, error, can_retry, retrying)} }
                             else if active.is_some() { WidgetView { app: editor_pane, style: "flex:1; min-width:0; height:100%;" } }
                             else if let Some(error) = current.as_ref().and_then(|p| open_error.clone().map(|e| (p.clone(), e))) {
@@ -1989,7 +1970,6 @@ pub mod page {
                         {crate::app::ui::editor_debug_hover::view::card(&s)}
                     }
                     {status_bar(&s, &agent_state, &branch, current.as_deref().filter(|_| active.is_some()), line, col, active.as_ref().map_or(4, |d| d.tab_width))}
-                }
             }
         }
     }
@@ -2011,6 +1991,37 @@ pub mod page {
                         button { class: "btn sm primary", "aria-label": "{retry_label}", disabled: retrying,
                             onclick: move |_| { retry_s.host.send(HostCommand::Reconnect); },
                             "{retry_label}" }
+                    }
+                    button { class: "btn sm", "aria-label": "에디터 닫기",
+                        onclick: move |_| crate::app::services::services().ui.close_editor(crate::app::open_editors::current()),
+                        "에디터 닫기" }
+                }
+            }
+        }
+    }
+
+    /// The code area when the server is not a supported Code-OSS commit (SPEC FR-E10): the
+    /// sentence, `VS Code에서 열기` when a VS Code target exists, and 에디터 닫기, as the
+    /// no-connection block draws them.
+    fn fallback_block(text: String, vscode: Option<crate::app::ide::VsCodeFallback>) -> Element {
+        let button = crate::app::ui::editor::FALLBACK_BUTTON;
+        rsx! {
+            div { class: "ed-empty", role: "alert", "data-ed": "fallback",
+                div { style: "display:flex; justify-content:center;", {icon_tone("warn", 24, "muted")} }
+                p { "{text}" }
+                div { style: "display:flex; gap:var(--sp2); justify-content:center;",
+                    if let Some(vscode) = vscode {
+                        button { class: "btn sm primary", "aria-label": "{button}",
+                            onclick: move |_| {
+                                // A relay launch starts the `ember-app --vscode-window` helper with no
+                                // credential in argv (`crate::app::ide::open_ide_relay`); a target with no launch
+                                // asks the server for one first (`crate::app::ide::start_vscode`).
+                                if let Err(e) = vscode.open() {
+                                    tracing::warn!("could not open the VS Code target: {e}");
+                                    notice(format!("VS Code: 열지 못했습니다: {e}"));
+                                }
+                            },
+                            "{button}" }
                     }
                     button { class: "btn sm", "aria-label": "에디터 닫기",
                         onclick: move |_| crate::app::services::services().ui.close_editor(crate::app::open_editors::current()),

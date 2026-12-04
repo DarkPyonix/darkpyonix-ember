@@ -2179,3 +2179,34 @@ fn fr_l31_6_no_connection_keeps_the_chrome_and_the_theme() {
     assert!(page.find("aria-label", "다시 시도").is_none());
     crate::app::ui::coexist::shared_ui().theme_pref.set(before);
 }
+
+// FR-E10 (#477): the unsupported-server fallback keeps the chrome and the theme too; the sentence
+// is an alert inside the code area, with 에디터 닫기.
+#[test]
+fn fr_e10_fallback_keeps_the_chrome_and_the_theme() {
+    use crate::app::ui::theme::ThemePref;
+    let _guard = crate::app::services::test_guard();
+    let before = crate::app::ui::coexist::shared_ui().theme_pref.get_untracked();
+    for (theme, expected) in [(ThemePref::Dark, "dark"), (ThemePref::Light, "light")] {
+        crate::app::ui::coexist::shared_ui().theme_pref.set(theme);
+        let mut page = Page::open();
+        page.host().state.lock().unwrap().fall_back(crate::editor::fallback::FallbackTarget {
+            fallback: crate::editor::Fallback::OpenInVsCode { server_commit: Some("0123456789abcdef".into()) },
+        });
+        page.redraw();
+        let ed = page.find_where("the page grid (.ed)", |id| page.attr(id, "data-theme").is_some()).expect("the page grid (.ed)");
+        assert_eq!(page.attr(ed, "data-theme").as_deref(), Some(expected));
+        for chrome in ["ed-top", "ed-stripe ed-stripe-l", "ed-stripe ed-stripe-r"] {
+            assert!(page.find("class", chrome).is_some(), "{expected}: no {chrome} on the fallback");
+        }
+        assert!(page.find("aria-label", "상태 표시줄").is_some());
+        let main = page.find("aria-label", "편집기").expect("the code area");
+        let alert = page.find("data-ed", "fallback").expect("the fallback block");
+        assert!(is_inside(&page, alert, main), "the sentence is inside the code area");
+        assert_eq!(page.attr(alert, "role").as_deref(), Some("alert"));
+        let text = page.dom.document().get_node(alert).expect("the block").text_content();
+        assert!(text.contains("0123456789ab"), "{text}");
+        assert!(page.find("aria-label", "에디터 닫기").is_some());
+    }
+    crate::app::ui::coexist::shared_ui().theme_pref.set(before);
+}

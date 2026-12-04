@@ -166,7 +166,8 @@ tokio = { version = "1", features = ["full"] }
 trybuild = "1"
 
 # dioxus-compose pins compose-rust 8cf64810; this crate needs compose-rust#1173's hooks, so the
-# whole graph takes 2a3735fa (see the compose-rust dependency). The `.git` URL is a different
-# source to cargo, which a patch of the same repository requires. Temporary, until #1173 merges.
+# whole graph takes 2a3735fa (see the compose-rust dependency). Cargo strips `.git` when it
+# compares sources, so the patch names the www.github.com host, which GitHub redirects to the
+# same repository and cargo counts as a different source. Temporary, until #1173 merges.
 [patch."https://github.com/DarkPyonix/compose-rust"]
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust.git", rev = "2a3735fa3b8fa4d93455a2eeb1cd556f6412382c" }
+compose-rust = { git = "https://www.github.com/DarkPyonix/compose-rust", rev = "2a3735fa3b8fa4d93455a2eeb1cd556f6412382c" }

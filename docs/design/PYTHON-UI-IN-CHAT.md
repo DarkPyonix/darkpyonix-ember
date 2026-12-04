@@ -1,165 +1,188 @@
 # Runtime-editable Python UI in a conversation: research (#1245, SPEC FR-L43 reserved, INTENT D59.4)
 
 Status: **research only.** Nothing here is built or decided. FR-L43 stays reserved until the
-owner picks a path below; its text is proposed after that.
+owner picks a path; its text is proposed after that.
 
-The owner's question (2026-11-30): "채팅에서 python-multiplatform/pythonx-compose 기반 런타임 편집
-가능 UI 지원 -- 이거 어떻게 구현할지 compose-rust 상태에서도 파이썬이 컴포즈에 접근이 가능할지 확인
+The owner's question (2026-11-30, #1245): "채팅에서 python-multiplatform/pythonx-compose 기반 런타임
+편집 가능 UI 지원 -- 이거 어떻게 구현할지 compose-rust 상태에서도 파이썬이 컴포즈에 접근이 가능할지 확인
 필요".
 
-Sources read (2026-12-04): compose-rust `origin/develop` a3942164, dioxus-compose `origin/develop`,
-pythonx-compose c3e50de, python-multiplatform 3438df43 (with -compose, -ksp, -gradle-plugin).
+The owner's answers to the first draft (2026-12-04, relayed by the leader): the research was
+doubted, so every claim below was rechecked against code; **compose-rust must not change at all**;
+**both the agent and the person edit at runtime**. The owner also remarked that A2UI needs no work
+on our side and that the goal is to replace HTML rendering. That remark has no written source in
+any repository or issue (searched below), so it is taken from the relay.
+
+Sources (all read 2026-12-04): Ember `develop` ce17dcd3, compose-rust `origin/develop` a3942164,
+dioxus-compose `origin/develop` 02b01ad65, PythonMultiplatform `origin/develop` e4350e98 (its
+`-compose`, `-ksp` and `-gradle-plugin` are subdirectories of it), pythonx-compose `develop`
+c3e50de, A2UI v1.0 (https://a2ui.org/specification/v1.0-a2ui/, github.com/google/A2UI).
+Paths without a repository name are in the repository named in the heading of that section.
 
 ## Short answer
 
-**Not today, and not without a change in compose-rust.** Python reaches Compose only through
-python-multiplatform's Kotlin host, which must have the composables it calls linked in and a
-generated binding table for them. compose-rust's renderer is a closed, ahead-of-time compiled
-binary with one Rust host and no Python in it. The two meet only if python-multiplatform's
-runtime is linked into compose-rust's renderer as a new extension node (path A). That is a
-compose-rust decision with real costs, listed below.
+1. **Python cannot reach Compose through compose-rust**, and with compose-rust frozen it cannot be
+   made to. Python only calls composables that are linked into a Kotlin host it runs inside, and
+   compose-rust's renderer can gain a widget only by patching compose-rust (evidence in "What
+   compose-rust allows").
+2. **Inline in the conversation is still reachable without touching compose-rust**, two ways:
+   - **A2UI (recommended first).** The agent, or a Python program, sends the UI as JSON and Ember
+     draws it with the compose-rust widgets it already uses. Agent and person both change it at
+     runtime. The work is all in Ember. pythonx-compose code does not run as written.
+   - **A Python process shown in a NativeView.** A separate pythonx-compose process renders, and
+     Ember shows its output in the existing `nativeview` slot. pythonx-compose code runs as
+     written. The work is in Ember and on the PythonMultiplatform side; macOS (Kotlin/Native
+     renderer) and Windows only.
+3. The first draft's path A (an extension node inside the renderer) is **ruled out** by the
+   owner's constraint, and its path B is superseded by A2UI.
 
-A separate window that runs pythonx-compose in its own process (path C) works on macOS with
-what exists now, and it gives the runtime editing the owner asked for. It is not inline in the
-conversation.
+## How Python reaches Compose today (PythonMultiplatform, pythonx-compose)
 
-## How Python reaches Compose today
+- **The Kotlin host owns the window and the Compose runtime; Python runs inside its
+  composition.** JVM desktop: `sample/src/desktopMain/.../demo/main.kt:20` (`application {`).
+  Kotlin/Native macOS: `sample/src/macosArm64Main/.../main.kt:19-41` (NSApplication and the fork's
+  `MacosWindowPlatform`). Entry points: `PythonAppView(module, attribute)`
+  (`PythonAppView.kt:54`), `PythonWidget(name)` and `PythonWidget(root)` (`:70`, `:105`).
+- **Python calls each `@Composable` directly.** `withPythonComposer` pushes the live
+  `currentComposer` to Python (`python-multiplatform-compose/.../PythonComposer.kt:24-37`); Python
+  fills `$composer`, `$changed`, `$default` (`_bind_composable`, Python embedded in
+  `PythonxAdapter.kt` near line 2104) and calls the bound function inside `PythonRoot`
+  (`PythonAppView.kt:140-149`). The function table is generated at build time by
+  `python-multiplatform-ksp` (`NativeImageMain.kt:31-32`). No UI path emits a tree, JSON or
+  records (searched; a negative result).
+- **Runtime editing exists.** `@app` writes the root into `app_root`, a `MutableState`
+  (pythonx-compose `pythonx/compose/runtime/__init__.py:41-47, 125, 155, 272-274`), and
+  `PythonAppView` reads it in composition, so a swap recomposes (`PythonAppView.kt:84-89,
+  106-112`). The dev agent listens on 127.0.0.1 with a token of at least 32 bytes and speaks
+  newline-delimited JSON with `hello`, `execute`, `complete`, `push`
+  (`python_multiplatform_devagent.py:1-28, 160, 220`). It is **debug-only**: it needs a marker
+  staged into debug payloads plus `PYTHON_MULTIPLATFORM_DEV_AGENT` (`PythonDevAgent.kt:10-58`).
+- **Offscreen rendering exists and is tested.** `ImageComposeScene` draws Python UI without a
+  window (`fixtures/compose/src/desktopTest/.../ComposableRenderTest.kt:373`,
+  `NotebookHost.kt:132-134` draws `PythonAppView(..., "app_root")`; Kotlin/Native:
+  `compose-native/.../NativeComposableRenderTest.kt:66`).
+- **Embedding in another process does not exist.** No `ComposePanel` use, no native-image
+  `--shared` or `CEntryPoint`; the only shared library built is Android's CPython JNI bridge
+  (`python-multiplatform/build.gradle.kts:1354-1359`). No server or remote rendering.
+- **Platforms, with what actually ran:**
+  - JVM `desktopTest` on macOS, Ubuntu, Windows; the Compose window test on macOS only
+    (`.github/workflows/desktop.yml:19, 59, 152`).
+  - GraalVM native-image: the notebook end-to-end gate requires 20/20 with no libjvm, on
+    `macos-latest` (`desktop.yml:479, 517`; `notebook-e2e/build.gradle.kts:377, 391`). It draws
+    offscreen, not in a window. The 25.1 MB Mach-O in
+    `docs/platforms/graal-native-image-verification.md:103-104, 218` is a headless demo, not a UI
+    app. Linux and Windows native-image: not verified.
+  - Kotlin/Native: `compose-native` tests on macosArm64 and linuxX64 in CI (`desktop.yml:148,
+    253`); mingwX64 CPython-level only (`:292, 321`).
+- **Corrections to the first draft:**
+  - The Compose version is the fork `1.11.1-ext.3` (plugin) and `ext.4` (libraries)
+    (`gradle/libs.versions.toml:13-14`), not 1.6.11. 1.6.11 appears only in a test comment
+    (pythonx-compose `tests/fake_host.py:12`).
+  - The Kotlin/Native gap for klib composables with many defaulted parameters is closed (the B3
+    compiler plugin runs in CI, `docs/design/klib-composable-and-defaults.md:5`); pythonx-compose
+    `PROJECT.md:31` is stale.
+  - The Python home lookup beside the executable is in
+    `desktopNativeMain/.../PackagedPythonHome.desktopNative.kt:17, 54`; desktop JVM sets it in
+    `PackagedPythonHome.desktop.kt:31-44`. The "about 40 MB" size is not verified.
+- No PythonMultiplatform or pythonx-compose file mentions A2UI, Ember, compose-rust or
+  dioxus-compose (`git grep -i`, zero hits).
 
-- pythonx-compose is pure Python with no renderer of its own. It re-exports `androidx.compose.*`
-  under the Kotlin names (pythonx-compose `PROJECT.md:8-11`; `README.md:166-167`: "it is not a
-  standalone desktop toolkit").
-- python-multiplatform embeds CPython in a Kotlin Multiplatform app. Kotlin calls Python through
-  the CPython stable ABI (Panama FFM on the JVM, JNI on Android, cinterop on Kotlin/Native).
-  Python calls Kotlin through **one function table generated at build time**: KSP for the app's
-  own code, a Gradle artifact walker for jars such as Compose (`README.md:38-45, 179-180`).
-- **Python calls each `@Composable` directly.** The host pushes the live `currentComposer` to
-  Python (`python-multiplatform-compose/.../PythonComposer.kt:25-28`); Python fills `$composer`,
-  `$changed` and `$default` and calls the bound Kotlin function
-  (`python-multiplatform/.../ffi/pythonx/PythonxAdapter.kt:2104`). No tree description crosses a
-  boundary. So Python can only call composables that are in the host's generated table.
-- The Kotlin host owns the process and the UI thread; Python runs synchronously inside the
-  composition (`PythonAppView.kt:141-147`).
-- Runtime editing exists:
-  - `@app` writes the root composable into `app_root`, a Compose `MutableState`. Replacing it
-    recomposes on the next frame (pythonx-compose `pythonx/compose/runtime/__init__.py:41-47`,
-    `docs/SPEC.md:425-436`).
-  - In debug builds, the dev agent (`python_multiplatform_devagent.py`, python-multiplatform
-    L-12, #233) listens on 127.0.0.1 with a token. It can `execute` code in a persistent
-    `__main__`, `complete`, and `push` files to an overlay and re-import them behind the type
-    check gate. Code sent from outside the app changes its screen while it runs.
-- Status:
-  - Desktop JVM on macOS works. Linux and Windows are wired but have never run
-    (python-multiplatform `README.md:186-187`).
-  - GraalVM native-image works as an **executable**: 20/20 notebook end-to-end scenarios, a
-    25.1 MB Mach-O (`docs/platforms/graal-native-image-verification.md`).
-  - Kotlin/Native desktop (macosArm64, linuxX64) is partly in. Klib composables with more than
-    six defaulted parameters are still open (pythonx-compose `PROJECT.md:28-32`).
-  - Nothing builds or tests a shared library that another program's renderer could load.
-  - pythonx-compose is pinned to Compose 1.6.11 (compose-rust `INTENT.md:426`).
-  - CPython ships from python-build-standalone as a Python home of about 40 MB (19.4 MB of it
-    `libpython`). Desktop moves to 3.15t free-threaded. The home is looked up next to the
-    process executable (`PackagedPythonHome.jvm.kt:50, 87-89`).
-- None of these repositories plans a foreign host, and none mentions compose-rust or
-  dioxus-compose. Ember appears once, in the toolchain's live-connection design: mobile notebook
-  execution, planned.
+## What compose-rust allows without a change
 
-## What compose-rust allows
+- **No new widget without patching compose-rust.** "It is not a runtime plugin: a deployed
+  Renderer has no way to load a new widget" (compose-rust `src/extensions.rs:1-10`). An app adds an
+  extension by owning a patched copy of the `pub(crate)` registry macros, rerunning codegen and
+  adding Kotlin (compose-rust `docs/SPEC.md:2188-2230`); the schema hash changes and every renderer
+  is rebuilt. A dynamic `Custom` slot (E3) was rejected (SPEC:2188). So an in-renderer Python node
+  is out under the owner's constraint.
+- **One host per process**: a second `init` returns `STATUS_ALREADY_INITIALIZED`
+  (`src/boundary.rs:1901`). Ember is that host.
+- **NativeView (FR-81) exists and Ember can reach it.** A leaf (`WidgetKind` 48, SPEC:5331-5385):
+  the window reports its parent handle in `NativeViewParent` (handle, kind, scale), the host
+  attaches a platform view with `AttachNativeView`, and the renderer moves, clips and focuses it
+  every frame (`src/native_view.rs:43`, `src/runtime/seam.rs:308`,
+  `src/ui/functions/overlays.rs:224`, `renderer/desktop/src/renderer/HostNativeView.kt`).
+  Implemented on macOS Kotlin/Native (acceptance proven, SPEC:5375-5385) and Windows (child HWND,
+  `CHANGELOG.md:5`); Android and iOS have renderer code; the GraalVM macOS window refuses with
+  `NATIVE_VIEW_UNSUPPORTED` (SPEC:5350); Linux and web are not done. dioxus-compose exposes it as
+  `nativeview { handle, native_visible }` (dioxus-compose `src/lib.rs:373, 878`,
+  `src/widgets.rs:3907`, `src/host.rs:655`). The view must belong to Ember's process; the
+  renderer does not report its rectangle to the host (placement is internal,
+  `HostNativeView.kt:324, 411`).
+- **Images from bytes**: `Batch::register_asset` (`src/runtime/seam.rs:118`) and `Image` by asset
+  id (`src/schema.rs:4180`), with pointer input back (`schema.rs:4314`). Every frame is copied and
+  decoded in the renderer call; there is no shared-texture path.
+- **No webview widget**: FR-92 is only a forward reference inside FR-81 (SPEC:5350), and nothing in
+  `src` or `renderer/desktop/src` matches it. Ember INTENT E1 keeps webviews out of conversation
+  screens (Ember `docs/INTENT.md:81`); FR-L41 opens web screens in a second window
+  (`docs/SPEC.md:277`).
 
-- **One host per process.** The boundary is plain C: the host calls `compose_rust_renderer_*`,
-  the renderer calls `compose_rust_host_*`, on the UI thread, with fixed-layout records. A second
-  `init` returns `STATUS_ALREADY_INITIALIZED` (`compose-rust/src/boundary.rs:1901`), and the
-  renderer binds the host symbols from the executable. Ember is that one host.
-- **The widget set is closed at build time.** A dynamic `Custom { kind, props }` slot (E3) was
-  rejected because it turns type safety into a runtime check (compose-rust `docs/SPEC.md:2195`).
-  An extension (FR-11) is a compiled pair: a Rust declaration plus a Kotlin implementation. The
-  renderer has no script engine and no class loading.
-- **The desktop renderer is Kotlin/Native on every desktop**, with no VM (compose-rust
-  `docs/platforms.md`). GraalPy cannot exist there; CPython through cinterop can, which is
-  python-multiplatform's Kotlin/Native path.
-- **A guest tree has a precedent, but only in Rust.** dioxus-compose's `HtmlView` islands let a
-  second runtime write into the same batch from node id `0x8000_0000` with its own handler ids
-  (`dioxus-compose/src/html_view.rs:35`). That multiplexes inside the one Rust host; it is not a
-  second host.
-- **Foreign content:** `NativeView` (FR-81) places a host-made platform view in a node's
-  rectangle. The webview widget (compose-rust SPEC around line 5335, Ember D58 "Webviews") sits on
-  it.
-- The wire is language-neutral in practice (a C smoke host, `renderer/desktop/c/smoke_host.c`,
-  drives it), but there is no published C header or wire spec outside the SPEC and the byte
-  vectors.
+## A2UI
+
+- **What it is** (A2UI v1.0): agents send UI as data and the client draws it with its own native
+  components. Agent-to-client messages: `createSurface`, `updateComponents`, `updateDataModel`,
+  `deleteSurface`. Components are a flat list with ids and a required `root`. Values bind to a data
+  model by JSON Pointer (`{"@path": ...}`). Client-to-agent: `action` with the resolved bindings in
+  `context`, and `error`. No code crosses the wire; logic is limited to named client functions and
+  checks. The basic catalog is Text, Image, Icon, Video, AudioPlayer, Row, Column, List, Card,
+  Tabs, Divider, Modal, Button, CheckBox, TextField, DateTimeInput, ChoicePicker, Slider; an app
+  can publish its own catalog as JSON Schema. Renderers exist for Lit, Angular, React, Flutter and
+  SwiftUI. There is none for Rust or Compose to reuse.
+- **What it would replace in Ember.** The conversation draws turns as plain text:
+  `TranscriptRow` (`app/src/ui/cr/conversation.rs:1599`) calls `MessageText`
+  (`app/src/ui/cr/compat.rs:129`, with a markdown TODO at `:125-128`); tool output is `CodeText`
+  (`compat.rs:145`). The HTML path is the editor's agent panel: `turn_bubble` builds `div`s with
+  CSS (`app/src/ui/editor_agent.rs:446`) under `launch_builder().with_html(...)`
+  (`app/src/lib.rs:228-232`), on dioxus-compose's HTML engine (dioxus-compose
+  `src/html_view.rs:1-12`).
+- **Fit.** Nearly every basic-catalog component maps to a compose-rust widget Ember already uses
+  (Text, Row, Column, Card, Divider, Button, CheckBox, TextField, Image, Icon, Tabs, Slider, List as
+  `LazyColumn`). JSON is parsed in Ember's host, so nothing new crosses the boundary. "No work on
+  our side" holds for compose-rust and dioxus-compose; Ember still needs the parser, the data model
+  in signals, and the catalog mapping. To check against compose-rust's widget list:
+  DateTimeInput, ChoicePicker, Modal inside a turn, Video, AudioPlayer, and markdown inside Text.
+- **Runtime editing by both.** The agent edits by sending `updateComponents` or
+  `updateDataModel`. The person edits bound values, which go back to the agent in `action`.
+  Editing the structure by hand is not in the protocol; Ember would offer it by letting the person
+  edit the surface JSON and re-applying it. A Python program (including pythonx-compose logic
+  rewritten to emit A2UI) can send the same messages, so Python never has to reach Compose.
 
 ## Paths
 
-| | What runs | Inline in chat | pythonx-compose code runs as written | Works with what exists | Owner of the change |
-| --- | --- | --- | --- | --- | --- |
-| A | python-multiplatform linked into compose-rust's renderer as an extension node | yes | yes, for composables linked into the renderer | no | compose-rust, thisisthepy |
-| B | Python writes compose-rust records, multiplexed through Ember's host like islands | yes | **no**: only compose-rust's schema widgets | no | compose-rust, Ember |
-| C | A separate pythonx-compose app process in its own window, driven over the dev agent | no, a second window | yes | macOS yes | Ember, thisisthepy |
-| D | Python renders a web page in the webview window (FR-L41) | in a window | no, not Compose | after the webview widget lands | Ember |
+| | What runs | Inline | pythonx-compose code runs as written | Agent and person edit | compose-rust change | Works today | Work, and where |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | A2UI surfaces drawn with Ember's widgets | yes | no, A2UI JSON instead | yes (data; structure via JSON edit) | none | no | Ember: A2UI client |
+| 2 | A pythonx-compose process rendering offscreen, shown in a `nativeview` | yes, macOS K/N and Windows | yes | yes, over the dev agent | none | no | Ember: native view and input forwarding; PythonMultiplatform: a surface-export runner and a non-debug agent |
+| 3 | The same process streamed as images | yes | yes | yes | none | no | Ember; slow at large sizes, and text input bypasses Compose's IME |
+| 4 | A separate pythonx-compose window | no | yes | yes | none | macOS window: yes, as a JVM app | Ember: launch and drive it |
+| n/a | Extension node inside the renderer (first draft's A) | yes | yes | yes | **yes** | no | ruled out |
+| n/a | Webview | in a window | no | n/a | yes, or a new crate, and Ember E1 | no | ruled out |
 
-### A. An extension node that runs Python inside the renderer
-
-A compose-rust extension (FR-11) `PythonView { module, attribute }` whose Kotlin side is
-`PythonAppView` from python-multiplatform-compose. The renderer links CPython by cinterop plus the
-generated binding table for the Compose libraries it ships. Ember places the node in a
-conversation turn. The agent edits the UI through the dev agent (`push`, `execute`), and the
-`app_root` swap redraws it in place.
-
-Costs and open points:
-- The renderer grows by the Python home (about 40 MB) and the binding tables, for every compose-rust
-  app, unless it becomes a separately built renderer variant.
-- Compose versions must match. pythonx-compose binds Compose 1.6.11; the renderer uses the fork.
-  compose-rust INTENT already asks the fork to keep the public API stable for this reason
-  (`INTENT.md:426`).
-- Python must run in the renderer's process and on its UI thread during composition. Its
-  workers, imports and the dev agent's socket then live inside Ember's client.
-- The Kotlin/Native gap (klib composables with more than six defaulted parameters) must close
-  first, since every compose-rust desktop is Kotlin/Native.
-- compose-rust INTENT C4 says a compose-rust app's UI is written in Rust. Ember's UI stays Rust;
-  this node shows Python *content*, the way a webview shows a page. Whether that reading is
-  acceptable is the compose-rust owner's call.
-- python-multiplatform needs an embedded-in-a-library mode: an explicit Python home instead of
-  "next to the executable", and no ownership of the process.
-
-### B. Python as a guest writer of compose-rust records
-
-Python would encode compose-rust's records itself and Ember's host would splice them in like an
-island. This reaches Compose through compose-rust, but **it is not pythonx-compose**. pythonx-compose
-calls real composables and never produces a tree, so its code would not run. Python would need
-its own codec with no code generator (the schema is generated from Rust only), and every widget
-would be limited to compose-rust's schema. It answers the letter of the question and loses its
-point.
-
-### C. A separate pythonx-compose window
-
-Ember starts a pythonx-compose runner (a python-multiplatform native-image executable, which works
-on macOS today) as a second window, like the PWA window of FR-L41. The agent sends code through
-the dev agent on loopback with a token. The person edits it in the conversation or in the editor,
-and the window redraws through `app_root`. Ember's own process stays free of Python and the JVM.
-
-Costs: not inline in the turn. It is a second Compose (1.6.11) with its own look and fonts. It is
-a GraalVM executable per platform, and Linux and Windows have not run. The dev agent is debug-only
-today, so a release mode for it is thisisthepy's decision.
-
-### D. A web page in the webview window
-
-FR-L41's window can already show a page an agent writes. It is runtime-editable, but it is not
-Python and not Compose, so it does not answer this request. It is listed for comparison.
+Path 2 in more detail, all unbuilt:
+- PythonMultiplatform: a runner that draws `PythonAppView` with `ImageComposeScene` (which exists)
+  into a surface another process can show: an `IOSurface` on macOS, a child window on Windows.
+  The dev agent needs a mode that is not debug-only for released Ember; that is the thisisthepy
+  leader's decision.
+- Ember: an `NSView` showing that surface (macOS) or a reparented child HWND (Windows), passed as
+  `nativeview { handle }`; pointer and key events forwarded to the runner. `CALayerHost` would
+  avoid a copy but is private Apple API, so `IOSurface` is the public route.
+- Not covered: Linux, and the GraalVM macOS renderer, until compose-rust's own FR-81 work reaches
+  them. Text input inside the Python view is the runner's own Compose, not Ember's IME.
 
 ## Recommendation
 
-1. **Answer to the owner:** Python cannot reach Compose through compose-rust as it is. It can only
-   with path A, which needs the compose-rust owner and the thisisthepy leader to agree on an
-   embedded mode.
-2. If the owner wants something soon, **C first**, on macOS, as a window. It reuses what works in
-   python-multiplatform now and changes no toolkit.
-3. **A as the target** if the owner wants the UI inline in the conversation. It starts with
-   compose-rust and thisisthepy issues: an extension node, an embedded runtime mode with an
-   explicit Python home, the Kotlin/Native defaulted-parameter gap, and Compose version alignment.
-4. Not B.
+1. **Answer to the owner:** Python cannot reach Compose through compose-rust, and compose-rust stays
+   as it is. Inline UI is still possible.
+2. **Path 1, A2UI, first.** It replaces HTML rendering as the owner described, runs inline on
+   every platform Ember runs on, and lets the agent and the person edit. It needs only Ember work.
+3. **Path 2 if pythonx-compose code must run unchanged inline.** It needs PythonMultiplatform work
+   (thisisthepy's decision) and covers macOS and Windows only.
+4. Path 4 as a stopgap only; not paths 3, A or the webview.
 
 ## Questions for the owner
 
-1. Inline in the conversation (A, toolkit work first) or a window (C, sooner)?
-2. May compose-rust's renderer carry CPython (about 40 MB), or only as a separate renderer variant
-   that Ember opts into?
-3. Who edits at runtime: the agent only, or the person too (an editor beside the preview)?
+1. Is A2UI's catalog (agent-authored UI as data) enough, or must Python code written for
+   pythonx-compose run unchanged inside the conversation (path 2)?
+2. For path 1: may the person edit a surface's structure (its JSON), or only its values?
+3. For path 2: is macOS and Windows only acceptable, and may Ember ship a non-debug dev agent
+   connection to a Python process?

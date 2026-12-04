@@ -122,6 +122,8 @@ jobs:
 
       - name: Install build dependencies (Linux)
         if: runner.os == 'Linux'
+        # A few minutes normally; a stuck apt on the runner once held this step for two hours.
+        timeout-minutes: 15
         # Native node modules: VS Code's "How to Contribute" Linux prerequisites plus pkg-config,
         # as upstream's build/azure-pipelines/linux/steps/product-build-linux-compile.yml installs.
         # GCC 11 (Ubuntu 22.04) is enough once build.sh runs build/npm/preinstall.ts before npm ci.

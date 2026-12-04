@@ -79,7 +79,10 @@ Known limits:
   `EMBER_DEMO_OSE` (a running OSE's `host:port`, passed through from the caller) the editor shows
   its no-connection state, and the pair compares the chrome only (#477). The route stores trust for
   the demo folder as the prompt's 신뢰 does, the folder holds the mockup's tree, and the window opens
-  the mockup's three tabs (FR-L37 (a), (b)).
+  the mockup's three tabs (FR-L37 (a), (b)). It opens the project `darkpyonix-ember` on
+  `feat/session-shim` with the mockup's changed files, a dirty current tab (a hot exit backup), the
+  mockup's expanded folders and caret, and `git.openRepositoryInParentFolders: never` in the demo
+  profile (FR-L37 (d)).
 - A sheet that is opened by a click in the mockup (`project-sheet-*`, `files-share`,
   `vcs-pr-detail`) depends on that control being present at every width.
 
@@ -163,6 +166,9 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
   `host:port`, 호출한 쪽 환경에서 그대로 전달)가 없으면 에디터는 연결 없음 상태를 보여 주고, 쌍은 크롬만
   비교한다 (#477). 이 경로는 신뢰 프롬프트의 신뢰 응답과 같은 방식으로 데모 폴더의 신뢰를 저장하고, 폴더에는
   목업의 트리가 있으며, 창은 목업의 탭 세 개를 연다 (FR-L37 (a), (b)).
+  프로젝트는 `darkpyonix-ember`, 브랜치는 `feat/session-shim`이고, 목업의 변경 파일, 저장하지 않은 현재 탭(핫
+  종료 백업), 목업의 펼친 폴더와 커서, 데모 프로필의 `git.openRepositoryInParentFolders: never`를 쓴다
+  (FR-L37 (d)).
 - 목업에서 클릭으로 여는 시트(`project-sheet-*`, `files-share`, `vcs-pr-detail`)는 그 컨트롤이
   모든 폭에 있어야 열린다.
 

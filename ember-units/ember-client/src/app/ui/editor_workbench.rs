@@ -319,18 +319,31 @@ fn init(target: EditorTarget) {
     let agent = use_hook(|| crate::app::ui::editor_agent::AgentTool::new(&target.project, &target.folder, revision));
     let vscode = crate::app::ide::VsCodeFallback::for_editor(&target);
     SHARED.with(|s| *s.borrow_mut() = Some(Shared { extensions, agent, host, bridge, revision, debug, debug_view, tabs, directory, expanded, bottom_max, tree_sel, tree_multi_sel, tree_clipboard, tree_drag_src, prompt, prompt_text, prompt_at, palette_open, find, palette_mode, palette_query, palette_sel, picker_scroll, recent_files, theme, position, stripes, menu_open, tab_menu, close_confirm, term_paste_confirm, keymap, project_name: crate::app::ui::project::display_name(&target.project), project: target.project, folder: target.folder, vscode, server_url: target.server_url, computer: target.computer, uris, open_errors, editor_versions, last_find_cmd, pending_goto, next_goto_id, last_goto_id, problems_limit, selected_output_channel, workbench_logs, scm, notifications }));
-    // The `editor` review route's tabs (FR-L37 (b)), opened as a double click opens a file.
-    if cfg!(debug_assertions) {
-        let paths = crate::app::ui::cr::shell::take_preview_tabs();
-        if let Some(first) = paths.first() {
-            let s = shared();
-            let mut tabs = s.tabs;
-            open_preview_tabs_in(&mut tabs.write(), &paths);
-            for path in &paths {
-                s.host.send(HostCommand::Open(path.clone()));
-            }
-            s.host.send(HostCommand::Focus(first.clone()));
+    // The `editor` review route (FR-L37 (b), (d)): its tabs opened as a double click opens a file,
+    // its folders expanded and its row selected as 열린 파일 찾기 does, and the caret placed as a
+    // problem row's go-to places it.
+    if cfg!(debug_assertions)
+        && let Some(p) = crate::app::ui::cr::shell::take_preview()
+        && let Some(first) = p.tabs.first()
+    {
+        let s = shared();
+        let mut tabs = s.tabs;
+        open_preview_tabs_in(&mut tabs.write(), &p.tabs);
+        for path in &p.tabs {
+            s.host.send(HostCommand::Open(path.clone()));
         }
+        s.host.send(HostCommand::Focus(first.clone()));
+        let (mut expanded, mut tree_sel, mut tree_multi_sel) = (s.expanded, s.tree_sel, s.tree_multi_sel);
+        for dir in &p.expanded {
+            expanded.write().insert(dir.clone());
+            s.host.send(HostCommand::List(dir.clone()));
+        }
+        tree_multi_sel.set(vec![(p.selected.clone(), false)]);
+        tree_sel.set(Some((p.selected.clone(), false)));
+        let (mut pending_goto, mut next_goto_id) = (s.pending_goto, s.next_goto_id);
+        let id = *next_goto_id.read();
+        *next_goto_id.write() += 1;
+        pending_goto.set(Some(PendingGoto { id, path: first.clone(), line: p.caret.0, col: p.caret.1 }));
     }
 }
 

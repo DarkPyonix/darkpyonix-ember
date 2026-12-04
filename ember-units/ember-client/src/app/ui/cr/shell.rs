@@ -1088,7 +1088,7 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
             if let Some(c) = preview_editor_connection(Some("editor"), cfg!(debug_assertions), preview_demo_session()) {
                 // Trust granted as the prompt's 신뢰 stores it, and the mockup's tabs (FR-L37 (a), (b)).
                 ui.update_prefs(|p| preview_trust(&mut p.workspace_trust, &c));
-                *PREVIEW_TABS.lock().unwrap() = crate::app::demo::preview_tab_paths(&c.folder);
+                *PREVIEW.lock().unwrap() = Some(crate::app::demo::preview_editor(&c.folder));
                 ui.open_editor_connection(c);
                 EDITOR_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
             }
@@ -1150,22 +1150,28 @@ pub fn preview_trust(saved: &mut std::collections::BTreeMap<String, bool>, c: &c
     crate::app::ui::workspace_trust::remember(saved, computer, &c.folder, true);
 }
 
-/// The tabs the `editor` review route opens once its window is drawn (FR-L37 (b)); empty for
+/// What the `editor` review route opens once its window is drawn (FR-L37 (b), (d)); `None` for
 /// every other start.
-static PREVIEW_TABS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static PREVIEW: std::sync::Mutex<Option<crate::app::demo::PreviewEditor>> = std::sync::Mutex::new(None);
 
-/// Takes the tabs the `editor` review route asked for; the second call gets none (FR-L37).
-pub fn take_preview_tabs() -> Vec<String> {
-    std::mem::take(&mut *PREVIEW_TABS.lock().unwrap())
+/// Takes what the `editor` review route asked for; the second call gets nothing (FR-L37).
+pub fn take_preview() -> Option<crate::app::demo::PreviewEditor> {
+    PREVIEW.lock().unwrap().take()
 }
 
 /// The project and folder of the demo session the `editor` route opens; `None` without demo data.
+/// The preview project and its folder, prepared with the mockup's state (FR-L37 (d)).
 fn preview_demo_session() -> Option<(String, String)> {
     let s = crate::app::services::try_services()?;
     s.demo.as_ref()?;
-    s.client.read(|st| {
-        st.session(PREVIEW_EDITOR_SESSION).map(|v| (v.record.project.clone(), v.record.cwd.clone()))
-    })
+    let data_dir = s.config.data_dir.as_deref()?;
+    match crate::app::demo::prepare_preview(data_dir) {
+        Ok(folder) => Some((crate::app::demo::PREVIEW_PROJECT.to_string(), folder.to_string_lossy().into_owned())),
+        Err(error) => {
+            tracing::warn!(%error, "preparing the editor preview failed");
+            None
+        }
+    }
 }
 
 /// Whether the app runs several platform windows: every desktop. Android has the one window.
@@ -1365,9 +1371,27 @@ mod tests {
         assert_eq!(tabs.paths(), paths.iter().map(String::as_str).collect::<Vec<_>>());
         assert_eq!(tabs.current_path(), Some(paths[0].as_str()));
         assert!(!tabs.is_preview(&paths[2]), "full tabs, not the preview tab");
-        *super::PREVIEW_TABS.lock().unwrap() = paths.clone();
-        assert_eq!(super::take_preview_tabs(), paths);
-        assert!(super::take_preview_tabs().is_empty());
+        let preview = crate::app::demo::preview_editor("/data/demo/demo-project/");
+        assert_eq!(preview.tabs, paths);
+        *super::PREVIEW.lock().unwrap() = Some(preview.clone());
+        assert_eq!(super::take_preview(), Some(preview));
+        assert!(super::take_preview().is_none());
+    }
+
+    /// FR-L37 (d): the explorer opens the mockup's folders and selects the current file; the caret
+    /// is at line 15, column 22.
+    #[test]
+    fn fr_l37_preview_explorer_and_caret_match_the_mockup() {
+        let p = crate::app::demo::preview_editor("/d/darkpyonix-ember");
+        assert_eq!(
+            p.expanded,
+            vec!["/d/darkpyonix-ember/docs", "/d/darkpyonix-ember/ember-units", "/d/darkpyonix-ember/ember-units/ember-server", "/d/darkpyonix-ember/ember-units/ember-server/src"]
+        );
+        assert_eq!(p.selected, "/d/darkpyonix-ember/ember-units/ember-server/src/session_shim.rs");
+        assert_eq!(p.selected, p.tabs[0], "the selected row is the current tab");
+        assert_eq!((p.caret.0 + 1, p.caret.1 + 1), (15, 22));
+        let line = crate::app::demo::MOCKUP_FILES.iter().find(|(n, _)| *n == crate::app::demo::PREVIEW_CURRENT).unwrap().1.lines().nth(14).unwrap();
+        assert!(line.len() >= 21, "column 22 is on line 15: {line}");
     }
 
     /// FR-L10.6: collapsing changes only the width. Every icon (nav rows, tool rows, the

@@ -120,16 +120,17 @@
       session uses the server user's own login.
     </p>
     <p>
-      The client lists accounts but cannot create them yet, so you add one through the API. The
-      answer's <code>login</code> field holds the exact login command, with the account's
-      directory set. Run that command on the main server as the user that runs
-      <code>ember-server</code>:
+      To add an account, open <strong>Agents</strong> in the client, go to <strong>Profiles</strong>,
+      and choose <strong>Add account</strong> on the <strong>Accounts</strong> card. Pick the agent,
+      give the account a name, and choose <strong>Create</strong>. The app opens no login window:
+      the sheet shows the exact login command, with the account's directory set. Run that command
+      on the main server as the user that runs <code>ember-server</code>, then choose
+      <strong>Check login</strong>. From a terminal on the main server, the owner command does the
+      same, and the <code>login</code> field of its answer holds the command:
     </p>
     <figure class="codeblock" data-copy="Copy" data-copied="Copied">
       <figcaption>shell, on the main server</figcaption>
-<pre><code>curl -X POST http://127.0.0.1:8740/api/accounts \
-  -H <span class="s">'content-type: application/json'</span> \
-  -d <span class="s">'{"agent": "claude-code", "label": "work"}'</span>
+<pre><code>ember-server owner accounts add claude-code work
 <span class="c"># "login": {"login": "CLAUDE_CONFIG_DIR=... claude auth login", ...}</span></code></pre>
     </figure>
     <p>

@@ -377,7 +377,7 @@ fn RoomList(props: RoomListProps<'_>) {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(LIST_HEAD_PAD_SIDE)) };
                 Label("채널", list_title_size(), Weight::Semibold, None, Some(1));
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                // FR-T10, #499: the button opens the 새 채널 sheet; for sample rooms it says why not.
+                // FR-T10, #499: the button opens the 새 채널 sheet; without a server it says why not.
                 super::new_channel::NewChannelButton(new_ch, live, current.project.clone());
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(LIST_HEAD_PAD_SIDE)) };
             }) };
@@ -555,7 +555,7 @@ fn RoomItem(row: &RoomRow, project: &str, _members: &[Member], selected: bool, o
 
 fn RoomView(room: &Room, show_back: bool, live: Option<Feed>, on_back: impl FnMut() + 'static) {
     let p = ember_theme().palette;
-    // The person is the member `user` (shown as 나) on the server, `me` in the samples.
+    // The person is the member `user` (shown as 나) on the server, `me` in the test fixtures.
     let items = feed(room, me_id(room), &local_tz);
     let owner = super::channel_owner::OwnerState::new(&room.id);
     // `.room{background:var(--room)}`: the room is on `--surface`, not the page.
@@ -712,7 +712,7 @@ fn InputBar(room_id: &str, live: Option<Feed>) {
                     ..Default::default()
                 });
                 { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(H_CTL, H_CTL).hidden(true), content = || super::shell::NavIcon(super::shell::ICON_SMILE_SVG, p.text_2.to_argb(), 18.0)) };
-                // Sending is for the server's rooms; the sample rooms cannot send.
+                // Sending is for the server's rooms; a room without a live feed cannot send.
                 let sending = state.get() == SendState::Sending;
                 let can_send = live.is_some() && !sending && !draft.get().trim().is_empty();
                 let (draft, send) = (draft, send.clone());
@@ -801,9 +801,7 @@ pub fn sample_rooms() -> Vec<Room> {
         author_name: String::new(),
         author_kind: String::new(),
     };
-    // A guest's message (FR-T15): shows the name and a 게스트 tag, never the id. Sample data
-    // only, compiled in debug builds only (release has no sample guests).
-    #[cfg(debug_assertions)]
+    // A guest's message (FR-T15): shows the name and a 게스트 tag, never the id.
     let guest_msg = Message {
         id: "m3g".into(),
         from: "guest:g1".into(),
@@ -814,7 +812,6 @@ pub fn sample_rooms() -> Vec<Room> {
         author_kind: "guest".into(),
     };
     let team = vec![member("me", "나", false, ""), member("kim", "김하나", false, ""), member("a1", "ember-리더", true, "claude-code")];
-    #[allow(unused_mut)]
     let mut rooms = vec![
         Room {
             id: "r1".into(),
@@ -846,19 +843,8 @@ pub fn sample_rooms() -> Vec<Room> {
             unread: 0,
         },
     ];
-    #[cfg(debug_assertions)]
     rooms[0].messages.insert(3, guest_msg);
     rooms
-}
-
-/// A review window (`EMBER_CR_ROUTE=channels`): the channels screen with sample rooms; the
-/// first room is open on a wide window.
-#[compose_rust::runtime::Composable]
-pub fn preview_channels() {
-    let p = ember_theme().palette;
-    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_size().background(paint(p.bg)), {
-        ChannelsScreenWith(sample_rooms());
-    }) };
 }
 
 #[cfg(test)]

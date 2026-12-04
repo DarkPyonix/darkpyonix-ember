@@ -1283,7 +1283,7 @@ pub fn PaneTranscript(session: &str, agent: &str) {
                     }) };
             } else {
                 let items_c = crate::app::ui::conversation::group_shell_calls(&items);
-                let a2ui_c = super::a2ui_view::A2uiTurns::build(&sid, &items);
+                let a2ui_c = super::a2ui_view::A2uiTurns::for_view(&sid, &items);
                 let sid_c = sid.clone();
                 let agent_c = agent_name.clone();
                 let exp_c = expanded;

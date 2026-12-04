@@ -10,7 +10,7 @@
 #![allow(non_snake_case)]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use chrono::{NaiveDate, NaiveTime, Timelike};
@@ -26,7 +26,8 @@ use super::compat::{MdBlock, MessageText, parse_markdown_blocks};
 use super::components::{AppButton, ButtonKind, EmberField, FieldOptions, Txt};
 use super::theme::*;
 use crate::app::a2ui::{
-    Children, Component, ComponentKind, Surface, SurfaceStore, is_a2ui_lang, parse_block, pointer,
+    Children, Component, ComponentKind, Message, Surface, SurfaceStore, is_a2ui_lang, parse_block,
+    pointer,
 };
 use crate::app::services::services;
 use crate::core::transcript::TranscriptItem;
@@ -80,6 +81,8 @@ pub fn error_line(error: &str) -> String {
 pub struct BlockInfo {
     pub surfaces: Vec<String>,
     pub error: Option<String>,
+    /// Surfaces this block deleted and did not create again: their pictures can be let go.
+    pub deleted: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -90,6 +93,13 @@ struct TurnsInner {
     blocks: HashMap<(i64, usize), BlockInfo>,
     /// The block that last touched each surface.
     last: HashMap<String, (i64, usize)>,
+    /// The bodies of the blocks applied, so a sent edit can tell when it has come back.
+    bodies: HashSet<String>,
+}
+
+thread_local! {
+    /// The deletes whose pictures were released: (conversation, seq, block index, surface).
+    static RELEASED: RefCell<HashSet<(String, i64, usize, String)>> = RefCell::new(HashSet::new());
 }
 
 /// The surfaces of one conversation, rebuilt from its messages, and which block draws each.
@@ -131,6 +141,15 @@ impl A2uiTurns {
                         if let Err(e) = inner.store.apply_block(&code) {
                             info.error = Some(e.to_string());
                         }
+                        for m in &messages {
+                            if let Message::DeleteSurface { surface_id } = m
+                                && inner.store.get(surface_id).is_none()
+                                && !info.deleted.contains(surface_id)
+                            {
+                                info.deleted.push(surface_id.clone());
+                            }
+                        }
+                        inner.bodies.insert(code.clone());
                     }
                     Err(e) => info.error = Some(e.to_string()),
                 }
@@ -141,6 +160,32 @@ impl A2uiTurns {
             }
         }
         Self(Rc::new(inner))
+    }
+
+    /// [`A2uiTurns::build`] for the screen: the pictures of surfaces deleted since the last
+    /// build are released, once per deleting block.
+    pub fn for_view(sid: &str, items: &[TranscriptItem]) -> Self {
+        let turns = Self::build(sid, items);
+        turns.release_deleted(&mut |id: &str| crate::app::a2ui_assets::release_surface(id));
+        turns
+    }
+
+    /// Call `release` for every surface a block deleted, the first time that block is seen on
+    /// this thread. A rebuild of the same transcript releases nothing again.
+    pub fn release_deleted(&self, release: &mut dyn FnMut(&str)) {
+        for (&(seq, index), info) in &self.0.blocks {
+            for id in &info.deleted {
+                let mark = (self.0.sid.clone(), seq, index, id.clone());
+                if RELEASED.with(|r| r.borrow_mut().insert(mark)) {
+                    release(id);
+                }
+            }
+        }
+    }
+
+    /// Whether a block with this body has been applied.
+    pub fn applied(&self, body: &str) -> bool {
+        self.0.bodies.contains(body)
     }
 
     pub fn sid(&self) -> &str {
@@ -1180,6 +1225,32 @@ mod tests {
         let turns = A2uiTurns::build("sid", &items);
         assert_eq!(turns.store().get("s").unwrap().root().unwrap().prop("text"), Some(&json!("new")));
         assert!(turns.draws("s", 2, 0));
+    }
+
+    #[test]
+    fn fr_l43_a6_a_deleted_surface_is_released_once() {
+        let first = format!("```a2ui\n{}\n```", create(r#"[{"id":"root","component":"Text","text":"x"}]"#, "{}"));
+        let delete = "```a2ui\n{\"version\":\"1.0\",\"deleteSurface\":{\"surfaceId\":\"s\"}}\n```";
+        let items = vec![assistant(1, &first, false), assistant(2, delete, false)];
+        let mut released = Vec::new();
+        for _ in 0..3 {
+            A2uiTurns::build("release-once", &items).release_deleted(&mut |id: &str| released.push(id.to_string()));
+        }
+        assert_eq!(released, vec!["s".to_string()], "released once, not on every rebuild");
+    }
+
+    #[test]
+    fn fr_l43_a6_a_delete_followed_by_a_create_in_the_same_block_keeps_the_pictures() {
+        let first = format!("```a2ui\n{}\n```", create(r#"[{"id":"root","component":"Text","text":"x"}]"#, "{}"));
+        let mut store = A2uiTurns::build("sid", &[assistant(1, &first, false)]).store().clone();
+        let edit = r#"{"surfaceId":"s","components":[{"id":"root","component":"Text","text":"y"}],"dataModel":{}}"#;
+        let recreate = store.apply_edit("s", edit).unwrap();
+        let items = vec![assistant(1, &first, false), TranscriptItem::User { seq: 2, text: recreate }];
+        let turns = A2uiTurns::build("recreate-keeps", &items);
+        assert!(turns.block(2, 0).unwrap().deleted.is_empty());
+        let mut released = Vec::new();
+        turns.release_deleted(&mut |id: &str| released.push(id.to_string()));
+        assert!(released.is_empty(), "{released:?}");
     }
 
     #[test]

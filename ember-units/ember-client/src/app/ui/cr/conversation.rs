@@ -863,7 +863,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
         None => (items, keys),
     };
     // The conversation's A2UI surfaces, rebuilt from its messages whenever the transcript changes.
-    let a2ui = A2uiTurns::build(&sid, &items);
+    let a2ui = A2uiTurns::for_view(&sid, &items);
     let count = items.len();
 
     // ---- fork (FR-S5) --------------------------------------------------------------------------

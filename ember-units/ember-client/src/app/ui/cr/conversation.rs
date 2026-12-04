@@ -52,7 +52,8 @@ use crate::app::ui::question::{self as qv, QuestionDraft};
 use crate::app::ui::tool_card;
 use crate::app::ui::Route;
 
-use super::compat::{Badge, Banner, CodeText, MessageText, Spinner, StatusIndicator};
+use super::a2ui_view::A2uiTurns;
+use super::compat::{Badge, Banner, CodeText, MessageTextIn, Spinner, StatusIndicator};
 use super::components::{
     AppButton, BackButton, ButtonKind, Clickable, EmberCard, EmberField, FieldOptions,
     Label, NameThenPill, NamedClickable, Pill, PillTone, PopKind, PopMenu, PopRow, PopoverMenu,
@@ -859,6 +860,8 @@ pub fn ConversationView(id: &str, embedded: bool) {
         }
         None => (items, keys),
     };
+    // The conversation's A2UI surfaces, rebuilt from its messages whenever the transcript changes.
+    let a2ui = A2uiTurns::build(&sid, &items);
     let count = items.len();
 
     // ---- fork (FR-S5) --------------------------------------------------------------------------
@@ -1105,6 +1108,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                     }) };
                             } else {
                                 let items_row = group_shell_calls(&items);
+                                let a2ui_row = a2ui.clone();
                                 let sid_row = sid.clone();
                                 let agent_row = agent.clone();
                                 let exp_row = expanded;
@@ -1124,6 +1128,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                                         &ans_row,
                                                         computer_row.as_deref(),
                                                         false,
+                                                        &a2ui_row,
                                                     );
                                                 }
                                                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(12.0)) };
@@ -1781,6 +1786,7 @@ pub fn ShellGroupRow(
                             &ans_children,
                             computer_owned.as_deref(),
                             pane,
+                            &A2uiTurns::default(),
                         );
                     }
                 }) };
@@ -1791,6 +1797,9 @@ pub fn ShellGroupRow(
 
 /// Render one [`ConversationDisplayItem`]: either a single transcript row or a collapsible
 /// group of consecutive shell calls (FR-L5, #1075).
+///
+/// `a2ui` is the conversation's A2UI surfaces, so a message's `a2ui` block draws its surface.
+#[allow(clippy::too_many_arguments)]
 pub fn TranscriptDisplayRow(
     session: &str,
     agent: &str,
@@ -1799,10 +1808,11 @@ pub fn TranscriptDisplayRow(
     answering: &MutableState<HashSet<String>>,
     computer: Option<&str>,
     pane: bool,
+    a2ui: &A2uiTurns,
 ) {
     match item {
         ConversationDisplayItem::Single(inner) => {
-            TranscriptRow(session, agent, inner, expanded, answering, computer, pane);
+            TranscriptRow(session, agent, inner, expanded, answering, computer, pane, a2ui);
         }
         ConversationDisplayItem::ShellGroup(calls) => {
             ShellGroupRow(session, agent, calls, expanded, answering, computer, pane);
@@ -1811,6 +1821,7 @@ pub fn TranscriptDisplayRow(
 }
 
 /// One transcript entry (FR-L5..FR-L7, FR-S5).
+#[allow(clippy::too_many_arguments)]
 pub fn TranscriptRow(
     session: &str,
     _agent: &str,
@@ -1819,25 +1830,28 @@ pub fn TranscriptRow(
     answering: &MutableState<HashSet<String>>,
     computer: Option<&str>,
     pane: bool,
+    a2ui: &A2uiTurns,
 ) {
     let theme = ember_theme();
     let p = theme.palette;
     let sid = session.to_string();
 
     match item.clone() {
-        TranscriptItem::User { text, .. } => {
+        TranscriptItem::User { seq, text } => {
+            let a2ui = a2ui.clone();
             { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterEnd, modifier = Modifier::new().fill_max_width(), content = move || {
                     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
                                 .background(paint(p.hover))
                                 .corner_radius(CORNER_BUBBLE)
                                 .padding(10.0), content = move || {
-                            MessageText(&text, None);
+                            MessageTextIn(&text, None, Some((&a2ui, seq)));
                         }) };
                 }) };
         }
         TranscriptItem::Assistant {
-            text, streaming, ..
+            seq, text, streaming,
         } => {
+            let a2ui = a2ui.clone();
             { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().padding(2.0), content = move || {
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], content = move || {
                             let shown = if streaming {
@@ -1845,7 +1859,7 @@ pub fn TranscriptRow(
                             } else {
                                 text.clone()
                             };
-                            MessageText(&shown, None);
+                            MessageTextIn(&shown, None, Some((&a2ui, seq)));
                             if streaming {
                                 Spinner(10.0);
                             }
@@ -2575,7 +2589,7 @@ mod tests {
     fn row_of(item: TranscriptItem, computer: Option<&str>, pane: bool) {
         let expanded = remember(|| mutable_state_of(HashSet::<String>::new()));
         let answering = remember(|| mutable_state_of(HashSet::<String>::new()));
-        TranscriptRow("demo-s1", "claude", &item, &expanded, &answering, computer, pane);
+        TranscriptRow("demo-s1", "claude", &item, &expanded, &answering, computer, pane, &A2uiTurns::default());
     }
 
     fn edit_item() -> TranscriptItem {
@@ -2965,7 +2979,7 @@ mod tests {
         let grouped = group_shell_calls(&items);
         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = move || {
             for item in grouped.iter() {
-                TranscriptDisplayRow("demo-s1", "claude", item, &expanded, &answering, None, false);
+                TranscriptDisplayRow("demo-s1", "claude", item, &expanded, &answering, None, false, &A2uiTurns::default());
             }
         }) };
     }

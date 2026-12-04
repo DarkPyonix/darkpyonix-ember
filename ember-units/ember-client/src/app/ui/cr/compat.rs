@@ -13,7 +13,9 @@ use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, Color, ColorRole, Paint, ShapeRole, SpaceRole, TextOverflow, TypeRole};
 use crate::core::LauncherStatus;
 
+use super::a2ui_view::{A2uiBlock, A2uiTurns};
 use super::components::{resolve_paint, Label, Txt};
+use crate::app::a2ui::is_a2ui_lang;
 use super::theme::*;
 use super::theme::Palette;
 use crate::app::model::Tone;
@@ -123,7 +125,8 @@ pub fn StatusPill(status: LauncherStatus) {
 pub enum MdBlock {
     Paragraph(String),
     Heading { level: u8, text: String },
-    Code { lang: Option<String>, code: String },
+    /// `closed` is false for a fence the text has not closed yet (a reply still streaming in).
+    Code { lang: Option<String>, code: String, closed: bool },
     ListItem { marker: String, text: String },
     Blockquote(String),
 }
@@ -237,7 +240,7 @@ pub fn parse_markdown_blocks(text: &str) -> Vec<MdBlock> {
                 continue;
             }
         if let Some(done) = fence.take() {
-            blocks.push(MdBlock::Code { lang: done.lang, code: done.lines.join("\n") });
+            blocks.push(MdBlock::Code { lang: done.lang, code: done.lines.join("\n"), closed: true });
             continue;
         }
 
@@ -279,7 +282,7 @@ pub fn parse_markdown_blocks(text: &str) -> Vec<MdBlock> {
     }
 
     if let Some(done) = fence {
-        blocks.push(MdBlock::Code { lang: done.lang, code: done.lines.join("\n") });
+        blocks.push(MdBlock::Code { lang: done.lang, code: done.lines.join("\n"), closed: false });
     }
     flush_para(&mut blocks, &mut para_lines);
     flush_quote(&mut blocks, &mut quote_lines);
@@ -292,7 +295,14 @@ pub fn parse_markdown_blocks(text: &str) -> Vec<MdBlock> {
 /// Blocks are paragraphs, headings, list items and fenced code; a code block is [`CodeText`]
 /// under its language label, in the mono face and not coloured, as the mockup draws it (FR-L5).
 pub fn MessageText(text: &str, ink: Option<ColorRole>) {
+    MessageTextIn(text, ink, None);
+}
+
+/// [`MessageText`] for a message of a conversation: with the conversation's A2UI surfaces and
+/// the message's seq, an `a2ui` block draws its surface instead of its code.
+pub fn MessageTextIn(text: &str, ink: Option<ColorRole>, a2ui: Option<(&A2uiTurns, i64)>) {
     let blocks = parse_markdown_blocks(text);
+    let mut a2ui_index = 0usize;
     let paint_ink = ink.map(Paint::Role);
     { use ::compose_rust::ui::SelectionContainer; SelectionContainer!({
         match blocks.as_slice() {
@@ -319,8 +329,12 @@ pub fn MessageText(text: &str, ink: Option<ColorRole>) {
                                 };
                                 Label(heading, fs, Weight::Semibold, heading_color, None);
                             }
-                            MdBlock::Code { lang, code } => {
-                                if let Some(lang) = lang.as_deref().filter(|l| !l.is_empty()) {
+                            MdBlock::Code { lang, code, closed } => {
+                                let is_a2ui = lang.as_deref().is_some_and(is_a2ui_lang);
+                                if is_a2ui && let Some((turns, seq)) = a2ui {
+                                    A2uiBlock(turns, seq, a2ui_index, *closed);
+                                    a2ui_index += 1;
+                                } else if let Some(lang) = lang.as_deref().filter(|l| !l.is_empty()) {
                                     { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().fill_max_width(), {
                                         Label(lang, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
                                         CodeText(code, None, false);
@@ -436,6 +450,28 @@ mod tests {
     }
 
     #[test]
+    fn fr_l43_a2_an_a2ui_block_still_arriving_shows_a_quiet_line() {
+        fn open_block() {
+            let turns = A2uiTurns::default();
+            MessageTextIn("보세요\n```a2ui\n{\"version\":\"1.0\"", None, Some((&turns, 1)));
+        }
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| Box::new(Recomposer::new(open_block)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let has = |t: &str| batch.iter().any(|m| matches!(m, Mutation::SetProp { value: PropertyValue::String(s), .. } if *s == t));
+        assert!(has(super::super::a2ui_view::RECEIVING), "{batch:?}");
+        assert!(!has("{\"version\":\"1.0\""), "an open block is not drawn as code");
+    }
+
+    #[test]
+    fn fr_l43_a2_a_block_without_a_conversation_stays_code() {
+        assert!(matches!(
+            parse_markdown_blocks("```a2ui\n{}\n```").as_slice(),
+            [MdBlock::Code { closed: true, .. }]
+        ));
+    }
+
+    #[test]
     fn message_text_can_be_selected_and_copied() {
         // compose-rust#5: the conversation text sits in a SelectionContainer.
         let mut host = Host::new(|| Box::new(Recomposer::new(|| MessageText("hello", None))));
@@ -498,8 +534,8 @@ mod tests {
         assert_eq!(
             parse_markdown_blocks(closed),
             vec![
-                MdBlock::Code { lang: Some("rust".to_string()), code: "fn main() {}".to_string() },
-                MdBlock::Code { lang: Some("sh".to_string()), code: "echo hi".to_string() },
+                MdBlock::Code { lang: Some("rust".to_string()), code: "fn main() {}".to_string(), closed: true },
+                MdBlock::Code { lang: Some("sh".to_string()), code: "echo hi".to_string(), closed: true },
             ]
         );
 
@@ -510,6 +546,7 @@ mod tests {
             vec![MdBlock::Code {
                 lang: Some("python".to_string()),
                 code: "x = 1\ny = 2".to_string(),
+                closed: false,
             }]
         );
     }
@@ -538,7 +575,7 @@ mod tests {
             vec![
                 MdBlock::Heading { level: 1, text: "Summary".to_string() },
                 MdBlock::Paragraph("Intro line.".to_string()),
-                MdBlock::Code { lang: Some("rust".to_string()), code: "let n = 42;".to_string() },
+                MdBlock::Code { lang: Some("rust".to_string()), code: "let n = 42;".to_string(), closed: true },
                 MdBlock::ListItem { marker: "•".to_string(), text: "check build".to_string() },
                 MdBlock::ListItem { marker: "•".to_string(), text: "ship fix".to_string() },
                 MdBlock::Blockquote("verified on ci".to_string()),

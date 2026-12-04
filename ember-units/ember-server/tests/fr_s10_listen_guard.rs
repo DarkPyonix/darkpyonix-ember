@@ -68,7 +68,6 @@ fn fr_s9_every_exempt_route_family_is_listed_and_nothing_else() {
         (Method::GET, cdp.clone()),
         (Method::GET, cdp_ver.clone()),
         (Method::POST, "/api/channels/c1/post".into()),
-        (Method::POST, "/api/tools/integrations/slack-a/slack/interactions".into()),
         (Method::POST, "/api/agents/antigravity/hook".into()),
         (Method::GET, "/api/a2a/targets".into()),
         (Method::POST, "/api/a2a/send".into()),
@@ -102,10 +101,6 @@ fn fr_s9_every_exempt_route_family_is_listed_and_nothing_else() {
         (Method::GET, "/api/browsers/p1/cdp/wrong-nonce".into()),
         (Method::GET, format!("{cdp}/x")),
         (Method::GET, "/api/browsers//cdp/x".into()),
-        (Method::GET, "/api/tools/integrations/slack-a/slack/interactions".into()),
-        (Method::POST, "/api/tools/integrations/slack-a/slack/messages".into()),
-        (Method::POST, "/api/tools/integrations//slack/interactions".into()),
-        (Method::POST, "/api/tools/integrations/a/b/slack/interactions".into()),
         // Owner routes.
         (Method::GET, "/api/sessions".into()),
         (Method::GET, "/api/devices".into()),

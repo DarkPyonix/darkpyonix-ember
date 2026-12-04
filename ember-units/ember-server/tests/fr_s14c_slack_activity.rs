@@ -1,14 +1,19 @@
-//! FR-S14c (#1270): Slack notifications delivered and approvals completed through a registered
-//! Slack integration are recorded under its connection and counted on its card, against a fake
-//! Slack Web API and the real routes behind the server's token and owner layers.
+//! FR-S14c (#1270): Slack approvals through Socket Mode. A mock Slack serves the Web API
+//! (`apps.connections.open`, `chat.postMessage`, `chat.update`, `chat.postEphemeral`, `auth.test`)
+//! and the Socket Mode WebSocket; the real bridge posts approvals, answers presses and edits the
+//! messages, and the Slack card counts the records of its own connection.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
-use axum::routing::post;
+use axum::response::Response;
+use axum::routing::{any, post};
 use axum::{Json, Router};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind};
@@ -22,19 +27,35 @@ use ember_server::session::{HeldPrompt, HoldEnds, NewSession, Sessions};
 use ember_server::store::Store;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
+use tokio::sync::mpsc;
 use tower::ServiceExt;
 
 const TOKEN: &str = "server-test-token";
 const PROVISIONED: &str = r#"{
-    "team-a": {"provider": "slack", "token": "xoxb-team-a", "channels": ["C1"], "signing_secret": "secret-a"},
-    "team-b": {"provider": "slack", "token": "xoxb-team-b", "channels": ["C1"], "signing_secret": "secret-b"},
-    "revoked": {"provider": "slack", "token": "xoxb-revoked", "channels": ["C1"], "signing_secret": "secret-r"}
+    "team-a": {"provider": "slack", "token": "xoxb-a",
+               "approvals": {"app_token": "xapp-a", "channel": "C1", "approvers": ["U1"]}},
+    "team-b": {"provider": "slack", "token": "xoxb-b",
+               "approvals": {"app_token": "xapp-b", "channel": "C1", "approvers": ["U1"]}},
+    "broken": {"provider": "slack", "token": "xoxb-broken",
+               "approvals": {"app_token": "xapp-broken", "channel": "C404", "approvers": ["U1"]}}
 }"#;
 
-/// A fake Slack Web API: `auth.test` and `chat.postMessage`, keyed by the bearer token.
+/// One Web API call the mock received: method, bearer token, body, and the `ts` it answered.
+#[derive(Clone, Debug)]
+struct Call {
+    method: String,
+    token: String,
+    body: Value,
+    ts: Option<String>,
+}
+
 #[derive(Clone, Default)]
-struct FakeSlack {
-    posted: Arc<Mutex<Vec<(String, Value)>>>,
+struct Mock {
+    base: Arc<Mutex<String>>,
+    calls: Arc<Mutex<Vec<Call>>>,
+    opens: Arc<Mutex<HashMap<String, usize>>>,
+    sockets: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<String>>>>,
+    frames: Arc<Mutex<Vec<(String, Value)>>>,
     next_ts: Arc<AtomicU64>,
 }
 
@@ -47,128 +68,162 @@ fn bearer(headers: &HeaderMap) -> String {
         .to_owned()
 }
 
-async fn fake_auth_test(headers: HeaderMap) -> Json<Value> {
-    Json(match bearer(&headers).as_str() {
-        "xoxb-revoked" => json!({"ok": false, "error": "invalid_auth"}),
-        _ => json!({"ok": true, "team": "Acme"}),
-    })
-}
-
-async fn fake_post(State(fake): State<FakeSlack>, headers: HeaderMap, Json(body): Json<Value>) -> Json<Value> {
+async fn web_api(State(mock): State<Mock>, Path(method): Path<String>, headers: HeaderMap, body: axum::body::Bytes) -> Json<Value> {
     let token = bearer(&headers);
-    if token == "xoxb-revoked" {
-        return Json(json!({"ok": false, "error": "invalid_auth"}));
-    }
-    if body["channel"] != "C1" {
-        return Json(json!({"ok": false, "error": "channel_not_found"}));
-    }
-    let n = fake.next_ts.fetch_add(1, Ordering::SeqCst) + 1;
-    fake.posted.lock().unwrap().push((token, body));
-    Json(json!({"ok": true, "channel": "C1", "ts": format!("1700000000.{n:06}")}))
+    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let mut ts = None;
+    let answer = match method.as_str() {
+        "apps.connections.open" => {
+            *mock.opens.lock().unwrap().entry(token.clone()).or_default() += 1;
+            let base = mock.base.lock().unwrap().clone();
+            json!({"ok": true, "url": format!("ws://{base}/link/{token}")})
+        }
+        "auth.test" => json!({"ok": true, "team": "Acme"}),
+        "chat.postMessage" if body["channel"] == "C1" => {
+            let n = mock.next_ts.fetch_add(1, Ordering::SeqCst) + 1;
+            let stamp = format!("1700000000.{n:06}");
+            ts = Some(stamp.clone());
+            json!({"ok": true, "channel": "C1", "ts": stamp})
+        }
+        "chat.postMessage" => json!({"ok": false, "error": "channel_not_found"}),
+        "chat.update" => json!({"ok": true, "channel": body["channel"], "ts": body["ts"]}),
+        "chat.postEphemeral" => json!({"ok": true, "message_ts": "1.0"}),
+        _ => json!({"ok": false, "error": "unknown_method"}),
+    };
+    mock.calls.lock().unwrap().push(Call { method, token, body, ts });
+    Json(answer)
 }
 
-async fn serve_fake(fake: FakeSlack) -> String {
-    let app = Router::new()
-        .route("/api/auth.test", post(fake_auth_test))
-        .route("/api/chat.postMessage", post(fake_post))
-        .with_state(fake);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    format!("http://{addr}/api/")
+async fn link(State(mock): State<Mock>, Path(token): Path<String>, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| serve_socket(mock, token, socket))
+}
+
+async fn serve_socket(mock: Mock, token: String, mut socket: WebSocket) {
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    mock.sockets.lock().unwrap().insert(token.clone(), tx);
+    let hello = json!({"type": "hello", "num_connections": 1,
+                       "debug_info": {"host": "mock", "approximate_connection_time": 18060},
+                       "connection_info": {"app_id": "A1"}});
+    if socket.send(Message::Text(hello.to_string().into())).await.is_err() {
+        return;
+    }
+    loop {
+        tokio::select! {
+            out = rx.recv() => match out {
+                Some(text) => if socket.send(Message::Text(text.into())).await.is_err() { return },
+                None => return,
+            },
+            frame = socket.recv() => match frame {
+                Some(Ok(Message::Text(text))) => {
+                    let value = serde_json::from_str(text.as_str()).unwrap_or(Value::Null);
+                    mock.frames.lock().unwrap().push((token.clone(), value));
+                }
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                Some(Ok(_)) => {}
+            },
+        }
+    }
 }
 
 struct World {
     app: Router,
-    owner: String,
     sessions: Arc<Sessions>,
-    fake: FakeSlack,
+    mock: Mock,
     _dir: tempfile::TempDir,
 }
 
 async fn world() -> World {
+    let mock = Mock::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    *mock.base.lock().unwrap() = listener.local_addr().unwrap().to_string();
+    let slack_app = Router::new()
+        .route("/api/{method}", post(web_api))
+        .route("/link/{token}", any(link))
+        .with_state(mock.clone());
+    tokio::spawn(async move { axum::serve(listener, slack_app).await.unwrap() });
+    let base = format!("http://{}/api/", mock.base.lock().unwrap());
+
     let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("ember.db");
-    let store = Arc::new(Store::open(&db).unwrap());
+    let store = Arc::new(Store::open(&dir.path().join("ember.db")).unwrap());
     let sessions = Sessions::new(store.clone(), vec![Arc::new(ScriptedAdapter) as Arc<dyn AgentAdapter>]);
     let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
-    let fake = FakeSlack::default();
-    let base = serve_fake(fake.clone()).await;
-    let provisioning = Arc::new(
-        Provisioning::from_json(PROVISIONED)
-            .unwrap()
-            .with_slack_api(base.parse().unwrap()),
-    );
+    let provisioning = Arc::new(Provisioning::from_json(PROVISIONED).unwrap().with_slack_api(base.parse().unwrap()));
     let owner = Owner::new(Presence::Enforce);
-    let key = owner.grant(
-        owner.next_claim(),
-        Claimant {
-            pid: 1,
-            exe: "ember".into(),
-            name: "Owner".into(),
-        },
-    );
+    let key = owner.grant(owner.next_claim(), Claimant { pid: 1, exe: "ember".into(), name: "Owner".into() });
     let server_auth = ServerAuth::new(TOKEN.into(), "127.0.0.1:0".parse().unwrap(), []);
-    let app = tools::router_with_integrations(store.clone(), mcp, provisioning.clone())
-        .merge(slack::router(store, provisioning, sessions.clone()));
-    let app = auth::protect_with_owner(app, server_auth, owner);
-    let w = World { app, owner: key, sessions, fake, _dir: dir };
-    for (id, connection) in [("slack-a", "team-a"), ("slack-b", "team-b"), ("slack-r", "revoked")] {
+    let app = auth::protect_with_owner(
+        tools::router_with_integrations(store.clone(), mcp, provisioning.clone()),
+        server_auth,
+        owner,
+    );
+    let w = World { app, sessions: sessions.clone(), mock, _dir: dir };
+    for (id, connection) in [("slack-a", "team-a"), ("slack-b", "team-b"), ("slack-broken", "broken")] {
         let body = json!({"id": id, "name": id, "provider": "slack", "connection": connection});
-        let (status, _) = w.call(Method::POST, "/api/tools/integrations", true, body).await;
+        let (status, _) = w.call(Method::POST, "/api/tools/integrations", Some(&key), body).await;
         assert_eq!(status, StatusCode::CREATED, "{id}");
     }
+    slack::start(store, provisioning, sessions);
+    let mock = w.mock.clone();
+    wait_for("three Socket Mode connections", || mock.sockets.lock().unwrap().len() == 3).await;
     w
 }
 
+async fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
+    for _ in 0..1000 {
+        if cond() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
 impl World {
-    async fn call(&self, method: Method, path: &str, owner: bool, body: Value) -> (StatusCode, Value) {
+    async fn call(&self, method: Method, path: &str, owner: Option<&str>, body: Value) -> (StatusCode, Value) {
         let mut builder = Request::builder()
             .method(method)
             .uri(path)
             .header("host", "127.0.0.1")
             .header("content-type", "application/json")
             .header("authorization", format!("Bearer {TOKEN}"));
-        if owner {
-            builder = builder.header(OWNER_HEADER, &self.owner);
+        if let Some(owner) = owner {
+            builder = builder.header(OWNER_HEADER, owner);
         }
-        self.send(builder.body(Body::from(body.to_string())).unwrap()).await
-    }
-
-    async fn send(&self, req: Request<Body>) -> (StatusCode, Value) {
-        let response = self.app.clone().oneshot(req).await.unwrap();
+        let response = self.app.clone().oneshot(builder.body(Body::from(body.to_string())).unwrap()).await.unwrap();
         let status = response.status();
         let data = response.into_body().collect().await.unwrap().to_bytes();
-        let body = serde_json::from_slice(&data).unwrap_or(Value::Null);
-        for secret in ["xoxb-team-a", "xoxb-team-b", "secret-a", "secret-b", "team-a", "team-b"] {
+        let body: Value = serde_json::from_slice(&data).unwrap_or(Value::Null);
+        for secret in ["xoxb-", "xapp-", "team-a", "team-b"] {
             assert!(!body.to_string().contains(secret), "{secret} leaked");
         }
         (status, body)
     }
 
-    /// Slack's interactivity request: no server token, signed with `secret` at `timestamp`.
-    async fn interaction(&self, id: &str, secret: &str, timestamp: i64, payload: &Value) -> StatusCode {
-        let body = format!("payload={}", percent(&payload.to_string()));
-        let ts = timestamp.to_string();
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri(format!("/api/tools/integrations/{id}/slack/interactions"))
-            .header("host", "127.0.0.1")
-            .header("content-type", "application/x-www-form-urlencoded")
-            .header("x-slack-request-timestamp", &ts)
-            .header("x-slack-signature", slack::signature(secret, &ts, body.as_bytes()))
-            .body(Body::from(body))
-            .unwrap();
-        self.send(req).await.0
-    }
-
     async fn card(&self, id: &str) -> Value {
-        let (status, card) = self.call(Method::GET, &format!("/api/tools/integrations/{id}/metrics"), false, Value::Null).await;
+        let (status, card) = self.call(Method::GET, &format!("/api/tools/integrations/{id}/metrics"), None, Value::Null).await;
         assert_eq!(status, StatusCode::OK);
         card
     }
 
-    fn held(&self, key: &str) -> (String, HeldPrompt) {
+    fn calls(&self, method: &str, token: &str) -> Vec<Call> {
+        self.mock.calls.lock().unwrap().iter().filter(|c| c.method == method && c.token == token).cloned().collect()
+    }
+
+    fn push(&self, app_token: &str, envelope: Value) {
+        self.mock.sockets.lock().unwrap()[app_token].send(envelope.to_string()).unwrap();
+    }
+
+    async fn acked(&self, app_token: &str, envelope_id: &str) {
+        let frames = self.mock.frames.clone();
+        wait_for(envelope_id, || {
+            frames.lock().unwrap().iter().any(|(t, f)| t == app_token && f == &json!({"envelope_id": envelope_id}))
+        })
+        .await;
+    }
+
+    /// A pending approval in a new session, and the `ts` of its message on connection `team-a`.
+    async fn posted(&self, key: &str) -> (String, HeldPrompt, String) {
+        let before = self.calls("chat.postMessage", "xoxb-a").len();
         let sid = self
             .sessions
             .create(NewSession {
@@ -177,157 +232,127 @@ impl World {
                 agent: AgentKind::Scripted,
                 cwd: std::env::temp_dir(),
                 model: None,
-                title: "slack".into(),
+                title: "release".into(),
             })
             .unwrap()
             .id;
-        let prompt = self
-            .sessions
-            .hold_approval(&sid, key, "mcp__deploy__run".into(), json!({}), HoldEnds::WithCaller)
-            .unwrap();
-        (sid, prompt)
+        let prompt = self.sessions.hold_approval(&sid, key, "mcp__deploy__run".into(), json!({}), HoldEnds::WithCaller).unwrap();
+        let calls = self.mock.calls.clone();
+        wait_for("the posts on every connection", || {
+            let calls = calls.lock().unwrap();
+            let count = |t: &str| calls.iter().filter(|c| c.method == "chat.postMessage" && c.token == t).count();
+            count("xoxb-a") == before + 1 && count("xoxb-b") == before + 1 && count("xoxb-broken") == before + 1
+        })
+        .await;
+        let post = self.calls("chat.postMessage", "xoxb-a").pop().unwrap();
+        let text = post.body.to_string();
+        assert!(text.contains("ember_allow_once") && text.contains("ember_deny"));
+        assert!(text.contains("acme") && text.contains("release") && text.contains("mcp__deploy__run"));
+        (sid, prompt, post.ts.unwrap())
     }
 }
 
-fn percent(text: &str) -> String {
-    text.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
-            b' ' => "+".to_owned(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
-}
-
-fn now() -> i64 {
-    chrono::Utc::now().timestamp()
-}
-
-fn press(action: &str, channel: &str, ts: &str) -> Value {
+fn press(envelope_id: &str, user: &str, action: &str, ts: &str) -> Value {
     json!({
-        "type": "block_actions",
-        "user": {"id": "U1"},
-        "container": {"type": "message", "channel_id": channel, "message_ts": ts},
-        "actions": [{"action_id": action, "type": "button"}]
+        "envelope_id": envelope_id,
+        "type": "interactive",
+        "accepts_response_payload": false,
+        "payload": {
+            "type": "block_actions",
+            "user": {"id": user},
+            "container": {"type": "message", "channel_id": "C1", "message_ts": ts},
+            "actions": [{"action_id": action, "type": "button"}]
+        }
     })
 }
 
 #[tokio::test]
-async fn fr_s14c_a_delivered_notification_is_recorded_and_counted_on_its_connection_only() {
+async fn fr_s14c_an_allowed_press_answers_once_and_others_change_nothing() {
     let w = world().await;
-    let messages = "/api/tools/integrations/slack-a/slack/messages";
-    let card = w.card("slack-a").await;
-    assert_eq!(card["state"], "connected");
-    assert_eq!(card["notifications_delivered"], 0);
-    assert_eq!(card["approvals_completed"], 0);
-
-    // The owner alone sends; the channel must be configured and the text bounded.
-    assert_eq!(w.call(Method::POST, messages, false, json!({"channel": "C1", "text": "hi"})).await.0, StatusCode::FORBIDDEN);
-    for body in [
-        json!({"channel": "C9", "text": "hi"}),
-        json!({"channel": "C1", "text": ""}),
-        json!({"channel": "C1", "text": "x".repeat(3001)}),
-        json!({"channel": "C1", "text": "hi", "approval": {"session": "nope", "approval_id": "a"}}),
-    ] {
-        assert_eq!(w.call(Method::POST, messages, true, body).await.0, StatusCode::BAD_REQUEST);
-    }
-    let (status, _) = w
-        .call(Method::POST, "/api/tools/integrations/missing/slack/messages", true, json!({"channel": "C1", "text": "hi"}))
-        .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert!(w.fake.posted.lock().unwrap().is_empty());
-
-    let (status, sent) = w.call(Method::POST, messages, true, json!({"channel": "C1", "text": "Build passed"})).await;
-    assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(sent["channel"], "C1");
-    assert!(sent["ts"].is_string());
-    assert_eq!(w.fake.posted.lock().unwrap()[0].0, "xoxb-team-a");
-
+    let (sid, mut prompt, ts) = w.posted("call-1").await;
+    let approval = prompt.approval_id().to_owned();
     assert_eq!(w.card("slack-a").await["notifications_delivered"], 1);
-    assert_eq!(w.card("slack-b").await["notifications_delivered"], 0);
-}
+    // A post Slack refused is not recorded.
+    let broken = w.card("slack-broken").await;
+    assert_eq!(broken["notifications_delivered"], 0);
 
-#[tokio::test]
-async fn fr_s14c_a_failed_delivery_records_nothing() {
-    let w = world().await;
-    let (status, body) = w
-        .call(Method::POST, "/api/tools/integrations/slack-r/slack/messages", true, json!({"channel": "C1", "text": "hi"}))
-        .await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
-    assert_eq!(body["code"], "reauth_required");
-    let card = w.card("slack-r").await;
-    assert_eq!(card["state"], "reauth_required");
-    assert_eq!(card["notifications_delivered"], 0);
-    assert_eq!(card["approvals_completed"], 0);
-}
-
-#[tokio::test]
-async fn fr_s14c_an_approval_completed_through_slack_is_answered_and_counted_once() {
-    let w = world().await;
-    let (sid, mut prompt) = w.held("call-1");
-    let approval_id = prompt.approval_id().to_owned();
-    let (status, sent) = w
-        .call(
-            Method::POST,
-            "/api/tools/integrations/slack-a/slack/messages",
-            true,
-            json!({"channel": "C1", "text": "Deploy?", "approval": {"session": sid, "approval_id": approval_id}}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::CREATED);
-    let ts = sent["ts"].as_str().unwrap().to_owned();
-    let posted = w.fake.posted.lock().unwrap()[0].1.clone();
-    assert!(posted.to_string().contains("ember_allow_once"));
-    assert!(posted.to_string().contains("ember_deny"));
-
-    // A wrong signature, an old timestamp and another connection change nothing.
-    let allow = press("ember_allow_once", "C1", &ts);
-    assert_eq!(w.interaction("slack-a", "secret-b", now(), &allow).await, StatusCode::UNAUTHORIZED);
-    assert_eq!(w.interaction("slack-a", "secret-a", now() - 301, &allow).await, StatusCode::UNAUTHORIZED);
-    assert_eq!(w.interaction("slack-b", "secret-b", now(), &allow).await, StatusCode::NOT_FOUND);
-    assert_eq!(w.interaction("slack-a", "secret-a", now(), &press("ember_allow_once", "C1", "1.0")).await, StatusCode::NOT_FOUND);
+    // A user who is not an approver is refused ephemerally and nothing changes.
+    w.push("xapp-a", press("e1", "U9", "ember_allow_once", &ts));
+    w.acked("xapp-a", "e1").await;
+    let mock = w.mock.clone();
+    wait_for("the ephemeral refusal", || {
+        mock.calls.lock().unwrap().iter().any(|c| c.method == "chat.postEphemeral" && c.body["user"] == "U9" && c.body["channel"] == "C1")
+    })
+    .await;
+    // The same press through another connection's socket acts on nothing of team-a.
+    w.push("xapp-b", press("e2", "U1", "ember_allow_once", &ts));
+    w.acked("xapp-b", "e2").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(w.sessions.approval_pending(&sid, &approval).unwrap());
     assert_eq!(w.card("slack-a").await["approvals_completed"], 0);
 
-    assert_eq!(w.interaction("slack-a", "secret-a", now(), &allow).await, StatusCode::OK);
+    w.push("xapp-a", press("e3", "U1", "ember_allow_once", &ts));
+    w.acked("xapp-a", "e3").await;
     assert_eq!(prompt.decision().await, Some(ApprovalDecision::AllowOnce));
-    // Slack retries and second presses are acknowledged without a second answer or count.
-    assert_eq!(w.interaction("slack-a", "secret-a", now(), &allow).await, StatusCode::OK);
-    assert_eq!(w.interaction("slack-a", "secret-a", now(), &press("ember_deny", "C1", &ts)).await, StatusCode::OK);
+    // A retried envelope and a second press answer nothing more, and are still acknowledged.
+    w.push("xapp-a", press("e3", "U1", "ember_allow_once", &ts));
+    w.push("xapp-a", press("e4", "U1", "ember_deny", &ts));
+    w.acked("xapp-a", "e4").await;
+
+    let mock = w.mock.clone();
+    wait_for("the edited messages", || {
+        let calls = mock.calls.lock().unwrap();
+        ["xoxb-a", "xoxb-b"].iter().all(|t| calls.iter().any(|c| c.method == "chat.update" && c.token == *t))
+    })
+    .await;
+    let updates = w.calls("chat.update", "xoxb-a");
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].body["ts"], ts.as_str());
+    assert!(updates[0].body.to_string().contains("허용됨"));
+    assert!(!updates[0].body.to_string().contains("ember_allow_once"));
+    assert!(w.calls("chat.update", "xoxb-broken").is_empty());
 
     let card = w.card("slack-a").await;
     assert_eq!(card["notifications_delivered"], 1);
     assert_eq!(card["approvals_completed"], 1);
-    assert_eq!(w.card("slack-b").await["approvals_completed"], 0);
-
-    // The same approval cannot be posted again once answered.
-    let (status, _) = w
-        .call(
-            Method::POST,
-            "/api/tools/integrations/slack-a/slack/messages",
-            true,
-            json!({"channel": "C1", "text": "Deploy?", "approval": {"session": sid, "approval_id": approval_id}}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let other = w.card("slack-b").await;
+    assert_eq!(other["notifications_delivered"], 1);
+    assert_eq!(other["approvals_completed"], 0);
 }
 
 #[tokio::test]
-async fn fr_s14c_an_approval_answered_elsewhere_is_not_counted_for_slack() {
+async fn fr_s14c_an_approval_answered_in_ember_edits_the_message_and_is_not_counted() {
     let w = world().await;
-    let (sid, mut prompt) = w.held("call-2");
-    let approval_id = prompt.approval_id().to_owned();
-    let (_, sent) = w
-        .call(
-            Method::POST,
-            "/api/tools/integrations/slack-a/slack/messages",
-            true,
-            json!({"channel": "C1", "text": "Deploy?", "approval": {"session": sid, "approval_id": approval_id}}),
-        )
-        .await;
-    let ts = sent["ts"].as_str().unwrap().to_owned();
-    w.sessions.answer(&sid, &approval_id, ApprovalDecision::Deny).await.unwrap();
+    let (sid, mut prompt, ts) = w.posted("call-2").await;
+    let approval = prompt.approval_id().to_owned();
+    w.sessions.answer(&sid, &approval, ApprovalDecision::Deny).await.unwrap();
     assert_eq!(prompt.decision().await, Some(ApprovalDecision::Deny));
+    let mock = w.mock.clone();
+    wait_for("the edited message", || {
+        mock.calls.lock().unwrap().iter().any(|c| c.method == "chat.update" && c.token == "xoxb-a")
+    })
+    .await;
+    let update = w.calls("chat.update", "xoxb-a").pop().unwrap();
+    assert_eq!(update.body["ts"], ts.as_str());
+    assert!(update.body.to_string().contains("거부됨"));
 
-    assert_eq!(w.interaction("slack-a", "secret-a", now(), &press("ember_allow_once", "C1", &ts)).await, StatusCode::CONFLICT);
+    // A press on the closed message answers nothing.
+    w.push("xapp-a", press("e5", "U1", "ember_allow_once", &ts));
+    w.acked("xapp-a", "e5").await;
     assert_eq!(w.card("slack-a").await["approvals_completed"], 0);
+}
+
+#[tokio::test]
+async fn fr_s14c_a_refresh_opens_a_new_socket_and_envelopes_are_still_acknowledged() {
+    let w = world().await;
+    assert_eq!(w.mock.opens.lock().unwrap()["xapp-a"], 1);
+    w.push("xapp-a", json!({"type": "disconnect", "reason": "refresh_requested", "debug_info": {"host": "mock"}}));
+    let opens = w.mock.opens.clone();
+    wait_for("a second apps.connections.open", || opens.lock().unwrap()["xapp-a"] == 2).await;
+    let frames = w.mock.frames.clone();
+    // The new socket registers itself; an envelope on it is acknowledged.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    w.push("xapp-a", json!({"envelope_id": "e6", "type": "events_api", "accepts_response_payload": false, "payload": {}}));
+    w.acked("xapp-a", "e6").await;
+    assert!(frames.lock().unwrap().iter().all(|(_, f)| f.get("envelope_id").is_some()));
 }

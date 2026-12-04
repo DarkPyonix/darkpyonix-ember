@@ -1238,6 +1238,12 @@ const USAGE_BARS_W: f32 = 440.0;
 /// The memory limit slider's thumb diameter: the mockup's range input draws a 16 px knob.
 const MEM_THUMB_DP: f32 = 16.0;
 
+/// The memory limit slider's width: `.ag-range input` is 120 px, and 160 px in a window of
+/// 560 px or less, where the control sits under its text with the row's width to itself.
+fn mem_slider_width(window_width_dp: f32) -> f32 {
+    if window_width_dp <= 560.0 { 160.0 } else { 120.0 }
+}
+
 fn HarnessCard(
     h: AgentHarness,
     store: &MutableState<AgentStore>,
@@ -1423,7 +1429,7 @@ fn HarnessCard(
                                     let gb = v.round().clamp(1.0, 16.0) as u32;
                                     let mb = gb * 1024;
                                     edit(&store_mem, |s| s.settings_mut(h).mem_limit_mb = Some(mb));
-                                }, range = (1.0, 16.0), steps = 15, track_color = paint(p.line), active_track_color = paint(p.ink), thumb_color = paint(p.ink), thumb_size = MEM_THUMB_DP, accessible_name = "세션당 메모리 한도", modifier = Modifier::new().width(120.0)) };
+                                }, range = (1.0, 16.0), steps = 15, track_color = paint(p.line), active_track_color = paint(p.ink), thumb_color = paint(p.ink), thumb_size = MEM_THUMB_DP, accessible_name = "세션당 메모리 한도", modifier = Modifier::new().width(mem_slider_width(crate::app::ui::window_size::current_window_size().width_dp))) };
                             Label(&format!("{} GB", cur_gb as u32), Fs::Sm, Weight::Medium, None, Some(1));
                         }) };
                     },
@@ -4360,6 +4366,17 @@ mod tests {
         let button = button.split("ButtonKind::Default").next().unwrap();
         assert!(button.contains("Some(IconRole::Refresh)"), "{button}");
         assert!(!production.contains("IconRole::History"), "the 에이전트 screen has no clock icon");
+    }
+
+    #[test]
+    fn fr_l20_memory_slider_is_wider_in_a_phone_window() {
+        // #517: mockup v8 `.ag-range input{width:160px}` under `@media (max-width:560px)`.
+        assert_eq!(mem_slider_width(1440.0), 120.0);
+        assert_eq!(mem_slider_width(768.0), 120.0);
+        assert_eq!(mem_slider_width(560.0), 160.0);
+        assert_eq!(mem_slider_width(390.0), 160.0);
+        let production = include_str!("agents.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(production.contains("modifier = Modifier::new().width(mem_slider_width("));
     }
 
     #[test]

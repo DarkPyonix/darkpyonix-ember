@@ -7,7 +7,7 @@
 //! they are. [`ChannelsScreen`] reads the server's channels (FR-T10, `GET /api/channels`), loads
 //! the open room's messages once, and reads `?after=seq` again when the server pushes a channel
 //! message or push reconnects (PR-1, #1049: the bridge bumps `live.channels`; no timer), and
-//! sends with `POST`. In demo mode the sample rooms stand in. [`ChannelsScreenWith`] takes rooms,
+//! sends with `POST`. [`ChannelsScreenWith`] takes rooms,
 //! for the preview window. Unread counts are not built on the server, so no badge is drawn.
 
 #![allow(non_snake_case)]
@@ -216,13 +216,13 @@ impl Feed {
     }
 }
 
-/// The screen: the server's channels, or the sample rooms in demo mode and for review captures
+/// The screen: the server's channels, or the sample rooms for review captures
 /// (`EMBER_CR_ROUTE=channels`).
 pub fn ChannelsScreen() {
     let sample = std::env::var("EMBER_CR_ROUTE").as_deref() == Ok("channels");
-    let live = crate::app::services::try_services().filter(|s| s.demo.is_none() && !sample);
+    let live = crate::app::services::try_services().filter(|_| !sample);
     if live.is_none() {
-        let rooms = if sample || crate::app::services::try_services().is_some() { sample_rooms() } else { rooms_snapshot() };
+        let rooms = if sample { sample_rooms() } else { rooms_snapshot() };
         ChannelsView(rooms, Load::Ready, None);
         return;
     }
@@ -378,7 +378,7 @@ fn RoomList(props: RoomListProps<'_>) {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(LIST_HEAD_PAD_SIDE)) };
                 Label("채널", list_title_size(), Weight::Semibold, None, Some(1));
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                // FR-T10, #499: the button opens the 새 채널 sheet; in demo it says why not.
+                // FR-T10, #499: the button opens the 새 채널 sheet; for sample rooms it says why not.
                 super::new_channel::NewChannelButton(new_ch, live, current.project.clone());
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(LIST_HEAD_PAD_SIDE)) };
             }) };
@@ -713,7 +713,7 @@ fn InputBar(room_id: &str, live: Option<Feed>) {
                     ..Default::default()
                 });
                 { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(H_CTL, H_CTL).hidden(true), content = || super::shell::NavIcon(super::shell::ICON_SMILE_SVG, p.text_2.to_argb(), 18.0)) };
-                // Sending is for the server's rooms; the sample rooms (demo) cannot send.
+                // Sending is for the server's rooms; the sample rooms cannot send.
                 let sending = state.get() == SendState::Sending;
                 let can_send = live.is_some() && !sending && !draft.get().trim().is_empty();
                 let (draft, send) = (draft, send.clone());

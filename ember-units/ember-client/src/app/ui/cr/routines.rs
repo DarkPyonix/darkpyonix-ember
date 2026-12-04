@@ -25,12 +25,11 @@ use crate::core::api::ApiError;
 use crate::app::ui::routines::entry_next_text;
 
 pub use crate::app::ui::routines::{
-    apply_server_run_started, begin_demo_run, changed_patch, demo_run_allowed,
-    demo_session_title, draft_schedule_kind, event_field_text, finish_demo_run, has_running_remote_run,
+    apply_server_run_started, begin_run, changed_patch,
+    draft_schedule_kind, event_field_text, has_running_remote_run,
     parse_ci_event, patch_is_empty,
-    resolve_run_session_id, rollback_optimistic_run, run_is_simulated, run_now_busy, DEMO_RUN_BUSY, DEMO_RUN_DONE,
-    DEMO_RUN_MS, DEMO_RUN_STARTED, DEMO_SESSION_PREFIX,
-    REMOTE_RUN_STARTED, SAMPLE_FLAG,
+    rollback_optimistic_run, run_now_busy, RUN_BUSY,
+    REMOTE_RUN_STARTED,
     not_saved_sentence, run_row_text, run_tile_sub, unsaved_fields,
     ago, big_time, civil_from_days, cron_valid, days_from_civil,
     describe_cron, filter_projects, format_next, group_by_project, kind_text, kpis,
@@ -83,81 +82,24 @@ pub fn clear_local_store() {
     with_store(|s| *s = LocalStore::default());
 }
 
-/// Whether Routines should display sample demo entries instead of querying the server.
-pub fn should_use_sample_entries(route_env: Option<&str>, demo_active: bool) -> bool {
-    route_env == Some("routines") || demo_active
+/// Whether Routines should display the sample entries instead of querying the server: the
+/// review capture route only.
+pub fn should_use_sample_entries(route_env: Option<&str>) -> bool {
+    route_env == Some("routines")
 }
 
+#[cfg(not(test))]
 fn sample_mode() -> bool {
     let has_server = std::env::var("EMBER_SERVER_URL")
         .ok()
         .is_some_and(|v| !v.trim().is_empty());
-    !has_server
-        && should_use_sample_entries(
-            std::env::var("EMBER_CR_ROUTE").ok().as_deref(),
-            crate::app::demo::active_from_env() || try_services().is_some_and(|s| s.demo.is_some()),
-        )
+    !has_server && should_use_sample_entries(std::env::var("EMBER_CR_ROUTE").ok().as_deref())
 }
 
-/// Whether the demo is on. The simulated run needs this, not just the sample route (#494).
-fn demo_active() -> bool {
-    crate::app::demo::active_from_env() || try_services().is_some_and(|s| s.demo.is_some())
-}
-
-/// The simulated run of the demo (#494): a "실행 중" entry now, then a finished one linking a new
-/// sample session. Called only when [`demo_run_allowed`] says so.
-fn demo_run(id: &str, entries_st: &MutableState<Vec<Entry>>, tick: &MutableState<u32>) {
-    let mut list = entries_st.get();
-    let Some(e) = list.iter_mut().find(|e| e.routine.id == id) else {
-        notice::post("루틴을 찾을 수 없습니다");
-        return;
-    };
-    if let Err(msg) = begin_demo_run(e, now_local()) {
-        notice::post(msg);
-        return;
-    }
-    let r = e.routine.clone();
-    entries_st.set(list);
-    tick.update(|v| *v += 1);
-    notice::post(DEMO_RUN_STARTED);
-    if try_services().is_none() {
-        return;
-    }
-    let (entries_st, tick) = (*entries_st, *tick);
-    let id = id.to_string();
-    run_shared(
-        async move {
-            tokio::time::sleep(std::time::Duration::from_millis(DEMO_RUN_MS)).await;
-            let body = crate::core::wire::NewSession {
-                project: r.sel.project.clone(),
-                agent: r.sel.option.harness.kind().to_string(),
-                cwd: String::new(),
-                model: r.sel.option.model_id(),
-                title: Some(demo_session_title(&r.name)),
-                // A routine run is an agent conversation (FR-S19).
-                chat_mode: crate::core::wire::ChatMode::Agent,
-                agent_profile: None,
-                account: None,
-                mode: Some(r.sel.mode.key().to_string()),
-                effort: r.sel.option.effort.map(str::to_string),
-            };
-            let svc = services();
-            let sid = svc.create_session(&body).await.ok().map(|rec| rec.id);
-            if let (Some(id), Some(demo)) = (&sid, &svc.demo) {
-                demo.send_message(&svc.client, id, &r.prompt);
-            }
-            sid
-        },
-        move |session| {
-            let mut list = entries_st.get();
-            if let Some(e) = list.iter_mut().find(|e| e.routine.id == id) {
-                finish_demo_run(e, session);
-            }
-            entries_st.set(list);
-            tick.update(|v| *v += 1);
-            notice::post(DEMO_RUN_DONE);
-        },
-    );
+/// Unit tests compose the screen on the sample entries, as the review capture does.
+#[cfg(test)]
+fn sample_mode() -> bool {
+    true
 }
 
 /// Capture-only hook, debug builds only: `EMBER_CR_ROUTINE_EDIT=1` opens the edit form of the
@@ -168,29 +110,6 @@ fn capture_edit_panel(selected: Option<&str>) -> Panel {
             return Panel::Edit(id.to_string());
         }
     Panel::View
-}
-
-/// Capture-only hook, debug builds and demo mode only: `EMBER_CR_ROUTINE_RUN=running` (or `1`)
-/// starts the simulated run of the selected routine at start and holds the "실행 중" state
-/// without finishing, `=done` shows the finished entry. It needs no timer, so a screenshot
-/// always catches the state (`EMBER_CR_ROUTINE_RUN_AT` is therefore not needed).
-fn capture_demo_run(entries: &mut [Entry], selected: Option<&str>) {
-    if !cfg!(debug_assertions) || !demo_active() {
-        return;
-    }
-    let mode = std::env::var("EMBER_CR_ROUTINE_RUN").unwrap_or_default();
-    if !matches!(mode.as_str(), "1" | "running" | "done") {
-        return;
-    }
-    let fallback = entries.first().map(|e| e.routine.id.clone());
-    let Some(id) = selected.map(str::to_string).or(fallback) else { return };
-    let Some(e) = entries.iter_mut().find(|e| e.routine.id == id) else { return };
-    if !demo_run_allowed(true, sample_entries().iter().any(|s| s.routine.id == id)) {
-        return;
-    }
-    if begin_demo_run(e, now_local()).is_ok() && mode == "done" {
-        finish_demo_run(e, Some(format!("{DEMO_SESSION_PREFIX}capture")));
-    }
 }
 
 /// Sync `entries_st` and `online_st` from [`Remote`] and [`LocalStore`].
@@ -315,11 +234,11 @@ pub fn begin_remote_run_now(
     let Some(e) = list.iter_mut().find(|e| e.routine.id == id) else {
         return Err("루틴을 찾을 수 없습니다");
     };
-    begin_demo_run(e, now)?;
+    begin_run(e, now)?;
     entries_st.set(list);
     with_remote(|r| {
         if let Some(re) = r.entries.iter_mut().find(|e| e.routine.id == id) {
-            let _ = begin_demo_run(re, now);
+            let _ = begin_run(re, now);
         }
     });
     Ok(())
@@ -643,8 +562,8 @@ pub enum Panel {
 pub fn RoutinesScreen() {
     let tick = remember(|| mutable_state_of(0_u32));
     let _ = try_services().map(|s| s.ui.live.launcher.get());
-    let is_demo = sample_mode();
-    if !is_demo {
+    let sample = sample_mode();
+    if !sample {
         // Read at the start and again on every schedule push or reconnect (PR-1, #1049): the
         // bridge bumps `live.schedules`, so a running run's progress comes without a timer.
         let pushed = try_services().map(|s| s.ui.live.schedules.get()).unwrap_or(0);
@@ -654,7 +573,7 @@ pub fn RoutinesScreen() {
         });
     }
     let _ = tick.get();
-    let (entries, online) = if is_demo {
+    let (entries, online) = if sample {
         let mut sample = sample_entries();
         let local = with_store(|s| s.entries());
         for entry in local {
@@ -756,12 +675,7 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
     let pending_leave = remember_with_key(launch_tick, || mutable_state_of(None::<Leave>));
     let filter = remember_with_key(launch_tick, || mutable_state_of(None::<String>));
     let query = remember_with_key(launch_tick, || mutable_state_of(String::new()));
-    let capture_sel = selected.get();
-    let entries_state = remember_with_key(launch_tick, move || {
-        let mut entries = entries;
-        capture_demo_run(&mut entries, capture_sel.as_deref());
-        mutable_state_of(entries)
-    });
+    let entries_state = remember_with_key(launch_tick, move || mutable_state_of(entries));
     let online_state = remember_with_key(launch_tick, move || mutable_state_of(online));
 
     let _ = tick.get();
@@ -865,10 +779,6 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
                 return;
             }
             let sample = sample_entries().iter().any(|e| e.routine.id == id);
-            if demo_run_allowed(demo_active(), sample) {
-                demo_run(&id, &entries_st, &tick_ref);
-                return;
-            }
             if sample_mode() && sample {
                 notice::post(RUN_NOTICE);
                 return;
@@ -1948,7 +1858,6 @@ fn DetailPane(
 
     let layout = detail_header_layout(panel_w, compact);
     let tile_cols = detail_tile_columns(panel_w);
-    let demo = demo_active();
     let rate = success_percent(&entry.runs);
     let when_big = match routine_trigger {
         Trigger::Time if !cron_valid(&routine_cron) => routine_cron.clone(),
@@ -2155,7 +2064,7 @@ fn DetailPane(
                             { use ::compose_rust::ui::Row; Row!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                                 for run in pair {
                                     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
-                                        RunTile(run, now, run_is_simulated(run, demo), harness_kind, &runs_project);
+                                        RunTile(run, now, harness_kind, &runs_project);
                                     }) };
                                 }
                                 for _ in pair.len()..cols {
@@ -2249,12 +2158,11 @@ pub fn run_char_state(s: RunStatus) -> CharState {
 /// else `<project>-<harness>`), when the client knows the session (`mname` in the mockup).
 pub fn run_member_name(session: &str) -> Option<String> {
     let svc = try_services()?;
-    let id = resolve_run_session_id(session, demo_active());
     svc.client.read(|s| {
-        let v = s.session(&id)?;
-        let team = s.team_for_session(&id);
+        let v = s.session(session)?;
+        let team = s.team_for_session(session);
         Some(crate::app::ui::project::member_name(
-            team.and_then(|t| t.member(&id)).map(|m| m.name.as_str()),
+            team.and_then(|t| t.member(session)).map(|m| m.name.as_str()),
             &v.record.project,
             &v.record.agent,
             &v.record.title,
@@ -2264,11 +2172,11 @@ pub fn run_member_name(session: &str) -> Option<String> {
 
 /// One `.runtile` (R3, #848): the harness's character, the run's time over the session line,
 /// and the status pill, on `surface-2`. The whole tile opens the run's session (세션 열기).
-fn RunTile(run: &Run, now: Minutes, simulated: bool, agent: &'static str, project: &str) {
+fn RunTile(run: &Run, now: Minutes, agent: &'static str, project: &str) {
     let p = ember_theme().palette;
     let tone = status_tone(run.status);
     let session = run.session.clone();
-    let row = run_row_text(run, now, simulated);
+    let row = run_row_text(run, now);
     let sub = run_tile_sub(run, run.session.as_deref().and_then(run_member_name).as_deref());
     let state = run_char_state(run.status);
     let name = Harness::from_kind(agent).map(|h| h.label()).unwrap_or(agent);
@@ -2286,9 +2194,6 @@ fn RunTile(run: &Run, now: Minutes, simulated: bool, agent: &'static str, projec
                     Label(&sub, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
                 }) };
                 Pill(row.status, tone, true);
-                if let Some(flag) = row.flag {
-                    Pill(flag, PillTone::Grey, true);
-                }
             }) };
     };
     // A tile with a session is the control itself, named 세션 열기 (compose-rust#429); one
@@ -2297,8 +2202,7 @@ fn RunTile(run: &Run, now: Minutes, simulated: bool, agent: &'static str, projec
         Some(id) => {
             let open = move || {
                 if let Some(svc) = try_services() {
-                    let target = resolve_run_session_id(&id, demo_active());
-                    svc.ui.open_conversation(&target);
+                    svc.ui.open_conversation(&id);
                 }
             };
             NamedClickable(OPEN_SESSION_LABEL, tile, Alignment::CenterStart, open, content);
@@ -2741,17 +2645,17 @@ pub fn sample_entries() -> Vec<Entry> {
                 Run {
                     at: now - 180,
                     status: RunStatus::Done,
-                    session: Some("s9".into()),
+                    session: Some("demo-s9".into()),
                 },
                 Run {
                     at: now - 1440 - 180,
                     status: RunStatus::Done,
-                    session: Some("s9".into()),
+                    session: Some("demo-s9".into()),
                 },
                 Run {
                     at: now - 2 * 1440,
                     status: RunStatus::Failed,
-                    session: Some("s6".into()),
+                    session: Some("demo-s6".into()),
                 },
             ],
             next_at: next_run("0 9 * * *", now),
@@ -2778,12 +2682,12 @@ pub fn sample_entries() -> Vec<Entry> {
                 Run {
                     at: now - 60,
                     status: RunStatus::Done,
-                    session: Some("s4".into()),
+                    session: Some("demo-s4".into()),
                 },
                 Run {
                     at: now - 1440 + 60,
                     status: RunStatus::Done,
-                    session: Some("s5".into()),
+                    session: Some("demo-s5".into()),
                 },
             ],
             next_at: None,
@@ -2809,7 +2713,7 @@ pub fn sample_entries() -> Vec<Entry> {
             runs: vec![Run {
                 at: now - 5 * 1440,
                 status: RunStatus::Done,
-                session: Some("s5".into()),
+                session: Some("demo-s5".into()),
             }],
             next_at: None,
         },
@@ -2835,12 +2739,12 @@ pub fn sample_entries() -> Vec<Entry> {
                 Run {
                     at: now - 420,
                     status: RunStatus::Failed,
-                    session: Some("s6".into()),
+                    session: Some("demo-s6".into()),
                 },
                 Run {
                     at: now - 1440 - 420,
                     status: RunStatus::Failed,
-                    session: Some("s6".into()),
+                    session: Some("demo-s6".into()),
                 },
             ],
             next_at: next_run("0 2 * * *", now),
@@ -2867,12 +2771,12 @@ pub fn sample_entries() -> Vec<Entry> {
                 Run {
                     at: now - 10,
                     status: RunStatus::Running,
-                    session: Some("s3".into()),
+                    session: Some("demo-s3".into()),
                 },
                 Run {
                     at: now - 1440,
                     status: RunStatus::Done,
-                    session: Some("s7".into()),
+                    session: Some("demo-s7".into()),
                 },
             ],
             next_at: None,
@@ -2898,7 +2802,7 @@ pub fn sample_entries() -> Vec<Entry> {
             runs: vec![Run {
                 at: now - 3 * 1440,
                 status: RunStatus::Done,
-                session: Some("s8".into()),
+                session: Some("demo-s8".into()),
             }],
             next_at: next_run("0 18 * * 5", now),
         },
@@ -2923,7 +2827,7 @@ pub fn sample_entries() -> Vec<Entry> {
             runs: vec![Run {
                 at: now - 1440,
                 status: RunStatus::Done,
-                session: Some("s9".into()),
+                session: Some("demo-s9".into()),
             }],
             next_at: next_run("30 8 * * 1-5", now),
         },
@@ -3310,7 +3214,7 @@ mod tests {
     fn fr_l25_host_dirty_form_discard_confirm_on_cancel_row_and_sidebar_nav() {
         let _guard = crate::app::services::test_guard();
         let svc = crate::app::services::test_services();
-        svc.reset_demo();
+        svc.reset_fixtures();
         svc.ui.menu.set(crate::app::ui::cr::shell::NavMenu::Routines);
         svc.ui.go(crate::app::ui::Route::Projects);
         compose_rust::window::reset_window_size();
@@ -3676,15 +3580,6 @@ mod tests {
         let inset = src.split("pub fn InsetPanelSized(").nth(1).unwrap().split("\n}\n").next().unwrap();
         assert!(inset.contains("let mut m = Modifier::new().fill_max_width_if(fill_max_width);"));
         assert!(inset.contains("Column!(modifier = Modifier::new().fill_max_width_if(fill_max_width), content = content)"));
-    }
-
-    #[test]
-    fn fr_l25_demo_run_button_reaches_the_simulation_only_in_the_demo() {
-        let src = include_str!("routines.rs");
-        let handler = src.split("let on_run_now = {").nth(1).unwrap().split("let on_save = {").next().unwrap();
-        let demo = handler.find("demo_run_allowed(demo_active(), sample)").expect("gated on demo mode");
-        let honest = handler.find("notice::post(RUN_NOTICE)").expect("the honest toast stays");
-        assert!(demo < honest, "the demo branch comes first and the toast stays for no server");
     }
 
     // ---- form -------------------------------------------------------------------------------
@@ -4305,16 +4200,13 @@ mod tests {
     }
 
     #[test]
-    fn fr_l25_demo_mode_uses_sample_entries_and_reset_clears_local_store() {
-        assert!(should_use_sample_entries(Some("routines"), false));
-        assert!(should_use_sample_entries(Some("routines"), true));
-        assert!(should_use_sample_entries(None, true));
-        assert!(should_use_sample_entries(Some("other"), true));
-        assert!(!should_use_sample_entries(None, false));
-        assert!(!should_use_sample_entries(Some("other"), false));
+    fn fr_l25_sample_entries_and_reset_clears_local_store() {
+        assert!(should_use_sample_entries(Some("routines")));
+        assert!(!should_use_sample_entries(None));
+        assert!(!should_use_sample_entries(Some("other")));
 
         let _guard = crate::app::services::test_guard();
-        assert!(crate::app::services::test_services().demo.is_some());
+        crate::app::services::test_services();
 
         let prev_route = std::env::var("EMBER_CR_ROUTE").ok();
         unsafe {
@@ -4374,7 +4266,7 @@ mod tests {
             });
         });
         assert!(with_store(|s| s.entries().iter().any(|e| e.routine.id == "test-rt-local-2")));
-        crate::app::services::services().reset_demo();
+        crate::app::services::services().reset_fixtures();
         assert!(with_store(|s| s.entries().is_empty()));
 
         unsafe {
@@ -4510,19 +4402,19 @@ mod tests {
     }
 
     #[test]
-    fn fr_l25_host_open_session_button_resolves_demo_session_and_opens_conversation() {
+    fn fr_l25_host_open_session_button_opens_the_runs_conversation() {
         let _guard = crate::app::services::test_guard();
         let svc = crate::app::services::test_services();
-        svc.reset_demo();
+        svc.reset_fixtures();
         compose_rust::window::reset_window_size();
 
-        // The shown routine keeps only its newest run (session s9), so the detail has exactly one
-        // 세션 열기: with all three (s9, s9, s6) the test took whichever a HashMap gave first and
-        // opened demo-s6 in some runs.
+        // The shown routine keeps only its newest run (session demo-s9), so the detail has exactly
+        // one 세션 열기: with all three (demo-s9, demo-s9, demo-s6) the test took whichever a
+        // HashMap gave first and opened demo-s6 in some runs.
         let entries = || {
             let mut all = sample_entries();
             all[0].runs.truncate(1);
-            assert_eq!(all[0].runs[0].session.as_deref(), Some("s9"));
+            assert_eq!(all[0].runs[0].session.as_deref(), Some("demo-s9"));
             all
         };
         let mut host = Host::new(move || Box::new(Recomposer::new(move || RoutinesScreenWith(entries(), true))));
@@ -4569,21 +4461,21 @@ mod tests {
         assert_eq!(
             svc.ui.route.get(),
             crate::app::ui::Route::Conversation("demo-s9".to_string()),
-            "clicking '세션 열기' on sample run 's9' in demo mode should open conversation 'demo-s9'"
+            "clicking '세션 열기' on the run of session 'demo-s9' should open that conversation"
         );
         let is_open = svc.client.read(|st| {
             st.session("demo-s9")
                 .is_some_and(|v| v.open && st.transcript("demo-s9").is_some())
         });
-        assert!(is_open, "opening 'demo-s9' must mark it open and load its demo transcript");
+        assert!(is_open, "opening 'demo-s9' must mark it open and load its transcript");
         compose_rust::window::reset_window_size();
     }
 
     #[test]
-    fn fr_l25_host_run_now_click_starts_running_state_and_posts_notice() {
+    fn fr_l25_host_run_now_on_a_sample_routine_says_it_needs_a_server() {
         let _guard = crate::app::services::test_guard();
         let svc = crate::app::services::test_services();
-        svc.reset_demo();
+        svc.reset_fixtures();
         compose_rust::window::reset_window_size();
 
         let mut host = Host::new(|| Box::new(Recomposer::new(|| RoutinesScreenWith(sample_entries(), true))));
@@ -4627,14 +4519,11 @@ mod tests {
             .expect("dispatch click on 지금 실행");
         let after_mutations = decode_batch(after_click).expect("decode after click");
         let after_text: String = after_mutations.iter().map(|m| format!("{m:?}")).collect();
-        assert!(
-            after_text.contains("실행 중") && after_text.contains(SAMPLE_FLAG),
-            "clicking '지금 실행' must immediately render '실행 중' and '{SAMPLE_FLAG}' in the detail run history"
-        );
+        assert!(!after_text.contains("실행 중"), "a sample routine starts no run");
         assert_eq!(
             svc.ui.notice.get().map(|(_, s)| s).as_deref(),
-            Some(DEMO_RUN_STARTED),
-            "clicking '지금 실행' must post DEMO_RUN_STARTED notice"
+            Some(RUN_NOTICE),
+            "clicking '지금 실행' on a sample routine says why nothing runs"
         );
         compose_rust::window::reset_window_size();
     }
@@ -4710,7 +4599,7 @@ mod tests {
         for (w, h, class) in [(1440.0, 900.0, WindowSizeClass::Expanded), (390.0, 844.0, WindowSizeClass::Compact)] {
             let _guard = crate::app::services::test_guard();
             let svc = crate::app::services::test_services();
-            svc.reset_demo();
+            svc.reset_fixtures();
             compose_rust::window::reset_window_size();
 
             let mut host = Host::new(|| Box::new(Recomposer::new(|| RoutinesScreenWith(sample_entries(), true))));
@@ -5059,8 +4948,8 @@ mod design_review_tests {
     }
 
     fn sample_run_tile() {
-        let run = Run { at: 0, status: RunStatus::Done, session: Some("s9".into()) };
-        RunTile(&run, 0, false, "claude-code", "ember");
+        let run = Run { at: 0, status: RunStatus::Done, session: Some("demo-s9".into()) };
+        RunTile(&run, 0, "claude-code", "ember");
     }
 
     /// Review r3 (#848): the run tile's second line names the session's member, as the
@@ -5069,8 +4958,8 @@ mod design_review_tests {
     fn design_r3_run_tile_names_the_member() {
         let _guard = crate::app::services::test_guard();
         let svc = crate::app::services::test_services();
-        svc.reset_demo();
-        let want = run_member_name("s9").expect("the demo knows demo-s9");
+        svc.reset_fixtures();
+        let want = run_member_name("demo-s9").expect("the fixtures know demo-s9");
         assert_ne!(want, crate::app::ui::routines::RUN_TILE_SESSION);
         let nodes = nodes_of(sample_run_tile);
         let text = |t: &str| format!("Text=String({t:?})");

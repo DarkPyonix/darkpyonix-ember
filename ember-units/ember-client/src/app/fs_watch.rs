@@ -405,9 +405,6 @@ fn hub() -> Option<&'static Hub> {
     static HUB: OnceLock<Option<Hub>> = OnceLock::new();
     HUB.get_or_init(|| {
         let s = crate::app::services::try_services()?;
-        if s.demo.is_some() {
-            return None;
-        }
         let (tx, rx) = mpsc::unbounded_channel();
         s.rt.spawn(drive(s.client.api().clone(), tx.clone(), rx));
         Some(Hub { tx, next_view: AtomicU64::new(1) })
@@ -428,7 +425,7 @@ impl Drop for Subscription {
 }
 
 /// Subscribe to `key`. `bump` runs on the runtime with the view's counter after each debounced
-/// change. `None` in demo mode or before the services exist: the view keeps its manual refresh.
+/// change. `None` before the services exist: the view keeps its manual refresh.
 pub fn subscribe(key: WatchKey, tag: &str, bump: Bump) -> Option<Subscription> {
     let hub = hub()?;
     let view = hub.next_view.fetch_add(1, Ordering::Relaxed);

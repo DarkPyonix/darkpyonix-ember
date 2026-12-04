@@ -5,7 +5,7 @@
 //! old snapshot stays on screen until the new one is there). The repository is the folder the
 //! server's git relay uses: the first non-archived session of the project, most recently
 //! updated first, else the first session (`ember-units/ember-server/src/api/git.rs` `relay`), on that
-//! session's computer. No data, demo mode or a refused watch: no subscription, and the manual
+//! session's computer. No data or a refused watch: no subscription, and the manual
 //! refresh stays as it was.
 
 use std::cell::RefCell;
@@ -117,7 +117,7 @@ fn reloads() -> &'static Reloads {
 /// Subscribe the 버전 관리 view of `project` to its repository and write a fresh snapshot to
 /// `load` after each change. Call once per composition of the view, in the same place.
 pub fn watch_and_refresh(project: Option<&str>, load: &MutableState<Load>) {
-    let live = crate::app::services::try_services().filter(|s| s.demo.is_none());
+    let live = crate::app::services::try_services();
     let project = project.unwrap_or_default().to_string();
     let folder = match (live, project.is_empty()) {
         (Some(s), false) => s.client.read(|st| repo_folder(st, &project)),

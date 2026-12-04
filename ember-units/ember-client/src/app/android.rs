@@ -8,7 +8,7 @@
 //! to the application's files directory before it loads the library, and in a debuggable
 //! build copies the launching intent's `EMBER_*` string extras into the environment, so the
 //! settings below are read exactly as the desktop reads them ([`crate::app::config::AppConfig`],
-//! [`crate::app::demo`], `EMBER_CR_SHELL`, `EMBER_CR_ROUTE`). The screens are the desktop's.
+//! `EMBER_CR_SHELL`, `EMBER_CR_ROUTE`). The screens are the desktop's.
 
 use std::path::PathBuf;
 
@@ -16,8 +16,7 @@ use crate::app::config::AppConfig;
 
 /// The string extras a debuggable build accepts from the launching intent, each under the
 /// name of the environment variable it becomes. The Activity carries the same list.
-pub const INTENT_SETTINGS: [&str; 4] =
-    ["EMBER_DEMO_DATA", "EMBER_SERVER_URL", "EMBER_CR_SHELL", "EMBER_CR_ROUTE"];
+pub const INTENT_SETTINGS: [&str; 3] = ["EMBER_SERVER_URL", "EMBER_CR_SHELL", "EMBER_CR_ROUTE"];
 
 /// The configuration for an Android launch: the application's files directory is the data
 /// directory itself (the sandbox is already the app's own, so no `ember/` level is added),

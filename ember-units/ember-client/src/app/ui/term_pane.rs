@@ -1,7 +1,7 @@
 //! The Terminal side of a Session pane (FR-L18, FR-P2): a read-only view of a member's terminal.
 //!
-//! Pure model only: line buffering, the scrollback cap, line colours, the honest states and the
-//! demo screen. The widget is `PaneTerminal` in `cr/session.rs`. The text arrives already decoded
+//! Pure model only: line buffering, the scrollback cap, line colours, and the honest states. The widget is
+//! `PaneTerminal` in `cr/session.rs`. The text arrives already decoded
 //! by the VT emulator (`terminal_stream::TerminalState::lines`), so colouring here is by line
 //! shape (as the mockup's `.term` classes), not by SGR codes; [`strip_ansi`] only guards sources
 //! that were not decoded.
@@ -204,28 +204,6 @@ pub fn view_from_state(state: &TerminalState) -> TermView {
     }
 }
 
-/// Which view a member's Terminal toggle gets. Without a stream for the member (`state` is
-/// `None`) outside the demo there is no terminal, and the pane says so.
-pub fn view_for_member(
-    demo: bool,
-    state: Option<&TerminalState>,
-    agent: &str,
-    model: &str,
-    project: &str,
-    task: &str,
-) -> TermView {
-    if demo {
-        return TermView::Lines {
-            rows: render_rows(&demo_lines(agent, model, project, task), RENDER_LINES),
-            notice: None,
-        };
-    }
-    match state {
-        Some(s) => view_from_state(s),
-        None => TermView::NoTerminal,
-    }
-}
-
 /// The view of a member's terminal attached through the relay: why there is none when the project has no
 /// running agent terminal or several, else the stream's state (connecting until it reports).
 pub fn view_for_attached(state: Option<&TerminalState>, pick: Option<&crate::app::terminal_stream::TermPick>) -> TermView {
@@ -235,40 +213,6 @@ pub fn view_for_attached(state: Option<&TerminalState>, pick: Option<&crate::app
         Some(TermPick::Ambiguous) => TermView::Note(AMBIGUOUS_TERMINAL),
         _ => state.map(view_from_state).unwrap_or(TermView::Connecting),
     }
-}
-
-/// Sample screen for `EMBER_DEMO_DATA`, shaped like the mockup's `termHtml`.
-pub fn demo_lines(agent: &str, model: &str, project: &str, task: &str) -> Vec<String> {
-    let dir = format!("~/{project}");
-    let a = agent.to_lowercase();
-    let mut v = Vec::new();
-    if a.contains("codex") {
-        v.push(">_ OpenAI Codex".to_owned());
-        v.push(format!("model: {model}   directory: {dir}"));
-        v.push(String::new());
-        v.push(format!("› {task}"));
-        v.push("• Ran cargo test --locked".to_owned());
-        v.push("  └ test result: ok. 42 passed".to_owned());
-        v.push("• 테스트가 모두 통과했습니다.".to_owned());
-        v.push(String::new());
-        v.push("▌ Ask Codex to do anything".to_owned());
-        v.push("  ⏎ send   ⌃J newline   ⌃C quit".to_owned());
-    } else {
-        let name = if a.contains("gemini") { "Gemini CLI" } else { "Claude Code" };
-        v.push("╭────────────────────────────────────╮".to_owned());
-        v.push(format!("│ ✻ Welcome to {name}"));
-        v.push(format!("│   cwd: {dir}"));
-        v.push("╰────────────────────────────────────╯".to_owned());
-        v.push(String::new());
-        v.push(format!("> {task}"));
-        v.push("⏺ Bash(cargo test --locked)".to_owned());
-        v.push("  ⎿  test result: ok. 42 passed".to_owned());
-        v.push("⏺ 테스트가 모두 통과했습니다.".to_owned());
-        v.push(String::new());
-        v.push("> ".to_owned());
-        v.push("  ? for shortcuts".to_owned());
-    }
-    v
 }
 
 #[cfg(test)]
@@ -358,19 +302,6 @@ mod tests {
                 assert_eq!(rows.len(), 2);
                 assert!(notice.unwrap().contains("종료"));
             }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn fr_l18_terminal_no_stream_outside_demo_says_so() {
-        assert_eq!(view_for_member(false, None, "claude", "m", "p", "t"), TermView::NoTerminal);
-    }
-
-    #[test]
-    fn fr_l18_terminal_demo_shows_sample_output() {
-        match view_for_member(true, None, "codex", "gpt", "ember", "고쳐 줘") {
-            TermView::Lines { rows, .. } => assert!(rows.iter().any(|(_, l)| l.contains("고쳐 줘"))),
             other => panic!("{other:?}"),
         }
     }

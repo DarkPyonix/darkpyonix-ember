@@ -572,13 +572,13 @@ fn initial_catalog() -> Catalog {
     Catalog::default()
 }
 
-/// Unit tests read one fixed catalog, the demo's.
+/// Unit tests read one fixed catalog, the fixtures'.
 #[cfg(test)]
 fn initial_catalog() -> Catalog {
     test_catalog()
 }
 
-/// The demo's list (`crate::app::demo::agent_models`), so tests and the demo read the same rows.
+/// The fixtures' list (`crate::app::demo::agent_models`).
 #[cfg(test)]
 pub fn test_catalog() -> Catalog {
     catalog_from_server(&crate::app::demo::agent_models())

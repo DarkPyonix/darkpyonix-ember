@@ -1,5 +1,5 @@
 //! A node's DarkPyonix manager is reached from another machine over the work wire (SPEC
-//! `FR-X12`, D62): a loopback port there carries each connection over one `ManagerOpen` tunnel,
+//! `FR-X12`, D66): a loopback port there carries each connection over one `ManagerOpen` tunnel,
 //! and the manager's own token auth is unchanged.
 
 use std::net::SocketAddr;

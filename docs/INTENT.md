@@ -1289,7 +1289,7 @@ So Ember owns no PTY for a persistent terminal. *[provisional]*
 
 Rejected: keeping the node's own PTY sessions beside the keepers (two terminal systems, one of them unreachable without Ember, and two restore rules); moving the node's screen model into the keeper (the core keeper stays a byte ring with offsets, standard library only).
 
-### D62: Another machine reaches a node's DarkPyonix manager only through Ember *[user, 2026-12-05]*
+### D66: Another machine reaches a node's DarkPyonix manager only through Ember *[user, 2026-12-05]*
 
 The owner decided core issue DarkPyonix/darkpyonix#131 (core PROJECT Q20) on 2026-12-05: a CLI, IDE or agent on another machine reaches a dedicated DarkPyonix manager only through Ember. The Ember node exposes the manager's port over Ember's own transport (`drivers/ember-network`, the node work wire); core has no letify dependency.
 

@@ -200,7 +200,7 @@ pub(super) async fn relay(
     }
 }
 
-/// A byte tunnel to this computer's DarkPyonix manager (`FR-X12`, D62). The node adds no bytes:
+/// A byte tunnel to this computer's DarkPyonix manager (`FR-X12`, D66). The node adds no bytes:
 /// the caller authenticates to the manager with the manager's own token.
 pub(super) async fn tunnel(node: &Node, inputs: &mut Inputs, output: &mut Outputs) {
     let endpoint = match node.editor().source().resolve() {

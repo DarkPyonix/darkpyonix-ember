@@ -295,9 +295,11 @@ async fn integration_metrics(
     let entry = integration_cards::get(&tools.store.conn(), &id)
         .map_err(storage_error)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
+    // Read before taking the connection: the preferences read the store themselves.
+    let time_zone = crate::owner::preferences::effective(&tools.store).time_zone;
     let summary = tools
         .integrations
-        .summary_card(&tools.store.conn(), &entry, chrono::Utc::now())
+        .summary_card(&tools.store.conn(), &entry, time_zone, chrono::Utc::now())
         .map_err(storage_error)?;
     Ok(Json(tools.integrations.metrics(entry).await.with_summary(summary)))
 }

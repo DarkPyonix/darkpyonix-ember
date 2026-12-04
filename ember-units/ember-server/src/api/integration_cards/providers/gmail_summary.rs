@@ -1,6 +1,7 @@
 //! The weekly usage summary sent through a Gmail connection (SPEC FR-S14g).
 //!
-//! The schedule belongs to the operator's provisioning file. Each attempt is recorded with the
+//! The recipient, weekday and hour belong to the operator's provisioning file; the time zone and
+//! the mail's language are the owner's preferences (`crate::owner::preferences`). Each attempt is recorded with the
 //! integration's Tools ID, its slot and its outcome; the record never holds the recipient, the
 //! subject or the body, so the Tools card can show the history without the message.
 
@@ -20,7 +21,8 @@ use serde::{Deserialize, Serialize};
 use super::{Provider, ProvisionedConnection, State, READ_DEADLINE};
 use crate::api::integration_cards::{self as cards, Provisioning, RegisteredIntegration};
 use crate::store::Store;
-use crate::usage::{UsageSummary, COST_NOTE};
+use crate::owner::preferences::{self, Language, Preferences};
+use crate::usage::{AgentUsage, Tokens, COST_NOTE};
 
 pub(crate) const MIGRATION: &str = "
 CREATE TABLE gmail_summary_deliveries (
@@ -56,8 +58,6 @@ pub(in crate::api) struct WeeklySummary {
     weekday: Weekday,
     #[serde(deserialize_with = "parse_hour")]
     hour: u32,
-    #[serde(deserialize_with = "parse_time_zone")]
-    time_zone: Tz,
 }
 
 /// One plain address. Header syntax characters are refused so the address cannot add headers.
@@ -115,48 +115,110 @@ fn parse_hour<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, 
     }
 }
 
-fn parse_time_zone<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Tz, D::Error> {
-    String::deserialize(deserializer)?
-        .parse()
-        .map_err(|_| serde::de::Error::custom("invalid weekly summary time zone"))
+/// The first valid local instant at or after `local` (a DST gap moves it forward).
+fn local_instant(tz: Tz, local: chrono::NaiveDateTime) -> Option<DateTime<Utc>> {
+    (0..=180).find_map(|minute| {
+        let shifted = local.checked_add_signed(TimeDelta::minutes(minute))?;
+        tz.from_local_datetime(&shifted)
+            .earliest()
+            .map(|at| at.with_timezone(&Utc))
+    })
 }
 
 impl WeeklySummary {
-    /// The send time on `date`. A slot in a DST gap moves to the first valid local minute.
-    fn slot_on(&self, date: NaiveDate) -> Option<DateTime<Utc>> {
-        let local = date.and_hms_opt(self.hour, 0, 0)?;
-        (0..=180).find_map(|minute| {
-            let shifted = local.checked_add_signed(TimeDelta::minutes(minute))?;
-            self.time_zone
-                .from_local_datetime(&shifted)
-                .earliest()
-                .map(|at| at.with_timezone(&Utc))
-        })
-    }
-
-    fn today(&self, now: DateTime<Utc>) -> NaiveDate {
-        now.with_timezone(&self.time_zone).date_naive()
+    /// The send time on `date` in the owner's zone.
+    fn slot_on(&self, tz: Tz, date: NaiveDate) -> Option<DateTime<Utc>> {
+        local_instant(tz, date.and_hms_opt(self.hour, 0, 0)?)
     }
 
     /// The most recent send time at or before `now`.
-    fn latest_slot(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let today = self.today(now);
+    fn latest_slot(&self, tz: Tz, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let today = now.with_timezone(&tz).date_naive();
         (0..=7)
             .filter_map(|back| today.checked_sub_days(Days::new(back)))
             .filter(|date| date.weekday() == self.weekday)
-            .filter_map(|date| self.slot_on(date))
+            .filter_map(|date| self.slot_on(tz, date))
             .find(|slot| *slot <= now)
     }
 
     /// The first send time after `now`.
-    fn next_slot(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let today = self.today(now);
+    fn next_slot(&self, tz: Tz, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let today = now.with_timezone(&tz).date_naive();
         (0..=7)
             .filter_map(|ahead| today.checked_add_days(Days::new(ahead)))
             .filter(|date| date.weekday() == self.weekday)
-            .filter_map(|date| self.slot_on(date))
+            .filter_map(|date| self.slot_on(tz, date))
             .find(|slot| *slot > now)
     }
+}
+
+/// The 7 local days before a slot's local day, in the owner's zone.
+#[derive(Debug, Clone, PartialEq)]
+struct Week {
+    from: NaiveDate,
+    to: NaiveDate,
+    start_ms: i64,
+    end_ms: i64,
+}
+
+impl Week {
+    fn before(tz: Tz, slot: DateTime<Utc>) -> Option<Self> {
+        let day = slot.with_timezone(&tz).date_naive();
+        let from = day.checked_sub_days(Days::new(7))?;
+        Some(Self {
+            from,
+            to: day.checked_sub_days(Days::new(1))?,
+            start_ms: local_instant(tz, from.and_hms_opt(0, 0, 0)?)?.timestamp_millis(),
+            end_ms: local_instant(tz, day.and_hms_opt(0, 0, 0)?)?.timestamp_millis(),
+        })
+    }
+}
+
+/// The tokens harnesses reported in a week (FR-U7's `usage` events, by instant, not by UTC day).
+#[derive(Debug, Clone, PartialEq)]
+struct WeekUsage {
+    week: Week,
+    totals: Tokens,
+    by_agent: Vec<AgentUsage>,
+}
+
+fn week_usage(conn: &Connection, week: Week) -> rusqlite::Result<WeekUsage> {
+    let mut query = conn.prepare(
+        "SELECT s.agent,
+                COALESCE(SUM(json_extract(e.event, '$.input_tokens')), 0),
+                COALESCE(SUM(json_extract(e.event, '$.output_tokens')), 0),
+                COUNT(*)
+         FROM events e JOIN sessions s ON s.id = e.session_id
+         WHERE json_extract(e.event, '$.kind') = 'usage' AND e.at >= ?1 AND e.at < ?2
+         GROUP BY s.agent ORDER BY s.agent",
+    )?;
+    let tokens = |input: i64, output: i64, turns: i64| Tokens {
+        input_tokens: input as u64,
+        output_tokens: output as u64,
+        total_tokens: (input + output) as u64,
+        turns: turns as u64,
+        cost_usd: None,
+    };
+    let by_agent = query
+        .query_map(params![week.start_ms, week.end_ms], |row| {
+            Ok(AgentUsage {
+                agent: row.get(0)?,
+                tokens: tokens(row.get(1)?, row.get(2)?, row.get(3)?),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut totals = tokens(0, 0, 0);
+    for agent in &by_agent {
+        totals.input_tokens += agent.tokens.input_tokens;
+        totals.output_tokens += agent.tokens.output_tokens;
+        totals.total_tokens += agent.tokens.total_tokens;
+        totals.turns += agent.tokens.turns;
+    }
+    Ok(WeekUsage {
+        week,
+        totals,
+        by_agent,
+    })
 }
 
 /// What the records say about one slot.
@@ -237,6 +299,7 @@ fn summary_card(
     conn: &Connection,
     id: &str,
     schedule: &WeeklySummary,
+    tz: Tz,
     now: DateTime<Utc>,
 ) -> rusqlite::Result<SummaryCard> {
     let last_sent_at = conn.query_row(
@@ -269,8 +332,8 @@ fn summary_card(
     Ok(SummaryCard {
         weekday: weekday_name(schedule.weekday),
         hour: schedule.hour,
-        time_zone: schedule.time_zone.name().to_owned(),
-        next_at: schedule.next_slot(now).map(|at| at.timestamp_millis()),
+        time_zone: tz.name().to_owned(),
+        next_at: schedule.next_slot(tz, now).map(|at| at.timestamp_millis()),
         last_sent_at,
         last_failure,
     })
@@ -282,6 +345,7 @@ impl Provisioning {
         &self,
         conn: &Connection,
         row: &RegisteredIntegration,
+        tz: Tz,
         now: DateTime<Utc>,
     ) -> rusqlite::Result<Option<SummaryCard>> {
         match self.connections.get(&row.connection) {
@@ -289,7 +353,7 @@ impl Provisioning {
                 weekly_summary: Some(schedule),
                 ..
             }) if row.provider == Provider::Gmail => {
-                summary_card(conn, &row.id, schedule, now).map(Some)
+                summary_card(conn, &row.id, schedule, tz, now).map(Some)
             }
             _ => Ok(None),
         }
@@ -312,39 +376,94 @@ fn encode_subject(subject: &str) -> String {
     words.join("\r\n ")
 }
 
-fn body(usage: &UsageSummary) -> String {
+/// The mail's fixed words in each language.
+struct Words {
+    subject: &'static str,
+    intro: &'static str,
+    total: &'static str,
+    input: &'static str,
+    output: &'static str,
+    turns: &'static str,
+    per_agent: &'static str,
+    none: &'static str,
+    agent_split: (&'static str, &'static str),
+    cost: &'static str,
+}
+
+const KO: Words = Words {
+    subject: "Ember 주간 사용량 요약",
+    intro: "Ember 사용량입니다.",
+    total: "전체 토큰",
+    input: "입력 토큰",
+    output: "출력 토큰",
+    turns: "턴",
+    per_agent: "하네스별 토큰:",
+    none: "보고된 사용량이 없습니다.",
+    agent_split: ("입력", "출력"),
+    cost: "비용: 알 수 없음",
+};
+
+const EN: Words = Words {
+    subject: "Ember weekly usage summary",
+    intro: "Ember usage.",
+    total: "Total tokens",
+    input: "Input tokens",
+    output: "Output tokens",
+    turns: "Turns",
+    per_agent: "Tokens per harness:",
+    none: "No usage was reported.",
+    agent_split: ("input", "output"),
+    cost: "Cost: unknown",
+};
+
+fn words(language: Language) -> &'static Words {
+    match language {
+        Language::Ko => &KO,
+        Language::En => &EN,
+    }
+}
+
+fn body(usage: &WeekUsage, tz: Tz, language: Language) -> String {
+    let w = words(language);
     let totals = &usage.totals;
     let mut text = String::new();
-    let _ = writeln!(text, "{} ~ {} (UTC) Ember 사용량입니다.", usage.from, usage.to);
+    let _ = writeln!(text, "{} ~ {} ({tz}) {}", usage.week.from, usage.week.to, w.intro);
     let _ = writeln!(text);
-    let _ = writeln!(text, "전체 토큰: {}", totals.total_tokens);
-    let _ = writeln!(text, "입력 토큰: {}", totals.input_tokens);
-    let _ = writeln!(text, "출력 토큰: {}", totals.output_tokens);
-    let _ = writeln!(text, "턴: {}", totals.turns);
+    let _ = writeln!(text, "{}: {}", w.total, totals.total_tokens);
+    let _ = writeln!(text, "{}: {}", w.input, totals.input_tokens);
+    let _ = writeln!(text, "{}: {}", w.output, totals.output_tokens);
+    let _ = writeln!(text, "{}: {}", w.turns, totals.turns);
     let _ = writeln!(text);
-    let _ = writeln!(text, "하네스별 토큰:");
+    let _ = writeln!(text, "{}", w.per_agent);
     if usage.by_agent.is_empty() {
-        let _ = writeln!(text, "- 보고된 사용량이 없습니다.");
+        let _ = writeln!(text, "- {}", w.none);
     }
     for agent in &usage.by_agent {
         let _ = writeln!(
             text,
-            "- {}: {} (입력 {}, 출력 {})",
+            "- {}: {} ({} {}, {} {})",
             agent.agent,
             agent.tokens.total_tokens,
+            w.agent_split.0,
             agent.tokens.input_tokens,
+            w.agent_split.1,
             agent.tokens.output_tokens
         );
     }
     let _ = writeln!(text);
-    let _ = writeln!(text, "비용: 알 수 없음 ({COST_NOTE})");
+    let _ = writeln!(text, "{} ({COST_NOTE})", w.cost);
     text
 }
 
 /// The RFC 5322 message. Gmail sets the sender from the authenticated account.
-fn message(to: &str, usage: &UsageSummary) -> String {
-    let subject = format!("Ember 주간 사용량 요약 ({} ~ {})", usage.from, usage.to);
-    let encoded = STANDARD.encode(body(usage));
+fn message(to: &str, usage: &WeekUsage, tz: Tz, language: Language) -> String {
+    let subject = format!(
+        "{} ({} ~ {})",
+        words(language).subject,
+        usage.week.from,
+        usage.week.to
+    );
+    let encoded = STANDARD.encode(body(usage, tz, language));
     let lines: Vec<&str> = encoded
         .as_bytes()
         .chunks(76)
@@ -384,6 +503,7 @@ async fn deliver_due<F, Fut>(
     store: &Store,
     id: &str,
     schedule: &WeeklySummary,
+    owner: &Preferences,
     now: DateTime<Utc>,
     send: F,
 ) -> anyhow::Result<bool>
@@ -391,7 +511,8 @@ where
     F: FnOnce(String) -> Fut,
     Fut: Future<Output = Result<(), State>>,
 {
-    let Some(slot) = schedule.latest_slot(now) else {
+    let tz = owner.time_zone;
+    let Some(slot) = schedule.latest_slot(tz, now) else {
         return Ok(false);
     };
     let (slot_ms, now_ms) = (slot.timestamp_millis(), now.timestamp_millis());
@@ -399,9 +520,9 @@ where
     if !due(slot_ms, now_ms, &history) {
         return Ok(false);
     }
-    // The 7 UTC days before the slot's UTC day.
-    let usage = store.usage_summary(slot_ms - DAY_MS, 7, None)?;
-    let result = send(message(&schedule.to.0, &usage)).await;
+    let week = Week::before(tz, slot).ok_or_else(|| anyhow::anyhow!("no week before the slot"))?;
+    let usage = week_usage(&store.conn(), week)?;
+    let result = send(message(&schedule.to.0, &usage, tz, owner.language)).await;
     record(&store.conn(), id, slot_ms, now_ms, result)?;
     Ok(true)
 }
@@ -415,6 +536,7 @@ async fn run_once(provisioning: &Provisioning, store: &Store, now: DateTime<Utc>
             return;
         }
     };
+    let owner = preferences::effective(store);
     for row in rows.into_iter().filter(|row| row.provider == Provider::Gmail) {
         let Some(ProvisionedConnection::Gmail {
             token,
@@ -423,7 +545,7 @@ async fn run_once(provisioning: &Provisioning, store: &Store, now: DateTime<Utc>
         else {
             continue;
         };
-        let sent = deliver_due(store, &row.id, schedule, now, |message| {
+        let sent = deliver_due(store, &row.id, schedule, &owner, now, |message| {
             send_message(&provisioning.http, token.as_str(), message)
         })
         .await;

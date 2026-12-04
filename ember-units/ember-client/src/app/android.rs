@@ -12,7 +12,10 @@
 
 use std::path::PathBuf;
 
+use ember_network::transport::PowerState;
+
 use crate::app::config::AppConfig;
+use crate::core::client::{Client, Power};
 
 /// The string extras a debuggable build accepts from the launching intent, each under the
 /// name of the environment variable it becomes. The Activity carries the same list.
@@ -24,6 +27,25 @@ pub const INTENT_SETTINGS: [&str; 4] =
 /// and the server URL is the intent's or the default. Pure, for tests.
 pub fn config_for(files_dir: &str, server_url: Option<String>) -> AppConfig {
     AppConfig::from_values(server_url, Some(PathBuf::from(files_dir)), None)
+}
+
+/// The transport's power state for an Activity in the background or not, with the battery saver
+/// on or off. The battery saver wins: a device that saves power gets no keepalives even in the
+/// foreground. Pure, for tests; the client keeps the same rule.
+pub fn power_state_for(background: bool, power_save: bool) -> PowerState {
+    Power { background, device_saves_power: power_save }.state()
+}
+
+/// The Activity stopped (`background`) or started again: push pauses in the background and
+/// resumes, catching up on what was missed, in the foreground. The battery saver is reported
+/// first, so the power state the transport gets is already the right one.
+pub fn apply_lifecycle(client: &Client, background: bool, power_save: bool) {
+    client.set_device_saves_power(power_save);
+    if background {
+        client.pause_push();
+    } else {
+        client.resume_push();
+    }
 }
 
 /// The entry [`compose_rust_android_main`] calls. It is built on every OS so the desktop build
@@ -51,6 +73,20 @@ pub mod entry {
     ) {
         if let Some(s) = crate::app::services::try_services() {
             s.client.set_device_saves_power(on != 0);
+        }
+    }
+
+    /// `MainActivity.emberLifecycle(background, powerSave)`: the Activity stopped or started,
+    /// with the battery saver as it is then. JNI `jboolean` is one byte.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_dioxus_main_MainActivity_emberLifecycle(
+        _env: *mut std::ffi::c_void,
+        _this: *mut std::ffi::c_void,
+        background: u8,
+        power_save: u8,
+    ) {
+        if let Some(s) = crate::app::services::try_services() {
+            super::apply_lifecycle(&s.client, background != 0, power_save != 0);
         }
     }
 }
@@ -99,6 +135,30 @@ mod tests {
         assert!(activity.contains("PowerManager.ACTION_POWER_SAVE_MODE_CHANGED"));
         assert!(activity.contains("emberPowerSave(power.isPowerSaveMode)"));
         assert!(activity.contains("unregisterReceiver(powerSaveReceiver)"));
+    }
+
+    #[test]
+    fn fr_n5_power_state_for_maps_background_and_power_save() {
+        assert_eq!(power_state_for(false, false), PowerState::Foreground);
+        assert_eq!(power_state_for(true, false), PowerState::Background);
+        assert_eq!(power_state_for(false, true), PowerState::PowerSave);
+        assert_eq!(power_state_for(true, true), PowerState::PowerSave);
+    }
+
+    /// The Activity reports going to the background on stop and coming back on start, with the
+    /// battery saver read at that moment.
+    #[test]
+    fn fr_l36_the_activity_wires_lifecycle_and_power_save_to_native() {
+        let activity = include_str!("../../android/MainActivity.kt");
+        let declared = "private external fun emberLifecycle(background: Boolean, powerSave: Boolean)";
+        assert!(activity.contains(declared));
+        assert!(activity.contains("emberLifecycle(background, power.isPowerSaveMode)"));
+        let start = activity.find("override fun onStart()").expect("onStart");
+        let stop = activity.find("override fun onStop()").expect("onStop");
+        let on_start = &activity[start..stop];
+        let on_stop = &activity[stop..];
+        assert!(on_start.contains("reportLifecycle(false)"), "onStart reports the foreground");
+        assert!(on_stop.contains("reportLifecycle(true)"), "onStop reports the background");
     }
 
     #[test]

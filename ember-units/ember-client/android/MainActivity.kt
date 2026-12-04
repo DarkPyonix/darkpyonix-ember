@@ -56,6 +56,16 @@ class MainActivity : ComponentActivity() {
         emberPowerSave(power.isPowerSaveMode)
     }
 
+    // The app went to the background (onStop) or came back (onStart), with the battery saver
+    // as it is then (ember-units/ember-client/src/app/android.rs): push pauses while the app
+    // is in the background and resumes, catching up, when it returns.
+    private external fun emberLifecycle(background: Boolean, powerSave: Boolean)
+
+    private fun reportLifecycle(background: Boolean) {
+        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+        emberLifecycle(background, power.isPowerSaveMode)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSystemChrome(this)
         installZoomLevelStore(this)
@@ -99,9 +109,11 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         ComposeRustRuntime.start()
+        reportLifecycle(false)
     }
 
     override fun onStop() {
+        reportLifecycle(true)
         ComposeRustRuntime.stop()
         super.onStop()
     }

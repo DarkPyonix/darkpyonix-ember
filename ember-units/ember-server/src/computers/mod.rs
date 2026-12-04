@@ -2455,8 +2455,14 @@ mod tests {
             c.registry().set_session_computer(s, &pi.id, Some(&sample_env()), None).unwrap();
         }
         let placed = f.base.join("mounts").join("proj");
-        let claude = c.prepare_start(&record("claude", AgentKind::ClaudeCode, &proj)).await.unwrap();
+        let claude_rec = record("claude", AgentKind::ClaudeCode, &proj);
+        let claude = c.prepare_start(&claude_rec).await.unwrap();
         assert_eq!(claude, Some(placed.clone()));
+        // The shim learns the placed root and the node's root, to send the node's path (FR-X8).
+        let mut req = StartRequest { cwd: placed.clone(), ..Default::default() };
+        c.configure_start(&claude_rec, &mut req).unwrap();
+        let roots = req.env.iter().find(|(k, _)| k == shim::ENV_MOUNT_ROOTS).map(|(_, v)| v.clone());
+        assert_eq!(roots, Some(format!("{}\t{}", placed.display(), proj.display())));
         // A second session on the same project shares the mount and gets the same directory.
         let acp_kind = AgentKind::Acp(crate::agents::AcpName::register("acp-x8-placed").unwrap());
         let acp = c.prepare_start(&record("acp", acp_kind, &proj)).await.unwrap();

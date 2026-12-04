@@ -1024,6 +1024,44 @@ pub(crate) mod tests {
         assert!(matches!(e, MountError::NotAbsolute(_)), "{e}");
     }
 
+    #[cfg(feature = "mount-projfs")]
+    #[test]
+    fn fr_x8_the_placed_directory_is_stable_per_computer_and_path() {
+        let base = Path::new("/m");
+        let a = stable_dir(base, "pi", Path::new("/Users/a/proj"));
+        assert_eq!(a, stable_dir(base, "pi", Path::new("/Users/a/proj")), "the same project, the same directory");
+        assert_eq!(a.parent().and_then(Path::parent), Some(base));
+        assert_eq!(a.file_name().and_then(|n| n.to_str()), Some("proj"), "the project's own name last");
+        assert_ne!(a, stable_dir(base, "mac", Path::new("/Users/a/proj")), "another computer");
+        assert_ne!(a, stable_dir(base, "pi", Path::new("/Users/b/proj")), "another path");
+        // A Windows node's path is the same place whatever its case or separators.
+        let w = |p: &str| stable_dir(base, "win", Path::new(p)).parent().map(Path::to_path_buf);
+        assert_eq!(w(r"C:\Work\Proj"), w("c:/work/proj"));
+        assert_ne!(w(r"C:\Work\Proj"), w(r"D:\Work\Proj"));
+        // A name Windows cannot hold falls back to `project`.
+        let odd = stable_dir(base, "pi", Path::new("/x/bad."));
+        assert_eq!(odd.file_name().and_then(|n| n.to_str()), Some("project"));
+    }
+
+    #[tokio::test]
+    async fn fr_x8_a_session_knows_where_its_mount_was_placed() {
+        let f = fx_with(false, true);
+        let proj = f.base.join("proj");
+        let pi = computer("pi");
+        let at = f.mounts.acquire("s1", &pi, &proj).await.unwrap();
+        assert_eq!(f.mounts.placed_roots("s1"), vec![(at.clone(), proj.clone())]);
+        // A second session on a shared mount has it too, with the mount's root, not its cwd.
+        f.mounts.acquire("s2", &pi, &proj.join("sub")).await.unwrap();
+        assert_eq!(f.mounts.placed_roots("s2"), vec![(at, proj)]);
+        assert!(f.mounts.placed_roots("other").is_empty());
+        f.mounts.release("s1").await;
+        assert!(f.mounts.placed_roots("s1").is_empty());
+        // A mount at the node's path is not placed.
+        let g = fx(false);
+        g.mounts.acquire("s", &pi, &g.base.join("proj")).await.unwrap();
+        assert!(g.mounts.placed_roots("s").is_empty());
+    }
+
     #[tokio::test]
     async fn conflicts_and_nesting_are_refused() {
         let f = fx(false);

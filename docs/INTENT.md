@@ -1288,3 +1288,11 @@ Options weighed on 2026-12-04:
 - (c) A Windows main server refuses a Claude Code session on a Mac or Linux node with a clear error. This is one check, and ProjFS stays useful for the `FR-X8` CLIs.
 
 Recommendation: (c) now, with (b) recorded as the later path. The owner's choice replaces this entry's tag.
+
+### D64: A fresh node's manager installs the pinned OSE release on first start *[leader, 2026-12-05]*
+
+Decision [leader, 2026-12-05, #83]: "yes, a fresh node's manager installs the pinned OSE release on first start (OSE is our own open-source build; D27's no-download rule is about Microsoft's VSC only), with a visible progress/failure state, and the explicit install command stays for retries."
+
+Relation to darkpyonix-core D27: D27 forbids the manager from downloading Microsoft's VS Code server (`vsc`) on its own, because that server comes with Microsoft's licence terms the user must accept. OSE (`ose`) is the DarkPyonix build of Code-OSS, released by this project with `SHA256SUMS`, so installing it unasked is not covered by that rule. The `vsc` runtime keeps D27 unchanged: it is installed only with the licence accepted (`FR-W7a`).
+
+Consequences: when the node starts and its manager answers that OSE is not installed, the node runs `darkpyonix editor install --runtime ose --release <OSE_RELEASE>` once, whether or not the server ever sent editor settings. The install state (installing, installed, failed with the reason) is shown where the Ember target's status is shown. A failed install is not retried by itself; the refusal keeps naming the explicit command, which is the retry (`FR-W4` acceptance step 6).

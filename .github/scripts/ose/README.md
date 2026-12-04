@@ -44,13 +44,12 @@ that run's archives, checks them against their checksums and publishes a GitHub 
 archives and `SHA256SUMS`, so the release holds exactly the files the build produced. A release
 does not expire, unlike the 14-day workflow artifacts.
 
-An Ember install gets its OSE from that release (FR-W4 acceptance step 6, #83). The `ember-server`
-and `ember-node` archives of an Ember release carry `install-ose.sh` and an `OSE_VERSION` file with
-the matching tag (`ose-v<the tag in VERSION>`); running `./install-ose.sh` beside them downloads
-the archive for the machine with curl, checks it against the release's `SHA256SUMS`, unpacks it into
-`~/.local/share` and prints the launcher path. The OSE manager finds it there without
-`EMBER_OSE_SERVER`. When no OSE is found, the IDE target's reason and the extension routes say so and
-name this step. In a checkout, `ember-units/ember-server/scripts/install-ose.sh` reads `.github/scripts/ose/VERSION`.
+An Ember install gets its OSE from that release through the DarkPyonix manager (FR-W4 acceptance
+step 6, #83): the node pins the release in `OSE_RELEASE` (`ember-units/ember-node/src/editor_manager.rs`,
+`ose-v<the tag in VERSION>`; change both together) and has the manager run `darkpyonix editor install
+--runtime ose --release <OSE_RELEASE>`, which checks the archive against the release's `SHA256SUMS`.
+When the manager has no OSE, the IDE target's reason and the extension routes say `OSE is not
+installed on this computer` and name that command.
 
 Old "OSE build" runs with no jobs (2026-11-06 to 11-14, all `pull_request` on `release`): the
 release-sync pull requests (#964 and earlier) were opened by `github-actions[bot]`, and the

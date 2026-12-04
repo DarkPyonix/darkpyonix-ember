@@ -296,7 +296,7 @@ jobs:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
       # The core commit whose terminal keepers the tests run (FR-P9). Bump it on purpose.
-      CORE_REF: 891037c897295a81a8a25eb9e259510d531a08ca
+      CORE_REF: d683058958438afb27bbe77e71e80f5bf955f90a
     steps:
       - uses: actions/checkout@v5
       # Terminals are keepers of the core darkpyonix package (SPEC FR-P9): the node, server and
@@ -397,7 +397,7 @@ jobs:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
       # The core commit whose terminal keepers the tests run (FR-P9). Bump it on purpose.
-      CORE_REF: 891037c897295a81a8a25eb9e259510d531a08ca
+      CORE_REF: d683058958438afb27bbe77e71e80f5bf955f90a
     steps:
       - uses: actions/checkout@v5
       - id: present

@@ -21,7 +21,7 @@ jobs:
         working-directory: extensions/vscode-darkpyonix
     env:
       # The core commit whose terminal keepers the terminal tests run (FR-P9). Bump it on purpose.
-      KEEPER_CORE_REF: 891037c897295a81a8a25eb9e259510d531a08ca
+      KEEPER_CORE_REF: d683058958438afb27bbe77e71e80f5bf955f90a
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4

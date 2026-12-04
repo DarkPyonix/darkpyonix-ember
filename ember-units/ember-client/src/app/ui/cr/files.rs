@@ -4,8 +4,7 @@
 //! The decisions (devices, the transfer state machine, sizes and speeds, offers, the send
 //! blockers, the KPIs) are `ui::files`' plain functions and the [`TransferService`] trait, used
 //! as they are. The transfer feature has no server or node API yet (FR-F is Draft), so the
-//! screen shows the user's real computers as devices and "준비 중입니다" for the rest;
-//! `EMBER_CR_FILES_SAMPLE=1` fills it with sample data so every section can be reviewed.
+//! screen shows the user's real computers as devices and "준비 중입니다" for the rest.
 //!
 //! A whole tile is the click target (container `on_click`, compose-rust#372). Files come from the
 //! platform's file dialog ([`pick_send_files`], compose-rust#483) or are dropped on a device tile
@@ -26,7 +25,7 @@ pub use crate::app::ui::files::{
     offer_card_shown, user_actions, visible_offers, Answer, Device, DeviceKind, Direction, FilesKpi, FilesModel,
     HistoryEntry, HistoryResult, Offer, PathKind, Presence, ReceivedFile, SendDraft, SendTarget,
     Transfer, TransferAction, TransferService, action_button_name, TransferState, FILE_DIALOG_TITLE, file_picker_available, note_file_picker_unavailable, FILE_PICK_REASON, PickOutcome, pick_outcome,
-    FILE_PICK_UNAVAILABLE, LOCK_LINE, UNAVAILABLE, clean_member_name, demo_files, is_sample,
+    FILE_PICK_UNAVAILABLE, LOCK_LINE, UNAVAILABLE, clean_member_name,
 };
 use crate::app::ui::files::{choose_target, chip_avail, chip_label, chip_rows, chip_text_max_for, chip_width_est, files_line, fit_chip_text, send_state_at, server_status, share_tap_at, tile_tap_notice};
 use super::compat::Banner;
@@ -295,8 +294,8 @@ fn path_tone(p: PathKind) -> PillTone {
     }
 }
 
-/// Sample data for `EMBER_CR_FILES_SAMPLE=1`, so the sections the service does not fill yet can
-/// be reviewed against the mockup. Never shown otherwise.
+/// Test and preview fixture: a model with every section filled. The app never shows it.
+#[cfg(any(test, compose_rust_preview))]
 pub fn sample_model() -> (FilesModel, Vec<Offer>) {
     let dev = |id: &str, name: &str, kind, presence, path, ms| Device { id: id.into(), name: name.into(), kind, presence, path, latency_ms: ms };
     let devices = vec![
@@ -326,7 +325,9 @@ pub fn sample_model() -> (FilesModel, Vec<Offer>) {
     (FilesModel { devices, transfers, received, history, ready: true, lost: false }, offers)
 }
 
-/// The sample's system lines, last-seen times and received times.
+/// Test and preview fixture: the system lines, last-seen times and received times of
+/// [`sample_model`]'s devices.
+#[cfg(any(test, compose_rust_preview))]
 pub fn sample_extras() -> Extras {
     let info = |os: &str, seen: &str| DeviceInfo { os: os.into(), seen: seen.into() };
     let mut devices = std::collections::HashMap::new();
@@ -367,14 +368,13 @@ impl State {
     }
 }
 
-/// The screen with the service's data, or the sample with `EMBER_CR_FILES_SAMPLE=1`.
+/// The screen with the service's data.
 pub fn FilesScreen() {
     let ui = shared_ui().clone();
     // The service has no change signal yet: redraw with the launcher state.
     let _ = ui.live.launcher.get();
     let svc = transfer_service();
-    let demo = is_sample();
-    let extras = if demo { sample_extras() } else { Extras::default() };
+    let extras = Extras::default();
     let (computers, members): (Vec<Computer>, Vec<CrewMember>) =
         services().client.read(|s| (s.computers().to_vec(), crew(s, 4)));
     let model = build_model(&computers, svc);
@@ -694,8 +694,7 @@ fn Stage(model: &FilesModel, members: &[CrewMember], extras: &Extras, st: &State
             let cols = device_cols(w);
             // The card's inner width, for the spanning tiles to line up with the columns.
             let avail = super::home::content_width(w, page_pad(w)) - 2.0 * PAD_CARD_H;
-            let demo = is_sample();
-            let sender = if demo { "mac-mini".to_string() } else { crate::app::terminal_stream::device_name() };
+            let sender = crate::app::terminal_stream::device_name();
             { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                 NavIcon(ICON_DESKTOP, p.text_2.to_argb(), 28.0);
                 { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
@@ -704,9 +703,6 @@ fn Stage(model: &FilesModel, members: &[CrewMember], extras: &Extras, st: &State
                 }) };
                 if model.lost {
                     Pill("오프라인", PillTone::Red, true);
-                } else if demo {
-                    super::home::Dot(p.green.strong);
-                    Label("근처 장비를 찾는 중입니다", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
                 }
             }) };
             if model.devices.is_empty() {
@@ -726,7 +722,6 @@ fn Stage(model: &FilesModel, members: &[CrewMember], extras: &Extras, st: &State
                         let d_name = d.name.clone();
                         let presence = d.presence;
                         let lost = model.lost;
-                        let demo = is_sample();
                         let tile_device = d.clone();
                         Box::new(move || {
                             DeviceTile(&tile_device, extras.devices.get(&tile_device.id), move |dropped: Vec<String>| {
@@ -735,14 +730,9 @@ fn Stage(model: &FilesModel, members: &[CrewMember], extras: &Extras, st: &State
                                 } else if let Some(draft) = drop_draft(&d_id, &dropped) {
                                     s.set(Some(draft));
                                 } else {
-                                    let initial_files = if demo {
-                                        vec![demo_files()[0].to_string()]
-                                    } else {
-                                        Vec::new()
-                                    };
                                     s.set(Some(SendDraft {
                                         target: Some(SendTarget::Device(d_id.clone())),
-                                        files: initial_files,
+                                        files: Vec::new(),
                                     }));
                                 }
                             })
@@ -781,20 +771,12 @@ fn Stage(model: &FilesModel, members: &[CrewMember], extras: &Extras, st: &State
                 Label("보낼 파일", Fs::Md, Weight::Semibold, None, Some(1));
                 Label(if w > 560.0 { "장비를 누르면 받는 곳을 고르고 파일을 보냅니다." } else { "장비를 누르면 보낼 파일을 고릅니다." }, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
             }) };
-            let demo = is_sample();
-            let can_pick = file_picker_available() || demo;
+            let can_pick = file_picker_available();
             let (s, version) = (st.sheet, st.version);
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], {
                 AppButton("파일 고르기", Some(IconRole::Add), ButtonKind::Default, true, can_pick, false, move || {
-                    if demo {
-                        s.set(Some(SendDraft {
-                            target: None,
-                            files: vec![demo_files()[0].to_string()],
-                        }));
-                    } else {
-                        let (s, version) = (s, version);
-                        pick_send_files(move |draft| s.set(Some(draft)), move || version.set(version.get_untracked() + 1));
-                    }
+                    let (s, version) = (s, version);
+                    pick_send_files(move |draft| s.set(Some(draft)), move || version.set(version.get_untracked() + 1));
                 });
                 if !can_pick {
                     Label(FILE_PICK_REASON, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(2));
@@ -1631,9 +1613,8 @@ pub(super) fn SendSheet(st: &State, devices: &[Device], members: &[CrewMember], 
     let draft = st.sheet.get();
     let open = draft.is_some();
     let d = draft.unwrap_or_default();
-    let demo = is_sample();
     let picker = file_picker_available();
-    let (blocker, can_send) = send_state_at(&d, devices, picker || demo, ready, lost);
+    let (blocker, can_send) = send_state_at(&d, devices, picker, ready, lost);
     let target_device = match &d.target {
         Some(SendTarget::Device(id)) => Some(id.clone()),
         _ => None,
@@ -1707,8 +1688,8 @@ pub(super) fn SendSheet(st: &State, devices: &[Device], members: &[CrewMember], 
                 }) };
             }
             Label("파일", Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
-            Label(&files_line(d.files.len(), picker || demo), Fs::Sm, Weight::Regular, None, Some(2));
-            if picker && !demo {
+            Label(&files_line(d.files.len(), picker), Fs::Sm, Weight::Regular, None, Some(2));
+            if picker {
                 let (sheet, version) = (st.sheet, st.version);
                 AppButton("파일 고르기", Some(IconRole::Add), ButtonKind::Default, true, !lost, false, move || {
                     let (sheet, version) = (sheet, version);
@@ -1722,26 +1703,6 @@ pub(super) fn SendSheet(st: &State, devices: &[Device], members: &[CrewMember], 
                         move || version.set(version.get_untracked() + 1),
                     );
                 });
-            }
-            if demo {
-                { use ::compose_rust::ui::ScrollRow; ScrollRow!(modifier = Modifier::new().fill_max_width().height(H_CTL), {
-                    for fname in demo_files() {
-                        let fname_str = fname.to_string();
-                        let is_file_sel = d.files.iter().any(|f| f == fname);
-                        let s = st.sheet;
-                        let base = d.clone();
-                        FilterChip(fname, is_file_sel, move || {
-                            let mut next = base.clone();
-                            if is_file_sel {
-                                next.files.retain(|f| f != &fname_str);
-                            } else {
-                                next.files.push(fname_str.clone());
-                            }
-                            s.set(Some(next));
-                        });
-                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
-                    }
-                }) };
             }
             if let Some(text) = blocker {
                 Label(text, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(2));
@@ -2508,7 +2469,7 @@ mod tests {
     fn fr_l27_2_the_devices_card_names_the_sending_device() {
         let _guard = crate::app::services::test_guard();
         let (model, _) = sample_model();
-        let sender = if is_sample() { "mac-mini".to_string() } else { crate::app::terminal_stream::device_name() };
+        let sender = crate::app::terminal_stream::device_name();
         let all = screen_texts(model);
         assert!(all.iter().any(|t| t == "보내는 장비"), "sending-device label: {all:?}");
         assert!(all.contains(&sender), "missing sending device {sender}: {all:?}");
@@ -2545,7 +2506,7 @@ mod tests {
 
     #[test]
     fn fr_l27_5_the_tray_button_opens_the_platform_file_dialog() {
-        // compose-rust#483 (#673): outside the demo 파일 고르기 asks for the platform's dialog and
+        // compose-rust#483 (#673): 파일 고르기 asks for the platform's dialog and
         // its one answer goes through `pick_outcome` (tested in `ui/files.rs`).
         let production = include_str!("files.rs").split("#[cfg(test)]").next().unwrap();
         let (stage, rest) = production.split_once("\nfn pick_send_files(").unwrap();
@@ -2565,7 +2526,7 @@ mod tests {
         }
         // The platform answers whether it has a dialog (macOS and Windows do); the button turns
         // off only after an "unavailable" answer, never by a `cfg` on the platform.
-        assert!(stage.contains("let can_pick = file_picker_available() || demo;"), "the button is off where there is no dialog");
+        assert!(stage.contains("let can_pick = file_picker_available();"), "the button is off where there is no dialog");
     }
 
     #[test]
@@ -2631,61 +2592,6 @@ mod tests {
         let err_sleep = choose_target(&draft, &model.devices, SendTarget::Device("d5".into()));
         assert!(err_sleep.is_err());
         assert_eq!(err_sleep.unwrap_err(), "Pixel 10은(는) 지금 연결되어 있지 않습니다");
-    }
-
-    #[test]
-    fn fr_l27_5_demo_mode_allows_picking_demo_files_and_sending_updates_transfers_and_kpis() {
-        let _guard = crate::app::services::test_guard();
-        let svc = crate::app::ui::files::DemoTransferService::new();
-        let initial_transfers = svc.transfers().len();
-        let (model_before, _) = sample_model();
-        let kpis_before = kpi_cells(&model_before);
-
-        // Stage demo files and send to online device "d1".
-        let demo_fls = demo_files();
-        assert!(!demo_fls.is_empty());
-        let send_res = svc.send("d1", vec![demo_fls[0].to_string()]);
-        assert!(send_res.is_ok());
-
-        // Transfers increased by 1 (inserted at index 0).
-        let transfers_after = svc.transfers();
-        assert_eq!(transfers_after.len(), initial_transfers + 1);
-        let first = transfers_after.first().unwrap();
-        assert_eq!(first.name, demo_fls[0]);
-        assert_eq!(first.device, "macbook-pro");
-        assert_eq!(first.direction, Direction::Send);
-
-        // Model built with updated service reflects the new transfer and KPI count.
-        let model_after = FilesModel {
-            transfers: transfers_after,
-            ..model_before
-        };
-        let kpis_after = kpi_cells(&model_after);
-        let before_active: usize = kpis_before[1].value.parse().unwrap();
-        let after_active: usize = kpis_after[1].value.parse().unwrap();
-        assert_eq!(after_active, before_active + 1);
-    }
-
-    #[test]
-    fn fr_l27_4_demo_mode_offers_accept_and_decline_interactively() {
-        let _guard = crate::app::services::test_guard();
-        let svc = crate::app::ui::files::DemoTransferService::new();
-        let pending = svc.pending_offers();
-        assert!(!pending.is_empty());
-        let target_id = pending[0].id.clone();
-        let expected_files = pending[0].files.len().max(1);
-        let mut answered = Vec::new();
-
-        // Accept offer adds active receiving transfers and removes the offer.
-        let trs_before = svc.transfers().len();
-        let ok = answer_offer(&svc, &pending, &mut answered, &target_id, Answer::Accept);
-        assert!(ok);
-        assert_eq!(svc.transfers().len(), trs_before + expected_files);
-        assert!(answered.contains(&target_id));
-
-        // Visible offers now excludes answered
-        let visible = visible_offers(&pending, &answered);
-        assert!(!visible.iter().any(|o| o.id == target_id));
     }
 
     #[test]
@@ -2768,5 +2674,17 @@ mod tests {
         let src = include_str!("files.rs");
         assert!(src.contains("HeaderGap(\"파일\""), "header exists");
         assert!(src.contains("if compact || w > 900.0"), "768 uses the tablet header");
+    }
+
+    #[test]
+    fn fr_l27_files_screen_shows_no_sample_data_in_the_app() {
+        // The screen draws the server's devices, transfers and offers only: no environment switch
+        // swaps in a demo transfer service or made-up files.
+        for (file, src) in [("cr/files.rs", include_str!("files.rs")), ("files.rs", include_str!("../files.rs"))] {
+            let production = &src[..src.find("#[cfg(test)]").unwrap()];
+            for gone in ["EMBER_CR_FILES_SAMPLE", "is_sample(", "DemoTransferService", "demo_files"] {
+                assert!(!production.contains(gone), "{file} still has {gone}");
+            }
+        }
     }
 }

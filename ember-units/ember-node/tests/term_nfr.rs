@@ -113,6 +113,7 @@ async fn fifty_idle_sessions_cost_under_2_mb_each() {
     let delta = after.saturating_sub(before);
     let per = delta / SESSIONS as u64;
     println!("NFR-P1 memory: {SESSIONS} idle sessions, RSS delta {delta} B, {per} B per session (limit {BYTES_PER_SESSION_LIMIT} B)");
+    println!("NFRMETRIC nfr=NFR-P1 metric=idle_session_rss value={per} unit=B_per_session sessions={SESSIONS} os={} arch={}", std::env::consts::OS, std::env::consts::ARCH);
     assert!(per <= BYTES_PER_SESSION_LIMIT, "{per} B per idle session exceeds 2 MB");
 }
 
@@ -151,5 +152,6 @@ async fn attach_to_snapshot_is_under_500_ms_on_loopback() {
         b.tx.detach().await.unwrap();
     }
     println!("NFR-P1 attach (loopback only, not a LAN figure): worst of 10 = {worst:?} (limit {ATTACH_LIMIT:?})");
+    println!("NFRMETRIC nfr=NFR-P1 metric=attach_to_snapshot_worst_of_10 value={} unit=us path=loopback os={} arch={}", worst.as_micros(), std::env::consts::OS, std::env::consts::ARCH);
     assert!(worst <= ATTACH_LIMIT, "attach to snapshot took {worst:?} on loopback");
 }

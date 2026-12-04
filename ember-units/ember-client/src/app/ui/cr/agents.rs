@@ -534,7 +534,7 @@ fn SectionNav(current: Section, shape: NavShape, on_pick: impl FnMut(Section) + 
     }
 }
 
-/// A 36x20 toggle switch matching the mockup (ink track when on, `surface-2` when off, `line`
+/// A 36x20 toggle switch matching the mockup (ink track when on, `--track` when off, `line`
 /// when disabled, a `surface` thumb). The toolkit `Switch` takes the size, the colours and the
 /// accessible name since compose-rust v0.0.7 (#426, #372); the switch announces its own on or
 /// off state, so its name is `label` alone. The thumb carries the mockup's `0 1px 2px` shadow
@@ -554,7 +554,7 @@ fn switch_track(checked: bool, enabled: bool, p: &Palette) -> Color {
     } else if checked {
         p.ink
     } else {
-        p.surface_2
+        p.track
     }
 }
 
@@ -4239,7 +4239,10 @@ mod tests {
         // compose-rust#426 (v0.0.7): the toolkit Switch takes the mockup's track colours.
         let p = LIGHT;
         assert_eq!(switch_track(true, true, &p), p.ink);
-        assert_eq!(switch_track(false, true, &p), p.surface_2);
+        // `.switch{background:var(--track)}`: #ecebe6 light, #2f2e2b dark.
+        assert_eq!(switch_track(false, true, &p), p.track);
+        assert_eq!(switch_track(false, true, &DARK), DARK.track);
+        assert_ne!(switch_track(false, true, &p), p.surface_2);
         assert_eq!(switch_track(true, false, &p), p.line);
         let src = include_str!("agents.rs").split("mod tests").next().unwrap();
         let switch = src.split("fn MockSwitch(").nth(1).unwrap().split("fn switch_track(").next().unwrap();

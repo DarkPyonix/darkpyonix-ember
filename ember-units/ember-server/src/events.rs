@@ -86,6 +86,10 @@ pub enum AgentEvent {
         description: Option<String>,
         status: String,
     },
+    /// The agent showed a web screen with `web_screen_show` (FR-S20): `screen` is its id in
+    /// `GET /api/web`. The conversation shows it as a web card with PWA 창으로 열기 (FR-L41).
+    /// Leaves the session status alone.
+    WebScreen { screen: String, title: String },
 }
 
 /// One question of a [`AgentEvent::QuestionAsked`].

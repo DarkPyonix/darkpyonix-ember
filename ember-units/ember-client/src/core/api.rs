@@ -31,6 +31,8 @@ use crate::core::wire::{NewSchedule, Schedule, SchedulePatch, ScheduleRun};
 
 mod admin;
 pub use admin::*;
+mod web;
+pub use web::*;
 
 /// Transport service name of the server API (matches `ember_server::transport::SERVER_SERVICE`).
 pub const SERVER_SERVICE: &str = "ember-server";
@@ -638,6 +640,10 @@ pub struct ToolEntry {
     /// The version the server recorded for a CLI or skill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// A CLI that serves a web page (FR-S20 (2)): its loopback port and path, and the screen to
+    /// open while the port listens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<CliWeb>,
     /// A CLI's recommended skills as its registration reported them (FR-S18a): empty for a CLI
     /// registered without any and for every other row. A recommendation may name a skill that is
     /// not registered on this server.

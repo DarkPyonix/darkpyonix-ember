@@ -181,6 +181,9 @@ pub enum AgentEvent {
     /// The agent withdrew an approval or a question that was still waiting (server
     /// `PromptWithdrawn`). Nothing can be answered for `prompt_id` any more.
     PromptWithdrawn { prompt_id: String },
+    /// The agent showed a web screen from the conversation (FR-S20 (1), FR-L41): `screen` is the
+    /// id of the server's web screen record (`GET /api/web/{screen}`), `title` its title.
+    WebScreen { screen: String, title: String },
     /// An event kind this client does not know yet. Ignored by the reducer.
     #[serde(other)]
     Unknown,

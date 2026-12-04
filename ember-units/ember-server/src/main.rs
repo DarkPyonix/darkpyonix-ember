@@ -309,6 +309,7 @@ async fn serve_main() -> anyhow::Result<()> {
     let store_for_channels = store.clone();
     let store_for_guest = store.clone();
     let store_for_editor = store.clone();
+    let store_for_summaries = store.clone();
     // One `Enrol` for the whole process: the owner's routes (mint, confirm, deny) and the enrol door
     // (redeem, poll, from step C3a) share its failure windows and its pending-token map, which live per instance.
     let enrol = computers::enrol::Enrol::with_server_key(store.clone(), server_key, transport_on);
@@ -663,6 +664,14 @@ async fn serve_main() -> anyhow::Result<()> {
     // The MCP gateway's call route (FR-S14): agents run here, so it is served locally only.
     let mcp_calls = ember_server::mcp::calls::router(a2a.clone(), sessions.clone(), mcp.clone());
     let skill_calls = ember_server::skills::calls_router(a2a.clone(), sessions.clone(), mcp.clone());
+    // Provider connections (FR-S14): the Tools routes read them, and the Gmail weekly summary
+    // (FR-S14g) sends from them in the background.
+    let integrations =
+        Arc::new(ember_server::api::integration_cards::Provisioning::from_data_dir(&data_dir)?);
+    let _weekly_summaries = ember_server::api::integration_cards::spawn_weekly_summaries(
+        integrations.clone(),
+        store_for_summaries,
+    );
     let app = ember_server::api::router(sessions.clone())
         .merge(computers::api::router(computers.clone(), sessions.clone()))
         .merge(computers::terms::router(computers.clone()))
@@ -678,10 +687,10 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(ember_server::editor_settings::router(editor_settings))
         .merge(ember_server::schedules::api::agent_router(scheduler.clone(), a2a.clone()))
         .merge(ember_server::schedules::api::router(scheduler))
-        .merge(ember_server::api::tools::router_with_integrations(
+        .merge(ember_server::api::tools::router_with_shared_integrations(
             store_for_tools,
             mcp.clone(),
-            ember_server::api::integration_cards::Provisioning::from_data_dir(&data_dir)?,
+            integrations.clone(),
         ))
         .merge(ember_server::mcp::api::router(mcp))
         .merge(ember_server::channels::api::router_with_a2a_door(store_for_channels, sessions.clone(), &data_dir, a2a.clone(), guest_door.clone()))

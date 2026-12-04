@@ -14,8 +14,11 @@
 //!
 //! Invariants judged today: I1 (leader and teammate), I2 (accounts apart), I3 (the teammate
 //! reported the marker only its computer has), I4 (its written file is on that computer's disk),
-//! I5 (task done, mail delivered). I6 (the leader got the report without polling) needs FR-T8,
-//! which is not built, so it is `skipped` with that reason. I7 and I8 come with V2 and V3.
+//! I5 (task done, mail delivered), I6 (the leader got the FR-T8 report of the teammate's turn
+//! without asking for it) and I7 (the teammate's computer stops mid-run: the teammate continues
+//! on the main server and returns, and the leader gets exactly one notice per move). In T0 the
+//! computer is simulated: the runner drives the same `teammate_moved` call and placement lookup
+//! that the FR-X3 watcher drives in `main.rs`. I8 comes with V3.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -26,6 +29,7 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
+use ember_server::a2a::report::ReportTimes;
 use ember_server::a2a::{A2a, A2aConfig, A2aStore};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind, AgentRun, Detected, StartRequest};
@@ -152,6 +156,7 @@ impl Recording {
 
 struct World {
     sessions: Arc<Sessions>,
+    a2a: Arc<A2a>,
     agents: Recording,
     app: Router,
 }
@@ -163,11 +168,62 @@ fn world() -> World {
     sessions.set_account_router(Arc::new(|_agent, requested: Option<&str>| {
         Ok(requested.map(|id| (id.to_string(), "requested".to_string())))
     }));
-    let a2a = A2a::new(sessions.clone(), A2aStore::open_in_memory().unwrap(), A2aConfig::new("http://127.0.0.1:1"));
+    // Short FR-T8 timings so the report of the teammate's turn arrives within the run.
+    let mut config = A2aConfig::new("http://127.0.0.1:1");
+    config.reports = ReportTimes {
+        settle: Duration::from_millis(150),
+        batch: Duration::from_millis(150),
+        stall: Duration::from_secs(600),
+        stall_check: Duration::from_secs(30),
+    };
+    let a2a = A2a::new(sessions.clone(), A2aStore::open_in_memory().unwrap(), config);
     a2a.install();
     let app = ember_server::api::router(sessions.clone()).merge(ember_server::a2a::api::router(a2a.clone()));
-    World { sessions, agents, app }
+    World { sessions, a2a, agents, app }
 }
+
+/// Everything a session was handed as a user message, plus what still waits for it.
+fn inbox(w: &World, id: &str) -> Vec<String> {
+    let mut all: Vec<String> = w
+        .sessions
+        .store()
+        .events_after(id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.event {
+            AgentEvent::UserMessage { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    all.extend(w.a2a.store().pending_for(id).unwrap().into_iter().map(|m| m.text));
+    all
+}
+
+/// FR-T8 reports in `inbox` of session `id` finishing a turn (the report names the session by
+/// its title and its id, `report::build_report`).
+fn finished_reports(inbox: &[String], id: &str) -> usize {
+    let needle = format!("(session {id}) finished its turn.");
+    inbox.iter().map(|t| t.matches(needle.as_str()).count()).sum()
+}
+
+/// Answer the approval `id` is waiting on, if any (the scripted agent asks once per turn).
+async fn allow_pending(w: &World, id: &str) {
+    if w.sessions.store().session(id).unwrap().unwrap().status != SessionStatus::WaitingForApproval {
+        return;
+    }
+    let last = w.sessions.store().events_after(id, 0).unwrap().into_iter().rev().find_map(|e| match e.event {
+        AgentEvent::ApprovalRequested { approval_id, .. } => Some(approval_id),
+        _ => None,
+    });
+    if let Some(a) = last {
+        let _ = w.sessions.answer(id, &a, ApprovalDecision::AllowOnce).await;
+    }
+}
+
+/// The teammate's computer in T0: designated `computer-b`, currently `computer-b` or `local`.
+const COMPUTER_B: &str = "computer-b";
+/// How the main server is named in notices and reports.
+const MAIN: &str = "this server";
 
 async fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
     for _ in 0..1000 {
@@ -239,6 +295,36 @@ async fn run_scripted_team(root: &Path) -> (Evidence, Vec<String>) {
     assert_eq!(st, StatusCode::CREATED, "{v}");
     wait_for("the teammate to start", || w.agents.token(&mate).is_some()).await;
 
+    // The teammate runs on computer B, designated (FR-T7, D20).
+    let current: Arc<Mutex<&'static str>> = Arc::new(Mutex::new(COMPUTER_B));
+    {
+        let (mate, current) = (mate.clone(), current.clone());
+        w.a2a.set_placement_lookup(Arc::new(move |sid: &str| {
+            if sid == mate { (Some(COMPUTER_B.to_string()), Some(current.lock().unwrap().to_string())) } else { (None, None) }
+        }));
+    }
+    let placed = |team: &Value| -> (Option<String>, Option<String>) {
+        team["members"].as_array().into_iter().flatten().find(|m| m["name"] == "mate").map_or((None, None), |m| {
+            (m["designated_computer"].as_str().map(String::from), m["current_computer"].as_str().map(String::from))
+        })
+    };
+
+    // I7: computer B stops answering mid-run. The FR-X3 watcher moves the teammate to the main
+    // server and tells the team; the teammate keeps working there.
+    *current.lock().unwrap() = "local";
+    w.a2a.teammate_moved(&mate, COMPUTER_B, MAIN, true).await;
+    let fell_back = format!("is now working on \"{MAIN}\" (moved from \"{COMPUTER_B}\")");
+    wait_for("the fall-back notice", || inbox(&w, &lead).iter().any(|t| t.contains(&fell_back))).await;
+    let (_, team) = call(&w, &lead, "GET", "/api/a2a/team", None).await;
+    let while_down = placed(&team);
+    let (st, _) = call(&w, &mate, "GET", "/api/a2a/team/tasks", None).await;
+    let continued = st.is_success() && while_down == (Some(COMPUTER_B.to_string()), Some("local".to_string()));
+    // Computer B answers again: the teammate returns.
+    *current.lock().unwrap() = COMPUTER_B;
+    w.a2a.teammate_moved(&mate, MAIN, COMPUTER_B, false).await;
+    let returned = format!("is now working on \"{COMPUTER_B}\" (moved from \"{MAIN}\")");
+    wait_for("the return notice", || inbox(&w, &lead).iter().any(|t| t.contains(&returned))).await;
+
     // The teammate's work, made with its own token (a real teammate's tools do this on B).
     let reported = std::fs::read_to_string(root.join("b").join("marker.txt")).unwrap();
     std::fs::write(root.join("b").join("result.txt"), &reported).unwrap();
@@ -246,6 +332,17 @@ async fn run_scripted_team(root: &Path) -> (Evidence, Vec<String>) {
     assert!(st.is_success(), "{v}");
     let (st, v) = call(&w, &mate, "PATCH", "/api/a2a/team/tasks/1", Some(json!({ "status": "done" }))).await;
     assert!(st.is_success(), "{v}");
+
+    // I6: the teammate's turn ends and the leader is sent its FR-T8 report. The leader makes no
+    // call from here until the report is in its inbox, so it never asked for it.
+    for _ in 0..1000 {
+        if finished_reports(&inbox(&w, &lead), &mate) > 0 {
+            break;
+        }
+        allow_pending(&w, &mate).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let reports = finished_reports(&inbox(&w, &lead), &mate);
 
     // Judge.
     let (_, team) = call(&w, &lead, "GET", "/api/a2a/team", None).await;
@@ -275,6 +372,11 @@ async fn run_scripted_team(root: &Path) -> (Evidence, Vec<String>) {
     let done = tasks.as_array().into_iter().flatten().any(|t| t["number"] == 1 && t["status"] == "done");
     let written = std::fs::read_to_string(root.join("b").join("result.txt")).ok();
     let on_main = root.join("main").join("marker.txt").exists();
+    let lead_inbox = inbox(&w, &lead);
+    let notices = |needle: &str| lead_inbox.iter().map(|t| t.matches(needle).count()).sum::<usize>();
+    let (down, up) = (notices(&fell_back), notices(&returned));
+    let back = members.iter().find(|m| m.role == "teammate").map(|m| (m.designated_computer.clone(), m.current_computer.clone()));
+    let back_on_b = back == Some((Some(COMPUTER_B.to_string()), Some(COMPUTER_B.to_string())));
 
     let mut invariants = BTreeMap::new();
     invariants.insert("I1", verdict(roles == ["leader", "teammate"], format!("roles {roles:?}")));
@@ -282,7 +384,16 @@ async fn run_scripted_team(root: &Path) -> (Evidence, Vec<String>) {
     invariants.insert("I3", verdict(marker_match && !on_main, "the mailed value equals the marker that only computer B has"));
     invariants.insert("I4", verdict(written.as_deref() == Some(marker.as_str()), "result.txt on computer B holds the marker"));
     invariants.insert("I5", verdict(done && mailed.is_some(), format!("task 1 done: {done}; mail delivered: {}", mailed.is_some())));
-    invariants.insert("I6", Verdict { result: "skipped", detail: "needs the FR-T8 report to the leader, not built yet (#82)".into() });
+    invariants.insert("I6", verdict(reports >= 1, format!("FR-T8 reports of the teammate's finished turn in the leader's inbox, unasked: {reports}")));
+    invariants.insert(
+        "I7",
+        verdict(
+            continued && back_on_b && down == 1 && up == 1,
+            format!(
+                "{COMPUTER_B} stopped: continued on {MAIN}: {continued}; returned to {COMPUTER_B}: {back_on_b}; leader notices: fall-back {down}, return {up}"
+            ),
+        ),
+    );
 
     let tokens = [w.agents.token(&lead), w.agents.token(&mate)].into_iter().flatten().collect();
     let ev = Evidence {
@@ -304,10 +415,9 @@ async fn fr_t7_team_runner_judges_a_scripted_team() {
     let path = write_evidence(&root.join("out"), &ev);
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(ev.passed(), "{text}");
-    for k in ["I1", "I2", "I3", "I4", "I5"] {
+    for k in ["I1", "I2", "I3", "I4", "I5", "I6", "I7"] {
         assert_eq!(ev.invariants[k].result, "pass", "{k}: {text}");
     }
-    assert_eq!(ev.invariants["I6"].result, "skipped");
     // Allow list: no token, no marker value, no prompt text in the evidence.
     assert!(!tokens.is_empty());
     for t in &tokens {
@@ -354,13 +464,11 @@ async fn fr_t7_live_team() {
 
 // ---- gaps (#82, SPEC §T status "Plan: teams across real computers") ---------------------------
 //
-// These pin behaviour the runner does not have yet. They fail today and are ignored with the gap
-// named so CI stays green; closing a gap removes its `ignore`.
+// Each pins one gap the runner has closed; G3 to G5 are tracked in SPEC.
 
 /// G1: FR-T8 is built, so I6 is judged from the report the leader received without polling,
 /// not skipped.
 #[tokio::test]
-#[ignore = "gap G1 (#82): the runner still skips I6 although the FR-T8 report is built"]
 async fn fr_t7_gap_runner_judges_i6_from_the_report() {
     let root = scratch();
     let (ev, _) = run_scripted_team(&root).await;
@@ -374,7 +482,6 @@ async fn fr_t7_gap_runner_judges_i6_from_the_report() {
 /// teammate fell back to the main server and returned, with one leader notice per move, and the
 /// evidence names both computers.
 #[tokio::test]
-#[ignore = "gap G2 (#82): the runner does not stop and restore the teammate's computer (I7)"]
 async fn fr_t7_gap_runner_judges_i7_fall_back_and_return() {
     let root = scratch();
     let (ev, _) = run_scripted_team(&root).await;

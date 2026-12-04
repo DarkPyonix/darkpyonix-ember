@@ -138,7 +138,9 @@ mod tests {
     #[test]
     fn fr_l36_back_from_a_project_full_view_returns_to_the_project_list() {
         let ui = SharedUi::new(Prefs::default());
-        ui.go(Route::Projects);
+        // The menu row, as a user opens 프로젝트: a fresh state already has the project route, so
+        // `go(Route::Projects)` alone would leave the menu on 홈.
+        crate::app::ui::cr::shell::choose(&ui, NavMenu::Projects);
         ui.project_full.set(Some("demo".into()));
         assert!(back(&ui));
         assert_eq!(ui.project_full.get_untracked(), None, "back shows the project list");
@@ -150,7 +152,9 @@ mod tests {
     #[test]
     fn fr_l36_a_project_full_view_left_behind_by_another_menu_does_not_hold_back() {
         let ui = SharedUi::new(Prefs::default());
-        ui.go(Route::Projects);
+        // The menu row, as a user opens 프로젝트: a fresh state already has the project route, so
+        // `go(Route::Projects)` alone would leave the menu on 홈.
+        crate::app::ui::cr::shell::choose(&ui, NavMenu::Projects);
         ui.project_full.set(Some("demo".into()));
         ui.set_menu(NavMenu::Channels);
         assert!(back(&ui));

@@ -865,7 +865,6 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
- "axum",
  "ember-network",
  "ember-platform",
  "futures",

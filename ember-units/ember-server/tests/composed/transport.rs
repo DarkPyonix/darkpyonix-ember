@@ -205,9 +205,6 @@ async fn node_registered_by_peer_is_reached_over_the_transport() {
     drop(a);
     within(work.term_kill(&term.id, Some(9))).await.unwrap();
 
-    // The node's HTTP API, which the server still uses for the route groups not yet on the work wire.
-    let client = s.computers.client(&gpu_id).unwrap();
-
     // Claude Code on a peer node: the shim gets the server bridge's address and a secret, and
     // runs its command through the bridge (FR-X9i criteria 1 and 4).
     let env = ember_network::work::environment::decode(within(work.environment()).await.unwrap()).unwrap();

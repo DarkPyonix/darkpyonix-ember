@@ -8,7 +8,7 @@
 //! deny-write ACE, and rewrites the command to start through the node's supervisor
 //! (`<program> __sandbox-run`, as codex-rs's `--run-as-windows-sandbox` wrapper). The supervisor
 //! ([`supervise_main`]) creates the missing read-only paths' placeholders, starts the command
-//! with a `WRITE_RESTRICTED` token on a private window station inside a kill-on-close job, waits
+//! with a `WRITE_RESTRICTED` token on a private desktop inside a kill-on-close job, waits
 //! for it, removes the placeholders no other run holds, and exits with the command's code.
 //!
 //! Network off, restricted reads and denied reads need codex-rs's elevated backend, which an
@@ -142,6 +142,9 @@ pub fn prepare(sandbox: &Sandbox, argv: Vec<String>, target: &Launch<'_>) -> Res
         let sid = root_sid(&capabilities, root).map_err(|e| refuse(format!("cannot keep the sandbox capability SIDs in {}: {e}", capabilities.display())))?;
         let psid = LocalSid::from_string(&sid).map_err(|e| refuse(e.to_string()))?;
         acl::allow_write(root, psid.as_ptr()).map_err(|e| refuse(format!("cannot grant writes on {}: {e}", root.display())))?;
+        // Commands write to NUL; a node that may not change the device's DACL (not an
+        // administrator, and no earlier run granted it) runs them anyway, and their NUL writes fail.
+        let _ = acl::allow_null_device(psid.as_ptr());
         caps.push((root.clone(), sid, psid));
     }
     // A read-only path, and the node's own sandbox files, stay unwritable for every capability
@@ -278,13 +281,13 @@ pub fn supervise_main(args: &[String]) -> i32 {
         // The second supervisor of an elevated run, already the sandbox account: its standard
         // handles are the first supervisor's pipes.
         None => match parsed.pipes.as_ref().map(elevated::open_pipes) {
-            Some(Ok(())) => start(&parsed.caps, &parsed.argv, true),
+            Some(Ok(())) => start(&parsed.caps, &parsed.argv, parsed.desktop.as_deref()),
             Some(Err(e)) => {
                 eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot open the pipes of the sandbox's standard handles: {e}");
                 125
             }
             None => {
-                eprintln!("{SUPERVISOR_SUBCOMMAND}: --as-account needs --stdin, --stdout and --stderr");
+                eprintln!("{SUPERVISOR_SUBCOMMAND}: --as-account needs --stdin, --stdout, --stderr and --desktop");
                 125
             }
         },
@@ -293,9 +296,10 @@ pub fn supervise_main(args: &[String]) -> i32 {
     code
 }
 
-/// Starts the command with the restricted token and answers its exit code, or 127.
-fn start(caps: &[String], argv: &[String], as_account: bool) -> i32 {
-    match run(caps, argv, as_account) {
+/// Starts the command with the restricted token and answers its exit code, or 127. `desktop`
+/// is the node's desktop for the second supervisor of an elevated run.
+fn start(caps: &[String], argv: &[String], desktop: Option<&str>) -> i32 {
+    match run(caps, argv, desktop) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot start {} in the sandbox: {e}", argv[0]);
@@ -329,7 +333,7 @@ fn supervise(registry: &Path, parsed: &SupervisorArgs) -> i32 {
         }
     };
     let code = match &parsed.elevated {
-        None => start(&parsed.caps, &parsed.argv, false),
+        None => start(&parsed.caps, &parsed.argv, None),
         Some(run) => run_elevated(run, parsed),
     };
     release(registry, &marks, group);
@@ -364,7 +368,16 @@ fn run_elevated(run: &ElevatedArgs, parsed: &SupervisorArgs) -> i32 {
             return 125;
         }
     };
-    let mut tail = Vec::new();
+    // The node makes the run's desktop on its window station and grants it to the account
+    // (codex-rs `shared_private_desktop_for_user`): the account may not create one.
+    let desktop = match node_desktop(&account_sid) {
+        Ok(desktop) => desktop,
+        Err(e) => {
+            eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot make the sandbox desktop for {username}: {e}");
+            return 125;
+        }
+    };
+    let mut tail = vec!["--desktop".to_string(), desktop.name().to_string()];
     for sid in &parsed.caps {
         tail.push("--cap".to_string());
         tail.push(sid.clone());
@@ -386,7 +399,8 @@ fn run_elevated(run: &ElevatedArgs, parsed: &SupervisorArgs) -> i32 {
             return 125;
         }
     };
-    let code = match elevated::run_as(username, &password, &account_sid, &me, &tail, &temp, &job) {
+    let logon = elevated::Logon { username, password: &password, sid: &account_sid, desktop: desktop.name() };
+    let code = match elevated::run_as(&logon, &me, &tail, &temp, &job) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("{SUPERVISOR_SUBCOMMAND}: {}", elevated::start_failure(username, &e, running_as_local_system()));
@@ -394,8 +408,26 @@ fn run_elevated(run: &ElevatedArgs, parsed: &SupervisorArgs) -> i32 {
         }
     };
     drop(job);
+    drop(desktop);
     let _ = std::fs::remove_dir_all(&temp);
     code
+}
+
+/// The desktop of an elevated run: the node's user SID gets full access and the account
+/// participant access; the window station lets `RESTRICTED` in.
+fn node_desktop(account_sid: &str) -> io::Result<station::PrivateDesktop> {
+    allow_station();
+    let base = token::current()?;
+    // SAFETY: a token handle with TOKEN_QUERY.
+    let mut owner = unsafe { sid::user_sid(base.as_raw_handle() as HANDLE)? };
+    let account = LocalSid::from_string(account_sid)?;
+    station::PrivateDesktop::for_account(owner.as_mut_ptr().cast(), account.as_ptr())
+}
+
+/// Lets every sandbox token onto the node's window station. A node that may not change the
+/// station's DACL runs the command anyway; a command that loads `user32` then fails to start.
+fn allow_station() {
+    let _ = station::allow_restricted_on_station();
 }
 
 /// Whether this process runs as `LocalSystem`, which cannot call `CreateProcessWithLogonW`.
@@ -465,6 +497,8 @@ struct SupervisorArgs {
     registry: Option<PathBuf>,
     /// The second supervisor's standard input, output and error pipes.
     pipes: Option<[String; 3]>,
+    /// The second supervisor's desktop, `<station>\<desktop>`, which the node made.
+    desktop: Option<String>,
     caps: Vec<String>,
     placeholders: Vec<Placeholder>,
     elevated: Option<ElevatedArgs>,
@@ -475,7 +509,7 @@ fn parse_supervisor_args(args: &[String]) -> Result<SupervisorArgs, String> {
     let mut it = args.iter();
     let (mut registry, mut caps, mut placeholders, mut as_account) = (None, Vec::new(), Vec::new(), false);
     let (mut account, mut state, mut read, mut write, mut deny, mut deny_globs) = (None, None, Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let (mut stdin, mut stdout, mut stderr) = (None, None, None);
+    let (mut stdin, mut stdout, mut stderr, mut desktop) = (None, None, None, None);
     let value = |it: &mut std::slice::Iter<'_, String>, flag: &str| it.next().cloned().ok_or(format!("{flag} needs a value"));
     loop {
         match it.next().map(String::as_str) {
@@ -488,6 +522,7 @@ fn parse_supervisor_args(args: &[String]) -> Result<SupervisorArgs, String> {
             Some("--stdin") => stdin = Some(value(&mut it, "--stdin")?),
             Some("--stdout") => stdout = Some(value(&mut it, "--stdout")?),
             Some("--stderr") => stderr = Some(value(&mut it, "--stderr")?),
+            Some("--desktop") => desktop = Some(value(&mut it, "--desktop")?),
             Some("--account") => {
                 let arg = value(&mut it, "--account")?;
                 account = Some(Account::from_arg(&arg).ok_or(format!("unknown sandbox account {arg}"))?);
@@ -506,13 +541,13 @@ fn parse_supervisor_args(args: &[String]) -> Result<SupervisorArgs, String> {
     if argv.is_empty() {
         return Err("no command after --".into());
     }
-    if registry.is_none() && !as_account {
-        return Err("--registry is required".into());
-    }
     let elevated = match account {
         Some(account) => Some(ElevatedArgs { account, state: state.ok_or("--account needs --state")?, read, write, deny, deny_globs }),
         None => None,
     };
+    if registry.is_none() && !as_account {
+        return Err("--registry is required".into());
+    }
     let pipes = match (stdin, stdout, stderr) {
         (Some(i), Some(o), Some(e)) => Some([i, o, e]),
         (None, None, None) => None,
@@ -521,7 +556,10 @@ fn parse_supervisor_args(args: &[String]) -> Result<SupervisorArgs, String> {
     if as_account && pipes.is_none() {
         return Err("--as-account needs --stdin, --stdout and --stderr".into());
     }
-    Ok(SupervisorArgs { registry: if as_account { None } else { registry }, pipes, caps, placeholders, elevated, argv })
+    if as_account != desktop.is_some() {
+        return Err("--desktop goes with --as-account".into());
+    }
+    Ok(SupervisorArgs { registry: if as_account { None } else { registry }, pipes, desktop, caps, placeholders, elevated, argv })
 }
 
 /// The registry folder of one held path: running sandboxes leave a file named by their
@@ -713,13 +751,15 @@ pub fn quote_arg(arg: &str) -> String {
     quoted
 }
 
-/// Starts `argv` with the restricted token on a private window station inside a kill-on-close
-/// job, with this process's standard handles, working folder and environment, and waits for it
-/// (codex-rs `create_process_as_user` and `run_windows_sandbox_capture`).
-fn run(caps: &[String], argv: &[String], as_account: bool) -> io::Result<i32> {
-    let base = token::current()?;
+/// Starts `argv` with the restricted token on a private desktop inside a kill-on-close job, with
+/// this process's standard handles, working folder and environment, and waits for it (codex-rs
+/// `create_process_as_user` and `run_windows_sandbox_capture`). `desktop` names the node's
+/// desktop of an elevated run; otherwise the run makes its own.
+fn run(caps: &[String], argv: &[String], desktop: Option<&str>) -> io::Result<i32> {
+    let as_account = desktop.is_some();
+    let base = token::current().map_err(at("open this process's token"))?;
     // SAFETY: a token handle with TOKEN_QUERY.
-    let mut logon = unsafe { sid::logon_sid(base.as_raw_handle() as HANDLE)? };
+    let mut logon = unsafe { sid::logon_sid(base.as_raw_handle() as HANDLE) }.map_err(at("find the logon SID"))?;
     let session = LocalSid::from_string(&sid::random_sid_string())?;
     let restricted_sid = LocalSid::from_string(sid::RESTRICTED)?;
     let cap_sids = caps.iter().map(|s| LocalSid::from_string(s)).collect::<io::Result<Vec<_>>>()?;
@@ -737,13 +777,20 @@ fn run(caps: &[String], argv: &[String], as_account: bool) -> io::Result<i32> {
     restricting.push(&session);
     restricting.push(&restricted_sid);
     let logon_ptr: *mut std::ffi::c_void = logon.as_mut_ptr().cast();
-    let token = token::restricted(&base, &restricting, &[logon_ptr, session.as_ptr()])?;
-    let mut station = station::PrivateStation::create(logon_ptr, session.as_ptr())?;
-    let job = kill_on_close_job()?;
+    let token = token::restricted(&base, &restricting, &[logon_ptr, session.as_ptr()]).map_err(at("make the restricted token"))?;
+    let own = match desktop {
+        Some(_) => None,
+        None => {
+            allow_station();
+            Some(station::PrivateDesktop::for_run(logon_ptr, session.as_ptr()).map_err(at("make the private desktop"))?)
+        }
+    };
+    let mut desktop_name = wide(own.as_ref().map(station::PrivateDesktop::name).or(desktop).unwrap_or_default());
+    let job = kill_on_close_job().map_err(at("make the job"))?;
 
     let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
     startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-    startup.lpDesktop = station.startup_name();
+    startup.lpDesktop = desktop_name.as_mut_ptr();
     startup.dwFlags = STARTF_USESTDHANDLES;
     // SAFETY: this process's standard handles; each valid one is made inheritable.
     unsafe {
@@ -775,13 +822,13 @@ fn run(caps: &[String], argv: &[String], as_account: bool) -> io::Result<i32> {
         )
     };
     if ok == 0 {
-        return Err(io::Error::last_os_error());
+        return Err(at("CreateProcessAsUserW")(io::Error::last_os_error()));
     }
     // SAFETY: handles CreateProcessAsUserW returned to this process.
     let (process, thread) = unsafe { (OwnedHandle::from_raw_handle(info.hProcess), OwnedHandle::from_raw_handle(info.hThread)) };
     // SAFETY: a job and a suspended process this process holds.
     if unsafe { AssignProcessToJobObject(job.as_raw_handle() as HANDLE, process.as_raw_handle() as HANDLE) } == 0 {
-        let error = io::Error::last_os_error();
+        let error = at("put the command in its job")(io::Error::last_os_error());
         // SAFETY: the suspended process never ran.
         unsafe { TerminateProcess(process.as_raw_handle() as HANDLE, 1) };
         return Err(error);
@@ -794,8 +841,13 @@ fn run(caps: &[String], argv: &[String], as_account: bool) -> io::Result<i32> {
     let mut code = 1u32;
     // SAFETY: a process handle and an out pointer.
     unsafe { GetExitCodeProcess(process.as_raw_handle() as HANDLE, &mut code) };
-    drop(station);
+    drop(own);
     Ok(code as i32)
+}
+
+/// Names the step of [`run`] that failed, keeping the error's kind.
+fn at(step: &'static str) -> impl FnOnce(io::Error) -> io::Error {
+    move |e| io::Error::new(e.kind(), format!("{step}: {e}"))
 }
 
 /// A job that kills the command's whole tree when the supervisor exits.
@@ -920,13 +972,17 @@ mod tests {
         // The second supervisor, already the sandbox account, has no registry and names the
         // pipes of its standard handles.
         let pipes = [r"\\.\pipe\ember-sandbox-1-in", r"\\.\pipe\ember-sandbox-1-out", r"\\.\pipe\ember-sandbox-1-err"];
-        let inner: Vec<String> = ["--as-account", "--stdin", pipes[0], "--stdout", pipes[1], "--stderr", pipes[2], "--cap", "S-1-5-21-1-2-3-4", "--", "cmd.exe"]
+        let desk = r"Service-0x0-3e7$\EmberSandboxDesktop1";
+        let inner: Vec<String> = ["--as-account", "--stdin", pipes[0], "--stdout", pipes[1], "--stderr", pipes[2], "--desktop", desk, "--cap", "S-1-5-21-1-2-3-4", "--", "cmd.exe"]
             .iter()
             .map(|a| a.to_string())
             .collect();
         let parsed = parse_supervisor_args(&inner).unwrap();
         assert!(parsed.registry.is_none() && parsed.elevated.is_none());
         assert_eq!(parsed.pipes, Some(pipes.map(String::from)));
+        assert_eq!(parsed.desktop.as_deref(), Some(desk));
+        let no_desktop: Vec<String> = inner[..7].iter().cloned().chain(["--".to_string(), "x".to_string()]).collect();
+        assert!(parse_supervisor_args(&no_desktop).unwrap_err().contains("--desktop"));
         assert!(parse_supervisor_args(&inner[1..]).unwrap_err().contains("--registry"));
         let no_pipes: Vec<String> = ["--as-account", "--", "cmd.exe"].iter().map(|a| a.to_string()).collect();
         assert!(parse_supervisor_args(&no_pipes).unwrap_err().contains("--stdin"));

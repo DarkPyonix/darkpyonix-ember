@@ -351,11 +351,14 @@ jobs:
       # FR-X9l on Windows: the restricted-token sandbox's planning, the setup detection and the
       # runs (a denied write fails, an allowed one lands, broad write grants do not reach the
       # command, missing read-only paths get placeholders, network-off and deny-read are refused
-      # until setup). The runner is an administrator, so the test then runs the elevated setup:
+      # until setup). The runner is an administrator and opts in with
+      # EMBER_TEST_WINDOWS_SANDBOX_SETUP=1, so the test then runs the elevated setup:
       # a network-off run cannot reach a listener on 127.0.0.1 and a denied read fails with
       # ERROR_ACCESS_DENIED. Then `ember-node sandbox setup` itself runs. The tests and the CLI
       # keep their files, state directories included, in .scratch/.
       - name: cargo test (Windows sandbox)
+        env:
+          EMBER_TEST_WINDOWS_SANDBOX_SETUP: "1"
         run: |
           cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml --lib fr_x9l_windows
           cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml --test fr_x9l_windows_sandbox

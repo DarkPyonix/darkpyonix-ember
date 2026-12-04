@@ -74,7 +74,7 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 # The console of the `console` module on Windows (SPEC FR-X8), the `Run` value of `login_item`
 # (FR-P8 (4b)), and the sandbox of
 # `sandbox::windows` (SPEC FR-X9l: tokens, ACLs, window stations, jobs; the elevated backend's
-# local accounts, DPAPI, random passwords and WFP filters). The version ember-node and codex-rs's
+# local accounts, their logon right, DPAPI, random passwords and WFP filters). The version ember-node and codex-rs's
 # windows-sandbox-rs use.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -83,6 +83,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_NetworkManagement_NetManagement",
     "Win32_NetworkManagement_WindowsFilteringPlatform",
     "Win32_Security",
+    "Win32_Security_Authentication_Identity",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",

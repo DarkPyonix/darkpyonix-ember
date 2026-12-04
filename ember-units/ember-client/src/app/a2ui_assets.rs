@@ -10,7 +10,7 @@
 //!    over [`MAX_IMAGE_BYTES`], sniffs the format by its magic bytes and keeps the bytes. It
 //!    then asks the renderer for a frame, so the view asks again.
 //! 3. That next ask, on the UI thread, registers the bytes with
-//!    `compose_rust::register_owned`, which keeps its registry per thread and so must run
+//!    `compose_rust::asset::register_owned`, which keeps its registry per thread and so must run
 //!    there, and answers [`AssetState::Ready`].
 //!
 //! Only PNG, JPEG and SVG are asset kinds the renderer draws. Any other format is recorded as
@@ -99,10 +99,11 @@ pub fn asset_state(surface_id: &str, url: &str) -> AssetState {
             return AssetState::Loading;
         };
         if let Slot::Fetched(..) = entry.slot {
-            let Slot::Fetched(kind, bytes) = std::mem::replace(&mut entry.slot, Slot::Loading) else {
+            let Slot::Fetched(kind, bytes) = std::mem::replace(&mut entry.slot, Slot::Loading)
+            else {
                 unreachable!()
             };
-            entry.slot = Slot::Ready(compose_rust::register_owned(kind, bytes), kind);
+            entry.slot = Slot::Ready(compose_rust::asset::register_owned(kind, bytes), kind);
         }
         match &entry.slot {
             Slot::Loading | Slot::Fetched(..) => AssetState::Loading,
@@ -128,10 +129,17 @@ pub fn release_surface(surface_id: &str) {
             }
             false
         });
+        // `register_owned` gives identical bytes one id, so two URLs serving the same picture
+        // share it. Keep an id another URL still draws.
+        released.retain(|(id, _)| {
+            !entries
+                .values()
+                .any(|entry| matches!(entry.slot, Slot::Ready(other, _) if other == *id))
+        });
         released
     });
     for (id, kind) in released {
-        compose_rust::release_owned(id, kind);
+        compose_rust::asset::release_owned(id, kind);
     }
 }
 
@@ -215,17 +223,21 @@ fn sniff(bytes: &[u8]) -> Sniffed {
     if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         return Sniffed::Other("GIF");
     }
-    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && bytes[8..12] == *b"WEBP" {
         return Sniffed::Other("WebP");
     }
-    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis") {
+    if bytes.len() >= 12
+        && bytes[4..8] == *b"ftyp"
+        && (bytes[8..12] == *b"avif" || bytes[8..12] == *b"avis")
+    {
         return Sniffed::Other("AVIF");
     }
     if bytes.starts_with(b"BM") {
         return Sniffed::Other("BMP");
     }
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(256)]).to_ascii_lowercase();
-    if head.trim_start().starts_with("<svg") || (head.trim_start().starts_with("<?xml") && head.contains("<svg")) {
+    let head = head.trim_start();
+    if head.starts_with("<svg") || (head.starts_with("<?xml") && head.contains("<svg")) {
         return Sniffed::Drawable(AssetKind::Svg);
     }
     Sniffed::Other("an unknown format")
@@ -233,8 +245,12 @@ fn sniff(bytes: &[u8]) -> Sniffed {
 
 /// The bytes of a `data:` URL, base64 or percent-encoded, within [`MAX_IMAGE_BYTES`].
 fn decode_data_url(url: &str) -> Result<Vec<u8>, String> {
-    let rest = url.get(5..).filter(|_| url[..5].eq_ignore_ascii_case("data:")).ok_or("not a data URL")?;
-    let (meta, payload) = rest.split_once(',').ok_or("the data URL has no comma before its data")?;
+    let rest = url
+        .get(5..)
+        .filter(|_| url[..5].eq_ignore_ascii_case("data:"))
+        .ok_or("not a data URL")?;
+    let (meta, payload) =
+        rest.split_once(',').ok_or("the data URL has no comma before its data")?;
     let base64 = meta.split(';').any(|p| p.eq_ignore_ascii_case("base64"));
     // Refuse before decoding: base64 decodes to three bytes per four characters, and
     // percent-encoding never grows the data.
@@ -264,7 +280,9 @@ fn percent_decode(s: &str) -> Result<Vec<u8>, String> {
     while i < raw.len() {
         if raw[i] == b'%' {
             let hex = raw.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok());
-            let byte = hex.and_then(|h| u8::from_str_radix(h, 16).ok()).ok_or("the data URL has a broken % escape")?;
+            let byte = hex
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .ok_or("the data URL has a broken % escape")?;
             out.push(byte);
             i += 3;
         } else {
@@ -292,7 +310,9 @@ async fn fetch(url: &str) -> Result<Vec<u8>, String> {
         return Err(too_big());
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| format!("the image download broke off: {e}"))? {
+    while let Some(chunk) =
+        response.chunk().await.map_err(|e| format!("the image download broke off: {e}"))?
+    {
         if bytes.len() + chunk.len() > MAX_IMAGE_BYTES {
             return Err(too_big());
         }
@@ -318,7 +338,10 @@ mod tests {
         assert_eq!(sniff(b"GIF89a\x01\0"), Sniffed::Other("GIF"));
         assert_eq!(sniff(b"RIFF\x10\0\0\0WEBPVP8 "), Sniffed::Other("WebP"));
         assert_eq!(sniff(b"\0\0\0\x1cftypavif\0\0"), Sniffed::Other("AVIF"));
-        assert_eq!(sniff(b"<svg xmlns='http://www.w3.org/2000/svg'/>"), Sniffed::Drawable(AssetKind::Svg));
+        assert_eq!(
+            sniff(b"<svg xmlns='http://www.w3.org/2000/svg'/>"),
+            Sniffed::Drawable(AssetKind::Svg)
+        );
         assert_eq!(sniff(b"hello"), Sniffed::Other("an unknown format"));
         // A file named .png is still judged by its bytes.
         assert_eq!(sniff(b"PNG but not really"), Sniffed::Other("an unknown format"));
@@ -356,7 +379,14 @@ mod tests {
         assert!(check_url("https://example.com/a.png").is_ok());
         assert!(check_url("HTTP://example.com/a.png").is_ok());
         assert!(check_url("data:image/png;base64,AAAA").is_ok());
-        for bad in ["file:///etc/passwd", "javascript:alert(1)", "blob:x", "content://x", "ftp://x/a.png", "a.png"] {
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "blob:x",
+            "content://x",
+            "ftp://x/a.png",
+            "a.png",
+        ] {
             assert!(check_url(bad).is_err(), "{bad} should be refused");
         }
     }
@@ -386,5 +416,22 @@ mod tests {
         assert!(with_entries(|e| e.contains_key(url)));
         release_surface("s-two");
         assert!(with_entries(|e| !e.contains_key(url)));
+    }
+
+    #[test]
+    fn fr_l43_a2_image_keeps_a_picture_another_url_with_the_same_bytes_draws() {
+        use base64::Engine;
+        let bytes = [PNG_HEAD, b"same-bytes-two-urls"].concat();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let first = format!("data:image/png;base64,{b64}");
+        let second = format!("DATA:image/png;base64,{b64}");
+        let Some(id) = asset_for("s-first", &first) else { panic!("the first URL is not ready") };
+        // The renderer registry gives identical bytes one id.
+        assert_eq!(asset_for("s-second", &second), Some(id));
+        release_surface("s-first");
+        assert_eq!(asset_for("s-second", &second), Some(id));
+        release_surface("s-second");
+        // Released once, by the last URL: a second release finds nothing.
+        assert!(!compose_rust::asset::release_owned(id, AssetKind::Png));
     }
 }

@@ -1082,6 +1082,15 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
             ui.open_characters("");
             shell
         }
+        // FR-L37 (#477): the editor window alone, on the demo's sample project, for captures
+        // beside `editor.html`. Debug builds with demo data only.
+        Some("editor") => {
+            if let Some(c) = preview_editor_connection(Some("editor"), cfg!(debug_assertions), preview_demo_session()) {
+                ui.open_editor_connection(c);
+                EDITOR_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            shell
+        }
         Some("conversation") => {
             let sid = std::env::var("EMBER_CR_SESSION")
                 .ok()
@@ -1106,6 +1115,38 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
         builder
     };
     (builder, ShellRoot)
+}
+
+/// The demo session whose project folder the `editor` review route opens (FR-L37).
+const PREVIEW_EDITOR_SESSION: &str = "demo-s1";
+
+/// Set by the `editor` review route: the shell's window is not composed, so the editor's window
+/// is the process's only one and a capture by pid finds it (FR-L37).
+static EDITOR_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The editor the `EMBER_CR_ROUTE=editor` review route opens (FR-L37, #477): the connection the
+/// demo's Ember 에디터 button builds for `demo_session` (its project and folder). `None` in a
+/// release build, without demo data, or for any other route. Pure, for tests.
+pub fn preview_editor_connection(
+    route: Option<&str>,
+    debug: bool,
+    demo_session: Option<(String, String)>,
+) -> Option<crate::app::ide::EditorConnection> {
+    if !debug || route != Some("editor") {
+        return None;
+    }
+    let (project, folder) = demo_session?;
+    let launch = crate::app::demo::ide_launch(PREVIEW_EDITOR_SESSION, &project, &folder);
+    Some(crate::app::ide::editor_connection(Some(&Ok(launch))))
+}
+
+/// The project and folder of the demo session the `editor` route opens; `None` without demo data.
+fn preview_demo_session() -> Option<(String, String)> {
+    let s = crate::app::services::try_services()?;
+    s.demo.as_ref()?;
+    s.client.read(|st| {
+        st.session(PREVIEW_EDITOR_SESSION).map(|v| (v.record.project.clone(), v.record.cwd.clone()))
+    })
 }
 
 /// Whether the app runs several platform windows: every desktop. Android has the one window.
@@ -1136,7 +1177,7 @@ pub fn ShellRoot() {
 #[Composable]
 pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Element) {
     use compose_rust::ui::Window;
-    let shell_open = remember(|| mutable_state_of(true));
+    let shell_open = remember(|| mutable_state_of(!EDITOR_ONLY.load(std::sync::atomic::Ordering::Relaxed)));
     let editors = shared_ui().editors.get();
     if shell_open.get() {
         let (w, h) = requested_size();
@@ -1255,6 +1296,22 @@ pub fn SingleWindowRoot(main_screen: fn(), editor_app: fn() -> dioxus_compose::E
 
 #[cfg(test)]
 mod tests {
+    /// FR-L37 (#477): `EMBER_CR_ROUTE=editor` opens the demo session's editor on its sample
+    /// folder, in a debug build with demo data only.
+    #[test]
+    fn fr_l37_editor_route_opens_the_demo_editor_in_debug_builds_only() {
+        let demo = || Some(("demo-project".to_string(), "/data/demo/demo-project".to_string()));
+        let c = super::preview_editor_connection(Some("editor"), true, demo()).expect("the demo editor");
+        assert_eq!(
+            (c.project.as_str(), c.folder.as_str(), c.session.as_str()),
+            ("demo-project", "/data/demo/demo-project", "demo-s1")
+        );
+        assert!(super::preview_editor_connection(Some("editor"), false, demo()).is_none(), "release builds ignore the hook");
+        assert!(super::preview_editor_connection(Some("editor"), true, None).is_none(), "only with demo data");
+        assert!(super::preview_editor_connection(Some("home"), true, demo()).is_none());
+        assert!(super::preview_editor_connection(None, true, demo()).is_none());
+    }
+
     /// FR-L10.6: collapsing changes only the width. Every icon (nav rows, tool rows, the
     /// avatar, the brand mark) starts at the same x collapsed and expanded, and the two share
     /// the one row layout: the rows have no rail-only branch for the icon.

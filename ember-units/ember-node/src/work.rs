@@ -1337,3 +1337,90 @@ fn term_event_in(event: proto::TermEvent, epoch: u64) -> wire::Output {
     };
     out(output::Kind::TermEvent(wire::TermEvent { kind: Some(kind) }))
 }
+
+#[cfg(test)]
+mod kept_work_tests {
+    //! FR-X5 against FR-X9c: the results the node keeps by work id must not grow with the number
+    //! of sessions. Every `WorkClient` request carries a fresh random work id, and `once` keeps
+    //! each unary answer (write, stat, list, Git) for `keep_finished` (10 minutes), with no bound
+    //! on count or bytes, so the FR-X5 recorder grows by the kept answers of every session (#81).
+    //! These tests count the kept entries directly, so they need no RSS measurement.
+
+    use super::*;
+
+    /// A plausible answer of one `fs_list` over the recorder's root: eight files.
+    fn listing() -> wire::Output {
+        let entries = (0..8)
+            .map(|n| wire::DirEntry { name: format!("s{n}.txt"), size: 64 * 1024, ..Default::default() })
+            .collect();
+        out(output::Kind::DirListing(wire::DirListing { path: "/root".into(), entries }))
+    }
+
+    fn work_id(n: usize) -> Vec<u8> {
+        let mut id = vec![0u8; 16];
+        id[..8].copy_from_slice(&(n as u64).to_le_bytes());
+        id
+    }
+
+    fn kept(works: &Works) -> usize {
+        works.entries.lock().unwrap().len()
+    }
+
+    fn kept_bytes(works: &Works) -> usize {
+        works
+            .entries
+            .lock()
+            .unwrap()
+            .values()
+            .map(|entry| match entry {
+                Entry::Answer { output: wire::Output { kind: Some(output::Kind::Git(chunk)) }, .. } => chunk.data.len(),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// 10,000 requests of unary work, each with a fresh id as `WorkClient::context` sends, inside
+    /// the 10-minute window. The kept answers must stay under a fixed count, not one per request.
+    #[tokio::test]
+    async fn kept_answers_do_not_grow_with_sessions() {
+        let works = Works::new(WorkTimes::default());
+        for n in 0..10_000 {
+            let answer = once(&works, Some(work_id(n)), async { listing() }).await;
+            assert!(matches!(answer.kind, Some(output::Kind::DirListing(_))));
+        }
+        let kept = kept(&works);
+        assert!(kept <= 4096, "the node keeps {kept} answers after 10,000 requests; FR-X5 needs a bound");
+    }
+
+    /// Git answers are kept whole, up to `MAX_REPLY` (64 MiB) each. 64 answers of 1 MiB must not
+    /// all stay resident.
+    #[tokio::test]
+    async fn kept_answer_bytes_are_bounded() {
+        let works = Works::new(WorkTimes::default());
+        for n in 0..64 {
+            let data = vec![b'g'; 1 << 20];
+            once(&works, Some(work_id(n)), async move { out(output::Kind::Git(wire::GitChunk { data, last: true })) })
+                .await;
+        }
+        let bytes = kept_bytes(&works);
+        assert!(bytes <= 32 << 20, "the node keeps {bytes} bytes of Git answers; FR-X5 needs a bound");
+    }
+
+    /// A bound must not break FR-X9c (5): a result sent again with its id soon after is the kept
+    /// one, and the work does not run again. Passes today; guards the fix.
+    #[tokio::test]
+    async fn recent_answer_is_still_returned_by_id() {
+        let works = Works::new(WorkTimes::default());
+        for n in 0..100 {
+            once(&works, Some(work_id(n)), async { listing() }).await;
+        }
+        let again = once(&works, Some(work_id(99)), async {
+            if true {
+                panic!("ran twice");
+            }
+            listing()
+        })
+        .await;
+        assert!(matches!(again.kind, Some(output::Kind::DirListing(_))));
+    }
+}

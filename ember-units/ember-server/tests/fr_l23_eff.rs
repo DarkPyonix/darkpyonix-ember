@@ -8,6 +8,7 @@ use axum::http::{Request, StatusCode};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind};
 use ember_server::events::{AgentEvent, TurnOutcome};
+use ember_server::owner::preferences::{Language, OwnerPreferences};
 use ember_server::session::Sessions;
 use ember_server::store::{SessionPatch, Store};
 use http_body_util::BodyExt;
@@ -71,13 +72,26 @@ async fn fr_l23_eff_route_lists_members_with_their_turns_and_tokens() {
 }
 
 #[tokio::test]
-async fn fr_l23_eff_unknown_or_missing_zone_is_400_with_a_code() {
+async fn fr_l23_eff_unknown_zone_is_400_with_a_code() {
     let app = ember_server::api::router(sessions());
     let (st, v) = get(&app, "/api/usage/members?days=7&tz=Mars/Olympus").await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(v["code"], "unknown_time_zone");
     assert!(v["error"].as_str().unwrap().contains("Mars/Olympus"));
-    let (st, v) = get(&app, "/api/usage/members?days=7").await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert_eq!(v["code"], "missing_time_zone");
+}
+
+/// Without `tz` the window is the owner's time zone (FR-S27), the same as asking for it by name.
+#[tokio::test]
+async fn fr_l23_eff_without_tz_uses_the_owners_time_zone() {
+    let s = sessions();
+    let owner = OwnerPreferences { time_zone: Some("Pacific/Kiritimati".into()), language: Language::Ko };
+    ember_server::owner::preferences::save(s.store(), &owner).unwrap();
+    let app = ember_server::api::router(s);
+    let (st, implied) = get(&app, "/api/usage/members?days=7").await;
+    assert_eq!(st, StatusCode::OK, "{implied}");
+    let (_, named) = get(&app, "/api/usage/members?days=7&tz=Pacific/Kiritimati").await;
+    let (_, far_west) = get(&app, "/api/usage/members?days=7&tz=Pacific/Pago_Pago").await;
+    assert_eq!(implied["from"], named["from"]);
+    // +14:00 and -11:00 are 25 hours apart, so their local dates always differ.
+    assert_ne!(implied["from"], far_west["from"]);
 }

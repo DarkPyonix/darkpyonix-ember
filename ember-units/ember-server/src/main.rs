@@ -698,7 +698,7 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(ember_server::owner::preferences::router(store_for_preferences))
         .merge(ember_server::schedules::api::agent_router(scheduler.clone(), a2a.clone()))
         .merge(ember_server::schedules::api::router(scheduler))
-        .merge(ember_server::api::tools::router_with_shared_integrations(
+        .merge(ember_server::api::tools::router_with_integrations(
             store_for_tools.clone(),
             mcp.clone(),
             integrations.clone(),

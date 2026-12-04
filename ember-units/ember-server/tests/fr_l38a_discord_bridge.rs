@@ -141,7 +141,7 @@ async fn fixture() -> Fixture {
     let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
     let bridge = DiscordBridge::new(store.clone(), sessions.clone(), provisioning.clone());
     bridge.clone().start();
-    let app = tools::router_with_shared_integrations(store.clone(), mcp, provisioning)
+    let app = tools::router_with_integrations(store.clone(), mcp, provisioning)
         .merge(bridge.router())
         .merge(ember_server::channels::api::router(store.clone(), sessions));
     let (status, _) = call(

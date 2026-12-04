@@ -30,7 +30,7 @@
 //! | Method | Path | Response |
 //! | ------ | ---- | -------- |
 //! | GET    | `/api/usage/summary?days=7&project=` or `?day=YYYY-MM-DD` | `{from, to, days:[{day, input_tokens, output_tokens, total_tokens, turns, cost_usd, sessions, by_agent:[{agent, ...}], by_session:[{session_id, agent, ...}]}], input_tokens, output_tokens, total_tokens, turns, cost_usd, by_agent, cost_note}` |
-//! | GET    | `/api/usage/members?days=7&tz=<IANA zone>` | `{from, to, members:[{session_id, agent, completed, failed, interrupted, total_tokens, reported}]}`: the last `days` local days ending now, every unarchived session that ended a turn there, most completed turns first (FR-L23.2); 400 `{error, code}` with `missing_time_zone` or `unknown_time_zone` |
+//! | GET    | `/api/usage/members?days=7&tz=<IANA zone>` | `{from, to, members:[{session_id, agent, completed, failed, interrupted, total_tokens, reported}]}`: the last `days` local days ending now, every unarchived session that ended a turn there, most completed turns first (FR-L23.2); without `tz` the owner's time zone (FR-S27); 400 `{error, code}` with `unknown_time_zone` |
 //! | GET    | `/api/sessions/activity?project=` | `[{session_id, kind, text, at}]` (FR-S17) |
 //! | GET    | `/api/sessions/{id}/subagents` | `{session_id, supported, threads:[{task_id, call_id, agent_type, description, status, started_at, updated_at}]}` (FR-S16) |
 //! | GET    | `/api/sessions/{id}/usage` | `{session_id, input_tokens, output_tokens, total_tokens, turns, cost_usd, reported, cost_note}`; also `usage` in `GET /sessions/{id}` |
@@ -351,16 +351,17 @@ async fn usage_summary(
 struct MembersQuery {
     /// Local days in the window, today included (default 7, 1..=366).
     days: Option<i64>,
-    /// The user's IANA time zone, such as `Asia/Seoul`.
+    /// An IANA time zone, such as `Asia/Seoul`; the owner's time zone (FR-S27) when absent.
     tz: Option<String>,
 }
 
 /// FR-L23.2: each member's ended turns and reported tokens over the last days in the user's zone.
 async fn usage_members(State(s): State<Arc<Sessions>>, Query(q): Query<MembersQuery>) -> Response {
-    let Some(tz) = q.tz.as_deref() else {
-        return coded(StatusCode::BAD_REQUEST, "missing_time_zone", "tz must name an IANA time zone, such as Asia/Seoul");
+    let tz = match q.tz {
+        Some(tz) => tz,
+        None => crate::owner::preferences::effective(s.store()).time_zone.name().to_string(),
     };
-    let window = match crate::usage::local_window(now_ms(), q.days.unwrap_or(7), tz) {
+    let window = match crate::usage::local_window(now_ms(), q.days.unwrap_or(7), &tz) {
         Ok(w) => w,
         Err(e) => return coded(StatusCode::BAD_REQUEST, "unknown_time_zone", e),
     };

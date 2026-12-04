@@ -546,3 +546,12 @@ jobs:
           test -s "$apk"
           unzip -Z1 "$apk" | grep -x 'lib/arm64-v8a/libmain.so'
           ls -lh "$apk"
+      # The APK is kept for a week so the build can be installed on a phone over adb for the
+      # device checks (it is debug-signed, so it accepts the launch settings of a debug run).
+      - name: Keep the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ember-android-arm64-apk
+          path: ember-units/ember-client/target/dx/ember-app/release/android/app/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7

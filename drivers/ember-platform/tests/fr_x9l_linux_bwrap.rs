@@ -290,8 +290,9 @@ fn unsearchable_ancestor(path: &Path) -> Option<PathBuf> {
 
 /// Run as root by CI (`sudo`, with `EMBER_TEST_AS_ROOT=1`). A root node's command cannot read a
 /// denied file, still writes its writable entry, and is not root inside. A project under a
-/// directory its namespace cannot search (the runner's 0750 home) is refused by name before it
-/// runs. Run as another user it has nothing to check, unless `EMBER_TEST_AS_ROOT` says it must be
+/// directory its namespace cannot search (a 0700 directory of another user) is refused by name
+/// before it runs. The real run stays in .scratch/; CI's root step makes the workspace's ancestors
+/// searchable. Run as another user it has nothing to check, unless `EMBER_TEST_AS_ROOT` says it must be
 /// root.
 #[test]
 fn fr_x9l_linux_root_node_cannot_read_denied_files_and_still_writes() {
@@ -302,19 +303,22 @@ fn fr_x9l_linux_root_node_cannot_read_denied_files_and_still_writes() {
         return;
     }
 
-    // Under the repository: refused, naming the directory, when an ancestor is not searchable.
-    let (_dir, root) = scratch();
-    let (proj, state, sandbox) = root_node_layout(&root);
-    if let Some(blocking) = unsearchable_ancestor(&proj) {
-        let refused = wrap_as_root(&sandbox, &proj, &state, "true").expect_err("a sandbox its namespace cannot search was wrapped");
-        assert!(refused.reason.contains(&*blocking.to_string_lossy()), "{refused}");
-    }
+    // A 0700 directory owned by another user (nobody): refused, naming it, before anything runs.
+    let (_blocked_dir, blocked_root) = scratch();
+    let blocked = blocked_root.join("blocked");
+    std::fs::create_dir(&blocked).unwrap();
+    let (proj, state, sandbox) = root_node_layout(&blocked);
+    std::os::unix::fs::chown(&blocked, Some(65534), Some(65534)).unwrap();
+    std::fs::set_permissions(&blocked, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    assert_eq!(unsearchable_ancestor(&proj).as_deref(), Some(blocked.as_path()));
+    let refused = wrap_as_root(&sandbox, &proj, &state, "true").expect_err("a sandbox its namespace cannot search was wrapped");
+    assert!(refused.reason.contains(&*blocked.to_string_lossy()), "{refused}");
+    std::os::unix::fs::chown(&blocked, Some(0), Some(0)).unwrap();
 
-    // In a root-owned, searchable directory: the denial and the write, for real. The only root
-    // owned path every CI host can search is the system temporary directory.
-    let dir = tempfile::Builder::new().prefix("x9l-root").tempdir_in(std::env::temp_dir()).unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    assert_eq!(unsearchable_ancestor(&root.join("proj")), None, "{} is not searchable", root.display());
+    // Under the repository's .scratch: the denial and the write, for real. CI's root step grants
+    // search to others on each ancestor of the workspace, which the runner's home lacks.
+    let (_dir, root) = scratch();
+    assert_eq!(unsearchable_ancestor(&root.join("proj")), None, "{} is not searchable by a root node's sandbox", root.display());
     let (proj, state, sandbox) = root_node_layout(&root);
     let run_as_root = |script: &str| -> Output {
         let argv = wrap_as_root(&sandbox, &proj, &state, script).unwrap_or_else(|refused| {

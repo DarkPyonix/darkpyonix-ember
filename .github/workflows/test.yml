@@ -412,6 +412,14 @@ jobs:
           bin="$(cargo test --locked --test fr_x9l_linux_bwrap --no-run --message-format=json \
             | jq -r 'select(.target.name == "fr_x9l_linux_bwrap" and .executable != null) | .executable' | tail -1)"
           test -x "$bin" || { echo "the fr_x9l_linux_bwrap test binary was not built" >&2; exit 1; }
+          # A root node's sandbox namespace maps only root, so it searches another user's
+          # directory through its other bits alone (FR-X9l). Grant search (x only) to others on
+          # each ancestor of the workspace that lacks it, so the test's .scratch is reachable.
+          d="$GITHUB_WORKSPACE"
+          while [ "$d" != / ]; do
+            [ -n "$(find "$d" -maxdepth 0 ! -perm -o=x)" ] && sudo chmod o+x "$d"
+            d="$(dirname "$d")"
+          done
           sudo env "PATH=$PATH" EMBER_TEST_AS_ROOT=1 "$bin" fr_x9l_linux_root --nocapture
       # The IDE window host is off by default (SPEC NFR-L2): its unit tests and its binary
       # need the feature. Without debug info: the client's library test binary is large, and

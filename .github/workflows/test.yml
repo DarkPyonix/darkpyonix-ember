@@ -13,6 +13,7 @@
 #   no-webview           .github/scripts/checks/check-no-webview.sh (SPEC NFR-L2), when present
 #   sync-release         .github/scripts/tests/sync-release.test.sh (release keeps develop's history)
 #   bench-summary        .github/scripts/bench/tests/summarize-matrix.test.sh (NFR-N1 matrix summarizer)
+#                        and .github/scripts/bench/tests/measure-x5.test.sh (FR-X5, NFR-X1, #81)
 #   release-workflow     .github/scripts/checks/check-release-workflow.sh (SPEC NFR-R1) and
 #                        .github/scripts/tests/check-tag-version.test.sh and
 #                        .github/scripts/tests/dry-run-summary.test.sh (#880)
@@ -113,13 +114,15 @@ jobs:
         run: bash .github/scripts/checks/check-node-units.sh
 
   bench-summary:
-    name: Bench matrix summarizer (NFR-N1)
+    name: Bench scripts (NFR-N1, FR-X5)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
       - name: Run .github/scripts/bench/tests/summarize-matrix.test.sh
         run: bash .github/scripts/bench/tests/summarize-matrix.test.sh
+      - name: Run .github/scripts/bench/tests/measure-x5.test.sh
+        run: bash .github/scripts/bench/tests/measure-x5.test.sh
 
   no-em-dash:
     name: No em-dash

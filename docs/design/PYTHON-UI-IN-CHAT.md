@@ -13,7 +13,7 @@ doubted, so every claim below was rechecked against code; **compose-rust must no
 on our side and that the goal is to replace HTML rendering. That remark has no written source in
 any repository or issue (searched below), so it is taken from the relay.
 
-Sources (all read 2026-12-04): Ember `develop` ce17dcd3, compose-rust `origin/develop` a3942164,
+Sources (all read 2026-12-04): Ember `develop` ce17dcd3 (client paths under `ember-units/ember-client`), compose-rust `origin/develop` a3942164,
 dioxus-compose `origin/develop` 02b01ad65, PythonMultiplatform `origin/develop` e4350e98 (its
 `-compose`, `-ksp` and `-gradle-plugin` are subdirectories of it), pythonx-compose `develop`
 c3e50de, A2UI v1.0 (https://a2ui.org/specification/v1.0-a2ui/, github.com/google/A2UI).
@@ -128,13 +128,13 @@ Paths without a repository name are in the repository named in the heading of th
   Tabs, Divider, Modal, Button, CheckBox, TextField, DateTimeInput, ChoicePicker, Slider; an app
   can publish its own catalog as JSON Schema. Renderers exist for Lit, Angular, React, Flutter and
   SwiftUI. There is none for Rust or Compose to reuse.
-- **What it would replace in Ember.** The conversation draws turns as plain text:
-  `TranscriptRow` (`app/src/ui/cr/conversation.rs:1599`) calls `MessageText`
-  (`app/src/ui/cr/compat.rs:129`, with a markdown TODO at `:125-128`); tool output is `CodeText`
-  (`compat.rs:145`). The HTML path is the editor's agent panel: `turn_bubble` builds `div`s with
-  CSS (`app/src/ui/editor_agent.rs:446`) under `launch_builder().with_html(...)`
-  (`app/src/lib.rs:228-232`), on dioxus-compose's HTML engine (dioxus-compose
-  `src/html_view.rs:1-12`).
+- **What it would replace in Ember.** The conversation draws turns as Markdown blocks with
+  compose-rust widgets: `TranscriptRow` (`ember-units/ember-client/src/app/ui/cr/conversation.rs:1814`)
+  calls `MessageText` (`src/app/ui/cr/compat.rs:294`), which parses fenced code blocks with their
+  language (`parse_markdown_blocks`, `MdBlock::Code`), so a fenced `a2ui` block is a natural carrier.
+  The HTML path is the editor's agent panel: `turn_bubble` builds `div`s with CSS through
+  `dioxus_compose::html::prelude` (`src/app/ui/editor_agent.rs:431, 494`), on dioxus-compose's HTML
+  engine (dioxus-compose `src/html_view.rs:1-12`).
 - **Fit.** Nearly every basic-catalog component maps to a compose-rust widget Ember already uses
   (Text, Row, Column, Card, Divider, Button, CheckBox, TextField, Image, Icon, Tabs, Slider, List as
   `LazyColumn`). JSON is parsed in Ember's host, so nothing new crosses the boundary. "No work on

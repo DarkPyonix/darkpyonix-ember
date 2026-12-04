@@ -219,6 +219,69 @@ pub fn action_message(action: &Value) -> String {
     format!("```a2ui-action\n{action}\n```")
 }
 
+/// What pressing a Button does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ButtonAction {
+    /// An `event` action: this message goes to the conversation.
+    Send(String),
+    /// The `openUrl` client function: open this link in the person's browser.
+    OpenUrl(String),
+    /// Nothing can run; the line is drawn under the button so the press is not silently lost.
+    Note(String),
+    /// The button has no action.
+    None,
+}
+
+/// The note for a `functionCall` action this client cannot run.
+pub fn function_note(name: &str, why: &str) -> String {
+    format!("동작 \"{name}\": {why}")
+}
+
+/// What pressing `component_id` does now. An `event` action becomes the message to send; a
+/// `functionCall` runs a client function locally. `openUrl` is the one basic-catalog function
+/// meant for actions, and it opens only `http` and `https` links.
+pub fn button_action(surface: &Surface, component_id: &str, base: Option<&str>) -> ButtonAction {
+    let Some(action) = surface.component(component_id).and_then(|c| c.prop("action")) else {
+        return ButtonAction::None;
+    };
+    if action.get("event").is_some() {
+        return match surface.action_now(component_id, base) {
+            Ok(message) => ButtonAction::Send(action_message(&message)),
+            Err(e) => ButtonAction::Note(error_line(&e.to_string())),
+        };
+    }
+    let Some(call) = action.get("functionCall") else {
+        return ButtonAction::None;
+    };
+    let name = call.get("@call").or_else(|| call.get("call")).and_then(Value::as_str).unwrap_or_default();
+    let args = match call.get("args") {
+        Some(args) => match surface.resolve(args, base) {
+            Ok(args) => args,
+            Err(e) => return ButtonAction::Note(function_note(name, &e.to_string())),
+        },
+        None => Value::Null,
+    };
+    match name {
+        "openUrl" => {
+            let url = args.get("url").and_then(Value::as_str).unwrap_or_default();
+            let lower = url.to_ascii_lowercase();
+            if lower.starts_with("https://") || lower.starts_with("http://") {
+                ButtonAction::OpenUrl(url.to_string())
+            } else {
+                ButtonAction::Note(function_note(name, "http 또는 https 주소만 열 수 있음"))
+            }
+        }
+        _ => ButtonAction::Note(function_note(name, "이 클라이언트에서 실행할 수 없는 함수")),
+    }
+}
+
+/// Open a link from an `openUrl` action with the OS handler.
+fn open_url(url: &str) {
+    if let Err(err) = ember_platform::open::url(url) {
+        tracing::warn!(url = %url, error = %err, "failed to open an A2UI link");
+    }
+}
+
 /// One `a2ui` block in a turn: a quiet line while it arrives, its error, and the surfaces it is
 /// the last block to touch (earlier blocks for the same surface draw a one-line note).
 pub fn A2uiBlock(turns: &A2uiTurns, seq: i64, index: usize, closed: bool) {
@@ -733,11 +796,15 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                 Some("borderless") => ButtonVariant::Text,
                 _ => ButtonVariant::Outlined,
             };
+            let note = match button_action(&ctx.eff, &c.id, base) {
+                ButtonAction::Note(note) => Some(note),
+                _ => None,
+            };
             let (eff, on_action, id, item) = (ctx.eff.clone(), ctx.on_action.clone(), c.id.clone(), base.map(str::to_string));
-            let click = move || {
-                if let Ok(action) = eff.action_now(&id, item.as_deref()) {
-                    on_action(action_message(&action));
-                }
+            let click = move || match button_action(&eff, &id, item.as_deref()) {
+                ButtonAction::Send(text) => on_action(text),
+                ButtonAction::OpenUrl(url) => open_url(&url),
+                ButtonAction::Note(_) | ButtonAction::None => {}
             };
             let draw_child = text.is_empty() && icon.is_none();
             let inner2 = inner.clone();
@@ -746,6 +813,9 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                     draw(&inner2, k, base);
                 }
             }) };
+            if let Some(note) = &note {
+                Txt(note, TypeRole::Caption, Some(paint(p.muted)), None, None, None, None);
+            }
             check_lines(&failed);
         }
         ComponentKind::CheckBox => {
@@ -1216,6 +1286,34 @@ mod tests {
         assert_eq!(v["action"]["surfaceId"], "s");
         assert_eq!(v["action"]["sourceComponentId"], "root");
         assert_eq!(v["action"]["context"]["who"], "Kim");
+    }
+
+    #[test]
+    fn fr_l43_a4_a_function_call_opens_a_link_or_says_why_not() {
+        let components = r#"[
+            {"id":"root","component":"Column","children":["open","bad","other","none"]},
+            {"id":"open","component":"Button","child":"t","action":{"functionCall":{"@call":"openUrl","args":{"url":{"@path":"/url"}}}}},
+            {"id":"bad","component":"Button","child":"t","action":{"functionCall":{"@call":"openUrl","args":{"url":"file:///etc/passwd"}}}},
+            {"id":"other","component":"Button","child":"t","action":{"functionCall":{"@call":"formatString","args":{}}}},
+            {"id":"none","component":"Button","child":"t"},
+            {"id":"t","component":"Text","text":"go"}
+        ]"#;
+        let s = surface(&create(components, r#"{"url":"https://example.com/a"}"#));
+        assert_eq!(button_action(&s, "open", None), ButtonAction::OpenUrl("https://example.com/a".to_string()));
+        assert!(matches!(button_action(&s, "bad", None), ButtonAction::Note(n) if n.contains("openUrl")));
+        assert!(matches!(button_action(&s, "other", None), ButtonAction::Note(n) if n.contains("formatString")));
+        assert_eq!(button_action(&s, "none", None), ButtonAction::None);
+    }
+
+    #[test]
+    fn fr_l43_a4_an_unsupported_function_call_is_labelled_on_screen() {
+        let _guard = crate::app::services::test_guard();
+        let components = r#"[
+            {"id":"root","component":"Button","child":"t","action":{"functionCall":{"@call":"formatString","args":{}}}},
+            {"id":"t","component":"Text","text":"go"}
+        ]"#;
+        let (_host, tree) = host_for(&create(components, "{}"));
+        assert!(tree.has_text(&function_note("formatString", "이 클라이언트에서 실행할 수 없는 함수")), "{}", tree.dump);
     }
 
     #[test]

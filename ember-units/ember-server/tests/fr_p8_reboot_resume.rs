@@ -211,3 +211,35 @@ async fn fr_p8_relaunch_starts_at_most_four_at_a_time_in_order() {
     let peak = running.lock().unwrap().1;
     assert!((1..=RELAUNCH_AT_ONCE).contains(&peak), "peak {peak}");
 }
+
+/// The session record says resumed from the relaunch until the next message, in the single read
+/// and in the list, so a client that connects after the relaunch still shows it.
+#[test]
+fn fr_p8_the_session_record_is_resumed_until_the_next_message() {
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::open(&data.path().join("ember.db")).unwrap();
+    let id = store.create_session("p", AgentKind::Scripted, "/w/a", None, "t").unwrap().id;
+    let other = store.create_session("p", AgentKind::Scripted, "/w/b", None, "t").unwrap().id;
+    let resumed = |id: &str| {
+        let one = store.session(id).unwrap().unwrap().resumed;
+        let listed = store.sessions(Some("p")).unwrap().into_iter().find(|s| s.id == id).unwrap().resumed;
+        assert_eq!(one, listed, "the single read and the list agree");
+        one
+    };
+    assert!(!resumed(&id), "a new session");
+
+    store.append(&id, &AgentEvent::UserMessage { text: "hi".into() }).unwrap();
+    store.append(&id, &AgentEvent::TurnEnded { outcome: TurnOutcome::Interrupted }).unwrap();
+    store.append(&id, &AgentEvent::Resumed {}).unwrap();
+    assert!(resumed(&id), "relaunched after the reboot");
+    assert!(!resumed(&other), "only the relaunched session");
+
+    store.append(&id, &AgentEvent::AssistantMessage { text: "late".into() }).unwrap();
+    assert!(resumed(&id), "an agent event alone does not end it");
+
+    store.append(&id, &AgentEvent::UserMessage { text: "next".into() }).unwrap();
+    assert!(!resumed(&id), "the next message ends it");
+
+    store.append(&id, &AgentEvent::Resumed {}).unwrap();
+    assert!(resumed(&id), "a later reboot shows it again");
+}

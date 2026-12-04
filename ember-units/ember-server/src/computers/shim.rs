@@ -599,6 +599,68 @@ mod tests {
         }
     }
 
+    fn roots(placed: &str, node: &str) -> Vec<(String, String)> {
+        vec![(placed.into(), node.into())]
+    }
+
+    #[test]
+    fn fr_x8_a_placed_subdirectory_becomes_the_node_path() {
+        let r = roots(r"C:\ember\mounts\ab12\proj", "/Users/a/proj");
+        assert_eq!(remote_cwd(&r, Path::new(r"C:\ember\mounts\ab12\proj\src\x")).unwrap(), "/Users/a/proj/src/x");
+        // A Windows node is joined by its own rules.
+        let w = roots(r"C:\ember\mounts\ab12\proj", r"D:\work\proj");
+        assert_eq!(remote_cwd(&w, Path::new(r"C:\ember\mounts\ab12\proj\src")).unwrap(), r"D:\work\proj\src");
+    }
+
+    #[test]
+    fn fr_x8_the_placed_root_itself_is_the_node_root() {
+        let r = roots(r"C:\ember\mounts\ab12\proj", "/Users/a/proj");
+        assert_eq!(remote_cwd(&r, Path::new(r"C:\ember\mounts\ab12\proj")).unwrap(), "/Users/a/proj");
+        let top = roots(r"C:\ember\mounts\ab12\proj", "/");
+        assert_eq!(remote_cwd(&top, Path::new(r"C:\ember\mounts\ab12\proj\etc")).unwrap(), "/etc");
+        assert_eq!(remote_cwd(&top, Path::new(r"C:\ember\mounts\ab12\proj")).unwrap(), "/");
+    }
+
+    #[test]
+    fn fr_x8_a_directory_outside_the_placed_root_is_refused() {
+        let r = roots(r"C:\ember\mounts\ab12\proj", "/Users/a/proj");
+        for out in [r"C:\Users\me", r"C:\ember\mounts\ab12\proj2", r"C:\ember\mounts\ab12", "/Users/a/proj", "rel"] {
+            let e = remote_cwd(&r, Path::new(out)).unwrap_err();
+            assert!(e.contains(out), "{e}");
+        }
+        // And the plan refuses it, instead of sending the path raw.
+        let mut env = env_with_node();
+        env.mount_roots = r;
+        let inv = parse_args(&args(&[CLAUDE_CMD])).unwrap();
+        assert!(matches!(plan(&inv, &env, Path::new(r"C:\Users\me")), Plan::Refused { .. }));
+        assert!(matches!(plan(&inv, &env, Path::new(r"C:\ember\mounts\ab12\proj")), Plan::Remote { .. }));
+    }
+
+    #[test]
+    fn fr_x8_a_placed_windows_path_matches_without_case() {
+        let r = roots(r"C:\Ember\Mounts\AB12\Proj", "/Users/a/Proj");
+        assert_eq!(remote_cwd(&r, Path::new(r"c:\ember\mounts\ab12\proj\Src")).unwrap(), "/Users/a/Proj/Src");
+        assert_eq!(remote_cwd(&r, Path::new(r"\\?\C:\EMBER\mounts\ab12\PROJ")).unwrap(), "/Users/a/Proj");
+    }
+
+    #[test]
+    fn fr_x8_the_node_directory_is_shown_as_the_placed_path_again() {
+        let r = roots(r"C:\ember\mounts\ab12\proj", "/Users/a/proj");
+        assert_eq!(local_cwd(&r, "/Users/a/proj/src").unwrap(), r"C:\ember\mounts\ab12\proj\src");
+        assert_eq!(local_cwd(&r, "/Users/a/proj").unwrap(), r"C:\ember\mounts\ab12\proj");
+        assert_eq!(local_cwd(&r, "/tmp"), None);
+        assert_eq!(local_cwd(&[], "/tmp").unwrap(), "/tmp");
+    }
+
+    #[test]
+    fn fr_x8_mount_roots_travel_in_the_environment() {
+        let text = encode_mount_roots(&[(r"C:\m\1\proj".into(), "/Users/a/proj".into())]).unwrap();
+        assert_eq!(text, "C:\\m\\1\\proj\t/Users/a/proj");
+        let env = ShimEnv::from_vars(|k| (k == ENV_MOUNT_ROOTS).then(|| text.clone()));
+        assert_eq!(env.mount_roots, roots(r"C:\m\1\proj", "/Users/a/proj"));
+        assert!(encode_mount_roots(&[("a\tb".into(), "/x".into())]).is_err());
+    }
+
     #[test]
     fn plan_keeps_hooks_local_unless_asked() {
         let env = env_with_node();

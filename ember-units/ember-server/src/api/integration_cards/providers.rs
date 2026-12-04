@@ -12,6 +12,8 @@ const READ_DEADLINE: Duration = Duration::from_secs(8);
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_CALENDAR_PAGES: usize = 8;
 
+pub(super) mod gmail_summary;
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(in crate::api) enum Provider {
@@ -55,6 +57,8 @@ pub(super) enum ProvisionedConnection {
     },
     Gmail {
         token: ProviderToken,
+        #[serde(default)]
+        weekly_summary: Option<gmail_summary::WeeklySummary>,
     },
 }
 
@@ -117,6 +121,8 @@ pub(in crate::api) struct Metrics {
     channels: Option<Vec<String>>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     calendar: Option<CalendarMetrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<gmail_summary::SummaryCard>,
 }
 
 impl Metrics {
@@ -128,7 +134,13 @@ impl Metrics {
             account: None,
             channels: None,
             calendar: None,
+            summary: None,
         }
+    }
+
+    /// Adds the Gmail weekly summary's schedule and history (FR-S14g), read from Ember's records.
+    pub(in crate::api) fn with_summary(self, summary: Option<gmail_summary::SummaryCard>) -> Self {
+        Self { summary, ..self }
     }
 
     pub(super) fn disconnected(provider: Provider) -> Self {
@@ -181,7 +193,7 @@ async fn read_connection(
             guild_id,
             channel_ids,
         } => discord_metrics(client, token.as_str(), guild_id, channel_ids).await,
-        ProvisionedConnection::Gmail { token } => {
+        ProvisionedConnection::Gmail { token, .. } => {
             let profile: GmailProfile = read_json(
                 client
                     .get("https://gmail.googleapis.com/gmail/v1/users/me/profile")

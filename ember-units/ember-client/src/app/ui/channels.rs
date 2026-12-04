@@ -585,8 +585,9 @@ pub const TAKEN_TEXT: &str = "이미 있는 채널 이름입니다";
 /// agents and none other).
 pub const NO_MEMBERS_HINT: &str = "고른 에이전트가 없으면 에이전트 없이 만들어집니다. 나중에 멤버를 추가할 수 있습니다";
 
-/// The reason the 만들기 button is off in demo mode, which has no channel list to write to.
-pub const DEMO_NO_CREATE: &str = "데모에서는 채널을 만들 수 없습니다";
+/// The reason the 만들기 button is off over the sample rooms, which have no channel list to
+/// write to.
+pub const SAMPLE_NO_CREATE: &str = "예시 채널 목록에서는 채널을 만들 수 없습니다";
 
 /// Whether the 새 채널 sheet opens at start for a review capture: `EMBER_CR_NEWCHANNEL=1` with
 /// `EMBER_CR_ROUTE=channels`, in debug builds only.

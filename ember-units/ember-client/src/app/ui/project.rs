@@ -1525,7 +1525,8 @@ fn link_count_text(name: &str, load: LinkCountLoad) -> String {
     }
 }
 
-/// Counts for a project from already-loaded sample or cached entries and rooms (demo mode, tests).
+/// Counts for a project from already-loaded entries and rooms (tests and previews).
+#[cfg(any(test, compose_rust_preview))]
 pub fn project_links_from(project: &str, routines: &[Entry], rooms: &[crate::app::ui::channels::Room]) -> ProjectLinks {
     ProjectLinks {
         routines: LinkCountLoad::Loaded(

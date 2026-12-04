@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use compose_rust::runtime::{delay, key, launched_effect, mutable_state_of, remember, remember_with_key, MutableState};
 use crate::app::ui::window_size::current_window_size;
-use crate::app::ui::vcs::{can_approve_pr, merge_method_text, pr_created_notice, pr_merge_method_label, pr_review_notice, PR_DELETE_BRANCH_LABEL, PR_DELETE_BRANCH_NOTE, PR_MERGE_METHODS, copy_sha_to_clipboard, filter_history_entries, HistoryFilter, branch_switch_allowed, branch_matches, branch_bar_text, BRANCH_SWITCH_NOTE, BRANCH_CREATE_NOTE, STASH_NOW_NOTE, commit_action_branch_line, commit_failure_reloads_snapshot, commit_action_gate, commit_action_key, commit_detail_from, commit_detail_view, commit_files_shown, fetch_commit_detail, file_stat_text, run_branch_from, run_commit_cherry_pick, run_commit_revert, snapshot_dirty, CommitAction, CommitDetailLoad, CommitDetailView, choice_label, fetch_conflict, run_resolve, ConflictChoice, ConflictStep, cancel_preview, confirm, ResolveTap, ConflictFile, ConflictLoad, ConflictSegment, fetch_stashes, run_stash_action, run_stash_push, stash_action_notice, stash_from, StashAction, StashEntry, StashLoad, fetch_history, history_append, history_from, fetch_prs, prs_from, PrEntry, PrFilter, PrLoad, fetch_branches, branches_from, split_branches, branch_bar_fractions, worktree_tail, branch_create_body, stash_now_gate, stash_now_error, BranchEntry, BranchLoad, HistoryEntry, HistoryLoad, HistoryRef, Load, fetch_snapshot, load_from, CommitRequest, plan_staging, run_commit, run_remote, git_call, valid_branch_name, failure_text, amend_warning, amend_button_label, amend_tap, AmendTap, armed_label_visible, delete_tap, disarm_if_matches, stash_button_label, stash_button_text, stash_tap, stash_tap_key, DeleteTap, STASH_ARM_TIMEOUT_MS, STASH_DIRTY_WARNING, STASH_POP_NOTE, section_count_with_team, team_rows, team_rows_with_pr_load, resolve_team_pr_load, apply_team_row_snapshot_and_mode, MemberCwd, TeamRow, TeamPrStatus, fetch_pr_detail, pr_detail_from, run_pr_review, run_pr_merge, run_pr_create, review_request_gate, pr_create_gate, review_tap, ReviewTap, pr_action_key, review_button_label, review_draft_key, is_stale_head, clean_body, merge_button_state, merge_button_text, PrDetailLoad, PrDetailView, CheckClass, ReviewerState, banner_sub, banner_title, fetch_merge_state, banner_button_text, merge_tap, merge_tap_key, run_merge_abort, run_merge_commit, MergeAction, MergeLoad, MergeView, MERGE_ABORT_NOTE, MERGE_COMMIT_NOTE, merge_answer_reloads, pick_all_key, pick_all_note, pick_all_text};
+use crate::app::ui::vcs::{can_approve_pr, merge_method_text, pr_created_notice, pr_merge_method_label, pr_review_notice, PR_DELETE_BRANCH_LABEL, PR_DELETE_BRANCH_NOTE, PR_MERGE_METHODS, copy_sha_to_clipboard, filter_history_entries, HistoryFilter, branch_switch_allowed, branch_matches, branch_bar_text, BRANCH_SWITCH_NOTE, BRANCH_CREATE_NOTE, STASH_NOW_NOTE, commit_action_branch_line, commit_failure_reloads_snapshot, commit_action_gate, commit_action_key, commit_detail_from, commit_detail_view, commit_files_shown, fetch_commit_detail, file_stat_text, run_branch_from, run_commit_cherry_pick, run_commit_revert, snapshot_dirty, CommitAction, CommitDetailLoad, CommitDetailView, choice_label, fetch_conflict, run_resolve, ConflictChoice, ConflictStep, cancel_preview, confirm, ResolveTap, ConflictFile, ConflictLoad, ConflictSegment, fetch_stashes, run_stash_action, run_stash_push, stash_action_notice, stash_from, StashAction, StashEntry, StashLoad, fetch_history, history_append, history_from, fetch_prs, prs_from, PrEntry, PrFilter, PrLoad, fetch_branches, branches_from, split_branches, branch_bar_fractions, worktree_tail, branch_create_body, stash_now_gate, stash_now_error, BranchEntry, BranchLoad, HistoryEntry, HistoryLoad, HistoryRef, Load, fetch_snapshot, load_from, CommitRequest, plan_staging, run_commit, run_remote, git_call, valid_branch_name, failure_text, amend_warning, amend_button_label, amend_tap, AmendTap, armed_label_visible, delete_tap, disarm_if_matches, stash_button_label, stash_button_text, stash_tap, stash_tap_key, DeleteTap, STASH_ARM_TIMEOUT_MS, STASH_DIRTY_WARNING, STASH_POP_NOTE, section_count_with_team, team_rows, team_rows_with_pr_load, resolve_team_pr_load, apply_team_row_snapshot, MemberCwd, TeamRow, TeamPrStatus, fetch_pr_detail, pr_detail_from, run_pr_review, run_pr_merge, run_pr_create, review_request_gate, pr_create_gate, review_tap, ReviewTap, pr_action_key, review_button_label, review_draft_key, is_stale_head, clean_body, merge_button_state, merge_button_text, PrDetailLoad, PrDetailView, CheckClass, ReviewerState, banner_sub, banner_title, fetch_merge_state, banner_button_text, merge_tap, merge_tap_key, run_merge_abort, run_merge_commit, MergeAction, MergeLoad, MergeView, MERGE_ABORT_NOTE, MERGE_COMMIT_NOTE, merge_answer_reloads, pick_all_key, pick_all_note, pick_all_text};
 use crate::core::api::{GitPrMergeMethod, GitPrReviewAction};
 use serde_json::{json, Value};
 use compose_rust::ui as cu;
@@ -1857,9 +1857,9 @@ spacing = SP[1], content = move || {
                 move || {
                     if let Some((actions, snap, staging)) = &commit {
                         let needs_confirm = amend_state.get() && amend_warning(snap).is_some();
-                        match amend_tap(needs_confirm, click_armed.get(), crate::app::demo::now_ms()) {
+                        match amend_tap(needs_confirm, click_armed.get(), crate::app::clock::now_ms()) {
                             AmendTap::Arm => {
-                                click_armed.set(crate::app::demo::now_ms().max(1));
+                                click_armed.set(crate::app::clock::now_ms().max(1));
                                 return;
                             }
                             AmendTap::Wait => return,
@@ -2268,7 +2268,7 @@ fn ConflictsPane(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
             if mbusy.get() {
                 return;
             }
-            let now = crate::app::demo::now_ms();
+            let now = crate::app::clock::now_ms();
             match merge_tap(action, armed.get(), now) {
                 DeleteTap::Arm | DeleteTap::Expired => armed.set(Some((merge_tap_key(action), now))),
                 DeleteTap::Wait => {}
@@ -2354,7 +2354,7 @@ fn ConflictsPane(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
 /// while `armed_label_visible` holds at composition).
 fn MergeBanner(v: &MergeView, armed: &MutableState<Option<(usize, i64)>>, busy: bool, tap: impl Fn(MergeAction) + Clone + 'static) {
     let p = ember_theme().palette;
-    let now = crate::app::demo::now_ms();
+    let now = crate::app::clock::now_ms();
     let shows = |action: MergeAction| armed_label_visible(armed.get(), merge_tap_key(action), now);
     let (abort_armed, commit_armed) = (shows(MergeAction::Abort), shows(MergeAction::Commit));
     let (title, sub, can_commit) = (banner_title(v), banner_sub(v.remaining), v.can_commit);
@@ -2384,9 +2384,9 @@ fn ConflictsBody(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
     let p = ember_theme().palette;
     // `EMBER_CR_VCS_CONFLICT=<path>` opens that file's editor directly, for captures without clicks.
     let open = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_CONFLICT").ok().filter(|p| !p.is_empty())));
-    // #878: demo services do not answer `git conflict`, and sample mode has `actions == None`, so
-    // both open the sample conflict directly instead of staying on "불러오는 중입니다".
-    let use_sample = actions.is_none() || crate::app::demo::active_from_env();
+    // #878: the sample screen has `actions == None`, so it opens the sample conflict directly
+    // instead of staying on "불러오는 중입니다".
+    let use_sample = actions.is_none();
     let state = remember(|| {
         mutable_state_of(if use_sample { ConflictLoad::Ready(sample_conflict()) } else { ConflictLoad::Loading })
     });
@@ -2476,7 +2476,7 @@ fn ConflictsBody(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
                         } else {
                             // 모두 현재 것 / 모두 들어오는 것: settle every block of this file in one tap, or in
                             // two when a block already has a choice (it would be replaced).
-                            let now = crate::app::demo::now_ms();
+                            let now = crate::app::clock::now_ms();
                             let needs_confirm = pick_all_note(&file).is_some();
                             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = {
                                 let (file, state, pick_armed, busy) = (file.clone(), state, pick_armed, busy);
@@ -2491,7 +2491,7 @@ fn ConflictsBody(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
                                                 state.set(ConflictLoad::Ready(file.pick_all(pick)));
                                                 return;
                                             }
-                                            let now = crate::app::demo::now_ms();
+                                            let now = crate::app::clock::now_ms();
                                             match delete_tap(pick_armed.get(), key, now) {
                                                 DeleteTap::Arm | DeleteTap::Expired => pick_armed.set(Some((key, now))),
                                                 DeleteTap::Wait => {}
@@ -3013,7 +3013,7 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
         launched_effect((a.project.clone(), a.reload.get(), retry.get()), move || async move {
             if crate::app::services::try_services().is_some() {
                 st.set(HistoryLoad::Loading);
-                let (name, now) = (a.project.clone(), crate::app::demo::now_ms() / 1000);
+                let (name, now) = (a.project.clone(), crate::app::clock::now_ms() / 1000);
                 crate::app::services::run_shared(async move { history_from(fetch_history(&name, 0).await, now) }, move |result| {
                     if !done.get() {
                         done.set(true);
@@ -3055,7 +3055,7 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
                     det.set(CommitDetailLoad::Loading);
                     form.set(false);
                 }
-                let (name, now) = (a.project.clone(), crate::app::demo::now_ms() / 1000);
+                let (name, now) = (a.project.clone(), crate::app::clock::now_ms() / 1000);
                 let want = sha.clone();
                 crate::app::services::run_shared(async move { commit_detail_from(fetch_commit_detail(&name, &sha).await, now) }, move |result| {
                     if wanted.get().as_deref() == Some(want.as_str()) {
@@ -3077,7 +3077,7 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
         CommitDetailLoad::Ready(v) => Some((v.sha.clone(), v.is_merge)),
         _ => None,
     };
-    let now_ms = crate::app::demo::now_ms();
+    let now_ms = crate::app::clock::now_ms();
     let armed_action = ready.as_ref().and_then(|(sha, _)| {
         [CommitAction::Revert, CommitAction::CherryPick]
             .into_iter()
@@ -3098,7 +3098,7 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
                 notice::post(line.to_string());
                 return;
             }
-            let now = crate::app::demo::now_ms();
+            let now = crate::app::clock::now_ms();
             match delete_tap(armed.get(), commit_action_key(&sha, action), now) {
                 DeleteTap::Arm | DeleteTap::Expired => armed.set(Some((commit_action_key(&sha, action), now))),
                 DeleteTap::Wait => {}
@@ -3222,7 +3222,7 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
             let skip = entries.len() as u64;
             more_state.set(HistoryLoad::Ready { entries, more: true, loading_more: true });
             let st = more_state;
-            let now = crate::app::demo::now_ms() / 1000;
+            let now = crate::app::clock::now_ms() / 1000;
             crate::app::services::run_shared(async move { fetch_history(&name, skip).await }, move |result| {
                 let (next, error) = history_append(st.get(), result, now);
                 st.set(next);
@@ -3739,7 +3739,7 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
         launched_effect((a.project.clone(), a.reload.get(), retry.get(), shown.arg()), move || async move {
             if crate::app::services::try_services().is_some() {
                 st.set(PrLoad::Loading);
-                let (name, now) = (a.project.clone(), crate::app::demo::now_ms() / 1000);
+                let (name, now) = (a.project.clone(), crate::app::clock::now_ms() / 1000);
                 crate::app::services::run_shared(async move { prs_from(fetch_prs(&name, shown).await, now) }, move |result| {
                     if shown == PrFilter::Open {
                         cnt.set(if let PrLoad::Ready(list) = &result { Some(list.len()) } else { None });
@@ -3819,17 +3819,8 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
         _ => None,
     };
 
-    let signed_in_account = if let Some(s) = crate::app::services::try_services() {
-        if let Some(state) = s.ui.live.github.get().state() {
-            state.account.clone()
-        } else if s.demo.is_some() {
-            crate::app::demo::github_state().account
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let signed_in_account = crate::app::services::try_services()
+        .and_then(|s| s.ui.live.github.get().state().and_then(|state| state.account.clone()));
     let can_approve = match &detail_now {
         PrDetailLoad::Ready(v) => can_approve_pr(&v.author, signed_in_account.as_deref()),
         _ => Ok(()),
@@ -3852,7 +3843,7 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
                 return;
             }
             // 승인 and 변경 요청 ask twice; any other tap disarms 병합 and the other review button.
-            let now = crate::app::demo::now_ms();
+            let now = crate::app::clock::now_ms();
             armed.set(None);
             match review_tap(action, review_armed.get(), number, now) {
                 ReviewTap::Arm | ReviewTap::Expired => {
@@ -3890,7 +3881,7 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
             (actions.clone(), busy, retry, armed, head_sha.clone(), review_armed, merge_method, delete_branch);
         move || {
             let Some(number) = effective else { return };
-            let now = crate::app::demo::now_ms();
+            let now = crate::app::clock::now_ms();
             review_armed.set(None);
             match delete_tap(armed.get(), number as usize, now) {
                 DeleteTap::Arm | DeleteTap::Expired => armed.set(Some((number as usize, now))),
@@ -3926,9 +3917,9 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
     let armed_review = effective.and_then(|n| {
         [GitPrReviewAction::Approve, GitPrReviewAction::RequestChanges]
             .into_iter()
-            .find(|&act| armed_label_visible(review_armed.get(), pr_action_key(n, act), crate::app::demo::now_ms()))
+            .find(|&act| armed_label_visible(review_armed.get(), pr_action_key(n, act), crate::app::clock::now_ms()))
     });
-    let merge_armed = effective.is_some_and(|n| armed_label_visible(armed.get(), n as usize, crate::app::demo::now_ms()));
+    let merge_armed = effective.is_some_and(|n| armed_label_visible(armed.get(), n as usize, crate::app::clock::now_ms()));
 
     let create = {
         let (actions, busy, retry, form_open, f_title, f_body, f_draft, f_gen, branch) =
@@ -4305,7 +4296,7 @@ fn BranchesPane(actions: Option<Actions>, count: MutableState<Option<usize>>, la
                 if !matches!(st.get(), BranchLoad::Ready(_)) {
                     st.set(BranchLoad::Loading);
                 }
-                let (project, now) = (a.project.clone(), crate::app::demo::now_ms() / 1000);
+                let (project, now) = (a.project.clone(), crate::app::clock::now_ms() / 1000);
                 crate::app::services::run_shared(async move { branches_from(fetch_branches(&project).await, now) }, move |result| {
                     cnt.set(if let BranchLoad::Ready(list) = &result { Some(list.len()) } else { None });
                     st.set(result);
@@ -4402,7 +4393,7 @@ fn BranchesPane(actions: Option<Actions>, count: MutableState<Option<usize>>, la
                         let (a, target) = (switch_actions.clone(), e.name.clone());
                         let (busy, last) = (switch_busy, switch_last);
                         BranchRow(e, switch_busy.get() || a.is_none(), move || {
-                            let now = crate::app::demo::now_ms();
+                            let now = crate::app::clock::now_ms();
                             if !branch_switch_allowed(busy.get(), last.get(), now) { return; }
                             if let Some(a) = &a {
                                 busy.set(true);
@@ -4721,7 +4712,7 @@ fn TeamPane(
                 if !matches!(st.get(), BranchLoad::Ready(_)) {
                     st.set(BranchLoad::Loading);
                 }
-                let (project, now) = (proj_br.clone(), crate::app::demo::now_ms() / 1000);
+                let (project, now) = (proj_br.clone(), crate::app::clock::now_ms() / 1000);
                 crate::app::services::run_shared(
                     async move { branches_from(fetch_branches(&project).await, now) },
                     move |result| {
@@ -4748,7 +4739,7 @@ fn TeamPane(
                 if !matches!(pr_load_state.get(), PrLoad::Ready(_)) {
                     pr_load_state.set(PrLoad::Loading);
                 }
-                let (project, now) = (proj_pr.clone(), crate::app::demo::now_ms() / 1000);
+                let (project, now) = (proj_pr.clone(), crate::app::clock::now_ms() / 1000);
                 crate::app::services::run_shared(
                     async move { prs_from(fetch_prs(&project, PrFilter::All).await, now) },
                     move |result| {
@@ -4767,11 +4758,7 @@ fn TeamPane(
 
     let project = actions.as_ref().map(|a| a.project.clone()).unwrap_or_default();
     let status = if actions.is_some() { state.get() } else { sample_branches() };
-    let is_demo = crate::app::services::try_services().is_some_and(|s| s.demo.is_some());
     let members = match &actions {
-        // Demo sessions run in temporary folders that no demo worktree path can match, so demo
-        // mode uses the sample members (the same two as the sample route).
-        Some(_) if is_demo => sample_members(),
         Some(a) => crate::app::services::try_services().map(|s| s.client.read(|st| member_cwds(st, &a.project))).unwrap_or_default(),
         None => sample_members(),
     };
@@ -4811,7 +4798,7 @@ fn TeamPane(
                     return;
                 }
                 if has_actions {
-                    apply_team_row_snapshot_and_mode(&mut rows, snap_owned.as_ref(), is_demo);
+                    apply_team_row_snapshot(&mut rows, snap_owned.as_ref());
                 }
                 for r in &rows {
                     let nav_br = sec_nav;
@@ -4907,7 +4894,7 @@ fn StashPane(actions: Option<Actions>, count: MutableState<Option<usize>>, layou
                 if !matches!(st.get(), StashLoad::Ready(_)) {
                     st.set(StashLoad::Loading);
                 }
-                let (name, now) = (a.project.clone(), crate::app::demo::now_ms() / 1000);
+                let (name, now) = (a.project.clone(), crate::app::clock::now_ms() / 1000);
                 crate::app::services::run_shared(async move { stash_from(fetch_stashes(&name).await, now) }, move |result| {
                     cnt.set(if let StashLoad::Ready(list) = &result { Some(list.len()) } else { None });
                     st.set(result);
@@ -5043,13 +5030,13 @@ pub fn stash_actions_inline(layout: PaneLayout) -> bool {
 fn StashRow(e: &StashEntry, layout: PaneLayout, busy: bool, dirty: bool, armed: MutableState<Option<(usize, i64)>>, run: impl Fn(StashAction, u32) + Clone + 'static) {
     let p = ember_theme().palette;
     let index = e.index;
-    let now = crate::app::demo::now_ms();
+    let now = crate::app::clock::now_ms();
     let shows = |action: StashAction| armed_label_visible(armed.get(), stash_tap_key(action, index), now);
     let asking = dirty && (shows(StashAction::Apply) || shows(StashAction::Pop));
     let tap = {
         let (armed, run) = (armed, run.clone());
         move |action: StashAction| {
-            let now = crate::app::demo::now_ms();
+            let now = crate::app::clock::now_ms();
             match stash_tap(action, dirty, armed.get(), index, now) {
                 DeleteTap::Arm | DeleteTap::Expired => armed.set(Some((stash_tap_key(action, index), now))),
                 DeleteTap::Wait => {}
@@ -9107,7 +9094,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_878_conflict_body_loads_sample_in_demo_mode() {
+    fn issue_878_conflict_body_loads_sample_without_actions() {
         let src = include_str!("vcs.rs");
         let start = src.find("fn ConflictsBody(").expect("ConflictsBody");
         let mut end = (start + 1800).min(src.len());
@@ -9115,7 +9102,7 @@ mod tests {
             end += 1;
         }
         let body = &src[start..end];
-        assert!(body.contains("actions.is_none() || crate::app::demo::active_from_env()"), "{body}");
+        assert!(body.contains("let use_sample = actions.is_none();"), "{body}");
         assert!(body.contains("ConflictLoad::Ready(sample_conflict())"), "{body}");
     }
 

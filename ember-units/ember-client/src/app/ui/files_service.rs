@@ -483,7 +483,7 @@ impl Book {
 
     /// The send ended: done, declined and cancelled leave the list, a failure stays for a retry.
     pub fn finish_send(&mut self, local_id: &str, end: &Result<UploadEnd, TransferError>) {
-        self.finish_send_at(local_id, end, crate::app::demo::now_ms())
+        self.finish_send_at(local_id, end, crate::app::clock::now_ms())
     }
 
     /// [`Book::finish_send`] at `now_ms`. A send to another computer that ended becomes a history
@@ -590,12 +590,12 @@ async fn refresh(book: &Mutex<Book>, api: &Api) -> Result<(), TransferError> {
     for target in targets {
         // A computer that does not answer leaves its rows as they are; the upload reports it.
         if let Ok(snapshot) = api.transfers_at(&target).await {
-            lock(book).apply_relay_snapshot(&target, &snapshot, crate::app::demo::now_ms());
+            lock(book).apply_relay_snapshot(&target, &snapshot, crate::app::clock::now_ms());
         }
     }
     match api.transfers().await {
         Ok(snapshot) => {
-            if lock(book).apply_snapshot(snapshot, crate::app::demo::now_ms()) {
+            if lock(book).apply_snapshot(snapshot, crate::app::clock::now_ms()) {
                 redraw();
             }
             Ok(())
@@ -804,7 +804,7 @@ impl TransferService for ServerTransferService {
     }
 
     fn history(&self) -> Vec<HistoryEntry> {
-        lock(&self.book).history(crate::app::demo::now_ms())
+        lock(&self.book).history(crate::app::clock::now_ms())
     }
 
     fn pending_offers(&self) -> Vec<Offer> {
@@ -881,13 +881,10 @@ impl TransferService for ServerTransferService {
 
 static SERVICE: OnceLock<ServerTransferService> = OnceLock::new();
 
-/// The real service, once the app's services exist and it is not serving demo data. The first
+/// The real service, once the app's services exist. The first
 /// call starts the poll task.
 pub fn server_service() -> Option<&'static ServerTransferService> {
     let s = crate::app::services::try_services()?;
-    if s.demo.is_some() {
-        return None;
-    }
     Some(SERVICE.get_or_init(|| {
         let svc = ServerTransferService::new(s.client.api().clone());
         s.spawn(poll(svc.book.clone(), svc.api.clone()));

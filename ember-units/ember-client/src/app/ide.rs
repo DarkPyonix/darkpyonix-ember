@@ -88,7 +88,7 @@ pub fn editor_target(launch: Option<&Result<IdeLaunch, String>>) -> (String, Str
 }
 
 /// What the Ember editor window needs to connect: project, folder, the relay route, the
-/// manager's path and ticket (`FR-W4c` (1), INTENT D55), and the demo's direct `host:port`.
+/// manager's path and ticket (`FR-W4c` (1), INTENT D55), and the direct `host:port` of the OSE.
 pub fn editor_connection(launch: Option<&Result<IdeLaunch, String>>) -> EditorConnection {
     let Some(Ok(l)) = launch else {
         return EditorConnection::default();
@@ -122,7 +122,7 @@ pub struct EditorConnection {
     /// The session the listing was asked for: the window record names it, so the window is
     /// opened again from it at the next start (FR-P8 (3)).
     pub session: String,
-    /// The demo's direct `host:port`, dialed only without a relay route.
+    /// The OSE's direct `host:port`, dialed only without a relay route.
     pub endpoint: Option<String>,
     /// The editor server's base path at the DarkPyonix manager (`/ide/ose/`, `FR-W4c` (1)).
     pub ose_path: Option<String>,
@@ -300,12 +300,9 @@ fn start_error_text(e: crate::core::api::ApiError) -> String {
 
 /// VS Code was picked for `session` (on `computer`, else the session's): call
 /// `POST /api/sessions/{session}/ide/vscode` on the app's server, then open the launch
-/// ([`open_vscode_launch`]). The demo has no server.
+/// ([`open_vscode_launch`]).
 pub async fn start_vscode(session: String, computer: Option<String>) -> Result<(), String> {
     let s = crate::app::services::services();
-    if s.demo.is_some() {
-        return Err(crate::app::demo::UNAVAILABLE.to_owned());
-    }
     pick_vscode(
         &session,
         computer.as_deref(),

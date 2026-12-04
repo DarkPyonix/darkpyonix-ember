@@ -1375,7 +1375,6 @@ pub fn not_saved_sentence(fields: &[&str]) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunRowText {
     pub status: &'static str,
-    pub flag: Option<&'static str>,
     pub ago: String,
     /// The run's time as the mockup's `.runtile` heads it: "오늘 09:00" (#848).
     pub when: String,
@@ -1399,10 +1398,9 @@ pub fn run_tile_sub(r: &Run, member: Option<&str>) -> String {
     }
 }
 
-pub fn run_row_text(r: &Run, now: Minutes, simulated: bool) -> RunRowText {
+pub fn run_row_text(r: &Run, now: Minutes) -> RunRowText {
     RunRowText {
         status: r.status.label(),
-        flag: simulated.then_some(SAMPLE_FLAG),
         ago: ago(now, r.at),
         when: format_next(r.at, now),
         sub: if r.session.is_some() { RUN_TILE_SESSION } else { RUN_TILE_NO_SESSION },
@@ -1423,34 +1421,11 @@ pub fn patch_is_empty(p: &SchedulePatch) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Simulated run in the demo (FR-L25, #494)
+// Running a routine now (FR-L25, #494)
 // ---------------------------------------------------------------------------------------------
 
-/// How long the simulated run shows "실행 중" before it finishes.
-pub const DEMO_RUN_MS: u64 = 2500;
-/// The id prefix the demo gives a session it creates; a run linked to one is a simulation.
-pub const DEMO_SESSION_PREFIX: &str = "demo-new-";
-pub const DEMO_RUN_STARTED: &str = "예시 실행을 시작했습니다. 데모에서 시뮬레이션하는 실행입니다";
-pub const DEMO_RUN_DONE: &str = "예시 실행이 끝났습니다. 예시 세션이 목록에 추가되었습니다";
-pub const DEMO_RUN_BUSY: &str = "이 루틴은 이미 실행 중입니다";
+pub const RUN_BUSY: &str = "이 루틴은 이미 실행 중입니다";
 pub const REMOTE_RUN_STARTED: &str = "루틴을 지금 실행했습니다";
-/// The flag shown beside a simulated run.
-pub const SAMPLE_FLAG: &str = "예시";
-
-/// Maps a demo routine's session id (`s1`..`s9` or `demo-s1`..`demo-s9` or `demo-new-*`) to the
-/// client session id in demo mode (`demo-s1`..`demo-s9`), or leaves real server session ids as-is.
-pub fn resolve_run_session_id(id: &str, demo_active: bool) -> String {
-    if demo_active
-        && id.starts_with('s')
-        && id.len() > 1
-        && id[1..].chars().all(|c| c.is_ascii_digit())
-    {
-        format!("demo-{id}")
-    } else {
-        id.to_string()
-    }
-}
-
 /// Applies the server's `POST /api/schedules/{id}/run` response (`ScheduleRun`) to `entry`:
 /// replaces the optimistic `Running` placeholder (if any) or inserts the server run at the top
 /// of the history, and returns the user-facing notice string.
@@ -1480,43 +1455,19 @@ pub fn has_running_remote_run(sample_mode: bool, online: bool, entries: &[Entry]
 }
 
 /// Whether 지금 실행 is busy for this routine: a run is in progress, either the optimistic
-/// placeholder that `begin_demo_run` put first or a server run still `Running` (the runs
+/// placeholder that `begin_run` put first or a server run still `Running` (the runs
 /// `has_running_remote_run` names). The button is disabled while this holds (FR-L25, #494).
 pub fn run_now_busy(e: &Entry) -> bool {
     e.runs.iter().any(|r| r.status == RunStatus::Running)
 }
 
-/// Whether the simulated run is allowed: only in demo mode, never with a server.
-pub fn demo_run_allowed(demo_active: bool, sample_entry: bool) -> bool {
-    demo_active && sample_entry
-}
-
-/// A run is a simulation while it is running in the demo, or when it links a demo session.
-pub fn run_is_simulated(r: &Run, demo_active: bool) -> bool {
-    demo_active
-        && (r.status == RunStatus::Running
-            || r.session.as_deref().is_some_and(|s| s.starts_with(DEMO_SESSION_PREFIX)))
-}
-
 /// Puts a "실행 중" run first in the history. Refuses when one is already running.
-pub fn begin_demo_run(e: &mut Entry, now: Minutes) -> Result<(), &'static str> {
+pub fn begin_run(e: &mut Entry, now: Minutes) -> Result<(), &'static str> {
     if e.runs.iter().any(|r| r.status == RunStatus::Running) {
-        return Err(DEMO_RUN_BUSY);
+        return Err(RUN_BUSY);
     }
     e.runs.insert(0, Run { at: now, status: RunStatus::Running, session: None });
     Ok(())
-}
-
-/// Turns the running run into a finished one that links `session`. `false` when none runs.
-pub fn finish_demo_run(e: &mut Entry, session: Option<String>) -> bool {
-    match e.runs.iter_mut().find(|r| r.status == RunStatus::Running) {
-        Some(r) => {
-            r.status = RunStatus::Done;
-            r.session = session;
-            true
-        }
-        None => false,
-    }
 }
 
 /// Removes an optimistic `RunStatus::Running` placeholder (`session: None`) from `e` when a
@@ -1532,11 +1483,6 @@ pub fn rollback_optimistic_run(e: &mut Entry) -> bool {
     } else {
         false
     }
-}
-
-/// The title of the sample session a simulated run creates.
-pub fn demo_session_title(routine_name: &str) -> String {
-    format!("{} ({SAMPLE_FLAG})", routine_name.trim())
 }
 
 #[cfg(test)]
@@ -2354,7 +2300,7 @@ mod tests {
         }
     }
 
-    // ---- edit patch and simulated run (#493, #494) --------------------------------------------
+    // ---- edit patch and run now (#493, #494) ----------------------------------------------------
 
     #[test]
     fn fr_l25_edit_patch_carries_only_changed_fields() {
@@ -2443,18 +2389,13 @@ mod tests {
     #[test]
     fn fr_l25_run_history_row_text_for_running_and_done() {
         let mut e = entry(routine("r1", "a", "ember", "0 9 * * *"), vec![run(10, RunStatus::Done)]);
-        begin_demo_run(&mut e, 100).unwrap();
-        let running = run_row_text(&e.runs[0], 100, true);
+        begin_run(&mut e, 100).unwrap();
+        let running = run_row_text(&e.runs[0], 100);
         assert_eq!(running.status, "실행 중");
-        assert_eq!(running.flag, Some("예시"));
         assert_eq!(running.ago, "방금 전");
         assert!(!running.opens_session);
-        finish_demo_run(&mut e, Some("demo-new-1".into()));
-        let done = run_row_text(&e.runs[0], 103, true);
-        assert_eq!(done.ago, "3분 전");
-        assert!(done.opens_session);
-        let old = run_row_text(&e.runs[1], 103, false);
-        assert_eq!(old.flag, None);
+        let old = run_row_text(&e.runs[1], 103);
+        assert_eq!(old.status, RunStatus::Done.label());
     }
 
     #[test]
@@ -2479,63 +2420,26 @@ mod tests {
     }
 
     #[test]
-    fn fr_l25_demo_run_goes_running_then_done_with_a_session() {
-        let mut e = entry(routine("r1", "a", "ember", "0 9 * * *"), vec![run(10, RunStatus::Done)]);
-        assert!(begin_demo_run(&mut e, 100).is_ok());
-        assert_eq!(e.runs.len(), 2);
-        assert_eq!(e.runs[0].status, RunStatus::Running);
-        assert_eq!(e.runs[0].at, 100);
-        assert!(run_is_simulated(&e.runs[0], true));
-        assert!(finish_demo_run(&mut e, Some("demo-new-1".into())));
-        assert_eq!(e.runs[0].status, RunStatus::Done);
-        assert_eq!(e.runs[0].session.as_deref(), Some("demo-new-1"));
-        assert!(run_is_simulated(&e.runs[0], true));
-        assert!(!run_is_simulated(&e.runs[1], true), "recorded history is not flagged");
-        assert!(!finish_demo_run(&mut e, None), "nothing is running any more");
-    }
-
-    #[test]
-    fn fr_l25_demo_run_refuses_a_second_run_while_one_is_running() {
+    fn fr_l25_run_now_refuses_a_second_run_while_one_is_running() {
         let mut e = entry(routine("r1", "a", "ember", "0 9 * * *"), vec![]);
-        begin_demo_run(&mut e, 1).unwrap();
-        assert_eq!(begin_demo_run(&mut e, 2), Err(DEMO_RUN_BUSY));
+        begin_run(&mut e, 1).unwrap();
+        assert_eq!(begin_run(&mut e, 2), Err(RUN_BUSY));
         assert_eq!(e.runs.len(), 1);
     }
 
     #[test]
-    fn fr_l25_demo_run_is_never_reachable_outside_demo_mode() {
-        assert!(demo_run_allowed(true, true));
-        assert!(!demo_run_allowed(false, true));
-        assert!(!demo_run_allowed(true, false));
-        let r = Run { at: 1, status: RunStatus::Running, session: None };
-        assert!(!run_is_simulated(&r, false), "no flag, and no simulation, without the demo");
-    }
-
-    #[test]
-    fn fr_l25_demo_run_session_is_flagged_as_a_sample() {
-        assert_eq!(demo_session_title(" 아침 요약 "), "아침 요약 (예시)");
-        for s in [DEMO_RUN_STARTED, DEMO_RUN_DONE, DEMO_RUN_BUSY, REMOTE_RUN_STARTED] {
+    fn fr_l25_run_now_sentences_are_plain() {
+        for s in [RUN_BUSY, REMOTE_RUN_STARTED] {
             assert!(!s.contains('\u{2014}'));
             assert!(s.ends_with("니다"), "{s}");
         }
-        assert!(DEMO_RUN_STARTED.contains("시뮬레이션"));
-    }
-
-    #[test]
-    fn fr_l25_resolve_run_session_id_maps_demo_ids_only_in_demo_mode() {
-        assert_eq!(resolve_run_session_id("s9", true), "demo-s9");
-        assert_eq!(resolve_run_session_id("s4", true), "demo-s4");
-        assert_eq!(resolve_run_session_id("demo-s9", true), "demo-s9");
-        assert_eq!(resolve_run_session_id("demo-new-1", true), "demo-new-1");
-        assert_eq!(resolve_run_session_id("s9", false), "s9");
-        assert_eq!(resolve_run_session_id("ses_1234", true), "ses_1234");
     }
 
     #[test]
     fn fr_l25_apply_server_run_started_replaces_optimistic_placeholder_and_tracks_running() {
         let mut e = entry(routine("sch1", "a", "ember", "0 9 * * *"), vec![run(10, RunStatus::Done)]);
         assert!(!has_running_remote_run(false, true, std::slice::from_ref(&e)));
-        begin_demo_run(&mut e, 100).unwrap();
+        begin_run(&mut e, 100).unwrap();
         assert!(has_running_remote_run(false, true, std::slice::from_ref(&e)));
         assert!(!has_running_remote_run(true, true, std::slice::from_ref(&e)));
         assert!(!has_running_remote_run(false, false, std::slice::from_ref(&e)));
@@ -2559,7 +2463,7 @@ mod tests {
     fn fr_l25_run_now_is_busy_from_the_optimistic_row_until_the_server_run_ends() {
         let mut e = entry(routine("sch1", "a", "ember", "0 9 * * *"), vec![run(10, RunStatus::Done)]);
         assert!(!run_now_busy(&e), "finished history leaves 지금 실행 enabled");
-        begin_demo_run(&mut e, 100).unwrap();
+        begin_run(&mut e, 100).unwrap();
         assert!(run_now_busy(&e), "the optimistic row disables 지금 실행 before the server answers");
         apply_server_run_started(&mut e, &server_run(wire::RunStatus::Running));
         assert!(run_now_busy(&e), "a server run still Running keeps it disabled");
@@ -2568,7 +2472,7 @@ mod tests {
         assert!(!run_now_busy(&e), "the run ended, so 지금 실행 is enabled again");
 
         let mut rolled = entry(routine("sch2", "b", "ember", "0 9 * * *"), vec![]);
-        begin_demo_run(&mut rolled, 1).unwrap();
+        begin_run(&mut rolled, 1).unwrap();
         assert!(rollback_optimistic_run(&mut rolled));
         assert!(!run_now_busy(&rolled), "a failed call rolls back and enables it again");
     }
@@ -2614,11 +2518,11 @@ mod tests {
     fn fr_l25_run_tile_heads_with_the_time_and_names_the_session() {
         let now = 20_000 * 1440 + 10 * 60;
         let with = Run { at: 20_000 * 1440 + 9 * 60, status: RunStatus::Done, session: Some("s1".into()) };
-        let t = run_row_text(&with, now, false);
+        let t = run_row_text(&with, now);
         assert_eq!(t.when, "오늘 09:00");
         assert_eq!(t.sub, RUN_TILE_SESSION);
         let without = Run { session: None, ..with };
-        assert_eq!(run_row_text(&without, now, false).sub, RUN_TILE_NO_SESSION);
+        assert_eq!(run_row_text(&without, now).sub, RUN_TILE_NO_SESSION);
     }
 
     #[test]

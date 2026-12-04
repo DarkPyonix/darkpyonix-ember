@@ -18,7 +18,7 @@ use compose_rust::runtime::{MutableState, mutable_state_of, remember_with_key};
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{
-    Alignment, Arrangement, ContentScale, IconRole, ShapeRole, TextOverflow, TypeRole,
+    Alignment, Arrangement, AssetKind, ContentScale, IconRole, ShapeRole, TextOverflow, TypeRole,
 };
 use serde_json::{Value, json};
 
@@ -812,46 +812,44 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                 ButtonAction::OpenUrl(url) => open_url(&url),
                 ButtonAction::Note(_) | ButtonAction::None => {}
             };
-            match (text.is_empty(), icon) {
+            if !text.is_empty() {
                 // A text label is the button's name.
-                (false, _) => AppButton(&text, None, kind, false, enabled, false, click),
-                // An icon-only button is named by its A2UI icon name, the only name the surface gives.
-                (true, Some(role)) => {
-                    let name = child_c.as_ref().map(|k| ctx.text(k, "name", base)).unwrap_or_default();
-                    AppButton(&name, Some(role), kind, false, enabled, false, click);
-                }
-                // Any other child (a Row of an icon and a text, say) is drawn inside a named pill;
-                // its name is the first text or icon name under it.
-                (true, None) => {
-                    let name = child
-                        .as_deref()
-                        .and_then(|k| button_name(ctx, k, base, 0))
-                        .or_else(|| {
-                            c.prop("action")
-                                .and_then(|a| a.get("event"))
-                                .and_then(|e| e.get("name"))
-                                .and_then(Value::as_str)
-                                .map(str::to_string)
-                        })
-                        .unwrap_or_else(|| c.id.clone());
-                    let s = button_style_for(kind, false, enabled, p);
-                    let frame = Modifier::new()
-                        .height(s.height)
-                        .background(paint(s.fill))
-                        .border(1.0, paint(s.border))
-                        .shape_role(ShapeRole::Full)
-                        .padding_xy(SP[3], 0.0);
-                    let (inner2, child) = (inner.clone(), child.clone());
-                    let content = move || {
-                        if let Some(k) = &child {
-                            draw(&inner2, k, base);
-                        }
-                    };
-                    if enabled {
-                        NamedClickableOn(&name, frame, Some(s.fill), Alignment::Center, click, content);
-                    } else {
-                        NamedDisabled(&name, frame, Alignment::Center, content);
-                    }
+                AppButton(&text, None, kind, false, enabled, false, click);
+            } else {
+                // The rest are named pills: an icon alone is drawn as the icon in a circle, as
+                // IconButton is, any other child (a Row of an icon and a text, say) inside a pill.
+                // The name is the icon name or the first text or icon name under the child, then
+                // the action's event name, then the component id.
+                let name = child
+                    .as_deref()
+                    .and_then(|k| button_name(ctx, k, base, 0))
+                    .or_else(|| {
+                        c.prop("action")
+                            .and_then(|a| a.get("event"))
+                            .and_then(|e| e.get("name"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_else(|| c.id.clone());
+                let s = button_style_for(kind, false, enabled, p);
+                let frame = Modifier::new()
+                    .background(paint(s.fill))
+                    .border(1.0, paint(s.border))
+                    .shape_role(ShapeRole::Full);
+                let frame = match icon {
+                    Some(_) => frame.size(H_BTN, H_BTN).min_touch_target(super::vcs::ICON_TOUCH_TARGET),
+                    None => frame.height(s.height).padding_xy(SP[3], 0.0),
+                };
+                let (inner2, child) = (inner.clone(), child.clone());
+                let content = move || match (icon, &child) {
+                    (Some(role), _) => RoleIcon(role, if kind == ButtonKind::Primary { s.text } else { p.text_2 }),
+                    (None, Some(k)) => draw(&inner2, k, base),
+                    (None, None) => {}
+                };
+                if enabled {
+                    NamedClickableOn(&name, frame, Some(s.fill), Alignment::Center, click, content);
+                } else {
+                    NamedDisabled(&name, frame, Alignment::Center, content);
                 }
             }
             if let Some(note) = &note {
@@ -1016,8 +1014,29 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
     }
 }
 
-/// The name of a Button whose child is neither a text nor an icon: the first text, or failing
-/// that the first icon name, found under `id`, depth first.
+/// What registers an icon by its role: the role's tag as two little-endian bytes, the form the
+/// toolkit's `register_icon` sends. One static slice per role, because the toolkit's asset
+/// registry knows a picture by the address of its bytes, so each role is registered once.
+static ROLE_TAGS: [[u8; 2]; 256] = role_tags();
+
+const fn role_tags() -> [[u8; 2]; 256] {
+    let mut tags = [[0u8; 2]; 256];
+    let mut i = 0;
+    while i < 256 {
+        tags[i] = (i as u16).to_le_bytes();
+        i += 1;
+    }
+    tags
+}
+
+/// The design system's icon for `role`, tinted `color`, at the size an icon has there.
+fn RoleIcon(role: IconRole, color: compose_rust::Color) {
+    let id = compose_rust::asset(AssetKind::VectorIcon, &ROLE_TAGS[role as u16 as usize]);
+    { use ::compose_rust::ui::Icon; Icon!(id, color = paint(color)) };
+}
+
+/// The name of a Button that has no text label: the first text, or failing that the first icon
+/// name, at or under `id`, depth first.
 fn button_name(ctx: &Ctx, id: &str, base: Option<&str>, depth: usize) -> Option<String> {
     if depth > MAX_DEPTH {
         return None;
@@ -1417,6 +1436,15 @@ mod tests {
         ));
         assert!(tree.widgets.iter().any(|w| w == "Button"), "{:?}", tree.widgets);
         assert!(tree.has_text("보내기"), "{}", tree.dump);
+        // An icon alone: the icon in a named circle, with no visible text.
+        let (_host, tree) = host_for(&create(
+            r#"[{"id":"root","component":"Button","child":"i","action":{"event":{"name":"go"}}},{"id":"i","component":"Icon","name":"add"}]"#,
+            "{}",
+        ));
+        assert!(!tree.widgets.iter().any(|w| w == "Button"), "{:?}", tree.widgets);
+        assert!(tree.widgets.iter().any(|w| w == "Icon"), "{:?}", tree.widgets);
+        assert!(!tree.text.values().any(|t| t.contains("add")), "no visible text: {:?}", tree.text);
+        assert!(tree.dump.contains("\"add\""), "named by the icon name: {}", tree.dump);
         // Any other child: a named pill drawing the child, named by the first text under it.
         let (mut host, tree) = host_for(&create(
             r#"[{"id":"root","component":"Button","child":"r","action":{"event":{"name":"book"}}},

@@ -15,7 +15,8 @@
 //!
 //! On Windows a node's path (`/Users/a/proj`) is not a path there, so the mount is not at the
 //! node's path: [`Mounter::place`] picks a new directory and [`ProjectMounts::acquire`] returns
-//! it (SPEC `FR-X8`, the server CLI's working directory).
+//! it (SPEC `FR-X8`): the server CLI's working directory, and the cwd of a Claude Code or ACP
+//! session's agent ([`super::Computers::prepare_start`] hands it to the start request).
 //!
 //! Without any of these features, or with `EMBER_MOUNT=off`, nothing is mounted and the file
 //! tools stay local (the behaviour before this module).

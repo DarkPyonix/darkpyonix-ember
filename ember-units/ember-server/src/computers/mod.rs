@@ -1078,23 +1078,30 @@ impl Computers {
 
     /// Mount (or release) the session's project directory for its next agent start: a Claude
     /// Code or ACP session on a node gets its cwd mounted here; on this server it needs none.
-    pub async fn prepare_start(&self, rec: &SessionRecord) -> anyhow::Result<()> {
-        let Some(mounts) = self.mounts() else { return Ok(()) };
+    ///
+    /// Returns the directory the agent runs in when it is not the record's cwd: where the mounter
+    /// placed the project (ProjFS on a Windows server, FR-X8), `None` for a mount at the node's
+    /// path or none at all.
+    pub async fn prepare_start(&self, rec: &SessionRecord) -> anyhow::Result<Option<std::path::PathBuf>> {
+        let Some(mounts) = self.mounts() else { return Ok(None) };
         // Claude Code's own file tools need the project here. An ACP agent's file and shell tools
         // go through the ACP client methods (served on the computer), but its other built-in
         // tools (search, LSP, …) read the cwd directly, so it gets the same mount.
         if !matches!(rec.agent, AgentKind::ClaudeCode | AgentKind::Acp(_)) {
-            return Ok(());
+            return Ok(None);
         }
         let computer = match self.registry.session_computer(&rec.id)? {
             Some(sc) => self.resolve(&sc.computer_id)?,
             None => None,
         };
         match computer {
-            Some(c) => Ok(mounts.acquire(&rec.id, &c, std::path::Path::new(&rec.cwd)).await.map(drop)?),
+            Some(c) => {
+                let at = mounts.acquire(&rec.id, &c, std::path::Path::new(&rec.cwd)).await?;
+                Ok(Some(at).filter(|at| at != std::path::Path::new(&rec.cwd)))
+            }
             None => {
                 mounts.release(&rec.id).await;
-                Ok(())
+                Ok(None)
             }
         }
     }

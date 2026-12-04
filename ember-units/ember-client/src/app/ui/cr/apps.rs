@@ -36,22 +36,26 @@ pub struct AppsState {
     /// The app whose 제거 waits for 제거하기.
     pub confirm: MutableState<Option<String>>,
     pub error: MutableState<Option<String>>,
+    /// Whether the PWA window is beside this binary ([`web_window_present`]): without it 열기
+    /// and the install buttons are disabled with [`WINDOW_MISSING`].
+    pub window: bool,
 }
 
 impl AppsState {
     /// The state, remembered in the composition, both lists loading.
     pub fn remember() -> AppsState {
-        AppsState::remember_with(Load::Loading, Load::Loading)
+        AppsState::remember_with(Load::Loading, Load::Loading, remember(web_window_present))
     }
 
     /// The state with these lists to start from.
-    pub fn remember_with(installed: Load<Vec<InstallRecord>>, screens: Load<Vec<WebScreen>>) -> AppsState {
+    pub fn remember_with(installed: Load<Vec<InstallRecord>>, screens: Load<Vec<WebScreen>>, window: bool) -> AppsState {
         AppsState {
             installed: remember(move || mutable_state_of(installed)),
             screens: remember(move || mutable_state_of(screens)),
             busy: remember(|| mutable_state_of(None)),
             confirm: remember(|| mutable_state_of(None)),
             error: remember(|| mutable_state_of(None)),
+            window,
         }
     }
 }
@@ -140,7 +144,7 @@ pub fn AppsBody(st: AppsState) {
                                 }) };
                             }) };
                             let id = app.id.clone();
-                            AppButton(OPEN, None, ButtonKind::Default, true, true, false, move || do_open(st, &id));
+                            AppButton(OPEN, None, ButtonKind::Default, true, st.window, false, move || do_open(st, &id));
                             let id = app.id.clone();
                             AppButton(REMOVE, None, ButtonKind::Destructive, true, true, false, move || {
                                 st.confirm.set(Some(id.clone()))
@@ -180,7 +184,7 @@ pub fn AppsBody(st: AppsState) {
                             for offer in &row.offers {
                                 if let Offer::Install(mode) = offer {
                                     let (screen, mode) = (screen.clone(), *mode);
-                                    AppButton(&install_label(mode), None, ButtonKind::Default, true, true, false, move || {
+                                    AppButton(&install_label(mode), None, ButtonKind::Default, true, st.window, false, move || {
                                         do_install(st, screen.clone(), mode)
                                     });
                                 }
@@ -197,6 +201,9 @@ pub fn AppsBody(st: AppsState) {
             }
         }) };
     });
+    if !st.window {
+        Label(WINDOW_MISSING, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
+    }
     if let Some(t) = st.busy.get() {
         Label(t, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(1));
     }
@@ -248,6 +255,7 @@ mod tests {
                     },
                     WebScreen { id: "s2".into(), title: "CLI 화면".into(), source: WebSource::Cli { cli: "t".into() }, session: None, created_at: 0 },
                 ]),
+                    true,
                 );
                 AppsBody(st);
             }))
@@ -267,7 +275,7 @@ mod tests {
         let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
-                let st = AppsState::remember_with(Load::Ready(vec![]), Load::Ready(vec![]));
+                let st = AppsState::remember_with(Load::Ready(vec![]), Load::Ready(vec![]), false);
                 AppsBody(st);
             }))
         });
@@ -276,5 +284,7 @@ mod tests {
         all.extend(texts(&decode_batch(host.render_frame(16_000_000).expect("render")).expect("decode")));
         assert!(all.iter().any(|t| t == NO_APPS), "{all:?}");
         assert!(all.iter().any(|t| t == NO_SCREENS), "{all:?}");
+        // No window beside the binary: the list says why 열기 and install are off.
+        assert!(all.iter().any(|t| t == WINDOW_MISSING), "{all:?}");
     }
 }

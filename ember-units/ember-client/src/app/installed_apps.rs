@@ -5,7 +5,8 @@
 //!
 //! Every OS entry starts `ember-web-window --app <id>`, the PWA window (`FR-L41` (2)), found
 //! beside this binary. The window itself waits on the toolkit WebView (compose-rust #1127), so
-//! 열기 says so when the binary is not there. The native mode needs the fixed translator
+//! while the binary is not there 열기 and the install buttons are disabled with that reason and
+//! install refuses, so no OS entry names a missing program. The native mode needs the fixed translator
 //! (`FR-L41` (3)), which is not built, so it is not offered.
 
 use std::io;
@@ -182,6 +183,13 @@ pub fn web_window_path(current_exe: &Path, appimage: Option<&Path>) -> Result<Pa
     Ok(current_exe.parent().unwrap_or(Path::new("")).join(WEB_WINDOW_BIN_NAME))
 }
 
+/// Whether the PWA window is installed beside this binary. Until it ships (compose-rust #1127),
+/// the 앱 list disables 열기 and every install button and says why, so no OS entry is written
+/// that starts a missing program.
+pub fn web_window_present() -> bool {
+    this_web_window().is_ok_and(|p| p.is_file())
+}
+
 fn this_web_window() -> Result<PathBuf, AppError> {
     let exe = std::env::current_exe().map_err(AppError::Io)?;
     let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
@@ -210,6 +218,10 @@ pub async fn list() -> Vec<InstallRecord> {
 pub async fn install(screen: WebScreen, mode: AppMode) -> Result<Vec<InstallRecord>, AppError> {
     let dir = data_dir()?;
     let window = this_web_window()?;
+    // An OS entry must not start a missing program (FR-L41.2 (2)).
+    if !window.is_file() {
+        return Err(AppError::NoWindow);
+    }
     let snapshot = match mode {
         AppMode::OnlinePage => None,
         AppMode::OfflinePage => {

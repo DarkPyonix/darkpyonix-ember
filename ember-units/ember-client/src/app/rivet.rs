@@ -32,12 +32,22 @@ pub fn launcher() -> Option<PathBuf> {
     if !cfg!(windows) {
         return None;
     }
-    let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
-    launcher_in(program_files.as_deref(), Path::is_file)
+    launcher_in(program_files_from(std::env::var_os).as_deref(), Path::is_file)
 }
 
-/// Whether `url` is an `http` or `https` address with no user name or password, the only kind
-/// the client hands to Rivet (`FR-L18` (a)).
+/// The 64-bit Program Files folder, where Rivet's installer puts it (`ProgramFiles64Folder`).
+/// `ProgramW6432` names it even in a 32-bit process, whose `ProgramFiles` is the x86 folder;
+/// `ProgramFiles` is used when `ProgramW6432` is unset. An empty value counts as unset.
+pub fn program_files_from(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    ["ProgramW6432", "ProgramFiles"]
+        .into_iter()
+        .filter_map(|name| env(name))
+        .find(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Whether `url` is an `http` or `https` address with no user name, password, space or control
+/// character, the only kind the client hands to Rivet (`FR-L18` (a)).
 pub fn is_web_address(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     let rest = match lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")) {
@@ -45,7 +55,9 @@ pub fn is_web_address(url: &str) -> bool {
         None => return false,
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    !authority.is_empty() && !authority.contains('@') && !url.chars().any(char::is_whitespace)
+    !authority.is_empty()
+        && !authority.contains('@')
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// The launcher's arguments for `url`: exactly `["--open-link", url]`, one argument each, never a
@@ -201,5 +213,27 @@ mod tests {
         .unwrap();
         assert_eq!(opened, Opened::SystemBrowser);
         assert_eq!(got.into_inner().as_deref(), Some("http://127.0.0.1:3000/"));
+    }
+
+    #[test]
+    fn fr_r6_the_64_bit_program_files_is_preferred() {
+        let env = |name: &str| match name {
+            "ProgramW6432" => Some(std::ffi::OsString::from(r"C:\Program Files")),
+            "ProgramFiles" => Some(std::ffi::OsString::from(r"C:\Program Files (x86)")),
+            _ => None,
+        };
+        assert_eq!(program_files_from(env), Some(PathBuf::from(r"C:\Program Files")));
+        let only = |name: &str| (name == "ProgramFiles").then(|| std::ffi::OsString::from(r"C:\PF"));
+        assert_eq!(program_files_from(only), Some(PathBuf::from(r"C:\PF")));
+        let empty = |name: &str| (name == "ProgramW6432").then(std::ffi::OsString::new);
+        assert_eq!(program_files_from(empty), None);
+        assert_eq!(program_files_from(|_| None), None);
+    }
+
+    #[test]
+    fn fr_r6_control_characters_are_never_handed_over() {
+        assert!(!is_web_address("http://127.0.0.1:3000/\u{0}x"));
+        assert!(!is_web_address("http://127.0.0.1:3000/\u{7f}"));
+        assert!(!is_web_address("http://127.0.0.1:3000/\u{85}"));
     }
 }

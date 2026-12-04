@@ -1275,9 +1275,9 @@ Rejected: relaunching only on the next message for sessions that had a live agen
 
 *[leader, 2026-12-03]* Windows and the client: the client keeps its own record of open windows (`open-windows.json`, no tickets or URLs in it) and reopens them at its next start, and the client itself starts at login, on by default, with a switch in 설정 to turn it off, because windows come back after a reboot only if the client starts. Rejected: writing the record at exit (a crash or a reboot never reaches exit); reopening a window the user closed; leaving login start off by default (a reboot would then bring back the server and the sessions but no windows).
 
-### D63: Claude Code on a Windows main server and a Mac or Linux node (open) *[provisional, 2026-12-04]*
+### D63: Claude Code on a Windows main server and a Mac or Linux node *[user, 2026-12-05]*
 
-Status: open, sent to the owner on 2026-12-04 (#1237, `FR-X2`, `FR-X8`).
+Status: decided by the owner on 2026-12-05 (#1237, `FR-X2`, `FR-X8`), each choice the recommended one: (1) a Windows main server refuses a Claude Code session on a Mac or Linux node with a clear error now, and (b) WSL2 with a FUSE mount is recorded as the later path; (2) with a Windows server and a Windows node the project is mounted at the node's own `C:\` path when that path is free on the server, otherwise refused with the reason (a placed ProjFS directory everywhere was rejected, because the agent would see another path and `FR-X2` would not hold); (3) the project root is compared without case, and names inside the project are left to the node's file API (asking each NTFS folder for its case flag was rejected as slower and more code).
 
 Only Claude Code is affected. Its file tools run on the server, so the server needs the node's project folder at the node's own path. A Windows server cannot offer a path such as `/Users/...` or `/home/...`. Codex runs on the node through its exec-server, so it sees the node's paths already. agy is assumed to run on the node too; this is not yet checked against its docs.
 

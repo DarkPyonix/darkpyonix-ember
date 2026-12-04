@@ -796,8 +796,15 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
             if !image_format_supported(&url) {
                 return placeholder(&gap_label("Image", "Image.format"));
             }
-            match crate::app::a2ui_assets::asset_for(&url) {
-                Some(asset) => {
+            use crate::app::a2ui_assets::{asset_state, AssetState};
+            match asset_state(&ctx.base.id, &url) {
+                AssetState::Unsupported(_) => return placeholder(&gap_label("Image", "Image.format")),
+                AssetState::Failed(why) => return placeholder(&format!("Image: {why}")),
+                AssetState::Loading => {
+                    let name = if description.is_empty() { url } else { description };
+                    placeholder(&format!("Image: {name}"));
+                }
+                AssetState::Ready(asset) => {
                     let scale = match c.prop("fit").and_then(Value::as_str) {
                         Some("cover") => ContentScale::Crop,
                         Some("fill") => ContentScale::FillBounds,
@@ -813,10 +820,6 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                     };
                     let modifier = if description.is_empty() { modifier } else { modifier.label(&description) };
                     { use ::compose_rust::ui::Image; Image!(asset, modifier = modifier, content_scale = scale) };
-                }
-                None => {
-                    let name = if description.is_empty() { url } else { description };
-                    placeholder(&format!("Image: {name}"));
                 }
             }
         }

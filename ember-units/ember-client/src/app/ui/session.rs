@@ -186,7 +186,6 @@ pub const UI_STRINGS: &[&str] = &[
     crate::app::ui::enrol_flow::DENIED_LINE,
     crate::app::ui::enrol_flow::EXPIRED_LINE,
     crate::app::ui::enrol_flow::GONE_LINE,
-    crate::app::ui::enrol_flow::DEMO_LINE,
     crate::app::ui::enrol_flow::WARN_ADDR_DIFFERS,
     crate::app::ui::enrol_flow::WARN_NAME_DIFFERS,
     crate::app::ui::enrol_flow::WARN_PUBLIC_ADDR,

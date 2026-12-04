@@ -40,7 +40,6 @@ pub const NO_SESSIONS: &str = "이 프로젝트에는 세션이 없습니다";
 pub const LOADING: &str = "도구를 불러오는 중입니다";
 pub const LOAD_FAILED: &str = "도구 목록을 불러오지 못했습니다";
 pub const SAVE_FAILED: &str = "접근 권한을 바꾸지 못했습니다";
-pub const SAMPLE_MARK: &str = "(예시)";
 /// The project settings section and the session card and sheet (mockup `psSection("도구 접근")`,
 /// `rpSec("tools")`, `taOpen`).
 pub const SCOPE_TITLE: &str = "도구 접근";

@@ -50,7 +50,6 @@ pub const DENY_LABEL: &str = "거부";
 pub const DENIED_LINE: &str = "요청을 거부했습니다. 컴퓨터는 추가되지 않았습니다";
 pub const EXPIRED_LINE: &str = "코드가 만료되었습니다. 새 코드를 만드세요";
 pub const GONE_LINE: &str = "이 요청을 서버에서 찾을 수 없습니다. 새 코드를 만드세요";
-pub const DEMO_LINE: &str = "예시입니다. 데모에서는 서버를 쓰지 않습니다";
 pub const WARN_ADDR_DIFFERS: &str = "기기가 알린 전송 주소와 서버가 관측한 주소가 서로 다릅니다 (확인 필요합니다)";
 pub const WARN_NAME_DIFFERS: &str = "기기가 보고한 이름이 입력한 컴퓨터 이름과 서로 다릅니다 (확인 필요합니다)";
 pub const WARN_PUBLIC_ADDR: &str = "관측 주소가 사설 네트워크 밖입니다";
@@ -80,7 +79,7 @@ pub const WARN_INFORMS: &str = "경고는 알려 줄 뿐 추가를 막지 않습
 /// Every sentence of the code flow, for the NFR-L4 ending check in `ui::session`.
 pub const FLOW_STRINGS: &[&str] = &[
     NAME_HELP, STDIN_NOTE, STDIN_FORM_NOTE, ARG_LABEL, ARG_WARNING, ADDED_NOTICE, CONFIRM_FAILED_LATE, CONFIRM_UNKNOWN, CANCEL_FAILED, WAITING_LINE, CODE_ONCE, DOOR_OFF, DOOR_URL_UNKNOWN, NO_COMMAND, HTTP_WARNING, CONFIRM_QUESTION, CONFIRM_CHECK,
-    CONFIRMED_WAIT, JOINED_LINE, JOINED_NEXT, NODE_CMD_NOTE, ZSH_QUOTE_NOTE, DENIED_LINE, EXPIRED_LINE, GONE_LINE, DEMO_LINE, WARN_ADDR_DIFFERS, WARN_NAME_DIFFERS,
+    CONFIRMED_WAIT, JOINED_LINE, JOINED_NEXT, NODE_CMD_NOTE, ZSH_QUOTE_NOTE, DENIED_LINE, EXPIRED_LINE, GONE_LINE, WARN_ADDR_DIFFERS, WARN_NAME_DIFFERS,
     WARN_PUBLIC_ADDR, WARN_INFORMS, PEER_ONLY_NOTE, TYPED_FINGERPRINT_HELP, FINGERPRINT_MISMATCH,
     FINGERPRINT_REQUIRED, FINGERPRINT_PENDING_HINT,
 ];

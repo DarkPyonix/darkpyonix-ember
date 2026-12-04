@@ -215,9 +215,6 @@ pub fn ToolsScreenWith(ui: &SharedUi, catalog: MutableState<Load>, dir: Director
                     AddToolButton(phone, move || a.set(true));
                 }
             });
-            if sample {
-                Label(&format!("데모 데이터입니다 {SAMPLE_MARK}"), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-            }
             if let Some(t) = error.get() {
                 Label(&t, Fs::Sm, Weight::Regular, Some(paint(p.red.strong)), Some(3));
             }

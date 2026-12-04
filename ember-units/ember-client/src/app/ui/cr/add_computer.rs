@@ -434,9 +434,6 @@ fn AddBody(ui: &AddUi, sample: bool) {
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
         let muted = Some(paint(p.muted));
-        if sample {
-            Label(flow::DEMO_LINE, Fs::Xs, Weight::Regular, muted, None);
-        }
         match ui.view.get() {
             None => ListBody(ui, sample),
             Some(EnrolView::Naming) => NamingBody(ui),

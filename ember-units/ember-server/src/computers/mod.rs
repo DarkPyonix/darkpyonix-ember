@@ -62,6 +62,7 @@ pub mod egress;
 pub mod enrol;
 pub mod fs;
 pub mod fs_watch;
+pub mod manager_forward;
 pub mod metrics;
 pub mod mount;
 pub mod observations;
@@ -973,6 +974,9 @@ pub struct Computers {
     runtime_dir: Mutex<Option<PathBuf>>,
     /// Browser egress listeners (loopback SOCKS5 → node work), by computer id.
     egress: Mutex<HashMap<String, egress::EgressListener>>,
+    /// Manager forwards the owner opened (loopback port to a node's DarkPyonix manager, FR-X12a),
+    /// by computer id.
+    manager_forwards: Mutex<HashMap<String, ember_network::work::client::ManagerForward>>,
     /// Consecutive probes that must disagree with a session's computer before it moves (FR-X3).
     debounce: std::sync::atomic::AtomicU32,
     /// Seconds between probes of designated computers (FR-X3).
@@ -1057,6 +1061,7 @@ impl Computers {
             bridge: Mutex::new(None),
             runtime_dir: Mutex::new(None),
             egress: Mutex::new(HashMap::new()),
+            manager_forwards: Mutex::new(HashMap::new()),
             debounce: std::sync::atomic::AtomicU32::new(fallback_env().0),
             watch_secs: std::sync::atomic::AtomicU64::new(fallback_env().1),
             flap: Mutex::new(HashMap::new()),
@@ -1271,6 +1276,7 @@ impl Computers {
             b.revoke_peer(&c);
         }
         self.egress.lock().unwrap().remove(id);
+        self.manager_forwards.lock().unwrap().remove(id);
         Ok(())
     }
 

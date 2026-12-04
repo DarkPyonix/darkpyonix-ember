@@ -635,6 +635,20 @@ pub fn editor_error_text(e: &ApiError) -> String {
     }
 }
 
+/// `GET`/`POST /api/computers/{id}/manager-forward` (FR-X12a): a loopback port on the main
+/// server's machine that reaches the computer's DarkPyonix manager. `port` and `url` are `null`
+/// while no forward is open; the server always sends every field.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ManagerForwardState {
+    pub computer_id: String,
+    pub open: bool,
+    #[serde(deserialize_with = "present")]
+    pub port: Option<u16>,
+    /// `http://127.0.0.1:<port>`, an address on the main server's machine.
+    #[serde(deserialize_with = "present")]
+    pub url: Option<String>,
+}
+
 // --- the calls ------------------------------------------------------------------------------------
 
 impl Api {
@@ -817,6 +831,25 @@ impl Api {
     ) -> ApiResult<ComputerEditorSettings> {
         self.call_json(Method::PUT, &computer_editor_settings_path(id), Some(Self::to_body(overrides)?)).await
     }
+
+    /// `GET /api/computers/{id}/manager-forward` (FR-X12a): whether a forward is open, and where.
+    pub async fn manager_forward(&self, id: &str) -> ApiResult<ManagerForwardState> {
+        self.call_json(Method::GET, &manager_forward_path(id), None).await
+    }
+
+    /// `POST /api/computers/{id}/manager-forward` (an owner route): opens the forward, or answers
+    /// the one already open. A node without a manager is 409 `manager_not_installed`, one whose
+    /// manager does not answer 502 `manager_unreachable`.
+    pub async fn open_manager_forward(&self, id: &str) -> ApiResult<ManagerForwardState> {
+        self.call_json(Method::POST, &manager_forward_path(id), None).await
+    }
+
+    /// `DELETE /api/computers/{id}/manager-forward` (an owner route): closes the forward; 204
+    /// whether or not one was open.
+    pub async fn close_manager_forward(&self, id: &str) -> ApiResult<()> {
+        Self::check(self.send(Method::DELETE, &manager_forward_path(id), None).await?)?;
+        Ok(())
+    }
 }
 
 /// The `output` of an install or uninstall answer; a failure keeps the command's output in its
@@ -884,6 +917,10 @@ const EDITOR_SETTINGS_PATH: &str = "/editor/settings";
 
 fn computer_editor_settings_path(id: &str) -> String {
     format!("/computers/{}/editor/settings", seg(id))
+}
+
+fn manager_forward_path(id: &str) -> String {
+    format!("/computers/{}/manager-forward", seg(id))
 }
 
 fn default_path(id: &str) -> String {
@@ -1154,6 +1191,46 @@ mod tests {
         let mut no_time = answer;
         no_time["applied"].as_object_mut().unwrap().remove("applied_at");
         assert!(serde_json::from_value::<ComputerEditorSettings>(no_time).is_err(), "applied_at");
+    }
+
+    /// SPEC FR-X12a: the forward's path, the owner key on `POST` and `DELETE` only (FR-S12), and
+    /// both bodies; the server always sends `port` and `url`, `null` while closed.
+    #[test]
+    fn fr_x12_manager_forward_path_owner_key_and_bodies() {
+        use crate::core::owner::OwnerKey;
+        assert_eq!(manager_forward_path("local"), "/computers/local/manager-forward");
+        assert_eq!(manager_forward_path("a/b"), "/computers/a%2Fb/manager-forward");
+        let api = Api::with_token("http://127.0.0.1:1", None).unwrap();
+        assert!(api.set_owner_key(Some(&OwnerKey::new("eok_app_key"))));
+        assert!(api.owner_header(&Method::POST, &manager_forward_path("c1")).is_some());
+        assert!(api.owner_header(&Method::DELETE, &manager_forward_path("c1")).is_some());
+        assert!(api.owner_header(&Method::GET, &manager_forward_path("c1")).is_none());
+
+        let open: ManagerForwardState = serde_json::from_value(json!({
+            "computer_id": "c1", "open": true, "port": 40123, "url": "http://127.0.0.1:40123"
+        }))
+        .unwrap();
+        assert_eq!(
+            open,
+            ManagerForwardState {
+                computer_id: "c1".into(),
+                open: true,
+                port: Some(40123),
+                url: Some("http://127.0.0.1:40123".into()),
+            }
+        );
+        let closed = json!({ "computer_id": "c1", "open": false, "port": null, "url": null });
+        let c: ManagerForwardState = serde_json::from_value(closed.clone()).unwrap();
+        assert!(!c.open && c.port.is_none() && c.url.is_none());
+        for field in ["computer_id", "open", "port", "url"] {
+            let mut v = closed.clone();
+            v.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<ManagerForwardState>(v).is_err(), "{field}");
+        }
+        let e = Api::check(raw(409, r#"{"code":"manager_not_installed","error":"the computer has no DarkPyonix manager"}"#))
+            .unwrap_err();
+        assert!(matches!(&e, ApiError::Status { status: 409, code: Some(c), .. } if c == "manager_not_installed"));
+        assert_eq!(editor_error_text(&e), "the computer has no DarkPyonix manager");
     }
 
     /// SPEC FR-W7b: the IDE listing carries the computer's `default_ide`; the server always

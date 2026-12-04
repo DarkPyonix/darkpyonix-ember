@@ -177,6 +177,11 @@ path = "tests/composed/fr_x7_metrics_relay.rs"
 required-features = ["local-node"]
 
 [[test]]
+name = "fr_x12_manager_forward"
+path = "tests/composed/fr_x12_manager_forward.rs"
+required-features = ["local-node"]
+
+[[test]]
 name = "git_relay"
 path = "tests/composed/git_relay.rs"
 required-features = ["local-node"]

@@ -59,6 +59,8 @@ pub const OWNER_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/computers/enrol-codes/{id}/deny"),
     ("DELETE", "/api/computers/{id}"),
     ("PUT", "/api/computers/{id}/editor/settings"),
+    ("DELETE", "/api/computers/{id}/manager-forward"),
+    ("POST", "/api/computers/{id}/manager-forward"),
     ("GET", "/api/devices"),
     ("POST", "/api/devices"),
     ("DELETE", "/api/devices/{peer}"),

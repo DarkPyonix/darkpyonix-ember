@@ -615,6 +615,21 @@
       "class": "token"
     },
     {
+      "method": "DELETE",
+      "template": "/api/computers/{id}/manager-forward",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/{id}/manager-forward",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/manager-forward",
+      "class": "owner"
+    },
+    {
       "method": "GET",
       "template": "/api/computers/{id}/metrics",
       "class": "token"

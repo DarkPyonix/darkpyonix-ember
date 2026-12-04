@@ -152,6 +152,9 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("POST", "/api/computers/{id}/harnesses/detect", Token),
     ("POST", "/api/computers/{id}/ide/extensions", Token),
     ("DELETE", "/api/computers/{id}/ide/extensions/{extension}", Token),
+    ("DELETE", "/api/computers/{id}/manager-forward", Owner),
+    ("GET", "/api/computers/{id}/manager-forward", Token),
+    ("POST", "/api/computers/{id}/manager-forward", Owner),
     ("GET", "/api/computers/{id}/metrics", Token),
     ("GET", "/api/computers/{id}/ports", Token),
     ("GET", "/api/computers/{id}/terms", Token),
@@ -354,6 +357,17 @@ mod tests {
         assert!(owner_route(&Method::PUT, "/api/computers/c1/editor/settings"));
         assert!(!owner_route(&Method::GET, "/api/editor/settings"));
         assert!(!owner_route(&Method::GET, "/api/computers/c1/editor/settings"));
+    }
+
+    /// FR-X12a (D66): opening and closing a computer's manager forward are owner routes, since a
+    /// forward opens a port on the server's machine; reading its state is not.
+    #[test]
+    fn fr_x12_manager_forward_open_and_close_are_owner_routes() {
+        assert!(owner_route(&Method::POST, "/api/computers/c1/manager-forward"));
+        assert!(owner_route(&Method::DELETE, "/api/computers/c1/manager-forward"));
+        assert!(owner_route(&Method::POST, "/api/computers/local/manager-forward"));
+        assert!(!owner_route(&Method::GET, "/api/computers/c1/manager-forward"));
+        assert_eq!(classify(&Method::GET, "/api/computers/c1/manager-forward"), Some(Token));
     }
 
     #[test]

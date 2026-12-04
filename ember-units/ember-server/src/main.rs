@@ -660,6 +660,7 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(computers::fs::router(computers.clone()))
         .merge(computers::transfers::router(computers.clone()))
         .merge(computers::ports::router(computers.clone()))
+        .merge(computers::manager_forward::router(computers.clone()))
         .merge(ember_server::api::harnesses::router(sessions.clone(), computers.clone()))
         .merge(ember_server::api::git::router(sessions.clone(), computers.clone()))
         .merge(ember_server::api::integrations::router(sessions.clone(), computers.clone()))

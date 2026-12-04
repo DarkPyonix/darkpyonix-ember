@@ -18,12 +18,15 @@ use compose_rust::runtime::{MutableState, mutable_state_of, remember_with_key};
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{
-    Alignment, Arrangement, ButtonVariant, ContentScale, IconRole, TextOverflow, TypeRole,
+    Alignment, Arrangement, ContentScale, IconRole, ShapeRole, TextOverflow, TypeRole,
 };
 use serde_json::{Value, json};
 
 use super::compat::{MdBlock, MessageText, parse_markdown_blocks};
-use super::components::{AppButton, ButtonKind, EmberField, FieldOptions, Txt};
+use super::components::{
+    AppButton, ButtonKind, EmberField, FieldOptions, NamedClickableOn, NamedDisabled, Txt,
+    button_style_for,
+};
 use super::theme::*;
 use crate::app::a2ui::{
     Children, Component, ComponentKind, Message, Press, Surface, SurfaceStore, is_a2ui_lang,
@@ -793,10 +796,11 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                 _ => (String::new(), None),
             };
             let failed = ctx.checks(&c.id, base);
-            let variant = match c.prop("variant").and_then(Value::as_str) {
-                Some("primary") => ButtonVariant::Filled,
-                Some("borderless") => ButtonVariant::Text,
-                _ => ButtonVariant::Outlined,
+            let enabled = failed.is_empty();
+            // Ember's pills have no borderless kind: a borderless A2UI button is a default pill.
+            let kind = match c.prop("variant").and_then(Value::as_str) {
+                Some("primary") => ButtonKind::Primary,
+                _ => ButtonKind::Default,
             };
             let note = match button_action(&ctx.eff, &c.id, base) {
                 ButtonAction::Note(note) => Some(note),
@@ -808,13 +812,48 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                 ButtonAction::OpenUrl(url) => open_url(&url),
                 ButtonAction::Note(_) | ButtonAction::None => {}
             };
-            let draw_child = text.is_empty() && icon.is_none();
-            let inner2 = inner.clone();
-            { use ::compose_rust::ui::Button; Button!(text.clone(), click, icon = icon, variant = variant, enabled = failed.is_empty(), content = || {
-                if draw_child && let Some(k) = &child {
-                    draw(&inner2, k, base);
+            match (text.is_empty(), icon) {
+                // A text label is the button's name.
+                (false, _) => AppButton(&text, None, kind, false, enabled, false, click),
+                // An icon-only button is named by its A2UI icon name, the only name the surface gives.
+                (true, Some(role)) => {
+                    let name = child_c.as_ref().map(|k| ctx.text(k, "name", base)).unwrap_or_default();
+                    AppButton(&name, Some(role), kind, false, enabled, false, click);
                 }
-            }) };
+                // Any other child (a Row of an icon and a text, say) is drawn inside a named pill;
+                // its name is the first text or icon name under it.
+                (true, None) => {
+                    let name = child
+                        .as_deref()
+                        .and_then(|k| button_name(ctx, k, base, 0))
+                        .or_else(|| {
+                            c.prop("action")
+                                .and_then(|a| a.get("event"))
+                                .and_then(|e| e.get("name"))
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                        })
+                        .unwrap_or_else(|| c.id.clone());
+                    let s = button_style_for(kind, false, enabled, p);
+                    let frame = Modifier::new()
+                        .height(s.height)
+                        .background(paint(s.fill))
+                        .border(1.0, paint(s.border))
+                        .shape_role(ShapeRole::Full)
+                        .padding_xy(SP[3], 0.0);
+                    let (inner2, child) = (inner.clone(), child.clone());
+                    let content = move || {
+                        if let Some(k) = &child {
+                            draw(&inner2, k, base);
+                        }
+                    };
+                    if enabled {
+                        NamedClickableOn(&name, frame, Some(s.fill), Alignment::Center, click, content);
+                    } else {
+                        NamedDisabled(&name, frame, Alignment::Center, content);
+                    }
+                }
+            }
             if let Some(note) = &note {
                 Txt(note, TypeRole::Caption, Some(paint(p.muted)), None, None, None, None);
             }
@@ -975,6 +1014,24 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
         ComponentKind::AudioPlayer => placeholder(&gap_label("AudioPlayer", "AudioPlayer")),
         ComponentKind::Unknown(name) => placeholder(&unknown_label(name)),
     }
+}
+
+/// The name of a Button whose child is neither a text nor an icon: the first text, or failing
+/// that the first icon name, found under `id`, depth first.
+fn button_name(ctx: &Ctx, id: &str, base: Option<&str>, depth: usize) -> Option<String> {
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    let c = ctx.eff.component(id)?.clone();
+    let found = match &c.kind {
+        ComponentKind::Text => ctx.text(&c, "text", base),
+        ComponentKind::Icon => ctx.text(&c, "name", base),
+        _ => match c.children() {
+            Children::Ids(ids) => return ids.iter().find_map(|k| button_name(ctx, k, base, depth + 1)),
+            _ => return None,
+        },
+    };
+    (!found.trim().is_empty()).then_some(found)
 }
 
 /// The most a List is allowed to grow inside a turn before it scrolls.
@@ -1348,6 +1405,33 @@ mod tests {
         ));
         let ButtonAction::Send(text) = button_action(&quiet, "root", None) else { panic!("send") };
         assert_eq!(text.lines().count(), 3, "no data model without sendDataModel: {text}");
+    }
+
+    #[test]
+    fn fr_l10_1_a2ui_buttons_are_named_through_the_shared_builders() {
+        let _guard = crate::app::services::test_guard();
+        // A text child: an AppButton, named by its text.
+        let (_host, tree) = host_for(&create(
+            r#"[{"id":"root","component":"Button","child":"t","action":{"event":{"name":"go"}}},{"id":"t","component":"Text","text":"보내기"}]"#,
+            "{}",
+        ));
+        assert!(tree.widgets.iter().any(|w| w == "Button"), "{:?}", tree.widgets);
+        assert!(tree.has_text("보내기"), "{}", tree.dump);
+        // Any other child: a named pill drawing the child, named by the first text under it.
+        let (mut host, tree) = host_for(&create(
+            r#"[{"id":"root","component":"Button","child":"r","action":{"event":{"name":"book"}}},
+                {"id":"r","component":"Row","children":["i","t"]},
+                {"id":"i","component":"Icon","name":"calendarToday"},
+                {"id":"t","component":"Text","text":"예약"}]"#,
+            "{}",
+        ));
+        assert!(!tree.widgets.iter().any(|w| w == "Button"), "{:?}", tree.widgets);
+        assert!(tree.dump.matches("\"예약\"").count() >= 2, "the pill carries the name beside the drawn text: {}", tree.dump);
+        let (node, handler) = tree.handler(PropertyKind::OnClick, None);
+        host.dispatch(HostEvent::new(node, handler, EventPayload::Clicked)).expect("click");
+        assert_eq!(SENT.with(|v| v.borrow().len()), 1);
+        let production = include_str!("a2ui_view.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains(concat!("ui::Button; ", "Button!(")), "a2ui buttons go through AppButton or NamedClickableOn");
     }
 
     #[test]

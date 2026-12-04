@@ -40,10 +40,6 @@ use crate::app::ui::conversation::{
     ConversationDisplayItem, group_shell_calls, shell_group_key, shell_group_label,
 };
 
-pub fn item_key(item: &TranscriptItem) -> String {
-    crate::app::ui::conversation::item_key(item)
-}
-
 use crate::app::model::{self, Tone};
 use crate::core::api::{CurrentComputer, IdeLaunch};
 use crate::app::services::{run_shared, services};
@@ -786,12 +782,11 @@ pub fn ConversationView(id: &str, embedded: bool) {
     };
 
     // ---- transcript ----------------------------------------------------------------------------
-    let (items, keys, pending, has_completed_turn) = {
+    let (items, pending, has_completed_turn) = {
         let _ = ui.live.transcripts.get();
         s.client.read(|st| match st.transcript(&sid) {
             Some(t) => (
                 t.items.clone(),
-                t.items.iter().map(item_key).collect::<Vec<_>>(),
                 qv::needs_you_count(t),
                 t.items.iter().any(|i| {
                     matches!(
@@ -803,27 +798,8 @@ pub fn ConversationView(id: &str, embedded: bool) {
                     )
                 }),
             ),
-            None => (Vec::new(), Vec::new(), (0, 0), false),
+            None => (Vec::new(), (0, 0), false),
         })
-    };
-    // Review captures: `EMBER_CR_QUESTION=single|multi|secret|answered` adds a sample question.
-    let (items, _keys) = match qv::debug_sample(
-        std::env::var("EMBER_CR_QUESTION").ok().as_deref(),
-        cfg!(debug_assertions),
-        s.client.read(|st| st.transcript(&sid).map_or(0, |t| t.last_seq)) + 1_000_000,
-    ) {
-        Some(extra) => {
-            let (mut i, mut k) = (items, keys);
-            if qv::debug_first(std::env::var("EMBER_CR_QUESTION_FIRST").ok().as_deref(), cfg!(debug_assertions)) {
-                k.insert(0, item_key(&extra));
-                i.insert(0, extra);
-            } else {
-                k.push(item_key(&extra));
-                i.push(extra);
-            }
-            (i, k)
-        }
-        None => (items, keys),
     };
     let count = items.len();
 
@@ -1488,7 +1464,6 @@ pub fn QuestionCard(
     let locked = in_flight || sent.get() || dead;
     let secret = qv::has_secret(&questions);
     let can_send = pending && !locked && qv::can_submit(&questions, &draft.get());
-    let sample = question_id.starts_with("demo-question");
 
     let send = {
         let sid = session.to_string();
@@ -1498,11 +1473,6 @@ pub fn QuestionCard(
         let (draft, sent, failed) = (draft, sent, failed);
         move |skip: bool| {
             if answering.get_untracked().contains(&flight_key) || sent.get_untracked() {
-                return;
-            }
-            if qid == qv::DEBUG_SAMPLE_ID {
-                // The capture sample calls nothing.
-                sent.set(true);
                 return;
             }
             let reply = if skip {
@@ -1560,9 +1530,6 @@ pub fn QuestionCard(
                             Pill(qv::NEEDS_ANSWER, PillTone::Orange, true);
                         }
                     }) };
-                if sample {
-                    Label(qv::SAMPLE_NOTE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
-                }
                 match state {
                     QuestionState::Pending => {
                         for q in questions.iter().cloned() {

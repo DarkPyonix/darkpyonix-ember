@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use crate::core::api::QuestionReply;
-use crate::core::transcript::{Transcript, TranscriptItem};
+use crate::core::transcript::Transcript;
 use crate::core::wire::{Question, QuestionAnswer};
 
 /// The limits the server enforces (`ANSWER_VALUES_MAX`, `ANSWER_VALUE_CHARS_MAX` in
@@ -19,7 +19,6 @@ pub const VALUE_CHARS_MAX: usize = 1000;
 pub const SECRET_ON_TERMINAL: &str =
     "비밀 입력은 이 앱에서 받지 않습니다. 컴퓨터의 터미널에서 답해야 합니다";
 pub const SECRET_ONLY_SKIP: &str = "여기서는 건너뛸 수만 있습니다";
-pub const SAMPLE_NOTE: &str = "예시 질문입니다. 어디에도 보내지 않습니다";
 pub const OTHER_PLACEHOLDER: &str = "직접 입력";
 pub const SENT_WAITING: &str = "답을 보냈습니다. 에이전트의 응답을 기다리고 있습니다";
 pub const SKIPPED_LINE: &str = "건너뜀";
@@ -270,50 +269,6 @@ pub fn needs_you_label((approvals, questions): (usize, usize)) -> Option<String>
     }
 }
 
-/// The id of the capture sample; answering it calls nothing.
-pub const DEBUG_SAMPLE_ID: &str = "demo-question-debug";
-
-/// `EMBER_CR_QUESTION=single|multi|secret|answered`: a sample question item for review
-/// captures, in debug builds only. Marked 예시 and never sent anywhere.
-/// `EMBER_CR_QUESTION_FIRST=1` puts the sample before the approvals, so a narrow capture shows it.
-pub fn debug_first(value: Option<&str>, debug_build: bool) -> bool {
-    debug_build && value == Some("1")
-}
-
-pub fn debug_sample(hook: Option<&str>, debug_build: bool, seq: i64) -> Option<TranscriptItem> {
-    use crate::core::transcript::QuestionState;
-    use crate::core::wire::QuestionOption;
-    if !debug_build {
-        return None;
-    }
-    let kind = hook?;
-    let opt = |l: &str, d: &str| QuestionOption { label: l.into(), description: Some(d.into()) };
-    let mut q = Question {
-        id: "q0".into(),
-        header: Some("예시".into()),
-        text: "(예시) 어떤 방식으로 진행할까요?".into(),
-        options: vec![opt("빠르게", "검사를 줄이고 먼저 끝냅니다."), opt("꼼꼼하게", "모든 검사를 실행합니다.")],
-        multi_select: false,
-        secret: false,
-        allow_other: true,
-    };
-    let mut state = QuestionState::Pending;
-    match kind {
-        "single" => {}
-        "multi" => q.multi_select = true,
-        "secret" => {
-            q.text = "(예시) 배포 비밀번호를 입력해 주세요.".into();
-            q.options.clear();
-            q.secret = true;
-        }
-        "answered" => {
-            state = QuestionState::Answered(vec![QuestionAnswer { question_id: "q0".into(), values: vec!["꼼꼼하게".into()] }]);
-        }
-        _ => return None,
-    }
-    Some(TranscriptItem::Question { seq, question_id: DEBUG_SAMPLE_ID.into(), questions: vec![q], state })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,12 +411,14 @@ mod tests {
     }
 
     #[test]
-    fn fr_t11_question_debug_hook_is_debug_only_and_known_values_only() {
-        assert!(debug_sample(Some("single"), false, 1).is_none());
-        assert!(debug_sample(Some("nope"), true, 1).is_none());
-        assert!(debug_sample(None, true, 1).is_none());
-        for k in ["single", "multi", "secret", "answered"] {
-            assert!(matches!(debug_sample(Some(k), true, 9), Some(TranscriptItem::Question { seq: 9, .. })));
+    fn fr_t11_question_card_shows_only_the_agents_questions() {
+        // The card draws what the agent asked and nothing else: no environment switch adds a
+        // made-up question, and no line marks one as an example.
+        for (file, src) in [("question.rs", include_str!("question.rs")), ("cr/conversation.rs", include_str!("cr/conversation.rs"))] {
+            let production = src.split("#[cfg(test)]").next().unwrap();
+            for gone in ["EMBER_CR_QUESTION", "debug_sample", "demo-question", "\u{c608}\u{c2dc}"] {
+                assert!(!production.contains(gone), "{file} still has {gone}");
+            }
         }
     }
 
@@ -505,14 +462,6 @@ mod tests {
         }];
         let lines = answered_lines(&[q0], &a);
         assert_eq!(lines, vec!["제목악성: 허용거부"]);
-    }
-
-    #[test]
-    fn fr_t11_question_debug_first_is_debug_only() {
-        assert!(debug_first(Some("1"), true));
-        assert!(!debug_first(Some("1"), false));
-        assert!(!debug_first(None, true));
-        assert!(!debug_first(Some("0"), true));
     }
 
     #[test]

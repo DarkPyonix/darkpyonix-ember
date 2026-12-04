@@ -156,7 +156,6 @@ pub const UI_STRINGS: &[&str] = &[
     crate::app::ui::question::SKIP_CONFIRM_NOTE,
     crate::app::ui::question::SECRET_ON_TERMINAL,
     crate::app::ui::question::SECRET_ONLY_SKIP,
-    crate::app::ui::question::SAMPLE_NOTE,
     crate::app::ui::question::SENT_WAITING,
     crate::app::ui::question::ABANDONED_LINE,
     crate::app::ui::usage::LEGEND_COST,

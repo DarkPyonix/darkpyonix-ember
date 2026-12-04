@@ -1820,7 +1820,13 @@ pub mod page {
         // The page is the viewport on every system, and the viewport follows the window's content
         // box on every dp change, so growing and shrinking both lay the page out again.
         let ed_style = format!("{} {grid}", crate::app::ui::editor::editor_page_size_style());
-        let error_style = format!("{} grid-column:1 / -1;", crate::app::ui::editor::editor_error_padding(safe.top));
+        let error_style = format!(
+            "{} grid-column:1 / -1; {}",
+            crate::app::ui::editor::editor_error_padding(safe.top),
+            crate::app::ui::editor::editor_error_row_style(),
+        );
+        let error_text_style = crate::app::ui::editor::editor_error_text_style();
+        let error_button_style = crate::app::ui::editor::editor_error_button_style();
         rsx! {
             div { class: "{ed_class}", "data-theme": if dark { "dark" } else { "light" }, tabindex: "-1", style: "{ed_style}",
                 onkeydown: move |event| {
@@ -1864,9 +1870,10 @@ pub mod page {
                     }
                 },
                 if let Some(text) = fallback_text {
-                    div { style: "{error_style}", "{text}"
+                    div { style: "{error_style}",
+                        span { style: "{error_text_style}", "{text}" }
                         if let Some(vscode) = fallback_vscode {
-                            button {
+                            button { style: "{error_button_style}",
                                 onclick: move |_| {
                                     // A relay launch starts the `ember-app --vscode-window` helper with no
                                     // credential in argv (`crate::app::ide::open_ide_relay`); a target with no launch
@@ -1879,10 +1886,13 @@ pub mod page {
                                 "{fallback_button}"
                             }
                         }
-                        button { onclick: move |_| crate::app::services::services().ui.close_editor(crate::app::open_editors::current()), "닫기" }
+                        button { style: "{error_button_style}", onclick: move |_| crate::app::services::services().ui.close_editor(crate::app::open_editors::current()), "닫기" }
                     }
                 } else if let Some(error) = error {
-                    div { style: "{error_style}", "{error}" button { onclick: move |_| crate::app::services::services().ui.close_editor(crate::app::open_editors::current()), "닫기" } }
+                    div { style: "{error_style}",
+                        span { style: "{error_text_style}", "{error}" }
+                        button { style: "{error_button_style}", onclick: move |_| crate::app::services::services().ui.close_editor(crate::app::open_editors::current()), "닫기" }
+                    }
                 } else {
                     {top_bar(&s, &branch, keymap, safe)}
                     div { class: "ed-rail",

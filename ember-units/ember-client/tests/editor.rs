@@ -492,7 +492,10 @@ mod status {
 
 // FR-L31 (D38): the window opens FullSize on macOS, the top bar is the title strip.
 mod title_strip {
-    use ember_client::app::ui::editor::{editor_error_padding, editor_page_size_style, editor_strip_padding};
+    use ember_client::app::ui::editor::{
+        editor_error_button_style, editor_error_padding, editor_error_row_style, editor_error_text_style, editor_page_size_style,
+        editor_strip_padding,
+    };
 
     // #301, #320: the page is the viewport on every system, with no title bar height taken out.
     #[test]
@@ -517,6 +520,17 @@ mod title_strip {
         assert_eq!(editor_error_padding(28.0), "padding:20px; padding-top:48px;");
         assert_eq!(editor_error_padding(32.0), "padding:20px; padding-top:52px;");
         assert_eq!(editor_error_padding(0.0), "padding:20px; padding-top:20px;");
+    }
+
+    // #409: the error sentence wraps before its 닫기 button instead of running under it.
+    #[test]
+    fn fr_l31_37_the_error_message_wraps_before_its_buttons() {
+        let row = editor_error_row_style();
+        assert!(row.contains("display:flex;") && row.contains("flex-direction:row;"), "the message and its buttons share one row: {row}");
+        let text = editor_error_text_style();
+        assert!(text.contains("flex:1 1 0px;") && text.contains("min-width:0;"), "the sentence takes only the room the buttons leave: {text}");
+        assert!(text.contains("overflow-wrap:anywhere;"), "a long address or OS error still breaks: {text}");
+        assert_eq!(editor_error_button_style(), "flex:0 0 auto;", "a button keeps its own width");
     }
 
     // FR-L33: the top bar keeps exactly the reported controls clear, on both edges, per system.

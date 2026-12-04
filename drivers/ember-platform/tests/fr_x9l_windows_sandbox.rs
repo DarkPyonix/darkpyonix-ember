@@ -65,9 +65,41 @@ mod windows {
         ember_platform::sandbox::enforcer().wrap_run(sandbox, &mut command, &run).expect("the sandbox is enforced");
         let Program::Argv(argv) = &command.program else { panic!("the enforcer answers an argv") };
         assert_eq!(argv[1], ember_platform::sandbox::SUPERVISOR_SUBCOMMAND, "{argv:?}");
-        let out = Command::new(&argv[0]).args(&argv[1..]).current_dir(cwd).output().unwrap();
+        let out = output_within(Command::new(&argv[0]).args(&argv[1..]).current_dir(cwd));
         eprintln!("{argv:?}: {:?} {} {}", out.status, String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         out.status.code()
+    }
+
+    /// How long one run of a program may take before the test kills it and fails with what it wrote:
+    /// a run that hangs fails this test instead of every later one.
+    const RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+    /// Runs `command` with its output captured, as `Command::output` does, within [`RUN_LIMIT`].
+    fn output_within(command: &mut Command) -> std::process::Output {
+        let child = command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        finish_within(child)
+    }
+
+    /// Waits for `child` and its output within [`RUN_LIMIT`]; past it the child's tree is killed
+    /// (a supervisor's kill-on-close job ends the command with it) and the test fails.
+    fn finish_within(child: std::process::Child) -> std::process::Output {
+        let pid = child.id();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(child.wait_with_output());
+        });
+        match rx.recv_timeout(RUN_LIMIT) {
+            Ok(out) => out.unwrap(),
+            Err(_) => {
+                let _ = Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).status();
+                let late = rx.recv_timeout(std::time::Duration::from_secs(10));
+                let said = match &late {
+                    Ok(Ok(out)) => format!("{} {}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+                    _ => "(its output did not end after the kill)".to_string(),
+                };
+                panic!("the run (process {pid}) did not end within {} s and was killed: {said}", RUN_LIMIT.as_secs());
+            }
+        }
     }
 
     /// This test binary run as a probe: `__probe-connect <port>` or `__probe-read <path>`.
@@ -167,15 +199,16 @@ mod windows {
         // The accounts are hidden from the sign-in screen.
         let key = format!(r"HKLM\{}", setup::HIDDEN_USERS_KEY);
         for account in setup::Account::ALL {
-            let out = Command::new("reg").args(["query", &key, "/v", account.username()]).output().unwrap();
+            let out = output_within(Command::new("reg").args(["query", &key, "/v", account.username()]));
             let text = String::from_utf8_lossy(&out.stdout);
             assert!(out.status.success() && text.contains("REG_DWORD") && text.contains("0x0"), "{} is hidden: {text}", account.username());
         }
         // Only the accounts that read everything are in Users (S-1-5-32-545).
-        let out = Command::new("powershell")
-            .args(["-NoProfile", "-Command", "Get-LocalGroupMember -SID S-1-5-32-545 | ForEach-Object { $_.Name }"])
-            .output()
-            .unwrap();
+        let out = output_within(Command::new("powershell").args([
+            "-NoProfile",
+            "-Command",
+            "Get-LocalGroupMember -SID S-1-5-32-545 | ForEach-Object { $_.Name }",
+        ]));
         let members = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "Users members: {}", String::from_utf8_lossy(&out.stderr));
         for account in setup::Account::ALL {
@@ -271,7 +304,7 @@ mod windows {
                 stdin.write_all(&data).unwrap();
                 // Dropping stdin ends the command's input.
             });
-            let out = child.wait_with_output().unwrap();
+            let out = finish_within(child);
             writer.join().unwrap();
             assert_eq!(out.status.code(), Some(PROBE_ECHOED), "read_all {read_all}: {}", String::from_utf8_lossy(&out.stderr));
             assert!(out.stdout == input, "read_all {read_all}: stdout is the input byte for byte ({} of {} bytes)", out.stdout.len(), input.len());
@@ -291,7 +324,7 @@ mod windows {
             let run = RunContext { terminal: false, state_dir: Some(&s.state) };
             ember_platform::sandbox::enforcer().wrap_run(&sb, &mut command, &run).unwrap();
             let Program::Argv(argv) = &command.program else { panic!() };
-            let out = Command::new(&argv[0]).args(&argv[1..]).current_dir(&proj).output().unwrap();
+            let out = output_within(Command::new(&argv[0]).args(&argv[1..]).current_dir(&proj));
             let temp = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
             assert_eq!(out.status.code(), Some(0), "{account:?} writes its TEMP {}: {}", temp.display(), String::from_utf8_lossy(&out.stderr));
             assert!(temp.starts_with(setup::temp_dir(&s.state, account)), "{account:?}: TEMP {} is in the account's folder", temp.display());

@@ -10,10 +10,14 @@
 //! this token does not carry the logon SID among its restricting SIDs, so the desktop grants the
 //! logon SID (the normal access check) and the run's session SID (the restricted one). For the
 //! elevated backend the node makes the desktop, as codex-rs does, granting the node's user SID
-//! full access and the sandbox account participant access. The window station grants
-//! `RESTRICTED`, which every sandbox token restricts with, participant access, so the restricted
-//! access check passes on it too; for an elevated run it also grants the account's SID, whose
-//! own token carries no `RESTRICTED`.
+//! full access and the sandbox account participant access. The window station grants the node's
+//! logon SID (the normal check: a `LUA_TOKEN` token keeps Administrators only for deny, so a
+//! station that admits the node through Administrators would not admit the command) and
+//! `RESTRICTED`, which every sandbox token restricts with (the restricted check), participant
+//! access; for an elevated run it grants the account's SID, whose own token carries no
+//! `RESTRICTED`. The station is opened by name with `WRITE_DAC`: the handle
+//! `GetProcessWindowStation` answers need not carry it, and a grant that fails fails the run
+//! (CI run 47337691223: a grant that failed unseen left the probe with `STATUS_DLL_INIT_FAILED`).
 
 use std::ffi::c_void;
 use std::io;
@@ -24,8 +28,9 @@ use windows_sys::Win32::Security::Authorization::{
     TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION};
+use windows_sys::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_DAC};
 use windows_sys::Win32::System::StationsAndDesktops::{
-    CloseDesktop, CreateDesktopW, GetProcessWindowStation, GetUserObjectInformationW, DESKTOP_CREATEMENU, DESKTOP_CREATEWINDOW,
+    CloseDesktop, CloseWindowStation, CreateDesktopW, GetProcessWindowStation, GetUserObjectInformationW, OpenWindowStationW, DESKTOP_CREATEMENU, DESKTOP_CREATEWINDOW,
     DESKTOP_DELETE, DESKTOP_ENUMERATE, DESKTOP_HOOKCONTROL, DESKTOP_JOURNALPLAYBACK, DESKTOP_JOURNALRECORD, DESKTOP_READOBJECTS,
     DESKTOP_READ_CONTROL, DESKTOP_SWITCHDESKTOP, DESKTOP_WRITEOBJECTS, DESKTOP_WRITE_DAC, DESKTOP_WRITE_OWNER, HDESK, UOI_NAME,
 };
@@ -122,11 +127,12 @@ fn station_name() -> io::Result<String> {
     Ok(String::from_utf16_lossy(&buffer[..len]))
 }
 
-/// Grants `RESTRICTED` participant access on this process's window station, keeping its other
-/// ACEs; a station that already grants it keeps one ACE (`GRANT_ACCESS` merges).
-pub fn allow_restricted_on_station() -> io::Result<()> {
+/// Grants the node's logon SID and `RESTRICTED` participant access on this process's window
+/// station, keeping its other ACEs; a station that already grants them keeps one ACE each
+/// (`GRANT_ACCESS` merges).
+pub fn allow_run_on_station(logon: *mut c_void) -> io::Result<()> {
     let restricted = LocalSid::from_string(RESTRICTED)?;
-    allow_on_station(&[restricted.as_ptr()])
+    allow_on_station(&[logon, restricted.as_ptr()])
 }
 
 /// Grants an elevated run's sandbox account and `RESTRICTED` participant access on this
@@ -140,17 +146,26 @@ pub fn allow_account_on_station(account: *mut c_void) -> io::Result<()> {
 }
 
 fn allow_on_station(sids: &[*mut c_void]) -> io::Result<()> {
-    // SAFETY: a pseudo handle that needs no closing.
-    let station = unsafe { GetProcessWindowStation() };
+    let name = station_name()?;
+    // SAFETY: a NUL-terminated name; the handle is closed below.
+    let station = unsafe { OpenWindowStationW(wide(&name).as_ptr(), 0, READ_CONTROL | WRITE_DAC) };
     if station.is_null() {
-        return Err(io::Error::last_os_error());
+        let e = io::Error::last_os_error();
+        return Err(io::Error::new(e.kind(), format!("open the window station {name} to change its DACL: {e}")));
     }
+    let result = grant_on(station as HANDLE, sids).map_err(|e| io::Error::new(e.kind(), format!("grant the window station {name}: {e}")));
+    // SAFETY: the station handle opened above.
+    unsafe { CloseWindowStation(station) };
+    result
+}
+
+fn grant_on(station: HANDLE, sids: &[*mut c_void]) -> io::Result<()> {
     let mut old: *mut ACL = std::ptr::null_mut();
     let mut descriptor: *mut c_void = std::ptr::null_mut();
     // SAFETY: a window station handle and out pointers.
     let code = unsafe {
         GetSecurityInfo(
-            station as HANDLE,
+            station,
             SE_WINDOW_OBJECT,
             DACL_SECURITY_INFORMATION,
             std::ptr::null_mut(),
@@ -164,7 +179,7 @@ fn allow_on_station(sids: &[*mut c_void]) -> io::Result<()> {
         return Err(io::Error::from_raw_os_error(code as i32));
     }
     let entries: Vec<EXPLICIT_ACCESS_W> = sids.iter().map(|&sid| entry(sid, WINSTA_PARTICIPANT_ACCESS)).collect();
-    let result = set_dacl(station as HANDLE, &entries, old);
+    let result = set_dacl(station, &entries, old);
     // SAFETY: allocated by GetSecurityInfo; `old` points into it and is no longer used.
     unsafe { LocalFree(descriptor as HLOCAL) };
     result

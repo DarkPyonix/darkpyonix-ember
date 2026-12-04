@@ -264,6 +264,7 @@ pub fn hold_grants(registry: &Path, account: Account, account_sid: *mut std::ffi
     let name = set_name(&lines);
     let all = grants_dir(registry, account);
     std::fs::create_dir_all(&all)?;
+    let deadline = std::time::Instant::now() + GRANT_WAIT;
     loop {
         let lock = super::lock(registry)?;
         let mut busy = false;
@@ -281,6 +282,12 @@ pub fn hold_grants(registry: &Path, account: Account, account_sid: *mut std::ffi
         }
         if busy {
             drop(lock);
+            if std::time::Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("another sandboxed run of {} held different grants for {} s", account.username(), GRANT_WAIT.as_secs()),
+                ));
+            }
             std::thread::sleep(std::time::Duration::from_millis(200));
             continue;
         }
@@ -307,6 +314,9 @@ pub fn hold_grants(registry: &Path, account: Account, account_sid: *mut std::ffi
         return Ok(held);
     }
 }
+
+/// How long a run waits for other runs of its account that hold a different grant set.
+pub const GRANT_WAIT: Duration = Duration::from_secs(120);
 
 /// Drops this supervisor's hold and revokes the set when no live supervisor holds it.
 pub fn release_grants(registry: &Path, held: &HeldGrants, account_sid: *mut std::ffi::c_void) {
@@ -349,6 +359,9 @@ fn revoke_set(dir: &Path, account_sid: *mut std::ffi::c_void) {
 /// How long the first supervisor waits for the second to open each pipe (codex-rs
 /// `RUNNER_PIPE_CONNECT_TIMEOUT`).
 pub const PIPE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long the first supervisor relays the output pipes after the second supervisor exits.
+pub const RELAY_DRAIN: Duration = Duration::from_secs(10);
 
 /// The three pipes of one elevated run's standard input, output and error:
 /// `\\.\pipe\ember-sandbox-<nonce>-in`, `-out` and `-err` (codex-rs `pipe_pair`).
@@ -500,8 +513,10 @@ fn std_file(kind: STD_HANDLE) -> Option<ManuallyDrop<File>> {
 
 /// Copies `from` to this process's standard handle `kind` until `from` ends, unchanged; with no
 /// such handle the bytes are read and dropped.
-fn pump_out(mut from: File, kind: STD_HANDLE) -> std::thread::JoinHandle<()> {
+fn pump_out(mut from: File, kind: STD_HANDLE, done: mpsc::Sender<()>) {
     std::thread::spawn(move || {
+        // Dropped when the copy ends, which tells the waiter.
+        let _done = done;
         let mut to = std_file(kind);
         let mut buffer = [0u8; 8192];
         loop {
@@ -647,7 +662,9 @@ pub fn run_as(logon: &Logon<'_>, program: &str, tail: &[String], temp: &Path, jo
         return Err(e);
     }
     pump_in(input);
-    let pumps = [pump_out(output, STD_OUTPUT_HANDLE), pump_out(error, STD_ERROR_HANDLE)];
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    pump_out(output, STD_OUTPUT_HANDLE, done_tx.clone());
+    pump_out(error, STD_ERROR_HANDLE, done_tx);
     // SAFETY: a process handle this process holds.
     if unsafe { WaitForSingleObject(raw, INFINITE) } != WAIT_OBJECT_0 {
         let e = io::Error::last_os_error();
@@ -661,9 +678,18 @@ pub fn run_as(logon: &Logon<'_>, program: &str, tail: &[String], temp: &Path, jo
         return Err(io::Error::last_os_error());
     }
     // The second supervisor's job ended its command's tree with it, so every writer of the
-    // output pipes is gone and the pumps end.
-    for pump in pumps {
-        let _ = pump.join();
+    // output pipes is gone and the pumps end; both senders dropped ends the receive. A writer
+    // that outlived it anyway leaves the rest of its output behind after RELAY_DRAIN.
+    let deadline = std::time::Instant::now() + RELAY_DRAIN;
+    loop {
+        match done_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            Ok(()) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                eprintln!("{SUPERVISOR_SUBCOMMAND}: the sandbox's output did not end within {} s of its exit; the rest is dropped", RELAY_DRAIN.as_secs());
+                break;
+            }
+        }
     }
     Ok(code as i32)
 }

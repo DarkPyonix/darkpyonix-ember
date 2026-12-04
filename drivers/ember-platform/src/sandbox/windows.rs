@@ -33,9 +33,10 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, STILL_ACTIVE};
-use windows_sys::Win32::Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK};
+use windows_sys::Win32::Foundation::{SetHandleInformation, ERROR_LOCK_VIOLATION, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, STILL_ACTIVE};
+use windows_sys::Win32::Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY};
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+use windows_sys::Win32::System::Diagnostics::Debug::{SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX};
 use windows_sys::Win32::System::IO::OVERLAPPED;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
@@ -269,6 +270,10 @@ pub fn root_sid(file: &Path, root: &Path) -> io::Result<String> {
 /// `<program> __sandbox-run ...` on Windows: returns the command's exit code, or 125 when the
 /// sandbox could not be set up (nothing ran) and 127 when the command could not start.
 pub fn supervise_main(args: &[String]) -> i32 {
+    // No system error dialog: one on a private desktop waits for an answer no one can give, so
+    // a command that cannot load would never exit. The command inherits this mode.
+    // SAFETY: sets this process's error mode.
+    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) };
     let parsed = match parse_supervisor_args(args) {
         Ok(parsed) => parsed,
         Err(e) => {
@@ -300,7 +305,12 @@ pub fn supervise_main(args: &[String]) -> i32 {
 /// is the node's desktop for the second supervisor of an elevated run.
 fn start(caps: &[String], argv: &[String], desktop: Option<&str>) -> i32 {
     match run(caps, argv, desktop) {
-        Ok(code) => code,
+        Ok((code, desktop)) => {
+            if code == STATUS_DLL_INIT_FAILED {
+                eprintln!("{SUPERVISOR_SUBCOMMAND}: {} could not initialize a system library on the desktop {desktop} (STATUS_DLL_INIT_FAILED)", argv[0]);
+            }
+            code
+        }
         Err(e) => {
             eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot start {} in the sandbox: {e}", argv[0]);
             127
@@ -423,12 +433,6 @@ fn node_desktop(account_sid: &str) -> io::Result<station::PrivateDesktop> {
     // SAFETY: a token handle with TOKEN_QUERY.
     let mut owner = unsafe { sid::user_sid(base.as_raw_handle() as HANDLE)? };
     station::PrivateDesktop::for_account(owner.as_mut_ptr().cast(), account.as_ptr())
-}
-
-/// Lets every sandbox token onto the node's window station. A node that may not change the
-/// station's DACL runs the command anyway; a command that loads `user32` then fails to start.
-fn allow_station() {
-    let _ = station::allow_restricted_on_station();
 }
 
 /// Whether this process runs as `LocalSystem`, which cannot call `CreateProcessWithLogonW`.
@@ -578,15 +582,36 @@ fn deny_marker_dir(registry: &Path, path: &Path) -> PathBuf {
 /// The registry's lock, held while recording and releasing: an exclusive `LockFileEx` lock on
 /// `<registry>/.lock`, released when the returned file closes.
 fn lock(registry: &Path) -> io::Result<std::fs::File> {
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(registry.join(".lock"))?;
-    let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
-    // SAFETY: an open file handle and a zeroed OVERLAPPED for offset 0; the call blocks until the
-    // lock is held.
-    if unsafe { LockFileEx(file.as_raw_handle() as HANDLE, LOCKFILE_EXCLUSIVE_LOCK, 0, u32::MAX, u32::MAX, &mut overlapped) } == 0 {
-        return Err(io::Error::last_os_error());
+    let path = registry.join(".lock");
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
+    let deadline = std::time::Instant::now() + LOCK_TIMEOUT;
+    loop {
+        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        // SAFETY: an open file handle and a zeroed OVERLAPPED for offset 0; the call answers at
+        // once whether the lock was taken.
+        let ok = unsafe {
+            LockFileEx(file.as_raw_handle() as HANDLE, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, u32::MAX, u32::MAX, &mut overlapped)
+        };
+        if ok != 0 {
+            return Ok(file);
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_LOCK_VIOLATION as i32) {
+            return Err(error);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("another sandboxed run held {} for {} s", path.display(), LOCK_TIMEOUT.as_secs()),
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    Ok(file)
 }
+
+/// How long a supervisor waits for the registry lock, which other supervisors hold only while
+/// they change ACEs and records.
+const LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// What one record in the registry holds.
 enum Held {
@@ -756,7 +781,7 @@ pub fn quote_arg(arg: &str) -> String {
 /// this process's standard handles, working folder and environment, and waits for it (codex-rs
 /// `create_process_as_user` and `run_windows_sandbox_capture`). `desktop` names the node's
 /// desktop of an elevated run; otherwise the run makes its own.
-fn run(caps: &[String], argv: &[String], desktop: Option<&str>) -> io::Result<i32> {
+fn run(caps: &[String], argv: &[String], desktop: Option<&str>) -> io::Result<(i32, String)> {
     let as_account = desktop.is_some();
     let base = token::current().map_err(at("open this process's token"))?;
     // SAFETY: a token handle with TOKEN_QUERY.
@@ -782,11 +807,14 @@ fn run(caps: &[String], argv: &[String], desktop: Option<&str>) -> io::Result<i3
     let own = match desktop {
         Some(_) => None,
         None => {
-            allow_station();
+            // Without the grant a command that loads `user32` cannot start, so a failure fails
+            // the run with its reason.
+            station::allow_run_on_station(logon_ptr).map_err(at("let the sandbox onto the window station"))?;
             Some(station::PrivateDesktop::for_run(logon_ptr, session.as_ptr()).map_err(at("make the private desktop"))?)
         }
     };
-    let mut desktop_name = wide(own.as_ref().map(station::PrivateDesktop::name).or(desktop).unwrap_or_default());
+    let name = own.as_ref().map(station::PrivateDesktop::name).or(desktop).unwrap_or_default().to_string();
+    let mut desktop_name = wide(&name);
     let job = kill_on_close_job().map_err(at("make the job"))?;
 
     let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
@@ -843,8 +871,12 @@ fn run(caps: &[String], argv: &[String], desktop: Option<&str>) -> io::Result<i3
     // SAFETY: a process handle and an out pointer.
     unsafe { GetExitCodeProcess(process.as_raw_handle() as HANDLE, &mut code) };
     drop(own);
-    Ok(code as i32)
+    Ok((code as i32, name))
 }
+
+/// `STATUS_DLL_INIT_FAILED`: a library's initialization failed, most often `user32` refused its
+/// window station or desktop.
+const STATUS_DLL_INIT_FAILED: i32 = 0xC000_0142_u32 as i32;
 
 /// Names the step of [`run`] that failed, keeping the error's kind.
 fn at(step: &'static str) -> impl FnOnce(io::Error) -> io::Error {

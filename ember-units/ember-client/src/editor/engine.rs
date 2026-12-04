@@ -342,6 +342,9 @@ enum Pending {
     Webview(crate::editor::webview::Pending),
     /// A call of the debug session layer.
     Debug(crate::editor::debugger::Pending),
+    /// `$provideEvaluatableExpression` of provider number `order` (0 = best) for debug hover
+    /// `hover` (FR-L31.42).
+    EvaluatableExpression { hover: u64, order: usize },
 }
 
 /// The running search: the window's id, the provider session, its call, and the open documents whose
@@ -433,6 +436,8 @@ pub struct SessionCore {
     webviews: crate::editor::webview::Webviews,
     /// Debug configurations, sessions and breakpoints.
     debug: crate::editor::debugger::DebugState,
+    /// Debug hovers waiting for the `EvaluatableExpressionProvider`s of their document, by hover id.
+    eval_asks: HashMap<u64, debugging::EvalAsk>,
     /// Persistent extension storage (`MainThreadStorage`).
     storage: crate::editor::storage::ExtensionStorage,
     next_token: Token,
@@ -513,6 +518,7 @@ impl SessionCore {
             lang: language::LangState::default(),
             webviews: crate::editor::webview::Webviews::new(),
             debug: crate::editor::debugger::DebugState::new(now),
+            eval_asks: HashMap::new(),
             storage: crate::editor::storage::ExtensionStorage::default(),
             next_token: 0,
             next_editor: 0,
@@ -2058,6 +2064,7 @@ impl SessionCore {
                 self.apply_webview(out);
             }
             Pending::Debug(pending) => self.on_debug_reply(pending, result),
+            Pending::EvaluatableExpression { hover, order } => self.on_evaluatable_expression(hover, order, result),
         }
     }
 

@@ -4,11 +4,25 @@
 use crate::editor_conn::actors::generated::main_thread_debug_service as actor;
 use crate::editor_conn::actors::{Ctx, Outcome};
 use crate::editor_conn::debug::DapMessage;
+use crate::editor_conn::exthost;
 use crate::editor_conn::rpc::Reply;
 use serde_json::Value;
 
 use super::{is_missing_file, Effect, Pending, ReadPurpose, SessionCore, SessionUpdate, Token};
-use crate::editor::debugger::{DebugRequest, DebugState, Env, Out, Provider};
+use crate::editor::debugger::hover::{provided_expression, NOT_AVAILABLE};
+use crate::editor::debugger::{DebugRequest, DebugState, DebugUpdate, Env, Out, Provider};
+use crate::editor::registry::KindTag;
+
+/// A debug hover waiting for the `EvaluatableExpressionProvider`s of its document
+/// (`getEvaluatableExpressionAtPosition`: `Promise.all` over the ordered providers).
+pub(super) struct EvalAsk {
+    request: DebugRequest,
+    /// The hovered line, for an answer that gives a range without an expression.
+    line_text: String,
+    /// One slot per provider, best first: `None` until it answered, then its answer if any.
+    answers: Vec<Option<Option<Value>>>,
+    tokens: Vec<Token>,
+}
 
 fn empty() -> Outcome {
     Outcome::Reply(Reply::Empty)
@@ -62,6 +76,89 @@ impl SessionCore {
     }
 
     pub(super) fn on_debug_request(&mut self, request: DebugRequest) {
+        let hover_at = match &request {
+            DebugRequest::Hover { id, uri, line, pointer_column, .. } => Some((*id, uri.key(), *line, *pointer_column)),
+            _ => None,
+        };
+        if let Some((id, key, line, pointer_column)) = hover_at {
+            // A newer hover replaces one still waiting for its expression.
+            let stale: Vec<Token> = self.eval_asks.drain().flat_map(|(_, ask)| ask.tokens).collect();
+            self.cancel(stale);
+            let asked = self.docs.get(&key).map(|doc| {
+                let handles: Vec<i64> = self
+                    .registry
+                    .matching(KindTag::EvaluatableExpression, &doc.uri, &doc.language_id)
+                    .iter()
+                    .map(|p| p.handle)
+                    .collect();
+                let line_text = doc.line(line.saturating_sub(1)).unwrap_or("").to_owned();
+                (doc.uri.clone(), handles, line_text)
+            });
+            if let Some((doc_uri, handles, line_text)) = asked.filter(|(_, handles, _)| !handles.is_empty()) {
+                let pos = exthost::Position { line_number: line, column: pointer_column };
+                let mut tokens = Vec::new();
+                for (order, handle) in handles.iter().enumerate() {
+                    let call = exthost::provide_evaluatable_expression(*handle, &doc_uri, pos);
+                    tokens.push(self.rpc_with(call, Pending::EvaluatableExpression { hover: id, order }));
+                }
+                let answers = vec![None; handles.len()];
+                self.eval_asks.insert(id, EvalAsk { request, line_text, answers, tokens });
+                return;
+            }
+        }
+        let env = self.debug_env();
+        self.with_debug(|d| d.request(request, &env));
+    }
+
+    /// A provider answered debug hover `hover`. Once every provider has, the first answer in
+    /// their order gives the expression and the hover goes on with it; with no answer there is
+    /// no expression (the word rule is not tried when providers exist), and the window shows the
+    /// language hover. A provider that failed counts as no answer.
+    pub(super) fn on_evaluatable_expression(&mut self, hover: u64, order: usize, result: Result<Value, String>) {
+        let Some(ask) = self.eval_asks.get_mut(&hover) else { return };
+        if let Some(slot) = ask.answers.get_mut(order) {
+            *slot = Some(result.ok().filter(|v| !v.is_null()));
+        }
+        if ask.answers.iter().any(Option::is_none) {
+            return;
+        }
+        let Some(ask) = self.eval_asks.remove(&hover) else { return };
+        let line_text = ask.line_text;
+        let found = ask
+            .answers
+            .into_iter()
+            .flatten()
+            .flatten()
+            .find_map(|dto| provided_expression(&dto, &line_text));
+        let DebugRequest::Hover { id, session, frame_id, uri, pointer_column, .. } = ask.request else {
+            return;
+        };
+        let Some(found) = found else {
+            self.ui(SessionUpdate::Debug(DebugUpdate::Evaluated {
+                id,
+                session,
+                result: Err(NOT_AVAILABLE.to_owned()),
+            }));
+            return;
+        };
+        self.ui(SessionUpdate::Debug(DebugUpdate::HoverExpression {
+            id,
+            expression: found.expression.clone(),
+            start_line: found.start_line,
+            start_column: found.start_column,
+            end_line: found.end_line,
+            end_column: found.end_column,
+        }));
+        let request = DebugRequest::Hover {
+            id,
+            session,
+            frame_id,
+            uri,
+            line: found.start_line,
+            column: found.start_column,
+            pointer_column,
+            expression: Some(found.expression),
+        };
         let env = self.debug_env();
         self.with_debug(|d| d.request(request, &env));
     }

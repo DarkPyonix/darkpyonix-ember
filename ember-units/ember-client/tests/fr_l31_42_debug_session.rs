@@ -165,6 +165,8 @@ struct Rig {
     dap_all: Vec<Value>,
     ui: Vec<DebugUpdate>,
     responses: Vec<(u32, Result<Reply, Option<Value>>)>,
+    /// What each `EvaluatableExpressionProvider` answers, by handle; `null` when not set.
+    evaluatable: HashMap<i64, Result<Value, String>>,
 }
 
 impl Rig {
@@ -189,6 +191,7 @@ impl Rig {
             dap_all: Vec::new(),
             ui: Vec::new(),
             responses: Vec::new(),
+            evaluatable: HashMap::new(),
         }
     }
 
@@ -223,11 +226,15 @@ impl Rig {
     }
 
     fn request(&mut self, method: &str, args: Vec<Value>) -> Input {
+        self.request_on(PROXY, method, args)
+    }
+
+    fn request_on(&mut self, proxy: &'static str, method: &str, args: Vec<Value>) -> Input {
         self.next_req += 1;
         Input::ExtHostRequest(IncomingRequest {
             req: self.next_req,
-            rpc_id: ember_client::editor_conn::rpc_ids::id_of(PROXY).unwrap(),
-            proxy: Some(PROXY),
+            rpc_id: ember_client::editor_conn::rpc_ids::id_of(proxy).unwrap(),
+            proxy: Some(proxy),
             method: method.into(),
             args: args.into_iter().map(Arg::Json).collect(),
             cancellable: false,
@@ -291,6 +298,13 @@ impl Rig {
                                 let id = args[1]["id"].clone();
                                 let cached = self.request("$sessionCached", vec![id]);
                                 queue.push_back(cached);
+                            }
+                            "$provideEvaluatableExpression" => {
+                                if let Some(t) = token {
+                                    let handle = args[0].as_i64().unwrap();
+                                    let result = self.evaluatable.get(&handle).cloned().unwrap_or(Ok(Value::Null));
+                                    queue.push_back(Input::RpcReply { token: t, result });
+                                }
                             }
                             "$provideDebugConfigurations" => {
                                 if let Some(t) = token {
@@ -1723,8 +1737,116 @@ fn hover(rig: &mut Rig, id: u64, expression: &str) {
         uri: uri("/w/main.py"),
         line: 2,
         column: 5,
-        expression: expression.into(),
+        pointer_column: 5,
+        expression: Some(expression.into()),
     });
+}
+
+/// A language extension registers an `EvaluatableExpressionProvider` for every document.
+fn register_evaluatable(rig: &mut Rig, handle: i64) {
+    let input = rig.request_on(
+        "MainThreadLanguageFeatures",
+        "$registerEvaluatableExpressionProvider",
+        vec![json!(handle), json!([{"$serialized": true, "language": "*"}])],
+    );
+    rig.feed(input);
+}
+
+fn range(start: u32, end: u32) -> Value {
+    json!({"startLineNumber": 2, "startColumn": start, "endLineNumber": 2, "endColumn": end})
+}
+
+/// SPEC FR-L31.42, `getEvaluatableExpressionAtPosition`: with providers for the document they
+/// are asked at the pointer, every one of them, and the first answer in their order (newest
+/// first among equals) gives the expression the hover evaluates and its range; one without an
+/// expression gives the range's text on the hovered line (`MAIN_PY` line 2 is `y = x + 1`).
+#[test]
+fn fr_l31_42_debug_hover_asks_the_evaluatable_expression_provider_for_its_expression() {
+    let mut rig = Rig::fixture();
+    rig.adapter.caps = json!({"supportsEvaluateForHovers": true});
+    rig.toggle(2);
+    rig.start_python();
+    register_evaluatable(&mut rig, 31);
+    register_evaluatable(&mut rig, 32);
+    rig.evaluatable.insert(31, Ok(json!({"range": range(1, 2), "expression": "older"})));
+    rig.evaluatable.insert(32, Ok(json!({"range": range(5, 6)})));
+    let session = rig.session_id();
+    rig.debug(DebugRequest::Hover {
+        id: 51,
+        session,
+        frame_id: 10,
+        uri: uri("/w/main.py"),
+        line: 2,
+        column: 5,
+        pointer_column: 5,
+        expression: Some("x".into()),
+    });
+    let asked = rig.calls_of("$provideEvaluatableExpression");
+    assert_eq!(asked.len(), 2, "every matching provider is asked");
+    assert_eq!(asked[0][0], json!(32), "newest first");
+    assert_eq!(asked[0][2], json!({"lineNumber": 2, "column": 5}));
+    assert!(rig.ui.contains(&DebugUpdate::HoverExpression {
+        id: 51,
+        expression: "x".into(),
+        start_line: 2,
+        start_column: 5,
+        end_line: 2,
+        end_column: 6,
+    }));
+    assert_eq!(rig.dap_request("evaluate")["arguments"]["expression"], json!("x"));
+    assert_eq!(rig.dap_request("evaluate")["arguments"]["column"], json!(5));
+
+    // The newer one answers nothing, so the older one's expression is evaluated, at its range.
+    rig.evaluatable.insert(32, Err("provider failed".into()));
+    let session = rig.session_id();
+    rig.debug(DebugRequest::Hover {
+        id: 52,
+        session,
+        frame_id: 10,
+        uri: uri("/w/main.py"),
+        line: 2,
+        column: 5,
+        pointer_column: 5,
+        expression: Some("x".into()),
+    });
+    assert_eq!(rig.dap_request("evaluate")["arguments"]["expression"], json!("older"));
+    assert_eq!(rig.dap_request("evaluate")["arguments"]["column"], json!(1));
+    assert!(matches!(hover_answer(&rig, 52), Some(Ok(_))));
+}
+
+/// SPEC FR-L31.42: when the providers answer nothing there is no expression, even where the word
+/// rule would find one; without providers the word rule's expression is evaluated, and a rest
+/// where it finds none has nothing to show.
+#[test]
+fn fr_l31_42_debug_hover_asks_the_evaluatable_expression_provider_and_no_answer_means_no_value() {
+    let mut rig = Rig::fixture();
+    rig.adapter.caps = json!({"supportsEvaluateForHovers": true});
+    rig.toggle(2);
+    rig.start_python();
+    let session = rig.session_id();
+    let none = |id| DebugRequest::Hover {
+        id,
+        session: session.clone(),
+        frame_id: 10,
+        uri: uri("/w/main.py"),
+        line: 2,
+        column: 3,
+        pointer_column: 3,
+        expression: None,
+    };
+    rig.debug(none(60));
+    assert!(matches!(hover_answer(&rig, 60), Some(Err(_))), "no provider and no word");
+    assert!(rig.calls_of("$provideEvaluatableExpression").is_empty());
+
+    register_evaluatable(&mut rig, 33);
+    let before = rig.dap.len();
+    hover(&mut rig, 61, "x");
+    assert_eq!(rig.calls_of("$provideEvaluatableExpression").len(), 1);
+    assert!(matches!(hover_answer(&rig, 61), Some(Err(_))), "the provider answered nothing");
+    assert!(
+        !rig.dap[before..].iter().any(|m| m["command"] == "evaluate"),
+        "the word rule is not tried"
+    );
 }
 
 /// SPEC FR-L31.42, Code-OSS `DebugHoverComputer.evaluate`: an adapter with

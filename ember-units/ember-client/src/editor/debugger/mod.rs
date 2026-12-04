@@ -296,6 +296,17 @@ pub enum DebugUpdate {
         variables: Vec<VariableInfo>,
         error: Option<String>,
     },
+    /// An `EvaluatableExpressionProvider` gave debug hover `id` its expression: `expression`
+    /// over the 1-based range `start_line`:`start_column` to `end_line`:`end_column` (exclusive)
+    /// of the hovered document, which the window highlights instead of the word rule's.
+    HoverExpression {
+        id: u64,
+        expression: String,
+        start_line: u32,
+        start_column: u32,
+        end_line: u32,
+        end_column: u32,
+    },
     /// The answer to [`DebugRequest::Evaluate`] with the same `id`.
     Evaluated {
         id: u64,
@@ -492,12 +503,17 @@ pub enum DebugRequest {
         filter: String,
         enabled: bool,
     },
-    /// The debug hover (`DebugHoverWidget.showAt`): the value of `expression` in frame `frame_id`,
-    /// hovered at the 1-based `line` and `column` of `uri` ([`hover::expression_at`]). An adapter
-    /// with `supportsEvaluateForHovers` is sent `evaluate` with the context `hover`; for any
-    /// other the expression is looked up in the frame's scopes ([`hover::HoverSearch`]). Answered
-    /// with [`DebugUpdate::Evaluated`] of the same `id`; an error there means there is nothing to
-    /// show, and the window shows the language hover instead.
+    /// The debug hover (`DebugHoverWidget.showAt`): the pointer rests at the 1-based
+    /// `pointer_column` of the 1-based `line` of `uri`, while frame `frame_id` is focused.
+    /// `expression` is what the word rule finds there ([`hover::expression_at`]), starting at the
+    /// 1-based `column`. The session core first asks the language extensions'
+    /// `EvaluatableExpressionProvider`s that match the document; when there are any, their answer
+    /// replaces the word rule's (announced with [`DebugUpdate::HoverExpression`]) and no answer
+    /// means no expression. An adapter with `supportsEvaluateForHovers` is sent `evaluate` with
+    /// the context `hover`; for any other the expression is looked up in the frame's scopes
+    /// ([`hover::HoverSearch`]). Answered with [`DebugUpdate::Evaluated`] of the same `id`; an
+    /// error there means there is nothing to show, and the window shows the language hover
+    /// instead.
     Hover {
         id: u64,
         session: String,
@@ -505,7 +521,8 @@ pub enum DebugRequest {
         uri: UriComponents,
         line: u32,
         column: u32,
-        expression: String,
+        pointer_column: u32,
+        expression: Option<String>,
     },
     /// Put back the breakpoints a window kept when it last closed ([`storage`], Code-OSS's
     /// `DebugStorage`), in files of the workspace.
@@ -1539,7 +1556,17 @@ impl DebugState {
                 line,
                 column,
                 expression,
-            } => self.hover(id, &session, frame_id, &uri, line, column, &expression, &mut out),
+                ..
+            } => match expression {
+                Some(expression) => {
+                    self.hover(id, &session, frame_id, &uri, line, column, &expression, &mut out)
+                }
+                None => out.push(Out::Ui(DebugUpdate::Evaluated {
+                    id,
+                    session,
+                    result: Err(hover::NOT_AVAILABLE.to_owned()),
+                })),
+            },
             DebugRequest::RestoreBreakpoints(stored) => {
                 if let Some(base) = self.workspace.clone() {
                     let (ids, touched) = self.breakpoints.restore(&stored, &base);

@@ -164,6 +164,9 @@ pub struct SharedUi {
     /// Where the Home dashboard is (FR-L39, #1179): pulled down from the top of Home, or opened
     /// by the app bar's DarkPyonix mark, which lives in the shell, not in Home.
     pub dash: MutableState<crate::app::ui::dash_pull::DashPull>,
+    /// `Some(project)` while the 프로젝트 screen shows that project's full view instead of the
+    /// list, so the system back returns to the list rather than to 홈 (FR-L36).
+    pub project_full: MutableState<Option<String>>,
 }
 
 impl SharedUi {
@@ -190,6 +193,7 @@ impl SharedUi {
             routine_form_dirty: mutable_state_of(false),
             routine_pending_leave: mutable_state_of(None),
             dash: mutable_state_of(crate::app::ui::dash_pull::initial_from_env()),
+            project_full: mutable_state_of(None),
         }
     }
 

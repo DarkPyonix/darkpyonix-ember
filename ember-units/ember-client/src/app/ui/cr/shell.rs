@@ -307,9 +307,7 @@ pub fn rail_tool_label(label: &str) -> &'static str {
     match label {
         "검색" => super::a11y::SEARCH,
         "설정" => super::a11y::SETTINGS,
-        "데모 초기화" => super::a11y::DEMO_RESET,
         s if s.starts_with("테마") => super::a11y::THEME,
-        s if s.starts_with("플랫폼") => super::a11y::PLATFORM,
         _ => super::a11y::SETTINGS,
     }
 }
@@ -1841,18 +1839,6 @@ mod tests {
         assert!(has_text(&batch, "보관된 세션 표시"));
     }
 
-    #[Composable]
-    fn rail_with_demo_probe() {
-        let theme = ember_theme();
-        let theme_svg = if theme.scheme == Scheme::Dark { ICON_MOON_SVG } else { ICON_SUN_SVG };
-        { use ::compose_rust::ui::Column; Column!({
-            Sidebar(true, NavMenu::Sessions, NavCounts::default(), || {}, || {});
-            ToolRow(ICON_CPU_SVG, "플랫폼: 기타", true, || {});
-            ToolRow(NavMenu::Routines.svg(), "데모 초기화", true, || {});
-            ToolRow(theme_svg, "테마: 시스템", false, || {});
-        }) };
-    }
-
     #[test]
     fn fr_l10_every_rail_icon_button_carries_its_korean_accessible_label_and_tooltip() {
         // #501: every icon-only button in the rail (the compact logo button, the eight nav items,
@@ -1945,19 +1931,6 @@ mod tests {
                 has_matching_tooltip,
                 "rail button {want_label} (node {node_id}) has no matching Tooltip({want_label:?})"
             );
-        }
-
-        // 2. Demo rail tool buttons ("플랫폼 미리보기 전환", "데모 초기화") also carry their Korean labels and tooltips.
-        let (demo_clicks, demo_mods, _, _, _, demo_names) = extract_buttons(rail_with_demo_probe);
-        for want_label in [a11y::PLATFORM, a11y::DEMO_RESET] {
-            let found = demo_clicks.iter().any(|nid| {
-                demo_names.get(nid).map(String::as_str) == Some(want_label)
-                    && demo_mods
-                        .get(nid)
-                        .map(|ms| ms.iter().any(|s| s.starts_with("Semantics") && s.contains("Button")))
-                        .unwrap_or(false)
-            });
-            assert!(found, "demo rail tool button {want_label} carries AccessibleName and Role::Button");
         }
 
         // 3. PhoneMenu trigger button carries `a11y::MENU` ("메뉴").

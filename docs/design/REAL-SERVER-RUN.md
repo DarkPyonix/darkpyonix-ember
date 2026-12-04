@@ -4,10 +4,9 @@ Status: **written, not yet run.** The script and this note were written without 
 process (no build was available and the session does not start servers); the first run by the
 leader is the first verification. Script: `ember-units/ember-server/scripts/real-server-smoke.sh`.
 
-The demo mode (`EMBER_DEMO_DATA=1`) shows the app with canned data and no server. This harness runs
-the actual app against an actual ember server and ember node on this Mac, with real agent
-sessions, so the parts the demo cannot show (sessions, transcripts, approvals, restarts, A2A,
-channels, computers) can be checked end to end.
+This harness runs the actual app against an actual ember server and ember node on this Mac, with
+real agent sessions, so sessions, transcripts, approvals, restarts, A2A, channels and computers
+can be checked end to end.
 
 ## 1. What it starts
 
@@ -15,7 +14,7 @@ channels, computers) can be checked end to end.
 |---|---|---|---|
 | `ember-server` | `127.0.0.1:18740` (`SMOKE_PORT`) | `<run>/server` (`EMBER_DATA_DIR`) | `EMBER_SCRIPTED_AGENT=1`, `EMBER_HUB_URL=off`, `EMBER_SERVER_RELAY=off`, `EMBER_TRANSPORT=1` with `EMBER_RELAY_URL=off`, no guest door, `TMPDIR=<run>/tmp`; its printed peer id is kept in `<run>/server-peer-id` |
 | `ember-node` | `127.0.0.1:18741` (`SMOKE_NODE_PORT`) | `<run>/node` (`EMBER_NODE_STATE_DIR`) | loopback listener on that address; transport always on (random TCP port, kept in `<run>/node-transport-port`), `EMBER_RELAY_URL=off`; the server's peer id in `<run>/node/allowed-peers`; roots `<run>/work` only, `EMBER_NODE_KEEP_PTY=0`; its printed peer id is kept in `<run>/node-peer-id` |
-| `ember-app` | | `<run>/app` (`EMBER_DATA_DIR`) | `EMBER_SERVER_URL` set, `EMBER_DEMO_DATA` unset, token from `<run>/app/server-token` |
+| `ember-app` | | `<run>/app` (`EMBER_DATA_DIR`) | `EMBER_SERVER_URL` set, token from `<run>/app/server-token` |
 
 `<run>` is `<repo>/.scratch/real-server-smoke/live` for `up` and `.../check` for `check`
 (`SMOKE_DIR` moves both, but only to a place inside the repository, as `AGENTS.md` requires).
@@ -159,7 +158,7 @@ run. `reset` deletes it.
 
 - Logs: `<run>/logs/server.log`, `node.log`, `app.log`.
 - `port N is held by pid P`: something else listens there. Set `SMOKE_PORT` / `SMOKE_NODE_PORT`.
-- The app shows demo data: `EMBER_DEMO_DATA` is unset by the script, so the app binary may be an
-  old build; check the path it printed.
+- The app shows sample sessions (`demo-s1` and the like): the client has no demo mode, so the app
+  binary is an old build; check the path it printed.
 - A Claude Code session fails at its first message: run `claude --version` and check the login in
   a terminal; `EMBER_CLAUDE_BIN` picks another binary.

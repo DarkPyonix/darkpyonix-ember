@@ -168,7 +168,7 @@ start_server() {
   alive "$RUN/server.pid" && { say "ember-server already running (pid $(cat "$RUN/server.pid"))"; return 0; }
   port_free "$PORT" "$RUN/server.pid"
   # Isolation: own data dir and TMPDIR (private MCP config files), no hub, no relay roles and no
-  # relay, no guest door, no demo data. The transport is on (EMBER_TRANSPORT=1): the server reaches
+  # relay, no guest door. The transport is on (EMBER_TRANSPORT=1): the server reaches
   # the node over it by peer id (FR-X9h). EMBER_SCRIPTED_AGENT=1 offers the no-model test agent.
   # Owner presence (FR-S12, #784) is left in its default, warn: this harness answers approvals
   # with curl and the server token alone and holds no owner key. The server logs each such call.
@@ -176,7 +176,7 @@ start_server() {
   local extra_env=()
   [ -n "${SMOKE_CLAUDE_BIN:-}" ] && extra_env+=("EMBER_CLAUDE_BIN=$SMOKE_CLAUDE_BIN")
   local from; from="$(log_lines "$LOGS/server.log")"
-  env -u EMBER_DEMO_DATA -u EMBER_GUEST_LISTEN -u EMBER_SERVER_TOKEN -u EMBER_TRANSPORT_LISTEN \
+  env -u EMBER_GUEST_LISTEN -u EMBER_SERVER_TOKEN -u EMBER_TRANSPORT_LISTEN \
     -u EMBER_ACP_AGENTS -u EMBER_ACP_AGENTS_FILE -u EMBER_HOSTED \
     "${extra_env[@]}" \
     EMBER_OWNER_PRESENCE=warn EMBER_TRANSPORT=1 EMBER_RELAY_URL=off \
@@ -247,9 +247,9 @@ node_transport_port() {
 
 start_app() {
   stop_pid "$RUN/app.pid" ember-app
-  # Real server mode: EMBER_SERVER_URL set, EMBER_DEMO_DATA unset. EMBER_DATA_DIR keeps the app's
-  # cache, prefs and token copy here instead of ~/Library/Application Support/ember.
-  env -u EMBER_DEMO_DATA -u EMBER_DEMO_OSE -u EMBER_SERVER_TOKEN \
+  # EMBER_SERVER_URL names the run's server. EMBER_DATA_DIR keeps the app's cache, prefs and
+  # token copy here instead of ~/Library/Application Support/ember.
+  env -u EMBER_SERVER_TOKEN \
     EMBER_SERVER_URL="$BASE" EMBER_DATA_DIR="$AD" TMPDIR="$RUN/tmp" \
     nohup "$APP_BIN" >>"$LOGS/app.log" 2>&1 &
   echo $! >"$RUN/app.pid"

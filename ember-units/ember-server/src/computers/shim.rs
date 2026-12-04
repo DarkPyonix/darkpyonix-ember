@@ -260,7 +260,7 @@ pub enum Plan {
     /// Run the string with the local `$SHELL -c` (no node configured, or a non-tool invocation).
     Local { command: String },
     /// Run on the node; write the final cwd to `cwd_file` when there is one.
-    Remote { start: ExecStart, cwd_file: Option<PathBuf> },
+    Remote { start: Box<ExecStart>, cwd_file: Option<PathBuf> },
 }
 
 /// Decide where and how to run `inv`, with `cwd` as the remote working directory.
@@ -283,7 +283,7 @@ pub fn plan(inv: &Invocation, env: &ShimEnv, cwd: &Path) -> Plan {
         Kind::Other => (inv.command.clone(), None),
     };
     Plan::Remote {
-        start: ExecStart {
+        start: Box::new(ExecStart {
             program: Some(exec_start::Program::Argv(Argv {
                 args: vec![env.remote_shell.clone(), "-l".into(), "-c".into(), command],
             })),
@@ -294,7 +294,7 @@ pub fn plan(inv: &Invocation, env: &ShimEnv, cwd: &Path) -> Plan {
             server_clis: None,
             sandbox: None,
             env_policy: None,
-        },
+        }),
         cwd_file,
     }
 }

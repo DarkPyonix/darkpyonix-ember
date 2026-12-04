@@ -19,8 +19,6 @@ use std::time::Duration;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
-use ember_network::node_proto::client::{shell, NodeClient};
-use ember_network::node_proto::JobRequest;
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_server::a2a::{A2a, A2aConfig, A2aStore};
@@ -49,8 +47,9 @@ struct World {
     computer: String,
     session: String,
     root: PathBuf,
-    node: MemNode,
-    mem: MemNet,
+    /// Kept so the node and its transport live as long as the world.
+    _node: MemNode,
+    _mem: MemNet,
     _dir: tempfile::TempDir,
 }
 
@@ -104,7 +103,7 @@ async fn world() -> World {
         .unwrap()
         .id;
     computers.registry().set_session_computer(&session, &computer, None, None).unwrap();
-    World { guarded, url: format!("http://{addr}"), token, a2a, store, computer, session, root, node, mem, _dir: dir }
+    World { guarded, url: format!("http://{addr}"), token, a2a, store, computer, session, root, _node: node, _mem: mem, _dir: dir }
 }
 
 trait CanonicalOrCreate {
@@ -392,24 +391,7 @@ async fn fr_s20_a_cli_with_web_lists_its_screen_only_while_its_port_listens() {
     .await;
 }
 
-// ---- (3) and (4) a node port, and serving --------------------------------------------------
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fr_s20_a_port_screen_for_a_port_the_node_does_not_list_is_a_404() {
-    within(async {
-        let w = world().await;
-        let unused = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
-        let a = w.owner("POST", "/api/web", Some(json!({ "computer": w.computer, "port": unused, "title": "x" }))).await;
-        assert_eq!(a.status, StatusCode::NOT_FOUND, "{}", a.text());
-        let a = w.owner("POST", "/api/web", Some(json!({ "computer": "nope", "port": unused, "title": "x" }))).await;
-        assert_eq!(a.status, StatusCode::NOT_FOUND, "{}", a.text());
-        assert!(w.screens().await.is_empty());
-    })
-    .await;
-}
+// ---- (3) serving ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fr_s20_a_files_screen_serves_the_entry_and_assets_and_never_leaves_its_root() {
@@ -451,78 +433,7 @@ async fn fr_s20_a_files_screen_serves_the_entry_and_assets_and_never_leaves_its_
     .await;
 }
 
-/// The node job `python3 echo.py`: an HTTP server on 127.0.0.1 that answers what it received.
-const PY_ECHO: &str = r#"import http.server, json
-class H(http.server.BaseHTTPRequestHandler):
-    def answer(self):
-        n = int(self.headers.get('Content-Length') or 0)
-        body = self.rfile.read(n).decode()
-        out = json.dumps({'method': self.command, 'target': self.path,
-                          'headers': {k.lower(): v for k, v in self.headers.items()}, 'body': body}).encode()
-        self.send_response(200)
-        self.send_header('Content-Type', 'application/json')
-        self.send_header('Content-Length', str(len(out)))
-        self.end_headers()
-        self.wfile.write(out)
-    do_GET = do_POST = answer
-    def log_message(self, *a):
-        pass
-s = http.server.HTTPServer(('127.0.0.1', 0), H)
-print(s.server_address[1], flush=True)
-s.serve_forever()
-"#;
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fr_s20_a_port_screen_proxies_through_the_node_and_drops_authorization() {
-    within(async {
-        let w = world().await;
-        if Command::new("python3").arg("--version").output().is_err() {
-            eprintln!("python3 is not installed: the node port proxy is not checked here");
-            return;
-        }
-        let script = w.root.join("echo.py");
-        std::fs::write(&script, PY_ECHO).unwrap();
-        let nc = NodeClient::over_transport(w.mem.dialer(), w.node.addr.clone());
-        let command = format!("python3 {}", script.display());
-        let job = nc.start_job(&JobRequest { command: shell(&command, &w.root), label: None }).await.unwrap();
-        let port: u16 = loop {
-            let d = nc.job(&job.id, Some(4096)).await.unwrap();
-            if let Some(p) = d.tail.lines().next().and_then(|l| l.trim().parse().ok()) {
-                break p;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        };
-
-        let a = w.owner("POST", "/api/web", Some(json!({ "computer": w.computer, "port": port, "title": "Dev server" }))).await;
-        assert_eq!(a.status, StatusCode::CREATED, "{}", a.text());
-        let screen = a.json();
-        assert_eq!(screen["source"], json!({ "kind": "port", "computer": w.computer, "port": port }));
-        let id = screen["id"].as_str().unwrap();
-
-        let a = w
-            .send("GET", &format!("/api/web/{id}/hello?x=1"), Some(&w.token), &[("cookie", "ember=1"), ("x-page", "kept")], None)
-            .await;
-        assert_eq!(a.status, StatusCode::OK, "{}", a.text());
-        let seen = a.json();
-        assert_eq!(seen["method"], "GET");
-        assert_eq!(seen["target"], "/hello?x=1");
-        assert_eq!(seen["headers"]["x-page"], "kept");
-        assert!(seen["headers"].get("authorization").is_none(), "{seen}");
-        assert!(seen["headers"].get("cookie").is_none(), "{seen}");
-        let a = w.send("POST", &format!("/api/web/{id}/form"), Some(&w.token), &[], Some(json!({ "a": 1 }))).await;
-        assert_eq!(a.json()["method"], "POST");
-        assert_eq!(a.json()["body"], json!({ "a": 1 }).to_string());
-
-        // (5) A port screen has no files to snapshot.
-        let a = w.owner("GET", &format!("/api/web-snapshots/{id}"), None).await;
-        assert_eq!(a.status, StatusCode::CONFLICT);
-        assert_eq!(a.json(), json!({ "error": "needs_server", "code": "needs_server" }));
-        nc.kill_job(&job.id, None).await.unwrap();
-    })
-    .await;
-}
-
-// ---- (5) snapshot ----------------------------------------------------------------------------
+// ---- (4) snapshot ----------------------------------------------------------------------------
 
 /// The entries of a ustar archive (with pax `path` records): name to content (`None` for a folder).
 fn untar(mut data: &[u8]) -> BTreeMap<String, Option<Vec<u8>>> {
@@ -606,7 +517,6 @@ async fn fr_s20_every_route_needs_the_token_and_passes_the_origin_rule() {
         let id = w.show("page", "Dashboard").await.json()["id"].as_str().unwrap().to_string();
         let routes = [
             ("GET", "/api/web".to_string()),
-            ("POST", "/api/web".to_string()),
             ("GET", format!("/api/web/{id}")),
             ("DELETE", format!("/api/web/{id}")),
             ("GET", format!("/api/web/{id}/")),

@@ -2578,7 +2578,7 @@ pub mod page {
                         crate::app::ui::editor_tree_menu::toggle_plus();
                         *tree_revision.write() += 1;
                     }, {icon("plus")} }
-                    button { class: "ed-ib", title: "모두 접기", "aria-label": "모두 접기", onclick: move |_| expanded.write().clear(), {icon_px("chev", 16)} }
+                    button { class: "ed-ib", title: "모두 접기", "aria-label": "모두 접기", onclick: move |_| expanded.write().clear(), {icon_px("chev-dn", 16)} }
                     button { class: "ed-ib", title: "열린 파일 찾기", "aria-label": "열린 파일 찾기", disabled: reveal_disabled, onclick: move |_| {
                         if let Some(cur_path) = reveal_current.clone() {
                             for dir in crate::app::ui::editor::ancestor_dirs_to_expand(&reveal_root, &cur_path) {

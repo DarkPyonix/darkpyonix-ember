@@ -17,7 +17,7 @@ use super::theme::*;
 use crate::app::model::now_ms;
 use crate::app::services::{run_shared, services};
 use crate::app::ui::add_computer::*;
-use crate::app::ui::enrol_flow::{self as flow, CommandView, ConfirmRows, EnrolView, RunGuard, Stage};
+use crate::app::ui::enrol_flow::{self as flow, CommandView, ConfirmRows, EnrolView, RunGuard};
 
 /// What the sheet keeps about the code it minted. No `Debug`: it holds the code.
 #[derive(Clone)]
@@ -63,8 +63,6 @@ pub struct AddUi {
     armed_at: MutableState<i64>,
     /// Ticks once a second while a view counts down.
     tick: MutableState<i64>,
-    /// A debug review capture: sample state, nothing calls the server.
-    review: bool,
 }
 
 impl Default for AddUi {
@@ -92,60 +90,14 @@ impl AddUi {
             detached_confirms: mutable_state_of(Vec::new()),
             armed_at: mutable_state_of(0),
             tick: mutable_state_of(0),
-            review: false,
         }
-    }
-
-    /// The debug review hook (`EMBER_CR_PROJECT_SHEET=add-computer|enrol-name|enrol-waiting|enrol-confirm|enrol-confirm-peer|enrol-joined`).
-    pub fn for_review() -> AddUi {
-        let sheet = std::env::var("EMBER_CR_PROJECT_SHEET").ok();
-        let debug = cfg!(debug_assertions);
-        let mode = review_mode(sheet.as_deref(), debug);
-        let stage = flow::review_stage(sheet.as_deref(), debug);
-        let mut ui = AddUi::new();
-        if mode == ReviewMode::Off && stage.is_none() {
-            return ui;
-        }
-        ui.review = true;
-        ui.open.set(true);
-        ui.devices.set(DevicesState::Ready(demo_devices()));
-        if let Some(stage) = stage {
-            ui.show_demo(stage);
-        }
-        ui
-    }
-
-    /// The sample view of a stage: no server call.
-    fn show_demo(&self, stage: Stage) {
-        self.run.set(Some(Run {
-            id: "demo".to_string(),
-            code: flow::DEMO_CODE.to_string(),
-            expires_ms: now_ms() + 9 * 60_000 + 41_000,
-            command: CommandView::Command { text: flow::DEMO_COMMAND.to_string(), plain_http: true },
-            server_fp: Some("12ab 34cd 56ef 7890".to_string()),
-        }));
-        self.armed_at.set(0);
-        if stage == Stage::Name {
-            self.run.set(None);
-        }
-        if stage == Stage::Joined {
-            self.name.set("연구실 컴퓨터".to_string());
-        }
-        self.view.set(Some(flow::demo_view(stage, now_ms())));
     }
 
     /// The 컴퓨터 추가 chip: open the sheet and read the devices.
     pub fn show(&self) {
         self.open.set(true);
         self.with_guard(|g| g.open());
-        if self.review {
-            return;
-        }
         load_devices(self.devices);
-    }
-
-    fn sample(&self) -> bool {
-        self.review
     }
 
     fn reset_flow(&self) {
@@ -185,7 +137,6 @@ impl AddUi {
             confirm_in_flight: self.confirm_in_flight.get_untracked(),
             confirm_unknown: self.confirm_unknown.get_untracked(),
             detached_confirms: self.detached_confirms.get_untracked(),
-            sample: self.sample(),
         };
         let effects = flow::reduce(&mut st, ev);
         self.guard.set(st.guard);
@@ -238,12 +189,8 @@ fn load_devices(state: MutableState<DevicesState>) {
     run_shared(async move { services().client.api().hub_devices().await }, move |r| state.set(devices_state(r)));
 }
 
-/// Mints the code for `name`; a review sample shows a sample and calls nothing.
+/// Mints the code for `name`.
 fn mint(ui: AddUi, name: String) {
-    if ui.sample() {
-        ui.show_demo(Stage::Waiting);
-        return;
-    }
     ui.busy.set(true);
     ui.failure.set(None);
     let generation = ui.with_guard(|g| g.begin_mint());
@@ -313,10 +260,6 @@ fn refresh_computers() {
 }
 
 fn confirm(ui: AddUi, run: Run, rows: ConfirmRows) {
-    if ui.sample() {
-        ui.view.set(Some(EnrolView::Joined));
-        return;
-    }
     let name = flow::confirm_name(&ui.confirm_name.get_untracked(), &rows.chosen_name);
     ui.busy.set(true);
     ui.failure.set(None);
@@ -353,10 +296,6 @@ fn confirm(ui: AddUi, run: Run, rows: ConfirmRows) {
 }
 
 fn deny(ui: AddUi, run: Run) {
-    if ui.sample() {
-        ui.view.set(Some(EnrolView::Denied));
-        return;
-    }
     ui.busy.set(true);
     ui.failure.set(None);
     let id = run.id.clone();
@@ -381,8 +320,7 @@ pub fn AddComputerSheet(ui: &AddUi) {
         move || u.leave()
     };
     // Poll while a code waits or a request awaits the owner; the effect ends with the view.
-    let sample = ui.sample();
-    let polling = !sample && ui.view.get().as_ref().is_some_and(flow::should_poll);
+    let polling = ui.view.get().as_ref().is_some_and(flow::should_poll);
     let run_id = ui.run.get().map(|r| r.id).unwrap_or_default();
     {
         let u = ui.clone();
@@ -404,9 +342,8 @@ pub fn AddComputerSheet(ui: &AddUi) {
     {
         let tick = ui.tick;
         let u = ui.clone();
-        let counting = polling || (sample && ui.view.get().as_ref().is_some_and(flow::should_poll));
-        launched_effect(counting, move || async move {
-            if counting {
+        launched_effect(polling, move || async move {
+            if polling {
                 loop {
                     tick.set(now_ms());
                     u.expire_if_due(now_ms());
@@ -422,7 +359,7 @@ pub fn AddComputerSheet(ui: &AddUi) {
     // the header and footer (`Modifier::max_height`), so a short step is only as tall as its
     // rows and a long one scrolls inside the cap with the footer on screen.
     EmberSheet("컴퓨터 추가", ui.open.get(), close.clone(), None, || {
-        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(body_h), content = || AddBody(ui, sample)) };
+        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(body_h), content = || AddBody(ui)) };
         SheetFooter(|| {
             AppButton("닫기", None, ButtonKind::Default, true, true, false, close.clone());
         });
@@ -430,14 +367,14 @@ pub fn AddComputerSheet(ui: &AddUi) {
 }
 
 /// The add-computer sheet's body for the current step.
-fn AddBody(ui: &AddUi, sample: bool) {
+fn AddBody(ui: &AddUi) {
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
         let muted = Some(paint(p.muted));
         match ui.view.get() {
-            None => ListBody(ui, sample),
+            None => ListBody(ui),
             Some(EnrolView::Naming) => NamingBody(ui),
-            Some(EnrolView::WaitingForNode { code, expires_ms }) => WaitingBody(ui, &code, expires_ms, sample),
+            Some(EnrolView::WaitingForNode { code, expires_ms }) => WaitingBody(ui, &code, expires_ms),
             Some(EnrolView::AwaitingConfirm { rows }) => ConfirmBody(ui, &rows),
             Some(EnrolView::Joined) => Outcome(ui, flow::JOINED_LINE, false),
             Some(EnrolView::Denied) => Outcome(ui, flow::DENIED_LINE, false),
@@ -447,7 +384,7 @@ fn AddBody(ui: &AddUi, sample: bool) {
     }) };
 }
 
-fn ListBody(ui: &AddUi, sample: bool) {
+fn ListBody(ui: &AddUi) {
     let p = ember_theme().palette;
     let muted = Some(paint(p.muted));
     let u = ui.clone();
@@ -461,7 +398,7 @@ fn ListBody(ui: &AddUi, sample: bool) {
         DevicesState::Failed(m) => Label(&m, Fs::Md, Weight::Regular, Some(paint(p.red.strong)), None),
         DevicesState::Ready(list) if list.is_empty() => Label(NO_DEVICES, Fs::Md, Weight::Regular, muted, None),
         DevicesState::Ready(list) => {
-            for r in device_rows(&list, sample) {
+            for r in device_rows(&list) {
                 DeviceRowView(&r);
             }
         }
@@ -511,15 +448,12 @@ fn FailureLine(ui: &AddUi) {
     }
 }
 
-fn WaitingBody(ui: &AddUi, code: &str, expires_ms: i64, sample: bool) {
+fn WaitingBody(ui: &AddUi, code: &str, expires_ms: i64) {
     let p = ember_theme().palette;
     let muted = Some(paint(p.muted));
     let _ = ui.tick.get();
     let left = flow::remaining_secs(expires_ms, now_ms());
     Label(flow::WAITING_LINE, Fs::Sm, Weight::Regular, None, Some(3));
-    if sample {
-        Pill("예시", super::components::PillTone::Grey, true);
-    }
     // Past its time the code and the command leave the screen at once, before the next poll.
     if left == 0 {
         Label(flow::EXPIRED_LINE, Fs::Sm, Weight::Medium, Some(paint(p.red.strong)), Some(3));
@@ -692,9 +626,6 @@ fn DeviceRowView(r: &DeviceRow) {
                 Label(&r.name, Fs::Sm, Weight::Semibold, None, Some(1));
                 Label(&r.kind, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
             }) };
-            if r.sample {
-                Pill("예시", super::components::PillTone::Grey, true);
-            }
             Pill(r.pill.0, r.pill.1.into(), true);
             Pill(r.online.0, r.online.1.into(), true);
         }) };
@@ -725,5 +656,21 @@ mod tests {
         assert!(!sheet.contains(".height(body_h)"), "{sheet}");
         assert!(sheet.contains("super::components::SHEET_HEADER_CHROME_H + super::components::SHEET_FOOTER_H"));
         assert_eq!(room(), 700.0);
+    }
+
+    #[test]
+    fn fr_c2_add_computer_sheet_shows_only_the_servers_devices_and_codes() {
+        // The devices, the code and the confirm card come from the server. No environment switch
+        // opens the sheet over made-up devices or a made-up code, and nothing is marked an example.
+        for (file, src) in [
+            ("cr/add_computer.rs", include_str!("add_computer.rs")),
+            ("add_computer.rs", include_str!("../add_computer.rs")),
+            ("enrol_flow.rs", include_str!("../enrol_flow.rs")),
+        ] {
+            let production = src.split("#[cfg(test)]").next().unwrap();
+            for gone in ["EMBER_CR_", "for_review", "demo_devices", "demo_view", "DEMO_CODE", "EXAMPLE-0000", "\u{c608}\u{c2dc}"] {
+                assert!(!production.contains(gone), "{file} still has {gone}");
+            }
+        }
     }
 }

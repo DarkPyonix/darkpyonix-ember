@@ -160,7 +160,7 @@ pub fn chip_sub(c: &ComputerChip) -> String {
 
 /// What the screen has open and typed. `EMBER_CR_ROUTE=project-detail` opens the first
 /// project's full view (`EMBER_CR_PROJECT=<id>` another), `EMBER_CR_PROJECT_SHEET=settings|
-/// tools|computer|new|add-computer` a sheet (`tools`: the settings at 도구 접근), `EMBER_CR_PROJECT_EXPAND=1` expands every box's deck.
+/// tools|computer|new` a sheet (`tools`: the settings at 도구 접근), `EMBER_CR_PROJECT_EXPAND=1` expands every box's deck.
 #[derive(Clone)]
 pub(super) struct Ui {
     pub(super) full: MutableState<Option<String>>,
@@ -208,7 +208,7 @@ impl Ui {
             new_saving: mutable_state_of(false),
             new_failure: mutable_state_of(None),
             new_confirm: mutable_state_of(false),
-            add: super::add_computer::AddUi::for_review(),
+            add: super::add_computer::AddUi::new(),
             query: mutable_state_of(String::new()),
             expanded: mutable_state_of(if expand { boxes.iter().map(|b| b.id.clone()).collect() } else { Vec::new() }),
             filter: mutable_state_of(MemberFilter::All),

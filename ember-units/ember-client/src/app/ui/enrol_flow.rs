@@ -386,70 +386,6 @@ pub fn confirm_error_text(e: &EnrolCallError) -> &'static str {
     }
 }
 
-/// The stage a debug capture opens (`EMBER_CR_PROJECT_SHEET=enrol-waiting|enrol-confirm|enrol-joined`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stage {
-    Name,
-    Waiting,
-    Confirm,
-    /// A node that reported a peer id and no address.
-    ConfirmPeer,
-    Joined,
-}
-
-/// Decides the capture stage; a release build never opens one.
-pub fn review_stage(sheet: Option<&str>, debug: bool) -> Option<Stage> {
-    if !debug {
-        return None;
-    }
-    match sheet? {
-        "enrol-name" => Some(Stage::Name),
-        "enrol-waiting" => Some(Stage::Waiting),
-        "enrol-confirm" => Some(Stage::Confirm),
-        "enrol-confirm-peer" => Some(Stage::ConfirmPeer),
-        "enrol-joined" => Some(Stage::Joined),
-        _ => None,
-    }
-}
-
-pub const DEMO_CODE: &str = "EXAMPLE-0000-0000";
-pub const DEMO_COMMAND: &str = "ember-node enrol EXAMPLE-0000-0000 --server http://192.168.0.10:8742";
-
-/// The demo view of a stage: sample values, marked 예시 by the sheet, no server call.
-pub fn demo_view(stage: Stage, now_ms: i64) -> EnrolView {
-    match stage {
-        Stage::Waiting => EnrolView::WaitingForNode { code: DEMO_CODE.to_string(), expires_ms: now_ms + 9 * 60_000 + 41_000 },
-        Stage::Confirm => EnrolView::AwaitingConfirm {
-            rows: ConfirmRows {
-                reported_name: "lab-pc".to_string(),
-                system: "linux x86_64 0.1.0".to_string(),
-                observed_addr: "192.168.0.23:51742".to_string(),
-                reported_addr: Some("192.168.0.23:7000".to_string()),
-                fingerprint: Some("ab12 cd34 ef56 7890".to_string()),
-                chosen_name: "연구실 컴퓨터".to_string(),
-                deadline_ms: Some(now_ms + 9 * 60_000),
-                peer_reported: true,
-                registered_by: Some("peer".to_string()),
-            },
-        },
-        Stage::ConfirmPeer => EnrolView::AwaitingConfirm {
-            rows: ConfirmRows {
-                reported_name: "lab-pc".to_string(),
-                system: "linux x86_64 0.1.0".to_string(),
-                observed_addr: "192.168.0.23:51742".to_string(),
-                reported_addr: None,
-                fingerprint: Some("ab12 cd34 ef56 7890".to_string()),
-                chosen_name: "연구실 컴퓨터".to_string(),
-                deadline_ms: Some(now_ms + 9 * 60_000),
-                peer_reported: true,
-                registered_by: Some("peer".to_string()),
-            },
-        },
-        Stage::Name => EnrolView::Naming,
-        Stage::Joined => EnrolView::Joined,
-    }
-}
-
 /// The largest code size (Xl3, Xl2, Xl, Lg) whose whole code fits one line in `avail` dp. A mono
 /// glyph is about 0.62 of the size wide. The code never breaks inside a group.
 pub fn code_font_size(len: usize, avail: f32) -> crate::app::ui::cr::theme::Fs {
@@ -552,11 +488,8 @@ pub fn view_after_tick(v: &EnrolView, now_ms: i64) -> Option<EnrolView> {
 
 /// Whether leaving the sheet cancels the enrolment on the server: only a code nobody redeemed or
 /// a request not yet confirmed. A confirmed one is left to finish, a confirm still in flight
-/// counts as confirmed (the owner just pressed it), and a sample calls nothing.
-pub fn should_cancel_on_leave(view: Option<&EnrolView>, confirmed: bool, confirm_in_flight: bool, sample: bool) -> bool {
-    if sample {
-        return false;
-    }
+/// counts as confirmed (the owner just pressed it).
+pub fn should_cancel_on_leave(view: Option<&EnrolView>, confirmed: bool, confirm_in_flight: bool) -> bool {
     match view {
         Some(EnrolView::WaitingForNode { .. }) => true,
         Some(EnrolView::AwaitingConfirm { .. }) => !confirmed && !confirm_in_flight,
@@ -603,7 +536,6 @@ pub struct SheetState {
     /// The runs whose confirms were in flight when the sheet closed: their answers are still
     /// reported, once. Bounded (up to 8) to keep memory small if an answer never comes.
     pub detached_confirms: Vec<String>,
-    pub sample: bool,
 }
 
 impl SheetState {
@@ -733,9 +665,9 @@ pub fn reduce(s: &mut SheetState, ev: Event) -> Vec<Effect> {
             }
         }
         Event::Leave => {
-            let cancel = should_cancel_on_leave(s.view.as_ref(), s.confirmed, s.confirm_in_flight, s.sample) && !s.confirm_unknown;
+            let cancel = should_cancel_on_leave(s.view.as_ref(), s.confirmed, s.confirm_in_flight) && !s.confirm_unknown;
             let run = s.guard.run_id().map(str::to_string);
-            if s.confirm_in_flight && !s.sample
+            if s.confirm_in_flight
                 && let Some(id) = run.clone() {
                     s.push_detached_confirm(id);
                 }
@@ -904,16 +836,6 @@ mod tests {
     }
 
     #[test]
-    fn fr_c2_enrol_review_stage_is_debug_only() {
-        assert_eq!(review_stage(Some("enrol-waiting"), true), Some(Stage::Waiting));
-        assert_eq!(review_stage(Some("enrol-confirm"), true), Some(Stage::Confirm));
-        assert_eq!(review_stage(Some("enrol-joined"), true), Some(Stage::Joined));
-        assert_eq!(review_stage(Some("enrol-confirm"), false), None);
-        assert_eq!(review_stage(Some("add-computer"), true), None);
-        assert!(matches!(demo_view(Stage::Confirm, 0), EnrolView::AwaitingConfirm { .. }));
-    }
-
-    #[test]
     fn fr_c2_enrol_code_size_fits_one_line() {
         use crate::app::ui::cr::theme::Fs;
         assert_eq!(code_font_size(17, 320.0), Fs::Xl2);
@@ -928,9 +850,6 @@ mod tests {
 
     #[test]
     fn fr_c2_enrol_name_stage_and_new_lines() {
-        assert_eq!(review_stage(Some("enrol-name"), true), Some(Stage::Name));
-        assert_eq!(review_stage(Some("enrol-name"), false), None);
-        assert_eq!(demo_view(Stage::Name, 0), EnrolView::Naming);
         assert_eq!(DENY_LABEL, "거부");
         assert!(ZSH_QUOTE_NOTE.contains("따옴표") && NODE_CMD_NOTE.contains("확인을 묻습니다"));
         assert!(JOINED_NEXT.contains("컴퓨터 목록"));
@@ -1032,12 +951,18 @@ mod tests {
         assert_eq!(view_after_confirm_error(&EnrolCallError::FingerprintMismatch), None);
         assert_eq!(confirm_error_text(&EnrolCallError::FingerprintRequired), "이 노드는 지문 확인이 필요합니다. 노드 화면의 지문을 입력하세요");
         assert_eq!(view_after_confirm_error(&EnrolCallError::FingerprintRequired), None);
-        assert_eq!(review_stage(Some("enrol-confirm-peer"), true), Some(Stage::ConfirmPeer));
-        assert_eq!(review_stage(Some("enrol-confirm-peer"), false), None);
-        match demo_view(Stage::ConfirmPeer, 0) {
-            EnrolView::AwaitingConfirm { rows } => assert!(peer_only(&rows)),
-            v => panic!("{v:?}"),
-        }
+        let rows = ConfirmRows {
+            reported_name: "lab-pc".to_string(),
+            system: "linux x86_64 0.1.0".to_string(),
+            observed_addr: "192.168.0.23:51742".to_string(),
+            reported_addr: None,
+            fingerprint: Some("ab12 cd34 ef56 7890".to_string()),
+            chosen_name: "lab".to_string(),
+            deadline_ms: Some(9 * 60_000),
+            peer_reported: true,
+            registered_by: Some("peer".to_string()),
+        };
+        assert!(peer_only(&rows));
     }
 
     #[test]
@@ -1118,13 +1043,12 @@ mod tests {
     fn fr_c2_enrol_run_guard_leave_after_confirm_does_not_cancel() {
         let w = EnrolView::WaitingForNode { code: "c".into(), expires_ms: 1 };
         let a = view_from_status(&awaiting(), "c", 1);
-        assert!(should_cancel_on_leave(Some(&w), false, false, false));
-        assert!(should_cancel_on_leave(Some(&a), false, false, false));
-        assert!(!should_cancel_on_leave(Some(&a), true, false, false));
-        assert!(!should_cancel_on_leave(Some(&a), false, true, false));
-        assert!(!should_cancel_on_leave(Some(&w), false, false, true));
-        assert!(!should_cancel_on_leave(Some(&EnrolView::Joined), false, false, false));
-        assert!(!should_cancel_on_leave(None, false, false, false));
+        assert!(should_cancel_on_leave(Some(&w), false, false));
+        assert!(should_cancel_on_leave(Some(&a), false, false));
+        assert!(!should_cancel_on_leave(Some(&a), true, false));
+        assert!(!should_cancel_on_leave(Some(&a), false, true));
+        assert!(!should_cancel_on_leave(Some(&EnrolView::Joined), false, false));
+        assert!(!should_cancel_on_leave(None, false, false));
     }
 
     fn open_sheet(view: EnrolView) -> SheetState {

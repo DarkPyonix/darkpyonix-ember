@@ -65,8 +65,6 @@ pub struct DeviceRow {
     pub pill: (&'static str, PillTone),
     /// 온라인, 오프라인, or 상태 알 수 없음 when the hub did not say.
     pub online: (&'static str, PillTone),
-    /// Shown as a sample (demo mode).
-    pub sample: bool,
 }
 
 /// The state of one device: 이 서버, 컴퓨터로 등록됨, 허용됨 or 등록 안 됨.
@@ -120,7 +118,7 @@ pub fn device_kind(d: &HubDevice) -> String {
 
 /// Rows in the hub's order, this server first. The name is cut to 64 characters and the address
 /// to 80; a device with no usable name is shown by the first 8 characters of its id.
-pub fn device_rows(devices: &[HubDevice], sample: bool) -> Vec<DeviceRow> {
+pub fn device_rows(devices: &[HubDevice]) -> Vec<DeviceRow> {
     let mut rows: Vec<DeviceRow> = devices
         .iter()
         .map(|d| {
@@ -132,7 +130,6 @@ pub fn device_rows(devices: &[HubDevice], sample: bool) -> Vec<DeviceRow> {
                 kind: device_kind(d),
                 pill: device_state_pill(d),
                 online: online_label(d.online),
-                sample,
             }
         })
         .collect();
@@ -154,32 +151,6 @@ pub fn devices_state(r: Result<Vec<HubDevice>, HubCallError>) -> DevicesState {
         Ok(v) => DevicesState::Ready(v),
         Err(HubCallError::Off) => DevicesState::HubOff,
         Err(e) => DevicesState::Failed(list_error_text(e.status()).to_string()),
-    }
-}
-
-/// Sample devices for the demo, shown marked 예시.
-pub fn demo_devices() -> Vec<HubDevice> {
-    vec![
-        HubDevice { endpoint_id: "demo-server".into(), name: "이 서버".into(), role: "main_server".into(), online: Some(true), this_server: true, allowed: true, ..Default::default() },
-        HubDevice { endpoint_id: "demo-lab".into(), name: "연구실 컴퓨터".into(), role: "computer".into(), online: Some(true), ..Default::default() },
-    ]
-}
-
-/// What a capture asks of the add-computer sheet (debug builds only).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReviewMode {
-    Off,
-    /// `EMBER_CR_PROJECT_SHEET=add-computer`: the sheet open with sample devices.
-    List,
-}
-
-/// Decides the review mode from the env value and the debug flag; a release build is always
-/// `Off`, so the hook cannot open a sheet or skip the server for a user.
-pub fn review_mode(sheet: Option<&str>, debug: bool) -> ReviewMode {
-    if debug && sheet == Some("add-computer") {
-        ReviewMode::List
-    } else {
-        ReviewMode::Off
     }
 }
 
@@ -207,11 +178,11 @@ mod tests {
         assert_eq!(sanitize_device_text(&"b".repeat(200), MAX_ADDRESS_CHARS).chars().count(), 80);
         // Empty names become the short id; hidden characters in the id are dropped too.
         let nameless = HubDevice { name: "\u{202E} \n".into(), ..dev("0123\u{200B}456789") };
-        let rows = device_rows(&[nameless], false);
+        let rows = device_rows(&[nameless]);
         assert_eq!(rows[0].name, "01234567");
         assert_eq!(rows[0].endpoint_id, "0123456789");
         let big = HubDevice { name: "n".repeat(500), ..dev(&"i".repeat(500)) };
-        let rows = device_rows(&[big], false);
+        let rows = device_rows(&[big]);
         assert_eq!((rows[0].name.chars().count(), rows[0].endpoint_id.chars().count()), (64, 80));
     }
 
@@ -232,24 +203,22 @@ mod tests {
         assert_eq!(online_label(Some(true)).0, "온라인");
         assert_eq!(online_label(Some(false)).0, "오프라인");
         assert_eq!(online_label(None).0, "상태 알 수 없음");
-        let rows = device_rows(&[dev("a")], false);
+        let rows = device_rows(&[dev("a")]);
         assert_eq!(rows[0].online.0, "상태 알 수 없음");
     }
 
     #[test]
-    fn fr_c2_add_computer_rows_put_this_server_first_and_mark_samples() {
+    fn fr_c2_add_computer_rows_put_this_server_first() {
         let mut me = dev("me");
         me.this_server = true;
         let mut reg = dev("reg");
         reg.computer_id = Some("reg".into());
         let free = HubDevice { name: " ".into(), ..dev("0123456789") };
-        let rows = device_rows(&[free, reg, me], false);
+        let rows = device_rows(&[free, reg, me]);
         assert_eq!(rows[0].endpoint_id, "me");
         // The sort is stable: this server first, then the input order (free, reg).
         assert_eq!(rows[1].endpoint_id, "0123456789");
         assert_eq!(rows[1].name, "01234567");
-        assert!(rows.iter().all(|r| !r.sample));
-        assert!(device_rows(&[dev("x")], true)[0].sample);
     }
 
     #[test]
@@ -273,21 +242,5 @@ mod tests {
         }
         assert_ne!(list_error_text(Some(500)), list_error_text(None));
         assert!(ENROL_NOTE.contains("확인") && !ENROL_NOTE.contains("준비 중"));
-    }
-
-    #[test]
-    fn fr_c2_add_computer_review_hook_is_debug_only() {
-        assert_eq!(review_mode(Some("add-computer"), true), ReviewMode::List);
-        assert_eq!(review_mode(Some("add-computer"), false), ReviewMode::Off);
-        assert_eq!(review_mode(Some("settings"), true), ReviewMode::Off);
-        assert_eq!(review_mode(None, true), ReviewMode::Off);
-    }
-
-    #[test]
-    fn fr_c2_add_computer_demo_devices_include_this_server_and_a_computer() {
-        let rows = device_rows(&demo_devices(), true);
-        assert_eq!(rows[0].pill.0, "이 서버");
-        assert_eq!(rows.len(), 2);
-        assert!(rows.iter().all(|r| r.sample && r.online.0 == "온라인"));
     }
 }

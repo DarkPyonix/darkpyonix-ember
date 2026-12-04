@@ -4162,7 +4162,7 @@ fn WebMenu(
         });
         match url {
             Ok(url) => {
-                if ember_platform::open::url(&url).is_err() {
+                if crate::app::rivet::open_page(&url).is_err() {
                     notice::post("브라우저를 열지 못했습니다");
                 } else {
                     port_submit.set(String::new());
@@ -4235,13 +4235,13 @@ fn WebMenu(
         on_dismiss,
         move |idx| match web_tap(&load_now, idx) {
             WebTap::Open(url) => {
-                if ember_platform::open::url(&url).is_err() {
+                if crate::app::rivet::open_page(&url).is_err() {
                     notice::post("브라우저를 열지 못했습니다");
                 }
             }
             // An address that is a guess: open it, and say it may not open (FR-L18, #519).
             WebTap::OpenSaying(url, text) => {
-                if ember_platform::open::url(&url).is_err() {
+                if crate::app::rivet::open_page(&url).is_err() {
                     notice::post("브라우저를 열지 못했습니다");
                 } else {
                     notice::post(text);

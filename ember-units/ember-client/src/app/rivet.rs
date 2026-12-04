@@ -1,0 +1,205 @@
+//! A node's web page opens in Rivet, the Ember browser (SPEC `FR-L18.5`, `FR-R6`, #12).
+//!
+//! Rivet (LogitAI/rivet-browser) is a separate program on this device. Its installer puts
+//! `rivet-launcher.exe` in `%ProgramFiles%\Rivet Browser` (`rivet/installer/windows/rivet.wxs`,
+//! `INSTALLFOLDER` under `ProgramFiles64Folder`) and registers `"rivet-launcher.exe" --open-link
+//! "%1"` for links handed over by other apps (`rivet/cli/src/open_link.rs`). The client runs the
+//! same command, so the link reaches a running Rivet window of the saved browser, or the window
+//! the saved session opens, and Rivet's link rules pick the space.
+//!
+//! Rivet is found only at that fixed place, never by searching `PATH`, so a stray program of the
+//! same name is never run. Where it is not found the caller keeps today's system browser until
+//! the owner answers the fallback question (`FR-R6` (3)).
+
+use std::path::{Path, PathBuf};
+
+/// The folder Rivet's installer creates under Program Files.
+pub const INSTALL_FOLDER: &str = "Rivet Browser";
+/// The launcher program inside [`INSTALL_FOLDER`].
+pub const LAUNCHER: &str = "rivet-launcher.exe";
+/// The option the launcher takes a link with (Rivet `open_link::OPEN_LINK`).
+pub const OPEN_LINK: &str = "--open-link";
+
+/// Rivet's launcher below `program_files` when that file exists. `None` without a Program Files
+/// folder (every OS but Windows) or without the file.
+pub fn launcher_in(program_files: Option<&Path>, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let path = program_files?.join(INSTALL_FOLDER).join(LAUNCHER);
+    exists(&path).then_some(path)
+}
+
+/// Rivet's launcher on this device: `%ProgramFiles%\Rivet Browser\rivet-launcher.exe` on Windows.
+pub fn launcher() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    launcher_in(program_files.as_deref(), Path::is_file)
+}
+
+/// Whether `url` is an `http` or `https` address with no user name or password, the only kind
+/// the client hands to Rivet (`FR-L18` (a)).
+pub fn is_web_address(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let rest = match lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")) {
+        Some(rest) => rest,
+        None => return false,
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !authority.is_empty() && !authority.contains('@') && !url.chars().any(char::is_whitespace)
+}
+
+/// The launcher's arguments for `url`: exactly `["--open-link", url]`, one argument each, never a
+/// shell string. `None` for an address that is not a plain web address.
+pub fn open_link_arguments(url: &str) -> Option<Vec<String>> {
+    is_web_address(url).then(|| vec![OPEN_LINK.to_owned(), url.to_owned()])
+}
+
+/// Where a web page went.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Opened {
+    /// Rivet's launcher was started with the address.
+    Rivet,
+    /// Rivet is not installed here, so the system browser opened it.
+    SystemBrowser,
+}
+
+/// Opens `url` in Rivet when `launcher` is given, else with `system`. A launcher that fails to
+/// start is an error, never a silent switch to the system browser.
+pub fn open_with(
+    url: &str,
+    launcher: Option<&Path>,
+    spawn: impl FnOnce(&Path, &[String]) -> std::io::Result<()>,
+    system: impl FnOnce(&str) -> std::io::Result<()>,
+) -> std::io::Result<Opened> {
+    match launcher {
+        Some(launcher) => {
+            let arguments = open_link_arguments(url).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a web address")
+            })?;
+            spawn(launcher, &arguments)?;
+            Ok(Opened::Rivet)
+        }
+        None => system(url).map(|()| Opened::SystemBrowser),
+    }
+}
+
+/// Opens a node's web page: in Rivet when it is installed on this device, else in the system
+/// browser. The launcher's own error goes to the debug log, not the screen.
+pub fn open_page(url: &str) -> std::io::Result<Opened> {
+    let found = launcher();
+    open_with(
+        url,
+        found.as_deref(),
+        |launcher, arguments| {
+            std::process::Command::new(launcher)
+                .args(arguments)
+                .spawn()
+                .map(|_| ())
+                .inspect_err(|e| tracing::debug!("rivet launcher {}: {e}", launcher.display()))
+        },
+        ember_platform::open::url,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn fr_r6_the_launcher_is_found_only_in_the_install_folder() {
+        let pf = Path::new(r"C:\Program Files");
+        let want = pf.join("Rivet Browser").join("rivet-launcher.exe");
+        let seen = RefCell::new(Vec::new());
+        let found = launcher_in(Some(pf), |p| {
+            seen.borrow_mut().push(p.to_path_buf());
+            true
+        });
+        assert_eq!(found, Some(want.clone()));
+        assert_eq!(*seen.borrow(), vec![want]);
+        assert_eq!(launcher_in(Some(pf), |_| false), None);
+        assert_eq!(launcher_in(None, |_| true), None);
+    }
+
+    #[test]
+    fn fr_r6_only_plain_web_addresses_are_handed_over() {
+        assert!(is_web_address("http://127.0.0.1:3000/"));
+        assert!(is_web_address("https://dev.example.com/a?b=1#c"));
+        assert!(is_web_address("HTTP://localhost:8080"));
+        assert!(!is_web_address("file:///C:/x.html"));
+        assert!(!is_web_address("javascript:alert(1)"));
+        assert!(!is_web_address("http://user:pw@host/"));
+        assert!(!is_web_address("http://"));
+        assert!(!is_web_address("http://a b/"));
+        assert!(!is_web_address("--open-link"));
+    }
+
+    #[test]
+    fn fr_r6_the_launcher_gets_exactly_open_link_and_the_address() {
+        let url = "http://127.0.0.1:3000/app";
+        let calls = RefCell::new(Vec::new());
+        let system_called = RefCell::new(false);
+        let opened = open_with(
+            url,
+            Some(Path::new(r"C:\Program Files\Rivet Browser\rivet-launcher.exe")),
+            |l, a| {
+                calls.borrow_mut().push((l.to_path_buf(), a.to_vec()));
+                Ok(())
+            },
+            |_| {
+                *system_called.borrow_mut() = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(opened, Opened::Rivet);
+        let calls = calls.into_inner();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1, vec!["--open-link".to_owned(), url.to_owned()]);
+        assert!(!*system_called.borrow());
+    }
+
+    #[test]
+    fn fr_r6_a_failed_launcher_is_an_error_not_the_system_browser() {
+        let system_called = RefCell::new(false);
+        let result = open_with(
+            "http://127.0.0.1:3000/",
+            Some(Path::new("rivet-launcher.exe")),
+            |_, _| Err(std::io::Error::other("gone")),
+            |_| {
+                *system_called.borrow_mut() = true;
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert!(!*system_called.borrow());
+    }
+
+    #[test]
+    fn fr_r6_a_non_web_address_never_reaches_the_launcher() {
+        let result = open_with(
+            "http://user:pw@host/",
+            Some(Path::new("rivet-launcher.exe")),
+            |_, _| panic!("launcher must not run"),
+            |_| panic!("system browser must not run"),
+        );
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn fr_r6_without_rivet_the_system_browser_opens_the_page() {
+        let got = RefCell::new(None);
+        let opened = open_with(
+            "http://127.0.0.1:3000/",
+            None,
+            |_, _| panic!("no launcher"),
+            |u| {
+                *got.borrow_mut() = Some(u.to_owned());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(opened, Opened::SystemBrowser);
+        assert_eq!(got.into_inner().as_deref(), Some("http://127.0.0.1:3000/"));
+    }
+}

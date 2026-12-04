@@ -522,6 +522,8 @@ pub struct Env {
     /// The error markers the problems hold, counted up to 2, as `runTaskAndCheckErrors` reads
     /// `markerService.read({ severities: Error, take: 2 })`.
     pub error_markers: usize,
+    /// The values of `${taskVar:<name>}` the window's tasks captured.
+    pub task_variables: std::collections::BTreeMap<String, String>,
 }
 
 // ---- what the core executes -------------------------------------------------------------------
@@ -1586,6 +1588,7 @@ impl DebugState {
         let vars = VarContext {
             workspace_folder: folder.as_ref().map(|f| f.path.clone()),
             file: env.active_file.clone(),
+            task_variables: env.task_variables.clone(),
         };
         Origin {
             parent,

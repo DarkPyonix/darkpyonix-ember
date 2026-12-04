@@ -2129,6 +2129,28 @@ fn fr_l31_42_an_automatic_restart_runs_no_tasks_and_passes_restart_on() {
     assert_eq!(labels, ["build", "cleanup"], "only the ended adapter's postDebugTask");
 }
 
+// `${taskVar:<name>}` in a launch configuration reads what the window's tasks captured
+// (`terminalTaskSystem._registerCapturedVariables`); a name no task captured stays as written.
+#[test]
+fn fr_l31_42_a_launch_configuration_reads_a_captured_task_variable() {
+    let mut rig = Rig::fixture();
+    let variables = std::collections::BTreeMap::from([("port".to_owned(), "5678".to_owned())]);
+    rig.feed(Input::TaskVariables { variables });
+    rig.debug(DebugRequest::Start {
+        selector: ConfigSelector::Config(json!({
+            "name": "Attach",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "/w/main.py",
+            "args": ["--port=${taskVar:port}", "${taskVar:host}"],
+        })),
+        no_debug: false,
+    });
+    let started = rig.calls_of("$startDASession");
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0][1]["configuration"]["args"], json!(["--port=5678", "${taskVar:host}"]));
+}
+
 // `debugSession.ts` `onDidTerminateDebugee`: a restart the adapter asks for goes through
 // `restartSession`, which sends an adapter with `supportsRestartRequest` the `restart` request
 // with the configuration, runs no tasks, and keeps the session.

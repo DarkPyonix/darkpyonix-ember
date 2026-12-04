@@ -39,7 +39,7 @@ pub const SCREENS: &[ScreenPreview] = &[
     ScreenPreview { name: "sessions-multi", route: "session", hooks: &[("EMBER_CR_SESSION_VIEW", "multi")], render: sessions_multi },
     ScreenPreview { name: "sessions-single", route: "session", hooks: &[("EMBER_CR_SESSION_VIEW", "single")], render: sessions_single },
     ScreenPreview { name: "sessions-status", route: "session", hooks: &[("EMBER_CR_SESSION_VIEW", "status")], render: sessions_status },
-    ScreenPreview { name: "conversation-single", route: "conversation", hooks: &[("EMBER_CR_SESSION_VIEW", "single")], render: conversation_single },
+    ScreenPreview { name: "conversation-single", route: "conversation", hooks: &[("EMBER_CR_SESSION_VIEW", "single"), ("EMBER_CR_SESSION", "demo-s1")], render: conversation_single },
     ScreenPreview { name: "channels-list", route: "channels", hooks: &[], render: channels_list },
     ScreenPreview { name: "channels-room", route: "channels", hooks: &[("EMBER_CR_ROOM", "0")], render: channels_room },
     ScreenPreview { name: "vcs-changes", route: "vcs", hooks: &[("EMBER_CR_VCS_SECTION", "changes")], render: vcs_changes },

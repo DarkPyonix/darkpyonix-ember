@@ -11,7 +11,7 @@ project-sheet-settings	project	EMBER_CR_PROJECT_SHEET=settings	project.html	-	do
 sessions-multi	session	EMBER_CR_SESSION_VIEW=multi	conversation.html#p:ember	ember-mock-view:ember=multi	-
 sessions-single	session	EMBER_CR_SESSION_VIEW=single	conversation.html#p:ember	ember-mock-view:ember=single	-
 sessions-status	session	EMBER_CR_SESSION_VIEW=status	conversation.html#p:ember	ember-mock-view:ember=status	-
-conversation-single	conversation	EMBER_CR_SESSION_VIEW=single	conversation.html#s1	-	-
+conversation-single	conversation	EMBER_CR_SESSION_VIEW=single EMBER_CR_SESSION=demo-s1	conversation.html#s1	-	-
 channels-list	channels	-	channels.html	-	-
 channels-room	channels	EMBER_CR_ROOM=0	channels.html#r1	-	-
 vcs-changes	vcs	EMBER_CR_VCS_SECTION=changes	vcs.html#ember/changes	-	-

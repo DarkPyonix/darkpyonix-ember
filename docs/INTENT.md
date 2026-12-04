@@ -1274,3 +1274,9 @@ Ember guarantees the same (`FR-P8`, #1259). After the server and every node rest
 Rejected: relaunching only on the next message for sessions that had a live agent (a herdr pane comes back running, so an Ember session must too); a fresh session that copies the transcript (it loses the harness's own state and breaks `FR-A4`).
 
 *[leader, 2026-12-03]* Windows and the client: the client keeps its own record of open windows (`open-windows.json`, no tickets or URLs in it) and reopens them at its next start, and the client itself starts at login, on by default, with a switch in 설정 to turn it off, because windows come back after a reboot only if the client starts. Rejected: writing the record at exit (a crash or a reboot never reaches exit); reopening a window the user closed; leaving login start off by default (a reboot would then bring back the server and the sessions but no windows).
+
+### D62: The owner's time zone and language live on the server *[leader, 2026-12-04]*
+
+What the server counts by day or week (usage, the weekly summary mail) and what it writes for the owner (mail, notes) need one time zone and one language. They are kept on the server, as owner preferences, because the server does the counting and the writing when no client is open. SPEC `FR-S27`. The default time zone is the server machine's own zone (UTC when it cannot be detected), so a server that is never configured counts days the way its owner's clock does; the default language is Korean, the owner's.
+
+Rejected: keeping them in the client (a mail sent at night would have no client to ask); one setting per feature (usage and the summary mail would disagree about where a day ends); storing the detected zone as the value (moving the server to another zone would then keep the old one, so `null` means "the server's zone" and is resolved on every read).

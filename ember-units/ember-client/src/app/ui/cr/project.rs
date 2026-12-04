@@ -1174,10 +1174,7 @@ fn MemberRow(m: &Member, project_id: &str, ui: &SharedUi, rule: bool) {
     // The task line names the computer the member's session runs on (FR-X7b), as the mockup's
     // `title · agent · computer`; under it the `.act` line: the open approval's request or the
     // last message, with its time (FR-S17), kept live by the event pushes.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
+    let now = crate::app::clock::now_ms();
     let (computer, (act, act_time)) = services().client.read(|s| {
         (
             crate::app::ui::project::session_computer_name(s, &m.session_id),

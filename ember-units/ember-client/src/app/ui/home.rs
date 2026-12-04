@@ -1213,9 +1213,7 @@ fn day_string(n: i64) -> String {
 
 /// Today's UTC date as `YYYY-MM-DD`.
 pub fn today_utc() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
+    let secs = crate::app::clock::now_ms().div_euclid(1000);
     day_string(secs.div_euclid(86_400))
 }
 

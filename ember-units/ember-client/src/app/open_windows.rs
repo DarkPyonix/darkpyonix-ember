@@ -244,7 +244,7 @@ pub fn forget_in(path: &Path, key: &WindowKey) -> std::io::Result<()> {
 
 /// Milliseconds since the Unix epoch.
 pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    crate::app::clock::now_ms().max(0) as u64
 }
 
 /// Whether this process keeps the record: the desktop app with a server (not the demo, not

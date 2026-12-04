@@ -10,7 +10,6 @@
 
 use std::future::Future;
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use compose_rust::runtime::{
     launched_effect, mutable_state_of, remember, remember_with_key,
@@ -413,10 +412,7 @@ fn remote_run_now(
 
 /// Local minutes now.
 pub fn now_local() -> Minutes {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let secs = crate::app::clock::now_ms().div_euclid(1000);
     secs / 60 + LOCAL_OFFSET_MIN
 }
 

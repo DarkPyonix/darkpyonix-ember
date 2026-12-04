@@ -9,6 +9,7 @@
 //! - [`demo`]: the data served inside the app when no server is given (demo only, #199).
 //! - [`services`]: tokio runtime, `crate::core::Client`, outbox.
 //! - [`bridge`]: client changes → UI signals.
+//! - [`clock`]: the time the screens read, which a preview pins (FR-L37).
 //! - [`model`]: pure view models (tested).
 //! - [`owner_claim`]: the owner-presence claim at start (FR-S12, #842).
 //! - [`open_editors`]: the editor windows of the shell process and their per-window state
@@ -22,6 +23,7 @@
 pub mod android;
 pub mod atomic_file;
 pub mod bridge;
+pub mod clock;
 pub mod config;
 pub mod demo;
 pub mod device_link;

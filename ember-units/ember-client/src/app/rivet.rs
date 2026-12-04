@@ -41,7 +41,7 @@ pub fn launcher() -> Option<PathBuf> {
 pub fn program_files_from(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
     ["ProgramW6432", "ProgramFiles"]
         .into_iter()
-        .filter_map(|name| env(name))
+        .filter_map(&env)
         .find(|value| !value.is_empty())
         .map(PathBuf::from)
 }

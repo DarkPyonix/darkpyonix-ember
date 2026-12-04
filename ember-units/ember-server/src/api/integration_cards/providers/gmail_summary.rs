@@ -13,11 +13,11 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Datelike, Days, NaiveDate, TimeDelta, TimeZone, Utc, Weekday};
 use chrono_tz::Tz;
-use reqwest::Client;
+use reqwest::{Client, StatusCode};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use super::{read_json, Provider, ProvisionedConnection, State, READ_DEADLINE};
+use super::{Provider, ProvisionedConnection, State, READ_DEADLINE};
 use crate::api::integration_cards::{self as cards, Provisioning, RegisteredIntegration};
 use crate::store::Store;
 use crate::usage::{UsageSummary, COST_NOTE};
@@ -358,14 +358,24 @@ fn message(to: &str, usage: &UsageSummary) -> String {
     )
 }
 
+/// A 403 means the token lacks `gmail.send`; reconnecting grants it, so it reads as reauth.
+fn send_outcome(status: StatusCode) -> Result<(), State> {
+    match status {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(State::ReauthRequired),
+        status if status.is_success() => Ok(()),
+        _ => Err(State::Unavailable),
+    }
+}
+
 async fn send_message(client: &Client, token: &str, message: String) -> Result<(), State> {
     let request = client
         .post(SEND_URL)
         .bearer_auth(token)
-        .json(&serde_json::json!({ "raw": URL_SAFE_NO_PAD.encode(message) }));
-    match tokio::time::timeout(READ_DEADLINE, read_json::<serde::de::IgnoredAny>(request)).await {
-        Ok(result) => result.map(drop),
-        Err(_) => Err(State::Unavailable),
+        .json(&serde_json::json!({ "raw": URL_SAFE_NO_PAD.encode(message) }))
+        .send();
+    match tokio::time::timeout(READ_DEADLINE, request).await {
+        Ok(Ok(response)) => send_outcome(response.status()),
+        Ok(Err(_)) | Err(_) => Err(State::Unavailable),
     }
 }
 

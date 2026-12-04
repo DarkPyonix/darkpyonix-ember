@@ -320,3 +320,12 @@ fn fr_s14g_only_a_scheduled_gmail_connection_has_a_summary_card() {
     let metrics = to_value(Metrics::disconnected(Provider::Gmail).with_summary(None)).unwrap();
     assert!(metrics.get("summary").is_none());
 }
+
+#[test]
+fn fr_s14g_a_missing_send_permission_asks_for_reauthentication() {
+    assert_eq!(send_outcome(StatusCode::OK), Ok(()));
+    assert_eq!(send_outcome(StatusCode::UNAUTHORIZED), Err(State::ReauthRequired));
+    assert_eq!(send_outcome(StatusCode::FORBIDDEN), Err(State::ReauthRequired));
+    assert_eq!(send_outcome(StatusCode::TOO_MANY_REQUESTS), Err(State::Unavailable));
+    assert_eq!(send_outcome(StatusCode::INTERNAL_SERVER_ERROR), Err(State::Unavailable));
+}

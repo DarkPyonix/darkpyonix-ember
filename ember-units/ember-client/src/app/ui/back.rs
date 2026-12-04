@@ -12,7 +12,7 @@
 use compose_rust::BackRequested;
 
 use crate::app::ui::coexist::SharedUi;
-use crate::app::ui::shell::NavMenu;
+use crate::app::ui::shell::{screen_for, NavMenu, Screen};
 
 /// What one back press does. Pure, so the order is tested without a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +23,8 @@ pub enum BackStep {
     CloseCharacters,
     /// A phone screen shows a detail view (an open room, a routine): show its list again.
     CloseDetail,
+    /// The 프로젝트 screen shows a project's full view: show the project list again.
+    CloseProject,
     /// Any menu other than 홈, an open conversation included: go to 홈.
     Home,
     /// 홈 with nothing open: not handled, the system leaves the app.
@@ -30,13 +32,21 @@ pub enum BackStep {
 }
 
 /// The step for the current state.
-pub fn back_step(new_session_open: bool, characters_open: bool, detail_open: bool, menu: NavMenu) -> BackStep {
+pub fn back_step(
+    new_session_open: bool,
+    characters_open: bool,
+    detail_open: bool,
+    project_open: bool,
+    menu: NavMenu,
+) -> BackStep {
     if new_session_open {
         BackStep::CloseNewSession
     } else if characters_open {
         BackStep::CloseCharacters
     } else if detail_open {
         BackStep::CloseDetail
+    } else if project_open {
+        BackStep::CloseProject
     } else if menu != NavMenu::Home {
         BackStep::Home
     } else {
@@ -46,16 +56,23 @@ pub fn back_step(new_session_open: bool, characters_open: bool, detail_open: boo
 
 /// Take one back step. Returns `false` when the press was not handled.
 pub fn back(ui: &SharedUi) -> bool {
+    let menu = ui.menu.get_untracked();
+    // The full view counts only while the 프로젝트 screen is the one shown: the state outlives
+    // the screen when another menu replaces it.
+    let project_open = ui.project_full.get_untracked().is_some()
+        && screen_for(&ui.route.get_untracked(), menu) == Screen::Launcher;
     let step = back_step(
         ui.new_session.get_untracked().is_some(),
         ui.characters.get_untracked().is_some(),
         ui.detail_open.get_untracked(),
-        ui.menu.get_untracked(),
+        project_open,
+        menu,
     );
     match step {
         BackStep::CloseNewSession => ui.close_new_session(),
         BackStep::CloseCharacters => ui.close_characters(),
         BackStep::CloseDetail => ui.detail_open.set(false),
+        BackStep::CloseProject => ui.project_full.set(None),
         BackStep::Home => crate::app::ui::cr::shell::choose(ui, NavMenu::Home),
         BackStep::Leave => return false,
     }
@@ -79,11 +96,12 @@ mod tests {
 
     #[test]
     fn fr_l36_back_order_is_sheet_then_detail_then_home_then_leave() {
-        assert_eq!(back_step(true, true, true, NavMenu::Sessions), BackStep::CloseNewSession);
-        assert_eq!(back_step(false, true, true, NavMenu::Projects), BackStep::CloseCharacters);
-        assert_eq!(back_step(false, false, true, NavMenu::Channels), BackStep::CloseDetail);
-        assert_eq!(back_step(false, false, false, NavMenu::Sessions), BackStep::Home);
-        assert_eq!(back_step(false, false, false, NavMenu::Home), BackStep::Leave);
+        assert_eq!(back_step(true, true, true, true, NavMenu::Sessions), BackStep::CloseNewSession);
+        assert_eq!(back_step(false, true, true, true, NavMenu::Projects), BackStep::CloseCharacters);
+        assert_eq!(back_step(false, false, true, true, NavMenu::Channels), BackStep::CloseDetail);
+        assert_eq!(back_step(false, false, false, true, NavMenu::Projects), BackStep::CloseProject);
+        assert_eq!(back_step(false, false, false, false, NavMenu::Sessions), BackStep::Home);
+        assert_eq!(back_step(false, false, false, false, NavMenu::Home), BackStep::Leave);
     }
 
     #[test]
@@ -113,6 +131,28 @@ mod tests {
         assert!(back(&ui));
         assert!(!ui.detail_open.get_untracked());
         assert_eq!(ui.menu.get_untracked(), NavMenu::Channels);
+        assert!(back(&ui));
+        assert_eq!(ui.menu.get_untracked(), NavMenu::Home);
+    }
+
+    #[test]
+    fn fr_l36_back_from_a_project_full_view_returns_to_the_project_list() {
+        let ui = SharedUi::new(Prefs::default());
+        ui.go(Route::Projects);
+        ui.project_full.set(Some("demo".into()));
+        assert!(back(&ui));
+        assert_eq!(ui.project_full.get_untracked(), None, "back shows the project list");
+        assert_eq!(ui.menu.get_untracked(), NavMenu::Projects);
+        assert!(back(&ui));
+        assert_eq!(ui.menu.get_untracked(), NavMenu::Home);
+    }
+
+    #[test]
+    fn fr_l36_a_project_full_view_left_behind_by_another_menu_does_not_hold_back() {
+        let ui = SharedUi::new(Prefs::default());
+        ui.go(Route::Projects);
+        ui.project_full.set(Some("demo".into()));
+        ui.set_menu(NavMenu::Channels);
         assert!(back(&ui));
         assert_eq!(ui.menu.get_untracked(), NavMenu::Home);
     }

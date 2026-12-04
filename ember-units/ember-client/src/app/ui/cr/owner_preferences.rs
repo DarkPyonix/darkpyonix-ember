@@ -46,10 +46,10 @@ pub fn server_zone_label(server_time_zone: &str) -> String {
 pub fn zone_values(stored: Option<&str>) -> Vec<Option<String>> {
     let mut out: Vec<Option<String>> = vec![None];
     out.extend(ZONES.iter().map(|z| Some(z.to_string())));
-    if let Some(z) = stored {
-        if !ZONES.contains(&z) {
-            out.push(Some(z.to_string()));
-        }
+    if let Some(z) = stored
+        && !ZONES.contains(&z)
+    {
+        out.push(Some(z.to_string()));
     }
     out
 }
@@ -238,7 +238,7 @@ pub fn OwnerPreferencesRowsAs(owner: bool) {
             label: Some(NAME_TITLE),
             on_value_change: Some(Box::new(move |v| typed.set(v))),
             on_submit: Some(Box::new(move |_| on_submit())),
-            on_focus_lost: Some(Box::new(move || on_leave())),
+            on_focus_lost: Some(Box::new(on_leave)),
             ..Default::default()
         });
     });

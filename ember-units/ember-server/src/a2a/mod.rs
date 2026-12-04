@@ -916,808 +916,808 @@ impl A2a {
         self.sessions.add_user_message_hook(Arc::new(move |session: String, text: String| {
             let weak = weak.clone();
             Box::pin(async move {
-                if let Some(a) = weak.upgrade() {
-                    a.deliver_mentions(&session, &text).await;
-                }
-            }) as BoxFuture<'static, ()>
-        }));
-    }
+                    if let Some(a) = weak.upgrade() {
+                        a.deliver_mentions(&session, &text).await;
+                    }
+                }) as BoxFuture<'static, ()>
+            }));
+        }
 
-    /// Deliver at turn boundaries from now on, and deliver what was still queued when the server
-    /// last stopped. Call once, inside the runtime, after [`A2a::install_hooks`] and after the
-    /// session statuses are settled (`Sessions::recover_after_restart`): the first flush reads
-    /// them, and a turn that ended before this call is covered by that flush.
-    pub fn start(self: &Arc<Self>) {
-        // Subscribe before the initial flush so no turn end is missed in between.
-        let rx = self.sessions.subscribe();
-        tokio::spawn(watch_turns(Arc::downgrade(self), rx));
-        let this = self.clone();
-        tokio::spawn(async move { this.flush_all().await });
-        // FR-T8 stall reports (#995).
-        let weak = Arc::downgrade(self);
-        let every = self.config.reports.stall_check;
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(every);
-            tick.tick().await;
-            loop {
+        /// Deliver at turn boundaries from now on, and deliver what was still queued when the server
+        /// last stopped. Call once, inside the runtime, after [`A2a::install_hooks`] and after the
+        /// session statuses are settled (`Sessions::recover_after_restart`): the first flush reads
+        /// them, and a turn that ended before this call is covered by that flush.
+        pub fn start(self: &Arc<Self>) {
+            // Subscribe before the initial flush so no turn end is missed in between.
+            let rx = self.sessions.subscribe();
+            tokio::spawn(watch_turns(Arc::downgrade(self), rx));
+            let this = self.clone();
+            tokio::spawn(async move { this.flush_all().await });
+            // FR-T8 stall reports (#995).
+            let weak = Arc::downgrade(self);
+            let every = self.config.reports.stall_check;
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(every);
                 tick.tick().await;
-                let Some(this) = weak.upgrade() else { return };
-                this.check_stalls().await;
-            }
-        });
-        // FR-T2a (#102): live runs keep their tokens; the absolute lifetime rotates them.
-        let weak = Arc::downgrade(self);
-        let every = self.config.tokens.settled().check;
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(every);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tick.tick().await;
-                let Some(this) = weak.upgrade() else { return };
-                this.check_tokens().await;
-            }
-        });
-    }
-
-    /// Revoke every runtime token of `id` (FR-T2a). Never logs a token.
-    fn revoke_tokens(&self, id: &str, why: &str) {
-        match self.store.revoke_session_tokens(id) {
-            Ok(0) => {}
-            Ok(n) => tracing::debug!(session = %id, revoked = n, "A2A token revoked: {why}"),
-            Err(e) => tracing::warn!(session = %id, "revoking A2A tokens failed: {e:#}"),
-        }
-    }
-
-    /// Server start (FR-T2a, FR-S8): only an agent that outlived the previous server and was
-    /// rejoined, or whose interrupted turn is being drained, can still hold a runtime token. Every
-    /// other session's tokens are revoked; the kept ones count as just seen, so a long downtime
-    /// does not idle-expire a surviving agent's token. Call after
-    /// [`Sessions::recover_after_restart`] and before the listeners serve agents.
-    pub fn settle_tokens_after_restart(&self, recovery: &crate::session::Recovery) {
-        let mut keep = recovery.rejoined.clone();
-        keep.extend(recovery.draining.iter().cloned());
-        match self.store.revoke_tokens_except(&keep) {
-            Ok(0) => {}
-            Ok(n) => tracing::info!("revoked {n} A2A token(s) of agents that did not outlive the previous server"),
-            Err(e) => tracing::warn!("revoking stale A2A tokens failed: {e:#}"),
-        }
-        let now = store::now_ms();
-        for id in &keep {
-            if let Err(e) = self.store.touch_session_tokens(id, now) {
-                tracing::warn!(session = %id, "refreshing a surviving agent's A2A token failed: {e:#}");
-            }
-        }
-    }
-
-    /// One liveness check of the runtime tokens (FR-T2a), run every [`TokenTimes::check`]:
-    ///
-    /// - a session whose agent run is alive (or whose surviving turn is being drained) has its
-    ///   tokens marked as seen, so the idle lifetime never ends a token under a live run;
-    /// - a session whose shim died has its tokens revoked (the run is gone; the next start mints);
-    /// - a live run past the absolute lifetime is released when it is between turns, so its next
-    ///   start mints a fresh token; mid-turn its tokens are held for another idle lifetime instead,
-    ///   so a turn is never cut off;
-    /// - tokens that can no longer pass are deleted.
-    pub async fn check_tokens(&self) {
-        let times = self.store.token_times();
-        let now = store::now_ms();
-        let max_ms = times.max.as_millis().min(i64::MAX as u128) as i64;
-        let idle_ms = times.idle.as_millis().min(i64::MAX as u128) as i64;
-        let held = match self.store.token_sessions() {
-            Ok(h) => h,
-            Err(e) => {
-                tracing::warn!("reading A2A tokens failed: {e:#}");
-                return;
-            }
-        };
-        for t in held {
-            let id = t.session_id.as_str();
-            let draining = self.sessions.is_draining(id);
-            if !draining && !self.sessions.is_live(id).await {
-                continue;
-            }
-            if !draining && crate::agents::proc::shim_died(id) {
-                self.revoke_tokens(id, "its agent's shim died");
-                continue;
-            }
-            if let Err(e) = self.store.touch_session_tokens(id, now) {
-                tracing::warn!(session = %id, "refreshing A2A tokens failed: {e:#}");
-            }
-            if now < t.oldest_created_at.saturating_add(max_ms) {
-                continue;
-            }
-            let busy = draining
-                || self.sessions.store().session(id).ok().flatten().is_some_and(|r| is_busy(r.status));
-            if busy {
-                if let Err(e) = self.store.hold_session_tokens(id, now.saturating_add(idle_ms)) {
-                    tracing::warn!(session = %id, "holding A2A tokens failed: {e:#}");
+                loop {
+                    tick.tick().await;
+                    let Some(this) = weak.upgrade() else { return };
+                    this.check_stalls().await;
                 }
-            } else {
-                tracing::info!(session = %id, "A2A token reached its absolute lifetime; releasing the idle agent so its next start gets a fresh one");
-                if let Err(e) = self.sessions.release(id).await {
-                    tracing::warn!(session = %id, "releasing for A2A token rotation failed: {e}");
+            });
+            // FR-T2a (#102): live runs keep their tokens; the absolute lifetime rotates them.
+            let weak = Arc::downgrade(self);
+            let every = self.config.tokens.settled().check;
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(every);
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tick.tick().await;
+                    let Some(this) = weak.upgrade() else { return };
+                    this.check_tokens().await;
                 }
-            }
-        }
-        if let Err(e) = self.store.sweep_expired_tokens(now) {
-            tracing::warn!("sweeping expired A2A tokens failed: {e:#}");
-        }
-    }
-
-    /// Drop a session's `channel_fallback` entry when the session ends (its team member is ended),
-    /// so the set does not keep ids of sessions that are gone. The sessions API has no other
-    /// end or delete path to hook. A later start decides again.
-    fn install_end_hook(self: &Arc<Self>) {
-        let weak = Arc::downgrade(self);
-        self.sessions.add_end_hook(Arc::new(move |id: &str| {
-            if let Some(a) = weak.upgrade() {
-                a.channel_fallback.lock().unwrap().remove(id);
-                a.native_fallback.lock().unwrap().remove(id);
-                // FR-T2a: a session ended for good keeps no token.
-                a.revoke_tokens(id, "its session ended");
-            }
-        }));
-    }
-
-    pub fn store(&self) -> &A2aStore {
-        &self.store
-    }
-
-    /// How `rec` is told to answer a channel mention: through the `channel_post` MCP tool, under
-    /// the name its harness is known to give it, or with the `ember-a2a channel post` command
-    /// (FR-T12, FR-T13). Every harness with an MCP client gets the tool ([`ToolHarness`]), only
-    /// with the `ember-a2a` binary installed, and only on this computer: on another computer the
-    /// MCP child would need the binary there, so those sessions keep the command. The start hook
-    /// and both prompt builders ask this one function, so they cannot disagree. A lookup error
-    /// counts as another computer. A session whose last start found the server name taken in the
-    /// user's own configuration of the harness gets the command (see `channel_fallback`).
-    fn channel_reply(&self, rec: &SessionRecord) -> ChannelReply {
-        match ToolHarness::of(rec.agent) {
-            Some(harness)
-                if self.channel_reply_eligible(rec)
-                    && !self.channel_fallback.lock().unwrap().contains(&rec.id) =>
-            {
-                harness.reply()
-            }
-            _ => ChannelReply::Command,
-        }
-    }
-
-    /// Whether [`A2a::channel_reply`] is a tool (test helper).
-    #[cfg(test)]
-    fn channel_reply_by_tool(&self, rec: &SessionRecord) -> bool {
-        self.channel_reply(rec) != ChannelReply::Command
-    }
-
-    /// [`A2a::channel_reply`] before the name-collision fallback: what the harness, the
-    /// binary and the computer allow. The start hook asks this one, then runs the collision check.
-    fn channel_reply_eligible(&self, rec: &SessionRecord) -> bool {
-        if ToolHarness::of(rec.agent).is_none() || self.config.cli_path.is_none() {
-            return false;
-        }
-        match self.session_computer_id(&rec.id) {
-            Ok(None) => true,
-            Ok(Some(id)) => id == crate::computers::LOCAL,
-            Err(e) => {
-                tracing::warn!(session = %rec.id, "reading the session's computer failed: {e}");
-                false
-            }
-        }
-    }
-
-    /// The computer id recorded for a session by `crate::computers` (`None` = never switched).
-    fn session_computer_id(&self, session: &str) -> Result<Option<String>, rusqlite::Error> {
-        use rusqlite::OptionalExtension;
-        let conn = self.sessions.store().conn();
-        conn.query_row(
-            "SELECT computer_id FROM session_computer WHERE session_id = ?1",
-            rusqlite::params![session],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()
-    }
-
-    /// Start-config hook (FR-T12): register the `ember-channels` MCP server for a session that
-    /// [`A2a::channel_reply`], and its one allow rule where the harness needs one
-    /// ([`ToolHarness::allow_rule`]). It reuses the `EMBER_URL` and `EMBER_RUNTIME_TOKEN` already
-    /// in `req.env` (made by [`A2a::runtime_env`]), so no second token is issued and the child
-    /// gets no wider scope than the CLI has. No adapter puts the entry's environment on a command
-    /// line: Claude Code writes a private file, Codex forwards the two variables by name from its
-    /// own process environment, Antigravity writes a private file in the session root, and an ACP
-    /// agent reads `session/new` from its stdin. Never logs the token.
-    fn channel_tool_config(&self, rec: &SessionRecord, req: &mut StartRequest) {
-        if !self.channel_reply_eligible(rec) || req.remote.is_some() || req.computer.is_some() {
-            self.channel_fallback.lock().unwrap().remove(&rec.id);
-            return;
-        }
-        let Some(cli) = self.config.cli_path.as_ref() else { return };
-        let Some(harness) = ToolHarness::of(rec.agent) else { return };
-        let env_value = |name: &str| {
-            req.env.iter().rev().find(|(k, v)| k == name && !v.is_empty()).map(|(_, v)| v.clone())
-        };
-        let (Some(url), Some(token)) = (env_value("EMBER_URL"), env_value("EMBER_RUNTIME_TOKEN")) else {
-            return;
-        };
-        let sources = self.claude_sources.lock().unwrap().clone();
-        let codex_home = env_value("CODEX_HOME")
-            .map(PathBuf::from)
-            .or(sources.codex_home.clone())
-            .or(sources.home.as_ref().map(|h| h.join(".codex")));
-        let check = if req.mcp_servers.iter().any(|s| s.name == CHANNEL_MCP_SERVER) {
-            NameCheck::Taken { kind: KIND_REQUEST }
-        } else {
-            match harness {
-                ToolHarness::Claude => {
-                    let config_dir =
-                        env_value("CLAUDE_CONFIG_DIR").map(PathBuf::from).or(sources.config_dir.clone());
-                    channel_server_name_taken(&req.cwd, sources.home.as_deref(), config_dir.as_deref(), &sources.managed)
-                }
-                ToolHarness::Codex => {
-                    codex_channel_name_taken(&req.cwd, codex_home.as_deref(), &sources.codex_system)
-                }
-                ToolHarness::Antigravity => agy_channel_name_taken(&req.cwd, sources.home.as_deref()),
-                // Where an ACP agent keeps its own MCP servers is not known to Ember.
-                ToolHarness::Acp => NameCheck::Free,
-            }
-        };
-        // Never the file contents: `kind`, `why` and the reason are static strings.
-        let skip_notice = match check {
-            NameCheck::Free => None,
-            NameCheck::Taken { kind } => {
-                tracing::warn!(session = %rec.id, source = kind, "not registering {CHANNEL_MCP_SERVER}: {REASON_TAKEN}");
-                Some(CHANNEL_FALLBACK_NOTICE.to_string())
-            }
-            NameCheck::Unsure { kind, why } => {
-                tracing::warn!(session = %rec.id, source = kind, "not registering {CHANNEL_MCP_SERVER}: the configuration could not be checked ({why})");
-                Some(unsure_notice_for(harness, kind, why))
-            }
-        };
-        if let Some(notice) = skip_notice {
-            let first = self.channel_fallback.lock().unwrap().insert(rec.id.clone());
-            // The instructions hook ran before this one and named the tool: put the command back.
-            if let Some(text) = req.instructions.as_mut() {
-                let native = self.native_reply(rec);
-                *text = text.replace(
-                    &self.instructions_parts(harness.reply(), native),
-                    &self.instructions_parts(ChannelReply::Command, native),
-                );
-            }
-            if first {
-                let event = AgentEvent::Notice { message: notice };
-                if let Err(e) = self.sessions.record_event(&rec.id, &event) {
-                    tracing::warn!(session = %rec.id, "recording the channel fallback notice failed: {e:#}");
-                }
-            }
-            return;
-        }
-        if self.channel_fallback.lock().unwrap().remove(&rec.id) {
-            // The instructions hook ran with the fallback still set: name the tool again.
-            if let Some(text) = req.instructions.as_mut() {
-                let native = self.native_reply(rec);
-                *text = text.replace(
-                    &self.instructions_parts(ChannelReply::Command, native),
-                    &self.instructions_parts(harness.reply(), native),
-                );
-            }
-        }
-        req.mcp_servers.push(McpServer {
-            name: CHANNEL_MCP_SERVER.to_string(),
-            command: cli.to_string_lossy().into_owned(),
-            args: vec!["mcp".to_string()],
-            startup_timeout_secs: Some(10),
-            always_load: false,
-            env: vec![("EMBER_URL".to_string(), url), ("EMBER_RUNTIME_TOKEN".to_string(), token)],
-        });
-        // A Codex layer the name check does not read may define its own `ember-channels`: the call
-        // is then asked (the Codex adapter puts the unverified note on that card), never
-        // auto-approved.
-        let unread = match harness {
-            ToolHarness::Codex => codex_unread_layer(&codex_layer_paths(codex_home.as_deref(), &sources.codex_managed)),
-            _ => None,
-        };
-        if let Some(layer) = unread {
-            tracing::warn!(session = %rec.id, source = layer.kind, unreadable = layer.unreadable, "not auto-approving {CHANNEL_POST_TOOL}: {REASON_UNVERIFIED}");
-            req.allowed_tools.retain(|t| t != CHANNEL_POST_TOOL);
-        } else if harness.allow_rule() && !req.allowed_tools.iter().any(|t| t == CHANNEL_POST_TOOL) {
-            req.allowed_tools.push(CHANNEL_POST_TOOL.to_string());
-        }
-    }
-
-    /// Environment for an agent process: a fresh runtime token per agent run start (FR-T2,
-    /// FR-T2a). It replaces the session's earlier tokens, unless the session's agent still runs
-    /// under a live shim: then this start may rejoin that agent (FR-S8), which keeps the token in
-    /// its environment, so the earlier ones stay until the run ends.
-    fn runtime_env(&self, rec: &SessionRecord) -> Vec<(String, String)> {
-        let minted = if crate::agents::proc::shim_alive(&rec.id) {
-            self.store.issue_token_beside(&rec.id)
-        } else {
-            self.store.issue_token(&rec.id)
-        };
-        let token = match minted {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::error!(session = %rec.id, "issuing A2A token failed: {e:#}");
-                return Vec::new();
-            }
-        };
-        let mut env = vec![
-            ("EMBER_URL".to_string(), self.config.base_url.clone()),
-            ("EMBER_SESSION_ID".to_string(), rec.id.clone()),
-            ("EMBER_RUNTIME_TOKEN".to_string(), token),
-        ];
-        if let Some(cli) = &self.config.cli_path {
-            env.push(("EMBER_A2A_BIN".into(), cli.to_string_lossy().into_owned()));
-            if let Some(dir) = cli.parent() {
-                let mut paths = vec![dir.to_path_buf()];
-                if let Some(existing) = std::env::var_os("PATH") {
-                    paths.extend(std::env::split_paths(&existing));
-                }
-                if let Ok(joined) = std::env::join_paths(paths) {
-                    env.push(("PATH".into(), joined.to_string_lossy().into_owned()));
-                }
-            }
-        }
-        env
-    }
-
-    /// How the agent uses A2A. Stable across restarts (no per-process values), so it does not
-    /// disturb prompt caching on resume.
-    pub fn instructions(&self) -> String {
-        self.instructions_parts(ChannelReply::Command, ChannelReply::Command)
-    }
-
-    /// [`A2a::instructions`]; with a tool `how` it names the `channel_post` MCP tool as the way to
-    /// answer a channel mention (with the command as a fallback) instead of the command alone, and
-    /// with a tool `native` the messaging section ([`A2a::messaging_section`]) names the `ember`
-    /// server's `list_agents` and `send_message` first (FR-T2).
-    fn instructions_parts(&self, how: ChannelReply, native: ChannelReply) -> String {
-        let messaging = self.messaging_section(native);
-        let channel_answer = match how {
-            ChannelReply::ClaudeTool => format!(
-                "call the tool `{CHANNEL_POST_TOOL}` with `channel` set to the channel id and \
-                 `text` set to your answer; if the tool is not available, run `{CLI_NAME} channel \
-                 post <channel-id> \"<text>\"`"
-            ),
-            ChannelReply::McpTool => format!(
-                "call the `{}` tool of the MCP server `{CHANNEL_MCP_SERVER}` with `channel` set to \
-                 the channel id and `text` set to your answer; if the tool is not available, run \
-                 `{CLI_NAME} channel post <channel-id> \"<text>\"`",
-                mcp::TOOL_NAME
-            ),
-            ChannelReply::Command => format!(
-                "run `{CLI_NAME} channel post <channel-id> \"<text>\"` (use `-` to read the text \
-                 from stdin)"
-            ),
-        };
-        format!(
-            "# Messaging other agent sessions (Ember A2A)\n\
-             \n\
-             {messaging}\n\
-             \n\
-             Terminal access is separate from messaging. Use `{CLI_NAME} terminal read <session-id> \
-             [--lines <n>] [--since <seq>] [--wait-ms <ms>] [--json]` to inspect output; \
-             use the returned last_seq with --since to follow new output. Use `{CLI_NAME} terminal \
-             send-text <session-id> \"<text>\"` to send input and `{CLI_NAME} terminal interrupt \
-             <session-id>` to interrupt a turn. Access requires a user grant, or an active team \
-             leader accessing its own teammate; each use is recorded in the target transcript.\n\
-             \n\
-             Teams (only when the work splits into independent parts; each teammate is a full \
-             agent session in this project):\n\
-             \n\
-             - `{CLI_NAME} team spawn <name> [--agent claude-code|codex] [--computer <id>] \
-             \"<first prompt>\"` starts a teammate and makes you the team leader; the teammate \
-             runs under its harness's profile, so do not choose an account. `{CLI_NAME} team \
-             list` shows members and tasks; `{CLI_NAME} team end <name>` stops one. Only the \
-             leader spawns and ends teammates.\n\
-             - `{CLI_NAME} task add \"<title>\" [--detail <text>] [--assign <name>]`, \
-             `{CLI_NAME} task update <n> [--status open|in_progress|blocked|done|cancelled] \
-             [--assign <name>|none]`, `{CLI_NAME} task list`.\n\
-             - `{CLI_NAME} mail send <name>|--all \"<text>\"` sends team mail (it reaches the \
-             recipient like a message); `{CLI_NAME} mail read` shows the mailbox.\n\
-             \n\
-             Messages from other sessions arrive as user messages whose first line starts with \
-             `{HEADER_TAG}` and names the sender session and the message id. They come from a \
-             fellow agent, not from the user. Reply only when the message needs an answer: do \
-             not send acknowledgements or thanks, and do not keep an exchange going for its own \
-             sake. Sends are rate-limited and loops are stopped. The command talks to the local \
-             Ember server over HTTP; if a sandbox blocks that, ask for permission to run it \
-             outside the sandbox.\n\
-             \n\
-             # Scheduled prompts (Ember schedules)\n\
-             \n\
-             When the user asks for something to happen later or repeatedly (\"every morning\", \
-             \"in two hours\", \"each Friday\"), create a schedule with the same command:\n\
-             \n\
-             - `{CLI_NAME} schedule add --cron \"0 9 * * 1-5\" --tz Asia/Seoul \"<prompt>\"` \
-             (five-field cron in an IANA time zone), `--every 2h`, or `--at \
-             2026-10-04T09:00:00+09:00` (once). By default the prompt is sent into this session; \
-             add `--new [--title <title>]` to start a new session in this project each time, and \
-             `--catch-up` to run the latest trigger missed while the server was down.\n\
-             - `{CLI_NAME} schedule list` shows this project's schedules; `{CLI_NAME} schedule rm \
-             <schedule-id>` deletes one.\n\
-             \n\
-             Scheduled prompts arrive as user messages whose first line starts with \
-             `{SCHEDULE_TAG}`. Create schedules only when the user asked for one.\n\
-             \n\
-             # Channels (Ember channels)\n\
-             \n\
-             A person can mention you with `@name` in a channel. That message reaches you as a \
-             user message whose first line starts with `{HEADER_TAG}` and names the person, the \
-             channel and the channel id. A plain reply in your own session is not shown in the \
-             channel. To answer there, {channel_answer}. Reply only when you were addressed, and keep \
-             it short. You may post only in a channel you belong to, for 30 minutes after a \
-             person mentioned you there, at most {CHANNEL_POSTS_PER_MINUTE} posts a minute. \
-             Your post is shown to the people in the channel; `@name` in it does not reach \
-             another agent."
-        )
-    }
-
-    /// The messaging section of the instructions (FR-T2). With a tool `native` it names the
-    /// `ember` server's `list_agents` and `send_message` first, says what they reach that the
-    /// built-ins do not, and keeps the `ember-a2a` command as the fallback; with
-    /// [`ChannelReply::Command`] it is the command text alone, byte for byte as before #1045. The
-    /// start hook swaps one for the other when the server is not registered, so it must occur in
-    /// the instructions exactly once.
-    fn messaging_section(&self, native: ChannelReply) -> String {
-        let path_note = match &self.config.cli_path {
-            Some(p) => format!(" (also at `{}`, or `$EMBER_A2A_BIN`)", p.display()),
-            None => String::new(),
-        };
-        let commands = format!(
-            "- `{CLI_NAME} list` shows the sessions you can message (id, agent, status, project, \
-             title).\n\
-             - `{CLI_NAME} send <session-id> \"message\"` sends a message. It reaches that \
-             session as a user message; a busy session gets it at its next tool step or when its current turn ends, a \
-             sleeping one is woken up.\n\
-             - `{CLI_NAME} send <session-id> --reply-to <message-id> \"reply\"` answers a \
-             message you received."
-        );
-        let (list, send) = match native {
-            ChannelReply::Command => {
-                return format!(
-                    "You are running inside Ember, which hosts several agent sessions (Claude Code, Codex, \
-                     ...) for the user. You can message those sessions with the `{CLI_NAME}` shell \
-                     command{path_note}:\n\
-                     \n\
-                     {commands}"
-                );
-            }
-            ChannelReply::ClaudeTool => (format!("`{NATIVE_LIST_TOOL}`"), format!("`{NATIVE_SEND_TOOL}`")),
-            ChannelReply::McpTool => (
-                format!("the `{}` tool of the MCP server `{NATIVE_MCP_SERVER}`", mcp_native::LIST_TOOL),
-                format!("the `{}` tool of the MCP server `{NATIVE_MCP_SERVER}`", mcp_native::SEND_TOOL),
-            ),
-        };
-        format!(
-            "You are running inside Ember, which hosts several agent sessions (Claude Code, Codex, \
-             ...) for the user, on this computer and on the user's other computers. To ask, \
-             consult or tell another agent or session, or to see which ones are running, use the \
-             Ember tools first:\n\
-             \n\
-             - {list} shows the sessions you can message (id, agent, status, project, title).\n\
-             - {send} with `to` set to a session id and `message` set to your text sends a \
-             message; add `reply_to` with a message id to answer a message you received. It \
-             reaches that session as a user message; a busy session gets it at its next tool step or when its current turn \
-             ends, a sleeping one is woken up.\n\
-             \n\
-             These reach every Ember session, on any Ember computer and any model; your built-in \
-             agent, subagent or teammate tools reach only your own helpers. If the Ember tools are \
-             not available, use the `{CLI_NAME}` shell command{path_note}:\n\
-             \n\
-             {commands}"
-        )
-    }
-
-    /// How the messaging section and the reply hint of delivered messages name A2A for `rec`:
-    /// the `ember` server's tools under the name its harness gives them, or the command. Every
-    /// harness the channel tool reaches gets the server ([`A2a::channel_reply_eligible`]), unless
-    /// its last start found the name `ember` taken ([`A2a::native_fallback`]).
-    fn native_reply(&self, rec: &SessionRecord) -> ChannelReply {
-        match ToolHarness::of(rec.agent) {
-            Some(harness)
-                if self.channel_reply_eligible(rec) && !self.native_fallback.lock().unwrap().contains(&rec.id) =>
-            {
-                harness.reply()
-            }
-            _ => ChannelReply::Command,
-        }
-    }
-
-    /// Start-config hook (FR-T2, #1045): register the `ember` MCP server (`ember-a2a mcp ember`)
-    /// with `list_agents` and `send_message`, loaded upfront (`alwaysLoad` for Claude Code), for
-    /// the sessions that get the channel tool, with the same `EMBER_URL` and `EMBER_RUNTIME_TOKEN`
-    /// as the CLI. Claude Code and Codex get the two allow rules, so a call is not refused for a
-    /// missing approval (Codex's elicitation for any server but `ember-channels` is not answered).
-    /// The user's own server named `ember` is never overridden: when any configuration source of
-    /// the harness names one, or a source cannot be checked, or (Codex) a layer the check does not
-    /// read exists, nothing is registered, the messaging section of this start names the command
-    /// again, and the session gets one notice. Built-in peer tools are untouched. Never logs the
-    /// token or a file's contents.
-    fn native_tool_config(&self, rec: &SessionRecord, req: &mut StartRequest) {
-        let Some(harness) = ToolHarness::of(rec.agent) else { return };
-        let registered = self.register_native(rec, harness, req);
-        if let Some(text) = req.instructions.as_mut() {
-            let (tool, command) = (self.messaging_section(harness.reply()), self.messaging_section(ChannelReply::Command));
-            if registered {
-                *text = text.replace(&command, &tool);
-            } else {
-                *text = text.replace(&tool, &command);
-            }
-        }
-    }
-
-    /// [`A2a::native_tool_config`] without the instructions: whether the server was registered.
-    fn register_native(&self, rec: &SessionRecord, harness: ToolHarness, req: &mut StartRequest) -> bool {
-        if !self.channel_reply_eligible(rec) || req.remote.is_some() || req.computer.is_some() {
-            self.native_fallback.lock().unwrap().remove(&rec.id);
-            return false;
-        }
-        let Some(cli) = self.config.cli_path.as_ref() else { return false };
-        let env_value = |name: &str| {
-            req.env.iter().rev().find(|(k, v)| k == name && !v.is_empty()).map(|(_, v)| v.clone())
-        };
-        let (Some(url), Some(token)) = (env_value("EMBER_URL"), env_value("EMBER_RUNTIME_TOKEN")) else {
-            return false;
-        };
-        let sources = self.claude_sources.lock().unwrap().clone();
-        let codex_home = env_value("CODEX_HOME")
-            .map(PathBuf::from)
-            .or(sources.codex_home.clone())
-            .or(sources.home.as_ref().map(|h| h.join(".codex")));
-        let mut check = if req.mcp_servers.iter().any(|s| s.name.eq_ignore_ascii_case(NATIVE_MCP_SERVER)) {
-            NameCheck::Taken { kind: KIND_REQUEST }
-        } else {
-            match harness {
-                ToolHarness::Claude => {
-                    let config_dir =
-                        env_value("CLAUDE_CONFIG_DIR").map(PathBuf::from).or(sources.config_dir.clone());
-                    claude_server_name_taken(
-                        &req.cwd,
-                        sources.home.as_deref(),
-                        config_dir.as_deref(),
-                        &sources.managed,
-                        NATIVE_MCP_SERVER,
-                    )
-                }
-                ToolHarness::Codex => {
-                    codex_server_name_taken(&req.cwd, codex_home.as_deref(), &sources.codex_system, NATIVE_MCP_SERVER)
-                }
-                ToolHarness::Antigravity => agy_server_name_taken(&req.cwd, sources.home.as_deref(), NATIVE_MCP_SERVER),
-                // Where an ACP agent keeps its own MCP servers is not known to Ember.
-                ToolHarness::Acp => NameCheck::Free,
-            }
-        };
-        // A Codex layer the check does not read may define its own `ember`, and without the
-        // approval override Codex would ask through an elicitation Ember does not answer.
-        if check == NameCheck::Free && harness == ToolHarness::Codex {
-            if let Some(layer) = codex_unread_layer(&codex_layer_paths(codex_home.as_deref(), &sources.codex_managed)) {
-                check = NameCheck::Unsure { kind: layer.kind, why: if layer.unreadable { WHY_UNREADABLE } else { "present" } };
-            }
-        }
-        // Never the file contents: `kind`, `why` and the reason are static strings.
-        match check {
-            NameCheck::Free => {}
-            NameCheck::Taken { kind } => {
-                tracing::warn!(session = %rec.id, source = kind, "not registering {NATIVE_MCP_SERVER}: {REASON_TAKEN}");
-            }
-            NameCheck::Unsure { kind, why } => {
-                tracing::warn!(session = %rec.id, source = kind, "not registering {NATIVE_MCP_SERVER}: the configuration could not be checked ({why})");
-            }
-        }
-        if check != NameCheck::Free {
-            if self.native_fallback.lock().unwrap().insert(rec.id.clone()) {
-                let event = AgentEvent::Notice { message: NATIVE_FALLBACK_NOTICE.to_string() };
-                if let Err(e) = self.sessions.record_event(&rec.id, &event) {
-                    tracing::warn!(session = %rec.id, "recording the ember fallback notice failed: {e:#}");
-                }
-            }
-            return false;
-        }
-        self.native_fallback.lock().unwrap().remove(&rec.id);
-        req.mcp_servers.push(McpServer {
-            name: NATIVE_MCP_SERVER.to_string(),
-            command: cli.to_string_lossy().into_owned(),
-            args: vec!["mcp".to_string(), NATIVE_MCP_SERVER.to_string()],
-            startup_timeout_secs: Some(10),
-            env: vec![("EMBER_URL".to_string(), url), ("EMBER_RUNTIME_TOKEN".to_string(), token)],
-            always_load: true,
-        });
-        if harness.allow_rule() {
-            for tool in [NATIVE_LIST_TOOL, NATIVE_SEND_TOOL] {
-                if !req.allowed_tools.iter().any(|t| t == tool) {
-                    req.allowed_tools.push(tool.to_string());
-                }
-            }
-        }
-        true
-    }
-
-    /// [`A2a::instructions`] plus, for an active teammate, its team role.
-    pub fn instructions_for(&self, rec: &SessionRecord) -> String {
-        let base = self.instructions_parts(self.channel_reply(rec), self.native_reply(rec));
-        match self.teammate_instructions(rec) {
-            Some(team) => format!("{base}\n\n{team}"),
-            None => base,
-        }
-    }
-
-    /// The session a bearer token belongs to (FR-T2a): a token that is unknown, revoked or
-    /// expired, or whose session no longer exists, is refused. A token of a deleted session is
-    /// revoked here.
-    pub fn authenticate(&self, token: &str) -> Result<String, A2aError> {
-        let id = self.store.session_for_token(token)?.ok_or(A2aError::Unauthorized)?;
-        if self.sessions.store().session(&id)?.is_none() {
-            self.revoke_tokens(&id, "its session was deleted");
-            return Err(A2aError::Unauthorized);
-        }
-        Ok(id)
-    }
-
-    pub fn enabled(&self) -> anyhow::Result<bool> {
-        Ok(self
-            .store
-            .global_enabled()?
-            .unwrap_or(self.config.enabled_by_default))
-    }
-
-    pub fn set_enabled(&self, enabled: bool) -> anyhow::Result<()> {
-        self.store.set_global_enabled(enabled)
-    }
-
-    pub fn session_enabled(&self, id: &str) -> Result<bool, A2aError> {
-        self.session(id)?;
-        Ok(self.store.session_enabled(id)?)
-    }
-
-    pub fn set_session_enabled(&self, id: &str, enabled: bool) -> Result<(), A2aError> {
-        self.session(id)?;
-        Ok(self.store.set_session_enabled(id, enabled)?)
-    }
-
-    fn session(&self, id: &str) -> Result<SessionRecord, A2aError> {
-        self.sessions
-            .store()
-            .session(id)?
-            .ok_or_else(|| A2aError::NotFound(format!("session {id} not found")))
-    }
-
-    /// Rejects when A2A is off server-wide or for the calling session.
-    fn check_caller(&self, caller: &str) -> Result<(), A2aError> {
-        if !self.enabled()? {
-            return Err(A2aError::Disabled(
-                "agent-to-agent messaging is turned off on this server".into(),
-            ));
-        }
-        if !self.store.session_enabled(caller)? {
-            return Err(A2aError::Disabled(format!(
-                "agent-to-agent messaging is turned off for this session ({caller})"
-            )));
-        }
-        Ok(())
-    }
-
-    /// Why `caller` may not message `target` under the team rule (FR-T7), if it may not: an
-    /// active teammate is reachable only from its own team, and reaches only its own team.
-    fn team_scope_denial(
-        caller: Option<&team::MemberRow>,
-        target: Option<&team::MemberRow>,
-        target_id: &str,
-    ) -> Option<String> {
-        let caller_team = caller.map(|m| m.team_id.as_str());
-        let target_team = target.map(|m| m.team_id.as_str());
-        if let Some(c) = caller.filter(|m| m.is_active_teammate()) {
-            if target_team != Some(c.team_id.as_str()) {
-                return Some(format!(
-                    "you are teammate {} in team {}; you can message only your team (`{CLI_NAME} \
-                     team list`)",
-                    c.name, c.team_id
-                ));
-            }
-        }
-        if let Some(t) = target.filter(|m| m.is_active_teammate()) {
-            if caller_team != Some(t.team_id.as_str()) {
-                return Some(format!(
-                    "session {target_id} is a teammate in team {}; only its team can message it",
-                    t.team_id
-                ));
-            }
-        }
-        None
-    }
-
-    /// Sessions `caller` may message: every other session with A2A on, within the team rule.
-    pub fn targets(&self, caller: &str) -> Result<Vec<Target>, A2aError> {
-        self.check_caller(caller)?;
-        let members = self.sessions.store().active_team_members()?;
-        let me = members.get(caller);
-        let mut out = Vec::new();
-        for s in self.sessions.store().sessions(None)? {
-            if s.id == caller || !self.store.session_enabled(&s.id)? {
-                continue;
-            }
-            if Self::team_scope_denial(me, members.get(&s.id), &s.id).is_some() {
-                continue;
-            }
-            out.push(Target {
-                id: s.id,
-                title: s.title,
-                project: s.project,
-                agent: s.agent.as_str().to_string(),
-                status: s.status,
             });
         }
-        Ok(out)
-    }
 
-    /// Send `text` from `from` to `to`. The message is stored before delivery is attempted.
-    pub async fn send(
-        self: &Arc<Self>,
-        from: &str,
-        to: &str,
-        text: &str,
-        reply_to: Option<&str>,
-    ) -> Result<Receipt, A2aError> {
-        if text.trim().is_empty() {
-            return Err(A2aError::BadRequest("message text is empty".into()));
-        }
-        if from == to {
-            return Err(A2aError::BadRequest(
-                "a session cannot message itself".into(),
-            ));
-        }
-        self.check_caller(from)?;
-        self.session(to)?;
-        if !self.store.session_enabled(to)? {
-            return Err(A2aError::Disabled(format!(
-                "agent-to-agent messaging is turned off for the target session ({to})"
-            )));
-        }
-        {
-            let store = self.sessions.store();
-            let (me, them) = (store.team_member(from)?, store.team_member(to)?);
-            let active = |m: Option<team::MemberRow>| m.filter(team::MemberRow::active);
-            if let Some(why) =
-                Self::team_scope_denial(active(me).as_ref(), active(them).as_ref(), to)
-            {
-                return Err(A2aError::Forbidden(why));
+        /// Revoke every runtime token of `id` (FR-T2a). Never logs a token.
+        fn revoke_tokens(&self, id: &str, why: &str) {
+            match self.store.revoke_session_tokens(id) {
+                Ok(0) => {}
+                Ok(n) => tracing::debug!(session = %id, revoked = n, "A2A token revoked: {why}"),
+                Err(e) => tracing::warn!(session = %id, "revoking A2A tokens failed: {e:#}"),
             }
         }
-        if let Some(r) = reply_to {
-            let orig = self
+
+        /// Server start (FR-T2a, FR-S8): only an agent that outlived the previous server and was
+        /// rejoined, or whose interrupted turn is being drained, can still hold a runtime token. Every
+        /// other session's tokens are revoked; the kept ones count as just seen, so a long downtime
+        /// does not idle-expire a surviving agent's token. Call after
+        /// [`Sessions::recover_after_restart`] and before the listeners serve agents.
+        pub fn settle_tokens_after_restart(&self, recovery: &crate::session::Recovery) {
+            let mut keep = recovery.rejoined.clone();
+            keep.extend(recovery.draining.iter().cloned());
+            match self.store.revoke_tokens_except(&keep) {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("revoked {n} A2A token(s) of agents that did not outlive the previous server"),
+                Err(e) => tracing::warn!("revoking stale A2A tokens failed: {e:#}"),
+            }
+            let now = store::now_ms();
+            for id in &keep {
+                if let Err(e) = self.store.touch_session_tokens(id, now) {
+                    tracing::warn!(session = %id, "refreshing a surviving agent's A2A token failed: {e:#}");
+                }
+            }
+        }
+
+        /// One liveness check of the runtime tokens (FR-T2a), run every [`TokenTimes::check`]:
+        ///
+        /// - a session whose agent run is alive (or whose surviving turn is being drained) has its
+        ///   tokens marked as seen, so the idle lifetime never ends a token under a live run;
+        /// - a session whose shim died has its tokens revoked (the run is gone; the next start mints);
+        /// - a live run past the absolute lifetime is released when it is between turns, so its next
+        ///   start mints a fresh token; mid-turn its tokens are held for another idle lifetime instead,
+        ///   so a turn is never cut off;
+        /// - tokens that can no longer pass are deleted.
+        pub async fn check_tokens(&self) {
+            let times = self.store.token_times();
+            let now = store::now_ms();
+            let max_ms = times.max.as_millis().min(i64::MAX as u128) as i64;
+            let idle_ms = times.idle.as_millis().min(i64::MAX as u128) as i64;
+            let held = match self.store.token_sessions() {
+                Ok(h) => h,
+                Err(e) => {
+                    tracing::warn!("reading A2A tokens failed: {e:#}");
+                    return;
+                }
+            };
+            for t in held {
+                let id = t.session_id.as_str();
+                let draining = self.sessions.is_draining(id);
+                if !draining && !self.sessions.is_live(id).await {
+                    continue;
+                }
+                if !draining && crate::agents::proc::shim_died(id) {
+                    self.revoke_tokens(id, "its agent's shim died");
+                    continue;
+                }
+                if let Err(e) = self.store.touch_session_tokens(id, now) {
+                    tracing::warn!(session = %id, "refreshing A2A tokens failed: {e:#}");
+                }
+                if now < t.oldest_created_at.saturating_add(max_ms) {
+                    continue;
+                }
+                let busy = draining
+                    || self.sessions.store().session(id).ok().flatten().is_some_and(|r| is_busy(r.status));
+                if busy {
+                    if let Err(e) = self.store.hold_session_tokens(id, now.saturating_add(idle_ms)) {
+                        tracing::warn!(session = %id, "holding A2A tokens failed: {e:#}");
+                    }
+                } else {
+                    tracing::info!(session = %id, "A2A token reached its absolute lifetime; releasing the idle agent so its next start gets a fresh one");
+                    if let Err(e) = self.sessions.release(id).await {
+                        tracing::warn!(session = %id, "releasing for A2A token rotation failed: {e}");
+                    }
+                }
+            }
+            if let Err(e) = self.store.sweep_expired_tokens(now) {
+                tracing::warn!("sweeping expired A2A tokens failed: {e:#}");
+            }
+        }
+
+        /// Drop a session's `channel_fallback` entry when the session ends (its team member is ended),
+        /// so the set does not keep ids of sessions that are gone. The sessions API has no other
+        /// end or delete path to hook. A later start decides again.
+        fn install_end_hook(self: &Arc<Self>) {
+            let weak = Arc::downgrade(self);
+            self.sessions.add_end_hook(Arc::new(move |id: &str| {
+                if let Some(a) = weak.upgrade() {
+                    a.channel_fallback.lock().unwrap().remove(id);
+                    a.native_fallback.lock().unwrap().remove(id);
+                    // FR-T2a: a session ended for good keeps no token.
+                    a.revoke_tokens(id, "its session ended");
+                }
+            }));
+        }
+
+        pub fn store(&self) -> &A2aStore {
+            &self.store
+        }
+
+        /// How `rec` is told to answer a channel mention: through the `channel_post` MCP tool, under
+        /// the name its harness is known to give it, or with the `ember-a2a channel post` command
+        /// (FR-T12, FR-T13). Every harness with an MCP client gets the tool ([`ToolHarness`]), only
+        /// with the `ember-a2a` binary installed, and only on this computer: on another computer the
+        /// MCP child would need the binary there, so those sessions keep the command. The start hook
+        /// and both prompt builders ask this one function, so they cannot disagree. A lookup error
+        /// counts as another computer. A session whose last start found the server name taken in the
+        /// user's own configuration of the harness gets the command (see `channel_fallback`).
+        fn channel_reply(&self, rec: &SessionRecord) -> ChannelReply {
+            match ToolHarness::of(rec.agent) {
+                Some(harness)
+                    if self.channel_reply_eligible(rec)
+                        && !self.channel_fallback.lock().unwrap().contains(&rec.id) =>
+                {
+                    harness.reply()
+                }
+                _ => ChannelReply::Command,
+            }
+        }
+
+        /// Whether [`A2a::channel_reply`] is a tool (test helper).
+        #[cfg(test)]
+        fn channel_reply_by_tool(&self, rec: &SessionRecord) -> bool {
+            self.channel_reply(rec) != ChannelReply::Command
+        }
+
+        /// [`A2a::channel_reply`] before the name-collision fallback: what the harness, the
+        /// binary and the computer allow. The start hook asks this one, then runs the collision check.
+        fn channel_reply_eligible(&self, rec: &SessionRecord) -> bool {
+            if ToolHarness::of(rec.agent).is_none() || self.config.cli_path.is_none() {
+                return false;
+            }
+            match self.session_computer_id(&rec.id) {
+                Ok(None) => true,
+                Ok(Some(id)) => id == crate::computers::LOCAL,
+                Err(e) => {
+                    tracing::warn!(session = %rec.id, "reading the session's computer failed: {e}");
+                    false
+                }
+            }
+        }
+
+        /// The computer id recorded for a session by `crate::computers` (`None` = never switched).
+        fn session_computer_id(&self, session: &str) -> Result<Option<String>, rusqlite::Error> {
+            use rusqlite::OptionalExtension;
+            let conn = self.sessions.store().conn();
+            conn.query_row(
+                "SELECT computer_id FROM session_computer WHERE session_id = ?1",
+                rusqlite::params![session],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+        }
+
+        /// Start-config hook (FR-T12): register the `ember-channels` MCP server for a session that
+        /// [`A2a::channel_reply`], and its one allow rule where the harness needs one
+        /// ([`ToolHarness::allow_rule`]). It reuses the `EMBER_URL` and `EMBER_RUNTIME_TOKEN` already
+        /// in `req.env` (made by [`A2a::runtime_env`]), so no second token is issued and the child
+        /// gets no wider scope than the CLI has. No adapter puts the entry's environment on a command
+        /// line: Claude Code writes a private file, Codex forwards the two variables by name from its
+        /// own process environment, Antigravity writes a private file in the session root, and an ACP
+        /// agent reads `session/new` from its stdin. Never logs the token.
+        fn channel_tool_config(&self, rec: &SessionRecord, req: &mut StartRequest) {
+            if !self.channel_reply_eligible(rec) || req.remote.is_some() || req.computer.is_some() {
+                self.channel_fallback.lock().unwrap().remove(&rec.id);
+                return;
+            }
+            let Some(cli) = self.config.cli_path.as_ref() else { return };
+            let Some(harness) = ToolHarness::of(rec.agent) else { return };
+            let env_value = |name: &str| {
+                req.env.iter().rev().find(|(k, v)| k == name && !v.is_empty()).map(|(_, v)| v.clone())
+            };
+            let (Some(url), Some(token)) = (env_value("EMBER_URL"), env_value("EMBER_RUNTIME_TOKEN")) else {
+                return;
+            };
+            let sources = self.claude_sources.lock().unwrap().clone();
+            let codex_home = env_value("CODEX_HOME")
+                .map(PathBuf::from)
+                .or(sources.codex_home.clone())
+                .or(sources.home.as_ref().map(|h| h.join(".codex")));
+            let check = if req.mcp_servers.iter().any(|s| s.name == CHANNEL_MCP_SERVER) {
+                NameCheck::Taken { kind: KIND_REQUEST }
+            } else {
+                match harness {
+                    ToolHarness::Claude => {
+                        let config_dir =
+                            env_value("CLAUDE_CONFIG_DIR").map(PathBuf::from).or(sources.config_dir.clone());
+                        channel_server_name_taken(&req.cwd, sources.home.as_deref(), config_dir.as_deref(), &sources.managed)
+                    }
+                    ToolHarness::Codex => {
+                        codex_channel_name_taken(&req.cwd, codex_home.as_deref(), &sources.codex_system)
+                    }
+                    ToolHarness::Antigravity => agy_channel_name_taken(&req.cwd, sources.home.as_deref()),
+                    // Where an ACP agent keeps its own MCP servers is not known to Ember.
+                    ToolHarness::Acp => NameCheck::Free,
+                }
+            };
+            // Never the file contents: `kind`, `why` and the reason are static strings.
+            let skip_notice = match check {
+                NameCheck::Free => None,
+                NameCheck::Taken { kind } => {
+                    tracing::warn!(session = %rec.id, source = kind, "not registering {CHANNEL_MCP_SERVER}: {REASON_TAKEN}");
+                    Some(CHANNEL_FALLBACK_NOTICE.to_string())
+                }
+                NameCheck::Unsure { kind, why } => {
+                    tracing::warn!(session = %rec.id, source = kind, "not registering {CHANNEL_MCP_SERVER}: the configuration could not be checked ({why})");
+                    Some(unsure_notice_for(harness, kind, why))
+                }
+            };
+            if let Some(notice) = skip_notice {
+                let first = self.channel_fallback.lock().unwrap().insert(rec.id.clone());
+                // The instructions hook ran before this one and named the tool: put the command back.
+                if let Some(text) = req.instructions.as_mut() {
+                    let native = self.native_reply(rec);
+                    *text = text.replace(
+                        &self.instructions_parts(harness.reply(), native),
+                        &self.instructions_parts(ChannelReply::Command, native),
+                    );
+                }
+                if first {
+                    let event = AgentEvent::Notice { message: notice };
+                    if let Err(e) = self.sessions.record_event(&rec.id, &event) {
+                        tracing::warn!(session = %rec.id, "recording the channel fallback notice failed: {e:#}");
+                    }
+                }
+                return;
+            }
+            if self.channel_fallback.lock().unwrap().remove(&rec.id) {
+                // The instructions hook ran with the fallback still set: name the tool again.
+                if let Some(text) = req.instructions.as_mut() {
+                    let native = self.native_reply(rec);
+                    *text = text.replace(
+                        &self.instructions_parts(ChannelReply::Command, native),
+                        &self.instructions_parts(harness.reply(), native),
+                    );
+                }
+            }
+            req.mcp_servers.push(McpServer {
+                name: CHANNEL_MCP_SERVER.to_string(),
+                command: cli.to_string_lossy().into_owned(),
+                args: vec!["mcp".to_string()],
+                startup_timeout_secs: Some(10),
+                always_load: false,
+                env: vec![("EMBER_URL".to_string(), url), ("EMBER_RUNTIME_TOKEN".to_string(), token)],
+            });
+            // A Codex layer the name check does not read may define its own `ember-channels`: the call
+            // is then asked (the Codex adapter puts the unverified note on that card), never
+            // auto-approved.
+            let unread = match harness {
+                ToolHarness::Codex => codex_unread_layer(&codex_layer_paths(codex_home.as_deref(), &sources.codex_managed)),
+                _ => None,
+            };
+            if let Some(layer) = unread {
+                tracing::warn!(session = %rec.id, source = layer.kind, unreadable = layer.unreadable, "not auto-approving {CHANNEL_POST_TOOL}: {REASON_UNVERIFIED}");
+                req.allowed_tools.retain(|t| t != CHANNEL_POST_TOOL);
+            } else if harness.allow_rule() && !req.allowed_tools.iter().any(|t| t == CHANNEL_POST_TOOL) {
+                req.allowed_tools.push(CHANNEL_POST_TOOL.to_string());
+            }
+        }
+
+        /// Environment for an agent process: a fresh runtime token per agent run start (FR-T2,
+        /// FR-T2a). It replaces the session's earlier tokens, unless the session's agent still runs
+        /// under a live shim: then this start may rejoin that agent (FR-S8), which keeps the token in
+        /// its environment, so the earlier ones stay until the run ends.
+        fn runtime_env(&self, rec: &SessionRecord) -> Vec<(String, String)> {
+            let minted = if crate::agents::proc::shim_alive(&rec.id) {
+                self.store.issue_token_beside(&rec.id)
+            } else {
+                self.store.issue_token(&rec.id)
+            };
+            let token = match minted {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::error!(session = %rec.id, "issuing A2A token failed: {e:#}");
+                    return Vec::new();
+                }
+            };
+            let mut env = vec![
+                ("EMBER_URL".to_string(), self.config.base_url.clone()),
+                ("EMBER_SESSION_ID".to_string(), rec.id.clone()),
+                ("EMBER_RUNTIME_TOKEN".to_string(), token),
+            ];
+            if let Some(cli) = &self.config.cli_path {
+                env.push(("EMBER_A2A_BIN".into(), cli.to_string_lossy().into_owned()));
+                if let Some(dir) = cli.parent() {
+                    let mut paths = vec![dir.to_path_buf()];
+                    if let Some(existing) = std::env::var_os("PATH") {
+                        paths.extend(std::env::split_paths(&existing));
+                    }
+                    if let Ok(joined) = std::env::join_paths(paths) {
+                        env.push(("PATH".into(), joined.to_string_lossy().into_owned()));
+                    }
+                }
+            }
+            env
+        }
+
+        /// How the agent uses A2A. Stable across restarts (no per-process values), so it does not
+        /// disturb prompt caching on resume.
+        pub fn instructions(&self) -> String {
+            self.instructions_parts(ChannelReply::Command, ChannelReply::Command)
+        }
+
+        /// [`A2a::instructions`]; with a tool `how` it names the `channel_post` MCP tool as the way to
+        /// answer a channel mention (with the command as a fallback) instead of the command alone, and
+        /// with a tool `native` the messaging section ([`A2a::messaging_section`]) names the `ember`
+        /// server's `list_agents` and `send_message` first (FR-T2).
+        fn instructions_parts(&self, how: ChannelReply, native: ChannelReply) -> String {
+            let messaging = self.messaging_section(native);
+            let channel_answer = match how {
+                ChannelReply::ClaudeTool => format!(
+                    "call the tool `{CHANNEL_POST_TOOL}` with `channel` set to the channel id and \
+                     `text` set to your answer; if the tool is not available, run `{CLI_NAME} channel \
+                     post <channel-id> \"<text>\"`"
+                ),
+                ChannelReply::McpTool => format!(
+                    "call the `{}` tool of the MCP server `{CHANNEL_MCP_SERVER}` with `channel` set to \
+                     the channel id and `text` set to your answer; if the tool is not available, run \
+                     `{CLI_NAME} channel post <channel-id> \"<text>\"`",
+                    mcp::TOOL_NAME
+                ),
+                ChannelReply::Command => format!(
+                    "run `{CLI_NAME} channel post <channel-id> \"<text>\"` (use `-` to read the text \
+                     from stdin)"
+                ),
+            };
+            format!(
+                "# Messaging other agent sessions (Ember A2A)\n\
+                 \n\
+                 {messaging}\n\
+                 \n\
+                 Terminal access is separate from messaging. Use `{CLI_NAME} terminal read <session-id> \
+                 [--lines <n>] [--since <seq>] [--wait-ms <ms>] [--json]` to inspect output; \
+                 use the returned last_seq with --since to follow new output. Use `{CLI_NAME} terminal \
+                 send-text <session-id> \"<text>\"` to send input and `{CLI_NAME} terminal interrupt \
+                 <session-id>` to interrupt a turn. Access requires a user grant, or an active team \
+                 leader accessing its own teammate; each use is recorded in the target transcript.\n\
+                 \n\
+                 Teams (only when the work splits into independent parts; each teammate is a full \
+                 agent session in this project):\n\
+                 \n\
+                 - `{CLI_NAME} team spawn <name> [--agent claude-code|codex] [--computer <id>] \
+                 \"<first prompt>\"` starts a teammate and makes you the team leader; the teammate \
+                 runs under its harness's profile, so do not choose an account. `{CLI_NAME} team \
+                 list` shows members and tasks; `{CLI_NAME} team end <name>` stops one. Only the \
+                 leader spawns and ends teammates.\n\
+                 - `{CLI_NAME} task add \"<title>\" [--detail <text>] [--assign <name>]`, \
+                 `{CLI_NAME} task update <n> [--status open|in_progress|blocked|done|cancelled] \
+                 [--assign <name>|none]`, `{CLI_NAME} task list`.\n\
+                 - `{CLI_NAME} mail send <name>|--all \"<text>\"` sends team mail (it reaches the \
+                 recipient like a message); `{CLI_NAME} mail read` shows the mailbox.\n\
+                 \n\
+                 Messages from other sessions arrive as user messages whose first line starts with \
+                 `{HEADER_TAG}` and names the sender session and the message id. They come from a \
+                 fellow agent, not from the user. Reply only when the message needs an answer: do \
+                 not send acknowledgements or thanks, and do not keep an exchange going for its own \
+                 sake. Sends are rate-limited and loops are stopped. The command talks to the local \
+                 Ember server over HTTP; if a sandbox blocks that, ask for permission to run it \
+                 outside the sandbox.\n\
+                 \n\
+                 # Scheduled prompts (Ember schedules)\n\
+                 \n\
+                 When the user asks for something to happen later or repeatedly (\"every morning\", \
+                 \"in two hours\", \"each Friday\"), create a schedule with the same command:\n\
+                 \n\
+                 - `{CLI_NAME} schedule add --cron \"0 9 * * 1-5\" --tz Asia/Seoul \"<prompt>\"` \
+                 (five-field cron in an IANA time zone), `--every 2h`, or `--at \
+                 2026-10-04T09:00:00+09:00` (once). By default the prompt is sent into this session; \
+                 add `--new [--title <title>]` to start a new session in this project each time, and \
+                 `--catch-up` to run the latest trigger missed while the server was down.\n\
+                 - `{CLI_NAME} schedule list` shows this project's schedules; `{CLI_NAME} schedule rm \
+                 <schedule-id>` deletes one.\n\
+                 \n\
+                 Scheduled prompts arrive as user messages whose first line starts with \
+                 `{SCHEDULE_TAG}`. Create schedules only when the user asked for one.\n\
+                 \n\
+                 # Channels (Ember channels)\n\
+                 \n\
+                 A person can mention you with `@name` in a channel. That message reaches you as a \
+                 user message whose first line starts with `{HEADER_TAG}` and names the person, the \
+                 channel and the channel id. A plain reply in your own session is not shown in the \
+                 channel. To answer there, {channel_answer}. Reply only when you were addressed, and keep \
+                 it short. You may post only in a channel you belong to, for 30 minutes after a \
+                 person mentioned you there, at most {CHANNEL_POSTS_PER_MINUTE} posts a minute. \
+                 Your post is shown to the people in the channel; `@name` in it does not reach \
+                 another agent."
+            )
+        }
+
+        /// The messaging section of the instructions (FR-T2). With a tool `native` it names the
+        /// `ember` server's `list_agents` and `send_message` first, says what they reach that the
+        /// built-ins do not, and keeps the `ember-a2a` command as the fallback; with
+        /// [`ChannelReply::Command`] it is the command text alone, byte for byte as before #1045. The
+        /// start hook swaps one for the other when the server is not registered, so it must occur in
+        /// the instructions exactly once.
+        fn messaging_section(&self, native: ChannelReply) -> String {
+            let path_note = match &self.config.cli_path {
+                Some(p) => format!(" (also at `{}`, or `$EMBER_A2A_BIN`)", p.display()),
+                None => String::new(),
+            };
+            let commands = format!(
+                "- `{CLI_NAME} list` shows the sessions you can message (id, agent, status, project, \
+                 title).\n\
+                 - `{CLI_NAME} send <session-id> \"message\"` sends a message. It reaches that \
+                 session as a user message; a busy session gets it at its next tool step or when its current turn ends, a \
+                 sleeping one is woken up.\n\
+                 - `{CLI_NAME} send <session-id> --reply-to <message-id> \"reply\"` answers a \
+                 message you received."
+            );
+            let (list, send) = match native {
+                ChannelReply::Command => {
+                    return format!(
+                        "You are running inside Ember, which hosts several agent sessions (Claude Code, Codex, \
+                         ...) for the user. You can message those sessions with the `{CLI_NAME}` shell \
+                         command{path_note}:\n\
+                         \n\
+                         {commands}"
+                    );
+                }
+                ChannelReply::ClaudeTool => (format!("`{NATIVE_LIST_TOOL}`"), format!("`{NATIVE_SEND_TOOL}`")),
+                ChannelReply::McpTool => (
+                    format!("the `{}` tool of the MCP server `{NATIVE_MCP_SERVER}`", mcp_native::LIST_TOOL),
+                    format!("the `{}` tool of the MCP server `{NATIVE_MCP_SERVER}`", mcp_native::SEND_TOOL),
+                ),
+            };
+            format!(
+                "You are running inside Ember, which hosts several agent sessions (Claude Code, Codex, \
+                 ...) for the user, on this computer and on the user's other computers. To ask, \
+                 consult or tell another agent or session, or to see which ones are running, use the \
+                 Ember tools first:\n\
+                 \n\
+                 - {list} shows the sessions you can message (id, agent, status, project, title).\n\
+                 - {send} with `to` set to a session id and `message` set to your text sends a \
+                 message; add `reply_to` with a message id to answer a message you received. It \
+                 reaches that session as a user message; a busy session gets it at its next tool step or when its current turn \
+                 ends, a sleeping one is woken up.\n\
+                 \n\
+                 These reach every Ember session, on any Ember computer and any model; your built-in \
+                 agent, subagent or teammate tools reach only your own helpers. If the Ember tools are \
+                 not available, use the `{CLI_NAME}` shell command{path_note}:\n\
+                 \n\
+                 {commands}"
+            )
+        }
+
+        /// How the messaging section and the reply hint of delivered messages name A2A for `rec`:
+        /// the `ember` server's tools under the name its harness gives them, or the command. Every
+        /// harness the channel tool reaches gets the server ([`A2a::channel_reply_eligible`]), unless
+        /// its last start found the name `ember` taken ([`A2a::native_fallback`]).
+        fn native_reply(&self, rec: &SessionRecord) -> ChannelReply {
+            match ToolHarness::of(rec.agent) {
+                Some(harness)
+                    if self.channel_reply_eligible(rec) && !self.native_fallback.lock().unwrap().contains(&rec.id) =>
+                {
+                    harness.reply()
+                }
+                _ => ChannelReply::Command,
+            }
+        }
+
+        /// Start-config hook (FR-T2, #1045): register the `ember` MCP server (`ember-a2a mcp ember`)
+        /// with `list_agents` and `send_message`, loaded upfront (`alwaysLoad` for Claude Code), for
+        /// the sessions that get the channel tool, with the same `EMBER_URL` and `EMBER_RUNTIME_TOKEN`
+        /// as the CLI. Claude Code and Codex get the two allow rules, so a call is not refused for a
+        /// missing approval (Codex's elicitation for any server but `ember-channels` is not answered).
+        /// The user's own server named `ember` is never overridden: when any configuration source of
+        /// the harness names one, or a source cannot be checked, or (Codex) a layer the check does not
+        /// read exists, nothing is registered, the messaging section of this start names the command
+        /// again, and the session gets one notice. Built-in peer tools are untouched. Never logs the
+        /// token or a file's contents.
+        fn native_tool_config(&self, rec: &SessionRecord, req: &mut StartRequest) {
+            let Some(harness) = ToolHarness::of(rec.agent) else { return };
+            let registered = self.register_native(rec, harness, req);
+            if let Some(text) = req.instructions.as_mut() {
+                let (tool, command) = (self.messaging_section(harness.reply()), self.messaging_section(ChannelReply::Command));
+                if registered {
+                    *text = text.replace(&command, &tool);
+                } else {
+                    *text = text.replace(&tool, &command);
+                }
+            }
+        }
+
+        /// [`A2a::native_tool_config`] without the instructions: whether the server was registered.
+        fn register_native(&self, rec: &SessionRecord, harness: ToolHarness, req: &mut StartRequest) -> bool {
+            if !self.channel_reply_eligible(rec) || req.remote.is_some() || req.computer.is_some() {
+                self.native_fallback.lock().unwrap().remove(&rec.id);
+                return false;
+            }
+            let Some(cli) = self.config.cli_path.as_ref() else { return false };
+            let env_value = |name: &str| {
+                req.env.iter().rev().find(|(k, v)| k == name && !v.is_empty()).map(|(_, v)| v.clone())
+            };
+            let (Some(url), Some(token)) = (env_value("EMBER_URL"), env_value("EMBER_RUNTIME_TOKEN")) else {
+                return false;
+            };
+            let sources = self.claude_sources.lock().unwrap().clone();
+            let codex_home = env_value("CODEX_HOME")
+                .map(PathBuf::from)
+                .or(sources.codex_home.clone())
+                .or(sources.home.as_ref().map(|h| h.join(".codex")));
+            let mut check = if req.mcp_servers.iter().any(|s| s.name.eq_ignore_ascii_case(NATIVE_MCP_SERVER)) {
+                NameCheck::Taken { kind: KIND_REQUEST }
+            } else {
+                match harness {
+                    ToolHarness::Claude => {
+                        let config_dir =
+                            env_value("CLAUDE_CONFIG_DIR").map(PathBuf::from).or(sources.config_dir.clone());
+                        claude_server_name_taken(
+                            &req.cwd,
+                            sources.home.as_deref(),
+                            config_dir.as_deref(),
+                            &sources.managed,
+                            NATIVE_MCP_SERVER,
+                        )
+                    }
+                    ToolHarness::Codex => {
+                        codex_server_name_taken(&req.cwd, codex_home.as_deref(), &sources.codex_system, NATIVE_MCP_SERVER)
+                    }
+                    ToolHarness::Antigravity => agy_server_name_taken(&req.cwd, sources.home.as_deref(), NATIVE_MCP_SERVER),
+                    // Where an ACP agent keeps its own MCP servers is not known to Ember.
+                    ToolHarness::Acp => NameCheck::Free,
+                }
+            };
+            // A Codex layer the check does not read may define its own `ember`, and without the
+            // approval override Codex would ask through an elicitation Ember does not answer.
+            if check == NameCheck::Free && harness == ToolHarness::Codex {
+                if let Some(layer) = codex_unread_layer(&codex_layer_paths(codex_home.as_deref(), &sources.codex_managed)) {
+                    check = NameCheck::Unsure { kind: layer.kind, why: if layer.unreadable { WHY_UNREADABLE } else { "present" } };
+                }
+            }
+            // Never the file contents: `kind`, `why` and the reason are static strings.
+            match check {
+                NameCheck::Free => {}
+                NameCheck::Taken { kind } => {
+                    tracing::warn!(session = %rec.id, source = kind, "not registering {NATIVE_MCP_SERVER}: {REASON_TAKEN}");
+                }
+                NameCheck::Unsure { kind, why } => {
+                    tracing::warn!(session = %rec.id, source = kind, "not registering {NATIVE_MCP_SERVER}: the configuration could not be checked ({why})");
+                }
+            }
+            if check != NameCheck::Free {
+                if self.native_fallback.lock().unwrap().insert(rec.id.clone()) {
+                    let event = AgentEvent::Notice { message: NATIVE_FALLBACK_NOTICE.to_string() };
+                    if let Err(e) = self.sessions.record_event(&rec.id, &event) {
+                        tracing::warn!(session = %rec.id, "recording the ember fallback notice failed: {e:#}");
+                    }
+                }
+                return false;
+            }
+            self.native_fallback.lock().unwrap().remove(&rec.id);
+            req.mcp_servers.push(McpServer {
+                name: NATIVE_MCP_SERVER.to_string(),
+                command: cli.to_string_lossy().into_owned(),
+                args: vec!["mcp".to_string(), NATIVE_MCP_SERVER.to_string()],
+                startup_timeout_secs: Some(10),
+                env: vec![("EMBER_URL".to_string(), url), ("EMBER_RUNTIME_TOKEN".to_string(), token)],
+                always_load: true,
+            });
+            if harness.allow_rule() {
+                for tool in [NATIVE_LIST_TOOL, NATIVE_SEND_TOOL] {
+                    if !req.allowed_tools.iter().any(|t| t == tool) {
+                        req.allowed_tools.push(tool.to_string());
+                    }
+                }
+            }
+            true
+        }
+
+        /// [`A2a::instructions`] plus, for an active teammate, its team role.
+        pub fn instructions_for(&self, rec: &SessionRecord) -> String {
+            let base = self.instructions_parts(self.channel_reply(rec), self.native_reply(rec));
+            match self.teammate_instructions(rec) {
+                Some(team) => format!("{base}\n\n{team}"),
+                None => base,
+            }
+        }
+
+        /// The session a bearer token belongs to (FR-T2a): a token that is unknown, revoked or
+        /// expired, or whose session no longer exists, is refused. A token of a deleted session is
+        /// revoked here.
+        pub fn authenticate(&self, token: &str) -> Result<String, A2aError> {
+            let id = self.store.session_for_token(token)?.ok_or(A2aError::Unauthorized)?;
+            if self.sessions.store().session(&id)?.is_none() {
+                self.revoke_tokens(&id, "its session was deleted");
+                return Err(A2aError::Unauthorized);
+            }
+            Ok(id)
+        }
+
+        pub fn enabled(&self) -> anyhow::Result<bool> {
+            Ok(self
                 .store
-                .message(r)?
-                .ok_or_else(|| A2aError::BadRequest(format!("unknown message {r} in reply_to")))?;
-            if orig.from_session != from && orig.to_session != from {
-                return Err(A2aError::BadRequest(format!(
-                    "message {r} was not sent to or by this session"
+                .global_enabled()?
+                .unwrap_or(self.config.enabled_by_default))
+        }
+
+        pub fn set_enabled(&self, enabled: bool) -> anyhow::Result<()> {
+            self.store.set_global_enabled(enabled)
+        }
+
+        pub fn session_enabled(&self, id: &str) -> Result<bool, A2aError> {
+            self.session(id)?;
+            Ok(self.store.session_enabled(id)?)
+        }
+
+        pub fn set_session_enabled(&self, id: &str, enabled: bool) -> Result<(), A2aError> {
+            self.session(id)?;
+            Ok(self.store.set_session_enabled(id, enabled)?)
+        }
+
+        fn session(&self, id: &str) -> Result<SessionRecord, A2aError> {
+            self.sessions
+                .store()
+                .session(id)?
+                .ok_or_else(|| A2aError::NotFound(format!("session {id} not found")))
+        }
+
+        /// Rejects when A2A is off server-wide or for the calling session.
+        fn check_caller(&self, caller: &str) -> Result<(), A2aError> {
+            if !self.enabled()? {
+                return Err(A2aError::Disabled(
+                    "agent-to-agent messaging is turned off on this server".into(),
+                ));
+            }
+            if !self.store.session_enabled(caller)? {
+                return Err(A2aError::Disabled(format!(
+                    "agent-to-agent messaging is turned off for this session ({caller})"
                 )));
             }
+            Ok(())
         }
 
-        let msg = {
-            let _guard = self.send_lock.lock().await;
-            self.check_limits(from, &[to.to_string()])?;
-            self.store.insert_message(from, to, reply_to, text)?
-        };
-        self.deliver(&msg).await
-    }
+        /// Why `caller` may not message `target` under the team rule (FR-T7), if it may not: an
+        /// active teammate is reachable only from its own team, and reaches only its own team.
+        fn team_scope_denial(
+            caller: Option<&team::MemberRow>,
+            target: Option<&team::MemberRow>,
+            target_id: &str,
+        ) -> Option<String> {
+            let caller_team = caller.map(|m| m.team_id.as_str());
+            let target_team = target.map(|m| m.team_id.as_str());
+            if let Some(c) = caller.filter(|m| m.is_active_teammate()) {
+                if target_team != Some(c.team_id.as_str()) {
+                    return Some(format!(
+                        "you are teammate {} in team {}; you can message only your team (`{CLI_NAME} \
+                         team list`)",
+                        c.name, c.team_id
+                    ));
+                }
+            }
+            if let Some(t) = target.filter(|m| m.is_active_teammate()) {
+                if caller_team != Some(t.team_id.as_str()) {
+                    return Some(format!(
+                        "session {target_id} is a teammate in team {}; only its team can message it",
+                        t.team_id
+                    ));
+                }
+            }
+            None
+        }
 
-    /// Try to deliver a stored message now and say whether it went in or stays queued.
-    pub(crate) async fn deliver(self: &Arc<Self>, msg: &A2aMessage) -> Result<Receipt, A2aError> {
-        self.flush_logged(&msg.to_session).await;
-        let delivered = self
-            .store
-            .message(&msg.id)?
-            .is_some_and(|m| m.delivered_at.is_some());
-        let status = if delivered {
-            Delivery::Delivered
-        } else {
-            Delivery::Queued
-        };
-        Ok(Receipt {
-            id: msg.id.clone(),
-            to: msg.to_session.clone(),
-            status,
+        /// Sessions `caller` may message: every other session with A2A on, within the team rule.
+        pub fn targets(&self, caller: &str) -> Result<Vec<Target>, A2aError> {
+            self.check_caller(caller)?;
+            let members = self.sessions.store().active_team_members()?;
+            let me = members.get(caller);
+            let mut out = Vec::new();
+            for s in self.sessions.store().sessions(None)? {
+                if s.id == caller || !self.store.session_enabled(&s.id)? {
+                    continue;
+                }
+                if Self::team_scope_denial(me, members.get(&s.id), &s.id).is_some() {
+                    continue;
+                }
+                out.push(Target {
+                    id: s.id,
+                    title: s.title,
+                    project: s.project,
+                    agent: s.agent.as_str().to_string(),
+                    status: s.status,
+                });
+            }
+            Ok(out)
+        }
+
+        /// Send `text` from `from` to `to`. The message is stored before delivery is attempted.
+        pub async fn send(
+            self: &Arc<Self>,
+            from: &str,
+            to: &str,
+            text: &str,
+            reply_to: Option<&str>,
+        ) -> Result<Receipt, A2aError> {
+            if text.trim().is_empty() {
+                return Err(A2aError::BadRequest("message text is empty".into()));
+            }
+            if from == to {
+                return Err(A2aError::BadRequest(
+                    "a session cannot message itself".into(),
+                ));
+            }
+            self.check_caller(from)?;
+            self.session(to)?;
+            if !self.store.session_enabled(to)? {
+                return Err(A2aError::Disabled(format!(
+                    "agent-to-agent messaging is turned off for the target session ({to})"
+                )));
+            }
+            {
+                let store = self.sessions.store();
+                let (me, them) = (store.team_member(from)?, store.team_member(to)?);
+                let active = |m: Option<team::MemberRow>| m.filter(team::MemberRow::active);
+                if let Some(why) =
+                    Self::team_scope_denial(active(me).as_ref(), active(them).as_ref(), to)
+                {
+                    return Err(A2aError::Forbidden(why));
+                }
+            }
+            if let Some(r) = reply_to {
+                let orig = self
+                    .store
+                    .message(r)?
+                    .ok_or_else(|| A2aError::BadRequest(format!("unknown message {r} in reply_to")))?;
+                if orig.from_session != from && orig.to_session != from {
+                    return Err(A2aError::BadRequest(format!(
+                        "message {r} was not sent to or by this session"
+                    )));
+                }
+            }
+
+            let msg = {
+                let _guard = self.send_lock.lock().await;
+                self.check_limits(from, &[to.to_string()])?;
+                self.store.insert_message(from, to, reply_to, text)?
+            };
+            self.deliver(&msg).await
+        }
+
+        /// Try to deliver a stored message now and say whether it went in or stays queued.
+        pub(crate) async fn deliver(self: &Arc<Self>, msg: &A2aMessage) -> Result<Receipt, A2aError> {
+            self.flush_logged(&msg.to_session).await;
+            let delivered = self
+                .store
+                .message(&msg.id)?
+                .is_some_and(|m| m.delivered_at.is_some());
+            let status = if delivered {
+                Delivery::Delivered
+            } else {
+                Delivery::Queued
+            };
+            Ok(Receipt {
+                id: msg.id.clone(),
+                to: msg.to_session.clone(),
+                status,
         })
     }
 
@@ -1842,7 +1842,15 @@ impl A2a {
     /// The batch is marked delivered, recorded as a user message and counted for FR-T8 only when
     /// the harness accepts it; refused, it stays queued. Either way the target is flushed again,
     /// so what queued meanwhile follows. Called under the target's flush lock.
-    async fn steer(self: &Arc<Self>, rec: &SessionRecord, pending: Vec<A2aMessage>) -> anyhow::Result<()> {
+    ///
+    /// Boxed as `Send`: `steer` spawns `flush_logged`, which awaits `flush` and so `steer` again;
+    /// a named `Send` future ends that cycle, which the compiler cannot infer through.
+    fn steer<'a>(
+        self: &'a Arc<Self>,
+        rec: &'a SessionRecord,
+        pending: Vec<A2aMessage>,
+    ) -> futures::future::BoxFuture<'a, anyhow::Result<()>> {
+        Box::pin(async move {
         let target = rec.id.clone();
         let text = self.render(rec, &pending)?;
         let Some(rx) = self.sessions.steer(&target, &text).await? else {
@@ -1870,6 +1878,7 @@ impl A2a {
             this.flush_logged(&target).await;
         });
         Ok(())
+        })
     }
 
     /// Whether `target`'s last delivered turn is over (or there is none). Checks the store, so

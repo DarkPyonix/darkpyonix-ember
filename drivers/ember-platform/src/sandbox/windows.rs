@@ -414,13 +414,14 @@ fn run_elevated(run: &ElevatedArgs, parsed: &SupervisorArgs) -> i32 {
 }
 
 /// The desktop of an elevated run: the node's user SID gets full access and the account
-/// participant access; the window station lets `RESTRICTED` in.
+/// participant access; the window station lets the account and `RESTRICTED` in. Without the
+/// station grant the account's process cannot load `user32`, so a failure fails the run.
 fn node_desktop(account_sid: &str) -> io::Result<station::PrivateDesktop> {
-    allow_station();
+    let account = LocalSid::from_string(account_sid)?;
+    station::allow_account_on_station(account.as_ptr())?;
     let base = token::current()?;
     // SAFETY: a token handle with TOKEN_QUERY.
     let mut owner = unsafe { sid::user_sid(base.as_raw_handle() as HANDLE)? };
-    let account = LocalSid::from_string(account_sid)?;
     station::PrivateDesktop::for_account(owner.as_mut_ptr().cast(), account.as_ptr())
 }
 

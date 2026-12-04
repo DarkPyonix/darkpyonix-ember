@@ -12,7 +12,8 @@
 //! elevated backend the node makes the desktop, as codex-rs does, granting the node's user SID
 //! full access and the sandbox account participant access. The window station grants
 //! `RESTRICTED`, which every sandbox token restricts with, participant access, so the restricted
-//! access check passes on it too.
+//! access check passes on it too; for an elevated run it also grants the account's SID, whose
+//! own token carries no `RESTRICTED`.
 
 use std::ffi::c_void;
 use std::io;
@@ -124,12 +125,26 @@ fn station_name() -> io::Result<String> {
 /// Grants `RESTRICTED` participant access on this process's window station, keeping its other
 /// ACEs; a station that already grants it keeps one ACE (`GRANT_ACCESS` merges).
 pub fn allow_restricted_on_station() -> io::Result<()> {
+    let restricted = LocalSid::from_string(RESTRICTED)?;
+    allow_on_station(&[restricted.as_ptr()])
+}
+
+/// Grants an elevated run's sandbox account and `RESTRICTED` participant access on this
+/// process's window station. `CreateProcessWithLogonW` grants the new logon session only the
+/// default station and desktop, when `lpDesktop` is empty; the account's own token, which the
+/// second supervisor runs with, carries no `RESTRICTED`, so without its own ACE it cannot open
+/// the station and `user32` fails to load (CI run 47261659599: `STATUS_DLL_INIT_FAILED`).
+pub fn allow_account_on_station(account: *mut c_void) -> io::Result<()> {
+    let restricted = LocalSid::from_string(RESTRICTED)?;
+    allow_on_station(&[account, restricted.as_ptr()])
+}
+
+fn allow_on_station(sids: &[*mut c_void]) -> io::Result<()> {
     // SAFETY: a pseudo handle that needs no closing.
     let station = unsafe { GetProcessWindowStation() };
     if station.is_null() {
         return Err(io::Error::last_os_error());
     }
-    let restricted = LocalSid::from_string(RESTRICTED)?;
     let mut old: *mut ACL = std::ptr::null_mut();
     let mut descriptor: *mut c_void = std::ptr::null_mut();
     // SAFETY: a window station handle and out pointers.
@@ -148,7 +163,8 @@ pub fn allow_restricted_on_station() -> io::Result<()> {
     if code != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(code as i32));
     }
-    let result = set_dacl(station as HANDLE, &[entry(restricted.as_ptr(), WINSTA_PARTICIPANT_ACCESS)], old);
+    let entries: Vec<EXPLICIT_ACCESS_W> = sids.iter().map(|&sid| entry(sid, WINSTA_PARTICIPANT_ACCESS)).collect();
+    let result = set_dacl(station as HANDLE, &entries, old);
     // SAFETY: allocated by GetSecurityInfo; `old` points into it and is no longer used.
     unsafe { LocalFree(descriptor as HLOCAL) };
     result

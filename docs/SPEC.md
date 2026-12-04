@@ -790,6 +790,71 @@ Status: **Draft**, partly built (issue #491, follow-up #526). `FR-C1` (the admin
 > the leader decided on 2026-11-20 (Q-M1): the phone reaches the computer's real OSE through a Rust
 > gateway. The build is tracked in #80.
 
+### FR-W5 status and plan (#80, 2026-12-04)
+
+*[provisional, 2026-12-04, plan for #80; the owner and the leader confirm or change it.]* This section
+says what of `FR-W5` to `FR-W5j` and `NFR-W5a` is in the tree on `develop`, and what each gap needs.
+Nothing here was compiled or run for this plan. The rows cite `docs/design/POST-1-0-MOBILE-NO-NODE.md`,
+which is not on `develop` (it stayed in PR #980); `docs/design/MOBILE-NO-NODE.md` is. Paths below are
+under `ember-units/ember-client/` unless they say otherwise.
+
+| Item | State | Evidence |
+|---|---|---|
+| `FR-W5` (IDE without Node on a phone) | Not built | No IDE code has an Android or iOS path; see the rows below. |
+| `FR-W5a` (VS Code target on a phone) | Not built | Picking VS Code calls `start_vscode` (`src/app/ui/cr/session.rs:210`), which ends in `open_ide_relay`: a child process from `current_exe` and the `ember-ide-webview` binary (`src/app/ide.rs:676`, `:697`, `:729`). Android has no second executable and no `wry` build (`Cargo.toml:63`, `:146`). |
+| `FR-W5b` (in-app loopback gateway) | Partly | The gateway is platform neutral: loopback bind (`src/gateway/mod.rs:457`–`:463`), token and cookie (`:263`, `:344`), tests `tests/fr_w5b_gateway.rs:85`–`:193`. It runs only in the desktop helper; no in-process use on a phone, no real-OSE integration test, no Wi-Fi to LTE check. |
+| `FR-W5c` (Ember 에디터 as a phone screen) | Partly | On Android the shell is one window and the editor is composed in it (`src/app/ui/cr/shell.rs:1112`, `:1124`–`:1127`); the editor connects over the relay (`src/app/ui/coexist.rs:271`). No phone layout, no run on a phone, no iOS build. |
+| `FR-W5d`, `FR-W5e` (working copy, sync) | Not built | No working-copy code in `ember-units/`. |
+| `FR-W5f` (offline OSE web build, `ember-fs`) | Not built | No pinned web build in `.github/scripts/ose/`, no `ember-fs` extension in `extensions/`. |
+| `FR-W5g` (extension classification) | Not built | No `browser` or `main` classification in the client's extensions view. |
+| `FR-W5h` (iOS flag) | Not built | No iOS client yet (#1333). |
+| `FR-W5i` (webview only in the IDE screen) | Partly | `android/MainActivity.kt` names no WebView, but `check-no-webview.sh` scans only `*.rs` (`.github/scripts/checks/check-no-webview.sh:35`–`:46`), not the Kotlin sources the row requires. There is no IDE Activity yet. |
+| `FR-W5j` (vscode.dev way first) | Not built | No web extension host bundle, no file system provider over `FR-X9`. |
+| `FR-N4` (extension webviews on a phone) | Not built | The editor's webview host shows placeholders until the compose-rust host node exists (`src/editor/webview/mod.rs:27`–`:28`). |
+| `NFR-W5a` (phone timings) | Not built | No harness; the Flip 4 measurement needs a person. |
+
+**What the no-webview rule allows.** The launcher and conversation UI never hold a webview (`NFR-L2`).
+A webview API is allowed only in `src/ide_webview/`, `src/bin/ember-ide-webview.rs`, `src/bridge/`,
+`src/editor/webview/` and `src/app/ui/editor_webview*`, and a webview crate only as an optional
+dependency behind the `ide-webview` feature (`check-no-webview.sh`). On a phone the IDE screen needs a
+webview for `FR-W5a`, `FR-W5f`, `FR-W5j` and extension webviews. It lives in one of those paths, and
+`FR-W5i` puts it in its own Android Activity and process.
+
+**Gaps in order.**
+
+1. **`FR-W5i` check first.** Extend `check-no-webview.sh` and `tests/no_webview.rs` to the Kotlin
+   sources, with the allowed IDE Activity named. Code here, so the rule holds before any phone webview lands.
+2. **Phone webview host.** `FR-W5a`, `FR-W5j` and `FR-N4` need a webview on Android and iOS: the toolkit
+   `webview` widget (`INTENT.md` D58 "Webviews", the widget of `FR-L41`) exposed through compose-rust and
+   dioxus-compose, or an IDE Activity of our own around `android.webkit.WebView`. Toolkit work or code
+   here; owner decision Q1.
+3. **Gateway in process (`FR-W5b`).** Run `Gateway::start` on the app's runtime on a phone instead of the
+   helper, with a real-OSE integration test. Code here.
+4. **VS Code target on Android (`FR-W5a`).** Route `start_vscode` to the phone IDE screen when
+   `MULTI_WINDOW` is false. Code here, after steps 2 and 3; phone acceptance on mobile data needs the owner.
+5. **Ember 에디터 phone layout (`FR-W5c`).** A compact editor layout, then a phone run over a direct path
+   and over the relay. Code here; the phone check needs a person.
+6. **vscode.dev way (`FR-W5j`), then `FR-W5g`.** A pinned OSE web build in `.github/scripts/ose/`, a file
+   system provider over `FR-X9`, the second local origin for webviews. Code here and in the OSE pipeline.
+7. **Offline (`FR-W5d`, `FR-W5e`, `FR-W5f`).** Working copy, sync with `Expect::Sha256`, `ember-fs`. Code here.
+8. **iOS (`FR-W5h`, and every row on iOS).** Waits on the iOS client (#1333) and the Apple account (Q-M9).
+9. **`NFR-W5a`.** A timing harness, then a measurement on the Flip 4 by a person.
+
+**Questions for the owner and the leader.**
+
+- **Q1. Which webview hosts the phone IDE screen?** Recommendation: the toolkit `webview` widget (D58),
+  shown in a separate Android Activity and process as `FR-W5i` says. One widget then serves `FR-L41` and
+  #80, and Ember keeps no platform webview code of its own.
+- **Q2. Which comes first on the phone, `FR-W5a` (remote VS Code) or `FR-W5j` (vscode.dev way)?** `FR-W5`
+  (2026-11-29) puts the web-API way first; #80's checklist puts `FR-W5a` first. Recommendation: `FR-W5a`
+  first, because the gateway and the relay exist and it runs every extension; `FR-W5j` next.
+- **Q3. Is the Ember 에디터 (`FR-W5c`) the phone's default IDE target?** Recommendation: yes. It needs no
+  webview and already runs in the Android shell, so it is the shortest path to editing on a phone.
+- **Q4. Does `POST-1-0-MOBILE-NO-NODE.md` land on `develop`?** The rows cite it and it is not in the tree.
+  Recommendation: land it from PR #980, or point the rows at `MOBILE-NO-NODE.md` only.
+- **Q5. iOS order.** Recommendation: iOS starts inside the iOS client of #1333 once the Apple account
+  (Q-M9) exists, after Android `FR-W5a` and `FR-W5c` pass on the Flip 4.
+
 ### FR-W4 extension install and data dir (#459, provisional, not yet compiled or run)
 
 Each computer has an OSE data dir, `<EMBER_OSE_DATA_DIR or <EMBER_DATA_DIR or ~/.ember>-runtime/ose-data>/<computer id>` (moved out of the data dir by FR-A11)

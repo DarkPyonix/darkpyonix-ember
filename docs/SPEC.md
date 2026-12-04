@@ -1012,7 +1012,7 @@ reliability are in the header comment of `detach.js`; its node test
 - **FR-B3** without a native shell (plain browser) the fallback opens the same workspace URL
   with VS Code Web's `payload=[["openFile","<uri>:<line>:<col>"],["gotoLineMode","true"]]`:
   the cursor survives, the selection range and scroll do not. The native host loads the same
-  URL (`OpenWindow::vscode_web_path`). *[provisional, 2026-12-04]* In the VS Code Web target
+  URL (`OpenWindow::vscode_web_path`). *[agreed, leader 2026-12-05: "a detached VS Code window carries file + cursor"]* In the VS Code Web target
   only the file and the cursor carry into the new window: VS Code Web's URL `payload` takes one
   `:line:column`, and page script has no handle on the Monaco editor to set a range or a scroll
   offset, so the host does not push them (a push the page cannot apply would be a dead message).

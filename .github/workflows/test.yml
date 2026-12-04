@@ -459,6 +459,8 @@ jobs:
             fi
             tail -40 "$log"
           }
+          # Clippy with the feature too, so the IDE window host's code cannot rot (#30).
+          run cargo clippy --locked --all-targets --features ide-webview -- -D warnings
           run cargo test --locked --features ide-webview --lib -- ide_webview
           run cargo build --locked --features ide-webview --bin ember-ide-webview
 

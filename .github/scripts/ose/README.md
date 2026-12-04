@@ -186,28 +186,12 @@ OSE_REGRESS_MODE=deep OSE_REGRESS_OUT=.scratch/regress-deep .github/scripts/ose/
   reports the page shown (`$onDidChangeWebviewPanelViewStates`) and ready, sends
   `{"command":"loadRepos","check":false}` with `$onMessage` and waits for a `$postMessage` whose
   `command` is `loadRepos` (Git Graph's `respondLoadRepos`, `src/gitGraphView.ts`).
-- **Debug** (`ms-python.debugpy`, not built): reports `not-run`, or `not-run: no python3` when the
-  machine has no `python3` (the check needs one for debugpy's adapter and the program). The
-  editor client answers every `MainThreadDebugService` call with a default reply and never calls
-  `ExtHostDebugService` (#445). What one session of `sample.py` with a breakpoint on line 2 needs,
-  as the workbench does it at 1.139.1:
-  1. Record what the extension host registers: `$registerDebugTypes(types)`,
-     `$registerDebugConfigurationProvider(type, triggerKind, hasProvide, hasResolve, hasResolve2, handle)`,
-     `$registerDebugAdapterDescriptorFactory(type, handle)` (and their `$unregister*`).
-  2. Resolve the configuration `{type: "debugpy", request: "launch", program, console: "internalConsole", stopOnEntry: false}`
-     through the provider's handle: `$resolveDebugConfiguration(handle, folder, config, token)`,
-     `$substituteVariables(folder, config)`, then
-     `$resolveDebugConfigurationWithSubstitutedVariables(handle, folder, config, token)`.
-  3. Start the adapter: `$startDASession(adapterHandle, IDebugSessionFullDto {id, type, name, parent, folderUri, configuration})`
-     (the extension host asks the descriptor factory itself), then `$acceptDebugSessionStarted(session)`.
-  4. Speak DAP through `$sendDAMessage(adapterHandle, message)` and receive `$acceptDAMessage(adapterHandle, message)`
-     (and `$acceptDAError`, `$acceptDAExit`): `initialize`, `launch`, wait for the `initialized`
-     event, `setBreakpoints` (source `sample.py`, line 2), `configurationDone`, wait for the
-     `stopped` event, `threads`, `stackTrace` (the top frame is `answer` at line 2), `disconnect`,
-     then `$stopDASession(adapterHandle)` and `$acceptDebugSessionTerminated(session)`.
-     A `runInTerminal` reverse request would need `$runInTerminal`; `internalConsole` avoids it.
-     Unverified: whether debugpy's resolver finds an interpreter through `ms-python.python` with
-     no workbench UI, or needs `"python": "<path of python3>"` in the configuration.
+- **Debug** (`ms-python.debugpy`, built on the editor client's debug service of #445, not yet run
+  in a dispatched deep run): the client opens `sample.py`, toggles a breakpoint on line 2, starts
+  `{type: "debugpy", request: "launch", program: <absolute path>, console: "internalConsole"}`
+  (retried while the extension host has not registered `debugpy`), waits for the stop, checks that
+  the top frame of the call stack is line 2, stops the session and waits for it to end. It reports
+  `not-run: no python3` when the machine has no `python3`.
 
   Shapes: [`extHost.protocol.ts`](https://github.com/microsoft/vscode/blob/1.139.1/src/vs/workbench/api/common/extHost.protocol.ts)
   (`MainThreadDebugServiceShape` L2271, `ExtHostDebugServiceShape` L3320, the breakpoint and

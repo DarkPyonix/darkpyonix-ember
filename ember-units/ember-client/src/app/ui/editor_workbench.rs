@@ -1803,6 +1803,8 @@ pub mod page {
         let has_bottom = sel.selected(Side::Bottom).is_some();
         let theme_pref = *s.theme.read();
         let dark = theme_pref.resolve(crate::app::ui::theme::system_scheme()) == crate::app::ui::theme::Scheme::Dark;
+        // The extension host follows the window's scheme, as Code-OSS's `MainThreadTheming` does (FR-L31.43).
+        s.host.set_color_theme(dark);
         if super::ICON_DARK.with(|d| d.replace(dark)) != dark {
             // The code editor is a Compose widget: it takes its colours from the toolkit's theme.
             let scheme = if dark { compose_rust::schema::ColorScheme::Dark } else { compose_rust::schema::ColorScheme::Light };

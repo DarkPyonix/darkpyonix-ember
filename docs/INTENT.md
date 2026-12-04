@@ -1256,6 +1256,8 @@ Rejected:
 
 **Node reachability and the exec shim** *[user, 2026-11-30, relayed by the leader]*: every node runs the letify transport and takes work only from its enrolled server; a registration URL is only an address hint beside the peer id, the transport-off mode and the node's bearer check on work go. The `ember-exec` shim, which has no transport identity, speaks work frames to the server's bridge on a user-only Unix socket or named pipe with a per-launch secret, and the server forwards them to the node. How `ember-term` reaches terminals is still open.
 
+*[user, 2026-12-04, #81, leader relay: "상한 + 큰 결과는 id만"]* The results the node keeps by work id are bounded (`FR-X9c`). A measurement found the node's memory growing about 7 KiB per session, because every unary answer stayed for 10 minutes with no bound. Small results stay for 10 minutes under 4,096 entries and 32 MiB, the oldest dropped first; results that read state (listings, Git) or are over 64 KiB keep only their id and run again on a repeat; writes stay de-duplicated. Rejected: keeping everything for 10 minutes (memory grows with sessions), and a shorter window alone (it still grows with the request rate).
+
 ### D59: CLI & Skill, the PWA window and app install, the 지식 and 에이전트 chat modes, and runtime-editable UI in chat *[user, 2026-11-30]*
 
 The owner added four Ember features on 2026-11-30, relayed by the leader. Each is quoted as given.

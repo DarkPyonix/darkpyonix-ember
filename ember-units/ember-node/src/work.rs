@@ -472,17 +472,106 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
 /// dropped first. Its start and its exit are always kept.
 const EXEC_BUFFER: usize = 4 << 20;
 
+/// The most finished unary results the node keeps by work id (SPEC FR-X9c, owner 2026-12-04):
+/// past it the oldest is dropped first.
+const KEPT_ANSWERS: usize = 4096;
+
+/// The most bytes (encoded) the kept results of finished unary work take together; past it the
+/// oldest is dropped first.
+const KEPT_BYTES: usize = 32 << 20;
+
+/// A result larger than this keeps only its id (FR-X9c): the work runs again on a repeat.
+const LARGE_ANSWER: usize = 64 << 10;
+
 /// The work this node holds by work id: running execs and the results of finished work.
 struct Works {
     times: WorkTimes,
-    entries: Mutex<HashMap<Vec<u8>, Entry>>,
+    entries: Mutex<Table>,
+}
+
+/// The entries by work id, with the finished unary ones in the order they finished, so the oldest
+/// goes first when a bound is passed.
+#[derive(Default)]
+struct Table {
+    map: HashMap<Vec<u8>, Entry>,
+    /// Finished unary work by id and finish time, oldest first. An item whose entry has gone or
+    /// was replaced (its time differs) is skipped.
+    order: VecDeque<(Vec<u8>, Instant)>,
+    /// The encoded bytes of the kept answers.
+    bytes: usize,
 }
 
 enum Entry {
     Exec(Arc<ExecJob>),
     /// Unary work being carried out; its result arrives on the channel.
     Running(watch::Receiver<Option<wire::Output>>),
-    Answer { output: wire::Output, at: Instant },
+    Answer { output: wire::Output, at: Instant, bytes: usize },
+    /// Finished unary work whose result was large or reads state (a listing, Git): only its id
+    /// is kept, and the same work sent again runs again.
+    Forgotten { at: Instant },
+}
+
+/// Whether a result keeps only its id: kinds that read state (listings, matches, Git, snapshots),
+/// which a repeat may read again, and any result over [`LARGE_ANSWER`]. Changes (writes, control,
+/// kill) and refusals stay kept, so they are not carried out twice.
+fn keeps_only_id(output: &wire::Output, bytes: usize) -> bool {
+    bytes > LARGE_ANSWER
+        || matches!(
+            output.kind,
+            Some(
+                output::Kind::Git(_)
+                    | output::Kind::DirListing(_)
+                    | output::Kind::GlobMatches(_)
+                    | output::Kind::GrepMatches(_)
+                    | output::Kind::PortList(_)
+                    | output::Kind::TermList(_)
+                    | output::Kind::TermSnapshot(_)
+                    | output::Kind::Description(_)
+            )
+        )
+}
+
+impl Table {
+    /// Keeps the result of finished unary work `id`, then drops the oldest kept results while
+    /// more than [`KEPT_ANSWERS`] or [`KEPT_BYTES`] are kept.
+    fn finish(&mut self, id: Vec<u8>, output: wire::Output) {
+        let at = Instant::now();
+        let bytes = wire::encoded_len(&output);
+        let entry = if keeps_only_id(&output, bytes) {
+            Entry::Forgotten { at }
+        } else {
+            self.bytes += bytes;
+            Entry::Answer { output, at, bytes }
+        };
+        self.order.push_back((id.clone(), at));
+        if let Some(old) = self.map.insert(id, entry) {
+            self.forget(&old);
+        }
+        while self.order.len() > KEPT_ANSWERS || self.bytes > KEPT_BYTES {
+            let Some((id, at)) = self.order.pop_front() else { break };
+            self.remove_finished(&id, at);
+        }
+    }
+
+    /// Removes the finished entry `id` if it is the one that finished at `at`.
+    fn remove_finished(&mut self, id: &[u8], at: Instant) {
+        let current = match self.map.get(id) {
+            Some(Entry::Answer { at: kept, .. } | Entry::Forgotten { at: kept }) => *kept == at,
+            _ => false,
+        };
+        if current {
+            if let Some(old) = self.map.remove(id) {
+                self.forget(&old);
+            }
+        }
+    }
+
+    /// Takes a removed entry's bytes off the count.
+    fn forget(&mut self, entry: &Entry) {
+        if let Entry::Answer { bytes, .. } = entry {
+            self.bytes -= bytes;
+        }
+    }
 }
 
 /// What to do with unary work that carries an id.
@@ -507,8 +596,7 @@ struct RunningUnary<'a> {
 
 impl RunningUnary<'_> {
     fn finish(mut self, output: wire::Output) {
-        let mut entries = self.works.entries.lock().unwrap();
-        entries.insert(self.id.clone(), Entry::Answer { output: output.clone(), at: Instant::now() });
+        self.works.entries.lock().unwrap().finish(self.id.clone(), output.clone());
         if let Some(result) = self.result.take() {
             result.send_replace(Some(output));
         }
@@ -519,8 +607,8 @@ impl Drop for RunningUnary<'_> {
     fn drop(&mut self) {
         if self.result.is_some() {
             let mut entries = self.works.entries.lock().unwrap();
-            if matches!(entries.get(&self.id), Some(Entry::Running(_))) {
-                entries.remove(&self.id);
+            if matches!(entries.map.get(&self.id), Some(Entry::Running(_))) {
+                entries.map.remove(&self.id);
             }
         }
     }
@@ -534,17 +622,28 @@ enum Found {
 
 impl Works {
     fn new(times: WorkTimes) -> Self {
-        Self { times, entries: Mutex::new(HashMap::new()) }
+        Self { times, entries: Mutex::new(Table::default()) }
     }
 
     /// Forgets finished work kept longer than [`WorkTimes::keep_finished`].
-    fn purge(&self, entries: &mut HashMap<Vec<u8>, Entry>) {
+    fn purge(&self, entries: &mut Table) {
         let keep = self.times.keep_finished;
-        entries.retain(|_, entry| match entry {
+        entries.map.retain(|_, entry| match entry {
             Entry::Exec(job) => job.finished_at().is_none_or(|at| at.elapsed() < keep),
             Entry::Running(_) => true,
-            Entry::Answer { at, .. } => at.elapsed() < keep,
+            Entry::Answer { at, .. } | Entry::Forgotten { at } => at.elapsed() < keep,
         });
+        entries.bytes = entries
+            .map
+            .values()
+            .map(|entry| match entry {
+                Entry::Answer { bytes, .. } => *bytes,
+                _ => 0,
+            })
+            .sum();
+        while entries.order.front().is_some_and(|(_, at)| at.elapsed() >= keep) {
+            entries.order.pop_front();
+        }
     }
 
     /// The exec `id` names, or a new one started from `start`. With no id the exec is never
@@ -558,22 +657,23 @@ impl Works {
         };
         let mut entries = self.entries.lock().unwrap();
         self.purge(&mut entries);
-        match entries.get(id) {
+        match entries.map.get(id) {
             Some(Entry::Exec(job)) => return Found::Exec(job.clone()),
             Some(Entry::Answer { output, .. }) => return Found::Answer(output.clone()),
             Some(Entry::Running(_)) => {
                 return Found::Answer(wire::refused(RefusalCode::Conflict, "this work id belongs to other running work"))
             }
-            None => {}
+            // A start error kept by id only starts again.
+            Some(Entry::Forgotten { .. }) | None => {}
         }
         // Started under the lock, so the same Work sent twice at once starts one process.
         match ExecJob::start(node, start) {
             Ok(job) => {
-                entries.insert(id.to_vec(), Entry::Exec(job.clone()));
+                entries.map.insert(id.to_vec(), Entry::Exec(job.clone()));
                 Found::Exec(job)
             }
             Err(answer) => {
-                entries.insert(id.to_vec(), Entry::Answer { output: answer.clone(), at: Instant::now() });
+                entries.finish(id.to_vec(), answer.clone());
                 Found::Answer(answer)
             }
         }
@@ -584,13 +684,14 @@ impl Works {
     fn begin(&self, id: Vec<u8>) -> Unary<'_> {
         let mut entries = self.entries.lock().unwrap();
         self.purge(&mut entries);
-        match entries.get(&id) {
+        match entries.map.get(&id) {
             Some(Entry::Exec(_)) => Unary::Exec,
             Some(Entry::Running(result)) => Unary::Wait(result.clone()),
             Some(Entry::Answer { output, .. }) => Unary::Done(output.clone()),
-            None => {
+            // Only the id was kept: the work runs again.
+            Some(Entry::Forgotten { .. }) | None => {
                 let (result, receiver) = watch::channel(None);
-                entries.insert(id.clone(), Entry::Running(receiver));
+                entries.map.insert(id.clone(), Entry::Running(receiver));
                 Unary::Run(RunningUnary { works: self, id, result: Some(result) })
             }
         }
@@ -1363,7 +1464,7 @@ mod kept_work_tests {
     }
 
     fn kept(works: &Works) -> usize {
-        works.entries.lock().unwrap().len()
+        works.entries.lock().unwrap().map.len()
     }
 
     fn kept_bytes(works: &Works) -> usize {
@@ -1371,6 +1472,7 @@ mod kept_work_tests {
             .entries
             .lock()
             .unwrap()
+            .map
             .values()
             .map(|entry| match entry {
                 Entry::Answer { output: wire::Output { kind: Some(output::Kind::Git(chunk)) }, .. } => chunk.data.len(),
@@ -1406,21 +1508,81 @@ mod kept_work_tests {
         assert!(bytes <= 32 << 20, "the node keeps {bytes} bytes of Git answers; FR-X5 needs a bound");
     }
 
-    /// A bound must not break FR-X9c (5): a result sent again with its id soon after is the kept
-    /// one, and the work does not run again. Passes today; guards the fix.
+    /// A write's answer, small and a change: kept so a repeat does not write again.
+    fn written(n: usize) -> wire::Output {
+        out(output::Kind::FileWritten(wire::FileWritten { size: n as u64, ..Default::default() }))
+    }
+
+    /// A bound must not break FR-X9c (5): a write's result sent again with its id soon after is
+    /// the kept one, and the write does not run again.
     #[tokio::test]
     async fn recent_answer_is_still_returned_by_id() {
         let works = Works::new(WorkTimes::default());
         for n in 0..100 {
-            once(&works, Some(work_id(n)), async { listing() }).await;
+            once(&works, Some(work_id(n)), async move { written(n) }).await;
         }
         let again = once(&works, Some(work_id(99)), async {
             if true {
                 panic!("ran twice");
             }
+            written(0)
+        })
+        .await;
+        assert_eq!(again, written(99));
+    }
+
+    /// Owner, 2026-12-04: a listing or Git answer keeps only its id; the same id sent again runs
+    /// the work again.
+    #[tokio::test]
+    async fn large_kinds_keep_only_the_id_and_run_again() {
+        let works = Works::new(WorkTimes::default());
+        once(&works, Some(work_id(1)), async { listing() }).await;
+        let runs = std::sync::atomic::AtomicUsize::new(0);
+        let again = once(&works, Some(work_id(1)), async {
+            runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             listing()
         })
         .await;
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(matches!(again.kind, Some(output::Kind::DirListing(_))));
+        assert!(matches!(works.entries.lock().unwrap().map.get(&work_id(1)), Some(Entry::Forgotten { .. })));
+    }
+
+    /// Small answers past the count bound: the oldest go first, the newest stay.
+    #[tokio::test]
+    async fn the_oldest_answers_go_first() {
+        let works = Works::new(WorkTimes::default());
+        for n in 0..KEPT_ANSWERS + 10 {
+            once(&works, Some(work_id(n)), async move { written(n) }).await;
+        }
+        let table = works.entries.lock().unwrap();
+        assert_eq!(table.map.len(), KEPT_ANSWERS);
+        assert!(!table.map.contains_key(&work_id(9)));
+        assert!(table.map.contains_key(&work_id(10)));
+        assert!(table.map.contains_key(&work_id(KEPT_ANSWERS + 9)));
+    }
+
+    /// Answers just under the large size fill the byte bound; the kept bytes stay under it and
+    /// match what the entries hold.
+    #[tokio::test]
+    async fn kept_bytes_stay_under_the_byte_bound() {
+        let works = Works::new(WorkTimes::default());
+        let message = "x".repeat(LARGE_ANSWER - 64);
+        for n in 0..1024 {
+            let message = message.clone();
+            once(&works, Some(work_id(n)), async move { wire::refused(RefusalCode::Internal, message) }).await;
+        }
+        let table = works.entries.lock().unwrap();
+        let held: usize = table
+            .map
+            .values()
+            .map(|entry| match entry {
+                Entry::Answer { output, .. } => wire::encoded_len(output),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(held, table.bytes);
+        assert!(table.bytes <= KEPT_BYTES, "kept {} bytes", table.bytes);
+        assert!(table.map.len() < 1024);
     }
 }

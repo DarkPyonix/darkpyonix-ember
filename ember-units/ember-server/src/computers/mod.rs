@@ -63,6 +63,7 @@ pub mod enrol;
 pub mod fs;
 pub mod fs_watch;
 pub mod metrics;
+pub mod node_path;
 pub mod mount;
 pub mod observations;
 pub mod ports;

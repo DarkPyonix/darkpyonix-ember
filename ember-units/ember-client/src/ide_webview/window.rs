@@ -271,6 +271,7 @@ pub fn run(config: Config) -> Result<(), String> {
                         tracing::info!(
                             source = %source_window_id,
                             new_window_id = %req.window_id,
+                            latency_ms = ?host.last_detach_latency_ms(),
                             "opening detached IDE window"
                         );
                     }

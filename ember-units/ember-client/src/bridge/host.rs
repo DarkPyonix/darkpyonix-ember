@@ -30,12 +30,22 @@ pub struct BridgeHost<O> {
     opener: O,
     id_prefix: String,
     next_id: u64,
+    last_detach_latency_ms: Option<f64>,
+}
+
+/// The wall clock in epoch milliseconds, the clock `detach.js` stamps `sentAtMs` with
+/// (`Date.now()`).
+pub fn epoch_ms_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
 }
 
 impl<O: WindowOpener> BridgeHost<O> {
     /// `id_prefix` namespaces the window ids this host hands out (e.g. a process id).
     pub fn new(opener: O, id_prefix: impl Into<String>) -> Self {
-        BridgeHost { opener, id_prefix: id_prefix.into(), next_id: 1 }
+        BridgeHost { opener, id_prefix: id_prefix.into(), next_id: 1, last_detach_latency_ms: None }
     }
 
     pub fn opener(&self) -> &O {
@@ -44,6 +54,12 @@ impl<O: WindowOpener> BridgeHost<O> {
 
     pub fn opener_mut(&mut self) -> &mut O {
         &mut self.opener
+    }
+
+    /// Encode-to-receipt latency of the last `tab_detach` (NFR-B2), `None` when it carried no
+    /// `sentAtMs`.
+    pub fn last_detach_latency_ms(&self) -> Option<f64> {
+        self.last_detach_latency_ms
     }
 
     fn next_window_id(&mut self) -> String {
@@ -66,6 +82,11 @@ impl<O: WindowOpener> BridgeHost<O> {
     ///
     /// An unknown kind is not dropped silently: `decode` logs it (FR-B2).
     pub fn handle_from_webview(&mut self, payload: &str) -> HostOutcome {
+        self.handle_from_webview_at(payload, epoch_ms_now())
+    }
+
+    /// [`Self::handle_from_webview`] with the receipt time given, in epoch ms.
+    pub fn handle_from_webview_at(&mut self, payload: &str, now_ms: f64) -> HostOutcome {
         let inbound = match decode(payload) {
             Ok(i) => i,
             Err(e) => return HostOutcome::Rejected(e.to_string()),
@@ -78,6 +99,7 @@ impl<O: WindowOpener> BridgeHost<O> {
         };
         match msg {
             BridgeMessage::TabDetach(d) => {
+                self.last_detach_latency_ms = d.latency_ms(now_ms);
                 let id = self.next_window_id();
                 self.open(OpenWindow::from_detach(&d, id))
             }

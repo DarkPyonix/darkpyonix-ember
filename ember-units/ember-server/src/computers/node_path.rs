@@ -57,8 +57,65 @@ pub struct NodePath {
 }
 
 impl NodePath {
-    pub fn parse(_s: &str) -> Result<NodePath, NodePathError> {
-        unimplemented!("#1237")
+    pub fn parse(s: &str) -> Result<NodePath, NodePathError> {
+        let upper_prefix = |p: &str| s.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p));
+        if upper_prefix("\\\\?\\UNC\\") {
+            return Self::unc(&s[8..]);
+        }
+        if s.starts_with("\\\\?\\") {
+            // `\\?\C:\a`: the drive form; anything else after the prefix is not one.
+            return match Self::drive(&s[4..]) {
+                Err(NodePathError::NotAbsolute) => Err(NodePathError::Unsupported),
+                other => other,
+            };
+        }
+        if s.starts_with("\\\\.\\") {
+            return Err(NodePathError::Unsupported);
+        }
+        if let Some(rest) = s.strip_prefix("\\\\") {
+            return Self::unc(rest);
+        }
+        if s.starts_with('/') {
+            let names = Self::names_of(s, false)?;
+            return Ok(NodePath { kind: Kind::Unix, root: "/".into(), names });
+        }
+        Self::drive(s)
+    }
+
+    fn drive(s: &str) -> Result<NodePath, NodePathError> {
+        let b = s.as_bytes();
+        if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || !matches!(b[2], b'\\' | b'/') {
+            return Err(NodePathError::NotAbsolute);
+        }
+        let names = Self::names_of(&s[3..], true)?;
+        Ok(NodePath { kind: Kind::WindowsDrive, root: format!("{}:", (b[0] as char).to_ascii_uppercase()), names })
+    }
+
+    /// `rest` is what follows the leading two backslashes: `server\share\names`.
+    fn unc(rest: &str) -> Result<NodePath, NodePathError> {
+        let mut parts = rest.splitn(3, ['\\', '/']);
+        let (server, share) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+        if server.is_empty() || share.is_empty() {
+            return Err(NodePathError::Unsupported);
+        }
+        let names = Self::names_of(parts.next().unwrap_or(""), true)?;
+        Ok(NodePath { kind: Kind::WindowsUnc, root: format!("\\\\{server}\\{share}"), names })
+    }
+
+    fn names_of(s: &str, windows: bool) -> Result<Vec<String>, NodePathError> {
+        let mut out = Vec::new();
+        for n in s.split(|c| c == '/' || (windows && c == '\\')) {
+            match n {
+                "" | "." => {}
+                ".." => return Err(NodePathError::Dotdot),
+                n => out.push(n.to_string()),
+            }
+        }
+        Ok(out)
+    }
+
+    fn windows(&self) -> bool {
+        self.kind != Kind::Unix
     }
 
     pub fn kind(&self) -> Kind {
@@ -67,7 +124,12 @@ impl NodePath {
 
     /// The normalized text, in the computer's own separator.
     pub fn to_native(&self) -> String {
-        unimplemented!("#1237")
+        match self.kind {
+            Kind::Unix => format!("/{}", self.names.join("/")),
+            Kind::WindowsDrive => format!("{}\\{}", self.root, self.names.join("\\")),
+            Kind::WindowsUnc if self.names.is_empty() => self.root.clone(),
+            Kind::WindowsUnc => format!("{}\\{}", self.root, self.names.join("\\")),
+        }
     }
 
     /// The names below the root.
@@ -77,13 +139,20 @@ impl NodePath {
 
     /// Whether `self` is `other` or below it, by the computer's own case rule. A path of
     /// another kind never is: `C:\a` and `/a` are not the same place.
-    pub fn starts_with(&self, _other: &NodePath) -> bool {
-        unimplemented!("#1237")
+    pub fn starts_with(&self, other: &NodePath) -> bool {
+        self.strip_prefix(other).is_some()
     }
 
     /// The names of `self` below `base`, or `None` when `self` is not under it.
-    pub fn strip_prefix(&self, _base: &NodePath) -> Option<Vec<String>> {
-        unimplemented!("#1237")
+    pub fn strip_prefix(&self, base: &NodePath) -> Option<Vec<String>> {
+        if self.kind != base.kind || base.names.len() > self.names.len() {
+            return None;
+        }
+        let same = |a: &str, b: &str| if self.windows() { a.to_uppercase() == b.to_uppercase() } else { a == b };
+        if !same(&self.root, &base.root) || !self.names.iter().zip(&base.names).all(|(a, b)| same(a, b)) {
+            return None;
+        }
+        Some(self.names[base.names.len()..].to_vec())
     }
 
     /// Whether the two are the same place.

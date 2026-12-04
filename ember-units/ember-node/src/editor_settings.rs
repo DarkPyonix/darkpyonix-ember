@@ -291,8 +291,7 @@ async fn ensure_runtime(cli: &Cli, script_dir: Option<&Path>, s: &NodeEditorSett
     let installed = status.has(runtime);
     let arg = |v: &str| v.to_string();
     let install: Option<Vec<String>> = match s.editor_server {
-        EditorServer::CodeOse => (!installed)
-            .then(|| vec![arg("editor"), arg("install"), arg("--runtime"), arg("ose"), arg("--release"), arg(OSE_RELEASE)]),
+        EditorServer::CodeOse => (!installed).then(ose_install_args),
         EditorServer::Vscode => {
             if installed {
                 None
@@ -473,11 +472,33 @@ pub fn save(dir: &Path, state: &EditorSettingsState) -> std::io::Result<()> {
     std::fs::rename(&tmp, dir.join(SETTINGS_FILE))
 }
 
+/// The state of the OSE install the node runs on first start when its manager has no OSE (SPEC
+/// FR-W4 acceptance step 6, `INTENT.md` D64). It is shown with the Ember target's refusal.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum OseInstall {
+    /// No install was started by the node (OSE was there, or the manager never answered).
+    #[default]
+    Idle,
+    /// `darkpyonix editor install --runtime ose --release <OSE_RELEASE>` runs now.
+    Installing,
+    /// The install succeeded.
+    Installed,
+    /// The install failed with this reason; it is not retried by itself.
+    Failed(String),
+}
+
+/// The CLI arguments that install the pinned OSE release.
+fn ose_install_args() -> Vec<String> {
+    ["editor", "install", "--runtime", "ose", "--release", OSE_RELEASE].iter().map(|v| v.to_string()).collect()
+}
+
 /// The node's editor settings: the last ones it got, the last report, and the CLI it runs.
 pub struct EditorSettingsHost {
     state_dir: Option<PathBuf>,
     cli: Cli,
     current: Mutex<EditorSettingsState>,
+    /// The first-start OSE install (SPEC FR-W4 step 6).
+    ose_install: Mutex<OseInstall>,
     /// One apply at a time.
     apply_lock: tokio::sync::Mutex<()>,
 }
@@ -486,7 +507,13 @@ impl EditorSettingsHost {
     /// The host of `state_dir` (its [`SETTINGS_FILE`] read now), running `cli`.
     pub fn new(state_dir: Option<PathBuf>, cli: Cli) -> Self {
         let current = state_dir.as_deref().and_then(load).unwrap_or_default();
-        EditorSettingsHost { state_dir, cli, current: Mutex::new(current), apply_lock: tokio::sync::Mutex::new(()) }
+        EditorSettingsHost {
+            state_dir,
+            cli,
+            current: Mutex::new(current),
+            ose_install: Mutex::new(OseInstall::Idle),
+            apply_lock: tokio::sync::Mutex::new(()),
+        }
     }
 
     pub fn state_dir(&self) -> Option<&Path> {
@@ -500,6 +527,43 @@ impl EditorSettingsHost {
     /// The last settings and report.
     pub fn state(&self) -> EditorSettingsState {
         self.current.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The state of the first-start OSE install.
+    pub fn ose_install(&self) -> OseInstall {
+        self.ose_install.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set_ose_install(&self, state: OseInstall) {
+        *self.ose_install.lock().unwrap_or_else(|e| e.into_inner()) = state;
+    }
+
+    /// The first-start install (SPEC FR-W4 step 6, `INTENT.md` D64): when the manager answers and
+    /// does not list `ose`, runs `darkpyonix editor install --runtime ose --release
+    /// <OSE_RELEASE>` and keeps its state. It runs at most once per node: under the apply lock,
+    /// and not again after it was started (a failure is retried only by the explicit command).
+    /// Answers the state after the call.
+    pub async fn install_ose_if_missing(&self, source: &ManagerSource) -> OseInstall {
+        let _one = self.apply_lock.lock().await;
+        if self.ose_install() != OseInstall::Idle {
+            return self.ose_install();
+        }
+        let Ok(client) = source.client() else { return OseInstall::Idle };
+        let Ok(status) = client.status().await else { return OseInstall::Idle };
+        if status.has(crate::editor_manager::OSE_RUNTIME) {
+            return OseInstall::Idle;
+        }
+        self.set_ose_install(OseInstall::Installing);
+        let state = match self.cli.run(&ose_install_args()).await {
+            Ok(_) => OseInstall::Installed,
+            Err(reason) => OseInstall::Failed(reason),
+        };
+        match &state {
+            OseInstall::Failed(reason) => tracing::warn!("OSE install at start failed: {reason}"),
+            _ => tracing::info!(release = OSE_RELEASE, "OSE installed at start"),
+        }
+        self.set_ose_install(state.clone());
+        state
     }
 
     /// Writes the state to [`SETTINGS_FILE`]; true when it was written.
@@ -570,10 +634,27 @@ impl EditorSettingsHost {
         Some(self.run(source, &s).await)
     }
 
-    /// Applies the settings kept now again, if there are any (the start-up re-apply).
+    /// Applies the settings kept now again, if there are any (the start-up re-apply). When they
+    /// are for OSE and the first-start install of OSE failed, the install is not run a second
+    /// time: the editor server field fails with that reason (the explicit command is the retry).
     pub async fn reapply(&self, source: &ManagerSource) -> Option<ApplyReport> {
         let _one = self.apply_lock.lock().await;
         let s = self.state().settings?;
+        if let (OseInstall::Failed(reason), crate::editor_manager::OSE_RUNTIME) = (self.ose_install(), s.editor_server.runtime()) {
+            let not_ready = FieldReport::failed(NOT_READY);
+            let report = ApplyReport {
+                applied_at: now_ms(),
+                fields: ApplyFields {
+                    editor_server: FieldReport::failed(reason),
+                    extensions: not_ready.clone(),
+                    theme: not_ready.clone(),
+                    settings: not_ready,
+                },
+            };
+            self.current.lock().unwrap_or_else(|e| e.into_inner()).applied = Some(report.clone());
+            self.persist();
+            return Some(report);
+        }
         Some(self.run(source, &s).await)
     }
 
@@ -589,18 +670,19 @@ impl EditorSettingsHost {
     }
 }
 
-/// Applies the kept settings again in the background, once the manager answers `GET /api/editor`
-/// (polled every [`REAPPLY_POLL`], at most [`REAPPLY_WAIT`]; after that it applies anyway, which
-/// reports why it failed). `None` when nothing is kept.
-pub fn spawn_reapply(node: &Node) -> Option<tokio::task::JoinHandle<()>> {
+/// The node's start in the background, once the manager answers `GET /api/editor` (polled every
+/// [`REAPPLY_POLL`], at most [`REAPPLY_WAIT`]; after that it goes on anyway, which reports why it
+/// failed): first the OSE install when the manager has none
+/// ([`EditorSettingsHost::install_ose_if_missing`], SPEC FR-W4 step 6), then the kept settings
+/// applied again, if there are any.
+pub fn spawn_reapply(node: &Node) -> tokio::task::JoinHandle<()> {
     spawn_reapply_with(node, REAPPLY_POLL, REAPPLY_WAIT)
 }
 
 /// [`spawn_reapply`] with other timings (tests).
-pub fn spawn_reapply_with(node: &Node, poll: Duration, wait: Duration) -> Option<tokio::task::JoinHandle<()>> {
-    node.editor_settings().state().settings.as_ref()?;
+pub fn spawn_reapply_with(node: &Node, poll: Duration, wait: Duration) -> tokio::task::JoinHandle<()> {
     let node = node.clone();
-    Some(tokio::spawn(async move {
+    tokio::spawn(async move {
         let source = node.editor().source().clone();
         let deadline = tokio::time::Instant::now() + wait;
         loop {
@@ -613,10 +695,11 @@ pub fn spawn_reapply_with(node: &Node, poll: Duration, wait: Duration) -> Option
             }
             tokio::time::sleep(poll).await;
         }
+        node.editor_settings().install_ose_if_missing(&source).await;
         if let Some(report) = node.editor_settings().reapply(&source).await {
             tracing::info!(all_applied = report.all_applied(), "editor settings applied again at start");
         }
-    }))
+    })
 }
 
 /// Applies the settings that wait for `runtime` in the background, right after the node launched

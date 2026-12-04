@@ -8,25 +8,40 @@ use super::{input, out, output, policy_refusal, wire, Inputs, Node, Outputs, Ref
 use crate::editor_manager::{
     connect_endpoint, ManagerError, RelayLookupError, CONNECT_TIMEOUT, OSE_RELEASE, OSE_RUNTIME,
 };
+use crate::editor_settings::OseInstall;
 
 /// The refusal text when the manager has no `runtime` (its 409). For OSE it is the manager's
-/// own text and the step that installs the pinned release (SPEC FR-W4 acceptance step 6, #83);
-/// another runtime is installed through the editor settings (FR-W7a), so its text stays as is.
-fn not_installed(runtime: &str, error: String) -> String {
+/// own text, the state of the node's first-start install, and the step that installs the pinned
+/// release, which is also the retry (SPEC FR-W4 acceptance step 6, `INTENT.md` D64, #83); another
+/// runtime is installed through the editor settings (FR-W7a), so its text stays as is.
+fn not_installed(runtime: &str, error: String, install: OseInstall) -> String {
     if runtime != OSE_RUNTIME {
         return error;
     }
-    format!(
-        "OSE is not installed on this computer ({error}); install it with \
-         `darkpyonix editor install --runtime {OSE_RUNTIME} --release {OSE_RELEASE}`"
-    )
+    let step = format!("`darkpyonix editor install --runtime {OSE_RUNTIME} --release {OSE_RELEASE}`");
+    match install {
+        OseInstall::Installing => format!(
+            "OSE is being installed on this computer ({step} runs since the node started); \
+             open the editor again when it finishes"
+        ),
+        OseInstall::Failed(reason) => format!(
+            "OSE is not installed on this computer ({error}); the install at start failed: {reason}; \
+             install it with {step}"
+        ),
+        OseInstall::Idle | OseInstall::Installed => {
+            format!("OSE is not installed on this computer ({error}); install it with {step}")
+        }
+    }
 }
 
 /// The refusal for a manager error on `runtime`.
-fn manager_error(runtime: &str, error: ManagerError) -> wire::Output {
+fn manager_error(node: &Node, runtime: &str, error: ManagerError) -> wire::Output {
     let (code, message) = match error {
         ManagerError::NotInstalled(message) => (RefusalCode::ManagerNotInstalled, message),
-        ManagerError::Refused { status: 409, error } => (RefusalCode::OseNotInstalled, not_installed(runtime, error)),
+        ManagerError::Refused { status: 409, error } => (
+            RefusalCode::OseNotInstalled,
+            not_installed(runtime, error, node.editor_settings().ose_install()),
+        ),
         ManagerError::Refused { status, error } => (
             RefusalCode::ManagerError,
             format!("the manager answered {status}: {error}"),
@@ -72,7 +87,7 @@ pub(super) async fn launch(node: &Node, request: wire::OseLaunch) -> wire::Outpu
                 ose_commit: launched.launch.commit,
             }))
         }
-        Err(error) => manager_error(runtime, error),
+        Err(error) => manager_error(node, runtime, error),
     }
 }
 
@@ -85,6 +100,7 @@ pub(super) async fn install(node: &Node, request: wire::OseExtensionInstall) -> 
         None => serde_json::json!({ "id": request.id }),
     };
     extension_answer(
+        node,
         node.editor()
             .install_extension(OSE_RUNTIME, body.to_string().into_bytes())
             .await,
@@ -95,16 +111,16 @@ pub(super) async fn remove(node: &Node, id: &str) -> wire::Output {
     if let Err(error) = extension_spec(id, None) {
         return wire::refused(RefusalCode::BadRequest, error);
     }
-    extension_answer(node.editor().uninstall_extension(OSE_RUNTIME, id).await)
+    extension_answer(node, node.editor().uninstall_extension(OSE_RUNTIME, id).await)
 }
 
-fn extension_answer(answer: Result<(u16, Vec<u8>), ManagerError>) -> wire::Output {
+fn extension_answer(node: &Node, answer: Result<(u16, Vec<u8>), ManagerError>) -> wire::Output {
     match answer {
         Ok((status, body)) => out(output::Kind::OseExtension(wire::OseExtensionResult {
             status: u32::from(status),
             body,
         })),
-        Err(error) => manager_error(OSE_RUNTIME, error),
+        Err(error) => manager_error(node, OSE_RUNTIME, error),
     }
 }
 

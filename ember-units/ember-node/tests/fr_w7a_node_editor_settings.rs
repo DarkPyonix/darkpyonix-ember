@@ -40,7 +40,7 @@ use ember_network::work::{client::WorkClient, OseTarget, RefusalCode};
 use ember_node::config::NodeConfig;
 use ember_node::editor_manager::{EditorRelays, ManagerSource, OSE_RELEASE};
 use ember_node::editor_settings::{
-    self, NOT_READY, NO_MANAGER, SCRIPT_FILE, SETTINGS_FILE, VSC_LICENCE, VSC_PENDING,
+    self, OseInstall, NOT_READY, NO_MANAGER, SCRIPT_FILE, SETTINGS_FILE, VSC_LICENCE, VSC_PENDING,
 };
 use ember_network::editor_config::{
     BundledVsix, EditorServer, EditorSettingsState, NodeEditorSettings, THEME_EXTENSION,
@@ -109,6 +109,9 @@ async fn fake_launch(State(m): State<FakeManager>, AxPath(runtime): AxPath<Strin
         return manager_error(StatusCode::UNAUTHORIZED, "unauthorized", "bad token");
     }
     m.launches.lock().unwrap().push(runtime.clone());
+    if runtime != "vsc" && !m.installed.lock().unwrap().contains(&runtime) {
+        return manager_error(StatusCode::CONFLICT, "conflict", &format!("the {runtime} editor server is not installed"));
+    }
     if runtime == "vsc" {
         // code serve-web runs now and has fetched its server.
         *m.serve_web_missing.lock().unwrap() = false;
@@ -226,13 +229,35 @@ struct Fx {
 
 /// A node with a state dir, the fake CLI, and `source` as its manager.
 async fn start_node(source: ManagerSource) -> Fx {
+    start_node_with_cli(source, None).await.0
+}
+
+/// [`start_node`] with `cli` (a shell script body, which gets `$LOG` and `$GATE` in its
+/// environment) as the DarkPyonix CLI instead of [`fake_cli`] when given; also answers the node.
+async fn start_node_with_cli(source: ManagerSource, cli: Option<&str>) -> (Fx, Node) {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let state = base.join("state");
     let root = base.join("root");
     std::fs::create_dir_all(&root).unwrap();
-    let (bin, log) = fake_cli(&base);
+    let (bin, log) = match cli {
+        None => fake_cli(&base),
+        Some(body) => {
+            let log = base.join("cli.log");
+            let bin = base.join("darkpyonix");
+            let script = format!(
+                "#!/bin/sh\nLOG='{log}'\nGATE='{gate}'\n{body}\n",
+                log = log.display(),
+                gate = base.join("gate").display()
+            );
+            std::fs::write(&bin, script).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            (bin, log)
+        }
+    };
     let node = node_with(&state, &root, source, &bin);
+    let answer = node.clone();
     let net = MemNetwork::new();
     let (node_t, server_t) = (net.transport(), net.transport());
     let gate = PeerGate::allow_list([server_t.peer_id()]);
@@ -242,7 +267,7 @@ async fn start_node(source: ManagerSource) -> Fx {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let http = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(api::serve(listener, node));
-    Fx { client, http, state, root, log, _transport: node_t, _net: net, _dir: dir }
+    (Fx { client, http, state, root, log, _transport: node_t, _net: net, _dir: dir }, answer)
 }
 
 fn node_with(state: &Path, root: &Path, source: ManagerSource, bin: &Path) -> Node {
@@ -481,14 +506,17 @@ async fn fr_w7a_node_applies_the_kept_settings_again_at_start() {
     };
     editor_settings::save(&state, &kept).unwrap();
 
-    // Nothing kept: nothing to re-apply.
+    // Nothing kept: nothing to re-apply, and the manager has OSE, so nothing is installed.
     let empty = base.join("empty-state");
     let bare = node_with(&empty, &root, ManagerSource::fixed(url.clone(), MANAGER_TOKEN), &bin);
-    assert!(editor_settings::spawn_reapply(&bare).is_none());
+    let task = editor_settings::spawn_reapply_with(&bare, Duration::from_millis(20), WAIT);
+    tokio::time::timeout(WAIT, task).await.expect("the start did not finish").unwrap();
+    assert!(m.presets.lock().unwrap().is_empty());
+    assert_eq!(bare.editor_settings().ose_install(), OseInstall::Idle);
 
     let node = node_with(&state, &root, ManagerSource::fixed(url, MANAGER_TOKEN), &bin);
     assert_eq!(node.editor_settings().state().settings.unwrap().editor_server, EditorServer::CodeOse);
-    let task = editor_settings::spawn_reapply_with(&node, Duration::from_millis(20), WAIT).expect("settings are kept");
+    let task = editor_settings::spawn_reapply_with(&node, Duration::from_millis(20), WAIT);
     tokio::time::timeout(WAIT, task).await.expect("the re-apply did not finish").unwrap();
     let presets = m.presets.lock().unwrap().clone();
     assert_eq!(presets.len(), 1);
@@ -516,7 +544,7 @@ async fn fr_w7a_node_reapply_waits_for_the_manager() {
     )
     .unwrap();
     let node = node_with(&state, &root, ManagerSource::fixed(format!("http://{addr}"), MANAGER_TOKEN), &bin);
-    let task = editor_settings::spawn_reapply_with(&node, Duration::from_millis(50), WAIT).unwrap();
+    let task = editor_settings::spawn_reapply_with(&node, Duration::from_millis(50), WAIT);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!task.is_finished(), "the re-apply did not wait for the manager");
 
@@ -728,7 +756,7 @@ async fn fr_w6_node_restart_uploads_the_kept_vsix_from_disk() {
     m.uploads.lock().unwrap().clear();
     m.presets.lock().unwrap().clear();
     let second = node_on(&base, &state, &url);
-    let task = editor_settings::spawn_reapply_with(&second, Duration::from_millis(20), WAIT).expect("settings are kept");
+    let task = editor_settings::spawn_reapply_with(&second, Duration::from_millis(20), WAIT);
     tokio::time::timeout(WAIT, task).await.expect("the re-apply did not finish").unwrap();
     let report = second.editor_settings().state().applied.expect("a report after the re-apply");
     assert!(report.all_applied(), "{report:?}");
@@ -831,4 +859,95 @@ async fn fr_w6_node_prunes_kept_vsix_files_no_setting_names() {
     let plain = settings(json!({ "editor_server": "code_ose", "theme": "T" }));
     assert!(node.editor_settings().apply(&source, plain).await.all_applied());
     assert_eq!(std::fs::read_dir(state.join("editor").join("vsix")).unwrap().count(), 0);
+}
+
+/// SPEC FR-W4 step 6 (`INTENT.md` D64): a node whose manager has no OSE installs the pinned
+/// release on first start with no editor settings ever sent, once even when the start runs twice;
+/// while it runs the Ember target's refusal says it is being installed, and afterwards the state
+/// is `Installed`.
+#[tokio::test]
+async fn fr_w4_first_start_installs_a_missing_ose_once_and_reports_installing() {
+    let (url, m) = start_manager(&[], "").await;
+    // The CLI logs its arguments, then waits while the gate file exists.
+    let cli = "echo \"$*\" >> \"$LOG\"\nwhile [ -e \"$GATE\" ]; do sleep 0.05; done\nexit 0";
+    let (f, node) = start_node_with_cli(ManagerSource::fixed(url, MANAGER_TOKEN), Some(cli)).await;
+    let gate = f.log.with_file_name("gate");
+    std::fs::write(&gate, b"").unwrap();
+    assert!(node.editor_settings().state().settings.is_none(), "no settings were sent");
+
+    let first = editor_settings::spawn_reapply_with(&node, Duration::from_millis(20), WAIT);
+    let second = editor_settings::spawn_reapply_with(&node, Duration::from_millis(20), WAIT);
+    let deadline = Instant::now() + WAIT;
+    while cli_calls(&f.log).is_empty() {
+        assert!(Instant::now() < deadline, "the install never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(node.editor_settings().ose_install(), OseInstall::Installing);
+    let e = f.client.ide_ose(&f.root).await.unwrap_err();
+    assert_eq!(e.code(), Some(RefusalCode::OseNotInstalled));
+    assert!(e.to_string().contains("OSE is being installed on this computer"), "{e}");
+    assert_eq!(*m.launches.lock().unwrap(), ["ose"]);
+
+    std::fs::remove_file(&gate).unwrap();
+    tokio::time::timeout(WAIT, first).await.expect("the start did not finish").unwrap();
+    tokio::time::timeout(WAIT, second).await.expect("the second start did not finish").unwrap();
+    assert_eq!(node.editor_settings().ose_install(), OseInstall::Installed);
+    assert_eq!(
+        cli_calls(&f.log),
+        [format!("editor install --runtime ose --release {OSE_RELEASE}")],
+        "one install, never two"
+    );
+}
+
+/// SPEC FR-W4 step 6 (`INTENT.md` D64): a failed first-start install is kept with its reason,
+/// is not retried by itself (not by the kept OSE settings either), and the Ember target's
+/// refusal names the reason and the explicit install command.
+#[tokio::test]
+async fn fr_w4_first_start_install_failure_keeps_the_explicit_command() {
+    let (url, _m) = start_manager(&[], "").await;
+    let cli = "echo \"$*\" >> \"$LOG\"\necho 'install exploded: disk full'\nexit 3";
+    let (f, node) = start_node_with_cli(ManagerSource::fixed(url.clone(), MANAGER_TOKEN), Some(cli)).await;
+    // Settings for OSE are kept, as after an earlier send from the server.
+    let source = ManagerSource::fixed(url, MANAGER_TOKEN);
+    let _ = node.editor_settings().apply(&source, settings(json!({ "editor_server": "code_ose" }))).await;
+    std::fs::remove_file(&f.log).unwrap();
+
+    let task = editor_settings::spawn_reapply_with(&node, Duration::from_millis(20), WAIT);
+    tokio::time::timeout(WAIT, task).await.expect("the start did not finish").unwrap();
+    let OseInstall::Failed(reason) = node.editor_settings().ose_install() else {
+        panic!("the install did not fail: {:?}", node.editor_settings().ose_install());
+    };
+    assert!(reason.contains("disk full"), "{reason}");
+    let report = node.editor_settings().state().applied.unwrap();
+    assert!(report.fields.editor_server.reason.as_deref().is_some_and(|r| r.contains("disk full")), "{report:?}");
+    assert_eq!(report.fields.theme.reason.as_deref(), Some(NOT_READY));
+
+    let again = editor_settings::spawn_reapply_with(&node, Duration::from_millis(20), WAIT);
+    tokio::time::timeout(WAIT, again).await.expect("the second start did not finish").unwrap();
+    assert_eq!(
+        cli_calls(&f.log),
+        [format!("editor install --runtime ose --release {OSE_RELEASE}")],
+        "a failed install is not retried by itself"
+    );
+
+    let e = f.client.ide_ose(&f.root).await.unwrap_err();
+    assert_eq!(e.code(), Some(RefusalCode::OseNotInstalled));
+    let text = e.to_string();
+    assert!(text.contains("OSE is not installed on this computer"), "{text}");
+    assert!(text.contains("the install at start failed"), "{text}");
+    assert!(text.contains("disk full"), "{text}");
+    assert!(text.contains(&format!("darkpyonix editor install --runtime ose --release {OSE_RELEASE}")), "{text}");
+}
+
+/// SPEC FR-W4 step 6: a manager that lists OSE gets no install at start.
+#[tokio::test]
+async fn fr_w4_first_start_does_not_install_an_ose_the_manager_has() {
+    let (url, m) = start_manager(&["ose"], "ose").await;
+    let (f, node) = start_node_with_cli(ManagerSource::fixed(url, MANAGER_TOKEN), None).await;
+    let task = editor_settings::spawn_reapply_with(&node, Duration::from_millis(20), WAIT);
+    tokio::time::timeout(WAIT, task).await.expect("the start did not finish").unwrap();
+    assert!(cli_calls(&f.log).is_empty(), "{:?}", cli_calls(&f.log));
+    assert_eq!(node.editor_settings().ose_install(), OseInstall::Idle);
+    f.client.ide_ose(&f.root).await.unwrap();
+    assert_eq!(*m.launches.lock().unwrap(), ["ose"]);
 }

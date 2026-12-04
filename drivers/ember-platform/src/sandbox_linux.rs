@@ -1801,11 +1801,11 @@ mod tests {
     fn fr_x9l_linux_root_node_runs_the_command_unprivileged() {
         // Only the arguments are built, nothing is written. A root node refuses a folder whose
         // ancestors its sandbox cannot search (a runner's home is 0750), so the folder is one
-        // every user can search.
+        // every user can search; so is its state folder (it need not exist, only be searchable).
         let proj = PathBuf::from("/usr");
+        let root_host = Host { root: true, registry: Some(PathBuf::from("/usr/share/ember-unit-state/sandbox")), ..unit_host() };
         let sandbox = Sandbox { read_all: true, paths: vec![entry(&proj, Access::Write)], network: false, deny_read_globs: vec![] };
-        let as_root = Host { root: true, ..unit_host() };
-        let args = bwrap_args(&sandbox, &proj, &as_root, false).unwrap().unwrap().args;
+        let args = bwrap_args(&sandbox, &proj, &root_host, false).unwrap().unwrap().args;
         assert!(find_seq(&args, &["--unshare-user", "--uid", "65534", "--gid", "65534"]).is_some(), "{args:?}");
         assert!(find_seq(&args, &["--cap-drop", "ALL"]).is_some(), "{args:?}");
         let user = bwrap_args(&sandbox, &proj, &unit_host(), false).unwrap().unwrap().args;
@@ -1813,7 +1813,7 @@ mod tests {
         assert!(find_seq(&user, &["--cap-drop", "ALL"]).is_some());
 
         let offline = Sandbox { read_all: true, paths: vec![entry(Path::new("/"), Access::Write)], network: false, deny_read_globs: vec![] };
-        let full = bwrap_args(&offline, &proj, &as_root, false).unwrap().unwrap().args;
+        let full = bwrap_args(&offline, &proj, &root_host, false).unwrap().unwrap().args;
         assert!(find_seq(&full, &["--unshare-user", "--uid", "65534", "--gid", "65534"]).is_some(), "{full:?}");
         assert!(find_seq(&full, &["--cap-drop", "ALL"]).is_some());
     }

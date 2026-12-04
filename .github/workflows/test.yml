@@ -35,6 +35,9 @@
 #                        presence tests run against the named-pipe door (FR-S12, #815), and the
 #                        ProjFS provider runs a real projection with ProjFS turned on
 #   android              build the release-profile arm64 Android APK (FR-L36, #770)
+#   ios                  build the iOS app for the simulator against compose-rust's prebuilt iOS
+#                        renderer, run the fr_l36_1 tests, and launch it in demo mode on a
+#                        booted simulator (FR-L36.1, #1333)
 name: Test
 
 on:
@@ -546,3 +549,71 @@ jobs:
           test -s "$apk"
           unzip -Z1 "$apk" | grep -x 'lib/arm64-v8a/libmain.so'
           ls -lh "$apk"
+
+  ios:
+    name: Build iOS app (simulator)
+    # Compose's iOS objects reference UIViewLayoutRegion, which the iOS 18 SDK on macos-15
+    # (macos-latest) does not have.
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check the iOS build workflow
+        run: bash .github/scripts/tests/ios-dev-ci.test.sh
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ember-units/ember-client
+          key: ios-dev
+      - name: Run the fr_l36_1 tests
+        working-directory: ember-units/ember-client
+        run: cargo test --locked --lib fr_l36_1
+      # A debug build: a release build ignores the launch settings, and the launch below asks
+      # for demo mode through them. The renderer is compose-rust's prebuilt XCFramework.
+      - name: Build the app bundle
+        working-directory: ember-units/ember-client
+        run: ./scripts/build-ios.sh --target sim --locked
+      - name: Launch it in demo mode on a simulator
+        run: |
+          set -euo pipefail
+          app=ember-units/ember-client/target/ios/sim/debug/Ember.app
+          test -x "$app/Ember"
+          bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
+          udid="$(xcrun simctl list devices available -j |
+            jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')"
+          [ -n "$udid" ] && [ "$udid" != null ] || { xcrun simctl list devices available; echo "::error::no iPhone simulator on the runner"; exit 1; }
+          xcrun simctl boot "$udid" || true
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$app"
+          shots="$RUNNER_TEMP/ios-shots"
+          mkdir -p "$shots"
+          for scheme in light dark; do
+            xcrun simctl ui "$udid" appearance "$scheme"
+            # simctl passes SIMCTL_CHILD_<name> to the app as <name>.
+            out="$(SIMCTL_CHILD_EMBER_DEMO_DATA=1 SIMCTL_CHILD_EMBER_CR_SHELL="$scheme" \
+              xcrun simctl launch --terminate-running-process "$udid" "$bundle_id")"
+            echo "$out"
+            pid="${out##*: }"
+            sleep 30
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "::error::Ember exited within 30 s of launch ($scheme)"
+              xcrun simctl spawn "$udid" log show --last 2m --style compact --predicate 'process == "Ember"' | tail -200 || true
+              exit 1
+            fi
+            xcrun simctl io "$udid" screenshot "$shots/home-$scheme.png"
+          done
+          xcrun simctl terminate "$udid" "$bundle_id" || true
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-screenshots
+          path: ${{ runner.temp }}/ios-shots
+          if-no-files-found: warn
+          retention-days: 7

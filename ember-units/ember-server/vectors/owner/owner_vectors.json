@@ -1125,6 +1125,16 @@
       "class": "token"
     },
     {
+      "method": "POST",
+      "template": "/api/tools/integrations/{id}/slack/interactions",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/api/tools/integrations/{id}/slack/messages",
+      "class": "owner"
+    },
+    {
       "method": "PUT",
       "template": "/api/tools/{kind}/{id}/access",
       "class": "owner"

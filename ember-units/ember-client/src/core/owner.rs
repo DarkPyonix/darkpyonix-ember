@@ -85,6 +85,7 @@ pub const OWNER_ROUTES: &[(&str, &str)] = &[
     ("PUT", "/api/sessions/{id}/approve-all"),
     ("POST", "/api/tools/clis"),
     ("POST", "/api/tools/integrations"),
+    ("POST", "/api/tools/integrations/{id}/slack/messages"),
     ("PUT", "/api/tools/{kind}/{id}/access"),
 ];
 

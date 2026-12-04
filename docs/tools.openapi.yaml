@@ -88,6 +88,76 @@ paths:
               schema: {$ref: '#/components/schemas/Metrics'}
         '401': {description: Authentication required}
         '404': {description: Integration ID not found}
+  /api/tools/integrations/{id}/slack/messages:
+    post:
+      summary: Send a Slack notification through a registered Slack integration (FR-S14c)
+      description: >-
+        Posts with chat.postMessage using the connection's token. Only a post Slack accepts is
+        recorded and counted. An approval message offers one pending approval with the buttons
+        ember_allow_once and ember_deny.
+      security: [{bearer: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [channel, text]
+              properties:
+                channel: {type: string, description: One of the connection's configured channels}
+                text: {type: string, minLength: 1, maxLength: 3000}
+                approval:
+                  type: object
+                  additionalProperties: false
+                  required: [session, approval_id]
+                  properties:
+                    session: {type: string}
+                    approval_id: {type: string}
+      responses:
+        '201':
+          description: Delivered and recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [channel, ts]
+                properties:
+                  channel: {type: string}
+                  ts: {type: string}
+        '400': {description: Unknown channel, invalid text, or an approval that is not pending or was already sent}
+        '401': {description: Authentication required}
+        '403': {description: Owner privileges required}
+        '404': {description: No registered Slack integration with this ID}
+        '502': {description: 'Slack did not accept the message (code reauth_required or delivery_failed); nothing is recorded'}
+  /api/tools/integrations/{id}/slack/interactions:
+    post:
+      summary: Slack's interactivity callback (FR-S14c)
+      description: >-
+        Exempt from the server token. Checked with Slack's v0 signature and the connection's
+        signing secret, within 300 seconds. A button answers the approval of a message this
+        connection delivered, once.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: X-Slack-Request-Timestamp, in: header, required: true, schema: {type: string}}
+        - {name: X-Slack-Signature, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [payload]
+              properties:
+                payload: {type: string, description: Slack's block_actions JSON}
+      responses:
+        '200': {description: Answered, or a repeated callback acknowledged without answering again}
+        '400': {description: Unsupported interaction}
+        '401': {description: Missing, wrong or stale signature}
+        '404': {description: Unknown integration, no signing secret, or a message this connection did not deliver}
+        '409': {description: The approval is no longer waiting; nothing is recorded}
 components:
   securitySchemes:
     bearer: {type: http, scheme: bearer}
@@ -128,3 +198,5 @@ components:
         channels:
           type: array
           items: {type: string}
+        notifications_delivered: {type: integer, minimum: 0, description: 'Slack only: notifications Ember delivered through this connection'}
+        approvals_completed: {type: integer, minimum: 0, description: 'Slack only: approvals completed through this connection'}

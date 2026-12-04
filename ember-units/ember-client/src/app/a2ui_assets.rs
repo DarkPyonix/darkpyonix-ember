@@ -16,8 +16,17 @@
 //! Only PNG, JPEG and SVG are asset kinds the renderer draws. Any other format is recorded as
 //! [`AssetState::Unsupported`] with its name, so the view shows a labelled placeholder.
 //!
-//! Every URL remembers which surfaces asked for it. [`release_surface`] forgets a deleted
-//! surface, and a picture no surface uses any more is released from the renderer.
+//! Every URL remembers which surfaces asked for it. A surface is named by its surface key,
+//! `"<session id>\u{1f}<surface id>"`, because two conversations can use the same surface id.
+//! [`release_surface`] forgets a deleted surface, and a picture no surface uses any more is
+//! released from the renderer.
+//!
+//! Only ids this module got from `register_owned` are ever released. `register_owned` gives
+//! bytes that are already registered their existing id, so a picture byte-identical to one
+//! another part of the client registered would share that id; compose-rust at this pin has no
+//! way to ask whether an id was new. The other registrations in the client are generated
+//! glyph SVGs and compiled-in assets, which a fetched or `data:` picture does not match in
+//! practice.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -65,21 +74,21 @@ fn with_entries<R>(f: impl FnOnce(&mut HashMap<String, Entry>) -> R) -> R {
 }
 
 /// The registered asset for `url` once it can be drawn, else `None`. The first call for a
-/// URL starts its fetch. `surface_id` is the surface drawing it, so [`release_surface`] can
-/// let it go.
-pub fn asset_for(surface_id: &str, url: &str) -> Option<AssetId> {
-    match asset_state(surface_id, url) {
+/// URL starts its fetch. `surface_key` (`"<session id>\u{1f}<surface id>"`) is the surface
+/// drawing it, so [`release_surface`] can let it go.
+pub fn asset_for(surface_key: &str, url: &str) -> Option<AssetId> {
+    match asset_state(surface_key, url) {
         AssetState::Ready(id) => Some(id),
         _ => None,
     }
 }
 
-/// The state of `url` for `surface_id`, starting the fetch on the first call. Call it on the
+/// The state of `url` for `surface_key`, starting the fetch on the first call. Call it on the
 /// UI thread: a picture that has arrived is registered here.
-pub fn asset_state(surface_id: &str, url: &str) -> AssetState {
+pub fn asset_state(surface_key: &str, url: &str) -> AssetState {
     let start = with_entries(|entries| {
         if let Some(entry) = entries.get_mut(url) {
-            entry.surfaces.insert(surface_id.to_string());
+            entry.surfaces.insert(surface_key.to_string());
             return None;
         }
         let slot = match check_url(url) {
@@ -87,7 +96,7 @@ pub fn asset_state(surface_id: &str, url: &str) -> AssetState {
             Err(why) => Slot::Failed(why),
         };
         let start = matches!(slot, Slot::Loading);
-        let surfaces = HashSet::from([surface_id.to_string()]);
+        let surfaces = HashSet::from([surface_key.to_string()]);
         entries.insert(url.to_string(), Entry { slot, surfaces });
         start.then(|| url.to_string())
     });
@@ -114,13 +123,14 @@ pub fn asset_state(surface_id: &str, url: &str) -> AssetState {
     })
 }
 
-/// Forget every picture `surface_id` asked for (the surface was deleted). A picture no other
-/// surface uses is released from the renderer. Call it on the UI thread.
-pub fn release_surface(surface_id: &str) {
+/// Forget every picture the surface `surface_key` (`"<session id>\u{1f}<surface id>"`) asked
+/// for (the surface was deleted). A picture no other surface uses is released from the
+/// renderer. Call it on the UI thread.
+pub fn release_surface(surface_key: &str) {
     let released = with_entries(|entries| {
         let mut released = Vec::new();
         entries.retain(|_, entry| {
-            entry.surfaces.remove(surface_id);
+            entry.surfaces.remove(surface_key);
             if !entry.surfaces.is_empty() {
                 return true;
             }
@@ -433,5 +443,18 @@ mod tests {
         release_surface("s-second");
         // Released once, by the last URL: a second release finds nothing.
         assert!(!compose_rust::asset::release_owned(id, AssetKind::Png));
+    }
+
+    #[test]
+    fn fr_l43_a2_image_keys_surfaces_by_conversation_and_surface_id() {
+        let url = "data:,two-conversations-one-surface-id";
+        let (first, second) = ("conv-a\u{1f}form", "conv-b\u{1f}form");
+        assert!(matches!(asset_state(first, url), AssetState::Unsupported(_)));
+        assert!(matches!(asset_state(second, url), AssetState::Unsupported(_)));
+        // Deleting `form` in one conversation leaves the other conversation's `form` drawing.
+        release_surface(first);
+        assert!(with_entries(|e| e.get(url).is_some_and(|entry| entry.surfaces.contains(second))));
+        release_surface(second);
+        assert!(with_entries(|e| !e.contains_key(url)));
     }
 }

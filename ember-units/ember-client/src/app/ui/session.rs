@@ -2062,6 +2062,7 @@ mod tests {
             status,
             leader,
             updated_at: at,
+            resumed: false,
         }
     }
 

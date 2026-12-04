@@ -129,6 +129,8 @@ pub fn SessionRowWith(row: &SessionRow, menu_start_open: bool) {
             if row.pinned {
                 Badge("고정됨", Tone::Neutral);
             }
+            // FR-P8: 재개됨 before the status pill.
+            super::components::ResumedPill(row.resumed, false);
             StatusPill(row.status);
             Label(&when, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
             // Anchored popover menu for row actions (FR-L9, FR-L10.4): hangs below the More
@@ -414,6 +416,7 @@ mod tests {
             pinned: false,
             archived: false,
             chat_mode: crate::core::wire::ChatMode::Agent,
+            resumed: false,
         }
     }
 
@@ -449,6 +452,31 @@ mod tests {
         // only built for a real one.
         let blank = "   ".trim().to_string();
         assert!(blank.is_empty());
+    }
+
+    /// FR-P8: a session the server relaunched after a reboot shows 재개됨 on its row; the row of
+    /// any other session does not.
+    #[test]
+    fn fr_p8_a_resumed_session_row_shows_the_resumed_pill() {
+        let _guard = crate::app::services::test_guard();
+        let strings = |r: SessionRow| -> Vec<String> {
+            let mut host = Host::new(move || {
+                let r = r.clone();
+                Box::new(Recomposer::new(move || SessionRowWith(&r, true)))
+            });
+            decode_batch(host.rebuild().expect("rebuild"))
+                .expect("decode")
+                .iter()
+                .filter_map(|m| match m {
+                    Mutation::SetProp { value: PropertyValue::String(s), .. } => Some(s.to_string()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let resumed = strings(SessionRow { resumed: true, ..row() });
+        assert!(resumed.iter().any(|t| t == super::super::components::RESUMED_LABEL), "{resumed:?}");
+        let plain = strings(row());
+        assert!(!plain.iter().any(|t| t == super::super::components::RESUMED_LABEL), "{plain:?}");
     }
 
     #[test]

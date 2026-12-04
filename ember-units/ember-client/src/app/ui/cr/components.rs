@@ -1434,6 +1434,33 @@ pub fn ChatBadge(mode: crate::core::wire::ChatMode) {
     Pill(mode.label(), tone, true);
 }
 
+/// The 재개됨 pill's text (mockup `rsm`).
+pub const RESUMED_LABEL: &str = "재개됨";
+/// What 재개됨 means, the mockup's hover title; read out as the pill's accessible name.
+pub const RESUMED_HINT: &str =
+    "재개됨: 재부팅 뒤 서버가 이 세션의 에이전트를 같은 세션으로 다시 시작했습니다. 다음 턴부터 사라집니다.";
+/// Heroicons 2.2.0 outline `arrow-path` (MIT), the mockup's `refresh`.
+pub const ICON_REFRESH_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"none\" viewBox=\"0 0 24 24\" stroke-width=\"1.5\" stroke=\"currentColor\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99\"/></svg>";
+
+/// The 재개됨 pill (FR-P8, mockup `rsm`): the server relaunched this session's agent after a
+/// reboot and no message has been sent since. A sky pill with the refresh glyph at 12 px; `small`
+/// is the session row's size, else the header's. Draws nothing when `resumed` is false.
+pub fn ResumedPill(resumed: bool, small: bool) {
+    if !resumed {
+        return;
+    }
+    let theme = ember_theme();
+    let (fg, bg) = pill_colors(PillTone::Sky, theme.palette);
+    let (height, fs, weight) = pill_metrics(small);
+    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().height(height).background(paint(bg)).shape_role(ShapeRole::Full).label(RESUMED_HINT), {
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
+            super::shell::NavIcon(ICON_REFRESH_SVG, fg.to_argb(), 12.0);
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
+            Label(RESUMED_LABEL, fs, weight, Some(paint(fg)), Some(1));
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
+        }) };
+}
+
 /// A single-line bar: `pct` (0 to 100) of the track in `fill`. Drawn here rather than with the
 /// toolkit indicator, whose colours are the design system's (compose-rust#377 made only the
 /// ring's stroke scale; the indicator still takes no colour). Hoisted from the

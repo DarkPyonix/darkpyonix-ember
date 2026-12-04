@@ -239,6 +239,8 @@ pub struct SessionRow {
     pub archived: bool,
     /// 지식 or 에이전트 (FR-S19); the list shows it (FR-L42).
     pub chat_mode: crate::core::wire::ChatMode,
+    /// The server relaunched its agent after a reboot and no message was sent since (FR-P8).
+    pub resumed: bool,
 }
 
 /// Labels for account ids (`label (agent)`), from `GET /accounts`.
@@ -293,6 +295,7 @@ pub fn session_row(state: &State, id: &str, cx: &RowContext<'_>) -> Option<Sessi
         pinned: r.pinned,
         archived: r.archived,
         chat_mode: r.chat_mode,
+        resumed: r.resumed,
     })
 }
 

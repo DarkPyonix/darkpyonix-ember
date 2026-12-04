@@ -154,6 +154,8 @@ pub struct Member {
     pub status: LauncherStatus,
     pub leader: bool,
     pub updated_at: i64,
+    /// The server relaunched its agent after a reboot and no message was sent since (FR-P8).
+    pub resumed: bool,
 }
 
 impl Member {
@@ -359,6 +361,7 @@ fn member_of(
         status: v.status,
         leader,
         updated_at: v.record.updated_at,
+        resumed: v.record.resumed,
     })
 }
 
@@ -1605,6 +1608,7 @@ mod tests {
             status,
             leader: false,
             updated_at: at,
+            resumed: false,
         }
     }
 
@@ -1672,6 +1676,7 @@ mod tests {
             status: LauncherStatus::Idle,
             leader: false,
             updated_at: 0,
+            resumed: false,
         }
     }
 

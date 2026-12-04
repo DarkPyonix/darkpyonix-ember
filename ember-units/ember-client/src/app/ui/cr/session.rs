@@ -1063,6 +1063,7 @@ pub fn SideList(
                                                         let m_acc = m.accessible_name();
                                                         let m_task = m.task.clone();
                                                         let m_status = m.status;
+                                                        let m_resumed = m.resumed;
                                                         let s_proj = sec_proj.clone();
 
                                                         Clickable(
@@ -1100,6 +1101,8 @@ pub fn SideList(
                                                                                     Some(1),
                                                                                 );
                                                                             }) };
+                                                                        // FR-P8: 재개됨 before the status, as the mockup's `rsm(s,1)`.
+                                                                        super::components::ResumedPill(m_resumed, true);
                                                                         if m_status == LauncherStatus::Running {
                                                                             Spinner(12.0);
                                                                         } else {
@@ -1689,6 +1692,8 @@ pub fn Pane(
                             if narrow_pane {
                                 StatusDot(member_owned.status);
                             } else {
+                                // FR-P8: 재개됨 before the status pill (`.ph-pill`).
+                                super::components::ResumedPill(member_owned.resumed, false);
                                 Pill(label, tone.into(), true);
                             }
                             let tg_seg = toggle;
@@ -2636,7 +2641,11 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                                             Weight::Semibold,
                                             Some(paint(p.text)),
                                             SP[1],
-                                            || Pill(st_txt, st_tone.into(), true),
+                                            || {
+                                                // FR-P8: 재개됨 before the status pill.
+                                                super::components::ResumedPill(m.resumed, false);
+                                                Pill(st_txt, st_tone.into(), true);
+                                            },
                                         );
                                     } else {
                                         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
@@ -2779,6 +2788,7 @@ fn KanbanColView(
                 let m_acc = m.accessible_name();
                 let m_task = m.task.clone();
                 let m_status = m.status;
+                let m_resumed = m.resumed;
                 let m_meta = format!("{} · 이 컴퓨터", m.agent);
                 let pr_card = proj.clone();
                 let op_card = on_open.clone();
@@ -2810,6 +2820,7 @@ fn KanbanColView(
                                                         Some(1),
                                                     );
                                                 }) };
+                                            super::components::ResumedPill(m_resumed, true);
                                             StatusDot(m_status);
                                         }) };
                                     Label(
@@ -5683,6 +5694,7 @@ mod tests {
             status: LauncherStatus::Running,
             leader: true,
             updated_at: 0,
+            resumed: false,
         };
         WebMenu(
             true,
@@ -6426,6 +6438,7 @@ mod tests {
             status: LauncherStatus::Running,
             leader: true,
             updated_at: 0,
+            resumed: false,
         };
         let all = vec!["demo-s1".to_string(), "demo-s2".to_string()];
         Pane("demo-p1", &m, &all, &all, 1, None, |_| {});

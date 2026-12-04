@@ -2294,6 +2294,7 @@ mod tests {
             status,
             leader: false,
             updated_at: 0,
+            resumed: false,
         }
     }
 

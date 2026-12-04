@@ -1,0 +1,1493 @@
+//! An A2UI surface drawn inside a conversation turn with the widgets the rest of Ember uses.
+//!
+//! The conversation's surfaces are rebuilt from its messages ([`A2uiTurns::build`]); a fenced
+//! `a2ui` block draws the surfaces it was the last block to touch, and an earlier block for the
+//! same surface draws a one-line note instead. What the person changes in an input lives in a
+//! per-surface state on top of what the messages say, until a later message changes that path.
+//! A component the toolkit cannot draw yet is a labelled placeholder naming its type, never
+//! dropped.
+
+#![allow(non_snake_case)]
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use chrono::{NaiveDate, NaiveTime, Timelike};
+use compose_rust::runtime::{MutableState, mutable_state_of, remember_with_key};
+use compose_rust::ui as cu;
+use compose_rust::ui::Modifier;
+use compose_rust::{
+    Alignment, Arrangement, ButtonVariant, ContentScale, IconRole, TextOverflow, TypeRole,
+};
+use serde_json::{Value, json};
+
+use super::compat::{MdBlock, MessageText, parse_markdown_blocks};
+use super::components::{AppButton, ButtonKind, EmberField, FieldOptions, Txt};
+use super::theme::*;
+use crate::app::a2ui::{
+    Children, Component, ComponentKind, Message, Press, Surface, SurfaceStore, is_a2ui_lang,
+    parse_block, pointer,
+};
+use crate::app::services::services;
+use crate::core::transcript::TranscriptItem;
+
+/// What the toolkit cannot draw yet, and the compose-rust issue that tracks each. A placeholder
+/// names the type and the issue; remove a row when its issue ships and draw the real widget.
+pub const TOOLKIT_GAPS: &[(&str, u32)] = &[
+    ("TextField.obscured", 1165),
+    ("TextField.number", 1165),
+    ("Icon", 1166),
+    ("Image.format", 1167),
+    ("Video", 1168),
+    ("AudioPlayer", 1168),
+];
+
+/// The placeholder text for a component the toolkit cannot draw yet.
+pub fn gap_label(type_name: &str, gap: &str) -> String {
+    match TOOLKIT_GAPS.iter().find(|(name, _)| *name == gap) {
+        Some((_, issue)) => format!("{type_name}: 아직 지원되지 않음 (compose-rust#{issue})"),
+        None => format!("{type_name}: 아직 지원되지 않음"),
+    }
+}
+
+/// The placeholder text for a type outside the basic catalog.
+pub fn unknown_label(type_name: &str) -> String {
+    format!("{type_name}: 알 수 없는 컴포넌트")
+}
+
+/// The line a block shows while it is still arriving.
+pub const RECEIVING: &str = "UI 받는 중";
+
+/// The note an earlier block draws for a surface a later block updated.
+pub fn updated_note(surface_id: &str) -> String {
+    format!("UI \"{surface_id}\" 업데이트됨: 최신 상태는 아래에 있습니다")
+}
+
+/// The note a block draws for a surface that was closed (`deleteSurface`).
+pub fn closed_note(surface_id: &str) -> String {
+    format!("UI \"{surface_id}\" 닫힘")
+}
+
+/// The line a block that failed shows.
+pub fn error_line(error: &str) -> String {
+    format!("UI 오류: {error}")
+}
+
+// ---- the conversation's surfaces --------------------------------------------------------------
+
+/// One closed `a2ui` block of a message: the surfaces it touched and why it failed, if it did.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BlockInfo {
+    pub surfaces: Vec<String>,
+    pub error: Option<String>,
+    /// Surfaces this block deleted and did not create again: their pictures can be let go.
+    pub deleted: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+struct TurnsInner {
+    sid: String,
+    store: SurfaceStore,
+    /// Keyed by (message seq, index of the `a2ui` block within the message).
+    blocks: HashMap<(i64, usize), BlockInfo>,
+    /// The block that last touched each surface.
+    last: HashMap<String, (i64, usize)>,
+    /// The bodies of the blocks applied, so a sent edit can tell when it has come back.
+    bodies: HashSet<String>,
+}
+
+thread_local! {
+    /// The deletes whose pictures were released: (conversation, seq, block index, surface).
+    static RELEASED: RefCell<HashSet<(String, i64, usize, String)>> = RefCell::new(HashSet::new());
+}
+
+/// The surfaces of one conversation, rebuilt from its messages, and which block draws each.
+#[derive(Debug, Clone, Default)]
+pub struct A2uiTurns(Rc<TurnsInner>);
+
+impl A2uiTurns {
+    /// Replay every closed `a2ui` block of the conversation's user and assistant messages in
+    /// order. A block still open (a reply streaming in) is not applied.
+    pub fn build(sid: &str, items: &[TranscriptItem]) -> Self {
+        let mut inner = TurnsInner { sid: sid.to_string(), ..Default::default() };
+        for item in items {
+            let (seq, text) = match item {
+                TranscriptItem::User { seq, text } | TranscriptItem::Assistant { seq, text, .. } => {
+                    (*seq, text)
+                }
+                _ => continue,
+            };
+            let mut index = 0;
+            for block in parse_markdown_blocks(text) {
+                let MdBlock::Code { lang: Some(lang), code, closed } = block else { continue };
+                if !is_a2ui_lang(&lang) {
+                    continue;
+                }
+                let key = (seq, index);
+                index += 1;
+                if !closed {
+                    continue;
+                }
+                let mut info = BlockInfo::default();
+                match parse_block(&code) {
+                    Ok(messages) => {
+                        for m in &messages {
+                            let id = m.surface_id().to_string();
+                            if !info.surfaces.contains(&id) {
+                                info.surfaces.push(id);
+                            }
+                        }
+                        if let Err(e) = inner.store.apply_block(&code) {
+                            info.error = Some(e.to_string());
+                        }
+                        for m in &messages {
+                            if let Message::DeleteSurface { surface_id } = m
+                                && inner.store.get(surface_id).is_none()
+                                && !info.deleted.contains(surface_id)
+                            {
+                                info.deleted.push(surface_id.clone());
+                            }
+                        }
+                        inner.bodies.insert(code.clone());
+                    }
+                    Err(e) => info.error = Some(e.to_string()),
+                }
+                for id in &info.surfaces {
+                    inner.last.insert(id.clone(), key);
+                }
+                inner.blocks.insert(key, info);
+            }
+        }
+        Self(Rc::new(inner))
+    }
+
+    /// [`A2uiTurns::build`] for the screen: the pictures of surfaces deleted since the last
+    /// build are released, once per deleting block.
+    pub fn for_view(sid: &str, items: &[TranscriptItem]) -> Self {
+        let turns = Self::build(sid, items);
+        turns.release_deleted(&mut |key: &str| crate::app::a2ui_assets::release_surface(key));
+        turns
+    }
+
+    /// Call `release` with the surface key ([`model_key`]) of every surface a block deleted, the
+    /// first time that block is seen on this thread. A rebuild of the same transcript releases
+    /// nothing again.
+    pub fn release_deleted(&self, release: &mut dyn FnMut(&str)) {
+        for (&(seq, index), info) in &self.0.blocks {
+            for id in &info.deleted {
+                let mark = (self.0.sid.clone(), seq, index, id.clone());
+                if RELEASED.with(|r| r.borrow_mut().insert(mark)) {
+                    release(&model_key(&self.0.sid, id));
+                }
+            }
+        }
+    }
+
+    /// Whether a block with this body has been applied.
+    pub fn applied(&self, body: &str) -> bool {
+        self.0.bodies.contains(body)
+    }
+
+    pub fn sid(&self) -> &str {
+        &self.0.sid
+    }
+
+    pub fn store(&self) -> &SurfaceStore {
+        &self.0.store
+    }
+
+    pub fn block(&self, seq: i64, index: usize) -> Option<&BlockInfo> {
+        self.0.blocks.get(&(seq, index))
+    }
+
+    /// Whether the block at (`seq`, `index`) is the one that draws `surface_id`.
+    pub fn draws(&self, surface_id: &str, seq: i64, index: usize) -> bool {
+        self.0.last.get(surface_id) == Some(&(seq, index))
+    }
+}
+
+/// Send `text` to the conversation as the person's next message, through the outbox.
+pub fn send_to_conversation(sid: &str, text: String) {
+    let s = services();
+    s.outbox.lock().unwrap().push(sid, text);
+    s.bump_outbox();
+    s.drive_outbox(sid);
+}
+
+/// The transport key the surface's data model rides under, beside the action message.
+pub const RENDERER_DATA_MODEL_KEY: &str = "a2uiRendererDataModel";
+
+/// The message that carries a pressed Button's action to the agent: the A2UI `action` message on
+/// the first line and, for a surface created with `sendDataModel`, the transport metadata
+/// `{"a2uiRendererDataModel": ...}` on the second.
+pub fn action_message(action: &Value, data_model: Option<&Value>) -> String {
+    match data_model {
+        Some(model) => {
+            let mut meta = serde_json::Map::new();
+            meta.insert(RENDERER_DATA_MODEL_KEY.into(), model.clone());
+            let meta = Value::Object(meta);
+            format!("```a2ui-action\n{action}\n{meta}\n```")
+        }
+        None => format!("```a2ui-action\n{action}\n```"),
+    }
+}
+
+/// What pressing a Button does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ButtonAction {
+    /// An `event` action: this message goes to the conversation.
+    Send(String),
+    /// The `openUrl` client function: open this link in the person's browser.
+    OpenUrl(String),
+    /// The press cannot run; this line is drawn under the button so it is not silently lost.
+    Note(String),
+    /// Nothing to do: no action, or a local function call that ran.
+    None,
+}
+
+/// The line drawn under a button whose press failed.
+pub fn press_error(error: &str) -> String {
+    format!("동작 오류: {error}")
+}
+
+/// What pressing `component_id` does now, from [`Surface::press_now`]. An `event` action becomes
+/// the message to send, with the surface's data model when it asked for that; `openUrl` gives an
+/// `http` or `https` link to open; any other function call runs locally and shows nothing.
+pub fn button_action(surface: &Surface, component_id: &str, base: Option<&str>) -> ButtonAction {
+    if surface.component(component_id).and_then(|c| c.prop("action")).is_none() {
+        return ButtonAction::None;
+    }
+    match surface.press_now(component_id, base) {
+        Ok(Press::Send(action)) => {
+            ButtonAction::Send(action_message(&action, surface.renderer_data_model().as_ref()))
+        }
+        Ok(Press::OpenUrl(url)) => ButtonAction::OpenUrl(url),
+        Ok(Press::Ran(_)) => ButtonAction::None,
+        Err(e) => ButtonAction::Note(press_error(&e.to_string())),
+    }
+}
+
+/// Open a link from an `openUrl` action with the OS handler.
+fn open_url(url: &str) {
+    if let Err(err) = ember_platform::open::url(url) {
+        tracing::warn!(url = %url, error = %err, "failed to open an A2UI link");
+    }
+}
+
+/// One `a2ui` block in a turn: a quiet line while it arrives, its error, and the surfaces it is
+/// the last block to touch (earlier blocks for the same surface draw a one-line note).
+pub fn A2uiBlock(turns: &A2uiTurns, seq: i64, index: usize, closed: bool) {
+    let p = ember_theme().palette;
+    let muted = Some(paint(p.muted));
+    if !closed {
+        Txt(RECEIVING, TypeRole::Caption, muted, Some(1), None, None, None);
+        return;
+    }
+    let Some(info) = turns.block(seq, index) else { return };
+    { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+        if let Some(error) = &info.error {
+            Txt(&error_line(error), TypeRole::Caption, Some(paint(p.red.strong)), None, None, None, None);
+        }
+        for id in &info.surfaces {
+            if !turns.draws(id, seq, index) {
+                Txt(&updated_note(id), TypeRole::Caption, muted, Some(1), Some(TextOverflow::Ellipsis), None, None);
+                continue;
+            }
+            match turns.store().get(id) {
+                Some(surface) => A2uiSurfaceEditable(turns, surface),
+                None => Txt(&closed_note(id), TypeRole::Caption, muted, Some(1), None, None, None),
+            }
+        }
+    }) };
+}
+
+/// A surface with its 편집 sheet wired: actions and applied edits go to the conversation.
+fn A2uiSurfaceEditable(turns: &A2uiTurns, surface: &Surface) {
+    let sid = turns.sid().to_string();
+    let key = model_key(&sid, &surface.id);
+    let editing = remember_with_key(format!("{key}/edit"), || mutable_state_of(false));
+    let pending = remember_with_key(format!("{key}/pending"), || mutable_state_of(None::<PendingEdit>));
+    let overrides = remember_with_key(key.clone(), || mutable_state_of(Vec::<Override>::new()));
+    let shown = shown_surface(turns, surface, pending.get().as_ref());
+    let on_action: Rc<dyn Fn(String)> = {
+        let sid = sid.clone();
+        Rc::new(move |text: String| send_to_conversation(&sid, text))
+    };
+    let on_edit: Rc<dyn Fn(String)> = Rc::new(move |_id: String| editing.set(true));
+    SurfaceBody(&sid, &shown, overrides, on_action, on_edit);
+    if editing.get() {
+        let initial = effective_surface(&shown, &overrides.get_untracked()).to_edit_json();
+        super::a2ui_edit::A2uiEditSheet(
+            initial,
+            move |text: String| {
+                if let Ok(edited) = shown.parse_edit(&text) {
+                    let block = edited.recreate_block();
+                    pending.set(Some(PendingEdit { body: block_body(&block), surface: edited }));
+                    overrides.set(Vec::new());
+                    editing.set(false);
+                    send_to_conversation(&sid, block);
+                }
+            },
+            move || editing.set(false),
+        );
+    }
+}
+
+/// A structure edit the person applied and sent, drawn at once while its message is on the
+/// way. `body` is the sent block's body: once a block with that body is in the transcript the
+/// transcript's surface is the edited one, and this is no longer used.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingEdit {
+    pub body: String,
+    pub surface: Surface,
+}
+
+/// The body of the first fenced block of `block`.
+pub fn block_body(block: &str) -> String {
+    parse_markdown_blocks(block)
+        .into_iter()
+        .find_map(|b| match b {
+            MdBlock::Code { code, .. } => Some(code),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// The surface to draw: a sent edit until its message has come back, else the transcript's.
+/// The edit is never applied on top of its own returned message.
+pub fn shown_surface(turns: &A2uiTurns, surface: &Surface, pending: Option<&PendingEdit>) -> Surface {
+    match pending {
+        Some(p) if p.surface.id == surface.id && !turns.applied(&p.body) => p.surface.clone(),
+        _ => surface.clone(),
+    }
+}
+
+// ---- the person's edits ------------------------------------------------------------------------
+
+/// A value the person set at `path`, over the value the messages had there (`base`). When a
+/// later message changes that path the edit gives way.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Override {
+    pub path: String,
+    pub base: Value,
+    pub value: Value,
+}
+
+/// The key of a surface's person-side state: the conversation and the surface.
+pub fn model_key(sid: &str, surface_id: &str) -> String {
+    format!("{sid}\u{1f}{surface_id}")
+}
+
+/// The surface as the person sees it: the messages' surface with the person's edits on top,
+/// except where a message changed the path since.
+pub fn effective_surface(surface: &Surface, overrides: &[Override]) -> Surface {
+    let mut out = surface.clone();
+    for o in overrides {
+        let now = surface.data(&o.path).cloned().unwrap_or(Value::Null);
+        if now == o.base {
+            let _ = out.set_data(&o.path, o.value.clone());
+        }
+    }
+    out
+}
+
+/// `overrides` with the person's new value at `path`.
+pub fn with_override(surface: &Surface, overrides: &[Override], path: &str, value: Value) -> Vec<Override> {
+    let mut out: Vec<Override> = overrides.iter().filter(|o| o.path != path).cloned().collect();
+    let base = surface.data(path).cloned().unwrap_or(Value::Null);
+    out.push(Override { path: path.to_string(), base, value });
+    out
+}
+
+/// Whether a text field on screen needs the model's value pushed into it: only when the model
+/// says something other than what the field itself last reported, so the person's own typing
+/// (and the input method's composition) never echoes back.
+pub fn field_needs_text(last_reported: Option<&str>, model: &str) -> bool {
+    last_reported.is_some_and(|last| last != model)
+}
+
+// ---- drawing -----------------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct Ctx {
+    key: String,
+    base: Rc<Surface>,
+    eff: Rc<Surface>,
+    overrides: MutableState<Vec<Override>>,
+    on_action: Rc<dyn Fn(String)>,
+    depth: usize,
+}
+
+const MAX_DEPTH: usize = 32;
+
+impl Ctx {
+    fn write(&self, path: &str, value: Value) {
+        let next = with_override(&self.base, &self.overrides.get_untracked(), path, value);
+        self.overrides.set(next);
+    }
+
+    fn deeper(&self) -> Self {
+        Self { depth: self.depth + 1, ..self.clone() }
+    }
+
+    fn resolved(&self, c: &Component, prop: &str, base: Option<&str>) -> Value {
+        match c.prop(prop) {
+            Some(v) => self.eff.resolve(v, base).unwrap_or(Value::Null),
+            None => Value::Null,
+        }
+    }
+
+    fn text(&self, c: &Component, prop: &str, base: Option<&str>) -> String {
+        as_text(&self.resolved(c, prop, base))
+    }
+
+    /// A boolean property, coerced the way A2UI coerces booleans; `default` when it is absent
+    /// or cannot be resolved.
+    fn flag(&self, c: &Component, prop: &str, base: Option<&str>, default: bool) -> bool {
+        match c.prop(prop) {
+            Some(v) => self.eff.resolve_bool(v, base).unwrap_or(default),
+            None => default,
+        }
+    }
+
+    fn checks(&self, id: &str, base: Option<&str>) -> Vec<String> {
+        self.eff.run_checks(id, base).unwrap_or_else(|e| vec![e.to_string()])
+    }
+}
+
+fn as_text(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// The data path a property is bound to, as an absolute pointer.
+fn bound_path(c: &Component, prop: &str, base: Option<&str>) -> Option<String> {
+    let path = c.prop(prop)?.get("@path")?.as_str()?;
+    Some(pointer::join(base, path))
+}
+
+/// The children of a container, each with the item path it is drawn for.
+fn child_list(ctx: &Ctx, c: &Component, base: Option<&str>) -> Vec<(String, Option<String>)> {
+    match c.children() {
+        Children::None => Vec::new(),
+        Children::Ids(ids) => ids.into_iter().map(|id| (id, base.map(str::to_string))).collect(),
+        Children::Template { path, component_id } => {
+            let full = pointer::join(base, &path);
+            let n = ctx.eff.data(&full).and_then(Value::as_array).map_or(0, Vec::len);
+            (0..n).map(|i| (component_id.clone(), Some(format!("{full}/{i}")))).collect()
+        }
+    }
+}
+
+/// One surface, drawn from its root under a small header with 편집.
+pub fn A2uiSurfaceView(sid: &str, surface: &Surface, on_action: Rc<dyn Fn(String)>, on_edit: Rc<dyn Fn(String)>) {
+    let overrides = remember_with_key(model_key(sid, &surface.id), || mutable_state_of(Vec::<Override>::new()));
+    SurfaceBody(sid, surface, overrides, on_action, on_edit);
+}
+
+/// [`A2uiSurfaceView`] over a person-side state the caller holds.
+fn SurfaceBody(
+    sid: &str,
+    surface: &Surface,
+    overrides: MutableState<Vec<Override>>,
+    on_action: Rc<dyn Fn(String)>,
+    on_edit: Rc<dyn Fn(String)>,
+) {
+    let p = ember_theme().palette;
+    let key = model_key(sid, &surface.id);
+    let eff = Rc::new(effective_surface(surface, &overrides.get()));
+    let ctx = Ctx { key, base: Rc::new(surface.clone()), eff, overrides, on_action, depth: 0 };
+    let surface_id = surface.id.clone();
+    { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new()
+            .fill_max_width()
+            .border(1.0, paint(p.line))
+            .squircle(CORNER_MD)
+            .padding(SP[2]), {
+        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+            Txt(&surface_id, TypeRole::Caption, Some(paint(p.muted)), Some(1), Some(TextOverflow::Ellipsis), Some(1.0), None);
+            let id = surface_id.clone();
+            AppButton("편집", None, ButtonKind::Default, true, true, false, move || on_edit(id.clone()));
+        }) };
+        if ctx.eff.root().is_some() {
+            draw(&ctx, "root", None);
+        } else {
+            Txt(RECEIVING, TypeRole::Caption, Some(paint(p.muted)), Some(1), None, None, None);
+        }
+    }) };
+}
+
+fn placeholder(text: &str) {
+    let p = ember_theme().palette;
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
+            .fill_max_width()
+            .background(paint(p.surface_2))
+            .squircle(CORNER_SM)
+            .padding(SP[2])
+            .label(text), {
+        Txt(text, TypeRole::Caption, Some(paint(p.muted)), None, None, None, None);
+    }) };
+}
+
+fn check_lines(failed: &[String]) {
+    let p = ember_theme().palette;
+    for message in failed {
+        Txt(message, TypeRole::Caption, Some(paint(p.red.strong)), None, None, None, None);
+    }
+}
+
+/// A child of a Row or Column, with its `weight` when it has one.
+fn draw_weighted(ctx: &Ctx, id: &str, base: Option<&str>) {
+    let weight = ctx.eff.component(id).and_then(|c| c.prop("weight")).and_then(Value::as_f64);
+    match weight {
+        Some(w) if w > 0.0 => {
+            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(w as f32), {
+                draw(ctx, id, base);
+            }) };
+        }
+        _ => draw(ctx, id, base),
+    }
+}
+
+fn arrangement(justify: &str) -> Option<Arrangement> {
+    match justify {
+        "start" => Some(Arrangement::Start),
+        "center" => Some(Arrangement::Center),
+        "end" => Some(Arrangement::End),
+        "spaceBetween" => Some(Arrangement::SpaceBetween),
+        "spaceAround" => Some(Arrangement::SpaceAround),
+        "spaceEvenly" => Some(Arrangement::SpaceEvenly),
+        _ => None,
+    }
+}
+
+fn row_alignment(align: &str) -> Alignment {
+    match align {
+        "start" => Alignment::TopStart,
+        "end" => Alignment::BottomStart,
+        _ => Alignment::CenterStart,
+    }
+}
+
+fn column_alignment(align: &str) -> Alignment {
+    match align {
+        "center" => Alignment::TopCenter,
+        "end" => Alignment::TopEnd,
+        _ => Alignment::TopStart,
+    }
+}
+
+/// The IconRole an A2UI icon name maps to, for an icon inside a Button.
+pub fn icon_role(name: &str) -> Option<IconRole> {
+    Some(match name {
+        "accountCircle" | "person" => IconRole::Person,
+        "add" => IconRole::Add,
+        "arrowBack" => IconRole::Back,
+        "arrowForward" => IconRole::Forward,
+        "check" => IconRole::Check,
+        "close" => IconRole::Close,
+        "delete" => IconRole::Delete,
+        "favorite" => IconRole::Favorite,
+        "home" => IconRole::Home,
+        "lock" => IconRole::Lock,
+        "menu" => IconRole::Menu,
+        "moreVert" | "moreHoriz" => IconRole::More,
+        "notifications" => IconRole::Bell,
+        "photo" => IconRole::Image,
+        "play" => IconRole::Play,
+        "refresh" => IconRole::Refresh,
+        "search" => IconRole::Search,
+        "send" => IconRole::Send,
+        "settings" => IconRole::Settings,
+        "share" => IconRole::Share,
+        "shoppingCart" => IconRole::Bag,
+        "star" => IconRole::Star,
+        _ => return None,
+    })
+}
+
+/// Whether an image URL names a format the toolkit can draw (PNG, JPEG, SVG). A URL without
+/// an extension is tried.
+pub fn image_format_supported(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let last = path.rsplit('/').next().unwrap_or("");
+    match last.rsplit_once('.') {
+        Some((_, ext)) => matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "svg"),
+        None => true,
+    }
+}
+
+const EPOCH: NaiveDate = match NaiveDate::from_ymd_opt(1970, 1, 1) {
+    Some(d) => d,
+    None => panic!("epoch"),
+};
+
+/// An ISO 8601 date, time or date-time split into days since 1970-01-01 and minutes since
+/// midnight.
+pub fn parse_date_time(value: &str) -> (Option<i64>, Option<u32>) {
+    let (date, time) = match value.split_once('T') {
+        Some((d, t)) => (Some(d), Some(t)),
+        None if value.contains(':') => (None, Some(value)),
+        None => (Some(value), None),
+    };
+    let days = date
+        .and_then(|d| NaiveDate::parse_from_str(d.get(..10).unwrap_or(d), "%Y-%m-%d").ok())
+        .map(|d| (d - EPOCH).num_days());
+    let minutes = time
+        .and_then(|t| NaiveTime::parse_from_str(t.get(..5).unwrap_or(t), "%H:%M").ok())
+        .map(|t| t.hour() * 60 + t.minute());
+    (days, minutes)
+}
+
+/// The ISO form written back: the date, the time, or both, as the input shows them.
+pub fn format_date_time(days: Option<i64>, minutes: Option<u32>) -> String {
+    let date = days.map(|d| (EPOCH + chrono::Duration::days(d)).format("%Y-%m-%d").to_string());
+    let time = minutes.map(|m| format!("{:02}:{:02}", m / 60, m % 60));
+    match (date, time) {
+        (Some(d), Some(t)) => format!("{d}T{t}:00"),
+        (Some(d), None) => d,
+        (None, Some(t)) => t,
+        (None, None) => String::new(),
+    }
+}
+
+fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
+    let p = ember_theme().palette;
+    let Some(c) = ctx.eff.component(id).cloned() else {
+        placeholder(&format!("\"{id}\": 없는 컴포넌트"));
+        return;
+    };
+    if ctx.depth > MAX_DEPTH {
+        placeholder(&format!("{}: 너무 깊이 중첩됨", c.kind.name()));
+        return;
+    }
+    let inner = ctx.deeper();
+    let label_of = |prop: &str| ctx.text(&c, prop, base);
+    match &c.kind {
+        ComponentKind::Text => {
+            let text = label_of("text");
+            if c.prop("variant").and_then(Value::as_str) == Some("caption") {
+                Txt(&text, TypeRole::Caption, None, None, None, None, None);
+            } else {
+                MessageText(&text, None);
+            }
+        }
+        ComponentKind::Row | ComponentKind::Column => {
+            let kids = child_list(ctx, &c, base);
+            let justify = c.prop("justify").and_then(Value::as_str).unwrap_or("start");
+            let align = c.prop("align").and_then(Value::as_str).unwrap_or("start");
+            let arr = arrangement(justify);
+            let stretch = justify == "stretch";
+            let body = || {
+                for (kid, kid_base) in &kids {
+                    if stretch {
+                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), {
+                            draw(&inner, kid, kid_base.as_deref());
+                        }) };
+                    } else {
+                        draw_weighted(&inner, kid, kid_base.as_deref());
+                    }
+                }
+            };
+            if c.kind == ComponentKind::Row {
+                { use ::compose_rust::ui::Row; Row!(arrangement = arr, alignment = row_alignment(align), spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = body) };
+            } else {
+                { use ::compose_rust::ui::Column; Column!(arrangement = arr, alignment = column_alignment(align), spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = body) };
+            }
+        }
+        ComponentKind::List => {
+            let kids = Rc::new(child_list(ctx, &c, base));
+            let count = kids.len();
+            let horizontal = c.prop("direction").and_then(Value::as_str) == Some("horizontal");
+            let (k1, k2, ctx2) = (kids.clone(), kids, inner.clone());
+            let key = move |i: usize| format!("{i}/{}", k1[i].0);
+            let item = move |i: usize| {
+                let (kid, kid_base) = &k2[i];
+                draw(&ctx2, kid, kid_base.as_deref());
+            };
+            if horizontal {
+                { use ::compose_rust::ui::LazyRow; LazyRow!(modifier = Modifier::new().fill_max_width(), content = |scope| {
+                    scope.items_keyed(count, key, item);
+                }) };
+            } else {
+                { use ::compose_rust::ui::LazyColumn; LazyColumn!(modifier = Modifier::new().fill_max_width().max_height(LIST_MAX_HEIGHT), content = |scope| {
+                    scope.items_keyed(count, key, item);
+                }) };
+            }
+        }
+        ComponentKind::Card => {
+            let kids = child_list(ctx, &c, base);
+            { use ::compose_rust::ui::Card; Card!(modifier = Modifier::new().fill_max_width(), {
+                { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(SP[2]), {
+                    for (kid, kid_base) in &kids {
+                        draw(&inner, kid, kid_base.as_deref());
+                    }
+                }) };
+            }) };
+        }
+        ComponentKind::Tabs => {
+            let tabs: Vec<(String, String)> = c
+                .prop("tabs")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .map(|t| {
+                            let title = t.get("title").map(|v| as_text(&ctx.eff.resolve(v, base).unwrap_or(Value::Null))).unwrap_or_default();
+                            let child = t.get("child").and_then(Value::as_str).unwrap_or_default().to_string();
+                            (title, child)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let selected = remember_with_key(format!("{}/{}/{base:?}/tab", ctx.key, c.id), || mutable_state_of(0usize));
+            let current = selected.get().min(tabs.len().saturating_sub(1));
+            { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+                { use ::compose_rust::ui::Tabs; Tabs!(current, modifier = Modifier::new().fill_max_width(), {
+                    for (i, (title, _)) in tabs.iter().enumerate() {
+                        { use ::compose_rust::ui::Box; Box!(on_click = Some(move || selected.set(i)), modifier = Modifier::new().padding(SP[2]), {
+                            Txt(title, TypeRole::Body, None, Some(1), None, None, None);
+                        }) };
+                    }
+                }) };
+                if let Some((_, child)) = tabs.get(current) {
+                    draw(&inner, child, base);
+                }
+            }) };
+        }
+        ComponentKind::Modal => {
+            let trigger = c.prop("trigger").and_then(Value::as_str).unwrap_or_default().to_string();
+            let body = c.prop("content").and_then(Value::as_str).unwrap_or_default().to_string();
+            let open = remember_with_key(format!("{}/{}/{base:?}/modal", ctx.key, c.id), || mutable_state_of(false));
+            { use ::compose_rust::ui::Box; Box!(on_click = Some(move || open.set(true)), {
+                draw(&inner, &trigger, base);
+            }) };
+            let inner2 = inner.clone();
+            { use ::compose_rust::ui::Dialog; Dialog!(open.get(), move || open.set(false), content = || {
+                { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().padding(SP[4]), {
+                    draw(&inner2, &body, base);
+                }) };
+            }) };
+        }
+        ComponentKind::Divider => {
+            let vertical = c.prop("axis").and_then(Value::as_str) == Some("vertical");
+            { use ::compose_rust::ui::Divider; Divider!(vertical = vertical) };
+        }
+        ComponentKind::Button => {
+            let child = match c.children() {
+                Children::Ids(ids) => ids.into_iter().next(),
+                _ => None,
+            };
+            let child_c = child.as_deref().and_then(|k| ctx.eff.component(k)).cloned();
+            let (text, icon) = match &child_c {
+                Some(k) if k.kind == ComponentKind::Text => (ctx.text(k, "text", base), None),
+                Some(k) if k.kind == ComponentKind::Icon => {
+                    let name = ctx.text(k, "name", base);
+                    match icon_role(&name) {
+                        Some(role) => (String::new(), Some(role)),
+                        None => (gap_label("Icon", "Icon"), None),
+                    }
+                }
+                _ => (String::new(), None),
+            };
+            let failed = ctx.checks(&c.id, base);
+            let variant = match c.prop("variant").and_then(Value::as_str) {
+                Some("primary") => ButtonVariant::Filled,
+                Some("borderless") => ButtonVariant::Text,
+                _ => ButtonVariant::Outlined,
+            };
+            let note = match button_action(&ctx.eff, &c.id, base) {
+                ButtonAction::Note(note) => Some(note),
+                _ => None,
+            };
+            let (eff, on_action, id, item) = (ctx.eff.clone(), ctx.on_action.clone(), c.id.clone(), base.map(str::to_string));
+            let click = move || match button_action(&eff, &id, item.as_deref()) {
+                ButtonAction::Send(text) => on_action(text),
+                ButtonAction::OpenUrl(url) => open_url(&url),
+                ButtonAction::Note(_) | ButtonAction::None => {}
+            };
+            let draw_child = text.is_empty() && icon.is_none();
+            let inner2 = inner.clone();
+            { use ::compose_rust::ui::Button; Button!(text.clone(), click, icon = icon, variant = variant, enabled = failed.is_empty(), content = || {
+                if draw_child && let Some(k) = &child {
+                    draw(&inner2, k, base);
+                }
+            }) };
+            if let Some(note) = &note {
+                Txt(note, TypeRole::Caption, Some(paint(p.muted)), None, None, None, None);
+            }
+            check_lines(&failed);
+        }
+        ComponentKind::CheckBox => {
+            let label = label_of("label");
+            let checked = ctx.flag(&c, "value", base, false);
+            let path = bound_path(&c, "value", base);
+            let failed = ctx.checks(&c.id, base);
+            let w = ctx.clone();
+            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], {
+                { use ::compose_rust::ui::Checkbox; Checkbox!(checked, move |v: bool| {
+                    if let Some(path) = &path {
+                        w.write(path, Value::Bool(v));
+                    }
+                }, accessible_name = label.as_str()) };
+                Txt(&label, TypeRole::Body, None, None, None, None, None);
+            }) };
+            check_lines(&failed);
+        }
+        ComponentKind::TextField => {
+            let variant = c.prop("variant").and_then(Value::as_str).unwrap_or("shortText");
+            match variant {
+                "obscured" => return placeholder(&gap_label("TextField (obscured)", "TextField.obscured")),
+                "number" => return placeholder(&gap_label("TextField (number)", "TextField.number")),
+                _ => {}
+            }
+            let label = label_of("label");
+            let value = label_of("value");
+            let placeholder_text = label_of("placeholder");
+            let path = bound_path(&c, "value", base);
+            let failed = ctx.checks(&c.id, base);
+            let field_key = format!("{}/{}/{base:?}", ctx.key, c.id);
+            let handle = remember_with_key(field_key.clone(), cu::TextFieldHandle::new);
+            let last = remember_with_key(field_key, || Rc::new(RefCell::new(None::<String>)));
+            let push = field_needs_text(last.borrow().as_deref(), &value);
+            if push {
+                handle.set_text(&value);
+            }
+            if push || last.borrow().is_none() {
+                *last.borrow_mut() = Some(value.clone());
+            }
+            Txt(&label, TypeRole::Caption, Some(paint(p.muted)), None, None, None, None);
+            let w = ctx.clone();
+            let reported = last.clone();
+            EmberField(FieldOptions {
+                fill_max_width: true,
+                text: Some(value),
+                placeholder: placeholder_text,
+                multiline: variant == "longText",
+                text_handle: Some(handle),
+                on_value_change: Some(Box::new(move |v: String| {
+                    *reported.borrow_mut() = Some(v.clone());
+                    if let Some(path) = &path {
+                        w.write(path, Value::String(v));
+                    }
+                })),
+                ..Default::default()
+            });
+            check_lines(&failed);
+        }
+        ComponentKind::ChoicePicker => draw_choice_picker(ctx, &c, base),
+        ComponentKind::Slider => {
+            let min = c.prop("min").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let max = c.prop("max").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+            let steps = c.prop("steps").and_then(Value::as_u64).map_or(0, |n| n.saturating_sub(1) as u32);
+            let value = ctx.resolved(&c, "value", base).as_f64().unwrap_or(min as f64) as f32;
+            let label = label_of("label");
+            let path = bound_path(&c, "value", base);
+            let failed = ctx.checks(&c.id, base);
+            let w = ctx.clone();
+            if !label.is_empty() {
+                Txt(&label, TypeRole::Caption, Some(paint(p.muted)), None, None, None, None);
+            }
+            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
+                { use ::compose_rust::ui::Slider; Slider!(value, move |x: f32| {
+                    if let Some(path) = &path {
+                        w.write(path, json!(x as f64));
+                    }
+                }, range = (min, max), steps = steps, accessible_name = label.as_str(), modifier = Modifier::new().weight(1.0)) };
+                Txt(&format!("{value}"), TypeRole::Caption, None, Some(1), None, None, None);
+            }) };
+            check_lines(&failed);
+        }
+        ComponentKind::DateTimeInput => {
+            let value = label_of("value");
+            let (days, minutes) = parse_date_time(&value);
+            let enable_date = ctx.flag(&c, "enableDate", base, days.is_some() || minutes.is_none());
+            let enable_time = ctx.flag(&c, "enableTime", base, minutes.is_some());
+            let (min_days, min_minutes) = parse_date_time(&label_of("min"));
+            let (max_days, max_minutes) = parse_date_time(&label_of("max"));
+            let label = label_of("label");
+            let path = bound_path(&c, "value", base);
+            let failed = ctx.checks(&c.id, base);
+            if !label.is_empty() {
+                Txt(&label, TypeRole::Caption, Some(paint(p.muted)), None, None, None, None);
+            }
+            let today = (chrono::Local::now().date_naive() - EPOCH).num_days();
+            let shown_days = days.unwrap_or(today);
+            let shown_minutes = minutes.unwrap_or(0);
+            let keep_time = enable_time.then_some(shown_minutes);
+            let keep_date = enable_date.then_some(shown_days);
+            let (w1, w2, p1, p2) = (ctx.clone(), ctx.clone(), path.clone(), path);
+            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], {
+                if enable_date {
+                    { use ::compose_rust::ui::DatePicker; DatePicker!(shown_days, move |d: i64| {
+                        if let Some(path) = &p1 {
+                            w1.write(path, Value::String(format_date_time(Some(d), keep_time)));
+                        }
+                    }, min = min_days, max = max_days) };
+                }
+                if enable_time {
+                    { use ::compose_rust::ui::TimePicker; TimePicker!(shown_minutes, move |m: u32| {
+                        if let Some(path) = &p2 {
+                            w2.write(path, Value::String(format_date_time(keep_date, Some(m))));
+                        }
+                    }, min = min_minutes, max = max_minutes) };
+                }
+            }) };
+            check_lines(&failed);
+        }
+        ComponentKind::Image => {
+            let url = label_of("url");
+            let description = label_of("description");
+            if !image_format_supported(&url) {
+                return placeholder(&gap_label("Image", "Image.format"));
+            }
+            use crate::app::a2ui_assets::{asset_state, AssetState};
+            match asset_state(&ctx.key, &url) {
+                AssetState::Unsupported(_) => placeholder(&gap_label("Image", "Image.format")),
+                AssetState::Failed(why) => placeholder(&format!("Image: {why}")),
+                AssetState::Loading => {
+                    let name = if description.is_empty() { url } else { description };
+                    placeholder(&format!("Image: {name}"));
+                }
+                AssetState::Ready(asset) => {
+                    let scale = match c.prop("fit").and_then(Value::as_str) {
+                        Some("cover") => ContentScale::Crop,
+                        Some("fill") => ContentScale::FillBounds,
+                        _ => ContentScale::Fit,
+                    };
+                    let modifier = match c.prop("variant").and_then(Value::as_str) {
+                        Some("icon") => Modifier::new().width(24.0).height(24.0),
+                        Some("avatar") => Modifier::new().width(40.0).height(40.0).squircle(20.0),
+                        Some("smallFeature") => Modifier::new().width(100.0).height(100.0),
+                        Some("largeFeature") => Modifier::new().fill_max_width().max_height(400.0),
+                        Some("header") => Modifier::new().fill_max_width().height(200.0),
+                        _ => Modifier::new().fill_max_width().max_height(300.0),
+                    };
+                    let modifier = if description.is_empty() { modifier } else { modifier.label(&description) };
+                    { use ::compose_rust::ui::Image; Image!(asset, modifier = modifier, content_scale = scale) };
+                }
+            }
+        }
+        ComponentKind::Icon => placeholder(&gap_label(&format!("Icon \"{}\"", label_of("name")), "Icon")),
+        ComponentKind::Video => placeholder(&gap_label("Video", "Video")),
+        ComponentKind::AudioPlayer => placeholder(&gap_label("AudioPlayer", "AudioPlayer")),
+        ComponentKind::Unknown(name) => placeholder(&unknown_label(name)),
+    }
+}
+
+/// The most a List is allowed to grow inside a turn before it scrolls.
+const LIST_MAX_HEIGHT: f32 = 320.0;
+
+fn draw_choice_picker(ctx: &Ctx, c: &Component, base: Option<&str>) {
+    let p = ember_theme().palette;
+    let label = ctx.text(c, "label", base);
+    let exclusive = c.prop("variant").and_then(Value::as_str) == Some("mutuallyExclusive");
+    let chips = c.prop("displayStyle").and_then(Value::as_str) == Some("chips");
+    let filterable = ctx.flag(c, "filterable", base, false);
+    let selected: Vec<String> = match ctx.resolved(c, "value", base) {
+        Value::Array(list) => list.iter().map(as_text).collect(),
+        Value::Null => Vec::new(),
+        one => vec![as_text(&one)],
+    };
+    let options: Vec<(String, String)> = c
+        .prop("options")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .map(|o| {
+                    let label = o.get("label").map(|v| as_text(&ctx.eff.resolve(v, base).unwrap_or(Value::Null))).unwrap_or_default();
+                    let value = o.get("value").map(as_text).unwrap_or_default();
+                    (label, value)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let filter = remember_with_key(format!("{}/{}/{base:?}/filter", ctx.key, c.id), || mutable_state_of(String::new()));
+    let needle = filter.get().to_lowercase();
+    let shown: Vec<(String, String)> =
+        options.into_iter().filter(|(l, _)| needle.is_empty() || l.to_lowercase().contains(&needle)).collect();
+    let path = bound_path(c, "value", base);
+    let failed = ctx.checks(&c.id, base);
+    let toggle = {
+        let (w, selected) = (ctx.clone(), selected.clone());
+        move |value: String, on: bool| {
+            let Some(path) = &path else { return };
+            let next: Vec<String> = if exclusive {
+                if on { vec![value] } else { Vec::new() }
+            } else {
+                let mut next: Vec<String> = selected.iter().filter(|v| **v != value).cloned().collect();
+                if on {
+                    next.push(value);
+                }
+                next
+            };
+            w.write(path, json!(next));
+        }
+    };
+    if !label.is_empty() {
+        Txt(&label, TypeRole::Caption, Some(paint(p.muted)), None, None, None, None);
+    }
+    if filterable {
+        EmberField(FieldOptions {
+            fill_max_width: true,
+            placeholder: "검색".to_string(),
+            on_value_change: Some(Box::new(move |v: String| filter.set(v))),
+            ..Default::default()
+        });
+    }
+    if chips {
+        { use ::compose_rust::ui::FlowRow; FlowRow!(modifier = Modifier::new().fill_max_width(), horizontal_spacing = SP[1], vertical_spacing = SP[1], {
+            for (l, v) in &shown {
+                let on = selected.contains(v);
+                let (t, v) = (toggle.clone(), v.clone());
+                { use ::compose_rust::ui::Chip; Chip!(l.clone(), move || t(v.clone(), !on), selected = on) };
+            }
+        }) };
+    } else {
+        { use ::compose_rust::ui::Column; Column!(radio_group = exclusive, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+            for (l, v) in &shown {
+                let on = selected.contains(v);
+                let (t, v) = (toggle.clone(), v.clone());
+                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], {
+                    if exclusive {
+                        { use ::compose_rust::ui::RadioButton; RadioButton!(on, move |want: bool| t(v.clone(), want), accessible_name = l.as_str()) };
+                    } else {
+                        { use ::compose_rust::ui::Checkbox; Checkbox!(on, move |want: bool| t(v.clone(), want), accessible_name = l.as_str()) };
+                    }
+                    Txt(l, TypeRole::Body, None, None, None, None, None);
+                }) };
+            }
+        }) };
+    }
+    check_lines(&failed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use compose_rust::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
+    use compose_rust::{EventPayload, Host, PropertyKind, Recomposer};
+
+    fn surface(block: &str) -> Surface {
+        let mut store = SurfaceStore::new();
+        store.apply_block(block).expect("block");
+        store.surfaces()[0].clone()
+    }
+
+    fn create(components: &str, data: &str) -> String {
+        format!(
+            "{{\"version\":\"1.0\",\"createSurface\":{{\"surfaceId\":\"s\",\"components\":{components},\"dataModel\":{data}}}}}"
+        )
+    }
+
+    thread_local! {
+        static SURFACE: RefCell<Option<Surface>> = const { RefCell::new(None) };
+        static SENT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn view() {
+        let s = SURFACE.with(|s| s.borrow().clone()).expect("surface");
+        let on_action: Rc<dyn Fn(String)> = Rc::new(|t| SENT.with(|v| v.borrow_mut().push(t)));
+        A2uiSurfaceView("test-sid", &s, on_action, Rc::new(|_| {}));
+    }
+
+    #[derive(Default)]
+    struct Tree {
+        widgets: Vec<String>,
+        text: HashMap<u32, String>,
+        handlers: Vec<(u32, PropertyKind, u64)>,
+        dump: String,
+    }
+
+    impl Tree {
+        fn take(&mut self, batch: &[Mutation<'_>]) {
+            for m in batch {
+                self.dump.push_str(&format!("{m:?}\n"));
+                match m {
+                    Mutation::Create { widget, .. } => self.widgets.push(format!("{widget:?}")),
+                    Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) } => {
+                        self.text.insert(*node_id, s.to_string());
+                    }
+                    Mutation::SetProp { node_id, property, value: PropertyValue::Integer(h) }
+                        if matches!(property, PropertyKind::OnClick | PropertyKind::OnValueChange) =>
+                    {
+                        self.handlers.push((*node_id, *property, *h as u64));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        fn has_text(&self, t: &str) -> bool {
+            self.text.values().any(|v| v == t) || self.dump.contains(&format!("{t:?}"))
+        }
+
+        fn handler(&self, kind: PropertyKind, node: Option<u32>) -> (u32, u64) {
+            self.handlers
+                .iter()
+                .rev()
+                .find(|(n, k, _)| *k == kind && node.is_none_or(|want| want == *n))
+                .map(|(n, _, h)| (*n, *h))
+                .unwrap_or_else(|| panic!("no {kind:?} handler"))
+        }
+
+        fn node_with_text(&self, t: &str) -> u32 {
+            *self.text.iter().find(|(_, v)| *v == t).map(|(n, _)| n).expect("text node")
+        }
+    }
+
+    fn host_for(block: &str) -> (Host, Tree) {
+        SURFACE.with(|s| *s.borrow_mut() = Some(surface(block)));
+        SENT.with(|v| v.borrow_mut().clear());
+        let mut host = Host::new(|| Box::new(Recomposer::new(view)));
+        let mut tree = Tree::default();
+        tree.take(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
+        (host, tree)
+    }
+
+    #[test]
+    fn fr_l43_a2_each_mapped_component_draws_its_widget() {
+        let _guard = crate::app::services::test_guard();
+        let components = r#"[
+            {"id":"root","component":"Column","children":["t","r","card","div","b","cb","sl","tf","dt","cp","tabs","list","modal"]},
+            {"id":"t","component":"Text","text":"안녕"},
+            {"id":"r","component":"Row","children":["t2"]},
+            {"id":"t2","component":"Text","text":"row","variant":"caption"},
+            {"id":"card","component":"Card","child":"t3"},
+            {"id":"t3","component":"Text","text":"in card"},
+            {"id":"div","component":"Divider"},
+            {"id":"b","component":"Button","child":"bt","action":{"event":{"name":"go"}}},
+            {"id":"bt","component":"Text","text":"Go"},
+            {"id":"cb","component":"CheckBox","label":"ok","value":{"@path":"/ok"}},
+            {"id":"sl","component":"Slider","max":10,"value":{"@path":"/n"}},
+            {"id":"tf","component":"TextField","label":"name","value":{"@path":"/name"}},
+            {"id":"dt","component":"DateTimeInput","value":{"@path":"/when"},"enableDate":true,"enableTime":true},
+            {"id":"cp","component":"ChoicePicker","options":[{"label":"A","value":"a"}],"value":{"@path":"/pick"},"displayStyle":"chips"},
+            {"id":"tabs","component":"Tabs","tabs":[{"title":"one","child":"t4"}]},
+            {"id":"t4","component":"Text","text":"tab body"},
+            {"id":"list","component":"List","children":["t5"]},
+            {"id":"t5","component":"Text","text":"item"},
+            {"id":"modal","component":"Modal","trigger":"t6","content":"t7"},
+            {"id":"t6","component":"Text","text":"open"},
+            {"id":"t7","component":"Text","text":"modal body"}
+        ]"#;
+        let data = r#"{"ok":true,"n":3,"name":"Kim","when":"2026-12-04T09:30:00","pick":["a"]}"#;
+        let (_host, tree) = host_for(&create(components, data));
+        for widget in ["Column", "Row", "Card", "Divider", "Button", "Checkbox", "Slider", "TextField", "DatePicker", "TimePicker", "Chip", "Tabs", "LazyColumn", "Dialog"] {
+            assert!(tree.widgets.iter().any(|w| w == widget), "no {widget} in {:?}", tree.widgets);
+        }
+        assert!(tree.has_text("편집"), "the surface header has 편집");
+    }
+
+    #[test]
+    fn fr_l43_a2_unmapped_is_a_placeholder_naming_its_type() {
+        let _guard = crate::app::services::test_guard();
+        let components = r#"[
+            {"id":"root","component":"Column","children":["v","a","i","x","pw","num","img"]},
+            {"id":"v","component":"Video","url":"https://e/v.mp4"},
+            {"id":"a","component":"AudioPlayer","url":"https://e/a.mp3"},
+            {"id":"i","component":"Icon","name":"star"},
+            {"id":"x","component":"Chart"},
+            {"id":"pw","component":"TextField","label":"pw","value":"","variant":"obscured"},
+            {"id":"num","component":"TextField","label":"n","value":"","variant":"number"},
+            {"id":"img","component":"Image","url":"https://e/p.webp"}
+        ]"#;
+        let (_host, tree) = host_for(&create(components, "{}"));
+        for want in [
+            "Video: 아직 지원되지 않음 (compose-rust#1168)".to_string(),
+            "AudioPlayer: 아직 지원되지 않음 (compose-rust#1168)".to_string(),
+            "Icon \"star\": 아직 지원되지 않음 (compose-rust#1166)".to_string(),
+            unknown_label("Chart"),
+            "TextField (obscured): 아직 지원되지 않음 (compose-rust#1165)".to_string(),
+            "TextField (number): 아직 지원되지 않음 (compose-rust#1165)".to_string(),
+            "Image: 아직 지원되지 않음 (compose-rust#1167)".to_string(),
+        ] {
+            assert!(tree.has_text(&want), "no placeholder {want}");
+        }
+        assert!(!tree.widgets.iter().any(|w| w == "TextField"), "an unsupported field is not drawn as a plain one");
+    }
+
+    #[test]
+    fn fr_l43_a2_gap_issues_live_in_one_table() {
+        let src = include_str!("a2ui_view.rs");
+        let src = &src[..src.find("#[cfg(test)]").unwrap()];
+        assert_eq!(src.matches("compose-rust#{issue}").count(), 1);
+        for issue in ["1165", "1166", "1167", "1168"] {
+            assert_eq!(src.matches(issue).count(), TOOLKIT_GAPS.iter().filter(|(_, n)| n.to_string() == issue).count());
+        }
+    }
+
+    #[test]
+    fn fr_l43_a3_a_text_field_edit_redraws_every_bound_component() {
+        let _guard = crate::app::services::test_guard();
+        let components = r#"[
+            {"id":"root","component":"Column","children":["tf","echo"]},
+            {"id":"tf","component":"TextField","label":"name","value":{"@path":"/name"}},
+            {"id":"echo","component":"Text","text":{"@path":"/name"},"variant":"caption"}
+        ]"#;
+        let (mut host, mut tree) = host_for(&create(components, r#"{"name":"Kim"}"#));
+        assert!(tree.has_text("Kim"));
+        let (node, handler) = tree.handler(PropertyKind::OnValueChange, None);
+        let (bytes, _) = host.dispatch(HostEvent::new(node, handler, EventPayload::TextChanged("Lee"))).expect("type");
+        let mut after = Tree::default();
+        after.take(&decode_batch(bytes).expect("decode"));
+        assert!(after.has_text("Lee"), "the bound Text did not redraw: {}", after.dump);
+    }
+
+    #[test]
+    fn fr_l43_a3_a_check_box_edit_changes_the_model() {
+        let base = surface(&create(
+            r#"[{"id":"root","component":"CheckBox","label":"ok","value":{"@path":"/ok"}}]"#,
+            r#"{"ok":false}"#,
+        ));
+        let o = with_override(&base, &[], "/ok", Value::Bool(true));
+        assert_eq!(effective_surface(&base, &o).data("/ok"), Some(&Value::Bool(true)));
+        assert_eq!(base.components_bound_to("/ok"), vec!["root"]);
+    }
+
+    #[test]
+    fn fr_l43_a3_a_later_update_data_model_wins_over_the_persons_edit() {
+        let mut base = surface(&create(r#"[{"id":"root","component":"Text","text":{"@path":"/name"}}]"#, r#"{"name":"Kim"}"#));
+        let o = with_override(&base, &[], "/name", json!("Lee"));
+        assert_eq!(effective_surface(&base, &o).data("/name"), Some(&json!("Lee")));
+        base.set_data("/name", json!("Park")).unwrap();
+        assert_eq!(effective_surface(&base, &o).data("/name"), Some(&json!("Park")), "the agent's update shows");
+    }
+
+    #[test]
+    fn fr_l43_a3_the_field_is_told_only_about_values_it_did_not_report() {
+        assert!(!field_needs_text(None, "Kim"), "the first draw seeds the field through its text");
+        assert!(!field_needs_text(Some("Lee"), "Lee"), "the field's own edit does not echo back");
+        assert!(field_needs_text(Some("Lee"), "Park"), "a model change reaches the field");
+    }
+
+    #[test]
+    fn fr_l43_a4_a_button_sends_one_message_with_the_resolved_context() {
+        let _guard = crate::app::services::test_guard();
+        let components = r#"[
+            {"id":"root","component":"Button","child":"bt","action":{"event":{"name":"book","context":{"who":{"@path":"/name"}}}}},
+            {"id":"bt","component":"Text","text":"예약"}
+        ]"#;
+        let (mut host, tree) = host_for(&create(components, r#"{"name":"Kim"}"#));
+        let button = tree.node_with_text("예약");
+        let (node, handler) = tree
+            .handlers
+            .iter()
+            .find(|(n, k, _)| *k == PropertyKind::OnClick && *n == button)
+            .map(|(n, _, h)| (*n, *h))
+            .unwrap_or_else(|| tree.handler(PropertyKind::OnClick, None));
+        host.dispatch(HostEvent::new(node, handler, EventPayload::Clicked)).expect("click");
+        let sent = SENT.with(|v| v.borrow().clone());
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].starts_with("```a2ui-action\n") && sent[0].ends_with("\n```"));
+        let body = sent[0].trim_start_matches("```a2ui-action\n").trim_end_matches("\n```");
+        let v: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(v["action"]["name"], "book");
+        assert_eq!(v["action"]["surfaceId"], "s");
+        assert_eq!(v["action"]["sourceComponentId"], "root");
+        assert_eq!(v["action"]["context"]["who"], "Kim");
+    }
+
+    #[test]
+    fn fr_l43_a4_a_function_call_opens_a_link_or_says_why_not() {
+        let components = r#"[
+            {"id":"root","component":"Column","children":["open","bad","other","ran","none"]},
+            {"id":"open","component":"Button","child":"t","action":{"functionCall":{"@call":"openUrl","args":{"url":{"@path":"/url"}}}}},
+            {"id":"bad","component":"Button","child":"t","action":{"functionCall":{"@call":"openUrl","args":{"url":"file:///etc/passwd"}}}},
+            {"id":"other","component":"Button","child":"t","action":{"functionCall":{"@call":"noSuchFunction","args":{}}}},
+            {"id":"ran","component":"Button","child":"t","action":{"functionCall":{"@call":"required","args":{"value":"x"}}}},
+            {"id":"none","component":"Button","child":"t"},
+            {"id":"t","component":"Text","text":"go"}
+        ]"#;
+        let s = surface(&create(components, r#"{"url":"https://example.com/a"}"#));
+        assert_eq!(button_action(&s, "open", None), ButtonAction::OpenUrl("https://example.com/a".to_string()));
+        assert!(matches!(button_action(&s, "bad", None), ButtonAction::Note(n) if n.contains("openUrl")));
+        assert!(matches!(button_action(&s, "other", None), ButtonAction::Note(n) if n.contains("noSuchFunction")));
+        assert_eq!(button_action(&s, "ran", None), ButtonAction::None, "a local call that ran shows nothing");
+        assert_eq!(button_action(&s, "none", None), ButtonAction::None);
+    }
+
+    #[test]
+    fn fr_l43_a4_an_unsupported_function_call_is_labelled_on_screen() {
+        let _guard = crate::app::services::test_guard();
+        let components = r#"[
+            {"id":"root","component":"Button","child":"t","action":{"functionCall":{"@call":"noSuchFunction","args":{}}}},
+            {"id":"t","component":"Text","text":"go"}
+        ]"#;
+        let (_host, tree) = host_for(&create(components, "{}"));
+        let line = press_error("unknown client function \"noSuchFunction\"");
+        assert!(tree.has_text(&line), "{}", tree.dump);
+    }
+
+    #[test]
+    fn fr_l43_a4_a_send_data_model_surface_sends_its_model_beside_the_action() {
+        let _guard = crate::app::services::test_guard();
+        let block = r#"{"version":"1.0","createSurface":{"surfaceId":"s","sendDataModel":true,"dataModel":{"name":"Kim"},"components":[
+            {"id":"root","component":"Button","child":"bt","action":{"event":{"name":"book"}}},
+            {"id":"bt","component":"Text","text":"예약"}
+        ]}}"#;
+        let (mut host, tree) = host_for(block);
+        let (node, handler) = tree.handler(PropertyKind::OnClick, None);
+        host.dispatch(HostEvent::new(node, handler, EventPayload::Clicked)).expect("click");
+        let sent = SENT.with(|v| v.borrow().clone());
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let body = sent[0].trim_start_matches("```a2ui-action\n").trim_end_matches("\n```");
+        let lines: Vec<Value> = body.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 2, "{body}");
+        assert_eq!(lines[0]["action"]["name"], "book");
+        assert!(lines[0].get(RENDERER_DATA_MODEL_KEY).is_none(), "the action message stays clean");
+        assert_eq!(
+            lines[1],
+            json!({"a2uiRendererDataModel": {"version": "1.0", "surfaces": {"s": {"name": "Kim"}}}})
+        );
+        let quiet = surface(&create(
+            r#"[{"id":"root","component":"Button","child":"t","action":{"event":{"name":"go"}}},{"id":"t","component":"Text","text":"go"}]"#,
+            "{}",
+        ));
+        let ButtonAction::Send(text) = button_action(&quiet, "root", None) else { panic!("send") };
+        assert_eq!(text.lines().count(), 3, "no data model without sendDataModel: {text}");
+    }
+
+    #[test]
+    fn fr_l43_a4_a_press_that_opens_a_link_goes_through_one_path() {
+        let src = include_str!("a2ui_view.rs");
+        assert_eq!(src.matches(&["ember_platform::open::", "url("].concat()).count(), 1);
+        assert_eq!(src.matches(&["ButtonAction::OpenUrl(url) => ", "open_url(&url)"].concat()).count(), 1);
+    }
+
+    /// The drawn tree without handler ids, which differ between hosts.
+    fn shape(block: &str) -> String {
+        let (_host, tree) = host_for(block);
+        tree.dump.lines().filter(|l| !l.contains("Integer(")).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn fr_l43_a3_boolean_props_are_coerced_the_a2ui_way() {
+        let _guard = crate::app::services::test_guard();
+        let check = |value: &str| {
+            shape(&create(&format!(r#"[{{"id":"root","component":"CheckBox","label":"ok","value":{value}}}]"#), "{}"))
+        };
+        let on = check("true");
+        let off = check("false");
+        assert_ne!(on, off);
+        assert_eq!(check(r#""TRUE""#), on, "the string \"TRUE\" is true");
+        assert_eq!(check("1"), on, "a non-zero number is true");
+        assert_eq!(check(r#"{"@call":"required","args":{"value":"x"}}"#), on, "a validation result gives its valid");
+        assert_eq!(check(r#""yes""#), off, "any other string is false");
+        assert_eq!(check("0"), off);
+        let src = include_str!("a2ui_view.rs");
+        let draw_code = &src[..src.find("#[cfg(test)]").unwrap()];
+        assert!(!draw_code.contains(&[".as_bool", "()"].concat()), "every boolean prop goes through resolve_bool");
+        assert!(!draw_code.contains(&["Value::", "as_bool"].concat()), "every boolean prop goes through resolve_bool");
+    }
+
+    #[test]
+    fn fr_l43_a4_actions_go_through_the_conversation_outbox() {
+        let src = include_str!("a2ui_view.rs");
+        let send = src.split("pub fn send_to_conversation").nth(1).unwrap();
+        let send = &send[..send.find("\n}\n").unwrap()];
+        assert!(send.contains("outbox.lock().unwrap().push(sid, text)"));
+        assert!(send.contains("bump_outbox()") && send.contains("drive_outbox(sid)"));
+        assert!(src.contains("Rc::new(move |text: String| send_to_conversation(&sid, text))"));
+    }
+
+    fn assistant(seq: i64, text: &str, streaming: bool) -> TranscriptItem {
+        TranscriptItem::Assistant { seq, text: text.to_string(), streaming }
+    }
+
+    #[test]
+    fn fr_l43_a6_reopening_rebuilds_the_surfaces_as_last_updated() {
+        let first = format!("여기 UI입니다\n```a2ui\n{}\n```", create(r#"[{"id":"root","component":"Text","text":{"@path":"/n"}}]"#, r#"{"n":"1"}"#));
+        let second = "```a2ui\n{\"version\":\"1.0\",\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/n\",\"value\":\"2\"}}\n```";
+        let items = vec![assistant(1, &first, false), assistant(2, second, false)];
+        for _ in 0..2 {
+            let turns = A2uiTurns::build("sid", &items);
+            assert_eq!(turns.store().get("s").unwrap().data("/n"), Some(&json!("2")));
+            assert!(!turns.draws("s", 1, 0), "the earlier block draws a note");
+            assert!(turns.draws("s", 2, 0), "the later block draws the surface");
+        }
+    }
+
+    #[test]
+    fn fr_l43_a6_an_applied_edit_sent_by_the_person_is_replayed() {
+        let first = format!("```a2ui\n{}\n```", create(r#"[{"id":"root","component":"Text","text":"old"}]"#, "{}"));
+        let mut store = A2uiTurns::build("sid", &[assistant(1, &first, false)]).store().clone();
+        let edit = r#"{"surfaceId":"s","components":[{"id":"root","component":"Text","text":"new"}],"dataModel":{}}"#;
+        let block = store.apply_edit("s", edit).unwrap();
+        let items = vec![assistant(1, &first, false), TranscriptItem::User { seq: 2, text: block }];
+        let turns = A2uiTurns::build("sid", &items);
+        assert_eq!(turns.store().get("s").unwrap().root().unwrap().prop("text"), Some(&json!("new")));
+        assert!(turns.draws("s", 2, 0));
+    }
+
+    #[test]
+    fn fr_l43_a6_a_deleted_surface_is_released_once() {
+        let first = format!("```a2ui\n{}\n```", create(r#"[{"id":"root","component":"Text","text":"x"}]"#, "{}"));
+        let delete = "```a2ui\n{\"version\":\"1.0\",\"deleteSurface\":{\"surfaceId\":\"s\"}}\n```";
+        let items = vec![assistant(1, &first, false), assistant(2, delete, false)];
+        let mut released = Vec::new();
+        for _ in 0..3 {
+            A2uiTurns::build("release-once", &items).release_deleted(&mut |id: &str| released.push(id.to_string()));
+        }
+        assert_eq!(released, vec![model_key("release-once", "s")], "released once, by its surface key");
+    }
+
+    #[test]
+    fn fr_l43_a6_a_delete_followed_by_a_create_in_the_same_block_keeps_the_pictures() {
+        let first = format!("```a2ui\n{}\n```", create(r#"[{"id":"root","component":"Text","text":"x"}]"#, "{}"));
+        let mut store = A2uiTurns::build("sid", &[assistant(1, &first, false)]).store().clone();
+        let edit = r#"{"surfaceId":"s","components":[{"id":"root","component":"Text","text":"y"}],"dataModel":{}}"#;
+        let recreate = store.apply_edit("s", edit).unwrap();
+        let items = vec![assistant(1, &first, false), TranscriptItem::User { seq: 2, text: recreate }];
+        let turns = A2uiTurns::build("recreate-keeps", &items);
+        assert!(turns.block(2, 0).unwrap().deleted.is_empty());
+        let mut released = Vec::new();
+        turns.release_deleted(&mut |id: &str| released.push(id.to_string()));
+        assert!(released.is_empty(), "{released:?}");
+    }
+
+    #[test]
+    fn fr_l43_a5_an_applied_edit_shows_at_once_and_gives_way_to_its_message() {
+        let first = format!("```a2ui\n{}\n```", create(r#"[{"id":"root","component":"Text","text":"old"}]"#, "{}"));
+        let before = A2uiTurns::build("sid", &[assistant(1, &first, false)]);
+        let current = before.store().get("s").unwrap().clone();
+        let edit = r#"{"surfaceId":"s","components":[{"id":"root","component":"Text","text":"new"}],"dataModel":{}}"#;
+        let edited = current.parse_edit(edit).unwrap();
+        let block = edited.recreate_block();
+        let pending = PendingEdit { body: block_body(&block), surface: edited };
+        let shown = shown_surface(&before, &current, Some(&pending));
+        assert_eq!(shown.root().unwrap().prop("text"), Some(&json!("new")), "drawn before the message returns");
+
+        let items = vec![assistant(1, &first, false), TranscriptItem::User { seq: 2, text: block }];
+        let after = A2uiTurns::build("sid", &items);
+        assert!(after.applied(&pending.body));
+        let from_transcript = after.store().get("s").unwrap();
+        assert_eq!(&shown_surface(&after, from_transcript, Some(&pending)), from_transcript, "not applied twice");
+    }
+
+    #[test]
+    fn fr_l43_a2_an_open_block_is_not_applied() {
+        let open = format!("```a2ui\n{}", create(r#"[{"id":"root","component":"Text","text":"x"}]"#, "{}"));
+        let turns = A2uiTurns::build("sid", &[assistant(1, &open, true)]);
+        assert!(turns.store().is_empty());
+        assert!(turns.block(1, 0).is_none());
+    }
+
+    #[test]
+    fn fr_l43_a2_a_failed_block_keeps_its_error() {
+        let turns = A2uiTurns::build("sid", &[assistant(1, "```a2ui\n{not json\n```", false)]);
+        assert!(turns.block(1, 0).unwrap().error.is_some());
+    }
+
+    #[test]
+    fn fr_l43_a2_date_time_round_trips() {
+        assert_eq!(parse_date_time("1970-01-02"), (Some(1), None));
+        assert_eq!(parse_date_time("09:30"), (None, Some(570)));
+        assert_eq!(parse_date_time("1970-01-02T09:30:00Z"), (Some(1), Some(570)));
+        assert_eq!(format_date_time(Some(1), Some(570)), "1970-01-02T09:30:00");
+        assert_eq!(format_date_time(Some(1), None), "1970-01-02");
+        assert!(image_format_supported("https://e/a.PNG?x=1") && !image_format_supported("https://e/a.gif"));
+    }
+}

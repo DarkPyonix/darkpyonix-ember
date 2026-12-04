@@ -142,6 +142,9 @@ pub fn prepare(sandbox: &Sandbox, argv: Vec<String>, target: &Launch<'_>) -> Res
         let sid = root_sid(&capabilities, root).map_err(|e| refuse(format!("cannot keep the sandbox capability SIDs in {}: {e}", capabilities.display())))?;
         let psid = LocalSid::from_string(&sid).map_err(|e| refuse(e.to_string()))?;
         acl::allow_write(root, psid.as_ptr()).map_err(|e| refuse(format!("cannot grant writes on {}: {e}", root.display())))?;
+        // Commands write to NUL; a node that may not change the device's DACL (not an
+        // administrator, and no earlier run granted it) runs them anyway, and their NUL writes fail.
+        let _ = acl::allow_null_device(psid.as_ptr());
         caps.push((root.clone(), sid, psid));
     }
     // A read-only path, and the node's own sandbox files, stay unwritable for every capability
@@ -506,13 +509,13 @@ fn parse_supervisor_args(args: &[String]) -> Result<SupervisorArgs, String> {
     if argv.is_empty() {
         return Err("no command after --".into());
     }
-    if registry.is_none() && !as_account {
-        return Err("--registry is required".into());
-    }
     let elevated = match account {
         Some(account) => Some(ElevatedArgs { account, state: state.ok_or("--account needs --state")?, read, write, deny, deny_globs }),
         None => None,
     };
+    if registry.is_none() && !as_account {
+        return Err("--registry is required".into());
+    }
     let pipes = match (stdin, stdout, stderr) {
         (Some(i), Some(o), Some(e)) => Some([i, o, e]),
         (None, None, None) => None,
@@ -717,9 +720,9 @@ pub fn quote_arg(arg: &str) -> String {
 /// job, with this process's standard handles, working folder and environment, and waits for it
 /// (codex-rs `create_process_as_user` and `run_windows_sandbox_capture`).
 fn run(caps: &[String], argv: &[String], as_account: bool) -> io::Result<i32> {
-    let base = token::current()?;
+    let base = token::current().map_err(at("open this process's token"))?;
     // SAFETY: a token handle with TOKEN_QUERY.
-    let mut logon = unsafe { sid::logon_sid(base.as_raw_handle() as HANDLE)? };
+    let mut logon = unsafe { sid::logon_sid(base.as_raw_handle() as HANDLE) }.map_err(at("find the logon SID"))?;
     let session = LocalSid::from_string(&sid::random_sid_string())?;
     let restricted_sid = LocalSid::from_string(sid::RESTRICTED)?;
     let cap_sids = caps.iter().map(|s| LocalSid::from_string(s)).collect::<io::Result<Vec<_>>>()?;
@@ -737,9 +740,9 @@ fn run(caps: &[String], argv: &[String], as_account: bool) -> io::Result<i32> {
     restricting.push(&session);
     restricting.push(&restricted_sid);
     let logon_ptr: *mut std::ffi::c_void = logon.as_mut_ptr().cast();
-    let token = token::restricted(&base, &restricting, &[logon_ptr, session.as_ptr()])?;
-    let mut station = station::PrivateStation::create(logon_ptr, session.as_ptr())?;
-    let job = kill_on_close_job()?;
+    let token = token::restricted(&base, &restricting, &[logon_ptr, session.as_ptr()]).map_err(at("make the restricted token"))?;
+    let mut station = station::PrivateStation::create(logon_ptr, session.as_ptr()).map_err(at("make the private window station"))?;
+    let job = kill_on_close_job().map_err(at("make the job"))?;
 
     let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
     startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
@@ -775,13 +778,13 @@ fn run(caps: &[String], argv: &[String], as_account: bool) -> io::Result<i32> {
         )
     };
     if ok == 0 {
-        return Err(io::Error::last_os_error());
+        return Err(at("CreateProcessAsUserW")(io::Error::last_os_error()));
     }
     // SAFETY: handles CreateProcessAsUserW returned to this process.
     let (process, thread) = unsafe { (OwnedHandle::from_raw_handle(info.hProcess), OwnedHandle::from_raw_handle(info.hThread)) };
     // SAFETY: a job and a suspended process this process holds.
     if unsafe { AssignProcessToJobObject(job.as_raw_handle() as HANDLE, process.as_raw_handle() as HANDLE) } == 0 {
-        let error = io::Error::last_os_error();
+        let error = at("put the command in its job")(io::Error::last_os_error());
         // SAFETY: the suspended process never ran.
         unsafe { TerminateProcess(process.as_raw_handle() as HANDLE, 1) };
         return Err(error);
@@ -796,6 +799,11 @@ fn run(caps: &[String], argv: &[String], as_account: bool) -> io::Result<i32> {
     unsafe { GetExitCodeProcess(process.as_raw_handle() as HANDLE, &mut code) };
     drop(station);
     Ok(code as i32)
+}
+
+/// Names the step of [`run`] that failed, keeping the error's kind.
+fn at(step: &'static str) -> impl FnOnce(io::Error) -> io::Error {
+    move |e| io::Error::new(e.kind(), format!("{step}: {e}"))
 }
 
 /// A job that kills the command's whole tree when the supervisor exits.

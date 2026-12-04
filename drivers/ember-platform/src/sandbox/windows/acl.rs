@@ -39,6 +39,12 @@ const GENERIC_READ_MASK: u32 = 0x8000_0000;
 /// read and execute).
 const READ_ALLOW_MASK: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 
+/// What a capability SID may do on the null device (codex-rs `allow_null_device`).
+const NULL_DEVICE_MASK: u32 = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE;
+
+/// The null device, `NUL`.
+const NULL_DEVICE: &str = r"\\.\NUL";
+
 /// codex-rs `DenyAceKind::Read`.
 const DENY_READ_MASK: u32 = FILE_GENERIC_READ | GENERIC_READ_MASK;
 
@@ -281,4 +287,22 @@ pub fn deny_write(path: &Path, sid: *mut c_void) -> io::Result<()> {
         return Ok(());
     }
     write_entry(&file, path, dacl.acl, &explicit(sid, DENY_WRITE_MASK, DENY_ACCESS))
+}
+
+/// Grants `sid` read and write on the null device (codex-rs `allow_null_device`), whose DACL
+/// does not let a `WRITE_RESTRICTED` token write through `RESTRICTED` alone; a device that
+/// already grants it is left as it is. The ACE lives until the machine restarts.
+pub fn allow_null_device(sid: *mut c_void) -> io::Result<()> {
+    let path = Path::new(NULL_DEVICE);
+    let file = open(path, READ_CONTROL)?;
+    let dacl = read_dacl(&file, path)?;
+    // SAFETY: the ACL lives as long as `dacl`.
+    if !unsafe { allow_needs_refresh(dacl.acl, sid, NULL_DEVICE_MASK) } {
+        return Ok(());
+    }
+    let file = open(path, READ_CONTROL | WRITE_DAC)?;
+    let mut entry = explicit(sid, NULL_DEVICE_MASK, GRANT_ACCESS);
+    // A device has no children.
+    entry.grfInheritance = 0;
+    write_entry(&file, path, dacl.acl, &entry)
 }

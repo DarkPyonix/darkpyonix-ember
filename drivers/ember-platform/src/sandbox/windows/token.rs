@@ -6,8 +6,8 @@
 //! One difference, on purpose (SPEC `FR-X9l`): codex-rs adds the logon SID and Everyone to the
 //! restricting SIDs, so its command may write wherever Everyone or the logon session may. Here
 //! the restricting SIDs are only the run's capability SIDs, its session SID and `RESTRICTED`
-//! (`S-1-5-12`, which device objects such as `NUL` grant), so a `WRITE_RESTRICTED` write needs a
-//! grant to one of those.
+//! (`S-1-5-12`), so a `WRITE_RESTRICTED` write needs a grant to one of those; the null device
+//! gets one for each capability SID ([`super::acl::allow_null_device`]).
 
 use std::ffi::c_void;
 use std::io;

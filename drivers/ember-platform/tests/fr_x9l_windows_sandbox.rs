@@ -90,7 +90,7 @@ mod windows {
         let denied = s.root.join("outside").join("no.txt");
         assert!(!run(&s, &sb, &format!("echo x> {}", denied.display())));
         assert!(!denied.exists(), "the denied write did not land");
-        // Writing to NUL still works: RESTRICTED is among the restricting SIDs.
+        // Writing to NUL still works: the run's capability SID may write the null device.
         assert!(run(&s, &sb, "echo x> NUL"));
     }
 

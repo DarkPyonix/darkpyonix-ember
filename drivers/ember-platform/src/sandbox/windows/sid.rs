@@ -16,7 +16,7 @@ use windows_sys::Win32::Security::{
 
 use super::wide;
 
-/// The well-known `RESTRICTED` SID, which device objects such as `NUL` grant.
+/// The well-known `RESTRICTED` SID.
 pub const RESTRICTED: &str = "S-1-5-12";
 /// `OWNER RIGHTS`: an ACE for it replaces the owner's implicit rights.
 pub const OWNER_RIGHTS: &str = "S-1-3-4";

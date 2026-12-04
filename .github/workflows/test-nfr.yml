@@ -2,7 +2,7 @@
 # dispatches it). Red is the truth: a failed NFR job shows a missed line and does not block a train.
 #
 #   NFR-L1  launcher cold start and idle memory: builds the release ember-app and runs
-#           .github/scripts/measure/nfr-l1.py, which prints one `NFR-L1 os=.. cold_start_ms=..
+#           .github/scripts/measure/nfr-l1.py against a fresh release ember-server per run, which prints one `NFR-L1 os=.. cold_start_ms=..
 #           idle_mb=.. ..` line and FAILS above 56 MB idle (compose-rust#939 tracks the memory work).
 #   NFR-P1  ember-units/ember-node/tests/term_nfr.rs (#[ignore] harness, Unix `ps`; skipped on Windows)
 #   NFR-N1  drivers/ember-network/tests/letify_perf.rs (#[ignore] harness, loopback)
@@ -46,7 +46,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ember-units/ember-client
+          workspaces: |
+            ember-units/ember-client
+            ember-units/ember-server
       - name: Linux libraries (renderer build, X server, software GL)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libx11-dev libxext-dev libgl1-mesa-dev libfontconfig1-dev libfreetype-dev xvfb libgl1-mesa-dri
@@ -61,19 +63,24 @@ jobs:
         run: |
           if [ "$RUNNER_OS" != Windows ]; then unset COMPOSE_RUST_RENDERER_DIR; fi
           cd ember-units/ember-client && cargo build --release --locked --bin ember-app
+      # The measurement starts a fresh real server per run (no projects), not a demo mode (#1366).
+      - name: Build ember-server (release)
+        shell: bash
+        run: cd ember-units/ember-server && cargo build --release --locked --bin ember-server
       - name: Measure NFR-L1 (gate 56 MB)
         shell: bash
         env:
           NFR_L1_GATE_MB: "56"
         run: |
           app=ember-units/ember-client/target/release/ember-app
-          [ "$RUNNER_OS" = Windows ] && app="$app.exe"
+          server=ember-units/ember-server/target/release/ember-server
+          if [ "$RUNNER_OS" = Windows ]; then app="$app.exe"; server="$server.exe"; fi
           py=python3; command -v python3 > /dev/null || py=python
           if [ "$RUNNER_OS" = Linux ]; then
             # Headless: a virtual X server, with Mesa's software GL for the renderer.
-            xvfb-run -a -s "-screen 0 1280x800x24" $py .github/scripts/measure/nfr-l1.py --app "$app" | tee nfr.out
+            xvfb-run -a -s "-screen 0 1280x800x24" $py .github/scripts/measure/nfr-l1.py --app "$app" --server-bin "$server" | tee nfr.out
           else
-            $py .github/scripts/measure/nfr-l1.py --app "$app" | tee nfr.out
+            $py .github/scripts/measure/nfr-l1.py --app "$app" --server-bin "$server" | tee nfr.out
           fi
       - name: Summary
         if: ${{ !cancelled() }}

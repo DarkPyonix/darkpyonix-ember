@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Measure SPEC NFR-L1: launcher cold start and idle memory of a built `ember-app`.
 
-Launches the binary RUNS times, each with demo data and a fresh data folder. Per run:
+Launches the binary RUNS times against a real server. Per run it starts a freshly built
+`ember-server` (fresh EMBER_DATA_DIR, no projects, a free loopback port, the env the client tests
+use in tests/server_bin/mod.rs without the test hooks), waits for GET /api/health, then launches
+the client with EMBER_SERVER_URL, EMBER_SERVER_TOKEN and a fresh client EMBER_DATA_DIR, and stops
+both at the end. Only the client is measured. Per run:
 
   cold_start_ms  from just before the process starts to the first time the log holds
                  `compose-rust: first frame drawn` (compose-rust prints it when the first frame
@@ -23,7 +27,7 @@ Exit status: 1 when the app exits early or never draws a frame, or when idle_mb 
 --gate-mb (or NFR_L1_GATE_MB; 0 or unset only reports). test-nfr.yml sets it to 56, NFR-L1's line
 (red is the truth, see compose-rust#939).
 
-Usage: nfr-l1.py --app <path to ember-app> [--runs 5] [--idle-secs 5] [--timeout 60] [--gate-mb 56]
+Usage: nfr-l1.py --app <path to ember-app> --server-bin <ember-server, or EMBER_SERVER_BIN> [--runs 5] [--idle-secs 5] [--timeout 60] [--gate-mb 56]
 On headless Linux run it under `xvfb-run -a`. Reads the standard library only.
 """
 import argparse
@@ -31,11 +35,13 @@ import os
 import platform
 import re
 import shutil
+import socket
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 
 FIRST_FRAME = "compose-rust: first frame drawn"
 
@@ -98,17 +104,65 @@ def stop(proc):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+    if getattr(proc, "log_file", None):
+        proc.log_file.close()
 
 
-def one_run(app, idle_secs, timeout, index):
-    data = tempfile.mkdtemp(prefix="nfr-l1-data-")
-    log_path = os.path.join(data, "app.log")
-    env = dict(os.environ, EMBER_DEMO_DATA="1", EMBER_DATA_DIR=data)
-    log = open(log_path, "wb")
-    started = time.monotonic()
-    proc = subprocess.Popen([app], env=env, stdout=log, stderr=subprocess.STDOUT,
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def start_server(server_bin, root, timeout=30.0):
+    """Starts ember-server on a free loopback port with a fresh data dir under `root`.
+    Returns (process, url, token) once GET /api/health answers and the token file exists."""
+    data = os.path.join(root, "server-data")
+    home = os.path.join(root, "home")
+    sockets = tempfile.mkdtemp(prefix="nfr-l1-sock-")  # short path: Unix socket names are limited
+    os.makedirs(home)
+    url = "http://127.0.0.1:%d" % free_port()
+    env = dict(os.environ, EMBER_DATA_DIR=data, EMBER_SOCKET_DIR=sockets, HOME=home,
+               USERPROFILE=home, EMBER_LISTEN=url.split("//")[1], EMBER_SESSION_SHIM="off",
+               EMBER_OWNER_PRESENCE="warn", EMBER_NODE_KEEP_PTY="0", EMBER_KEYSTORE="file")
+    log = open(os.path.join(root, "server.log"), "wb")
+    proc = subprocess.Popen([server_bin], env=env, stdout=log, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL)
+    proc.log_file = log
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError("ember-server exited with %s before it was ready" % proc.poll())
+        try:
+            token_path = os.path.join(data, "server-token")
+            with urllib.request.urlopen(url + "/api/health", timeout=1) as r:
+                if r.status == 200 and os.path.exists(token_path):
+                    with open(token_path) as f:
+                        token = f.read().strip()
+                    if token:
+                        return proc, url, token, sockets
+        except OSError:
+            pass
+        time.sleep(0.05)
+    stop(proc)
+    raise RuntimeError("ember-server was not ready on %s within %.0f s" % (url, timeout))
+
+
+def one_run(app, server_bin, idle_secs, timeout, index):
+    root = tempfile.mkdtemp(prefix="nfr-l1-")
+    data = os.path.join(root, "client-data")
+    os.makedirs(data)
+    log_path = os.path.join(root, "app.log")
+    server = None
+    sockets = None
+    proc = None
+    log = open(log_path, "wb")
     try:
+        server, url, token, sockets = start_server(server_bin, root)
+        env = dict(os.environ, EMBER_SERVER_URL=url, EMBER_SERVER_TOKEN=token, EMBER_DATA_DIR=data)
+        started = time.monotonic()
+        proc = subprocess.Popen([app], env=env, stdout=log, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL)
         cold_ms = None
         while time.monotonic() - started < timeout:
             if proc.poll() is not None:
@@ -129,28 +183,37 @@ def one_run(app, idle_secs, timeout, index):
         idle_mb, rss_mb, metric = sample_memory(proc.pid)
         return cold_ms, idle_mb, rss_mb, metric
     finally:
-        stop(proc)
+        if proc:
+            stop(proc)
+        if server:
+            stop(server)
         log.close()
-        shutil.rmtree(data, ignore_errors=True)
+        shutil.rmtree(root, ignore_errors=True)
+        if sockets:
+            shutil.rmtree(sockets, ignore_errors=True)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--app", required=True, help="path to the built ember-app")
+    ap.add_argument("--server-bin", default=os.environ.get("EMBER_SERVER_BIN"),
+                    help="the ember-server binary (default: $EMBER_SERVER_BIN)")
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--idle-secs", type=float, default=5.0)
     ap.add_argument("--timeout", type=float, default=60.0, help="seconds to wait for the first frame")
     ap.add_argument("--gate-mb", type=float, default=float(os.environ.get("NFR_L1_GATE_MB") or 0),
                     help="fail when idle_mb is above this; 0 (default) only reports")
     args = ap.parse_args(argv)
+    if not args.server_bin:
+        ap.error("--server-bin or EMBER_SERVER_BIN is required")
 
     results = []
     try:
         for i in range(1, args.runs + 1):
-            r = one_run(args.app, args.idle_secs, args.timeout, i)
+            r = one_run(args.app, args.server_bin, args.idle_secs, args.timeout, i)
             print("run %d: cold_start_ms=%.1f idle_mb=%.2f rss_mb=%.2f (%s)" % ((i,) + r), flush=True)
             results.append(r)
-    except RuntimeError as e:
+    except (RuntimeError, OSError) as e:
         print("error: %s" % e, file=sys.stderr)
         return 1
     idle = statistics.median(r[1] for r in results)

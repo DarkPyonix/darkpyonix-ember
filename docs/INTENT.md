@@ -1274,6 +1274,8 @@ Rejected:
 
 **Node reachability and the exec shim** *[user, 2026-11-30, relayed by the leader]*: every node runs the letify transport and takes work only from its enrolled server; a registration URL is only an address hint beside the peer id, the transport-off mode and the node's bearer check on work go. The `ember-exec` shim, which has no transport identity, speaks work frames to the server's bridge on a user-only Unix socket or named pipe with a per-launch secret, and the server forwards them to the node. How `ember-term` reaches terminals is still open.
 
+*[user, 2026-12-04, #81, leader relay: "상한 + 큰 결과는 id만"]* The results the node keeps by work id are bounded (`FR-X9c`). A measurement found the node's memory growing about 7 KiB per session, because every unary answer stayed for 10 minutes with no bound. Small results stay for 10 minutes under 4,096 entries and 32 MiB, the oldest dropped first; results that read state (listings, Git) or are over 64 KiB keep only their id and run again on a repeat; writes stay de-duplicated. Rejected: keeping everything for 10 minutes (memory grows with sessions), and a shorter window alone (it still grows with the request rate).
+
 ### D59: CLI & Skill, the PWA window and app install, the 지식 and 에이전트 chat modes, and runtime-editable UI in chat *[user, 2026-11-30]*
 
 The owner added four Ember features on 2026-11-30, relayed by the leader. Each is quoted as given.
@@ -1298,3 +1300,17 @@ Rejected: relaunching only on the next message for sessions that had a live agen
 What the server counts by day or week (usage, the weekly summary mail) and what it writes for the owner (mail, notes) need one time zone and one language. They are kept on the server, as owner preferences, because the server does the counting and the writing when no client is open. SPEC `FR-S27`. The default time zone is the server machine's own zone (UTC when it cannot be detected), so a server that is never configured counts days the way its owner's clock does; the default language is Korean, the owner's.
 
 Rejected: keeping them in the client (a mail sent at night would have no client to ask); one setting per feature (usage and the summary mail would disagree about where a day ends); storing the detected zone as the value (moving the server to another zone would then keep the old one, so `null` means "the server's zone" and is resolved on every read).
+
+### D63: Claude Code on a Windows main server and a Mac or Linux node (open) *[provisional, 2026-12-04]*
+
+Status: open, sent to the owner on 2026-12-04 (#1237, `FR-X2`, `FR-X8`).
+
+Only Claude Code is affected. Its file tools run on the server, so the server needs the node's project folder at the node's own path. A Windows server cannot offer a path such as `/Users/...` or `/home/...`. Codex runs on the node through its exec-server, so it sees the node's paths already. agy is assumed to run on the node too; this is not yet checked against its docs.
+
+Options weighed on 2026-12-04:
+
+- (a) Rewrite paths in tool calls. This breaks `FR-X2`, because the agent sees `C:\` paths. Hooks cannot rewrite tool results, and the rewriting needs upkeep with every Claude Code release. `docs/design/INTERCEPTION.md` already rejected the route where hooks replace the built-in tools.
+- (b) Run Claude Code inside WSL with a FUSE mount. This keeps `FR-X2`, but needs WSL2, FUSE, and a second install and login. ProjFS (#1236) does not serve it.
+- (c) A Windows main server refuses a Claude Code session on a Mac or Linux node with a clear error. This is one check, and ProjFS stays useful for the `FR-X8` CLIs.
+
+Recommendation: (c) now, with (b) recorded as the later path. The owner's choice replaces this entry's tag.

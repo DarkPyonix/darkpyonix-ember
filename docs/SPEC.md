@@ -612,6 +612,28 @@ run gated, any other version read-only.
 - **Messaging rule** *[provisional]*: an active teammate is reachable only from its own team
   (leader and teammates) and reaches only its own team; it is left out of everyone else's
   `ember-a2a list` and mention candidates. Leaders and ended teammates are ordinary sessions.
+- **Plan: teams across real computers (FR-T7, #82, 2026-12-04)** *[provisional]*. Built: the
+  team model, tasks, mailbox and messaging rule (#55); spawn under the harness's profile (a);
+  the directory check on the target computer (b); the D20 fall-back with one leader notice and
+  `designated_computer`/`current_computer` (c); the FR-T8 report naming computer and account
+  (`fr_t8_report_names_the_computer_and_account`); the T0 runner with I1 to I5 (d). Missing,
+  each with its acceptance criterion:
+  - G1 *Runner judges I6.* FR-T8 is built, so the runner no longer skips I6: it passes when the
+    leader holds an `[ember a2a] Report` for the teammate's turn that it never asked for.
+    Accepted by `fr_t7_gap_runner_judges_i6_from_the_report` (`tests/live_team.rs`).
+  - G2 *Runner judges I7 (lost computer).* T0 stops the teammate's computer mid-run, sees the
+    teammate continue on the main server, restores it, and records both moves; I7 passes when
+    the leader got exactly one notice per move and the evidence names both computers.
+    Accepted by `fr_t7_gap_runner_judges_i7_fall_back_and_return` (`tests/live_team.rs`).
+  - G3 *Real-agent tiers (V2).* `fr_t7_live_team` runs T1 (a second node on this Mac, two
+    accounts) instead of printing "skipped", and writes `evidence.json` with I1 to I7 judged.
+    Accepted when the owner's T1 run leaves an evidence file with no `fail` (owner, logins).
+  - G4 *T2 and T3.* Two computers (T2) and two NATs (T3, with #10) by the owner; the run is
+    recorded in this row with its evidence. Needs the owner's second computer: UNVERIFIED.
+  - G5 *Runbook.* `docs/design/MULTI-COMPUTER-TEAM-RUN.md` is trimmed to the steps the runner
+    does not do, and the D20 status line (`INTENT.md`) names the fall-back as built.
+  G1 and G2 tests are written and `#[ignore]`d with the gap named, so CI stays green until the
+  runner does them; removing the `ignore` is part of closing each gap.
 - **Mentions** *[provisional]*: the composer writes `@@<id>`, `@@<title>` or `@@"<title>"`. The
   user's message goes to the session it was typed in, unchanged; each mentioned session gets a
   copy as an A2A message from that session, so it can answer the origin with one call. Chosen

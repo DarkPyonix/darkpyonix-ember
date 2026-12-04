@@ -219,7 +219,7 @@ impl Feed {
 /// The screen: the server's channels, or the sample rooms in demo mode and for review captures
 /// (`EMBER_CR_ROUTE=channels`).
 pub fn ChannelsScreen() {
-    let sample = std::env::var("EMBER_CR_ROUTE").as_deref() == Ok("channels");
+    let sample = crate::app::ui::review::var("EMBER_CR_ROUTE").as_deref() == Ok("channels");
     let live = crate::app::services::try_services().filter(|s| s.demo.is_none() && !sample);
     if live.is_none() {
         let rooms = if sample || crate::app::services::try_services().is_some() { sample_rooms() } else { rooms_snapshot() };
@@ -246,7 +246,7 @@ fn ChannelsView(rooms: Vec<Room>, load: Load, feed: Option<Feed>) {
     let new_ch = super::new_channel::NewChannelState::new();
     // `EMBER_CR_ROOM=<index>` opens a room at the start, for review captures.
     let open = remember(|| {
-        let index = std::env::var("EMBER_CR_ROOM").ok().and_then(|v| v.parse::<usize>().ok());
+        let index = crate::app::ui::review::var("EMBER_CR_ROOM").ok().and_then(|v| v.parse::<usize>().ok());
         let id = index.and_then(|i| rooms.get(i)).map(|r| r.id.clone());
         if let (Some(d), true) = (detail_state(), id.is_some()) {
             d.set(true);

@@ -81,8 +81,8 @@ impl NewChannelState {
 /// The review hook (debug builds only): `EMBER_CR_NEWCHANNEL=1` with `EMBER_CR_ROUTE=channels`.
 fn review_hook() -> bool {
     crate::app::ui::channels::new_channel_review_hook(
-        std::env::var("EMBER_CR_NEWCHANNEL").ok().as_deref(),
-        std::env::var("EMBER_CR_ROUTE").ok().as_deref(),
+        crate::app::ui::review::var("EMBER_CR_NEWCHANNEL").ok().as_deref(),
+        crate::app::ui::review::var("EMBER_CR_ROUTE").ok().as_deref(),
         cfg!(debug_assertions),
     )
 }

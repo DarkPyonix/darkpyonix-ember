@@ -973,7 +973,7 @@ pub fn shell() {
 
 /// The scheme asked for by `EMBER_CR_SHELL` (`light`, `dark`, or `1`), or `None` when off.
 pub fn requested() -> Option<ThemePref> {
-    match std::env::var("EMBER_CR_SHELL").ok()?.as_str() {
+    match crate::app::ui::review::var("EMBER_CR_SHELL").ok()?.as_str() {
         "" | "0" => None,
         "dark" => Some(ThemePref::Dark),
         _ => Some(ThemePref::Light),
@@ -982,7 +982,7 @@ pub fn requested() -> Option<ThemePref> {
 
 /// `EMBER_CR_SIZE=1440x900`: the window's opening size, for capturing at 1440, 1024, 768, 390.
 fn requested_size() -> (u16, u16) {
-    std::env::var("EMBER_CR_SIZE")
+    crate::app::ui::review::var("EMBER_CR_SIZE")
         .ok()
         .and_then(|v| {
             let (w, h) = v.split_once('x')?;
@@ -1028,7 +1028,7 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
     }
     // `EMBER_CR_ROUTE` opens a screen directly, for review captures.
     let ui = shared_ui();
-    let content: fn() = match std::env::var("EMBER_CR_ROUTE").ok().as_deref() {
+    let content: fn() = match crate::app::ui::review::var("EMBER_CR_ROUTE").ok().as_deref() {
         Some("search") => {
             ui.go(Route::Search);
             shell
@@ -1083,7 +1083,7 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
             shell
         }
         Some("conversation") => {
-            let sid = std::env::var("EMBER_CR_SESSION")
+            let sid = crate::app::ui::review::var("EMBER_CR_SESSION")
                 .ok()
                 .filter(|v| !v.trim().is_empty())
                 .unwrap_or_else(|| "demo-s1".to_string());
@@ -1161,7 +1161,7 @@ pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Eleme
 /// The opening size of an editor window: `EMBER_CR_SIZE=1100x400` opens a check window of that
 /// size beside the owner's, else 1280 x 820.
 pub fn editor_size() -> (f32, f32) {
-    let (w, h): (u16, u16) = std::env::var("EMBER_CR_SIZE")
+    let (w, h): (u16, u16) = crate::app::ui::review::var("EMBER_CR_SIZE")
         .ok()
         .and_then(|v| {
             let (w, h) = v.split_once('x')?;

@@ -418,7 +418,7 @@ pub fn capture_hook_with(value: Option<&str>, debug: bool) -> Option<Capture> {
 }
 
 pub fn capture_hook() -> Option<Capture> {
-    capture_hook_with(std::env::var("EMBER_CR_EDITOR_EXTENSIONS").ok().as_deref(), cfg!(debug_assertions))
+    capture_hook_with(crate::app::ui::review::var("EMBER_CR_EDITOR_EXTENSIONS").ok().as_deref(), cfg!(debug_assertions))
 }
 
 fn sample_results() -> Vec<GalleryExtension> {

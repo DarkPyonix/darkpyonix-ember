@@ -229,7 +229,7 @@ pub fn capture_member(character: Option<&str>, team: &[crate::app::ui::character
 /// Review captures only: release builds ignore both variables.
 fn capture_env(name: &str) -> Option<String> {
     if cfg!(debug_assertions) {
-        std::env::var(name).ok()
+        crate::app::ui::review::var(name).ok()
     } else {
         None
     }

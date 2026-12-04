@@ -93,7 +93,7 @@ fn sample_mode() -> bool {
         .is_some_and(|v| !v.trim().is_empty());
     !has_server
         && should_use_sample_entries(
-            std::env::var("EMBER_CR_ROUTE").ok().as_deref(),
+            crate::app::ui::review::var("EMBER_CR_ROUTE").ok().as_deref(),
             crate::app::demo::active_from_env() || try_services().is_some_and(|s| s.demo.is_some()),
         )
 }
@@ -162,7 +162,7 @@ fn demo_run(id: &str, entries_st: &MutableState<Vec<Entry>>, tick: &MutableState
 /// Capture-only hook, debug builds only: `EMBER_CR_ROUTINE_EDIT=1` opens the edit form of the
 /// routine selected by `EMBER_CR_ROUTINE` at start.
 fn capture_edit_panel(selected: Option<&str>) -> Panel {
-    if cfg!(debug_assertions) && std::env::var("EMBER_CR_ROUTINE_EDIT").as_deref() == Ok("1")
+    if cfg!(debug_assertions) && crate::app::ui::review::var("EMBER_CR_ROUTINE_EDIT").as_deref() == Ok("1")
         && let Some(id) = selected {
             return Panel::Edit(id.to_string());
         }
@@ -177,7 +177,7 @@ fn capture_demo_run(entries: &mut [Entry], selected: Option<&str>) {
     if !cfg!(debug_assertions) || !demo_active() {
         return;
     }
-    let mode = std::env::var("EMBER_CR_ROUTINE_RUN").unwrap_or_default();
+    let mode = crate::app::ui::review::var("EMBER_CR_ROUTINE_RUN").unwrap_or_default();
     if !matches!(mode.as_str(), "1" | "running" | "done") {
         return;
     }
@@ -720,7 +720,7 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
     let entries_for_preset = entries.clone();
     let entries_for_selected = entries.clone();
     let selected = remember_with_key(launch_tick, move || {
-        let preset = std::env::var("EMBER_CR_ROUTINE")
+        let preset = crate::app::ui::review::var("EMBER_CR_ROUTINE")
             .ok()
             .filter(|v| !v.trim().is_empty())
             .and_then(|v| {
@@ -4312,7 +4312,7 @@ mod tests {
         let _guard = crate::app::services::test_guard();
         assert!(crate::app::services::test_services().demo.is_some());
 
-        let prev_route = std::env::var("EMBER_CR_ROUTE").ok();
+        let prev_route = crate::app::ui::review::var("EMBER_CR_ROUTE").ok();
         unsafe {
             std::env::remove_var("EMBER_CR_ROUTE");
         }

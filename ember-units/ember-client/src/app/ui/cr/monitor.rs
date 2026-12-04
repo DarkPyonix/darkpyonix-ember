@@ -738,7 +738,7 @@ fn ProcessRowViewWith(row: &ProcessRow, layout: TableLayout, max_cpu: f32, mut o
 pub fn preview() {
     let ui = shared_ui().clone();
     let _ = ui.live.launcher.get();
-    let index: usize = std::env::var("EMBER_CR_COMPUTER").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let index: usize = crate::app::ui::review::var("EMBER_CR_COMPUTER").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let (boxes, chips) = crate::app::services::services().client.read(|s| {
         let boxes = crate::app::ui::project::project_boxes(s);
         let chips = crate::app::ui::project::computer_chips(s, &boxes);

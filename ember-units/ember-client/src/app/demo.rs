@@ -354,7 +354,7 @@ pub fn second_team() -> crate::core::wire::TeamView {
         ("demo-s8", "이서연", "claude-code"),
         ("demo-s9", "오준서", "codex"),
     ];
-    let long = std::env::var("EMBER_CR_DEMO_LONG_NAMES").as_deref() == Ok("1");
+    let long = crate::app::ui::review::var("EMBER_CR_DEMO_LONG_NAMES").as_deref() == Ok("1");
     TeamView {
         id: "demo-team-second".into(),
         project: "second-project".into(),

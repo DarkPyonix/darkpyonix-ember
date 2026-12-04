@@ -1464,7 +1464,7 @@ pub fn parse_sheet_hook(value: Option<&str>, debug: bool) -> Option<SheetHook> {
 
 /// The hook read from `EMBER_CR_AGENTS_SHEET`.
 pub fn sheet_hook() -> Option<SheetHook> {
-    parse_sheet_hook(std::env::var("EMBER_CR_AGENTS_SHEET").ok().as_deref(), cfg!(debug_assertions))
+    parse_sheet_hook(crate::app::ui::review::var("EMBER_CR_AGENTS_SHEET").ok().as_deref(), cfg!(debug_assertions))
 }
 
 /// The sample login command of the capture hook: it carries no secret.

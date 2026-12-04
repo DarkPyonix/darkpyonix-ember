@@ -4,7 +4,7 @@
 //! file tree, commit validation, merge gate) are re-exported from `crate::app::ui::vcs`.
 //!
 //! The repository view loads the selected project's server or demo data asynchronously.
-//! When `std::env::var("EMBER_CR_ROUTE") == Ok("vcs")`, sample data from mockup v8 is used
+//! When `crate::app::ui::review::var("EMBER_CR_ROUTE") == Ok("vcs")`, sample data from mockup v8 is used
 //! so review captures show the full layout.
 
 #![allow(non_snake_case)]
@@ -946,9 +946,9 @@ fn RepoBarWithActions(
     on_pick: impl FnMut(String) + Clone + 'static, actions: Option<Actions>,
 ) {
     // `EMBER_CR_VCS_MENU=project` opens the 저장소 menu at start, for captures.
-    let project_menu = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_MENU").as_deref() == Ok("project")));
+    let project_menu = remember(|| mutable_state_of(crate::app::ui::review::var("EMBER_CR_VCS_MENU").as_deref() == Ok("project")));
     // `EMBER_CR_VCS_MENU=branch` opens the branch popover at start, for captures.
-    let branch_menu = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_MENU").as_deref() == Ok("branch")));
+    let branch_menu = remember(|| mutable_state_of(crate::app::ui::review::var("EMBER_CR_VCS_MENU").as_deref() == Ok("branch")));
 
     let has = snap.is_some();
     let (ahead, behind) = snap.map_or((0, 0), |s| (s.ahead, s.behind));
@@ -2383,7 +2383,7 @@ fn MergeBanner(v: &MergeView, armed: &MutableState<Option<(usize, i64)>>, busy: 
 fn ConflictsBody(paths: &[String], actions: Option<Actions>, layout: PaneLayout) {
     let p = ember_theme().palette;
     // `EMBER_CR_VCS_CONFLICT=<path>` opens that file's editor directly, for captures without clicks.
-    let open = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_CONFLICT").ok().filter(|p| !p.is_empty())));
+    let open = remember(|| mutable_state_of(crate::app::ui::review::var("EMBER_CR_VCS_CONFLICT").ok().filter(|p| !p.is_empty())));
     // #878: demo services do not answer `git conflict`, and sample mode has `actions == None`, so
     // both open the sample conflict directly instead of staying on "불러오는 중입니다".
     let use_sample = actions.is_none() || crate::app::demo::active_from_env();
@@ -2985,7 +2985,7 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
     let state = remember_with_key(key_project.clone(), || mutable_state_of(HistoryLoad::Loading));
     let retry = remember(|| mutable_state_of(0_u64));
     // `EMBER_CR_VCS_COMMIT=<n>` opens the n-th commit of the list directly, for captures without clicks.
-    let env_index = std::env::var("EMBER_CR_VCS_COMMIT").ok().and_then(|v| v.parse::<usize>().ok());
+    let env_index = crate::app::ui::review::var("EMBER_CR_VCS_COMMIT").ok().and_then(|v| v.parse::<usize>().ok());
     let sample_pick = if actions.is_none() {
         env_index.and_then(|i| match sample_history() {
             HistoryLoad::Ready { entries, .. } => entries.get(i).map(|e| e.sha.clone()),
@@ -4294,7 +4294,7 @@ fn BranchesPane(actions: Option<Actions>, count: MutableState<Option<usize>>, la
     let generation = remember(|| mutable_state_of(0_u64));
     let base = remember(|| mutable_state_of(None::<String>));
     // `EMBER_CR_VCS_MENU=base` opens the 기준 menu at start, for captures.
-    let base_menu = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_MENU").as_deref() == Ok("base")));
+    let base_menu = remember(|| mutable_state_of(crate::app::ui::review::var("EMBER_CR_VCS_MENU").as_deref() == Ok("base")));
     let query = remember_with_key(key_project.clone(), || mutable_state_of(String::new()));
     let switch_busy = remember_with_key(key_project.clone(), || mutable_state_of(false));
     let switch_last = remember_with_key(key_project.clone(), || mutable_state_of(None::<i64>));
@@ -5129,7 +5129,7 @@ fn StashPill(text: &str, access: &str, kind: ButtonKind, enabled: bool, on_click
 
 /// The screen wired as 버전 관리.
 pub fn VcsScreen() {
-    let is_sample_route = std::env::var("EMBER_CR_ROUTE").as_deref() == Ok("vcs");
+    let is_sample_route = crate::app::ui::review::var("EMBER_CR_ROUTE").as_deref() == Ok("vcs");
     let boxes = if is_sample_route {
         sample_projects()
     } else if let Some(s) = crate::app::services::try_services() {
@@ -5215,7 +5215,7 @@ fn VcsScreenWithLoad(
     let bar_grid = repo_bar_grid(sheet_ctl.as_ref().map_or(window.width_dp, |c| c.window_w), sheet.then_some(content_width));
 
     // `EMBER_CR_VCS_SECTION=<key>` opens a section directly, for captures without clicks.
-    let section = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_SECTION").map(|k| route_section(&k)).unwrap_or(Section::Changes)));
+    let section = remember(|| mutable_state_of(crate::app::ui::review::var("EMBER_CR_VCS_SECTION").map(|k| route_section(&k)).unwrap_or(Section::Changes)));
     let tab = remember(|| mutable_state_of(PaneTab::Files));
     let selected_proj = remember(|| mutable_state_of(current_id));
     let stash_count = remember(|| mutable_state_of(None::<usize>));
@@ -5225,7 +5225,7 @@ fn VcsScreenWithLoad(
     // Keyed by the project: the PR pills of another project's branches must not carry over.
     let pr_list = remember_with_key(selected_proj.get(), || mutable_state_of(None::<Vec<PrEntry>>));
     // `EMBER_CR_VCS_PR=<n>` opens that pull request directly, and clicking a PR chip in 팀 작업 selects it too.
-    let selected_pr = remember_with_key(selected_proj.get(), || mutable_state_of(std::env::var("EMBER_CR_VCS_PR").ok().and_then(|v| v.parse::<u64>().ok())));
+    let selected_pr = remember_with_key(selected_proj.get(), || mutable_state_of(crate::app::ui::review::var("EMBER_CR_VCS_PR").ok().and_then(|v| v.parse::<u64>().ok())));
 
     let current = selected_proj.get();
     let project = current.as_ref().and_then(|id| boxes.iter().find(|b| &b.id == id).cloned());

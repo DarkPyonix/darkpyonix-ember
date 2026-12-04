@@ -313,7 +313,7 @@ pub fn ModelChip(session: &str, compact_label: bool) {
     let p = ember_theme().palette;
     let sid = session.to_string();
     let model_menu = remember_with_key(format!("{sid}:model"), || {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("model"))
+        mutable_state_of(crate::app::ui::review::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("model"))
     });
 
     let info = {
@@ -392,7 +392,7 @@ pub fn ModeChip(session: &str, _compact_label: bool) {
     let p = ember_theme().palette;
     let sid = session.to_string();
     let mode_menu = remember_with_key(format!("{sid}:mode"), || {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("mode"))
+        mutable_state_of(crate::app::ui::review::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("mode"))
     });
 
     let (agent, approve_all) = {
@@ -749,7 +749,7 @@ pub fn IdeMenu(session: &str) {
     });
     // `EMBER_CR_SESSION_MENU=ide` opens the chooser at start, for captures.
     let open = remember_with_key(sid.clone(), || {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("ide"))
+        mutable_state_of(crate::app::ui::review::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("ide"))
     });
     let is_phone = window.width_dp <= 560.0;
     let show_cur = window.width_dp >= 1280.0;
@@ -2549,7 +2549,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
     let window = current_window_size();
     let p = ember_theme().palette;
     let sid = session.to_string();
-    let env_info = std::env::var("EMBER_CR_SESSION_INFO").ok();
+    let env_info = crate::app::ui::review::var("EMBER_CR_SESSION_INFO").ok();
     let info_open = remember_with_key(sid.clone(), || {
         mutable_state_of(env_info.as_deref() == Some("1"))
     });
@@ -3853,7 +3853,7 @@ pub fn StatusView(
 
     let page_scroll = cu::remember_scroll_state();
     let cards_size = compose_rust::runtime::remember_node_size();
-    if status_capture_at_cards(std::env::var("EMBER_CR_SCROLL").ok().as_deref()) {
+    if status_capture_at_cards(crate::app::ui::review::var("EMBER_CR_SCROLL").ok().as_deref()) {
         ScrollToStatusCards(page_scroll.clone(), cards_size, status_page_pad(window.width_dp));
     }
     { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &page_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
@@ -4835,7 +4835,7 @@ pub fn SessionScreen(focus: Option<String>) {
     });
 
     let view = remember(|| {
-        if let Ok(env_v) = std::env::var("EMBER_CR_SESSION_VIEW")
+        if let Ok(env_v) = crate::app::ui::review::var("EMBER_CR_SESSION_VIEW")
             && let Some(v) = SessionView::from_key(env_v.trim()) {
                 return mutable_state_of(v);
             }
@@ -4845,7 +4845,7 @@ pub fn SessionScreen(focus: Option<String>) {
     });
 
     let project = remember(|| {
-        if let Ok(env_p) = std::env::var("EMBER_CR_SESSION_PROJECT")
+        if let Ok(env_p) = crate::app::ui::review::var("EMBER_CR_SESSION_PROJECT")
             && !env_p.trim().is_empty() {
                 return mutable_state_of(Some(env_p.trim().to_string()));
             }
@@ -4858,19 +4858,19 @@ pub fn SessionScreen(focus: Option<String>) {
 
     let query = remember(|| mutable_state_of(String::new()));
     let drawer = remember(|| {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_DRAWER").as_deref() == Ok("1"))
+        mutable_state_of(crate::app::ui::review::var("EMBER_CR_SESSION_DRAWER").as_deref() == Ok("1"))
     });
     let drawer_focus = cu::use_focus_handle();
     let rail_collapsed = remember(|| mutable_state_of(false));
     let new_member_open = remember(|| {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_NEW_MEMBER").as_deref() == Ok("1"))
+        mutable_state_of(crate::app::ui::review::var("EMBER_CR_SESSION_NEW_MEMBER").as_deref() == Ok("1"))
     });
     // `EMBER_CR_SESSION_MENU=project` opens the project menu at start, for captures.
-    let project_menu = remember(|| mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("project")));
+    let project_menu = remember(|| mutable_state_of(crate::app::ui::review::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("project")));
     let web_menu = remember(|| mutable_state_of(false));
     // 버전 관리 opens as a sheet over the conversation (FR-L18, #495); `EMBER_CR_SESSION_VCS=1`
     // opens it at start for captures.
-    let vcs_open = remember(|| mutable_state_of(std::env::var("EMBER_CR_SESSION_VCS").as_deref() == Ok("1")));
+    let vcs_open = remember(|| mutable_state_of(crate::app::ui::review::var("EMBER_CR_SESSION_VCS").as_deref() == Ok("1")));
     let web_pages = remember(|| mutable_state_of(WebPagesLoad::Loading));
     // The 웹 페이지 menu's `computer · ip` line, read with the ports.
     let web_sub = remember(|| mutable_state_of(None::<String>));
@@ -4981,7 +4981,7 @@ pub fn SessionScreen(focus: Option<String>) {
     };
 
     // `EMBER_CR_SESSION_WEB=1` opens the 웹 페이지 list at start, for captures without clicks.
-    if std::env::var("EMBER_CR_SESSION_WEB").as_deref() == Ok("1") {
+    if crate::app::ui::review::var("EMBER_CR_SESSION_WEB").as_deref() == Ok("1") {
         let open = open_web_menu.clone();
         launched_effect((), move || {
             let open = open.clone();

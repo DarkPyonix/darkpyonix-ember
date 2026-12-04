@@ -68,6 +68,7 @@ fn fr_s9_every_exempt_route_family_is_listed_and_nothing_else() {
         (Method::GET, cdp.clone()),
         (Method::GET, cdp_ver.clone()),
         (Method::POST, "/api/channels/c1/post".into()),
+        (Method::POST, "/api/tools/integrations/slack-a/slack/interactions".into()),
         (Method::POST, "/api/agents/antigravity/hook".into()),
         (Method::GET, "/api/a2a/targets".into()),
         (Method::POST, "/api/a2a/send".into()),

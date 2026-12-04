@@ -161,6 +161,24 @@ mod tests {
         assert!(on_stop.contains("reportLifecycle(true)"), "onStop reports the background");
     }
 
+    /// The Activity's stop pauses push in the background and its start resumes it, while the
+    /// battery saver reported with either keeps the transport in power save.
+    #[tokio::test]
+    async fn fr_l36_apply_lifecycle_pauses_and_resumes_with_the_power_save_flag() {
+        use crate::core::api::Api;
+        use crate::core::client::ClientConfig;
+        let api = Api::new("http://127.0.0.1:9").unwrap();
+        let client = Client::with_api(ClientConfig::new("http://127.0.0.1:9"), api).await;
+        apply_lifecycle(&client, true, false);
+        assert_eq!(client.power(), Power { background: true, device_saves_power: false });
+        assert_eq!(client.power().state(), PowerState::Background);
+        apply_lifecycle(&client, false, true);
+        assert_eq!(client.power(), Power { background: false, device_saves_power: true });
+        assert_eq!(client.power().state(), power_state_for(false, true));
+        apply_lifecycle(&client, false, false);
+        assert_eq!(client.power().state(), PowerState::Foreground);
+    }
+
     #[test]
     fn fr_l36_the_activity_passes_exactly_the_listed_intent_settings() {
         let activity = include_str!("../../android/MainActivity.kt");

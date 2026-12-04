@@ -187,6 +187,11 @@ pub struct IdeRelay {
     pub folder: String,
     /// The server's base URL from the launch; empty means the app's own server.
     pub server_url: String,
+    /// The computer's registry id from the launch: with the project and the folder, the key of
+    /// the window in the record, which the helper forgets on a user close (FR-P8 (3)).
+    pub computer: String,
+    /// The project from the launch.
+    pub project: String,
 }
 
 impl std::fmt::Debug for IdeRelay {
@@ -197,6 +202,8 @@ impl std::fmt::Debug for IdeRelay {
             .field("ticket", &"[REDACTED]")
             .field("folder", &self.folder)
             .field("server_url", &self.server_url)
+            .field("computer", &self.computer)
+            .field("project", &self.project)
             .finish()
     }
 }
@@ -252,6 +259,8 @@ pub fn relay_of_launch(launch: &crate::core::api::VsCodeLaunch) -> Result<IdeRel
         ticket: launch.ose.ticket.clone(),
         folder: launch.folder.clone(),
         server_url: launch.server_url.clone().unwrap_or_default(),
+        computer: launch.computer.clone(),
+        project: launch.project.clone(),
     })
 }
 
@@ -332,8 +341,8 @@ pub fn vscode_window_open(key: &crate::app::open_windows::WindowKey) -> bool {
 
 /// Opens a VS Code launch in the `--vscode-window` helper and records the window (FR-P8 (3)),
 /// unless a window this process started already shows the same computer, project and folder.
-/// The helper is kept: its exit code says whether the user closed the window
-/// ([`closed_by_user`]), and only then is the window forgotten.
+/// The helper is waited for only to know when the window is gone: the helper itself forgets the
+/// window on a user close ([`forget_ended_window`]), because it can outlive this process.
 pub fn open_vscode_launch(launch: &crate::core::api::VsCodeLaunch, relay: IdeRelay) -> Result<(), String> {
     use crate::app::open_windows;
     let entry = open_windows::WindowEntry::of_vscode(launch, open_windows::now_ms());
@@ -351,7 +360,7 @@ pub fn open_vscode_launch(launch: &crate::core::api::VsCodeLaunch, relay: IdeRel
         let status = child.wait();
         vscode_windows().retain(|k| *k != watched);
         match status {
-            Ok(status) if closed_by_user(status.code()) => open_windows::forget(&watched),
+            Ok(status) if closed_by_user(status.code()) => tracing::info!("the user closed the VS Code window"),
             Ok(status) => tracing::info!(%status, "the VS Code window ended without a user close; it stays recorded"),
             Err(e) => tracing::warn!("could not wait for the VS Code window: {e}"),
         }
@@ -472,6 +481,40 @@ pub struct VsCodeWindowArgs {
     pub ose_path: String,
     /// The manager's ticket, from the environment.
     pub ticket: String,
+    /// The computer's registry id of the window (its key in the record, FR-P8 (3)).
+    pub computer: String,
+    /// The project of the window.
+    pub project: String,
+}
+
+impl VsCodeWindowArgs {
+    /// The key of this window in the record: the one the shell recorded for its launch
+    /// ([`crate::app::open_windows::WindowEntry::of_vscode`]).
+    pub fn window_key(&self) -> crate::app::open_windows::WindowKey {
+        crate::app::open_windows::WindowKey {
+            kind: crate::app::open_windows::WindowKind::Vscode,
+            computer: self.computer.clone(),
+            project: self.project.clone(),
+            folder: self.folder.clone(),
+        }
+    }
+}
+
+/// Forgets the helper's window in the record at `path` when the user closed it (FR-P8 (3)). The
+/// helper does this itself, not the shell, so a window closed after the shell quit is forgotten
+/// too. Any other end (a quit, the end of the parent, a crash) keeps the window.
+pub fn forget_ended_window_in(path: &Path, args: &VsCodeWindowArgs, end: WindowEnd) -> std::io::Result<()> {
+    match end {
+        WindowEnd::ClosedByUser => crate::app::open_windows::forget_in(path, &args.window_key()),
+        WindowEnd::Ended => Ok(()),
+    }
+}
+
+/// [`forget_ended_window_in`] on this app's record, when it keeps one.
+pub fn forget_ended_window(args: &VsCodeWindowArgs, end: WindowEnd) {
+    if end == WindowEnd::ClosedByUser {
+        crate::app::open_windows::forget(&args.window_key());
+    }
 }
 
 impl std::fmt::Debug for VsCodeWindowArgs {
@@ -482,6 +525,8 @@ impl std::fmt::Debug for VsCodeWindowArgs {
             .field("folder", &self.folder)
             .field("ose_path", &self.ose_path)
             .field("ticket", &"[REDACTED]")
+            .field("computer", &self.computer)
+            .field("project", &self.project)
             .finish()
     }
 }
@@ -503,7 +548,8 @@ fn valid_folder(folder: &str) -> bool {
     !folder.chars().any(char::is_control) && (folder.starts_with('/') || windows_abs)
 }
 
-/// Parse `--vscode-window --relay-path <p> --server-url <u> --folder <abs> --ose-path <path>`
+/// Parse `--vscode-window --relay-path <p> --server-url <u> --folder <abs> --ose-path <path>
+/// --computer <id> --project <name>`
 /// from an argument list (`std::env::args()`), with the ticket from [`VSCODE_WINDOW_TICKET_ENV`].
 /// `None` when the flag is absent; an error names a missing or bad argument.
 pub fn parse_vscode_window_args<I, S>(args: I) -> Option<Result<VsCodeWindowArgs, String>>
@@ -522,6 +568,7 @@ where
     let args: Vec<String> = args.into_iter().map(|a| a.as_ref().to_owned()).collect();
     let at = args.iter().position(|a| a == VSCODE_WINDOW_ARG)?;
     let (mut relay_path, mut server_url, mut folder, mut ose_path) = (None, None, None, None);
+    let (mut computer, mut project) = (None, None);
     let mut it = args[at + 1..].iter();
     while let Some(flag) = it.next() {
         let slot = match flag.as_str() {
@@ -529,6 +576,8 @@ where
             "--server-url" => &mut server_url,
             "--folder" => &mut folder,
             "--ose-path" => &mut ose_path,
+            "--computer" => &mut computer,
+            "--project" => &mut project,
             other => return Some(Err(format!("{VSCODE_WINDOW_ARG}: unknown argument {other:?}"))),
         };
         let Some(value) = it.next() else {
@@ -542,6 +591,8 @@ where
         let server_url = need(server_url, "--server-url")?;
         let folder = need(folder, "--folder")?;
         let ose_path = need(ose_path, "--ose-path")?;
+        let computer = need(computer, "--computer")?;
+        let project = need(project, "--project")?;
         if !valid_relay_path(&relay_path) {
             return Err(format!("{VSCODE_WINDOW_ARG}: not a server relay path: {relay_path:?}"));
         }
@@ -554,10 +605,16 @@ where
         if !valid_ose_path(&ose_path) {
             return Err(format!("{VSCODE_WINDOW_ARG}: not an editor server path: {ose_path:?}"));
         }
+        if computer.chars().any(char::is_control) {
+            return Err(format!("{VSCODE_WINDOW_ARG}: bad computer id: {computer:?}"));
+        }
+        if project.chars().any(char::is_control) {
+            return Err(format!("{VSCODE_WINDOW_ARG}: bad project: {project:?}"));
+        }
         if !valid_ticket(&ticket) {
             return Err(format!("{VSCODE_WINDOW_ARG}: {VSCODE_WINDOW_TICKET_ENV} holds no usable editor ticket"));
         }
-        Ok(VsCodeWindowArgs { relay_path, server_url, folder, ose_path, ticket })
+        Ok(VsCodeWindowArgs { relay_path, server_url, folder, ose_path, ticket, computer, project })
     })())
 }
 
@@ -577,6 +634,10 @@ pub fn vscode_window_command(exe: &Path, server_url: &str, relay: &IdeRelay) -> 
             relay.folder.clone(),
             "--ose-path".to_string(),
             relay.path.clone(),
+            "--computer".to_string(),
+            relay.computer.clone(),
+            "--project".to_string(),
+            relay.project.clone(),
         ],
     )
 }

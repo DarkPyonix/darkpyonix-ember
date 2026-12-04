@@ -201,8 +201,25 @@ pub fn launch_ide_shared(
         }
         Some(Ok(l)) => l,
     };
+    let platform = crate::app::mobile_ide::IdePlatform::current();
+    let kind = crate::app::mobile_ide::phone_kind(platform, kind);
     let target = listing.target(kind.key()).cloned();
     let label = ide_label(kind);
+    // On a phone the editor is reached only through the computer's relay route; nothing starts
+    // on the device (Node runs only on the computer).
+    if platform.is_mobile() {
+        let c = crate::app::ide::editor_connection(launch.as_ref());
+        match crate::app::mobile_ide::editor_endpoint(platform, kind, &c) {
+            crate::app::mobile_ide::EditorEndpoint::RemoteRelay { .. } => {
+                ui.open_editor_connection(crate::app::mobile_ide::phone_connection(c));
+            }
+            crate::app::mobile_ide::EditorEndpoint::Unavailable(why) => {
+                notice::post(format!("{label}: 사용할 수 없습니다: {why}"));
+            }
+            crate::app::mobile_ide::EditorEndpoint::Desktop => {}
+        }
+        return;
+    }
     match plan(kind, target.as_ref()) {
         // VS Code is always offered (FR-W4c (1b)): picking it asks the server for the launch,
         // whose error is the only VS Code failure shown (FR-W4c (1c), INTENT D55).

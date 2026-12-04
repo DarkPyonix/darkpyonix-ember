@@ -2425,6 +2425,38 @@ mod tests {
         }
     }
 
+    /// FR-X8, D63: where the mounter places the project (ProjFS on a Windows server), the start
+    /// is told that directory, for Claude Code and ACP sessions alike.
+    #[tokio::test]
+    async fn prepare_start_returns_the_directory_the_mounter_placed() {
+        let f = mount::tests::fx_with(false, true);
+        let proj = f.base.join("proj");
+        let net = ember_network::transport::mem::MemNetwork::new();
+        let st = crate::transport::ServerTransport::new(net.transport());
+        let c = Computers::with_transport(
+            Registry::open_in_memory().unwrap(),
+            default_connector(),
+            Some("/x/ember-exec".into()),
+            Some(st.dialer.clone()),
+        );
+        let sockets = ember_platform::test_support::ScratchSocketDir::new();
+        c.set_runtime_dir(sockets.path().to_path_buf());
+        c.enable_mounts(f.mounts.clone(), Some(sockets.path())).unwrap();
+        let node = PeerAddr::new(ember_network::transport::SecretKey::generate().peer_id());
+        let pi = c.register("pi", &node).unwrap();
+        for s in ["claude", "acp"] {
+            c.registry().set_session_computer(s, &pi.id, Some(&sample_env()), None).unwrap();
+        }
+        let placed = f.base.join("mounts").join("proj");
+        let claude = c.prepare_start(&record("claude", AgentKind::ClaudeCode, &proj)).await.unwrap();
+        assert_eq!(claude, Some(placed.clone()));
+        // A second session on the same project shares the mount and gets the same directory.
+        let acp_kind = AgentKind::Acp(crate::agents::AcpName::register("acp-x8-placed").unwrap());
+        let acp = c.prepare_start(&record("acp", acp_kind, &proj)).await.unwrap();
+        assert_eq!(acp, Some(placed));
+        c.shutdown().await;
+    }
+
     #[tokio::test]
     async fn claude_sessions_on_a_node_get_their_cwd_mounted() {
         let f = mount::tests::fx(false);

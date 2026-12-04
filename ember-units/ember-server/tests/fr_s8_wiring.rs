@@ -922,6 +922,35 @@ async fn fr_s8_start_request_carries_the_sessions_memory_limit() {
     assert_eq!(*seen.lock().unwrap(), Some(Some(768)));
 }
 
+/// A prepare hook that placed the project (ProjFS on a Windows server, FR-X8, D63) gives the
+/// agent that directory as its cwd, not the node's path the record keeps.
+#[tokio::test]
+async fn fr_x8_start_request_cwd_is_the_directory_a_prepare_hook_placed() {
+    use ember_server::agents::scripted::ScriptedAdapter;
+    let work = tempfile::tempdir().unwrap();
+    let placed = work.path().join("placed").join("proj");
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let sessions = Sessions::new(store.clone(), vec![Arc::new(ScriptedAdapter) as Arc<dyn AgentAdapter>]);
+    {
+        let placed = placed.clone();
+        sessions.add_prepare_hook(Arc::new(move |_rec| {
+            let placed = placed.clone();
+            Box::pin(async move { Ok(Some(placed)) })
+        }));
+    }
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    {
+        let seen = seen.clone();
+        sessions.add_start_config_hook(Arc::new(move |_rec, req| {
+            *seen.lock().unwrap() = Some(req.cwd.clone());
+            anyhow::bail!("stop here")
+        }));
+    }
+    let id = store.create_session("p", AgentKind::Scripted, "/Users/a/proj", None, "t").unwrap().id;
+    let _ = sessions.send(&id, "hi").await;
+    assert_eq!(*seen.lock().unwrap(), Some(placed));
+}
+
 fn acp_recovery_config() -> AcpConfig {
     AcpConfig {
         name: "fake-acp-s8".into(),

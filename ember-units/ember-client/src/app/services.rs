@@ -121,6 +121,15 @@ impl Services {
 }
 
 impl Services {
+    /// The server's web screens (FR-S20), newest first, for the 앱 list's install part
+    /// (FR-L41.2). The demo has none.
+    pub async fn web_screens(&self) -> Result<Vec<crate::core::api::WebScreen>, crate::core::api::ApiError> {
+        if self.demo.is_some() {
+            return Ok(vec![]);
+        }
+        self.client.api().web_screens().await
+    }
+
     /// The admitted devices with their scope (FR-N8, #817): the server, or the demo list.
     pub async fn devices(&self) -> Result<Vec<crate::core::api::DeviceRecord>, crate::core::api::ApiError> {
         if self.demo.is_some() {

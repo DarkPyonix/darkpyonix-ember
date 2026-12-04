@@ -1280,3 +1280,17 @@ Ember guarantees the same (`FR-P8`, #1259). After the server and every node rest
 Rejected: relaunching only on the next message for sessions that had a live agent (a herdr pane comes back running, so an Ember session must too); a fresh session that copies the transcript (it loses the harness's own state and breaks `FR-A4`).
 
 *[leader, 2026-12-03]* Windows and the client: the client keeps its own record of open windows (`open-windows.json`, no tickets or URLs in it) and reopens them at its next start, and the client itself starts at login, on by default, with a switch in 설정 to turn it off, because windows come back after a reboot only if the client starts. Rejected: writing the record at exit (a crash or a reboot never reaches exit); reopening a window the user closed; leaving login start off by default (a reboot would then bring back the server and the sessions but no windows).
+
+### D63: Claude Code on a Windows main server and a Mac or Linux node (open) *[provisional, 2026-12-04]*
+
+Status: open, sent to the owner on 2026-12-04 (#1237, `FR-X2`, `FR-X8`).
+
+Only Claude Code is affected. Its file tools run on the server, so the server needs the node's project folder at the node's own path. A Windows server cannot offer a path such as `/Users/...` or `/home/...`. Codex runs on the node through its exec-server, so it sees the node's paths already. agy is assumed to run on the node too; this is not yet checked against its docs.
+
+Options weighed on 2026-12-04:
+
+- (a) Rewrite paths in tool calls. This breaks `FR-X2`, because the agent sees `C:\` paths. Hooks cannot rewrite tool results, and the rewriting needs upkeep with every Claude Code release. `docs/design/INTERCEPTION.md` already rejected the route where hooks replace the built-in tools.
+- (b) Run Claude Code inside WSL with a FUSE mount. This keeps `FR-X2`, but needs WSL2, FUSE, and a second install and login. ProjFS (#1236) does not serve it.
+- (c) A Windows main server refuses a Claude Code session on a Mac or Linux node with a clear error. This is one check, and ProjFS stays useful for the `FR-X8` CLIs.
+
+Recommendation: (c) now, with (b) recorded as the later path. The owner's choice replaces this entry's tag.

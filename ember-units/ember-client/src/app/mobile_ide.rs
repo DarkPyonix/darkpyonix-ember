@@ -50,37 +50,6 @@ pub fn phone_connection(mut c: EditorConnection) -> EditorConnection {
     c
 }
 
-/// The arguments the in-process gateway serves a VS Code launch with on a phone (`FR-W5b`): the
-/// same as the desktop helper's, taken from the launch instead of argv and the environment.
-pub fn phone_window_args(relay: &crate::app::ide::IdeRelay, app_server: &str) -> crate::app::ide::VsCodeWindowArgs {
-    crate::app::ide::VsCodeWindowArgs {
-        relay_path: relay.relay.clone(),
-        server_url: if relay.server_url.is_empty() { app_server.to_owned() } else { relay.server_url.clone() },
-        folder: relay.folder.clone(),
-        ose_path: relay.path.clone(),
-        ticket: relay.ticket.clone(),
-    }
-}
-
-/// A gateway running in the app process (`FR-W5b`): on a phone there is no helper process, so the
-/// gateway runs on the app's runtime and its page URL goes to the IDE screen. Dropping it stops it.
-pub struct PhoneGateway {
-    pub gateway: crate::gateway::Gateway,
-    pub page_url: String,
-}
-
-/// Starts the in-process gateway for `args` on the app's runtime, reaching the server the way the
-/// desktop helper does (HTTP or the transport), so the page holds no server credential.
-pub async fn start_phone_gateway(args: &crate::app::ide::VsCodeWindowArgs) -> Result<PhoneGateway, String> {
-    let reach = crate::app::editor_reach::reach_for(&args.server_url);
-    let dial = crate::app::editor_reach::ReachDial::new(reach, args.relay_path.clone());
-    let gateway = crate::gateway::Gateway::start_with(dial)
-        .await
-        .map_err(|e| format!("failed to start the IDE gateway: {e}"))?;
-    let page_url = crate::app::ide::vscode_page_url(gateway.addr(), gateway.token(), args);
-    Ok(PhoneGateway { gateway, page_url })
-}
-
 /// The IDE a project with no pick of its own opens. On a phone that is the Ember 에디터: it needs
 /// no webview and already runs in the app's window. The desktop keeps the computer's setting.
 pub fn default_ide(platform: IdePlatform, computer_default: Option<IdeKind>) -> Option<IdeKind> {
@@ -209,35 +178,6 @@ mod tests {
         assert_eq!(c.endpoint, None);
         assert_eq!(c.relay.as_deref(), Some("/api/computers/c1/ide/relay/l1"));
         assert_eq!(c.ticket.as_deref(), Some("tkt-0123456789abcdef"));
-    }
-
-    fn ide_relay(server_url: &str) -> crate::app::ide::IdeRelay {
-        crate::app::ide::IdeRelay {
-            relay: "/api/computers/c1/ide/relay/l1".into(),
-            path: "/ide/ose/".into(),
-            ticket: "tkt-0123456789abcdef".into(),
-            folder: "/home/u/p".into(),
-            server_url: server_url.into(),
-        }
-    }
-
-    #[test]
-    fn fr_w5b_phone_gateway_args_come_from_the_launch() {
-        let a = phone_window_args(&ide_relay(""), "https://ember.example");
-        assert_eq!(a.server_url, "https://ember.example");
-        assert_eq!(a.relay_path, "/api/computers/c1/ide/relay/l1");
-        assert_eq!(a.ose_path, "/ide/ose/");
-        assert_eq!(a.folder, "/home/u/p");
-        assert_eq!(a.ticket, "tkt-0123456789abcdef");
-        assert_eq!(phone_window_args(&ide_relay("peer:abc"), "https://x").server_url, "peer:abc");
-    }
-
-    #[test]
-    fn fr_w5b_phone_gateway_page_is_loopback_with_path_and_ticket() {
-        let a = phone_window_args(&ide_relay(""), "https://ember.example");
-        let url = crate::app::ide::vscode_page_url("127.0.0.1:4100".parse().unwrap(), "gwtoken", &a);
-        assert!(url.starts_with("http://127.0.0.1:4100/ide/ose/?"), "{url}");
-        assert!(url.contains("dpx-ticket=tkt-0123456789abcdef") && url.contains("egw=gwtoken"), "{url}");
     }
 
     #[test]

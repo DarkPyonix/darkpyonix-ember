@@ -24,7 +24,7 @@ use compose_rust::{
 pub use crate::app::ui::shell::{
     active_menu, avatar_initial, badge_text, caption_reserved_width, nav_badge, nav_mode,
     screen_for, tab_badge, tab_for_menu, toggled_collapse, tinted_svg, BottomTab, NavBadge,
-    NavCounts, NavMenu, Screen, ShellMode, BOTTOM_TABS, DEMO_USER, ICON_GEAR_SVG, ICON_MOON_SVG,
+    NavCounts, NavMenu, Screen, ShellMode, BOTTOM_TABS, ICON_GEAR_SVG, ICON_MOON_SVG,
     ICON_MORE_SVG, ICON_SUN_SVG, MORE_MENUS, ORG_NAME, WINDOWS_CAPTION_HEIGHT_DP,
 };
 use super::components::{Clickable, EmberSheet, Label, NamedClickable};
@@ -496,7 +496,9 @@ fn server_host() -> String {
 /// (`.me div { opacity: 0 }`). `.me`: 8 padding, 12 gap; the two text lines at 1.25.
 pub fn UserRow(rail: bool) {
     let p = ember_theme().palette;
-    let (name, _) = DEMO_USER;
+    // The server knows the person only as its owner (`user`) and gives no name, so the footer
+    // calls them 나, as the channels do.
+    let name = crate::app::ui::channels::USER_NAME;
     let (line, lit) = match crate::app::services::try_services() {
         Some(s) => {
             let (host, state) = (server_host(), s.client.read(|st| st.connection().clone()));

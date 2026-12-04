@@ -291,9 +291,6 @@ pub fn badge_text(n: usize) -> String {
     if n > 99 { "99+".into() } else { n.to_string() }
 }
 
-/// The signed-in user shown in the sidebar footer. No account source exists yet, so this is
-/// the mockup's demo user.
-pub const DEMO_USER: (&str, &str) = ("BREW", "ncmnd");
 /// The org line under the wordmark.
 pub const ORG_NAME: &str = "darkpyonix";
 
@@ -551,9 +548,26 @@ mod tests {
     }
 
     #[test]
+    fn fr_l10_6_footer_and_greeting_name_no_made_up_user() {
+        // The server gives no name for its owner: the footer calls the person 나 and the Home
+        // greeting names no one, rather than a fixed sample user.
+        for (file, src) in [
+            ("shell.rs", include_str!("shell.rs")),
+            ("cr/shell.rs", include_str!("cr/shell.rs")),
+            ("cr/home.rs", include_str!("cr/home.rs")),
+        ] {
+            let production = src.split("#[cfg(test)]").next().unwrap();
+            for gone in ["DEMO_USER", "\"BREW\"", "\"ncmnd\""] {
+                assert!(!production.contains(gone), "{file} still has {gone}");
+            }
+        }
+    }
+
+    #[test]
     fn sidebar_footer_and_brand_text() {
         assert_eq!(ORG_NAME, "darkpyonix");
-        assert_eq!(avatar_initial(DEMO_USER.0), "B");
+        assert_eq!(avatar_initial("brew"), "B");
+        assert_eq!(avatar_initial(crate::app::ui::channels::USER_NAME), "나");
         assert_eq!(avatar_initial(""), "");
     }
 

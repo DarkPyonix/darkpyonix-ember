@@ -2,13 +2,16 @@
 //!
 //! | Method | Path | Body → Response |
 //! | ------ | ---- | --------------- |
-//! | GET    | `/api/tools/integrations/{id}/discord/bridges` | → `{owner_name, bridges, outcomes}` |
-//! | PUT    | `/api/tools/integrations/{id}/discord/bridges` | `{owner_name, bridges: [{discord_channel_id, channel}]}` → `{owner_name, bridges, outcomes}` |
+//! | GET    | `/api/tools/integrations/{id}/discord/bridges` | → `{bridges, outcomes}` |
+//! | PUT    | `/api/tools/integrations/{id}/discord/bridges` | `{bridges: [{discord_channel_id, channel}]}` → `{bridges, outcomes}` |
 //!
 //! A bridge pairs one provisioned Discord channel with one Ember channel. Outbound, every Ember
 //! channel message the server pushes (`channel_message`) sends the bridged channel's messages after
 //! `delivered_seq` to Discord with Create Message. Inbound, a Discord Gateway connection per
-//! integration ([`gateway`]) brings `MESSAGE_CREATE` events of bridged channels into Ember. After
+//! integration ([`gateway`]) brings `MESSAGE_CREATE` events of bridged channels into Ember. The
+//! owner's messages carry the owner's display name from the owner preferences (`FR-S27`), read at
+//! send time; with no display name set they are not sent (`no_display_name`, the cursor moves on).
+//! After
 //! a fresh session (`READY`, not a resume) the messages after `imported_after` are read once with
 //! Get Channel Messages, because Discord replays missed events only on a resume. Every attempt is
 //! stored as an outcome of the integration. A failure other than Discord refusing one message
@@ -34,16 +37,13 @@ use zeroize::Zeroizing;
 use super::providers::{discord_auth, discord_request, Provider};
 use super::Provisioning;
 use crate::channels::{Message, INTEGRATION_PREFIX, SYSTEM, USER};
+use crate::owner::preferences;
 use crate::session::{Push, Sessions};
 use crate::store::{now_ms, Store};
 
 mod gateway;
 
 pub(crate) const MIGRATION: &str = "
-CREATE TABLE discord_bridge_settings (
-    integration     TEXT PRIMARY KEY,
-    owner_name      TEXT NOT NULL
-);
 CREATE TABLE discord_bridges (
     integration     TEXT NOT NULL,
     discord_channel TEXT NOT NULL,
@@ -107,7 +107,6 @@ struct BridgeSpec {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BridgesBody {
-    owner_name: String,
     bridges: Vec<BridgeSpec>,
 }
 
@@ -183,11 +182,6 @@ fn snowflake(id: &str) -> Option<u64> {
 /// `text` cut to `max` characters.
 fn cut(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
-}
-
-/// An owner name is 1 to 100 characters after trimming, without a control character.
-fn valid_owner_name(name: &str) -> bool {
-    (1..=100).contains(&name.chars().count()) && !name.chars().any(char::is_control)
 }
 
 fn error(status: StatusCode, code: &'static str, msg: &str) -> Response {
@@ -295,13 +289,6 @@ impl DiscordBridge {
         Ok(Some(credentials))
     }
 
-    fn owner_name(&self, id: &str) -> rusqlite::Result<Option<String>> {
-        self.store
-            .conn()
-            .query_row("SELECT owner_name FROM discord_bridge_settings WHERE integration = ?1", [id], |r| r.get(0))
-            .optional()
-    }
-
     fn bridges(&self, id: &str) -> rusqlite::Result<Vec<Bridge>> {
         let conn = self.store.conn();
         let mut stmt = conn.prepare(
@@ -365,17 +352,12 @@ impl DiscordBridge {
         }
     }
 
-    /// Replace the integration's owner name and bridges. A bridge set again unchanged keeps its
+    /// Replace the integration's bridges. A bridge set again unchanged keeps its
     /// cursors; a new one starts now in both directions.
-    fn set(&self, id: &str, owner_name: &str, specs: &[BridgeSpec]) -> rusqlite::Result<()> {
+    fn set(&self, id: &str, specs: &[BridgeSpec]) -> rusqlite::Result<()> {
         let existing = self.bridges(id)?;
         let mut conn = self.store.conn();
         let tx = conn.transaction()?;
-        tx.execute(
-            "INSERT INTO discord_bridge_settings (integration, owner_name) VALUES (?1, ?2)
-             ON CONFLICT (integration) DO UPDATE SET owner_name = excluded.owner_name",
-            params![id, owner_name],
-        )?;
         for old in &existing {
             let kept = specs.iter().any(|s| s.discord_channel_id == old.discord_channel_id && s.channel == old.channel);
             if !kept {
@@ -461,7 +443,8 @@ impl DiscordBridge {
             return Ok(());
         }
         let Some(bridge) = self.bridge(id, discord_channel)? else { return Ok(()) };
-        let owner_name = self.owner_name(id)?.unwrap_or_default();
+        // Read at send time, so a name set or changed in the owner preferences applies at once.
+        let display_name = preferences::effective(&self.store).display_name;
         let messages: Vec<Message> = match self.store.channel_messages_after(&bridge.channel, bridge.delivered_seq, Some(MAX_DELIVERIES), false) {
             Ok(messages) => messages,
             Err(_) => {
@@ -472,8 +455,12 @@ impl DiscordBridge {
         for message in messages {
             // The server's own notes and messages an integration brought in are not sent out.
             let send = message.from != SYSTEM && !message.from.starts_with(INTEGRATION_PREFIX);
-            if send {
-                let author = if message.from == USER { owner_name.as_str() } else { message.author_name.as_str() };
+            if send && message.from == USER && display_name.is_none() {
+                // No name is invented for the owner: the message is not sent, and the cursor moves on
+                // so setting a name later does not send old messages.
+                self.record(id, &bridge, "deliver", Some(message.seq), None, "no_display_name")?;
+            } else if send {
+                let author = if message.from == USER { display_name.as_deref().unwrap_or_default() } else { message.author_name.as_str() };
                 let content = cut(&format!("{author}: {}", message.text), MAX_CONTENT_CHARS);
                 let request = discord_request(self.provisioning.http.post(self.channel_url(discord_channel)), &credentials.auth)
                     .json(&json!({ "content": content, "allowed_mentions": { "parse": [] } }));
@@ -626,10 +613,9 @@ impl DiscordBridge {
     }
 
     fn listing(&self, id: &str) -> Result<Response, Response> {
-        let owner_name = self.owner_name(id).map_err(storage)?;
         let bridges = self.bridges(id).map_err(storage)?;
         let outcomes = self.outcomes(id).map_err(storage)?;
-        Ok(Json(json!({ "owner_name": owner_name, "bridges": bridges, "outcomes": outcomes })).into_response())
+        Ok(Json(json!({ "bridges": bridges, "outcomes": outcomes })).into_response())
     }
 }
 
@@ -651,10 +637,6 @@ async fn set_route(State(bridge): State<Arc<DiscordBridge>>, Path(id): Path<Stri
         Ok(Some(credentials)) => credentials.map(|c| c.channels).unwrap_or_default(),
         Err(e) => return storage(e),
     };
-    let owner_name = body.owner_name.trim().to_owned();
-    if !valid_owner_name(&owner_name) {
-        return error(StatusCode::BAD_REQUEST, "bad_request", "Owner name must be 1 to 100 characters without control characters");
-    }
     let specs = body.bridges;
     let mut seen_discord = std::collections::HashSet::new();
     let mut seen_channel = std::collections::HashSet::new();
@@ -670,7 +652,7 @@ async fn set_route(State(bridge): State<Arc<DiscordBridge>>, Path(id): Path<Stri
     {
         // Wait for a running delivery, so it does not move a cursor of a bridge being replaced.
         let _delivering = bridge.delivering.lock().await;
-        if let Err(e) = bridge.set(&id, &owner_name, &specs) {
+        if let Err(e) = bridge.set(&id, &specs) {
             return storage(e);
         }
     }
@@ -698,8 +680,5 @@ mod tests {
             assert_eq!(failure(StatusCode::from_u16(code).unwrap()), outcome);
         }
         assert_eq!(cut(&"x".repeat(2500), MAX_CONTENT_CHARS).chars().count(), 2000);
-        assert!(valid_owner_name("Brew"));
-        assert!(!valid_owner_name(""));
-        assert!(!valid_owner_name("a\nb"));
     }
 }

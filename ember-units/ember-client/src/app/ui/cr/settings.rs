@@ -389,10 +389,20 @@ mod tests {
         }
         // FR-W7b, INTENT D56: no device-wide default IDE; the chooser remembers per project and
         // the server's editor settings hold the default (FR-W7).
-        // FR-S27: the demo is the owner, so the sheet has the time zone and language rows.
+        // FR-S27: the demo is the owner, so the sheet has the time zone, language and display name rows.
         {
             use crate::app::ui::cr::owner_preferences as prefs;
-            for want in [prefs::TZ_TITLE, prefs::TZ_HINT, "서버 시간대 (Asia/Seoul)", prefs::LANG_TITLE, prefs::LANG_HINT, "한국어", "English"] {
+            for want in [
+                prefs::TZ_TITLE,
+                prefs::TZ_HINT,
+                "서버 시간대 (Asia/Seoul)",
+                prefs::LANG_TITLE,
+                prefs::LANG_HINT,
+                "한국어",
+                "English",
+                prefs::NAME_TITLE,
+                prefs::NAME_HINT,
+            ] {
                 assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
             }
         }

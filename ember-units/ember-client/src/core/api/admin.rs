@@ -36,21 +36,25 @@ pub enum OwnerLanguage {
 }
 
 /// `GET /api/owner/preferences`: what the owner set (`time_zone` is `null` for the server's own
-/// zone) and the zones the server resolves.
+/// zone, `display_name` `null` for no name) and the zones the server resolves.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct OwnerPreferences {
     #[serde(deserialize_with = "present")]
     pub time_zone: Option<String>,
     pub language: OwnerLanguage,
+    #[serde(deserialize_with = "present")]
+    pub display_name: Option<String>,
     pub effective_time_zone: String,
     pub server_time_zone: String,
 }
 
-/// `PUT /api/owner/preferences` body: `time_zone` `None` is the server's own zone.
+/// `PUT /api/owner/preferences` body: `time_zone` `None` is the server's own zone,
+/// `display_name` `None` is no name. The PUT replaces every value, so each carries the others.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OwnerPreferencesPut {
     pub time_zone: Option<String>,
     pub language: OwnerLanguage,
+    pub display_name: Option<String>,
 }
 
 // --- accounts (FR-U1, FR-U2, FR-U4) -------------------------------------------------------------

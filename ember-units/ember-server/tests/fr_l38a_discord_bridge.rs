@@ -17,6 +17,7 @@ use ember_server::api::integration_cards::discord_bridge::DiscordBridge;
 use ember_server::api::integration_cards::Provisioning;
 use ember_server::api::tools;
 use ember_server::mcp::McpRegistry;
+use ember_server::owner::preferences::{self, Language, OwnerPreferences};
 use ember_server::session::Sessions;
 use ember_server::store::{now_ms, Store};
 use futures::{SinkExt, StreamExt};
@@ -158,7 +159,7 @@ async fn fixture() -> Fixture {
 const BRIDGES: &str = "/api/tools/integrations/team-discord/discord/bridges";
 
 fn bridges(channel: &str) -> Value {
-    json!({"owner_name": "Brew", "bridges": [{"discord_channel_id": CHANNEL, "channel": channel}]})
+    json!({"bridges": [{"discord_channel_id": CHANNEL, "channel": channel}]})
 }
 
 /// Accept the bridge's next gateway connection; returns it with the request path and query.
@@ -216,24 +217,34 @@ fn imported(store: &Store, channel: &str) -> Vec<ember_server::channels::Message
     store.read_channel_messages(channel, 0).unwrap().into_iter().filter(|m| m.from == "integration:team-discord").collect()
 }
 
+/// Sets the owner's display name in the owner preferences (FR-S27), which the bridge reads at send time.
+fn set_display_name(store: &Store, name: Option<&str>) {
+    let owner = OwnerPreferences { time_zone: None, language: Language::Ko, display_name: name.map(str::to_owned) };
+    preferences::save(store, &owner).unwrap();
+}
+
 #[tokio::test]
 async fn fr_l38a_owner_bridges_only_provisioned_discord_channels_to_existing_ember_channels() {
     let f = fixture().await;
     for body in [
-        json!({"owner_name": "Brew", "bridges": [{"discord_channel_id": "222", "channel": f.channel}]}),
-        json!({"owner_name": "Brew", "bridges": [{"discord_channel_id": CHANNEL, "channel": "missing"}]}),
-        json!({"owner_name": "Brew", "bridges": [{"discord_channel_id": CHANNEL, "channel": f.channel}, {"discord_channel_id": CHANNEL, "channel": f.channel}]}),
-        json!({"owner_name": " ", "bridges": [{"discord_channel_id": CHANNEL, "channel": f.channel}]}),
+        json!({"bridges": [{"discord_channel_id": "222", "channel": f.channel}]}),
+        json!({"bridges": [{"discord_channel_id": CHANNEL, "channel": "missing"}]}),
+        json!({"bridges": [{"discord_channel_id": CHANNEL, "channel": f.channel}, {"discord_channel_id": CHANNEL, "channel": f.channel}]}),
     ] {
         assert_eq!(call(&f.app, "PUT", BRIDGES, Some(body)).await.0, StatusCode::BAD_REQUEST);
     }
-    assert_eq!(call(&f.app, "PUT", BRIDGES, Some(json!({"bridges": []}))).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    // There is no per-bridge name: the owner's display name lives in the owner preferences (FR-S27).
+    assert_eq!(
+        call(&f.app, "PUT", BRIDGES, Some(json!({"owner_name": "Brew", "bridges": []}))).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(call(&f.app, "PUT", BRIDGES, Some(json!({}))).await.0, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(call(&f.app, "GET", "/api/tools/integrations/missing/discord/bridges", None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(call(&f.app, "POST", "/api/tools/integrations/team-discord/discord/sync", None).await.0, StatusCode::NOT_FOUND, "there is no sync route");
 
     let (status, listing) = call(&f.app, "PUT", BRIDGES, Some(bridges(&f.channel))).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(listing["owner_name"], "Brew");
+    assert!(listing.get("owner_name").is_none());
     assert_eq!(listing["bridges"][0]["discord_channel_id"], CHANNEL);
     assert_eq!(listing["bridges"][0]["channel"], f.channel.as_str());
     assert_eq!(listing["outcomes"], json!([]));
@@ -316,8 +327,9 @@ async fn fr_l38a_gateway_identifies_heartbeats_imports_resumes_and_identifies_af
 }
 
 #[tokio::test]
-async fn fr_l38a_ember_messages_go_out_with_the_owner_name_and_a_refusal_retries_in_order() {
+async fn fr_l38a_ember_messages_go_out_with_the_display_name_and_a_refusal_retries_in_order() {
     let f = fixture().await;
+    set_display_name(&f.store, Some("Brew"));
     let posts = |mock: &Shared| -> Vec<String> { mock.lock().unwrap().posts.iter().map(|p| p["content"].as_str().unwrap().to_owned()).collect() };
     let messages = format!("/api/channels/{}/messages", f.channel);
     // Written before the bridge: never sent.
@@ -353,4 +365,29 @@ async fn fr_l38a_ember_messages_go_out_with_the_owner_name_and_a_refusal_retries
     f.mock.lock().unwrap().post_status = 200;
     until("the rate-limited message is retried", || posts(&f.mock).len() == 4).await;
     assert_eq!(posts(&f.mock)[3], "Brew: third");
+}
+
+#[tokio::test]
+async fn fr_l38a_without_a_display_name_the_owner_messages_are_not_sent() {
+    let f = fixture().await;
+    let posts = |mock: &Shared| -> Vec<String> { mock.lock().unwrap().posts.iter().map(|p| p["content"].as_str().unwrap().to_owned()).collect() };
+    let messages = format!("/api/channels/{}/messages", f.channel);
+    assert_eq!(call(&f.app, "PUT", BRIDGES, Some(bridges(&f.channel))).await.0, StatusCode::OK);
+
+    // No name is invented: the owner's message is recorded and not sent.
+    assert_eq!(call(&f.app, "POST", &messages, Some(json!({"text": "nameless"}))).await.0, StatusCode::CREATED);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while last_outcome(&f.app).await != "no_display_name" {
+        assert!(tokio::time::Instant::now() < deadline, "no_display_name is recorded");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (_, listing) = call(&f.app, "GET", BRIDGES, None).await;
+    assert!(listing["outcomes"][0]["seq"].is_i64());
+    assert!(posts(&f.mock).is_empty());
+
+    // The cursor moved on: once a name is set, only later messages go out, with that name.
+    set_display_name(&f.store, Some("Brew"));
+    assert_eq!(call(&f.app, "POST", &messages, Some(json!({"text": "named"}))).await.0, StatusCode::CREATED);
+    until("the named message reaches Discord", || posts(&f.mock).len() == 1).await;
+    assert_eq!(posts(&f.mock), vec!["Brew: named"]);
 }

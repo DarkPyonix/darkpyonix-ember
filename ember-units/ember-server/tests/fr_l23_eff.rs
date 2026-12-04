@@ -84,7 +84,7 @@ async fn fr_l23_eff_unknown_zone_is_400_with_a_code() {
 #[tokio::test]
 async fn fr_l23_eff_without_tz_uses_the_owners_time_zone() {
     let s = sessions();
-    let owner = OwnerPreferences { time_zone: Some("Pacific/Kiritimati".into()), language: Language::Ko };
+    let owner = OwnerPreferences { time_zone: Some("Pacific/Kiritimati".into()), language: Language::Ko, display_name: None };
     ember_server::owner::preferences::save(s.store(), &owner).unwrap();
     let app = ember_server::api::router(s);
     let (st, implied) = get(&app, "/api/usage/members?days=7").await;

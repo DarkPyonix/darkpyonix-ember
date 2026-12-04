@@ -1,10 +1,11 @@
-//! The owner preferences on the server (SPEC `FR-S27`): the 시간대 and 언어 rows of the settings
-//! sheet, under 로그인할 때 Ember 시작, as the mockup's `settingsSheet` draws them. Each change is
-//! saved at once with `PUT /api/owner/preferences`.
+//! The owner preferences on the server (SPEC `FR-S27`): the 시간대, 언어 and 표시 이름 rows of the
+//! settings sheet, under 로그인할 때 Ember 시작, as the mockup's `settingsSheet` draws them. Each
+//! change is saved at once with `PUT /api/owner/preferences` (the name when the field is left or
+//! submitted, as the mockup's `change` event).
 //!
 //! Both routes are owner routes (`FR-S12`), so the rows show for the owner as the editor
 //! settings decide it ([`super::editor_settings::can_edit`]); everyone else sees one line saying
-//! so. The pure parts (the zone list, the toasts) are tested without a server.
+//! so. The pure parts (the zone list, the name, the toasts) are tested without a server.
 
 #![allow(non_snake_case)]
 
@@ -12,7 +13,7 @@ use compose_rust::runtime::{launched_effect, mutable_state_of, remember, Mutable
 use compose_rust::ui::Modifier;
 use compose_rust::Alignment;
 
-use super::components::{Choice, ChoiceButton, ChoiceRowFit, Label, NamedSelect};
+use super::components::{Choice, ChoiceButton, ChoiceRowFit, EmberField, FieldOptions, Label, NamedSelect};
 use super::editor_settings::can_edit;
 use super::notice;
 use super::theme::*;
@@ -24,6 +25,9 @@ pub const TZ_TITLE: &str = "시간대";
 pub const TZ_HINT: &str = "사용량 집계와 주간 요약 메일의 하루와 한 주를 이 시간대로 셉니다";
 pub const LANG_TITLE: &str = "언어";
 pub const LANG_HINT: &str = "서버가 보내는 메일과 안내문의 언어입니다";
+pub const NAME_TITLE: &str = "표시 이름";
+pub const NAME_HINT: &str = "연동 채널(Discord 등)에 내 메시지를 보낼 때 쓰는 이름입니다";
+pub const NAME_PLACEHOLDER: &str = "이름 없음";
 pub const OWNER_ONLY: &str = "시간대와 언어는 서버 소유자만 바꿀 수 있습니다.";
 pub const LOADING: &str = "시간대와 언어를 불러오는 중입니다";
 /// The zones the list offers after 서버 시간대, as in the mockup.
@@ -71,6 +75,20 @@ pub fn language_toast(language: OwnerLanguage) -> &'static str {
     }
 }
 
+/// The display name as typed: trimmed, `None` when blank (the server keeps no name then).
+pub fn display_name_of(typed: &str) -> Option<String> {
+    let t = typed.trim();
+    (!t.is_empty()).then(|| t.to_string())
+}
+
+/// The toast after a display name is saved.
+pub fn name_toast(display_name: Option<&str>) -> String {
+    match display_name {
+        Some(n) => format!("표시 이름을 {n}(으)로 바꿨습니다"),
+        None => "표시 이름을 지웠습니다".to_string(),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Load {
     Loading,
@@ -87,6 +105,7 @@ fn demo_preferences() -> OwnerPreferences {
     OwnerPreferences {
         time_zone: None,
         language: OwnerLanguage::Ko,
+        display_name: None,
         effective_time_zone: "Asia/Seoul".to_string(),
         server_time_zone: "Asia/Seoul".to_string(),
     }
@@ -116,6 +135,7 @@ fn save(state: MutableState<Load>, body: OwnerPreferencesPut, toast: String) {
             state.set(Load::Ready(OwnerPreferences {
                 time_zone: body.time_zone,
                 language: body.language,
+                display_name: body.display_name,
                 effective_time_zone,
                 server_time_zone: cur.server_time_zone,
             }));
@@ -134,7 +154,7 @@ fn save(state: MutableState<Load>, body: OwnerPreferencesPut, toast: String) {
     });
 }
 
-/// The two rows, for the owner.
+/// The three rows, for the owner.
 pub fn OwnerPreferencesRows() {
     let ui = shared_ui().clone();
     let who = remember(|| mutable_state_of(None::<Whoami>));
@@ -176,24 +196,50 @@ pub fn OwnerPreferencesRowsAs(owner: bool) {
     let labels = zone_labels(&values, &prefs.server_time_zone);
     let chosen = values.iter().position(|v| *v == prefs.time_zone).unwrap_or(0);
     let language = prefs.language;
+    let display_name = prefs.display_name.clone();
     PrefRow(TZ_TITLE, TZ_HINT, || {
         let values = values.clone();
+        let display_name = display_name.clone();
         NamedSelect(TZ_TITLE, &labels[chosen], &labels, chosen, 240.0, move |i| {
             let Some(time_zone) = values.get(i).cloned() else { return };
             let toast = zone_toast(time_zone.as_deref());
-            save(state, OwnerPreferencesPut { time_zone, language }, toast);
+            save(state, OwnerPreferencesPut { time_zone, language, display_name: display_name.clone() }, toast);
         });
     });
     let time_zone = prefs.time_zone.clone();
     PrefRow(LANG_TITLE, LANG_HINT, || {
         ChoiceRowFit(|| {
             for (lang, label) in LANGUAGES {
-                let time_zone = time_zone.clone();
+                let (time_zone, display_name) = (time_zone.clone(), display_name.clone());
                 ChoiceButton(label, Choice::Radio, language == lang, true, true, move || {
-                    let body = OwnerPreferencesPut { time_zone: time_zone.clone(), language: lang };
+                    let body = OwnerPreferencesPut { time_zone: time_zone.clone(), language: lang, display_name: display_name.clone() };
                     save(state, body, language_toast(lang).to_string());
                 });
             }
+        });
+    });
+    // The name is saved when the field is submitted or left, and only when it changed.
+    let start = display_name.clone().unwrap_or_default();
+    let typed = remember(move || mutable_state_of(start));
+    let commit = move || {
+        let name = display_name_of(&typed.get_untracked());
+        if name == display_name {
+            return;
+        }
+        let toast = name_toast(name.as_deref());
+        save(state, OwnerPreferencesPut { time_zone: time_zone.clone(), language, display_name: name }, toast);
+    };
+    PrefRow(NAME_TITLE, NAME_HINT, || {
+        let (on_submit, on_leave) = (commit.clone(), commit);
+        EmberField(FieldOptions {
+            fill_max_width: true,
+            placeholder: NAME_PLACEHOLDER.to_string(),
+            text: Some(typed.get_untracked()),
+            label: Some(NAME_TITLE),
+            on_value_change: Some(Box::new(move |v| typed.set(v))),
+            on_submit: Some(Box::new(move |_| on_submit())),
+            on_focus_lost: Some(Box::new(move || on_leave())),
+            ..Default::default()
         });
     });
 }
@@ -246,5 +292,15 @@ mod tests {
         assert_eq!(zone_toast(None), "서버 시간대를 씁니다");
         assert_eq!(language_toast(OwnerLanguage::Ko), "서버가 보내는 글을 한국어로 씁니다");
         assert_eq!(language_toast(OwnerLanguage::En), "서버가 보내는 글을 English로 씁니다");
+        assert_eq!(name_toast(Some("Brew")), "표시 이름을 Brew(으)로 바꿨습니다");
+        assert_eq!(name_toast(None), "표시 이름을 지웠습니다");
+    }
+
+    /// FR-S27: the typed name is trimmed, and a blank one is no name.
+    #[test]
+    fn fr_s27_display_name_is_trimmed_and_blank_is_none() {
+        assert_eq!(display_name_of("  Brew "), Some("Brew".to_string()));
+        assert_eq!(display_name_of("   "), None);
+        assert_eq!(display_name_of(""), None);
     }
 }

@@ -1,13 +1,16 @@
-//! Owner preferences on the server: the time zone and the language (SPEC `FR-S27`, INTENT D62).
+//! Owner preferences on the server: the time zone, the language and the display name (SPEC `FR-S27`,
+//! INTENT D62).
 //!
 //! | Method | Path | Body | Answer |
 //! | ------ | ---- | ---- | ------ |
-//! | GET | `/api/owner/preferences` (owner) | none | `{time_zone, language, effective_time_zone, server_time_zone}` |
-//! | PUT | `/api/owner/preferences` (owner) | `{time_zone, language}` | the GET body; 400 for a bad value |
+//! | GET | `/api/owner/preferences` (owner) | none | `{time_zone, language, display_name, effective_time_zone, server_time_zone}` |
+//! | PUT | `/api/owner/preferences` (owner) | `{time_zone, language, display_name}` | the GET body; 400 for a bad value |
 //!
 //! `time_zone` is an IANA name, or `null` for the server's own zone ([`server_time_zone`]), which
 //! is resolved on every read so a server moved to another zone follows it. `language` is `ko` or
-//! `en`. A fresh server has `null` and `ko` ([`OwnerPreferences::default`]).
+//! `en`. `display_name` is the name the owner's messages carry on linked channels (the Discord
+//! bridge, `FR-L38a`): trimmed, 1 to 100 characters without a control character, `null` for none.
+//! A fresh server has `null`, `ko` and `null` ([`OwnerPreferences::default`]).
 //!
 //! The rest of the server reads the values through [`effective`]: day and week counts (usage,
 //! the weekly summary mail) and what the server writes for the owner (mail, notes).
@@ -31,8 +34,9 @@ use crate::store::Store;
 pub const MIGRATION: &str = "
 CREATE TABLE IF NOT EXISTS owner_preferences (
     id        INTEGER PRIMARY KEY CHECK (id = 1),
-    time_zone TEXT,
-    language  TEXT NOT NULL
+    time_zone    TEXT,
+    language     TEXT NOT NULL,
+    display_name TEXT
 );
 ";
 
@@ -64,18 +68,21 @@ impl Language {
     }
 }
 
-/// What the owner set: `time_zone` is `None` for the server's own zone.
+/// What the owner set: `time_zone` is `None` for the server's own zone, `display_name` `None` for
+/// no name.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnerPreferences {
     pub time_zone: Option<String>,
     pub language: Language,
+    pub display_name: Option<String>,
 }
 
 /// The values the server uses: the owner's zone, else the server's own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preferences {
     pub time_zone: Tz,
     pub language: Language,
+    pub display_name: Option<String>,
 }
 
 /// The zone named by a detection result; UTC when detection failed or named no IANA zone.
@@ -100,7 +107,7 @@ pub fn server_time_zone() -> Tz {
 /// `stored` resolved against the server's zone `server`.
 pub fn resolve(stored: &OwnerPreferences, server: Tz) -> Preferences {
     let time_zone = stored.time_zone.as_deref().and_then(|n| n.parse::<Tz>().ok()).unwrap_or(server);
-    Preferences { time_zone, language: stored.language }
+    Preferences { time_zone, language: stored.language, display_name: stored.display_name.clone() }
 }
 
 /// The effective preferences: what the owner set, the server's zone for an unset time zone, and
@@ -113,8 +120,30 @@ pub fn effective(store: &Store) -> Preferences {
     resolve(&stored, server_time_zone())
 }
 
-/// Checks a PUT's values: an IANA name or `None`, and `ko` or `en`.
-pub fn validate(time_zone: Option<&str>, language: Option<&str>) -> Result<OwnerPreferences, String> {
+/// The longest display name, in characters.
+pub const DISPLAY_NAME_MAX: usize = 100;
+
+/// A display name trimmed; `None` for none or a blank name, an error for one too long or with a
+/// control character.
+pub fn display_name(name: Option<&str>) -> Result<Option<String>, String> {
+    let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) else {
+        return Ok(None);
+    };
+    if name.chars().count() > DISPLAY_NAME_MAX {
+        return Err(format!("display_name is longer than {DISPLAY_NAME_MAX} characters"));
+    }
+    if name.chars().any(char::is_control) {
+        return Err("display_name has a control character".to_string());
+    }
+    Ok(Some(name.to_string()))
+}
+
+/// Checks a PUT's values: an IANA name or `None`, `ko` or `en`, and a display name or `None`.
+pub fn validate(
+    time_zone: Option<&str>,
+    language: Option<&str>,
+    display_name: Option<&str>,
+) -> Result<OwnerPreferences, String> {
     let time_zone = match time_zone {
         None => None,
         Some(name) => match name.parse::<Tz>() {
@@ -126,7 +155,8 @@ pub fn validate(time_zone: Option<&str>, language: Option<&str>) -> Result<Owner
         None => return Err("language is required: \"ko\" or \"en\"".to_string()),
         Some(code) => Language::from_code(code).ok_or_else(|| format!("language {code:?} is not \"ko\" or \"en\""))?,
     };
-    Ok(OwnerPreferences { time_zone, language })
+    let display_name = self::display_name(display_name)?;
+    Ok(OwnerPreferences { time_zone, language, display_name })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -134,16 +164,18 @@ pub fn validate(time_zone: Option<&str>, language: Option<&str>) -> Result<Owner
 
 /// What the owner set; the defaults when nothing was saved.
 pub fn load(store: &Store) -> anyhow::Result<OwnerPreferences> {
-    let row: Option<(Option<String>, String)> = store
+    let row: Option<(Option<String>, String, Option<String>)> = store
         .conn()
-        .query_row("SELECT time_zone, language FROM owner_preferences WHERE id = 1", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
+        .query_row("SELECT time_zone, language, display_name FROM owner_preferences WHERE id = 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .optional()?;
     Ok(match row {
-        Some((time_zone, language)) => {
-            OwnerPreferences { time_zone, language: Language::from_code(&language).unwrap_or_default() }
-        }
+        Some((time_zone, language, display_name)) => OwnerPreferences {
+            time_zone,
+            language: Language::from_code(&language).unwrap_or_default(),
+            display_name,
+        },
         None => OwnerPreferences::default(),
     })
 }
@@ -151,9 +183,10 @@ pub fn load(store: &Store) -> anyhow::Result<OwnerPreferences> {
 /// Keeps what the owner set.
 pub fn save(store: &Store, p: &OwnerPreferences) -> anyhow::Result<()> {
     store.conn().execute(
-        "INSERT INTO owner_preferences (id, time_zone, language) VALUES (1, ?1, ?2)
-         ON CONFLICT(id) DO UPDATE SET time_zone = excluded.time_zone, language = excluded.language",
-        params![p.time_zone, p.language.code()],
+        "INSERT INTO owner_preferences (id, time_zone, language, display_name) VALUES (1, ?1, ?2, ?3)
+         ON CONFLICT(id) DO UPDATE SET time_zone = excluded.time_zone, language = excluded.language,
+             display_name = excluded.display_name",
+        params![p.time_zone, p.language.code(), p.display_name],
     )?;
     Ok(())
 }
@@ -167,6 +200,7 @@ pub fn body(stored: &OwnerPreferences, server: Tz) -> Value {
     json!({
         "time_zone": stored.time_zone,
         "language": stored.language,
+        "display_name": stored.display_name,
         "effective_time_zone": e.time_zone.name(),
         "server_time_zone": server.name(),
     })
@@ -187,6 +221,8 @@ struct PutBody {
     time_zone: Option<String>,
     #[serde(default)]
     language: Option<String>,
+    #[serde(default)]
+    display_name: Option<String>,
 }
 
 async fn get_preferences(State(store): State<Arc<Store>>) -> Response {
@@ -201,7 +237,7 @@ async fn put_preferences(State(store): State<Arc<Store>>, raw: Bytes) -> Respons
         Ok(b) => b,
         Err(e) => return error(StatusCode::BAD_REQUEST, format!("not a preferences body: {e}")),
     };
-    let p = match validate(sent.time_zone.as_deref(), sent.language.as_deref()) {
+    let p = match validate(sent.time_zone.as_deref(), sent.language.as_deref(), sent.display_name.as_deref()) {
         Ok(p) => p,
         Err(msg) => return error(StatusCode::BAD_REQUEST, msg),
     };
@@ -255,8 +291,11 @@ mod tests {
         let (status, v) = call(&s, "GET", None).await;
         assert_eq!(status, StatusCode::OK);
         let server = server_time_zone().name();
-        assert_eq!(v, json!({"time_zone": null, "language": "ko", "effective_time_zone": server, "server_time_zone": server}));
-        assert_eq!(effective(&s), Preferences { time_zone: server_time_zone(), language: Language::Ko });
+        assert_eq!(
+            v,
+            json!({"time_zone": null, "language": "ko", "display_name": null, "effective_time_zone": server, "server_time_zone": server})
+        );
+        assert_eq!(effective(&s), Preferences { time_zone: server_time_zone(), language: Language::Ko, display_name: None });
     }
 
     /// FR-S27: a PUT is kept, answered with the GET body, and read by [`effective`].
@@ -270,7 +309,11 @@ mod tests {
         assert_eq!(v["effective_time_zone"], "Asia/Tokyo");
         assert_eq!(v["server_time_zone"], server_time_zone().name());
         assert_eq!(call(&s, "GET", None).await.1, v);
-        assert_eq!(effective(&s), Preferences { time_zone: chrono_tz::Asia::Tokyo, language: Language::En });
+        assert_eq!(v["display_name"], Value::Null);
+        assert_eq!(
+            effective(&s),
+            Preferences { time_zone: chrono_tz::Asia::Tokyo, language: Language::En, display_name: None }
+        );
 
         let (status, v) = call(&s, "PUT", Some(r#"{"time_zone":null,"language":"ko"}"#)).await;
         assert_eq!(status, StatusCode::OK);
@@ -296,6 +339,56 @@ mod tests {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
             assert!(v["error"].is_string(), "{bad}");
         }
-        assert_eq!(load(&s).unwrap(), OwnerPreferences { time_zone: Some("UTC".into()), language: Language::En });
+        assert_eq!(
+            load(&s).unwrap(),
+            OwnerPreferences { time_zone: Some("UTC".into()), language: Language::En, display_name: None }
+        );
+    }
+
+    /// FR-S27: the display name is trimmed, kept, read by [`effective`], and cleared by null, an
+    /// unset field or a blank name.
+    #[tokio::test]
+    async fn fr_s27_put_keeps_the_display_name() {
+        let s = store();
+        let (status, v) = call(&s, "PUT", Some(r#"{"time_zone":null,"language":"ko","display_name":"  Brew  "}"#)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["display_name"], "Brew");
+        assert_eq!(call(&s, "GET", None).await.1["display_name"], "Brew");
+        assert_eq!(effective(&s).display_name.as_deref(), Some("Brew"));
+
+        for clear in [
+            r#"{"language":"ko","display_name":null}"#,
+            r#"{"language":"ko"}"#,
+            r#"{"language":"ko","display_name":"   "}"#,
+        ] {
+            assert_eq!(call(&s, "PUT", Some(r#"{"language":"ko","display_name":"Brew"}"#)).await.0, StatusCode::OK);
+            let (status, v) = call(&s, "PUT", Some(clear)).await;
+            assert_eq!(status, StatusCode::OK, "{clear}");
+            assert_eq!(v["display_name"], Value::Null, "{clear}");
+            assert_eq!(effective(&s).display_name, None, "{clear}");
+        }
+
+        let hundred = "가".repeat(DISPLAY_NAME_MAX);
+        let (status, v) = call(&s, "PUT", Some(json!({"language": "ko", "display_name": hundred}).to_string().as_str())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["display_name"], hundred.as_str());
+    }
+
+    /// FR-S27: a display name too long or with a control character is 400 and keeps the stored one.
+    #[tokio::test]
+    async fn fr_s27_put_refuses_a_bad_display_name() {
+        let s = store();
+        assert_eq!(call(&s, "PUT", Some(r#"{"language":"ko","display_name":"Brew"}"#)).await.0, StatusCode::OK);
+        for bad in [
+            json!({"language": "ko", "display_name": "a".repeat(DISPLAY_NAME_MAX + 1)}),
+            json!({"language": "ko", "display_name": "Br\new"}),
+            json!({"language": "ko", "display_name": "Br\u{7}ew"}),
+            json!({"language": "ko", "display_name": 7}),
+        ] {
+            let (status, v) = call(&s, "PUT", Some(bad.to_string().as_str())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+            assert!(v["error"].is_string(), "{bad}");
+        }
+        assert_eq!(load(&s).unwrap().display_name.as_deref(), Some("Brew"));
     }
 }

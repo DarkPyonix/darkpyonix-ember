@@ -32,7 +32,7 @@ async fn server(status: StatusCode, body: &'static str) -> (String, Seen) {
 async fn fr_s27_client_reads_and_sets_the_owner_preferences() {
     let (url, seen) = server(
         StatusCode::OK,
-        r#"{"time_zone":null,"language":"ko","effective_time_zone":"Asia/Seoul","server_time_zone":"Asia/Seoul"}"#,
+        r#"{"time_zone":null,"language":"ko","display_name":"Brew","effective_time_zone":"Asia/Seoul","server_time_zone":"Asia/Seoul"}"#,
     )
     .await;
     let api = Api::with_token(&url, Some("server-token".into())).unwrap();
@@ -44,14 +44,21 @@ async fn fr_s27_client_reads_and_sets_the_owner_preferences() {
         OwnerPreferences {
             time_zone: None,
             language: OwnerLanguage::Ko,
+            display_name: Some("Brew".into()),
             effective_time_zone: "Asia/Seoul".into(),
             server_time_zone: "Asia/Seoul".into(),
         }
     );
-    api.put_owner_preferences(&OwnerPreferencesPut { time_zone: Some("Asia/Tokyo".into()), language: OwnerLanguage::En })
+    api.put_owner_preferences(&OwnerPreferencesPut {
+        time_zone: Some("Asia/Tokyo".into()),
+        language: OwnerLanguage::En,
+        display_name: Some("Brew".into()),
+    })
+    .await
+    .unwrap();
+    api.put_owner_preferences(&OwnerPreferencesPut { time_zone: None, language: OwnerLanguage::Ko, display_name: None })
         .await
         .unwrap();
-    api.put_owner_preferences(&OwnerPreferencesPut { time_zone: None, language: OwnerLanguage::Ko }).await.unwrap();
 
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 3);
@@ -63,8 +70,8 @@ async fn fr_s27_client_reads_and_sets_the_owner_preferences() {
     assert_eq!(seen[0].0, Method::GET);
     assert_eq!((&seen[1].0, &seen[2].0), (&Method::PUT, &Method::PUT));
     let body = |i: usize| serde_json::from_str::<serde_json::Value>(&seen[i].3).unwrap();
-    assert_eq!(body(1), serde_json::json!({"time_zone": "Asia/Tokyo", "language": "en"}));
-    assert_eq!(body(2), serde_json::json!({"time_zone": null, "language": "ko"}));
+    assert_eq!(body(1), serde_json::json!({"time_zone": "Asia/Tokyo", "language": "en", "display_name": "Brew"}));
+    assert_eq!(body(2), serde_json::json!({"time_zone": null, "language": "ko", "display_name": null}));
 }
 
 #[tokio::test]
@@ -72,7 +79,11 @@ async fn fr_s27_client_reports_the_servers_refusal() {
     let (url, _) = server(StatusCode::BAD_REQUEST, r#"{"error":"time_zone \"Mars/Olympus\" is not an IANA time zone"}"#).await;
     let api = Api::with_token(&url, None).unwrap();
     let err = api
-        .put_owner_preferences(&OwnerPreferencesPut { time_zone: Some("Mars/Olympus".into()), language: OwnerLanguage::Ko })
+        .put_owner_preferences(&OwnerPreferencesPut {
+            time_zone: Some("Mars/Olympus".into()),
+            language: OwnerLanguage::Ko,
+            display_name: None,
+        })
         .await
         .unwrap_err();
     assert!(format!("{err}").contains("Mars/Olympus"), "{err}");
@@ -81,7 +92,10 @@ async fn fr_s27_client_reports_the_servers_refusal() {
 /// An answer without a field the server always sends does not decode.
 #[tokio::test]
 async fn fr_s27_client_requires_every_field() {
-    let (url, _) = server(StatusCode::OK, r#"{"language":"ko","effective_time_zone":"UTC","server_time_zone":"UTC"}"#).await;
+    let (url, _) = server(StatusCode::OK, r#"{"language":"ko","display_name":null,"effective_time_zone":"UTC","server_time_zone":"UTC"}"#).await;
     let api = Api::with_token(&url, None).unwrap();
     assert!(api.owner_preferences().await.is_err(), "no time_zone");
+    let (url, _) = server(StatusCode::OK, r#"{"time_zone":null,"language":"ko","effective_time_zone":"UTC","server_time_zone":"UTC"}"#).await;
+    let api = Api::with_token(&url, None).unwrap();
+    assert!(api.owner_preferences().await.is_err(), "no display_name");
 }

@@ -17,6 +17,7 @@ fn owner(time_zone: &str, language: Language) -> Preferences {
     Preferences {
         time_zone: zone(time_zone),
         language,
+        display_name: None,
     }
 }
 

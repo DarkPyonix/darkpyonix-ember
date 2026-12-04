@@ -384,3 +384,43 @@ fn fr_p8_windows_single_instance_lock() {
     std::fs::write(dir.path().join(INSTANCE_LOCK_FILE), "garbage").unwrap();
     assert_eq!(try_lock(dir.path(), 300, now).unwrap(), LockOutcome::Acquired);
 }
+
+/// The app and its VS Code helpers are separate processes that both rewrite the record, so each
+/// read and rewrite holds a cross-process lock on `open-windows.json.lock` (FR-P8 (3)). Two
+/// writers, each opening its own file handles, record and forget many times at once, and no
+/// change is lost. (`File::lock` locks per open handle, so two threads with their own handles
+/// exclude each other as two processes do.)
+#[test]
+fn fr_p8_windows_concurrent_writers_lose_no_change() {
+    const ROUNDS: usize = 150;
+    let dir = scratch();
+    let path = dir.path().join(OPEN_WINDOWS_FILE);
+    let writers: Vec<_> = ["shell", "helper"]
+        .into_iter()
+        .map(|who| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                for i in 0..ROUNDS {
+                    let e = entry(WindowKind::Vscode, who, &format!("p{i}"), "/f");
+                    record_in(&path, e.clone()).unwrap();
+                    // Every odd window is closed by the user again.
+                    if i % 2 == 1 {
+                        forget_in(&path, &e.key()).unwrap();
+                    }
+                }
+            })
+        })
+        .collect();
+    for w in writers {
+        w.join().unwrap();
+    }
+    let mut got: Vec<(String, String)> = load(&path).windows.into_iter().map(|e| (e.computer, e.project)).collect();
+    got.sort();
+    let mut want: Vec<(String, String)> = ["shell", "helper"]
+        .into_iter()
+        .flat_map(|who| (0..ROUNDS).filter(|i| i % 2 == 0).map(move |i| (who.to_owned(), format!("p{i}"))))
+        .collect();
+    want.sort();
+    assert_eq!(got, want, "every record and every forget of both writers is kept");
+    assert!(dir.path().join(format!("{OPEN_WINDOWS_FILE}.lock")).exists(), "the lock is a sibling file");
+}

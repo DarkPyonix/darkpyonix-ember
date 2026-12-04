@@ -2139,4 +2139,32 @@ mod tests {
             .parse(r#"{"type":"control_response","response":{"subtype":"success","request_id":"ember_1_x","response":{}}}"#)
             .is_empty());
     }
+
+    /// A real Claude Code 2.1.336 session (stream-json, paths scrubbed): a turn started without a
+    /// uuid runs `sleep 8`; 4 s in, a user message with uuid 93d928fe-... is written to stdin and
+    /// folded into the same turn.
+    #[test]
+    fn fr_t3_claude_steer_recorded_fold_is_accepted_and_the_turn_ends_once() {
+        const STEERED: &str = "93d928fe-6c02-4cb7-a944-be91cadb535e";
+        let out = parse_all(include_str!("../../tests/fixtures/claude/mid_turn_steer_2.1.336.jsonl"));
+        let ends: Vec<usize> =
+            out.iter().enumerate().filter(|(_, p)| matches!(p, Parsed::TurnEnd { .. })).map(|(i, _)| i).collect();
+        assert_eq!(ends.len(), 1, "one turn: {out:?}");
+        assert_eq!(out[ends[0]], Parsed::TurnEnd { error: None });
+        let first_consumed = out
+            .iter()
+            .position(|p| matches!(p, Parsed::Consumed { uuids } if uuids.iter().any(|u| u == STEERED)))
+            .expect("the steered uuid is listed as consumed");
+        assert!(first_consumed < ends[0], "accepted before the turn ends");
+
+        let state = StdMutex::new(RunState::default());
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        state.lock().unwrap().steers.insert(STEERED.to_string(), tx);
+        for p in &out {
+            if let Parsed::Consumed { uuids } = p {
+                settle_consumed(&state, uuids);
+            }
+        }
+        assert_eq!(rx.try_recv(), Ok(true));
+    }
 }

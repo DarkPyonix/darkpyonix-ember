@@ -13,6 +13,7 @@ pub mod notice;
 pub mod search;
 pub mod new_session;
 pub mod knowledge;
+pub mod a2ui_edit;
 pub mod ko;
 pub mod characters;
 pub mod characters_screen;

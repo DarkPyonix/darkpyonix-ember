@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Measure SPEC NFR-L1: launcher cold start and idle memory of a built `ember-app`.
+
+Launches the binary RUNS times, each with demo data and a fresh data folder. Per run:
+
+  cold_start_ms  from just before the process starts to the first time the log holds
+                 `compose-rust: first frame drawn` (compose-rust prints it when the first frame
+                 is on screen), polled every 10 ms.
+  idle_mb        memory IDLE_SECS after that line, per OS:
+                   macOS    physical footprint, `vmmap --summary` (compose-rust NFR-3's metric)
+                   Linux    Pss from /proc/<pid>/smaps_rollup
+                   Windows  private working set (WorkingSetPrivate, the Task Manager column)
+  rss_mb         resident size, for comparison with the 2026-11-23 numbers in SPEC.
+
+It prints per-run lines and then one machine-readable line, the median of the runs:
+
+  NFR-L1 os=<macos|linux|windows> cold_start_ms=<n> idle_mb=<n> rss_mb=<n> metric=<..> runs=<n>
+
+The line goes to stdout and to $GITHUB_STEP_SUMMARY when set. The metrics differ per OS, so the
+numbers are recorded per OS and not compared across OSes.
+
+Exit status: 1 when the app exits early or never draws a frame. NFR-L1's 56 MB line is a
+[provisional] report, not a gate: it fails only when --gate-mb (or NFR_L1_GATE_MB) is given.
+
+Usage: nfr-l1.py --app <path to ember-app> [--runs 5] [--idle-secs 5] [--timeout 60] [--gate-mb 56]
+On headless Linux run it under `xvfb-run -a`. Reads the standard library only.
+"""
+import argparse
+import os
+import platform
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+FIRST_FRAME = "compose-rust: first frame drawn"
+
+
+def os_name(system=None):
+    system = system or platform.system()
+    return {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}.get(system, system.lower())
+
+
+def parse_vmmap_footprint(text):
+    """MiB from the `Physical footprint:` line of `vmmap --summary` (K, M or G units)."""
+    m = re.search(r"^Physical footprint:\s+([\d.]+)\s*([KMG])B?\b", text, re.M)
+    if not m:
+        raise ValueError("no 'Physical footprint' line in the vmmap output")
+    return float(m.group(1)) * {"K": 1 / 1024, "M": 1.0, "G": 1024.0}[m.group(2)]
+
+
+def parse_smaps_rollup(text):
+    """(pss_mb, rss_mb) from /proc/<pid>/smaps_rollup text (values in kB)."""
+    def field(name):
+        m = re.search(r"^%s:\s+(\d+)\s+kB" % name, text, re.M)
+        if not m:
+            raise ValueError("no %s line in smaps_rollup" % name)
+        return int(m.group(1)) / 1024
+    return field("Pss"), field("Rss")
+
+
+def format_line(os_, cold_ms, idle_mb, rss_mb, metric, runs):
+    return "NFR-L1 os=%s cold_start_ms=%.1f idle_mb=%.2f rss_mb=%.2f metric=%s runs=%d" % (
+        os_, cold_ms, idle_mb, rss_mb, metric, runs)
+
+
+def sample_memory(pid, system=None):
+    """(idle_mb, rss_mb, metric) of one live process."""
+    system = system or platform.system()
+    if system == "Darwin":
+        out = subprocess.run(["vmmap", "--summary", str(pid)], capture_output=True, text=True,
+                             check=True).stdout
+        rss = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True,
+                             check=True).stdout.strip()
+        return parse_vmmap_footprint(out), int(rss) / 1024, "physical_footprint"
+    if system == "Linux":
+        with open("/proc/%d/smaps_rollup" % pid) as f:
+            pss, rss = parse_smaps_rollup(f.read())
+        return pss, rss, "pss"
+    if system == "Windows":
+        ps = ("$p = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process "
+              "-Filter \"IDProcess=%d\"; \"$($p.WorkingSetPrivate) $($p.WorkingSet)\"" % pid)
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True,
+                             text=True, check=True).stdout.split()
+        return int(out[0]) / 1048576, int(out[1]) / 1048576, "private_working_set"
+    raise RuntimeError("unsupported OS: %s" % system)
+
+
+def stop(proc):
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def one_run(app, idle_secs, timeout, index):
+    data = tempfile.mkdtemp(prefix="nfr-l1-data-")
+    log_path = os.path.join(data, "app.log")
+    env = dict(os.environ, EMBER_DEMO_DATA="1", EMBER_DATA_DIR=data)
+    log = open(log_path, "wb")
+    started = time.monotonic()
+    proc = subprocess.Popen([app], env=env, stdout=log, stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL)
+    try:
+        cold_ms = None
+        while time.monotonic() - started < timeout:
+            if proc.poll() is not None:
+                break
+            with open(log_path, "rb") as f:
+                if FIRST_FRAME.encode() in f.read():
+                    cold_ms = (time.monotonic() - started) * 1000
+                    break
+            time.sleep(0.01)
+        if cold_ms is None:
+            state = "exited with %s" % proc.poll() if proc.poll() is not None else "timed out"
+            with open(log_path, "rb") as f:
+                tail = f.read()[-2000:].decode("utf-8", "replace")
+            raise RuntimeError("run %d: no '%s' (%s); the log ends:\n%s" % (index, FIRST_FRAME, state, tail))
+        time.sleep(idle_secs)
+        if proc.poll() is not None:
+            raise RuntimeError("run %d: the app exited with %s during the idle wait" % (index, proc.poll()))
+        idle_mb, rss_mb, metric = sample_memory(proc.pid)
+        return cold_ms, idle_mb, rss_mb, metric
+    finally:
+        stop(proc)
+        log.close()
+        shutil.rmtree(data, ignore_errors=True)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--app", required=True, help="path to the built ember-app")
+    ap.add_argument("--runs", type=int, default=5)
+    ap.add_argument("--idle-secs", type=float, default=5.0)
+    ap.add_argument("--timeout", type=float, default=60.0, help="seconds to wait for the first frame")
+    ap.add_argument("--gate-mb", type=float, default=float(os.environ.get("NFR_L1_GATE_MB") or 0),
+                    help="fail when idle_mb is above this; 0 (default) only reports")
+    args = ap.parse_args(argv)
+
+    results = []
+    try:
+        for i in range(1, args.runs + 1):
+            r = one_run(args.app, args.idle_secs, args.timeout, i)
+            print("run %d: cold_start_ms=%.1f idle_mb=%.2f rss_mb=%.2f (%s)" % ((i,) + r), flush=True)
+            results.append(r)
+    except RuntimeError as e:
+        print("error: %s" % e, file=sys.stderr)
+        return 1
+    idle = statistics.median(r[1] for r in results)
+    line = format_line(os_name(), statistics.median(r[0] for r in results), idle,
+                       statistics.median(r[2] for r in results), results[0][3], len(results))
+    print(line)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as f:
+            f.write("```\n%s\n```\n" % line)
+    if args.gate_mb and idle > args.gate_mb:
+        print("error: idle_mb %.2f is above the %.0f MB gate" % (idle, args.gate_mb), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

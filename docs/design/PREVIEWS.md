@@ -1,8 +1,8 @@
 # Previews: app next to mockup (SPEC FR-L37)
 
-Status: **written, not run** (#222). The mockup-pair script exists. The `#[Preview]` entries are
-not built: they wait for the compose-rust preview API (compose-rust FR-54, compose-rust issue
-#357).
+Status: **written, not run** (#222). The mockup-pair script exists and CI uploads its pairs. Every
+screen row has a `#[Preview]` entry; PNGs from them wait for the preview export to call them
+(compose-rust issue #1183).
 
 ## English
 
@@ -78,13 +78,24 @@ Known limits:
 - A sheet that is opened by a click in the mockup (`project-sheet-*`, `files-share`,
   `vcs-pr-detail`) depends on that control being present at every width.
 
-### `#[Preview]` entries: not built
+### `#[Preview]` entries
 
-compose-rust v0.0.11 has no preview API: no `#[Preview]` macro and no preview binary. FR-54
-exists only as a draft (compose-rust issue #357). Until it lands, there is no preview function
-per screen state and no fixed clock. When it lands, each row of the table becomes
-a `#[Preview]` entry and the script takes the app image from the preview render instead of from
-a window capture (#222).
+Every row of the table has a `#[Preview]` function in
+`ember-units/ember-client/src/app/ui/cr/previews.rs` (compose-rust FR-54, pinned rev 8cf64810),
+at 1440x900, 1024x800, 768x900 and 390x844 in light and dark, named after the row
+(`vcs-pr-detail` is `vcs_pr_detail`). A preview opens its screen the way the script does: the
+demo data, the row's `EMBER_CR_ROUTE` and other hooks, the theme of its scheme. The hooks are
+set for the composing thread (`ui::review`), not the environment, and the clock every screen
+reads (`app::clock`) is held at the preview context's fixed time, `2026-01-01T00:00:00Z`.
+
+`fr_l37_every_screen_row_has_a_preview` fails when a row has no preview, or when a preview opens
+another route or other hooks than its row. `fr_l37_every_preview_composes_its_screen_at_a_fixed_time`
+composes every preview at two sizes.
+
+Not yet: PNGs from the previews. `compose-rust-preview export` does not call a crate's preview
+functions; it writes the background colour only (compose-rust issue #1183). Until it does, the
+images come from the window captures above, the CI artifact stays the capture's, and the
+save-to-frame time of FR-54 criterion 10 is not measured.
 
 ## 한국어
 
@@ -157,9 +168,20 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
 - 목업에서 클릭으로 여는 시트(`project-sheet-*`, `files-share`, `vcs-pr-detail`)는 그 컨트롤이
   모든 폭에 있어야 열린다.
 
-### `#[Preview]` 항목: 만들지 않았다
+### `#[Preview]` 항목
 
-compose-rust v0.0.11에는 미리보기 API가 없다. `#[Preview]` 매크로도, 미리보기 바이너리도 없다.
-FR-54는 초안으로만 있다 (compose-rust 이슈 #357). 그것이 들어오기 전에는 화면 상태마다의 미리보기
-함수와 고정된 시계가 없다. 들어오면 표의 각 행이 `#[Preview]` 항목이 되고, 스크립트는
-앱 이미지를 창 캡처 대신 미리보기 렌더에서 가져온다 (#222).
+표의 모든 행에 `ember-units/ember-client/src/app/ui/cr/previews.rs`의 `#[Preview]` 함수가 있다
+(compose-rust FR-54, 고정 rev 8cf64810). 크기는 1440x900, 1024x800, 768x900, 390x844이고 라이트와
+다크 둘 다이며, 이름은 행 이름을 따른다 (`vcs-pr-detail`은 `vcs_pr_detail`). 미리보기는 스크립트와
+같은 방법으로 화면을 연다. 데모 데이터, 그 행의 `EMBER_CR_ROUTE`와 다른 훅, 스킴의 테마다. 훅은
+환경 변수가 아니라 조합하는 스레드에 설정되고 (`ui::review`), 모든 화면이 읽는 시계
+(`app::clock`)는 미리보기 컨텍스트의 고정 시각 `2026-01-01T00:00:00Z`에 멈춘다.
+
+`fr_l37_every_screen_row_has_a_preview`는 미리보기가 없는 행이 있거나, 미리보기가 자기 행과 다른
+경로나 훅을 열면 실패한다. `fr_l37_every_preview_composes_its_screen_at_a_fixed_time`는 모든
+미리보기를 두 크기에서 조합한다.
+
+아직 안 된 것: 미리보기에서 나온 PNG. `compose-rust-preview export`는 크레이트의 미리보기 함수를
+부르지 않고 배경색만 쓴다 (compose-rust 이슈 #1183). 그것이 고쳐지기 전에는 이미지가 위의 창
+캡처에서 나오고, CI 아티팩트도 캡처의 것이며, FR-54 기준 10의 저장부터 프레임까지 시간은 재지
+않았다.

@@ -1027,8 +1027,30 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
         crate::app::ui::window_size::record_opened(f32::from(w), f32::from(h));
     }
     // `EMBER_CR_ROUTE` opens a screen directly, for review captures.
+    let content = open_route(crate::app::ui::review::var("EMBER_CR_ROUTE").ok().as_deref());
+    let _ = SCREEN.set(content);
+    let builder = compose_rust::LaunchBuilder::new()
+        .with_theme(crate::app::ui::fonts::app_theme(scheme))
+        .with_window(crate::app::ui::cr::shell::window_chrome(Window::new().with_title("Ember").with_size(w, h)));
+    // The editors are windows of this process beside the shell's (FR-L31). Android has one
+    // window, the screen, and shows an open editor in it instead.
+    let builder = if MULTI_WINDOW {
+        // The process ends with its last window on every system, macOS included, so the exit
+        // path (prefs, cache, the editors' backups) runs as it did with one window.
+        builder.windows().on_last_window_closed(compose_rust::schema::LastWindowClosed::Exit)
+    } else {
+        builder
+    };
+    (builder, ShellRoot)
+}
+
+/// The main window's screen for a route name of `EMBER_CR_ROUTE` (`home`, `vcs`, `channels`, ...),
+/// with the shared UI moved to it: the shell for most, a screen of its own for `monitor` and
+/// `launcher-row`, the shell as it stands for any other name. The review captures open it from
+/// the environment at launch; a preview opens it for its screen row.
+pub fn open_route(route: Option<&str>) -> fn() {
     let ui = shared_ui();
-    let content: fn() = match crate::app::ui::review::var("EMBER_CR_ROUTE").ok().as_deref() {
+    match route {
         Some("search") => {
             ui.go(Route::Search);
             shell
@@ -1091,21 +1113,7 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
             shell
         }
         _ => shell,
-    };
-    let _ = SCREEN.set(content);
-    let builder = compose_rust::LaunchBuilder::new()
-        .with_theme(crate::app::ui::fonts::app_theme(scheme))
-        .with_window(crate::app::ui::cr::shell::window_chrome(Window::new().with_title("Ember").with_size(w, h)));
-    // The editors are windows of this process beside the shell's (FR-L31). Android has one
-    // window, the screen, and shows an open editor in it instead.
-    let builder = if MULTI_WINDOW {
-        // The process ends with its last window on every system, macOS included, so the exit
-        // path (prefs, cache, the editors' backups) runs as it did with one window.
-        builder.windows().on_last_window_closed(compose_rust::schema::LastWindowClosed::Exit)
-    } else {
-        builder
-    };
-    (builder, ShellRoot)
+    }
 }
 
 /// Whether the app runs several platform windows: every desktop. Android has the one window.

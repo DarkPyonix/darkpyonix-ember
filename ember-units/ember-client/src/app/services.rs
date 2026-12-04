@@ -328,10 +328,17 @@ pub(crate) fn prefs_write_lock() -> std::sync::MutexGuard<'static, ()> {
 /// [`test_guard`] first so they do not see each other's.
 #[cfg(test)]
 pub fn test_services() -> &'static Services {
+    demo_services(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/test-data"))
+}
+
+/// Services that serve the demo data (#199) and contact no server, with `data` as the data
+/// directory, for what composes screens without the app's launch: the screen previews (FR-L37)
+/// and the unit tests. Installed once per process; a later call returns the installed services
+/// whatever `data` it names.
+pub fn demo_services(data: std::path::PathBuf) -> &'static Services {
     use std::sync::Once;
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/test-data");
         let config = crate::app::config::AppConfig::from_values(
             Some("http://127.0.0.1:9".to_string()),
             Some(data.clone()),

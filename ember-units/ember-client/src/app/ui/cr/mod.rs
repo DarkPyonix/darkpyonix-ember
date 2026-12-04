@@ -7,6 +7,7 @@ pub mod components;
 pub mod a11y;
 pub mod compat;
 pub mod gallery;
+pub mod previews;
 pub mod shell;
 pub mod launcher;
 pub mod notice;

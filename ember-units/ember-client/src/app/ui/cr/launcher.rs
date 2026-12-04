@@ -267,9 +267,6 @@ pub fn rename(id: String, title: String) {
 
 /// Export a session to the data directory and say where it went (FR-L9).
 pub fn export(id: String, title: String) {
-    if services().demo_blocked() {
-        return;
-    }
     let dir = services().config.export_dir();
     run_shared(
         async move { crate::app::export::export_session(&services().client, dir, &id, &title).await },

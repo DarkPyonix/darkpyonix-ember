@@ -761,10 +761,12 @@ pub fn no_unit_wrap(text: &str) -> String {
         .replace(" \u{00B0}C", "\u{00A0}\u{00B0}C")
 }
 
-/// Number of historical samples seeded into the monitor feed in demo mode so the SVG graphs
-/// render full curves on the first frame.
+#[cfg(any(test, compose_rust_preview))]
+/// Number of historical samples a fixture feed is seeded with, so the SVG graphs render full
+/// curves on the first frame (tests and previews).
 pub const DEMO_SEED_SAMPLES: usize = 20;
 
+#[cfg(any(test, compose_rust_preview))]
 /// Enrich a demo metrics sample with varied memory, GPU, and monotonically increasing network
 /// wave counters so the monitor's SVG graphs render visible curves instead of flat lines.
 pub fn demo_varied_sample(mut base: MetricsSample) -> MetricsSample {
@@ -804,6 +806,7 @@ pub fn demo_varied_sample(mut base: MetricsSample) -> MetricsSample {
     base
 }
 
+#[cfg(any(test, compose_rust_preview))]
 /// Seed `DEMO_SEED_SAMPLES` varied history samples ending one poll interval before `now_ms`.
 pub fn seed_demo_feed(feed: &mut MonitorFeed, now_ms: u64, sample_at: impl Fn(u64) -> MetricsSample) {
     let step_ms = POLL_SECS * 1000;

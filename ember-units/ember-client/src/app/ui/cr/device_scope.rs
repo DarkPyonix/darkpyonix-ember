@@ -29,8 +29,8 @@ struct Pending {
     scope: DeviceScope,
 }
 
-/// Asks whoami once (cached in `Services`) and stores the answer; `None` on the local door's
-/// demo or a failed call means no self row.
+/// Asks whoami once (cached in `Services`) and stores the answer; `None` on a failed call means
+/// no self row.
 fn load_who(who: MutableState<Option<crate::core::api::Whoami>>) {
     if try_services().is_none() {
         return;
@@ -40,7 +40,6 @@ fn load_who(who: MutableState<Option<crate::core::api::Whoami>>) {
 
 fn load(state: MutableState<ListState>) {
     if try_services().is_none() {
-        state.set(ListState::Ready(demo_devices()));
         return;
     }
     run_shared(async move { crate::app::services::services().devices().await }, move |r| {

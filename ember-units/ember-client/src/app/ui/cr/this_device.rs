@@ -74,7 +74,7 @@ pub fn ThisDeviceSection() {
         launched_effect(("this-device",), move || {
             let st = st;
             async move {
-                if try_services().is_some_and(|s| s.demo.is_none()) {
+                if try_services().is_some() {
                     run_shared(
                         async move { device_link::check(crate::app::services::services().client.api()).await },
                         move |r| st.set(Some(r)),

@@ -274,10 +274,10 @@ pub fn sample_sessions_for(project: &str) -> Vec<AgentSession> {
     ]
 }
 
-/// The project's sessions from the server client, or `None` in a detached window (no services, or
-/// the app serving its own demo data), which shows the samples instead.
+/// The project's sessions from the server client, or `None` in a detached window (no services),
+/// which shows the samples instead.
 pub fn load_project_sessions(project: &str) -> Option<Vec<AgentSession>> {
-    let services = crate::app::services::try_services().filter(|s| s.demo.is_none())?;
+    let services = crate::app::services::try_services()?;
     {
         let loaded: Vec<AgentSession> = services.client.read(|st| {
             let empty_labels = std::collections::HashMap::new();

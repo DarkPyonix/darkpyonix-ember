@@ -64,9 +64,6 @@ pub fn KnowledgeStrip(sid: &str, title: &str, cwd: &str) {
     {
         let (agents, sid_load) = (agents, sid.to_string());
         launched_effect(sid.to_string(), move || async move {
-            if services().demo.is_some() {
-                return;
-            }
             let (agents, sid) = (agents, sid_load.clone());
             run_shared(async move { services().conversation_agents(&sid).await }, move |r| {
                 if let Ok(list) = r {
@@ -202,9 +199,6 @@ pub fn MadeAgentsCard(key: &str, project: Option<String>, ui: &crate::app::ui::c
     {
         let (agents, project) = (agents, project.clone());
         launched_effect(format!("made:{key}"), move || async move {
-            if services().demo.is_some() {
-                return;
-            }
             let (agents, project) = (agents, project.clone());
             run_shared(async move { services().knowledge_agents(project.as_deref()).await }, move |r| {
                 if let Ok(list) = r {

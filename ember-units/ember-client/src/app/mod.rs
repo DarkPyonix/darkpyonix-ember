@@ -6,7 +6,7 @@
 //!
 //! - [`config`]: server URL and data paths.
 //! - [`device_link`]: the app as a device of a server over the transport (FR-N9, #856).
-//! - [`demo`]: the data served inside the app when no server is given (demo only, #199).
+//! - [`clock`]: the time the screens read.
 //! - [`services`]: tokio runtime, `crate::core::Client`, outbox.
 //! - [`bridge`]: client changes → UI signals.
 //! - [`model`]: pure view models (tested).
@@ -22,7 +22,10 @@
 pub mod android;
 pub mod atomic_file;
 pub mod bridge;
+pub mod clock;
 pub mod config;
+/// Test and preview fixtures; the app has no path to them.
+#[cfg(any(test, compose_rust_preview))]
 pub mod demo;
 pub mod device_link;
 pub mod export;
@@ -81,8 +84,8 @@ pub fn launch() {
     shutdown();
 }
 
-/// Everything before a window: logging, configuration, the runtime, the client (cache, demo
-/// data or the server connection), prefs and the installed services. Every entry point runs
+/// Everything before a window: logging, configuration, the runtime, the client (cache and
+/// the server connection), prefs and the installed services. Every entry point runs
 /// it once: the desktop `main` through [`launch`], and the Android entry (`android`, FR-L36).
 pub(crate) fn prepare(platform: config::AppPlatform) {
     let _ = tracing_subscriber::fmt()
@@ -163,38 +166,21 @@ pub(crate) fn prepare(platform: config::AppPlatform) {
             }
         },
     };
-    // Demo only (#199): with EMBER_DEMO_DATA=1 and no EMBER_SERVER_URL the app serves itself;
-    // the push connection and sync workers stay off so nothing waits for a server.
-    let demo = demo::active_from_env().then(|| {
-        let now = demo::now_ms();
-        let data_dir = config
-            .data_dir
-            .clone()
-            .unwrap_or_else(|| std::env::temp_dir().join("ember-demo"));
-        let source =
-            demo::DemoSource::with_data_dir(now, data_dir).expect("데모 폴더를 만들 수 없습니다");
-        for input in source.inputs(now) {
-            client.apply(input);
-        }
-        tracing::info!("demo mode: serving demo data, no server contacted");
-        source
-    });
     // The VS Code window's helper only dials the relay with the client's `Api`: no push
     // connection, no sync and no cache writer beside the shell's (INTENT D55).
     let vscode_helper = ide::parse_vscode_window_args(std::env::args()).is_some();
-    if demo.is_none() && !vscode_helper {
+    if !vscode_helper {
         // Push connection, resync worker and cache writer (they need the runtime's context).
         let _guard = rt.enter();
         client.start();
     }
 
     let shared_ui = ui::coexist::SharedUi::new(initial_prefs.clone());
-    let check = link.as_ref().filter(|_| demo.is_none() && !vscode_helper).map(|l| l.api());
+    let check = link.as_ref().filter(|_| !vscode_helper).map(|l| l.api());
     install(Services {
         config,
         rt,
         client,
-        demo,
         outbox: Arc::new(Mutex::new(Outbox::default())),
         initial_prefs,
         ui: shared_ui,
@@ -268,13 +254,12 @@ fn claims_owner(launch: Launch) -> bool {
 }
 
 /// Claims the owner key for a real server on this computer (FR-S12, #842) and keeps the claim
-/// for the life of the app. Nothing in demo mode, over the transport, or for a server
-/// elsewhere. The editor windows are this process's, so they send the key the shell holds.
+/// for the life of the app. Nothing over the transport or for a server elsewhere. The editor windows are this process's, so they send the key the shell holds.
 fn start_owner_claim() {
     let s = services();
     let api = s.client.api();
     let endpoint = crate::core::owner::OwnerEndpoint::from_env();
-    if !owner_claim::applicable(s.demo.is_some(), api.base_url(), api.peer().is_some(), endpoint.as_ref()) {
+    if !owner_claim::applicable(api.base_url(), api.peer().is_some(), endpoint.as_ref()) {
         return;
     }
     #[cfg(any(unix, windows))]
@@ -344,11 +329,9 @@ pub(crate) fn shutdown() -> i32 {
     let path = s.config.prefs_path();
     
     flush_before_exit(path.as_deref(), &prefs, || {
-        // Demo data is never written to the cache.
-        if s.demo.is_none()
-            && let Err(e) = s.rt.block_on(s.client.flush_cache()) {
-                tracing::warn!("final cache write failed: {e}");
-            }
+        if let Err(e) = s.rt.block_on(s.client.flush_cache()) {
+            tracing::warn!("final cache write failed: {e}");
+        }
         s.client.stop();
     })
 }
@@ -390,7 +373,6 @@ mod shutdown_tests {
             config,
             rt,
             client,
-            demo: None,
             outbox: std::sync::Arc::new(std::sync::Mutex::new(crate::app::model::Outbox::default())),
             ui: crate::app::ui::coexist::SharedUi::new(initial_prefs.clone()),
             initial_prefs,

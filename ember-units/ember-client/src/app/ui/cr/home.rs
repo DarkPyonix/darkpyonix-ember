@@ -944,8 +944,7 @@ impl Composer {
                 let s = services();
                 let rec = s.create_session(&body).await?;
                 let mut note = None;
-                // The demo (#199) has one computer and no node to switch.
-                if let Some(cid) = computer_id.filter(|_| s.demo.is_none())
+                if let Some(cid) = computer_id
                     && let Err(e) = s.client.api().switch_computer(&rec.id, &cid).await {
                         note = Some(format!("메인 서버에서 시작했습니다. 컴퓨터를 바꾸지 못했습니다({e})"));
                     }

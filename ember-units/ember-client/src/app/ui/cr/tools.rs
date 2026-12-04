@@ -65,17 +65,8 @@ pub enum Load {
     Failed(String),
 }
 
-/// Demo mode (`crate::app::demo`): the only time the screen shows the sample catalog.
-fn is_demo() -> bool {
-    try_services().is_some_and(|s| s.demo.is_some())
-}
-
-/// Read `GET /api/tools` into `state`. Demo mode shows the demo's catalog.
-fn load(state: MutableState<Load>, sample: bool) {
-    if sample {
-        state.set(Load::Ready(crate::app::demo::tools_catalog()));
-        return;
-    }
+/// Read `GET /api/tools` into `state`.
+fn load(state: MutableState<Load>) {
     let Some(s) = try_services() else {
         state.set(Load::Failed(LOAD_FAILED.to_string()));
         return;
@@ -92,7 +83,7 @@ fn load(state: MutableState<Load>, sample: bool) {
 }
 
 fn load_who(who: MutableState<Option<crate::core::api::Whoami>>) {
-    let Some(s) = try_services().filter(|s| s.demo.is_none()) else {
+    let Some(s) = try_services() else {
         return;
     };
     run_shared(async move { s.whoami().await }, move |w| who.set(w));
@@ -112,7 +103,7 @@ fn send_edit(catalog: MutableState<Load>, error: MutableState<Option<String>>, t
     }
     let Some(s) = try_services() else {
         error.set(Some(SAVE_FAILED.to_string()));
-        load(catalog, false);
+        load(catalog);
         return;
     };
     run_shared(
@@ -129,7 +120,7 @@ fn send_edit(catalog: MutableState<Load>, error: MutableState<Option<String>>, t
                     super::notice::post(text.clone());
                 }
                 error.set(Some(format!("{SAVE_FAILED}: {text}")));
-                load(catalog, false);
+                load(catalog);
             }
         },
     );
@@ -167,36 +158,26 @@ pub fn member_of(r: &crate::core::wire::SessionRecord) -> Member {
 }
 
 /// The catalog for a list outside the Tools screen (the project settings, the session sheet and
-/// card): read once per mount, the demo's sample in demo mode.
+/// card): read once per mount.
 pub fn remember_catalog(key: &str) -> MutableState<Load> {
-    let sample = is_demo();
-    // In demo mode the demo's catalog is there at once, so the list never shows 불러오는 중.
-    let catalog = remember_with_key(key.to_string(), || {
-        mutable_state_of(if sample { Load::Ready(crate::app::demo::tools_catalog()) } else { Load::Loading })
-    });
+    let catalog = remember_with_key(key.to_string(), || mutable_state_of(Load::Loading));
     let c = catalog;
-    launched_effect(("tools-catalog", key.to_string()), move || async move {
-        if !sample {
-            load(c, false)
-        }
-    });
+    launched_effect(("tools-catalog", key.to_string()), move || async move { load(c) });
     catalog
 }
 
 /// Whether this app may edit tool access: the owner, as the editor settings decide.
 pub fn may_edit() -> bool {
-    let sample = is_demo();
     let who = remember(|| mutable_state_of(None::<crate::core::api::Whoami>));
     let w = who;
     launched_effect(("tools-who",), move || async move { load_who(w) });
     let ui = shared_ui().clone();
-    super::editor_settings::can_edit(sample, &ui.owner_claim.get().state, who.get().as_ref()) && !read_only_from_env()
+    super::editor_settings::can_edit(&ui.owner_claim.get().state, who.get().as_ref()) && !read_only_from_env()
 }
 
 /// 도구 (FR-L38): reads the catalog and who may edit, then draws [`ToolsScreenWith`].
 pub fn ToolsScreen() {
     let ui = shared_ui().clone();
-    let sample = is_demo();
     let catalog = remember_catalog("tools-screen");
     // The GitHub card is read at once when Tools mounts (`shell::choose` also asks when the menu
     // comes back to Tools, `SharedUi::set_menu`), FR-L35, #621.
@@ -207,7 +188,7 @@ pub fn ToolsScreen() {
         0u8
     });
     let editable = may_edit();
-    ToolsScreenWith(&ui, catalog, directory(), editable, sample);
+    ToolsScreenWith(&ui, catalog, directory(), editable, false);
 }
 
 /// The screen for a held catalog, a directory and whether this app may edit.
@@ -669,13 +650,10 @@ fn AccessButton(r: &ToolRow, sheet: MutableState<Option<SheetTarget>>) {
 // The GitHub card: the FR-L35 card, moved from the Home dashboard's 연동 area (FR-L38)
 // ---------------------------------------------------------------------------------------------
 
-/// The card's state: the capture hook's sample, the demo's sample, or the live slot.
+/// The card's state: the capture hook's sample, or the live slot.
 fn github_card_state() -> (Option<GithubState>, bool) {
-    let hook_sample = github_sample_from_env();
-    let demo = is_demo();
-    let is_sample = demo || hook_sample.is_some();
-    if is_sample {
-        return (hook_sample.or_else(|| Some(crate::app::demo::github_state())), true);
+    if let Some(hook_sample) = github_sample_from_env() {
+        return (Some(hook_sample), true);
     }
     let fetched = try_services().map(|s| s.ui.live.github.get());
     (fetched.and_then(|f| f.state().cloned()), false)
@@ -693,8 +671,8 @@ fn GithubRow(ui: &SharedUi, r: &ToolRow, dir: &Directory, sheet: MutableState<Op
 /// first repository with runs, the other repositories, the CI rule (`.int-rule`), and with
 /// `access` the access chips and the foot (접근 권한, and 규칙 opening 루틴, or 방법 보기 while it
 /// is not connected). The card reads `GET /api/integrations/github` through the live slot. Before
-/// the first answer, or when it failed, it says 준비 중입니다; a null number reads 알 수 없음. In
-/// the demo the card shows a fixed sample and its header carries (예시). No number is drawn that
+/// the first answer, or when it failed, it says 준비 중입니다; a null number reads 알 수 없음. A
+/// capture sample's header carries (예시). No number is drawn that
 /// the server did not send.
 pub fn GithubCardBody(ui: &SharedUi, card: &GithubCard, is_sample: bool, access: Option<(&ToolRow, &Directory, MutableState<Option<SheetTarget>>)>) {
     let p = ember_theme().palette;
@@ -775,7 +753,7 @@ pub fn GithubCardBody(ui: &SharedUi, card: &GithubCard, is_sample: bool, access:
 
 /// `.int-rule`: CI 실패, the arrow, 루틴이 받아 팀원에게 맡깁니다 on `surface-2`, with the note
 /// under it (FR-L23, #498, #759). The card's 규칙 opens the 루틴 screen; the server's CI watcher
-/// runs event routines only when connected to a server (never in demo mode or while offline).
+/// runs event routines only when connected to a server (never while offline).
 fn CiRuleRow() {
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().fill_max_width().background(paint(p.surface_2)).squircle(CORNER_SM).padding_xy(10.0, SP[1]), {
@@ -831,7 +809,7 @@ fn AccessSheet(
     // before, as `components::sheet_presentation` decides).
     let phone = w.width_dp > 0.0 && w.width_dp <= PHONE_W;
     let body_h = super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, super::components::SHEET_HEADER_CHROME_H);
-    let on_press = press_handler(catalog, error, target.clone(), editable, sample);
+    let on_press = press_handler(catalog, error, target.clone(), editable, false);
     let (h, top) = if phone { (SP[3], SP[2]) } else { (SP[4], SP[3]) };
     // No shared title: the head is the mockup's `.sheet-h` with the tool's tile, two lines and the
     // state pill ([`SheetHead`]).
@@ -1038,7 +1016,7 @@ fn RegisterSheet(catalog: MutableState<Load>, error: MutableState<Option<String>
     });
 }
 
-/// Send a registration, then read the list again. The demo adds the row to its sample list.
+/// Send a registration, then read the list again. A sample catalog takes the row at once.
 fn register(catalog: MutableState<Load>, error: MutableState<Option<String>>, body: crate::core::api::RegisterCli, sample: bool) {
     error.set(None);
     if sample {
@@ -1061,7 +1039,7 @@ fn register(catalog: MutableState<Load>, error: MutableState<Option<String>>, bo
     run_shared(
         async move { s.client.api().register_cli(&body).await.map_err(|e| (e.is_owner_required(), e.to_string())) },
         move |r| match r {
-            Ok(()) => load(catalog, false),
+            Ok(()) => load(catalog),
             Err((owner, text)) => {
                 if owner {
                     super::notice::post(text.clone());
@@ -1249,7 +1227,6 @@ fn AccessRow(lead: Lead<'_>, name: &str, t: &Tri, effective: Option<EffectiveMod
 /// screen; 도구 화면에서 보기 opens the Tools screen at that tool's sheet.
 pub fn ScopeAccessList(scope: &Scope, editable: bool) {
     let p = ember_theme().palette;
-    let sample = is_demo();
     let key = match scope {
         Scope::Project(id) => format!("project:{id}"),
         Scope::Session(s) => format!("session:{}", s.id),
@@ -1287,7 +1264,7 @@ pub fn ScopeAccessList(scope: &Scope, editable: bool) {
                     for (i, r) in rows.into_iter().enumerate() {
                         Divider(i);
                         let target = SheetTarget { kind, id: r.id.clone() };
-                        let on_press = press_handler(catalog, error, target.clone(), editable, sample);
+                        let on_press = press_handler(catalog, error, target.clone(), editable, false);
                         let shown = Tri { caption: r.caption.clone(), ..r.tri.clone() };
                         AccessRow(Lead::Tile(glyph_svg(r.glyph)), &r.name, &shown, r.effective, editable, phone, on_press);
                         let ui = shared_ui().clone();
@@ -1433,9 +1410,8 @@ mod tests {
         // and their version, and the section line counts both.
         assert!(text.contains("gh-pr") && text.contains(PILL_SKILL) && text.contains(PILL_CLI) && text.contains("2.62.0"));
         assert!(text.contains("CLI 5개 · Skill 2개"), "{text}");
-        // The GitHub row carries the FR-L35 card, marked as a sample in the demo.
+        // The GitHub row carries the FR-L35 card.
         assert!(text.contains(GITHUB_NAME));
-        assert!(text.contains("(예시)"));
         assert!(text.contains(CI_RULE_WHEN));
     }
 

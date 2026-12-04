@@ -24,7 +24,6 @@ EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run      # the main server (default
 | `EMBER_SERVER_URL` | `http://127.0.0.1:8740` | Main server base URL |
 | `EMBER_SERVER_PEER` | (none) | The main server over the transport for this run (FR-N9): its peer id, `<peer id>@<ip>:<port>`, or the address JSON it prints. Beats `EMBER_SERVER_URL` and the address saved in 설정 |
 | `EMBER_RELAY_URL` | (backend default) | The relay for that reach, `letify://<server peer id>@host:7443`. Beats the relay saved in 설정 |
-| `EMBER_DEMO_DATA` | off | `1` with no `EMBER_SERVER_URL`: the app serves demo data itself and contacts no server (demo only) |
 | `EMBER_DATA_DIR` | `<OS data dir>/ember` | Cache (`client-cache.json`), prefs (`prefs.json`), `exports/` |
 | `EMBER_LOG` | `warn,ember_client::app=info,ember_client::core=info` | `tracing` filter |
 | `DIOXUS_COMPOSE_RENDERER_DIR` | (download) | Use a renderer you built instead of the released one (absolute path) |
@@ -58,8 +57,6 @@ cd ember-units/ember-client
 JAVA_HOME=$(/usr/libexec/java_home -v 21) ./scripts/build-android.sh     # debug APK, arm64-v8a
 adb install -r target/dx/ember-app/debug/android/app/app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n dev.darkpyonix.ember/dev.dioxus.main.MainActivity \
-    --es EMBER_DEMO_DATA 1                                               # demo data, no server
-adb shell am start -n dev.darkpyonix.ember/dev.dioxus.main.MainActivity \
     --es EMBER_SERVER_URL http://192.168.0.10:8740                       # a main server
 ```
 
@@ -75,8 +72,8 @@ compose-rust writes no Activity over Ember's own, and with the Gradle daemon off
 | `src/app/android.rs` | The entry point and the JNI function behind back |
 | `src/app/ui/back.rs` | The back order: sheet, detail view, 홈, then leave the app |
 
-The launch settings are the string extras `EMBER_DEMO_DATA`, `EMBER_SERVER_URL`,
-`EMBER_CR_SHELL` and `EMBER_CR_ROUTE`, read as the variables of the same names. Only a
+The launch settings are the string extras `EMBER_SERVER_URL`, `EMBER_CR_SHELL` and
+`EMBER_CR_ROUTE`, read as the variables of the same names. Only a
 debuggable build reads them, and only when the process starts (stop the app first:
 `adb shell am force-stop dev.darkpyonix.ember`). A release build names a remote server only
 through 설정 (below). The process is killed, not shut down, so prefs are written when they change and
@@ -227,7 +224,8 @@ start builds the release binary in the container with two Cargo jobs. The named
 Use `scripts/linux-gui/capture.sh home` to save `.scratch/linux-gui/home.png`,
 `scripts/linux-gui/click.sh 100 100` to click, and `scripts/linux-gui/key.sh Tab` to
 send a key. The display is 1440 by 900 and uses Mesa software rendering. The app
-runs with demo data and without a server.
+reads `EMBER_SERVER_URL` like any other launch; with no server it shows the not connected
+state.
 
 When finished, remove the container with `docker rm -f ember-linux-gui` and the
 build cache with `docker volume rm ember-linux-gui-target`.

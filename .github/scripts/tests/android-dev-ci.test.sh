@@ -46,5 +46,10 @@ check(dev.fetch('steps').any? { |s| s.fetch('run', '').include?('lib/arm64-v8a/l
 check(dispatch.fetch('test').fetch('uses') == './.github/workflows/test.yml' && !dispatch.key?('test_android'),
       'the normal development dispatch must run the APK job once through test.yml')
 
+keep = steps.find { |s| s['name'] == 'Keep the APK' }
+check(keep && keep['uses'] == 'actions/upload-artifact@v4' &&
+      keep.dig('with', 'name') == 'ember-android-arm64-apk' &&
+      keep.dig('with', 'path').end_with?('apk/debug/app-debug.apk'),
+      'the Android APK job keeps the APK as an artifact for device checks')
 puts 'ok: development CI uses the pinned Linux Android SDK/NDK and release APK command'
 RUBY

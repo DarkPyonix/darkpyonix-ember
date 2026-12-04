@@ -41,13 +41,13 @@ async fn fr_w4_local_node_client_does_not_use_a_proxy_from_the_environment() {
         &keepers,
     );
     let client = c.local_node_client().unwrap();
-    // A route that needs the token (terminals, jobs and the environment are work, not routes,
-    // FR-X9b, FR-X9m, FR-X9n).
-    tokio::time::timeout(Duration::from_secs(20), client.metrics(Some(0)))
+    // The node API's one route (terminals, jobs, the environment and metrics are work, not
+    // routes, FR-X7, FR-X9b, FR-X9m, FR-X9n).
+    tokio::time::timeout(Duration::from_secs(20), client.health())
         .await
         .expect("answered")
         .expect("the local node answers directly, not through the proxy");
-    let again = client.with_deadline(Duration::from_secs(10)).metrics(Some(0)).await;
+    let again = client.with_deadline(Duration::from_secs(10)).health().await;
     assert!(again.is_ok(), "with_deadline keeps no_proxy: {again:?}");
     assert_eq!(hits.load(Ordering::SeqCst), 0, "no connection reached the proxy");
 }

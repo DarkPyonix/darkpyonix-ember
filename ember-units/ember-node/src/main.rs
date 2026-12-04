@@ -11,9 +11,10 @@ use ember_network::transport::PeerGate;
 /// Configuration from the environment:
 /// - `EMBER_NODE_LISTEN`: the loopback TCP listener for programs on this computer (default
 ///   `127.0.0.1:8741`)
-/// - `EMBER_NODE_TOKEN`: that listener's bearer token (default: the `node_token` of
-///   `enrol.json`, else random for this run; written to `local.json`). Nothing served over the
-///   transport checks a token: the allow-listed peer id is the identity (FR-X9h)
+/// - `EMBER_NODE_TOKEN`: the node's local token, the SOCKS5 listener's password (default: the
+///   `node_token` of `enrol.json`, else random for this run; written to `local.json`). The TCP
+///   listener serves only `/health`; nothing served over the transport checks a token: the
+///   allow-listed peer id is the identity (FR-X9h)
 /// - `EMBER_NODE_ROOTS`: colon-separated allowed roots (default `$HOME`)
 /// - `EMBER_NODE_DENY`: colon-separated paths inside the roots that the file API refuses (default
 ///   none; a node refuses nothing beyond its roots unless asked)

@@ -1,5 +1,5 @@
-//! FR-W4 (#474): follow-ups of the local node review. The token is 32 random bytes, a request
-//! on the loopback listener needs the Bearer token whatever the Origin, a terminal attach
+//! FR-W4 (#474): follow-ups of the local node review. The token is 32 random bytes, the loopback
+//! listener serves no metrics route (metrics are work, FR-X7), a terminal attach
 //! (work in memory, FR-X9b) in flight outlives the dropped `Computers` (the listener closes), and
 //! an attach aborted half way leaves the session usable. Terminals are real core keepers (FR-P9).
 #![cfg(unix)]
@@ -79,23 +79,18 @@ fn fr_w4_local_node_token_is_32_random_bytes() {
 }
 
 #[tokio::test]
-async fn fr_w4_local_node_request_needs_the_token_whatever_the_origin() {
+async fn fr_x7_local_node_serves_no_metrics_route_whatever_the_origin() {
     let keepers = CoreKeepers::new();
     within(async {
         let c = computers(&keepers);
         c.local_node_client().unwrap();
         let addr = compose::local_addr(&c).unwrap();
-        // The listener serves HTTP only: terminals, jobs, node events and Codex's executor are
-        // work, so it has no WebSocket route (FR-X9b, FR-X9l, FR-X9m).
+        // Terminals, jobs, node events, Codex's executor and the metrics are work, so the
+        // listener has no route for them (FR-X7, FR-X9b, FR-X9l, FR-X9m).
         let url = format!("http://{addr}/metrics");
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
 
-        // No token.
-        assert_eq!(http.get(&url).send().await.unwrap().status().as_u16(), 401);
-        // A foreign Origin (a web page) without the token: the token alone is the gate.
-        let r = http.get(&url).header("Origin", "https://evil.example").send().await.unwrap();
-        assert_eq!(r.status().as_u16(), 401);
-        // A foreign Origin with a wrong token.
+        assert_eq!(http.get(&url).send().await.unwrap().status().as_u16(), 404);
         let r = http
             .get(&url)
             .header("Origin", "https://evil.example")
@@ -103,7 +98,7 @@ async fn fr_w4_local_node_request_needs_the_token_whatever_the_origin() {
             .send()
             .await
             .unwrap();
-        assert_eq!(r.status().as_u16(), 401);
+        assert_eq!(r.status().as_u16(), 404);
     })
     .await;
 }

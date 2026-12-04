@@ -754,7 +754,8 @@ impl NodeApi for LocalNode {
 /// This machine's node as the composing binary hands it to the server (SPEC FR-D1 process
 /// structure). The server never links the node: it reaches it through this.
 pub trait LocalComputer: Send + Sync {
-    /// The node API, for the route groups not yet moved to the work wire (#1171).
+    /// The node API on its loopback listener, which serves only `/health` now that every
+    /// route group is work (#1171, `docs/design/NODE-WORK.md` step 6).
     fn node_client(&self) -> anyhow::Result<NodeClient>;
     /// The node's work, handed over in memory ([`WorkClient::in_process`]).
     fn work(&self) -> WorkClient;
@@ -1114,16 +1115,6 @@ impl Computers {
         Ok(node_client(&c, self.dialer.as_ref())?)
     }
 
-    /// A [`NodeClient`] for any computer a relay route serves: this machine's in-process node for
-    /// [`LOCAL`] ([`Computers::local_node_client`]), else [`Computers::client`].
-    pub fn relay_client(&self, id: &str) -> Result<NodeClient, ComputerError> {
-        if id == LOCAL {
-            self.local_node_client()
-        } else {
-            self.client(id)
-        }
-    }
-
     /// Hands this server the start of this machine's node (SPEC FR-D1 process structure): the
     /// binary that composes the server and the node calls it before serving. The node starts on
     /// first use, or at once with [`Computers::start_local`].
@@ -1145,7 +1136,7 @@ impl Computers {
         Ok(local)
     }
 
-    /// A [`NodeClient`] for this machine's node, for the route groups not yet on the work wire.
+    /// A [`NodeClient`] for this machine's node's loopback listener (`/health` only).
     pub fn local_node_client(&self) -> Result<NodeClient, ComputerError> {
         Ok(self.start_local()?.node_client()?)
     }

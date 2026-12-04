@@ -283,7 +283,7 @@ request. Each group's HTTP routes are removed in the pull request that moves its
 2. The server-owned Codex executor endpoint translates process and filesystem requests into exec and file work. The node does not run Codex (#1196).
 3. Files and file watching (`FR-X9j`: the `Fs*` kinds, `FileChunk` data on bulk streams, `FsWatch`).
 4. Git, including the `gh` routes.
-5. Transfers, metrics, ports, jobs and node events (done: `FR-X9m`), egress, the editor and OSE
+5. Transfers, metrics (done: `MetricsGet`, FR-X7), ports, jobs and node events (done: `FR-X9m`), egress, the editor and OSE
    routes, health and environment (environment done: `Describe { environment: true }`, FR-X9n).
 6. The router, the TCP listener, `local.json` and the axum and hyper dependencies leave
    ember-node. The repository check of FR-X9 criterion 1 is added.

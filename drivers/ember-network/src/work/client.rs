@@ -50,6 +50,8 @@ use crate::editor_config::{ApplyReport, EditorSettingsState, NodeEditorSettings}
 use crate::transport::{CloseReason, Connection, Dialer, PeerAddr, RecvHalf, SendHalf, TransportError};
 
 mod jobs;
+#[cfg(feature = "node-proto")]
+mod metrics;
 mod ose;
 mod term;
 pub use jobs::NodeEventStream;

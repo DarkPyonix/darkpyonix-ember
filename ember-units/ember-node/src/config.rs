@@ -10,9 +10,10 @@ pub const DEFAULT_LISTEN: &str = "127.0.0.1:8741";
 
 #[derive(Clone)]
 pub struct NodeConfig {
-    /// Bearer token every request on the loopback TCP listener except `/health` must carry, and
-    /// the SOCKS5 listener's password. Never checked over the transport, where the allow-listed
-    /// peer id is the identity (SPEC `FR-X9h`), and never sent off this computer.
+    /// The node's local token: the SOCKS5 listener's password, written to `local.json` for
+    /// programs on this computer. The loopback TCP listener serves only `/health` and checks no
+    /// token; nothing is checked over the transport, where the allow-listed peer id is the
+    /// identity (SPEC `FR-X9h`). Never sent off this computer.
     pub token: String,
     /// Allowed roots for file operations and command working directories.
     pub roots: Vec<PathBuf>,
@@ -68,7 +69,7 @@ impl NodeConfig {
         self
     }
 
-    /// - `EMBER_NODE_TOKEN` (non-empty): the loopback listener's bearer token. When it is unset or
+    /// - `EMBER_NODE_TOKEN` (non-empty): the node's local token. When it is unset or
     ///   empty, the `node_token` of `<state dir>/enrol.json` is used (written by `ember-node
     ///   enrol`), else a random token for this run; the variable wins when both exist. See
     ///   [`token_from`].
@@ -113,7 +114,7 @@ impl NodeConfig {
     }
 }
 
-/// The loopback listener's bearer token: a non-empty `env_token` (`EMBER_NODE_TOKEN`) wins;
+/// The node's local token: a non-empty `env_token` (`EMBER_NODE_TOKEN`) wins;
 /// otherwise the `node_token` of `<state dir>/enrol.json`; otherwise 32 random bytes as 64 hex
 /// characters, made for this run (local programs read it from `local.json`). A malformed
 /// `enrol.json` is an error that names the file and never quotes it.

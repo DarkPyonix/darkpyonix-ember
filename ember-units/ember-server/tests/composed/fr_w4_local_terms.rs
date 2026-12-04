@@ -1,6 +1,6 @@
 //! FR-W4 (#455), FR-X9b: the local computer's terminal relay `/api/computers/local/terms` is served
 //! by an in-process node, started on first use, as terminal work in memory. Its loopback listener
-//! (for the route groups not yet on the work wire) has a random in-memory token. Its terminals are
+//! serves only `/health`: metrics are work too (FR-X7). Its terminals are
 //! real core keepers (FR-P9) of the test's own [`CoreKeepers`].
 
 #[path = "compose/mod.rs"]
@@ -151,7 +151,7 @@ async fn fr_w4_local_terms_create_list_attach_kill_and_delete() {
 }
 
 #[tokio::test]
-async fn fr_w4_local_terms_listener_is_bound_lazily_on_loopback_and_needs_the_token() {
+async fn fr_w4_local_terms_listener_is_bound_lazily_on_loopback() {
     let keepers = CoreKeepers::new();
     within(async {
         let c = computers(&keepers);
@@ -166,13 +166,12 @@ async fn fr_w4_local_terms_listener_is_bound_lazily_on_loopback_and_needs_the_to
         // The terminals are work in memory.
         assert!(work.term_list(Default::default()).await.unwrap().is_empty());
 
-        // Without the token the listener refuses, and it serves no terminal route at all.
+        // The listener serves no terminal or metrics route: they are work (FR-X7, FR-X9b).
         let r = reqwest::get(format!("http://{addr}/metrics?top=0")).await.unwrap();
-        assert_eq!(r.status(), 401);
-        let r = reqwest::Client::new().get(format!("http://{addr}/metrics?top=0")).bearer_auth("local").send().await.unwrap();
-        assert_eq!(r.status(), 401, "a guessable token is refused");
+        assert_eq!(r.status(), 404);
+        assert!(work.metrics(Some(0)).await.is_ok(), "metrics are work in memory");
         let node = c.local_node_client().unwrap();
-        assert!(node.metrics(Some(0)).await.is_ok(), "the server's own client carries the token");
+        assert!(node.health().await.unwrap().ok);
     })
     .await;
 }

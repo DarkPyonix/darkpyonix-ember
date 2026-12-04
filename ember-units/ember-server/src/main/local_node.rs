@@ -1,7 +1,7 @@
 //! This machine's node, composed into the server binary (SPEC FR-D1 process structure, the one
 //! exception; FR-W4, #455). The server reaches it only through [`LocalComputer`]: its work in
-//! memory ([`WorkClient::in_process`]): exec, terminals and files go there. For the route groups
-//! not yet on the work wire it serves its node API behind a loopback listener. This starts ONE
+//! memory ([`WorkClient::in_process`]): exec, terminals, files and metrics go there. It also
+//! serves its node API, now only `/health`, behind a loopback listener. This starts ONE
 //! node for the server's own machine on `127.0.0.1:0`, the first time the local computer is used
 //! (a server that never uses it binds nothing). Dropping the value aborts the accept task and
 //! closes the port.

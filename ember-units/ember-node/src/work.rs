@@ -4,7 +4,7 @@
 //! The first frame names the work. The node checks it, carries it out, and answers with `Output`
 //! frames. Exec, terminals, files, Git, file transfers to the receiver (`FR-X9d`),
 //! listening-port queries, the node's description with its environment (`FR-X9n`), background
-//! jobs and the node's event log (`FR-X9m`) run on this service; the node has no HTTP route for
+//! jobs, the node's event log (`FR-X9m`) and the computer's metrics (`FR-X7`) run on this service; the node has no HTTP route for
 //! any of them (`docs/design/NODE-WORK.md`).
 //!
 //! Only peers the gate admits reach this: the server this node is enrolled to (`FR-N3`).
@@ -375,6 +375,17 @@ fn port_entry(port: ListeningPort) -> wire::ListeningPortEntry {
     }
 }
 
+/// One sample of this computer (`FR-X7`), with at most `top` processes: the default without
+/// one, never more than [`crate::metrics::MAX_TOP`]. Sampling blocks, so it runs off the async
+/// workers.
+async fn metrics(get: wire::MetricsGet) -> wire::Output {
+    let top = get.top.map_or(crate::metrics::DEFAULT_TOP, |top| top as usize).min(crate::metrics::MAX_TOP);
+    match tokio::task::spawn_blocking(move || crate::metrics::sample(top)).await {
+        Ok(sample) => out(output::Kind::Metrics(wire::metrics::encode(&sample))),
+        Err(error) => wire::refused(RefusalCode::Internal, error.to_string()),
+    }
+}
+
 fn no_term(id: &str) -> wire::Output {
     wire::refused(RefusalCode::NotFound, format!("no terminal session {id}"))
 }
@@ -397,6 +408,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
             },
         })),
         work::Kind::ListPorts(_) => out(output::Kind::PortList(list_ports(node).await)),
+        work::Kind::Metrics(get) => metrics(get).await,
         work::Kind::EditorSettingsGet(_) => {
             match wire::editor_settings::encode_state(&node.editor_settings().state()) {
                 Ok(state) => out(output::Kind::EditorSettings(state)),

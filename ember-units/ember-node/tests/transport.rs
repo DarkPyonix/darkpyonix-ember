@@ -20,7 +20,7 @@ struct Fixture {
     server_t: Transport,
     gate: PeerGate,
     client: NodeClient,
-    /// The same node's loopback TCP listener, which keeps its bearer token.
+    /// The same node's loopback TCP listener.
     tcp_url: String,
     _dir: tempfile::TempDir,
 }
@@ -67,28 +67,23 @@ async fn http_works_over_the_transport() {
     assert!(f.client.peer().is_some());
     assert!(f.client.to_string().starts_with("peer:"));
 
-    // A plain request. Files, commands, terminals, the environment, jobs and node events run
-    // over the work wire, not this API (tests/fr_x9j_file_work.rs, tests/fr_x9b_work_client.rs,
-    // tests/terms.rs, tests/fr_x9n_environment_work.rs, tests/fr_x9m_job_work.rs).
-    let sample = within(f.client.metrics(Some(0))).await.unwrap();
-    assert!(!sample.cpu.cores.is_empty());
+    // `/health` is the API's one route. Files, commands, terminals, the environment, metrics,
+    // jobs and node events run over the work wire, not this API (tests/fr_x9j_file_work.rs,
+    // tests/fr_x9b_work_client.rs, tests/terms.rs, tests/fr_x9n_environment_work.rs,
+    // tests/fr_x7_metrics_work.rs, tests/fr_x9m_job_work.rs).
 }
 
 #[tokio::test]
-async fn fr_x9h_the_transport_checks_no_bearer_token_and_loopback_tcp_still_does() {
+async fn fr_x9h_the_transport_checks_no_bearer_token() {
     let f = start().await;
-    within(wait_up(&f.client)).await;
-
     // The client over the transport sends no Authorization header; the allow-listed peer id is
-    // the identity, so every route answers.
-    assert!(within(f.client.metrics(Some(0))).await.is_ok());
+    // the identity.
+    assert!(within(wait_up(&f.client)).await.ok);
 
-    // The same node's loopback TCP listener refuses a wrong token and accepts its own.
-    let wrong = NodeClient::new(&f.tcp_url, "wrong").unwrap();
-    let e = within(wrong.metrics(Some(0))).await.unwrap_err();
-    assert!(matches!(e, ClientError::Api { status: 401, .. }), "{e:?}");
-    let right = NodeClient::new(&f.tcp_url, TOKEN).unwrap();
-    assert!(within(right.metrics(Some(0))).await.is_ok());
+    // The same node's loopback TCP listener serves the same one route, `/health`, which checks
+    // no token either.
+    let tcp = NodeClient::new(&f.tcp_url, "wrong").unwrap();
+    assert!(within(tcp.health()).await.unwrap().ok);
 }
 
 #[tokio::test]
@@ -143,7 +138,7 @@ async fn deadlines_bound_requests_over_the_transport() {
 
     let bounded = unbounded.with_deadline(Duration::from_millis(200));
     let started = std::time::Instant::now();
-    let e = within(bounded.metrics(Some(0))).await.unwrap_err();
+    let e = within(bounded.health()).await.unwrap_err();
     assert!(matches!(e, ClientError::Timeout(d) if d == Duration::from_millis(200)), "{e:?}");
     assert!(e.is_timeout() && e.is_transport());
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());

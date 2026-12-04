@@ -89,6 +89,10 @@ pub mod editor_settings;
 #[cfg(feature = "node-proto")]
 pub mod environment;
 
+/// Converts the computer's metrics sample to and from its work frame (SPEC `FR-X7`).
+#[cfg(feature = "node-proto")]
+pub mod metrics;
+
 /// The node's side as values, and the framed adapter that carries it over a stream.
 pub mod handler;
 
@@ -283,6 +287,7 @@ pub fn carries_chunks(kind: &work::Kind) -> bool {
         | work::Kind::JobKill(_)
         | work::Kind::JobRemove(_)
         | work::Kind::NodeEvents(_)
+        | work::Kind::Metrics(_)
         | work::Kind::TransferState(_)
         | work::Kind::TransferOffer(_)
         | work::Kind::TransferAnswer(_)
@@ -522,6 +527,7 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::JobKill(_) => "job_kill",
         work::Kind::JobRemove(_) => "job_remove",
         work::Kind::NodeEvents(_) => "node_events",
+        work::Kind::Metrics(_) => "metrics",
         work::Kind::TransferState(_) => "transfer_state",
         work::Kind::TransferOffer(_) => "transfer_offer",
         work::Kind::TransferAnswer(_) => "transfer_answer",

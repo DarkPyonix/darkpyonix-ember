@@ -61,6 +61,8 @@ message Work {
     JobRemove job_remove = 84;
     // Streams the node's event log until the server cancels or drops it.
     NodeEvents node_events = 85;
+    // One sample of the computer's status for the monitor (SPEC FR-X7). Answers ComputerSample.
+    MetricsGet metrics = 86;
     // File transfers to the node's receiver (SPEC FR-X9d, FR-F13). A write opens a bulk stream.
     Empty transfer_state = 90;
     TransferOffer transfer_offer = 91;
@@ -168,6 +170,8 @@ message Output {
     JobInfoList job_list = 81;
     JobDetail job_detail = 82;
     NodeEvent node_event = 85;
+    // The computer's status (SPEC FR-X7).
+    ComputerSample metrics = 86;
     // File transfers (SPEC FR-X9d).
     TransferState transfer_state = 90;
     TransferOffered transfer_offered = 91;
@@ -1492,4 +1496,97 @@ message TransferOffered {
 
 message TransferOffset {
   uint64 offset = 1;
+}
+
+// ------------------------------------------------------------------------------------------
+// Computer metrics (SPEC FR-X7)
+
+// Asks for one sample of the computer's status. Replaces GET /metrics.
+message MetricsGet {
+  // How many processes to list, busiest first; unset is the node's default (20). The node lists
+  // at most 200.
+  optional uint32 top = 1;
+}
+
+// One sample of the computer's status. A value the OS does not expose is unset or an empty
+// list, never an estimate. Network counters are cumulative since boot.
+message ComputerSample {
+  // Wall clock of the sample, milliseconds since the Unix epoch.
+  uint64 at_ms = 1;
+  SampleCpu cpu = 2;
+  SampleMemory memory = 3;
+  repeated SampleDisk disks = 4;
+  repeated SampleNet network = 5;
+  repeated SampleTemp temperatures = 6;
+  repeated SampleGpu gpus = 7;
+  // Why gpus is empty, when it is.
+  optional string gpu_reason = 8;
+  // The top processes, busiest first (CPU, then memory).
+  repeated SampleProcess processes = 9;
+  // How many processes the computer runs in all.
+  uint32 process_count = 10;
+  // The processor's name as the OS reports it.
+  optional string chip = 11;
+  optional string os_name = 12;
+  optional string os_version = 13;
+  // Why no process has power_watts, when none has.
+  optional string power_reason = 14;
+  repeated SampleFan fans = 15;
+  // Why fans is empty, when it is.
+  optional string fan_reason = 16;
+}
+
+message SampleCpu {
+  // Mean over all cores, 0 to 100.
+  optional float total_percent = 1;
+  // Per logical core, 0 to 100.
+  repeated float cores = 2;
+}
+
+message SampleMemory {
+  uint64 total_bytes = 1;
+  uint64 used_bytes = 2;
+  uint64 swap_total_bytes = 3;
+  uint64 swap_used_bytes = 4;
+}
+
+message SampleDisk {
+  string name = 1;
+  string mount = 2;
+  uint64 total_bytes = 3;
+  uint64 available_bytes = 4;
+}
+
+message SampleNet {
+  string interface = 1;
+  uint64 rx_bytes = 2;
+  uint64 tx_bytes = 3;
+}
+
+message SampleTemp {
+  string label = 1;
+  float celsius = 2;
+}
+
+message SampleGpu {
+  string name = 1;
+  optional float utilization_percent = 2;
+  optional uint64 memory_total_bytes = 3;
+  optional uint64 memory_used_bytes = 4;
+}
+
+message SampleProcess {
+  uint32 pid = 1;
+  string name = 2;
+  // Percent of one core.
+  float cpu_percent = 3;
+  // Resident memory.
+  uint64 memory_bytes = 4;
+  // Power drawn by the process, where the OS gives it.
+  optional float power_watts = 5;
+}
+
+message SampleFan {
+  string label = 1;
+  uint32 rpm = 2;
 }

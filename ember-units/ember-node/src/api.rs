@@ -1,19 +1,15 @@
-//! The daemon's HTTP API. Routes carry no version prefix. On the loopback TCP
-//! listener ([`router`]) every route except `/health` requires `Authorization: Bearer <token>`
-//! (the node's local token, see [`crate::config::NodeConfig::token`]). Over the transport
-//! ([`peer_router`]) no route checks a token: the node admits only allow-listed peers before any
-//! request is read, and the peer id is the identity (SPEC `FR-X9h`).
+//! The daemon's HTTP API. Routes carry no version prefix. It serves one route, open on the
+//! loopback TCP listener and over the transport alike (the transport admits only allow-listed
+//! peers before any request is read, SPEC `FR-X9h`):
 //!
 //! | Method | Path | Body → Response |
 //! | ------ | ---- | --------------- |
-//! | GET  | `/health` | → [`Health`] (no auth) |
-//! | GET  | `/metrics?top=<n>` | → [`MetricsSample`] (FR-X7) |
+//! | GET  | `/health` | → [`Health`] |
 //!
 //! Commands, persistent terminal sessions ([`crate::term`]), file operations, file watching, the
-//! file receiver ([`crate::transfers`]), the computer's environment, background jobs and the
-//! node's event log run as work, not as routes (`crate::work`, SPEC `FR-X9b`, `FR-X9d`,
-//! `FR-X9j`, `FR-X9m`, `FR-X9n`); jobs are unaffected by any connection. Errors are
-//! [`ErrorBody`] with a matching status code.
+//! file receiver ([`crate::transfers`]), the computer's environment and metrics, background jobs
+//! and the node's event log run as work, not as routes (`crate::work`, SPEC `FR-X7`, `FR-X9b`,
+//! `FR-X9d`, `FR-X9j`, `FR-X9m`, `FR-X9n`); jobs are unaffected by any connection.
 //!
 //! The router is transport-agnostic: [`serve`] accepts any [`axum::serve::Listener`], so the same
 //! API runs over TCP and over the peer-to-peer transport ([`crate::transport`], service
@@ -23,9 +19,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Query, Request, State};
-use axum::http::{header, StatusCode};
-use axum::middleware::{self, Next};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -40,7 +34,6 @@ use crate::term::Terms;
 struct Inner {
     /// The node's state directory (`NodeConfig::state_dir`).
     state_dir: Option<std::path::PathBuf>,
-    token: String,
     policy: PathPolicy,
     jobs: Arc<Jobs>,
     terms: Arc<Terms>,
@@ -93,7 +86,6 @@ impl Node {
         ));
         Ok(Self(Arc::new(Inner {
             state_dir: config.state_dir.clone(),
-            token: config.token,
             policy: PathPolicy::with_denied(config.roots, config.denied)?,
             jobs,
             terms,
@@ -175,7 +167,7 @@ impl Node {
     }
 }
 
-/// Serve the API with its bearer check on a TCP listener until the future is dropped.
+/// Serve the API on a TCP listener until the future is dropped.
 pub async fn serve<L>(listener: L, node: Node) -> std::io::Result<()>
 where
     L: axum::serve::Listener,
@@ -184,67 +176,21 @@ where
     axum::serve(listener, router(node)).await
 }
 
-/// Serve the API without a bearer check on a listener that admits only allow-listed peers (the
-/// transport, SPEC `FR-X9h`) until the future is dropped.
+/// Serve the API on a listener that admits only allow-listed peers (the transport, SPEC
+/// `FR-X9h`) until the future is dropped.
 pub async fn serve_peer<L>(listener: L, node: Node) -> std::io::Result<()>
 where
     L: axum::serve::Listener,
     L::Addr: std::fmt::Debug,
 {
-    axum::serve(listener, peer_router(node)).await
+    axum::serve(listener, router(node)).await
 }
 
-/// The API for the loopback TCP listener: every route but `/health` checks the bearer token.
+/// The API, the same on the loopback TCP listener and over the transport.
 pub fn router(node: Node) -> Router {
-    let routes = routes().route_layer(middleware::from_fn_with_state(node.clone(), auth));
-    assemble(node, routes)
-}
-
-/// The API for the transport: the peer gate admitted the caller, so no route checks a token.
-pub fn peer_router(node: Node) -> Router {
-    assemble(node, routes())
-}
-
-fn assemble(node: Node, routes: Router<Node>) -> Router {
     Router::new()
         .route("/health", get(health))
-        .merge(routes)
-        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
         .with_state(node)
-}
-
-fn routes() -> Router<Node> {
-    Router::new()
-        .route("/metrics", get(metrics))
-        // FR-G5: history route.
-        // End FR-G5.
-
-        // FR-G6 stash routes.
-        // End FR-G6 stash routes.
-        // FR-G7 routes begin.
-        // FR-G7 routes end.
-        // FR-W4b: the OSE of this computer's projects.
-        // FR-W7a: the editor settings the server sends, applied through the manager.
-}
-
-/// Constant-time comparison, so the token cannot be recovered by timing.
-fn token_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
-async fn auth(State(node): State<Node>, req: Request, next: Next) -> Response {
-    let ok = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| token_eq(t.as_bytes(), node.0.token.as_bytes()));
-    if ok {
-        next.run(req).await
-    } else {
-        ApiError::new(StatusCode::UNAUTHORIZED, ErrorCode::Unauthorized, "missing or invalid bearer token")
-            .into_response()
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -300,21 +246,10 @@ impl From<PolicyError> for ApiError {
     }
 }
 
-type ApiResult<T> = Result<Json<T>, ApiError>;
-
-
 // ---------------------------------------------------------------------------------------------
 // Handlers
 
 /// Healthy, with the computer's OS and the kinds of work this node takes (FR-X10a).
 async fn health() -> Json<Health> {
     Json(crate::metrics::health())
-}
-
-async fn metrics(Query(q): Query<MetricsQuery>) -> ApiResult<MetricsSample> {
-    let top = q.top.unwrap_or(crate::metrics::DEFAULT_TOP).min(crate::metrics::MAX_TOP);
-    match tokio::task::spawn_blocking(move || crate::metrics::sample(top)).await {
-        Ok(s) => Ok(Json(s)),
-        Err(e) => Err(ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal, e.to_string())),
-    }
 }

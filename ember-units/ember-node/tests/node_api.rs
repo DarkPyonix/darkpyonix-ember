@@ -1,24 +1,21 @@
 //! In-process integration tests: the daemon on an ephemeral port, driven through the client.
-//! Covers authentication, metrics and health. Files, search, commands, terminals, the computer's
-//! environment, jobs and node events run over the work wire (`tests/fr_x9j_file_work.rs`,
-//! `tests/fr_x9b_work_client.rs`, `tests/terms.rs`, `tests/fr_x9n_environment_work.rs`,
-//! `tests/fr_x9m_job_work.rs`); no terminal or job route is left (FR-X9b, FR-X9m).
+//! Covers health, the node API's one route. Files, search, commands, terminals, the computer's
+//! environment and metrics, jobs and node events run over the work wire
+//! (`tests/fr_x9j_file_work.rs`, `tests/fr_x9b_work_client.rs`, `tests/terms.rs`,
+//! `tests/fr_x9n_environment_work.rs`, `tests/fr_x7_metrics_work.rs`, `tests/fr_x9m_job_work.rs`);
+//! no terminal, job or metrics route is left (FR-X7, FR-X9b, FR-X9m).
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use ember_node::api::{self, Node};
-use ember_network::node_proto::client::{ClientError, NodeClient};
+use ember_network::node_proto::client::NodeClient;
 use ember_node::config::NodeConfig;
 use ember_network::node_proto::*;
 
 const TOKEN: &str = "test-token";
 
 struct Fixture {
-    client: NodeClient,
     base: String,
-    /// Allowed root (canonical).
-    root: PathBuf,
     _dir: tempfile::TempDir,
 }
 
@@ -27,11 +24,11 @@ async fn start() -> Fixture {
     let base_dir = dir.path().canonicalize().unwrap();
     let root = base_dir.join("root");
     std::fs::create_dir_all(&root).unwrap();
-    let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
+    let node = Node::new(NodeConfig::new(TOKEN, vec![root])).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(api::serve(listener, node));
-    Fixture { client: NodeClient::new(&base, TOKEN).unwrap(), base, root, _dir: dir }
+    Fixture { base, _dir: dir }
 }
 
 async fn within<T>(fut: impl std::future::Future<Output = T>) -> T {
@@ -40,41 +37,19 @@ async fn within<T>(fut: impl std::future::Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(90), fut).await.expect("timed out")
 }
 
+/// FR-X7: the computer's metrics are work (`tests/fr_x7_metrics_work.rs`); the node serves no
+/// `/metrics` route, with or without the token, and `/health` stays open.
 #[tokio::test]
-async fn health_is_open_but_everything_else_needs_the_token() {
+async fn fr_x7_the_node_serves_no_metrics_route() {
     let f = start().await;
-    let h = NodeClient::new(&f.base, "wrong").unwrap().health().await.unwrap();
-    assert!(h.ok);
-
-    for token in ["wrong", ""] {
-        let bad = NodeClient::new(&f.base, token).unwrap();
-        let e = bad.metrics(Some(0)).await.unwrap_err();
-        assert!(matches!(&e, ClientError::Api { status: 401, .. }), "{e:?}");
-        assert_eq!(e.code(), Some(ErrorCode::Unauthorized));
+    let http = reqwest::Client::new();
+    for path in ["/metrics", "/metrics?top=0"] {
+        let r = within(http.get(format!("{}{path}", f.base)).bearer_auth(TOKEN).send()).await.unwrap();
+        assert_eq!(r.status(), 404, "GET {path} with the token");
+        let r = within(http.get(format!("{}{path}", f.base)).send()).await.unwrap();
+        assert_eq!(r.status(), 404, "GET {path} without the token");
     }
-
-    // Raw request without any Authorization header.
-    let r = reqwest::Client::new().get(format!("{}/metrics?top=0", f.base)).send().await.unwrap();
-    assert_eq!(r.status(), 401);
-    assert!(f.client.metrics(Some(0)).await.is_ok());
-}
-
-#[tokio::test]
-async fn fr_x7_metrics_sample_over_the_api_and_needs_the_token() {
-    let f = start().await;
-    let s = within(f.client.metrics(Some(3))).await.unwrap();
-    assert!(!s.cpu.cores.is_empty());
-    assert!(s.memory.as_ref().is_some_and(|m| m.total_bytes > 0));
-    assert!(s.processes.len() <= 3);
-    assert_eq!(s.gpu.devices.is_empty(), s.gpu.reason.is_some());
-    // The default list length applies without `top`, and `top` is capped.
-    let d = within(f.client.metrics(None)).await.unwrap();
-    assert!(d.processes.len() <= 20);
-    let big = within(f.client.metrics(Some(100_000))).await.unwrap();
-    assert!(big.processes.len() <= 200);
-
-    let e = NodeClient::new(&f.base, "wrong").unwrap().metrics(None).await.unwrap_err();
-    assert!(matches!(&e, ClientError::Api { status: 401, .. }), "{e:?}");
+    assert!(within(NodeClient::new(&f.base, "wrong").unwrap().health()).await.unwrap().ok);
 }
 
 /// FR-X10a: the health answer, open without the token, announces the OS and the kinds of work.

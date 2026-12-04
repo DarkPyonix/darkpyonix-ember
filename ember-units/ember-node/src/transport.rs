@@ -1,7 +1,7 @@
 //! Serving the node API over the peer-to-peer transport (SPEC `FR-N1`, `FR-N3`, `FR-N5`).
 //!
 //! The node API is served on transport service [`NODE_SERVICE`] through [`HttpListener`]
-//! ([`crate::api::peer_router`]): one transport stream = one HTTP/1.1 connection.
+//! ([`crate::api::router`]): one transport stream = one HTTP/1.1 connection.
 //!
 //! **Device authentication (`FR-N3`).** Only peers on the allow-list may connect; others are
 //! closed at accept, before any request is read. The list is the ember server(s) this node

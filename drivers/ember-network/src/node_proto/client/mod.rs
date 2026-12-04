@@ -10,8 +10,8 @@
 //!   `FR-N5`), dialing the node by its [`PeerAddr`] for service [`NODE_SERVICE`], with no token:
 //!   the node admits the dialer's peer id by its allow-list (SPEC `FR-X9h`). Each HTTP
 //!   request runs on a fresh stream of one cached connection ([`Dialer`]). Commands, terminals,
-//!   jobs and node events go over the work wire instead (`crate::work::client`, SPEC `FR-X9b`,
-//!   `FR-X9m`).
+//!   jobs, node events and metrics go over the work wire instead (`crate::work::client`, SPEC
+//!   `FR-X7`, `FR-X9b`, `FR-X9m`).
 //!
 //! [`NodeClient::with_deadline`] bounds every HTTP request the same way on both reaches (for the
 //! transport: stream open, HTTP handshake, request and the whole response body).
@@ -32,7 +32,6 @@ use crate::transport::{Dialer, PeerAddr};
 use http::{header, Method, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
-use serde::de::DeserializeOwned;
 
 use crate::node_proto::wire::*;
 use crate::node_proto::NODE_SERVICE;
@@ -279,41 +278,14 @@ impl NodeClient {
         }
     }
 
-    fn decode<T: DeserializeOwned>(raw: Raw) -> Result<T> {
-        if raw.status.is_success() {
-            return serde_json::from_slice(&raw.body).map_err(|e| ClientError::Protocol(e.to_string()));
-        }
-        Err(Self::api_error(raw))
-    }
-
-    fn api_error(raw: Raw) -> ClientError {
-        let text = String::from_utf8_lossy(&raw.body).into_owned();
-        let body = serde_json::from_str(&text).unwrap_or(ErrorBody {
-            code: if raw.status == StatusCode::UNAUTHORIZED { ErrorCode::Unauthorized } else { ErrorCode::Internal },
-            error: text,
-            actual_sha256: None,
-            errno: None,
-        });
-        ClientError::Api { status: raw.status.as_u16(), body }
-    }
-
-    pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        Self::decode(self.send(Method::GET, path, None, true).await?)
-    }
-
     // -----------------------------------------------------------------------------------------
 
     /// Unauthenticated liveness.
     pub async fn health(&self) -> Result<Health> {
         let raw = self.send(Method::GET, "/health", None, false).await?;
-        serde_json::from_slice(&raw.body).map_err(|e| ClientError::Protocol(e.to_string()))
-    }
-
-    /// One metrics sample (FR-X7); `top` limits the process list.
-    pub async fn metrics(&self, top: Option<usize>) -> Result<MetricsSample> {
-        match top {
-            Some(n) => self.get(&format!("/metrics?top={n}")).await,
-            None => self.get("/metrics").await,
+        if !raw.status.is_success() {
+            return Err(ClientError::Protocol(format!("the node answered /health with {}", raw.status)));
         }
+        serde_json::from_slice(&raw.body).map_err(|e| ClientError::Protocol(e.to_string()))
     }
 }

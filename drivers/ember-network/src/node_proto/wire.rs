@@ -218,9 +218,3 @@ pub struct ProcessMetrics {
     #[serde(default)]
     pub power_watts: Option<f32>,
 }
-
-/// `GET /metrics?top=<n>`: how many processes to list (default 20, at most 200).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct MetricsQuery {
-    pub top: Option<usize>,
-}

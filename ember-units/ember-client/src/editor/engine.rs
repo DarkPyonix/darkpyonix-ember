@@ -161,6 +161,9 @@ pub enum Input {
     /// What the problem matchers of a task found (FR-L31.42): the markers of `owner` per file,
     /// `None` removing them, as `MainThreadDiagnostics.$changeMany` gives them.
     TaskMarkers { owner: String, entries: Vec<(UriComponents, Option<Vec<crate::editor_conn::exthost::MarkerData>>)> },
+    /// The values of `${taskVar:<name>}` the window's tasks captured (FR-L31.42): the named
+    /// groups of the `endsPattern` that ended a background pass, the latest value of a name kept.
+    TaskVariables { variables: BTreeMap<String, String> },
     /// Result of reading one persisted extension storage file (`MainThreadStorage`).
     StorageRead { shared: bool, extension_id: String, result: Result<Option<Vec<u8>>, String> },
     /// Result of moving a corrupt extension storage file aside to `*.corrupt.<millis>-<seq>`.
@@ -392,6 +395,8 @@ pub struct SessionCore {
     active: Option<String>,
     registry: Registry,
     diagnostics: Diagnostics,
+    /// The values of `${taskVar:<name>}` the window's tasks captured (FR-L31.42).
+    task_variables: BTreeMap<String, String>,
     lenses: CodeLenses,
     highlights: Highlights,
     textmate_runs: HashMap<String, TextmateRuns>,
@@ -483,6 +488,7 @@ impl SessionCore {
             active: None,
             registry: Registry::new(),
             diagnostics: Diagnostics::new(),
+            task_variables: BTreeMap::new(),
             lenses: CodeLenses::new(),
             highlights: Highlights::new(),
             textmate_runs: HashMap::new(),
@@ -594,6 +600,7 @@ impl SessionCore {
             Input::SecretState { req, result } => self.on_secret_state_result(req, result),
             Input::Debug(request) => self.on_debug_request(request),
             Input::TaskMarkers { owner, entries } => self.on_task_markers(&owner, entries),
+            Input::TaskVariables { variables } => self.on_task_variables(variables),
             Input::StorageRead { shared, extension_id, result } => {
                 let next = self.next_token + 1;
                 let outcome = self.storage.on_read_done(self.now, shared, &extension_id, result, || next);

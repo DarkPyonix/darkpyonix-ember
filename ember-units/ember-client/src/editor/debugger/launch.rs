@@ -6,6 +6,8 @@
 //! and `${input:x}` stay as written, because the server's environment and the workbench's
 //! settings and pickers are not known here.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value};
 
 use crate::editor::settings::parse_jsonc;
@@ -107,6 +109,8 @@ pub struct VarContext {
     pub workspace_folder: Option<String>,
     /// Path of the file in the active editor.
     pub file: Option<String>,
+    /// The values of `${taskVar:<name>}` the window's tasks captured.
+    pub task_variables: BTreeMap<String, String>,
 }
 
 fn basename(path: &str) -> &str {
@@ -163,7 +167,10 @@ impl VarContext {
                     None => ".".to_owned(),
                 }
             }),
-            _ => None,
+            other => other
+                .strip_prefix("taskVar:")
+                .and_then(|n| self.task_variables.get(n))
+                .cloned(),
         }
     }
 
@@ -344,6 +351,7 @@ mod tests {
         let ctx = VarContext {
             workspace_folder: Some("/w/proj".into()),
             file: Some("/w/proj/src/app.py".into()),
+            task_variables: BTreeMap::new(),
         };
         let sub = |s: &str| ctx.substitute_str(s);
         assert_eq!(sub("${workspaceFolder}/x"), "/w/proj/x");

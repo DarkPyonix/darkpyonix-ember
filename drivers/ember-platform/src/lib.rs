@@ -66,10 +66,10 @@ pub mod types;
 pub mod fuse;
 #[cfg(feature = "keychain")]
 pub mod keychain;
-#[cfg(feature = "projfs")]
-pub mod projfs;
 #[cfg(feature = "login-item")]
 pub mod login_item;
+#[cfg(feature = "projfs")]
+pub mod projfs;
 #[cfg(feature = "self-update")]
 pub mod self_update;
 #[cfg(feature = "webview")]

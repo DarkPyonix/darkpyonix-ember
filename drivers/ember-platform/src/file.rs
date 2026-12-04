@@ -29,7 +29,10 @@ mod tests {
         let path = dir.path().join("f");
         std::fs::write(&path, "abc").unwrap();
         let mut text = String::new();
-        open_read_nonblocking(&path).unwrap().read_to_string(&mut text).unwrap();
+        open_read_nonblocking(&path)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
         assert_eq!(text, "abc");
         assert!(open_read_nonblocking(&dir.path().join("missing")).is_err());
     }
@@ -39,15 +42,22 @@ mod tests {
     fn fr_d3_a_fifo_without_a_writer_opens_at_once() {
         let dir = tempfile::tempdir().unwrap();
         let fifo = dir.path().join("fifo");
-        if !matches!(std::process::Command::new("mkfifo").arg(&fifo).status(), Ok(s) if s.success()) {
+        if !matches!(std::process::Command::new("mkfifo").arg(&fifo).status(), Ok(s) if s.success())
+        {
             return; // no mkfifo on this machine
         }
         // A blocking open would wait for a writer forever; the test gives it 5 s.
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(open_read_nonblocking(&fifo).map(|f| f.metadata().map(|m| m.is_file())));
+            let _ =
+                tx.send(open_read_nonblocking(&fifo).map(|f| f.metadata().map(|m| m.is_file())));
         });
-        let got = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("opening a FIFO must not block");
-        assert!(matches!(got, Ok(Ok(false))), "the handle is open and is not a regular file: {got:?}");
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("opening a FIFO must not block");
+        assert!(
+            matches!(got, Ok(Ok(false))),
+            "the handle is open and is not a regular file: {got:?}"
+        );
     }
 }

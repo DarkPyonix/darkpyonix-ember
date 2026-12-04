@@ -46,8 +46,16 @@ use crate::types::{CommandSpec, Program};
 pub const BWRAP_ENV: &str = "EMBER_NODE_BWRAP";
 
 /// Read-only system paths a `Minimal` read entry adds (codex-rs `LINUX_PLATFORM_DEFAULT_READ_ROOTS`).
-pub const PLATFORM_DEFAULT_READ_ROOTS: &[&str] =
-    &["/bin", "/sbin", "/usr", "/etc", "/lib", "/lib64", "/nix/store", "/run/current-system/sw"];
+pub const PLATFORM_DEFAULT_READ_ROOTS: &[&str] = &[
+    "/bin",
+    "/sbin",
+    "/usr",
+    "/etc",
+    "/lib",
+    "/lib64",
+    "/nix/store",
+    "/run/current-system/sw",
+];
 
 /// More deny-glob matches than this is refused (codex-rs `MAX_UNREADABLE_GLOB_MATCHES`).
 pub const MAX_GLOB_MATCHES: usize = 8192;
@@ -61,7 +69,9 @@ pub const WSL_INTEROP_DIR: &str = "/run/WSL";
 pub const WSLG_DISTRO_ROOT: &str = "/mnt/wslg/distro";
 
 fn refuse(reason: impl Into<String>) -> Unavailable {
-    Unavailable { reason: reason.into() }
+    Unavailable {
+        reason: reason.into(),
+    }
 }
 
 /// What the node knows about its own machine when it builds a sandbox.
@@ -101,16 +111,19 @@ fn user_namespace(args: &mut Vec<String>, root: bool) {
 /// of a root directory, the group bits of a group-root one or the other bits help.
 fn unsearchable_ancestor(path: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
-    path.ancestors().skip(1).filter_map(|dir| std::fs::metadata(dir).ok().map(|m| (dir, m))).find_map(|(dir, meta)| {
-        let bit = if meta.uid() == 0 {
-            0o100
-        } else if meta.gid() == 0 {
-            0o010
-        } else {
-            0o001
-        };
-        (meta.mode() & bit == 0).then(|| dir.to_path_buf())
-    })
+    path.ancestors()
+        .skip(1)
+        .filter_map(|dir| std::fs::metadata(dir).ok().map(|m| (dir, m)))
+        .find_map(|(dir, meta)| {
+            let bit = if meta.uid() == 0 {
+                0o100
+            } else if meta.gid() == 0 {
+                0o010
+            } else {
+                0o001
+            };
+            (meta.mode() & bit == 0).then(|| dir.to_path_buf())
+        })
 }
 
 /// Codex's protected metadata names (codex-rs protocol `PROTECTED_METADATA_PATH_NAMES`): a
@@ -145,7 +158,10 @@ pub struct Plan {
 /// directory's real path when it exists. The state directory is the node's home override
 /// (`EMBER_NODE_STATE_DIR`, the local node's own), never looked up here.
 pub fn registry_in(state_dir: &Path) -> PathBuf {
-    state_dir.canonicalize().unwrap_or_else(|_| state_dir.to_path_buf()).join("sandbox-placeholders")
+    state_dir
+        .canonicalize()
+        .unwrap_or_else(|_| state_dir.to_path_buf())
+        .join("sandbox-placeholders")
 }
 
 /// The empty mode-000 file in `registry` that is bound over denied files.
@@ -156,9 +172,13 @@ pub fn denied_file(registry: &Path) -> PathBuf {
 /// Makes the registry folder, private to this user, and its unreadable [`denied_file`].
 pub fn create_registry(registry: &Path) -> io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(registry)?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(registry)?;
     let denied = denied_file(registry);
-    let ok = std::fs::symlink_metadata(&denied).is_ok_and(|m| m.is_file() && m.len() == 0 && m.permissions().mode() & 0o777 == 0);
+    let ok = std::fs::symlink_metadata(&denied)
+        .is_ok_and(|m| m.is_file() && m.len() == 0 && m.permissions().mode() & 0o777 == 0);
     if !ok {
         // Made under a name of its own and renamed into place: runs that make the registry at
         // the same time never see `denied` missing and never collide on one name (EEXIST).
@@ -184,7 +204,9 @@ impl Host {
     /// This machine, for a node whose state directory is `state_dir`.
     pub fn probe(state_dir: Option<&Path>) -> Host {
         Host {
-            tmpdir: std::env::var_os("TMPDIR").map(PathBuf::from).filter(|p| p.is_absolute()),
+            tmpdir: std::env::var_os("TMPDIR")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute()),
             wsl_interop: Path::new(WSL_INTEROP_DIR).is_dir(),
             wslg_duplicate_root: is_duplicate_root(Path::new(WSLG_DISTRO_ROOT)),
             registry: state_dir.map(registry_in),
@@ -213,18 +235,29 @@ fn is_duplicate_root(path: &Path) -> bool {
 /// started in `cwd` to `sandbox`, with the placeholders they mount, or `None` when the sandbox
 /// restricts nothing (the whole filesystem writable and the network allowed, which codex-rs also
 /// runs unwrapped). `terminal` is a PTY run, which keeps its controlling terminal.
-pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) -> Result<Option<Plan>, Unavailable> {
+pub fn bwrap_args(
+    sandbox: &Sandbox,
+    cwd: &Path,
+    host: &Host,
+    terminal: bool,
+) -> Result<Option<Plan>, Unavailable> {
     let mut entries = resolve_entries(sandbox, host)?;
     add_gitdirs(&mut entries);
     let globs = expand_deny_globs(&sandbox.deny_read_globs, cwd)?;
     let root = Path::new("/");
 
-    let full_write = entries.get(root) == Some(&Access::Write) && entries.iter().all(|(p, a)| p == root || *a == Access::Write);
+    let full_write = entries.get(root) == Some(&Access::Write)
+        && entries
+            .iter()
+            .all(|(p, a)| p == root || *a == Access::Write);
     if full_write && sandbox.deny_read_globs.is_empty() {
         if sandbox.network {
             return Ok(None);
         }
-        return Ok(Some(Plan { args: full_filesystem_args(sandbox.network, terminal, host.root), placeholders: Vec::new() }));
+        return Ok(Some(Plan {
+            args: full_filesystem_args(sandbox.network, terminal, host.root),
+            placeholders: Vec::new(),
+        }));
     }
 
     for path in entries.keys().map(PathBuf::as_path).chain([cwd]) {
@@ -238,7 +271,12 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) ->
 
     if host.root {
         let state = host.registry.as_deref().and_then(Path::parent);
-        for path in entries.keys().map(PathBuf::as_path).chain([cwd]).chain(state) {
+        for path in entries
+            .keys()
+            .map(PathBuf::as_path)
+            .chain([cwd])
+            .chain(state)
+        {
             if let Some(dir) = unsearchable_ancestor(path) {
                 return Err(refuse(format!(
                     "this node runs as root and its sandbox cannot search {} (needed for {}): inside the user namespace only \
@@ -261,10 +299,19 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) ->
     writable.dedup();
     // Every path the command can write through: the logical entries and their real targets.
     let mut write_paths: Vec<PathBuf> = writable.clone();
-    write_paths.extend(entries.iter().filter(|(p, a)| **a == Access::Write && p.exists()).map(|(p, _)| p.clone()));
+    write_paths.extend(
+        entries
+            .iter()
+            .filter(|(p, a)| **a == Access::Write && p.exists())
+            .map(|(p, _)| p.clone()),
+    );
     let under_write = |p: &Path| write_paths.iter().any(|w| p.starts_with(w));
     // A placeholder another running sandbox recorded: this run records it too, so it stays.
-    let recorded = |p: &Path| host.registry.as_deref().is_some_and(|r| marker_dir(r, p).is_dir());
+    let recorded = |p: &Path| {
+        host.registry
+            .as_deref()
+            .is_some_and(|r| marker_dir(r, p).is_dir())
+    };
 
     // Placeholders to record, and the missing ones this run mounts.
     let mut placeholders: Vec<Placeholder> = Vec::new();
@@ -272,7 +319,12 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) ->
 
     // Denied paths: the entries and the glob matches, at their real location when they exist.
     let mut denied: BTreeSet<PathBuf> = BTreeSet::new();
-    for path in entries.iter().filter(|(_, a)| **a == Access::Deny).map(|(p, _)| p).chain(globs.iter()) {
+    for path in entries
+        .iter()
+        .filter(|(_, a)| **a == Access::Deny)
+        .map(|(p, _)| p)
+        .chain(globs.iter())
+    {
         if let Some(link) = writable_symlink_component(path, &write_paths) {
             return Err(refuse(format!(
                 "cannot deny {} because it crosses {}, a symlink the command can change",
@@ -285,13 +337,19 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) ->
             // component, so the command cannot create the path.
             if let Some(point) = protect_point(path, &recorded) {
                 if under_write(&point) {
-                    missing.push(Placeholder { path: point, kind: PlaceholderKind::File });
+                    missing.push(Placeholder {
+                        path: point,
+                        kind: PlaceholderKind::File,
+                    });
                 }
             }
             continue;
         }
         if recorded(path) {
-            placeholders.push(Placeholder { path: path.clone(), kind: kind_of(path) });
+            placeholders.push(Placeholder {
+                path: path.clone(),
+                kind: kind_of(path),
+            });
         }
         if let Some(real) = canonical_if_symlinked(path) {
             denied.insert(real);
@@ -303,7 +361,10 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) ->
     // Readable entries inside a writable one are bound read-only again after it.
     let mut carveouts: Vec<PathBuf> = Vec::new();
     for (path, access) in &entries {
-        if *access != Access::Read || is_denied(path) || !write_paths.iter().any(|w| path.starts_with(w) && path != w) {
+        if *access != Access::Read
+            || is_denied(path)
+            || !write_paths.iter().any(|w| path.starts_with(w) && path != w)
+        {
             continue;
         }
         if let Some(link) = writable_symlink_component(path, &write_paths) {
@@ -317,14 +378,23 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) ->
             // codex-rs `append_missing_read_only_subpath_args`: an empty directory for a
             // protected metadata name, else an empty file, on the first missing component.
             if let Some(point) = protect_point(path, &recorded) {
-                let metadata = point.file_name().is_some_and(|n| PROTECTED_METADATA_NAMES.iter().any(|m| n == *m));
-                let kind = if metadata && !point.exists() { PlaceholderKind::Dir } else { kind_of(&point) };
+                let metadata = point
+                    .file_name()
+                    .is_some_and(|n| PROTECTED_METADATA_NAMES.iter().any(|m| n == *m));
+                let kind = if metadata && !point.exists() {
+                    PlaceholderKind::Dir
+                } else {
+                    kind_of(&point)
+                };
                 missing.push(Placeholder { path: point, kind });
             }
             continue;
         }
         if recorded(path) {
-            placeholders.push(Placeholder { path: path.clone(), kind: kind_of(path) });
+            placeholders.push(Placeholder {
+                path: path.clone(),
+                kind: kind_of(path),
+            });
         }
         carveouts.push(path.clone());
     }
@@ -339,8 +409,11 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) ->
         return Err(refuse("protecting a missing path needs the placeholder registry in the node's state directory, and this node has none"));
     }
 
-    let readable: BTreeSet<PathBuf> =
-        entries.iter().filter(|(p, a)| **a != Access::Deny && p.exists()).map(|(p, _)| p.clone()).collect();
+    let readable: BTreeSet<PathBuf> = entries
+        .iter()
+        .filter(|(p, a)| **a != Access::Deny && p.exists())
+        .map(|(p, _)| p.clone())
+        .collect();
     let read_all = sandbox.read_all || readable.contains(root);
     let visible = |p: &Path| read_all || readable.iter().chain(&writable).any(|r| p.starts_with(r));
 
@@ -354,7 +427,11 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) ->
     } else {
         push(&mut args, ["--tmpfs", "/", "--dev", "/dev"]);
         for path in &readable {
-            let mount = if under_write(path) { canonical_if_symlinked(path).unwrap_or_else(|| path.clone()) } else { path.clone() };
+            let mount = if under_write(path) {
+                canonical_if_symlinked(path).unwrap_or_else(|| path.clone())
+            } else {
+                path.clone()
+            };
             let m = text(&mount)?;
             push(&mut args, ["--ro-bind", m, m]);
         }
@@ -398,12 +475,20 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) ->
                 push(&mut args, ["--bind", p, p]);
                 if path == root {
                     // The root bind shadows the device tree: recreate the standard devices.
-                    push(&mut args, ["--dev", "/dev", "--bind-try", "/dev/shm", "/dev/shm"]);
+                    push(
+                        &mut args,
+                        ["--dev", "/dev", "--bind-try", "/dev/shm", "/dev/shm"],
+                    );
                 }
             }
             Op::Carveout => push(&mut args, ["--ro-bind", p, p]),
-            Op::Placeholder(PlaceholderKind::Dir) => push(&mut args, ["--perms", "555", "--tmpfs", p, "--remount-ro", p]),
-            Op::Placeholder(PlaceholderKind::File) => push(&mut args, ["--ro-bind", "/dev/null", p]),
+            Op::Placeholder(PlaceholderKind::Dir) => push(
+                &mut args,
+                ["--perms", "555", "--tmpfs", p, "--remount-ro", p],
+            ),
+            Op::Placeholder(PlaceholderKind::File) => {
+                push(&mut args, ["--ro-bind", "/dev/null", p])
+            }
             Op::Deny => mask(&mut args, &path, &writable, host.registry.as_deref())?,
         }
     }
@@ -411,8 +496,21 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) ->
     if host.wsl_interop {
         push(&mut args, ["--tmpfs", WSL_INTEROP_DIR]);
     }
-    if host.wslg_duplicate_root && visible(Path::new(WSLG_DISTRO_ROOT)) && !is_denied(Path::new(WSLG_DISTRO_ROOT)) {
-        push(&mut args, ["--perms", "000", "--tmpfs", WSLG_DISTRO_ROOT, "--remount-ro", WSLG_DISTRO_ROOT]);
+    if host.wslg_duplicate_root
+        && visible(Path::new(WSLG_DISTRO_ROOT))
+        && !is_denied(Path::new(WSLG_DISTRO_ROOT))
+    {
+        push(
+            &mut args,
+            [
+                "--perms",
+                "000",
+                "--tmpfs",
+                WSLG_DISTRO_ROOT,
+                "--remount-ro",
+                WSLG_DISTRO_ROOT,
+            ],
+        );
     }
 
     user_namespace(&mut args, host.root);
@@ -438,7 +536,20 @@ fn full_filesystem_args(network: bool, terminal: bool, root: bool) -> Vec<String
     if !terminal {
         args.push("--new-session".into());
     }
-    push(&mut args, ["--die-with-parent", "--bind", "/", "/", "--dev", "/dev", "--bind-try", "/dev/shm", "/dev/shm"]);
+    push(
+        &mut args,
+        [
+            "--die-with-parent",
+            "--bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--bind-try",
+            "/dev/shm",
+            "/dev/shm",
+        ],
+    );
     user_namespace(&mut args, root);
     push(&mut args, ["--unshare-ipc", "--unshare-pid"]);
     if !network {
@@ -466,7 +577,9 @@ fn protect_point(path: &Path, recorded: &dyn Fn(&Path) -> bool) -> Option<PathBu
         current.push(c.as_os_str());
         match std::fs::symlink_metadata(&current) {
             Err(_) => return Some(current),
-            Ok(meta) if !meta.is_dir() && current != path && recorded(&current) => return Some(current),
+            Ok(meta) if !meta.is_dir() && current != path && recorded(&current) => {
+                return Some(current)
+            }
             Ok(_) => {}
         }
     }
@@ -477,7 +590,11 @@ fn protect_point(path: &Path, recorded: &dyn Fn(&Path) -> bool) -> Option<PathBu
 /// worktree or submodule), as codex-rs protocol `permissions.rs` (`resolve_gitdir_from_file`)
 /// does, unless the sandbox names that folder itself.
 fn add_gitdirs(entries: &mut BTreeMap<PathBuf, Access>) {
-    let roots: Vec<PathBuf> = entries.iter().filter(|(_, a)| **a == Access::Write).map(|(p, _)| p.clone()).collect();
+    let roots: Vec<PathBuf> = entries
+        .iter()
+        .filter(|(_, a)| **a == Access::Write)
+        .map(|(p, _)| p.clone())
+        .collect();
     for root in roots {
         let dot_git = root.join(".git");
         if !dot_git.is_file() {
@@ -505,7 +622,12 @@ pub fn gitdir_from_file(dot_git: &Path) -> Option<PathBuf> {
 /// Hide `path`: a directory behind an empty tmpfs, made read-only (traversable only when a
 /// writable path below it is bound again), a file behind the registry's empty mode-000 file, so
 /// a read fails with `EACCES` either way.
-fn mask(args: &mut Vec<String>, path: &Path, writable: &[PathBuf], registry: Option<&Path>) -> Result<(), Unavailable> {
+fn mask(
+    args: &mut Vec<String>,
+    path: &Path,
+    writable: &[PathBuf],
+    registry: Option<&Path>,
+) -> Result<(), Unavailable> {
     let p = text(path)?;
     if !path.is_dir() {
         let Some(registry) = registry else {
@@ -518,13 +640,28 @@ fn mask(args: &mut Vec<String>, path: &Path, writable: &[PathBuf], registry: Opt
         push(args, ["--ro-bind", text(&denied)?, p]);
         return Ok(());
     }
-    let mut below: Vec<&PathBuf> = writable.iter().filter(|w| w.as_path() != path && w.starts_with(path)).collect();
+    let mut below: Vec<&PathBuf> = writable
+        .iter()
+        .filter(|w| w.as_path() != path && w.starts_with(path))
+        .collect();
     below.sort_by_key(|w| depth(w));
-    push(args, ["--perms", if below.is_empty() { "000" } else { "111" }, "--tmpfs", p]);
+    push(
+        args,
+        [
+            "--perms",
+            if below.is_empty() { "000" } else { "111" },
+            "--tmpfs",
+            p,
+        ],
+    );
     // The mount points of the writable paths below, made before the tmpfs turns read-only.
     let mut made: BTreeSet<PathBuf> = BTreeSet::new();
     for w in below {
-        let dir = if w.is_dir() { w.as_path() } else { w.parent().unwrap_or(w.as_path()) };
+        let dir = if w.is_dir() {
+            w.as_path()
+        } else {
+            w.parent().unwrap_or(w.as_path())
+        };
         let mut chain: Vec<&Path> = dir.ancestors().take_while(|a| *a != path).collect();
         chain.reverse();
         for d in chain {
@@ -540,7 +677,10 @@ fn mask(args: &mut Vec<String>, path: &Path, writable: &[PathBuf], registry: Opt
 
 /// The sandbox's entries as absolute paths on this computer, one access per path: the most
 /// restrictive of the entries naming it (deny, then read, then write).
-fn resolve_entries(sandbox: &Sandbox, host: &Host) -> Result<BTreeMap<PathBuf, Access>, Unavailable> {
+fn resolve_entries(
+    sandbox: &Sandbox,
+    host: &Host,
+) -> Result<BTreeMap<PathBuf, Access>, Unavailable> {
     let rank = |a: Access| match a {
         Access::Write => 0,
         Access::Read => 1,
@@ -557,7 +697,10 @@ fn resolve_entries(sandbox: &Sandbox, host: &Host) -> Result<BTreeMap<PathBuf, A
         match &entry.target {
             Target::Path(p) => {
                 if !p.is_absolute() {
-                    return Err(refuse(format!("sandbox path {} is not absolute", p.display())));
+                    return Err(refuse(format!(
+                        "sandbox path {} is not absolute",
+                        p.display()
+                    )));
                 }
                 add(normalize(p), entry.access);
             }
@@ -569,7 +712,9 @@ fn resolve_entries(sandbox: &Sandbox, host: &Host) -> Result<BTreeMap<PathBuf, A
             Target::SlashTmp => add(PathBuf::from("/tmp"), entry.access),
             Target::Minimal => {
                 if entry.access != Access::Read {
-                    return Err(refuse("the platform defaults (minimal) can only be readable"));
+                    return Err(refuse(
+                        "the platform defaults (minimal) can only be readable",
+                    ));
                 }
                 for root in PLATFORM_DEFAULT_READ_ROOTS {
                     if Path::new(root).exists() {
@@ -607,7 +752,8 @@ fn push<const N: usize>(args: &mut Vec<String>, items: [&str; N]) {
 
 /// The path as an argument; a path that is not UTF-8 cannot be passed and is refused.
 fn text(path: &Path) -> Result<&str, Unavailable> {
-    path.to_str().ok_or_else(|| refuse(format!("sandbox path {} is not UTF-8", path.display())))
+    path.to_str()
+        .ok_or_else(|| refuse(format!("sandbox path {} is not UTF-8", path.display())))
 }
 
 /// The real path when some component of `path` is a symlink (codex-rs
@@ -637,7 +783,9 @@ fn writable_symlink_component(path: &Path, write_paths: &[PathBuf]) -> Option<Pa
         if matches!(c, Component::RootDir) {
             continue;
         }
-        let Ok(meta) = std::fs::symlink_metadata(&current) else { break };
+        let Ok(meta) = std::fs::symlink_metadata(&current) else {
+            break;
+        };
         if meta.file_type().is_symlink() && write_paths.iter().any(|w| current.starts_with(w)) {
             return Some(current);
         }
@@ -673,7 +821,11 @@ pub fn expand_deny_globs(patterns: &[String], cwd: &Path) -> Result<Vec<PathBuf>
             let absolute = if Path::new(&alternative).is_absolute() {
                 alternative.clone()
             } else {
-                format!("{}/{}", cwd.to_string_lossy().trim_end_matches('/'), alternative)
+                format!(
+                    "{}/{}",
+                    cwd.to_string_lossy().trim_end_matches('/'),
+                    alternative
+                )
             };
             let Some(first) = absolute.find(['*', '?', '[', ']']) else {
                 out.insert(normalize(Path::new(&absolute)));
@@ -685,16 +837,31 @@ pub fn expand_deny_globs(patterns: &[String], cwd: &Path) -> Result<Vec<PathBuf>
                     "deny glob `{pattern}` cannot be expanded safely; use a pattern with a directory prefix below /"
                 )));
             }
-            let end = if prefix.ends_with('/') { prefix.len() - 1 } else { prefix.rfind('/').unwrap_or(0) };
-            let search_root = if end == 0 { PathBuf::from("/") } else { PathBuf::from(&absolute[..end]) };
+            let end = if prefix.ends_with('/') {
+                prefix.len() - 1
+            } else {
+                prefix.rfind('/').unwrap_or(0)
+            };
+            let search_root = if end == 0 {
+                PathBuf::from("/")
+            } else {
+                PathBuf::from(&absolute[..end])
+            };
             let rest = &absolute[end + 1..];
             if rest.is_empty() {
-                return Err(refuse(format!("deny glob `{pattern}` cannot be expanded safely")));
+                return Err(refuse(format!(
+                    "deny glob `{pattern}` cannot be expanded safely"
+                )));
             }
             match std::fs::metadata(&search_root) {
-                Ok(m) if m.is_dir() => by_root.entry(search_root).or_default().push(Glob::parse(rest)),
+                Ok(m) if m.is_dir() => by_root
+                    .entry(search_root)
+                    .or_default()
+                    .push(Glob::parse(rest)),
                 Ok(_) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ENOTDIR) => {}
+                Err(e)
+                    if e.kind() == io::ErrorKind::NotFound
+                        || e.raw_os_error() == Some(libc::ENOTDIR) => {}
                 Err(e) => {
                     return Err(refuse(format!(
                         "cannot inspect {} to expand deny glob `{pattern}`: {e}",
@@ -723,15 +890,28 @@ pub fn expand_deny_globs(patterns: &[String], cwd: &Path) -> Result<Vec<PathBuf>
     Ok(out.into_iter().collect())
 }
 
-fn walk(root: &Path, dir: &Path, globs: &[Glob], found: &mut Vec<PathBuf>) -> Result<(), Unavailable> {
-    let fail = |e: io::Error| refuse(format!("cannot read {} to expand deny globs: {e}", dir.display()));
+fn walk(
+    root: &Path,
+    dir: &Path,
+    globs: &[Glob],
+    found: &mut Vec<PathBuf>,
+) -> Result<(), Unavailable> {
+    let fail = |e: io::Error| {
+        refuse(format!(
+            "cannot read {} to expand deny globs: {e}",
+            dir.display()
+        ))
+    };
     for entry in std::fs::read_dir(dir).map_err(fail)? {
         let entry = entry.map_err(fail)?;
         let path = entry.path();
         let kind = entry.file_type().map_err(fail)?;
         if kind.is_file() || kind.is_symlink() {
             let rel = path.strip_prefix(root).unwrap_or(&path);
-            let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+            let parts: Vec<String> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
             if globs.iter().any(|g| g.matches(&parts)) {
                 found.push(path.clone());
                 if found.len() > MAX_GLOB_MATCHES {
@@ -782,7 +962,9 @@ fn expand_braces(pattern: &str) -> Result<Vec<String>, Unavailable> {
                         for rest in expand_braces(&format!("{head}{alt}{tail}"))? {
                             out.push(rest);
                             if out.len() > MAX_BRACE_EXPANSIONS {
-                                return Err(refuse(format!("deny glob `{pattern}` has too many alternatives")));
+                                return Err(refuse(format!(
+                                    "deny glob `{pattern}` has too many alternatives"
+                                )));
                             }
                         }
                     }
@@ -808,7 +990,10 @@ enum Tok {
     Lit(char),
     Star,
     One,
-    Class { negated: bool, ranges: Vec<(char, char)> },
+    Class {
+        negated: bool,
+        ranges: Vec<(char, char)>,
+    },
 }
 
 impl Glob {
@@ -817,7 +1002,13 @@ impl Glob {
             pattern
                 .split('/')
                 .filter(|s| !s.is_empty())
-                .map(|s| if s == "**" { Part::AnyDepth } else { Part::Name(parse_name(s)) })
+                .map(|s| {
+                    if s == "**" {
+                        Part::AnyDepth
+                    } else {
+                        Part::Name(parse_name(s))
+                    }
+                })
                 .collect(),
         )
     }
@@ -899,11 +1090,15 @@ fn name_matches(toks: &[Tok], name: &[char]) -> bool {
         None => name.is_empty(),
         Some((Tok::Star, rest)) => (0..=name.len()).any(|k| name_matches(rest, &name[k..])),
         Some((tok, rest)) => {
-            let Some((&c, tail)) = name.split_first() else { return false };
+            let Some((&c, tail)) = name.split_first() else {
+                return false;
+            };
             let ok = match tok {
                 Tok::Lit(l) => *l == c,
                 Tok::One => true,
-                Tok::Class { negated, ranges } => ranges.iter().any(|(a, b)| *a <= c && c <= *b) != *negated,
+                Tok::Class { negated, ranges } => {
+                    ranges.iter().any(|(a, b)| *a <= c && c <= *b) != *negated
+                }
                 Tok::Star => unreachable!(),
             };
             ok && name_matches(rest, tail)
@@ -924,14 +1119,17 @@ pub static BUBBLEWRAP: Bubblewrap = Bubblewrap::new();
 
 impl Bubblewrap {
     pub const fn new() -> Bubblewrap {
-        Bubblewrap { found: OnceLock::new() }
+        Bubblewrap {
+            found: OnceLock::new(),
+        }
     }
 
     /// The checked `bwrap` program, or why there is none.
     pub fn program(&self) -> Result<&Path, Unavailable> {
         self.found
             .get_or_init(|| {
-                let bwrap = find(std::env::var_os(BWRAP_ENV), std::env::var_os("PATH")).map_err(|e| e.reason)?;
+                let bwrap = find(std::env::var_os(BWRAP_ENV), std::env::var_os("PATH"))
+                    .map_err(|e| e.reason)?;
                 // SAFETY: geteuid has no preconditions.
                 check(&bwrap, unsafe { libc::geteuid() } == 0).map_err(|e| e.reason)?;
                 Ok(bwrap)
@@ -952,17 +1150,28 @@ impl SandboxEnforcer for Bubblewrap {
         self.wrap_run(sandbox, command, &RunContext::default())
     }
 
-    fn wrap_run(&self, sandbox: &Sandbox, command: &mut CommandSpec, run: &RunContext<'_>) -> Result<Mechanism, Unavailable> {
+    fn wrap_run(
+        &self,
+        sandbox: &Sandbox,
+        command: &mut CommandSpec,
+        run: &RunContext<'_>,
+    ) -> Result<Mechanism, Unavailable> {
         let argv = match &command.program {
-            Program::Argv(v) if v.is_empty() => return Err(refuse("the sandboxed command is empty")),
+            Program::Argv(v) if v.is_empty() => {
+                return Err(refuse("the sandboxed command is empty"))
+            }
             Program::Argv(v) => v.clone(),
             Program::Shell(s) => vec!["/bin/sh".into(), "-c".into(), s.clone()],
         };
         let host = Host::probe(run.state_dir);
         // Made before the arguments, so a registry inside a writable path is bound read-only.
         if let Some(registry) = host.registry.as_deref() {
-            create_registry(registry)
-                .map_err(|e| refuse(format!("cannot make the sandbox registry {}: {e}", registry.display())))?;
+            create_registry(registry).map_err(|e| {
+                refuse(format!(
+                    "cannot make the sandbox registry {}: {e}",
+                    registry.display()
+                ))
+            })?;
         }
         let Some(plan) = bwrap_args(sandbox, &command.cwd, &host, run.terminal)? else {
             return Ok(Mechanism::LinuxBubblewrap);
@@ -971,7 +1180,11 @@ impl SandboxEnforcer for Bubblewrap {
         let wrapped = wrap_argv(text(bwrap)?, plan.args, argv);
         let argv = match host.registry.as_deref() {
             Some(registry) if !plan.placeholders.is_empty() => {
-                let me = std::env::current_exe().map_err(|e| refuse(format!("cannot find this program to supervise the sandbox: {e}")))?;
+                let me = std::env::current_exe().map_err(|e| {
+                    refuse(format!(
+                        "cannot find this program to supervise the sandbox: {e}"
+                    ))
+                })?;
                 supervisor_argv(text(&me)?, registry, &plan.placeholders, wrapped)?
             }
             _ => wrapped,
@@ -992,8 +1205,18 @@ pub fn wrap_argv(bwrap: &str, args: Vec<String>, argv: Vec<String>) -> Vec<Strin
 }
 
 /// `<program> __sandbox-run --registry <dir> (--file|--dir <path>)... -- <bwrap argv>`.
-pub fn supervisor_argv(program: &str, registry: &Path, placeholders: &[Placeholder], bwrap_argv: Vec<String>) -> Result<Vec<String>, Unavailable> {
-    let mut out = vec![program.to_string(), SUPERVISOR_SUBCOMMAND.to_string(), "--registry".into(), text(registry)?.to_string()];
+pub fn supervisor_argv(
+    program: &str,
+    registry: &Path,
+    placeholders: &[Placeholder],
+    bwrap_argv: Vec<String>,
+) -> Result<Vec<String>, Unavailable> {
+    let mut out = vec![
+        program.to_string(),
+        SUPERVISOR_SUBCOMMAND.to_string(),
+        "--registry".into(),
+        text(registry)?.to_string(),
+    ];
     for p in placeholders {
         out.push(match p.kind {
             PlaceholderKind::File => "--file".into(),
@@ -1007,13 +1230,19 @@ pub fn supervisor_argv(program: &str, registry: &Path, placeholders: &[Placehold
 }
 
 /// The `bwrap` program: `EMBER_NODE_BWRAP` when set, else the first `bwrap` on `PATH`.
-pub fn find(env_override: Option<OsString>, path: Option<OsString>) -> Result<PathBuf, Unavailable> {
+pub fn find(
+    env_override: Option<OsString>,
+    path: Option<OsString>,
+) -> Result<PathBuf, Unavailable> {
     if let Some(named) = env_override.filter(|v| !v.is_empty()) {
         let named = PathBuf::from(named);
         return if named.is_file() {
             Ok(named)
         } else {
-            Err(refuse(format!("{BWRAP_ENV} names {}, which is not a file, so sandboxed commands do not run", named.display())))
+            Err(refuse(format!(
+                "{BWRAP_ENV} names {}, which is not a file, so sandboxed commands do not run",
+                named.display()
+            )))
         };
     }
     std::env::split_paths(&path.unwrap_or_default()).map(|d| d.join("bwrap")).find(|p| p.is_file()).ok_or_else(|| {
@@ -1029,13 +1258,46 @@ pub fn find(env_override: Option<OsString>, path: Option<OsString>) -> Result<Pa
 /// must show uid 65534 and empty effective and bounding capability sets, or root's privileges
 /// would survive and every sandboxed run is refused.
 pub fn check(bwrap: &Path, root: bool) -> Result<(), Unavailable> {
-    let find = |names: [&'static str; 2], fallback: &'static str| names.into_iter().find(|p| Path::new(p).is_file()).unwrap_or(fallback);
+    let find = |names: [&'static str; 2], fallback: &'static str| {
+        names
+            .into_iter()
+            .find(|p| Path::new(p).is_file())
+            .unwrap_or(fallback)
+    };
     let mut args: Vec<String> = Vec::new();
     user_namespace(&mut args, root);
-    push(&mut args, ["--unshare-pid", "--unshare-ipc", "--unshare-net", "--ro-bind", "/", "/"]);
-    push(&mut args, ["--dev", "/dev", "--proc", "/proc", "--die-with-parent", "--cap-drop", "ALL", "--"]);
+    push(
+        &mut args,
+        [
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-net",
+            "--ro-bind",
+            "/",
+            "/",
+        ],
+    );
+    push(
+        &mut args,
+        [
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--die-with-parent",
+            "--cap-drop",
+            "ALL",
+            "--",
+        ],
+    );
     if root {
-        push(&mut args, [find(["/usr/bin/cat", "/bin/cat"], "cat"), "/proc/self/status"]);
+        push(
+            &mut args,
+            [
+                find(["/usr/bin/cat", "/bin/cat"], "cat"),
+                "/proc/self/status",
+            ],
+        );
     } else {
         args.push(find(["/usr/bin/true", "/bin/true"], "true").into());
     }
@@ -1072,7 +1334,13 @@ pub fn check(bwrap: &Path, root: bool) -> Result<(), Unavailable> {
 
 /// `Ok` when `/proc/self/status` text shows uid 65534 and no effective or bounding capability.
 pub fn root_dropped(status: &str) -> Result<(), String> {
-    let field = |name: &str| status.lines().find_map(|l| l.strip_prefix(name)).map(str::trim).unwrap_or("");
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(name))
+            .map(str::trim)
+            .unwrap_or("")
+    };
     let uid = field("Uid:");
     if uid.is_empty() || uid.split_whitespace().any(|u| u != UNPRIVILEGED_ID) {
         return Err(format!("uid inside is `{uid}`"));
@@ -1105,7 +1373,12 @@ extern "C" fn survive(_: libc::c_int) {}
 pub fn supervise_main(args: &[String]) -> i32 {
     for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
         // SAFETY: installs an empty handler, which is async-signal-safe.
-        unsafe { libc::signal(sig, survive as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+        unsafe {
+            libc::signal(
+                sig,
+                survive as extern "C" fn(libc::c_int) as libc::sighandler_t,
+            )
+        };
     }
     match run_supervised(args) {
         Exit::Code(code) => code,
@@ -1134,11 +1407,16 @@ pub fn run_supervised(args: &[String]) -> Exit {
     let marks = match register(&registry, &placeholders) {
         Ok(marks) => marks,
         Err(e) => {
-            eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot record the sandbox placeholders in {}: {e}", registry.display());
+            eprintln!(
+                "{SUPERVISOR_SUBCOMMAND}: cannot record the sandbox placeholders in {}: {e}",
+                registry.display()
+            );
             return Exit::Code(125);
         }
     };
-    let status = std::process::Command::new(&argv[0]).args(&argv[1..]).status();
+    let status = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .status();
     release(&registry, &marks);
     match status {
         Ok(status) => {
@@ -1164,13 +1442,19 @@ fn parse_supervisor_args(args: &[String]) -> Result<SupervisorArgs, String> {
     let mut placeholders = Vec::new();
     loop {
         match it.next().map(String::as_str) {
-            Some("--registry") => registry = Some(PathBuf::from(it.next().ok_or("--registry needs a directory")?)),
-            Some("--file") => {
-                placeholders.push(Placeholder { path: it.next().ok_or("--file needs a path")?.into(), kind: PlaceholderKind::File })
+            Some("--registry") => {
+                registry = Some(PathBuf::from(
+                    it.next().ok_or("--registry needs a directory")?,
+                ))
             }
-            Some("--dir") => {
-                placeholders.push(Placeholder { path: it.next().ok_or("--dir needs a path")?.into(), kind: PlaceholderKind::Dir })
-            }
+            Some("--file") => placeholders.push(Placeholder {
+                path: it.next().ok_or("--file needs a path")?.into(),
+                kind: PlaceholderKind::File,
+            }),
+            Some("--dir") => placeholders.push(Placeholder {
+                path: it.next().ok_or("--dir needs a path")?.into(),
+                kind: PlaceholderKind::Dir,
+            }),
             Some("--") => break,
             Some(other) => return Err(format!("unknown argument {other}")),
             None => return Err("no command after --".into()),
@@ -1180,7 +1464,11 @@ fn parse_supervisor_args(args: &[String]) -> Result<SupervisorArgs, String> {
     if argv.is_empty() {
         return Err("no command after --".into());
     }
-    Ok((registry.ok_or("--registry is required")?, placeholders, argv))
+    Ok((
+        registry.ok_or("--registry is required")?,
+        placeholders,
+        argv,
+    ))
 }
 
 /// The registry folder of one placeholder path: running sandboxes leave a file named by their
@@ -1196,7 +1484,11 @@ struct RegistryLock(#[allow(dead_code)] std::fs::File);
 
 fn lock(registry: &Path) -> io::Result<RegistryLock> {
     use std::os::unix::io::AsRawFd;
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(registry.join(".lock"))?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(registry.join(".lock"))?;
     // SAFETY: flock on a descriptor this function owns; it is released when the file closes.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
         return Err(io::Error::last_os_error());
@@ -1219,7 +1511,11 @@ fn register(registry: &Path, placeholders: &[Placeholder]) -> io::Result<Vec<Mar
         std::fs::create_dir_all(&dir)?;
         let file = dir.join(&pid);
         std::fs::write(&file, format!("{:?}\n{}\n", p.kind, p.path.display()))?;
-        marks.push(Mark { dir, file, placeholder: p.clone() });
+        marks.push(Mark {
+            dir,
+            file,
+            placeholder: p.clone(),
+        });
     }
     Ok(marks)
 }
@@ -1231,7 +1527,10 @@ fn release(registry: &Path, marks: &[Mark]) {
         let mut active = false;
         if let Ok(entries) = std::fs::read_dir(&mark.dir) {
             for entry in entries.flatten() {
-                let pid = entry.file_name().to_str().and_then(|n| n.parse::<i32>().ok());
+                let pid = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|n| n.parse::<i32>().ok());
                 if pid.is_some_and(process_alive) {
                     active = true;
                 } else {
@@ -1249,13 +1548,17 @@ fn release(registry: &Path, marks: &[Mark]) {
 
 fn process_alive(pid: i32) -> bool {
     // SAFETY: signal 0 only checks that the process exists.
-    pid > 0 && (unsafe { libc::kill(pid, 0) } == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+    pid > 0
+        && (unsafe { libc::kill(pid, 0) } == 0
+            || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
 }
 
 /// Removes a placeholder that is still what bubblewrap made: an empty file or an empty folder
 /// (codex-rs `remove_synthetic_mount_target`).
 fn remove_placeholder(p: &Placeholder) {
-    let Ok(meta) = std::fs::symlink_metadata(&p.path) else { return };
+    let Ok(meta) = std::fs::symlink_metadata(&p.path) else {
+        return;
+    };
     match p.kind {
         PlaceholderKind::File if meta.is_file() && meta.len() == 0 => {
             let _ = std::fs::remove_file(&p.path);
@@ -1276,13 +1579,19 @@ mod tests {
     fn scratch() -> (tempfile::TempDir, PathBuf) {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/sandbox-linux");
         std::fs::create_dir_all(&base).unwrap();
-        let dir = tempfile::Builder::new().prefix("x9l").tempdir_in(&base).unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("x9l")
+            .tempdir_in(&base)
+            .unwrap();
         let real = dir.path().canonicalize().unwrap();
         (dir, real)
     }
 
     fn entry(path: &Path, access: Access) -> SandboxPath {
-        SandboxPath { target: Target::Path(path.to_path_buf()), access }
+        SandboxPath {
+            target: Target::Path(path.to_path_buf()),
+            access,
+        }
     }
 
     fn s(p: &Path) -> String {
@@ -1291,22 +1600,30 @@ mod tests {
 
     /// Index of the window `w` in `args`.
     fn find_seq(args: &[String], w: &[&str]) -> Option<usize> {
-        args.windows(w.len()).position(|x| x.iter().zip(w).all(|(a, b)| a == b))
+        args.windows(w.len())
+            .position(|x| x.iter().zip(w).all(|(a, b)| a == b))
     }
 
     /// A registry shared by the argument tests, in the repository's `.scratch/`.
     fn unit_registry() -> PathBuf {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/sandbox-linux/unit-state");
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/sandbox-linux/unit-state");
         std::fs::create_dir_all(&dir).unwrap();
         registry_in(&dir)
     }
 
     fn unit_host() -> Host {
-        Host { registry: Some(unit_registry()), ..Host::default() }
+        Host {
+            registry: Some(unit_registry()),
+            ..Host::default()
+        }
     }
 
     fn build(sandbox: &Sandbox, cwd: &Path) -> Vec<String> {
-        bwrap_args(sandbox, cwd, &unit_host(), false).unwrap().expect("wrapped").args
+        bwrap_args(sandbox, cwd, &unit_host(), false)
+            .unwrap()
+            .expect("wrapped")
+            .args
     }
 
     #[test]
@@ -1314,14 +1631,31 @@ mod tests {
         let (_d, root) = scratch();
         let proj = root.join("proj");
         std::fs::create_dir(&proj).unwrap();
-        let sandbox = Sandbox { read_all: true, paths: vec![entry(&proj, Access::Write)], network: true, deny_read_globs: vec![] };
+        let sandbox = Sandbox {
+            read_all: true,
+            paths: vec![entry(&proj, Access::Write)],
+            network: true,
+            deny_read_globs: vec![],
+        };
         let args = build(&sandbox, &proj);
         assert_eq!(&args[..2], ["--new-session", "--die-with-parent"]);
-        assert!(find_seq(&args, &["--ro-bind", "/", "/", "--dev", "/dev"]).is_some(), "{args:?}");
+        assert!(
+            find_seq(&args, &["--ro-bind", "/", "/", "--dev", "/dev"]).is_some(),
+            "{args:?}"
+        );
         let p = s(&proj);
         assert!(find_seq(&args, &["--bind", &p, &p]).is_some(), "{args:?}");
-        assert_eq!(args.iter().filter(|a| *a == "--bind").count(), 1, "one writable bind only: {args:?}");
-        for flag in ["--unshare-user", "--unshare-pid", "--unshare-ipc", "--cap-drop"] {
+        assert_eq!(
+            args.iter().filter(|a| *a == "--bind").count(),
+            1,
+            "one writable bind only: {args:?}"
+        );
+        for flag in [
+            "--unshare-user",
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--cap-drop",
+        ] {
             assert!(args.iter().any(|a| a == flag), "{flag} missing: {args:?}");
         }
         assert!(!args.iter().any(|a| a == "--unshare-net"));
@@ -1330,18 +1664,37 @@ mod tests {
     #[test]
     fn fr_x9l_linux_network_off_unshares_the_network() {
         let (_d, root) = scratch();
-        let sandbox = Sandbox { read_all: true, paths: vec![], network: false, deny_read_globs: vec![] };
+        let sandbox = Sandbox {
+            read_all: true,
+            paths: vec![],
+            network: false,
+            deny_read_globs: vec![],
+        };
         let args = build(&sandbox, &root);
         assert!(args.iter().any(|a| a == "--unshare-net"), "{args:?}");
-        assert!(!args.iter().any(|a| a == "--bind"), "nothing writable: {args:?}");
+        assert!(
+            !args.iter().any(|a| a == "--bind"),
+            "nothing writable: {args:?}"
+        );
     }
 
     #[test]
     fn fr_x9l_linux_full_access_runs_unwrapped_and_full_write_without_network_is_wrapped() {
         let (_d, root) = scratch();
-        let open = Sandbox { read_all: true, paths: vec![entry(Path::new("/"), Access::Write)], network: true, deny_read_globs: vec![] };
-        assert_eq!(bwrap_args(&open, &root, &Host::default(), false).unwrap(), None);
-        let offline = Sandbox { network: false, ..open };
+        let open = Sandbox {
+            read_all: true,
+            paths: vec![entry(Path::new("/"), Access::Write)],
+            network: true,
+            deny_read_globs: vec![],
+        };
+        assert_eq!(
+            bwrap_args(&open, &root, &Host::default(), false).unwrap(),
+            None
+        );
+        let offline = Sandbox {
+            network: false,
+            ..open
+        };
         let args = build(&offline, &root);
         assert!(find_seq(&args, &["--bind", "/", "/"]).is_some(), "{args:?}");
         assert!(args.iter().any(|a| a == "--unshare-net"), "{args:?}");
@@ -1357,14 +1710,22 @@ mod tests {
         std::fs::write(&key, "k").unwrap();
         let sandbox = Sandbox {
             read_all: true,
-            paths: vec![entry(&proj, Access::Write), entry(&secrets, Access::Deny), entry(&key, Access::Deny)],
+            paths: vec![
+                entry(&proj, Access::Write),
+                entry(&secrets, Access::Deny),
+                entry(&key, Access::Deny),
+            ],
             network: true,
             deny_read_globs: vec![],
         };
         let args = build(&sandbox, &proj);
         let (p, sec, k) = (s(&proj), s(&secrets), s(&key));
         let bind = find_seq(&args, &["--bind", &p, &p]).unwrap();
-        let dir_mask = find_seq(&args, &["--perms", "000", "--tmpfs", &sec, "--remount-ro", &sec]).expect("dir masked");
+        let dir_mask = find_seq(
+            &args,
+            &["--perms", "000", "--tmpfs", &sec, "--remount-ro", &sec],
+        )
+        .expect("dir masked");
         let denied = s(&denied_file(&unit_registry()));
         let file_mask = find_seq(&args, &["--ro-bind", &denied, &k]).expect("file masked");
         assert!(bind < dir_mask && bind < file_mask, "{args:?}");
@@ -1384,7 +1745,22 @@ mod tests {
         };
         let args = build(&sandbox, &root);
         let (h, a, o) = (s(&home), s(&home.join("a")), s(&out));
-        let mask = find_seq(&args, &["--perms", "111", "--tmpfs", &h, "--dir", &a, "--dir", &o, "--remount-ro", &h]).expect("masked");
+        let mask = find_seq(
+            &args,
+            &[
+                "--perms",
+                "111",
+                "--tmpfs",
+                &h,
+                "--dir",
+                &a,
+                "--dir",
+                &o,
+                "--remount-ro",
+                &h,
+            ],
+        )
+        .expect("masked");
         let bind = find_seq(&args, &["--bind", &o, &o]).expect("bound");
         assert!(mask < bind, "{args:?}");
     }
@@ -1403,7 +1779,11 @@ mod tests {
         };
         let args = build(&sandbox, &proj);
         let (p, g) = (s(&proj), s(&git));
-        assert!(find_seq(&args, &["--bind", &p, &p]).unwrap() < find_seq(&args, &["--ro-bind", &g, &g]).unwrap(), "{args:?}");
+        assert!(
+            find_seq(&args, &["--bind", &p, &p]).unwrap()
+                < find_seq(&args, &["--ro-bind", &g, &g]).unwrap(),
+            "{args:?}"
+        );
     }
 
     #[test]
@@ -1419,7 +1799,10 @@ mod tests {
         };
         let args = build(&sandbox, &root);
         assert!(!args.iter().any(|a| a == "--bind"), "{args:?}");
-        assert!(find_seq(&args, &["--tmpfs", &s(&proj)]).is_some(), "{args:?}");
+        assert!(
+            find_seq(&args, &["--tmpfs", &s(&proj)]).is_some(),
+            "{args:?}"
+        );
     }
 
     #[test]
@@ -1429,14 +1812,26 @@ mod tests {
         std::fs::create_dir(&proj).unwrap();
         let sandbox = Sandbox {
             read_all: false,
-            paths: vec![SandboxPath { target: Target::Minimal, access: Access::Read }, entry(&proj, Access::Write)],
+            paths: vec![
+                SandboxPath {
+                    target: Target::Minimal,
+                    access: Access::Read,
+                },
+                entry(&proj, Access::Write),
+            ],
             network: true,
             deny_read_globs: vec![],
         };
         let args = build(&sandbox, &proj);
         assert_eq!(&args[2..6], ["--tmpfs", "/", "--dev", "/dev"]);
-        assert!(find_seq(&args, &["--ro-bind", "/", "/"]).is_none(), "{args:?}");
-        assert!(find_seq(&args, &["--ro-bind", "/usr", "/usr"]).is_some(), "{args:?}");
+        assert!(
+            find_seq(&args, &["--ro-bind", "/", "/"]).is_none(),
+            "{args:?}"
+        );
+        assert!(
+            find_seq(&args, &["--ro-bind", "/usr", "/usr"]).is_some(),
+            "{args:?}"
+        );
         let p = s(&proj);
         assert!(find_seq(&args, &["--bind", &p, &p]).is_some(), "{args:?}");
     }
@@ -1458,7 +1853,14 @@ mod tests {
         let args = build(&sandbox, &proj);
         for f in [".env", "a/.env", "a/b/.env", "a/b/id.key"] {
             let m = s(&proj.join(f));
-            assert!(find_seq(&args, &["--ro-bind", &s(&denied_file(&unit_registry())), &m]).is_some(), "{f} not masked: {args:?}");
+            assert!(
+                find_seq(
+                    &args,
+                    &["--ro-bind", &s(&denied_file(&unit_registry())), &m]
+                )
+                .is_some(),
+                "{f} not masked: {args:?}"
+            );
         }
         assert!(!args.iter().any(|a| a.ends_with("x.txt")), "{args:?}");
     }
@@ -1479,7 +1881,10 @@ mod tests {
         assert!(!m("id_[!r]sa", "id_rsa"));
         assert!(m("x[1", "x[1"), "an unclosed class is literal");
         assert!(m("?.key", "a.key") && !m("?.key", "ab.key"));
-        assert_eq!(expand_braces("a/{b,c{d,e}}/f").unwrap(), ["a/b/f", "a/cd/f", "a/ce/f"]);
+        assert_eq!(
+            expand_braces("a/{b,c{d,e}}/f").unwrap(),
+            ["a/b/f", "a/cd/f", "a/ce/f"]
+        );
     }
 
     #[test]
@@ -1487,26 +1892,51 @@ mod tests {
         let (_d, root) = scratch();
         let proj = root.join("proj");
         std::fs::create_dir(&proj).unwrap();
-        let base = Sandbox { read_all: true, paths: vec![entry(&proj, Access::Write)], network: true, deny_read_globs: vec![] };
-        let err = |sandbox: Sandbox| bwrap_args(&sandbox, &proj, &Host::default(), false).unwrap_err().reason;
+        let base = Sandbox {
+            read_all: true,
+            paths: vec![entry(&proj, Access::Write)],
+            network: true,
+            deny_read_globs: vec![],
+        };
+        let err = |sandbox: Sandbox| {
+            bwrap_args(&sandbox, &proj, &Host::default(), false)
+                .unwrap_err()
+                .reason
+        };
 
-        let relative = Sandbox { paths: vec![entry(Path::new("rel"), Access::Write)], ..base.clone() };
+        let relative = Sandbox {
+            paths: vec![entry(Path::new("rel"), Access::Write)],
+            ..base.clone()
+        };
         assert!(err(relative).contains("not absolute"));
 
-        let minimal_write = Sandbox { paths: vec![SandboxPath { target: Target::Minimal, access: Access::Write }], ..base.clone() };
+        let minimal_write = Sandbox {
+            paths: vec![SandboxPath {
+                target: Target::Minimal,
+                access: Access::Write,
+            }],
+            ..base.clone()
+        };
         assert!(err(minimal_write).contains("minimal"));
 
-        let root_glob = Sandbox { deny_read_globs: vec!["/*.env".into()], ..base.clone() };
+        let root_glob = Sandbox {
+            deny_read_globs: vec!["/*.env".into()],
+            ..base.clone()
+        };
         assert!(err(root_glob).contains("directory prefix"));
 
         let mut no_registry = base.clone();
-        no_registry.paths.push(entry(&proj.join(".codex"), Access::Read));
+        no_registry
+            .paths
+            .push(entry(&proj.join(".codex"), Access::Read));
         assert!(err(no_registry).contains("registry"));
 
         let link = proj.join("link");
         std::os::unix::fs::symlink(&root, &link).unwrap();
         let mut through_link = base.clone();
-        through_link.paths.push(entry(&link.join("proj"), Access::Deny));
+        through_link
+            .paths
+            .push(entry(&link.join("proj"), Access::Deny));
         assert!(err(through_link).contains("symlink"));
     }
 
@@ -1526,12 +1956,33 @@ mod tests {
     #[test]
     fn fr_x9l_linux_wsl_views_are_hidden() {
         let (_d, root) = scratch();
-        let sandbox = Sandbox { read_all: true, paths: vec![], network: true, deny_read_globs: vec![] };
-        let host = Host { tmpdir: None, wsl_interop: true, wslg_duplicate_root: true, registry: None, root: false };
-        let args = bwrap_args(&sandbox, &root, &host, false).unwrap().unwrap().args;
-        assert!(find_seq(&args, &["--tmpfs", WSL_INTEROP_DIR]).is_some(), "{args:?}");
-        assert!(find_seq(&args, &["--perms", "000", "--tmpfs", WSLG_DISTRO_ROOT]).is_some(), "{args:?}");
-        let inside = bwrap_args(&sandbox, Path::new("/mnt/wslg/distro/home"), &host, false).unwrap_err();
+        let sandbox = Sandbox {
+            read_all: true,
+            paths: vec![],
+            network: true,
+            deny_read_globs: vec![],
+        };
+        let host = Host {
+            tmpdir: None,
+            wsl_interop: true,
+            wslg_duplicate_root: true,
+            registry: None,
+            root: false,
+        };
+        let args = bwrap_args(&sandbox, &root, &host, false)
+            .unwrap()
+            .unwrap()
+            .args;
+        assert!(
+            find_seq(&args, &["--tmpfs", WSL_INTEROP_DIR]).is_some(),
+            "{args:?}"
+        );
+        assert!(
+            find_seq(&args, &["--perms", "000", "--tmpfs", WSLG_DISTRO_ROOT]).is_some(),
+            "{args:?}"
+        );
+        let inside =
+            bwrap_args(&sandbox, Path::new("/mnt/wslg/distro/home"), &host, false).unwrap_err();
         assert!(inside.reason.contains(WSLG_DISTRO_ROOT));
     }
 
@@ -1542,12 +1993,21 @@ mod tests {
         std::fs::create_dir(&tmp).unwrap();
         let sandbox = Sandbox {
             read_all: true,
-            paths: vec![SandboxPath { target: Target::Tmpdir, access: Access::Write }],
+            paths: vec![SandboxPath {
+                target: Target::Tmpdir,
+                access: Access::Write,
+            }],
             network: true,
             deny_read_globs: vec![],
         };
-        let host = Host { tmpdir: Some(tmp.clone()), ..Host::default() };
-        let args = bwrap_args(&sandbox, &root, &host, false).unwrap().unwrap().args;
+        let host = Host {
+            tmpdir: Some(tmp.clone()),
+            ..Host::default()
+        };
+        let args = bwrap_args(&sandbox, &root, &host, false)
+            .unwrap()
+            .unwrap()
+            .args;
         let t = s(&tmp);
         assert!(find_seq(&args, &["--bind", &t, &t]).is_some(), "{args:?}");
     }
@@ -1555,21 +2015,31 @@ mod tests {
     #[test]
     fn fr_x9l_linux_missing_bwrap_is_refused_with_the_reason() {
         let none = find(None, Some(OsString::from("/nonexistent-ember-bin"))).unwrap_err();
-        assert!(none.reason.contains("bubblewrap") && none.reason.contains("install-bwrap.sh"), "{none}");
+        assert!(
+            none.reason.contains("bubblewrap") && none.reason.contains("install-bwrap.sh"),
+            "{none}"
+        );
         let named = find(Some(OsString::from("/nonexistent-ember-bin/bwrap")), None).unwrap_err();
         assert!(named.reason.contains(BWRAP_ENV), "{named}");
     }
 
     #[test]
     fn fr_x9l_linux_wrap_puts_the_command_after_the_separator() {
-        let argv = wrap_argv("/usr/bin/bwrap", vec!["--unshare-net".into()], vec!["ls".into(), "-l".into()]);
+        let argv = wrap_argv(
+            "/usr/bin/bwrap",
+            vec!["--unshare-net".into()],
+            vec!["ls".into(), "-l".into()],
+        );
         assert_eq!(argv, ["/usr/bin/bwrap", "--unshare-net", "--", "ls", "-l"]);
     }
 
     /// A host whose placeholder registry is `registry`.
     fn host_with(registry: &Path) -> Host {
         std::fs::create_dir_all(registry).unwrap();
-        Host { registry: Some(registry.to_path_buf()), ..Host::default() }
+        Host {
+            registry: Some(registry.to_path_buf()),
+            ..Host::default()
+        }
     }
 
     #[test]
@@ -1588,19 +2058,41 @@ mod tests {
             network: true,
             deny_read_globs: vec![],
         };
-        let plan = bwrap_args(&sandbox, &proj, &host_with(&root.join("registry")), false).unwrap().unwrap();
-        let (p, codex, notes, later) = (s(&proj), s(&proj.join(".codex")), s(&proj.join("notes.md")), s(&proj.join("later")));
+        let plan = bwrap_args(&sandbox, &proj, &host_with(&root.join("registry")), false)
+            .unwrap()
+            .unwrap();
+        let (p, codex, notes, later) = (
+            s(&proj),
+            s(&proj.join(".codex")),
+            s(&proj.join("notes.md")),
+            s(&proj.join("later")),
+        );
         let bind = find_seq(&plan.args, &["--bind", &p, &p]).unwrap();
-        let dir = find_seq(&plan.args, &["--perms", "555", "--tmpfs", &codex, "--remount-ro", &codex]).expect("empty read-only dir");
-        let file = find_seq(&plan.args, &["--ro-bind", "/dev/null", &notes]).expect("empty read-only file");
-        let deny = find_seq(&plan.args, &["--ro-bind", "/dev/null", &later]).expect("first missing component");
+        let dir = find_seq(
+            &plan.args,
+            &["--perms", "555", "--tmpfs", &codex, "--remount-ro", &codex],
+        )
+        .expect("empty read-only dir");
+        let file = find_seq(&plan.args, &["--ro-bind", "/dev/null", &notes])
+            .expect("empty read-only file");
+        let deny = find_seq(&plan.args, &["--ro-bind", "/dev/null", &later])
+            .expect("first missing component");
         assert!(bind < dir && bind < file && bind < deny, "{:?}", plan.args);
         assert_eq!(
             plan.placeholders,
             [
-                Placeholder { path: proj.join(".codex"), kind: PlaceholderKind::Dir },
-                Placeholder { path: proj.join("later"), kind: PlaceholderKind::File },
-                Placeholder { path: proj.join("notes.md"), kind: PlaceholderKind::File },
+                Placeholder {
+                    path: proj.join(".codex"),
+                    kind: PlaceholderKind::Dir
+                },
+                Placeholder {
+                    path: proj.join("later"),
+                    kind: PlaceholderKind::File
+                },
+                Placeholder {
+                    path: proj.join("notes.md"),
+                    kind: PlaceholderKind::File
+                },
             ]
         );
         // Nothing is created while the arguments are built.
@@ -1614,11 +2106,16 @@ mod tests {
         std::fs::create_dir_all(proj.join(".git")).unwrap();
         let sandbox = Sandbox {
             read_all: true,
-            paths: vec![entry(&proj, Access::Write), entry(&proj.join(".git"), Access::Read)],
+            paths: vec![
+                entry(&proj, Access::Write),
+                entry(&proj.join(".git"), Access::Read),
+            ],
             network: true,
             deny_read_globs: vec![],
         };
-        let plan = bwrap_args(&sandbox, &proj, &host_with(&root.join("registry")), false).unwrap().unwrap();
+        let plan = bwrap_args(&sandbox, &proj, &host_with(&root.join("registry")), false)
+            .unwrap()
+            .unwrap();
         assert!(plan.placeholders.is_empty(), "{:?}", plan.placeholders);
     }
 
@@ -1626,10 +2123,22 @@ mod tests {
     fn fr_x9l_linux_the_placeholder_registry_is_read_only_inside_a_writable_path() {
         let (_d, root) = scratch();
         let registry = root.join("home/.ember/sandbox-placeholders");
-        let sandbox = Sandbox { read_all: true, paths: vec![entry(&root, Access::Write)], network: true, deny_read_globs: vec![] };
-        let args = bwrap_args(&sandbox, &root, &host_with(&registry), false).unwrap().unwrap().args;
+        let sandbox = Sandbox {
+            read_all: true,
+            paths: vec![entry(&root, Access::Write)],
+            network: true,
+            deny_read_globs: vec![],
+        };
+        let args = bwrap_args(&sandbox, &root, &host_with(&registry), false)
+            .unwrap()
+            .unwrap()
+            .args;
         let (r, reg) = (s(&root), s(&registry));
-        assert!(find_seq(&args, &["--bind", &r, &r]).unwrap() < find_seq(&args, &["--ro-bind", &reg, &reg]).unwrap(), "{args:?}");
+        assert!(
+            find_seq(&args, &["--bind", &r, &r]).unwrap()
+                < find_seq(&args, &["--ro-bind", &reg, &reg]).unwrap(),
+            "{args:?}"
+        );
     }
 
     #[test]
@@ -1637,18 +2146,45 @@ mod tests {
         let (_d, root) = scratch();
         let proj = root.join("proj");
         std::fs::create_dir(&proj).unwrap();
-        let sandbox = Sandbox { read_all: true, paths: vec![entry(&proj, Access::Write)], network: false, deny_read_globs: vec![] };
-        let pipes = bwrap_args(&sandbox, &proj, &Host::default(), false).unwrap().unwrap().args;
+        let sandbox = Sandbox {
+            read_all: true,
+            paths: vec![entry(&proj, Access::Write)],
+            network: false,
+            deny_read_globs: vec![],
+        };
+        let pipes = bwrap_args(&sandbox, &proj, &Host::default(), false)
+            .unwrap()
+            .unwrap()
+            .args;
         assert_eq!(&pipes[..2], ["--new-session", "--die-with-parent"]);
-        let pty = bwrap_args(&sandbox, &proj, &Host::default(), true).unwrap().unwrap().args;
+        let pty = bwrap_args(&sandbox, &proj, &Host::default(), true)
+            .unwrap()
+            .unwrap()
+            .args;
         assert!(!pty.iter().any(|a| a == "--new-session"), "{pty:?}");
         assert_eq!(pty[0], "--die-with-parent");
-        assert!(find_seq(&pty, &["--dev", "/dev"]).is_some(), "a fresh /dev with /dev/pts and /dev/tty: {pty:?}");
+        assert!(
+            find_seq(&pty, &["--dev", "/dev"]).is_some(),
+            "a fresh /dev with /dev/pts and /dev/tty: {pty:?}"
+        );
         assert_eq!(pty.len() + 1, pipes.len(), "only --new-session differs");
 
-        let offline = Sandbox { read_all: true, paths: vec![entry(Path::new("/"), Access::Write)], network: false, deny_read_globs: vec![] };
-        assert_eq!(full_filesystem_args(false, false, false)[0], "--new-session");
-        assert!(!bwrap_args(&offline, &proj, &Host::default(), true).unwrap().unwrap().args.iter().any(|a| a == "--new-session"));
+        let offline = Sandbox {
+            read_all: true,
+            paths: vec![entry(Path::new("/"), Access::Write)],
+            network: false,
+            deny_read_globs: vec![],
+        };
+        assert_eq!(
+            full_filesystem_args(false, false, false)[0],
+            "--new-session"
+        );
+        assert!(!bwrap_args(&offline, &proj, &Host::default(), true)
+            .unwrap()
+            .unwrap()
+            .args
+            .iter()
+            .any(|a| a == "--new-session"));
     }
 
     #[test]
@@ -1663,16 +2199,26 @@ mod tests {
         assert_eq!(gitdir_from_file(&wt.join(".git")), Some(gitdir.clone()));
         let sandbox = Sandbox {
             read_all: true,
-            paths: vec![entry(&wt, Access::Write), entry(&main, Access::Write), entry(&wt.join(".git"), Access::Read)],
+            paths: vec![
+                entry(&wt, Access::Write),
+                entry(&main, Access::Write),
+                entry(&wt.join(".git"), Access::Read),
+            ],
             network: true,
             deny_read_globs: vec![],
         };
-        let args = bwrap_args(&sandbox, &wt, &host_with(&root.join("registry")), false).unwrap().unwrap().args;
+        let args = bwrap_args(&sandbox, &wt, &host_with(&root.join("registry")), false)
+            .unwrap()
+            .unwrap()
+            .args;
         let (m, g, f) = (s(&main), s(&gitdir), s(&wt.join(".git")));
         let bind = find_seq(&args, &["--bind", &m, &m]).unwrap();
         let ro = find_seq(&args, &["--ro-bind", &g, &g]).expect("the gitdir is read-only");
         assert!(bind < ro, "{args:?}");
-        assert!(find_seq(&args, &["--ro-bind", &f, &f]).is_some(), "the .git file itself is read-only: {args:?}");
+        assert!(
+            find_seq(&args, &["--ro-bind", &f, &f]).is_some(),
+            "the .git file itself is read-only: {args:?}"
+        );
 
         // A pointer to a folder that does not exist adds nothing.
         std::fs::write(wt.join(".git"), "gitdir: /nonexistent-ember/gitdir\n").unwrap();
@@ -1690,7 +2236,15 @@ mod tests {
         std::fs::write(&file, "").unwrap();
         std::fs::create_dir(&dir).unwrap();
         let args = |code: i32| -> Vec<String> {
-            let mut a = vec!["--registry".to_string(), s(&registry), "--file".into(), s(&file), "--dir".into(), s(&dir), "--".into()];
+            let mut a = vec![
+                "--registry".to_string(),
+                s(&registry),
+                "--file".into(),
+                s(&file),
+                "--dir".into(),
+                s(&dir),
+                "--".into(),
+            ];
             a.extend(["/bin/sh".to_string(), "-c".into(), format!("exit {code}")]);
             a
         };
@@ -1723,15 +2277,34 @@ mod tests {
         let argv = supervisor_argv(
             "/opt/ember-node",
             Path::new("/home/u/.ember/sandbox-placeholders"),
-            &[Placeholder { path: "/p/.codex".into(), kind: PlaceholderKind::Dir }, Placeholder { path: "/p/x".into(), kind: PlaceholderKind::File }],
+            &[
+                Placeholder {
+                    path: "/p/.codex".into(),
+                    kind: PlaceholderKind::Dir,
+                },
+                Placeholder {
+                    path: "/p/x".into(),
+                    kind: PlaceholderKind::File,
+                },
+            ],
             vec!["/usr/bin/bwrap".into(), "--".into(), "ls".into()],
         )
         .unwrap();
         assert_eq!(
             argv,
             [
-                "/opt/ember-node", SUPERVISOR_SUBCOMMAND, "--registry", "/home/u/.ember/sandbox-placeholders", "--dir", "/p/.codex",
-                "--file", "/p/x", "--", "/usr/bin/bwrap", "--", "ls",
+                "/opt/ember-node",
+                SUPERVISOR_SUBCOMMAND,
+                "--registry",
+                "/home/u/.ember/sandbox-placeholders",
+                "--dir",
+                "/p/.codex",
+                "--file",
+                "/p/x",
+                "--",
+                "/usr/bin/bwrap",
+                "--",
+                "ls",
             ]
         );
         let (registry, placeholders, rest) = parse_supervisor_args(&argv[2..]).unwrap();
@@ -1749,21 +2322,45 @@ mod tests {
         let registry = registry_in(&state);
         assert_eq!(registry, state.join("sandbox-placeholders"));
         assert_eq!(Host::probe(Some(&state)).registry, Some(registry.clone()));
-        assert_eq!(Host::probe(None).registry, None, "no state directory, no registry: $HOME is never used");
+        assert_eq!(
+            Host::probe(None).registry,
+            None,
+            "no state directory, no registry: $HOME is never used"
+        );
         create_registry(&registry).unwrap();
         let denied = std::fs::metadata(denied_file(&registry)).unwrap();
         assert!(denied.is_file() && denied.len() == 0 && denied.permissions().mode() & 0o777 == 0);
         // A stand-in someone changed is made again.
-        std::fs::set_permissions(denied_file(&registry), std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(
+            denied_file(&registry),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
         create_registry(&registry).unwrap();
-        assert_eq!(std::fs::metadata(denied_file(&registry)).unwrap().permissions().mode() & 0o777, 0);
-        std::fs::set_permissions(denied_file(&registry), std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            std::fs::metadata(denied_file(&registry))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0
+        );
+        std::fs::set_permissions(
+            denied_file(&registry),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
 
         // Denying a file needs the registry.
         let proj = root.join("proj");
         std::fs::create_dir(&proj).unwrap();
         std::fs::write(proj.join("k"), "k").unwrap();
-        let sandbox = Sandbox { read_all: true, paths: vec![entry(&proj.join("k"), Access::Deny)], network: true, deny_read_globs: vec![] };
+        let sandbox = Sandbox {
+            read_all: true,
+            paths: vec![entry(&proj.join("k"), Access::Deny)],
+            network: true,
+            deny_read_globs: vec![],
+        };
         let refused = bwrap_args(&sandbox, &proj, &Host::default(), false).unwrap_err();
         assert!(refused.reason.contains("state directory"), "{refused}");
     }
@@ -1781,7 +2378,10 @@ mod tests {
                 let registry = registry.clone();
                 std::thread::spawn(move || {
                     for _ in 0..50 {
-                        let _ = std::fs::set_permissions(denied_file(&registry), std::fs::Permissions::from_mode(0o600));
+                        let _ = std::fs::set_permissions(
+                            denied_file(&registry),
+                            std::fs::Permissions::from_mode(0o600),
+                        );
                         create_registry(&registry).unwrap();
                     }
                 })
@@ -1793,8 +2393,15 @@ mod tests {
         create_registry(&registry).unwrap();
         let denied = std::fs::metadata(denied_file(&registry)).unwrap();
         assert!(denied.is_file() && denied.len() == 0 && denied.permissions().mode() & 0o777 == 0);
-        let left: Vec<_> = std::fs::read_dir(&registry).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(left, [std::ffi::OsString::from("denied")], "no half-made stand-in is left behind");
+        let left: Vec<_> = std::fs::read_dir(&registry)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            left,
+            [std::ffi::OsString::from("denied")],
+            "no half-made stand-in is left behind"
+        );
     }
 
     #[test]
@@ -1803,18 +2410,61 @@ mod tests {
         // ancestors its sandbox cannot search (a runner's home is 0750), so the folder is one
         // every user can search; so is its state folder (it need not exist, only be searchable).
         let proj = PathBuf::from("/usr");
-        let root_host = Host { root: true, registry: Some(PathBuf::from("/usr/share/ember-unit-state/sandbox")), ..unit_host() };
-        let sandbox = Sandbox { read_all: true, paths: vec![entry(&proj, Access::Write)], network: false, deny_read_globs: vec![] };
-        let args = bwrap_args(&sandbox, &proj, &root_host, false).unwrap().unwrap().args;
-        assert!(find_seq(&args, &["--unshare-user", "--uid", "65534", "--gid", "65534"]).is_some(), "{args:?}");
-        assert!(find_seq(&args, &["--cap-drop", "ALL"]).is_some(), "{args:?}");
-        let user = bwrap_args(&sandbox, &proj, &unit_host(), false).unwrap().unwrap().args;
-        assert!(!user.iter().any(|a| a == "--uid"), "a user node keeps its own uid: {user:?}");
+        let root_host = Host {
+            root: true,
+            registry: Some(PathBuf::from("/usr/share/ember-unit-state/sandbox")),
+            ..unit_host()
+        };
+        let sandbox = Sandbox {
+            read_all: true,
+            paths: vec![entry(&proj, Access::Write)],
+            network: false,
+            deny_read_globs: vec![],
+        };
+        let args = bwrap_args(&sandbox, &proj, &root_host, false)
+            .unwrap()
+            .unwrap()
+            .args;
+        assert!(
+            find_seq(
+                &args,
+                &["--unshare-user", "--uid", "65534", "--gid", "65534"]
+            )
+            .is_some(),
+            "{args:?}"
+        );
+        assert!(
+            find_seq(&args, &["--cap-drop", "ALL"]).is_some(),
+            "{args:?}"
+        );
+        let user = bwrap_args(&sandbox, &proj, &unit_host(), false)
+            .unwrap()
+            .unwrap()
+            .args;
+        assert!(
+            !user.iter().any(|a| a == "--uid"),
+            "a user node keeps its own uid: {user:?}"
+        );
         assert!(find_seq(&user, &["--cap-drop", "ALL"]).is_some());
 
-        let offline = Sandbox { read_all: true, paths: vec![entry(Path::new("/"), Access::Write)], network: false, deny_read_globs: vec![] };
-        let full = bwrap_args(&offline, &proj, &root_host, false).unwrap().unwrap().args;
-        assert!(find_seq(&full, &["--unshare-user", "--uid", "65534", "--gid", "65534"]).is_some(), "{full:?}");
+        let offline = Sandbox {
+            read_all: true,
+            paths: vec![entry(Path::new("/"), Access::Write)],
+            network: false,
+            deny_read_globs: vec![],
+        };
+        let full = bwrap_args(&offline, &proj, &root_host, false)
+            .unwrap()
+            .unwrap()
+            .args;
+        assert!(
+            find_seq(
+                &full,
+                &["--unshare-user", "--uid", "65534", "--gid", "65534"]
+            )
+            .is_some(),
+            "{full:?}"
+        );
         assert!(find_seq(&full, &["--cap-drop", "ALL"]).is_some());
     }
 
@@ -1822,8 +2472,19 @@ mod tests {
     fn fr_x9l_linux_root_check_reads_the_command_status() {
         let dropped = "Name:\tcat\nUid:\t65534\t65534\t65534\t65534\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\nCapAmb:\t0000000000000000\n";
         assert_eq!(root_dropped(dropped), Ok(()));
-        assert!(root_dropped(&dropped.replace("Uid:\t65534\t65534", "Uid:\t0\t0")).unwrap_err().contains("uid"));
-        assert!(root_dropped(&dropped.replace("CapBnd:\t0000000000000000", "CapBnd:\t000001ffffffffff")).unwrap_err().contains("CapBnd"));
-        assert!(root_dropped("Name:\tcat\n").is_err(), "missing fields fail closed");
+        assert!(
+            root_dropped(&dropped.replace("Uid:\t65534\t65534", "Uid:\t0\t0"))
+                .unwrap_err()
+                .contains("uid")
+        );
+        assert!(root_dropped(
+            &dropped.replace("CapBnd:\t0000000000000000", "CapBnd:\t000001ffffffffff")
+        )
+        .unwrap_err()
+        .contains("CapBnd"));
+        assert!(
+            root_dropped("Name:\tcat\n").is_err(),
+            "missing fields fail closed"
+        );
     }
 }

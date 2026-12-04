@@ -53,9 +53,9 @@ mod backend {
     use std::time::{Duration, SystemTime};
 
     use fuser::{
-        Errno, FileAttr, FileHandle, FileType, FopenFlags, Generation, INodeNo, LockOwner, OpenFlags, RenameFlags,
-        ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite, Request,
-        TimeOrNow, WriteFlags,
+        Errno, FileAttr, FileHandle, FileType, FopenFlags, Generation, INodeNo, LockOwner,
+        OpenFlags, RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty,
+        ReplyEntry, ReplyOpen, ReplyWrite, Request, TimeOrNow, WriteFlags,
     };
     use tokio::runtime::Handle;
 
@@ -72,7 +72,12 @@ mod backend {
         }
     }
 
-    pub fn mount<F: Filesystem>(fs: Arc<F>, at: &Path, ttl: Duration, rt: Handle) -> io::Result<Session> {
+    pub fn mount<F: Filesystem>(
+        fs: Arc<F>,
+        at: &Path,
+        ttl: Duration,
+        rt: Handle,
+    ) -> io::Result<Session> {
         let mut cfg = fuser::Config::default();
         cfg.mount_options = vec![
             fuser::MountOption::FSName(fs.label()),
@@ -100,7 +105,13 @@ mod backend {
         fn new(fs: Arc<F>, rt: Handle, ttl: Duration) -> Self {
             // SAFETY: getuid/getgid cannot fail.
             let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-            Adapter { fs, rt, ttl, uid, gid }
+            Adapter {
+                fs,
+                rt,
+                ttl,
+                uid,
+                gid,
+            }
         }
 
         fn remove(&self, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
@@ -151,7 +162,13 @@ mod backend {
 
     impl<F: Filesystem> fuser::Filesystem for Adapter<F> {
         fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
-            let (fs, ttl, uid, gid, name) = (self.fs.clone(), self.ttl, self.uid, self.gid, name.to_owned());
+            let (fs, ttl, uid, gid, name) = (
+                self.fs.clone(),
+                self.ttl,
+                self.uid,
+                self.gid,
+                name.to_owned(),
+            );
             self.rt.spawn(async move {
                 match fs.lookup(parent.0, &name).await {
                     Ok(a) => reply.entry(&ttl, &file_attr(&a, uid, gid), Generation(0)),
@@ -189,7 +206,12 @@ mod backend {
             reply: ReplyAttr,
         ) {
             // Ownership changes are ignored (everything is shown as this user's).
-            let set = SetAttr { perm: mode.map(|m| m & 0o7777), size, atime: set_time(atime), mtime: set_time(mtime) };
+            let set = SetAttr {
+                perm: mode.map(|m| m & 0o7777),
+                size,
+                atime: set_time(atime),
+                mtime: set_time(mtime),
+            };
             let (fs, ttl, uid, gid) = (self.fs.clone(), self.ttl, self.uid, self.gid);
             self.rt.spawn(async move {
                 match fs.setattr(ino.0, set).await {
@@ -210,10 +232,27 @@ mod backend {
             });
         }
 
-        fn mkdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, mode: u32, umask: u32, reply: ReplyEntry) {
-            let (fs, ttl, uid, gid, name) = (self.fs.clone(), self.ttl, self.uid, self.gid, name.to_owned());
+        fn mkdir(
+            &self,
+            _req: &Request,
+            parent: INodeNo,
+            name: &OsStr,
+            mode: u32,
+            umask: u32,
+            reply: ReplyEntry,
+        ) {
+            let (fs, ttl, uid, gid, name) = (
+                self.fs.clone(),
+                self.ttl,
+                self.uid,
+                self.gid,
+                name.to_owned(),
+            );
             self.rt.spawn(async move {
-                match fs.mkdir(parent.0, &name, Some(mode & !umask & 0o7777)).await {
+                match fs
+                    .mkdir(parent.0, &name, Some(mode & !umask & 0o7777))
+                    .await
+                {
                     Ok(a) => reply.entry(&ttl, &file_attr(&a, uid, gid), Generation(0)),
                     Err(e) => reply.error(Errno::from_i32(e)),
                 }
@@ -228,7 +267,14 @@ mod backend {
             self.remove(parent, name, reply);
         }
 
-        fn symlink(&self, _req: &Request, parent: INodeNo, link_name: &OsStr, target: &Path, reply: ReplyEntry) {
+        fn symlink(
+            &self,
+            _req: &Request,
+            parent: INodeNo,
+            link_name: &OsStr,
+            target: &Path,
+            reply: ReplyEntry,
+        ) {
             let (fs, ttl, uid, gid) = (self.fs.clone(), self.ttl, self.uid, self.gid);
             let (name, target) = (link_name.to_owned(), target.to_owned());
             self.rt.spawn(async move {
@@ -311,25 +357,53 @@ mod backend {
             });
         }
 
-        fn flush(&self, _req: &Request, _ino: INodeNo, _fh: FileHandle, _lock_owner: LockOwner, reply: ReplyEmpty) {
+        fn flush(
+            &self,
+            _req: &Request,
+            _ino: INodeNo,
+            _fh: FileHandle,
+            _lock_owner: LockOwner,
+            reply: ReplyEmpty,
+        ) {
             // Writes are already done.
             reply.ok();
         }
 
-        fn fsync(&self, _req: &Request, _ino: INodeNo, _fh: FileHandle, _datasync: bool, reply: ReplyEmpty) {
+        fn fsync(
+            &self,
+            _req: &Request,
+            _ino: INodeNo,
+            _fh: FileHandle,
+            _datasync: bool,
+            reply: ReplyEmpty,
+        ) {
             reply.ok();
         }
 
-        fn readdir(&self, _req: &Request, ino: INodeNo, _fh: FileHandle, offset: u64, mut reply: ReplyDirectory) {
+        fn readdir(
+            &self,
+            _req: &Request,
+            ino: INodeNo,
+            _fh: FileHandle,
+            offset: u64,
+            mut reply: ReplyDirectory,
+        ) {
             let fs = self.fs.clone();
             self.rt.spawn(async move {
                 match fs.readdir(ino.0).await {
                     Ok(entries) => {
                         // Offsets: 1 = ".", 2 = "..", 3.. = entries; `offset` is the last one seen.
-                        let mut all = vec![(OsStr::new(".").to_owned(), ino.0, FileType::Directory)];
+                        let mut all =
+                            vec![(OsStr::new(".").to_owned(), ino.0, FileType::Directory)];
                         all.push((OsStr::new("..").to_owned(), ino.0, FileType::Directory));
-                        all.extend(entries.into_iter().map(|(n, a)| (n, a.id, file_type(a.kind))));
-                        for (i, (name, id, kind)) in all.into_iter().enumerate().skip(offset as usize) {
+                        all.extend(
+                            entries
+                                .into_iter()
+                                .map(|(n, a)| (n, a.id, file_type(a.kind))),
+                        );
+                        for (i, (name, id, kind)) in
+                            all.into_iter().enumerate().skip(offset as usize)
+                        {
                             if reply.add(INodeNo(id), i as u64 + 1, kind, &name) {
                                 break;
                             }
@@ -352,16 +426,29 @@ mod backend {
             reply: ReplyCreate,
         ) {
             let exclusive = flags & libc::O_EXCL != 0;
-            let mut set = SetAttr { perm: Some(mode & !umask & 0o7777), ..SetAttr::default() };
+            let mut set = SetAttr {
+                perm: Some(mode & !umask & 0o7777),
+                ..SetAttr::default()
+            };
             if flags & libc::O_TRUNC != 0 {
                 set.size = Some(0);
             }
-            let (fs, ttl, uid, gid, name) = (self.fs.clone(), self.ttl, self.uid, self.gid, name.to_owned());
+            let (fs, ttl, uid, gid, name) = (
+                self.fs.clone(),
+                self.ttl,
+                self.uid,
+                self.gid,
+                name.to_owned(),
+            );
             self.rt.spawn(async move {
                 match fs.create(parent.0, &name, set, exclusive).await {
-                    Ok(a) => {
-                        reply.created(&ttl, &file_attr(&a, uid, gid), Generation(0), FileHandle(0), FopenFlags::empty())
-                    }
+                    Ok(a) => reply.created(
+                        &ttl,
+                        &file_attr(&a, uid, gid),
+                        Generation(0),
+                        FileHandle(0),
+                        FopenFlags::empty(),
+                    ),
                     Err(e) => reply.error(Errno::from_i32(e)),
                 }
             });
@@ -393,8 +480,16 @@ mod backend {
         }
     }
 
-    pub fn mount<F: Filesystem>(_fs: Arc<F>, _at: &Path, _ttl: Duration, _rt: Handle) -> io::Result<Session> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "FUSE mounts are Linux only"))
+    pub fn mount<F: Filesystem>(
+        _fs: Arc<F>,
+        _at: &Path,
+        _ttl: Duration,
+        _rt: Handle,
+    ) -> io::Result<Session> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "FUSE mounts are Linux only",
+        ))
     }
 }
 
@@ -415,14 +510,30 @@ mod tests {
             return; // a real mount needs fusermount3 and is the server's integration test
         }
         let dir = tempfile::tempdir().unwrap();
-        let err = mount(Arc::new(crate::vfs::Empty), dir.path(), Duration::from_secs(1), Handle::current()).err().expect("no FUSE here");
+        let err = mount(
+            Arc::new(crate::vfs::Empty),
+            dir.path(),
+            Duration::from_secs(1),
+            Handle::current(),
+        )
+        .err()
+        .expect("no FUSE here");
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn fr_x2_attributes_map_to_fuse_with_this_user_and_permission_bits_only() {
-        let a = Attr { id: 7, kind: Kind::Symlink, size: 1025, perm: 0o100644, nlink: 0, atime_ms: 1, mtime_ms: 2, ctime_ms: 3 };
+        let a = Attr {
+            id: 7,
+            kind: Kind::Symlink,
+            size: 1025,
+            perm: 0o100644,
+            nlink: 0,
+            atime_ms: 1,
+            mtime_ms: 2,
+            ctime_ms: 3,
+        };
         let f = backend::file_attr(&a, 501, 20);
         assert_eq!(f.ino.0, 7);
         assert_eq!(f.blocks, 3);

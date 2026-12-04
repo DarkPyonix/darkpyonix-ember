@@ -18,18 +18,32 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    DuplicateHandle, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_LOGON_TYPE_NOT_GRANTED, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    DuplicateHandle, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_LOGON_TYPE_NOT_GRANTED,
+    ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
-use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
-use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::Cryptography::{
+    BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+};
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND};
-use windows_sys::Win32::System::Console::{GetStdHandle, SetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND,
+};
+use windows_sys::Win32::System::Console::{
+    GetStdHandle, SetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+};
 use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT};
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE,
+    PIPE_TYPE_BYTE, PIPE_WAIT,
+};
 use windows_sys::Win32::System::Threading::{
-    CreateProcessWithLogonW, GetCurrentProcess, GetCurrentThread, GetExitCodeProcess, ResumeThread, TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW,
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, INFINITE, PROCESS_INFORMATION, STARTF_FORCEOFFFEEDBACK, STARTUPINFOW,
+    CreateProcessWithLogonW, GetCurrentProcess, GetCurrentThread, GetExitCodeProcess, ResumeThread,
+    TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+    CREATE_UNICODE_ENVIRONMENT, INFINITE, PROCESS_INFORMATION, STARTF_FORCEOFFFEEDBACK,
+    STARTUPINFOW,
 };
 use windows_sys::Win32::System::IO::CancelSynchronousIo;
 
@@ -39,25 +53,44 @@ use super::{acl, quote_arg, wide};
 use crate::sandbox::{Unavailable, SUPERVISOR_SUBCOMMAND};
 
 /// codex-rs `USERPROFILE_ROOT_EXCLUSIONS`: profile folders a full-read run is never granted.
-pub const PROFILE_EXCLUSIONS: &[&str] = &[".ssh", ".tsh", ".brev", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config", ".npm", ".pki", ".terraform.d"];
+pub const PROFILE_EXCLUSIONS: &[&str] = &[
+    ".ssh",
+    ".tsh",
+    ".brev",
+    ".gnupg",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".docker",
+    ".config",
+    ".npm",
+    ".pki",
+    ".terraform.d",
+];
 
 /// codex-rs's limit on the paths deny globs may match.
 pub const MAX_GLOB_MATCHES: usize = 8192;
 const MAX_BRACE_EXPANSIONS: usize = 256;
 
 fn refuse(reason: impl Into<String>) -> Unavailable {
-    Unavailable { reason: reason.into() }
+    Unavailable {
+        reason: reason.into(),
+    }
 }
 
 /// The entries of the node's profile folder a full-read run may read: each one but the
 /// [`PROFILE_EXCLUSIONS`], without case (codex-rs `profile_read_roots`).
 pub fn profile_read_roots(profile: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(profile) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(profile) else {
+        return Vec::new();
+    };
     let mut out: Vec<PathBuf> = entries
         .flatten()
         .filter(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            !PROFILE_EXCLUSIONS.iter().any(|x| x.eq_ignore_ascii_case(&name))
+            !PROFILE_EXCLUSIONS
+                .iter()
+                .any(|x| x.eq_ignore_ascii_case(&name))
         })
         .map(|e| e.path())
         .collect();
@@ -81,7 +114,10 @@ pub fn run_reads(account: Account, cwd: &Path, read: &[PathBuf], program: &Path)
 
 /// `paths` without those equal to or below a `deny` path, by key, sorted and deduplicated.
 pub fn without_denied(paths: Vec<PathBuf>, deny: &[PathBuf]) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = paths.into_iter().filter(|p| !deny.iter().any(|d| under(p, d))).collect();
+    let mut out: Vec<PathBuf> = paths
+        .into_iter()
+        .filter(|p| !deny.iter().any(|d| under(p, d)))
+        .collect();
     out.sort_by_key(|p| key(p));
     out.dedup_by_key(|p| key(p));
     out
@@ -120,7 +156,11 @@ pub fn expand_deny_globs(patterns: &[String], cwd: &Path) -> Result<Vec<PathBuf>
         }
         for alternative in expand_braces(pattern)? {
             let alternative = alternative.replace('\\', "/");
-            let absolute = if is_absolute(&alternative) { alternative } else { format!("{}/{alternative}", base.trim_end_matches('/')) };
+            let absolute = if is_absolute(&alternative) {
+                alternative
+            } else {
+                format!("{}/{alternative}", base.trim_end_matches('/'))
+            };
             let Some(first) = absolute.find(['*', '?']) else {
                 found.push(normalize(Path::new(&absolute.replace('/', "\\"))));
                 continue;
@@ -137,7 +177,9 @@ pub fn expand_deny_globs(patterns: &[String], cwd: &Path) -> Result<Vec<PathBuf>
             }
         }
         if found.len() > MAX_GLOB_MATCHES {
-            return Err(refuse(format!("deny globs match more than {MAX_GLOB_MATCHES} paths")));
+            return Err(refuse(format!(
+                "deny globs match more than {MAX_GLOB_MATCHES} paths"
+            )));
         }
     }
     let mut paths = Vec::new();
@@ -145,7 +187,9 @@ pub fn expand_deny_globs(patterns: &[String], cwd: &Path) -> Result<Vec<PathBuf>
         if out.insert(key(&path)) {
             paths.push(path.clone());
         }
-        let is_link = std::fs::symlink_metadata(&path).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+        let is_link = std::fs::symlink_metadata(&path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
         if is_link {
             if let Ok(real) = std::fs::canonicalize(&path) {
                 let real = simplify(&real);
@@ -156,7 +200,9 @@ pub fn expand_deny_globs(patterns: &[String], cwd: &Path) -> Result<Vec<PathBuf>
         }
     }
     if paths.len() > MAX_GLOB_MATCHES {
-        return Err(refuse(format!("deny globs match more than {MAX_GLOB_MATCHES} paths")));
+        return Err(refuse(format!(
+            "deny globs match more than {MAX_GLOB_MATCHES} paths"
+        )));
     }
     paths.sort_by_key(|p| key(p));
     Ok(paths)
@@ -168,17 +214,30 @@ fn is_absolute(pattern: &str) -> bool {
 }
 
 fn walk(root: &Path, dir: &Path, rest: &str, found: &mut Vec<PathBuf>) -> Result<(), Unavailable> {
-    let fail = |e: io::Error| refuse(format!("cannot read {} to expand deny globs: {e}", dir.display()));
+    let fail = |e: io::Error| {
+        refuse(format!(
+            "cannot read {} to expand deny globs: {e}",
+            dir.display()
+        ))
+    };
     for entry in std::fs::read_dir(dir).map_err(fail)? {
         let entry = entry.map_err(fail)?;
         let path = entry.path();
         let kind = entry.file_type().map_err(fail)?;
         if kind.is_file() || kind.is_symlink() {
-            let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/").to_lowercase();
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_lowercase();
             if crate::sandbox::glob_matches(&format!("/{rest}"), Path::new(&format!("/{rel}"))) {
                 found.push(path.clone());
                 if found.len() > MAX_GLOB_MATCHES {
-                    return Err(refuse(format!("deny globs under {} match more than {MAX_GLOB_MATCHES} paths", root.display())));
+                    return Err(refuse(format!(
+                        "deny globs under {} match more than {MAX_GLOB_MATCHES} paths",
+                        root.display()
+                    )));
                 }
             }
         }
@@ -216,7 +275,9 @@ fn expand_braces(pattern: &str) -> Result<Vec<String>, Unavailable> {
                         let alt: String = chars[w[0] + 1..w[1]].iter().collect();
                         out.extend(expand_braces(&format!("{head}{alt}{tail}"))?);
                         if out.len() > MAX_BRACE_EXPANSIONS {
-                            return Err(refuse(format!("deny glob `{pattern}` has too many alternatives")));
+                            return Err(refuse(format!(
+                                "deny glob `{pattern}` has too many alternatives"
+                            )));
                         }
                     }
                     return Ok(out);
@@ -239,7 +300,11 @@ fn grants_dir(registry: &Path, account: Account) -> PathBuf {
 
 /// The lines of a grant set: `r <path>` for reads, `w <path>` for writable roots.
 pub fn grant_lines(read: &[PathBuf], write: &[PathBuf]) -> String {
-    let mut lines: Vec<String> = read.iter().map(|p| format!("r {}", p.display())).chain(write.iter().map(|p| format!("w {}", p.display()))).collect();
+    let mut lines: Vec<String> = read
+        .iter()
+        .map(|p| format!("r {}", p.display()))
+        .chain(write.iter().map(|p| format!("w {}", p.display())))
+        .collect();
     lines.sort_by_key(|l| l.to_lowercase());
     lines.dedup_by_key(|l| l.to_lowercase());
     lines.join("\n") + "\n"
@@ -259,7 +324,13 @@ pub struct HeldGrants {
 /// Waits until no running supervisor of `account` holds a different grant set, then grants the
 /// account reads on `read` and writes on `write` and records this supervisor as a holder, so one
 /// run's grants never widen another's. Sets that no live supervisor holds are revoked first.
-pub fn hold_grants(registry: &Path, account: Account, account_sid: *mut std::ffi::c_void, read: &[PathBuf], write: &[PathBuf]) -> io::Result<HeldGrants> {
+pub fn hold_grants(
+    registry: &Path,
+    account: Account,
+    account_sid: *mut std::ffi::c_void,
+    read: &[PathBuf],
+    write: &[PathBuf],
+) -> io::Result<HeldGrants> {
     let lines = grant_lines(read, write);
     let name = set_name(&lines);
     let all = grants_dir(registry, account);
@@ -310,7 +381,9 @@ pub fn hold_grants(registry: &Path, account: Account, account_sid: *mut std::ffi
 
 /// Drops this supervisor's hold and revokes the set when no live supervisor holds it.
 pub fn release_grants(registry: &Path, held: &HeldGrants, account_sid: *mut std::ffi::c_void) {
-    let Ok(_lock) = super::lock(registry) else { return };
+    let Ok(_lock) = super::lock(registry) else {
+        return;
+    };
     let _ = std::fs::remove_file(&held.file);
     if live_holders(&held.dir) == 0 {
         revoke_set(&held.dir, account_sid);
@@ -323,7 +396,13 @@ fn live_holders(dir: &Path) -> usize {
     let mut live = 0;
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
-            let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.parse::<u32>().ok())
+            else {
+                continue;
+            };
             if super::process_alive(pid) {
                 live += 1;
             } else {
@@ -335,7 +414,9 @@ fn live_holders(dir: &Path) -> usize {
 }
 
 fn revoke_set(dir: &Path, account_sid: *mut std::ffi::c_void) {
-    let Ok(text) = std::fs::read_to_string(dir.join("paths")) else { return };
+    let Ok(text) = std::fs::read_to_string(dir.join("paths")) else {
+        return;
+    };
     for line in text.lines() {
         if let Some(path) = line.get(2..) {
             let _ = acl::revoke(Path::new(path), account_sid);
@@ -354,25 +435,44 @@ pub const PIPE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// `\\.\pipe\ember-sandbox-<nonce>-in`, `-out` and `-err` (codex-rs `pipe_pair`).
 pub fn pipe_names(nonce: &str) -> [String; 3] {
     let base = format!(r"\\.\pipe\ember-sandbox-{nonce}");
-    [format!("{base}-in"), format!("{base}-out"), format!("{base}-err")]
+    [
+        format!("{base}-in"),
+        format!("{base}-out"),
+        format!("{base}-err"),
+    ]
 }
 
 /// 16 random bytes from the system's preferred RNG, as hex.
 fn nonce() -> io::Result<String> {
     let mut bytes = [0u8; 16];
     // SAFETY: the system RNG filling a buffer of the given length.
-    let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), bytes.as_mut_ptr(), bytes.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            bytes.as_mut_ptr(),
+            bytes.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
     if status != 0 {
-        return Err(io::Error::other(format!("BCryptGenRandom failed: 0x{status:08X}")));
+        return Err(io::Error::other(format!(
+            "BCryptGenRandom failed: 0x{status:08X}"
+        )));
     }
     Ok(hex::encode(bytes))
 }
 
 /// The environment of the second supervisor and its command: this process's, with `TEMP` and
 /// `TMP` naming `temp`, sorted without case as Windows wants an environment block.
-pub fn account_environment(vars: impl IntoIterator<Item = (String, String)>, temp: &Path) -> Vec<(String, String)> {
+pub fn account_environment(
+    vars: impl IntoIterator<Item = (String, String)>,
+    temp: &Path,
+) -> Vec<(String, String)> {
     let temp = temp.to_string_lossy().into_owned();
-    let mut out: Vec<(String, String)> = vars.into_iter().filter(|(k, _)| !k.eq_ignore_ascii_case("TEMP") && !k.eq_ignore_ascii_case("TMP")).collect();
+    let mut out: Vec<(String, String)> = vars
+        .into_iter()
+        .filter(|(k, _)| !k.eq_ignore_ascii_case("TEMP") && !k.eq_ignore_ascii_case("TMP"))
+        .collect();
     out.push(("TEMP".into(), temp.clone()));
     out.push(("TMP".into(), temp));
     out.sort_by_key(|(k, _)| k.to_uppercase());
@@ -398,10 +498,22 @@ fn create_pipe(name: &str, access: u32, account_sid: &str) -> io::Result<File> {
     let sddl = wide(format!("D:(A;;GA;;;{account_sid})"));
     let mut descriptor: *mut std::ffi::c_void = std::ptr::null_mut();
     // SAFETY: a NUL-terminated SDDL string and an out pointer, freed below.
-    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut descriptor, std::ptr::null_mut()) } == 0 {
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
         return Err(io::Error::last_os_error());
     }
-    let attributes = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: descriptor, bInheritHandle: 0 };
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
     // SAFETY: a NUL-terminated name and security attributes that outlive the call.
     let pipe = unsafe {
         CreateNamedPipeW(
@@ -452,7 +564,10 @@ fn connect_now(pipe: HANDLE, pid: u32) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     if client != pid {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("the pipe's client is process {client}, not the sandbox's process {pid}")));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("the pipe's client is process {client}, not the sandbox's process {pid}"),
+        ));
     }
     Ok(())
 }
@@ -466,7 +581,17 @@ fn connect(pipe: &File, pid: u32, label: &str) -> io::Result<()> {
     std::thread::spawn(move || {
         let mut thread: HANDLE = std::ptr::null_mut();
         // SAFETY: this thread's pseudo handle duplicated into a real one for the waiter.
-        let ok = unsafe { DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &mut thread, 0, 0, DUPLICATE_SAME_ACCESS) };
+        let ok = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                GetCurrentThread(),
+                GetCurrentProcess(),
+                &mut thread,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
         if ok == 0 {
             let _ = thread_tx.send(Err(io::Error::last_os_error()));
             return;
@@ -474,7 +599,9 @@ fn connect(pipe: &File, pid: u32, label: &str) -> io::Result<()> {
         let _ = thread_tx.send(Ok(Raw(thread)));
         let _ = done_tx.send(connect_now(handle.get(), pid));
     });
-    let thread = thread_rx.recv().map_err(|_| io::Error::other(format!("the {label} pipe's waiting thread ended early")))??;
+    let thread = thread_rx.recv().map_err(|_| {
+        io::Error::other(format!("the {label} pipe's waiting thread ended early"))
+    })??;
     // SAFETY: the duplicated thread handle, owned here.
     let thread = unsafe { OwnedHandle::from_raw_handle(thread.get()) };
     match done_rx.recv_timeout(PIPE_CONNECT_TIMEOUT) {
@@ -482,7 +609,13 @@ fn connect(pipe: &File, pid: u32, label: &str) -> io::Result<()> {
         Err(_) => {
             // SAFETY: the waiting thread's handle; a wait that already ended is not affected.
             unsafe { CancelSynchronousIo(thread.as_raw_handle() as HANDLE) };
-            Err(io::Error::new(io::ErrorKind::TimedOut, format!("the sandbox did not open its {label} pipe within {} s", PIPE_CONNECT_TIMEOUT.as_secs())))
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "the sandbox did not open its {label} pipe within {} s",
+                    PIPE_CONNECT_TIMEOUT.as_secs()
+                ),
+            ))
         }
     }
 }
@@ -523,7 +656,9 @@ fn pump_out(mut from: File, kind: STD_HANDLE) -> std::thread::JoinHandle<()> {
 /// so the command sees its end.
 fn pump_in(mut to: File) {
     std::thread::spawn(move || {
-        let Some(mut from) = std_file(STD_INPUT_HANDLE) else { return };
+        let Some(mut from) = std_file(STD_INPUT_HANDLE) else {
+            return;
+        };
         let mut buffer = [0u8; 8192];
         loop {
             match from.read(&mut buffer) {
@@ -544,7 +679,11 @@ pub fn open_pipes(names: &[String; 3]) -> io::Result<()> {
     let input = OpenOptions::new().read(true).open(&names[0])?;
     let output = OpenOptions::new().write(true).open(&names[1])?;
     let error = OpenOptions::new().write(true).open(&names[2])?;
-    for (kind, file) in [(STD_INPUT_HANDLE, input), (STD_OUTPUT_HANDLE, output), (STD_ERROR_HANDLE, error)] {
+    for (kind, file) in [
+        (STD_INPUT_HANDLE, input),
+        (STD_OUTPUT_HANDLE, output),
+        (STD_ERROR_HANDLE, error),
+    ] {
         // The handle becomes this process's standard handle for the rest of its life.
         let handle = file.into_raw_handle();
         // SAFETY: an open handle this process keeps.
@@ -574,20 +713,38 @@ pub struct Logon<'a> {
 /// may open, which this process connects and copies to and from its own; then it waits for the
 /// exit code. It starts on `logon.desktop`, which the node made, so `CreateProcessWithLogonW`
 /// grants the new logon session that desktop and its window station.
-pub fn run_as(logon: &Logon<'_>, program: &str, tail: &[String], temp: &Path, job: &OwnedHandle) -> io::Result<i32> {
+pub fn run_as(
+    logon: &Logon<'_>,
+    program: &str,
+    tail: &[String],
+    temp: &Path,
+    job: &OwnedHandle,
+) -> io::Result<i32> {
     let (username, password, account_sid) = (logon.username, logon.password, logon.sid);
     let names = pipe_names(&nonce()?);
     let input = create_pipe(&names[0], PIPE_ACCESS_OUTBOUND, account_sid)?;
     let output = create_pipe(&names[1], PIPE_ACCESS_INBOUND, account_sid)?;
     let error = create_pipe(&names[2], PIPE_ACCESS_INBOUND, account_sid)?;
-    let mut argv = vec![program.to_string(), SUPERVISOR_SUBCOMMAND.to_string(), "--as-account".into()];
+    let mut argv = vec![
+        program.to_string(),
+        SUPERVISOR_SUBCOMMAND.to_string(),
+        "--as-account".into(),
+    ];
     for (flag, name) in ["--stdin", "--stdout", "--stderr"].into_iter().zip(&names) {
         argv.push(flag.into());
         argv.push(name.clone());
     }
     argv.extend(tail.iter().cloned());
 
-    let vars = account_environment(std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())), temp);
+    let vars = account_environment(
+        std::env::vars_os().map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.to_string_lossy().into_owned(),
+            )
+        }),
+        temp,
+    );
     let mut environment: Vec<u16> = Vec::new();
     for (k, v) in &vars {
         environment.extend(format!("{k}={v}").encode_utf16());
@@ -595,9 +752,19 @@ pub fn run_as(logon: &Logon<'_>, program: &str, tail: &[String], temp: &Path, jo
     }
     environment.push(0);
     let folder = std::env::current_dir()?;
-    let line = argv.iter().map(|a| quote_arg(a)).collect::<Vec<_>>().join(" ");
+    let line = argv
+        .iter()
+        .map(|a| quote_arg(a))
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut line = wide(&line);
-    let (user, domain, secret, program, folder) = (wide(username), wide("."), wide(password), wide(program), wide(&folder));
+    let (user, domain, secret, program, folder) = (
+        wide(username),
+        wide("."),
+        wide(password),
+        wide(program),
+        wide(&folder),
+    );
     let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
     startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
     startup.dwFlags = STARTF_FORCEOFFFEEDBACK;
@@ -624,7 +791,12 @@ pub fn run_as(logon: &Logon<'_>, program: &str, tail: &[String], temp: &Path, jo
         return Err(io::Error::last_os_error());
     }
     // SAFETY: handles CreateProcessWithLogonW returned to this process.
-    let (process, thread) = unsafe { (OwnedHandle::from_raw_handle(info.hProcess), OwnedHandle::from_raw_handle(info.hThread)) };
+    let (process, thread) = unsafe {
+        (
+            OwnedHandle::from_raw_handle(info.hProcess),
+            OwnedHandle::from_raw_handle(info.hThread),
+        )
+    };
     let raw = process.as_raw_handle() as HANDLE;
     let started = (|| {
         // SAFETY: a job and a suspended process this process holds.
@@ -647,7 +819,10 @@ pub fn run_as(logon: &Logon<'_>, program: &str, tail: &[String], temp: &Path, jo
         return Err(e);
     }
     pump_in(input);
-    let pumps = [pump_out(output, STD_OUTPUT_HANDLE), pump_out(error, STD_ERROR_HANDLE)];
+    let pumps = [
+        pump_out(output, STD_OUTPUT_HANDLE),
+        pump_out(error, STD_ERROR_HANDLE),
+    ];
     // SAFETY: a process handle this process holds.
     if unsafe { WaitForSingleObject(raw, INFINITE) } != WAIT_OBJECT_0 {
         let e = io::Error::last_os_error();
@@ -673,7 +848,8 @@ mod tests {
     use super::*;
 
     fn scratch() -> (tempfile::TempDir, PathBuf) {
-        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/platform-sandbox-windows");
+        let base =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/platform-sandbox-windows");
         std::fs::create_dir_all(&base).unwrap();
         let dir = tempfile::tempdir_in(&base).unwrap();
         let real = simplify(&std::fs::canonicalize(dir.path()).unwrap());
@@ -688,17 +864,32 @@ mod tests {
             std::fs::create_dir_all(profile.join(name)).unwrap();
         }
         let roots = profile_read_roots(&profile);
-        let names: Vec<String> = roots.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let names: Vec<String> = roots
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
         assert_eq!(names, [".gitconfig", "Documents", "projects"]);
 
         let kept = without_denied(roots, &[profile.join("Documents")]);
-        assert!(kept.contains(&profile.join("projects")) && !kept.contains(&profile.join("Documents")), "{kept:?}");
+        assert!(
+            kept.contains(&profile.join("projects")) && !kept.contains(&profile.join("Documents")),
+            "{kept:?}"
+        );
     }
 
     #[test]
     fn fr_x9l_windows_each_run_reads_its_entries_and_the_program_and_a_full_read_run_its_folder() {
-        let (program, cwd, data) = (PathBuf::from(r"C:\ember-node.exe"), PathBuf::from(r"C:\work"), PathBuf::from(r"C:\data"));
-        let full = run_reads(Account::Offline, &cwd, &[data.clone(), PathBuf::from(r"c:\DATA")], &program);
+        let (program, cwd, data) = (
+            PathBuf::from(r"C:\ember-node.exe"),
+            PathBuf::from(r"C:\work"),
+            PathBuf::from(r"C:\data"),
+        );
+        let full = run_reads(
+            Account::Offline,
+            &cwd,
+            &[data.clone(), PathBuf::from(r"c:\DATA")],
+            &program,
+        );
         assert_eq!(full, [data.clone(), program.clone(), cwd.clone()]);
         let limited = run_reads(Account::LimitedOffline, &cwd, &[data.clone()], &program);
         assert_eq!(limited, [data, program]);
@@ -707,18 +898,38 @@ mod tests {
     #[test]
     fn fr_x9l_windows_elevated_runs_get_their_own_temp() {
         let temp = PathBuf::from(r"C:\state\sandbox-temp\offline\42");
-        let vars = [("Path", r"C:\Windows"), ("temp", r"C:\Users\me\AppData\Local\Temp"), ("TMP", r"C:\Users\me\AppData\Local\Temp"), ("A", "1")];
-        let env = account_environment(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())), &temp);
-        let want: Vec<(String, String)> = [("A", "1"), ("Path", r"C:\Windows"), ("TEMP", r"C:\state\sandbox-temp\offline\42"), ("TMP", r"C:\state\sandbox-temp\offline\42")]
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
+        let vars = [
+            ("Path", r"C:\Windows"),
+            ("temp", r"C:\Users\me\AppData\Local\Temp"),
+            ("TMP", r"C:\Users\me\AppData\Local\Temp"),
+            ("A", "1"),
+        ];
+        let env = account_environment(
+            vars.iter().map(|(k, v)| (k.to_string(), v.to_string())),
+            &temp,
+        );
+        let want: Vec<(String, String)> = [
+            ("A", "1"),
+            ("Path", r"C:\Windows"),
+            ("TEMP", r"C:\state\sandbox-temp\offline\42"),
+            ("TMP", r"C:\state\sandbox-temp\offline\42"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
         assert_eq!(env, want);
     }
 
     #[test]
     fn fr_x9l_windows_elevated_stdio_pipes_are_named_per_run() {
-        assert_eq!(pipe_names("ab12"), [r"\\.\pipe\ember-sandbox-ab12-in", r"\\.\pipe\ember-sandbox-ab12-out", r"\\.\pipe\ember-sandbox-ab12-err"]);
+        assert_eq!(
+            pipe_names("ab12"),
+            [
+                r"\\.\pipe\ember-sandbox-ab12-in",
+                r"\\.\pipe\ember-sandbox-ab12-out",
+                r"\\.\pipe\ember-sandbox-ab12-err"
+            ]
+        );
         let (a, b) = (nonce().unwrap(), nonce().unwrap());
         assert_eq!(a.len(), 32);
         assert_ne!(a, b);
@@ -728,12 +939,20 @@ mod tests {
     fn fr_x9l_windows_a_withheld_logon_right_is_reported_as_the_policy() {
         let denied = io::Error::from_raw_os_error(ERROR_LOGON_TYPE_NOT_GRANTED as i32);
         let text = start_failure("EmberSandboxOffline", &denied, false);
-        assert!(text.contains("security policy") && text.contains("Allow log on locally") && text.contains("1385"), "{text}");
+        assert!(
+            text.contains("security policy")
+                && text.contains("Allow log on locally")
+                && text.contains("1385"),
+            "{text}"
+        );
         assert!(!text.contains("LocalSystem"), "{text}");
         let other = io::Error::from_raw_os_error(5);
         assert!(start_failure("EmberSandboxOffline", &other, true).contains("LocalSystem"));
         let plain = start_failure("EmberSandboxOffline", &other, false);
-        assert!(!plain.contains("LocalSystem") && !plain.contains("policy"), "{plain}");
+        assert!(
+            !plain.contains("LocalSystem") && !plain.contains("policy"),
+            "{plain}"
+        );
     }
 
     #[test]
@@ -745,23 +964,44 @@ mod tests {
         std::fs::write(root.join("proj/sub/keep.txt"), "x").unwrap();
         std::fs::write(root.join("proj/a.pem"), "x").unwrap();
         std::fs::write(root.join("proj/b.key"), "x").unwrap();
-        let found = expand_deny_globs(&["**/.env".into(), "*.{pem,key}".into()], &root.join("proj")).unwrap();
-        let mut expect = vec![root.join("proj").join(".env"), root.join("proj").join("sub").join(".ENV"), root.join("proj").join("a.pem"), root.join("proj").join("b.key")];
+        let found = expand_deny_globs(
+            &["**/.env".into(), "*.{pem,key}".into()],
+            &root.join("proj"),
+        )
+        .unwrap();
+        let mut expect = vec![
+            root.join("proj").join(".env"),
+            root.join("proj").join("sub").join(".ENV"),
+            root.join("proj").join("a.pem"),
+            root.join("proj").join("b.key"),
+        ];
         expect.sort_by_key(|p| key(p));
         assert_eq!(found, expect);
 
         let absolute = format!("{}/proj/sub/*.txt", root.display());
-        assert_eq!(expand_deny_globs(&[absolute], &root).unwrap(), vec![root.join("proj").join("sub").join("keep.txt")]);
+        assert_eq!(
+            expand_deny_globs(&[absolute], &root).unwrap(),
+            vec![root.join("proj").join("sub").join("keep.txt")]
+        );
         let plain = root.join("proj").join("missing.txt");
-        assert_eq!(expand_deny_globs(&[plain.display().to_string()], &root).unwrap(), vec![plain]);
+        assert_eq!(
+            expand_deny_globs(&[plain.display().to_string()], &root).unwrap(),
+            vec![plain]
+        );
     }
 
     #[test]
     fn fr_x9l_windows_deny_globs_that_cannot_be_expanded_safely_are_refused() {
         let (_d, root) = scratch();
         let drive = &root.to_string_lossy()[..2];
-        assert!(expand_deny_globs(&[format!("{drive}/**/*.env")], &root).unwrap_err().reason.contains("folder prefix"));
-        assert!(expand_deny_globs(&["[ab].txt".into()], &root).unwrap_err().reason.contains("character class"));
+        assert!(expand_deny_globs(&[format!("{drive}/**/*.env")], &root)
+            .unwrap_err()
+            .reason
+            .contains("folder prefix"));
+        assert!(expand_deny_globs(&["[ab].txt".into()], &root)
+            .unwrap_err()
+            .reason
+            .contains("character class"));
     }
 
     #[test]
@@ -770,6 +1010,9 @@ mod tests {
         let b = grant_lines(&[PathBuf::from(r"c:\data")], &[PathBuf::from(r"c:\work")]);
         assert_eq!(a, "r C:\\Data\nw C:\\Work\n");
         assert_eq!(set_name(&a), set_name(&b));
-        assert_ne!(set_name(&a), set_name(&grant_lines(&[], &[PathBuf::from(r"C:\Work")])));
+        assert_ne!(
+            set_name(&a),
+            set_name(&grant_lines(&[], &[PathBuf::from(r"C:\Work")]))
+        );
     }
 }

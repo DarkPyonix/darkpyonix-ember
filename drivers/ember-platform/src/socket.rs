@@ -36,7 +36,11 @@ pub const NAME_BUDGET: usize = 32;
 #[derive(Debug)]
 pub enum SocketPathError {
     /// The full path is longer than `sun_path` allows.
-    TooLong { path: PathBuf, len: usize, max: usize },
+    TooLong {
+        path: PathBuf,
+        len: usize,
+        max: usize,
+    },
     /// The directory exists but is not safe for sockets.
     UnsafeDir { dir: PathBuf, reason: String },
     /// The directory could not be created or inspected.
@@ -92,7 +96,11 @@ pub fn check_len(path: &Path) -> Result<(), SocketPathError> {
     let len = path.as_os_str().as_bytes().len();
     let max = max_path_len();
     if len > max {
-        return Err(SocketPathError::TooLong { path: path.to_path_buf(), len, max });
+        return Err(SocketPathError::TooLong {
+            path: path.to_path_buf(),
+            len,
+            max,
+        });
     }
     Ok(())
 }
@@ -105,7 +113,11 @@ pub fn uid() -> u32 {
 
 /// Chooses the socket directory without touching the file system (see the module docs). An
 /// empty variable counts as unset.
-pub fn choose_dir(override_dir: Option<&OsStr>, xdg_runtime_dir: Option<&OsStr>, uid: u32) -> PathBuf {
+pub fn choose_dir(
+    override_dir: Option<&OsStr>,
+    xdg_runtime_dir: Option<&OsStr>,
+    uid: u32,
+) -> PathBuf {
     if let Some(dir) = override_dir.filter(|d| !d.is_empty()) {
         return PathBuf::from(dir);
     }
@@ -117,14 +129,22 @@ pub fn choose_dir(override_dir: Option<&OsStr>, xdg_runtime_dir: Option<&OsStr>,
             }
         }
     }
-    let base = if cfg!(target_os = "android") { std::env::temp_dir() } else { PathBuf::from("/tmp") };
+    let base = if cfg!(target_os = "android") {
+        std::env::temp_dir()
+    } else {
+        PathBuf::from("/tmp")
+    };
     base.join(format!("ember-{uid}"))
 }
 
 /// [`choose_dir`] over the variables `var` returns ([`DIR_ENV`], `XDG_RUNTIME_DIR`). Tests pass
 /// their own `var`, so the process environment is never read or changed.
 pub fn dir_from_vars(var: impl Fn(&str) -> Option<OsString>) -> PathBuf {
-    choose_dir(var(DIR_ENV).as_deref(), var("XDG_RUNTIME_DIR").as_deref(), uid())
+    choose_dir(
+        var(DIR_ENV).as_deref(),
+        var("XDG_RUNTIME_DIR").as_deref(),
+        uid(),
+    )
 }
 
 /// The socket directory for this process's environment, not created.
@@ -136,9 +156,19 @@ pub fn dir() -> PathBuf {
 /// directory owned by this user that neither group nor others may write. One that group or
 /// others may only read or enter is tightened to 0700.
 pub fn ensure_private_dir(dir: &Path) -> Result<(), SocketPathError> {
-    let io_err = |source| SocketPathError::Io { dir: dir.to_path_buf(), source };
-    let refuse = |reason: String| SocketPathError::UnsafeDir { dir: dir.to_path_buf(), reason };
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(io_err)?;
+    let io_err = |source| SocketPathError::Io {
+        dir: dir.to_path_buf(),
+        source,
+    };
+    let refuse = |reason: String| SocketPathError::UnsafeDir {
+        dir: dir.to_path_buf(),
+        reason,
+    };
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(io_err)?;
     let md = std::fs::symlink_metadata(dir).map_err(io_err)?;
     if md.file_type().is_symlink() {
         return Err(refuse("it is a symbolic link".into()));
@@ -148,11 +178,16 @@ pub fn ensure_private_dir(dir: &Path) -> Result<(), SocketPathError> {
     }
     let me = uid();
     if md.uid() != me {
-        return Err(refuse(format!("it is owned by uid {}, not by this user (uid {me})", md.uid())));
+        return Err(refuse(format!(
+            "it is owned by uid {}, not by this user (uid {me})",
+            md.uid()
+        )));
     }
     let mode = md.mode() & 0o7777;
     if mode & 0o022 != 0 {
-        return Err(refuse(format!("its mode {mode:o} lets group or others write to it")));
+        return Err(refuse(format!(
+            "its mode {mode:o} lets group or others write to it"
+        )));
     }
     if mode & 0o077 != 0 {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(io_err)?;
@@ -183,7 +218,11 @@ pub fn socket_path_under(sub: &str, name: &str) -> Result<PathBuf, SocketPathErr
 }
 
 /// [`socket_path_under`] with the socket directory `base` given (a test's own directory).
-pub fn socket_path_under_in(base: &Path, sub: &str, name: &str) -> Result<PathBuf, SocketPathError> {
+pub fn socket_path_under_in(
+    base: &Path,
+    sub: &str,
+    name: &str,
+) -> Result<PathBuf, SocketPathError> {
     let path = base.join(sub).join(name);
     check_len(&path)?;
     ensure_private_dir(base)?;
@@ -192,7 +231,10 @@ pub fn socket_path_under_in(base: &Path, sub: &str, name: &str) -> Result<PathBu
 
 /// `name` in `sockets` when a caller gives its own socket directory (tests do, SPEC FR-D3a),
 /// else in this process's socket directory ([`socket_path`]).
-pub fn socket_path_or_default(sockets: Option<&Path>, name: &str) -> Result<PathBuf, SocketPathError> {
+pub fn socket_path_or_default(
+    sockets: Option<&Path>,
+    name: &str,
+) -> Result<PathBuf, SocketPathError> {
     match sockets {
         Some(dir) => socket_path_in(dir, name),
         None => socket_path(name),
@@ -222,7 +264,11 @@ mod tests {
         assert!(path.starts_with(crate::test_support::scratch_root()));
         assert!(crate::test_support::scratch_root().ends_with(".scratch/s"));
         assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o700);
-        assert!(path.join("agent/mount-0123456789ab.sock").as_os_str().len() <= max_path_len(), "{}", path.display());
+        assert!(
+            path.join("agent/mount-0123456789ab.sock").as_os_str().len() <= max_path_len(),
+            "{}",
+            path.display()
+        );
         let other = tempdir();
         assert_ne!(other.path(), path.as_path());
         drop(t);
@@ -236,7 +282,12 @@ mod tests {
 
     #[test]
     fn fr_d3a_limit_is_sun_path_less_the_nul() {
-        if cfg!(any(target_vendor = "apple", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")) {
+        if cfg!(any(
+            target_vendor = "apple",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd"
+        )) {
             assert_eq!(max_path_len(), 103);
         }
         if cfg!(any(target_os = "linux", target_os = "android")) {
@@ -281,7 +332,10 @@ mod tests {
         let t = tempdir();
         let dir = t.path().join("never");
         let name = "n".repeat(max_path_len());
-        assert!(matches!(socket_path_in(&dir, &name), Err(SocketPathError::TooLong { .. })));
+        assert!(matches!(
+            socket_path_in(&dir, &name),
+            Err(SocketPathError::TooLong { .. })
+        ));
         assert!(!dir.exists());
     }
 
@@ -329,7 +383,9 @@ mod tests {
             return; // root owns "/"; there is no foreign directory to try.
         }
         match ensure_private_dir(Path::new("/")) {
-            Err(SocketPathError::UnsafeDir { reason, .. }) => assert!(reason.contains("owned by uid"), "{reason}"),
+            Err(SocketPathError::UnsafeDir { reason, .. }) => {
+                assert!(reason.contains("owned by uid"), "{reason}")
+            }
             other => panic!("expected UnsafeDir, got {other:?}"),
         }
     }
@@ -343,7 +399,9 @@ mod tests {
         let link = t.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         match ensure_private_dir(&link) {
-            Err(SocketPathError::UnsafeDir { reason, .. }) => assert!(reason.contains("symbolic link"), "{reason}"),
+            Err(SocketPathError::UnsafeDir { reason, .. }) => {
+                assert!(reason.contains("symbolic link"), "{reason}")
+            }
             other => panic!("expected UnsafeDir, got {other:?}"),
         }
     }
@@ -358,7 +416,10 @@ mod tests {
         let long = t.path().join("d".repeat(max_path_len()));
         let chosen = dir_from_vars(vars(long.clone()));
         assert_eq!(chosen, long);
-        assert!(matches!(socket_path_in(&chosen, "a.sock"), Err(SocketPathError::TooLong { .. })));
+        assert!(matches!(
+            socket_path_in(&chosen, "a.sock"),
+            Err(SocketPathError::TooLong { .. })
+        ));
     }
 
     #[test]
@@ -386,8 +447,14 @@ mod tests {
         }
         let long = format!("/{}", "x".repeat(90));
         let chosen = choose_dir(None, Some(OsStr::new(&long)), 1000);
-        assert!(!chosen.starts_with(&long), "a runtime dir with no room for a name is skipped");
-        assert_eq!(choose_dir(Some(OsStr::new("")), None, 7), choose_dir(None, None, 7));
+        assert!(
+            !chosen.starts_with(&long),
+            "a runtime dir with no room for a name is skipped"
+        );
+        assert_eq!(
+            choose_dir(Some(OsStr::new("")), None, 7),
+            choose_dir(None, None, 7)
+        );
     }
 
     #[test]

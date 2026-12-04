@@ -59,22 +59,56 @@ pub type Errno = i32;
 pub trait Filesystem: Send + Sync + 'static {
     /// The name shown as the mount's source.
     fn label(&self) -> String;
-    fn lookup(&self, parent: u64, name: &OsStr) -> impl Future<Output = Result<Attr, Errno>> + Send;
+    fn lookup(&self, parent: u64, name: &OsStr)
+        -> impl Future<Output = Result<Attr, Errno>> + Send;
     fn getattr(&self, id: u64) -> impl Future<Output = Result<Attr, Errno>> + Send;
     fn setattr(&self, id: u64, set: SetAttr) -> impl Future<Output = Result<Attr, Errno>> + Send;
     fn readlink(&self, id: u64) -> impl Future<Output = Result<PathBuf, Errno>> + Send;
-    fn mkdir(&self, parent: u64, name: &OsStr, perm: Option<u32>) -> impl Future<Output = Result<Attr, Errno>> + Send;
+    fn mkdir(
+        &self,
+        parent: u64,
+        name: &OsStr,
+        perm: Option<u32>,
+    ) -> impl Future<Output = Result<Attr, Errno>> + Send;
     /// Remove a file, symlink or empty directory.
     fn remove(&self, parent: u64, name: &OsStr) -> impl Future<Output = Result<(), Errno>> + Send;
-    fn symlink(&self, parent: u64, name: &OsStr, target: &Path) -> impl Future<Output = Result<Attr, Errno>> + Send;
+    fn symlink(
+        &self,
+        parent: u64,
+        name: &OsStr,
+        target: &Path,
+    ) -> impl Future<Output = Result<Attr, Errno>> + Send;
     /// Rename within the filesystem, replacing an existing `new_name`.
-    fn rename(&self, parent: u64, name: &OsStr, new_parent: u64, new_name: &OsStr) -> impl Future<Output = Result<(), Errno>> + Send;
-    fn read(&self, id: u64, offset: u64, size: u32) -> impl Future<Output = Result<Vec<u8>, Errno>> + Send;
-    fn write(&self, id: u64, offset: u64, data: &[u8]) -> impl Future<Output = Result<(), Errno>> + Send;
+    fn rename(
+        &self,
+        parent: u64,
+        name: &OsStr,
+        new_parent: u64,
+        new_name: &OsStr,
+    ) -> impl Future<Output = Result<(), Errno>> + Send;
+    fn read(
+        &self,
+        id: u64,
+        offset: u64,
+        size: u32,
+    ) -> impl Future<Output = Result<Vec<u8>, Errno>> + Send;
+    fn write(
+        &self,
+        id: u64,
+        offset: u64,
+        data: &[u8],
+    ) -> impl Future<Output = Result<(), Errno>> + Send;
     /// The entries of a directory, without `.` and `..`.
-    fn readdir(&self, id: u64) -> impl Future<Output = Result<Vec<(OsString, Attr)>, Errno>> + Send;
+    fn readdir(&self, id: u64)
+        -> impl Future<Output = Result<Vec<(OsString, Attr)>, Errno>> + Send;
     /// Create a regular file; `exclusive` fails with `EEXIST` when the name exists.
-    fn create(&self, parent: u64, name: &OsStr, set: SetAttr, exclusive: bool) -> impl Future<Output = Result<Attr, Errno>> + Send;
+    fn create(
+        &self,
+        parent: u64,
+        name: &OsStr,
+        set: SetAttr,
+        exclusive: bool,
+    ) -> impl Future<Output = Result<Attr, Errno>> + Send;
 }
 
 /// A time in milliseconds since the Unix epoch as a `SystemTime`.
@@ -84,7 +118,9 @@ pub fn time_of(ms: u64) -> SystemTime {
 
 /// A `SystemTime` as milliseconds since the Unix epoch (0 before it).
 pub fn ms_of(t: SystemTime) -> u64 {
-    t.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    t.duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// A filesystem with nothing in it that takes no change: for clearing a ProjFS root an earlier
@@ -147,6 +183,12 @@ mod tests {
     async fn fr_x8_the_empty_filesystem_has_nothing_and_takes_nothing() {
         assert_eq!(Empty.getattr(ROOT).await.unwrap_err(), libc::ENOENT);
         assert!(Empty.readdir(ROOT).await.unwrap().is_empty());
-        assert_eq!(Empty.create(ROOT, OsStr::new("a"), SetAttr::default(), true).await.unwrap_err(), libc::EROFS);
+        assert_eq!(
+            Empty
+                .create(ROOT, OsStr::new("a"), SetAttr::default(), true)
+                .await
+                .unwrap_err(),
+            libc::EROFS
+        );
     }
 }

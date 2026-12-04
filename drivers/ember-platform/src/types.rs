@@ -148,7 +148,9 @@ pub struct PtySize {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum ExecEvent {
-    Started { pid: u32 },
+    Started {
+        pid: u32,
+    },
     Stdout {
         #[serde(with = "b64")]
         data: Vec<u8>,
@@ -158,7 +160,12 @@ pub enum ExecEvent {
         data: Vec<u8>,
     },
     /// Last message. Exactly one of `code` and `signal` is set.
-    Exit { code: Option<i32>, signal: Option<i32> },
+    Exit {
+        code: Option<i32>,
+        signal: Option<i32>,
+    },
     /// The command could not be started or the session failed; last message.
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }

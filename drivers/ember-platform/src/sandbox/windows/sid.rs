@@ -10,8 +10,8 @@ use std::io;
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
 use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
 use windows_sys::Win32::Security::{
-    CopySid, GetLengthSid, GetTokenInformation, TokenGroups, TokenLinkedToken, TokenUser, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
-    TOKEN_LINKED_TOKEN, TOKEN_USER,
+    CopySid, GetLengthSid, GetTokenInformation, TokenGroups, TokenLinkedToken, TokenUser,
+    TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_LINKED_TOKEN, TOKEN_USER,
 };
 
 use super::wide;
@@ -35,7 +35,10 @@ impl LocalSid {
         let mut psid: *mut c_void = std::ptr::null_mut();
         // SAFETY: a NUL-terminated wide string and an out pointer.
         if unsafe { ConvertStringSidToSidW(wide(sid).as_ptr(), &mut psid) } == 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("invalid SID {sid}: {}", io::Error::last_os_error())));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid SID {sid}: {}", io::Error::last_os_error()),
+            ));
         }
         Ok(LocalSid(psid))
     }
@@ -66,21 +69,34 @@ pub fn random_sid_string() -> String {
         pair[0] = value as u32;
         pair[1] = (value >> 32) as u32;
     }
-    format!("S-1-5-21-{}-{}-{}-{}", words[0], words[1], words[2], words[3])
+    format!(
+        "S-1-5-21-{}-{}-{}-{}",
+        words[0], words[1], words[2], words[3]
+    )
 }
 
 /// A token information class read into an 8-byte aligned buffer.
 ///
 /// # Safety
 /// `token` must be a token handle with `TOKEN_QUERY` access.
-pub unsafe fn token_information(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<u64>> {
+pub unsafe fn token_information(
+    token: HANDLE,
+    class: TOKEN_INFORMATION_CLASS,
+) -> io::Result<Vec<u64>> {
     let mut needed = 0u32;
     GetTokenInformation(token, class, std::ptr::null_mut(), 0, &mut needed);
     if needed == 0 {
         return Err(io::Error::last_os_error());
     }
     let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
-    if GetTokenInformation(token, class, buffer.as_mut_ptr().cast(), needed, &mut needed) == 0 {
+    if GetTokenInformation(
+        token,
+        class,
+        buffer.as_mut_ptr().cast(),
+        needed,
+        &mut needed,
+    ) == 0
+    {
         return Err(io::Error::last_os_error());
     }
     Ok(buffer)
@@ -118,7 +134,9 @@ pub unsafe fn logon_sid(token: HANDLE) -> io::Result<Vec<u8>> {
         let buffer = token_information(token, TokenGroups).ok()?;
         let groups = &*(buffer.as_ptr() as *const TOKEN_GROUPS);
         let list = std::slice::from_raw_parts(groups.Groups.as_ptr(), groups.GroupCount as usize);
-        list.iter().find(|g| g.Attributes & SE_GROUP_LOGON_ID == SE_GROUP_LOGON_ID).and_then(|g| copy_sid(g.Sid).ok())
+        list.iter()
+            .find(|g| g.Attributes & SE_GROUP_LOGON_ID == SE_GROUP_LOGON_ID)
+            .and_then(|g| copy_sid(g.Sid).ok())
     }
     if let Some(sid) = scan(token) {
         return Ok(sid);
@@ -133,5 +151,8 @@ pub unsafe fn logon_sid(token: HANDLE) -> io::Result<Vec<u8>> {
             }
         }
     }
-    Err(io::Error::new(io::ErrorKind::NotFound, "the node's token has no logon SID"))
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "the node's token has no logon SID",
+    ))
 }

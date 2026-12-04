@@ -86,7 +86,13 @@ async fn first_line(program: &Path, args: &[&str]) -> Option<String> {
     // Some tools (java) print their version on stderr.
     [out.stdout, out.stderr]
         .iter()
-        .flat_map(|b| String::from_utf8_lossy(b).lines().map(str::trim).map(String::from).collect::<Vec<_>>())
+        .flat_map(|b| {
+            String::from_utf8_lossy(b)
+                .lines()
+                .map(str::trim)
+                .map(String::from)
+                .collect::<Vec<_>>()
+        })
         .find(|l| !l.is_empty())
 }
 
@@ -145,18 +151,25 @@ pub async fn describe(roots: Vec<PathBuf>) -> EnvInfo {
             (name.to_string(), Toolchain { path, version })
         })
     });
-    let toolchains: BTreeMap<_, _> = futures::future::join_all(probes).await.into_iter().collect();
+    let toolchains: BTreeMap<_, _> = futures::future::join_all(probes)
+        .await
+        .into_iter()
+        .collect();
     EnvInfo {
         os: std::env::consts::OS.into(),
         os_version: os_version().await,
         kernel: kernel_release(),
         arch: std::env::consts::ARCH.into(),
         hostname: hostname(),
-        user: std::env::var("USER").or_else(|_| std::env::var("USERNAME")).ok(),
+        user: std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .ok(),
         home: std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from),
-        shell: std::env::var("SHELL").or_else(|_| std::env::var("COMSPEC")).ok(),
+        shell: std::env::var("SHELL")
+            .or_else(|_| std::env::var("COMSPEC"))
+            .ok(),
         roots,
         toolchains,
     }

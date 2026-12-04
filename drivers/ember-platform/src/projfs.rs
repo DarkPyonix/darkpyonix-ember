@@ -118,18 +118,29 @@ pub fn hresult_of(errno: Errno) -> i32 {
 
 /// Milliseconds since the Unix epoch as a Windows `FILETIME` value (100 ns since 1601).
 pub fn filetime_of_ms(ms: u64) -> i64 {
-    (ms as i64).saturating_mul(10_000).saturating_add(116_444_736_000_000_000)
+    (ms as i64)
+        .saturating_mul(10_000)
+        .saturating_add(116_444_736_000_000_000)
 }
 
 /// Whether Windows can hold `name` as a file name.
 pub fn windows_name_ok(name: &str) -> bool {
-    if name.is_empty() || name == "." || name == ".." || name.ends_with('.') || name.ends_with(' ') {
+    if name.is_empty() || name == "." || name == ".." || name.ends_with('.') || name.ends_with(' ')
+    {
         return false;
     }
-    if name.chars().any(|c| (c as u32) < 0x20 || "\\/:*?\"<>|".contains(c)) {
+    if name
+        .chars()
+        .any(|c| (c as u32) < 0x20 || "\\/:*?\"<>|".contains(c))
+    {
         return false;
     }
-    let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
     let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (stem.len() == 4
             && (stem.starts_with("COM") || stem.starts_with("LPT"))
@@ -146,7 +157,9 @@ pub fn same_name(a: &str, b: &str) -> bool {
 /// The order ProjFS expects entries in: case-insensitive, by UTF-16 code unit (the order of
 /// `PrjFileNameCompare`).
 pub fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
-    a.to_uppercase().encode_utf16().cmp(b.to_uppercase().encode_utf16())
+    a.to_uppercase()
+        .encode_utf16()
+        .cmp(b.to_uppercase().encode_utf16())
 }
 
 /// What separates the names of a relative path (ProjFS gives `\`; `/` is taken too).
@@ -238,15 +251,32 @@ pub enum FillError {
 /// A file system operation ProjFS reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Notice<'a> {
-    Created { rel: &'a str, dir: bool },
-    Overwritten { rel: &'a str },
+    Created {
+        rel: &'a str,
+        dir: bool,
+    },
+    Overwritten {
+        rel: &'a str,
+    },
     /// A handle was closed after the file's contents changed.
-    Modified { rel: &'a str },
-    PreDelete { rel: &'a str },
+    Modified {
+        rel: &'a str,
+    },
+    PreDelete {
+        rel: &'a str,
+    },
     /// `from` is `""` when moved in from outside the root, `to` is `""` when moved out.
-    PreRename { from: &'a str, to: &'a str },
-    Renamed { from: &'a str, to: &'a str },
-    PreHardlink { rel: &'a str },
+    PreRename {
+        from: &'a str,
+        to: &'a str,
+    },
+    Renamed {
+        from: &'a str,
+        to: &'a str,
+    },
+    PreHardlink {
+        rel: &'a str,
+    },
 }
 
 #[derive(Default)]
@@ -317,7 +347,12 @@ impl<F: Filesystem> Provider<F> {
     }
 
     async fn resolve(&self, rel: &str) -> Result<Resolved, Errno> {
-        let mut r = Resolved { path: String::new(), attr: self.fs.getattr(ROOT).await?, parent: ROOT, name: String::new() };
+        let mut r = Resolved {
+            path: String::new(),
+            attr: self.fs.getattr(ROOT).await?,
+            parent: ROOT,
+            name: String::new(),
+        };
         for part in components(rel) {
             if r.attr.kind != Kind::Dir {
                 return Err(libc::ENOTDIR);
@@ -369,7 +404,11 @@ impl<F: Filesystem> Provider<F> {
             Kind::Symlink => Some(link_target_for_windows(&self.fs.readlink(r.attr.id).await?)),
             _ => None,
         };
-        Ok(Placeholder { path: r.path, attr: r.attr, link })
+        Ok(Placeholder {
+            path: r.path,
+            attr: r.attr,
+            link,
+        })
     }
 
     async fn listing(&self, rel: &str) -> Result<Vec<Entry>, Errno> {
@@ -379,7 +418,9 @@ impl<F: Filesystem> Provider<F> {
         }
         let mut entries = Vec::new();
         for (name, attr) in self.fs.readdir(dir.attr.id).await? {
-            let Ok(name) = name.into_string() else { continue };
+            let Ok(name) = name.into_string() else {
+                continue;
+            };
             if !windows_name_ok(&name) {
                 continue;
             }
@@ -400,7 +441,10 @@ impl<F: Filesystem> Provider<F> {
 
     /// StartDirectoryEnumeration.
     pub fn enum_start(&self, id: u128) {
-        self.enums.lock().unwrap().insert(id, Enumeration::default());
+        self.enums
+            .lock()
+            .unwrap()
+            .insert(id, Enumeration::default());
     }
 
     /// EndDirectoryEnumeration.
@@ -410,7 +454,13 @@ impl<F: Filesystem> Provider<F> {
 
     /// The first half of GetDirectoryEnumeration: list `rel` on the first call or a restart,
     /// and keep the search expression given then.
-    pub async fn enum_load(&self, id: u128, rel: &str, restart: bool, search: Option<&str>) -> Result<(), Errno> {
+    pub async fn enum_load(
+        &self,
+        id: u128,
+        rel: &str,
+        restart: bool,
+        search: Option<&str>,
+    ) -> Result<(), Errno> {
         let needed = match self.enums.lock().unwrap().get(&id) {
             None => return Err(libc::EINVAL),
             Some(e) => restart || e.entries.is_none(),
@@ -418,7 +468,11 @@ impl<F: Filesystem> Provider<F> {
         if !needed {
             return Ok(());
         }
-        let entries = if self.is_detached() { Vec::new() } else { self.listing(rel).await? };
+        let entries = if self.is_detached() {
+            Vec::new()
+        } else {
+            self.listing(rel).await?
+        };
         let mut enums = self.enums.lock().unwrap();
         let e = enums.get_mut(&id).ok_or(libc::EINVAL)?;
         e.entries = Some(entries);
@@ -436,7 +490,11 @@ impl<F: Filesystem> Provider<F> {
         fill: &mut dyn FnMut(&Entry) -> Fill,
     ) -> Result<usize, FillError> {
         let mut enums = self.enums.lock().unwrap();
-        let Enumeration { entries, next, search } = enums.get_mut(&id).ok_or(FillError::Unknown)?;
+        let Enumeration {
+            entries,
+            next,
+            search,
+        } = enums.get_mut(&id).ok_or(FillError::Unknown)?;
         let entries = entries.as_ref().ok_or(FillError::Unknown)?;
         let mut added = 0;
         while let Some(entry) = entries.get(*next) {
@@ -478,7 +536,10 @@ impl<F: Filesystem> Provider<F> {
             let want = (end - at).min(CHUNK as u64) as usize;
             let mut buf = Vec::with_capacity(want);
             while buf.len() < want {
-                let got = self.fs.read(r.attr.id, at + buf.len() as u64, (want - buf.len()) as u32).await?;
+                let got = self
+                    .fs
+                    .read(r.attr.id, at + buf.len() as u64, (want - buf.len()) as u32)
+                    .await?;
                 if got.is_empty() {
                     // The file is shorter on the filesystem than its placeholder says.
                     return Err(libc::EIO);
@@ -542,7 +603,10 @@ impl<F: Filesystem> Provider<F> {
         let res = if dir || meta.is_dir() {
             self.fs.mkdir(parent, name, None).await.map(drop)
         } else {
-            self.fs.create(parent, name, SetAttr::default(), false).await.map(drop)
+            self.fs
+                .create(parent, name, SetAttr::default(), false)
+                .await
+                .map(drop)
         };
         match res {
             Err(libc::EEXIST) => Ok(()),
@@ -558,7 +622,10 @@ impl<F: Filesystem> Provider<F> {
             Err(e) => return Err(e),
         }
         let (parent, name) = self.parent_of(rel).await?;
-        self.fs.symlink(parent, OsStr::new(name), &link_target_for_node(&target)).await.map(drop)
+        self.fs
+            .symlink(parent, OsStr::new(name), &link_target_for_node(&target))
+            .await
+            .map(drop)
     }
 
     /// Send the whole local file: truncate to its length, then write it.
@@ -577,11 +644,22 @@ impl<F: Filesystem> Provider<F> {
             Ok(_) => return Err(libc::EISDIR),
             Err(libc::ENOENT) => {
                 let (parent, name) = self.parent_of(rel).await?;
-                self.fs.create(parent, OsStr::new(name), SetAttr::default(), false).await?.id
+                self.fs
+                    .create(parent, OsStr::new(name), SetAttr::default(), false)
+                    .await?
+                    .id
             }
             Err(e) => return Err(e),
         };
-        self.fs.setattr(id, SetAttr { size: Some(data.len() as u64), ..SetAttr::default() }).await?;
+        self.fs
+            .setattr(
+                id,
+                SetAttr {
+                    size: Some(data.len() as u64),
+                    ..SetAttr::default()
+                },
+            )
+            .await?;
         for (i, chunk) in data.chunks(CHUNK).enumerate() {
             self.fs.write(id, (i * CHUNK) as u64, chunk).await?;
         }
@@ -617,7 +695,14 @@ impl<F: Filesystem> Provider<F> {
         match self.resolve(from).await {
             Ok(src) => {
                 let (to_parent, to_name) = self.parent_of(to).await?;
-                self.fs.rename(src.parent, OsStr::new(&src.name), to_parent, OsStr::new(to_name)).await?;
+                self.fs
+                    .rename(
+                        src.parent,
+                        OsStr::new(&src.name),
+                        to_parent,
+                        OsStr::new(to_name),
+                    )
+                    .await?;
             }
             // Made here but not yet on the filesystem: it follows its dirty mark.
             Err(libc::ENOENT) if self.dirty.lock().unwrap().iter().any(|d| is_under(d, from)) => {}
@@ -625,7 +710,11 @@ impl<F: Filesystem> Provider<F> {
         }
         {
             let mut dirty = self.dirty.lock().unwrap();
-            let under: Vec<String> = dirty.iter().filter(|d| is_under(d, from)).cloned().collect();
+            let under: Vec<String> = dirty
+                .iter()
+                .filter(|d| is_under(d, from))
+                .cloned()
+                .collect();
             for d in under {
                 dirty.remove(&d);
                 dirty.insert(moved(&d, from, to));
@@ -636,7 +725,10 @@ impl<F: Filesystem> Provider<F> {
     }
 
     /// Send a local tree that is not on the filesystem yet (moved in, or dirty).
-    fn import<'a>(&'a self, rel: &'a str) -> Pin<Box<dyn Future<Output = Result<(), Errno>> + Send + 'a>> {
+    fn import<'a>(
+        &'a self,
+        rel: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Errno>> + Send + 'a>> {
         Box::pin(async move {
             let local = self.local_path(rel);
             let meta = std::fs::symlink_metadata(&local).map_err(io_errno)?;
@@ -712,18 +804,25 @@ impl Projection {
     /// it on).
     pub fn start<F: Filesystem>(fs: Arc<F>, root: &Path, rt: Handle) -> io::Result<Projection> {
         if !AVAILABLE {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "ProjFS exists only on Windows"));
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "ProjFS exists only on Windows",
+            ));
         }
         if root.exists() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!("{} exists; a projection starts in a new directory", root.display()),
+                format!(
+                    "{} exists; a projection starts in a new directory",
+                    root.display()
+                ),
             ));
         }
         backend::check()?;
         std::fs::create_dir_all(root)?;
-        let started = backend::mark(root)
-            .and_then(|()| backend::start(Arc::new(Provider::new(fs, root.to_path_buf())), root, rt));
+        let started = backend::mark(root).and_then(|()| {
+            backend::start(Arc::new(Provider::new(fs, root.to_path_buf())), root, rt)
+        });
         match started {
             Ok(session) => Ok(Projection { session }),
             Err(e) => {
@@ -750,7 +849,10 @@ pub fn discard(root: &Path, rt: Handle) -> io::Result<()> {
     if !AVAILABLE || backend::check().is_err() {
         return std::fs::remove_dir_all(root);
     }
-    let provider = Arc::new(Provider::new(Arc::new(crate::vfs::Empty), root.to_path_buf()));
+    let provider = Arc::new(Provider::new(
+        Arc::new(crate::vfs::Empty),
+        root.to_path_buf(),
+    ));
     provider.detach();
     match backend::start(provider, root, rt) {
         Ok(session) => session.stop(),
@@ -787,7 +889,11 @@ mod backend {
         Err(unsupported())
     }
 
-    pub fn start<F: Filesystem>(_p: Arc<Provider<F>>, _root: &Path, _rt: Handle) -> io::Result<Session> {
+    pub fn start<F: Filesystem>(
+        _p: Arc<Provider<F>>,
+        _root: &Path,
+        _rt: Handle,
+    ) -> io::Result<Session> {
         Err(unsupported())
     }
 }

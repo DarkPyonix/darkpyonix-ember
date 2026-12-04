@@ -30,7 +30,8 @@ mod windows {
     }
 
     fn scratch() -> Scratch {
-        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/platform-sandbox-windows-run");
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.scratch/platform-sandbox-windows-run");
         std::fs::create_dir_all(&base).unwrap();
         let dir = tempfile::tempdir_in(&base).unwrap();
         let real = simplify(&std::fs::canonicalize(dir.path()).unwrap());
@@ -38,46 +39,97 @@ mod windows {
         std::fs::create_dir_all(root.join("proj")).unwrap();
         std::fs::create_dir_all(root.join("outside")).unwrap();
         std::fs::create_dir_all(&state).unwrap();
-        Scratch { _dir: dir, root, state }
+        Scratch {
+            _dir: dir,
+            root,
+            state,
+        }
     }
 
     fn entry(path: &Path, access: Access) -> SandboxPath {
-        SandboxPath { target: Target::Path(path.to_path_buf()), access }
+        SandboxPath {
+            target: Target::Path(path.to_path_buf()),
+            access,
+        }
     }
 
     fn sandbox(paths: Vec<SandboxPath>) -> Sandbox {
-        Sandbox { read_all: true, paths, network: true, deny_read_globs: vec![] }
+        Sandbox {
+            read_all: true,
+            paths,
+            network: true,
+            deny_read_globs: vec![],
+        }
     }
 
     fn command(argv: Vec<String>, cwd: &Path) -> CommandSpec {
-        CommandSpec { program: Program::Argv(argv), cwd: cwd.to_path_buf(), env: Default::default(), env_clear: false }
+        CommandSpec {
+            program: Program::Argv(argv),
+            cwd: cwd.to_path_buf(),
+            env: Default::default(),
+            env_clear: false,
+        }
     }
 
     /// Runs `cmd.exe /C <line>` under `sandbox` and answers whether it exited with 0.
     fn run(s: &Scratch, sandbox: &Sandbox, line: &str) -> bool {
-        run_argv(s, sandbox, vec!["cmd.exe".into(), "/C".into(), line.into()], &s.root) == Some(0)
+        run_argv(
+            s,
+            sandbox,
+            vec!["cmd.exe".into(), "/C".into(), line.into()],
+            &s.root,
+        ) == Some(0)
     }
 
     /// Runs `argv` in `cwd` under `sandbox` and answers its exit code.
     fn run_argv(s: &Scratch, sandbox: &Sandbox, argv: Vec<String>, cwd: &Path) -> Option<i32> {
         let mut command = command(argv, cwd);
-        let run = RunContext { terminal: false, state_dir: Some(&s.state) };
-        ember_platform::sandbox::enforcer().wrap_run(sandbox, &mut command, &run).expect("the sandbox is enforced");
-        let Program::Argv(argv) = &command.program else { panic!("the enforcer answers an argv") };
-        assert_eq!(argv[1], ember_platform::sandbox::SUPERVISOR_SUBCOMMAND, "{argv:?}");
-        let out = Command::new(&argv[0]).args(&argv[1..]).current_dir(cwd).output().unwrap();
-        eprintln!("{argv:?}: {:?} {} {}", out.status, String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let run = RunContext {
+            terminal: false,
+            state_dir: Some(&s.state),
+        };
+        ember_platform::sandbox::enforcer()
+            .wrap_run(sandbox, &mut command, &run)
+            .expect("the sandbox is enforced");
+        let Program::Argv(argv) = &command.program else {
+            panic!("the enforcer answers an argv")
+        };
+        assert_eq!(
+            argv[1],
+            ember_platform::sandbox::SUPERVISOR_SUBCOMMAND,
+            "{argv:?}"
+        );
+        let out = Command::new(&argv[0])
+            .args(&argv[1..])
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        eprintln!(
+            "{argv:?}: {:?} {} {}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
         out.status.code()
     }
 
     /// This test binary run as a probe: `__probe-connect <port>` or `__probe-read <path>`.
     fn probe(args: &[&str]) -> Vec<String> {
-        let me = std::env::current_exe().unwrap().to_string_lossy().into_owned();
-        std::iter::once(me).chain(args.iter().map(|a| a.to_string())).collect()
+        let me = std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        std::iter::once(me)
+            .chain(args.iter().map(|a| a.to_string()))
+            .collect()
     }
 
     fn icacls_grant(path: &Path, sid: &str) {
-        let status = Command::new("icacls").arg(path).args(["/grant", &format!("*{sid}:(OI)(CI)F")]).status().unwrap();
+        let status = Command::new("icacls")
+            .arg(path)
+            .args(["/grant", &format!("*{sid}:(OI)(CI)F")])
+            .status()
+            .unwrap();
         assert!(status.success(), "icacls {} {sid}", path.display());
     }
 
@@ -104,7 +156,10 @@ mod windows {
         let sb = sandbox(vec![entry(&s.root.join("proj"), Access::Write)]);
         let target = open.join("everyone.txt");
         assert!(!run(&s, &sb, &format!("echo x> {}", target.display())));
-        assert!(!target.exists(), "a broad write grant does not reach the sandbox");
+        assert!(
+            !target.exists(),
+            "a broad write grant does not reach the sandbox"
+        );
     }
 
     pub fn fr_x9l_windows_read_only_entries_inside_a_writable_root() {
@@ -117,30 +172,76 @@ mod windows {
             entry(&proj.join(".codex"), Access::Read),
             entry(&proj.join("notes.txt"), Access::Read),
         ]);
-        assert!(!run(&s, &sb, &format!("echo x> {}", proj.join(".git").join("config").display())));
+        assert!(!run(
+            &s,
+            &sb,
+            &format!("echo x> {}", proj.join(".git").join("config").display())
+        ));
         assert!(!proj.join(".git").join("config").exists());
         // Missing read-only paths get placeholders: they cannot be created or removed, and they
         // are gone after the run.
-        assert!(!run(&s, &sb, &format!("echo x> {}", proj.join(".codex").join("f").display())));
-        assert!(!run(&s, &sb, &format!("echo x> {}", proj.join("notes.txt").display())));
-        assert!(!run(&s, &sb, &format!("rmdir {}", proj.join(".codex").display())));
-        assert!(!proj.join(".codex").exists(), "the placeholder folder was removed after the run");
-        assert!(!proj.join("notes.txt").exists(), "the placeholder file was removed after the run");
-        assert!(run(&s, &sb, &format!("echo x> {}", proj.join("free.txt").display())));
+        assert!(!run(
+            &s,
+            &sb,
+            &format!("echo x> {}", proj.join(".codex").join("f").display())
+        ));
+        assert!(!run(
+            &s,
+            &sb,
+            &format!("echo x> {}", proj.join("notes.txt").display())
+        ));
+        assert!(!run(
+            &s,
+            &sb,
+            &format!("rmdir {}", proj.join(".codex").display())
+        ));
+        assert!(
+            !proj.join(".codex").exists(),
+            "the placeholder folder was removed after the run"
+        );
+        assert!(
+            !proj.join("notes.txt").exists(),
+            "the placeholder file was removed after the run"
+        );
+        assert!(run(
+            &s,
+            &sb,
+            &format!("echo x> {}", proj.join("free.txt").display())
+        ));
     }
 
     pub fn fr_x9l_windows_network_off_or_deny_read_before_setup_is_refused_with_the_reason() {
         let s = scratch();
-        let run = RunContext { terminal: false, state_dir: Some(&s.state) };
+        let run = RunContext {
+            terminal: false,
+            state_dir: Some(&s.state),
+        };
         let mut cmd = command(vec!["cmd.exe".into()], &s.root);
         let mut off = sandbox(vec![entry(&s.root.join("proj"), Access::Write)]);
         off.network = false;
-        let err = ember_platform::sandbox::enforcer().wrap_run(&off, &mut cmd, &run).unwrap_err();
-        assert!(err.reason.contains("network off") && err.reason.contains("ember-node sandbox setup"), "{err}");
-        let deny = sandbox(vec![entry(&s.root.join("proj"), Access::Write), entry(&s.root.join("proj").join("secret"), Access::Deny)]);
-        let err = ember_platform::sandbox::enforcer().wrap_run(&deny, &mut cmd, &run).unwrap_err();
-        assert!(err.reason.contains("denies reads") && err.reason.contains("ember-node sandbox setup"), "{err}");
-        assert_eq!(cmd.program, Program::Argv(vec!["cmd.exe".into()]), "a refused command is left as it was");
+        let err = ember_platform::sandbox::enforcer()
+            .wrap_run(&off, &mut cmd, &run)
+            .unwrap_err();
+        assert!(
+            err.reason.contains("network off") && err.reason.contains("ember-node sandbox setup"),
+            "{err}"
+        );
+        let deny = sandbox(vec![
+            entry(&s.root.join("proj"), Access::Write),
+            entry(&s.root.join("proj").join("secret"), Access::Deny),
+        ]);
+        let err = ember_platform::sandbox::enforcer()
+            .wrap_run(&deny, &mut cmd, &run)
+            .unwrap_err();
+        assert!(
+            err.reason.contains("denies reads") && err.reason.contains("ember-node sandbox setup"),
+            "{err}"
+        );
+        assert_eq!(
+            cmd.program,
+            Program::Argv(vec!["cmd.exe".into()]),
+            "a refused command is left as it was"
+        );
     }
 
     /// A listener on 127.0.0.1 counting the connections it accepts.
@@ -167,40 +268,79 @@ mod windows {
         // The accounts are hidden from the sign-in screen.
         let key = format!(r"HKLM\{}", setup::HIDDEN_USERS_KEY);
         for account in setup::Account::ALL {
-            let out = Command::new("reg").args(["query", &key, "/v", account.username()]).output().unwrap();
+            let out = Command::new("reg")
+                .args(["query", &key, "/v", account.username()])
+                .output()
+                .unwrap();
             let text = String::from_utf8_lossy(&out.stdout);
-            assert!(out.status.success() && text.contains("REG_DWORD") && text.contains("0x0"), "{} is hidden: {text}", account.username());
+            assert!(
+                out.status.success() && text.contains("REG_DWORD") && text.contains("0x0"),
+                "{} is hidden: {text}",
+                account.username()
+            );
         }
         // Only the accounts that read everything are in Users (S-1-5-32-545).
         let out = Command::new("powershell")
-            .args(["-NoProfile", "-Command", "Get-LocalGroupMember -SID S-1-5-32-545 | ForEach-Object { $_.Name }"])
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Get-LocalGroupMember -SID S-1-5-32-545 | ForEach-Object { $_.Name }",
+            ])
             .output()
             .unwrap();
         let members = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success(), "Users members: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "Users members: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         for account in setup::Account::ALL {
-            let listed = members.lines().any(|line| line.trim().rsplit('\\').next() == Some(account.username()));
-            assert_eq!(listed, account.reads_all(), "{} in Users: {members}", account.username());
+            let listed = members
+                .lines()
+                .any(|line| line.trim().rsplit('\\').next() == Some(account.username()));
+            assert_eq!(
+                listed,
+                account.reads_all(),
+                "{} in Users: {members}",
+                account.username()
+            );
         }
         let (port, accepted) = listener();
         let port = port.to_string();
         let proj = s.root.join("proj");
         let mut sb = sandbox(vec![entry(&proj, Access::Write)]);
         // With the network on the probe connects.
-        assert_eq!(run_argv(&s, &sb, probe(&["__probe-connect", &port]), &proj), Some(0));
+        assert_eq!(
+            run_argv(&s, &sb, probe(&["__probe-connect", &port]), &proj),
+            Some(0)
+        );
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert_eq!(accepted.load(Ordering::SeqCst), 1);
         // With it off the probe runs as the offline account and cannot open the connection.
         sb.network = false;
-        assert_eq!(run_argv(&s, &sb, probe(&["__probe-connect", &port]), &proj), Some(PROBE_REFUSED));
+        assert_eq!(
+            run_argv(&s, &sb, probe(&["__probe-connect", &port]), &proj),
+            Some(PROBE_REFUSED)
+        );
         // And without full reads (the limited offline account) neither.
         sb.read_all = false;
-        assert_eq!(run_argv(&s, &sb, probe(&["__probe-connect", &port]), &proj), Some(PROBE_REFUSED));
+        assert_eq!(
+            run_argv(&s, &sb, probe(&["__probe-connect", &port]), &proj),
+            Some(PROBE_REFUSED)
+        );
         std::thread::sleep(std::time::Duration::from_millis(200));
-        assert_eq!(accepted.load(Ordering::SeqCst), 1, "no sandboxed connection reached the listener");
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            1,
+            "no sandboxed connection reached the listener"
+        );
         // The command still writes its writable root.
         sb.read_all = true;
-        assert!(run(&s, &sb, &format!("echo x> {}", proj.join("offline.txt").display())));
+        assert!(run(
+            &s,
+            &sb,
+            &format!("echo x> {}", proj.join("offline.txt").display())
+        ));
         assert!(proj.join("offline.txt").is_file());
     }
 
@@ -212,17 +352,46 @@ mod windows {
         std::fs::write(&secret, "secret").unwrap();
         std::fs::write(&free, "free").unwrap();
         std::fs::write(proj.join("key.pem"), "key").unwrap();
-        let mut sb = sandbox(vec![entry(&proj, Access::Write), entry(&secret, Access::Deny)]);
+        let mut sb = sandbox(vec![
+            entry(&proj, Access::Write),
+            entry(&secret, Access::Deny),
+        ]);
         sb.deny_read_globs = vec!["*.pem".into()];
-        let read = |sb: &Sandbox, path: &Path| run_argv(&s, sb, probe(&["__probe-read", &path.to_string_lossy()]), &proj);
-        assert_eq!(read(&sb, &secret), Some(ERROR_ACCESS_DENIED), "the denied file is not readable");
-        assert_eq!(read(&sb, &proj.join("key.pem")), Some(ERROR_ACCESS_DENIED), "the glob match is not readable");
-        assert_eq!(read(&sb, &free), Some(0), "the rest of the writable root is readable");
+        let read = |sb: &Sandbox, path: &Path| {
+            run_argv(
+                &s,
+                sb,
+                probe(&["__probe-read", &path.to_string_lossy()]),
+                &proj,
+            )
+        };
+        assert_eq!(
+            read(&sb, &secret),
+            Some(ERROR_ACCESS_DENIED),
+            "the denied file is not readable"
+        );
+        assert_eq!(
+            read(&sb, &proj.join("key.pem")),
+            Some(ERROR_ACCESS_DENIED),
+            "the glob match is not readable"
+        );
+        assert_eq!(
+            read(&sb, &free),
+            Some(0),
+            "the rest of the writable root is readable"
+        );
         // A missing denied path cannot be created and read back.
         let later = proj.join("later.env");
         sb.paths.push(entry(&later, Access::Deny));
-        assert!(!run(&s, &sb, &format!("echo x> {}", later.join("f").display())));
-        assert!(!later.exists(), "the placeholder of the missing denied path was removed after the run");
+        assert!(!run(
+            &s,
+            &sb,
+            &format!("echo x> {}", later.join("f").display())
+        ));
+        assert!(
+            !later.exists(),
+            "the placeholder of the missing denied path was removed after the run"
+        );
         // The deny ends with the run: a sandbox without it reads the file.
         sb.paths.truncate(1);
         sb.deny_read_globs.clear();
@@ -239,11 +408,23 @@ mod windows {
 
     /// Wraps `argv` for `sandbox` and starts the supervisor with piped standard handles, as the
     /// node starts it.
-    fn spawn_piped(s: &Scratch, sandbox: &Sandbox, argv: Vec<String>, cwd: &Path) -> std::process::Child {
+    fn spawn_piped(
+        s: &Scratch,
+        sandbox: &Sandbox,
+        argv: Vec<String>,
+        cwd: &Path,
+    ) -> std::process::Child {
         let mut command = command(argv, cwd);
-        let run = RunContext { terminal: false, state_dir: Some(&s.state) };
-        ember_platform::sandbox::enforcer().wrap_run(sandbox, &mut command, &run).expect("the sandbox is enforced");
-        let Program::Argv(argv) = &command.program else { panic!("the enforcer answers an argv") };
+        let run = RunContext {
+            terminal: false,
+            state_dir: Some(&s.state),
+        };
+        ember_platform::sandbox::enforcer()
+            .wrap_run(sandbox, &mut command, &run)
+            .expect("the sandbox is enforced");
+        let Program::Argv(argv) = &command.program else {
+            panic!("the enforcer answers an argv")
+        };
         Command::new(&argv[0])
             .args(&argv[1..])
             .current_dir(cwd)
@@ -259,7 +440,11 @@ mod windows {
         let s = scratch();
         setup::run(&s.state).expect("the setup runs on an administrator runner");
         let proj = s.root.join("proj");
-        let input: Vec<u8> = b"line one\r\nbinary \x00\xff\xfe\x80 end\n".iter().copied().chain((0..=255u8).cycle().take(200_000)).collect();
+        let input: Vec<u8> = b"line one\r\nbinary \x00\xff\xfe\x80 end\n"
+            .iter()
+            .copied()
+            .chain((0..=255u8).cycle().take(200_000))
+            .collect();
         for read_all in [true, false] {
             let mut sb = sandbox(vec![entry(&proj, Access::Write)]);
             sb.network = false;
@@ -273,9 +458,22 @@ mod windows {
             });
             let out = child.wait_with_output().unwrap();
             writer.join().unwrap();
-            assert_eq!(out.status.code(), Some(PROBE_ECHOED), "read_all {read_all}: {}", String::from_utf8_lossy(&out.stderr));
-            assert!(out.stdout == input, "read_all {read_all}: stdout is the input byte for byte ({} of {} bytes)", out.stdout.len(), input.len());
-            assert_eq!(out.stderr, PROBE_STDERR, "read_all {read_all}: stderr byte for byte");
+            assert_eq!(
+                out.status.code(),
+                Some(PROBE_ECHOED),
+                "read_all {read_all}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                out.stdout == input,
+                "read_all {read_all}: stdout is the input byte for byte ({} of {} bytes)",
+                out.stdout.len(),
+                input.len()
+            );
+            assert_eq!(
+                out.stderr, PROBE_STDERR,
+                "read_all {read_all}: stderr byte for byte"
+            );
         }
     }
 
@@ -283,19 +481,47 @@ mod windows {
         let s = scratch();
         setup::run(&s.state).expect("the setup runs on an administrator runner");
         let proj = s.root.join("proj");
-        for (read_all, account) in [(true, setup::Account::Offline), (false, setup::Account::LimitedOffline)] {
+        for (read_all, account) in [
+            (true, setup::Account::Offline),
+            (false, setup::Account::LimitedOffline),
+        ] {
             let mut sb = sandbox(vec![entry(&proj, Access::Write)]);
             sb.network = false;
             sb.read_all = read_all;
             let mut command = command(probe(&["__probe-temp"]), &proj);
-            let run = RunContext { terminal: false, state_dir: Some(&s.state) };
-            ember_platform::sandbox::enforcer().wrap_run(&sb, &mut command, &run).unwrap();
-            let Program::Argv(argv) = &command.program else { panic!() };
-            let out = Command::new(&argv[0]).args(&argv[1..]).current_dir(&proj).output().unwrap();
+            let run = RunContext {
+                terminal: false,
+                state_dir: Some(&s.state),
+            };
+            ember_platform::sandbox::enforcer()
+                .wrap_run(&sb, &mut command, &run)
+                .unwrap();
+            let Program::Argv(argv) = &command.program else {
+                panic!()
+            };
+            let out = Command::new(&argv[0])
+                .args(&argv[1..])
+                .current_dir(&proj)
+                .output()
+                .unwrap();
             let temp = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-            assert_eq!(out.status.code(), Some(0), "{account:?} writes its TEMP {}: {}", temp.display(), String::from_utf8_lossy(&out.stderr));
-            assert!(temp.starts_with(setup::temp_dir(&s.state, account)), "{account:?}: TEMP {} is in the account's folder", temp.display());
-            assert!(!temp.exists(), "the run's TEMP {} is removed after the run", temp.display());
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{account:?} writes its TEMP {}: {}",
+                temp.display(),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                temp.starts_with(setup::temp_dir(&s.state, account)),
+                "{account:?}: TEMP {} is in the account's folder",
+                temp.display()
+            );
+            assert!(
+                !temp.exists(),
+                "the run's TEMP {} is removed after the run",
+                temp.display()
+            );
         }
     }
 
@@ -308,14 +534,28 @@ mod windows {
             first.network = false;
             first.read_all = read_all;
             let earlier = x.join(format!("first-{read_all}.txt"));
-            let line = |path: &Path| vec!["cmd.exe".to_string(), "/C".into(), format!("echo x> {}", path.display())];
-            assert_eq!(run_argv(&s, &first, line(&earlier), &x), Some(0), "read_all {read_all}: the first run writes its root");
+            let line = |path: &Path| {
+                vec![
+                    "cmd.exe".to_string(),
+                    "/C".into(),
+                    format!("echo x> {}", path.display()),
+                ]
+            };
+            assert_eq!(
+                run_argv(&s, &first, line(&earlier), &x),
+                Some(0),
+                "read_all {read_all}: the first run writes its root"
+            );
             assert!(earlier.is_file());
             let mut second = sandbox(vec![entry(&y, Access::Write)]);
             second.network = false;
             second.read_all = read_all;
             let later = x.join(format!("second-{read_all}.txt"));
-            assert_ne!(run_argv(&s, &second, line(&later), &y), Some(0), "read_all {read_all}: the second run cannot write the first run's root");
+            assert_ne!(
+                run_argv(&s, &second, line(&later), &y),
+                Some(0),
+                "read_all {read_all}: the second run cannot write the first run's root"
+            );
             assert!(!later.exists());
         }
     }
@@ -351,30 +591,39 @@ fn probe_main(args: &[String]) -> Option<i32> {
             }
             let mut out = std::io::stdout().lock();
             let mut err = std::io::stderr().lock();
-            let written = out.write_all(&input).and_then(|()| out.flush()).and_then(|()| err.write_all(PROBE_STDERR)).and_then(|()| err.flush());
+            let written = out
+                .write_all(&input)
+                .and_then(|()| out.flush())
+                .and_then(|()| err.write_all(PROBE_STDERR))
+                .and_then(|()| err.flush());
             Some(if written.is_ok() { PROBE_ECHOED } else { 1 })
         }
         Some("__probe-temp") => {
             let temp = std::env::var_os("TEMP")?;
             println!("{}", std::path::Path::new(&temp).display());
-            Some(match std::fs::write(std::path::Path::new(&temp).join("probe.txt"), "x") {
-                Ok(()) => 0,
-                Err(e) => {
-                    eprintln!("write in {}: {e}", std::path::Path::new(&temp).display());
-                    e.raw_os_error().unwrap_or(1)
-                }
-            })
+            Some(
+                match std::fs::write(std::path::Path::new(&temp).join("probe.txt"), "x") {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        eprintln!("write in {}: {e}", std::path::Path::new(&temp).display());
+                        e.raw_os_error().unwrap_or(1)
+                    }
+                },
+            )
         }
         Some("__probe-connect") => {
             let port: u16 = args.get(2)?.parse().ok()?;
             let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-            Some(match std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(5)) {
-                Ok(_) => 0,
-                Err(e) => {
-                    eprintln!("connect 127.0.0.1:{port}: {e}");
-                    PROBE_REFUSED
-                }
-            })
+            Some(
+                match std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(5))
+                {
+                    Ok(_) => 0,
+                    Err(e) => {
+                        eprintln!("connect 127.0.0.1:{port}: {e}");
+                        PROBE_REFUSED
+                    }
+                },
+            )
         }
         Some("__probe-read") => Some(match std::fs::read(args.get(2)?) {
             Ok(_) => 0,

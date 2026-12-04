@@ -33,23 +33,31 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, STILL_ACTIVE};
+use windows_sys::Win32::Foundation::{
+    SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, STILL_ACTIVE,
+};
 use windows_sys::Win32::Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK};
-use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
-use windows_sys::Win32::System::IO::OVERLAPPED;
+use windows_sys::Win32::System::Console::{
+    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessAsUserW, GetExitCodeProcess, OpenProcess, ResumeThread, TerminateProcess, WaitForSingleObject, CREATE_SUSPENDED,
-    INFINITE, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
+    CreateProcessAsUserW, GetExitCodeProcess, OpenProcess, ResumeThread, TerminateProcess,
+    WaitForSingleObject, CREATE_SUSPENDED, INFINITE, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
 };
+use windows_sys::Win32::System::IO::OVERLAPPED;
 
 use self::plan::{Placeholder, PlaceholderKind, Plan};
 use self::setup::Account;
 use self::sid::LocalSid;
-use crate::sandbox::{Mechanism, RunContext, Sandbox, SandboxEnforcer, Unavailable, SUPERVISOR_SUBCOMMAND};
+use crate::sandbox::{
+    Mechanism, RunContext, Sandbox, SandboxEnforcer, Unavailable, SUPERVISOR_SUBCOMMAND,
+};
 use crate::types::{CommandSpec, Program};
 
 /// The Windows enforcer [`crate::sandbox::enforcer`] returns.
@@ -65,7 +73,9 @@ pub fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
 }
 
 fn refuse(reason: impl Into<String>) -> Unavailable {
-    Unavailable { reason: reason.into() }
+    Unavailable {
+        reason: reason.into(),
+    }
 }
 
 /// The node's capability SIDs: `<state dir>/sandbox-capabilities`.
@@ -83,15 +93,35 @@ impl SandboxEnforcer for RestrictedToken {
         self.wrap_run(sandbox, command, &RunContext::default())
     }
 
-    fn wrap_run(&self, sandbox: &Sandbox, command: &mut CommandSpec, run: &RunContext<'_>) -> Result<Mechanism, Unavailable> {
+    fn wrap_run(
+        &self,
+        sandbox: &Sandbox,
+        command: &mut CommandSpec,
+        run: &RunContext<'_>,
+    ) -> Result<Mechanism, Unavailable> {
         let argv = match &command.program {
-            Program::Argv(v) if v.is_empty() => return Err(refuse("the sandboxed command is empty")),
+            Program::Argv(v) if v.is_empty() => {
+                return Err(refuse("the sandboxed command is empty"))
+            }
             Program::Argv(v) => v.clone(),
             Program::Shell(s) => vec!["cmd.exe".into(), "/C".into(), s.clone()],
         };
-        let me = std::env::current_exe().map_err(|e| refuse(format!("cannot find this program to supervise the sandbox: {e}")))?;
-        let program = me.to_str().ok_or_else(|| refuse(format!("{} is not valid Unicode", me.display())))?.to_string();
-        let target = Launch { state_dir: run.state_dir, tmpdir: &crate::sandbox::temp_dir(), cwd: &command.cwd, program: &program, terminal: run.terminal };
+        let me = std::env::current_exe().map_err(|e| {
+            refuse(format!(
+                "cannot find this program to supervise the sandbox: {e}"
+            ))
+        })?;
+        let program = me
+            .to_str()
+            .ok_or_else(|| refuse(format!("{} is not valid Unicode", me.display())))?
+            .to_string();
+        let target = Launch {
+            state_dir: run.state_dir,
+            tmpdir: &crate::sandbox::temp_dir(),
+            cwd: &command.cwd,
+            program: &program,
+            terminal: run.terminal,
+        };
         if let Some(argv) = prepare(sandbox, argv, &target)? {
             command.program = Program::Argv(argv);
         }
@@ -115,10 +145,18 @@ pub struct Launch<'a> {
 
 /// Plans `sandbox`, applies its ACEs and answers the supervisor's argv, or `None` when the
 /// command runs unconfined.
-pub fn prepare(sandbox: &Sandbox, argv: Vec<String>, target: &Launch<'_>) -> Result<Option<Vec<String>>, Unavailable> {
+pub fn prepare(
+    sandbox: &Sandbox,
+    argv: Vec<String>,
+    target: &Launch<'_>,
+) -> Result<Option<Vec<String>>, Unavailable> {
     let state_dir = target.state_dir;
     let registry_for_check = state_dir.map(registry_in);
-    let recorded = |p: &Path| registry_for_check.as_deref().is_some_and(|r| marker_dir(r, p).is_dir());
+    let recorded = |p: &Path| {
+        registry_for_check
+            .as_deref()
+            .is_some_and(|r| marker_dir(r, p).is_dir())
+    };
     let setup_done = || match state_dir {
         Some(dir) => setup::status(dir).map_err(|missing| setup::not_set_up(Some(dir), &missing)),
         None => Err(setup::not_set_up(None, "this node has no state directory")),
@@ -134,14 +172,25 @@ pub fn prepare(sandbox: &Sandbox, argv: Vec<String>, target: &Launch<'_>) -> Res
         ));
     }
     let registry = registry_in(state_dir);
-    std::fs::create_dir_all(&registry).map_err(|e| refuse(format!("cannot make the sandbox registry {}: {e}", registry.display())))?;
+    std::fs::create_dir_all(&registry).map_err(|e| {
+        refuse(format!(
+            "cannot make the sandbox registry {}: {e}",
+            registry.display()
+        ))
+    })?;
     let capabilities = capabilities_in(state_dir);
 
     let mut caps: Vec<(PathBuf, String, LocalSid)> = Vec::new();
     for root in &confined.write_roots {
-        let sid = root_sid(&capabilities, root).map_err(|e| refuse(format!("cannot keep the sandbox capability SIDs in {}: {e}", capabilities.display())))?;
+        let sid = root_sid(&capabilities, root).map_err(|e| {
+            refuse(format!(
+                "cannot keep the sandbox capability SIDs in {}: {e}",
+                capabilities.display()
+            ))
+        })?;
         let psid = LocalSid::from_string(&sid).map_err(|e| refuse(e.to_string()))?;
-        acl::allow_write(root, psid.as_ptr()).map_err(|e| refuse(format!("cannot grant writes on {}: {e}", root.display())))?;
+        acl::allow_write(root, psid.as_ptr())
+            .map_err(|e| refuse(format!("cannot grant writes on {}: {e}", root.display())))?;
         // Commands write to NUL; a node that may not change the device's DACL (not an
         // administrator, and no earlier run granted it) runs them anyway, and their NUL writes fail.
         let _ = acl::allow_null_device(psid.as_ptr());
@@ -150,31 +199,58 @@ pub fn prepare(sandbox: &Sandbox, argv: Vec<String>, target: &Launch<'_>) -> Res
     // A read-only path, and the node's own sandbox files, stay unwritable for every capability
     // of this run (codex-rs `deny_root_capabilities_for_path` takes the overlapping roots; every
     // root is at least as strict).
-    let protected = confined.read_only.iter().cloned().chain([registry.clone(), capabilities.clone(), setup::sandbox_dir(state_dir)]);
+    let protected = confined.read_only.iter().cloned().chain([
+        registry.clone(),
+        capabilities.clone(),
+        setup::sandbox_dir(state_dir),
+    ]);
     for path in protected {
         if !path.exists() {
             continue;
         }
         for (_, _, psid) in &caps {
-            acl::deny_write(&path, psid.as_ptr()).map_err(|e| refuse(format!("cannot keep {} read-only: {e}", path.display())))?;
+            acl::deny_write(&path, psid.as_ptr())
+                .map_err(|e| refuse(format!("cannot keep {} read-only: {e}", path.display())))?;
         }
     }
     let program = target.program;
-    let mut out = supervisor_argv(program, &registry, caps.iter().map(|(_, sid, _)| sid.as_str()), &confined.placeholders, argv);
+    let mut out = supervisor_argv(
+        program,
+        &registry,
+        caps.iter().map(|(_, sid, _)| sid.as_str()),
+        &confined.placeholders,
+        argv,
+    );
     if let Some(run) = &confined.elevated {
         // Validated here so a glob that cannot be expanded refuses the request; the supervisor
         // expands it again when the command starts.
         elevated::expand_deny_globs(&run.deny_globs, target.cwd)?;
-        let mut args = vec!["--account".to_string(), run.account.arg().to_string(), "--state".into(), state_dir.to_string_lossy().into_owned()];
+        let mut args = vec![
+            "--account".to_string(),
+            run.account.arg().to_string(),
+            "--state".into(),
+            state_dir.to_string_lossy().into_owned(),
+        ];
         if run.account.reads_all() {
             // The profile entries are the same for every run, so the readers group keeps them
             // (codex-rs `profile_read_roots`). A profile entry the node cannot change (a hive in
             // use) stays unreadable to the command, which is stricter than asked.
-            let readers = setup::account_sid(setup::READERS_GROUP).map_err(|e| refuse(format!("cannot find the group {}: {e}", setup::READERS_GROUP)))?;
+            let readers = setup::account_sid(setup::READERS_GROUP).map_err(|e| {
+                refuse(format!(
+                    "cannot find the group {}: {e}",
+                    setup::READERS_GROUP
+                ))
+            })?;
             let readers = LocalSid::from_string(&readers).map_err(|e| refuse(e.to_string()))?;
             let profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
             let deny = elevated::with_real_paths(&run.deny);
-            for path in elevated::without_denied(profile.as_deref().map(elevated::profile_read_roots).unwrap_or_default(), &deny) {
+            for path in elevated::without_denied(
+                profile
+                    .as_deref()
+                    .map(elevated::profile_read_roots)
+                    .unwrap_or_default(),
+                &deny,
+            ) {
                 let _ = acl::allow_read(&path, readers.as_ptr());
             }
         }
@@ -204,8 +280,19 @@ pub fn prepare(sandbox: &Sandbox, argv: Vec<String>, target: &Launch<'_>) -> Res
 
 /// `<program> __sandbox-run --registry <dir> (--cap <sid>)... (--file|--dir|--deny-dir <path>)...
 /// -- <argv>`; an elevated run adds its account and reads after `__sandbox-run`.
-pub fn supervisor_argv<'a>(program: &str, registry: &Path, caps: impl Iterator<Item = &'a str>, placeholders: &[Placeholder], argv: Vec<String>) -> Vec<String> {
-    let mut out = vec![program.to_string(), SUPERVISOR_SUBCOMMAND.to_string(), "--registry".into(), registry.to_string_lossy().into_owned()];
+pub fn supervisor_argv<'a>(
+    program: &str,
+    registry: &Path,
+    caps: impl Iterator<Item = &'a str>,
+    placeholders: &[Placeholder],
+    argv: Vec<String>,
+) -> Vec<String> {
+    let mut out = vec![
+        program.to_string(),
+        SUPERVISOR_SUBCOMMAND.to_string(),
+        "--registry".into(),
+        registry.to_string_lossy().into_owned(),
+    ];
     for sid in caps {
         out.push("--cap".into());
         out.push(sid.to_string());
@@ -302,7 +389,10 @@ fn start(caps: &[String], argv: &[String], desktop: Option<&str>) -> i32 {
     match run(caps, argv, desktop) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot start {} in the sandbox: {e}", argv[0]);
+            eprintln!(
+                "{SUPERVISOR_SUBCOMMAND}: cannot start {} in the sandbox: {e}",
+                argv[0]
+            );
             127
         }
     }
@@ -316,7 +406,10 @@ fn supervise(registry: &Path, parsed: &SupervisorArgs) -> i32 {
         Some(run) => match Holds::take(registry, run) {
             Ok(holds) => Some(holds),
             Err(e) => {
-                eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot set up the elevated sandbox for {}: {e}", run.account.username());
+                eprintln!(
+                    "{SUPERVISOR_SUBCOMMAND}: cannot set up the elevated sandbox for {}: {e}",
+                    run.account.username()
+                );
                 return 125;
             }
         },
@@ -325,7 +418,10 @@ fn supervise(registry: &Path, parsed: &SupervisorArgs) -> i32 {
     let marks = match register(registry, &parsed.placeholders, &parsed.caps, group) {
         Ok(marks) => marks,
         Err(e) => {
-            eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot set up the sandbox placeholders in {}: {e}", registry.display());
+            eprintln!(
+                "{SUPERVISOR_SUBCOMMAND}: cannot set up the sandbox placeholders in {}: {e}",
+                registry.display()
+            );
             if let Some(holds) = holds {
                 holds.release(registry);
             }
@@ -373,7 +469,9 @@ fn run_elevated(run: &ElevatedArgs, parsed: &SupervisorArgs) -> i32 {
     let desktop = match node_desktop(&account_sid) {
         Ok(desktop) => desktop,
         Err(e) => {
-            eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot make the sandbox desktop for {username}: {e}");
+            eprintln!(
+                "{SUPERVISOR_SUBCOMMAND}: cannot make the sandbox desktop for {username}: {e}"
+            );
             return 125;
         }
     };
@@ -388,7 +486,10 @@ fn run_elevated(run: &ElevatedArgs, parsed: &SupervisorArgs) -> i32 {
     // the account; the node's own TEMP is in its profile, which the account cannot write.
     let temp = setup::temp_dir(&run.state, run.account).join(std::process::id().to_string());
     if let Err(e) = std::fs::create_dir_all(&temp) {
-        eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot make the sandbox's temporary folder {}: {e}", temp.display());
+        eprintln!(
+            "{SUPERVISOR_SUBCOMMAND}: cannot make the sandbox's temporary folder {}: {e}",
+            temp.display()
+        );
         return 125;
     }
     let job = match kill_on_close_job() {
@@ -399,11 +500,19 @@ fn run_elevated(run: &ElevatedArgs, parsed: &SupervisorArgs) -> i32 {
             return 125;
         }
     };
-    let logon = elevated::Logon { username, password: &password, sid: &account_sid, desktop: desktop.name() };
+    let logon = elevated::Logon {
+        username,
+        password: &password,
+        sid: &account_sid,
+        desktop: desktop.name(),
+    };
     let code = match elevated::run_as(&logon, &me, &tail, &temp, &job) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("{SUPERVISOR_SUBCOMMAND}: {}", elevated::start_failure(username, &e, running_as_local_system()));
+            eprintln!(
+                "{SUPERVISOR_SUBCOMMAND}: {}",
+                elevated::start_failure(username, &e, running_as_local_system())
+            );
             125
         }
     };
@@ -433,9 +542,13 @@ fn allow_station() {
 
 /// Whether this process runs as `LocalSystem`, which cannot call `CreateProcessWithLogonW`.
 fn running_as_local_system() -> bool {
-    let Ok(base) = token::current() else { return false };
+    let Ok(base) = token::current() else {
+        return false;
+    };
     // SAFETY: a token handle with TOKEN_QUERY.
-    let Ok(mut bytes) = (unsafe { sid::user_sid(base.as_raw_handle() as HANDLE) }) else { return false };
+    let Ok(mut bytes) = (unsafe { sid::user_sid(base.as_raw_handle() as HANDLE) }) else {
+        return false;
+    };
     setup::sid_string(bytes.as_mut_ptr().cast()).is_ok_and(|sid| sid == LOCAL_SYSTEM)
 }
 
@@ -457,10 +570,18 @@ impl Holds {
         let account = LocalSid::from_string(&setup::account_sid(run.account.username())?)?;
         let cwd = std::env::current_dir()?;
         let mut deny = run.deny.clone();
-        deny.extend(elevated::expand_deny_globs(&run.deny_globs, &cwd).map_err(|u| io::Error::other(u.reason))?);
+        deny.extend(
+            elevated::expand_deny_globs(&run.deny_globs, &cwd)
+                .map_err(|u| io::Error::other(u.reason))?,
+        );
         let deny = elevated::with_real_paths(&deny);
         let denies = hold_denies(registry, &deny, group.as_ptr())?;
-        let mut holds = Holds { group, account, grants: None, denies };
+        let mut holds = Holds {
+            group,
+            account,
+            grants: None,
+            denies,
+        };
         let read = elevated::without_denied(run.read.clone(), &deny);
         let write = elevated::without_denied(run.write.clone(), &deny);
         match elevated::hold_grants(registry, run.account, holds.account.as_ptr(), &read, &write) {
@@ -508,17 +629,31 @@ struct SupervisorArgs {
 
 fn parse_supervisor_args(args: &[String]) -> Result<SupervisorArgs, String> {
     let mut it = args.iter();
-    let (mut registry, mut caps, mut placeholders, mut as_account) = (None, Vec::new(), Vec::new(), false);
-    let (mut account, mut state, mut read, mut write, mut deny, mut deny_globs) = (None, None, Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut registry, mut caps, mut placeholders, mut as_account) =
+        (None, Vec::new(), Vec::new(), false);
+    let (mut account, mut state, mut read, mut write, mut deny, mut deny_globs) =
+        (None, None, Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut stdin, mut stdout, mut stderr, mut desktop) = (None, None, None, None);
-    let value = |it: &mut std::slice::Iter<'_, String>, flag: &str| it.next().cloned().ok_or(format!("{flag} needs a value"));
+    let value = |it: &mut std::slice::Iter<'_, String>, flag: &str| {
+        it.next().cloned().ok_or(format!("{flag} needs a value"))
+    };
     loop {
         match it.next().map(String::as_str) {
             Some("--registry") => registry = Some(PathBuf::from(value(&mut it, "--registry")?)),
             Some("--cap") => caps.push(value(&mut it, "--cap")?),
-            Some("--file") => placeholders.push(Placeholder::read_only(value(&mut it, "--file")?.into(), PlaceholderKind::File)),
-            Some("--dir") => placeholders.push(Placeholder::read_only(value(&mut it, "--dir")?.into(), PlaceholderKind::Dir)),
-            Some("--deny-dir") => placeholders.push(Placeholder { path: value(&mut it, "--deny-dir")?.into(), kind: PlaceholderKind::Dir, deny_read: true }),
+            Some("--file") => placeholders.push(Placeholder::read_only(
+                value(&mut it, "--file")?.into(),
+                PlaceholderKind::File,
+            )),
+            Some("--dir") => placeholders.push(Placeholder::read_only(
+                value(&mut it, "--dir")?.into(),
+                PlaceholderKind::Dir,
+            )),
+            Some("--deny-dir") => placeholders.push(Placeholder {
+                path: value(&mut it, "--deny-dir")?.into(),
+                kind: PlaceholderKind::Dir,
+                deny_read: true,
+            }),
             Some("--as-account") => as_account = true,
             Some("--stdin") => stdin = Some(value(&mut it, "--stdin")?),
             Some("--stdout") => stdout = Some(value(&mut it, "--stdout")?),
@@ -526,7 +661,8 @@ fn parse_supervisor_args(args: &[String]) -> Result<SupervisorArgs, String> {
             Some("--desktop") => desktop = Some(value(&mut it, "--desktop")?),
             Some("--account") => {
                 let arg = value(&mut it, "--account")?;
-                account = Some(Account::from_arg(&arg).ok_or(format!("unknown sandbox account {arg}"))?);
+                account =
+                    Some(Account::from_arg(&arg).ok_or(format!("unknown sandbox account {arg}"))?);
             }
             Some("--state") => state = Some(PathBuf::from(value(&mut it, "--state")?)),
             Some("--read") => read.push(PathBuf::from(value(&mut it, "--read")?)),
@@ -543,7 +679,14 @@ fn parse_supervisor_args(args: &[String]) -> Result<SupervisorArgs, String> {
         return Err("no command after --".into());
     }
     let elevated = match account {
-        Some(account) => Some(ElevatedArgs { account, state: state.ok_or("--account needs --state")?, read, write, deny, deny_globs }),
+        Some(account) => Some(ElevatedArgs {
+            account,
+            state: state.ok_or("--account needs --state")?,
+            read,
+            write,
+            deny,
+            deny_globs,
+        }),
         None => None,
     };
     if registry.is_none() && !as_account {
@@ -560,7 +703,15 @@ fn parse_supervisor_args(args: &[String]) -> Result<SupervisorArgs, String> {
     if as_account != desktop.is_some() {
         return Err("--desktop goes with --as-account".into());
     }
-    Ok(SupervisorArgs { registry: if as_account { None } else { registry }, pipes, desktop, caps, placeholders, elevated, argv })
+    Ok(SupervisorArgs {
+        registry: if as_account { None } else { registry },
+        pipes,
+        desktop,
+        caps,
+        placeholders,
+        elevated,
+        argv,
+    })
 }
 
 /// The registry folder of one held path: running sandboxes leave a file named by their
@@ -572,17 +723,34 @@ pub fn marker_dir(registry: &Path, path: &Path) -> PathBuf {
 
 /// The registry folder of one denied path's deny-read ACE.
 fn deny_marker_dir(registry: &Path, path: &Path) -> PathBuf {
-    marker_dir(registry, Path::new(&format!("deny-read:{}", path.display())))
+    marker_dir(
+        registry,
+        Path::new(&format!("deny-read:{}", path.display())),
+    )
 }
 
 /// The registry's lock, held while recording and releasing: an exclusive `LockFileEx` lock on
 /// `<registry>/.lock`, released when the returned file closes.
 fn lock(registry: &Path) -> io::Result<std::fs::File> {
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(registry.join(".lock"))?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(registry.join(".lock"))?;
     let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
     // SAFETY: an open file handle and a zeroed OVERLAPPED for offset 0; the call blocks until the
     // lock is held.
-    if unsafe { LockFileEx(file.as_raw_handle() as HANDLE, LOCKFILE_EXCLUSIVE_LOCK, 0, u32::MAX, u32::MAX, &mut overlapped) } == 0 {
+    if unsafe {
+        LockFileEx(
+            file.as_raw_handle() as HANDLE,
+            LOCKFILE_EXCLUSIVE_LOCK,
+            0,
+            u32::MAX,
+            u32::MAX,
+            &mut overlapped,
+        )
+    } == 0
+    {
         return Err(io::Error::last_os_error());
     }
     Ok(file)
@@ -610,26 +778,48 @@ fn record(dir: PathBuf, what: String, held: Held) -> io::Result<Mark> {
 /// Records each placeholder for this supervisor, creates the missing ones and denies every
 /// capability writes to them (and the sandbox group reads of a denied one), before the command
 /// starts.
-fn register(registry: &Path, placeholders: &[Placeholder], caps: &[String], group: Option<*mut std::ffi::c_void>) -> io::Result<Vec<Mark>> {
+fn register(
+    registry: &Path,
+    placeholders: &[Placeholder],
+    caps: &[String],
+    group: Option<*mut std::ffi::c_void>,
+) -> io::Result<Vec<Mark>> {
     if placeholders.is_empty() {
         return Ok(Vec::new());
     }
     let _lock = lock(registry)?;
-    let sids = caps.iter().map(|s| LocalSid::from_string(s)).collect::<io::Result<Vec<_>>>()?;
+    let sids = caps
+        .iter()
+        .map(|s| LocalSid::from_string(s))
+        .collect::<io::Result<Vec<_>>>()?;
     let mut marks = Vec::new();
     for p in placeholders {
-        marks.push(record(marker_dir(registry, &p.path), format!("{:?}\n{}\n", p.kind, p.path.display()), Held::Placeholder(p.clone()))?);
+        marks.push(record(
+            marker_dir(registry, &p.path),
+            format!("{:?}\n{}\n", p.kind, p.path.display()),
+            Held::Placeholder(p.clone()),
+        )?);
         if std::fs::symlink_metadata(&p.path).is_err() {
             match p.kind {
                 PlaceholderKind::Dir => std::fs::create_dir(&p.path)?,
-                PlaceholderKind::File => drop(std::fs::OpenOptions::new().write(true).create_new(true).open(&p.path)?),
+                PlaceholderKind::File => drop(
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&p.path)?,
+                ),
             }
         }
         for sid in &sids {
             acl::deny_write(&p.path, sid.as_ptr())?;
         }
         if p.deny_read {
-            let group = group.ok_or_else(|| io::Error::other(format!("{} must not be read, which needs the elevated sandbox", p.path.display())))?;
+            let group = group.ok_or_else(|| {
+                io::Error::other(format!(
+                    "{} must not be read, which needs the elevated sandbox",
+                    p.path.display()
+                ))
+            })?;
             acl::deny_read(&p.path, group)?;
         }
     }
@@ -638,7 +828,11 @@ fn register(registry: &Path, placeholders: &[Placeholder], caps: &[String], grou
 
 /// Records each denied path for this supervisor and denies the sandbox group reads of each one
 /// that exists (codex-rs `apply_deny_read_acls`).
-fn hold_denies(registry: &Path, deny: &[PathBuf], group: *mut std::ffi::c_void) -> io::Result<Vec<Mark>> {
+fn hold_denies(
+    registry: &Path,
+    deny: &[PathBuf],
+    group: *mut std::ffi::c_void,
+) -> io::Result<Vec<Mark>> {
     if deny.is_empty() {
         return Ok(Vec::new());
     }
@@ -646,7 +840,11 @@ fn hold_denies(registry: &Path, deny: &[PathBuf], group: *mut std::ffi::c_void) 
     let mut marks = Vec::new();
     let applied = (|| {
         for path in deny {
-            marks.push(record(deny_marker_dir(registry, path), format!("deny-read\n{}\n", path.display()), Held::DenyRead(path.clone()))?);
+            marks.push(record(
+                deny_marker_dir(registry, path),
+                format!("deny-read\n{}\n", path.display()),
+                Held::DenyRead(path.clone()),
+            )?);
             if path.exists() {
                 acl::deny_read(path, group)?;
             }
@@ -674,7 +872,10 @@ fn release(registry: &Path, marks: &[Mark], group: Option<*mut std::ffi::c_void>
         let mut active = false;
         if let Ok(entries) = std::fs::read_dir(&mark.dir) {
             for entry in entries.flatten() {
-                let pid = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok());
+                let pid = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|n| n.parse::<u32>().ok());
                 if pid.is_some_and(process_alive) {
                     active = true;
                 } else {
@@ -712,7 +913,9 @@ fn process_alive(pid: u32) -> bool {
 }
 
 fn remove_placeholder(p: &Placeholder) {
-    let Ok(meta) = std::fs::symlink_metadata(&p.path) else { return };
+    let Ok(meta) = std::fs::symlink_metadata(&p.path) else {
+        return;
+    };
     match p.kind {
         PlaceholderKind::File if meta.is_file() && meta.len() == 0 => {
             let _ = std::fs::remove_file(&p.path);
@@ -726,7 +929,11 @@ fn remove_placeholder(p: &Placeholder) {
 
 /// codex-rs `quote_windows_arg`: one argument quoted as `CommandLineToArgvW` reads it.
 pub fn quote_arg(arg: &str) -> String {
-    if !arg.is_empty() && !arg.chars().any(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '"')) {
+    if !arg.is_empty()
+        && !arg
+            .chars()
+            .any(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '"'))
+    {
         return arg.to_string();
     }
     let mut quoted = String::with_capacity(arg.len() + 2);
@@ -760,16 +967,22 @@ fn run(caps: &[String], argv: &[String], desktop: Option<&str>) -> io::Result<i3
     let as_account = desktop.is_some();
     let base = token::current().map_err(at("open this process's token"))?;
     // SAFETY: a token handle with TOKEN_QUERY.
-    let mut logon = unsafe { sid::logon_sid(base.as_raw_handle() as HANDLE) }.map_err(at("find the logon SID"))?;
+    let mut logon = unsafe { sid::logon_sid(base.as_raw_handle() as HANDLE) }
+        .map_err(at("find the logon SID"))?;
     let session = LocalSid::from_string(&sid::random_sid_string())?;
     let restricted_sid = LocalSid::from_string(sid::RESTRICTED)?;
-    let cap_sids = caps.iter().map(|s| LocalSid::from_string(s)).collect::<io::Result<Vec<_>>>()?;
+    let cap_sids = caps
+        .iter()
+        .map(|s| LocalSid::from_string(s))
+        .collect::<io::Result<Vec<_>>>()?;
     // The sandbox account's own SID restricts too, so the network filters, which match the
     // account, match the command (codex-rs `create_workspace_write_token_with_caps_and_user_from`).
     let user = if as_account {
         // SAFETY: a token handle with TOKEN_QUERY.
         let mut bytes = unsafe { sid::user_sid(base.as_raw_handle() as HANDLE)? };
-        Some(LocalSid::from_string(&setup::sid_string(bytes.as_mut_ptr().cast())?)?)
+        Some(LocalSid::from_string(&setup::sid_string(
+            bytes.as_mut_ptr().cast(),
+        )?)?)
     } else {
         None
     };
@@ -778,15 +991,24 @@ fn run(caps: &[String], argv: &[String], desktop: Option<&str>) -> io::Result<i3
     restricting.push(&session);
     restricting.push(&restricted_sid);
     let logon_ptr: *mut std::ffi::c_void = logon.as_mut_ptr().cast();
-    let token = token::restricted(&base, &restricting, &[logon_ptr, session.as_ptr()]).map_err(at("make the restricted token"))?;
+    let token = token::restricted(&base, &restricting, &[logon_ptr, session.as_ptr()])
+        .map_err(at("make the restricted token"))?;
     let own = match desktop {
         Some(_) => None,
         None => {
             allow_station();
-            Some(station::PrivateDesktop::for_run(logon_ptr, session.as_ptr()).map_err(at("make the private desktop"))?)
+            Some(
+                station::PrivateDesktop::for_run(logon_ptr, session.as_ptr())
+                    .map_err(at("make the private desktop"))?,
+            )
         }
     };
-    let mut desktop_name = wide(own.as_ref().map(station::PrivateDesktop::name).or(desktop).unwrap_or_default());
+    let mut desktop_name = wide(
+        own.as_ref()
+            .map(station::PrivateDesktop::name)
+            .or(desktop)
+            .unwrap_or_default(),
+    );
     let job = kill_on_close_job().map_err(at("make the job"))?;
 
     let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
@@ -795,7 +1017,11 @@ fn run(caps: &[String], argv: &[String], desktop: Option<&str>) -> io::Result<i3
     startup.dwFlags = STARTF_USESTDHANDLES;
     // SAFETY: this process's standard handles; each valid one is made inheritable.
     unsafe {
-        for (kind, slot) in [(STD_INPUT_HANDLE, &mut startup.hStdInput), (STD_OUTPUT_HANDLE, &mut startup.hStdOutput), (STD_ERROR_HANDLE, &mut startup.hStdError)] {
+        for (kind, slot) in [
+            (STD_INPUT_HANDLE, &mut startup.hStdInput),
+            (STD_OUTPUT_HANDLE, &mut startup.hStdOutput),
+            (STD_ERROR_HANDLE, &mut startup.hStdError),
+        ] {
             let handle = GetStdHandle(kind);
             if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
                 SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
@@ -803,7 +1029,11 @@ fn run(caps: &[String], argv: &[String], desktop: Option<&str>) -> io::Result<i3
             }
         }
     }
-    let line = argv.iter().map(|a| quote_arg(a)).collect::<Vec<_>>().join(" ");
+    let line = argv
+        .iter()
+        .map(|a| quote_arg(a))
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut line = wide(&line);
     let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: the restricted token, a writable command line, inherited environment and folder.
@@ -826,9 +1056,20 @@ fn run(caps: &[String], argv: &[String], desktop: Option<&str>) -> io::Result<i3
         return Err(at("CreateProcessAsUserW")(io::Error::last_os_error()));
     }
     // SAFETY: handles CreateProcessAsUserW returned to this process.
-    let (process, thread) = unsafe { (OwnedHandle::from_raw_handle(info.hProcess), OwnedHandle::from_raw_handle(info.hThread)) };
+    let (process, thread) = unsafe {
+        (
+            OwnedHandle::from_raw_handle(info.hProcess),
+            OwnedHandle::from_raw_handle(info.hThread),
+        )
+    };
     // SAFETY: a job and a suspended process this process holds.
-    if unsafe { AssignProcessToJobObject(job.as_raw_handle() as HANDLE, process.as_raw_handle() as HANDLE) } == 0 {
+    if unsafe {
+        AssignProcessToJobObject(
+            job.as_raw_handle() as HANDLE,
+            process.as_raw_handle() as HANDLE,
+        )
+    } == 0
+    {
         let error = at("put the command in its job")(io::Error::last_os_error());
         // SAFETY: the suspended process never ran.
         unsafe { TerminateProcess(process.as_raw_handle() as HANDLE, 1) };
@@ -882,7 +1123,8 @@ mod tests {
     use super::*;
 
     fn scratch() -> (tempfile::TempDir, PathBuf) {
-        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/platform-sandbox-windows");
+        let base =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/platform-sandbox-windows");
         std::fs::create_dir_all(&base).unwrap();
         let dir = tempfile::tempdir_in(&base).unwrap();
         let real = plan::simplify(&std::fs::canonicalize(dir.path()).unwrap());
@@ -910,7 +1152,11 @@ mod tests {
             ["S-1-5-21-1-2-3-4"].into_iter(),
             &[
                 Placeholder::read_only(r"C:\p\.git".into(), PlaceholderKind::Dir),
-                Placeholder { path: r"C:\p\later.env".into(), kind: PlaceholderKind::Dir, deny_read: true },
+                Placeholder {
+                    path: r"C:\p\later.env".into(),
+                    kind: PlaceholderKind::Dir,
+                    deny_read: true,
+                },
             ],
             vec!["cmd.exe".into(), "/C".into(), "echo hi".into()],
         );
@@ -937,7 +1183,10 @@ mod tests {
         assert_eq!(parsed.caps, ["S-1-5-21-1-2-3-4"]);
         assert_eq!(parsed.argv, ["cmd.exe", "/C", "echo hi"]);
         assert!(parsed.placeholders[1].deny_read && parsed.elevated.is_none());
-        assert_eq!(parsed.registry.as_deref(), Some(Path::new(r"C:\state\sandbox-placeholders")));
+        assert_eq!(
+            parsed.registry.as_deref(),
+            Some(Path::new(r"C:\state\sandbox-placeholders"))
+        );
     }
 
     #[test]
@@ -967,28 +1216,82 @@ mod tests {
         let run = parsed.elevated.unwrap();
         assert_eq!(run.account, Account::LimitedOffline);
         assert_eq!(run.state, PathBuf::from(r"C:\state"));
-        assert_eq!((run.read, run.write, run.deny), (vec![PathBuf::from(r"C:\data")], vec![PathBuf::from(r"C:\work")], vec![PathBuf::from(r"C:\work\secret")]));
+        assert_eq!(
+            (run.read, run.write, run.deny),
+            (
+                vec![PathBuf::from(r"C:\data")],
+                vec![PathBuf::from(r"C:\work")],
+                vec![PathBuf::from(r"C:\work\secret")]
+            )
+        );
         assert_eq!(run.deny_globs, ["**/*.pem"]);
 
         // The second supervisor, already the sandbox account, has no registry and names the
         // pipes of its standard handles.
-        let pipes = [r"\\.\pipe\ember-sandbox-1-in", r"\\.\pipe\ember-sandbox-1-out", r"\\.\pipe\ember-sandbox-1-err"];
+        let pipes = [
+            r"\\.\pipe\ember-sandbox-1-in",
+            r"\\.\pipe\ember-sandbox-1-out",
+            r"\\.\pipe\ember-sandbox-1-err",
+        ];
         let desk = r"Service-0x0-3e7$\EmberSandboxDesktop1";
-        let inner: Vec<String> = ["--as-account", "--stdin", pipes[0], "--stdout", pipes[1], "--stderr", pipes[2], "--desktop", desk, "--cap", "S-1-5-21-1-2-3-4", "--", "cmd.exe"]
-            .iter()
-            .map(|a| a.to_string())
-            .collect();
+        let inner: Vec<String> = [
+            "--as-account",
+            "--stdin",
+            pipes[0],
+            "--stdout",
+            pipes[1],
+            "--stderr",
+            pipes[2],
+            "--desktop",
+            desk,
+            "--cap",
+            "S-1-5-21-1-2-3-4",
+            "--",
+            "cmd.exe",
+        ]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
         let parsed = parse_supervisor_args(&inner).unwrap();
         assert!(parsed.registry.is_none() && parsed.elevated.is_none());
         assert_eq!(parsed.pipes, Some(pipes.map(String::from)));
         assert_eq!(parsed.desktop.as_deref(), Some(desk));
-        let no_desktop: Vec<String> = inner[..7].iter().cloned().chain(["--".to_string(), "x".to_string()]).collect();
-        assert!(parse_supervisor_args(&no_desktop).unwrap_err().contains("--desktop"));
-        assert!(parse_supervisor_args(&inner[1..]).unwrap_err().contains("--registry"));
-        let no_pipes: Vec<String> = ["--as-account", "--", "cmd.exe"].iter().map(|a| a.to_string()).collect();
-        assert!(parse_supervisor_args(&no_pipes).unwrap_err().contains("--stdin"));
-        assert!(parse_supervisor_args(&inner[..3].iter().cloned().chain(["--".to_string(), "x".to_string()]).collect::<Vec<_>>()).unwrap_err().contains("go together"));
-        assert!(parse_supervisor_args(&args[..2].iter().cloned().chain(["--".to_string(), "x".to_string()]).collect::<Vec<_>>()).unwrap_err().contains("--state"));
+        let no_desktop: Vec<String> = inner[..7]
+            .iter()
+            .cloned()
+            .chain(["--".to_string(), "x".to_string()])
+            .collect();
+        assert!(parse_supervisor_args(&no_desktop)
+            .unwrap_err()
+            .contains("--desktop"));
+        assert!(parse_supervisor_args(&inner[1..])
+            .unwrap_err()
+            .contains("--registry"));
+        let no_pipes: Vec<String> = ["--as-account", "--", "cmd.exe"]
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+        assert!(parse_supervisor_args(&no_pipes)
+            .unwrap_err()
+            .contains("--stdin"));
+        assert!(parse_supervisor_args(
+            &inner[..3]
+                .iter()
+                .cloned()
+                .chain(["--".to_string(), "x".to_string()])
+                .collect::<Vec<_>>()
+        )
+        .unwrap_err()
+        .contains("go together"));
+        assert!(parse_supervisor_args(
+            &args[..2]
+                .iter()
+                .cloned()
+                .chain(["--".to_string(), "x".to_string()])
+                .collect::<Vec<_>>()
+        )
+        .unwrap_err()
+        .contains("--state"));
     }
 
     #[test]
@@ -996,7 +1299,10 @@ mod tests {
         let registry = Path::new(r"C:\state\sandbox-placeholders");
         let path = Path::new(r"C:\work\secret");
         assert_ne!(deny_marker_dir(registry, path), marker_dir(registry, path));
-        assert_eq!(deny_marker_dir(registry, path), deny_marker_dir(registry, Path::new(r"c:\WORK\secret")));
+        assert_eq!(
+            deny_marker_dir(registry, path),
+            deny_marker_dir(registry, Path::new(r"c:\WORK\secret"))
+        );
     }
 
     #[test]

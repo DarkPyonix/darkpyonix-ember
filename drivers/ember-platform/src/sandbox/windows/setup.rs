@@ -15,8 +15,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{LocalFree, ERROR_ALIAS_EXISTS, ERROR_INSUFFICIENT_BUFFER, ERROR_MEMBER_IN_ALIAS, ERROR_MEMBER_NOT_IN_ALIAS, ERROR_SUCCESS, HLOCAL};
 use windows_sys::Win32::NetworkManagement::NetManagement::{
-    NetLocalGroupAdd, NetLocalGroupAddMembers, NetLocalGroupDelMembers, NetUserAdd, NetUserSetInfo, LOCALGROUP_INFO_1, LOCALGROUP_MEMBERS_INFO_3, NERR_GroupExists,
-    NERR_Success, UF_DONT_EXPIRE_PASSWD, UF_SCRIPT, USER_INFO_1, USER_INFO_1003, USER_PRIV_USER,
+    NetLocalGroupAdd, NetLocalGroupAddMembers, NetLocalGroupDelMembers, NetUserAdd, NetUserDel, LOCALGROUP_INFO_1, LOCALGROUP_MEMBERS_INFO_3, NERR_GroupExists,
+    NERR_Success, NERR_UserExists, UF_DONT_EXPIRE_PASSWD, UF_SCRIPT, USER_INFO_1, USER_PRIV_USER,
 };
 use windows_sys::Win32::Security::Authentication::Identity::{
     LsaAddAccountRights, LsaClose, LsaNtStatusToWinError, LsaOpenPolicy, LSA_HANDLE, LSA_OBJECT_ATTRIBUTES, LSA_UNICODE_STRING, POLICY_CREATE_ACCOUNT,
@@ -401,7 +401,12 @@ fn ensure_group(name: &str) -> io::Result<()> {
     net(code, "NetLocalGroupAdd")
 }
 
-/// Creates the account, or resets its password when it exists (codex-rs `ensure_local_user`).
+/// Creates the account with `secret`; an account left by an earlier setup is deleted and made
+/// again. Resetting its password instead (codex-rs `ensure_local_user`, `NetUserSetInfo` level
+/// 1003) is held to the machine's password history and minimum age, so a second setup on the
+/// same day failed with `NERR_PasswordTooShort` (2245, CI run 47261659599) although a new
+/// account takes the same password. The new account has a new SID; the setup grants its
+/// temporary folders and network filters to the SID it finds afterwards.
 fn ensure_user(name: &str, secret: &str) -> io::Result<()> {
     let name_w = wide(name);
     let secret_w = wide(secret);
@@ -413,14 +418,14 @@ fn ensure_user(name: &str, secret: &str) -> io::Result<()> {
         ..Default::default()
     };
     // SAFETY: level 1 user information whose strings outlive the call.
-    let added = unsafe { NetUserAdd(std::ptr::null(), 1, (&info as *const USER_INFO_1).cast(), std::ptr::null_mut()) };
-    if added == NERR_Success {
-        return Ok(());
+    let add = || unsafe { NetUserAdd(std::ptr::null(), 1, (&info as *const USER_INFO_1).cast(), std::ptr::null_mut()) };
+    let added = add();
+    if added != NERR_UserExists {
+        return net(added, "NetUserAdd");
     }
-    let reset = USER_INFO_1003 { usri1003_password: secret_w.as_ptr() as *mut u16 };
-    // SAFETY: level 1003 information whose string outlives the call.
-    let code = unsafe { NetUserSetInfo(std::ptr::null(), name_w.as_ptr(), 1003, (&reset as *const USER_INFO_1003).cast(), std::ptr::null_mut()) };
-    net(code, &format!("NetUserAdd (error {added}) and NetUserSetInfo"))
+    // SAFETY: a NUL-terminated account name.
+    net(unsafe { NetUserDel(std::ptr::null(), name_w.as_ptr()) }, "NetUserDel of the earlier account")?;
+    net(add(), "NetUserAdd after deleting the earlier account")
 }
 
 fn add_member(group: &str, member: &str) -> io::Result<()> {

@@ -2,36 +2,48 @@
 //!
 //! | Method | Path | Body → Response |
 //! | ------ | ---- | --------------- |
-//! | GET    | `/api/tools/integrations/{id}/discord/bridges` | → `{bridges, outcomes}` |
-//! | PUT    | `/api/tools/integrations/{id}/discord/bridges` | `{bridges: [{discord_channel_id, channel}]}` → `{bridges, outcomes}` |
-//! | POST   | `/api/tools/integrations/{id}/discord/sync` | → `{outcomes}` of this sync |
+//! | GET    | `/api/tools/integrations/{id}/discord/bridges` | → `{owner_name, bridges, outcomes}` |
+//! | PUT    | `/api/tools/integrations/{id}/discord/bridges` | `{owner_name, bridges: [{discord_channel_id, channel}]}` → `{owner_name, bridges, outcomes}` |
 //!
-//! A bridge pairs one provisioned Discord channel with one Ember channel. A sync sends the Ember
-//! messages after the bridge's `delivered_seq` to Discord (Create Message) and brings the Discord
-//! messages after `imported_after` into Ember (Get Channel Messages). Every attempt is stored as
-//! an outcome of the integration. A failure other than Discord refusing one message (400) stops
-//! that direction with its cursor kept, so the next sync retries in order.
+//! A bridge pairs one provisioned Discord channel with one Ember channel. Outbound, every Ember
+//! channel message the server pushes (`channel_message`) sends the bridged channel's messages after
+//! `delivered_seq` to Discord with Create Message. Inbound, a Discord Gateway connection per
+//! integration ([`gateway`]) brings `MESSAGE_CREATE` events of bridged channels into Ember. After
+//! a fresh session (`READY`, not a resume) the messages after `imported_after` are read once with
+//! Get Channel Messages, because Discord replays missed events only on a resume. Every attempt is
+//! stored as an outcome of the integration. A failure other than Discord refusing one message
+//! (400) stops that direction with its cursor kept: the next Ember message, a rate limit's
+//! `retry_after`, or the next gateway `READY`/`RESUMED` retries in order.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
 use reqwest::header::HeaderValue;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::sync::broadcast::error::RecvError;
+use zeroize::Zeroizing;
 
 use super::providers::{discord_auth, discord_request, Provider};
 use super::Provisioning;
-use crate::channels::{Message, INTEGRATION_PREFIX, SYSTEM};
+use crate::channels::{Message, INTEGRATION_PREFIX, SYSTEM, USER};
 use crate::session::{Push, Sessions};
 use crate::store::{now_ms, Store};
 
+mod gateway;
+
 pub(crate) const MIGRATION: &str = "
+CREATE TABLE discord_bridge_settings (
+    integration     TEXT PRIMARY KEY,
+    owner_name      TEXT NOT NULL
+);
 CREATE TABLE discord_bridges (
     integration     TEXT NOT NULL,
     discord_channel TEXT NOT NULL,
@@ -55,15 +67,13 @@ CREATE TABLE discord_bridge_outcomes (
 CREATE INDEX discord_bridge_outcomes_sent ON discord_bridge_outcomes (integration, discord_message);
 ";
 
-/// How often the server syncs every bridge, unless `EMBER_DISCORD_SYNC_SECS` says otherwise.
-pub const SYNC_SECS: u64 = 30;
 /// Discord's limit on a message's `content`.
 const MAX_CONTENT_CHARS: usize = 2000;
 /// Discord's largest page of Get Channel Messages.
 const PAGE: usize = 100;
-/// Pages read per bridge and sync; the rest waits for the next sync.
+/// Pages read per bridge after a fresh gateway session; the rest is not brought in.
 const MAX_PAGES: usize = 10;
-/// Ember messages sent per bridge and sync.
+/// Ember messages sent per bridge in one delivery run.
 const MAX_DELIVERIES: i64 = 100;
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 /// Outcomes listed by `GET` and kept per integration.
@@ -73,14 +83,18 @@ const KEPT_OUTCOMES: i64 = 1000;
 const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
 /// Discord message types that carry a person's text: DEFAULT and REPLY.
 const TEXT_TYPES: [u8; 2] = [0, 19];
+/// The longest wait a rate limit's `retry_after` is honoured with.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(600);
 
-/// The bridge state shared by the routes and the periodic sync.
+/// The bridge state shared by the routes, the push listener and the gateway connections.
 pub struct DiscordBridge {
     store: Arc<Store>,
     sessions: Arc<Sessions>,
     provisioning: Arc<Provisioning>,
-    /// One sync at a time, so cursors move in order.
-    running: tokio::sync::Mutex<()>,
+    /// One delivery run at a time, so Ember messages reach Discord in order.
+    delivering: tokio::sync::Mutex<()>,
+    /// The gateway connection task of each integration.
+    gateways: std::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -93,6 +107,7 @@ struct BridgeSpec {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BridgesBody {
+    owner_name: String,
     bridges: Vec<BridgeSpec>,
 }
 
@@ -117,6 +132,7 @@ pub struct Outcome {
 
 #[derive(Deserialize)]
 struct DiscordAuthor {
+    id: String,
     username: String,
     global_name: Option<String>,
 }
@@ -136,6 +152,11 @@ struct Created {
     id: String,
 }
 
+#[derive(Deserialize)]
+struct RateLimited {
+    retry_after: f64,
+}
+
 /// Why a Discord call did not succeed, as the outcome names it.
 fn failure(status: StatusCode) -> &'static str {
     match status.as_u16() {
@@ -152,13 +173,21 @@ fn snowflake_at(ms: i64) -> String {
     (((ms - DISCORD_EPOCH_MS).max(0) as u64) << 22).to_string()
 }
 
-fn valid_snowflake(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())
+fn snowflake(id: &str) -> Option<u64> {
+    if id.is_empty() || id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    id.parse().ok()
 }
 
 /// `text` cut to `max` characters.
 fn cut(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
+}
+
+/// An owner name is 1 to 100 characters after trimming, without a control character.
+fn valid_owner_name(name: &str) -> bool {
+    (1..=100).contains(&name.chars().count()) && !name.chars().any(char::is_control)
 }
 
 fn error(status: StatusCode, code: &'static str, msg: &str) -> Response {
@@ -181,66 +210,96 @@ async fn body(mut response: reqwest::Response) -> Option<Vec<u8>> {
     Some(body)
 }
 
+/// What a registered Discord integration can use: the REST header and the raw bot token for the
+/// gateway's Identify and Resume.
+struct Credentials {
+    auth: HeaderValue,
+    token: Zeroizing<String>,
+    channels: Vec<String>,
+}
+
 impl DiscordBridge {
     pub fn new(store: Arc<Store>, sessions: Arc<Sessions>, provisioning: Arc<Provisioning>) -> Arc<Self> {
-        Arc::new(Self { store, sessions, provisioning, running: tokio::sync::Mutex::new(()) })
+        Arc::new(Self {
+            store,
+            sessions,
+            provisioning,
+            delivering: tokio::sync::Mutex::new(()),
+            gateways: std::sync::Mutex::new(HashMap::new()),
+        })
     }
 
     pub fn router(self: Arc<Self>) -> Router {
         Router::new()
             .route("/api/tools/integrations/{id}/discord/bridges", get(list_route).put(set_route))
-            .route("/api/tools/integrations/{id}/discord/sync", post(sync_route))
             .with_state(self)
     }
 
-    /// Sync every bridge now and then every `every` (FR-L38a).
-    pub fn spawn(self: Arc<Self>, every: Duration) -> tokio::task::JoinHandle<()> {
+    /// Listen for Ember channel messages and connect the gateway of every bridged integration.
+    pub fn start(self: Arc<Self>) {
+        let listener = self.clone();
+        let mut pushes = self.sessions.subscribe();
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(every);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Messages written while the server was down go out first.
+            listener.deliver_all().await;
             loop {
-                tick.tick().await;
-                if let Err(err) = self.sync_all().await {
-                    tracing::warn!("discord bridge sync failed: {err:#}");
+                match pushes.recv().await {
+                    Ok(Push::ChannelMessage { channel_id, .. }) => listener.deliver_channel(&channel_id).await,
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => listener.deliver_all().await,
+                    Err(RecvError::Closed) => break,
                 }
             }
-        })
-    }
-
-    /// The period from `EMBER_DISCORD_SYNC_SECS` (at least 1), else [`SYNC_SECS`].
-    pub fn period_from_env() -> Duration {
-        let secs = std::env::var("EMBER_DISCORD_SYNC_SECS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(SYNC_SECS);
-        Duration::from_secs(secs.max(1))
-    }
-
-    /// Sync every Discord integration that has a bridge.
-    pub async fn sync_all(&self) -> anyhow::Result<()> {
-        let ids: Vec<String> = {
-            let conn = self.store.conn();
-            let mut stmt = conn.prepare("SELECT DISTINCT integration FROM discord_bridges ORDER BY integration")?;
-            let rows = stmt.query_map([], |r| r.get(0))?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
-        for id in ids {
-            self.sync(&id).await?;
+        });
+        match self.bridged_integrations() {
+            Ok(ids) => ids.iter().for_each(|id| self.ensure_gateway(id)),
+            Err(err) => tracing::warn!("discord bridges could not be read: {err}"),
         }
-        Ok(())
     }
 
-    /// The bot token and provisioned channels of a registered Discord integration; `Ok(None)` when
-    /// the integration is unknown or not Discord.
-    fn connection(&self, id: &str) -> rusqlite::Result<Option<Option<(HeaderValue, Vec<String>)>>> {
+    /// Start the integration's gateway connection unless it is running.
+    fn ensure_gateway(self: &Arc<Self>, id: &str) {
+        let mut gateways = self.gateways.lock().unwrap_or_else(|e| e.into_inner());
+        if gateways.get(id).is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        gateways.insert(id.to_owned(), tokio::spawn(gateway::run(self.clone(), id.to_owned())));
+    }
+
+    fn bridged_integrations(&self) -> rusqlite::Result<Vec<String>> {
+        let conn = self.store.conn();
+        let mut stmt = conn.prepare("SELECT DISTINCT integration FROM discord_bridges ORDER BY integration")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect()
+    }
+
+    /// `Ok(None)` when the integration is unknown or not Discord; `Ok(Some(None))` when its
+    /// connection is not provisioned (any more).
+    fn credentials(&self, id: &str) -> rusqlite::Result<Option<Option<Credentials>>> {
         let Some(row) = super::get(&self.store.conn(), id)? else { return Ok(None) };
         if row.provider != Provider::Discord {
             return Ok(None);
         }
-        let connection = self
+        let credentials = self
             .provisioning
             .connections
             .get(&row.connection)
             .and_then(|c| c.discord())
-            .and_then(|(token, channels)| Some((discord_auth(token.as_str())?, channels.to_vec())));
-        Ok(Some(connection))
+            .and_then(|(token, channels)| {
+                Some(Credentials {
+                    auth: discord_auth(token.as_str())?,
+                    token: Zeroizing::new(token.as_str().to_owned()),
+                    channels: channels.to_vec(),
+                })
+            });
+        Ok(Some(credentials))
+    }
+
+    fn owner_name(&self, id: &str) -> rusqlite::Result<Option<String>> {
+        self.store
+            .conn()
+            .query_row("SELECT owner_name FROM discord_bridge_settings WHERE integration = ?1", [id], |r| r.get(0))
+            .optional()
     }
 
     fn bridges(&self, id: &str) -> rusqlite::Result<Vec<Bridge>> {
@@ -253,6 +312,10 @@ impl DiscordBridge {
             Ok(Bridge { discord_channel_id: r.get(0)?, channel: r.get(1)?, delivered_seq: r.get(2)?, imported_after: r.get(3)? })
         })?;
         rows.collect()
+    }
+
+    fn bridge(&self, id: &str, discord_channel: &str) -> rusqlite::Result<Option<Bridge>> {
+        Ok(self.bridges(id)?.into_iter().find(|b| b.discord_channel_id == discord_channel))
     }
 
     fn outcomes(&self, id: &str) -> rusqlite::Result<Vec<Outcome>> {
@@ -276,38 +339,43 @@ impl DiscordBridge {
         rows.collect()
     }
 
-    fn record(&self, id: &str, bridge: &Bridge, direction: &'static str, seq: Option<i64>, message: Option<&str>, outcome: &str) -> rusqlite::Result<Outcome> {
-        let at = now_ms();
+    fn record(&self, id: &str, bridge: &Bridge, direction: &'static str, seq: Option<i64>, message: Option<&str>, outcome: &str) -> rusqlite::Result<()> {
         let conn = self.store.conn();
         conn.execute(
             "INSERT INTO discord_bridge_outcomes (integration, discord_channel, channel, direction, seq, discord_message, outcome, at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![id, bridge.discord_channel_id, bridge.channel, direction, seq, message, outcome, at],
+            params![id, bridge.discord_channel_id, bridge.channel, direction, seq, message, outcome, now_ms()],
         )?;
-        // Only the newest outcomes are kept. The echo check needs a delivery only until the
-        // import cursor passes it, which happens in the same sync.
+        // Only the newest outcomes are kept.
         conn.execute(
             "DELETE FROM discord_bridge_outcomes WHERE integration = ?1 AND id <= (
                  SELECT id FROM discord_bridge_outcomes WHERE integration = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)",
             params![id, KEPT_OUTCOMES],
         )?;
-        Ok(Outcome {
-            direction,
-            discord_channel_id: bridge.discord_channel_id.clone(),
-            channel: bridge.channel.clone(),
-            seq,
-            discord_message_id: message.map(String::from),
-            outcome: outcome.to_owned(),
-            at,
-        })
+        Ok(())
     }
 
-    /// Replace the integration's bridges. A bridge set again unchanged keeps its cursors; a new
-    /// one starts now in both directions.
-    fn set(&self, id: &str, specs: &[BridgeSpec]) -> rusqlite::Result<()> {
+    /// Record `outcome` on the import side of every bridge of the integration (a gateway failure).
+    fn record_gateway(&self, id: &str, outcome: &str) {
+        let result = self.bridges(id).and_then(|bridges| {
+            bridges.iter().try_for_each(|bridge| self.record(id, bridge, "import", None, None, outcome))
+        });
+        if let Err(err) = result {
+            tracing::warn!("discord outcome could not be stored: {err}");
+        }
+    }
+
+    /// Replace the integration's owner name and bridges. A bridge set again unchanged keeps its
+    /// cursors; a new one starts now in both directions.
+    fn set(&self, id: &str, owner_name: &str, specs: &[BridgeSpec]) -> rusqlite::Result<()> {
         let existing = self.bridges(id)?;
         let mut conn = self.store.conn();
         let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO discord_bridge_settings (integration, owner_name) VALUES (?1, ?2)
+             ON CONFLICT (integration) DO UPDATE SET owner_name = excluded.owner_name",
+            params![id, owner_name],
+        )?;
         for old in &existing {
             let kept = specs.iter().any(|s| s.discord_channel_id == old.discord_channel_id && s.channel == old.channel);
             if !kept {
@@ -333,33 +401,71 @@ impl DiscordBridge {
         tx.commit()
     }
 
-    /// One sync of one integration's bridges. `Ok(None)` when the integration is unknown or not
-    /// Discord; an unprovisioned connection syncs nothing.
-    pub async fn sync(&self, id: &str) -> anyhow::Result<Option<Vec<Outcome>>> {
-        let _running = self.running.lock().await;
-        let Some(connection) = self.connection(id)? else { return Ok(None) };
-        let Some((auth, provisioned)) = connection else { return Ok(Some(Vec::new())) };
-        let mut outcomes = Vec::new();
-        for bridge in self.bridges(id)? {
-            // A channel no longer provisioned is no longer granted to Ember.
-            if !provisioned.contains(&bridge.discord_channel_id) {
-                continue;
+    fn channel_url(&self, discord_channel: &str) -> String {
+        format!("{}/channels/{}/messages", self.provisioning.discord_api, discord_channel)
+    }
+
+    /// Deliver every bridge of every integration.
+    async fn deliver_all(self: &Arc<Self>) {
+        let pairs = self.bridged_integrations().map(|ids| {
+            ids.into_iter()
+                .flat_map(|id| self.bridges(&id).unwrap_or_default().into_iter().map(move |b| (id.clone(), b.discord_channel_id)))
+                .collect::<Vec<_>>()
+        });
+        match pairs {
+            Ok(pairs) => {
+                for (id, discord_channel) in pairs {
+                    self.deliver(&id, &discord_channel).await;
+                }
             }
-            self.deliver(id, &auth, &bridge, &mut outcomes).await?;
-            self.import(id, &auth, &bridge, &mut outcomes).await?;
+            Err(err) => tracing::warn!("discord bridges could not be read: {err}"),
         }
-        Ok(Some(outcomes))
     }
 
-    fn channel_url(&self, bridge: &Bridge) -> String {
-        format!("{}/channels/{}/messages", self.provisioning.discord_api, bridge.discord_channel_id)
+    /// Deliver every bridge of the integration.
+    async fn deliver_integration(self: &Arc<Self>, id: &str) {
+        for bridge in self.bridges(id).unwrap_or_default() {
+            self.deliver(id, &bridge.discord_channel_id).await;
+        }
     }
 
-    async fn deliver(&self, id: &str, auth: &HeaderValue, bridge: &Bridge, outcomes: &mut Vec<Outcome>) -> anyhow::Result<()> {
+    /// Deliver the bridges of one Ember channel (it has at most one per integration).
+    async fn deliver_channel(self: &Arc<Self>, channel: &str) {
+        let pairs: rusqlite::Result<Vec<(String, String)>> = (|| {
+            let conn = self.store.conn();
+            let mut stmt = conn.prepare("SELECT integration, discord_channel FROM discord_bridges WHERE channel = ?1")?;
+            let rows = stmt.query_map([channel], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect()
+        })();
+        for (id, discord_channel) in pairs.unwrap_or_default() {
+            self.deliver(&id, &discord_channel).await;
+        }
+    }
+
+    async fn deliver(self: &Arc<Self>, id: &str, discord_channel: &str) {
+        let _delivering = self.delivering.lock().await;
+        if let Err(err) = self.deliver_locked(id, discord_channel).await {
+            tracing::warn!("discord delivery failed: {err:#}");
+        }
+    }
+
+    /// [`Self::deliver`] behind a box, so the delayed retry it schedules for itself has a finite type.
+    fn deliver_boxed(self: Arc<Self>, id: String, discord_channel: String) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(async move { self.deliver(&id, &discord_channel).await })
+    }
+
+    async fn deliver_locked(self: &Arc<Self>, id: &str, discord_channel: &str) -> anyhow::Result<()> {
+        let Some(Some(credentials)) = self.credentials(id)? else { return Ok(()) };
+        // A channel no longer provisioned is no longer granted to Ember.
+        if !credentials.channels.iter().any(|c| c == discord_channel) {
+            return Ok(());
+        }
+        let Some(bridge) = self.bridge(id, discord_channel)? else { return Ok(()) };
+        let owner_name = self.owner_name(id)?.unwrap_or_default();
         let messages: Vec<Message> = match self.store.channel_messages_after(&bridge.channel, bridge.delivered_seq, Some(MAX_DELIVERIES), false) {
             Ok(messages) => messages,
             Err(_) => {
-                outcomes.push(self.record(id, bridge, "deliver", None, None, "channel_failed")?);
+                self.record(id, &bridge, "deliver", None, None, "channel_failed")?;
                 return Ok(());
             }
         };
@@ -367,9 +473,11 @@ impl DiscordBridge {
             // The server's own notes and messages an integration brought in are not sent out.
             let send = message.from != SYSTEM && !message.from.starts_with(INTEGRATION_PREFIX);
             if send {
-                let content = cut(&format!("{}: {}", message.author_name, message.text), MAX_CONTENT_CHARS);
-                let request = discord_request(self.provisioning.http.post(self.channel_url(bridge)), auth)
+                let author = if message.from == USER { owner_name.as_str() } else { message.author_name.as_str() };
+                let content = cut(&format!("{author}: {}", message.text), MAX_CONTENT_CHARS);
+                let request = discord_request(self.provisioning.http.post(self.channel_url(discord_channel)), &credentials.auth)
                     .json(&json!({ "content": content, "allowed_mentions": { "parse": [] } }));
+                let mut retry_after = None;
                 let (outcome, sent) = match request.send().await {
                     Ok(response) if response.status().is_success() => {
                         match body(response).await.and_then(|b| serde_json::from_slice::<Created>(&b).ok()) {
@@ -377,83 +485,129 @@ impl DiscordBridge {
                             None => ("unavailable", None),
                         }
                     }
-                    Ok(response) => (failure(response.status()), None),
+                    Ok(response) => {
+                        let outcome = failure(response.status());
+                        if outcome == "rate_limited" {
+                            retry_after = body(response).await.and_then(|b| serde_json::from_slice::<RateLimited>(&b).ok()).map(|r| r.retry_after);
+                        }
+                        (outcome, None)
+                    }
                     Err(_) => ("unavailable", None),
                 };
-                outcomes.push(self.record(id, bridge, "deliver", Some(message.seq), sent.as_deref(), outcome)?);
+                self.record(id, &bridge, "deliver", Some(message.seq), sent.as_deref(), outcome)?;
                 if outcome != "delivered" && outcome != "rejected" {
+                    if let Some(secs) = retry_after.filter(|s| s.is_finite() && *s >= 0.0) {
+                        let wait = Duration::from_secs_f64(secs).min(MAX_RETRY_AFTER);
+                        let (bridge_task, id, discord_channel) = (self.clone(), id.to_owned(), discord_channel.to_owned());
+                        tokio::spawn(async move {
+                            tokio::time::sleep(wait).await;
+                            bridge_task.deliver_boxed(id, discord_channel).await;
+                        });
+                    }
                     return Ok(());
                 }
             }
             self.store.conn().execute(
                 "UPDATE discord_bridges SET delivered_seq = ?3 WHERE integration = ?1 AND discord_channel = ?2",
-                params![id, bridge.discord_channel_id, message.seq],
+                params![id, discord_channel, message.seq],
             )?;
         }
         Ok(())
     }
 
-    async fn import(&self, id: &str, auth: &HeaderValue, bridge: &Bridge, outcomes: &mut Vec<Outcome>) -> anyhow::Result<()> {
-        let mut after = bridge.imported_after.clone();
-        for _ in 0..MAX_PAGES {
-            let request = discord_request(self.provisioning.http.get(self.channel_url(bridge)), auth)
-                .query(&[("after", after.as_str()), ("limit", "100")]);
-            let page: Option<Vec<DiscordMessage>> = match request.send().await {
-                Ok(response) if response.status().is_success() => {
-                    match body(response).await.and_then(|b| serde_json::from_slice(&b).ok()) {
-                        Some(page) => Some(page),
-                        None => {
-                            outcomes.push(self.record(id, bridge, "import", None, None, "unavailable")?);
-                            None
-                        }
+    /// Bring one Discord message of a bridged channel into Ember (a gateway `MESSAGE_CREATE` or a
+    /// message read after a fresh session). `bot` is the bridge's own Discord user.
+    fn import(&self, id: &str, bridge: &Bridge, message: DiscordMessage, bot: Option<&str>) -> anyhow::Result<()> {
+        let Some(number) = snowflake(&message.id) else { return Ok(()) };
+        // Already handled: a replayed event or a message read twice.
+        if snowflake(&bridge.imported_after).is_some_and(|after| number <= after) {
+            return Ok(());
+        }
+        let own = bot == Some(message.author.id.as_str()) || self.sent_by_bridge(id, &message.id)?;
+        if !own && TEXT_TYPES.contains(&message.kind) {
+            if message.content.trim().is_empty() {
+                self.record(id, bridge, "import", None, Some(&message.id), "skipped_empty")?;
+            } else {
+                let name = message.author.global_name.as_deref().filter(|n| !n.trim().is_empty()).unwrap_or(&message.author.username);
+                let text = format!("{name}: {}", message.content);
+                match self.store.post_channel_integration_message(&bridge.channel, id, &text) {
+                    Ok(posted) => {
+                        let seq = posted.seq;
+                        self.sessions.publish(Push::ChannelMessage { channel_id: bridge.channel.clone(), message: posted });
+                        self.record(id, bridge, "import", Some(seq), Some(&message.id), "imported")?;
+                    }
+                    Err(_) => {
+                        self.record(id, bridge, "import", None, Some(&message.id), "channel_failed")?;
+                        return Ok(());
                     }
                 }
-                Ok(response) => {
-                    let outcome = match failure(response.status()) {
-                        "rejected" => "unavailable",
-                        other => other,
-                    };
-                    outcomes.push(self.record(id, bridge, "import", None, None, outcome)?);
-                    None
-                }
-                Err(_) => {
-                    outcomes.push(self.record(id, bridge, "import", None, None, "unavailable")?);
-                    None
-                }
-            };
-            let Some(mut page) = page else { return Ok(()) };
-            let full = page.len() >= PAGE;
-            // Discord returns newest first; ids are snowflakes, so their numbers order them.
-            page.retain(|m| valid_snowflake(&m.id));
-            page.sort_by_key(|m| m.id.parse::<u64>().unwrap_or(0));
-            for message in page {
-                if !self.sent_by_bridge(id, &message.id)? && TEXT_TYPES.contains(&message.kind) {
-                    if message.content.trim().is_empty() {
-                        outcomes.push(self.record(id, bridge, "import", None, Some(&message.id), "skipped_empty")?);
-                    } else {
-                        let name = message.author.global_name.as_deref().filter(|n| !n.trim().is_empty()).unwrap_or(&message.author.username);
-                        let text = format!("{name}: {}", message.content);
-                        match self.store.post_channel_integration_message(&bridge.channel, id, &text) {
-                            Ok(posted) => {
-                                let seq = posted.seq;
-                                self.sessions.publish(Push::ChannelMessage { channel_id: bridge.channel.clone(), message: posted });
-                                outcomes.push(self.record(id, bridge, "import", Some(seq), Some(&message.id), "imported")?);
-                            }
-                            Err(_) => {
-                                outcomes.push(self.record(id, bridge, "import", None, Some(&message.id), "channel_failed")?);
-                                return Ok(());
-                            }
-                        }
-                    }
-                }
-                self.store.conn().execute(
-                    "UPDATE discord_bridges SET imported_after = ?3 WHERE integration = ?1 AND discord_channel = ?2",
-                    params![id, bridge.discord_channel_id, message.id],
-                )?;
-                after = message.id;
             }
-            if !full {
-                break;
+        }
+        self.store.conn().execute(
+            "UPDATE discord_bridges SET imported_after = ?3 WHERE integration = ?1 AND discord_channel = ?2",
+            params![id, bridge.discord_channel_id, message.id],
+        )?;
+        Ok(())
+    }
+
+    /// A gateway `MESSAGE_CREATE`: imported when its channel is bridged and provisioned.
+    fn on_message(&self, id: &str, data: &serde_json::Value, bot: Option<&str>) -> anyhow::Result<()> {
+        let Some(discord_channel) = data["channel_id"].as_str() else { return Ok(()) };
+        let Some(Some(credentials)) = self.credentials(id)? else { return Ok(()) };
+        if !credentials.channels.iter().any(|c| c == discord_channel) {
+            return Ok(());
+        }
+        let Some(bridge) = self.bridge(id, discord_channel)? else { return Ok(()) };
+        let Ok(message) = serde_json::from_value::<DiscordMessage>(data.clone()) else { return Ok(()) };
+        self.import(id, &bridge, message, bot)
+    }
+
+    /// After a fresh gateway session, read each bridge's messages after its cursor once, oldest
+    /// first, because Discord replays missed events only on a resume.
+    async fn catch_up(&self, id: &str, bot: Option<&str>) -> anyhow::Result<()> {
+        let Some(Some(credentials)) = self.credentials(id)? else { return Ok(()) };
+        for start in self.bridges(id)? {
+            if !credentials.channels.iter().any(|c| *c == start.discord_channel_id) {
+                continue;
+            }
+            for _ in 0..MAX_PAGES {
+                let Some(bridge) = self.bridge(id, &start.discord_channel_id)? else { break };
+                let request = discord_request(self.provisioning.http.get(self.channel_url(&bridge.discord_channel_id)), &credentials.auth)
+                    .query(&[("after", bridge.imported_after.as_str()), ("limit", "100")]);
+                let page: Vec<DiscordMessage> = match request.send().await {
+                    Ok(response) if response.status().is_success() => {
+                        match body(response).await.and_then(|b| serde_json::from_slice(&b).ok()) {
+                            Some(page) => page,
+                            None => {
+                                self.record(id, &bridge, "import", None, None, "unavailable")?;
+                                break;
+                            }
+                        }
+                    }
+                    Ok(response) => {
+                        let outcome = match failure(response.status()) {
+                            "rejected" => "unavailable",
+                            other => other,
+                        };
+                        self.record(id, &bridge, "import", None, None, outcome)?;
+                        break;
+                    }
+                    Err(_) => {
+                        self.record(id, &bridge, "import", None, None, "unavailable")?;
+                        break;
+                    }
+                };
+                let full = page.len() >= PAGE;
+                // Discord returns newest first; ids are snowflakes, so their numbers order them.
+                let mut page: Vec<DiscordMessage> = page.into_iter().filter(|m| snowflake(&m.id).is_some()).collect();
+                page.sort_by_key(|m| snowflake(&m.id).unwrap_or(0));
+                for message in page {
+                    let Some(bridge) = self.bridge(id, &start.discord_channel_id)? else { break };
+                    self.import(id, &bridge, message, bot)?;
+                }
+                if !full {
+                    break;
+                }
             }
         }
         Ok(())
@@ -472,9 +626,10 @@ impl DiscordBridge {
     }
 
     fn listing(&self, id: &str) -> Result<Response, Response> {
+        let owner_name = self.owner_name(id).map_err(storage)?;
         let bridges = self.bridges(id).map_err(storage)?;
         let outcomes = self.outcomes(id).map_err(storage)?;
-        Ok(Json(json!({ "bridges": bridges, "outcomes": outcomes })).into_response())
+        Ok(Json(json!({ "owner_name": owner_name, "bridges": bridges, "outcomes": outcomes })).into_response())
     }
 }
 
@@ -483,7 +638,7 @@ fn not_found() -> Response {
 }
 
 async fn list_route(State(bridge): State<Arc<DiscordBridge>>, Path(id): Path<String>) -> Response {
-    match bridge.connection(&id) {
+    match bridge.credentials(&id) {
         Ok(None) => not_found(),
         Ok(Some(_)) => bridge.listing(&id).unwrap_or_else(|e| e),
         Err(e) => storage(e),
@@ -491,11 +646,15 @@ async fn list_route(State(bridge): State<Arc<DiscordBridge>>, Path(id): Path<Str
 }
 
 async fn set_route(State(bridge): State<Arc<DiscordBridge>>, Path(id): Path<String>, Json(body): Json<BridgesBody>) -> Response {
-    let provisioned = match bridge.connection(&id) {
+    let provisioned = match bridge.credentials(&id) {
         Ok(None) => return not_found(),
-        Ok(Some(connection)) => connection.map(|(_, channels)| channels).unwrap_or_default(),
+        Ok(Some(credentials)) => credentials.map(|c| c.channels).unwrap_or_default(),
         Err(e) => return storage(e),
     };
+    let owner_name = body.owner_name.trim().to_owned();
+    if !valid_owner_name(&owner_name) {
+        return error(StatusCode::BAD_REQUEST, "bad_request", "Owner name must be 1 to 100 characters without control characters");
+    }
     let specs = body.bridges;
     let mut seen_discord = std::collections::HashSet::new();
     let mut seen_channel = std::collections::HashSet::new();
@@ -508,20 +667,17 @@ async fn set_route(State(bridge): State<Arc<DiscordBridge>>, Path(id): Path<Stri
             return error(StatusCode::BAD_REQUEST, "bad_request", "Discord channel not provisioned, repeated, or Ember channel not found");
         }
     }
-    // Wait for a running sync, so it does not move a cursor of a bridge being replaced.
-    let _running = bridge.running.lock().await;
-    if let Err(e) = bridge.set(&id, &specs) {
-        return storage(e);
+    {
+        // Wait for a running delivery, so it does not move a cursor of a bridge being replaced.
+        let _delivering = bridge.delivering.lock().await;
+        if let Err(e) = bridge.set(&id, &owner_name, &specs) {
+            return storage(e);
+        }
+    }
+    if !specs.is_empty() {
+        bridge.ensure_gateway(&id);
     }
     bridge.listing(&id).unwrap_or_else(|e| e)
-}
-
-async fn sync_route(State(bridge): State<Arc<DiscordBridge>>, Path(id): Path<String>) -> Response {
-    match bridge.sync(&id).await {
-        Ok(None) => not_found(),
-        Ok(Some(outcomes)) => Json(json!({ "outcomes": outcomes })).into_response(),
-        Err(e) => storage(e),
-    }
 }
 
 #[cfg(test)]
@@ -532,8 +688,8 @@ mod tests {
     fn fr_l38a_snowflake_of_a_time_orders_after_earlier_messages() {
         assert_eq!(snowflake_at(DISCORD_EPOCH_MS), "0");
         assert_eq!(snowflake_at(DISCORD_EPOCH_MS + 1), (1u64 << 22).to_string());
-        assert!(valid_snowflake("175928847299117063"));
-        assert!(!valid_snowflake("12a"));
+        assert_eq!(snowflake("175928847299117063"), Some(175_928_847_299_117_063));
+        assert_eq!(snowflake("12a"), None);
     }
 
     #[test]
@@ -542,5 +698,8 @@ mod tests {
             assert_eq!(failure(StatusCode::from_u16(code).unwrap()), outcome);
         }
         assert_eq!(cut(&"x".repeat(2500), MAX_CONTENT_CHARS).chars().count(), 2000);
+        assert!(valid_owner_name("Brew"));
+        assert!(!valid_owner_name(""));
+        assert!(!valid_owner_name("a\nb"));
     }
 }

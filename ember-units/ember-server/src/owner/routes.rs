@@ -256,7 +256,6 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("GET", "/api/tools/integrations/{id}/metrics", Token),
     ("GET", "/api/tools/integrations/{id}/discord/bridges", Token),
     ("PUT", "/api/tools/integrations/{id}/discord/bridges", Owner),
-    ("POST", "/api/tools/integrations/{id}/discord/sync", Owner),
     ("PUT", "/api/tools/{kind}/{id}/access", Owner),
     ("GET", "/api/transfers", Token),
     ("DELETE", "/api/transfers/history", Token),

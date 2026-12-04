@@ -92,7 +92,7 @@ paths:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string}}
     get:
-      summary: List a Discord integration's bridges and its last 50 outcomes (FR-L38a)
+      summary: List a Discord integration's owner name, bridges and last 50 outcomes (FR-L38a)
       security: [{bearer: []}]
       responses:
         '200':
@@ -103,8 +103,8 @@ paths:
         '401': {description: Authentication required}
         '404': {description: Unknown or non-Discord integration}
     put:
-      summary: Replace a Discord integration's bridges (FR-L38a)
-      description: A bridge set again unchanged keeps its cursors; a new bridge starts now and copies no history.
+      summary: Replace a Discord integration's owner name and bridges (FR-L38a)
+      description: A bridge set again unchanged keeps its cursors; a new bridge starts now and copies no history. Setting bridges connects the integration's Discord Gateway.
       security: [{bearer: []}]
       requestBody:
         required: true
@@ -113,8 +113,9 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [bridges]
+              required: [owner_name, bridges]
               properties:
+                owner_name: {type: string, minLength: 1, maxLength: 100, description: The name the owner's Ember messages carry on Discord}
                 bridges:
                   type: array
                   items:
@@ -130,38 +131,20 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/DiscordBridges'}
-        '400': {description: Discord channel not provisioned, repeated, or Ember channel not found}
+        '400': {description: Invalid owner name, Discord channel not provisioned or repeated, or Ember channel not found}
         '401': {description: Authentication required}
         '403': {description: Owner privileges required}
         '404': {description: Unknown or non-Discord integration}
         '422': {description: Invalid JSON shape or unexpected field}
-  /api/tools/integrations/{id}/discord/sync:
-    post:
-      summary: Run one sync of a Discord integration's bridges now (FR-L38a)
-      security: [{bearer: []}]
-      parameters:
-        - {name: id, in: path, required: true, schema: {type: string}}
-      responses:
-        '200':
-          description: The outcomes of this sync
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [outcomes]
-                properties:
-                  outcomes: {type: array, items: {$ref: '#/components/schemas/DiscordOutcome'}}
-        '401': {description: Authentication required}
-        '403': {description: Owner privileges required}
-        '404': {description: Unknown or non-Discord integration}
 components:
   securitySchemes:
     bearer: {type: http, scheme: bearer}
   schemas:
     DiscordBridges:
       type: object
-      required: [bridges, outcomes]
+      required: [owner_name, bridges, outcomes]
       properties:
+        owner_name: {type: [string, 'null']}
         bridges:
           type: array
           items:

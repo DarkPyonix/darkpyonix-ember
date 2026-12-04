@@ -670,7 +670,7 @@ async fn serve_main() -> anyhow::Result<()> {
         sessions.clone(),
         provisioning.clone(),
     );
-    let _discord_sync = discord_bridge.clone().spawn(ember_server::api::integration_cards::discord_bridge::DiscordBridge::period_from_env());
+    discord_bridge.clone().start();
     let app = ember_server::api::router(sessions.clone())
         .merge(computers::api::router(computers.clone(), sessions.clone()))
         .merge(computers::terms::router(computers.clone()))

@@ -1135,11 +1135,6 @@
       "class": "owner"
     },
     {
-      "method": "POST",
-      "template": "/api/tools/integrations/{id}/discord/sync",
-      "class": "owner"
-    },
-    {
       "method": "PUT",
       "template": "/api/tools/{kind}/{id}/access",
       "class": "owner"

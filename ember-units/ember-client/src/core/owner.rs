@@ -86,7 +86,6 @@ pub const OWNER_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/tools/clis"),
     ("POST", "/api/tools/integrations"),
     ("PUT", "/api/tools/integrations/{id}/discord/bridges"),
-    ("POST", "/api/tools/integrations/{id}/discord/sync"),
     ("PUT", "/api/tools/{kind}/{id}/access"),
 ];
 

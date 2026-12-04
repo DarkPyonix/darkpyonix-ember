@@ -1,13 +1,12 @@
 //! Web screens: the pages the PWA window opens (SPEC `FR-S20`, for `FR-L41`; #1243).
 //!
 //! A screen is a row of `web_screens` in the server's store, `{id, title, source, session,
-//! created_at}`, with one of three sources ([`Source`]):
+//! created_at}`, with one of two sources ([`Source`]):
 //!
 //! - `{kind: "files", computer, root, entry}`: a page an agent showed with the `web_screen_show`
 //!   tool of `ember-channels` (`a2a/mcp.rs`). `root` is the page's folder on that computer, as
 //!   the node resolved it (symlinks resolved), and `entry` the file in it that the empty path
 //!   serves.
-//! - `{kind: "port", computer, port}`: a listening port the computer's node lists.
 //! - `{kind: "cli", cli}`: the page a registered CLI serves on this server (`web` of its record,
 //!   [`super::tools`]); its id is `cli-<cli id>`.
 //!
@@ -15,7 +14,6 @@
 //! | ------ | ---- | --------------- |
 //! | POST   | `/api/a2a/web-screens` | `{path, title}` → 201 `Screen` (the agent route, runtime token) |
 //! | GET    | `/api/web` | → `[Screen]`, newest first |
-//! | POST   | `/api/web` | `{computer, port, title}` → 201 `Screen`; 404 when the node does not list the port |
 //! | GET    | `/api/web/{screen}` | → `Screen` |
 //! | DELETE | `/api/web/{screen}` | → 204 |
 //! | any    | `/api/web/{screen}/` and `/api/web/{screen}/{*path}` | the file, or the proxied response |
@@ -33,16 +31,16 @@
 //! same against `root`: the node resolves `root/<path>` and a result outside `root` is a 404, so
 //! neither `..` nor a symlink leaves it. The node still refuses anything outside its own roots.
 //!
-//! **Proxy.** A port or CLI screen is fetched over HTTP/1.1 on loopback of its machine: a node
-//! port through the node's egress work (`EgressOpen`, a SOCKS5 CONNECT to `127.0.0.1:<port>` run
-//! on the node, the in-process node for `local`), a CLI's port on this server directly. The
+//! A node's own listening port is not a source: its page opens in Rivet, not in the PWA window
+//! (owner, 2026-12-04, `FR-L41` (1)).
+//!
+//! **Proxy.** A CLI screen is fetched over HTTP/1.1 on this server's loopback. The
 //! method, the body, the query and the headers pass through, except `Authorization`, `Cookie`,
 //! Ember's owner key (`x-ember-owner`) and the hop-by-hop headers; `Host` names the loopback
 //! port. The response comes back with its hop-by-hop headers removed.
 
 mod tar;
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -53,7 +51,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use ember_network::work::client::{WorkClient, WorkError};
-use ember_network::work::socks5::{self, Target};
 use ember_network::work::{FileKind, FileStat, FsRead, RefusalCode};
 use hyper_util::rt::TokioIo;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -85,7 +82,7 @@ pub const MAX_PATH_BYTES: usize = 4096;
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 /// Largest snapshot (the archive, headers included).
 pub const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
-/// How long opening the loopback connection of a port or CLI screen may take.
+/// How long opening the loopback connection of a CLI screen may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Where a screen's page comes from.
@@ -93,7 +90,6 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Source {
     Files { computer: String, root: String, entry: String },
-    Port { computer: String, port: u16 },
     Cli { cli: String },
 }
 
@@ -237,7 +233,7 @@ impl Web {
 pub fn router(sessions: Arc<Sessions>, computers: Arc<Computers>, a2a: Arc<A2a>) -> Router {
     Router::new()
         .route("/api/a2a/web-screens", axum::routing::post(show))
-        .route("/api/web", get(list).post(make_port_screen))
+        .route("/api/web", get(list))
         .route("/api/web/{screen}", get(one).delete(remove))
         .route("/api/web/{screen}/", get(page_entry).post(page_entry).put(page_entry).patch(page_entry).delete(page_entry))
         .route("/api/web/{screen}/{*path}", get(page).post(page).put(page).patch(page).delete(page))
@@ -396,34 +392,6 @@ fn is_html(path: &str) -> bool {
     extension(path) == "html"
 }
 
-// ---- (3) a node port -----------------------------------------------------------------------
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PortBody {
-    computer: String,
-    port: u16,
-    title: String,
-}
-
-async fn make_port_screen(State(w): State<Web>, Json(b): Json<PortBody>) -> Result<impl IntoResponse, WebError> {
-    let title = valid_title(&b.title)?;
-    let node = w.computers.work(&b.computer).map_err(computer_error)?;
-    let listed = node.list_ports().await.map_err(unreachable)?;
-    if !listed.ports.iter().any(|p| p.port == u32::from(b.port)) {
-        return Err(fail(StatusCode::NOT_FOUND, "port_not_listed", "the computer lists no such listening port"));
-    }
-    let screen = Screen {
-        id: uuid::Uuid::new_v4().to_string(),
-        title,
-        source: Source::Port { computer: b.computer, port: b.port },
-        session: None,
-        created_at: now_ms(),
-    };
-    insert(w.store(), &screen).map_err(internal)?;
-    Ok((StatusCode::CREATED, Json(screen)))
-}
-
 // ---- reading and removing ------------------------------------------------------------------
 
 async fn list(State(w): State<Web>) -> Result<Json<Vec<Screen>>, WebError> {
@@ -468,12 +436,6 @@ async fn serve(w: &Web, id: &str, req: Request) -> Result<Response, WebError> {
             }
             let rel = percent_decode(&raw).ok_or_else(not_found)?;
             serve_file(w, &computer, &root, if rel.is_empty() { &entry } else { &rel }).await
-        }
-        Source::Port { computer, port } => {
-            let target = target_of(&raw, "/", req.uri());
-            let node = w.computers.work(&computer).map_err(computer_error)?;
-            let io = open_node_port(&node, port).await?;
-            proxy(io, port, &target, req).await
         }
         Source::Cli { cli } => {
             let (port, path) = super::tools::cli_web(w.store(), &cli).map_err(internal)?.ok_or_else(not_found)?;
@@ -597,20 +559,6 @@ fn content_type(path: &str) -> &'static str {
         "pdf" => "application/pdf",
         _ => "application/octet-stream",
     }
-}
-
-/// A TCP connection to `127.0.0.1:port` of the node, opened by the node (its egress work).
-async fn open_node_port(node: &WorkClient, port: u16) -> Result<impl AsyncRead + AsyncWrite + Send + Unpin + 'static, WebError> {
-    let open = async {
-        let mut io = node.open_egress().await.map_err(unreachable)?.into_io();
-        let target = Target::Ip(SocketAddr::from(([127, 0, 0, 1], port)));
-        let reply = socks5::client_connect(&mut io, &target, None).await.map_err(unreachable)?;
-        if reply != socks5::reply::SUCCEEDED {
-            return Err(unreachable(format!("nothing accepted a connection on port {port}")));
-        }
-        Ok(io)
-    };
-    tokio::time::timeout(CONNECT_TIMEOUT, open).await.map_err(|_| unreachable("timed out"))?
 }
 
 /// Headers that belong to one connection (RFC 9110 7.6.1) and never pass a proxy.

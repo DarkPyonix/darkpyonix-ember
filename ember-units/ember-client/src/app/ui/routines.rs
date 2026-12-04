@@ -1446,9 +1446,8 @@ pub fn apply_server_run_started(e: &mut Entry, run: &ScheduleRun) -> String {
 
 /// Whether `entries` has any run still in `RunStatus::Running` on the server (its progress comes
 /// by the schedule pushes, PR-1, #1049).
-pub fn has_running_remote_run(sample_mode: bool, online: bool, entries: &[Entry]) -> bool {
-    !sample_mode
-        && online
+pub fn has_running_remote_run(online: bool, entries: &[Entry]) -> bool {
+    online
         && entries
             .iter()
             .any(|e| e.runs.iter().any(|r| r.status == RunStatus::Running))
@@ -2438,11 +2437,10 @@ mod tests {
     #[test]
     fn fr_l25_apply_server_run_started_replaces_optimistic_placeholder_and_tracks_running() {
         let mut e = entry(routine("sch1", "a", "ember", "0 9 * * *"), vec![run(10, RunStatus::Done)]);
-        assert!(!has_running_remote_run(false, true, std::slice::from_ref(&e)));
+        assert!(!has_running_remote_run(true, std::slice::from_ref(&e)));
         begin_run(&mut e, 100).unwrap();
-        assert!(has_running_remote_run(false, true, std::slice::from_ref(&e)));
-        assert!(!has_running_remote_run(true, true, std::slice::from_ref(&e)));
-        assert!(!has_running_remote_run(false, false, std::slice::from_ref(&e)));
+        assert!(has_running_remote_run(true, std::slice::from_ref(&e)));
+        assert!(!has_running_remote_run(false, std::slice::from_ref(&e)));
 
         let srv_running = server_run(wire::RunStatus::Running);
         let msg = apply_server_run_started(&mut e, &srv_running);
@@ -2456,7 +2454,7 @@ mod tests {
         let fail_msg = apply_server_run_started(&mut e, &srv_failed);
         assert_eq!(fail_msg, "실행하지 못했습니다: cwd missing");
         assert_eq!(e.runs[0].status, RunStatus::Failed);
-        assert!(!has_running_remote_run(false, true, std::slice::from_ref(&e)));
+        assert!(!has_running_remote_run(true, std::slice::from_ref(&e)));
     }
 
     #[test]
@@ -2467,7 +2465,7 @@ mod tests {
         assert!(run_now_busy(&e), "the optimistic row disables 지금 실행 before the server answers");
         apply_server_run_started(&mut e, &server_run(wire::RunStatus::Running));
         assert!(run_now_busy(&e), "a server run still Running keeps it disabled");
-        assert!(has_running_remote_run(false, true, std::slice::from_ref(&e)));
+        assert!(has_running_remote_run(true, std::slice::from_ref(&e)));
         apply_server_run_started(&mut e, &server_run(wire::RunStatus::Completed));
         assert!(!run_now_busy(&e), "the run ended, so 지금 실행 is enabled again");
 

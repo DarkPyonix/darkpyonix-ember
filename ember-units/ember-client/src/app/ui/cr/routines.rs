@@ -43,9 +43,11 @@ pub use crate::app::ui::routines::{
     RoutineStore, Run, RunStatus, StoreError, Trigger, LOCAL_NOTE, LOCAL_OFFSET_MIN, OFFLINE_NOTE,
 };
 use crate::app::ui::home::{
-    bar_rects, computer_chip_text, default_mode, default_option, harness_block,
-    model_catalog, modes_for, project_options, DEFAULT_PROJECT, Harness, Selection,
+    bar_rects, computer_chip_text, harness_block, model_catalog, modes_for, project_options,
+    DEFAULT_PROJECT, Harness,
 };
+#[cfg(any(test, compose_rust_preview))]
+use crate::app::ui::home::{default_mode, default_option, Selection};
 use super::components::{
     pill_colors, pill_metrics, pressable_on, AppButton, BackButton, ButtonKind, EmberCard, EmberField, EmberSheet, InsetPanel, SearchField,
     ChoiceRow, CloseButton, FieldOptions, Label, MonoLabel, NamedClickable, NamedClickableOn, NamedDisabled, NamedSelect, Pill, PillTone, SheetFooter,
@@ -80,26 +82,6 @@ pub fn with_store<R>(f: impl FnOnce(&mut LocalStore) -> R) -> R {
 /// Clears the device-local store.
 pub fn clear_local_store() {
     with_store(|s| *s = LocalStore::default());
-}
-
-/// Whether Routines should display the sample entries instead of querying the server: the
-/// review capture route only.
-pub fn should_use_sample_entries(route_env: Option<&str>) -> bool {
-    route_env == Some("routines")
-}
-
-#[cfg(not(test))]
-fn sample_mode() -> bool {
-    let has_server = std::env::var("EMBER_SERVER_URL")
-        .ok()
-        .is_some_and(|v| !v.trim().is_empty());
-    !has_server && should_use_sample_entries(std::env::var("EMBER_CR_ROUTE").ok().as_deref())
-}
-
-/// Unit tests compose the screen on the sample entries, as the review capture does.
-#[cfg(test)]
-fn sample_mode() -> bool {
-    true
 }
 
 /// Capture-only hook, debug builds only: `EMBER_CR_ROUTINE_EDIT=1` opens the edit form of the
@@ -137,13 +119,9 @@ pub fn with_remote<R>(f: impl FnOnce(&mut Remote) -> R) -> R {
     f(&mut guard)
 }
 
-fn remote_schedule_allowed(sample: bool, online: bool) -> bool {
-    !sample && online
-}
-
 /// Whether `id` is a server schedule (else it is on this device).
 pub fn is_remote(id: &str) -> bool {
-    with_remote(|r| remote_schedule_allowed(sample_mode(), r.online) && r.entries.iter().any(|e| e.routine.id == id))
+    with_remote(|r| r.online && r.entries.iter().any(|e| e.routine.id == id))
 }
 
 /// The server's schedules with their recent runs.
@@ -562,44 +540,16 @@ pub enum Panel {
 pub fn RoutinesScreen() {
     let tick = remember(|| mutable_state_of(0_u32));
     let _ = try_services().map(|s| s.ui.live.launcher.get());
-    let sample = sample_mode();
-    if !sample {
-        // Read at the start and again on every schedule push or reconnect (PR-1, #1049): the
-        // bridge bumps `live.schedules`, so a running run's progress comes without a timer.
-        let pushed = try_services().map(|s| s.ui.live.schedules.get()).unwrap_or(0);
-        let tick_refresh = tick;
-        launched_effect(pushed, move || async move {
-            refresh(tick_refresh);
-        });
-    }
+    // Read at the start and again on every schedule push or reconnect (PR-1, #1049): the
+    // bridge bumps `live.schedules`, so a running run's progress comes without a timer.
+    let pushed = try_services().map(|s| s.ui.live.schedules.get()).unwrap_or(0);
+    let tick_refresh = tick;
+    launched_effect(pushed, move || async move {
+        refresh(tick_refresh);
+    });
     let _ = tick.get();
-    let (entries, online) = if sample {
-        let mut sample = sample_entries();
-        let local = with_store(|s| s.entries());
-        for entry in local {
-            if let Some(slot) = sample.iter_mut().find(|e| e.routine.id == entry.routine.id) {
-                let runs = if entry.runs.is_empty() {
-                    std::mem::take(&mut slot.runs)
-                } else {
-                    entry.runs
-                };
-                let next_at = entry.next_at.or(slot.next_at);
-                *slot = Entry {
-                    routine: entry.routine,
-                    runs,
-                    next_at,
-                };
-            } else {
-                sample.push(entry);
-            }
-        }
-        (sample, true)
-    } else {
-        let (online, mut entries) = with_remote(|r| (r.online, r.entries.clone()));
-        let device = with_store(|s| s.entries());
-        entries.extend(device);
-        (entries, online)
-    };
+    let (online, mut entries) = with_remote(|r| (r.online, r.entries.clone()));
+    entries.extend(with_store(|s| s.entries()));
     RoutinesScreenWith(entries, online);
 }
 
@@ -679,16 +629,14 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
     let online_state = remember_with_key(launch_tick, move || mutable_state_of(online));
 
     let _ = tick.get();
-    if !sample_mode() {
-        let (remote_online, mut remote_entries) = with_remote(|r| (r.online, r.entries.clone()));
-        if remote_online || !remote_entries.is_empty() {
-            remote_entries.extend(with_store(|s| s.entries()));
-            if online_state.get_untracked() != remote_online {
-                online_state.set(remote_online);
-            }
-            if entries_state.get_untracked() != remote_entries {
-                entries_state.set(remote_entries);
-            }
+    let (remote_online, mut remote_entries) = with_remote(|r| (r.online, r.entries.clone()));
+    if remote_online || !remote_entries.is_empty() {
+        remote_entries.extend(with_store(|s| s.entries()));
+        if online_state.get_untracked() != remote_online {
+            online_state.set(remote_online);
+        }
+        if entries_state.get_untracked() != remote_entries {
+            entries_state.set(remote_entries);
         }
     }
     let cur_entries = entries_state.get();
@@ -778,11 +726,6 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
                 remote_run_now(&id, &entries_st, &online_st, &tick_ref);
                 return;
             }
-            let sample = sample_entries().iter().any(|e| e.routine.id == id);
-            if sample_mode() && sample {
-                notice::post(RUN_NOTICE);
-                return;
-            }
             match with_store(|s| s.run_now(&id)) {
                 Err(StoreError::Unavailable) => notice::post(RUN_NOTICE),
                 Err(StoreError::NotFound) => notice::post("루틴을 찾을 수 없습니다"),
@@ -841,7 +784,7 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
                 panel_ref.set(Panel::View);
                 return;
             }
-            if editing.is_none() && with_remote(|r| remote_schedule_allowed(sample_mode(), r.online)) {
+            if editing.is_none() && with_remote(|r| r.online) {
                 let cwd = try_services().and_then(|svc| {
                     svc.client.read(|s| crate::app::model::latest_cwd(s, &draft.sel.project))
                 });
@@ -1186,15 +1129,6 @@ modifier = pressable_on(
             });
         });
     }
-}
-
-/// A review window (`EMBER_CR_ROUTE=routines`): the routines screen with sample routines.
-#[compose_rust::runtime::Composable]
-pub fn preview_routines() {
-    let p = ember_theme().palette;
-    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_size().background(paint(p.bg)), {
-            RoutinesScreenWith(sample_entries(), true);
-        }) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2619,7 +2553,8 @@ fn FormLabel(text: &str) {
 // Sample data
 // ---------------------------------------------------------------------------------------------
 
-/// Realistic demo routines and runs used for captures and previews.
+/// Test and preview fixture: routines and runs over every project. The app never shows them.
+#[cfg(any(test, compose_rust_preview))]
 pub fn sample_entries() -> Vec<Entry> {
     let now = now_local();
     vec![
@@ -3190,7 +3125,7 @@ mod tests {
     #[test]
     fn fr_l25_form_routes_all_go_through_request_leave() {
         let src = include_str!("routines.rs");
-        let screen = src.split("pub fn RoutinesScreenWith").nth(1).unwrap().split("pub fn preview_routines").next().unwrap();
+        let screen = src.split("pub fn RoutinesScreenWith").nth(1).unwrap().split("\nfn TriggerPill(").next().unwrap();
         for route in [
             "Leave::NewForm",
             "Leave::OpenRoutine",
@@ -4192,48 +4127,36 @@ mod tests {
     }
 
     #[test]
-    fn fr_l25_demo_routines_do_not_use_stale_remote_state() {
-        assert!(!remote_schedule_allowed(true, true));
-        assert!(!remote_schedule_allowed(true, false));
-        assert!(remote_schedule_allowed(false, true));
-        assert!(!remote_schedule_allowed(false, false));
-    }
-
-    #[test]
-    fn fr_l25_sample_entries_and_reset_clears_local_store() {
-        assert!(should_use_sample_entries(Some("routines")));
-        assert!(!should_use_sample_entries(None));
-        assert!(!should_use_sample_entries(Some("other")));
-
+    fn fr_l25_without_a_server_the_screen_shows_no_sample_routines_and_reset_clears_local_store() {
         let _guard = crate::app::services::test_guard();
         crate::app::services::test_services();
+        with_remote(|r| *r = Remote::default());
+        clear_local_store();
 
+        // Whatever the route, the screen draws the server's routines and this device's only.
         let prev_route = std::env::var("EMBER_CR_ROUTE").ok();
         unsafe {
-            std::env::remove_var("EMBER_CR_ROUTE");
+            std::env::set_var("EMBER_CR_ROUTE", "routines");
         }
-
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(RoutinesScreen)));
-        let initial = host.rebuild().expect("rebuild");
-        let mutations = decode_batch(initial).expect("decode");
-
-        let buttons = extract_buttons(&mutations);
-        let button_labels: Vec<&str> = buttons.iter().filter_map(|(_, t)| *t).collect();
-        let has_ci = button_labels.contains(&"develop CI 실패 요약")
-            || mutations.iter().any(|m| match m {
-                Mutation::SetProp {
-                    property: PropertyKind::Text,
-                    value: PropertyValue::String(s),
-                    ..
-                } => *s == "develop CI 실패 요약",
-                Mutation::SetText { text, .. } => *text == "develop CI 실패 요약",
-                _ => false,
-            });
-        assert!(
-            has_ci,
-            "expected demo routine 'develop CI 실패 요약' to be rendered, buttons: {button_labels:?}"
-        );
+        let text: String = decode_batch(host.rebuild().expect("rebuild"))
+            .expect("decode")
+            .iter()
+            .map(|m| format!("{m:?}"))
+            .collect();
+        for e in sample_entries() {
+            assert!(!text.contains(&e.routine.name), "no sample routine {} without a server", e.routine.name);
+        }
+        assert!(text.contains("아직 루틴이 없습니다"), "the empty state: {text}");
+        assert!(text.contains(OFFLINE_NOTE), "the not connected note: {text}");
+        unsafe {
+            if let Some(r) = prev_route {
+                std::env::set_var("EMBER_CR_ROUTE", r);
+            } else {
+                std::env::remove_var("EMBER_CR_ROUTE");
+            }
+        }
 
         with_store(|s| {
             s.save(Routine {
@@ -4269,13 +4192,6 @@ mod tests {
         crate::app::services::services().reset_fixtures();
         assert!(with_store(|s| s.entries().is_empty()));
 
-        unsafe {
-            if let Some(r) = prev_route {
-                std::env::set_var("EMBER_CR_ROUTE", r);
-            } else {
-                std::env::remove_var("EMBER_CR_ROUTE");
-            }
-        }
         compose_rust::window::reset_window_size();
     }
 
@@ -4472,11 +4388,15 @@ mod tests {
     }
 
     #[test]
-    fn fr_l25_host_run_now_on_a_sample_routine_says_it_needs_a_server() {
+    fn fr_l25_host_run_now_on_a_device_routine_says_it_needs_a_server() {
         let _guard = crate::app::services::test_guard();
         let svc = crate::app::services::test_services();
         svc.reset_fixtures();
         compose_rust::window::reset_window_size();
+        // Routines kept on this device cannot run without a server.
+        for e in sample_entries() {
+            with_store(|s| s.save(e.routine));
+        }
 
         let mut host = Host::new(|| Box::new(Recomposer::new(|| RoutinesScreenWith(sample_entries(), true))));
         let mut texts: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
@@ -4519,12 +4439,13 @@ mod tests {
             .expect("dispatch click on 지금 실행");
         let after_mutations = decode_batch(after_click).expect("decode after click");
         let after_text: String = after_mutations.iter().map(|m| format!("{m:?}")).collect();
-        assert!(!after_text.contains("실행 중"), "a sample routine starts no run");
+        assert!(!after_text.contains("실행 중"), "a device routine starts no run");
         assert_eq!(
             svc.ui.notice.get().map(|(_, s)| s).as_deref(),
             Some(RUN_NOTICE),
-            "clicking '지금 실행' on a sample routine says why nothing runs"
+            "clicking '지금 실행' on a device routine says why nothing runs"
         );
+        clear_local_store();
         compose_rust::window::reset_window_size();
     }
 
@@ -4742,13 +4663,13 @@ mod tests {
         sync_from_remote(&entries_st, &online_st);
         assert!(online_st.get());
         assert_eq!(entries_st.get().len(), 1);
-        assert!(!has_running_remote_run(false, online_st.get(), &entries_st.get()));
+        assert!(!has_running_remote_run(online_st.get(), &entries_st.get()));
 
         // 2. Error path first: if POST /api/schedules/{id}/run fails, the optimistic Running
         // placeholder is rolled back even if load_remote also fails.
         state.lock().unwrap().1 = true;
         begin_remote_run_now("sch-live", 100, &entries_st).expect("begin optimistic run");
-        assert!(has_running_remote_run(false, online_st.get(), &entries_st.get()));
+        assert!(has_running_remote_run(online_st.get(), &entries_st.get()));
         let err_res = svc.rt.block_on(api.run_schedule("sch-live"));
         assert!(err_res.is_err());
         let err_list = svc.rt.block_on(load_remote_from(&api));
@@ -4761,7 +4682,7 @@ mod tests {
             entries_st.get()[0].runs.is_empty(),
             "optimistic Running placeholder must be rolled back when run_schedule fails"
         );
-        assert!(!has_running_remote_run(false, online_st.get(), &entries_st.get()));
+        assert!(!has_running_remote_run(online_st.get(), &entries_st.get()));
 
         // Also verify rollback when load_remote itself fails with a status error.
         begin_remote_run_now("sch-live", 101, &entries_st).expect("begin optimistic run 2");
@@ -4795,7 +4716,7 @@ mod tests {
             Some("ses-live-1")
         );
         assert!(
-            has_running_remote_run(false, online_st.get(), &entries_st.get()),
+            has_running_remote_run(online_st.get(), &entries_st.get()),
             "while server run is Running, has_running_remote_run must stay true to keep polling"
         );
 
@@ -4812,7 +4733,7 @@ mod tests {
             Some("ses-live-1")
         );
         assert!(
-            !has_running_remote_run(false, online_st.get(), &entries_st.get()),
+            !has_running_remote_run(online_st.get(), &entries_st.get()),
             "once server run is Completed, polling stops"
         );
 

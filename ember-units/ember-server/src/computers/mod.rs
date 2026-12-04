@@ -1726,6 +1726,14 @@ impl Computers {
                 if let Some((_, Some(ctl))) = self.mounts.get() {
                     req.env.push((mount::ENV_CTL.into(), ctl.path.to_string_lossy().into_owned()));
                 }
+                // A mount placed in a directory of its own (ProjFS): the shim sends the node's
+                // path, not the placed one, as the command's directory (FR-X8).
+                if let Some(m) = self.mounts() {
+                    let placed = m.placed_roots(&rec.id);
+                    if !placed.is_empty() {
+                        req.env.push((shim::ENV_MOUNT_ROOTS.into(), shim::encode_mount_roots(&placed)?));
+                    }
+                }
             }
             AgentKind::Codex => {
                 req.remote = Some(RemoteExec {

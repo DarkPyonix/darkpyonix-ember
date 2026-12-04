@@ -160,10 +160,11 @@ pub trait ActiveMount: Send + Sync {
 #[async_trait]
 pub trait Mounter: Send + Sync {
     fn name(&self) -> &'static str;
-    /// Where the node's `root` is mounted here: `None` for the same path (NFS, FUSE), or a new
-    /// directory this mounter creates in [`Mounter::mount`] and removes on unmount (ProjFS on
-    /// Windows, where a node's path is not a local path).
-    fn place(&self, _root: &Path) -> Option<PathBuf> {
+    /// Where the node's `root` on `computer` is mounted here: `None` for the same path (NFS,
+    /// FUSE), or a directory this mounter creates in [`Mounter::mount`] and removes on unmount
+    /// (ProjFS on Windows, where a node's path is not a local path). The same computer and
+    /// path give the same directory, so a tool that keys its state on the cwd finds it again.
+    fn place(&self, _computer: &str, _root: &Path) -> Option<PathBuf> {
         None
     }
     /// Mount `fs` at `at`, an existing directory owned by this user.
@@ -347,6 +348,32 @@ impl ProjfsMounter {
     }
 }
 
+/// The directory for the node's `root` on `computer` under `dir`: `<dir>/<short hash>/<leaf>`.
+/// The hash is of the computer's id and the path by the node's rules (a Windows node's path
+/// without case), so one project is one directory across mounts and a tool keyed on the cwd
+/// (Claude Code's session store) resumes. The project's own name is last, so tools that show the
+/// folder name show the project's.
+#[cfg(feature = "mount-projfs")]
+fn stable_dir(dir: &Path, computer: &str, root: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let (key, leaf) = match node_path(root) {
+        Ok(p) => {
+            let windows = p.kind() != super::node_path::Kind::Unix;
+            let names: Vec<String> =
+                p.names().iter().map(|n| if windows { n.to_uppercase() } else { n.clone() }).collect();
+            let key = format!("{:?}\0{}\0{}", p.kind(), if windows { p.to_native().to_uppercase() } else { String::new() }, names.join("\0"));
+            (key, p.names().last().cloned())
+        }
+        Err(_) => (root.to_string_lossy().into_owned(), None),
+    };
+    let sum = Sha256::new().chain_update(computer.as_bytes()).chain_update([0u8]).chain_update(key.as_bytes()).finalize();
+    let hash: String = sum.iter().take(6).map(|b| format!("{b:02x}")).collect();
+    let leaf = leaf
+        .filter(|n| ember_platform::projfs::windows_name_ok(n))
+        .unwrap_or_else(|| "project".to_string());
+    dir.join(hash).join(leaf)
+}
+
 /// A running projection and the directory made for it.
 #[cfg(feature = "mount-projfs")]
 struct ProjfsActive {
@@ -376,14 +403,16 @@ impl Mounter for ProjfsMounter {
         "projfs"
     }
 
-    fn place(&self, root: &Path) -> Option<PathBuf> {
-        // The project's own name last, so tools that show the folder name show the project's.
-        let leaf = root
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|n| ember_platform::projfs::windows_name_ok(n))
-            .unwrap_or("project");
-        Some(self.dir.join(uuid::Uuid::new_v4().simple().to_string()).join(leaf))
+    fn place(&self, computer: &str, root: &Path) -> Option<PathBuf> {
+        let at = stable_dir(&self.dir, computer, root);
+        // A projection starts in a new directory. A root kept for changes that did not reach the
+        // node is still there from the last mount, so this one takes the next free slot beside it.
+        if !at.exists() {
+            return Some(at);
+        }
+        let (slot, leaf) = (at.parent()?, at.file_name()?);
+        let hash = slot.file_name()?.to_str()?;
+        (2..).map(|n| slot.with_file_name(format!("{hash}-{n}")).join(leaf)).find(|p| !p.exists())
     }
 
     async fn mount(&self, fs: Arc<RemoteFs>, at: &Path) -> anyhow::Result<Box<dyn ActiveMount>> {
@@ -507,6 +536,9 @@ pub struct ProjectMounts {
     index: Mutex<Vec<(PathBuf, Arc<RemoteFs>)>>,
     /// Per session: the outage start already reported to it.
     notified: Mutex<HashMap<String, SystemTime>>,
+    /// Per session: `(where its mount is placed here, the node's root)` when the mount is not at
+    /// the node's path. Sync, for the start request ([`ProjectMounts::placed_roots`]).
+    placed: Mutex<HashMap<String, Vec<(PathBuf, PathBuf)>>>,
 }
 
 impl ProjectMounts {
@@ -519,6 +551,7 @@ impl ProjectMounts {
             entries: tokio::sync::Mutex::new(HashMap::new()),
             index: Mutex::new(Vec::new()),
             notified: Mutex::new(HashMap::new()),
+            placed: Mutex::new(HashMap::new()),
         })
     }
 
@@ -540,6 +573,22 @@ impl ProjectMounts {
 
     fn reindex(&self, entries: &HashMap<PathBuf, Entry>) {
         *self.index.lock().unwrap() = entries.iter().map(|(p, e)| (p.clone(), e.fs.clone())).collect();
+    }
+
+    /// The session's mount, when it is placed in a directory of its own (ProjFS on Windows): the
+    /// directory and the node's root it shows. Empty for a mount at the node's path. The shim
+    /// maps the agent's directory to the node's with it (FR-X8, `shim::remote_cwd`).
+    pub fn placed_roots(&self, session_id: &str) -> Vec<(PathBuf, PathBuf)> {
+        self.placed.lock().unwrap().get(session_id).cloned().unwrap_or_default()
+    }
+
+    fn set_placed(&self, session_id: &str, at: &Path, root: &Path) {
+        let mut placed = self.placed.lock().unwrap();
+        if at == root {
+            placed.remove(session_id);
+        } else {
+            placed.insert(session_id.to_string(), vec![(at.to_path_buf(), root.to_path_buf())]);
+        }
     }
 
     /// Whether `path` is served from a node right now.
@@ -596,6 +645,7 @@ impl ProjectMounts {
             }
             // A session uses one mount at a time.
             self.leave_others(&mut entries, session_id, &path).await;
+            self.set_placed(session_id, &at, &path);
             let below = node_path(&path).ok().and_then(|k| node_root.strip_prefix(&k)).unwrap_or_default();
             return Ok(below.iter().fold(at, |p, name| p.join(name)));
         }
@@ -621,7 +671,7 @@ impl ProjectMounts {
         }
 
         // Prepare the mount point here (a placed mount's directory is the mounter's).
-        let (at, created) = match self.mounter.place(root) {
+        let (at, created) = match self.mounter.place(&computer.id, root) {
             Some(at) => (at, Vec::new()),
             None => (root.to_path_buf(), self.prepare_mount_point(root).await?),
         };
@@ -642,6 +692,7 @@ impl ProjectMounts {
                     },
                 );
                 self.reindex(&entries);
+                self.set_placed(session_id, &at, root);
                 Ok(at)
             }
             Err(error) => {
@@ -699,6 +750,7 @@ impl ProjectMounts {
 
     /// Remove `session_id` from every mount other than `keep`, unmounting those left unused.
     async fn leave_others(&self, entries: &mut HashMap<PathBuf, Entry>, session_id: &str, keep: &Path) {
+        self.placed.lock().unwrap().remove(session_id);
         let mut empty = Vec::new();
         for (p, e) in entries.iter_mut() {
             if p != keep && e.users.remove(session_id) && e.users.is_empty() {
@@ -918,7 +970,7 @@ pub(crate) mod tests {
             "fake"
         }
 
-        fn place(&self, root: &Path) -> Option<PathBuf> {
+        fn place(&self, _computer: &str, root: &Path) -> Option<PathBuf> {
             Some(self.place_in.as_ref()?.join(root.file_name()?))
         }
 

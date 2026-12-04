@@ -62,9 +62,9 @@ impl NodePath {
         if upper_prefix("\\\\?\\UNC\\") {
             return Self::unc(&s[8..]);
         }
-        if s.starts_with("\\\\?\\") {
+        if let Some(rest) = s.strip_prefix("\\\\?\\") {
             // `\\?\C:\a`: the drive form; anything else after the prefix is not one.
-            return match Self::drive(&s[4..]) {
+            return match Self::drive(rest) {
                 Err(NodePathError::NotAbsolute) => Err(NodePathError::Unsupported),
                 other => other,
             };

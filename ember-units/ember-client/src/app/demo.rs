@@ -772,6 +772,7 @@ fn record(data_dir: &Path, r: DemoRecord<'_>) -> SessionRecord {
         pinned: false,
         archived: false,
         chat_mode: crate::core::wire::ChatMode::Agent,
+        resumed: false,
     }
 }
 

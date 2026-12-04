@@ -147,6 +147,11 @@ path = "tests/composed/fr_w4_local_node_denied.rs"
 required-features = ["local-node"]
 
 [[test]]
+name = "fr_w4_local_node_first_start"
+path = "tests/composed/fr_w4_local_node_first_start.rs"
+required-features = ["local-node"]
+
+[[test]]
 name = "fr_w4_local_node_hardening"
 path = "tests/composed/fr_w4_local_node_hardening.rs"
 required-features = ["local-node"]

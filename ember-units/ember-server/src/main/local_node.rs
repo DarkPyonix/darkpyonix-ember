@@ -157,11 +157,14 @@ pub struct LocalNode {
     /// The node's work, handed over in memory (SPEC FR-D1 process structure).
     work: WorkClient,
     task: tokio::task::JoinHandle<()>,
+    /// The node's start (SPEC FR-W4 step 6, FR-W7a): the same task a standalone node runs.
+    start: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for LocalNode {
     fn drop(&mut self) {
         self.task.abort();
+        self.start.abort();
     }
 }
 
@@ -201,12 +204,18 @@ impl LocalNode {
                 tracing::warn!("local node: cannot write {}: {e}", dir.join(ember_node::config::LOCAL_ENDPOINT_FILE).display());
             }
         }
+        // One rule for every computer (SPEC FR-W4 step 6, `INTENT.md` D65): the local node starts
+        // the way `ember-node` does, installing a missing OSE, then applying kept settings again.
+        let start = {
+            let _guard = handle.enter();
+            ember_node::editor_settings::spawn_reapply(&node)
+        };
         let task = handle.spawn(async move {
             if let Err(e) = api::serve(listener, node).await {
                 tracing::warn!("local node stopped: {e}");
             }
         });
-        Ok(LocalNode { addr, token, terms, work, task })
+        Ok(LocalNode { addr, token, terms, work, task, start })
     }
 
 }

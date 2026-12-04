@@ -1092,6 +1092,47 @@ fn fr_l33_1_the_safe_area_arriving_after_the_first_render_moves_the_top_bar() {
     compose_rust::window::reset_window_size();
 }
 
+#[test]
+fn fr_l33_1_a_zero_safe_area_in_full_screen_drops_the_top_bar_padding_and_it_comes_back() {
+    // #409: macOS full screen hides the traffic lights and the renderer reports a zero safe area;
+    // leaving it reports the footprint again. The editor's top bar follows each report.
+    use compose_rust::protocol::HostEvent;
+    use compose_rust::{EventPayload, WindowHeightClass, WindowSizeClass};
+    use crate::app::ui::safe_area::SafeArea;
+    let _guard = crate::app::services::test_guard();
+    // A toolkit Host resets the window's measurement when it is made, so it comes first.
+    let mut toolkit = compose_rust::Host::new(|| Box::new(compose_rust::Recomposer::new(toolkit_probe)));
+    toolkit.rebuild().expect("rebuild");
+    let mut page = Page::open();
+    let mut report = |page: &mut Page, area: SafeArea| -> String {
+        toolkit
+            .dispatch(HostEvent::new(0, 0, EventPayload::WindowSizeChanged {
+                    width_dp: 1440.0,
+                    height_dp: 900.0,
+                    class: WindowSizeClass::from_width_dp(1440.0),
+                    height_class: WindowHeightClass::from_height_dp(900.0),
+                    safe_area_top: area.top,
+                    safe_area_leading: area.leading,
+                    safe_area_trailing: area.trailing,
+                    safe_area_bottom: 0.0,
+                }))
+            .expect("dispatch");
+        page.dom.virtual_dom_mut().process_events();
+        page.dom.render();
+        let top = page.find("class", "ed-top").expect("the top bar");
+        page.attr(top, "style").unwrap_or_default()
+    };
+    let lights = SafeArea { top: 28.0, leading: 78.0, trailing: 0.0 };
+    let windowed = crate::app::ui::editor::editor_strip_padding(lights.leading, lights.trailing);
+    assert!(!windowed.is_empty(), "the lights' footprint pads the top bar");
+    assert_eq!(report(&mut page, lights), windowed, "windowed: the top bar clears the lights");
+    // Full screen: a zero report alone, at the same size.
+    assert_eq!(report(&mut page, SafeArea::default()), "", "full screen: no leading padding");
+    // Back to a window.
+    assert_eq!(report(&mut page, lights), windowed, "leaving full screen brings the padding back");
+    compose_rust::window::reset_window_size();
+}
+
 fn compose_root() -> Element {
     super::view::root_with(app)
 }

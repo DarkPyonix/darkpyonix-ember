@@ -273,17 +273,11 @@ else
   [ -x "$BUILT/$SERVER_BIN" ] || die "server launcher $SERVER_BIN missing from the build"
 fi
 
-# A cross build must not package host-arch binaries: the bundled node and every module node-gyp
-# compiled (build/Release/*.node) must contain the target arch.
+# A cross build must not package host-arch binaries: every Mach-O file in the tree (bundled node,
+# node-gyp output, prebuilt tools and prebuilds) must contain the target arch.
 if [ "$CROSS" = 1 ]; then
   log "check $TARGET binaries"
-  want_arch="${TARGET#*-}"
-  bad=0
-  while IFS= read -r bin; do
-    archs="$(lipo -archs "$bin" 2>/dev/null || true)"
-    case " $archs " in *" $want_arch "*) ;; *) echo "not $want_arch ($archs): ${bin#"$BUILT"/}"; bad=1 ;; esac
-  done < <({ echo "$BUILT/node"; find "$BUILT" -path '*/build/Release/*.node' -type f; })
-  [ "$bad" = 0 ] || die "the $TARGET build contains binaries for another arch"
+  "$here/check-arch.sh" "$BUILT" "${TARGET#*-}" || die "the $TARGET build contains binaries for another arch"
 fi
 
 # --- 5. package ----------------------------------------------------------------------------------

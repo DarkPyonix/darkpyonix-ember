@@ -309,6 +309,7 @@ async fn serve_main() -> anyhow::Result<()> {
     let store_for_channels = store.clone();
     let store_for_guest = store.clone();
     let store_for_editor = store.clone();
+    let store_for_preferences = store.clone();
     // One `Enrol` for the whole process: the owner's routes (mint, confirm, deny) and the enrol door
     // (redeem, poll, from step C3a) share its failure windows and its pending-token map, which live per instance.
     let enrol = computers::enrol::Enrol::with_server_key(store.clone(), server_key, transport_on);
@@ -676,6 +677,8 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(ember_server::api::ide::router_with_computers(sessions.clone(), ide, computers.clone()))
         .merge(ember_server::api::ide_extensions::router(computers.clone()))
         .merge(ember_server::editor_settings::router(editor_settings))
+        // FR-S27: the owner's time zone and language.
+        .merge(ember_server::owner::preferences::router(store_for_preferences))
         .merge(ember_server::schedules::api::agent_router(scheduler.clone(), a2a.clone()))
         .merge(ember_server::schedules::api::router(scheduler))
         .merge(ember_server::api::tools::router_with_integrations(

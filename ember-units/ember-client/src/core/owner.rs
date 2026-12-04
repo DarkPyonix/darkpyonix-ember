@@ -76,6 +76,8 @@ pub const OWNER_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/mcp"),
     ("DELETE", "/api/mcp/{id}"),
     ("PATCH", "/api/mcp/{id}"),
+    ("GET", "/api/owner/preferences"),
+    ("PUT", "/api/owner/preferences"),
     ("DELETE", "/api/projects/{name}"),
     ("PATCH", "/api/projects/{name}"),
     ("POST", "/api/providers"),

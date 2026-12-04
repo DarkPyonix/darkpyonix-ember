@@ -816,6 +816,16 @@
     },
     {
       "method": "GET",
+      "template": "/api/owner/preferences",
+      "class": "owner"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/owner/preferences",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
       "template": "/api/projects",
       "class": "token"
     },

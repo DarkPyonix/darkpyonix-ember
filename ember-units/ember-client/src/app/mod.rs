@@ -16,6 +16,7 @@
 //! - [`open_windows`]: the record of the open IDE and editor windows, opened again at the next
 //!   start, and the single-instance lock (FR-P8 (3)).
 //! - [`login_start`]: starting the app at login (FR-P8 (4b)).
+//! - [`installed_apps`]: the web-screen apps installed from the 앱 list (FR-L41.2, #1243).
 //! - [`self_update`]: the Velopack startup hook and the update check (NFR-R2, #880).
 //! - [`ui`]: the screens.
 
@@ -29,6 +30,7 @@ pub mod export;
 pub mod fs_watch;
 pub mod hub_pairing;
 pub mod editor_backup;
+pub mod installed_apps;
 pub mod login_start;
 pub mod editor_host;
 pub mod editor_reach;

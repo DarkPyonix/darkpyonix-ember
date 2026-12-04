@@ -1,6 +1,6 @@
 //! compose-rust settings sheet (#220 phase 8): theme preference (FR-L28), editor keymap and
 //! shortcut reference (FR-L30), archived-session visibility (FR-L9), starting at login (FR-P8
-//! (4b)), this device on the
+//! (4b)), the installed web-screen apps (FR-L41.2), this device on the
 //! transport (FR-N9), the editor server settings for the owner (FR-W7), updates (NFR-R2), and
 //! server/data paths.
 
@@ -169,6 +169,15 @@ pub fn SettingsContent() {
                         crate::app::login_start::apply(on);
                     });
                 });
+
+                // Installed web-screen apps (FR-L41.2): the desktop app only; a phone installs
+                // through its own path (FR-L41 (5)).
+                { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
+                SectionBlock(
+                    crate::app::installed_apps::TITLE,
+                    crate::app::installed_apps::SUBTITLE,
+                    super::apps::AppsSection,
+                );
             }
 
             { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
@@ -554,7 +563,7 @@ mod tests {
         let raw = host.rebuild().expect("rebuild").to_vec();
         let batch = decode_batch(&raw).expect("decode");
         let all = texts(&batch);
-        for want in [START_TITLE, START_SUBTITLE, START_AT_LOGIN] {
+        for want in [START_TITLE, START_SUBTITLE, START_AT_LOGIN, crate::app::installed_apps::TITLE, crate::app::installed_apps::SUBTITLE] {
             assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
         }
         assert!(!all.iter().any(|t| t == "꺼짐"), "both switches are on: {all:?}");

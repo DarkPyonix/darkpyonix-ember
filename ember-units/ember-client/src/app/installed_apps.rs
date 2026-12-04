@@ -1,0 +1,373 @@
+//! Installed web-screen apps (SPEC `FR-L41.2`, #1243): the 앱 list of 설정. Installing a web
+//! screen writes its record and its OS app-list entry; removing it in the list removes both
+//! (owner, 2026-12-04: "둘 다"). The files are `ember_platform::app_install`'s; this module
+//! decides what to install (the id, the window binary, the snapshot) and words the outcome.
+//!
+//! Every OS entry starts `ember-web-window --app <id>`, the PWA window (`FR-L41` (2)), found
+//! beside this binary. The window itself waits on the toolkit WebView (compose-rust #1127), so
+//! 열기 says so when the binary is not there. The native mode needs the fixed translator
+//! (`FR-L41` (3)), which is not built, so it is not offered.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use ember_platform::app_entry::{launch_args, valid_id, AppMode, InstallRecord};
+use ember_platform::app_install::{self, Place};
+
+use crate::core::api::{WebScreen, WebSnapshotError, WebSource};
+
+/// The section of 설정.
+pub const TITLE: &str = "앱";
+pub const SUBTITLE: &str =
+    "웹 화면을 앱으로 설치하면 OS 앱 목록과 이 목록에 함께 나타납니다. 여기서 제거하면 OS 앱 목록의 항목과 앱 파일도 지웁니다.";
+pub const NO_APPS: &str = "설치한 앱이 없습니다.";
+pub const LOADING: &str = "앱을 불러오는 중입니다";
+pub const SCREENS_HEADING: &str = "설치할 수 있는 웹 화면";
+pub const NO_SCREENS: &str = "설치할 수 있는 웹 화면이 없습니다.";
+pub const SCREENS_LOADING: &str = "웹 화면을 불러오는 중입니다";
+pub const OPEN: &str = "열기";
+pub const REMOVE: &str = "제거";
+pub const REMOVE_CONFIRM: &str = "제거하기";
+pub const CANCEL: &str = "취소";
+pub const INSTALLING: &str = "설치하는 중입니다";
+pub const REMOVING: &str = "제거하는 중입니다";
+/// Why a screen whose page needs its server has no offline install (`FR-L41` (3)).
+pub const OFFLINE_NEEDS_SERVER: &str = "오프라인 페이지: 서버가 있어야 열리는 페이지라 설치할 수 없습니다.";
+pub const WINDOW_MISSING: &str = "웹 화면 창(ember-web-window)이 이 Ember에 없어 앱을 열 수 없습니다.";
+
+/// Executable file name of the PWA window (`FR-L41` (2)).
+pub const WEB_WINDOW_BIN_NAME: &str = if cfg!(windows) { "ember-web-window.exe" } else { "ember-web-window" };
+
+/// The name of a build mode, as the 앱으로 설치 sheet of the mockup (`pwa.js`) words it.
+pub fn mode_label(mode: AppMode) -> &'static str {
+    match mode {
+        AppMode::OnlinePage => "온라인 페이지",
+        AppMode::OfflinePage => "오프라인 페이지",
+        AppMode::Native => "네이티브 (dioxus-compose)",
+    }
+}
+
+/// The button that installs a screen in `mode`.
+pub fn install_label(mode: AppMode) -> String {
+    format!("{}로 설치", mode_label(mode))
+}
+
+/// The confirmation line of removing `title`.
+pub fn remove_question(title: &str) -> String {
+    format!("{title} 앱을 제거합니다. OS 앱 목록의 항목과 앱 파일을 지웁니다.")
+}
+
+/// One build mode a screen offers: installable, or shown with the reason it is not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Offer {
+    Install(AppMode),
+    Unavailable(&'static str),
+}
+
+/// One screen of the install part: its id, its title and what it offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenRow {
+    pub screen: String,
+    pub title: String,
+    pub offers: Vec<Offer>,
+}
+
+/// The modes a screen of `source` offers: the online page always; the offline page for a
+/// conversation's files, and for a CLI's page the reason it has none. A node's port opens in
+/// Rivet and is no web screen to install (`FR-L41` (1)), and a source kind this client does not
+/// know offers nothing.
+pub fn offers(source: &WebSource) -> Vec<Offer> {
+    match source {
+        WebSource::Files { .. } => vec![Offer::Install(AppMode::OnlinePage), Offer::Install(AppMode::OfflinePage)],
+        WebSource::Cli { .. } => vec![Offer::Install(AppMode::OnlinePage), Offer::Unavailable(OFFLINE_NEEDS_SERVER)],
+        WebSource::Port { .. } | WebSource::Unknown => vec![],
+    }
+}
+
+/// The install part: every screen with a mode not installed yet for it, in the server's order
+/// (newest first). A screen whose every mode is installed leaves the part.
+pub fn screen_rows(screens: &[WebScreen], installed: &[InstallRecord]) -> Vec<ScreenRow> {
+    screens
+        .iter()
+        .filter_map(|s| {
+            let offers: Vec<Offer> = offers(&s.source)
+                .into_iter()
+                .filter(|o| match o {
+                    Offer::Install(m) => !installed.iter().any(|r| r.screen == s.id && r.mode == *m),
+                    Offer::Unavailable(_) => true,
+                })
+                .collect();
+            offers
+                .iter()
+                .any(|o| matches!(o, Offer::Install(_)))
+                .then(|| ScreenRow { screen: s.id.clone(), title: shown_title(&s.title).to_string(), offers })
+        })
+        .collect()
+}
+
+/// A screen's title, or 웹 화면 when it has none.
+pub fn shown_title(title: &str) -> &str {
+    if title.trim().is_empty() { "웹 화면" } else { title }
+}
+
+/// A new app id from `title`: its ASCII letters and digits in lower case, other runs as one
+/// `-`, at most 48 characters, `app` when nothing is left; `-2`, `-3`, ... when `taken`.
+pub fn new_id(title: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut slug = String::new();
+    for c in title.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let mut slug: String = slug.trim_matches('-').chars().take(48).collect();
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        slug = "app".into();
+    }
+    if !taken(&slug) {
+        return slug;
+    }
+    (2u32..).map(|n| format!("{slug}-{n}")).find(|id| !taken(id)).expect("some suffix is free")
+}
+
+/// The apps folder: `apps` in the client's data folder (`<OS data>/ember/apps`, `FR-L41.2` (1)).
+pub fn apps_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("apps")
+}
+
+/// Why an install, a removal or an open failed.
+#[derive(Debug)]
+pub enum AppError {
+    /// The client runs with no data folder (memory only).
+    NoDataFolder,
+    /// The app runs from an AppImage: the binaries beside it live in a mount that changes at
+    /// every start, so an entry could not name the window.
+    AppImage,
+    /// The window binary is not beside this one.
+    NoWindow,
+    /// The screen's page needs its server (409 `needs_server`).
+    NeedsServer,
+    /// The server did not answer the screen or its snapshot.
+    Server(String),
+    Io(io::Error),
+}
+
+/// The line the 앱 list shows for `e`.
+pub fn error_text(e: &AppError) -> String {
+    match e {
+        AppError::NoDataFolder => "데이터 폴더 없이 실행 중이라 앱을 설치할 수 없습니다.".into(),
+        AppError::AppImage => {
+            "AppImage로 실행한 Ember에서는 앱을 설치할 수 없습니다. 앱이 시작할 창의 경로가 실행할 때마다 바뀝니다.".into()
+        }
+        AppError::NoWindow => WINDOW_MISSING.into(),
+        AppError::NeedsServer => OFFLINE_NEEDS_SERVER.into(),
+        AppError::Server(t) => format!("웹 화면을 받지 못했습니다: {t}"),
+        AppError::Io(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            "같은 이름의 앱이 이미 설치되어 있습니다. 먼저 제거하세요.".into()
+        }
+        AppError::Io(e) => format!("앱 파일을 쓰거나 지우지 못했습니다: {e}"),
+    }
+}
+
+/// The PWA window beside `current_exe`, or [`AppError::AppImage`] when the app runs from an
+/// AppImage (`appimage`, the `APPIMAGE` variable).
+pub fn web_window_path(current_exe: &Path, appimage: Option<&Path>) -> Result<PathBuf, AppError> {
+    if appimage.is_some_and(Path::is_absolute) {
+        return Err(AppError::AppImage);
+    }
+    Ok(current_exe.parent().unwrap_or(Path::new("")).join(WEB_WINDOW_BIN_NAME))
+}
+
+fn this_web_window() -> Result<PathBuf, AppError> {
+    let exe = std::env::current_exe().map_err(AppError::Io)?;
+    let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
+    web_window_path(&exe, appimage.as_deref())
+}
+
+fn data_dir() -> Result<PathBuf, AppError> {
+    crate::app::services::try_services().and_then(|s| s.config.data_dir.clone()).ok_or(AppError::NoDataFolder)
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> io::Result<T> + Send + 'static) -> Result<T, AppError> {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(r) => r.map_err(AppError::Io),
+        Err(e) => Err(AppError::Io(io::Error::other(e.to_string()))),
+    }
+}
+
+/// The installed apps of this client. No data folder is an empty list.
+pub async fn list() -> Vec<InstallRecord> {
+    let Ok(dir) = data_dir() else { return vec![] };
+    blocking(move || Ok(app_install::list_apps(&apps_dir(&dir)))).await.unwrap_or_default()
+}
+
+/// Installs `screen` in `mode` for this user: for the offline page, the server's snapshot is
+/// fetched first. Returns the apps afterwards.
+pub async fn install(screen: WebScreen, mode: AppMode) -> Result<Vec<InstallRecord>, AppError> {
+    let dir = data_dir()?;
+    let window = this_web_window()?;
+    let snapshot = match mode {
+        AppMode::OnlinePage => None,
+        AppMode::OfflinePage => {
+            let api = crate::app::services::services().client.api();
+            match api.web_snapshot(&screen.id).await {
+                Ok(b) => Some(b.to_vec()),
+                Err(WebSnapshotError::NeedsServer) => return Err(AppError::NeedsServer),
+                Err(WebSnapshotError::Api(e)) => return Err(AppError::Server(e.to_string())),
+            }
+        }
+        AppMode::Native => {
+            return Err(AppError::Io(io::Error::new(io::ErrorKind::Unsupported, "the native build is not built (FR-L41 (3))")))
+        }
+    };
+    blocking(move || {
+        let homes = app_install::current_homes()?;
+        let place = Place::current(&homes);
+        let apps = apps_dir(&dir);
+        let id = new_id(&screen.title, |id| apps.join(id).exists());
+        let rec = InstallRecord {
+            id,
+            screen: screen.id,
+            mode,
+            title: shown_title(&screen.title).to_string(),
+            icon: None,
+            paths: vec![],
+        };
+        app_install::install_app(&apps, &place, &window, rec, None, snapshot.as_deref())?;
+        Ok(app_install::list_apps(&apps))
+    })
+    .await
+}
+
+/// Removes the app `id`: its OS entry and its folder. Returns the apps afterwards.
+pub async fn remove(id: String) -> Result<Vec<InstallRecord>, AppError> {
+    let dir = data_dir()?;
+    blocking(move || {
+        let homes = app_install::current_homes()?;
+        let apps = apps_dir(&dir);
+        app_install::uninstall_app(&apps, &Place::current(&homes), &id)?;
+        Ok(app_install::list_apps(&apps))
+    })
+    .await
+}
+
+/// The command 열기 runs for the app `id` with the window at `window`.
+pub fn open_command(window: &Path, id: &str) -> (PathBuf, Vec<String>) {
+    (window.to_path_buf(), launch_args(id))
+}
+
+/// Opens the app `id` in the PWA window, as its OS entry does.
+pub fn open(id: &str) -> Result<(), AppError> {
+    if !valid_id(id) {
+        return Err(AppError::Io(io::Error::new(io::ErrorKind::InvalidInput, "not an app id")));
+    }
+    let window = this_web_window()?;
+    if !window.is_file() {
+        return Err(AppError::NoWindow);
+    }
+    let (prog, args) = open_command(&window, id);
+    let mut child = std::process::Command::new(prog)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(AppError::Io)?;
+    // Reaped on a thread of its own, so no zombie is left while the app runs.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen(id: &str, title: &str, source: WebSource) -> WebScreen {
+        WebScreen { id: id.into(), title: title.into(), source, session: None, created_at: 0 }
+    }
+
+    fn files() -> WebSource {
+        WebSource::Files { computer: "c".into(), root: "/w".into(), entry: "index.html".into() }
+    }
+
+    fn installed(screen: &str, mode: AppMode) -> InstallRecord {
+        InstallRecord { id: "x".into(), screen: screen.into(), mode, title: "X".into(), icon: None, paths: vec![] }
+    }
+
+    /// SPEC FR-L41 (3), FR-L41.2: a conversation's page offers the online and offline page; a
+    /// CLI's page offers the online page and says why it has no offline one; a node port and an
+    /// unknown source offer nothing; the native mode is not offered (no translator yet).
+    #[test]
+    fn fr_l41_2_offers_per_source() {
+        assert_eq!(offers(&files()), vec![Offer::Install(AppMode::OnlinePage), Offer::Install(AppMode::OfflinePage)]);
+        assert_eq!(
+            offers(&WebSource::Cli { cli: "t".into() }),
+            vec![Offer::Install(AppMode::OnlinePage), Offer::Unavailable(OFFLINE_NEEDS_SERVER)]
+        );
+        assert!(offers(&WebSource::Port { computer: "c".into(), port: 80 }).is_empty());
+        assert!(offers(&WebSource::Unknown).is_empty());
+        assert_eq!(install_label(AppMode::OnlinePage), "온라인 페이지로 설치");
+        assert_eq!(install_label(AppMode::OfflinePage), "오프라인 페이지로 설치");
+    }
+
+    /// SPEC FR-L41.2: a mode already installed for a screen is not offered again, and a screen
+    /// with nothing left to install leaves the list.
+    #[test]
+    fn fr_l41_2_screen_rows_skip_installed_modes() {
+        let screens = vec![
+            screen("s1", "Board", files()),
+            screen("s2", "", WebSource::Cli { cli: "t".into() }),
+            screen("s3", "Port", WebSource::Port { computer: "c".into(), port: 80 }),
+        ];
+        let rows = screen_rows(&screens, &[installed("s1", AppMode::OnlinePage)]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], ScreenRow { screen: "s1".into(), title: "Board".into(), offers: vec![Offer::Install(AppMode::OfflinePage)] });
+        assert_eq!(rows[1].title, "웹 화면");
+        let rows = screen_rows(&screens, &[installed("s1", AppMode::OnlinePage), installed("s1", AppMode::OfflinePage), installed("s2", AppMode::OnlinePage)]);
+        assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    /// SPEC FR-L41.2 (1): ids are `[a-z0-9-]`, at most 64, and never taken twice.
+    #[test]
+    fn fr_l41_2_new_ids_are_valid_and_free() {
+        assert_eq!(new_id("Sales Board (Q4)!", |_| false), "sales-board-q4");
+        assert_eq!(new_id("주간 사용량", |_| false), "app");
+        assert_eq!(new_id("--A--", |_| false), "a");
+        let taken = ["board", "board-2"];
+        assert_eq!(new_id("Board", |id| taken.contains(&id)), "board-3");
+        let long = new_id(&"ab ".repeat(40), |id| !id.ends_with("-9"));
+        assert!(valid_id(&long), "{long}");
+        for t in ["x", "", "a b", &"z".repeat(200), "-", "A-"] {
+            let id = new_id(t, |_| false);
+            assert!(valid_id(&id), "{t:?} -> {id}");
+        }
+    }
+
+    /// SPEC FR-L41 (2), FR-L41.2 (2): the entry and 열기 start the window beside this binary with
+    /// `--app <id>`; an AppImage cannot name it.
+    #[test]
+    fn fr_l41_2_the_window_is_beside_the_app() {
+        let exe = Path::new("/opt/Ember/ember-app");
+        assert_eq!(web_window_path(exe, None).unwrap(), Path::new("/opt/Ember").join(WEB_WINDOW_BIN_NAME));
+        assert!(matches!(web_window_path(exe, Some(Path::new("/home/u/Ember.AppImage"))), Err(AppError::AppImage)));
+        assert!(web_window_path(exe, Some(Path::new("rel.AppImage"))).is_ok(), "a relative APPIMAGE is not an AppImage run");
+        let (prog, args) = open_command(Path::new("/opt/Ember/ember-web-window"), "sales");
+        assert_eq!(prog, Path::new("/opt/Ember/ember-web-window"));
+        assert_eq!(args, vec!["--app".to_string(), "sales".to_string()]);
+    }
+
+    /// SPEC FR-L41.2: the list words a taken entry and a missing window.
+    #[test]
+    fn fr_l41_2_error_lines() {
+        let taken = AppError::Io(io::Error::new(io::ErrorKind::AlreadyExists, "x"));
+        assert_eq!(error_text(&taken), "같은 이름의 앱이 이미 설치되어 있습니다. 먼저 제거하세요.");
+        assert_eq!(error_text(&AppError::NoWindow), WINDOW_MISSING);
+        assert_eq!(error_text(&AppError::NeedsServer), OFFLINE_NEEDS_SERVER);
+    }
+}

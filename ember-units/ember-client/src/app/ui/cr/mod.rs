@@ -6,6 +6,7 @@ pub mod theme;
 pub mod components;
 pub mod a11y;
 pub mod compat;
+pub mod a2ui_view;
 pub mod gallery;
 pub mod shell;
 pub mod launcher;

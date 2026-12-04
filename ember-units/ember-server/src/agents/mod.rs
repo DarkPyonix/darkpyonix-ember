@@ -479,6 +479,17 @@ pub trait AgentRun: Send {
         anyhow::bail!("this agent does not support questions")
     }
 
+    /// Hand `text` to the turn that is running now, for the agent to read at its next tool round
+    /// (FR-T3 mid-turn delivery, #997). `Ok(None)`: this harness takes no input into a running
+    /// turn, or no turn is running, and the caller keeps the text for the turn end. `Ok(Some(rx))`:
+    /// the text was handed over; `rx` resolves to `true` once the harness says it took the text in,
+    /// and to `false` if it dropped it (the caller then keeps it for the turn end). A dropped
+    /// sender counts as `false`. The adapter must not emit `UserMessage`; the caller records it on
+    /// acceptance. Default: no mechanism.
+    async fn steer(&mut self, _text: &str) -> anyhow::Result<Option<tokio::sync::oneshot::Receiver<bool>>> {
+        Ok(None)
+    }
+
     /// Interrupt the current turn; the adapter emits `TurnEnded { Interrupted }`.
     async fn interrupt(&mut self) -> anyhow::Result<()>;
 

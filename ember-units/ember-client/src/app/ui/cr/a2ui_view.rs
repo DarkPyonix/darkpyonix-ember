@@ -943,8 +943,8 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
             }
             use crate::app::a2ui_assets::{asset_state, AssetState};
             match asset_state(&ctx.base.id, &url) {
-                AssetState::Unsupported(_) => return placeholder(&gap_label("Image", "Image.format")),
-                AssetState::Failed(why) => return placeholder(&format!("Image: {why}")),
+                AssetState::Unsupported(_) => placeholder(&gap_label("Image", "Image.format")),
+                AssetState::Failed(why) => placeholder(&format!("Image: {why}")),
                 AssetState::Loading => {
                     let name = if description.is_empty() { url } else { description };
                     placeholder(&format!("Image: {name}"));

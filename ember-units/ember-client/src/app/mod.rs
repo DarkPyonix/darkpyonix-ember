@@ -29,6 +29,7 @@ pub mod export;
 pub mod fs_watch;
 pub mod hub_pairing;
 pub mod editor_backup;
+pub mod lifecycle;
 pub mod login_start;
 pub mod editor_host;
 pub mod editor_reach;

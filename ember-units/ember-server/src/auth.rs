@@ -380,9 +380,7 @@ pub fn token_exempt(method: &axum::http::Method, path: &str) -> bool {
     if method == axum::http::Method::GET && agent_cdp_path_ok(path) {
         return true;
     }
-    if method == axum::http::Method::POST
-        && (agent_channel_post_path(path) || crate::api::integration_cards::slack::interactions_path(path))
-    {
+    if method == axum::http::Method::POST && agent_channel_post_path(path) {
         return true;
     }
     (path.starts_with("/api/a2a/") && path != "/api/a2a/settings")

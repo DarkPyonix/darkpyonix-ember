@@ -46,9 +46,10 @@ pub(super) enum ProvisionedConnection {
         token: ProviderToken,
         #[serde(default)]
         channels: Vec<String>,
-        /// Checks Slack's interactivity callbacks (FR-S14c); without it no callback is accepted.
+        /// Where approvals are posted and who may answer them (FR-S14c); without it the
+        /// connection posts no approvals.
         #[serde(default)]
-        signing_secret: Option<ProviderToken>,
+        approvals: Option<SlackApprovals>,
     },
     Discord {
         token: ProviderToken,
@@ -59,6 +60,17 @@ pub(super) enum ProvisionedConnection {
     Gmail {
         token: ProviderToken,
     },
+}
+
+/// The approval part of a Slack connection (FR-S14c): a Socket Mode app-level token (`xapp-`,
+/// scope `connections:write`), the channel ID approvals are posted to, and the Slack user IDs that
+/// may answer them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SlackApprovals {
+    pub(super) app_token: ProviderToken,
+    pub(super) channel: String,
+    pub(super) approvers: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -502,7 +514,7 @@ impl CalendarDay {
     }
 }
 
-fn day_start(date: NaiveDate, time_zone: Tz) -> Option<DateTime<Tz>> {
+pub(super) fn day_start(date: NaiveDate, time_zone: Tz) -> Option<DateTime<Tz>> {
     let midnight = date.and_hms_opt(0, 0, 0)?;
     // A calendar's civil day starts at its first valid local instant, even if DST skips midnight.
     (0..=24 * 60).find_map(|minute| {

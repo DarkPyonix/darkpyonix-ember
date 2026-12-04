@@ -285,6 +285,12 @@ async fn integration_metrics(
     State(tools): State<Tools>,
     Path(id): Path<String>,
 ) -> Result<Json<Metrics>, ApiError> {
+    // The card counts the last 7 days in the owner's time zone (FR-S14c). Read before the store
+    // lock below is taken.
+    let since = slack::window_start(
+        chrono::Utc::now(),
+        crate::owner::preferences::effective(&tools.store).time_zone,
+    );
     let (entry, activity) = {
         let conn = tools.store.conn();
         let entry = integration_cards::get(&conn, &id)
@@ -292,7 +298,7 @@ async fn integration_metrics(
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
         // Ember's own record of what it did through this connection (FR-S14c).
         let activity = match entry.provider {
-            Provider::Slack => Some(slack::activity(&conn, &entry.connection).map_err(storage_error)?),
+            Provider::Slack => Some(slack::activity(&conn, &entry.connection, since).map_err(storage_error)?),
             _ => None,
         };
         (entry, activity)

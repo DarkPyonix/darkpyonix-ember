@@ -664,6 +664,8 @@ async fn serve_main() -> anyhow::Result<()> {
     let mcp_calls = ember_server::mcp::calls::router(a2a.clone(), sessions.clone(), mcp.clone());
     let skill_calls = ember_server::skills::calls_router(a2a.clone(), sessions.clone(), mcp.clone());
     let integrations = Arc::new(ember_server::api::integration_cards::Provisioning::from_data_dir(&data_dir)?);
+    // Slack approvals through Socket Mode (FR-S14c).
+    ember_server::api::integration_cards::slack::start(store_for_tools.clone(), integrations.clone(), sessions.clone());
     let app = ember_server::api::router(sessions.clone())
         .merge(computers::api::router(computers.clone(), sessions.clone()))
         .merge(computers::terms::router(computers.clone()))
@@ -680,14 +682,9 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(ember_server::schedules::api::agent_router(scheduler.clone(), a2a.clone()))
         .merge(ember_server::schedules::api::router(scheduler))
         .merge(ember_server::api::tools::router_with_integrations(
-            store_for_tools.clone(),
-            mcp.clone(),
-            integrations.clone(),
-        ))
-        .merge(ember_server::api::integration_cards::slack::router(
             store_for_tools,
+            mcp.clone(),
             integrations,
-            sessions.clone(),
         ))
         .merge(ember_server::mcp::api::router(mcp))
         .merge(ember_server::channels::api::router_with_a2a_door(store_for_channels, sessions.clone(), &data_dir, a2a.clone(), guest_door.clone()))

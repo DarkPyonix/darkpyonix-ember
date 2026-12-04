@@ -38,10 +38,17 @@ impl IdePlatform {
     }
 }
 
-/// Why picking VS Code on a phone opens nothing yet: its screen is the toolkit webview widget in
-/// its own Activity and process, which compose-rust does not offer yet.
-pub const PHONE_VSCODE_WAITS: &str =
-    "VS Code needs the toolkit's webview screen on a phone, which compose-rust does not have yet (compose-rust#1180)";
+/// Whether the IDE chooser offers `kind` on `platform`. A phone does not offer VS Code: its
+/// screen needs the toolkit's webview widget, which comes with a later change.
+pub fn offered(platform: IdePlatform, kind: IdeKind) -> bool {
+    !(platform.is_mobile() && kind == IdeKind::VsCode)
+}
+
+/// The IDE a pick opens on `platform`: one the phone does not offer (a VS Code remembered from
+/// before) opens the Ember 에디터 instead.
+pub fn phone_kind(platform: IdePlatform, kind: IdeKind) -> IdeKind {
+    if offered(platform, kind) { kind } else { IdeKind::Ember }
+}
 
 /// The connection a phone's Ember 에디터 opens: the relay route only. The direct `endpoint` is the
 /// computer's loopback address and would reach the phone itself, so it is dropped.
@@ -181,13 +188,19 @@ mod tests {
     }
 
     #[test]
-    fn fr_w5a_phone_vscode_spawns_no_process() {
-        let src = include_str!("ide.rs");
-        let open = src.split("pub fn open_vscode_launch(").nth(1).unwrap();
-        let guard = open.find("is_mobile()").expect("open_vscode_launch checks for a phone");
-        let spawn = open.find("open_ide_relay(&relay)").unwrap();
-        assert!(guard < spawn, "the phone check comes before the helper is spawned");
-        assert!(PHONE_VSCODE_WAITS.contains("compose-rust#1180"));
+    fn fr_w5a_vscode_is_not_offered_on_a_phone() {
+        for platform in [IdePlatform::Android, IdePlatform::Ios] {
+            assert!(!offered(platform, IdeKind::VsCode));
+            assert!(offered(platform, IdeKind::Ember));
+            assert_eq!(phone_kind(platform, IdeKind::VsCode), IdeKind::Ember);
+        }
+        assert!(offered(IdePlatform::Desktop, IdeKind::VsCode));
+        assert_eq!(phone_kind(IdePlatform::Desktop, IdeKind::VsCode), IdeKind::VsCode);
+        // The chooser filters by it, and a phone never spawns the helper process.
+        let choices = include_str!("ui/session.rs").split("pub fn ide_choices(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(choices.contains("mobile_ide::offered("));
+        let open = include_str!("ide.rs").split("pub fn open_vscode_launch(").nth(1).unwrap();
+        assert!(open.find("is_mobile()").unwrap() < open.find("open_ide_relay(&relay)").unwrap());
     }
 
     #[test]

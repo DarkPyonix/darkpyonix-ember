@@ -344,10 +344,9 @@ pub fn open_vscode_launch(launch: &crate::core::api::VsCodeLaunch, relay: IdeRel
         tracing::info!(project = %key.project, folder = %key.folder, "the VS Code window is already open");
         return Ok(());
     }
-    // A phone starts no second process and no Node: its VS Code screen is the toolkit webview
-    // widget, which this app cannot show until compose-rust#1180 lands.
+    // A phone starts no second process and no Node, and does not offer VS Code.
     if crate::app::mobile_ide::IdePlatform::current().is_mobile() {
-        return Err(crate::app::mobile_ide::PHONE_VSCODE_WAITS.to_owned());
+        return Err("VS Code is not offered on a phone".to_owned());
     }
     let child = open_ide_relay(&relay)?;
     vscode_windows().push(key.clone());

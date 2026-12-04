@@ -201,12 +201,13 @@ pub fn launch_ide_shared(
         }
         Some(Ok(l)) => l,
     };
+    let platform = crate::app::mobile_ide::IdePlatform::current();
+    let kind = crate::app::mobile_ide::phone_kind(platform, kind);
     let target = listing.target(kind.key()).cloned();
     let label = ide_label(kind);
     // On a phone the editor is reached only through the computer's relay route; nothing starts
     // on the device (Node runs only on the computer).
-    let platform = crate::app::mobile_ide::IdePlatform::current();
-    if platform.is_mobile() && kind != IdeKind::VsCode {
+    if platform.is_mobile() {
         let c = crate::app::ide::editor_connection(launch.as_ref());
         match crate::app::mobile_ide::editor_endpoint(platform, kind, &c) {
             crate::app::mobile_ide::EditorEndpoint::RemoteRelay { .. } => {

@@ -1187,6 +1187,24 @@ pub fn editor_error_padding(strip_top: f32) -> String {
     format!("padding:20px; padding-top:{top}px;")
 }
 
+/// The error message's row: the sentence and its buttons side by side, the buttons at their own
+/// width and the sentence taking what is left, so a long sentence wraps before the buttons
+/// instead of running under them (FR-L31.37).
+pub fn editor_error_row_style() -> &'static str {
+    "display:flex; flex-direction:row; align-items:flex-start; gap:12px;"
+}
+
+/// The error sentence: it shrinks below its one-line width and breaks anywhere, a long address
+/// or OS error included, so it ends before the buttons (FR-L31.37).
+pub fn editor_error_text_style() -> &'static str {
+    "flex:1 1 0px; min-width:0; overflow-wrap:anywhere; white-space:normal;"
+}
+
+/// A button beside the error sentence keeps its own width and never shrinks under the text.
+pub fn editor_error_button_style() -> &'static str {
+    "flex:0 0 auto;"
+}
+
 /// The top bar's padding past the window controls, exactly as the window reports them on every
 /// system (FR-L33): the leading set (macOS traffic lights) at the left, the trailing set (Windows
 /// caption buttons, a Linux desktop's own) at the right. Nothing for a zero edge.

@@ -240,7 +240,7 @@ async fn fetch_github(s: &'static Services, force: bool) {
         let mut last = GITHUB_LAST.lock().unwrap_or_else(|e| e.into_inner());
         // The card is on the Tools screen (FR-L38), so the timer reads it only while Tools is shown.
         let shown = s.ui.menu.get_untracked() == crate::app::ui::shell::NavMenu::Tools;
-        if !should_fetch_github(force, shown, last.map(|t| t.elapsed()), GITHUB_MIN_GAP, false) {
+        if !should_fetch_github(force, shown, last.map(|t| t.elapsed()), GITHUB_MIN_GAP) {
             return;
         }
         *last = Some(std::time::Instant::now());
@@ -632,11 +632,10 @@ mod github_poll_tests {
     #[test]
     fn fr_g13_github_poll_only_on_home() {
         let gap = Duration::from_secs(90);
-        assert!(should_poll_github(true, None, gap, false));
-        assert!(should_poll_github(true, Some(Duration::from_secs(100)), gap, false));
-        assert!(!should_poll_github(false, Some(Duration::from_secs(100)), gap, false));
-        assert!(!should_poll_github(true, Some(Duration::from_secs(100)), gap, true));
-        assert!(!should_poll_github(true, Some(Duration::from_secs(10)), gap, false));
+        assert!(should_poll_github(true, None, gap));
+        assert!(should_poll_github(true, Some(Duration::from_secs(100)), gap));
+        assert!(!should_poll_github(false, Some(Duration::from_secs(100)), gap));
+        assert!(!should_poll_github(true, Some(Duration::from_secs(10)), gap));
     }
 }
 

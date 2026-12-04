@@ -26,8 +26,7 @@ pub const GITHUB_MAX_CI: usize = 14;
 /// The GitHub card's rule row (mockup `.int-rule`, data `develop CI 실패 -> 루틴 'CI 고치기'`).
 /// Event routines (`ScheduleKind::Event { on: EventOn::CiFailed, repository, branch }`) run on a
 /// connected server when a GitHub workflow run fails for the configured repository and branch (not
-/// in demo mode or while offline), and the row links to 루틴 where an event routine is set up
-/// (FR-L23, #498, #759).
+/// while offline), and the row links to 루틴 where an event routine is set up (FR-L23, #498, #759).
 pub const CI_RULE_WHEN: &str = "CI 실패";
 pub const CI_RULE_THEN: &str = "루틴이 받아 팀원에게 맡깁니다";
 pub const CI_RULE_NOTE: &str = "서버에 연결된 상태에서 루틴의 이벤트 트리거로 저장소와 브랜치를 지정하면 CI 실패 시 실행됩니다";
@@ -194,17 +193,7 @@ pub fn fixture_github_state(kind: GithubFixtureKind) -> GithubState {
 /// ignoring `last_fetch_age` (`GITHUB_LAST`).
 /// When `force` is false (the periodic timer), the fetch only runs while Home is shown
 /// and at least `min_gap` (90 s) has elapsed since the previous fetch.
-/// In demo mode, neither fetches.
-pub fn should_fetch_github(
-    force: bool,
-    route_is_home: bool,
-    last_fetch_age: Option<Duration>,
-    min_gap: Duration,
-    demo: bool,
-) -> bool {
-    if demo {
-        return false;
-    }
+pub fn should_fetch_github(force: bool, route_is_home: bool, last_fetch_age: Option<Duration>, min_gap: Duration) -> bool {
     if force {
         return true;
     }
@@ -212,8 +201,8 @@ pub fn should_fetch_github(
 }
 
 /// Periodic timer check for GitHub card refresh (FR-G13).
-pub fn should_poll_github(route_is_home: bool, last_fetch_age: Option<Duration>, min_gap: Duration, demo: bool) -> bool {
-    should_fetch_github(false, route_is_home, last_fetch_age, min_gap, demo)
+pub fn should_poll_github(route_is_home: bool, last_fetch_age: Option<Duration>, min_gap: Duration) -> bool {
+    should_fetch_github(false, route_is_home, last_fetch_age, min_gap)
 }
 
 /// Server text shown on the card: control and bidi characters removed, whitespace collapsed,
@@ -652,20 +641,17 @@ mod tests {
     fn fr_l35_github_fetch_force_on_mount_ignores_cooldown_while_timer_respects_gap() {
         let gap = Duration::from_secs(90);
         // Force on mount / shown again: always fetches at once, ignoring GITHUB_LAST age.
-        assert!(should_fetch_github(true, true, Some(Duration::from_secs(10)), gap, false));
-        assert!(should_fetch_github(true, true, Some(Duration::ZERO), gap, false));
-        assert!(should_fetch_github(true, true, None, gap, false));
-        assert!(should_fetch_github(true, false, Some(Duration::from_secs(10)), gap, false));
-        // Demo never fetches from network, even with force.
-        assert!(!should_fetch_github(true, true, Some(Duration::from_secs(10)), gap, true));
+        assert!(should_fetch_github(true, true, Some(Duration::from_secs(10)), gap));
+        assert!(should_fetch_github(true, true, Some(Duration::ZERO), gap));
+        assert!(should_fetch_github(true, true, None, gap));
+        assert!(should_fetch_github(true, false, Some(Duration::from_secs(10)), gap));
 
-        // Periodic timer (force = false): only fetches on Home, after 90 s gap, not in demo.
-        assert!(!should_fetch_github(false, true, Some(Duration::from_secs(10)), gap, false));
-        assert!(should_fetch_github(false, true, Some(Duration::from_secs(90)), gap, false));
-        assert!(should_fetch_github(false, true, Some(Duration::from_secs(100)), gap, false));
-        assert!(should_fetch_github(false, true, None, gap, false));
-        assert!(!should_fetch_github(false, false, Some(Duration::from_secs(100)), gap, false));
-        assert!(!should_fetch_github(false, true, Some(Duration::from_secs(100)), gap, true));
+        // Periodic timer (force = false): only fetches on Home, after 90 s gap.
+        assert!(!should_fetch_github(false, true, Some(Duration::from_secs(10)), gap));
+        assert!(should_fetch_github(false, true, Some(Duration::from_secs(90)), gap));
+        assert!(should_fetch_github(false, true, Some(Duration::from_secs(100)), gap));
+        assert!(should_fetch_github(false, true, None, gap));
+        assert!(!should_fetch_github(false, false, Some(Duration::from_secs(100)), gap));
     }
 
     #[test]

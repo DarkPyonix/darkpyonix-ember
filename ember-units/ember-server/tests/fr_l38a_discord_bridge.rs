@@ -167,6 +167,8 @@ async fn accept(listener: &TcpListener) -> (WebSocketStream<TcpStream>, String) 
     let (stream, _) = tokio::time::timeout(WAIT, listener.accept()).await.expect("the bridge connects").unwrap();
     let seen = Arc::new(Mutex::new(String::new()));
     let record = seen.clone();
+    // The callback type is tungstenite's, which returns its error response unboxed.
+    #[allow(clippy::result_large_err)]
     let ws = tokio_tungstenite::accept_hdr_async(stream, move |req: &WsRequest, res: WsResponse| {
         *record.lock().unwrap() = req.uri().to_string();
         Ok(res)

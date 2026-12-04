@@ -180,6 +180,24 @@ browser. Agents can use the same browser (agent browser use).
 **Why.** Motivation 3, and it extends "one AI moving between computers" to the browser: one
 browser identity, many vantage points.
 
+**Rivet answers** *[user, 2026-12-04, leader relay]* (#12, `FR-R6`, design PR #980 Q-R15 to
+Q-R20). The owner, on Q-R15: "메인 서버에 두기 유지". D6 stands: browser data, logins included,
+lives on the main server. Ember syncs the Rivet profile to and from the main server and asks
+Rivet for a server-backed profile mode (`docs/design/RIVET-ASKS.md` (a)). Rejected: the design's
+recommendation (a), "logins belong to the browser and the OS, Ember keeps only settings", because
+it would end one browser identity across computers.
+
+- Q-R16 and Q-R18: where Rivet is missing, a person's link opens in the system browser; an agent
+  gets no browser there, and the reason is shown. Rejected: no browser for people too (it takes
+  a working menu away on macOS and Linux), and a frozen server Chrome for agents (Ember never
+  streams a server Chrome).
+- Q-R19: Rivet is found only at its fixed install location, with no path setting. Rejected: a
+  settings key for the launcher path (a stray program could be run).
+- Q-R20: Ember asks Rivet for `session start --proxy socks5://127.0.0.1:<port>`
+  (`docs/design/RIVET-ASKS.md` (b)). Until it exists, a remote node's loopback port fails with
+  the reason shown. Rejected: opening it over this device's own network (a silent direct
+  connection that reaches the wrong machine).
+
 ### D7: Many accounts per agent, with usage routing
 
 **Decision.** [user] The main server holds several accounts each for Claude Code, Codex and

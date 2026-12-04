@@ -4163,6 +4163,7 @@ fn WebMenu(
         .collect();
     let port_input = remember(|| mutable_state_of(String::new()));
     let load_now = load.clone();
+    let here = host.is_some_and(|h| h.local);
     let host_direct = host.cloned();
     let port_submit = port_input;
     let dismiss_direct = on_dismiss.clone();
@@ -4173,12 +4174,15 @@ fn WebMenu(
         });
         match url {
             Ok(url) => {
-                if ember_platform::open::url(&url).is_err() {
-                    notice::post("브라우저를 열지 못했습니다");
-                } else {
-                    port_submit.set(String::new());
-                    let mut d = dismiss_direct.clone();
-                    d();
+                let here = host_direct.as_ref().is_some_and(|h| h.local);
+                match crate::app::rivet::open_page(&url, here) {
+                    Err(crate::app::rivet::OpenError::Refused(r)) => notice::post(r.reason()),
+                    Err(crate::app::rivet::OpenError::Failed(_)) => notice::post("브라우저를 열지 못했습니다"),
+                    Ok(_) => {
+                        port_submit.set(String::new());
+                        let mut d = dismiss_direct.clone();
+                        d();
+                    }
                 }
             }
             Err(msg) => notice::post(msg),
@@ -4245,17 +4249,17 @@ fn WebMenu(
         },
         on_dismiss,
         move |idx| match web_tap(&load_now, idx) {
-            WebTap::Open(url) => {
-                if ember_platform::open::url(&url).is_err() {
-                    notice::post("브라우저를 열지 못했습니다");
-                }
-            }
+            WebTap::Open(url) => match crate::app::rivet::open_page(&url, here) {
+                Err(crate::app::rivet::OpenError::Refused(r)) => notice::post(r.reason()),
+                Err(crate::app::rivet::OpenError::Failed(_)) => notice::post("브라우저를 열지 못했습니다"),
+                Ok(_) => {}
+            },
             // An address that is a guess: open it, and say it may not open (FR-L18, #519).
             WebTap::OpenSaying(url, text) => {
-                if ember_platform::open::url(&url).is_err() {
-                    notice::post("브라우저를 열지 못했습니다");
-                } else {
-                    notice::post(text);
+                match crate::app::rivet::open_page(&url, here) {
+                    Err(crate::app::rivet::OpenError::Refused(r)) => notice::post(r.reason()),
+                    Err(crate::app::rivet::OpenError::Failed(_)) => notice::post("브라우저를 열지 못했습니다"),
+                    Ok(_) => notice::post(text),
                 }
             }
             WebTap::Say(text) => notice::post(text),

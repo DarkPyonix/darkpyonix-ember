@@ -38,6 +38,7 @@ pub mod open_editors;
 pub mod open_windows;
 pub mod owner_claim;
 pub mod prefs;
+pub mod rivet;
 pub mod self_update;
 pub mod services;
 pub mod terminal_input;

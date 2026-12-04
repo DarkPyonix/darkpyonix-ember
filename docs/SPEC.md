@@ -101,7 +101,7 @@ screen or a real hub are run by hand and are listed as not verified until they a
 | FR-P1–P6 | ember node sessions, server relay (`/api/computers/{id}/terms*`, including `local` via the lazy in-process loopback node, #318, #352, #455), systemd/launchd keeper service units (#316), and the VS Code persistent-terminals module (built as the companion, #37, #42; part of `extensions/vscode-darkpyonix` since #1184) are built and green in CI. The Ember editor's terminal panel attaches to the same node sessions, with Code-OSS's terminal tabs, reconnect and visible protocol errors (FR-L31.22, FR-L31.23). Not verified: the two-machine acceptance runs and NFR-P1 attach latency on a LAN (the owner's hand acceptance, darkpyonix#141). | #26 |
 | FR-P7 | `GET /ports` on the node and `/api/computers/{id}/ports` on the server are written and tested (node 131, server 631, client 110, CI green on #435). On macOS lsof runs from a fixed path with its output capped, answers are reused for 1 s, and platforms other than Linux and macOS answer an empty list with `supported` false. The client call `computer_ports` is written; the Session web page list (#326) is not wired. The local computer is served by the in-process node instead of answering 400 (#981). | #386 |
 | NFR-P1 | Measured on loopback (`ember-units/ember-node/tests/term_nfr.rs`, #317, macOS arm64): 50 idle sessions cost 46,530 B (45.4 KiB) of RSS each (2,326,528 B total delta, limit 2 MiB); attach-to-snapshot worst of 10 on `127.0.0.1` is 662.25 µs (limit 500 ms). Two-machine LAN attach latency is not measured yet. | #26 |
-| FR-B1–B4 | `detach.js` and `ember-units/ember-client/src/bridge` (CI) implemented (#31). No platform webview host; not verified in a native shell. | #30 |
+| FR-B1–B4 | `detach.js` (its node test, `ember-units/ember-client/tests/js/detach.test.js`, runs in CI again), `src/bridge` and the `ember-ide-webview` host (`src/ide_webview/`, tao and wry) implemented (#31, #30). Selection and scroll do not reach the new VS Code window (see §B notes). Not verified by a person in a native window. | #30 |
 | NFR-B1, NFR-B2 | Not measured. | #30 |
 | FR-K1, NFR-K1 | Rules for review, no code. | |
 | FR-E1–E5 | Connection layer (`ember-units/ember-client/src/editor_conn`, #33, #35, #40) and session layer (`ember-units/ember-client/src/editor`, #46), CI. The client's "Open IDE → Ember" opens the editor in a window of the client's own process (`ember-units/ember-client/src/app/ui/editor_workbench.rs`, `ember-units/ember-client/src/app/editor_host.rs`, FR-L31, #32, #1228; closing the editor closes that window only). The window links these crates: `EditorSession` runs on the app runtime against the OSE runtime the server starts for the folder, and the code area is a `CodeEditor` bound through the widget bridge. The session layer (diagnostics, save, reload) is verified against a real OSE server (`ember-units/ember-client/tests/live_session.rs`, ignored by default); opening a file from the explorer into the editor area is verified by hand on a Mac (tab, breadcrumb, file text, status bar); typing and saving through the window, and an unmodified extension showing on screen, await a manual check with a real keyboard. Written for phase A step 7, not yet run (`FR-E3`): a hover of the active document asks the code editor where the hovered word is drawn (`CodeEditorHandle::query_position_rect`), and the window draws a card there with the diagnostics first and each provider's Markdown as text, under the line or above it lower in the window (`fr_e3_hover_card_text_anchor_and_placement`, `fr_e3_a_hover_draws_the_card_where_the_editor_says_the_word_is`); Markdown is not rendered yet. Written for phase A steps 2 and 3, not yet run (`FR-E12`): the probe extension `.github/scripts/ose/regression/probe/` (packed into a `.vsix` by `pack.py`, installed with `--install-extension`) answers hover, CodeLens and inline completion on plain text with fixed markers, and `live_session_probe_hover_codelens_inline` waits for each through the session; `live_window_flow_type_save_linter` feeds every update into a `WidgetBridge` as the window does, types a YAML syntax error through `on_code_changed`, waits for the error of `redhat.vscode-yaml` 2.0.0 from Open VSX in the bridge's problems list, saves and compares the file. Both run in the Live checks job of `test-ose.yml` in a step that does not fail the job until its first green run. Written for phase A steps 4 to 6, not yet run in CI (`FR-E10`): the OSE manager reads the build's commit from its `product.json` and the node and server report it as `ose_commit` with the Ember target (core `FR-M8`/`FR-M9`, where the OSE now runs under the core manager, #1183; `fr_w4b_launch_asks_the_manager_and_answers_path_and_ticket` (the commit now comes from the manager's launch, #1064)); `editor_host.rs` connects with `connect_or_fallback`, and an unsupported commit becomes `HostState::fallback` (`fr_e10_host_state_carries_fallback`); the window then shows one sentence and `VS Code에서 열기` instead of the editor (`fr_e10_fallback_sentence_names_the_commit_and_the_way_out`), with the session whose VS Code launch the button asks for carried by the editor target in memory (FR-W4c (1c), INTENT D55; `fr_e10_fallback_asks_for_the_sessions_launch`, `fr_e10_editor_connection_carries_the_vscode_target`); the button asks the server for the launch and spawns the `ember-app --vscode-window` helper on it with the manager's ticket in the child's environment, never argv. A listing's relay launch or `url` is never opened, and the IDE window has no URL mode (#1184). The IDE chooser's advance note from `ose_commit` is built (`ember-units/ember-client/src/app/ui/session.rs`, `fr_e10_chooser_notes_an_unsupported_ose_commit_in_advance`). Not built: the window-state screenshot. | #32 |
@@ -990,9 +990,14 @@ Unchanged in substance from 09-22; see `ARCHITECTURE.md` §3 and `INTENT.md` D11
 **Implementation notes (10-03, updated 2026-11-29).** Webview side:
 `ember-units/ember-client/assets/ide-webview/detach.js`, injected by `ember-ide-webview`
 (VS Code target; the editor core reuses the schema later). Native side: the `ember-units/ember-client/src/bridge/` crate (`ember_client::bridge`):
-message types, the `WebviewBridge` trait and the detach → open-window step.
-No platform webview implementation yet (#30). Details and field reliability are in the header
-comment of `detach.js`.
+message types, the `WebviewBridge` trait and the detach → open-window step. The platform host
+is the `ember-ide-webview` window (`src/ide_webview/`, feature `ide-webview`): tao windows with
+wry webviews on macOS, Windows and Linux; `window.rs` hands each IPC string to `BridgeHost`,
+`QueuedWindowOpener` turns `OpenWindow` into a sibling window on the same origin in the same
+event loop turn, and `WindowRegistry` pushes `sibling_window_closed` into the survivors. This is
+the one place a webview is allowed (`check-no-webview.sh`, NFR-L2). Details and field
+reliability are in the header comment of `detach.js`; its node test
+(`ember-units/ember-client/tests/js/detach.test.js`) runs in CI (`Tab detach script` job).
 
 - **FR-B1** "never both" is enforced by deciding at `dragend` only when no VS Code drop target
   accepted the drop (`dropEffect === 'none'`) and the drop is > 48 px from the tab strip or
@@ -1007,8 +1012,20 @@ comment of `detach.js`.
 - **FR-B3** without a native shell (plain browser) the fallback opens the same workspace URL
   with VS Code Web's `payload=[["openFile","<uri>:<line>:<col>"],["gotoLineMode","true"]]`:
   the cursor survives, the selection range and scroll do not. The native host loads the same
-  URL (`OpenWindow::vscode_web_path`); carrying selection and scroll into the new window is open.
-- **NFR-B2** `sentAtMs` on `tab_detach` lets the host measure encode-to-receipt.
+  URL (`OpenWindow::vscode_web_path`). *[agreed, leader 2026-12-05: "a detached VS Code window carries file + cursor"]* In the VS Code Web target
+  only the file and the cursor carry into the new window: VS Code Web's URL `payload` takes one
+  `:line:column`, and page script has no handle on the Monaco editor to set a range or a scroll
+  offset, so the host does not push them (a push the page cannot apply would be a dead message).
+  `OpenWindow` keeps `selection` and `scroll` so the Ember editor's own tear-off uses them.
+- **FR-B2, FR-B3 in the Ember editor** (the native, non-webview editor) tear a tab off through
+  compose-rust FR-53 (DarkPyonix/compose-rust#355, §53.7): the Host removes the tab and inserts
+  a new `Window` with `DragFromPointer` carrying the `OpenWindow` state, and a `WindowDragOver`
+  handler on a destination tab strip merges it back. Not built until compose-rust multi-window
+  is pinned (#30).
+- **NFR-B2** `sentAtMs` on `tab_detach` lets the host measure encode-to-receipt:
+  `BridgeHost` records it on receipt (`last_detach_latency_ms`, wall clock in epoch ms) and
+  `ember-ide-webview` logs it with each detach. The p99 on the reference machine is not
+  measured yet.
 
 ---
 

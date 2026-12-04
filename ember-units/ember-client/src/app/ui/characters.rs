@@ -845,8 +845,8 @@ pub const EDITOR_ROLES: [&str; 6] = ["리더", "구현", "리뷰어", "테스터
 /// The harnesses the editor offers: the drawing agent id and its label.
 pub const EDITOR_HARNESSES: [(&str, &str); 3] = [("claude", "Claude Code"), ("codex", "Codex"), ("gemini", "Gemini CLI")];
 
-/// One sample member of the preview team. These are the mockup's demo members, not the
-/// project's real members: the screen labels them 미리보기.
+/// One fixture member of the mockup's team (tests and previews only).
+#[cfg(any(test, compose_rust_preview))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreviewMember {
     /// The project short name that prefixes the name; `None` is 기본 프로젝트.
@@ -857,6 +857,7 @@ pub struct PreviewMember {
     pub leader: bool,
 }
 
+#[cfg(any(test, compose_rust_preview))]
 impl PreviewMember {
     /// The seed and the caption: `<project>-<role>`, `기본-<role>` in 기본 프로젝트.
     pub fn name(&self) -> String {
@@ -869,7 +870,8 @@ impl PreviewMember {
     }
 }
 
-/// The 18 sample members of the team preview (mockup `D.sessions.slice(0, 18)`).
+/// The mockup's 18 team members (`D.sessions.slice(0, 18)`), for tests and previews.
+#[cfg(any(test, compose_rust_preview))]
 pub fn preview_team() -> Vec<PreviewMember> {
     use CharState::*;
     let m = |project, role, agent, state, leader| PreviewMember { project, role, agent, state, leader };
@@ -963,32 +965,17 @@ pub struct TeamCell {
     pub crown: bool,
 }
 
-/// What the team preview draws: the project's real members, or the sample team when the
-/// project has none (`sample`, labelled 미리보기 on screen). `more` counts real members past
-/// the cap.
+/// What the team preview draws: the project's real members, none when it has none. `more`
+/// counts members past the cap.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TeamPreview {
     pub cells: Vec<TeamCell>,
     pub more: usize,
-    pub sample: bool,
 }
 
-/// The team preview of a project from its members (FR-L22): the real members in their own
-/// order, up to [`TEAM_PREVIEW_CAP`]; without any, the 18 sample members.
+/// The team preview of a project from its members (FR-L22): the members in their own order, up
+/// to [`TEAM_PREVIEW_CAP`]. A project with no members has an empty preview.
 pub fn team_preview(project_id: &str, members: &[crate::app::ui::project::Member]) -> TeamPreview {
-    if members.is_empty() {
-        let cells = preview_team()
-            .into_iter()
-            .map(|m| TeamCell {
-                name: m.name(),
-                agent: m.agent.to_string(),
-                role: Some(m.role.to_string()),
-                state: m.state,
-                crown: m.crown(),
-            })
-            .collect();
-        return TeamPreview { cells, more: 0, sample: true };
-    }
     let cells = members
         .iter()
         .take(TEAM_PREVIEW_CAP)
@@ -1000,7 +987,7 @@ pub fn team_preview(project_id: &str, members: &[crate::app::ui::project::Member
             crown: crown_shown(project_id, m.leader),
         })
         .collect();
-    TeamPreview { cells, more: members.len().saturating_sub(TEAM_PREVIEW_CAP), sample: false }
+    TeamPreview { cells, more: members.len().saturating_sub(TEAM_PREVIEW_CAP) }
 }
 
 /// A word with its topic particle: 은 after a final consonant, 는 after a vowel or a non-Hangul
@@ -1588,7 +1575,6 @@ mod tests {
     fn fr_l22_team_cells_use_the_real_members_of_the_project() {
         let members = vec![real_member("ember-리더", true, LauncherStatus::Running), real_member("ember-구현", false, LauncherStatus::Failed)];
         let t = team_preview("ember", &members);
-        assert!(!t.sample);
         assert_eq!(t.more, 0);
         let names: Vec<&str> = t.cells.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["ember-리더", "ember-구현"]);
@@ -1607,15 +1593,13 @@ mod tests {
         let t = team_preview("ember", &members);
         assert_eq!(t.cells.len(), TEAM_PREVIEW_CAP);
         assert_eq!(t.more, 3);
-        assert!(!t.sample);
     }
 
     #[test]
-    fn fr_l22_team_cells_fall_back_to_the_sample_team_when_the_project_has_none() {
+    fn fr_l22_team_preview_is_empty_when_the_project_has_none() {
         let t = team_preview("ember", &[]);
-        assert!(t.sample);
-        assert_eq!(t.cells.len(), 18);
-        assert_eq!(t.cells[8].name, "기본-비서");
+        assert!(t.cells.is_empty());
+        assert_eq!(t.more, 0);
     }
 
     #[test]

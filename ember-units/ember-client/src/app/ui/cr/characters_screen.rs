@@ -104,6 +104,9 @@ fn Grid<T>(items: &[T], cols: usize, gap: f32, mut cell: impl FnMut(&T)) {
     }) };
 }
 
+/// The team preview's note when the project has no members yet.
+pub const TEAM_EMPTY: &str = "이 프로젝트에는 아직 팀원이 없습니다. 세션을 만들면 팀원이 여기에 그려집니다.";
+
 fn Section(title: &str, note: &str, preview: bool, content: impl FnOnce()) {
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
@@ -365,13 +368,13 @@ pub fn CharactersScreen() {
             }) };
 
             // 2. The team preview with its style switch and the apply button.
-            let team_note = if team.sample {
-                "이 프로젝트에 아직 팀원이 없어 예시 팀원 18명을 고른 스타일로 그립니다. 리더에게는 왕관이 붙고, 기본 프로젝트에는 리더가 없습니다".to_string()
+            let team_note = if team.cells.is_empty() {
+                TEAM_EMPTY.to_string()
             } else {
                 format!("{} 프로젝트의 팀원을 고른 스타일로 그립니다. 리더에게는 왕관이 붙고, 기본 프로젝트에는 리더가 없습니다", project_name)
             };
             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().observe_size_every_dp(team_size.token()), {
-                Section("팀 미리보기", &team_note, team.sample, || {
+                Section("팀 미리보기", &team_note, false, || {
                     // `.segx`: six style buttons; a phone puts three on a line.
                     let per_line = if compact { 3 } else { CharStyle::ALL.len() };
                     for line in CharStyle::ALL.chunks(per_line) {
@@ -887,7 +890,7 @@ mod tests {
         assert_eq!(capture_member_index(Some(" 3 ")), Some(3));
         assert_eq!(capture_member_index(Some("-1")), None);
         let team = team_preview("ember", &[]);
-        assert_eq!(capture_member(Some("1"), &team.cells), Some(team.cells[1].name.clone()));
+        assert_eq!(capture_member(Some("1"), &team.cells), None, "an empty team has no member to capture");
         assert_eq!(capture_member(Some("999"), &team.cells), None);
         assert_eq!(capture_member(None, &team.cells), None);
     }

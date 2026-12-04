@@ -1128,11 +1128,19 @@ fn chunk_rows(ids: &[String], per_row: usize) -> Vec<Vec<String>> {
     ids.chunks(per_row.max(1)).map(<[String]>::to_vec).collect()
 }
 
+/// The rows of an automatic tab: `AUTO_PER_ROW` to a row while that fits in the 3 rows a drop
+/// can make, and past that as few to a row as keeps it at 3 rows (7 to 9 members go 3 to a row).
+pub fn automatic_rows(all: &[String]) -> Vec<Vec<String>> {
+    let max_rows = crate::app::ui::pane_drag::MAX_ROWS;
+    let per_row = AUTO_PER_ROW.max(all.len().div_ceil(max_rows));
+    chunk_rows(all, per_row)
+}
+
 /// The rows a tab shows now: members that still exist, in the tab's rows, with rows left empty
-/// dropped. An automatic tab puts `AUTO_PER_ROW` members to a row.
+/// dropped. An automatic tab is laid out by `automatic_rows`.
 pub fn tab_rows(tab: &PaneTab, all: &[String]) -> Vec<Vec<String>> {
     match &tab.rows {
-        None => chunk_rows(all, AUTO_PER_ROW),
+        None => automatic_rows(all),
         Some(rows) => rows
             .iter()
             .map(|r| r.iter().filter(|id| all.contains(id)).cloned().collect::<Vec<_>>())
@@ -2139,6 +2147,23 @@ mod tests {
         assert_eq!(tab_rows(&t, &all), vec![strings(&["a", "b"]), strings(&["c", "d"]), strings(&["e"])]);
         assert_eq!(tab_rows(&t, &[]), Vec::<Vec<String>>::new());
         assert_eq!(AUTO_PER_ROW, 2, "no window width changes it");
+    }
+
+    #[test]
+    fn fr_l18_2_automatic_tab_caps_at_three_rows_from_five_to_nine_members() {
+        let t = PaneTab::all("탭");
+        let ids = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+        let shape = |n: usize| -> Vec<usize> { tab_rows(&t, &strings(&ids[..n])).iter().map(Vec::len).collect() };
+        assert_eq!(shape(5), vec![2, 2, 1]);
+        assert_eq!(shape(6), vec![2, 2, 2]);
+        assert_eq!(shape(7), vec![3, 3, 1]);
+        assert_eq!(shape(8), vec![3, 3, 2]);
+        assert_eq!(shape(9), vec![3, 3, 3]);
+        for n in 5..=9 {
+            let rows = tab_rows(&t, &strings(&ids[..n]));
+            assert!(rows.len() <= crate::app::ui::pane_drag::MAX_ROWS, "{n} members");
+            assert_eq!(rows.concat(), strings(&ids[..n]), "every member, in order");
+        }
     }
 
     #[test]

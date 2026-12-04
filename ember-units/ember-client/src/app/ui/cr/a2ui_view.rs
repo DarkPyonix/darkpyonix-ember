@@ -1227,7 +1227,7 @@ mod tests {
             {"id":"tf","component":"TextField","label":"name","value":{"@path":"/name"}},
             {"id":"echo","component":"Text","text":{"@path":"/name"},"variant":"caption"}
         ]"#;
-        let (mut host, mut tree) = host_for(&create(components, r#"{"name":"Kim"}"#));
+        let (mut host, tree) = host_for(&create(components, r#"{"name":"Kim"}"#));
         assert!(tree.has_text("Kim"));
         let (node, handler) = tree.handler(PropertyKind::OnValueChange, None);
         let (bytes, _) = host.dispatch(HostEvent::new(node, handler, EventPayload::TextChanged("Lee"))).expect("type");

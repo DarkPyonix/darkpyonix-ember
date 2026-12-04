@@ -1,0 +1,23 @@
+[package]
+name = "ember-web-native"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "The native translator of SPEC FR-L41.1: a web screen's snapshot in, a dioxus-compose app's Cargo project out, with a coverage report; a fixed program, not an agent"
+license = "Apache-2.0"
+publish = false
+
+# The translator links no UI toolkit and no webview (NFR-L2, FR-L41.1 (6)): it only writes the
+# generated project's sources, and the generated project names dioxus-compose itself
+# (`src/emit.rs`). `.github/scripts/checks/check-no-webview.sh` checks this manifest too.
+[dependencies]
+# `data:` URLs in `src` and CSS `url()` carry images as base64.
+base64 = "0.22"
+# The HTML parser (html5ever under it): the same tree a browser builds from the page.
+scraper = "0.20"
+# The coverage report travels to the install sheet as JSON.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The snapshot is the tar of `GET /api/web-snapshots/{screen}` (FR-S20 (4)).
+tar = "0.4"
+thiserror = "2"

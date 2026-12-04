@@ -88,10 +88,104 @@ paths:
               schema: {$ref: '#/components/schemas/Metrics'}
         '401': {description: Authentication required}
         '404': {description: Integration ID not found}
+  /api/tools/integrations/{id}/discord/bridges:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    get:
+      summary: List a Discord integration's bridges and its last 50 outcomes (FR-L38a)
+      security: [{bearer: []}]
+      responses:
+        '200':
+          description: Bridges and outcomes, newest outcome first
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DiscordBridges'}
+        '401': {description: Authentication required}
+        '404': {description: Unknown or non-Discord integration}
+    put:
+      summary: Replace a Discord integration's bridges (FR-L38a)
+      description: A bridge set again unchanged keeps its cursors; a new bridge starts now and copies no history.
+      security: [{bearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [bridges]
+              properties:
+                bridges:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [discord_channel_id, channel]
+                    properties:
+                      discord_channel_id: {type: string, description: One of the connection's provisioned channel_ids}
+                      channel: {type: string, description: Ember channel ID}
+      responses:
+        '200':
+          description: The bridges now set
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DiscordBridges'}
+        '400': {description: Discord channel not provisioned, repeated, or Ember channel not found}
+        '401': {description: Authentication required}
+        '403': {description: Owner privileges required}
+        '404': {description: Unknown or non-Discord integration}
+        '422': {description: Invalid JSON shape or unexpected field}
+  /api/tools/integrations/{id}/discord/sync:
+    post:
+      summary: Run one sync of a Discord integration's bridges now (FR-L38a)
+      security: [{bearer: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: The outcomes of this sync
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcomes]
+                properties:
+                  outcomes: {type: array, items: {$ref: '#/components/schemas/DiscordOutcome'}}
+        '401': {description: Authentication required}
+        '403': {description: Owner privileges required}
+        '404': {description: Unknown or non-Discord integration}
 components:
   securitySchemes:
     bearer: {type: http, scheme: bearer}
   schemas:
+    DiscordBridges:
+      type: object
+      required: [bridges, outcomes]
+      properties:
+        bridges:
+          type: array
+          items:
+            type: object
+            required: [discord_channel_id, channel, delivered_seq, imported_after]
+            properties:
+              discord_channel_id: {type: string}
+              channel: {type: string}
+              delivered_seq: {type: integer, description: Last Ember seq handled}
+              imported_after: {type: string, description: Last Discord message snowflake handled}
+        outcomes: {type: array, items: {$ref: '#/components/schemas/DiscordOutcome'}}
+    DiscordOutcome:
+      type: object
+      required: [direction, discord_channel_id, channel, outcome, at]
+      properties:
+        direction: {type: string, enum: [deliver, import]}
+        discord_channel_id: {type: string}
+        channel: {type: string}
+        seq: {type: [integer, 'null'], description: Ember message seq}
+        discord_message_id: {type: [string, 'null']}
+        outcome:
+          type: string
+          enum: [delivered, imported, skipped_empty, rejected, reauth_required, forbidden, not_found, rate_limited, unavailable, channel_failed]
+        at: {type: integer, description: Unix milliseconds}
     Provider:
       type: string
       enum: [calendar, slack, discord, gmail]

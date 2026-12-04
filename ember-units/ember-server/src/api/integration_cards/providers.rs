@@ -75,7 +75,7 @@ impl TryFrom<String> for ProviderToken {
 }
 
 impl ProviderToken {
-    fn as_str(&self) -> &str {
+    pub(super) fn as_str(&self) -> &str {
         self.0.as_str()
     }
 }
@@ -87,6 +87,14 @@ fn parse_time_zone<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<
 }
 
 impl ProvisionedConnection {
+    /// The bot token and the provisioned channel ids of a Discord connection.
+    pub(super) fn discord(&self) -> Option<(&ProviderToken, &[String])> {
+        match self {
+            Self::Discord { token, channel_ids, .. } => Some((token, channel_ids)),
+            _ => None,
+        }
+    }
+
     pub(super) fn provider(&self) -> Provider {
         match self {
             Self::Calendar { .. } => Provider::Calendar,
@@ -144,8 +152,14 @@ impl Metrics {
     }
 }
 
-pub(super) async fn metrics(client: &Client, connection: &ProvisionedConnection) -> Metrics {
-    let result = tokio::time::timeout(READ_DEADLINE, read_connection(client, connection)).await;
+pub(super) async fn metrics(
+    client: &Client,
+    discord_api: &str,
+    connection: &ProvisionedConnection,
+) -> Metrics {
+    let result =
+        tokio::time::timeout(READ_DEADLINE, read_connection(client, discord_api, connection))
+            .await;
     match result {
         Ok(Ok(metrics)) => metrics,
         Ok(Err(state)) => Metrics::status(connection.provider(), state, Utc::now()),
@@ -155,6 +169,7 @@ pub(super) async fn metrics(client: &Client, connection: &ProvisionedConnection)
 
 async fn read_connection(
     client: &Client,
+    discord_api: &str,
     connection: &ProvisionedConnection,
 ) -> Result<Metrics, State> {
     match connection {
@@ -180,7 +195,7 @@ async fn read_connection(
             token,
             guild_id,
             channel_ids,
-        } => discord_metrics(client, token.as_str(), guild_id, channel_ids).await,
+        } => discord_metrics(client, discord_api, token.as_str(), guild_id, channel_ids).await,
         ProvisionedConnection::Gmail { token } => {
             let profile: GmailProfile = read_json(
                 client
@@ -249,6 +264,7 @@ struct DiscordChannel {
 
 async fn discord_metrics(
     client: &Client,
+    discord_api: &str,
     token: &str,
     guild_id: &str,
     channel_ids: &[String],
@@ -256,24 +272,9 @@ async fn discord_metrics(
     if guild_id.is_empty() || !guild_id.bytes().all(|b| b.is_ascii_digit()) {
         return Err(State::Unavailable);
     }
-    let url = format!("https://discord.com/api/v10/guilds/{guild_id}");
-    let mut auth =
-        HeaderValue::from_str(&format!("Bot {token}")).map_err(|_| State::Unavailable)?;
-    auth.set_sensitive(true);
-    let request = |url: &str| {
-        client
-            .get(url)
-            .header(
-                USER_AGENT,
-                concat!(
-                    "DiscordBot (https://github.com/DarkPyonix/darkpyonix-ember, ",
-                    env!("CARGO_PKG_VERSION"),
-                    ")"
-                ),
-            )
-            .header(CONTENT_TYPE, "application/json")
-            .header(AUTHORIZATION, auth.clone())
-    };
+    let url = format!("{discord_api}/guilds/{guild_id}");
+    let auth = discord_auth(token).ok_or(State::Unavailable)?;
+    let request = |url: &str| discord_request(client.get(url), &auth);
     let guild: DiscordGuild = read_json(request(&url)).await?;
     let channels = if channel_ids.is_empty() {
         Vec::new()
@@ -286,6 +287,28 @@ async fn discord_metrics(
         guild.name,
         Some(channels),
     ))
+}
+
+/// The `Authorization: Bot <token>` header, marked sensitive so it is never logged.
+pub(super) fn discord_auth(token: &str) -> Option<HeaderValue> {
+    let mut auth = HeaderValue::from_str(&format!("Bot {token}")).ok()?;
+    auth.set_sensitive(true);
+    Some(auth)
+}
+
+/// The headers Discord asks every bot request to carry (User-Agent `DiscordBot (url, version)`).
+pub(super) fn discord_request(request: RequestBuilder, auth: &HeaderValue) -> RequestBuilder {
+    request
+        .header(
+            USER_AGENT,
+            concat!(
+                "DiscordBot (https://github.com/DarkPyonix/darkpyonix-ember, ",
+                env!("CARGO_PKG_VERSION"),
+                ")"
+            ),
+        )
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, auth.clone())
 }
 
 fn configured_channels(configured: &[String], channels: Vec<DiscordChannel>) -> Vec<String> {

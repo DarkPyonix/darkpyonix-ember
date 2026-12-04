@@ -424,3 +424,24 @@ fn fr_p8_windows_concurrent_writers_lose_no_change() {
     assert_eq!(got, want, "every record and every forget of both writers is kept");
     assert!(dir.path().join(format!("{OPEN_WINDOWS_FILE}.lock")).exists(), "the lock is a sibling file");
 }
+
+/// A VS Code window already open is not opened twice: the first launch claims its computer,
+/// project and folder before the helper starts, so a second launch (a reopen racing a pick) finds
+/// it taken; the claim is given back when the helper fails to start or its window ends.
+#[test]
+fn fr_p8_windows_a_vscode_window_already_open_is_not_opened_twice() {
+    use ember_client::app::ide::{claim_vscode_window, release_vscode_window, vscode_window_open};
+    use ember_client::app::open_windows::WindowKey;
+    let key = WindowKey { kind: WindowKind::Vscode, computer: "fr-p8-claim".into(), project: "alpha".into(), folder: "/a".into() };
+    let other = WindowKey { folder: "/b".into(), ..key.clone() };
+    assert!(!vscode_window_open(&key));
+    assert!(claim_vscode_window(&key), "the first launch opens it");
+    assert!(vscode_window_open(&key));
+    assert!(!claim_vscode_window(&key), "a second launch opens no second window");
+    assert!(claim_vscode_window(&other), "another folder is another window");
+    release_vscode_window(&key);
+    assert!(!vscode_window_open(&key));
+    assert!(claim_vscode_window(&key), "after it ended it opens again");
+    release_vscode_window(&key);
+    release_vscode_window(&other);
+}

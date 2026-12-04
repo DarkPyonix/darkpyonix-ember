@@ -382,6 +382,7 @@ mod tests {
         let ctx = VarContext {
             workspace_folder: Some("/w".into()),
             file: Some("/w/m.py".into()),
+            task_variables: BTreeMap::new(),
         };
         let config = json!({"program": "${file}", "args": ["${workspaceFolder}", 3, true], "env": {"P": "${fileBasename}"}, "n": null});
         assert_eq!(

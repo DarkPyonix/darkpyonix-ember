@@ -440,6 +440,9 @@ mod tests {
         assert!(!owner_route(&Method::GET, "/api/accounts"));
         assert!(!owner_route(&Method::POST, "/api/devices/"));
         assert!(!owner_route(&Method::POST, "/api/sessions//approvals/a1"));
+        // FR-S27: the owner preferences, read and write.
+        assert!(owner_route(&Method::GET, "/api/owner/preferences"));
+        assert!(owner_route(&Method::PUT, "/api/owner/preferences"));
     }
 
     /// Project edit (archive included) and delete carry the key (leader, 2026-11-15, #384).

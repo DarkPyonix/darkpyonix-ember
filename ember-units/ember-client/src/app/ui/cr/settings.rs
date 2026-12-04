@@ -1,6 +1,6 @@
 //! compose-rust settings sheet (#220 phase 8): theme preference (FR-L28), editor keymap and
 //! shortcut reference (FR-L30), archived-session visibility (FR-L9), starting at login (FR-P8
-//! (4b)), this device on the
+//! (4b)), the owner's time zone and language on the server (FR-S27), this device on the
 //! transport (FR-N9), the editor server settings for the owner (FR-W7), updates (NFR-R2), and
 //! server/data paths.
 
@@ -170,6 +170,13 @@ pub fn SettingsContent() {
                     });
                 });
             }
+
+            // The owner's time zone and language on the server (FR-S27), under the login switch
+            // as in the mockup's settings sheet.
+            { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
+            { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
+                super::owner_preferences::OwnerPreferencesRows();
+            }) };
 
             { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
 
@@ -382,6 +389,13 @@ mod tests {
         }
         // FR-W7b, INTENT D56: no device-wide default IDE; the chooser remembers per project and
         // the server's editor settings hold the default (FR-W7).
+        // FR-S27: the demo is the owner, so the sheet has the time zone and language rows.
+        {
+            use crate::app::ui::cr::owner_preferences as prefs;
+            for want in [prefs::TZ_TITLE, prefs::TZ_HINT, "서버 시간대 (Asia/Seoul)", prefs::LANG_TITLE, prefs::LANG_HINT, "한국어", "English"] {
+                assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
+            }
+        }
         for gone in ["기본 IDE", "매번 선택", "JetBrains Gateway"] {
             assert!(!all.iter().any(|t| t == gone), "{gone} is not in the settings: {all:?}");
         }

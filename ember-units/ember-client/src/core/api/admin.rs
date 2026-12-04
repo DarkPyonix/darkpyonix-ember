@@ -1,7 +1,7 @@
 //! The main server's accounts (FR-U1, FR-U2, FR-U4), computers and a session's current computer
 //! (FR-X3), "Open IDE" targets (FR-L7, FR-W4c), new-member defaults and harness settings
-//! (FR-L20), the Ember 에디터's extensions (FR-L31.14) and the editor settings (FR-W7, FR-W7a,
-//! FR-W7b), on [`Api`]. Shapes mirror `ember-units/ember-server/src/{accounts,computers}`,
+//! (FR-L20), the Ember 에디터's extensions (FR-L31.14), the editor settings (FR-W7, FR-W7a,
+//! FR-W7b) and the owner preferences (FR-S27), on [`Api`]. Shapes mirror `ember-units/ember-server/src/{accounts,computers}`,
 //! `src/api/ide.rs`, `src/api/ide_extensions.rs` and `src/editor_settings.rs`.
 //!
 //! The client reads the current server's shape strictly: a field the server always sends is
@@ -22,6 +22,35 @@ where
     T: Deserialize<'de>,
 {
     Option::<T>::deserialize(d)
+}
+
+// --- owner preferences (FR-S27) -----------------------------------------------------------------
+
+/// The language of what the server writes for the owner (`ko` or `en`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OwnerLanguage {
+    #[default]
+    Ko,
+    En,
+}
+
+/// `GET /api/owner/preferences`: what the owner set (`time_zone` is `null` for the server's own
+/// zone) and the zones the server resolves.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OwnerPreferences {
+    #[serde(deserialize_with = "present")]
+    pub time_zone: Option<String>,
+    pub language: OwnerLanguage,
+    pub effective_time_zone: String,
+    pub server_time_zone: String,
+}
+
+/// `PUT /api/owner/preferences` body: `time_zone` `None` is the server's own zone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OwnerPreferencesPut {
+    pub time_zone: Option<String>,
+    pub language: OwnerLanguage,
 }
 
 // --- accounts (FR-U1, FR-U2, FR-U4) -------------------------------------------------------------
@@ -792,6 +821,17 @@ impl Api {
         extension_output(self.send(Method::DELETE, &path, None).await?)
     }
 
+    /// `GET /api/owner/preferences` (an owner route, FR-S27).
+    pub async fn owner_preferences(&self) -> ApiResult<OwnerPreferences> {
+        self.call_json(Method::GET, OWNER_PREFERENCES_PATH, None).await
+    }
+
+    /// `PUT /api/owner/preferences` (an owner route, FR-S27): answers the GET body. A 400
+    /// carries the server's reason.
+    pub async fn put_owner_preferences(&self, prefs: &OwnerPreferencesPut) -> ApiResult<OwnerPreferences> {
+        self.call_json(Method::PUT, OWNER_PREFERENCES_PATH, Some(Self::to_body(prefs)?)).await
+    }
+
     /// `GET /api/editor/settings`.
     pub async fn editor_settings(&self) -> ApiResult<EditorSettings> {
         self.call_json(Method::GET, EDITOR_SETTINGS_PATH, None).await
@@ -881,6 +921,8 @@ fn extensions_path(computer: &str) -> String {
 }
 
 const EDITOR_SETTINGS_PATH: &str = "/editor/settings";
+
+const OWNER_PREFERENCES_PATH: &str = "/owner/preferences";
 
 fn computer_editor_settings_path(id: &str) -> String {
     format!("/computers/{}/editor/settings", seg(id))

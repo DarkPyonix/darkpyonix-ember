@@ -149,6 +149,31 @@ mod tests {
     }
 
     #[test]
+    fn nfr_b2_detach_receipt_records_encode_to_receipt_latency() {
+        let mut host = BridgeHost::new(RecordingOpener::default(), "t");
+        assert_eq!(host.last_detach_latency_ms(), None);
+        let stamped = r#"{"kind":"tab_detach","sourceWindowId":"src",
+            "workspace":{"folder":"/p"},"fileUri":"file:///p/a.rs","sentAtMs":1000.0}"#;
+        assert!(matches!(host.handle_from_webview_at(stamped, 1003.5), HostOutcome::Opened(_)));
+        assert_eq!(host.last_detach_latency_ms(), Some(3.5));
+        // A detach without `sentAtMs` has no latency; the previous value is not reused.
+        assert!(matches!(host.handle_from_webview_at(&detach_json(), 2000.0), HostOutcome::Opened(_)));
+        assert_eq!(host.last_detach_latency_ms(), None);
+    }
+
+    #[test]
+    fn nfr_b2_wall_clock_receipt_is_epoch_ms() {
+        let mut host = BridgeHost::new(RecordingOpener::default(), "t");
+        let now = epoch_ms_now();
+        let stamped = format!(
+            r#"{{"kind":"tab_detach","sourceWindowId":"src","workspace":{{"folder":"/p"}},"fileUri":"file:///p/a.rs","sentAtMs":{now}}}"#
+        );
+        host.handle_from_webview(&stamped);
+        let latency = host.last_detach_latency_ms().expect("stamped detach has a latency");
+        assert!((0.0..60_000.0).contains(&latency), "latency {latency} ms is not near zero");
+    }
+
+    #[test]
     fn window_ids_are_unique() {
         let mut host = BridgeHost::new(RecordingOpener::default(), "t");
         host.handle_from_webview(&detach_json());

@@ -612,10 +612,9 @@ impl DiscordBridge {
             .map(|row| row.is_some())
     }
 
-    #[expect(clippy::result_large_err, reason = "return the Axum error response directly without boxing it")]
-    fn listing(&self, id: &str) -> Result<Response, Response> {
-        let bridges = self.bridges(id).map_err(storage)?;
-        let outcomes = self.outcomes(id).map_err(storage)?;
+    fn listing(&self, id: &str) -> Result<Response, Box<Response>> {
+        let bridges = self.bridges(id).map_err(|e| Box::new(storage(e)))?;
+        let outcomes = self.outcomes(id).map_err(|e| Box::new(storage(e)))?;
         Ok(Json(json!({ "bridges": bridges, "outcomes": outcomes })).into_response())
     }
 }
@@ -627,7 +626,7 @@ fn not_found() -> Response {
 async fn list_route(State(bridge): State<Arc<DiscordBridge>>, Path(id): Path<String>) -> Response {
     match bridge.credentials(&id) {
         Ok(None) => not_found(),
-        Ok(Some(_)) => bridge.listing(&id).unwrap_or_else(|e| e),
+        Ok(Some(_)) => bridge.listing(&id).unwrap_or_else(|e| *e),
         Err(e) => storage(e),
     }
 }
@@ -660,7 +659,7 @@ async fn set_route(State(bridge): State<Arc<DiscordBridge>>, Path(id): Path<Stri
     if !specs.is_empty() {
         bridge.ensure_gateway(&id);
     }
-    bridge.listing(&id).unwrap_or_else(|e| e)
+    bridge.listing(&id).unwrap_or_else(|e| *e)
 }
 
 #[cfg(test)]

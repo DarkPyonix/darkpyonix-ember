@@ -78,7 +78,11 @@ getrandom = "0.3"
 # the one that dioxus-compose rev pins (9171cd5c: schema turn 3 with the app shell, sheet detents,
 # backdrop, floating navigation, menu entries and BackRequested; renderer schema 0x7ad61ec8fb100cee),
 # so the lock has one compose-rust.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "8cf64810d341877c962fe99e897a13aff140f607", default-features = false }
+# Temporarily ahead of dioxus-compose's pin: compose-rust feat/1173-lifecycle 2a3735fa
+# (use_app_lifecycle, use_power_mode; compose-rust#1173), which descends from 8cf64810. The
+# [patch] below moves dioxus-compose's compose-rust to the same rev, so the lock still has one
+# copy. Both go back to a compose-rust develop rev once #1173 merges there.
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "2a3735fa3b8fa4d93455a2eeb1cd556f6412382c", default-features = false }
 dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "1fa8bee9989080fe93731ac448c330d5ae764896" }
 
 # The network driver, one crate (INTENT D58). Its transport, so the app can join a server as a
@@ -160,3 +164,9 @@ axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }
 # Compile-fail cases (`tests/compile_fail.rs`): calls the UI API must refuse to build.
 trybuild = "1"
+
+# dioxus-compose pins compose-rust 8cf64810; this crate needs compose-rust#1173's hooks, so the
+# whole graph takes 2a3735fa (see the compose-rust dependency). The `.git` URL is a different
+# source to cargo, which a patch of the same repository requires. Temporary, until #1173 merges.
+[patch."https://github.com/DarkPyonix/compose-rust"]
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust.git", rev = "2a3735fa3b8fa4d93455a2eeb1cd556f6412382c" }

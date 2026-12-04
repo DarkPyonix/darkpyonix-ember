@@ -1422,11 +1422,12 @@ fn CronChip(cron: &str) {
 /// The toolkit `Switch` takes the size, the colours and the accessible name since compose-rust
 /// v0.0.7 (#426, #372). It announces its own on or off state, so its name is
 /// "<routine> 루틴", passed with `accessible_name` because a routine name is data (#455).
+/// The thumb has the mockup's shadow and the track no ring, as the 에이전트 switches.
 fn RoutineSwitch(routine_name: &str, checked: bool, on_change: impl FnMut(bool) + 'static) {
     let p = ember_theme().palette;
     let track_color = if checked { p.ink } else { p.track };
     let name = routine_switch_name(routine_name);
-    { use ::compose_rust::ui::Switch; Switch!(checked, on_change, size = (36.0, 20.0), track_color = paint(track_color), thumb_color = paint(p.surface), accessible_name = Some(name.as_str())) };
+    { use ::compose_rust::ui::Switch; Switch!(checked, on_change, size = (36.0, 20.0), track_color = paint(track_color), thumb_color = paint(p.surface), thumb_elevation = super::agents::SWITCH_THUMB_ELEVATION, track_border = (0.0, paint(p.line)), accessible_name = Some(name.as_str())) };
 }
 
 /// The accessible name of a routine's switch.
@@ -4250,6 +4251,14 @@ mod tests {
         }
 
         compose_rust::window::reset_window_size();
+    }
+
+    #[test]
+    fn fr_l25_routine_switch_thumb_has_the_mockup_shadow_and_no_ring() {
+        let src = include_str!("routines.rs").split("mod tests").next().unwrap();
+        let switch = src.split("fn RoutineSwitch(").nth(1).unwrap().split("pub fn routine_switch_name(").next().unwrap();
+        assert!(switch.contains("thumb_elevation = super::agents::SWITCH_THUMB_ELEVATION"), "{switch}");
+        assert!(switch.contains("track_border = (0.0, "), "{switch}");
     }
 
     #[test]

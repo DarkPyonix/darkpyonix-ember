@@ -1,26 +1,19 @@
-//! Daemon configuration from the environment, and the local endpoint file through which
-//! programs on the same computer find the daemon.
+//! Daemon configuration from the environment.
 
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-
-use serde::{Deserialize, Serialize};
-
-pub const DEFAULT_LISTEN: &str = "127.0.0.1:8741";
 
 #[derive(Clone)]
 pub struct NodeConfig {
-    /// The node's local token: the SOCKS5 listener's password, written to `local.json` for
-    /// programs on this computer. The loopback TCP listener serves only `/health` and checks no
-    /// token; nothing is checked over the transport, where the allow-listed peer id is the
-    /// identity (SPEC `FR-X9h`). Never sent off this computer.
+    /// The node's local token: the password of the optional SOCKS5 listener, its only use. The
+    /// node has no other listener, and nothing is checked over the transport, where the
+    /// allow-listed peer id is the identity (SPEC `FR-X9h`). Never sent off this computer.
     pub token: String,
     /// Allowed roots for file operations and command working directories.
     pub roots: Vec<PathBuf>,
     /// Paths inside the roots that the file API and command working directories refuse (see
     /// [`crate::policy::PathPolicy::with_denied`]). Default empty.
     pub denied: Vec<PathBuf>,
-    /// Where the node's state (the local endpoint file, received files, editor settings) lives.
+    /// Where the node's state (the transport key, received files, editor settings) lives.
     pub state_dir: Option<PathBuf>,
     /// The directory of the node's unix sockets. `None`: the per-user socket directory (SPEC
     /// FR-D3a). Tests give their own directory inside the repository.
@@ -116,13 +109,13 @@ impl NodeConfig {
 
 /// The node's local token: a non-empty `env_token` (`EMBER_NODE_TOKEN`) wins;
 /// otherwise the `node_token` of `<state dir>/enrol.json`; otherwise 32 random bytes as 64 hex
-/// characters, made for this run (local programs read it from `local.json`). A malformed
+/// characters, made for this run. A malformed
 /// `enrol.json` is an error that names the file and never quotes it.
 pub fn token_from(env_token: Option<String>, state_dir: Option<&Path>) -> anyhow::Result<String> {
     token_with_source(env_token, state_dir).map(|(token, _)| token)
 }
 
-/// Where the bearer token came from.
+/// Where the local token came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenSource {
     /// `EMBER_NODE_TOKEN`.
@@ -172,85 +165,9 @@ pub fn default_state_dir() -> Option<PathBuf> {
     }
 }
 
-/// `EMBER_NODE_LISTEN` (default `127.0.0.1:8741`).
-pub fn listen_addr() -> anyhow::Result<SocketAddr> {
-    Ok(std::env::var("EMBER_NODE_LISTEN").unwrap_or_else(|_| DEFAULT_LISTEN.into()).parse()?)
-}
-
-/// `<state dir>/local.json`, written by the daemon at start (mode 0600): how local programs of
-/// the same user reach its loopback listener. The token in it grants nothing the user does not
-/// already have on this computer.
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct LocalEndpoint {
-    /// `http://127.0.0.1:<port>`.
-    pub url: String,
-    pub token: String,
-    pub pid: u32,
-}
-
-impl std::fmt::Debug for LocalEndpoint {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LocalEndpoint")
-            .field("url", &self.url)
-            .field("token", &"<redacted>")
-            .field("pid", &self.pid)
-            .finish()
-    }
-}
-
-pub const LOCAL_ENDPOINT_FILE: &str = "local.json";
-
-impl LocalEndpoint {
-    /// The URL local programs use for a listener bound to `addr` (a wildcard bind is reached on
-    /// loopback).
-    pub fn for_addr(addr: SocketAddr, token: &str) -> Self {
-        let host = if addr.ip().is_unspecified() {
-            if addr.is_ipv6() { "[::1]".to_string() } else { "127.0.0.1".to_string() }
-        } else if addr.is_ipv6() {
-            format!("[{}]", addr.ip())
-        } else {
-            addr.ip().to_string()
-        };
-        Self { url: format!("http://{host}:{}", addr.port()), token: token.into(), pid: std::process::id() }
-    }
-
-    pub fn write(&self, state_dir: &Path) -> std::io::Result<()> {
-        use std::io::Write;
-        std::fs::create_dir_all(state_dir)?;
-        let path = state_dir.join(LOCAL_ENDPOINT_FILE);
-        let tmp = state_dir.join(format!("{LOCAL_ENDPOINT_FILE}.tmp"));
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts.open(&tmp)?;
-        f.write_all(&serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
-        drop(f);
-        std::fs::rename(tmp, path)
-    }
-
-    pub fn read(state_dir: &Path) -> std::io::Result<Self> {
-        let data = std::fs::read(state_dir.join(LOCAL_ENDPOINT_FILE))?;
-        serde_json::from_slice(&data).map_err(std::io::Error::other)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// FR-S13: the loopback token never reaches a log through `{:?}`.
-    #[test]
-    fn fr_s13_debug_never_prints_local_endpoint_token() {
-        let secret = "tok-0123456789abcdef";
-        let e = LocalEndpoint { url: "http://127.0.0.1:8741".into(), token: secret.into(), pid: 7 };
-        let text = format!("{e:?}");
-        assert!(!text.contains(secret), "{text}");
-        assert!(text.contains("127.0.0.1:8741"), "{text}");
-    }
 
     #[test]
     fn parse_deny_splits_like_path_and_drops_empty_entries() {
@@ -334,20 +251,5 @@ mod tests {
         assert!(c.denied.is_empty());
         let c = c.with_denied(vec![PathBuf::from("/r/x")]);
         assert_eq!(c.denied, vec![PathBuf::from("/r/x")]);
-    }
-
-    #[test]
-    fn local_endpoint_round_trip_and_wildcard_bind() {
-        let d = tempfile::tempdir().unwrap();
-        let ep = LocalEndpoint::for_addr("0.0.0.0:8741".parse().unwrap(), "t");
-        assert_eq!(ep.url, "http://127.0.0.1:8741");
-        ep.write(d.path()).unwrap();
-        assert_eq!(LocalEndpoint::read(d.path()).unwrap(), ep);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(d.path().join(LOCAL_ENDPOINT_FILE)).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
     }
 }

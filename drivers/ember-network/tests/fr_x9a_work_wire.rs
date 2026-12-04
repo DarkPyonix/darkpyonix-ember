@@ -214,6 +214,8 @@ fn outputs() -> Vec<output::Kind> {
             arch: "aarch64".into(),
             encodings: ENCODINGS.iter().map(|e| *e as i32).collect(),
             environment: None,
+            os_name: Some("macOS".into()),
+            os_version: Some("15.2".into()),
         }),
         exec(exec_event::Kind::Started(321)),
         exec(exec_event::Kind::Stdout(ExecOutput { offset: 0, data: b"ok\n".to_vec() })),
@@ -340,6 +342,8 @@ async fn fr_x9n_environment_round_trips() {
             arch: "aarch64".into(),
             encodings: ENCODINGS.iter().map(|e| *e as i32).collect(),
             environment: Some(environment),
+            os_name: None,
+            os_version: None,
         })),
     })
     .await;

@@ -10,7 +10,7 @@ use ember_network::transport::mem::MemNetwork;
 use ember_network::transport::{Dialer, PeerGate, Transport};
 use ember_network::work::client::{NodeEventStream, WorkClient, WorkError};
 use ember_network::work::*;
-use ember_node::api::{self, Node};
+use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_node::work as node_work;
 use ember_platform::test_support::CoreKeepers;
@@ -23,8 +23,6 @@ struct Fixture {
     root: PathBuf,
     /// A directory beside the root, outside every allowed root.
     outside: PathBuf,
-    /// The same node's loopback HTTP listener, which still serves its other routes.
-    base: String,
     server_t: Transport,
     node_t: Transport,
     _net: MemNetwork,
@@ -42,16 +40,13 @@ async fn start() -> Fixture {
     // Terminals are keepers of the core darkpyonix package (FR-P9).
     let keepers = CoreKeepers::new();
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap().with_darkpyonix_bin(keepers.bin());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node.clone()));
     let net = MemNetwork::new();
     let (node_t, server_t) = (net.transport(), net.transport());
     let gate = PeerGate::allow_list([server_t.peer_id()]);
     gate.attach(&node_t);
     tokio::spawn(node_work::serve(&node_t, node, gate).unwrap());
     let client = WorkClient::new(Dialer::new(server_t.clone()), node_t.peer_id());
-    Fixture { client, root, outside, base, server_t, node_t, _net: net, _dir: dir, _keepers: keepers }
+    Fixture { client, root, outside, server_t, node_t, _net: net, _dir: dir, _keepers: keepers }
 }
 
 async fn within<T>(future: impl std::future::Future<Output = T>) -> T {
@@ -249,26 +244,3 @@ async fn fr_x9m_terminal_start_and_finish_are_node_events() {
     .await;
 }
 
-#[tokio::test]
-async fn fr_x9m_the_node_has_no_job_or_event_route() {
-    let f = start().await;
-    let http = reqwest::Client::new();
-    for (method, path) in [
-        (reqwest::Method::GET, "/jobs"),
-        (reqwest::Method::POST, "/jobs"),
-        (reqwest::Method::GET, "/jobs/x"),
-        (reqwest::Method::DELETE, "/jobs/x"),
-        (reqwest::Method::POST, "/jobs/x/kill"),
-        (reqwest::Method::GET, "/events"),
-        (reqwest::Method::GET, "/metrics?top=1"),
-    ] {
-        let response = within(http.request(method.clone(), format!("{}{path}", f.base)).bearer_auth(TOKEN).send())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND, "{method} {path}");
-    }
-    // The route the node still serves (`GET /health`) answers; metrics became work (FR-X7) and
-    // `/env` Describe work (FR-X9n).
-    let health = within(http.get(format!("{}/health", f.base)).send()).await.unwrap();
-    assert_eq!(health.status(), reqwest::StatusCode::OK);
-}

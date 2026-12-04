@@ -1,7 +1,6 @@
-//! FR-W4 (#474): follow-ups of the local node review. The token is 32 random bytes, the loopback
-//! listener serves no metrics route (metrics are work, FR-X7), a terminal attach
-//! (work in memory, FR-X9b) in flight outlives the dropped `Computers` (the listener closes), and
-//! an attach aborted half way leaves the session usable. Terminals are real core keepers (FR-P9).
+//! FR-W4 (#474): follow-ups of the local node review. A terminal attach (work in memory, FR-X9b)
+//! in flight outlives the dropped `Computers`, and an attach aborted half way leaves the session
+//! usable. Terminals are real core keepers (FR-P9).
 #![cfg(unix)]
 
 #[path = "compose/mod.rs"]
@@ -10,7 +9,6 @@ mod compose;
 use std::sync::Arc;
 use std::time::Duration;
 
-use compose::local_node::new_token;
 use ember_network::work::client::TermAttachment;
 use ember_network::work::{term_create, term_event, term_input, Argv, PtySize, TermAttach, TermCreate, TermOrigin, TermState};
 use ember_platform::test_support::CoreKeepers;
@@ -69,40 +67,6 @@ async fn type_until(a: &mut TermAttachment, line: &str, needle: &str) {
     }
 }
 
-#[test]
-fn fr_w4_local_node_token_is_32_random_bytes() {
-    let a = new_token().unwrap();
-    let b = new_token().unwrap();
-    assert_eq!(a.len(), 64, "{a}");
-    assert!(a.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{a}");
-    assert_ne!(a, b);
-}
-
-#[tokio::test]
-async fn fr_x7_local_node_serves_no_metrics_route_whatever_the_origin() {
-    let keepers = CoreKeepers::new();
-    within(async {
-        let c = computers(&keepers);
-        c.local_node_client().unwrap();
-        let addr = compose::local_addr(&c).unwrap();
-        // Terminals, jobs, node events, Codex's executor and the metrics are work, so the
-        // listener has no route for them (FR-X7, FR-X9b, FR-X9l, FR-X9m).
-        let url = format!("http://{addr}/metrics");
-        let http = reqwest::Client::builder().no_proxy().build().unwrap();
-
-        assert_eq!(http.get(&url).send().await.unwrap().status().as_u16(), 404);
-        let r = http
-            .get(&url)
-            .header("Origin", "https://evil.example")
-            .header("Authorization", "Bearer local")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status().as_u16(), 404);
-    })
-    .await;
-}
-
 #[tokio::test]
 async fn fr_w4_local_node_attach_in_flight_outlives_dropped_computers() {
     let keepers = CoreKeepers::new();
@@ -111,20 +75,9 @@ async fn fr_w4_local_node_attach_in_flight_outlives_dropped_computers() {
         let work = c.work(computers::LOCAL).unwrap();
         let made = work.term_create(create_req()).await.unwrap().term.unwrap();
         let mut a = work.term_attach(hello(&made.id)).await.unwrap();
-        let addr = compose::local_addr(&c).unwrap();
         drop(work);
         drop(c);
-        // The listener closes...
-        let mut closed = false;
-        for _ in 0..200 {
-            if tokio::net::TcpStream::connect(addr).await.is_err() {
-                closed = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        assert!(closed, "the loopback port is closed after Computers is dropped");
-        // ...but the attach, work in memory, keeps working until it ends (documented in SPEC).
+        // The attach, work in memory, keeps working until it ends (documented in SPEC).
         type_until(&mut a, "echo inflight-$((40+2))\n", "inflight-42").await;
         a.sender().send(term_input::Kind::Kill(0)).await.unwrap();
     })

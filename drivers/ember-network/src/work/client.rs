@@ -263,6 +263,12 @@ impl WorkClient {
         if let Some(description) = kept {
             return Ok(description);
         }
+        self.describe_now().await
+    }
+
+    /// The node's description asked anew (`Describe`), which reaches the node on every call: the
+    /// server's health probe (SPEC `FR-X10a`). It replaces the kept description.
+    pub async fn describe_now(&self) -> Result<NodeDescription> {
         let work = Work { kind: Some(work::Kind::Describe(Describe::default())), ..Default::default() };
         let mut stream = self.open(work, Compression::None).await?;
         let description = match stream.read().await? {

@@ -268,6 +268,10 @@ message NodeDescription {
   repeated Encoding encodings = 6;
   // Set only when the Describe asked for it.
   NodeEnvironment environment = 7;
+  // The OS name ("macOS", the NAME of /etc/os-release) and version ("15.2", VERSION_ID), as the
+  // metrics sample reads them (SPEC FR-X10a); absent where the node cannot read them.
+  optional string os_name = 8;
+  optional string os_version = 9;
 }
 
 // The node's computer, for the agent's environment block (SPEC FR-X3, FR-S7, FR-X9n).

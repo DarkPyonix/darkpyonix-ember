@@ -419,7 +419,6 @@ pub async fn start_node(server: ember_network::transport::PeerId) -> Option<Node
         .env(ember_platform::test_support::ScratchSocketDir::ENV, sockets.path())
         .env("EMBER_NODE_ROOTS", &home)
         .env("EMBER_NODE_STATE_DIR", &state_dir)
-        .env("EMBER_NODE_LISTEN", format!("127.0.0.1:{}", free_port()))
         .env("EMBER_NODE_ALLOWED_PEERS", server.to_string())
         .env("EMBER_NODE_TRANSPORT_LISTEN", format!("127.0.0.1:{}", free_port()))
         .env("EMBER_RELAY_URL", "none")

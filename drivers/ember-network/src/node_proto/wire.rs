@@ -1,9 +1,6 @@
-//! Wire types shared by the node daemon (ember-node's `api`) and its client (`node_proto::client`,
-//! feature `node-client`).
-//!
-//! Every request and response is JSON. Byte payloads (file contents, process output, stdin) are
-//! base64 strings so that one encoding carries over any transport. The node ↔ server transport
-//! is not decided yet (`INTENT.md` Q7).
+//! JSON types the server and the node share outside the work wire: what the server makes of a
+//! node's description ([`Health`]), metrics samples and the error body of the file relay. The
+//! node itself serves no HTTP (SPEC `FR-X9h`); every server to node message is work.
 
 use serde::{Deserialize, Serialize};
 
@@ -53,9 +50,10 @@ pub enum ErrorCode {
 // ---------------------------------------------------------------------------------------------
 // Health and environment
 
-/// The node's health answer. Besides `ok` and the version it announces what the computer is
-/// and which kinds of agent work it takes (SPEC FR-X10a): the server copies these into every
-/// probed computer status. A field the node does not send stays empty, never guessed.
+/// A node's health as the server reads it from the node's description (`Describe`, SPEC
+/// FR-X10a). Besides `ok` and the version it says what the computer is and which kinds of agent
+/// work it takes: the server copies these into every probed computer status. A field the node
+/// does not send stays empty, never guessed.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Health {
     pub ok: bool,

@@ -156,25 +156,3 @@ async fn fr_x9d_receiver_refusals_are_typed() {
     assert_eq!(code(within(client.transfer_state()).await), RefusalCode::Conflict);
 }
 
-#[tokio::test]
-async fn fr_x9d_node_router_has_no_transfer_http_route() {
-    let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
-    let cfg = NodeConfig { state_dir: Some(base.join("state")), ..NodeConfig::new("test-token", vec![base.clone()]) };
-    let node = Node::new(cfg).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(ember_node::api::serve(listener, node));
-    let http = reqwest::Client::new();
-    let get = http.get(format!("http://{address}/transfers")).bearer_auth("test-token").send().await.unwrap();
-    let offer = http
-        .post(format!("http://{address}/transfers/offers"))
-        .bearer_auth("test-token")
-        .json(&serde_json::json!({ "from": "MacBook", "files": [{ "name": "a", "size": 1 }] }))
-        .send()
-        .await
-        .unwrap();
-    server.abort();
-    assert_eq!(get.status(), reqwest::StatusCode::NOT_FOUND);
-    assert_eq!(offer.status(), reqwest::StatusCode::NOT_FOUND);
-}

@@ -79,7 +79,7 @@ accounts or computer switching.
 | `drivers/ember-network/src/transport/` | the transport interface with letify-link as its backend (FR-N5, D36; the legacy iroh backend is removed, #1163); see §1.5 |
 | `drivers/ember-network/src/transfer/` | device-side file transfer over `ember_network::transport` streams (FR-F1..FR-F10); a library, the server is not in the path |
 | `drivers/ember-platform/` | the platform driver (FR-D3, #1178): PTY and keeper, exec, environment description, fs kind, file hashes, listening ports |
-| `drivers/ember-network/src/node_proto/` | the messages ember server and ember node exchange, the key store, the enrolment seal (feature `node-proto`) and the one typed node client (feature `node-client`, FR-D1, #1182); both units use it |
+| `drivers/ember-network/src/node_proto/` | the messages ember server and ember node exchange, the key store, the enrolment seal (feature `node-proto`, FR-D1, #1182); both units use it. The work wire and its client are `src/work/` |
 | `ember-units/ember-client/src/core/` | the client core below the dioxus-compose UI |
 | `ember-units/ember-client/src/bridge/` | the IDE window bridge: message types and the `WebviewBridge` trait (`ember_client::bridge`, FR-B1–B4) |
 | `extensions/` | editor extensions: `vscode-darkpyonix`, `vscode-darkpyonix-theme`, `intellij-darkpyonix` |

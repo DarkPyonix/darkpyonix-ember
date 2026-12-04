@@ -1,7 +1,7 @@
 //! FR-W4 (#455), FR-X9b: the local computer's terminal relay `/api/computers/local/terms` is served
-//! by an in-process node, started on first use, as terminal work in memory. Its loopback listener
-//! serves only `/health`: metrics are work too (FR-X7). Its terminals are
-//! real core keepers (FR-P9) of the test's own [`CoreKeepers`].
+//! by an in-process node, started on first use, as terminal work in memory. The node binds no
+//! port (FR-X9h); metrics are work too (FR-X7). Its terminals are real core keepers (FR-P9) of the
+//! test's own [`CoreKeepers`].
 
 #[path = "compose/mod.rs"]
 mod compose;
@@ -151,27 +151,22 @@ async fn fr_w4_local_terms_create_list_attach_kill_and_delete() {
 }
 
 #[tokio::test]
-async fn fr_w4_local_terms_listener_is_bound_lazily_on_loopback() {
+async fn fr_w4_local_terms_node_starts_lazily() {
     let keepers = CoreKeepers::new();
     within(async {
         let c = computers(&keepers);
-        assert!(compose::local_addr(&c).is_none(), "nothing is bound before the first use");
-        // Other computers' routes and a listing of computers do not start it.
-        let _ = c.client("nope");
-        assert!(compose::local_addr(&c).is_none());
+        assert_eq!(compose::local_starts(&c), 0, "nothing starts before the first use");
+        // Other computers' work does not start it.
+        assert!(c.work("nope").is_err());
+        assert_eq!(compose::local_starts(&c), 0);
 
         let work = c.work(computers::LOCAL).unwrap();
-        let addr = compose::local_addr(&c).expect("started on first use");
-        assert!(addr.ip().is_loopback(), "{addr}");
-        // The terminals are work in memory.
+        assert_eq!(compose::local_starts(&c), 1, "started on first use");
+        // The terminals, the metrics and the description are work in memory (FR-X7, FR-X9b,
+        // FR-X10a).
         assert!(work.term_list(Default::default()).await.unwrap().is_empty());
-
-        // The listener serves no terminal or metrics route: they are work (FR-X7, FR-X9b).
-        let r = reqwest::get(format!("http://{addr}/metrics?top=0")).await.unwrap();
-        assert_eq!(r.status(), 404);
         assert!(work.metrics(Some(0)).await.is_ok(), "metrics are work in memory");
-        let node = c.local_node_client().unwrap();
-        assert!(node.health().await.unwrap().ok);
+        assert_eq!(work.describe_now().await.unwrap().os, std::env::consts::OS);
     })
     .await;
 }
@@ -182,9 +177,8 @@ async fn fr_w4_local_terms_two_calls_share_one_node() {
     within(async {
         let c = computers(&keepers);
         c.work(computers::LOCAL).unwrap();
-        let first = compose::local_addr(&c).unwrap();
         c.work(computers::LOCAL).unwrap();
-        assert_eq!(compose::local_addr(&c).unwrap(), first);
+        assert_eq!(compose::local_starts(&c), 1);
 
         let a = c.work(computers::LOCAL).unwrap();
         let b = c.work(computers::LOCAL).unwrap();
@@ -192,28 +186,6 @@ async fn fr_w4_local_terms_two_calls_share_one_node() {
         let made = a.term_create(request.into()).await.unwrap().term.unwrap();
         assert!(b.term_list(Default::default()).await.unwrap().iter().any(|t| t.id == made.id));
         a.term_kill(&made.id, None).await.unwrap();
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn fr_w4_local_terms_dropping_computers_closes_the_port() {
-    let keepers = CoreKeepers::new();
-    within(async {
-        let c = computers(&keepers);
-        c.local_node_client().unwrap();
-        let addr = compose::local_addr(&c).unwrap();
-        assert!(tokio::net::TcpStream::connect(addr).await.is_ok());
-        drop(c);
-        let mut closed = false;
-        for _ in 0..200 {
-            if tokio::net::TcpStream::connect(addr).await.is_err() {
-                closed = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        assert!(closed, "the loopback port is closed after Computers is dropped");
     })
     .await;
 }

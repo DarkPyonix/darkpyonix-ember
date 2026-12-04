@@ -900,19 +900,23 @@ for every target (linux-x64, linux-arm64, darwin-arm64, darwin-x64, and windows-
    "DarkPyonix OSE" and the Code-OSS version. The commands and the record of each run are in
    `.github/scripts/ose/README.md` ("Release check on a Raspberry Pi and a Mac").
 
-6. **An Ember install finds or fetches the matching OSE.** *[provisional, 2026-11-21, #83]* The
-   `ember-server` and `ember-node` archives of an Ember release carry `install-ose.sh` and an
-   `OSE_VERSION` file naming the OSE release built from `.github/scripts/ose/VERSION` (`ose-v<tag>`).
-   `install-ose.sh` downloads `dpx-ose-<tag>-<target>.tar.gz` and `SHA256SUMS` of that release
-   with curl (no `gh`, no GitHub login), refuses an archive that `SHA256SUMS` does not list or match,
-   unpacks it into `~/.local/share` (where the OSE manager looks when `EMBER_OSE_SERVER` is unset)
-   and prints the launcher path. When no OSE is found, the IDE target's `reason` and the
-   extension routes' 503 say `OSE server binary is not installed` followed by this step
-   (`install-ose.sh` beside `ember-server`, or `EMBER_OSE_SERVER`). Rejected: putting OSE inside the
-   server archive, because it would add about 100 MB to every server download and tie an OSE rebuild
-   to an Ember release. Test `.github/scripts/tests/install-ose.test.sh` (offline, a `file://`
-   release). Not yet verified: a fresh install against the published release showing the `ember`
-   target available and the editor opening (needs the first `ose-v*` release).
+6. **An Ember install brings the matching OSE through its DarkPyonix manager.** *[provisional,
+   2026-12-05, #83; replaces the `install-ose.sh` step of 2026-11-21, which unpacked OSE into
+   `~/.local/share` for an OSE manager inside Ember that D55 removed]* Ember ships no OSE
+   installer of its own. The node pins the OSE release in `OSE_RELEASE`
+   (`ember-units/ember-node/src/editor_manager.rs`, equal to `ose-v` + `.github/scripts/ose/VERSION`)
+   and has its manager install it with `darkpyonix editor install --runtime ose --release
+   <OSE_RELEASE>` when the editor settings apply (`FR-W7a`). The manager downloads
+   `dpx-ose-<version>-<target>.tar.gz` and `SHA256SUMS` of that release and refuses an archive they
+   do not match (darkpyonix-core SPEC, `darkpyonix editor install`). When the manager answers that
+   the OSE runtime is not installed (its 409), the node's `ose_not_installed` refusal, and with it
+   the Ember target's `reason` and the extension routes' 503, says `OSE is not installed on this
+   computer`, the manager's text, and the step `darkpyonix editor install --runtime ose --release
+   <OSE_RELEASE>`. Rejected: putting OSE inside the server archive (about 100 MB on every server
+   download, and an OSE rebuild tied to an Ember release). Test
+   `fr_w4b_manager_refusal_maps_to_codes` (`ember-units/ember-node/tests/fr_w4_node_ose.rs`).
+   Not yet verified: a fresh install against the published release showing the `ember` target
+   available and the editor opening (a person's check, darkpyonix#141).
 
 Steps 1–4 run in CI on every build. Development CI runs when the leader dispatches it; a tag
 `ose-v*` runs the same jobs.

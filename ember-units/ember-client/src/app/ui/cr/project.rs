@@ -2294,6 +2294,7 @@ mod tests {
             status,
             leader: false,
             updated_at: 0,
+            resumed: false,
         }
     }
 
@@ -2673,6 +2674,7 @@ mod tests {
             pinned: false,
             archived: false,
             chat_mode: crate::core::wire::ChatMode::Agent,
+            resumed: false,
         };
         let mut archived = active.clone();
         archived.id = "s-archived".into();

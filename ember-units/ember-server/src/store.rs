@@ -73,6 +73,10 @@ pub struct SessionRecord {
     pub archived: bool,
     /// 지식 or 에이전트, fixed at creation (FR-S19).
     pub chat_mode: ChatMode,
+    /// The server relaunched this session's agent after a reboot, a crash or a kill, and no
+    /// message has been sent since: the newest `resumed` event is newer than the newest
+    /// `user_message`. Derived from the events, not stored; the client shows it as resumed.
+    pub resumed: bool,
 }
 
 /// A change to a session's user-editable metadata (FR-L9); `None` leaves a field alone.
@@ -319,7 +323,12 @@ fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-const SESSION_COLUMNS: &str = "id, project, agent, cwd, model, native_id, status, title, created_at, updated_at, last_seq, account_id, account_reason, pinned, archived, chat_mode";
+/// The last column, `resumed`, walks back from the newest event to the newest `resumed` or
+/// `user_message` and is true when that is a `resumed`.
+const SESSION_COLUMNS: &str = "id, project, agent, cwd, model, native_id, status, title, created_at, updated_at, last_seq, account_id, account_reason, pinned, archived, chat_mode, \
+     COALESCE((SELECT json_extract(e.event, '$.kind') = 'resumed' FROM events e \
+               WHERE e.session_id = sessions.id AND json_extract(e.event, '$.kind') IN ('resumed', 'user_message') \
+               ORDER BY e.seq DESC LIMIT 1), 0)";
 
 /// Current Unix time in milliseconds.
 pub fn now_ms() -> i64 {
@@ -835,6 +844,7 @@ fn row_to_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
                 )
             })?
         },
+        resumed: r.get(16)?,
     })
 }
 

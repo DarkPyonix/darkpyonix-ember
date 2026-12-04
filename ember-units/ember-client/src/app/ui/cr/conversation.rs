@@ -807,6 +807,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
     );
     let busy = model::is_busy(status);
     let chat_mode = record.chat_mode;
+    let resumed = record.resumed;
     let record_cwd = record.cwd.clone();
     let mut meta = vec![record.project.clone(), record.agent.clone()];
     meta.push(account.unwrap_or_else(|| "서버 로그인".into()));
@@ -974,6 +975,8 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                     }) };
                                 // FR-L42: 지식 or 에이전트 in the top bar.
                                 super::components::ChatBadge(chat_mode);
+                                // FR-P8: 재개됨 before the status.
+                                super::components::ResumedPill(resumed, false);
                                 StatusIndicator(status);
                                 ConversationActionsMenu(&sid);
                             }) };

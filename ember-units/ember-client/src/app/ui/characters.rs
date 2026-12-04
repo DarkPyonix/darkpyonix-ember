@@ -1581,6 +1581,7 @@ mod tests {
             status,
             leader,
             updated_at: 0,
+            resumed: false,
         }
     }
 

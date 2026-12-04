@@ -1337,6 +1337,7 @@ mod tests {
             status: LauncherStatus::Running,
             leader,
             updated_at: 0,
+            resumed: false,
         }
     }
 

@@ -818,7 +818,7 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
             } else {
                 // The rest are named pills: an icon alone is drawn as the icon in a circle, as
                 // IconButton is, any other child (a Row of an icon and a text, say) inside a pill.
-                // The name is the icon name or the first text or icon name under the child, then
+                // The name is the first text under the child, failing that its first icon name, then
                 // the action's event name, then the component id.
                 let name = child
                     .as_deref()
@@ -1038,19 +1038,31 @@ fn RoleIcon(role: IconRole, color: compose_rust::Color) {
 /// The name of a Button that has no text label: the first text, or failing that the first icon
 /// name, at or under `id`, depth first.
 fn button_name(ctx: &Ctx, id: &str, base: Option<&str>, depth: usize) -> Option<String> {
+    first_named(ctx, id, base, depth, &ComponentKind::Text, "text")
+        .or_else(|| first_named(ctx, id, base, depth, &ComponentKind::Icon, "name"))
+}
+
+/// The first non-blank `prop` of a `kind` component at or under `id`, depth first.
+fn first_named(
+    ctx: &Ctx,
+    id: &str,
+    base: Option<&str>,
+    depth: usize,
+    kind: &ComponentKind,
+    prop: &str,
+) -> Option<String> {
     if depth > MAX_DEPTH {
         return None;
     }
     let c = ctx.eff.component(id)?.clone();
-    let found = match &c.kind {
-        ComponentKind::Text => ctx.text(&c, "text", base),
-        ComponentKind::Icon => ctx.text(&c, "name", base),
-        _ => match c.children() {
-            Children::Ids(ids) => return ids.iter().find_map(|k| button_name(ctx, k, base, depth + 1)),
-            _ => return None,
-        },
-    };
-    (!found.trim().is_empty()).then_some(found)
+    if &c.kind == kind {
+        let found = ctx.text(&c, prop, base);
+        return (!found.trim().is_empty()).then_some(found);
+    }
+    match c.children() {
+        Children::Ids(ids) => ids.iter().find_map(|k| first_named(ctx, k, base, depth + 1, kind, prop)),
+        _ => None,
+    }
 }
 
 /// The most a List is allowed to grow inside a turn before it scrolls.

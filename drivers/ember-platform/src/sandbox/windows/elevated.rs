@@ -531,7 +531,7 @@ fn pump_out(mut from: File, kind: STD_HANDLE, done: mpsc::Sender<()>) {
                 }
             }
         }
-    })
+    });
 }
 
 /// Copies this process's standard input to `to`, unchanged, and closes `to` when the input ends

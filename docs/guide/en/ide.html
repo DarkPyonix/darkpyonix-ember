@@ -80,7 +80,7 @@
         <thead><tr><th scope="col">Choice</th><th scope="col">What opens</th><th scope="col">Status</th></tr></thead>
         <tbody>
           <tr><td><strong>Ember IDE</strong></td><td>Ember's own editor, drawn natively by dioxus-compose. No webview and no JavaScript engine.</td><td><span class="pill planned">Planned</span> <a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/32">#32</a></td></tr>
-          <tr><td><strong>VS Code</strong></td><td>VS Code Web running on the computer, wrapped by Ember's proxy, opened in your default browser.</td><td><span class="pill partial">Partial</span></td></tr>
+          <tr><td><strong>VS Code</strong></td><td>VS Code Web (OSE) running on the computer, opened in Ember's IDE window through the server's relay.</td><td><span class="pill partial">Partial</span></td></tr>
           <tr><td><strong>JetBrains Gateway</strong></td><td>A <code>jetbrains-gateway://</code> link that starts the Gateway installed on your machine and connects to the computer over SSH.</td><td><span class="pill partial">Partial</span></td></tr>
         </tbody>
       </table>
@@ -106,15 +106,15 @@
     <p>
       The answer lists three targets, always in the order <code>ember</code>, <code>vscode</code>,
       <code>gateway</code>. Each has <code>available</code>, and a <code>reason</code> when it is not
-      available, for example "no ide_url configured for computer". The client shows that reason
+      available, for example "no ssh_host configured for computer". The client shows that reason
       instead of failing silently.
     </p>
     <ul>
       <li>The client remembers the target you chose last and lists it first next time.</li>
-      <li>It hands a URL to your operating system only if the scheme fits the target:
-          <code>http</code> or <code>https</code> for VS Code, <code>jetbrains-gateway://</code> or
-          <code>jetbrains://</code> for Gateway. So a server answer cannot make the client open a
-          local file or program.</li>
+      <li>It hands a URL to your operating system only for Gateway, and only with the
+          <code>jetbrains-gateway://</code> or <code>jetbrains://</code> scheme. VS Code never opens
+          from a URL in the answer: picking it asks the server to start the launch. So a server
+          answer cannot make the client open a local file or program.</li>
       <li>The folder that opens is the session's working directory, read as a path on that
           computer.</li>
     </ul>
@@ -135,14 +135,12 @@
 <pre><code>{ <span class="at">"default_computer"</span>: <span class="s">"mini"</span>,
   <span class="at">"server_url"</span>: <span class="s">"http://mini.local:8740"</span>,
   <span class="at">"computers"</span>: {
-    <span class="at">"mini"</span>:   { <span class="at">"local"</span>: <span class="k">true</span>, <span class="at">"ide_url"</span>: <span class="s">"http://127.0.0.1:8890/"</span>, <span class="at">"os"</span>: <span class="s">"macos"</span> },
-    <span class="at">"studio"</span>: { <span class="at">"ide_url"</span>: <span class="s">"http://studio.local:8890/"</span>, <span class="at">"ssh_host"</span>: <span class="s">"studio.local"</span>,
+    <span class="at">"mini"</span>:   { <span class="at">"local"</span>: <span class="k">true</span>, <span class="at">"os"</span>: <span class="s">"macos"</span> },
+    <span class="at">"studio"</span>: { <span class="at">"ssh_host"</span>: <span class="s">"studio.local"</span>,
                 <span class="at">"ssh_user"</span>: <span class="s">"me"</span>, <span class="at">"os"</span>: <span class="s">"linux"</span> } } }</code></pre>
     </figure>
 
     <dl>
-      <dt><code>ide_url</code></dt>
-      <dd>The wrapped VS Code Web on that computer, the URL its proxy announces (see below).</dd>
       <dt><code>ssh_host</code>, <code>ssh_user</code>, <code>ssh_port</code></dt>
       <dd>Where Gateway connects. Without <code>ssh_host</code> the Gateway target is unavailable. The port defaults to 22.</dd>
       <dt><code>jetbrains_ide_path</code></dt>
@@ -151,18 +149,39 @@
       <dd><code>macos</code>, <code>linux</code> or <code>windows</code>.</dd>
     </dl>
     <p>
-      With <code>EMBER_IDE_COMPUTERS</code> unset there is one computer, <code>local</code>, whose
-      <code>ide_url</code> is <code>EMBER_IDE_URL</code>. <code>server_url</code> defaults to
+      Any other field is refused at start with an error that names it. <code>ide_url</code>,
+      which once gave a VS Code address, no longer exists: the VS Code target always goes through
+      the server's relay.
+    </p>
+    <p>
+      With <code>EMBER_IDE_COMPUTERS</code> unset there is one computer, <code>local</code>.
+      <code>server_url</code> defaults to
       <code>EMBER_PUBLIC_URL</code>, else the host the request came to. Moving these targets onto the registered computers of
       <a href="computers.html">Computers and the hub</a> is an open item in the server code.
     </p>
 
     <h2 id="vscode">VS Code Web <span class="pill partial">Partial</span></h2>
     <p>
-      The VS Code choice is VS Code Web served on the computer itself and wrapped by Ember's
-      proxy (<code>ember/proxy/</code>). The proxy adds a title bar and a touch layout for narrow
-      windows on top of an unmodified VS Code build; on a wide window you see stock VS Code.
+      The VS Code choice is VS Code Web served on the computer itself. The DarkPyonix manager runs
+      OSE on each computer, and Ember's IDE window reaches it through the Ember server's relay.
+      You see stock VS Code; Ember's design reaches it only as the DarkPyonix colour theme. The
+      VS Code Web proxy that earlier versions put in front of it was removed on 2026-11-29
+      (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1184">#1184</a>).
       There are two runtimes:
+    </p>
+    <p>
+      The DarkPyonix theme is to be installed by default in both runtimes: in OSE, Ember's own
+      build, and in your own VS Code (<code>code serve-web</code>). It sits in the extension set
+      the Ember server gives every computer and cannot be removed from it, and a new workbench
+      opens in DarkPyonix Dark; a colour theme you pick yourself wins. The Ember server carries
+      the theme as a VSIX file and the computer's DarkPyonix manager installs it, so no extension
+      marketplace is needed. If VS Code has never been started on a computer, Ember does not start
+      it for you: the computer's editor settings show the settings as waiting, and they are
+      applied the next time VS Code starts. This lands with
+      <a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1235">#1235</a> and needs
+      the manager change in
+      <a href="https://github.com/DarkPyonix/darkpyonix-core/issues/173">darkpyonix-core#173</a>;
+      until then OSE has the theme built in and VSC does not get it.
     </p>
 
     <div class="tablewrap">
@@ -179,40 +198,12 @@
       OSE is the default because Microsoft's server licence forbids hosting or redistributing
       it. Ember therefore never downloads or bundles Microsoft's server; VSC only runs the copy
       you installed yourself. OSE is built by the repository's CI for linux-x64, linux-arm64,
-      darwin-arm64 and darwin-x64. As of 2026-10-03 no OSE release has been published yet, so
-      today you either use <code>--runtime vsc</code> or point <code>DPX_OSE_SERVER</code> at an
-      OSE build you have.
+      darwin-arm64 and darwin-x64, and the DarkPyonix manager installs it on each computer.
     </p>
     <p>
-      On each computer, start the runtime and the proxy with one command from
-      <code>ember/proxy</code>. It needs at least one <code>--root</code> (or <code>DPX_FOLDER_ROOTS</code>): a folder outside every
-      root is refused with 403.
+      Ember's IDE window opens OSE. Whether and how it opens a VSC runtime is an open question
+      with the owner (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1184">#1184</a>).
     </p>
-
-    <figure class="codeblock" data-copy="Copy" data-copied="Copied">
-      <figcaption>shell, on the computer</figcaption>
-<pre><code>cd ember/proxy
-export DPX_USERNAME=<span class="s">&lt;user&gt;</span> DPX_PASSWORD=<span class="s">&lt;password&gt;</span>   <span class="c"># first run only: creates the proxy's login</span>
-uv run --with-requirements requirements.txt python -m dpx.serve --runtime vsc --root ~/work
-<span class="c"># {"event": "ready", "url": "http://127.0.0.1:53817/", ...}</span></code></pre>
-    </figure>
-
-    <p>
-      The <code>url</code> in the ready line is the <code>ide_url</code> for that computer.
-      <code>--runtime vsc --check</code> prints whether <code>code</code> is installed and its
-      version, without starting anything. Settings and extensions live in
-      <code>~/.ember/vscode-web/&lt;runtime&gt;</code>, one folder per runtime, so the two
-      marketplaces never mix.
-    </p>
-
-    <div class="warn">
-      <span class="label">Roots are not a sandbox</span>
-      <p>
-        <code>--root</code> limits which folder a URL may open. The extension host and the
-        terminal still run as the operating-system user who started the proxy, and anyone who
-        can log in to the proxy sees that user's files.
-      </p>
-    </div>
 
     <h2 id="gateway">JetBrains Gateway <span class="pill partial">Partial</span></h2>
     <p>
@@ -248,8 +239,8 @@ uv run --with-requirements requirements.txt python -m dpx.serve --runtime vsc --
       connects. The first features are diagnostics, CodeLens and hover, then inline completions.
     </p>
     <p>
-      The connection layer (<code>ember-editor-conn</code>) and the session layer
-      (<code>ember-editor</code>) exist as first code. They build and pass their tests in CI; the end-to-end
+      The connection layer (<code>ember_client::editor_conn</code>) and the session layer
+      (<code>ember_client::editor</code>) exist as first code. They build and pass their tests in CI; the end-to-end
       test against a real OSE server is opt-in and not part of CI. Until the
       editor works end to end, choosing Ember IDE shows a placeholder. Track it in
       <a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/32">#32</a>.
@@ -270,19 +261,17 @@ uv run --with-requirements requirements.txt python -m dpx.serve --runtime vsc --
           to VS Code.</li>
     </ul>
     <p>
-      In a plain browser the new window is a browser window opened at the file and cursor; the
-      selection and scroll position do not carry over. If the browser blocks the popup, a toast
-      offers an Open button. A native IDE window that receives the full state (cursor, selection,
-      scroll) through the <code>ember-bridge</code> message is designed, but no native webview
-      window exists yet. Touch screens are not supported, because VS Code's tab drag uses HTML5
-      drag and drop, which phones do not produce. Set <code>DPX_TAB_DETACH=0</code> on the proxy to
-      turn the feature off. Track it in
+      Ember's IDE window injects tab detach into the VS Code workbench (<code>ember-ide-webview</code>) and opens the new window from the <code>ember_client::bridge</code> message;
+      a person has not checked this on screen yet. A plain browser tab has no tab detach since the VS
+      Code Web proxy was removed (#1184). Touch screens are not supported, because VS Code's tab
+      drag uses HTML5 drag and drop, which phones do not produce. Track it in
       <a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/30">#30</a>.
     </p>
 
     <h2 id="phones">Phones and tablets <span class="pill planned">Planned</span></h2>
     <p>
-      The proxy's touch layout works in a phone or tablet browser today. Extension panels
+      The proxy's touch layout was removed with the proxy; a phone or tablet browser shows VS Code
+      Web's own layout. Extension panels
       (webviews) need a secure context, though: over plain HTTP to a LAN address they are blank.
       <code>localhost</code> on the computer itself works. Secure connections from other devices
       are expected to come with Ember's peer-to-peer transport

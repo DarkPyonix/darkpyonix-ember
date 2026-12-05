@@ -1,0 +1,51 @@
+/* PWA window (INTENT D59, FR-L41): a second Ember window that hosts a web screen in the toolkit webview widget.
+   The window chrome (top bar, 앱으로 설치) is Ember UI, drawn natively; only the framed area is a webview. */
+body{background:var(--bg);margin:0}
+.pwa{display:flex;flex-direction:column;height:100vh;min-width:0}
+.pwa-top{display:flex;align-items:center;gap:var(--sp2);height:52px;padding:0 var(--sp3);border-bottom:1px solid var(--line);background:var(--surface);flex:none;min-width:0}
+.pwa-lights{display:flex;gap:7px;margin-right:var(--sp2);flex:none}
+.pwa-lights i{width:12px;height:12px;border-radius:50%;background:var(--line)}
+.pwa-lights i:nth-child(1){background:#ec6a5e}.pwa-lights i:nth-child(2){background:#f4bf4f}.pwa-lights i:nth-child(3){background:#61c554}
+.pwa-t{display:flex;flex-direction:column;min-width:0;flex:0 1 auto}
+.pwa-t b{font-size:var(--fs-md,14px)}
+.pwa-url{display:flex;align-items:center;gap:6px;height:30px;padding:0 12px;border-radius:var(--pill);background:var(--surface-2);border:1px solid var(--line);color:var(--muted);font-size:var(--fs-xs);min-width:0;flex:1 1 auto;max-width:440px;margin:0 auto}
+.pwa-url .i{width:14px;height:14px;flex:none}
+.pwa-url span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pwa-from{color:var(--muted);text-decoration:none;display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-xs)}
+.pwa-from:hover{color:var(--text)}
+.pwa-body{flex:1 1 auto;padding:var(--sp3);min-height:0;display:flex}
+.pwa-view{position:relative;flex:1 1 auto;border:1.5px dashed var(--muted);border-radius:var(--r);overflow:auto;background:#fafaf8;color:#1c1b19}
+:root[data-theme=dark] .pwa-view{background:#101418;color:#e8e6e1}
+.pwa-wvtag{position:absolute;top:8px;right:8px;font-size:11px;padding:2px 8px;border-radius:999px;background:rgba(0,0,0,.06);color:inherit;opacity:.75}
+:root[data-theme=dark] .pwa-wvtag{background:rgba(255,255,255,.08)}
+/* the web page inside (the dashboard the conversation made): deliberately its own look, not Ember's */
+.wd{font-family:ui-sans-serif,system-ui,sans-serif;padding:28px 32px;max-width:1100px}
+.wd h1{font-size:22px;margin:0 0 4px}
+.wd .sub{opacity:.6;font-size:13px;margin:0 0 20px}
+.wd-k{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}
+.wd-k div{border-radius:10px;padding:14px;background:rgba(80,110,200,.08)}
+.wd-k b{display:block;font-size:24px;margin-top:4px}
+.wd-k span{font-size:12px;opacity:.7}
+.wd-g{display:grid;grid-template-columns:2fr 1fr;gap:12px}
+.wd-c{border-radius:10px;padding:14px;border:1px solid rgba(127,127,127,.25)}
+.wd-c h2{font-size:14px;margin:0 0 10px}
+.wd-bars{display:flex;align-items:flex-end;gap:10px;height:160px}
+.wd-bars div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;gap:2px;height:100%}
+.wd-bars i{display:block;border-radius:3px}
+.wd-bars .c{background:#d97757}.wd-bars .x{background:#4a7bd8}.wd-bars .g{background:#57a773}
+.wd-bars small{text-align:center;font-size:11px;opacity:.6;margin-top:4px}
+.wd-list{list-style:none;margin:0;padding:0;font-size:13px}
+.wd-list li{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid rgba(127,127,127,.18)}
+@media(max-width:720px){.wd{padding:18px}.wd-k{grid-template-columns:1fr 1fr}.wd-g{grid-template-columns:1fr}}
+@media(max-width:640px){.pwa-lights,.pwa-url,.pwa-t .small{display:none}.pwa-top{padding:0 var(--sp2)}.pwa-body{padding:var(--sp2)}.pwa-inst .lbl{display:none}}
+/* 앱으로 설치 sheet */
+.pi-b{padding:var(--sp4) var(--sp5);display:flex;flex-direction:column;gap:var(--sp3)}
+.pi-m{display:flex;gap:var(--sp3);align-items:flex-start;padding:var(--sp3) var(--sp4);border:1px solid var(--line);border-radius:var(--r);background:var(--surface);cursor:pointer;text-align:left;font:inherit;color:inherit;width:100%}
+.pi-m.on{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.pi-m .tile{flex:none}
+.pi-m .col{gap:2px;min-width:0}
+.pi-r{width:18px;height:18px;border-radius:50%!important;corner-shape:round!important;border:1.5px solid var(--muted);flex:none;margin-top:2px;margin-left:auto}
+.pi-m.on .pi-r{border:5px solid var(--ink)}
+.pi-open{border:1.5px dashed var(--muted);border-radius:var(--r);padding:var(--sp3) var(--sp4);background:var(--surface-2)}
+.pi-open p{margin:4px 0 0}
+.pi-foot{display:flex;gap:var(--sp2);padding:var(--sp3) var(--sp5) var(--sp5);border-top:1px solid var(--line)}

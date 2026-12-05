@@ -1,0 +1,31 @@
+//! Ember's network driver (INTENT D58, SPEC `FR-D2`): one crate, one module per layer.
+//!
+//! - [`transport`]: the one interface through which all Ember code reaches the network (SPEC
+//!   `FR-N5`), with its backend (feature `letify`) and an in-memory fake. Always built.
+//! - [`hub`] (feature `hub`): the darkpyonix.dev hub client (SPEC `FR-N2`).
+//! - [`transfer`] (feature `transfer`): file transfer between the user's devices (SPEC
+//!   `FR-F1`..`FR-F10`).
+//! - [`node_proto`] (feature `node-proto`): what ember-server and ember-node share to talk to each
+//!   other: the node API's wire types, the node service name, the key store and the enrolment seal
+//!   (SPEC `FR-D1`, #1182); with the feature `node-client`, the one typed client of the node API.
+//! - [`work`] (feature `work`): the work ember-server sends to ember-node, its protobuf schema
+//!   and framing (SPEC `FR-X9a`..`FR-X9g`).
+//!
+//! A transport library is named only under `src/transport/`
+//! (`.github/scripts/checks/check-transport-isolation.sh`).
+
+pub mod transport;
+
+#[cfg(feature = "hub")]
+pub mod hub;
+
+#[cfg(feature = "transfer")]
+pub mod transfer;
+
+#[cfg(any(feature = "work", feature = "node-proto"))]
+pub mod editor_config;
+
+#[cfg(feature = "node-proto")]
+pub mod node_proto;
+#[cfg(feature = "work")]
+pub mod work;

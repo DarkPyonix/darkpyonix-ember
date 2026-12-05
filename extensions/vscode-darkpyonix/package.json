@@ -1,7 +1,7 @@
 {
   "name": "vscode-darkpyonix",
   "displayName": "DarkPyonix Notebooks",
-  "description": "Open DarkPyonix .pynb/.py notebooks as notebooks: cells per the DarkPyonix format, latest run outputs, live runs and multi-client collaboration through the DarkPyonix manager.",
+  "description": "Open DarkPyonix .pynb/.py notebooks as notebooks: cells per the DarkPyonix format, latest run outputs, live runs and multi-client collaboration through the DarkPyonix manager. Also Ember's persistent terminals and debuggees: integrated terminals that live in ember node and keep running when every window is closed.",
   "version": "0.1.0",
   "publisher": "darkpyonix",
   "license": "Apache-2.0",
@@ -21,14 +21,26 @@
     "darkpyonix",
     "notebook",
     "python",
-    "pynb"
+    "pynb",
+    "terminal"
   ],
   "main": "./dist/extension.js",
+  "browser": "./dist/web/extension.js",
   "activationEvents": [
     "onNotebook:darkpyonix-notebook",
     "onNotebook:darkpyonix-notebook-py",
-    "onCommand:darkpyonix.openAsNotebook"
+    "onCommand:darkpyonix.openAsNotebook",
+    "onStartupFinished",
+    "onTerminalProfile:ember.terminal",
+    "onDebug"
   ],
+  "capabilities": {
+    "virtualWorkspaces": true,
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Runs kernels and starts processes on the workspace's computer."
+    }
+  },
   "contributes": {
     "notebooks": [
       {
@@ -60,6 +72,15 @@
         ]
       }
     ],
+    "terminal": {
+      "profiles": [
+        {
+          "id": "ember.terminal",
+          "title": "Ember (persistent)",
+          "icon": "terminal"
+        }
+      ]
+    },
     "commands": [
       {
         "command": "darkpyonix.openAsNotebook",
@@ -103,6 +124,41 @@
         "command": "darkpyonix.showOutputLog",
         "title": "Show Log",
         "category": "DarkPyonix"
+      },
+      {
+        "command": "ember.terminals.attach",
+        "title": "Attach to a Persistent Terminal…",
+        "category": "Ember"
+      },
+      {
+        "command": "ember.terminals.new",
+        "title": "New Persistent Terminal",
+        "category": "Ember"
+      },
+      {
+        "command": "ember.terminals.takeControl",
+        "title": "Take Control of Terminal",
+        "category": "Ember"
+      },
+      {
+        "command": "ember.terminals.releaseControl",
+        "title": "Release Control of Terminal",
+        "category": "Ember"
+      },
+      {
+        "command": "ember.terminals.kill",
+        "title": "Kill Persistent Terminal",
+        "category": "Ember"
+      },
+      {
+        "command": "ember.terminals.setup",
+        "title": "Use Persistent Terminals for New Terminals and Tasks",
+        "category": "Ember"
+      },
+      {
+        "command": "ember.debug.reattach",
+        "title": "Re-attach Debugger to a Running Debuggee…",
+        "category": "Ember"
       }
     ],
     "menus": {
@@ -143,71 +199,138 @@
         }
       ]
     },
-    "configuration": {
-      "title": "DarkPyonix",
-      "properties": {
-        "darkpyonix.cliPath": {
-          "type": "string",
-          "default": "darkpyonix",
-          "description": "Path to the darkpyonix CLI, used to spawn an ephemeral manager when no manager URL and token are given (settings or DARKPYONIX_MANAGER_URL + DARKPYONIX_TOKEN; SPEC FR-C1)."
-        },
-        "darkpyonix.managerArgs": {
-          "type": "array",
-          "items": {
-            "type": "string"
+    "configuration": [
+      {
+        "title": "DarkPyonix",
+        "properties": {
+          "darkpyonix.cliPath": {
+            "type": "string",
+            "default": "darkpyonix",
+            "description": "Path to the darkpyonix CLI, used to spawn an ephemeral manager when no manager URL and token are given (settings or DARKPYONIX_MANAGER_URL + DARKPYONIX_TOKEN; SPEC FR-C1)."
           },
-          "default": [
-            "manager",
-            "--ephemeral"
-          ],
-          "description": "Arguments passed to the CLI to start an ephemeral manager."
-        },
-        "darkpyonix.home": {
-          "type": "string",
-          "default": "",
-          "description": "DarkPyonix runtime home. Empty: $DARKPYONIX_HOME, else ~/.darkpyonix."
-        },
-        "darkpyonix.manager.url": {
-          "type": "string",
-          "default": "",
-          "description": "URL of a dedicated manager (e.g. https://main.example.darkpyonix.dev). Empty: DARKPYONIX_MANAGER_URL + DARKPYONIX_TOKEN when set, else spawn an ephemeral manager."
-        },
-        "darkpyonix.manager.token": {
-          "type": "string",
-          "default": "",
-          "description": "Master or share token for the dedicated manager. Prefer the 'DarkPyonix: Connect' command, which stores it in the OS secret store."
-        },
-        "darkpyonix.manager.pathMap": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "string"
+          "darkpyonix.managerArgs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "manager",
+              "--ephemeral"
+            ],
+            "description": "Arguments passed to the CLI to start an ephemeral manager."
           },
-          "default": {},
-          "description": "Local path prefix → path prefix on the dedicated manager's machine."
-        },
-        "darkpyonix.autoStartKernel": {
-          "type": "boolean",
-          "default": false,
-          "description": "Start (or attach to) the file's kernel as soon as the notebook opens, which also joins collaboration. Otherwise the kernel starts on the first run; a kernel already running for the file is always attached."
-        },
-        "darkpyonix.python": {
-          "type": "string",
-          "default": "",
-          "description": "Interpreter for new kernels. Empty: the manager's default."
-        },
-        "darkpyonix.nickname": {
-          "type": "string",
-          "default": "",
-          "description": "Device name shown to other clients. Empty: this machine's host name."
-        },
-        "darkpyonix.lockIdleSeconds": {
-          "type": "number",
-          "default": 20,
-          "minimum": 3,
-          "description": "Release the edit lock on a cell after this many seconds without typing."
+          "darkpyonix.home": {
+            "type": "string",
+            "default": "",
+            "description": "DarkPyonix runtime home. Empty: $DARKPYONIX_HOME, else ~/.darkpyonix."
+          },
+          "darkpyonix.manager.url": {
+            "type": "string",
+            "default": "",
+            "description": "URL of a dedicated manager (e.g. https://main.example.darkpyonix.dev). Empty: DARKPYONIX_MANAGER_URL + DARKPYONIX_TOKEN when set, else spawn an ephemeral manager."
+          },
+          "darkpyonix.manager.token": {
+            "type": "string",
+            "default": "",
+            "description": "Master or share token for the dedicated manager. Prefer the 'DarkPyonix: Connect' command, which stores it in the OS secret store."
+          },
+          "darkpyonix.manager.pathMap": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Local path prefix → path prefix on the dedicated manager's machine."
+          },
+          "darkpyonix.autoStartKernel": {
+            "type": "boolean",
+            "default": false,
+            "description": "Start (or attach to) the file's kernel as soon as the notebook opens, which also joins collaboration. Otherwise the kernel starts on the first run; a kernel already running for the file is always attached."
+          },
+          "darkpyonix.python": {
+            "type": "string",
+            "default": "",
+            "description": "Interpreter for new kernels. Empty: the manager's default."
+          },
+          "darkpyonix.nickname": {
+            "type": "string",
+            "default": "",
+            "description": "Device name shown to other clients. Empty: this machine's host name."
+          },
+          "darkpyonix.lockIdleSeconds": {
+            "type": "number",
+            "default": 20,
+            "minimum": 3,
+            "description": "Release the edit lock on a cell after this many seconds without typing."
+          },
+          "darkpyonix.quarkdown.cliPath": {
+            "type": "string",
+            "default": "quarkdown",
+            "description": "Path to the local Quarkdown CLI used in a separate process to render text/vnd.darkpyonix.quarkdown cell outputs (SPEC FR-F14). Falls back to text/plain when absent."
+          }
+        }
+      },
+      {
+        "title": "Ember persistent terminals",
+        "properties": {
+          "ember.terminals.proxyUrl": {
+            "type": "string",
+            "default": "",
+            "description": "Base URL that serves /__terms (relayed to ember node). Empty: the origin this window was loaded from, which only VS Code Web's web worker extension host has; in a Node extension host the persistent terminals stay off until this is set."
+          },
+          "ember.terminals.device": {
+            "type": "string",
+            "default": "",
+            "description": "Name shown to other devices (\"controlled by <device>\"). Empty: derived from the browser."
+          },
+          "ember.terminals.autoAttach": {
+            "type": "boolean",
+            "default": true,
+            "description": "Show this project's running persistent terminals (started from VS Code on any device) in this window, also ones started later elsewhere."
+          },
+          "ember.terminals.killOnClose": {
+            "type": "boolean",
+            "default": true,
+            "description": "Closing a terminal with the trash icon kills its session (as with ordinary terminals). Closing or reloading the window never does."
+          },
+          "ember.terminals.emberTermPath": {
+            "type": "string",
+            "default": "",
+            "description": "ember-term for tasks, used by the setup command (terminal.integrated.automationProfile.*): an absolute path, or empty for the bare name ember-term looked up on the VS Code server's PATH."
+          },
+          "ember.debug.persistent": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "Run debuggees of `launch` configurations with `\"console\": \"integratedTerminal\"` (types `node`/`pwa-node` and `debugpy`/`python`) in persistent sessions: the program keeps running when the window closes, and the debugger attaches to it over 127.0.0.1. Opt out per configuration with `\"emberPersistent\": false`."
+          },
+          "ember.debug.onStop": {
+            "type": "string",
+            "enum": [
+              "ask",
+              "kill",
+              "keep"
+            ],
+            "default": "ask",
+            "enumDescriptions": [
+              "Ask whether to stop a debuggee that still runs after its debug session ended in this window.",
+              "Stop it (closing or reloading the window never does).",
+              "Leave it running."
+            ],
+            "description": "What to do with a persistent debuggee when its debug session is stopped in this window."
+          },
+          "ember.debug.offerReattach": {
+            "type": "boolean",
+            "default": true,
+            "description": "Offer to re-attach the debugger to this project's debuggees that are still running from an earlier window or another device."
+          },
+          "ember.debug.debugpyPath": {
+            "type": "string",
+            "default": "",
+            "description": "Directory containing the debugpy package on the workspace computer (e.g. the Python Debugger extension's bundled/libs). Empty: debugpy must be importable by the configuration's interpreter (e.g. `uv add debugpy`)."
+          }
         }
       }
-    }
+    ]
   },
   "scripts": {
     "build": "node esbuild.mjs",

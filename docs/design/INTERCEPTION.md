@@ -4,8 +4,21 @@
 > reasoning. Design note for #6 (2026-10-03). It answers part
 > of `INTENT.md` Q6 for D4/E2. The question is how an unmodified Claude Code or Codex process on
 > ember server can have its tool actions (file read, edit and write, glob and grep, shell) carried
-> out on the session's current computer through **ember node** (`ember/node/`), while the agent keeps
+> out on the session's current computer through **ember node** (`ember-units/ember-node/`), while the agent keeps
 > its native behaviour.
+>
+> **Update 2026-11-30 (FR-X9h, FR-X9i, #1171).** Every computer is registered by its peer id and
+> reached only over the server's transport; nothing below reaches a node by an HTTP URL. The
+> shim no longer calls a node `/exec` route (it is gone, FR-X9b): it speaks work frames to the
+> server's exec bridge (`ember-units/ember-server/src/computers/bridge.rs`) on a Unix domain
+> socket with mode 0600 in a 0700 folder of the runtime dir, or a named pipe with an owner-only
+> security descriptor on Windows. Each agent launch gets a secret of its own in
+> `EMBER_EXEC_SECRET`, with the bridge's address in `EMBER_EXEC_BRIDGE`, set after the agent
+> environment is scrubbed (`FR-A11`); the bridge closes a connection with a wrong secret before
+> reading a frame and forwards a matching one to the node's `ember-work` service over the
+> transport. There is no `EMBER_EXEC_NODE_URL`, no node token in the shim's environment, and no
+> `EMBER_NODE_TRANSPORT=1` to set. The Codex relay opens the node's `/exec-server` over the
+> transport too. Where the text below says "ember node `/exec`", read "the exec bridge".
 >
 > Facts were checked on 2026-10-03 against **Claude Code 2.1.288** and **codex-cli 0.155.1** on
 > macOS. **[V]** marks a fact verified locally, with the evidence named. **[U]** marks a fact that
@@ -53,7 +66,7 @@
 
 | | (a) Shell shim + filesystem view | (b) Hooks / MCP tools replace built-ins | (c) Native remote executor |
 |-|-|-|-|
-| **Mechanism** | Mount the node's project directory on the server **at the same absolute path**. Point the shell prefix at an `ember-exec` shim that runs the command through ember node `/exec`. | Disable the built-ins and inject an MCP server whose Read/Edit/Bash call ember node. Hooks can only deny or rewrite; they cannot execute remotely. | Codex: attach the node as an exec-server environment. Claude Code: no equivalent found. |
+| **Mechanism** | Mount the node's project directory on the server **at the same absolute path**. Point the shell prefix at an `ember-exec` shim that runs the command on the node (today: work frames through the server's exec bridge, FR-X9i). | Disable the built-ins and inject an MCP server whose Read/Edit/Bash call ember node. Hooks can only deny or rewrite; they cannot execute remotely. | Codex: attach the node as an exec-server environment. Claude Code: no equivalent found. |
 | **Native behaviour kept** | Claude: every built-in tool, the read-before-edit tracking, edit diffs, permission UI and transcript shape all stay as they are. Codex: file tools only; its shell still runs on the server. | Little. The model is tuned to the built-in tool schemas. Read-before-edit state, diff cards, background-shell handling and approval semantics would have to be re-implemented, which goes against E2. | Codex: all of it, including the shell, PTY and apply_patch (**[U]** until a turn is tested). |
 | **Lost / risky** | cwd tracking: the prefix also wraps `pwd -P >| <tmp>`, so the shim must return that file to the server. Shell snapshot sourcing must work on the node's shell. Paths: `/home/x` on a macOS server needs `synthetic.conf`. | Prompt and tool drift on every CLI release. MCP results render as generic tool calls. | Experimental protocol that may change between Codex releases. A codex binary is needed on the node, outside FR-X5's "ember node only". |
 | **Latency** | One round trip per syscall. Kernel attribute caching helps but can serve stale data. Grep walks the mount, which is slow on large trees. Exec costs one round trip. | One round trip per tool call, which is the best case. | One round trip per RPC, about per tool call. |
@@ -66,8 +79,9 @@
    that stdio over the node transport as one more stream, next to the HTTP API, which is already
    listener-agnostic. ember server registers it with `environment/add`. First, verify with a real
    turn that the shell and apply_patch execute remotely.
-2. **Claude Code: (a).** Set `CLAUDE_CODE_SHELL_PREFIX` to an `ember-exec` shim. The shim calls
-   `/exec` with the session's node, cwd and env, and copies the cwd file back. Add a filesystem
+2. **Claude Code: (a).** Set `CLAUDE_CODE_SHELL_PREFIX` to an `ember-exec` shim. The shim sends
+   the command with its cwd and env to the server's exec bridge, which forwards it to the
+   session's node over the transport (FR-X9i), and copies the cwd file back. Add a filesystem
    view of the project roots, backed by ember node's fs API: FUSE on Linux servers, a loopback
    NFSv3 server inside ember server on macOS (no kext). It is mounted at the node's own absolute
    paths so FR-X2 holds.

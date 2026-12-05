@@ -35,3 +35,6 @@ monitor	monitor	-	project.html#ember	-	Ember.monitor.open('mac-mini')
 characters	characters	-	characters.html	-	-
 search	search	-	-	-	-
 new-session	new-session	-	-	-	-
+tools	tools	-	tools.html	-	-
+tools-access	tools	EMBER_CR_TOOLS_SHEET=cli:gh	tools.html#cli:gh	-	-
+editor	editor	-	editor.html	-	-

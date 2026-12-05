@@ -3,11 +3,11 @@
 # The app shows CARGO_PKG_VERSION in 설정 while its Velopack package carries the tag's version,
 # and the update check compares the two, so a mismatch would offer the same release forever.
 #
-# Usage: check-tag-version.sh <tag> [<Cargo.toml>]   (tag like v0.1.0; default ember/app/Cargo.toml)
+# Usage: check-tag-version.sh <tag> [<Cargo.toml>]   (tag like v0.1.0; default ember-units/ember-client/Cargo.toml)
 set -euo pipefail
 
 tag="${1:?usage: check-tag-version.sh <tag> [<Cargo.toml>]}"
-manifest="${2:-ember/app/Cargo.toml}"
+manifest="${2:-ember-units/ember-client/Cargo.toml}"
 
 [ -f "$manifest" ] || { echo "error: $manifest not found" >&2; exit 1; }
 

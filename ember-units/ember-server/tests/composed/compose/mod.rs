@@ -1,0 +1,56 @@
+//! This machine's node composed into a test server exactly as the server binary composes it
+//! (`src/main/local_node.rs`, SPEC FR-D1 the one exception), with a probe of where it listens.
+#![allow(dead_code)]
+
+#[path = "../../../src/main/local_node.rs"]
+pub mod local_node;
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use ember_server::computers::{Computers, LocalComputer};
+
+pub use local_node::LocalNodeOptions;
+
+fn addrs() -> &'static Mutex<HashMap<usize, SocketAddr>> {
+    static ADDRS: OnceLock<Mutex<HashMap<usize, SocketAddr>>> = OnceLock::new();
+    ADDRS.get_or_init(Mutex::default)
+}
+
+fn key(c: &Computers) -> usize {
+    c as *const Computers as usize
+}
+
+/// `c` with this machine's node handed to it, started on first use with `opts`.
+pub fn composed(c: Arc<Computers>, opts: LocalNodeOptions) -> Arc<Computers> {
+    composed_with(c, opts, ember_node::api::Node::new)
+}
+
+/// [`composed`] with the node built by `make` (for example with a fixed DarkPyonix manager).
+pub fn composed_with(
+    c: Arc<Computers>,
+    opts: LocalNodeOptions,
+    make: impl Fn(ember_node::config::NodeConfig) -> anyhow::Result<ember_node::api::Node> + Send + Sync + 'static,
+) -> Arc<Computers> {
+    let k = key(&c);
+    addrs().lock().unwrap().remove(&k);
+    c.set_local_start(Arc::new(move || {
+        let node = local_node::LocalNode::start_node(&opts, &make)?;
+        addrs().lock().unwrap().insert(k, node.addr);
+        let node: Arc<dyn LocalComputer> = Arc::new(node);
+        Ok(node)
+    }));
+    c
+}
+
+/// Where `c`'s local node listens; `None` while it has not started.
+pub fn local_addr(c: &Computers) -> Option<SocketAddr> {
+    addrs().lock().unwrap().get(&key(c)).copied()
+}
+
+/// What the binary does at start: starts the local node at once when `opts` holds records of a
+/// previous run. Returns whether it started.
+pub fn resume(c: &Computers, opts: &LocalNodeOptions) -> bool {
+    opts.has_records() && c.start_local().is_ok()
+}

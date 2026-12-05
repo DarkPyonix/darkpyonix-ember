@@ -24,8 +24,12 @@ For each row of `.github/scripts/preview/screens.tsv`, at each size and theme, i
 Sizes: 1440x900, 1024x800, 768x900, 390x844. Themes: light and dark.
 
 It runs on macOS only for now, because it uses `screencapture`, CoreGraphics window ids and
-`sips`. It needs a display and the Screen Recording permission for the terminal that runs it, so
-it is not a CI job.
+`sips`. It needs a display and the Screen Recording permission for the terminal that runs it. The
+CI job "Screen previews" (`.github/workflows/test-previews.yml`, #222) runs it on a hosted
+`macos-15` runner and uploads the images as the artifact `ember-previews-macos`. A capture,
+render or join failure fails the job. The job still uploads any images and logs that were written.
+It pairs every capture with the mockup in `docs/design/mockup/` (committed with the owner's
+approval, 2026-11-21).
 
 ### How to run
 
@@ -37,8 +41,8 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `MOCKUP_DIR` | The mockup folder. It is not in git, so it is required. | none |
-| `EMBER_APP_BIN` | The client binary. A debug build, because the review hooks exist in debug builds only. | `ember/app/target/debug/ember-app` |
+| `MOCKUP_DIR` | The mockup folder, `docs/design/mockup` in this repository. Without it, only the app is captured (no pairs, no `uv` needed). | none |
+| `EMBER_APP_BIN` | The client binary. A debug build, because the review hooks exist in debug builds only. | `ember-units/ember-client/target/debug/ember-app` |
 | `OUT_DIR` | Output folder. | `.scratch/preview/` |
 | `CHROME_BIN` | The browser that renders the mockup. | Playwright's cached Chromium, then Google Chrome |
 
@@ -70,15 +74,23 @@ Known limits:
   and tokens, not content.
 - `monitor`: the mockup's values move every second, so its render is not the same between runs.
 - `search` and `new-session` have no mockup state with a deterministic entry: app only.
-- The Ember editor window has no `EMBER_CR_ROUTE` value and is not in the table.
+- `editor`: `EMBER_CR_ROUTE=editor` (debug builds, demo data) opens the Ember editor window alone
+  on the demo project's sample folder, so the window found by the pid is the editor's. Without
+  `EMBER_DEMO_OSE` (a running OSE's `host:port`, passed through from the caller) the editor shows
+  its no-connection state, and the pair compares the chrome only (#477). The route stores trust for
+  the demo folder as the prompt's 신뢰 does, the folder holds the mockup's tree, and the window opens
+  the mockup's three tabs (FR-L37 (a), (b)). It opens the project `darkpyonix-ember` on
+  `feat/session-shim` with the mockup's changed files, a dirty current tab (a hot exit backup), the
+  mockup's expanded folders and caret, and `git.openRepositoryInParentFolders: never` in the demo
+  profile (FR-L37 (d)).
 - A sheet that is opened by a click in the mockup (`project-sheet-*`, `files-share`,
   `vcs-pr-detail`) depends on that control being present at every width.
 
 ### `#[Preview]` entries: not built
 
-compose-rust v0.0.10 has no preview API: no `#[Preview]` macro and no preview binary. FR-54
+compose-rust v0.0.11 has no preview API: no `#[Preview]` macro and no preview binary. FR-54
 exists only as a draft (compose-rust issue #357). Until it lands, there is no preview function
-per screen state, no fixed clock and no CI artifact. When it lands, each row of the table becomes
+per screen state and no fixed clock. When it lands, each row of the table becomes
 a `#[Preview]` entry and the script takes the app image from the preview render instead of from
 a window capture (#222).
 
@@ -102,7 +114,10 @@ a window capture (#222).
 크기는 1440x900, 1024x800, 768x900, 390x844이고 테마는 라이트와 다크다.
 
 지금은 macOS에서만 돈다. `screencapture`, CoreGraphics 창 id, `sips`를 쓰기 때문이다. 디스플레이와
-실행하는 터미널의 화면 기록 권한이 필요하므로 CI 작업이 아니다.
+실행하는 터미널의 화면 기록 권한이 필요하다. CI 작업 "Screen previews"(`.github/workflows/test-previews.yml`,
+#222)가 호스팅 `macos-15` 러너에서 이 스크립트를 돌리고 이미지를 아티팩트 `ember-previews-macos`로 올린다.
+캡처, 렌더링, 이미지 합치기 중 하나라도 실패하면 작업이 실패한다. 그때도 이미 만들어진 이미지와 로그는
+올린다. 모든 캡처를 `docs/design/mockup/`의 목업(소유자 승인, 2026-11-21)과 짝짓는다.
 
 ### 실행 방법
 
@@ -114,8 +129,8 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
 
 | 변수 | 뜻 | 기본값 |
 |---|---|---|
-| `MOCKUP_DIR` | 목업 폴더. git에 없으므로 반드시 준다. | 없음 |
-| `EMBER_APP_BIN` | 클라이언트 바이너리. 리뷰 훅이 디버그 빌드에만 있으므로 디버그 빌드를 쓴다. | `ember/app/target/debug/ember-app` |
+| `MOCKUP_DIR` | 목업 폴더, 이 저장소의 `docs/design/mockup`. 주지 않으면 앱만 캡처한다(짝 이미지 없음, `uv` 불필요). | 없음 |
+| `EMBER_APP_BIN` | 클라이언트 바이너리. 리뷰 훅이 디버그 빌드에만 있으므로 디버그 빌드를 쓴다. | `ember-units/ember-client/target/debug/ember-app` |
 | `OUT_DIR` | 출력 폴더. | `.scratch/preview/` |
 | `CHROME_BIN` | 목업을 그리는 브라우저. | Playwright가 받아 둔 Chromium, 없으면 Google Chrome |
 
@@ -146,13 +161,20 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
   것이고 내용을 비교하는 것이 아니다.
 - `monitor`: 목업의 값이 1초마다 움직이므로 렌더가 실행마다 같지 않다.
 - `search`와 `new-session`은 목업에 결정적으로 들어갈 수 있는 상태가 없다. 앱만 캡처한다.
-- Ember 에디터 창은 `EMBER_CR_ROUTE` 값이 없어서 표에 없다.
+- `editor`: `EMBER_CR_ROUTE=editor`(디버그 빌드, 데모 데이터)는 셸 창 없이 데모 프로젝트의 예제 폴더로
+  Ember 에디터 창 하나만 연다. 그래서 pid로 찾은 창이 에디터 창이다. `EMBER_DEMO_OSE`(실행 중인 OSE의
+  `host:port`, 호출한 쪽 환경에서 그대로 전달)가 없으면 에디터는 연결 없음 상태를 보여 주고, 쌍은 크롬만
+  비교한다 (#477). 이 경로는 신뢰 프롬프트의 신뢰 응답과 같은 방식으로 데모 폴더의 신뢰를 저장하고, 폴더에는
+  목업의 트리가 있으며, 창은 목업의 탭 세 개를 연다 (FR-L37 (a), (b)).
+  프로젝트는 `darkpyonix-ember`, 브랜치는 `feat/session-shim`이고, 목업의 변경 파일, 저장하지 않은 현재 탭(핫
+  종료 백업), 목업의 펼친 폴더와 커서, 데모 프로필의 `git.openRepositoryInParentFolders: never`를 쓴다
+  (FR-L37 (d)).
 - 목업에서 클릭으로 여는 시트(`project-sheet-*`, `files-share`, `vcs-pr-detail`)는 그 컨트롤이
   모든 폭에 있어야 열린다.
 
 ### `#[Preview]` 항목: 만들지 않았다
 
-compose-rust v0.0.10에는 미리보기 API가 없다. `#[Preview]` 매크로도, 미리보기 바이너리도 없다.
+compose-rust v0.0.11에는 미리보기 API가 없다. `#[Preview]` 매크로도, 미리보기 바이너리도 없다.
 FR-54는 초안으로만 있다 (compose-rust 이슈 #357). 그것이 들어오기 전에는 화면 상태마다의 미리보기
-함수, 고정된 시계, CI 아티팩트가 없다. 들어오면 표의 각 행이 `#[Preview]` 항목이 되고, 스크립트는
+함수와 고정된 시계가 없다. 들어오면 표의 각 행이 `#[Preview]` 항목이 되고, 스크립트는
 앱 이미지를 창 캡처 대신 미리보기 렌더에서 가져온다 (#222).

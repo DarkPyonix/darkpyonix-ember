@@ -1,0 +1,81 @@
+[package]
+name = "ember-platform"
+version = "0.1.0"
+edition = "2021"
+description = "Ember platform driver: the OS abstraction each unit takes (SPEC FR-D3): the OS a build runs on, URL handler, non-blocking open, PTY and keeper, the console, commands, filesystem kind and hashes, environment, listening ports, machine counters, the served filesystem with its FUSE and ProjFS front ends, keychain, self-update, IDE window, login item"
+license = "Apache-2.0"
+
+[lib]
+name = "ember_platform"
+
+# `os`, `open`, `file` and `vfs` are always built: they need nothing but `libc`. The rest is
+# grouped by what a unit takes, so the client (which also builds for Android and iOS) does not link
+# the server's PTY and process crates, and the server does not link the client's keychain or webview.
+[features]
+default = ["host"]
+# What ember-server and ember-node take: PTY and keeper, the console, commands, environment,
+# filesystem kind, hashes, listening ports and the machine counters (`machine`).
+host = ["dep:anyhow", "dep:base64", "dep:futures", "dep:hex", "dep:portable-pty", "dep:serde", "dep:sha2", "dep:sysinfo", "dep:tokio", "dep:windows-sys"]
+# A `vfs::Filesystem` served from this process through FUSE (Linux, `fusermount3`); elsewhere
+# `fuse::mount` answers `Unsupported`. ember-server's `mount-fuse` turns it on.
+fuse = ["dep:fuser", "dep:tokio"]
+# A `vfs::Filesystem` projected into a Windows directory through the Projected File System (the
+# project mount on a Windows server, SPEC FR-X8). ProjectedFSLib.dll is loaded at run time;
+# elsewhere `projfs::Projection::start` answers `Unsupported`. ember-server's `mount-projfs` turns
+# it on.
+projfs = ["dep:tokio", "dep:windows-sys", "windows-sys/Win32_Storage_ProjectedFileSystem", "windows-sys/Win32_System_LibraryLoader"]
+# The OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service); Android and
+# iOS have none here and say so. ember-client takes it for the editor's secret state.
+keychain = ["dep:keyring"]
+# Installing and updating the desktop app with Velopack (SPEC NFR-R2); Android and iOS are not
+# installed by Velopack and say so. ember-client takes it.
+self-update = ["dep:velopack"]
+# The native parts of the standalone IDE window (title bar, the webview's parent). Only
+# ember-client's `ide-webview` feature turns it on (SPEC NFR-L2: no webview by default).
+webview = ["dep:tao", "dep:wry"]
+# Starting the app at login (SPEC FR-P8 (4b), #1259): a LaunchAgent on macOS, the `Run` value of
+# the user's registry on Windows (through `windows-sys`), an XDG autostart entry on Linux.
+# ember-client takes it.
+login-item = ["dep:windows-sys"]
+# A short socket directory inside the repository for tests (SPEC FR-D3a,
+# `test_support::ScratchSocketDir`). Units turn it on in their dev-dependencies only.
+test-support = []
+
+# Versions follow ember-units/ember-node/Cargo.toml and ember-units/ember-client/Cargo.toml, so
+# every lock file resolves the same crates.
+[dependencies]
+libc = "0.2"
+anyhow = { version = "1", optional = true }
+base64 = { version = "0.22", optional = true }
+futures = { version = "0.3", optional = true }
+hex = { version = "0.4", optional = true }
+portable-pty = { version = "0.9", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+sha2 = { version = "0.10", optional = true }
+# Process tree walk for the listening ports (SPEC FR-P7). Pinned: the API changes between minors.
+sysinfo = { version = "=0.33.1", default-features = false, features = ["system"], optional = true }
+tokio = { version = "1", features = ["full"], optional = true }
+tao = { version = "0.33", optional = true }
+wry = { version = "0.51", optional = true }
+
+# FUSE through fusermount3 (MIT; edition 2024, rustc >= 1.85). Linux only: the module answers
+# `Unsupported` elsewhere.
+[target.'cfg(target_os = "linux")'.dependencies]
+fuser = { version = "0.18", optional = true }
+
+# Not on Android or iOS, which Velopack does not install and where the keychain crate has no
+# backend. 1.2.161 matches the `vpk` the release job packs with.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+velopack = { version = "1.2.161", optional = true }
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"], optional = true }
+
+# The console of the `console` module (`host`, SPEC FR-X8), the ProjFS types (`projfs`) and the
+# `Run` value of `login_item` (FR-P8 (4b)) on Windows. The version ember-node uses.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Registry"], optional = true }
+
+[dev-dependencies]
+ember-platform = { path = ".", features = ["test-support", "login-item"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }

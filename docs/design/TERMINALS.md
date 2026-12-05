@@ -1,7 +1,7 @@
 # Persistent terminals (SPEC §P)
 
-Status: **partial.** ember node's persistent sessions and the VS Code companion are implemented
-(#37, #42); `ember/node` tests run in CI (Linux; `tests/terms.rs` is known to fail on macOS). The
+Status: **partial.** ember node's persistent sessions and the VS Code persistent terminals are implemented
+(#37, #42; built as a companion extension, part of `extensions/vscode-darkpyonix` since #1184); `ember-units/ember-node` tests run in CI (Linux; `tests/terms.rs` is known to fail on macOS). The
 Ember editor's terminal panel is not built and the acceptance runs are not verified (#26). Requirements:
 `docs/SPEC.md` §P, FR-P1–FR-P6, NFR-P1.
 
@@ -12,52 +12,47 @@ here is verified on two machines or on a real systemd or launchd.
 
 | Criterion | Status | Evidence |
 |---|---|---|
-| FR-P1 a process outlives every window | Built (node) | session independent of clients: `ember/node/src/term/mod.rs` (`Terms`), test `session_outlives_every_client` (`ember/node/tests/terms.rs:167`) |
+| FR-P1 a process outlives every window | Built (node) | session independent of clients: `ember-units/ember-node/src/term/mod.rs` (`Terms`), test `session_outlives_every_client` (`ember-units/ember-node/tests/terms.rs:167`) |
 | FR-P1 the same in the Ember editor | Open (UI) | the editor terminal panel is not built (#333 to #337 own it) |
-| FR-P2 scrollback of at least 10,000 lines | Built | `SCROLLBACK_LINES = 10_000` (`ember/node/src/term/screen.rs:39`), unit tests in `screen.rs` |
+| FR-P2 scrollback of at least 10,000 lines | Built | `SCROLLBACK_LINES = 10_000` (`ember-units/ember-node/src/term/screen.rs:39`), unit tests in `screen.rs` |
 | FR-P2 screen, TUI and cursor carry over | Built, with gaps | snapshot `Screen::snapshot` (`screen.rs:205`): alternate screen, modes, cursor, title; gaps listed in `screen.rs:22` (scroll region, origin mode, saved cursor, charsets, tab stops, OSC 8); test `create_attach_detach_and_reattach_with_snapshot` (`terms.rs:118`) |
-| FR-P3 several devices attach at once | Built | any number of clients per session (`session.rs`); relay `/api/computers/{id}/terms/{tid}/attach` (`ember/server/src/computers/terms.rs:54`); 100 ms on a LAN not measured |
+| FR-P3 several devices attach at once | Built | any number of clients per session (`session.rs`); relay `/api/computers/{id}/terms/{tid}/attach` (`ember-units/ember-server/src/computers/terms.rs:54`); 100 ms on a LAN not measured |
 | FR-P4 all clients type, in arrival order | Built | test `two_clients_type_and_both_see_everything_in_order` (`terms.rs:188`) |
-| FR-P4 take and release control, refusal | Built | `TermInput::TakeControl` / `ReleaseControl` and `POST /terms/{id}/control`; relay `terms.rs:52`; test `take_and_release_control` (`terms.rs:219`); typed client `Api::computer_term_control` (`ember/client/src/api.rs`, this change) |
+| FR-P4 take and release control, refusal | Built | `TermInput::TakeControl` / `ReleaseControl` and `POST /terms/{id}/control`; relay `terms.rs:52`; test `take_and_release_control` (`terms.rs:219`); typed client `Api::computer_term_control` (`ember-units/ember-client/src/core/api.rs`, this change) |
 | FR-P4 size follows the controller | Built | test `size_follows_controller_else_most_recently_active_client` (`terms.rs:274`) |
-| FR-P5 tasks and debuggees | Built (VS Code), not run against a real VS Code | `ember-term`, companion (§3); Ember editor run actions not built |
-| FR-P6 listed per computer and project, with the origin | Built | `GET /terms?project=&origin=&running=` (`mod.rs:262`), relay `terms.rs:49`; typed client `Api::computer_terms` returns `TermSummary` with `origin` (this change; before it `ember/client` had no terminal call) |
+| FR-P5 tasks and debuggees | Built (VS Code), not run against a real VS Code | `ember-term`, vscode-darkpyonix terminals (§3); Ember editor run actions not built |
+| FR-P6 listed per computer and project, with the origin | Built | `GET /terms?project=&origin=&running=` (`mod.rs:262`), relay `terms.rs:49`; typed client `Api::computer_terms` returns `TermSummary` with `origin` (this change; before it `ember-units/ember-client/src/core` had no terminal call) |
 | FR-P6 kill from the list | Built | relay `terms.rs:53`, typed `Api::computer_term_kill` / `computer_term_remove` (this change) |
 | FR-P6 survive an ember server restart, remote node | Built by design | the server keeps no terminal state (§2), the node process is separate |
-| FR-P6 survive an ember server restart, local computer | **Was a gap, built here** | the in-process local node (`ember/server/src/computers/local_node.rs`) had no state dir and no keeper, so its terminals were children of the server and ended with it. Now `LocalNodeOptions` gives it `<data dir>/local-node` and the server binary as keeper (`ember-server __keep-pty`, `ember/server/src/main.rs`); `Computers::shutdown` saves the screens; at start `resume_local_node` re-adopts the records. Test `ember/server/tests/fr_p6_local_terms_survive_restart.rs` |
+| FR-P6 survive an ember server restart, local computer | **Was a gap, built here** | the in-process local node (`ember-units/ember-server/src/computers/local_node.rs`) had no state dir and no keeper, so its terminals were children of the server and ended with it. Now `LocalNodeOptions` gives it `<data dir>/local-node` and the server binary as keeper (`ember-server __keep-pty`, `ember-units/ember-server/src/main.rs`); `Computers::shutdown` saves the screens; at start `resume_local_node` re-adopts the records. Test `ember-units/ember-server/tests/fr_p6_local_terms_survive_restart.rs` |
 | FR-P6 survive an ember node restart (best effort) | Built | keeper + re-adoption (`mod.rs:133`), test `a_new_node_readopts_running_sessions_and_reports_lost_ones` (`terms.rs:405`); real systemd/launchd not verified |
-| NFR-P1 attach in 500 ms, 2 MB per idle session | Built on loopback | `ember/node/tests/term_nfr.rs`; LAN not measured |
+| NFR-P1 attach in 500 ms, 2 MB per idle session | Built on loopback | `ember-units/ember-node/tests/term_nfr.rs`; LAN not measured |
 
 What the VS Code Web part still needs, and what #26 decided for it [provisional, 2026-11-13]:
 
-1. **Proxy endpoint with only the built-in node.** The proxy's `/__terms` first looks for an
-   ember node daemon (`DPX_EMBER_NODE_URL` + `DPX_EMBER_NODE_TOKEN`, else
-   `~/.ember/node/local.json`). When there is none, it relays to ember server's
-   `/api/computers/local/terms*` with the server token (`DPX_EMBER_SERVER_TOKEN`, else the
-   server's token file `$EMBER_DATA_DIR/server-token`, re-read on every request so a rotation is
-   followed; URL `DPX_EMBER_SERVER_URL`, default `http://127.0.0.1:8740`, empty turns it off).
-   Reason: the built-in node is persistent since FR-P6 and the server relay already speaks the
-   node's bodies, events and attach protocol, so one prefix is the whole change. Rejected: the
-   proxy reading the built-in node's own `local.json` directly, because that couples the proxy
-   to the server's data dir layout and skips the server's auth. Code
-   `ember/proxy/dpx/terms/node.py` (`discover_server`, `NodeEndpoint.prefix`); tests
-   `ember/proxy/tests/test_terms_relay.py` (`DiscoverServerTest`,
-   `test_server_relay_paths_carry_the_prefix`).
+1. **`/__terms` endpoint: open question for the owner (#1184).** The VS Code Web proxy
+   served `/__terms`: it used an ember node daemon when one ran, else it relayed to ember server's
+   `/api/computers/local/terms*` with the server token, so the token never reached the browser.
+   The owner deleted the proxy on 2026-11-29 ("2번 지워", #1184), and nothing serves `/__terms`
+   now. The question: what serves it for VS Code's terminals, and with which authentication?
 2. **`ember-term` on the OSE's PATH.** The server finds `ember-term` (`EMBER_TERM_BIN`, else next
    to `ember-server`; the release tarball of the server now carries it) and puts its folder first
    on the OSE child's `PATH` (`ose::TerminalEnv`, `find_ember_term_dir`). For the local computer
    it also sets `EMBER_NODE_STATE_DIR` to the built-in node's state dir, where that node now
    writes `local.json` (0600) at start, and the server starts the node at boot when ember-term is
    found, so the file names the running node. No token goes into the environment. Tests
-   `ose.rs` (`fr_p5_*`), `ember/server/tests/fr_p5_local_node_endpoint_file.rs`.
+   `ose.rs` (`fr_p5_*`), `ember-units/ember-server/tests/fr_p5_local_node_endpoint_file.rs`.
 3. **Setup command.** *Use Persistent Terminals for New Terminals and Tasks* writes
    `defaultProfile.<os>` and, unless left empty, `automationProfile.<os>` = `{ path: "ember-term" }`
    (the bare name, the new default; an absolute path still works). Pure part `setupSettings`,
-   tested in `ember/proxy/companion/test/extension.test.js`. The command is run by hand: nothing
+   tested in `extensions/vscode-darkpyonix/test/unit/terminals.test.ts`. The command is run by hand: nothing
    applies these settings automatically.
 
-Still open: the companion is installed only next to the proxy's `code serve-web`; the OSE build
-does not stage it, so an OSE window has `ember-term` tasks but no "Ember (persistent)" profile.
+Since #1184 the terminals are part of `vscode-darkpyonix`, which
+`.github/scripts/ose/stage-extensions.sh` stages into OSE as a built-in extension, so an OSE window
+gets the "Ember (persistent)" profile as well. In OSE the extension runs in the server's Node
+extension host (`main`), which has no window origin, so `/__terms` comes from
+`ember.terminals.proxyUrl`; what serves `/__terms` is open (item 1, #1184).
 Not verified against a real VS Code: that `automationProfile.path` = a bare name is resolved on
 the server's PATH, that tasks run through it, and the whole relay against a real
 `code serve-web` (owner checklist).
@@ -69,7 +64,7 @@ editor), agents and people are clients that attach and detach.
 
 ```
  VS Code Web tab ─ Pseudoterminal ─┐  wss /__terms/{id}/attach      ┌────────── ember node ──────────┐
- (companion web extension)         ├─ DarkPyonix proxy (same origin) ┤ session: PTY master, VT model,  │
+ (vscode-darkpyonix)               ├─ /__terms endpoint (open #1184) ┤ session: PTY master, VT model,  │
  VS Code task ─ ember-term ────────┼──── ws://127.0.0.1 /terms ───┤ clients, input order, control  │
  Ember editor ─────────────────────┤  (via ember server / P2P)        │      │ dup of the master fd     │
  agent tool call ──────────────────┘                                  └──────┼──────────────────────────┘
@@ -79,9 +74,9 @@ editor), agents and people are clients that attach and detach.
 
 ## 1. ember node: sessions
 
-Code: `ember/node/src/term/` (`mod.rs` registry, `session.rs` one session, `screen.rs` VT model,
-`pty.rs` PTY + keeper, `store.rs` metadata), routes in `ember/node/src/api.rs`, wire types in
-`ember/node/src/proto.rs`, typed client in `ember/node/src/client.rs`.
+Code: `ember-units/ember-node/src/term/` (`mod.rs` registry, `session.rs` one session, `screen.rs` VT model,
+`pty.rs` PTY + keeper, `store.rs` metadata), routes in `ember-units/ember-node/src/api.rs`, wire types in
+`drivers/ember-network/src/node_proto/wire.rs`, typed client in `drivers/ember-network/src/node_proto/client/`.
 
 A persistent session is separate from `/exec` (whose PTY lives as long as its WebSocket) and
 from jobs (pipes, no terminal). It is created by one request and runs until the program exits or
@@ -111,7 +106,7 @@ someone kills it. Attaching and detaching never start or stop it.
   (below). A graceful stop saves the screens; after a crash the screens start empty.
   `EMBER_NODE_KEEP_PTY=0` turns it off. [provisional] (#26)
 - **ember node restart:** the process survives **only through its PTY keeper.** When a session
-  starts, node launches `ember-node __keep-pty --socket <state>/terms/<id12>.sock --pid <pid> --fd
+  starts, node launches `ember-node __keep-pty --socket <socket dir>/pty-<id12>.sock --pid <pid> --fd
   <n>` in its **own process session** (`setsid`), holding a duplicate of the PTY master. When
   node exits, the kernel does not hang up the terminal (an open master remains), so the shell
   keeps running. A restarted node reads the records, asks each live keeper for the master over
@@ -130,12 +125,12 @@ someone kills it. Attaching and detaching never start or stop it.
     including keepers and shells). launchd: `AbandonProcessGroup=true` in the plist, so stopping
     the job does not kill what remains of its process group (keepers and shells are in their
     own sessions already; this guards against launchd versions that track descendants). Both
-    units are in `ember/node/service/` (`ember-node.service`, `ember.node.plist`), and
+    units are in `ember-units/ember-node/service/` (`ember-node.service`, `ember.node.plist`), and
     `.github/scripts/checks/check-node-units.sh` fails CI when a file or one of these keys is
     missing. Whether a real systemd or launchd keeps the keepers alive is not yet verified.
   - Disable with `EMBER_NODE_KEEP_PTY=0` (sessions then end with the daemon). Without a state dir
     there are no keepers and no records.
-  - **The server's local node** (`ember/server/src/computers/local_node.rs`, FR-W4, #474) gets a
+  - **The server's local node** (`ember-units/ember-server/src/computers/local_node.rs`, FR-W4, #474) gets a
     state dir (`<data dir>/local-node`) and keepers like a standalone node (FR-P6, #26), so a
     restarted server re-adopts its terminals. With `EMBER_NODE_KEEP_PTY=0` it has no state dir,
     starts no keepers and writes no records; its terminals are then children of the server process
@@ -153,15 +148,15 @@ output ≈ 0.5–1.5 MB, hard cap 3 MB for pathological long coloured lines) + t
 (PTY reader, writer, exit waiter; small stacks, mostly virtual) + alacritty's row cache, released
 by `Screen::compact` after 10 s idle. Typical sessions stay under 2 MB; a session that printed
 10,000 very long coloured lines can exceed it (bounded by the 3 MB cap). Measured in
-`ember/node/tests/term_nfr.rs` (`fifty_idle_sessions_cost_under_2_mb_each`, macOS arm64): 50 idle
+`ember-units/ember-node/tests/term_nfr.rs` (`fifty_idle_sessions_cost_under_2_mb_each`, macOS arm64): 50 idle
 sessions after `Screen::compact` add 2,326,528 B of RSS total, or **46,530 B (45.4 KiB) per
 session** (limit 2 MiB); loopback attach-to-snapshot (`attach_to_snapshot_is_under_500_ms_on_loopback`)
 is **662.25 µs** worst of 10 (limit 500 ms). Two-machine LAN attach latency is not measured yet.
 
 ## 2. Attach API (for the Ember editor and any other client)
 
-All routes need `Authorization: Bearer <node token>`. Over the DarkPyonix proxy the same routes
-are under `/__terms` with the session cookie instead (section 3). JSON on the wire; binary data
+All routes need `Authorization: Bearer <node token>`. VS Code's terminals use the same routes
+under `/__terms`; what serves that prefix is open (section 0, item 1, #1184). JSON on the wire; binary data
 is base64.
 
 | Method | Path | Body → Response |
@@ -197,7 +192,7 @@ is base64.
 **Attach protocol** (one WebSocket per attached view):
 
 1. Client → `TermHello`:
-   `{"device": "Ember on iPad", "kind": "ember-editor", "pid": null, "size": {"rows":50,"cols":90},
+   `{"device": "Ember on iPad", "kind": "ember_client::editor", "pid": null, "size": {"rows":50,"cols":90},
    "active": true, "read_only": false, "snapshot": true}`.
    `active: true` when the user opened or focused the terminal (the PTY may resize to this
    client); `false` for background restores. `read_only: true` for viewers (agents watching).
@@ -233,23 +228,28 @@ over the node link.
 
 Built (#318, #352, #455) [provisional]: ember server relays the node routes under
 `/api/computers/{id}/terms` (list, create, get, snapshot, control, kill, remove) and
-`/api/computers/{id}/terms/{tid}/attach` (WebSocket), in `ember/server/src/computers/terms.rs`.
+`/api/computers/{id}/terms/{tid}/attach` (WebSocket), in `ember-units/ember-server/src/computers/terms.rs`.
 The server keeps no terminal state, so a dropped client connection or a server restart leaves the
 sessions on the node. The attach socket carries the `TermHello` first, then `TermInput` frames, and
 returns `TermEvent` frames unchanged. For `id = local`, the server lazily starts one in-process
-loopback node (`ember/server/src/computers/local_node.rs`, #455) and relays `/api/computers/local/terms*`
-through it. Tests: `ember/server/tests/terms_relay.rs`, `ember/server/tests/fr_w4_local_terms.rs`.
+loopback node (`ember-units/ember-server/src/computers/local_node.rs`, #455) and relays `/api/computers/local/terms*`
+through it. Tests: `ember-units/ember-server/tests/terms_relay.rs`, `ember-units/ember-server/tests/fr_w4_local_terms.rs`.
 
 ## 3. VS Code Web (no VS Code source patch)
 
 Two pieces, both on the VS Code extension/settings surface:
 
-**a) Companion web extension: `ember/proxy/companion/`** (integrated terminals). A `browser`-only
-extension, so it runs in VS Code Web's web worker extension host. It contributes the terminal
+**a) Persistent terminals in `vscode-darkpyonix`: `extensions/vscode-darkpyonix/src/terminals/`**
+(integrated terminals). Until #1184 this was a separate `browser`-only companion extension,
+installed next to the VS Code Web proxy's `code serve-web` (the proxy was deleted by #1184). It is now a module of
+`vscode-darkpyonix`, wired from both of its entries: `main` (`src/extension.ts`, Node extension
+host, with the notebooks) and `browser` (`src/web.ts`, VS Code Web's web worker extension host when
+there is no Node one; terminals only, because notebooks need Node). When both hosts exist, VS Code
+runs `main`. It contributes the terminal
 profile **"Ember (persistent)"** (`contributes.terminal.profiles` +
 `window.registerTerminalProfileProvider`) whose `TerminalProfile` carries a
 **`Pseudoterminal`**: `open` creates a session (`origin: ide-vscode`, project = first workspace
-folder path, a fresh `key`) and attaches over `wss://<proxy>/__terms/{id}/attach`; `handleInput`,
+folder path, a fresh `key`) and attaches over `wss://<endpoint>/__terms/{id}/attach`; `handleInput`,
 `setDimensions` and `close` map to `input`, `resize`, `detach`; `onDidChangeName` shows
 "(controlled by <device>)". On activation (`onStartupFinished`), on window focus and every 5 s
 while focused, it lists the project's sessions and shows the ones not yet in the window with
@@ -261,19 +261,20 @@ with `TerminalExitReason.User` kills the session (setting `ember.terminals.killO
 close or reload only detaches. Commands: *Ember: Attach to a Persistent Terminal…* (all sessions on
 the computer, any origin), *New Persistent Terminal*, *Take/Release Control*, *Kill*, *Use Persistent
 Terminals for New Terminals and Tasks* (writes the settings below). Unit tests:
-`cd ember/proxy/companion && node --test`.
+`test/unit/terminals.test.ts` in `extensions/vscode-darkpyonix` (`npm test`).
 
-The proxy side is `ember/proxy/dpx/terms/` (`/__terms/*`, see its docstring): same-origin with the
-workbench, so the session cookie authenticates both `fetch` and the WebSocket (which also checks
-`Origin`); the token (the node's from `~/.ember/node/local.json`, or the server token when it relays to the built-in node, see §0) never reaches the browser; a
-browser may create only `ide-vscode` / `ide-ember` sessions. Unit tests:
-`cd ember/proxy && python3 -m unittest tests.test_terms_relay`.
+The `/__terms` side was the proxy's: same-origin with the workbench, so the session cookie
+authenticated both `fetch` and the WebSocket (which also checked `Origin`); the token never reached
+the browser; a browser could create only `ide-vscode` / `ide-ember` sessions. It went with the proxy
+(#1184). What serves `/__terms` now is open (section 0, item 1).
 
-Install: copy `ember/proxy/companion/` into the VS Code server's extensions directory as
-`darkpyonix.ember-terminals-0.1.0/` (for `code serve-web`, the `extensions` folder under its server
-data dir, or pass `--extensions-dir`), or package it with `vsce package` and install the `.vsix`.
+Install: nothing separate. OSE stages `vscode-darkpyonix` as a built-in extension like the rest
+of it (`.github/scripts/ose/stage-extensions.sh`, FR-W6); elsewhere install its `.vsix`
+(`npm run package`). Without a `/__terms` endpoint (no window origin and no
+`ember.terminals.proxyUrl`) the profile and commands report why they fail, and polling and debug
+routing stay off, so desktop VS Code without Ember debugs as usual.
 
-**b) `ember-term` binary: `ember/node/src/bin/ember-term.rs`** (tasks; also usable as a plain profile).
+**b) `ember-term` binary: `ember-units/ember-node/src/bin/ember-term.rs`** (tasks; also usable as a plain profile).
 A small client that attaches the terminal it runs in to a node session: `ember-term` (new shell),
 `ember-term -c "<cmd>"` (new session running `$SHELL -c`, exits with its status), `ember-term
 attach <id> [--passive]`, `attach-or-create --key k [-- argv]`, `list`, `kill`. It forwards its
@@ -295,10 +296,10 @@ Settings (user scope; the setup command writes the first two):
 Tasks (`tasks.json`, `type: shell` or `process`) then run in node sessions with `origin:
 ide-vscode` and `ember-term.mode: task`. Closing the window: VS Code (eventually) disposes the task
 terminal → ember-term gets SIGHUP and detaches → the build keeps running. Reopening on any device:
-the companion shows the task's session with its scrollback; it ends with its exit status. VS Code's
+the extension shows the task's session with its scrollback; it ends with its exit status. VS Code's
 own task state (problem matchers, "task is running") does not carry over to a re-shown session.
 
-**c) Debuggees (FR-P5), in the companion.** Requirement: a program started under the debugger
+**c) Debuggees (FR-P5), in `vscode-darkpyonix`.** Requirement: a program started under the debugger
 keeps running when the window closes; re-attaching the debugger is best-effort.
 
 *Why not just serve `runInTerminal` from a persistent session.* With `"console":
@@ -324,8 +325,8 @@ checks `hasChildProcesses(terminal.processId)`) and returns the shell's pid.
   after the call (`$startDASession` in
   [`common/extHostDebugService.ts`](https://github.com/microsoft/vscode/blob/main/src/vs/workbench/api/common/extHostDebugService.ts)).
   It cannot answer or swallow `runInTerminal`. Trackers also only see adapters running in the
-  tracker's own extension host; js-debug and debugpy run in the server's extension host, the
-  companion in the browser's web worker.
+  tracker's own extension host; js-debug and debugpy run in the server's extension host, and so
+  does `vscode-darkpyonix` in OSE (in the browser's web worker only without a Node host).
 - A **`DebugAdapterDescriptorFactory`** could wrap the adapter (an inline adapter that answers
   `runInTerminal` itself), but `registerDebugAdapterDescriptorFactory` throws "a
   DebugAdapterDescriptorFactory can only be registered from the extension that defines the '<type>'
@@ -339,12 +340,12 @@ checks `hasChildProcesses(terminal.processId)`) and returns the shell's pid.
   The adapter lives in the server's extension host, which ends with the window (reload) or
   after the reconnection grace time.
 
-*Mechanism: launch → persistent session + attach.* The companion registers
+*Mechanism: launch → persistent session + attach.* The extension registers
 `vscode.debug.registerDebugConfigurationProvider('*', { resolveDebugConfigurationWithSubstitutedVariables })`
 (configuration providers are routed through the main thread, so a web-worker extension sees every
 debug type, after the type's own extension has resolved `python`, `cwd`…; `onDebug` activates it
 in time). For a `launch` with `"console": "integratedTerminal"` of a supported type
-(`planDebugLaunch` in `extension.js`):
+(`planDebugLaunch` in `src/terminals/debug.ts`):
 
 1. `POST /__terms` with `origin: ide-vscode`, the project, `key: vscode:debug:<id>`, the
    configuration's `env` (+ `EMBER_PROJECT`), cwd, and tags `vscode.debug.id` (a fresh id, also
@@ -365,7 +366,7 @@ in time). For a `launch` with `"console": "integratedTerminal"` of a supported t
      or `ember.debug.debugpyPath` names the directory that contains it (e.g. the Python Debugger
      extension's `bundled/libs`).
 2. The session's terminal is shown in the window right away (it is the debuggee's console, also
-   on every other device); the companion polls `GET /__terms/{id}/snapshot` until the endpoint
+   on every other device); the extension polls `GET /__terms/{id}/snapshot` until the endpoint
    line appears (30 s; the session is killed on timeout; if the program ends first the debug
    start fails with its last output).
 3. The configuration returned to VS Code is an **attach**: js-debug `{request: attach, address,
@@ -373,13 +374,13 @@ in time). For a `launch` with `"console": "integratedTerminal"` of a supported t
    leaves `--inspect-brk` once breakpoints are set), debugpy `{request: attach, connect: {host,
    port}, justMyCode, rules, subProcess…}`.
 
-When node or the proxy is unreachable the configuration is returned unchanged (an ordinary,
+When node or the `/__terms` endpoint is unreachable the configuration is returned unchanged (an ordinary,
 non-persistent launch, with a warning). Per-configuration opt-out: `"emberPersistent": false`;
 global: `ember.debug.persistent`.
 
 *Lifetime.* Closing or reloading the window ends the attach session; js-debug and debugpy leave an
 attached process running. Stopping the debug session by hand leaves it running too (attach
-semantics), so on `onDidTerminateDebugSession` the companion asks "Stop it / Keep running"
+semantics), so on `onDidTerminateDebugSession` the extension asks "Stop it / Keep running"
 (`ember.debug.onStop`: `ask` | `kill` | `keep`; never acted on while the extension deactivates).
 Closing the debuggee's terminal with the trash icon kills it, like any persistent terminal; its
 terminal stays open after the program exits, with the output.
@@ -404,7 +405,7 @@ the adapter reasons above.
 
 ## 4. Tests
 
-- `ember/node/tests/terms.rs`: create / attach / detach / re-attach with snapshot; a session outliving
+- `ember-units/ember-node/tests/terms.rs`: create / attach / detach / re-attach with snapshot; a session outliving
   every client (a socket dropped without detach); two clients typing alternately (both see both
   inputs in order); take control / refusal / release over HTTP / release on detach; size follows
   the controller, else the most recently active client (checked with `stty size`), passive
@@ -412,13 +413,15 @@ the adapter reasons above.
   its output then its exit status; remove; idempotent `key`; list filters; cwd outside the roots;
   re-adoption by a second node through the keeper with the snapshot of a graceful stop, and a
   `lost` record.
-- Unit tests in `ember/node/src/term/screen.rs` (round trips of plain text, colours, wide characters,
+- Unit tests in `ember-units/ember-node/src/term/screen.rs` (round trips of plain text, colours, wide characters,
   alternate screen + modes, title, 10,000-line scrollback size, soft-wrap joining, shrink),
   `session.rs` (terminal-answer detection), `pty.rs` (fd passing), `config.rs` (endpoint file).
-- `ember/proxy/tests/test_terms_relay.py`, `ember/proxy/companion/test/extension.test.js`,
-  `ember/proxy/companion/test/debug.test.js` (debug routing: which configurations are rewritten, the
+- In `extensions/vscode-darkpyonix`,
+  `test/unit/terminals.test.ts` and `test/unit/terminals-debug.test.ts` (ported from the companion's
+  `node --test` suites by #1184; debug routing: which configurations are rewritten, the
   session body, endpoint parsing, attach / re-attach configurations, the launch-and-wait loop; the
-  debugpy bootstrap is compiled with `python3`). These two run: `cd ember/proxy/companion && node --test`.
+  debugpy bootstrap is compiled with `python3`). These two run with vitest: `npm test` in
+  `extensions/vscode-darkpyonix`.
 
 ## 5. Open problems
 
@@ -433,13 +436,16 @@ the adapter reasons above.
   The re-attach offer cannot tell a debuggee being re-attached from another window right now from
   an orphaned one (both are "not attached here"); the user may get an offer for a debuggee
   another device is debugging (what a second simultaneous attach does is adapter-specific and untested).
-- The companion relies on the web worker extension host being same-origin with the proxy (true for
-  this proxy, `ember/proxy/docs/CONSTRAINTS.md` §3); a `vscode-cdn.net`-hosted worker would need a
-  token handshake instead of the cookie. If needed, set `ember.terminals.proxyUrl`.
+- In the web worker the terminals rely on the extension host being same-origin with `/__terms`
+  (the session cookie authenticates `fetch` and the WebSocket); a `vscode-cdn.net`-hosted worker
+  would need a token handshake instead of the cookie. In the Node extension host (OSE since #1184)
+  there is no window origin and no cookie: `/__terms` comes from `ember.terminals.proxyUrl`.
+  Which endpoint and authentication serve `/__terms` now that the proxy is gone is the owner's
+  open question (section 0, item 1, #1184).
 - VS Code cannot render an extension terminal at a fixed size: a passive viewer whose viewport is
   smaller than the PTY sees wrapped lines instead of a scaled view (the Ember editor can scale).
 - Crash restarts of ember node lose the model (scrollback) of re-adopted sessions; exit status of
   re-adopted sessions is unknown. Windows has no PTY keeper (node's PTY code is unix-only).
 - `NFR-P1` idle-session memory (46,530 B per session) and attach-to-snapshot latency (662.25 µs
-  worst of 10) are measured on loopback (`ember/node/tests/term_nfr.rs`); two-machine LAN attach
+  worst of 10) are measured on loopback (`ember-units/ember-node/tests/term_nfr.rs`); two-machine LAN attach
   latency is not measured yet.

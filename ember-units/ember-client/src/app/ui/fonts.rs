@@ -193,6 +193,11 @@ pub const CODE_FIXED_GUTTER_COLUMNS: bool = true;
 /// scrolls away with the text as the mockup's does. The code editor's `content_padding_dp`.
 pub const CODE_CONTENT_PADDING: (f32, f32) = (8.0, 8.0);
 
+/// The OpenType features the code editor's text asks its font for (FR-L31.27, compose-rust#1078):
+/// standard and contextual ligatures off, so `->`, `=>`, `!=` and `<=` draw as separate glyphs,
+/// as the mockup does and as Code-OSS does with `editor.fontLigatures` false.
+pub const CODE_FONT_FEATURES: [([u8; 4], u32); 2] = [(*b"liga", 0), (*b"calt", 0)];
+
 /// The colours of the code editor's own parts (FR-L31.27): line numbers in `muted`
 /// (`editor.css:71`), the caret line's number in `text` (`editor.css:72`). A part is a role of
 /// the palette, and the palette has no role that is `muted` by name, so the number takes
@@ -354,6 +359,19 @@ mod tests {
         css[at..end].parse().expect("a number")
     }
 
+    /// FR-L31.27 (compose-rust#1078): the code editor draws code without ligatures, as the
+    /// mockup and Code-OSS (`editor.fontLigatures` false) do, and every CodeEditor takes the list.
+    #[test]
+    fn fr_l31_27_code_is_drawn_without_ligatures() {
+        assert_eq!(CODE_FONT_FEATURES, [(*b"liga", 0), (*b"calt", 0)]);
+        // Every CodeEditor the client draws code in takes the list.
+        for (file, source) in [("editor_workbench.rs", include_str!("editor_workbench.rs")), ("editor_scm.rs", include_str!("editor_scm.rs"))] {
+            let editors = source.matches("CodeEditor {").count();
+            let featured = source.matches("font_feature_settings: crate::app::ui::fonts::CODE_FONT_FEATURES").count();
+            assert!(editors > 0 && featured == editors, "{file}: {featured} of {editors} CodeEditor calls turn ligatures off");
+        }
+    }
+
     /// FR-L31.27 (design review E1, #895): the code type, the row pitch and the line number
     /// column are the mockup's (`editor.css:2`, `:68`, `:71`), and both code editors take them.
     #[test]
@@ -387,6 +405,7 @@ mod tests {
                 "gutter_padding: Some(crate::app::ui::fonts::CODE_GUTTER_PADDING)",
                 "text_inset: Some(crate::app::ui::fonts::CODE_TEXT_INSET)",
                 "colors: crate::app::ui::fonts::CODE_EDITOR_COLORS",
+                "font_feature_settings: crate::app::ui::fonts::CODE_FONT_FEATURES",
             ] {
                 assert!(source.contains(prop), "{file} passes `{prop}` to its CodeEditor");
             }

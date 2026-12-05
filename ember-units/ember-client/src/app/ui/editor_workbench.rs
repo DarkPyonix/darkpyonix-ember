@@ -232,7 +232,8 @@ fn init(target: EditorTarget) {
     let tabs = use_hook(|| Signal::new_in_scope(EditorTabs::default(), root));
     let directory = use_hook(|| Signal::new_in_scope(target.folder.clone(), root));
     let expanded = use_hook(|| Signal::new_in_scope(std::collections::HashSet::<String>::new(), root));
-    let theme = use_hook(|| Signal::new_in_scope(crate::app::services::services().ui.prefs.get_untracked().theme, root));
+    // The theme the app shows, `EMBER_CR_SHELL` included (FR-L31.6 (7)), not only the saved one.
+    let theme = use_hook(|| Signal::new_in_scope(crate::app::ui::coexist::shared_ui().theme_pref.get_untracked(), root));
     let tree_sel = use_hook(|| Signal::new_in_scope(None::<(String, bool)>, root));
     let tree_multi_sel = use_hook(|| Signal::new_in_scope(Vec::<(String, bool)>::new(), root));
     let tree_clipboard = use_hook(|| Signal::new_in_scope(None::<crate::app::ui::editor::TreeClipboard>, root));
@@ -319,6 +320,43 @@ fn init(target: EditorTarget) {
     let agent = use_hook(|| crate::app::ui::editor_agent::AgentTool::new(&target.project, &target.folder, revision));
     let vscode = crate::app::ide::VsCodeFallback::for_editor(&target);
     SHARED.with(|s| *s.borrow_mut() = Some(Shared { extensions, agent, host, bridge, revision, debug, debug_view, tabs, directory, expanded, bottom_max, tree_sel, tree_multi_sel, tree_clipboard, tree_drag_src, prompt, prompt_text, prompt_at, palette_open, find, palette_mode, palette_query, palette_sel, picker_scroll, recent_files, theme, position, stripes, menu_open, tab_menu, close_confirm, term_paste_confirm, keymap, project_name: crate::app::ui::project::display_name(&target.project), project: target.project, folder: target.folder, vscode, server_url: target.server_url, computer: target.computer, uris, open_errors, editor_versions, last_find_cmd, pending_goto, next_goto_id, last_goto_id, problems_limit, selected_output_channel, workbench_logs, scm, notifications }));
+    // The `editor` review route (FR-L37 (b), (d)): its tabs opened as a double click opens a file,
+    // its folders expanded and its row selected as 열린 파일 찾기 does, and the caret placed as a
+    // problem row's go-to places it.
+    if cfg!(debug_assertions)
+        && let Some(p) = crate::app::ui::cr::shell::take_preview()
+        && let Some(first) = p.tabs.first()
+    {
+        let s = shared();
+        let mut tabs = s.tabs;
+        open_preview_tabs_in(&mut tabs.write(), &p.tabs);
+        for path in &p.tabs {
+            s.host.send(HostCommand::Open(path.clone()));
+        }
+        s.host.send(HostCommand::Focus(first.clone()));
+        let (mut expanded, mut tree_sel, mut tree_multi_sel) = (s.expanded, s.tree_sel, s.tree_multi_sel);
+        for dir in &p.expanded {
+            expanded.write().insert(dir.clone());
+            s.host.send(HostCommand::List(dir.clone()));
+        }
+        tree_multi_sel.set(vec![(p.selected.clone(), false)]);
+        tree_sel.set(Some((p.selected.clone(), false)));
+        let (mut pending_goto, mut next_goto_id) = (s.pending_goto, s.next_goto_id);
+        let id = *next_goto_id.read();
+        *next_goto_id.write() += 1;
+        pending_goto.set(Some(PendingGoto { id, path: first.clone(), line: p.caret.0, col: p.caret.1 }));
+    }
+}
+
+/// Opens `paths` as full tabs in order and makes the first one current: the tabs the `editor`
+/// review route asks for (FR-L37 (b)). Pure, for tests.
+pub fn open_preview_tabs_in(tabs: &mut EditorTabs, paths: &[String]) {
+    for path in paths {
+        tabs.open(path);
+    }
+    if let Some(first) = paths.first() {
+        tabs.activate(first);
+    }
 }
 
 pub(crate) fn join_path(dir: &str, name: &str) -> String {
@@ -518,6 +556,8 @@ fn editor_pane() -> Element {
         // one column, and the mockup's 8px above the first line and below the last scrolls with it.
         fixed_gutter_columns: crate::app::ui::fonts::CODE_FIXED_GUTTER_COLUMNS,
         content_padding_dp: Some(crate::app::ui::fonts::CODE_CONTENT_PADDING),
+        // FR-L31.27 (compose-rust#1078): `->` and `=>` as separate glyphs, as the mockup and Code-OSS draw them.
+        font_feature_settings: crate::app::ui::fonts::CODE_FONT_FEATURES,
         colors: crate::app::ui::fonts::CODE_EDITOR_COLORS,
         // FR-L31.13: the language chords from the focused code (compose-rust#554), Cmd/Ctrl+click to a
         // definition (compose-rust#555) and the caret a list opens under (compose-rust#553).
@@ -1635,9 +1675,9 @@ pub mod page {
         let window_safe = dioxus_compose::use_window_safe_area();
         let safe = crate::app::ui::safe_area::safe_area_from_toolkit(window_safe.top, window_safe.leading, window_safe.trailing);
         let _ = *s.revision.read();
-        let (error, fallback, updates, edit_errors, gone, renamed) = {
+        let (error, can_retry, retrying, fallback, updates, edit_errors, gone, renamed) = {
             let mut state = s.host.state.lock().unwrap();
-            (state.error.clone(), state.fallback.clone(), std::mem::take(&mut state.updates), std::mem::take(&mut state.edit_errors), std::mem::take(&mut state.gone), std::mem::take(&mut state.renamed))
+            (state.error.clone(), state.can_retry, state.reconnecting, state.fallback.clone(), std::mem::take(&mut state.updates), std::mem::take(&mut state.edit_errors), std::mem::take(&mut state.gone), std::mem::take(&mut state.renamed))
         };
         // SPEC FR-E10, Q-E2 (#32): an unsupported server shows one sentence and the VS Code button
         // instead of the editor; the user chooses, nothing switches by itself.
@@ -1645,7 +1685,6 @@ pub mod page {
         // The session whose VS Code launch the button asks for (FR-W4c (1c), INTENT D55,
         // `VsCodeFallback::for_editor`).
         let fallback_vscode = fallback.as_ref().and(s.vscode.clone());
-        let fallback_button = crate::app::ui::editor::FALLBACK_BUTTON;
         let fallback_text = fallback_text_for(fallback_vscode.is_some());
         for (old, new) in renamed {
             // The tabs below the renamed path follow it (clean ones only: a rename with unsaved
@@ -1803,6 +1842,8 @@ pub mod page {
         let has_bottom = sel.selected(Side::Bottom).is_some();
         let theme_pref = *s.theme.read();
         let dark = theme_pref.resolve(crate::app::ui::theme::system_scheme()) == crate::app::ui::theme::Scheme::Dark;
+        // The extension host follows the window's scheme, as Code-OSS's `MainThreadTheming` does (FR-L31.43).
+        s.host.set_color_theme(dark);
         if super::ICON_DARK.with(|d| d.replace(dark)) != dark {
             // The code editor is a Compose widget: it takes its colours from the toolkit's theme.
             let scheme = if dark { compose_rust::schema::ColorScheme::Dark } else { compose_rust::schema::ColorScheme::Light };
@@ -1820,13 +1861,6 @@ pub mod page {
         // The page is the viewport on every system, and the viewport follows the window's content
         // box on every dp change, so growing and shrinking both lay the page out again.
         let ed_style = format!("{} {grid}", crate::app::ui::editor::editor_page_size_style());
-        let error_style = format!(
-            "{} grid-column:1 / -1; {}",
-            crate::app::ui::editor::editor_error_padding(safe.top),
-            crate::app::ui::editor::editor_error_row_style(),
-        );
-        let error_text_style = crate::app::ui::editor::editor_error_text_style();
-        let error_button_style = crate::app::ui::editor::editor_error_button_style();
         rsx! {
             div { class: "{ed_class}", "data-theme": if dark { "dark" } else { "light" }, tabindex: "-1", style: "{ed_style}",
                 onkeydown: move |event| {
@@ -1869,31 +1903,6 @@ pub mod page {
                         }
                     }
                 },
-                if let Some(text) = fallback_text {
-                    div { style: "{error_style}",
-                        span { style: "{error_text_style}", "{text}" }
-                        if let Some(vscode) = fallback_vscode {
-                            button { style: "{error_button_style}",
-                                onclick: move |_| {
-                                    // A relay launch starts the `ember-app --vscode-window` helper with no
-                                    // credential in argv (`crate::app::ide::open_ide_relay`); a target with no launch
-                                    // asks the server for one first (`crate::app::ide::start_vscode`).
-                                    if let Err(e) = vscode.open() {
-                                        tracing::warn!("could not open the VS Code target: {e}");
-                                        notice(format!("VS Code: 열지 못했습니다: {e}"));
-                                    }
-                                },
-                                "{fallback_button}"
-                            }
-                        }
-                        button { style: "{error_button_style}", onclick: move |_| crate::app::services::services().ui.close_editor(crate::app::open_editors::current()), "닫기" }
-                    }
-                } else if let Some(error) = error {
-                    div { style: "{error_style}",
-                        span { style: "{error_text_style}", "{error}" }
-                        button { style: "{error_button_style}", onclick: move |_| crate::app::services::services().ui.close_editor(crate::app::open_editors::current()), "닫기" }
-                    }
-                } else {
                     {top_bar(&s, &branch, keymap, safe)}
                     div { class: "ed-rail",
                         {stripe_column(&s, sel, keymap, Strip::Left)}
@@ -1945,6 +1954,10 @@ pub mod page {
                             }
                             // FR-L31.27: the code editor fills the panel; the mockup's 8px padding (`editor.css:68`) is
                             // its own `content_padding_dp`, which scrolls with the text.
+                            // FR-L31.6 (7): no connection is a state of the code area, inside the chrome.
+                            // FR-E10: the unsupported-server sentence is a state of the code area too.
+                            else if let Some(text) = fallback_text.clone() { {fallback_block(text, fallback_vscode.clone())} }
+                            else if let Some(error) = error.as_deref() { {no_connection(&s, error, can_retry, retrying)} }
                             else if active.is_some() { WidgetView { app: editor_pane, style: "flex:1; min-width:0; height:100%;" } }
                             else if let Some(error) = current.as_ref().and_then(|p| open_error.clone().map(|e| (p.clone(), e))) {
                                 div { class: "ed-empty", role: "alert",
@@ -1998,6 +2011,62 @@ pub mod page {
                         {crate::app::ui::editor_debug_hover::view::card(&s)}
                     }
                     {status_bar(&s, &agent_state, &branch, current.as_deref().filter(|_| active.is_some()), line, col, active.as_ref().map_or(4, |d| d.tab_width))}
+            }
+        }
+    }
+
+    /// The code area when the window has no connection (FR-L31.6 (7)): the headline, the reason,
+    /// 다시 시도 after a failed connection and 에디터 닫기, on the mockup's `.ed-empty` state.
+    fn no_connection(s: &Shared, error: &str, can_retry: bool, retrying: bool) -> Element {
+        let (headline, reason) = crate::app::editor_host::HostState::error_lines(error);
+        let (headline, reason) = (headline.to_owned(), reason.map(str::to_owned));
+        let retry_s = s.clone();
+        let retry_label = if retrying { "연결하는 중입니다" } else { "다시 시도" };
+        rsx! {
+            div { class: "ed-empty", role: "alert", "data-ed": "no-connection",
+                div { style: "display:flex; justify-content:center;", {icon_tone("warn", 24, "muted")} }
+                b { "{headline}" }
+                if let Some(reason) = reason { p { class: "muted", "{reason}" } }
+                div { style: "display:flex; gap:var(--sp2); justify-content:center;",
+                    if can_retry {
+                        button { class: "btn sm primary", "aria-label": "{retry_label}", disabled: retrying,
+                            onclick: move |_| { retry_s.host.send(HostCommand::Reconnect); },
+                            "{retry_label}" }
+                    }
+                    button { class: "btn sm", "aria-label": "에디터 닫기",
+                        onclick: move |_| crate::app::services::services().ui.close_editor(crate::app::open_editors::current()),
+                        "에디터 닫기" }
+                }
+            }
+        }
+    }
+
+    /// The code area when the server is not a supported Code-OSS commit (SPEC FR-E10): the
+    /// sentence, `VS Code에서 열기` when a VS Code target exists, and 에디터 닫기, as the
+    /// no-connection block draws them.
+    fn fallback_block(text: String, vscode: Option<crate::app::ide::VsCodeFallback>) -> Element {
+        let button = crate::app::ui::editor::FALLBACK_BUTTON;
+        rsx! {
+            div { class: "ed-empty", role: "alert", "data-ed": "fallback",
+                div { style: "display:flex; justify-content:center;", {icon_tone("warn", 24, "muted")} }
+                p { "{text}" }
+                div { style: "display:flex; gap:var(--sp2); justify-content:center;",
+                    if let Some(vscode) = vscode {
+                        button { class: "btn sm primary", "aria-label": "{button}",
+                            onclick: move |_| {
+                                // A relay launch starts the `ember-app --vscode-window` helper with no
+                                // credential in argv (`crate::app::ide::open_ide_relay`); a target with no launch
+                                // asks the server for one first (`crate::app::ide::start_vscode`).
+                                if let Err(e) = vscode.open() {
+                                    tracing::warn!("could not open the VS Code target: {e}");
+                                    notice(format!("VS Code: 열지 못했습니다: {e}"));
+                                }
+                            },
+                            "{button}" }
+                    }
+                    button { class: "btn sm", "aria-label": "에디터 닫기",
+                        onclick: move |_| crate::app::services::services().ui.close_editor(crate::app::open_editors::current()),
+                        "에디터 닫기" }
                 }
             }
         }
@@ -2064,7 +2133,8 @@ pub mod page {
                 button { class: "ed-ib", title: "{theme_title}", "aria-label": "{theme_title}", onclick: move |_| {
                     let next = theme_pref.next();
                     theme.set(next);
-                    crate::app::services::services().ui.update_prefs(|p| p.theme = next);
+                    // The app's theme and the saved one, so the next editor window opens in it.
+                    crate::app::ui::coexist::shared_ui().set_theme_pref(next);
                 }, {icon(if super::ICON_DARK.with(|d| d.get()) { "moon" } else { "sun" })} }
             }
         }
@@ -2588,7 +2658,7 @@ pub mod page {
                         crate::app::ui::editor_tree_menu::toggle_plus();
                         *tree_revision.write() += 1;
                     }, {icon("plus")} }
-                    button { class: "ed-ib", title: "모두 접기", "aria-label": "모두 접기", onclick: move |_| expanded.write().clear(), {icon_px("chev", 16)} }
+                    button { class: "ed-ib", title: "모두 접기", "aria-label": "모두 접기", onclick: move |_| expanded.write().clear(), {icon_px("chev-dn", 16)} }
                     button { class: "ed-ib", title: "열린 파일 찾기", "aria-label": "열린 파일 찾기", disabled: reveal_disabled, onclick: move |_| {
                         if let Some(cur_path) = reveal_current.clone() {
                             for dir in crate::app::ui::editor::ancestor_dirs_to_expand(&reveal_root, &cur_path) {

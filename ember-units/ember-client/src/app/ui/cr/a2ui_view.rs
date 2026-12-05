@@ -1429,19 +1429,21 @@ mod tests {
     #[test]
     fn fr_l10_1_a2ui_buttons_are_named_through_the_shared_builders() {
         let _guard = crate::app::services::test_guard();
+        // Every surface draws its own 편집 button, so one Button is always there.
+        let buttons = |tree: &Tree| tree.widgets.iter().filter(|w| *w == "Button").count();
         // A text child: an AppButton, named by its text.
         let (_host, tree) = host_for(&create(
             r#"[{"id":"root","component":"Button","child":"t","action":{"event":{"name":"go"}}},{"id":"t","component":"Text","text":"보내기"}]"#,
             "{}",
         ));
-        assert!(tree.widgets.iter().any(|w| w == "Button"), "{:?}", tree.widgets);
+        assert_eq!(buttons(&tree), 2, "{:?}", tree.widgets);
         assert!(tree.has_text("보내기"), "{}", tree.dump);
         // An icon alone: the icon in a named circle, with no visible text.
         let (_host, tree) = host_for(&create(
             r#"[{"id":"root","component":"Button","child":"i","action":{"event":{"name":"go"}}},{"id":"i","component":"Icon","name":"add"}]"#,
             "{}",
         ));
-        assert!(!tree.widgets.iter().any(|w| w == "Button"), "{:?}", tree.widgets);
+        assert_eq!(buttons(&tree), 1, "{:?}", tree.widgets);
         assert!(tree.widgets.iter().any(|w| w == "Icon"), "{:?}", tree.widgets);
         assert!(!tree.text.values().any(|t| t.contains("add")), "no visible text: {:?}", tree.text);
         assert!(tree.dump.contains("\"add\""), "named by the icon name: {}", tree.dump);
@@ -1453,7 +1455,7 @@ mod tests {
                 {"id":"t","component":"Text","text":"예약"}]"#,
             "{}",
         ));
-        assert!(!tree.widgets.iter().any(|w| w == "Button"), "{:?}", tree.widgets);
+        assert_eq!(buttons(&tree), 1, "{:?}", tree.widgets);
         assert!(tree.dump.matches("\"예약\"").count() >= 2, "the pill carries the name beside the drawn text: {}", tree.dump);
         let (node, handler) = tree.handler(PropertyKind::OnClick, None);
         host.dispatch(HostEvent::new(node, handler, EventPayload::Clicked)).expect("click");

@@ -74,7 +74,15 @@ Known limits:
   and tokens, not content.
 - `monitor`: the mockup's values move every second, so its render is not the same between runs.
 - `search` and `new-session` have no mockup state with a deterministic entry: app only.
-- The Ember editor window has no `EMBER_CR_ROUTE` value and is not in the table.
+- `editor`: `EMBER_CR_ROUTE=editor` (debug builds, demo data) opens the Ember editor window alone
+  on the demo project's sample folder, so the window found by the pid is the editor's. Without
+  `EMBER_DEMO_OSE` (a running OSE's `host:port`, passed through from the caller) the editor shows
+  its no-connection state, and the pair compares the chrome only (#477). The route stores trust for
+  the demo folder as the prompt's 신뢰 does, the folder holds the mockup's tree, and the window opens
+  the mockup's three tabs (FR-L37 (a), (b)). It opens the project `darkpyonix-ember` on
+  `feat/session-shim` with the mockup's changed files, a dirty current tab (a hot exit backup), the
+  mockup's expanded folders and caret, and `git.openRepositoryInParentFolders: never` in the demo
+  profile (FR-L37 (d)).
 - A sheet that is opened by a click in the mockup (`project-sheet-*`, `files-share`,
   `vcs-pr-detail`) depends on that control being present at every width.
 
@@ -153,7 +161,14 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
   것이고 내용을 비교하는 것이 아니다.
 - `monitor`: 목업의 값이 1초마다 움직이므로 렌더가 실행마다 같지 않다.
 - `search`와 `new-session`은 목업에 결정적으로 들어갈 수 있는 상태가 없다. 앱만 캡처한다.
-- Ember 에디터 창은 `EMBER_CR_ROUTE` 값이 없어서 표에 없다.
+- `editor`: `EMBER_CR_ROUTE=editor`(디버그 빌드, 데모 데이터)는 셸 창 없이 데모 프로젝트의 예제 폴더로
+  Ember 에디터 창 하나만 연다. 그래서 pid로 찾은 창이 에디터 창이다. `EMBER_DEMO_OSE`(실행 중인 OSE의
+  `host:port`, 호출한 쪽 환경에서 그대로 전달)가 없으면 에디터는 연결 없음 상태를 보여 주고, 쌍은 크롬만
+  비교한다 (#477). 이 경로는 신뢰 프롬프트의 신뢰 응답과 같은 방식으로 데모 폴더의 신뢰를 저장하고, 폴더에는
+  목업의 트리가 있으며, 창은 목업의 탭 세 개를 연다 (FR-L37 (a), (b)).
+  프로젝트는 `darkpyonix-ember`, 브랜치는 `feat/session-shim`이고, 목업의 변경 파일, 저장하지 않은 현재 탭(핫
+  종료 백업), 목업의 펼친 폴더와 커서, 데모 프로필의 `git.openRepositoryInParentFolders: never`를 쓴다
+  (FR-L37 (d)).
 - 목업에서 클릭으로 여는 시트(`project-sheet-*`, `files-share`, `vcs-pr-detail`)는 그 컨트롤이
   모든 폭에 있어야 열린다.
 

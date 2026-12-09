@@ -2,17 +2,77 @@
 //! kind, and a live handle for an attach.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::{done, unexpected, Receiving, Result, Sending, WorkClient, WorkError};
 use crate::transport::Connection;
-use crate::work::{self as wire, input, output, term_event, term_input, work};
+use crate::work::{self as wire, input, node_event, output, term_event, term_input, work, RefusalCode};
+
+/// How long a client waits before it follows a terminal again after its node could not be
+/// reached.
+const FOLLOW_RETRY: Duration = Duration::from_secs(10);
 
 impl WorkClient {
     /// Starts a session, or returns the running one whose key `create.key` names.
-    pub async fn term_create(&self, create: wire::TermCreate) -> Result<wire::TermCreated> {
-        match self.unary(work::Kind::TermCreate(create)).await? {
-            output::Kind::TermCreated(created) => Ok(created),
-            other => Err(unexpected("a created terminal", other)),
+    ///
+    /// With a process hook (`FR-X8`), the terminal goes out with the `server_clis` the hook offers
+    /// for its session (`create.session`, else the session this client serves) or, with none, its
+    /// project; the hook hears that it ended when the node reports the terminal's exit. A running
+    /// session returned for its key started no process, so the hook hears that at once.
+    pub async fn term_create(&self, mut create: wire::TermCreate) -> Result<wire::TermCreated> {
+        let context = self.context();
+        let session = create.session.clone().filter(|session| !session.is_empty()).unwrap_or_else(|| self.session.clone());
+        let project = create.project.clone();
+        let ending = self.offer_process(&context, &session, project.as_deref(), &mut create.server_clis);
+        let created = match self.start_in(context, work::Kind::TermCreate(create)).await?.read().await? {
+            output::Kind::TermCreated(created) => created,
+            other => return Err(unexpected("a created terminal", other)),
+        };
+        if let (true, true, Some(term)) = (ending.is_armed(), created.created, created.term.as_ref()) {
+            let (client, id) = (self.clone(), term.id.clone());
+            tokio::spawn(async move {
+                client.term_ended(&id).await;
+                drop(ending);
+            });
+        }
+        Ok(created)
+    }
+
+    /// Returns once the node's terminal `id` is no longer running: its exit is in the node's
+    /// event log (`FR-X9m`), or the node lists it as finished or no longer knows it. A node that
+    /// cannot be reached is followed again after [`FOLLOW_RETRY`]; one that refuses this server
+    /// ends the wait, as nothing more can be learnt from it.
+    async fn term_ended(&self, id: &str) {
+        loop {
+            if let Ok(mut events) = self.node_events(None, 0).await {
+                // Asked after subscribing, so an exit before the subscription is not missed.
+                if self.term_finished(id).await {
+                    return;
+                }
+                loop {
+                    match events.next().await {
+                        Ok(Some(wire::NodeEvent { kind: Some(node_event::Kind::TermFinished(info)), .. })) if info.id == id => {
+                            return
+                        }
+                        Ok(Some(_)) => continue,
+                        Ok(None) | Err(_) => break,
+                    }
+                }
+            }
+            if self.term_finished(id).await {
+                return;
+            }
+            tokio::time::sleep(FOLLOW_RETRY).await;
+        }
+    }
+
+    /// Whether the node says terminal `id` is not running (or that it does not know it), or
+    /// refuses this server.
+    async fn term_finished(&self, id: &str) -> bool {
+        match self.term_get(id).await {
+            Ok(info) => info.state != wire::TermState::Running as i32,
+            Err(WorkError::Unauthorized) => true,
+            Err(error) => error.code() == Some(RefusalCode::NotFound),
         }
     }
 

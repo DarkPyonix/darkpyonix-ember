@@ -38,6 +38,10 @@
 //! connection, because dropping a connection closes its streams. Only [`ExecSender::cancel`]
 //! cancels: a handle dropped without it leaves the command detached on the node, which kills it
 //! after its grace period (`FR-X9c`).
+//!
+//! A client may carry the server's [`ProcessHook`] ([`WorkClient::with_process_hook`], SPEC
+//! `FR-X8`): each `ExecStart` and `TermCreate` goes out with the `server_clis` the hook offers,
+//! and the hook hears when that exec's events end or that terminal exits.
 
 use std::sync::{Arc, Mutex};
 
@@ -65,8 +69,8 @@ use super::{
     Compression, Describe, DirListing, Empty, Encoding, ExecInput, ExecStart, FileChunk, FileReadHead, FileStat,
     FileWritten, FrameError, FrameReader, FrameWriter, FsGlob, FsGrep, FsList, FsLstat, FsMkdir, FsPwrite, FsRead,
     FsReadlink, FsRemove, FsRename, FsSetattr, FsStat, FsSymlink, FsWatch, FsWrite, GlobMatches, GrepMatches, Input,
-    LinkTarget, NodeDescription, Output, PtySize, RefusalCode, Sandbox, Work, WorkContext, ENCODINGS, MAX_WRITE,
-    SERVICE,
+    LinkTarget, NodeDescription, Output, ProcessEnd, ProcessHook, ProcessWork, PtySize, RefusalCode, Sandbox,
+    ServerClis, Work, WorkContext, ENCODINGS, MAX_WRITE, SERVICE,
 };
 
 /// Why a unit of work did not go as asked.
@@ -189,6 +193,8 @@ pub struct WorkClient {
     session: String,
     /// The sandbox every unit of work this client sends stays in (`FR-X9l`).
     scope: Option<Sandbox>,
+    /// Offered every exec and terminal this client starts (`FR-X8`).
+    hook: Option<Arc<dyn ProcessHook>>,
     description: Arc<Mutex<Option<NodeDescription>>>,
 }
 
@@ -220,7 +226,35 @@ impl WorkClient {
     }
 
     fn with_reach(reach: Reach) -> Self {
-        Self { reach, agent: String::new(), session: String::new(), scope: None, description: Arc::default() }
+        Self { reach, agent: String::new(), session: String::new(), scope: None, hook: None, description: Arc::default() }
+    }
+
+    /// A client whose every `ExecStart` and `TermCreate` is offered to `hook` first and goes out
+    /// with the `server_clis` it answers; the hook hears when each of those processes ends
+    /// (`FR-X8`).
+    pub fn with_process_hook(mut self, hook: Arc<dyn ProcessHook>) -> Self {
+        self.hook = Some(hook);
+        self
+    }
+
+    /// The session this client serves; empty when it serves none.
+    pub fn session(&self) -> &str {
+        &self.session
+    }
+
+    /// Offers the process work of `context` to the hook: sets `server_clis` to its answer and
+    /// returns what tells it the process ended. Without a hook, `server_clis` is left as it is.
+    fn offer_process(
+        &self,
+        context: &WorkContext,
+        session: &str,
+        project: Option<&str>,
+        server_clis: &mut Option<ServerClis>,
+    ) -> ProcessEnd {
+        let Some(hook) = &self.hook else { return ProcessEnd::none() };
+        let work = ProcessWork { work_id: &context.work_id, session, project };
+        *server_clis = hook.offer(&work);
+        ProcessEnd::new(hook.clone(), context.work_id.clone())
     }
 
     /// The agent and the session the work serves, sent in each work's context for the node's log.
@@ -405,8 +439,13 @@ impl WorkClient {
 
     /// Opens a stream for `kind` with a fresh context and the negotiated encoding.
     async fn start(&self, kind: work::Kind) -> Result<WorkStream> {
+        self.start_in(self.context(), kind).await
+    }
+
+    /// Opens a stream for `kind` with `context` and the negotiated encoding.
+    async fn start_in(&self, context: WorkContext, kind: work::Kind) -> Result<WorkStream> {
         let encoding = self.encoding().await?;
-        let work = Work { kind: Some(kind.clone()), context: Some(self.context()), encoding: encoding as i32 };
+        let work = Work { kind: Some(kind.clone()), context: Some(context), encoding: encoding as i32 };
         let compression = compression(&work, &kind).map_err(refusal_error)?;
         self.open(work, compression).await
     }
@@ -553,12 +592,16 @@ impl WorkClient {
     }
 
     /// Starts a command on the node and returns its live handle once the node reports it started.
-    pub async fn exec(&self, start: ExecStart) -> Result<Exec> {
+    /// With a process hook, the command goes out with the `server_clis` the hook offers for the
+    /// session this client serves, and the hook hears when the exec's events end.
+    pub async fn exec(&self, mut start: ExecStart) -> Result<Exec> {
         let encoding = self.encoding().await?;
+        let context = self.context();
+        let ending = self.offer_process(&context, &self.session, None, &mut start.server_clis);
+        let work_id = context.work_id.clone();
         let kind = work::Kind::Exec(start);
-        let work = Work { kind: Some(kind.clone()), context: Some(self.context()), encoding: encoding as i32 };
+        let work = Work { kind: Some(kind.clone()), context: Some(context), encoding: encoding as i32 };
         let compression = compression(&work, &kind).map_err(refusal_error)?;
-        let work_id = work.context.as_ref().map(|context| context.work_id.clone()).unwrap_or_default();
         let mut stream = self.open(work, compression).await?;
         let pid = match stream.read().await? {
             output::Kind::Exec(super::ExecEvent { kind: Some(exec_event::Kind::Started(pid)) }) => pid,
@@ -569,7 +612,7 @@ impl WorkClient {
         };
         let WorkStream { conn, sending, receiving } = stream;
         let sender = ExecSender { inner: Arc::new(tokio::sync::Mutex::new(sending)), _conn: conn.clone() };
-        let events = ExecEvents { receiving, done: false, _conn: conn };
+        let events = ExecEvents { receiving, done: false, ending: Some(ending), _conn: conn };
         Ok(Exec { pid, work_id, sender, events })
     }
 }
@@ -941,10 +984,12 @@ impl ExecSender {
     }
 }
 
-/// The event half of an exec.
+/// The event half of an exec. When its events end, or it is dropped, the client's process hook
+/// hears that the exec ended.
 pub struct ExecEvents {
     receiving: Receiving,
     done: bool,
+    ending: Option<ProcessEnd>,
     _conn: Option<Connection>,
 }
 
@@ -960,17 +1005,23 @@ impl ExecEvents {
             Ok(Some(output::Kind::Exec(super::ExecEvent { kind: Some(kind) }))) => kind,
             Ok(Some(other)) => return Err(WorkError::Protocol(format!("expected an exec event, got {other:?}"))),
             Ok(None) => {
-                self.done = true;
+                self.finish();
                 return Ok(None);
             }
             Err(error) => {
-                self.done = true;
+                self.finish();
                 return Err(error);
             }
         };
         if matches!(kind, exec_event::Kind::Exit(_) | exec_event::Kind::Error(_)) {
-            self.done = true;
+            self.finish();
         }
         Ok(Some(kind))
+    }
+
+    /// No event follows: the process hook hears the exec ended.
+    fn finish(&mut self) {
+        self.done = true;
+        self.ending = None;
     }
 }

@@ -46,7 +46,7 @@ pub use config::{
     BackendKind, HubDirectory, LetifyConfig, ObserverAddr, PkarrWatch, RelayConfig, TransportConfig,
     RELAY_URL_ENV,
 };
-pub use dialer::Dialer;
+pub use dialer::{Dialer, IncomingStreams};
 pub use gate::PeerGate;
 pub use key::{fingerprint_hex, PeerId, SecretKey};
 pub use signal::{

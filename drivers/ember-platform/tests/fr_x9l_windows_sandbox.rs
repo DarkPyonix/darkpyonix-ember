@@ -161,6 +161,15 @@ mod windows {
         assert!(run(&s, &sb, &format!("echo x> {}", proj.join("free.txt").display())));
     }
 
+    pub fn fr_x9l_windows_a_command_that_uses_bcrypt_starts() {
+        let s = scratch();
+        let proj = s.root.join("proj");
+        let sb = sandbox(vec![entry(&proj, Access::Write)]);
+        // `bcrypt.dll` opens \Device\CNG for writing when it loads; a token that may not exits
+        // with STATUS_DLL_INIT_FAILED before main.
+        assert_eq!(run_argv(&s, &sb, probe(&["__probe-random"]), &proj), Some(0), "a command that uses bcrypt starts and gets random bytes");
+    }
+
     pub fn fr_x9l_windows_network_off_or_deny_read_before_setup_is_refused_with_the_reason() {
         let s = scratch();
         let run = RunContext { terminal: false, state_dir: Some(&s.state) };
@@ -373,6 +382,7 @@ const ERROR_ACCESS_DENIED: i32 = 5;
 /// [`PROBE_STDERR`] to its standard error and exits with [`PROBE_ECHOED`].
 /// `__probe-temp`: writes a file in `%TEMP%`, prints `%TEMP%` and exits with 0, else the OS
 /// error code.
+/// `__probe-random`: fills a buffer with `BCryptGenRandom` and exits with 0, else its status.
 fn probe_main(args: &[String]) -> Option<i32> {
     use std::io::{Read as _, Write as _};
     match args.get(1).map(String::as_str) {
@@ -397,6 +407,14 @@ fn probe_main(args: &[String]) -> Option<i32> {
                     e.raw_os_error().unwrap_or(1)
                 }
             })
+        }
+        #[cfg(windows)]
+        Some("__probe-random") => {
+            use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
+            let mut bytes = [0u8; 16];
+            // SAFETY: the system RNG needs no algorithm handle; the buffer and its length match.
+            let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), bytes.as_mut_ptr(), bytes.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+            Some(status)
         }
         Some("__probe-connect") => {
             let port: u16 = args.get(2)?.parse().ok()?;
@@ -434,10 +452,11 @@ fn main() {
     }
     #[cfg(windows)]
     {
-        let tests: [(&str, fn()); 9] = [
+        let tests: [(&str, fn()); 10] = [
             ("fr_x9l_windows_denied_write_fails_and_allowed_write_succeeds", windows::fr_x9l_windows_denied_write_fails_and_allowed_write_succeeds),
             ("fr_x9l_windows_everyone_writable_folders_stay_read_only", windows::fr_x9l_windows_everyone_writable_folders_stay_read_only),
             ("fr_x9l_windows_read_only_entries_inside_a_writable_root", windows::fr_x9l_windows_read_only_entries_inside_a_writable_root),
+            ("fr_x9l_windows_a_command_that_uses_bcrypt_starts", windows::fr_x9l_windows_a_command_that_uses_bcrypt_starts),
             (
                 "fr_x9l_windows_network_off_or_deny_read_before_setup_is_refused_with_the_reason",
                 windows::fr_x9l_windows_network_off_or_deny_read_before_setup_is_refused_with_the_reason,

@@ -3,11 +3,13 @@
 //! <https://github.com/openai/codex>): `get_current_token_for_restriction`,
 //! `create_token_with_caps_from`, `set_default_dacl` and `enable_single_privilege`.
 //!
-//! One difference, on purpose (SPEC `FR-X9l`): codex-rs adds the logon SID and Everyone to the
-//! restricting SIDs, so its command may write wherever Everyone or the logon session may. Here
-//! the restricting SIDs are only the run's capability SIDs, its session SID and `RESTRICTED`
-//! (`S-1-5-12`), so a `WRITE_RESTRICTED` write needs a grant to one of those; the null device
-//! gets one for each capability SID ([`super::acl::allow_null_device`]).
+//! One difference, on purpose (SPEC `FR-X9l`, D67): codex-rs adds the logon SID and Everyone to
+//! the restricting SIDs, so its command may write wherever Everyone or the logon session may.
+//! Here the restricting SIDs are the run's capability SIDs, its session SID, `RESTRICTED`
+//! (`S-1-5-12`) and Everyone (`S-1-1-0`, which `bcrypt.dll`'s devices need), without the logon
+//! SID, so a folder only the logon session, Users or Authenticated Users may write stays
+//! read-only; the null device gets a grant for each capability SID
+//! ([`super::acl::allow_null_device`]).
 
 use std::ffi::c_void;
 use std::io;

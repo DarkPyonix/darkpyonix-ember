@@ -1580,6 +1580,8 @@ dependencies = [
  "http-body-util",
  "hyper",
  "onig",
+ "regex",
+ "regex-syntax",
  "reqwest",
  "rustls",
  "serde",

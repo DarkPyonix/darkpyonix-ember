@@ -4,6 +4,7 @@
 //! the only "browser" this app ever involves is the user's own, which it asks the OS to open
 //! for VS Code Web. `tests/no_webview.rs` and `.github/scripts/checks/check-no-webview.sh` enforce it.
 //!
+//! - [`a2ui`]: A2UI surfaces sent in a conversation, parsed and kept without UI code (FR-L43).
 //! - [`config`]: server URL and data paths.
 //! - [`device_link`]: the app as a device of a server over the transport (FR-N9, #856).
 //! - [`demo`]: the data served inside the app when no server is given (demo only, #199).
@@ -19,6 +20,8 @@
 //! - [`self_update`]: the Velopack startup hook and the update check (NFR-R2, #880).
 //! - [`ui`]: the screens.
 
+pub mod a2ui;
+pub mod a2ui_assets;
 pub mod android;
 pub mod atomic_file;
 pub mod bridge;

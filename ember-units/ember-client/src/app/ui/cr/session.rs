@@ -1300,6 +1300,7 @@ pub fn PaneTranscript(session: &str, agent: &str) {
                     }) };
             } else {
                 let items_c = crate::app::ui::conversation::group_shell_calls(&items);
+                let a2ui_c = super::a2ui_view::A2uiTurns::for_view(&sid, &items);
                 let sid_c = sid.clone();
                 let agent_c = agent_name.clone();
                 let exp_c = expanded;
@@ -1308,7 +1309,7 @@ pub fn PaneTranscript(session: &str, agent: &str) {
                 { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
                         { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(SP[1]), content = move || {
                                 for item in items_c.iter() {
-                                    TranscriptDisplayRow(&sid_c, &agent_c, item, &exp_c, &ans_c, computer_c.as_deref(), true);
+                                    TranscriptDisplayRow(&sid_c, &agent_c, item, &exp_c, &ans_c, computer_c.as_deref(), true, &a2ui_c);
                                 }
                                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(12.0)) };
                             }) };

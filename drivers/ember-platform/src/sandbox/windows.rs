@@ -18,7 +18,7 @@
 //! ([`elevated`]); that second supervisor starts the command with the restricted token as above,
 //! the account's SID among the restricting SIDs.
 
-pub mod acl;
+pub(crate) mod acl;
 pub mod elevated;
 pub mod plan;
 pub mod setup;

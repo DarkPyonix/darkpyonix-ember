@@ -48,6 +48,7 @@ pub mod proxy {
     pub const EXT_HOST_SEARCH: &str = "ExtHostSearch";
     pub const EXT_HOST_STORAGE: &str = "ExtHostStorage";
     pub const EXT_HOST_SECRET_STATE: &str = "ExtHostSecretState";
+    pub const EXT_HOST_THEMING: &str = "ExtHostTheming";
 
     pub const MAIN_THREAD_COMMANDS: &str = "MainThreadCommands";
     pub const MAIN_THREAD_DIAGNOSTICS: &str = "MainThreadDiagnostics";
@@ -369,9 +370,10 @@ pub(crate) fn j<T: Serialize>(v: &T) -> Arg {
 }
 
 /// Calls that must precede extension activation (see module docs):
-/// `ExtHostConfigurationShape.$initializeConfiguration(data)` (extHost.protocol.ts L2378) and
-/// `ExtHostWorkspaceShape.$initializeWorkspace(workspace | null, trusted)` (L2510).
-pub fn bootstrap_calls(workspace: Option<&WorkspaceData>, trusted: bool, configuration: &Value) -> Vec<Call> {
+/// `ExtHostConfigurationShape.$initializeConfiguration(data)` (extHost.protocol.ts L2378),
+/// `ExtHostWorkspaceShape.$initializeWorkspace(workspace | null, trusted)` (L2510) and the colour
+/// theme kind `MainThreadTheming`'s constructor sends (FR-L31.43).
+pub fn bootstrap_calls(workspace: Option<&WorkspaceData>, trusted: bool, configuration: &Value, color_theme_dark: bool) -> Vec<Call> {
     vec![
         Call::new(proxy::EXT_HOST_CONFIGURATION, "$initializeConfiguration", vec![Arg::Json(configuration.clone())]),
         Call::new(
@@ -379,7 +381,20 @@ pub fn bootstrap_calls(workspace: Option<&WorkspaceData>, trusted: bool, configu
             "$initializeWorkspace",
             vec![workspace.map(j).unwrap_or(Arg::Json(Value::Null)), Arg::Json(Value::Bool(trusted))],
         ),
+        color_theme_call(color_theme_dark),
     ]
+}
+
+/// The theme type selector Code-OSS's `getThemeTypeSelector` gives a dark or a light colour
+/// theme (FR-L31.43).
+pub fn theme_kind(dark: bool) -> &'static str {
+    if dark { "vs-dark" } else { "vs" }
+}
+
+/// `ExtHostThemingShape.$onColorThemeChange(kind)`: what `MainThreadTheming` sends when it is made
+/// and at each theme change (FR-L31.43).
+pub fn color_theme_call(dark: bool) -> Call {
+    Call::new(proxy::EXT_HOST_THEMING, "$onColorThemeChange", vec![Arg::Json(Value::String(theme_kind(dark).into()))])
 }
 
 /// One language override block of a settings file: `"[rust]": { "editor.tabSize": 2 }`, or
@@ -835,6 +850,25 @@ pub fn default_reply(proxy: Option<&str>, method: &str) -> ReplyResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr_l31_43_theme_kind_is_vs_dark_or_vs() {
+        assert_eq!(theme_kind(true), "vs-dark");
+        assert_eq!(theme_kind(false), "vs");
+        let call = color_theme_call(true);
+        assert_eq!((call.proxy, call.method), ("ExtHostTheming", "$onColorThemeChange"));
+        assert_eq!(call.args, vec![Arg::Json(Value::String("vs-dark".into()))]);
+    }
+
+    #[test]
+    fn fr_l31_43_bootstrap_tells_the_host_the_colour_theme() {
+        for dark in [true, false] {
+            let calls = bootstrap_calls(None, true, &Value::Null, dark);
+            let names: Vec<_> = calls.iter().map(|c| c.method).collect();
+            assert_eq!(names, vec!["$initializeConfiguration", "$initializeWorkspace", "$onColorThemeChange"]);
+            assert_eq!(calls[2], color_theme_call(dark));
+        }
+    }
     use crate::editor_conn::rpc::IncomingRequest;
 
     fn req(proxy: &'static str, method: &str, args: Value) -> IncomingRequest {

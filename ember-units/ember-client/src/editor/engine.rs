@@ -145,6 +145,8 @@ pub enum Input {
     SetLanguage { uri: UriComponents, language_id: Option<String> },
     /// The user's answer to the workspace trust prompt (FR-L31.18): `true` grants trust.
     DecideWorkspaceTrust { trusted: bool },
+    /// The window's colour scheme changed: `true` is dark (FR-L31.43).
+    SetColorTheme { dark: bool },
     /// The user closed extension message `id`: with the chosen button's handle, or `None` for
     /// `undefined` (FR-L31.16).
     AnswerMessage { id: u64, handle: Option<i64> },
@@ -591,6 +593,9 @@ impl SessionCore {
             Input::SetIndentation { uri, action } => self.on_set_indentation(&uri, action),
             Input::SetLanguage { uri, language_id } => self.on_set_language(&uri, language_id),
             Input::DecideWorkspaceTrust { trusted } => self.on_decide_trust(trusted),
+            Input::SetColorTheme { dark } => {
+                self.out.push(Effect::Rpc { token: None, call: crate::editor_conn::exthost::color_theme_call(dark) });
+            }
             Input::ActiveOutputChannel { id } => self.active_output = id,
             Input::AnswerMessage { id, handle } => {
                 if let Some(req) = self.pending_messages.remove(&id) {
@@ -2670,6 +2675,28 @@ impl SessionCore {
             decorations.sort_by(|a, b| a.range.cmp(&b.range).then(a.kind.cmp(&b.kind)).then(a.id.cmp(&b.id)));
             let (uri, generation) = (doc.uri.clone(), doc.generation());
             self.out.push(Effect::Ui(SessionUpdate::Decorations { uri, generation, decorations }));
+        }
+    }
+}
+
+#[cfg(test)]
+mod fr_l31_43_tests {
+    use super::*;
+
+    #[test]
+    fn fr_l31_43_a_theme_change_reaches_the_host() {
+        let now = Instant::now();
+        let mut core = SessionCore::new(LanguageRegistry::from_extensions(&[]), CoreOptions::default(), now);
+        for dark in [false, true] {
+            let fx = core.handle(now, Input::SetColorTheme { dark });
+            let calls: Vec<_> = fx
+                .iter()
+                .filter_map(|e| match e {
+                    Effect::Rpc { call, .. } => Some(call.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(calls, vec![crate::editor_conn::exthost::color_theme_call(dark)]);
         }
     }
 }

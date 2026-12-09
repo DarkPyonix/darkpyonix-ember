@@ -40,8 +40,8 @@ pub fn composed_with(
 ) -> Arc<Computers> {
     let k = key(&c);
     starts().lock().unwrap().remove(&k);
-    c.set_local_start(Arc::new(move || {
-        let node = local_node::LocalNode::start_node(&opts, &make)?;
+    c.set_local_start(Arc::new(move |calls| {
+        let node = local_node::LocalNode::start_node(&opts, calls, &make)?;
         *starts().lock().unwrap().entry(k).or_default() += 1;
         let node: Arc<dyn LocalComputer> = Arc::new(node);
         Ok(node)

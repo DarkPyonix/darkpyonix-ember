@@ -89,8 +89,20 @@ mount-projfs = ["ember-platform/projfs"]
 # The letify transport backend (SPEC FR-N5; the only backend since #1163). Already on through ember-network's default features (INTENT D36).
 letify = ["ember-network/letify"]
 
+# The shim of the CLIs registered on this server, installed beside the server binary so the node
+# composed into it makes their shims; built only with the feature `local-node`.
+[[bin]]
+name = "ember-server-cli"
+path = "src/bin/ember-server-cli.rs"
+required-features = ["local-node"]
+
 # The server binary's composition (SPEC FR-D1, the one exception): tests/composed/, one process
 # per file as before, each built only with the feature `local-node`.
+[[test]]
+name = "fr_x8_server_cli_wired"
+path = "tests/composed/fr_x8_server_cli_wired.rs"
+required-features = ["local-node"]
+
 [[test]]
 name = "browser_egress"
 path = "tests/composed/browser_egress.rs"

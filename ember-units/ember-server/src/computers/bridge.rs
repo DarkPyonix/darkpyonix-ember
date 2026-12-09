@@ -16,13 +16,17 @@
 //! ([`ExecBridge::revoke_peer`]). The server does not see each shim call end (the shim is a child
 //! of the agent), so a launch, not a call, is the unit; the number of live secrets is bounded by
 //! the number of sessions. A matching connection becomes one stream to the granted node's `ember-work`
-//! service over the server's transport, and the bridge relays the frames both ways unchanged.
+//! service over the server's transport, and the bridge relays the frames both ways.
 //!
 //! ```text
 //! ember-exec ──socket: secret, then work frames──▶ bridge ──transport stream (ember-work)──▶ node
 //! ```
 //!
 //! No node URL and no node token reach the shim.
+//!
+//! The bridge reads the first frame, the `Work`, itself: an exec is offered to the CLIs
+//! registered on the server for the session the secret was granted to, and goes on with the `server_clis`
+//! they answer; its origin is forgotten when the relay ends. Every other frame passes unchanged.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -31,7 +35,13 @@ use std::time::Duration;
 
 use anyhow::Context;
 use ember_network::transport::{Dialer, PeerAddr, PeerId};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use ember_network::work::{self as wire, ProcessEnd, ProcessWork};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+use crate::api::tools::server_cli::ServerClis;
+
+/// The server CLIs the execs the bridge relays are offered, when this server serves them.
+type Offers = Option<Arc<ServerClis>>;
 
 /// The length of a secret: 32 random bytes as lowercase hex.
 pub const SECRET_LEN: usize = 64;
@@ -39,9 +49,11 @@ pub const SECRET_LEN: usize = 64;
 /// How long a connection has to send its secret.
 pub const SECRET_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A secret handed out: the node its connections reach, and the session whose launch holds it.
+/// A secret handed out: the node its connections reach (its computer id and peer), and the
+/// session whose launch holds it.
 #[derive(Clone, Debug)]
 struct Grant {
+    computer: String,
     peer: PeerAddr,
     session: String,
 }
@@ -49,11 +61,12 @@ struct Grant {
 /// Secrets handed out, by secret.
 type Grants = Arc<Mutex<HashMap<String, Grant>>>;
 
-/// Records `secret` for `session`'s launch on `peer`, voiding any earlier secret of that session.
-fn put_grant(grants: &Grants, session: &str, peer: PeerAddr, secret: String) {
+/// Records `secret` for `session`'s launch on computer `computer` at `peer`, voiding any earlier
+/// secret of that session.
+fn put_grant(grants: &Grants, session: &str, computer: &str, peer: PeerAddr, secret: String) {
     let mut g = grants.lock().unwrap();
     g.retain(|_, grant| grant.session != session);
-    g.insert(secret, Grant { peer, session: session.to_string() });
+    g.insert(secret, Grant { computer: computer.to_string(), peer, session: session.to_string() });
 }
 
 /// Voids `session`'s secret.
@@ -95,16 +108,22 @@ fn same_secret(a: &[u8], b: &[u8]) -> bool {
 
 impl ExecBridge {
     /// Binds the bridge's socket under `runtime_dir` and starts accepting shim connections, which
-    /// it forwards through `dialer`. Callable from synchronous code inside a Tokio runtime (the
-    /// session start hook).
-    pub fn start(dialer: Dialer, runtime_dir: &Path) -> anyhow::Result<ExecBridge> {
+    /// it forwards through `dialer`, offering their execs to `offers`. Callable from synchronous
+    /// code inside a Tokio runtime (the session start hook).
+    pub fn start(dialer: Dialer, runtime_dir: &Path, offers: Offers) -> anyhow::Result<ExecBridge> {
         let handle = tokio::runtime::Handle::try_current().context("the exec bridge needs a Tokio runtime")?;
         let grants: Grants = Arc::default();
-        Self::bind(handle, dialer, runtime_dir, grants)
+        Self::bind(handle, dialer, runtime_dir, grants, offers)
     }
 
     #[cfg(unix)]
-    fn bind(handle: tokio::runtime::Handle, dialer: Dialer, runtime_dir: &Path, grants: Grants) -> anyhow::Result<ExecBridge> {
+    fn bind(
+        handle: tokio::runtime::Handle,
+        dialer: Dialer,
+        runtime_dir: &Path,
+        grants: Grants,
+        offers: Offers,
+    ) -> anyhow::Result<ExecBridge> {
         use std::os::unix::fs::PermissionsExt;
         // A folder only this user can enter, so the socket is never reachable, even before its
         // own mode is set.
@@ -123,7 +142,7 @@ impl ExecBridge {
                 loop {
                     match listener.accept().await {
                         Ok((conn, _)) => {
-                            tokio::spawn(serve_conn(conn, grants.clone(), dialer.clone()));
+                            tokio::spawn(serve_conn(conn, grants.clone(), dialer.clone(), offers.clone()));
                         }
                         Err(e) => {
                             tracing::warn!("exec bridge accept failed: {e}");
@@ -137,12 +156,24 @@ impl ExecBridge {
     }
 
     #[cfg(not(any(unix, windows)))]
-    fn bind(_handle: tokio::runtime::Handle, _dialer: Dialer, _runtime_dir: &Path, _grants: Grants) -> anyhow::Result<ExecBridge> {
+    fn bind(
+        _handle: tokio::runtime::Handle,
+        _dialer: Dialer,
+        _runtime_dir: &Path,
+        _grants: Grants,
+        _offers: Offers,
+    ) -> anyhow::Result<ExecBridge> {
         anyhow::bail!("the exec bridge needs a Unix domain socket or a Windows named pipe, and this platform has neither")
     }
 
     #[cfg(windows)]
-    fn bind(handle: tokio::runtime::Handle, dialer: Dialer, _runtime_dir: &Path, grants: Grants) -> anyhow::Result<ExecBridge> {
+    fn bind(
+        handle: tokio::runtime::Handle,
+        dialer: Dialer,
+        _runtime_dir: &Path,
+        grants: Grants,
+        offers: Offers,
+    ) -> anyhow::Result<ExecBridge> {
         use crate::owner::door::pipe::PipeSecurity;
         let name = format!(r"\\.\pipe\ember-exec-{}", random_hex(8));
         let security = Arc::new(PipeSecurity::current_user()?);
@@ -170,7 +201,7 @@ impl ExecBridge {
                     let this = std::mem::replace(&mut server, next);
                     match connected {
                         Ok(()) => {
-                            tokio::spawn(serve_conn(this, grants.clone(), dialer.clone()));
+                            tokio::spawn(serve_conn(this, grants.clone(), dialer.clone(), offers.clone()));
                         }
                         Err(e) => tracing::warn!("exec bridge: pipe connect failed: {e}"),
                     }
@@ -185,11 +216,12 @@ impl ExecBridge {
         &self.address
     }
 
-    /// A fresh secret whose connections reach `peer`, for one agent launch of `session`. The
-    /// session's earlier secret, if any, is void from now on (its launch has ended).
-    pub fn grant(&self, session: &str, peer: PeerAddr) -> String {
+    /// A fresh secret whose connections reach computer `computer` at `peer`, for one agent launch
+    /// of `session`. The session's earlier secret, if any, is void from now on (its launch has
+    /// ended).
+    pub fn grant(&self, session: &str, computer: &str, peer: PeerAddr) -> String {
         let secret = random_hex(SECRET_LEN / 2);
-        put_grant(&self.grants, session, peer, secret.clone());
+        put_grant(&self.grants, session, computer, peer, secret.clone());
         secret
     }
 
@@ -204,20 +236,38 @@ impl ExecBridge {
     }
 }
 
-/// The node `presented` was granted for, compared with every secret in constant time.
-fn granted(grants: &Grants, presented: &[u8]) -> Option<PeerAddr> {
+/// The grant `presented` matches, compared with every secret in constant time.
+fn granted(grants: &Grants, presented: &[u8]) -> Option<Grant> {
     let grants = grants.lock().unwrap();
     let mut found = None;
     for (secret, grant) in grants.iter() {
         if same_secret(secret.as_bytes(), presented) {
-            found = Some(grant.peer.clone());
+            found = Some(grant.clone());
         }
     }
     found
 }
 
-/// One shim connection: the secret, then a relay to the node's work service.
-async fn serve_conn<S>(mut conn: S, grants: Grants, dialer: Dialer)
+/// `work` as the bridge sends it on: an exec offered to `offers` for `grant`'s session, with the
+/// `server_clis` they answer, and what forgets its origin when the relay ends.
+fn offer(work: &mut wire::Work, grant: &Grant, offers: &Offers) -> ProcessEnd {
+    let (Some(clis), Some(wire::work::Kind::Exec(start))) = (offers, work.kind.as_mut()) else {
+        return ProcessEnd::none();
+    };
+    let work_id = work.context.as_ref().map(|context| context.work_id.clone()).unwrap_or_default();
+    if work_id.is_empty() {
+        // A call names its origin by work id, so work without one gets no CLIs.
+        start.server_clis = None;
+        return ProcessEnd::none();
+    }
+    let hook = clis.hook(&grant.computer);
+    start.server_clis = hook.offer(&ProcessWork { work_id: &work_id, session: &grant.session, project: None });
+    ProcessEnd::new(hook, work_id)
+}
+
+/// One shim connection: the secret, the `Work` (offered the server CLIs), then a relay to the
+/// node's work service.
+async fn serve_conn<S>(mut conn: S, grants: Grants, dialer: Dialer, offers: Offers)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -227,10 +277,22 @@ where
         _ => return,
     }
     // A wrong secret closes the connection here: no frame is read.
-    let Some(peer) = granted(&grants, &presented) else {
+    let Some(grant) = granted(&grants, &presented) else {
         tracing::debug!("exec bridge: a connection with a wrong secret was closed");
         return;
     };
+    // The Work frame is always plain protobuf, so it is read and sent again as it is,
+    // with the server CLIs of an exec filled in.
+    let mut work: wire::Work = match wire::read_frame(&mut conn).await {
+        Ok(Some(work)) => work,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::debug!("exec bridge: the first frame did not read: {e}");
+            return;
+        }
+    };
+    let _ending = offer(&mut work, &grant, &offers);
+    let peer = grant.peer;
     let mut stream = match dialer.open_bi(&peer, ember_network::work::SERVICE).await {
         Ok(s) => s,
         Err(e) => {
@@ -238,6 +300,14 @@ where
             return;
         }
     };
+    let sent = async {
+        wire::write_frame(&mut stream, &work).await.map_err(std::io::Error::other)?;
+        stream.flush().await
+    };
+    if let Err(e) = sent.await {
+        tracing::debug!("exec bridge: the work could not be sent: {e}");
+        return;
+    }
     if let Err(e) = tokio::io::copy_bidirectional(&mut conn, &mut stream).await {
         tracing::debug!("exec bridge connection ended: {e}");
     }
@@ -260,11 +330,11 @@ mod tests {
         let grants: Grants = Arc::default();
         let node = PeerAddr::new(ember_network::transport::SecretKey::generate().peer_id());
         let (first, second, other) = (random_hex(32), random_hex(32), random_hex(32));
-        put_grant(&grants, "s1", node.clone(), first.clone());
-        put_grant(&grants, "s2", node.clone(), other.clone());
-        assert_eq!(granted(&grants, first.as_bytes()).map(|p| p.peer), Some(node.peer));
+        put_grant(&grants, "s1", "pi", node.clone(), first.clone());
+        put_grant(&grants, "s2", "pi", node.clone(), other.clone());
+        assert_eq!(granted(&grants, first.as_bytes()).map(|g| (g.peer.peer, g.computer)), Some((node.peer, "pi".to_string())));
         // The next launch of s1: its first secret no longer opens anything; s2 keeps its own.
-        put_grant(&grants, "s1", node.clone(), second.clone());
+        put_grant(&grants, "s1", "pi", node.clone(), second.clone());
         assert!(granted(&grants, first.as_bytes()).is_none());
         assert!(granted(&grants, second.as_bytes()).is_some());
         assert!(granted(&grants, other.as_bytes()).is_some());

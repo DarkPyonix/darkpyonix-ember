@@ -785,8 +785,10 @@ pub trait LocalComputer: Send + Sync {
     fn work(&self) -> WorkClient;
 }
 
-/// Starts this machine's node; see [`Computers::set_local_start`].
-pub type LocalStart = Arc<dyn Fn() -> anyhow::Result<Arc<dyn LocalComputer>> + Send + Sync>;
+/// Starts this machine's node; see [`Computers::set_local_start`]. It is given the opener its
+/// shims call this server's CLIs through, when this server serves them.
+pub type LocalStart =
+    Arc<dyn Fn(Option<crate::api::tools::server_cli::LocalCalls>) -> anyhow::Result<Arc<dyn LocalComputer>> + Send + Sync>;
 
 /// True for an id that is safe as one path segment: only `[A-Za-z0-9._-]`, not empty, no `..`,
 /// not `.`, at most 64 bytes.
@@ -993,6 +995,9 @@ pub struct Computers {
     /// the node's description (FR-X9j). Dropped when the computer is removed; replaced when its
     /// peer changes.
     works: Mutex<HashMap<String, (PeerAddr, WorkClient)>>,
+    /// The CLIs registered on this server as nodes call them, once served
+    /// ([`Computers::serve_server_clis`]).
+    server_clis: std::sync::OnceLock<Arc<crate::api::tools::server_cli::ServerClis>>,
 }
 
 /// Probes in a row that must agree before a fallback or return happens (FR-X3).
@@ -1065,7 +1070,29 @@ impl Computers {
             local_start: Mutex::new(None),
             local: Mutex::new(None),
             works: Mutex::new(HashMap::new()),
+            server_clis: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Serve the CLIs registered on this server to the nodes: every work client of a
+    /// computer carries their process hook from now on, the `ember-exec` bridge offers them, the
+    /// streams nodes open on the work connections this server dialed are their calls, and the
+    /// local node calls them in this process. Call it once, before the first work is sent.
+    pub fn serve_server_clis(self: &Arc<Self>, clis: Arc<crate::api::tools::server_cli::ServerClis>) {
+        if let Some(dialer) = &self.dialer {
+            dialer.accept_incoming(ember_network::work::SERVICE, clis.incoming(Arc::downgrade(self)));
+        }
+        if self.server_clis.set(clis).is_err() {
+            tracing::warn!("the server CLIs were already served");
+        }
+    }
+
+    /// `client` of computer `id` with the server CLIs' process hook, when they are served.
+    fn hooked(&self, id: &str, client: WorkClient) -> WorkClient {
+        match self.server_clis.get() {
+            Some(clis) => client.with_process_hook(clis.hook(id)),
+            None => client,
+        }
     }
 
     /// Mount Claude Code sessions' project directories from their computers (before
@@ -1138,28 +1165,29 @@ impl Computers {
         let start = self.local_start.lock().unwrap().clone().ok_or_else(|| {
             ComputerError::BadRequest("this server runs without the local computer's node".into())
         })?;
-        let local = start()?;
+        let local = start(self.server_clis.get().map(|clis| clis.local_calls()))?;
         *slot = Some(local.clone());
         Ok(local)
     }
 
     /// The work client of computer `id` (FR-X9b, FR-X9j): this machine's node in memory for
     /// [`LOCAL`] (SPEC FR-D1), else the work wire over the transport, one client per computer.
+    /// Every process it starts is offered the server CLIs once they are served.
     pub fn work(&self, id: &str) -> Result<WorkClient, ComputerError> {
         if id == LOCAL {
-            return Ok(self.start_local()?.work());
+            return Ok(self.hooked(LOCAL, self.start_local()?.work()));
         }
         let c = self.resolve(id)?.ok_or_else(|| ComputerError::BadRequest(format!("unknown computer {id}")))?;
         let peer = peer_addr(&c)?;
         let mut works = self.works.lock().unwrap();
         if let Some((cached, client)) = works.get(&c.id) {
             if *cached == peer {
-                return Ok(client.clone());
+                return Ok(self.hooked(&c.id, client.clone()));
             }
         }
         let client = work_client(&c, self.dialer.as_ref())?;
         works.insert(c.id.clone(), (peer, client.clone()));
-        Ok(client)
+        Ok(self.hooked(&c.id, client))
     }
 
     pub fn registry(&self) -> &Registry {
@@ -1670,10 +1698,10 @@ impl Computers {
             let dir = self.runtime_dir.lock().unwrap().clone().unwrap_or_else(|| {
                 crate::runtime_dir::runtime_dir(&crate::runtime_dir::data_dir_from_vars(|name| std::env::var_os(name)))
             });
-            *bridge = Some(bridge::ExecBridge::start(dialer, &dir)?);
+            *bridge = Some(bridge::ExecBridge::start(dialer, &dir, self.server_clis.get().cloned())?);
         }
         let b = bridge.as_ref().expect("started above");
-        Ok((b.address().to_string(), b.grant(session, peer)))
+        Ok((b.address().to_string(), b.grant(session, &c.id, peer)))
     }
 
     /// The environment block for a session's current computer (FR-X3), or `None` when the
@@ -1723,7 +1751,9 @@ impl Computers {
             // adapter serves those requests as work on this computer's node (FR-X9b, FR-X9j),
             // over the transport.
             AgentKind::Acp(_) => {
-                req.computer = Some(crate::agents::RemoteComputer { work: work_client(&c, self.dialer.as_ref())? });
+                // The session's own client, so the commands it runs are offered the server CLIs.
+                let work = self.work(&c.id)?.serving(rec.agent.as_str(), rec.id.clone());
+                req.computer = Some(crate::agents::RemoteComputer { work });
             }
         }
         Ok(())

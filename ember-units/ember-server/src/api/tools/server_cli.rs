@@ -17,15 +17,23 @@
 //!    in the caller's directory there, under a PTY when the caller has a terminal.
 //! 4. It relays input, output, resize and the exit status until the process ends or the node
 //!    hangs up.
+//!
+//! Where the calls are made: the work client of each computer carries [`ServerClis::hook`] as its
+//! process hook, so every exec and terminal the server starts there is offered and its origin
+//! forgotten when it ends; the `ember-exec` bridge offers the execs it relays the same way; the
+//! streams a node opens on the connection the server dialed come to [`ServerClis::incoming`]; and
+//! the node composed into the server's process calls through [`ServerClis::local_calls`].
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
+use ember_network::transport::{BiStream, IncomingStreams};
 use ember_network::work::{
     self as wire, exec_event, exec_input, input, output, ExecEvent as WireEvent, ExecOutput, ExitStatus,
-    FrameReader, FrameWriter, Input, Output, RefusalCode, ServerCliAsk, ServerCliCall, Work,
+    FrameReader, FrameWriter, Input, Output, ProcessHook, ProcessWork, RefusalCode, ServerCliAsk, ServerCliCall, Work,
 };
+use futures::future::BoxFuture;
 use ember_platform::exec::{self, Running};
 use ember_platform::types::{CommandSpec, ExecEvent, Program, PtySize};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -66,7 +74,8 @@ impl CallOrigins {
         self.sent.lock().unwrap().remove(&(node.to_string(), work_id.to_vec()));
     }
 
-    fn get(&self, node: &str, work_id: &[u8]) -> Option<Origin> {
+    /// The origin of work `work_id` sent to `node`, until it is forgotten.
+    pub fn get(&self, node: &str, work_id: &[u8]) -> Option<Origin> {
         self.sent.lock().unwrap().get(&(node.to_string(), work_id.to_vec())).cloned()
     }
 }
@@ -105,24 +114,29 @@ pub trait ProjectFiles: Send + Sync {
 /// ([`crate::computers::mount::ProjectMounts`]): NFS on a macOS server (feature `mount-nfs`),
 /// FUSE on a Linux server (feature `mount-fuse`), a ProjFS projection on a Windows server
 /// (feature `mount-projfs`). A server built without one refuses a call with `NO_PROJECT_FILES`.
+/// The local computer is this server's own machine, so its folder is opened where it is.
 pub struct MountedProjects {
-    computers: Arc<crate::computers::Computers>,
+    /// Held weakly: the computers hold the server CLIs that hold this.
+    computers: Weak<crate::computers::Computers>,
 }
 
 impl MountedProjects {
-    pub fn new(computers: Arc<crate::computers::Computers>) -> Self {
-        Self { computers }
+    pub fn new(computers: &Arc<crate::computers::Computers>) -> Self {
+        Self { computers: Arc::downgrade(computers) }
     }
 }
 
 #[async_trait::async_trait]
 impl ProjectFiles for MountedProjects {
     async fn open(&self, call: &str, node: &str, root: &Path) -> Result<PathBuf, String> {
-        let Some(mounts) = self.computers.mounts() else {
+        if node == crate::computers::LOCAL {
+            return Ok(root.to_path_buf());
+        }
+        let computers = self.computers.upgrade().ok_or_else(|| "the server is shutting down".to_string())?;
+        let Some(mounts) = computers.mounts() else {
             return Err("this server has no project mount (mount-nfs on macOS, mount-fuse on Linux, mount-projfs on Windows), so a server CLI cannot see the project's files".into());
         };
-        let computer = self
-            .computers
+        let computer = computers
             .registry()
             .get(node)
             .map_err(|e| e.to_string())?
@@ -133,7 +147,8 @@ impl ProjectFiles for MountedProjects {
     }
 
     async fn close(&self, call: &str) {
-        if let Some(mounts) = self.computers.mounts() {
+        let Some(computers) = self.computers.upgrade() else { return };
+        if let Some(mounts) = computers.mounts() {
             mounts.release(&format!("{}{call}", crate::computers::mount::CALL_USER_PREFIX)).await;
         }
     }
@@ -149,6 +164,10 @@ enum Decision {
 
 /// Why a call ended before its process started: the refusal to send, if any.
 type Refusal = (RefusalCode, String);
+
+/// Opens a stream to this server's [`ServerClis`] for a call of the node composed into its
+/// process: the opener that node's shims use.
+pub type LocalCalls = Arc<dyn Fn() -> BoxFuture<'static, std::io::Result<BiStream>> + Send + Sync>;
 
 /// Serves `server_cli` calls from nodes.
 pub struct ServerClis {
@@ -170,6 +189,86 @@ impl ServerClis {
 
     pub fn origins(&self) -> &Arc<CallOrigins> {
         &self.origins
+    }
+
+    /// The process hook of the work client of computer `computer`: it offers every exec
+    /// and terminal sent there with the origin of the work, and forgets the origin when the
+    /// process ends.
+    pub fn hook(self: &Arc<Self>, computer: &str) -> Arc<dyn ProcessHook> {
+        Arc::new(ServerCliHook { clis: self.clone(), computer: computer.to_string() })
+    }
+
+    /// The opener of the node composed into this server's process: each call is served here
+    /// over an in-memory stream, as computer [`crate::computers::LOCAL`].
+    pub fn local_calls(self: &Arc<Self>) -> LocalCalls {
+        let clis = self.clone();
+        Arc::new(move || {
+            let clis = clis.clone();
+            Box::pin(async move {
+                let (node, server) = tokio::io::duplex(2 * wire::MAX_CHUNK);
+                let (reader, writer) = tokio::io::split(server);
+                tokio::spawn(async move { clis.serve(crate::computers::LOCAL, reader, writer).await });
+                let (from_server, to_server) = tokio::io::split(node);
+                Ok(BiStream::new(to_server, from_server))
+            })
+        })
+    }
+
+    /// The handler of the streams nodes open on the work connections the server dialed: each is
+    /// served as a call of the computer registered with that peer id; a stream of a peer no
+    /// computer has is closed.
+    pub fn incoming(self: &Arc<Self>, computers: Weak<crate::computers::Computers>) -> IncomingStreams {
+        let clis = self.clone();
+        Arc::new(move |peer, stream| {
+            let Some(computers) = computers.upgrade() else { return };
+            let found = computers.registry().list().map(|all| {
+                all.into_iter().find(|c| c.peer.as_ref().is_some_and(|addr| addr.peer == peer)).map(|c| c.id)
+            });
+            let computer = match found {
+                Ok(Some(computer)) => computer,
+                Ok(None) => {
+                    tracing::warn!(peer = %peer.fmt_short(), "a stream from a peer that is no registered computer was closed");
+                    return;
+                }
+                Err(error) => {
+                    tracing::warn!(peer = %peer.fmt_short(), "a node's stream was closed: {error}");
+                    return;
+                }
+            };
+            let clis = clis.clone();
+            tokio::spawn(async move {
+                let (writer, reader) = stream.into_split();
+                clis.serve(&computer, reader, writer).await;
+            });
+        })
+    }
+
+    /// The origin of process work sent to `computer`: the session it serves, else the project a
+    /// terminal of no session serves, with that session's or project's folder on that computer.
+    /// `None` when the work has neither, or the folder is not on that computer.
+    fn origin_of(&self, computer: &str, work: &ProcessWork<'_>) -> anyhow::Result<Option<Origin>> {
+        let registry = crate::computers::Registry::new(self.store.clone());
+        let on_computer = |session: &str| -> anyhow::Result<bool> {
+            let at = registry.session_computer(session)?.map(|sc| sc.computer_id);
+            Ok(at.as_deref().unwrap_or(crate::computers::LOCAL) == computer)
+        };
+        let folder = |cwd: &str| Some(PathBuf::from(cwd)).filter(|path| path.is_absolute());
+        if !work.session.is_empty() {
+            let Some(rec) = self.store.session(work.session)? else { return Ok(None) };
+            if !on_computer(&rec.id)? {
+                return Ok(None);
+            }
+            return Ok(folder(&rec.cwd).map(|project_root| Origin { session: Some(rec.id), project: None, project_root }));
+        }
+        let Some(project) = work.project.filter(|project| !project.is_empty()) else { return Ok(None) };
+        // The project's folder on that computer: where its latest session there works (the
+        // sessions come latest first).
+        for rec in self.store.sessions(Some(project))? {
+            if let (true, Some(project_root)) = (on_computer(&rec.id)?, folder(&rec.cwd)) {
+                return Ok(Some(Origin { session: None, project: Some(project.to_string()), project_root }));
+            }
+        }
+        Ok(None)
     }
 
     /// The `server_clis` of exec or terminal work the server sends `node` as `work_id`, with
@@ -361,6 +460,35 @@ impl ServerClis {
             .await
             .map_err(|message| (RefusalCode::NoProjectFiles, message))?;
         launch(cli, call.args.clone(), &root.join(relative), call.pty.map(pty_size))
+    }
+}
+
+/// [`ServerClis`] as the process hook of one computer's work client.
+struct ServerCliHook {
+    clis: Arc<ServerClis>,
+    computer: String,
+}
+
+impl ProcessHook for ServerCliHook {
+    fn offer(&self, work: &ProcessWork<'_>) -> Option<wire::ServerClis> {
+        let offered = self
+            .clis
+            .origin_of(&self.computer, work)
+            .and_then(|origin| match origin {
+                Some(origin) => self.clis.offer(&self.computer, work.work_id, origin),
+                None => Ok(None),
+            });
+        match offered {
+            Ok(offered) => offered,
+            Err(error) => {
+                tracing::warn!(computer = %self.computer, "the server CLIs were not offered: {error:#}");
+                None
+            }
+        }
+    }
+
+    fn ended(&self, work_id: &[u8]) {
+        self.clis.origins.forget(&self.computer, work_id);
     }
 }
 

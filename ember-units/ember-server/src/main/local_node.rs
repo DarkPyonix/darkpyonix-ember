@@ -11,10 +11,15 @@
 //! when its terminals are next listed and attaches to them. An attach in flight holds the node's
 //! work handler and keeps running after [`LocalNode`] is dropped. At most [`MAX_LOCAL_TERMS`]
 //! terminals run at once.
+//!
+//! The CLIs registered on the server: the node makes their shims with the
+//! `ember-server-cli` installed beside this binary, and their calls reach the server's
+//! `ServerClis` in this process ([`ember_server::api::tools::server_cli::ServerClis::local_calls`]).
 
 use ember_node::api::Node;
 use ember_network::work::client::WorkClient;
 use ember_node::config::NodeConfig;
+use ember_server::api::tools::server_cli::LocalCalls;
 use ember_server::computers::{LocalComputer, LocalStart};
 
 /// The paths the local node refuses: the server data dir (`EMBER_DATA_DIR`, else `<home>/.ember`,
@@ -66,12 +71,14 @@ fn denied_from_env() -> Vec<std::path::PathBuf> {
     denied_paths(var("EMBER_DATA_DIR"), var("EMBER_OSE_DATA_DIR"), var("HOME"))
 }
 
-/// The local node's state dir (editor settings, received files) and socket dir (`None`: the
-/// per-user socket directory, SPEC FR-D3a; tests give their own).
+/// The local node's state dir (editor settings, received files, server CLI shims), socket dir
+/// (`None`: the per-user socket directory, SPEC FR-D3a; tests give their own) and the
+/// `ember-server-cli` its shims link to (`None`: the one beside this binary).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LocalNodeOptions {
     pub state_dir: Option<std::path::PathBuf>,
     pub socket_dir: Option<std::path::PathBuf>,
+    pub server_cli_shim: Option<std::path::PathBuf>,
 }
 
 impl LocalNodeOptions {
@@ -80,7 +87,7 @@ impl LocalNodeOptions {
     /// on the same machine locks and owns that one.
     pub fn choose(data_dir: &std::path::Path, state_override: Option<std::path::PathBuf>) -> LocalNodeOptions {
         let state_dir = state_override.filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| data_dir.join("local-node"));
-        LocalNodeOptions { state_dir: Some(state_dir), socket_dir: None }
+        LocalNodeOptions { state_dir: Some(state_dir), socket_dir: None, server_cli_shim: None }
     }
 
     /// [`LocalNodeOptions::choose`] from the environment.
@@ -96,22 +103,38 @@ pub struct LocalNode {
 
 impl LocalNode {
     /// A node rooted at `$HOME`, refusing the server data dir and the OSE data root
-    /// ([`denied_paths`]), with the dirs of [`LocalNodeOptions`].
-    pub fn start_with(opts: &LocalNodeOptions) -> anyhow::Result<LocalNode> {
-        Self::start_node(opts, Node::new)
+    /// ([`denied_paths`]), with the dirs of [`LocalNodeOptions`]; its shims call the server
+    /// through `calls`.
+    pub fn start_with(opts: &LocalNodeOptions, calls: Option<LocalCalls>) -> anyhow::Result<LocalNode> {
+        Self::start_node(opts, calls, Node::new)
     }
 
     /// [`LocalNode::start_with`] with the node built by `make` from its configuration (a test
     /// gives the node a fixed DarkPyonix manager with `Node::with_editor`, or its own `darkpyonix`).
-    pub fn start_node(opts: &LocalNodeOptions, make: impl FnOnce(NodeConfig) -> anyhow::Result<Node>) -> anyhow::Result<LocalNode> {
+    pub fn start_node(
+        opts: &LocalNodeOptions,
+        calls: Option<LocalCalls>,
+        make: impl FnOnce(NodeConfig) -> anyhow::Result<Node>,
+    ) -> anyhow::Result<LocalNode> {
         let roots = std::env::var_os("HOME").map(std::path::PathBuf::from).map(|p| absolute("HOME", p)).into_iter().collect();
         // The local token is only the SOCKS5 listener's password (FR-X9h), and this node runs none.
         let mut config = NodeConfig::new("local", roots).with_denied(denied_from_env());
         config.state_dir = opts.state_dir.clone();
         config.socket_dir = opts.socket_dir.clone();
-        let node = make(config)?;
+        let mut node = make(config)?;
+        // The server CLIs' shims, only when the server serves their calls.
+        if calls.is_some() {
+            let shim = opts.server_cli_shim.clone().or_else(ember_node::server_cli::shim_beside_current_exe);
+            if let Some(shims) = ember_node::server_cli::start(opts.state_dir.as_deref(), opts.socket_dir.as_deref(), shim) {
+                node = node.with_server_cli_shims(shims);
+            }
+        }
         node.terms().set_max_running(MAX_LOCAL_TERMS);
-        let work = WorkClient::in_process(ember_node::work::handler(node));
+        let handler = match calls {
+            Some(calls) => ember_node::work::handler_calling(node, calls),
+            None => ember_node::work::handler(node),
+        };
+        let work = WorkClient::in_process(handler);
         Ok(LocalNode { work })
     }
 }
@@ -124,8 +147,8 @@ impl LocalComputer for LocalNode {
 
 /// The start the server binary hands [`ember_server::computers::Computers::set_local_start`].
 pub fn start(opts: LocalNodeOptions) -> LocalStart {
-    std::sync::Arc::new(move || {
-        let node: std::sync::Arc<dyn LocalComputer> = std::sync::Arc::new(LocalNode::start_with(&opts)?);
+    std::sync::Arc::new(move |calls| {
+        let node: std::sync::Arc<dyn LocalComputer> = std::sync::Arc::new(LocalNode::start_with(&opts, calls)?);
         Ok(node)
     })
 }

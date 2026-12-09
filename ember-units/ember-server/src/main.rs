@@ -308,6 +308,7 @@ async fn serve_main() -> anyhow::Result<()> {
     let browser_egress_store: Arc<dyn ember_server::browser::EgressStore> = store.clone();
     let store_for_mcp = store.clone();
     let store_for_tools = store.clone();
+    let store_for_server_clis = store.clone();
     let store_for_channels = store.clone();
     let store_for_guest = store.clone();
     let store_for_editor = store.clone();
@@ -333,6 +334,20 @@ async fn serve_main() -> anyhow::Result<()> {
     );
     // The ember-exec shim's bridge socket lives in the runtime dir (FR-X9i, FR-A11).
     computers.set_runtime_dir(ember_server::runtime_dir::runtime_dir(&data_dir));
+    // The CLIs registered in the Tools section run here when a node's terminal or command calls
+    // them: every process the server starts on a computer is offered them, and the calls
+    // come back on the work connections, or in this process from the local node.
+    {
+        use ember_server::api::tools::server_cli::{Approvals, CallOrigins, MountedProjects, ServerClis};
+        let approvals: Arc<dyn Approvals> = Arc::new(sessions.clone());
+        let clis = ServerClis::new(
+            store_for_server_clis,
+            Arc::new(CallOrigins::default()),
+            approvals,
+            Arc::new(MountedProjects::new(&computers)),
+        );
+        computers.serve_server_clis(Arc::new(clis));
+    }
     // The local computer is this binary's own node, handed to the server (SPEC FR-D1 process
     // structure, the one exception). Its terminals are core terminal keepers, which outlive this
     // process (FR-P9); the node finds them again when it starts.

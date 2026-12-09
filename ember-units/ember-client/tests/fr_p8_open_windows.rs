@@ -194,8 +194,11 @@ fn fr_p8_windows_atomic_0600() {
     let path = dir.path().join("data").join(OPEN_WINDOWS_FILE);
     record_in(&path, entry(WindowKind::Ember, "c", "p", "/f")).unwrap();
     record_in(&path, entry(WindowKind::Ember, "c", "q", "/g")).unwrap();
-    let names: Vec<String> = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-    assert_eq!(names, [OPEN_WINDOWS_FILE], "the temporary file is renamed, not left behind");
+    let mut names: Vec<String> = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    // The record and its lock file (which stays, as the record is replaced by a rename).
+    let lock = format!("{OPEN_WINDOWS_FILE}.lock");
+    assert_eq!(names, [OPEN_WINDOWS_FILE, lock.as_str()], "the temporary file is renamed, not left behind");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

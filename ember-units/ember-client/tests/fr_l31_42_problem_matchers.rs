@@ -391,6 +391,37 @@ fn fr_l31_42_apply_to_follows_the_open_documents() {
     assert_eq!(paths, ["/w/closed.ts"]);
 }
 
+// `WatchingProblemCollector.tryFinish`: the named groups of the `endsPattern` that ends a pass
+// come with the end (`capturedVariables`), a group that took no part left out; a pattern without
+// named groups captures nothing, and an end outside a pass captures nothing either.
+#[test]
+fn fr_l31_42_an_ends_pattern_captures_its_named_groups() {
+    let def = json!({
+        "owner": "serve", "fileLocation": "absolute",
+        "pattern": { "regexp": "^(\\S+):(\\d+): (.*)$", "message": 3 },
+        "background": {
+            "activeOnStart": true,
+            "beginsPattern": "^starting",
+            "endsPattern": "^listening on (?<host>[a-z]+):(?<port>\\d+)(?: as (?<name>\\w+))?"
+        }
+    });
+    let m = Registry::builtin().resolve(Some(&def), &mut Vec::new()).remove(0);
+    let mut c = ProblemCollector::new(vec![m], true, BTreeMap::new());
+    c.about_to_start();
+    c.take_events();
+    c.process_line("listening on localhost:5678");
+    let captured = BTreeMap::from([("host".to_owned(), "localhost".to_owned()), ("port".to_owned(), "5678".to_owned())]);
+    assert_eq!(c.take_events(), [CollectorEvent::Captured { variables: captured }, CollectorEvent::Ends]);
+    c.process_line("listening on localhost:9000");
+    assert!(c.take_events().is_empty(), "no pass is active");
+
+    let mut c = ProblemCollector::new(vec![watch_matcher(true)], true, BTreeMap::new());
+    c.about_to_start();
+    c.take_events();
+    c.process_line("build done");
+    assert_eq!(c.take_events(), [CollectorEvent::Ends], "no named groups, nothing captured");
+}
+
 fn watch_matcher(active_on_start: bool) -> ProblemMatcher {
     let def = json!({
         "owner": "watch", "fileLocation": "absolute",

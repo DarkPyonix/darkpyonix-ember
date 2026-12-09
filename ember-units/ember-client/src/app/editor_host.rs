@@ -121,6 +121,9 @@ pub enum HostCommand {
     /// What a task's problem matchers found (FR-L31.42): the markers of `owner` per path, `None`
     /// removing them, for the problems and the squiggles.
     TaskMarkers { owner: String, entries: Vec<(String, Option<Vec<crate::editor_conn::exthost::MarkerData>>)> },
+    /// The values of `${taskVar:<name>}` the window's tasks captured (FR-L31.42), for launch
+    /// configurations.
+    TaskVariables { variables: std::collections::BTreeMap<String, String> },
     /// Read the extension scan again on the management connection (FR-L31.14): after an install,
     /// an uninstall, or on the panel's refresh.
     RescanExtensions,
@@ -746,6 +749,7 @@ impl EditorHost {
                             Some(HostCommand::Language(request)) => { let _ = session.language(request); }
                             Some(HostCommand::Debug(request)) => { let _ = session.debug(request); }
                             Some(HostCommand::TaskMarkers { owner, entries }) => { let _ = session.task_markers(owner, entries); }
+                            Some(HostCommand::TaskVariables { variables }) => { let _ = session.task_variables(variables); }
                             Some(HostCommand::OpenLaunchJson { text }) => {
                                 match ensure_launch_json(&session, &root, &text).await {
                                     Ok(path) => {

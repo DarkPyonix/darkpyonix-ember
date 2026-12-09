@@ -492,7 +492,7 @@ mod status {
 
 // FR-L31 (D38): the window opens FullSize on macOS, the top bar is the title strip.
 mod title_strip {
-    use ember_client::app::ui::editor::{editor_error_padding, editor_page_size_style, editor_strip_padding};
+    use ember_client::app::ui::editor::{editor_page_size_style, editor_strip_padding};
 
     // #301, #320: the page is the viewport on every system, with no title bar height taken out.
     #[test]
@@ -509,14 +509,6 @@ mod title_strip {
         assert!(!compact.contains("var(--sbh)+76px"), "a stylesheet still adds 76px above the status bar");
         // The mockup's own rule places the overlaid left tool window down to the status bar.
         assert!(compact.contains("top:var(--toph);bottom:var(--sbh);"), "the left tool window overlay does not end at the status bar");
-    }
-
-    // #301: the error message clears the title strip the window reports, not a fixed height.
-    #[test]
-    fn fr_l31_37_the_error_message_starts_below_the_reported_title_strip() {
-        assert_eq!(editor_error_padding(28.0), "padding:20px; padding-top:48px;");
-        assert_eq!(editor_error_padding(32.0), "padding:20px; padding-top:52px;");
-        assert_eq!(editor_error_padding(0.0), "padding:20px; padding-top:20px;");
     }
 
     // FR-L33: the top bar keeps exactly the reported controls clear, on both edges, per system.

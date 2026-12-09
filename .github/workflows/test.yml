@@ -485,12 +485,22 @@ jobs:
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$sdk/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
           ls "$sdk/ndk/$NDK_VERSION/toolchains/llvm/prebuilt"
-      # What the Gradle build downloads is decided by the project dx generates (DX_VERSION), the
-      # renderer Kotlin and Gradle settings compose-rust's build script writes into it (Cargo.lock
-      # pins compose-rust), and the app's Dioxus.toml, android/ files and build script. An older
-      # key is taken when one of them changed, and Gradle then fetches only what moved. Saved
-      # even when the build fails, so a run cut off by Maven Central's 429 still leaves what it
-      # fetched for the next one.
+      # Maven Central answers 429 Too Many Requests to busy runners (em-train-24, #1261). Every
+      # Maven Central request of the Gradle build goes to Google's mirror of it instead; google()
+      # and gradlePluginPortal() are left as they are.
+      - name: Use Google's Maven Central mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp .github/scripts/android/maven-mirror.init.gradle.kts ~/.gradle/init.d/
+      # GitHub reads a cache only from the run's own ref and the default branch (main). Trains run
+      # on a fresh ci/em-train-NN branch and main never runs this job, so a train's first run
+      # always starts cold: the mirror above is what keeps that cold build working. The cache
+      # still helps a re-run of the same train, which reads what an earlier attempt saved, even
+      # one cut off by a rate limit. The key follows what decides the Gradle downloads: the
+      # project dx generates (DX_VERSION), the renderer Kotlin and Gradle settings compose-rust's
+      # build script writes into it (Cargo.lock pins compose-rust), and the app's Dioxus.toml,
+      # android/ files and build script; the restore key takes the branch's older entry when one
+      # of them changed between runs.
       - id: gradle-cache
         uses: actions/cache/restore@v4
         with:
@@ -500,17 +510,16 @@ jobs:
           key: gradle-android-ember-dx-${{ env.DX_VERSION }}-${{ hashFiles('ember-units/ember-client/Dioxus.toml', 'ember-units/ember-client/android/**', 'ember-units/ember-client/scripts/build-android.sh', 'ember-units/ember-client/Cargo.lock') }}
           restore-keys: |
             gradle-android-ember-dx-${{ env.DX_VERSION }}-
-            gradle-android-ember-
       - name: Install the Dioxus CLI
         run: |
           if ! dx --version 2>/dev/null | grep -q "^dioxus $DX_VERSION "; then
             cargo install dioxus-cli --version "$DX_VERSION" --locked --force
           fi
           dx --version
-      # Maven Central answers 429 Too Many Requests to busy runners (em-train-24, #1261). Gradle
-      # retries each download itself (6 tries, from a 5 s backoff, doubling) before it gives up;
-      # the whole build is then retried only for a rate limit or a server error, after 1, 2 and
-      # 4 minutes. Any other failure ends the step at once.
+      # The mirror and the other repositories can rate-limit too. Gradle retries each download
+      # itself (6 tries, from a 5 s backoff, doubling) before it gives up; the whole build is then
+      # retried only for a rate limit or a server error, after 1, 2 and 4 minutes. Any other
+      # failure ends the step at once.
       - name: Build the APK
         env:
           GRADLE_OPTS: -Dorg.gradle.internal.repository.max.retries=6 -Dorg.gradle.internal.repository.initial.backoff=5000
@@ -526,7 +535,7 @@ jobs:
               exit 1
             fi
             [ "$attempt" -lt 4 ] || break
-            echo "::warning::Maven Central refused the Gradle build's downloads (attempt $attempt of 4)"
+            echo "::warning::A Maven repository refused the Gradle build's downloads (attempt $attempt of 4)"
             sleep $((60 * 2 ** (attempt - 1)))
           done
           exit 1

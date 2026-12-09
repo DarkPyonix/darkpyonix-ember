@@ -990,7 +990,13 @@ async fn fr_x9l_each_codex_session_gets_an_executor_of_its_own_which_its_next_la
     assert!(!executor_listening(&a, false).await, "the replaced executor stopped");
     assert!(executor_listening(&a2, true).await && executor_listening(&b, true).await);
 
-    // Removing the computer stops every executor that sends work to it.
+    // Removing the computer stops every executor that sends work to it. A computer sessions
+    // still point at cannot be removed, so the links go first, in the registry only: that is
+    // not a switch, so the executors are still running until the removal.
+    for s in ["s-a", "s-b"] {
+        c.registry().set_session_computer(s, LOCAL, None, None).unwrap();
+    }
+    assert!(executor_listening(&a2, true).await && executor_listening(&b, true).await);
     c.remove(&pi.id).unwrap();
     assert!(!executor_listening(&a2, false).await);
     assert!(!executor_listening(&b, false).await);

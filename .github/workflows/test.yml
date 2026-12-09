@@ -18,6 +18,7 @@
 #                        .github/scripts/tests/dry-run-summary.test.sh (#880)
 #                        .github/scripts/tests/pe-stack-reserve.test.sh (#880)
 #   node-units           .github/scripts/checks/check-node-units.sh + its test (SPEC FR-P6)
+#   detach-script        node --test ember-units/ember-client/tests/js/detach.test.js (SPEC FR-B1, FR-B2)
 #   ose-fetch            .github/scripts/tests/fetch-ose-artifact.test.sh (SPEC FR-W4 acceptance
 #                        step 5: the release archive is checked against SHA256SUMS, #83) and
 #                        .github/scripts/tests/install-ose.test.sh (step 6: an Ember install
@@ -111,6 +112,15 @@ jobs:
         run: bash .github/scripts/tests/check-node-units.test.sh
       - name: Run .github/scripts/checks/check-node-units.sh
         run: bash .github/scripts/checks/check-node-units.sh
+
+  detach-script:
+    name: Tab detach script (FR-B1, FR-B2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - name: Run ember-units/ember-client/tests/js/detach.test.js
+        run: node --test ember-units/ember-client/tests/js/detach.test.js
 
   bench-summary:
     name: Bench matrix summarizer (NFR-N1)
@@ -449,6 +459,8 @@ jobs:
             fi
             tail -40 "$log"
           }
+          # Clippy with the feature too, so the IDE window host's code cannot rot (#30).
+          run cargo clippy --locked --all-targets --features ide-webview -- -D warnings
           run cargo test --locked --features ide-webview --lib -- ide_webview
           run cargo build --locked --features ide-webview --bin ember-ide-webview
 

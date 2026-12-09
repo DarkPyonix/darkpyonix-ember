@@ -276,6 +276,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -309,6 +311,10 @@ jobs:
       # a network-off run cannot reach a listener on 127.0.0.1 and a denied read fails with
       # ERROR_ACCESS_DENIED. Then `ember-node sandbox setup` itself runs. The tests and the CLI
       # keep their files, state directories included, in .scratch/.
+      # The Windows-only code of ember-platform (the sandbox, the console) is linted only here:
+      # clippy on the other runners never compiles it (#1374).
+      - name: cargo clippy (ember-platform, Windows)
+        run: cargo clippy --locked --manifest-path drivers/ember-platform/Cargo.toml --all-targets -- -D warnings
       - name: cargo test (Windows sandbox)
         env:
           EMBER_TEST_WINDOWS_SANDBOX_SETUP: "1"

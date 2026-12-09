@@ -296,6 +296,17 @@ pub enum DebugUpdate {
         variables: Vec<VariableInfo>,
         error: Option<String>,
     },
+    /// An `EvaluatableExpressionProvider` gave debug hover `id` its expression: `expression`
+    /// over the 1-based range `start_line`:`start_column` to `end_line`:`end_column` (exclusive)
+    /// of the hovered document, which the window highlights instead of the word rule's.
+    HoverExpression {
+        id: u64,
+        expression: String,
+        start_line: u32,
+        start_column: u32,
+        end_line: u32,
+        end_column: u32,
+    },
     /// The answer to [`DebugRequest::Evaluate`] with the same `id`.
     Evaluated {
         id: u64,
@@ -492,12 +503,17 @@ pub enum DebugRequest {
         filter: String,
         enabled: bool,
     },
-    /// The debug hover (`DebugHoverWidget.showAt`): the value of `expression` in frame `frame_id`,
-    /// hovered at the 1-based `line` and `column` of `uri` ([`hover::expression_at`]). An adapter
-    /// with `supportsEvaluateForHovers` is sent `evaluate` with the context `hover`; for any
-    /// other the expression is looked up in the frame's scopes ([`hover::HoverSearch`]). Answered
-    /// with [`DebugUpdate::Evaluated`] of the same `id`; an error there means there is nothing to
-    /// show, and the window shows the language hover instead.
+    /// The debug hover (`DebugHoverWidget.showAt`): the pointer rests at the 1-based
+    /// `pointer_column` of the 1-based `line` of `uri`, while frame `frame_id` is focused.
+    /// `expression` is what the word rule finds there ([`hover::expression_at`]), starting at the
+    /// 1-based `column`. The session core first asks the language extensions'
+    /// `EvaluatableExpressionProvider`s that match the document; when there are any, their answer
+    /// replaces the word rule's (announced with [`DebugUpdate::HoverExpression`]) and no answer
+    /// means no expression. An adapter with `supportsEvaluateForHovers` is sent `evaluate` with
+    /// the context `hover`; for any other the expression is looked up in the frame's scopes
+    /// ([`hover::HoverSearch`]). Answered with [`DebugUpdate::Evaluated`] of the same `id`; an
+    /// error there means there is nothing to show, and the window shows the language hover
+    /// instead.
     Hover {
         id: u64,
         session: String,
@@ -505,7 +521,8 @@ pub enum DebugRequest {
         uri: UriComponents,
         line: u32,
         column: u32,
-        expression: String,
+        pointer_column: u32,
+        expression: Option<String>,
     },
     /// Put back the breakpoints a window kept when it last closed ([`storage`], Code-OSS's
     /// `DebugStorage`), in files of the workspace.
@@ -522,6 +539,8 @@ pub struct Env {
     /// The error markers the problems hold, counted up to 2, as `runTaskAndCheckErrors` reads
     /// `markerService.read({ severities: Error, take: 2 })`.
     pub error_markers: usize,
+    /// The values of `${taskVar:<name>}` the window's tasks captured.
+    pub task_variables: std::collections::BTreeMap<String, String>,
 }
 
 // ---- what the core executes -------------------------------------------------------------------
@@ -623,6 +642,8 @@ struct Origin {
     /// The `preLaunchTask` already ran in a restart's tasks (`restartSession`), so the start does
     /// not run it again.
     skip_pre_launch: bool,
+    /// The parent restarts and stops this session (`lifecycleManagedByParent`).
+    managed_by_parent: bool,
 }
 
 #[derive(Debug)]
@@ -708,12 +729,14 @@ struct Ending {
 }
 
 /// A session that stopped to start again (`restartSession` without `supportsRestartRequest`):
-/// the configuration, and the restart's tasks to run before it starts (none for a restart the
-/// adapter asked for with `terminated`).
+/// the configuration, the restart's tasks to run before it starts (none for a restart the
+/// adapter asked for with `terminated`), and where the session came from. A child managed by its
+/// parent starts again when the parent ended, so the relaunch carries the child's origin.
 #[derive(Debug, Clone)]
 struct Relaunch {
     config: Value,
     tasks: Vec<ChainTask>,
+    origin: Origin,
 }
 
 /// A task of a compound or a restart, outside a configuration's own start: the label (`Err` for
@@ -814,6 +837,8 @@ struct Session {
     ending: Option<Ending>,
     /// The compound root of a compound with `stopAll`.
     compound: Option<u64>,
+    /// The parent restarts and stops this session (`lifecycleManagedByParent`).
+    managed_by_parent: bool,
 }
 
 impl Session {
@@ -1539,7 +1564,17 @@ impl DebugState {
                 line,
                 column,
                 expression,
-            } => self.hover(id, &session, frame_id, &uri, line, column, &expression, &mut out),
+                ..
+            } => match expression {
+                Some(expression) => {
+                    self.hover(id, &session, frame_id, &uri, line, column, &expression, &mut out)
+                }
+                None => out.push(Out::Ui(DebugUpdate::Evaluated {
+                    id,
+                    session,
+                    result: Err(hover::NOT_AVAILABLE.to_owned()),
+                })),
+            },
             DebugRequest::RestoreBreakpoints(stored) => {
                 if let Some(base) = self.workspace.clone() {
                     let (ids, touched) = self.breakpoints.restore(&stored, &base);
@@ -1580,6 +1615,7 @@ impl DebugState {
         let vars = VarContext {
             workspace_folder: folder.as_ref().map(|f| f.path.clone()),
             file: env.active_file.clone(),
+            task_variables: env.task_variables.clone(),
         };
         Origin {
             parent,
@@ -1589,6 +1625,7 @@ impl DebugState {
             vars,
             compound: None,
             skip_pre_launch: false,
+            managed_by_parent: false,
         }
     }
 
@@ -2167,6 +2204,7 @@ impl DebugState {
             notify,
             ending: None,
             compound: st.origin.compound,
+            managed_by_parent: st.origin.managed_by_parent,
         });
         if self.active.is_none() || st.origin.parent.is_none() {
             self.active = Some(id.clone());
@@ -2990,8 +3028,16 @@ impl DebugState {
             }
             "terminated" => {
                 // `restart` asks for an automatic restart (`restartSession(session, restartData)`):
-                // no tasks run, and the value reaches the next `launch` or `attach` as
+                // no tasks run. An adapter with `supportsRestartRequest` is sent `restart` (through
+                // the parent that manages the session's lifecycle) and the session goes on; any
+                // other session stops, and the value reaches the next `launch` or `attach` as
                 // `__restart`, uninterpreted, as the protocol says.
+                let asks = body.get("restart").is_some_and(|r| !r.is_null() && *r != Value::Bool(false));
+                if asks && self.sessions[i].da_started && self.sessions[i].cap("supportsRestartRequest") {
+                    let session = self.lifecycle_owner(sid);
+                    self.chain_then(ChainThen::RestartRequest { session }, out);
+                    return;
+                }
                 let restart = body.get("restart").filter(|r| !r.is_null() && **r != Value::Bool(false)).map(|r| {
                     let mut config = self.sessions[i].unresolved.clone();
                     if let Some(target) = config.as_object_mut() {
@@ -3000,6 +3046,7 @@ impl DebugState {
                     Relaunch {
                         config,
                         tasks: Vec::new(),
+                        origin: self.relaunch_origin(i),
                     }
                 });
                 self.disconnect(sid, Some(false), restart, None, out);
@@ -3055,6 +3102,7 @@ impl DebugState {
                     vars: s.vars.clone(),
                     compound: s.compound,
                     skip_pre_launch: false,
+                    managed_by_parent: false,
                 };
                 self.begin_config(config, origin, out);
             }
@@ -3115,9 +3163,12 @@ impl DebugState {
     /// Stop one session as the user or an extension asks (`session.terminate`): with a compound
     /// root of `stopAll`, the compound's other sessions stop too, once
     /// (`DebugCompoundRoot.sessionStopped`). A session that ends by itself does not stop them.
+    /// A child whose lifecycle its parent manages stops its parent instead, whose children end
+    /// with it (`debugSession.terminate`).
     fn stop_session(&mut self, sid: &str, waiter: Option<u32>, out: &mut Vec<Out>) {
         let root = self.idx(sid).and_then(|i| self.sessions[i].compound);
-        self.disconnect(sid, None, None, waiter, out);
+        let owner = self.lifecycle_owner(sid);
+        self.disconnect(&owner, None, None, waiter, out);
         let Some(root) = root else { return };
         if !self.stopped_compounds.insert(root) {
             return;
@@ -3125,7 +3176,12 @@ impl DebugState {
         let others: Vec<String> = self
             .sessions
             .iter()
-            .filter(|s| s.compound == Some(root) && s.id != sid && s.state != SessionState::Terminated)
+            .filter(|s| {
+                s.compound == Some(root)
+                    && s.id != sid
+                    && s.id != owner
+                    && s.state != SessionState::Terminated
+            })
             .map(|s| s.id.clone())
             .collect();
         for other in others {
@@ -3216,7 +3272,10 @@ impl DebugState {
     /// `runTask`, then `preLaunchTask` and `postRestartTask` through `runTaskAndCheckErrors`. An
     /// adapter with `supportsRestartRequest` runs them first and is then sent `restart`; any
     /// other session stops first, runs them, and starts its configuration again without running
-    /// its `preLaunchTask` a second time. A task that fails stops the restart.
+    /// its `preLaunchTask` a second time. A task that fails stops the restart. A child whose
+    /// lifecycle its parent manages restarts through the parent (`debugSession.restart` and
+    /// `terminate`): the parent's adapter is sent `restart` with the parent's configuration, or
+    /// the parent stops and the child's configuration starts again.
     fn restart(&mut self, sid: &str, out: &mut Vec<Out>) {
         let Some(i) = self.idx(sid) else { return };
         let s = &self.sessions[i];
@@ -3225,14 +3284,55 @@ impl DebugState {
         }
         let tasks = restart_tasks(&s.configuration);
         let config = s.unresolved.clone();
+        let owner = self.lifecycle_owner(sid);
         if s.da_started && s.cap("supportsRestartRequest") {
-            let then = ChainThen::RestartRequest {
-                session: sid.to_owned(),
-            };
+            let then = ChainThen::RestartRequest { session: owner };
             self.run_chain(tasks, then, out);
             return;
         }
-        self.disconnect(sid, None, Some(Relaunch { config, tasks }), None, out);
+        let relaunch = Relaunch {
+            config,
+            tasks,
+            origin: self.relaunch_origin(i),
+        };
+        self.disconnect(&owner, None, Some(relaunch), None, out);
+    }
+
+    /// The session that restarts and stops for `sid`: its parent while the parent manages its
+    /// lifecycle (`lifecycleManagedByParent`) and is live, up through a parent that is itself
+    /// managed; else `sid` itself.
+    fn lifecycle_owner(&self, sid: &str) -> String {
+        let mut owner = sid.to_owned();
+        while let Some(parent) = self
+            .idx(&owner)
+            .map(|i| &self.sessions[i])
+            .filter(|s| s.managed_by_parent)
+            .and_then(|s| s.parent.clone())
+            .filter(|p| {
+                self.idx(p)
+                    .is_some_and(|j| self.sessions[j].state != SessionState::Terminated)
+            })
+        {
+            owner = parent;
+        }
+        owner
+    }
+
+    /// Where a session that starts again comes from: its own origin, without anyone waiting, and
+    /// with its `preLaunchTask` already run among the restart's tasks (or not at all for a
+    /// restart the adapter asked for).
+    fn relaunch_origin(&self, i: usize) -> Origin {
+        let s = &self.sessions[i];
+        Origin {
+            parent: s.parent.clone(),
+            folder: s.folder.clone(),
+            notify: Notify::Nobody,
+            no_debug: false,
+            vars: s.vars.clone(),
+            compound: s.compound,
+            skip_pre_launch: true,
+            managed_by_parent: s.managed_by_parent,
+        }
     }
 
     /// The end of a session: the extension host stops the adapter and hears of the end, waiting
@@ -3250,14 +3350,7 @@ impl DebugState {
         self.hovers.retain(|_, h| h.session != sid);
         let notify = std::mem::take(&mut s.notify);
         let ending = s.ending.take();
-        let (handle, da_started, parent, folder, vars, compound) = (
-            s.handle,
-            s.da_started,
-            s.parent.clone(),
-            s.folder.clone(),
-            s.vars.clone(),
-            s.compound,
-        );
+        let (handle, da_started) = (s.handle, s.da_started);
         let post_task = str_of(&s.configuration, "postDebugTask").filter(|t| !t.is_empty());
         if da_started {
             out.push(Out::Rpc(wire::stop_da_session(handle)));
@@ -3309,18 +3402,13 @@ impl DebugState {
                     result: Ok(Reply::Empty),
                 });
             }
-            if let Some(Relaunch { config, tasks }) = ending.restart {
-                // `launchOrAttachToSession` after the tasks: the `preLaunchTask` ran among them,
-                // or not at all for a restart the adapter asked for.
-                let origin = Origin {
-                    parent,
-                    folder,
-                    notify: Notify::Nobody,
-                    no_debug: false,
-                    vars,
-                    compound,
-                    skip_pre_launch: true,
-                };
+            if let Some(Relaunch {
+                config,
+                tasks,
+                origin,
+            }) = ending.restart
+            {
+                // `launchOrAttachToSession` after the tasks.
                 self.run_chain(tasks, ChainThen::Relaunch { config, origin }, out);
             }
         }
@@ -3393,8 +3481,15 @@ impl DebugState {
             .as_deref()
             .and_then(|p| self.idx(p))
             .and_then(|i| self.sessions[i].compound);
+        // `lifecycleManagedByParent` means something only for a child.
+        let managed_by_parent = parent.is_some()
+            && options
+                .get("lifecycleManagedByParent")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
         let mut origin = self.origin(parent, Notify::Ext { req }, folder, no_debug, env);
         origin.compound = compound;
+        origin.managed_by_parent = managed_by_parent;
         self.begin_selected(selector, origin, &mut out);
         out
     }

@@ -1265,6 +1265,8 @@ The owner added four Ember features on 2026-11-30, relayed by the leader. Each i
 3. **Chat modes 지식 and 에이전트** *[user]*: "채팅 모드 구분 추가: 프로젝트의 채팅은 `지식`과 `에이전트`로 구분되고 대화를 시작할 때 지정 가능. 지식은 그냥 채팅이고 프로젝트 내 채팅 검색도 list-agent가 아니라 RAG 처럼 검색(클로드의 chat 모드), 에이전트는 list-agent로 질문을 전송하는 방식임. 지식은 지식처럼 쌓아두는 느낌이고 그 지식으로부터 에이전트 만들기가 가능. 개념 구분은 영속성 측면에 있음." A project conversation is 지식 or 에이전트, chosen when it starts. The difference is persistence. SPEC `FR-S19`, `FR-L42`, issue #1244.
 4. **Runtime-editable UI in chat** *[user]*: "채팅에서 python-multiplatform/pythonx-compose 기반 런타임 편집 가능 UI 지원 -- 이거 어떻게 구현할지 compose-rust 상태에서도 파이썬이 컴포즈에 접근이 가능할지 확인 필요". Research first, by the compose-rust owner with the thisisthepy leader: can Python reach Compose through compose-rust. No design or code until it answers. SPEC `FR-L43` is reserved, issue #1245.
 
+*[user, 2026-12-05, leader relaying the owner, #1242]* **CLI & Skill, the recommended-skill list.** The installer reports the list (`FR-S18b`), which is how `FR-S18a` works today; register is one click that opens the prefilled skill form and the user confirms; the API name `clis` stays. *[provisional, open for the owner]* Other sources, not built and not in SPEC: (B) a curated file in this repository (CLI command to skill ids and names), shipped with the server, the installer's list taking priority: works offline and is reviewed in PRs, but Ember's maintainers carry it and it ages with releases; (C) a remote index the server fetches, cached, falling back to (B): always current, but adds a network dependency, a trust question for what it may suggest, and a service to run. The owner decides (B) later; (C) only if (B) goes stale.
+
 ### D60: Everything comes back after a machine reboot *[user, 2026-11-30]*
 
 The owner, 2026-11-30, after the Mac rebooted from a memory panic and herdr brought every pane back with its agent session resumed: "일단 이번 herdr을 보니까 재부팅 되어도 세션들이 다 다시 돌아오던데 우리 ember도 그렇게 동작하도록 보장해줘".
@@ -1274,3 +1276,25 @@ Ember guarantees the same (`FR-P8`, #1259). After the server and every node rest
 Rejected: relaunching only on the next message for sessions that had a live agent (a herdr pane comes back running, so an Ember session must too); a fresh session that copies the transcript (it loses the harness's own state and breaks `FR-A4`).
 
 *[leader, 2026-12-03]* Windows and the client: the client keeps its own record of open windows (`open-windows.json`, no tickets or URLs in it) and reopens them at its next start, and the client itself starts at login, on by default, with a switch in 설정 to turn it off, because windows come back after a reboot only if the client starts. Rejected: writing the record at exit (a crash or a reboot never reaches exit); reopening a window the user closed; leaving login start off by default (a reboot would then bring back the server and the sessions but no windows).
+
+### D63: Claude Code on a Windows main server and a Mac or Linux node (open) *[provisional, 2026-12-04]*
+
+Status: open, sent to the owner on 2026-12-04 (#1237, `FR-X2`, `FR-X8`).
+
+Only Claude Code is affected. Its file tools run on the server, so the server needs the node's project folder at the node's own path. A Windows server cannot offer a path such as `/Users/...` or `/home/...`. Codex runs on the node through its exec-server, so it sees the node's paths already. agy is assumed to run on the node too; this is not yet checked against its docs.
+
+Options weighed on 2026-12-04:
+
+- (a) Rewrite paths in tool calls. This breaks `FR-X2`, because the agent sees `C:\` paths. Hooks cannot rewrite tool results, and the rewriting needs upkeep with every Claude Code release. `docs/design/INTERCEPTION.md` already rejected the route where hooks replace the built-in tools.
+- (b) Run Claude Code inside WSL with a FUSE mount. This keeps `FR-X2`, but needs WSL2, FUSE, and a second install and login. ProjFS (#1236) does not serve it.
+- (c) A Windows main server refuses a Claude Code session on a Mac or Linux node with a clear error. This is one check, and ProjFS stays useful for the `FR-X8` CLIs.
+
+Recommendation: (c) now, with (b) recorded as the later path. The owner's choice replaces this entry's tag.
+
+### D64: Extension regressions block a release, against our own record *[user, 2026-12-04, Q-E84a and Q-E84b, leader relay]*
+
+The owner decided both open questions of #84 on 2026-12-04:
+
+- Q-E84a, "안 함": the extension regression is not run against Microsoft's VS Code build for a side-by-side comparison. A run compares with `expected.json`, recorded from Ember's own green OSE runs.
+- Q-E84b, "이 5개로 확정, 릴리스 차단": the pinned list stays `ms-python.python`, `ms-python.debugpy`, `dbaeumer.vscode-eslint`, `redhat.vscode-yaml` and `mhutchie.git-graph`, and both NFR-W1 steps (activation and deep checks) of `test-ose.yml` block the OSE build, so a regression blocks a release (`publish-ose.yml` runs only after a green OSE build).
+

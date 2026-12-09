@@ -126,11 +126,11 @@ mod windows {
         assert!(run(&s, &sb, "echo x> NUL"));
     }
 
-    pub fn fr_x9l_windows_everyone_writable_folders_stay_read_only() {
+    pub fn fr_x9l_windows_broadly_writable_folders_stay_read_only() {
         let s = scratch();
         let open = s.root.join("outside");
-        // Everyone, Authenticated Users and Users may write here; the sandbox still may not.
-        icacls_grant(&open, "S-1-1-0");
+        // Authenticated Users and Users may write here; the sandbox still may not. Everyone is a
+        // restricting SID (D67), so a folder Everyone may write is writable to the command.
         icacls_grant(&open, "S-1-5-11");
         icacls_grant(&open, "S-1-5-32-545");
         let sb = sandbox(vec![entry(&s.root.join("proj"), Access::Write)]);
@@ -454,7 +454,7 @@ fn main() {
     {
         let tests: [(&str, fn()); 10] = [
             ("fr_x9l_windows_denied_write_fails_and_allowed_write_succeeds", windows::fr_x9l_windows_denied_write_fails_and_allowed_write_succeeds),
-            ("fr_x9l_windows_everyone_writable_folders_stay_read_only", windows::fr_x9l_windows_everyone_writable_folders_stay_read_only),
+            ("fr_x9l_windows_broadly_writable_folders_stay_read_only", windows::fr_x9l_windows_broadly_writable_folders_stay_read_only),
             ("fr_x9l_windows_read_only_entries_inside_a_writable_root", windows::fr_x9l_windows_read_only_entries_inside_a_writable_root),
             ("fr_x9l_windows_a_command_that_uses_bcrypt_starts", windows::fr_x9l_windows_a_command_that_uses_bcrypt_starts),
             (

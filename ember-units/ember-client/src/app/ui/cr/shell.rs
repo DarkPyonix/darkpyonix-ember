@@ -1082,6 +1082,18 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
             ui.open_characters("");
             shell
         }
+        // FR-L37 (#477): the editor window alone, on the demo's sample project, for captures
+        // beside `editor.html`. Debug builds with demo data only.
+        Some("editor") => {
+            if let Some(c) = preview_editor_connection(Some("editor"), cfg!(debug_assertions), preview_demo_session()) {
+                // Trust granted as the prompt's 신뢰 stores it, and the mockup's tabs (FR-L37 (a), (b)).
+                ui.update_prefs(|p| preview_trust(&mut p.workspace_trust, &c));
+                *PREVIEW.lock().unwrap() = Some(crate::app::demo::preview_editor(&c.folder));
+                ui.open_editor_connection(c);
+                EDITOR_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            shell
+        }
         Some("conversation") => {
             let sid = std::env::var("EMBER_CR_SESSION")
                 .ok()
@@ -1106,6 +1118,60 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
         builder
     };
     (builder, ShellRoot)
+}
+
+/// The demo session whose project folder the `editor` review route opens (FR-L37).
+const PREVIEW_EDITOR_SESSION: &str = "demo-s1";
+
+/// Set by the `editor` review route: the shell's window is not composed, so the editor's window
+/// is the process's only one and a capture by pid finds it (FR-L37).
+static EDITOR_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The editor the `EMBER_CR_ROUTE=editor` review route opens (FR-L37, #477): the connection the
+/// demo's Ember 에디터 button builds for `demo_session` (its project and folder). `None` in a
+/// release build, without demo data, or for any other route. Pure, for tests.
+pub fn preview_editor_connection(
+    route: Option<&str>,
+    debug: bool,
+    demo_session: Option<(String, String)>,
+) -> Option<crate::app::ide::EditorConnection> {
+    if !debug || route != Some("editor") {
+        return None;
+    }
+    let (project, folder) = demo_session?;
+    let launch = crate::app::demo::ide_launch(PREVIEW_EDITOR_SESSION, &project, &folder);
+    Some(crate::app::ide::editor_connection(Some(&Ok(launch))))
+}
+
+/// Grants trust to the preview editor's folder the way the trust prompt's 신뢰 stores it
+/// (`workspace_trust::remember`, FR-L31.18 (2)), so the window opens trusted (FR-L37 (a)). Pure.
+pub fn preview_trust(saved: &mut std::collections::BTreeMap<String, bool>, c: &crate::app::ide::EditorConnection) {
+    let computer = c.computer.as_deref().unwrap_or_default();
+    crate::app::ui::workspace_trust::remember(saved, computer, &c.folder, true);
+}
+
+/// What the `editor` review route opens once its window is drawn (FR-L37 (b), (d)); `None` for
+/// every other start.
+static PREVIEW: std::sync::Mutex<Option<crate::app::demo::PreviewEditor>> = std::sync::Mutex::new(None);
+
+/// Takes what the `editor` review route asked for; the second call gets nothing (FR-L37).
+pub fn take_preview() -> Option<crate::app::demo::PreviewEditor> {
+    PREVIEW.lock().unwrap().take()
+}
+
+/// The project and folder of the demo session the `editor` route opens; `None` without demo data.
+/// The preview project and its folder, prepared with the mockup's state (FR-L37 (d)).
+fn preview_demo_session() -> Option<(String, String)> {
+    let s = crate::app::services::try_services()?;
+    s.demo.as_ref()?;
+    let data_dir = s.config.data_dir.as_deref()?;
+    match crate::app::demo::prepare_preview(data_dir) {
+        Ok(folder) => Some((crate::app::demo::PREVIEW_PROJECT.to_string(), folder.to_string_lossy().into_owned())),
+        Err(error) => {
+            tracing::warn!(%error, "preparing the editor preview failed");
+            None
+        }
+    }
 }
 
 /// Whether the app runs several platform windows: every desktop. Android has the one window.
@@ -1136,7 +1202,7 @@ pub fn ShellRoot() {
 #[Composable]
 pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Element) {
     use compose_rust::ui::Window;
-    let shell_open = remember(|| mutable_state_of(true));
+    let shell_open = remember(|| mutable_state_of(!EDITOR_ONLY.load(std::sync::atomic::Ordering::Relaxed)));
     let editors = shared_ui().editors.get();
     if shell_open.get() {
         let (w, h) = requested_size();
@@ -1255,6 +1321,79 @@ pub fn SingleWindowRoot(main_screen: fn(), editor_app: fn() -> dioxus_compose::E
 
 #[cfg(test)]
 mod tests {
+    /// FR-L37 (#477): `EMBER_CR_ROUTE=editor` opens the demo session's editor on its sample
+    /// folder, in a debug build with demo data only.
+    #[test]
+    fn fr_l37_editor_route_opens_the_demo_editor_in_debug_builds_only() {
+        let demo = || Some(("demo-project".to_string(), "/data/demo/demo-project".to_string()));
+        let c = super::preview_editor_connection(Some("editor"), true, demo()).expect("the demo editor");
+        assert_eq!(
+            (c.project.as_str(), c.folder.as_str(), c.session.as_str()),
+            ("demo-project", "/data/demo/demo-project", "demo-s1")
+        );
+        assert!(super::preview_editor_connection(Some("editor"), false, demo()).is_none(), "release builds ignore the hook");
+        assert!(super::preview_editor_connection(Some("editor"), true, None).is_none(), "only with demo data");
+        assert!(super::preview_editor_connection(Some("home"), true, demo()).is_none());
+        assert!(super::preview_editor_connection(None, true, demo()).is_none());
+    }
+
+    /// FR-L37 (#477): the route trusts the demo folder as the prompt's 신뢰 would, so the window
+    /// opens without the prompt and outside restricted mode.
+    #[test]
+    fn fr_l37_editor_route_trusts_the_demo_folder_as_a_user_grant() {
+        use crate::app::ui::workspace_trust::{decision, remember, TrustState};
+        let demo = Some(("demo-project".to_string(), "/data/demo/demo-project".to_string()));
+        let c = super::preview_editor_connection(Some("editor"), true, demo).unwrap();
+        let mut saved = std::collections::BTreeMap::new();
+        super::preview_trust(&mut saved, &c);
+        let mut by_user = std::collections::BTreeMap::new();
+        remember(&mut by_user, "", "/data/demo/demo-project", true);
+        assert_eq!(saved, by_user, "stored as a user grant");
+        let state = TrustState::at_open(decision(&saved, c.computer.as_deref().unwrap_or_default(), &c.folder));
+        assert!(state.trusted && !state.prompt && !state.banner_shown());
+        assert_eq!(decision(&saved, "", "/data/demo/other"), None, "other folders still ask");
+    }
+
+    /// FR-L37 (#477): the route opens the mockup's three tabs as full tabs, the first current.
+    #[test]
+    fn fr_l37_editor_route_opens_the_mockup_tabs() {
+        let paths = crate::app::demo::preview_tab_paths("/data/demo/demo-project/");
+        assert_eq!(
+            paths,
+            vec![
+                "/data/demo/demo-project/ember-units/ember-server/src/session_shim.rs",
+                "/data/demo/demo-project/ember-units/ember-server/src/session.rs",
+                "/data/demo/demo-project/ember-units/ember-server/Cargo.toml",
+            ]
+        );
+        let mut tabs = crate::app::ui::editor::EditorTabs::default();
+        crate::app::ui::editor_workbench::open_preview_tabs_in(&mut tabs, &paths);
+        assert_eq!(tabs.paths(), paths.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(tabs.current_path(), Some(paths[0].as_str()));
+        assert!(!tabs.is_preview(&paths[2]), "full tabs, not the preview tab");
+        let preview = crate::app::demo::preview_editor("/data/demo/demo-project/");
+        assert_eq!(preview.tabs, paths);
+        *super::PREVIEW.lock().unwrap() = Some(preview.clone());
+        assert_eq!(super::take_preview(), Some(preview));
+        assert!(super::take_preview().is_none());
+    }
+
+    /// FR-L37 (d): the explorer opens the mockup's folders and selects the current file; the caret
+    /// is at line 15, column 22.
+    #[test]
+    fn fr_l37_preview_explorer_and_caret_match_the_mockup() {
+        let p = crate::app::demo::preview_editor("/d/darkpyonix-ember");
+        assert_eq!(
+            p.expanded,
+            vec!["/d/darkpyonix-ember/docs", "/d/darkpyonix-ember/ember-units", "/d/darkpyonix-ember/ember-units/ember-server", "/d/darkpyonix-ember/ember-units/ember-server/src"]
+        );
+        assert_eq!(p.selected, "/d/darkpyonix-ember/ember-units/ember-server/src/session_shim.rs");
+        assert_eq!(p.selected, p.tabs[0], "the selected row is the current tab");
+        assert_eq!((p.caret.0 + 1, p.caret.1 + 1), (15, 22));
+        let line = crate::app::demo::MOCKUP_FILES.iter().find(|(n, _)| *n == crate::app::demo::PREVIEW_CURRENT).unwrap().1.lines().nth(14).unwrap();
+        assert!(line.len() >= 21, "column 22 is on line 15: {line}");
+    }
+
     /// FR-L10.6: collapsing changes only the width. Every icon (nav rows, tool rows, the
     /// avatar, the brand mark) starts at the same x collapsed and expanded, and the two share
     /// the one row layout: the rows have no rail-only branch for the icon.

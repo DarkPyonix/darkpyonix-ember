@@ -59,7 +59,9 @@ fn hover_id(step: &RestStep) -> u64 {
 
 // SPEC FR-L31.42, Code-OSS `showHover`: only while stopped and only in the focused frame's file
 // does a rest ask for a value; elsewhere, and where there is no expression, the language hover
-// shows.
+// shows. Where the word rule finds no expression the rest still asks, with none, because a
+// language extension's `EvaluatableExpressionProvider` may give one; without it the answer is
+// "not available" and the language hover shows.
 #[test]
 fn fr_l31_42_debug_hover_takes_a_rest_only_while_stopped_in_the_focused_file() {
     let mut h = DebugHover::default();
@@ -74,7 +76,8 @@ fn fr_l31_42_debug_hover_takes_a_rest_only_while_stopped_in_the_focused_file() {
             uri: uri(),
             line: 2,
             column: 9,
-            expression: "order.items".into(),
+            pointer_column: 17,
+            expression: Some("order.items".into()),
         }))
     );
     // The same expression again is not asked again (`NOT_CHANGED`).
@@ -84,8 +87,38 @@ fn fr_l31_42_debug_hover_takes_a_rest_only_while_stopped_in_the_focused_file() {
     assert_eq!(DebugHover::default().rest(&running, &uri(), LINE, at, 0), RestStep::Language);
     let other = UriComponents::remote("sample", "/work/util.py");
     assert_eq!(DebugHover::default().rest(&stopped(), &other, LINE, at, 0), RestStep::Language);
-    // Over the `=` there is no expression.
-    assert_eq!(DebugHover::default().rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 6), 0), RestStep::Language);
+    // Over the `=` the word rule finds no expression.
+    let mut h = DebugHover::default();
+    let step = h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 6), 0);
+    match &step {
+        RestStep::Debug(request) => match &**request {
+            DebugRequest::Hover { expression, column, pointer_column, .. } => {
+                assert_eq!((expression.as_deref(), *column, *pointer_column), (None, 7, 7));
+            }
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(h.evaluated(hover_id(&step), &Err("not available".into())), AnswerStep::Fallback(_)));
+}
+
+// SPEC FR-L31.42, `getEvaluatableExpressionAtPosition`: the expression and range a provider gave
+// replace the word rule's in the card and the highlight, and a rest anywhere in that range keeps
+// the hover.
+#[test]
+fn fr_l31_42_debug_hover_asks_the_evaluatable_expression_provider_and_shows_its_range() {
+    let mut h = DebugHover::default();
+    let now = Instant::now();
+    let id = hover_id(&h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 10), 0));
+    h.expression_given(id + 1, "nope", (2, 1), (2, 2));
+    h.expression_given(id, "order.items", (2, 9), (2, 20));
+    assert_eq!(h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 16), 0), RestStep::Keep, "inside the provider's range");
+    assert_eq!(h.evaluated(id, &value("[2 items]", 0)), AnswerStep::Show(None));
+    assert_eq!(h.card(now).unwrap().expression, "order.items");
+    let t = h.visible(now).unwrap();
+    assert_eq!((t.line, t.start, t.end_line, t.end, t.provided), (1, 8, 1, 19, true));
+    assert_eq!(h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 18), 0), RestStep::Keep);
+    assert!(matches!(h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 2), 0), RestStep::Debug(_)), "outside it asks again");
 }
 
 // SPEC FR-L31.42, Code-OSS `DebugHoverWidget.doShow`: a value without children is drawn alone; a

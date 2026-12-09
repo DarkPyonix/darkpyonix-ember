@@ -6,6 +6,7 @@
 //! (`ide::open_vscode_launch`, the `--vscode-window` helper) is unchanged.
 
 use crate::app::ide::{EditorConnection, IdeKind};
+use ember_platform::os::Os;
 
 /// The platform the IDE window opens on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,12 +19,16 @@ pub enum IdePlatform {
 impl IdePlatform {
     /// The platform this binary was built for.
     pub fn current() -> IdePlatform {
-        if cfg!(target_os = "android") {
-            IdePlatform::Android
-        } else if cfg!(target_os = "ios") {
-            IdePlatform::Ios
-        } else {
-            IdePlatform::Desktop
+        IdePlatform::for_os(ember_platform::os::current())
+    }
+
+    /// The platform the IDE window opens on for `os`: a phone OS is that phone, any other is a
+    /// desktop.
+    pub fn for_os(os: Os) -> IdePlatform {
+        match os {
+            Os::Android => IdePlatform::Android,
+            Os::Ios => IdePlatform::Ios,
+            Os::MacOs | Os::Windows | Os::Linux | Os::Other => IdePlatform::Desktop,
         }
     }
 
@@ -129,9 +134,12 @@ mod tests {
 
     #[test]
     fn fr_w5_current_platform_matches_the_build_target() {
-        let p = IdePlatform::current();
-        assert_eq!(p == IdePlatform::Android, cfg!(target_os = "android"));
-        assert_eq!(p == IdePlatform::Ios, cfg!(target_os = "ios"));
+        assert_eq!(IdePlatform::current(), IdePlatform::for_os(ember_platform::os::current()));
+        assert_eq!(IdePlatform::for_os(Os::Android), IdePlatform::Android);
+        assert_eq!(IdePlatform::for_os(Os::Ios), IdePlatform::Ios);
+        for os in [Os::MacOs, Os::Windows, Os::Linux, Os::Other] {
+            assert_eq!(IdePlatform::for_os(os), IdePlatform::Desktop, "{os:?}");
+        }
     }
 
     #[test]

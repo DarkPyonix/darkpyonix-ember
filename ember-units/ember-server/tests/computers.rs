@@ -946,3 +946,52 @@ async fn fr_x10a_a_probe_lists_no_announcement_the_node_did_not_send() {
         assert!(pi.get(key).is_none(), "{key} in {pi}");
     }
 }
+
+/// Whether something accepts TCP connections at the `ws://host:port/...` of a Codex executor,
+/// waiting up to two seconds for a stopped one to close its listener.
+async fn executor_listening(url: &str, expect: bool) -> bool {
+    let addr = url.trim_start_matches("ws://").split('/').next().unwrap().to_string();
+    for _ in 0..40 {
+        let up = tokio::net::TcpStream::connect(&addr).await.is_ok();
+        if up == expect {
+            return up;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    !expect
+}
+
+#[tokio::test]
+async fn fr_x9l_each_codex_session_gets_an_executor_of_its_own_which_its_next_launch_or_the_computers_removal_stops() {
+    let net = MemNetwork::new();
+    let c = Computers::with_transport(
+        Registry::open_in_memory().unwrap(),
+        fake_connector(),
+        None,
+        Some(Dialer::new(net.transport())),
+    );
+    let node = PeerAddr::new(net.transport().peer_id());
+    let pi = c.register("pi", &node).unwrap();
+    for s in ["s-a", "s-b"] {
+        c.registry().set_session_computer(s, &pi.id, Some(&env_for("pi")), None).unwrap();
+    }
+    let launch = |session: &str| {
+        let mut req = StartRequest::default();
+        c.configure_start(&record(session, AgentKind::Codex), &mut req).unwrap();
+        req.remote.expect("a Codex session on a node gets a remote executor").exec_server_url
+    };
+    let (a, b) = (launch("s-a"), launch("s-b"));
+    assert_ne!(a, b, "two sessions on one computer get two executors");
+    assert!(executor_listening(&a, true).await && executor_listening(&b, true).await);
+
+    // The session's next launch replaces its executor; the other session's stays.
+    let a2 = launch("s-a");
+    assert_ne!(a2, a);
+    assert!(!executor_listening(&a, false).await, "the replaced executor stopped");
+    assert!(executor_listening(&a2, true).await && executor_listening(&b, true).await);
+
+    // Removing the computer stops every executor that sends work to it.
+    c.remove(&pi.id).unwrap();
+    assert!(!executor_listening(&a2, false).await);
+    assert!(!executor_listening(&b, false).await);
+}

@@ -69,15 +69,18 @@ const MAX_WALK_DEPTH: usize = 64;
 const MAX_WALK_DIRECTORIES: usize = 10_000;
 const MAX_WALK_ENTRIES: usize = 100_000;
 
-/// Codex's executor for one computer. Dropping it stops accepting connections.
+/// Codex's executor for one session on one computer. Dropping it stops accepting connections
+/// and ends every open connection, cancelling the processes it started.
 pub struct CodexExecutor {
     url: String,
     task: tokio::task::JoinHandle<()>,
+    stop: tokio::sync::watch::Sender<bool>,
 }
 
 impl Drop for CodexExecutor {
     fn drop(&mut self) {
         self.task.abort();
+        let _ = self.stop.send(true);
     }
 }
 
@@ -98,6 +101,7 @@ impl CodexExecutor {
             tokio::net::TcpListener::from_std(std_listener)?
         };
         let node = Arc::new(NodeSide { work, env });
+        let (stop, stopped) = tokio::sync::watch::channel(false);
         let task = handle.spawn(async move {
             loop {
                 let stream = match listener.accept().await {
@@ -110,14 +114,15 @@ impl CodexExecutor {
                 };
                 let path = path.clone();
                 let node = node.clone();
+                let stopped = stopped.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = serve(stream, path, node).await {
+                    if let Err(e) = serve(stream, path, node, stopped).await {
                         tracing::debug!("Codex executor connection ended: {e:#}");
                     }
                 });
             }
         });
-        Ok(CodexExecutor { url, task })
+        Ok(CodexExecutor { url, task, stop })
     }
 
     pub fn url(&self) -> &str {
@@ -133,7 +138,14 @@ struct NodeSide {
 
 // The handshake callback's signature is fixed by tungstenite, error type included.
 #[allow(clippy::result_large_err)]
-async fn serve(stream: TcpStream, path: String, node: Arc<NodeSide>) -> anyhow::Result<()> {
+/// Serve one connection until codex closes it or the executor stops (`stopped` turns true or its
+/// sender is gone); either way the processes the connection started are cancelled.
+async fn serve(
+    stream: TcpStream,
+    path: String,
+    node: Arc<NodeSide>,
+    mut stopped: tokio::sync::watch::Receiver<bool>,
+) -> anyhow::Result<()> {
     let check = move |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
         if req.uri().path() == path {
             Ok(resp)
@@ -162,7 +174,11 @@ async fn serve(stream: TcpStream, path: String, node: Arc<NodeSide>) -> anyhow::
         handles: Mutex::new(HashMap::new()),
     });
     let ended = loop {
-        let text = match source.next().await {
+        let next = tokio::select! {
+            next = source.next() => next,
+            _ = stopped.wait_for(|stop| *stop) => break Ok(()),
+        };
+        let text = match next {
             None => break Ok(()),
             Some(Err(e)) => break Err(anyhow::Error::from(e)),
             Some(Ok(Message::Text(t))) => t.as_str().to_owned(),
@@ -1621,6 +1637,25 @@ mod tests {
         let read = request(&mut ws, 6, "process/read", json!({ "processId": "p1", "afterSeq": 1 }), &mut seen).await;
         assert_eq!(read["result"]["exited"], true, "{read}");
         assert_eq!(read["result"]["closed"], true);
+    }
+
+    #[tokio::test]
+    async fn fr_x9l_a_stopped_executor_ends_its_open_connections() {
+        let node = Arc::new(MemNode::default());
+        let executor = executor(&node);
+        let mut ws = connect(&executor).await;
+        let mut seen = Vec::new();
+        let start = json!({ "processId": "p1", "argv": ["cat"], "cwd": "file:///tmp", "env": {}, "tty": false, "pipeStdin": true });
+        let started = request(&mut ws, 1, "process/start", start, &mut seen).await;
+        assert!(started.get("error").is_none(), "{started}");
+        drop(executor);
+        // The connection ends (its processes are cancelled as on a close by codex).
+        loop {
+            match within(ws.next()).await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                Some(Ok(_)) => continue,
+            }
+        }
     }
 
     #[tokio::test]

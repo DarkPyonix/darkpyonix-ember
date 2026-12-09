@@ -960,8 +960,8 @@ pub struct Computers {
     connector: Connector,
     /// Absolute path of the `ember-exec` shim for Claude Code sessions.
     shim: Option<PathBuf>,
-    /// Codex's executors (FR-X9l), by computer id.
-    codex_executors: Mutex<HashMap<String, codex_exec::CodexExecutor>>,
+    /// Codex's executors, by session id, each with the computer id it sends work to.
+    codex_executors: Mutex<HashMap<String, (String, codex_exec::CodexExecutor)>>,
     /// Project mounts for Claude Code's file tools, when enabled ([`Computers::enable_mounts`]).
     /// The project mounts and the `ember-exec` shim's control socket (none on Windows).
     mounts: std::sync::OnceLock<(Arc<mount::ProjectMounts>, Option<mount::CtlSocket>)>,
@@ -1200,6 +1200,14 @@ impl Computers {
     pub fn install(self: &Arc<Self>, sessions: &Arc<Sessions>) {
         sessions.add_instructions_hook(self.instructions_hook());
         sessions.add_prepare_hook(self.prepare_hook());
+        {
+            let this = Arc::downgrade(self);
+            sessions.add_end_hook(Arc::new(move |session: &str| {
+                if let Some(this) = this.upgrade() {
+                    this.stop_codex_executor(session);
+                }
+            }));
+        }
         sessions.add_start_config_hook(self.start_hook());
         sessions.add_message_hook(self.message_hook());
         {
@@ -1293,7 +1301,7 @@ impl Computers {
                 dialer.transport().revoke_peer(peer.peer);
             }
         }
-        self.codex_executors.lock().unwrap().remove(id);
+        self.codex_executors.lock().unwrap().retain(|_, (computer, _)| computer != id);
         self.works.lock().unwrap().remove(id);
         if let (Some(c), Some(b)) = (existing_peer, self.bridge.lock().unwrap().as_ref()) {
             b.revoke_peer(&c);
@@ -1545,6 +1553,7 @@ impl Computers {
         if let Some(m) = self.mounts() {
             m.release(session_id).await;
         }
+        self.stop_codex_executor(session_id);
         if let Some(b) = self.bridge.lock().unwrap().as_ref() {
             b.revoke_session(session_id);
         }
@@ -1674,17 +1683,20 @@ impl Computers {
         Ok(vars)
     }
 
-    /// Loopback URL of Codex's executor for `c` (FR-X9l), started on first use. `env` is the
+    /// Loopback URL of a new Codex executor for the launch of `rec` on `c`, sending work that
+    /// serves that session; it replaces the session's earlier executor, which stops. `env` is the
     /// computer's recorded environment, which the executor reports to codex.
-    fn codex_executor_url(&self, c: &Computer, env: Option<&EnvInfo>) -> anyhow::Result<String> {
-        let mut executors = self.codex_executors.lock().unwrap();
-        if let Some(e) = executors.get(&c.id) {
-            return Ok(e.url().to_string());
-        }
-        let e = codex_exec::CodexExecutor::start(work_client(c, self.dialer.as_ref())?, env.cloned())?;
+    fn codex_executor_url(&self, rec: &SessionRecord, c: &Computer, env: Option<&EnvInfo>) -> anyhow::Result<String> {
+        let work = self.work(&c.id)?.serving(rec.agent.as_str(), rec.id.clone());
+        let e = codex_exec::CodexExecutor::start(work, env.cloned())?;
         let url = e.url().to_string();
-        executors.insert(c.id.clone(), e);
+        self.codex_executors.lock().unwrap().insert(rec.id.clone(), (c.id.clone(), e));
         Ok(url)
+    }
+
+    /// The session's Codex executor stops: the session switched computer or ended.
+    fn stop_codex_executor(&self, session: &str) {
+        self.codex_executors.lock().unwrap().remove(session);
     }
 
     /// The bridge's address and a fresh secret for `session`'s launch that reaches `peer`,
@@ -1740,7 +1752,7 @@ impl Computers {
             AgentKind::Codex => {
                 req.remote = Some(RemoteExec {
                     environment_id: format!("ember-{}", c.id),
-                    exec_server_url: self.codex_executor_url(&c, sc.env.as_ref())?,
+                    exec_server_url: self.codex_executor_url(rec, &c, sc.env.as_ref())?,
                 });
             }
             AgentKind::Antigravity => {

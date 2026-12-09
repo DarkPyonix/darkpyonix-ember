@@ -10,8 +10,9 @@ use super::*;
 
 const WORK: [u8; 16] = [7; 16];
 
-/// Shims whose opener hands the server's end of each call stream to `server`.
-fn shims(dir: &Path) -> (Arc<ServerCliShims>, tokio::sync::mpsc::Receiver<DuplexStream>) {
+/// An opener that hands the server's end of each call stream to the receiver it returns: the
+/// connection one work came in on.
+fn opener() -> (OpenCall, tokio::sync::mpsc::Receiver<DuplexStream>) {
     let (calls, server) = tokio::sync::mpsc::channel(4);
     let open: OpenCall = Arc::new(move || {
         let calls = calls.clone();
@@ -22,8 +23,18 @@ fn shims(dir: &Path) -> (Arc<ServerCliShims>, tokio::sync::mpsc::Receiver<Duplex
             Ok(BiStream::new(w, r))
         })
     });
-    let shims = ServerCliShims::new(dir.join("shims"), dir.join("s"), PathBuf::from("/bin/echo"), open);
-    (shims, server)
+    (open, server)
+}
+
+/// Shims, and an opener for the work they prepare whose streams reach `server`.
+fn shims(dir: &Path) -> (Arc<ServerCliShims>, OpenCall, tokio::sync::mpsc::Receiver<DuplexStream>) {
+    let (open, server) = opener();
+    let shims = ServerCliShims::new(dir.join("shims"), dir.join("s"), PathBuf::from("/bin/echo"));
+    (shims, open, server)
+}
+
+fn origin_of(shims: &ServerCliShims, token: &str) -> Option<(Vec<u8>, PathBuf)> {
+    shims.origin(token).map(|origin| (origin.work_id, origin.project_root))
 }
 
 const ROOT: &str = "/home/me/app";
@@ -50,8 +61,8 @@ fn call_from(node_cwd: &str) -> ServerCliCall {
 #[test]
 fn fr_x8_prepare_puts_one_shim_per_registered_name_in_front_of_path() {
     let dir = tempfile::tempdir().unwrap();
-    let (shims, _server) = shims(dir.path());
-    let env = shims.prepare(&WORK, &clis(&["gh", "gcloud", "../evil"]), Some(OsString::from("/usr/bin:/bin"))).unwrap();
+    let (shims, open, _server) = shims(dir.path());
+    let env = shims.prepare(&WORK, &clis(&["gh", "gcloud", "../evil"]), Some(OsString::from("/usr/bin:/bin")), open.clone()).unwrap();
     let shim_dir = dir.path().join("shims").join(hex::encode(WORK));
     assert_eq!(env["PATH"], format!("{}:/usr/bin:/bin", shim_dir.display()));
     assert_eq!(env[ENV_SOCKET], dir.path().join("s").display().to_string());
@@ -60,21 +71,21 @@ fn fr_x8_prepare_puts_one_shim_per_registered_name_in_front_of_path() {
         assert_eq!(std::fs::read_link(shim_dir.join(name)).unwrap(), PathBuf::from("/bin/echo"));
     }
     assert_eq!(std::fs::read_dir(&shim_dir).unwrap().count(), 2, "an invalid name gets no shim");
-    assert_eq!(shims.origin(&env[ENV_TOKEN]), Some((WORK.to_vec(), PathBuf::from(ROOT))));
+    assert_eq!(origin_of(&shims, &env[ENV_TOKEN]), Some((WORK.to_vec(), PathBuf::from(ROOT))));
 
     shims.release(&WORK);
     assert!(!shim_dir.exists(), "released work leaves no shims");
-    assert_eq!(shims.origin(&env[ENV_TOKEN]), None, "nor a working token");
-    assert!(shims.prepare(&WORK, &clis(&[]), None).unwrap().is_empty(), "no names, no variables");
+    assert_eq!(origin_of(&shims, &env[ENV_TOKEN]), None, "nor a working token");
+    assert!(shims.prepare(&WORK, &clis(&[]), None, open.clone()).unwrap().is_empty(), "no names, no variables");
     let relative = wire::ServerClis { commands: vec!["gh".into()], project_root: "app".into() };
-    assert!(shims.prepare(&WORK, &relative, None).unwrap().is_empty(), "no absolute project root, no shims");
+    assert!(shims.prepare(&WORK, &relative, None, open).unwrap().is_empty(), "no absolute project root, no shims");
 }
 
 #[tokio::test]
 async fn fr_x8_a_call_reaches_the_server_with_the_tokens_origin_and_relays_back() {
     let dir = tempfile::tempdir().unwrap();
-    let (shims, mut server) = shims(dir.path());
-    let env = shims.prepare(&WORK, &clis(&["gh"]), None).unwrap();
+    let (shims, open, mut server) = shims(dir.path());
+    let env = shims.prepare(&WORK, &clis(&["gh"]), None, open).unwrap();
     let (shim, node_end) = duplex(1 << 16);
     let (node_in, node_out) = split(node_end);
     let relay = tokio::spawn({
@@ -116,8 +127,8 @@ async fn fr_x8_a_call_reaches_the_server_with_the_tokens_origin_and_relays_back(
 #[tokio::test]
 async fn fr_x8_a_shim_that_goes_away_cancels_the_call() {
     let dir = tempfile::tempdir().unwrap();
-    let (shims, mut server) = shims(dir.path());
-    let env = shims.prepare(&WORK, &clis(&["gh"]), None).unwrap();
+    let (shims, open, mut server) = shims(dir.path());
+    let env = shims.prepare(&WORK, &clis(&["gh"]), None, open).unwrap();
     let (shim, node_end) = duplex(1 << 16);
     let (node_in, node_out) = split(node_end);
     let relay = tokio::spawn({
@@ -139,7 +150,7 @@ async fn fr_x8_a_shim_that_goes_away_cancels_the_call() {
 #[tokio::test]
 async fn fr_x8_a_wrong_token_is_refused_without_reaching_the_server() {
     let dir = tempfile::tempdir().unwrap();
-    let (shims, mut server) = shims(dir.path());
+    let (shims, _open, mut server) = shims(dir.path());
     let (shim, node_end) = duplex(1 << 16);
     let (node_in, node_out) = split(node_end);
     let relay = tokio::spawn({
@@ -165,8 +176,8 @@ fn fr_x8_refusals_end_the_shim_with_the_shell_codes() {
 #[tokio::test]
 async fn fr_x8_a_call_from_outside_the_project_folder_is_refused_on_the_node() {
     let dir = tempfile::tempdir().unwrap();
-    let (shims, mut server) = shims(dir.path());
-    let env = shims.prepare(&WORK, &clis(&["gh"]), None).unwrap();
+    let (shims, open, mut server) = shims(dir.path());
+    let env = shims.prepare(&WORK, &clis(&["gh"]), None, open).unwrap();
     for outside in ["/home/me", "/home/me/app/../other", "/tmp"] {
         let (shim, node_end) = duplex(1 << 16);
         let (node_in, node_out) = split(node_end);
@@ -191,4 +202,31 @@ fn fr_x8_the_directory_is_relative_to_the_project_root() {
     assert_eq!(relative_to(root, Path::new("/home/me/app/./src/lib")), Some("src/lib".into()));
     assert_eq!(relative_to(root, Path::new("/home/me/app/../x")), None);
     assert_eq!(relative_to(root, Path::new("/home/me/apple")), None);
+}
+
+/// Each work's calls go back on the connection that work came in on: the opener its prepare
+/// was given.
+#[tokio::test]
+async fn fr_x8_a_call_opens_its_stream_on_the_connection_of_its_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shims, first, mut first_server) = shims(dir.path());
+    let (second, mut second_server) = opener();
+    const OTHER: [u8; 16] = [9; 16];
+    let _ = shims.prepare(&WORK, &clis(&["gh"]), None, first).unwrap();
+    let env = shims.prepare(&OTHER, &clis(&["gh"]), None, second).unwrap();
+    let (shim, node_end) = duplex(1 << 16);
+    let (node_in, node_out) = split(node_end);
+    let relay = tokio::spawn({
+        let shims = shims.clone();
+        async move { shims.relay_call(node_in, node_out).await }
+    });
+    let (_shim_in, mut shim_out) = split(shim);
+    shim_hello(&mut shim_out, &env[ENV_TOKEN], call()).await.unwrap();
+    let stream = tokio::time::timeout(Duration::from_secs(5), second_server.recv()).await.unwrap().unwrap();
+    let (mut server_in, _server_out) = split(stream);
+    let work: Work = wire::read_frame(&mut server_in).await.unwrap().unwrap();
+    let Some(wire::work::Kind::ServerCli(got)) = work.kind else { panic!("{work:?}") };
+    assert_eq!(got.origin, OTHER.to_vec());
+    assert!(first_server.try_recv().is_err(), "the other work's connection was not used");
+    relay.abort();
 }

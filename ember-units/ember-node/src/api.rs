@@ -36,6 +36,8 @@ struct Inner {
     watch_limits: crate::fs_watch::WatchLimits,
     /// Watches held by all watch streams together.
     watch_total: Arc<std::sync::atomic::AtomicUsize>,
+    /// The shims of the CLIs registered on the server (`FR-X8`); `None`: this node makes none.
+    server_cli_shims: Option<Arc<crate::server_cli::ServerCliShims>>,
 }
 
 /// Daemon state; cheap to clone.
@@ -80,6 +82,7 @@ impl Node {
             write_lock: tokio::sync::Mutex::new(()),
             watch_limits: crate::fs_watch::WatchLimits::default(),
             watch_total: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            server_cli_shims: None,
         })))
     }
 
@@ -144,6 +147,18 @@ impl Node {
 
     pub(crate) fn watch_total(&self) -> &Arc<std::sync::atomic::AtomicUsize> {
         &self.0.watch_total
+    }
+
+    /// The same node making shims for the CLIs registered on the server with `shims` (`FR-X8`,
+    /// [`crate::server_cli::start`]). Call it before the node is cloned.
+    pub fn with_server_cli_shims(mut self, shims: Arc<crate::server_cli::ServerCliShims>) -> Self {
+        Arc::get_mut(&mut self.0).expect("with_server_cli_shims before the node is shared").server_cli_shims = Some(shims);
+        self
+    }
+
+    /// The shims of the CLIs registered on the server, when this node makes them.
+    pub fn server_cli_shims(&self) -> Option<&Arc<crate::server_cli::ServerCliShims>> {
+        self.0.server_cli_shims.as_ref()
     }
 
     pub fn egress_policy(&self) -> &Arc<crate::egress::EgressPolicy> {

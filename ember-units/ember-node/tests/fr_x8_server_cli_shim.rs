@@ -86,7 +86,7 @@ struct Node {
 async fn node(names: &[&str]) -> Node {
     let dir = tempfile::tempdir().unwrap();
     let shim = PathBuf::from(env!("CARGO_BIN_EXE_ember-server-cli"));
-    let shims = ServerCliShims::new(dir.path().join("shims"), dir.path().join("s"), shim, fake_server());
+    let shims = ServerCliShims::new(dir.path().join("shims"), dir.path().join("s"), shim);
     let project = dir.path().join("project");
     std::fs::create_dir_all(project.join("src")).unwrap();
     let project = std::fs::canonicalize(project).unwrap();
@@ -94,7 +94,7 @@ async fn node(names: &[&str]) -> Node {
         commands: names.iter().map(|n| n.to_string()).collect(),
         project_root: project.to_string_lossy().into_owned(),
     };
-    let env = shims.prepare(&WORK, &clis, std::env::var_os("PATH")).unwrap();
+    let env = shims.prepare(&WORK, &clis, std::env::var_os("PATH"), fake_server()).unwrap();
     tokio::spawn(shims.serve());
     for _ in 0..50 {
         if dir.path().join("s").exists() {

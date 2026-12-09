@@ -47,6 +47,21 @@ if [ -n "$hits" ]; then
   fail=1
 fi
 
+# 1b. webview APIs in the Android sources (Kotlin and Java). The launcher Activity never names a
+# webview; only the IDE screen's own Activity, under android/ide/, may.
+kt_re='android[./]webkit|WebView'
+if [ -d "$crate/android" ]; then
+  kt_hits="$(
+    find "$crate/android" -path "$crate/android/ide" -prune -o -type f \( -name '*.kt' -o -name '*.java' \) -print0 \
+    | xargs -0 grep -n -E "$kt_re" /dev/null 2>/dev/null || true
+  )"
+  if [ -n "$kt_hits" ]; then
+    echo "webview named in the Android launcher sources (only android/ide/ may):" >&2
+    echo "$kt_hits" >&2
+    fail=1
+  fi
+fi
+
 # 2 and 3. webview crates.
 crate_re='^(wry|tauri|tauri-.*|webview2|webview2-.*|webkit2gtk|webkit2gtk-.*|javascriptcore-rs|objc2-web-kit|web-view|webview-sys|dioxus-desktop|dioxus-mobile|cef)$'
 dep_lines="$(sed -n '/^\[.*dependencies\]/,/^\[/p' "$crate/Cargo.toml" | grep -E '^[A-Za-z0-9_-]+[[:space:]]*=' || true)"

@@ -562,7 +562,7 @@ pub mod view {
                         button { class: "ed-ib", title: "검색 중지", "aria-label": "검색 중지", onclick: move |_| stop_search(&stop_s), {icon("pause")} }
                     }
                     button { class: "ed-ib", title: "다시 검색", "aria-label": "다시 검색", onclick: move |_| run_search(&refresh_s, false), {icon("refresh")} }
-                    button { class: "ed-ib", title: "모두 접기", "aria-label": "모두 접기", onclick: move |_| collapsed.set(all_paths.clone()), {icon_px("chev", 16)} }
+                    button { class: "ed-ib", title: "모두 접기", "aria-label": "모두 접기", onclick: move |_| collapsed.set(all_paths.clone()), {icon_px("chev-dn", 16)} }
                     button { class: "ed-ib", title: "숨기기", "aria-label": "검색 창 숨기기", onclick: move |_| stripes.write().hide(crate::app::ui::editor::Side::Left), {icon("close")} }
                 }
                 div { role: "search", "aria-label": "파일에서 찾기", style: "display:flex; flex-direction:column; gap:var(--sp1); padding:var(--sp2) var(--sp2) var(--sp1); flex:none;",

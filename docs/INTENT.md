@@ -613,6 +613,8 @@ Rejected: messages as the only channel between sessions.
 
 Rejected: the node receiving directly from the sending device (option B in `.scratch/p1S/773-options.md`), because the node admits only its servers (D39, D42) and the stream protocol cannot yet carry a real chunk; a spool on the server, because the file would then exist on a third machine; plain HTTP node targets; letting the server alone decide auto-accept for every offer, because a non-owner offer must still be answered.
 
+**Update of 2026-12-03: the relay sends work** *[provisional, leader 2026-12-03, lane C, #1279]*. Under D58 the node serves no HTTP route, so the server carries out each relayed call as transfer work on the node's work wire (`FR-X9d`); a chunk crosses it on a bulk stream with its offset and no hash of its own, because letify-link authenticates every record. The chunk hash the sending client attaches covers the client's leg and is checked by the server; the node keeps the final whole-file check.
+
 **Status.** Built and tested on `develop` (`FR-F1`–`FR-F16` and `FR-L27`–`FR-L27.10`; issues #152, #487, #527, #773, #786): `ember/transfer`, server `/api/transfers` and computer relay, `ember-node` receiver, `ember-client` upload/resume, and the `compose-rust` Files screen (with native file dialog on macOS). Relaying to a phone or another non-computer device (`FR-F7`) is not built. Remaining human/owner checks (`darkpyonix#141`): two-computer send, macOS UI send via native panel, and `#786` stopped-server capture.
 
 ### D25: One client design on every OS, after the owner's reference images; Liquid Glass on iOS only
@@ -1288,3 +1290,15 @@ Options weighed on 2026-12-04:
 - (c) A Windows main server refuses a Claude Code session on a Mac or Linux node with a clear error. This is one check, and ProjFS stays useful for the `FR-X8` CLIs.
 
 Recommendation: (c) now, with (b) recorded as the later path. The owner's choice replaces this entry's tag.
+
+### D61: Persistent terminals are the core keepers; the node and the VS Code extension are their clients *[user, 2026-11-30; leader, 2026-12-01]*
+
+The owner answered #1238 (2026-11-30): terminals live in keeper processes of the core darkpyonix package, found by multicast like kernels, with no record files; they outlive the editor server and the manager, and they are the default terminals of OSE and of Microsoft's `code serve-web`. Reboot restore follows herdr: cwd, label, kind and an agent's resume id only, no environment and no screen (core INTENT D28, core SPEC FR-M11, FR-M12). The leader, 2026-12-01: the move to them is one Ember PR that also deletes the old path, because no interim code merges.
+
+So Ember owns no PTY for a persistent terminal. *[provisional]*
+
+- The `vscode-darkpyonix` extension talks to the keepers directly (`darkpyonix term` and the keeper socket or pipe, core PROTOCOL §7). Its profile is "DarkPyonix (persistent)" and it works with only the manager running.
+- ember node keeps its terminal API for the Ember client, agents and A2A (`FR-P1` to `FR-P7`, `FR-X9e`), with its screen model, input order and control. Each node session is a client of one core keeper: `darkpyonix term new` creates it, the node attaches over PROTOCOL §7 and lists the keepers through discovery. Terminals made by VS Code and by Ember are then one list.
+- Deleted in the same PR: `ember-term`, the node's own PTY spawn and PTY keeper (`ember_platform::pty` keeper and adopt), the node terminal record store, and the `/__terms` route that only `ember-term` used.
+
+Rejected: keeping the node's own PTY sessions beside the keepers (two terminal systems, one of them unreachable without Ember, and two restore rules); moving the node's screen model into the keeper (the core keeper stays a byte ring with offsets, standard library only).

@@ -1,7 +1,7 @@
 {
   "name": "vscode-darkpyonix",
   "displayName": "DarkPyonix Notebooks",
-  "description": "Open DarkPyonix .pynb/.py notebooks as notebooks: cells per the DarkPyonix format, latest run outputs, live runs and multi-client collaboration through the DarkPyonix manager. Also Ember's persistent terminals and debuggees: integrated terminals that live in ember node and keep running when every window is closed.",
+  "description": "Open DarkPyonix .pynb/.py notebooks as notebooks: cells per the DarkPyonix format, latest run outputs, live runs and multi-client collaboration through the DarkPyonix manager. Also Ember's persistent terminals and debuggees: integrated terminals that are DarkPyonix terminal keepers and keep running when every window is closed.",
   "version": "0.1.0",
   "publisher": "darkpyonix",
   "license": "Apache-2.0",
@@ -25,7 +25,9 @@
     "terminal"
   ],
   "main": "./dist/extension.js",
-  "browser": "./dist/web/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
   "activationEvents": [
     "onNotebook:darkpyonix-notebook",
     "onNotebook:darkpyonix-notebook-py",
@@ -76,7 +78,7 @@
       "profiles": [
         {
           "id": "ember.terminal",
-          "title": "Ember (persistent)",
+          "title": "DarkPyonix (persistent)",
           "icon": "terminal"
         }
       ]
@@ -133,16 +135,6 @@
       {
         "command": "ember.terminals.new",
         "title": "New Persistent Terminal",
-        "category": "Ember"
-      },
-      {
-        "command": "ember.terminals.takeControl",
-        "title": "Take Control of Terminal",
-        "category": "Ember"
-      },
-      {
-        "command": "ember.terminals.releaseControl",
-        "title": "Release Control of Terminal",
         "category": "Ember"
       },
       {
@@ -271,17 +263,12 @@
         }
       },
       {
-        "title": "Ember persistent terminals",
+        "title": "DarkPyonix persistent terminals",
         "properties": {
-          "ember.terminals.proxyUrl": {
-            "type": "string",
-            "default": "",
-            "description": "Base URL that serves /__terms (relayed to ember node). Empty: the origin this window was loaded from, which only VS Code Web's web worker extension host has; in a Node extension host the persistent terminals stay off until this is set."
-          },
           "ember.terminals.device": {
             "type": "string",
             "default": "",
-            "description": "Name shown to other devices (\"controlled by <device>\"). Empty: derived from the browser."
+            "description": "Name recorded on the terminals this window starts, shown when another window lists them. Empty: VS Code and the start of its machine id."
           },
           "ember.terminals.autoAttach": {
             "type": "boolean",
@@ -291,17 +278,12 @@
           "ember.terminals.killOnClose": {
             "type": "boolean",
             "default": true,
-            "description": "Closing a terminal with the trash icon kills its session (as with ordinary terminals). Closing or reloading the window never does."
-          },
-          "ember.terminals.emberTermPath": {
-            "type": "string",
-            "default": "",
-            "description": "ember-term for tasks, used by the setup command (terminal.integrated.automationProfile.*): an absolute path, or empty for the bare name ember-term looked up on the VS Code server's PATH."
+            "description": "Closing a terminal with the trash icon kills its program (as with ordinary terminals). Closing or reloading the window never does."
           },
           "ember.debug.persistent": {
             "type": "boolean",
             "default": true,
-            "markdownDescription": "Run debuggees of `launch` configurations with `\"console\": \"integratedTerminal\"` (types `node`/`pwa-node` and `debugpy`/`python`) in persistent sessions: the program keeps running when the window closes, and the debugger attaches to it over 127.0.0.1. Opt out per configuration with `\"emberPersistent\": false`."
+            "markdownDescription": "Run debuggees of `launch` configurations with `\"console\": \"integratedTerminal\"` (types `node`/`pwa-node` and `debugpy`/`python`) in persistent terminals: the program keeps running when the window closes, and the debugger attaches to it over 127.0.0.1. Opt out per configuration with `\"emberPersistent\": false`."
           },
           "ember.debug.onStop": {
             "type": "string",

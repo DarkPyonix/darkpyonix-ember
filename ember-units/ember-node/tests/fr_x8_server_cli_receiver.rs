@@ -1,4 +1,4 @@
-//! SPEC `FR-X8`, the node's work receiver: an exec whose work names `server_clis` gets the shims
+//! The node's work receiver: an exec whose work names `server_clis` gets the shims
 //! in front of its `PATH`; a call goes back to the server on the connection the work came in on;
 //! the shims go when the command ends. The server is this test's dialer, which takes the streams
 //! the node opens on the connection it dialed.

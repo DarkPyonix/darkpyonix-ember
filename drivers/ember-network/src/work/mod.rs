@@ -96,7 +96,7 @@ pub mod metrics;
 /// The node's side as values, and the framed adapter that carries it over a stream.
 pub mod handler;
 
-/// The server's hook on the work that starts a process (SPEC `FR-X8`).
+/// The server's hook on the work that starts a process.
 pub mod process;
 
 pub use process::{ProcessEnd, ProcessHook, ProcessWork};

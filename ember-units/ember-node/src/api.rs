@@ -36,7 +36,7 @@ struct Inner {
     watch_limits: crate::fs_watch::WatchLimits,
     /// Watches held by all watch streams together.
     watch_total: Arc<std::sync::atomic::AtomicUsize>,
-    /// The shims of the CLIs registered on the server (`FR-X8`); `None`: this node makes none.
+    /// The shims of the CLIs registered on the server; `None`: this node makes none.
     server_cli_shims: Option<Arc<crate::server_cli::ServerCliShims>>,
 }
 
@@ -149,8 +149,8 @@ impl Node {
         &self.0.watch_total
     }
 
-    /// The same node making shims for the CLIs registered on the server with `shims` (`FR-X8`,
-    /// [`crate::server_cli::start`]). Call it before the node is cloned.
+    /// The same node making shims for the CLIs registered on the server with `shims`
+    /// ([`crate::server_cli::start`]). Call it before the node is cloned.
     pub fn with_server_cli_shims(mut self, shims: Arc<crate::server_cli::ServerCliShims>) -> Self {
         Arc::get_mut(&mut self.0).expect("with_server_cli_shims before the node is shared").server_cli_shims = Some(shims);
         self

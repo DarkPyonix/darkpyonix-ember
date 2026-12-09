@@ -13,7 +13,7 @@
 //! the stream (`FR-X9f`): one [`wire::FrameWriter`] carries every `Output` and one
 //! [`wire::FrameReader`] every `Input` of that stream.
 //!
-//! An `ExecStart` or `TermCreate` that names `server_clis` (`FR-X8`) gets the node's shims for
+//! An `ExecStart` or `TermCreate` that names `server_clis` gets the node's shims for
 //! those names in its process's environment ([`crate::server_cli::ServerCliShims::prepare`]),
 //! whose calls go back on the connection the work came in on, and they are released when that
 //! process ends.
@@ -94,7 +94,7 @@ pub fn serve_with(
         while let Some(conn) = listener.accept().await {
             // A peer that is not on the allow-list is closed here, before any frame is read.
             let Some(conn) = gate.admit(conn) else { continue };
-            // The work of this connection calls the server back on it (FR-X8).
+            // The work of this connection calls the server back on it.
             let calls = Some(crate::server_cli::opener(conn.clone()));
             let handler: Arc<dyn wire::WorkHandler> = Arc::new(NodeWork { node: node.clone(), works: works.clone(), calls });
             tokio::spawn(async move {
@@ -118,8 +118,8 @@ pub fn handler_with(node: Node, times: WorkTimes) -> Arc<dyn wire::WorkHandler> 
     Arc::new(NodeWork { node, works: Arc::new(Works::new(times)), calls: None })
 }
 
-/// As [`handler`], for the node composed into the server's process: the calls of its shims
-/// (`FR-X8`) go to the server through `calls`.
+/// As [`handler`], for the node composed into the server's process: the calls of its shims go
+/// to the server through `calls`.
 pub fn handler_calling(node: Node, calls: OpenCall) -> Arc<dyn wire::WorkHandler> {
     Arc::new(NodeWork { node, works: Arc::new(Works::new(WorkTimes::default())), calls: Some(calls) })
 }
@@ -127,7 +127,7 @@ pub fn handler_calling(node: Node, calls: OpenCall) -> Arc<dyn wire::WorkHandler
 struct NodeWork {
     node: Node,
     works: Arc<Works>,
-    /// How the shims of this work reach the server that sent it (`FR-X8`); `None`: no shims.
+    /// How the shims of this work reach the server that sent it; `None`: no shims.
     calls: Option<OpenCall>,
 }
 
@@ -261,7 +261,7 @@ async fn handle(node: Node, works: Arc<Works>, calls: Option<OpenCall>, first: w
             };
             let _ = out.send(&answer).await;
         }
-        // A terminal gets its process's shims (FR-X8), so it is told the connection's calls.
+        // A terminal gets its process's shims, so it is told the connection's calls.
         work::Kind::TermCreate(create) => {
             let answer = once(&works, id.clone(), term_create(&node, calls.as_ref(), id.as_deref(), create)).await;
             let answer = match &scope {
@@ -554,7 +554,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
 }
 
 /// Starts a terminal session, or returns the running one its key names. A new session gets the
-/// shims of the work's `server_clis` (FR-X8), released when it exits; a running one returned
+/// shims of the work's `server_clis`, released when it exits; a running one returned
 /// started nothing, so the shims made for it go at once.
 async fn term_create(node: &Node, calls: Option<&OpenCall>, id: Option<&[u8]>, create: wire::TermCreate) -> wire::Output {
     let clis = create.server_clis.clone();
@@ -563,7 +563,7 @@ async fn term_create(node: &Node, calls: Option<&OpenCall>, id: Option<&[u8]>, c
         Ok(cwd) => cwd,
         Err(error) => return policy_refusal(&error),
     };
-    // The keeper inherits this node's environment (FR-P9), so that is the PATH it would have.
+    // The keeper inherits this node's environment, so that is the PATH it would have.
     let path = request.env.get("PATH").map(std::ffi::OsString::from).or_else(|| std::env::var_os("PATH"));
     let shims = match CliShims::prepare(node, calls, id, clis.as_ref(), path) {
         Ok(Some((shims, env))) => {
@@ -590,7 +590,7 @@ async fn term_create(node: &Node, calls: Option<&OpenCall>, id: Option<&[u8]>, c
     }
 }
 
-/// The shims one process holds (FR-X8): released when this is dropped.
+/// The shims one process holds: released when this is dropped.
 struct CliShims {
     shims: Arc<ServerCliShims>,
     work_id: Vec<u8>,
@@ -845,7 +845,7 @@ fn is_last(event: &proto::ExecEvent) -> bool {
 impl ExecJob {
     /// Starts the command, or the error event to answer with when it does not start. A start
     /// with a sandbox runs under this OS's enforcer or is refused (FR-X9l). A start of work `id`
-    /// that names `server_clis` gets their shims (FR-X8), released when the command ends.
+    /// that names `server_clis` gets their shims, released when the command ends.
     fn start(node: &Node, calls: Option<&OpenCall>, id: Option<&[u8]>, mut start: wire::ExecStart) -> Result<Arc<Self>, wire::Output> {
         let (confine, env_policy, clis) = (start.sandbox.take(), start.env_policy.take(), start.server_clis.take());
         let mut request = exec_request(start);

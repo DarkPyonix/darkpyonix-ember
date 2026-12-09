@@ -1,4 +1,4 @@
-//! SPEC `FR-X8`, where the server's calls are made: a work client that carries a process hook
+//! Where the server's calls are made: a work client that carries a process hook
 //! offers it every exec and terminal it starts, sends the work with the `server_clis` it answers,
 //! and tells it when that process ended. A dialer hands the streams a node opens back on a
 //! connection it dialed to the handler of that service.

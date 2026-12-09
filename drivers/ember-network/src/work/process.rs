@@ -1,4 +1,4 @@
-//! The server's hook on the work that starts a process on a node (SPEC `FR-X8`).
+//! The server's hook on the work that starts a process on a node.
 //!
 //! A [`super::client::WorkClient`] that carries a [`ProcessHook`] offers it every `ExecStart` and
 //! `TermCreate` it sends, with the work's fresh id and whom the work serves, and sends the work

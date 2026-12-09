@@ -39,8 +39,7 @@
 //! cancels: a handle dropped without it leaves the command detached on the node, which kills it
 //! after its grace period (`FR-X9c`).
 //!
-//! A client may carry the server's [`ProcessHook`] ([`WorkClient::with_process_hook`], SPEC
-//! `FR-X8`): each `ExecStart` and `TermCreate` goes out with the `server_clis` the hook offers,
+//! A client may carry the server's [`ProcessHook`] ([`WorkClient::with_process_hook`]): each `ExecStart` and `TermCreate` goes out with the `server_clis` the hook offers,
 //! and the hook hears when that exec's events end or that terminal exits.
 
 use std::sync::{Arc, Mutex};
@@ -193,7 +192,7 @@ pub struct WorkClient {
     session: String,
     /// The sandbox every unit of work this client sends stays in (`FR-X9l`).
     scope: Option<Sandbox>,
-    /// Offered every exec and terminal this client starts (`FR-X8`).
+    /// Offered every exec and terminal this client starts.
     hook: Option<Arc<dyn ProcessHook>>,
     description: Arc<Mutex<Option<NodeDescription>>>,
 }
@@ -230,8 +229,7 @@ impl WorkClient {
     }
 
     /// A client whose every `ExecStart` and `TermCreate` is offered to `hook` first and goes out
-    /// with the `server_clis` it answers; the hook hears when each of those processes ends
-    /// (`FR-X8`).
+    /// with the `server_clis` it answers; the hook hears when each of those processes ends.
     pub fn with_process_hook(mut self, hook: Arc<dyn ProcessHook>) -> Self {
         self.hook = Some(hook);
         self

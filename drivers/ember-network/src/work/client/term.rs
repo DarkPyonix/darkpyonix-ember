@@ -15,7 +15,7 @@ const FOLLOW_RETRY: Duration = Duration::from_secs(10);
 impl WorkClient {
     /// Starts a session, or returns the running one whose key `create.key` names.
     ///
-    /// With a process hook (`FR-X8`), the terminal goes out with the `server_clis` the hook offers
+    /// With a process hook, the terminal goes out with the `server_clis` the hook offers
     /// for its session (`create.session`, else the session this client serves) or, with none, its
     /// project; the hook hears that it ended when the node reports the terminal's exit. A running
     /// session returned for its key started no process, so the hook hears that at once.
@@ -39,7 +39,7 @@ impl WorkClient {
     }
 
     /// Returns once the node's terminal `id` is no longer running: its exit is in the node's
-    /// event log (`FR-X9m`), or the node lists it as finished or no longer knows it. A node that
+    /// event log, or the node lists it as finished or no longer knows it. A node that
     /// cannot be reached is followed again after [`FOLLOW_RETRY`]; one that refuses this server
     /// ends the wait, as nothing more can be learnt from it.
     async fn term_ended(&self, id: &str) {

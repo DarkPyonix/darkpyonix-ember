@@ -7,7 +7,7 @@
 //! cached connection, dialing (or re-dialing) as needed.
 //!
 //! The peer may open streams back on a connection this side dialed (a node's calls to the server
-//! that dialed it, SPEC `FR-X8`). They are taken only for a service that has a handler
+//! that dialed it). They are taken only for a service that has a handler
 //! ([`Dialer::accept_incoming`]), which gets each such stream with the peer that opened it.
 
 use std::collections::HashMap;

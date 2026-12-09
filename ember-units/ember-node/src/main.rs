@@ -128,7 +128,7 @@ async fn serve() -> anyhow::Result<()> {
     // FR-W4b (D55): the editor server is the DarkPyonix manager's; the node only asks it for
     // launches and relays bytes to it.
     let node = Node::new(cfg)?;
-    // FR-X8: the shims of the CLIs registered on the server, served from the node's start.
+    // The shims of the CLIs registered on the server, served from the node's start.
     let shim_exe = ember_node::server_cli::shim_beside_current_exe();
     let node = match ember_node::server_cli::start(state_dir.as_deref(), socket_dir.as_deref(), shim_exe) {
         Some(shims) => node.with_server_cli_shims(shims),

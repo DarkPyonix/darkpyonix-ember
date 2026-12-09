@@ -131,7 +131,7 @@ impl ServerCliShims {
 
     /// The shims of the node whose state directory is `state_dir`: their directories under
     /// `<state dir>/server-cli`, and the socket in the node's socket directory (`socket_dir`, else
-    /// the per-user one, SPEC `FR-D3a`) named after the state directory, so two nodes of one user
+    /// the per-user one) named after the state directory, so two nodes of one user
     /// do not meet; on Windows a named pipe of a fresh name.
     pub fn for_node(state_dir: &Path, socket_dir: Option<&Path>, shim_exe: PathBuf) -> io::Result<Arc<Self>> {
         #[cfg(unix)]

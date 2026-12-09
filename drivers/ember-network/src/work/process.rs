@@ -20,6 +20,9 @@ pub struct ProcessWork<'a> {
     pub session: &'a str,
     /// The project a terminal of no session serves (`TermCreate.project`); `None` for an exec.
     pub project: Option<&'a str>,
+    /// The terminal's folder (`TermCreate.cwd`), the project folder of a terminal of no session;
+    /// empty for an exec.
+    pub cwd: &'a str,
 }
 
 /// What the server adds to the work that starts a process, and hears when that process ends.

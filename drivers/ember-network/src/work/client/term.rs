@@ -22,8 +22,8 @@ impl WorkClient {
     pub async fn term_create(&self, mut create: wire::TermCreate) -> Result<wire::TermCreated> {
         let context = self.context();
         let session = create.session.clone().filter(|session| !session.is_empty()).unwrap_or_else(|| self.session.clone());
-        let project = create.project.clone();
-        let ending = self.offer_process(&context, &session, project.as_deref(), &mut create.server_clis);
+        let (project, cwd) = (create.project.clone(), create.cwd.clone());
+        let ending = self.offer_process(&context, &session, project.as_deref(), &cwd, &mut create.server_clis);
         let created = match self.start_in(context, work::Kind::TermCreate(create)).await?.read().await? {
             output::Kind::TermCreated(created) => created,
             other => return Err(unexpected("a created terminal", other)),

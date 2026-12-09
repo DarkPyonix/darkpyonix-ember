@@ -47,6 +47,8 @@ struct Fx {
     ran: PathBuf,
     /// A folder of commands only the node has.
     node_bin: PathBuf,
+    /// A folder on the node outside the session's folder.
+    other: PathBuf,
     session: String,
     _keepers: Option<CoreKeepers>,
     _scratch: ScratchSocketDir,
@@ -55,8 +57,8 @@ struct Fx {
 async fn fixture(keepers: Option<CoreKeepers>) -> Fx {
     let scratch = ScratchSocketDir::new();
     let base = scratch.path().canonicalize().unwrap();
-    let (project, data, node_bin) = (base.join("project"), base.join("data"), base.join("node-bin"));
-    for dir in [&project, &data, &node_bin] {
+    let (project, data, node_bin, other) = (base.join("project"), base.join("data"), base.join("node-bin"), base.join("other"));
+    for dir in [&project, &data, &node_bin, &other] {
         std::fs::create_dir_all(dir).unwrap();
     }
     let ran = base.join("ran");
@@ -83,12 +85,12 @@ async fn fixture(keepers: Option<CoreKeepers>) -> Fx {
         server_cli_shim: Some(PathBuf::from(env!("CARGO_BIN_EXE_ember-server-cli"))),
     };
     let darkpyonix = keepers.as_ref().map(|k| k.bin().to_path_buf());
-    let root = project.clone();
+    let roots = [project.clone(), other.clone()];
     let computers = compose::composed_with(
         Computers::new(Registry::new(store.clone()), computers::default_connector()),
         opts,
         move |mut config| {
-            config.roots.push(root.clone());
+            config.roots.extend(roots.iter().cloned());
             let node = ember_node::api::Node::new(config)?;
             Ok(match &darkpyonix {
                 Some(bin) => node.with_darkpyonix_bin(bin.clone()),
@@ -100,7 +102,7 @@ async fn fixture(keepers: Option<CoreKeepers>) -> Fx {
     let approvals: Arc<dyn Approvals> = Arc::new(sessions.clone());
     let clis = ServerClis::new(store.clone(), origins.clone(), approvals, Arc::new(MountedProjects::new(&computers)));
     computers.serve_server_clis(Arc::new(clis));
-    Fx { store, sessions, computers, origins, tools, project, ran, node_bin, session, _keepers: keepers, _scratch: scratch }
+    Fx { store, sessions, computers, origins, tools, project, ran, node_bin, other, session, _keepers: keepers, _scratch: scratch }
 }
 
 fn script(path: &Path, body: &str) {
@@ -334,6 +336,24 @@ async fn fr_x8_wired_a_terminal_of_no_session_asks_at_the_terminal() {
         let out = read_until(&mut term, "refused-2").await;
         assert!(!out.contains("server ran again"), "{out}");
         assert_eq!(f.server_runs(), 1);
+        work.term_kill(&id, None).await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fr_x8_wired_a_terminal_of_no_session_works_in_its_own_folder() {
+    let f = fixture(Some(CoreKeepers::new())).await;
+    within(async {
+        f.access(json!({"scope": "default", "mode": "allow"})).await;
+        let work = f.work();
+        // Opened outside the folder of the project's session: its own folder is the project folder.
+        let mut create = f.terminal(None, Some(PROJECT));
+        create.cwd = f.other.display().to_string();
+        let (id, mut term) = open_terminal(&work, create).await;
+        term.sender().input(format!("{TOOL} status; echo \"status=$?\"\n").as_bytes()).await.unwrap();
+        let out = read_until(&mut term, "status=4").await;
+        assert!(out.contains(&format!("server ran status in {}", f.other.display())), "{out}");
         work.term_kill(&id, None).await.unwrap();
     })
     .await;

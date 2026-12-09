@@ -261,7 +261,7 @@ fn offer(work: &mut wire::Work, grant: &Grant, offers: &Offers) -> ProcessEnd {
         return ProcessEnd::none();
     }
     let hook = clis.hook(&grant.computer);
-    start.server_clis = hook.offer(&ProcessWork { work_id: &work_id, session: &grant.session, project: None });
+    start.server_clis = hook.offer(&ProcessWork { work_id: &work_id, session: &grant.session, project: None, cwd: "" });
     ProcessEnd::new(hook, work_id)
 }
 

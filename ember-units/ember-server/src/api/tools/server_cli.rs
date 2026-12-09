@@ -243,9 +243,10 @@ impl ServerClis {
         })
     }
 
-    /// The origin of process work sent to `computer`: the session it serves, else the project a
-    /// terminal of no session serves, with that session's or project's folder on that computer.
-    /// `None` when the work has neither, or the folder is not on that computer.
+    /// The origin of process work sent to `computer`: the session it serves, with that session's
+    /// folder, else the project a terminal of no session serves, with that terminal's own folder.
+    /// `None` when the work has neither, the session is not on that computer, or the folder is
+    /// not an absolute path.
     fn origin_of(&self, computer: &str, work: &ProcessWork<'_>) -> anyhow::Result<Option<Origin>> {
         let registry = crate::computers::Registry::new(self.store.clone());
         let on_computer = |session: &str| -> anyhow::Result<bool> {
@@ -261,14 +262,7 @@ impl ServerClis {
             return Ok(folder(&rec.cwd).map(|project_root| Origin { session: Some(rec.id), project: None, project_root }));
         }
         let Some(project) = work.project.filter(|project| !project.is_empty()) else { return Ok(None) };
-        // The project's folder on that computer: where its latest session there works (the
-        // sessions come latest first).
-        for rec in self.store.sessions(Some(project))? {
-            if let (true, Some(project_root)) = (on_computer(&rec.id)?, folder(&rec.cwd)) {
-                return Ok(Some(Origin { session: None, project: Some(project.to_string()), project_root }));
-            }
-        }
-        Ok(None)
+        Ok(folder(work.cwd).map(|project_root| Origin { session: None, project: Some(project.to_string()), project_root }))
     }
 
     /// The `server_clis` of exec or terminal work the server sends `node` as `work_id`, with

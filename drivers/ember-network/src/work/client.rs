@@ -247,10 +247,11 @@ impl WorkClient {
         context: &WorkContext,
         session: &str,
         project: Option<&str>,
+        cwd: &str,
         server_clis: &mut Option<ServerClis>,
     ) -> ProcessEnd {
         let Some(hook) = &self.hook else { return ProcessEnd::none() };
-        let work = ProcessWork { work_id: &context.work_id, session, project };
+        let work = ProcessWork { work_id: &context.work_id, session, project, cwd };
         *server_clis = hook.offer(&work);
         ProcessEnd::new(hook.clone(), context.work_id.clone())
     }
@@ -595,7 +596,7 @@ impl WorkClient {
     pub async fn exec(&self, mut start: ExecStart) -> Result<Exec> {
         let encoding = self.encoding().await?;
         let context = self.context();
-        let ending = self.offer_process(&context, &self.session, None, &mut start.server_clis);
+        let ending = self.offer_process(&context, &self.session, None, "", &mut start.server_clis);
         let work_id = context.work_id.clone();
         let kind = work::Kind::Exec(start);
         let work = Work { kind: Some(kind.clone()), context: Some(context), encoding: encoding as i32 };

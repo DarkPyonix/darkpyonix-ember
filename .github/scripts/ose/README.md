@@ -28,13 +28,13 @@ checks the result, so it is safe anywhere.
 
 ## Targets and releases
 
-| Target | Runner | Notes |
-| ------ | ------ | ----- |
-| `linux-x64` | `ubuntu-22.04` | glibc 2.35 build, runs on glibc ≥ 2.35 hosts |
-| `linux-arm64` | `ubuntu-22.04-arm` | Raspberry Pi 4/5 on a **64-bit** OS (Raspberry Pi OS Bookworm, glibc 2.36) |
-| `darwin-arm64` | `macos-15` | Apple silicon |
-| `darwin-x64` | `macos-15-intel` | Intel Mac |
-| `windows-x64` | `windows-2022` | Windows 10 and later, x64; launcher `bin/dpx-ose-server.cmd` (#83; built and smoke-tested in CI runs 43692860054 and 45000437147) |
+| Target | Build runner | Run runner | Notes |
+| ------ | ------------ | ---------- | ----- |
+| `linux-x64` | `ubuntu-22.04` | `ubuntu-22.04` | glibc 2.35 build, runs on glibc ≥ 2.35 hosts |
+| `linux-arm64` | `ubuntu-22.04-arm` | `ubuntu-22.04-arm` | Raspberry Pi 4/5 on a **64-bit** OS (Raspberry Pi OS Bookworm, glibc 2.36) |
+| `darwin-arm64` | `macos-15-intel` | `macos-15` | Apple silicon; cross-built (#1300) |
+| `darwin-x64` | `macos-15-intel` | `macos-15-intel` | Intel Mac |
+| `windows-x64` | `windows-2022` | `windows-2022` | Windows 10 and later, x64; launcher `bin/dpx-ose-server.cmd` (#83; built and smoke-tested in CI runs 43692860054 and 45000437147) |
 
 Each build produces `dpx-ose-<tag>-<target>.tar.gz` and its `.sha256`. The archive is
 self-contained: it bundles the Node runtime pinned in upstream `remote/.npmrc`, so the host does
@@ -58,7 +58,14 @@ workflow then still had a `pull_request` trigger. GitHub held those runs for app
 (`action_required`) and later recorded them as failed with no jobs. No build failed. The trigger is
 gone since development CI became dispatch-only (`ci.yml` calls this workflow), so they do not recur.
 
-After the build, the **Live checks** job runs once per target on the same runner type
+Compile-only work runs on `macos-15-intel`, so `darwin-arm64` is cross-built there with
+`npm_config_arch=arm64` (as upstream's darwin pipeline does), and `build.sh` checks that the bundled
+`node` and every compiled `build/Release/*.node` contain arm64. Only jobs that run arm64 code use
+`macos-15`, because GitHub cancelled hosted macOS arm64 build jobs unacquired (#1300). A
+cross-built archive cannot run on its build runner, so `build.sh` refuses `--smoke` for it, and
+`smoke.sh` runs first in that target's Live checks instead.
+
+After the build, the **Live checks** job runs once per target on its run runner
 (`docs/SPEC.md`, FR-W4 acceptance step 4). It downloads the archive the run built, verifies the
 checksum, unpacks it, and runs the Ember editor session's live tests against it
 (`ember-units/ember-client/tests/live_ose.rs`, `ember-units/ember-client/tests/live_session.rs`,
@@ -179,28 +186,12 @@ OSE_REGRESS_MODE=deep OSE_REGRESS_OUT=.scratch/regress-deep .github/scripts/ose/
   reports the page shown (`$onDidChangeWebviewPanelViewStates`) and ready, sends
   `{"command":"loadRepos","check":false}` with `$onMessage` and waits for a `$postMessage` whose
   `command` is `loadRepos` (Git Graph's `respondLoadRepos`, `src/gitGraphView.ts`).
-- **Debug** (`ms-python.debugpy`, not built): reports `not-run`, or `not-run: no python3` when the
-  machine has no `python3` (the check needs one for debugpy's adapter and the program). The
-  editor client answers every `MainThreadDebugService` call with a default reply and never calls
-  `ExtHostDebugService` (#445). What one session of `sample.py` with a breakpoint on line 2 needs,
-  as the workbench does it at 1.139.1:
-  1. Record what the extension host registers: `$registerDebugTypes(types)`,
-     `$registerDebugConfigurationProvider(type, triggerKind, hasProvide, hasResolve, hasResolve2, handle)`,
-     `$registerDebugAdapterDescriptorFactory(type, handle)` (and their `$unregister*`).
-  2. Resolve the configuration `{type: "debugpy", request: "launch", program, console: "internalConsole", stopOnEntry: false}`
-     through the provider's handle: `$resolveDebugConfiguration(handle, folder, config, token)`,
-     `$substituteVariables(folder, config)`, then
-     `$resolveDebugConfigurationWithSubstitutedVariables(handle, folder, config, token)`.
-  3. Start the adapter: `$startDASession(adapterHandle, IDebugSessionFullDto {id, type, name, parent, folderUri, configuration})`
-     (the extension host asks the descriptor factory itself), then `$acceptDebugSessionStarted(session)`.
-  4. Speak DAP through `$sendDAMessage(adapterHandle, message)` and receive `$acceptDAMessage(adapterHandle, message)`
-     (and `$acceptDAError`, `$acceptDAExit`): `initialize`, `launch`, wait for the `initialized`
-     event, `setBreakpoints` (source `sample.py`, line 2), `configurationDone`, wait for the
-     `stopped` event, `threads`, `stackTrace` (the top frame is `answer` at line 2), `disconnect`,
-     then `$stopDASession(adapterHandle)` and `$acceptDebugSessionTerminated(session)`.
-     A `runInTerminal` reverse request would need `$runInTerminal`; `internalConsole` avoids it.
-     Unverified: whether debugpy's resolver finds an interpreter through `ms-python.python` with
-     no workbench UI, or needs `"python": "<path of python3>"` in the configuration.
+- **Debug** (`ms-python.debugpy`, FR-L31.42, #445): the client opens `sample.py`, sets a
+  breakpoint on line 2, starts `{type: "debugpy", request: "launch", program, console:
+  "internalConsole", stopOnEntry: false}` through the session's debug service (started again
+  while the extension host has not registered `debugpy` yet), and passes when the session stops
+  for the breakpoint with its top frame on line 2, then stops it. It reports `not-run: no python3` when the machine has no
+  `python3` (the check needs one for debugpy's adapter and the program). Not yet run in CI.
 
   Shapes: [`extHost.protocol.ts`](https://github.com/microsoft/vscode/blob/1.139.1/src/vs/workbench/api/common/extHost.protocol.ts)
   (`MainThreadDebugServiceShape` L2271, `ExtHostDebugServiceShape` L3320, the breakpoint and

@@ -75,8 +75,10 @@ impl From<EditorDefaultIde> for IdeKind {
 /// and sends it with the IDE listing (`GET /api/sessions/{id}/ide`, `default_ide`) the header
 /// already loads, so this reads that listing. A project with no pick of its own launches this
 /// one; `None` (no listing yet, or a failed one) opens the chooser.
+/// On a phone the Ember 에디터 is the default whatever the computer says (`mobile_ide::default_ide`).
 pub fn effective_default_ide(listing: Option<&Result<IdeLaunch, String>>) -> Option<IdeKind> {
-    listing?.as_ref().ok().map(|l| IdeKind::from(l.default_ide))
+    let computer = listing.and_then(|l| l.as_ref().ok()).map(|l| IdeKind::from(l.default_ide));
+    crate::app::mobile_ide::default_ide(crate::app::mobile_ide::IdePlatform::current(), computer)
 }
 
 /// The `(project, folder)` the Ember editor opens (FR-L31); empty until the launch data arrives.
@@ -98,6 +100,7 @@ pub fn editor_connection(launch: Option<&Result<IdeLaunch, String>>) -> EditorCo
     EditorConnection {
         project: l.project.clone(),
         folder: l.folder.clone(),
+        session: l.session.clone(),
         endpoint: ose.map(|o| crate::core::api::host_port(&o.endpoint)).filter(|e| !e.is_empty()),
         ose_path: ose.map(|o| o.path.clone()).filter(|p| !p.is_empty()),
         ticket: ose.map(|o| o.ticket.clone()).filter(|t| !t.is_empty()),
@@ -118,6 +121,9 @@ pub fn editor_connection(launch: Option<&Result<IdeLaunch, String>>) -> EditorCo
 pub struct EditorConnection {
     pub project: String,
     pub folder: String,
+    /// The session the listing was asked for: the window record names it, so the window is
+    /// opened again from it at the next start (FR-P8 (3)).
+    pub session: String,
     /// The demo's direct `host:port`, dialed only without a relay route.
     pub endpoint: Option<String>,
     /// The editor server's base path at the DarkPyonix manager (`/ide/ose/`, `FR-W4c` (1)).
@@ -143,6 +149,7 @@ impl std::fmt::Debug for EditorConnection {
         f.debug_struct("EditorConnection")
             .field("project", &self.project)
             .field("folder", &self.folder)
+            .field("session", &self.session)
             .field("endpoint", &self.endpoint)
             .field("ose_path", &self.ose_path)
             .field("ticket", &self.ticket.as_ref().map(|_| "[REDACTED]"))
@@ -267,20 +274,21 @@ pub fn valid_ticket(ticket: &str) -> bool {
 }
 
 /// Picking VS Code (`FR-W4c` (1c)): `start(session, computer)` is the on-pick route, and `open`
-/// opens its launch (the `--vscode-window` helper). The route's error is the only place a VS Code
-/// failure shows, as its text.
+/// opens its launch (the `--vscode-window` helper) with the launch's checked relay. The route's
+/// error is the only place a VS Code failure shows, as its text.
 pub async fn pick_vscode<S, F>(
     session: &str,
     computer: Option<&str>,
     start: S,
-    open: impl FnOnce(IdeRelay) -> Result<(), String>,
+    open: impl FnOnce(&crate::core::api::VsCodeLaunch, IdeRelay) -> Result<(), String>,
 ) -> Result<(), String>
 where
     S: FnOnce(String, Option<String>) -> F,
     F: std::future::Future<Output = Result<crate::core::api::VsCodeLaunch, String>>,
 {
     let launch = start(session.to_owned(), computer.map(str::to_owned)).await?;
-    open(relay_of_launch(&launch)?)
+    let relay = relay_of_launch(&launch)?;
+    open(&launch, relay)
 }
 
 /// The text of a failed on-pick call: the server's `error` for an answered status, else the
@@ -292,8 +300,9 @@ fn start_error_text(e: crate::core::api::ApiError) -> String {
     }
 }
 
-/// VS Code was picked for `session`: call `POST /api/sessions/{session}/ide/vscode` on the app's
-/// server, then spawn the `--vscode-window` helper on the launch. The demo has no server.
+/// VS Code was picked for `session` (on `computer`, else the session's): call
+/// `POST /api/sessions/{session}/ide/vscode` on the app's server, then open the launch
+/// ([`open_vscode_launch`]). The demo has no server.
 pub async fn start_vscode(session: String, computer: Option<String>) -> Result<(), String> {
     let s = crate::app::services::services();
     if s.demo.is_some() {
@@ -305,9 +314,89 @@ pub async fn start_vscode(session: String, computer: Option<String>) -> Result<(
         |sid, computer| async move {
             s.client.api().ide_vscode(&sid, computer.as_deref()).await.map_err(start_error_text)
         },
-        |relay| open_ide_relay(&relay),
+        open_vscode_launch,
     )
     .await
+}
+
+/// The VS Code windows this process started and that are still open, by what they show (FR-P8
+/// (3)): a second launch of the same computer, project and folder opens no second window.
+static VSCODE_WINDOWS: std::sync::Mutex<Vec<crate::app::open_windows::WindowKey>> = std::sync::Mutex::new(Vec::new());
+
+fn vscode_windows() -> std::sync::MutexGuard<'static, Vec<crate::app::open_windows::WindowKey>> {
+    VSCODE_WINDOWS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether a VS Code window this process started shows `key` and is still open.
+pub fn vscode_window_open(key: &crate::app::open_windows::WindowKey) -> bool {
+    vscode_windows().contains(key)
+}
+
+/// Opens a VS Code launch in the `--vscode-window` helper and records the window (FR-P8 (3)),
+/// unless a window this process started already shows the same computer, project and folder.
+/// The helper is kept: its exit code says whether the user closed the window
+/// ([`closed_by_user`]), and only then is the window forgotten.
+pub fn open_vscode_launch(launch: &crate::core::api::VsCodeLaunch, relay: IdeRelay) -> Result<(), String> {
+    use crate::app::open_windows;
+    let entry = open_windows::WindowEntry::of_vscode(launch, open_windows::now_ms());
+    let key = entry.key();
+    if vscode_window_open(&key) {
+        tracing::info!(project = %key.project, folder = %key.folder, "the VS Code window is already open");
+        return Ok(());
+    }
+    // A phone starts no second process and no Node, and does not offer VS Code.
+    if crate::app::mobile_ide::IdePlatform::current().is_mobile() {
+        return Err("VS Code is not offered on a phone".to_owned());
+    }
+    let child = open_ide_relay(&relay)?;
+    vscode_windows().push(key.clone());
+    open_windows::record(entry);
+    let watched = key.clone();
+    let waiter = std::thread::Builder::new().name("vscode-window".into()).spawn(move || {
+        let mut child = child;
+        let status = child.wait();
+        vscode_windows().retain(|k| *k != watched);
+        match status {
+            Ok(status) if closed_by_user(status.code()) => open_windows::forget(&watched),
+            Ok(status) => tracing::info!(%status, "the VS Code window ended without a user close; it stays recorded"),
+            Err(e) => tracing::warn!("could not wait for the VS Code window: {e}"),
+        }
+    });
+    if let Err(e) = waiter {
+        tracing::warn!("could not watch the VS Code window: {e}");
+        vscode_windows().retain(|k| *k != key);
+    }
+    Ok(())
+}
+
+/// The exit code of `ember-ide-webview` when the user closed its last window (its
+/// `cli::USER_CLOSED_EXIT_CODE`; this crate does not link the window crate, so the value is
+/// repeated here). The `--vscode-window` helper exits with it too.
+pub const WEBVIEW_USER_CLOSED_EXIT_CODE: i32 = 3;
+
+/// Whether a window process's exit `code` says the user closed it (not a quit, a crash or the
+/// end of its parent).
+pub fn closed_by_user(code: Option<i32>) -> bool {
+    code == Some(WEBVIEW_USER_CLOSED_EXIT_CODE)
+}
+
+/// How the IDE window of a `--vscode-window` helper ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowEnd {
+    /// The user closed it: the helper exits with [`WEBVIEW_USER_CLOSED_EXIT_CODE`].
+    ClosedByUser,
+    /// A quit, or the end of the helper: exit 0, and the window stays recorded.
+    Ended,
+}
+
+impl WindowEnd {
+    /// The helper's exit code for this end.
+    pub fn exit_code(self) -> i32 {
+        match self {
+            WindowEnd::ClosedByUser => WEBVIEW_USER_CLOSED_EXIT_CODE,
+            WindowEnd::Ended => 0,
+        }
+    }
 }
 
 fn allowed_url(kind: IdeKind, url: &str) -> bool {
@@ -561,14 +650,14 @@ pub fn run_window_child(cmd: &mut Command) -> std::io::Result<std::process::Exit
 /// binary is looked up first, so a missing `ember-ide-webview` is reported here, where the user
 /// sees it, and never falls back to a browser. No server credential goes to the helper (it reads
 /// them itself), and the manager's ticket goes in its environment, never argv.
-pub fn open_ide_relay_with(
+pub fn open_ide_relay_with<T>(
     env_override: Option<&str>,
     current_exe: Option<&Path>,
     path_var: Option<&std::ffi::OsStr>,
     server_url: &str,
     relay: &IdeRelay,
-    spawn: impl FnOnce(&Path, &[String], &[(&'static str, String)]) -> std::io::Result<()>,
-) -> Result<(), String> {
+    spawn: impl FnOnce(&Path, &[String], &[(&'static str, String)]) -> std::io::Result<T>,
+) -> Result<T, String> {
     if resolve_ide_webview_bin(env_override, current_exe, path_var).is_none() {
         let msg = missing_ide_webview_error(env_override, current_exe, path_var);
         tracing::warn!(relay = %relay.relay, "{msg}");
@@ -585,11 +674,12 @@ pub fn open_ide_relay_with(
     })
 }
 
-/// Open the VS Code target's relay launch in the `--vscode-window` helper. The server is the
+/// Open the VS Code target's relay launch in the `--vscode-window` helper, whose process is
+/// returned. The server is the
 /// launch's, else the app's own. Over HTTP the server token goes only where the terminal relay
 /// may send it (`FR-S11`, `FR-L31.19`), checked here so the refusal shows; a server reached over
 /// the transport (`peer:<id>`) is dialed with the device key by the helper.
-pub fn open_ide_relay(relay: &IdeRelay) -> Result<(), String> {
+pub fn open_ide_relay(relay: &IdeRelay) -> Result<std::process::Child, String> {
     let services = crate::app::services::try_services();
     let server_url = if relay.server_url.trim().is_empty() {
         services.map(|s| s.config.server_url.clone()).unwrap_or_default()
@@ -615,7 +705,7 @@ pub fn open_ide_relay(relay: &IdeRelay) -> Result<(), String> {
             for (name, value) in envs {
                 cmd.env(name, value);
             }
-            cmd.spawn().map(|_| ())
+            cmd.spawn()
         },
     )
 }
@@ -624,8 +714,9 @@ pub fn open_ide_relay(relay: &IdeRelay) -> Result<(), String> {
 /// services are prepared (the same server token and device key as the shell).
 /// Starts the gateway on the app's runtime with the app's reach for `args.server_url`, spawns
 /// `ember-ide-webview` with the gateway page in `EMBER_IDE_WEBVIEW_URL` and waits for it; when the window exits, the
-/// gateway stops with this process. Creates no webview itself (NFR-L2).
-pub fn run_vscode_window(args: &VsCodeWindowArgs) -> Result<(), String> {
+/// gateway stops with this process. Creates no webview itself (NFR-L2). Says whether the user
+/// closed the window ([`WindowEnd`]), which the helper passes on as its exit code (FR-P8 (3)).
+pub fn run_vscode_window(args: &VsCodeWindowArgs) -> Result<WindowEnd, String> {
     let s = crate::app::services::services();
     let reach = crate::app::editor_reach::reach_for(&args.server_url);
     let dial = crate::app::editor_reach::ReachDial::new(reach, args.relay_path.clone());
@@ -652,8 +743,10 @@ pub fn run_vscode_window(args: &VsCodeWindowArgs) -> Result<(), String> {
     let status = run_window_child(&mut cmd)
         .map_err(|e| format!("failed to launch {} ({}): {e}", IDE_WEBVIEW_BIN_NAME, program.display()))?;
     drop(gateway);
-    if status.success() {
-        Ok(())
+    if closed_by_user(status.code()) {
+        Ok(WindowEnd::ClosedByUser)
+    } else if status.success() {
+        Ok(WindowEnd::Ended)
     } else {
         Err(format!("{IDE_WEBVIEW_BIN_NAME} exited with {status}"))
     }
@@ -706,8 +799,8 @@ impl VsCodeFallback {
     /// The fallback of an editor window's target: the session's on-pick launch. `None` when the
     /// target names no session, and the window then shows no button.
     pub fn for_editor(target: &EditorTarget) -> Option<VsCodeFallback> {
-        let session = target.vscode_session.trim();
-        (!session.is_empty()).then(|| VsCodeFallback::Start { session: session.to_owned() })
+        let session = target.session.trim();
+        (target.vscode && !session.is_empty()).then(|| VsCodeFallback::Start { session: session.to_owned() })
     }
 
     /// Open the IDE window for this fallback: the on-pick route first ([`start_vscode`], on the
@@ -849,7 +942,8 @@ mod tests {
                 asked = Some((sid, computer));
                 async { Ok(vscode_launch()) }
             },
-            |relay| {
+            |launch, relay| {
+                assert_eq!(launch.session, "s1");
                 assert_eq!(relay, v1_relay());
                 open_ide_relay_with(
                     Some("/custom/ember-ide-webview"),
@@ -896,7 +990,7 @@ mod tests {
                 assert_eq!(computer.as_deref(), Some("node-a"));
                 Err("node unreachable: connection refused".to_owned())
             },
-            |_| {
+            |_, _| {
                 opened = true;
                 Ok(())
             },
@@ -1250,11 +1344,14 @@ mod tests {
     /// editor.
     #[test]
     fn fr_e10_fallback_asks_for_the_sessions_launch() {
-        let start = EditorTarget { vscode_session: "s1".into(), ..Default::default() };
+        let start = EditorTarget { session: "s1".into(), vscode: true, ..Default::default() };
         assert_eq!(VsCodeFallback::for_editor(&start), Some(VsCodeFallback::Start { session: "s1".into() }));
         assert_eq!(VsCodeFallback::for_editor(&EditorTarget::default()), None);
-        let blank = EditorTarget { vscode_session: "  ".into(), ..Default::default() };
+        let blank = EditorTarget { session: "  ".into(), vscode: true, ..Default::default() };
         assert_eq!(VsCodeFallback::for_editor(&blank), None);
+        // A session with no VS Code target offers no button.
+        let no_vscode = EditorTarget { session: "s1".into(), vscode: false, ..Default::default() };
+        assert_eq!(VsCodeFallback::for_editor(&no_vscode), None);
 
         // A listing's target, whatever it carries, gives the on-pick launch.
         let t: IdeTarget = serde_json::from_value(serde_json::json!({

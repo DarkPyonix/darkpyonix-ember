@@ -184,6 +184,7 @@ yet. The guard test `no_workaround_waits_in_ui_cr_for_a_toolkit_fix_that_is_in_t
 | `src/ui/cr/project.rs:457` | The strip's scroll step is taken from the window's width. | compose-rust#818 | Open | Read the viewport size from `ScrollState`. |
 | `src/lib.rs:206`, `lib.rs:219`, `src/ide.rs:109`, `ide.rs:167`, `src/ui/coexist.rs:281` | The editor is its own process started with `--editor`. | dioxus-compose#161, dioxus-compose#320 | Removed (#1228). The real gap was a Dioxus tree inside a compose-rust composition, which dioxus-compose FR-55 (`DioxusView`, #320) adds. | Open the editor as a `Window` node on the shell's host and delete `editor_command`. |
 | `src/ui/editor_workbench.rs:3086` | Paste and IME composition handlers run in tests but not on screen. | dioxus-compose#205 | Open | Check the terminal's paste and composition on a display, then drop the note. |
+| `src/ui/cr/components.rs:857`, `conversation.rs:150`, `home.rs:1327`, `home.rs:1480`, `vcs.rs:809` | A weighted child is given `width(0.0)` before `weight(1.0)`, so its content's minimum width cannot widen it: the renderer measures a `fill = true` weighted child at the larger of its share and its minimum intrinsic width (`RenderNode.kt` `WeightedStackPolicy`, 8cf64810 line 1317), where Compose gives exactly the share. The multi view's panes (`src/ui/cr/session.rs`, `PaneGrid`) have no such guard, and at 640 the right pane runs past the window (#1220 capture 18). | compose-rust#1171 | Open | Drop the `width(0.0)` at each place, and check on a display that a long line, name or description still wraps or ends in an ellipsis inside its box and that the 640 panes stay inside the window. |
 
 ### In the pin, waits for a display check
 
@@ -396,6 +397,7 @@ dioxus-compose `3758928b` 기준)가 아래 우회 코드를 지우고 남은 `#
 | `src/ui/cr/project.rs:457` | 스트립의 스크롤 한 걸음을 창 폭에서 구한다. | compose-rust#818 | 열림 | `ScrollState`에서 뷰포트 크기를 읽는다. |
 | `src/lib.rs:206`, `lib.rs:219`, `src/ide.rs:109`, `ide.rs:167`, `src/ui/coexist.rs:281` | 에디터가 `--editor`로 띄운 별도 프로세스다. | dioxus-compose#161, dioxus-compose#320 | 지움(#1228). 실제 빈틈은 compose-rust 컴포지션 안의 Dioxus 트리였고, dioxus-compose FR-55(`DioxusView`, #320)가 그것을 더한다. | 에디터를 셸 호스트의 `Window` 노드로 열고 `editor_command`를 지운다. |
 | `src/ui/editor_workbench.rs:3086` | 붙여넣기와 IME 조합 핸들러가 테스트에서는 돌지만 화면에서는 돌지 않는다. | dioxus-compose#205 | 열림 | 터미널의 붙여넣기와 조합을 화면에서 확인하고 메모를 지운다. |
+| `src/ui/cr/components.rs:857`, `conversation.rs:150`, `home.rs:1327`, `home.rs:1480`, `vcs.rs:809` | weight 자식에 `weight(1.0)` 앞서 `width(0.0)`을 주어 내용의 최소 폭이 자식을 넓히지 못하게 한다. 렌더러는 `fill = true` weight 자식을 몫과 최소 고유 폭 가운데 큰 쪽으로 잰다(`RenderNode.kt` `WeightedStackPolicy`, 8cf64810 1317행). Compose는 몫만 준다. 멀티 뷰 칸(`src/ui/cr/session.rs`, `PaneGrid`)에는 이 막음이 없어 640에서 오른쪽 칸이 창 밖으로 나간다(#1220 캡처 18). | compose-rust#1171 | 열림 | 각 위치의 `width(0.0)`을 지우고, 긴 줄과 이름과 설명이 상자 안에서 줄바꿈되거나 말줄임으로 끝나는지, 640의 칸이 창 안에 머무는지 화면에서 확인한다. |
 
 ### 핀에 있음, 화면 확인을 기다림
 

@@ -84,6 +84,7 @@ pub const OWNER_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/sessions/{id}/approvals/{approval_id}"),
     ("PUT", "/api/sessions/{id}/approve-all"),
     ("POST", "/api/tools/clis"),
+    ("POST", "/api/tools/integrations"),
     ("PUT", "/api/tools/{kind}/{id}/access"),
 ];
 

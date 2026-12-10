@@ -1082,6 +1082,18 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
             ui.open_characters("");
             shell
         }
+        // FR-L37 (#477): the editor window alone, on the demo's sample project, for captures
+        // beside `editor.html`. Debug builds with demo data only.
+        Some("editor") => {
+            if let Some(c) = preview_editor_connection(Some("editor"), cfg!(debug_assertions), preview_demo_session()) {
+                // Trust granted as the prompt's 신뢰 stores it, and the mockup's tabs (FR-L37 (a), (b)).
+                ui.update_prefs(|p| preview_trust(&mut p.workspace_trust, &c));
+                *PREVIEW.lock().unwrap() = Some(crate::app::demo::preview_editor(&c.folder));
+                ui.open_editor_connection(c);
+                EDITOR_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            shell
+        }
         Some("conversation") => {
             let sid = std::env::var("EMBER_CR_SESSION")
                 .ok()
@@ -1106,6 +1118,60 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
         builder
     };
     (builder, ShellRoot)
+}
+
+/// The demo session whose project folder the `editor` review route opens (FR-L37).
+const PREVIEW_EDITOR_SESSION: &str = "demo-s1";
+
+/// Set by the `editor` review route: the shell's window is not composed, so the editor's window
+/// is the process's only one and a capture by pid finds it (FR-L37).
+static EDITOR_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The editor the `EMBER_CR_ROUTE=editor` review route opens (FR-L37, #477): the connection the
+/// demo's Ember 에디터 button builds for `demo_session` (its project and folder). `None` in a
+/// release build, without demo data, or for any other route. Pure, for tests.
+pub fn preview_editor_connection(
+    route: Option<&str>,
+    debug: bool,
+    demo_session: Option<(String, String)>,
+) -> Option<crate::app::ide::EditorConnection> {
+    if !debug || route != Some("editor") {
+        return None;
+    }
+    let (project, folder) = demo_session?;
+    let launch = crate::app::demo::ide_launch(PREVIEW_EDITOR_SESSION, &project, &folder);
+    Some(crate::app::ide::editor_connection(Some(&Ok(launch))))
+}
+
+/// Grants trust to the preview editor's folder the way the trust prompt's 신뢰 stores it
+/// (`workspace_trust::remember`, FR-L31.18 (2)), so the window opens trusted (FR-L37 (a)). Pure.
+pub fn preview_trust(saved: &mut std::collections::BTreeMap<String, bool>, c: &crate::app::ide::EditorConnection) {
+    let computer = c.computer.as_deref().unwrap_or_default();
+    crate::app::ui::workspace_trust::remember(saved, computer, &c.folder, true);
+}
+
+/// What the `editor` review route opens once its window is drawn (FR-L37 (b), (d)); `None` for
+/// every other start.
+static PREVIEW: std::sync::Mutex<Option<crate::app::demo::PreviewEditor>> = std::sync::Mutex::new(None);
+
+/// Takes what the `editor` review route asked for; the second call gets nothing (FR-L37).
+pub fn take_preview() -> Option<crate::app::demo::PreviewEditor> {
+    PREVIEW.lock().unwrap().take()
+}
+
+/// The project and folder of the demo session the `editor` route opens; `None` without demo data.
+/// The preview project and its folder, prepared with the mockup's state (FR-L37 (d)).
+fn preview_demo_session() -> Option<(String, String)> {
+    let s = crate::app::services::try_services()?;
+    s.demo.as_ref()?;
+    let data_dir = s.config.data_dir.as_deref()?;
+    match crate::app::demo::prepare_preview(data_dir) {
+        Ok(folder) => Some((crate::app::demo::PREVIEW_PROJECT.to_string(), folder.to_string_lossy().into_owned())),
+        Err(error) => {
+            tracing::warn!(%error, "preparing the editor preview failed");
+            None
+        }
+    }
 }
 
 /// Whether the app runs several platform windows: every desktop. Android has the one window.
@@ -1136,7 +1202,7 @@ pub fn ShellRoot() {
 #[Composable]
 pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Element) {
     use compose_rust::ui::Window;
-    let shell_open = remember(|| mutable_state_of(true));
+    let shell_open = remember(|| mutable_state_of(!EDITOR_ONLY.load(std::sync::atomic::Ordering::Relaxed)));
     let editors = shared_ui().editors.get();
     if shell_open.get() {
         let (w, h) = requested_size();
@@ -1255,6 +1321,79 @@ pub fn SingleWindowRoot(main_screen: fn(), editor_app: fn() -> dioxus_compose::E
 
 #[cfg(test)]
 mod tests {
+    /// FR-L37 (#477): `EMBER_CR_ROUTE=editor` opens the demo session's editor on its sample
+    /// folder, in a debug build with demo data only.
+    #[test]
+    fn fr_l37_editor_route_opens_the_demo_editor_in_debug_builds_only() {
+        let demo = || Some(("demo-project".to_string(), "/data/demo/demo-project".to_string()));
+        let c = super::preview_editor_connection(Some("editor"), true, demo()).expect("the demo editor");
+        assert_eq!(
+            (c.project.as_str(), c.folder.as_str(), c.session.as_str()),
+            ("demo-project", "/data/demo/demo-project", "demo-s1")
+        );
+        assert!(super::preview_editor_connection(Some("editor"), false, demo()).is_none(), "release builds ignore the hook");
+        assert!(super::preview_editor_connection(Some("editor"), true, None).is_none(), "only with demo data");
+        assert!(super::preview_editor_connection(Some("home"), true, demo()).is_none());
+        assert!(super::preview_editor_connection(None, true, demo()).is_none());
+    }
+
+    /// FR-L37 (#477): the route trusts the demo folder as the prompt's 신뢰 would, so the window
+    /// opens without the prompt and outside restricted mode.
+    #[test]
+    fn fr_l37_editor_route_trusts_the_demo_folder_as_a_user_grant() {
+        use crate::app::ui::workspace_trust::{decision, remember, TrustState};
+        let demo = Some(("demo-project".to_string(), "/data/demo/demo-project".to_string()));
+        let c = super::preview_editor_connection(Some("editor"), true, demo).unwrap();
+        let mut saved = std::collections::BTreeMap::new();
+        super::preview_trust(&mut saved, &c);
+        let mut by_user = std::collections::BTreeMap::new();
+        remember(&mut by_user, "", "/data/demo/demo-project", true);
+        assert_eq!(saved, by_user, "stored as a user grant");
+        let state = TrustState::at_open(decision(&saved, c.computer.as_deref().unwrap_or_default(), &c.folder));
+        assert!(state.trusted && !state.prompt && !state.banner_shown());
+        assert_eq!(decision(&saved, "", "/data/demo/other"), None, "other folders still ask");
+    }
+
+    /// FR-L37 (#477): the route opens the mockup's three tabs as full tabs, the first current.
+    #[test]
+    fn fr_l37_editor_route_opens_the_mockup_tabs() {
+        let paths = crate::app::demo::preview_tab_paths("/data/demo/demo-project/");
+        assert_eq!(
+            paths,
+            vec![
+                "/data/demo/demo-project/ember-units/ember-server/src/session_shim.rs",
+                "/data/demo/demo-project/ember-units/ember-server/src/session.rs",
+                "/data/demo/demo-project/ember-units/ember-server/Cargo.toml",
+            ]
+        );
+        let mut tabs = crate::app::ui::editor::EditorTabs::default();
+        crate::app::ui::editor_workbench::open_preview_tabs_in(&mut tabs, &paths);
+        assert_eq!(tabs.paths(), paths.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(tabs.current_path(), Some(paths[0].as_str()));
+        assert!(!tabs.is_preview(&paths[2]), "full tabs, not the preview tab");
+        let preview = crate::app::demo::preview_editor("/data/demo/demo-project/");
+        assert_eq!(preview.tabs, paths);
+        *super::PREVIEW.lock().unwrap() = Some(preview.clone());
+        assert_eq!(super::take_preview(), Some(preview));
+        assert!(super::take_preview().is_none());
+    }
+
+    /// FR-L37 (d): the explorer opens the mockup's folders and selects the current file; the caret
+    /// is at line 15, column 22.
+    #[test]
+    fn fr_l37_preview_explorer_and_caret_match_the_mockup() {
+        let p = crate::app::demo::preview_editor("/d/darkpyonix-ember");
+        assert_eq!(
+            p.expanded,
+            vec!["/d/darkpyonix-ember/docs", "/d/darkpyonix-ember/ember-units", "/d/darkpyonix-ember/ember-units/ember-server", "/d/darkpyonix-ember/ember-units/ember-server/src"]
+        );
+        assert_eq!(p.selected, "/d/darkpyonix-ember/ember-units/ember-server/src/session_shim.rs");
+        assert_eq!(p.selected, p.tabs[0], "the selected row is the current tab");
+        assert_eq!((p.caret.0 + 1, p.caret.1 + 1), (15, 22));
+        let line = crate::app::demo::MOCKUP_FILES.iter().find(|(n, _)| *n == crate::app::demo::PREVIEW_CURRENT).unwrap().1.lines().nth(14).unwrap();
+        assert!(line.len() >= 21, "column 22 is on line 15: {line}");
+    }
+
     /// FR-L10.6: collapsing changes only the width. Every icon (nav rows, tool rows, the
     /// avatar, the brand mark) starts at the same x collapsed and expanded, and the two share
     /// the one row layout: the rows have no rail-only branch for the icon.
@@ -2160,5 +2299,126 @@ mod tests {
         let _ = host.render_frame(48_000_000).expect("render");
         assert_eq!(crate::app::open_editors::window_of(a), None);
         compose_rust::window::reset_window_size();
+    }
+
+    /// Set in the child process of [`fr_p8_windows_open_writes_user_close_removes_and_exit_keeps`]:
+    /// the data folder its services use.
+    const P8_CHILD_DIR: &str = "EMBER_TEST_P8_WINDOWS_DIR";
+    /// What the child prints once the user's close is in the record.
+    const P8_CLOSED: &str = "the user's close is recorded";
+
+    /// The child half (FR-P8 (3)): services with a server (not the demo) on their own data folder,
+    /// the shell's windows composed, two editors opened (two windows, each recorded), the first
+    /// closed by its window's own close request (forgotten), then the process ends the way the
+    /// launch ends it, with the second still open.
+    #[test]
+    #[ignore = "run by fr_p8_windows_open_writes_user_close_removes_and_exit_keeps in a child process"]
+    fn fr_p8_windows_child_opens_two_closes_one_then_exits() {
+        use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
+        use compose_rust::schema::{EventPayload, PropertyKind};
+        use crate::app::open_windows::{load, WindowKind};
+        let Ok(dir) = std::env::var(P8_CHILD_DIR) else { return };
+        let data = std::path::PathBuf::from(dir);
+        let config = crate::app::config::AppConfig::from_values(Some("http://127.0.0.1:9".to_string()), Some(data.clone()), None);
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let client = rt.block_on(crate::core::Client::new(config.client_config())).unwrap();
+        let initial_prefs = crate::app::prefs::Prefs::default();
+        let s = crate::app::services::install(crate::app::services::Services {
+            config,
+            rt,
+            client,
+            demo: None,
+            outbox: std::sync::Arc::new(std::sync::Mutex::new(crate::app::model::Outbox::default())),
+            ui: crate::app::ui::coexist::SharedUi::new(initial_prefs.clone()),
+            initial_prefs,
+        });
+        compose_rust::window::reset_window_size();
+        let ui = &s.ui;
+        let mut host = compose_rust::Host::new(dioxus_compose::composition_runtime(windows_root));
+        host.set_window(Window::new().with_windows());
+        let _ = host.rebuild().expect("rebuild");
+        let path = data.join(crate::app::open_windows::OPEN_WINDOWS_FILE);
+        assert!(load(&path).windows.is_empty(), "nothing is recorded before a window opens");
+
+        let target = |project: &str, folder: &str, session: &str| crate::app::ui::editor::EditorTarget {
+            project: project.into(),
+            folder: folder.into(),
+            session: session.into(),
+            computer: "node-a".into(),
+            ticket: "tk-secret".into(),
+            relay: "/api/computers/node-a/ide/relay/l1".into(),
+            server_url: "http://srv.example:1".into(),
+            ose_path: "/ide/ose/".into(),
+            ..Default::default()
+        };
+        let a = ui.open_editor_target(target("alpha", "/a", "s-a"));
+        let b = ui.open_editor_target(target("beta", "/b", "s-b"));
+        let opened = decode_batch(host.render_frame(16_000_000).expect("render")).expect("decode");
+        let wa = crate::app::open_editors::window_of(a).expect("the first editor's window");
+        assert!(crate::app::open_editors::window_of(b).is_some());
+        let close_a = opened
+            .iter()
+            .find_map(|m| match m {
+                Mutation::SetProp { node_id, property: PropertyKind::OnWindowCloseRequested, value: PropertyValue::Integer(h) }
+                    if *node_id == wa => Some(*h as u64),
+                _ => None,
+            })
+            .expect("the editor's window takes close requests");
+
+        // Each open is recorded at once, and nothing of how it connects.
+        let record = load(&path);
+        let shown: Vec<(WindowKind, &str, &str, &str, &str)> = record
+            .windows
+            .iter()
+            .map(|e| (e.kind, e.computer.as_str(), e.project.as_str(), e.folder.as_str(), e.session.as_str()))
+            .collect();
+        assert_eq!(shown, [(WindowKind::Ember, "node-a", "alpha", "/a", "s-a"), (WindowKind::Ember, "node-a", "beta", "/b", "s-b")]);
+        let text = std::fs::read_to_string(&path).unwrap();
+        for secret in ["tk-secret", "/ide/relay/", "srv.example", "/ide/ose/"] {
+            assert!(!text.contains(secret), "{secret} is in the record: {text}");
+        }
+        // Opening the first again brings it forward: still two entries.
+        ui.open_editor_target(target("alpha", "/a", "s-a"));
+        assert_eq!(load(&path).windows.len(), 2);
+
+        // The user closes the first window.
+        let (batch, _) = host.dispatch(HostEvent::new(wa, close_a, EventPayload::WindowCloseRequested)).expect("close request");
+        let _ = decode_batch(batch).expect("decode");
+        let _ = host.render_frame(32_000_000).expect("render");
+        assert_eq!(crate::app::open_editors::window_of(a), None);
+        let left: Vec<String> = load(&path).windows.iter().map(|e| e.project.clone()).collect();
+        assert_eq!(left, ["beta"], "only the closed window is forgotten");
+        eprintln!("{P8_CLOSED}");
+        // The composition goes before the process ends, as the window loop's does when it
+        // returns: `process::exit` on this (non-main) thread runs its thread-local destructors on
+        // macOS, and the Dioxus trees still held here would reach thread-locals already gone.
+        // Tearing the windows down is not a user close, so the record keeps `beta`.
+        drop(host);
+        compose_rust::window::reset_window_size();
+        assert_eq!(load(&path).windows.len(), 1, "tearing the windows down forgets nothing");
+        std::process::exit(crate::app::shutdown());
+    }
+
+    /// SPEC FR-P8 (3): opening an editor window records it, the user closing it removes only its
+    /// entry, and the process ending with a window open keeps that window recorded for the next
+    /// start.
+    #[test]
+    fn fr_p8_windows_open_writes_user_close_removes_and_exit_keeps() {
+        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let dir = tempfile::tempdir_in(scratch).unwrap();
+        let module = module_path!().split_once("::").map_or(module_path!(), |(_, rest)| rest);
+        let child = format!("{module}::fr_p8_windows_child_opens_two_closes_one_then_exits");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", child.as_str(), "--include-ignored", "--nocapture"])
+            .env(P8_CHILD_DIR, dir.path())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "the child did not exit cleanly: {:?}\n{stderr}", out.status);
+        assert!(stderr.contains(P8_CLOSED), "the child did not get to its close: {stderr}");
+        let record = crate::app::open_windows::load(&dir.path().join(crate::app::open_windows::OPEN_WINDOWS_FILE));
+        let left: Vec<(&str, &str)> = record.windows.iter().map(|e| (e.project.as_str(), e.session.as_str())).collect();
+        assert_eq!(left, [("beta", "s-b")], "the exit kept the window that was open");
     }
 }

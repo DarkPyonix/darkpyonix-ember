@@ -13,10 +13,14 @@
 //! - [`owner_claim`]: the owner-presence claim at start (FR-S12, #842).
 //! - [`open_editors`]: the editor windows of the shell process and their per-window state
 //!   (FR-L31).
+//! - [`open_windows`]: the record of the open IDE and editor windows, opened again at the next
+//!   start, and the single-instance lock (FR-P8 (3)).
+//! - [`login_start`]: starting the app at login (FR-P8 (4b)).
 //! - [`self_update`]: the Velopack startup hook and the update check (NFR-R2, #880).
 //! - [`ui`]: the screens.
 
 pub mod android;
+pub mod atomic_file;
 pub mod bridge;
 pub mod config;
 pub mod demo;
@@ -25,11 +29,14 @@ pub mod export;
 pub mod fs_watch;
 pub mod hub_pairing;
 pub mod editor_backup;
+pub mod login_start;
 pub mod editor_host;
 pub mod editor_reach;
 pub mod ide;
+pub mod mobile_ide;
 pub mod model;
 pub mod open_editors;
+pub mod open_windows;
 pub mod owner_claim;
 pub mod prefs;
 pub mod self_update;
@@ -58,8 +65,10 @@ pub fn launch() {
             std::process::exit(2);
         });
         prepare(config::AppPlatform::Desktop);
+        // A user close of the window is passed on as its own code, so the shell forgets the
+        // window (FR-P8 (3)).
         let code = match ide::run_vscode_window(&args) {
-            Ok(()) => 0,
+            Ok(end) => end.exit_code(),
             Err(e) => {
                 tracing::warn!("the VS Code window ended: {e}");
                 eprintln!("ember-app: {e}");
@@ -232,6 +241,13 @@ fn open_window() {
             start_owner_claim();
         }
         start_self_update();
+        // After the update check started: it says whether the installer installed this build,
+        // and only such a build is started at login (FR-P8 (4b)).
+        login_start::apply(services().initial_prefs.start_at_login);
+        // The windows of the last run open again once the server answers (FR-P8 (3)); only the
+        // desktop shell with more than one window does it, and only the app holding the
+        // single-instance lock.
+        open_windows::start(reopens(Launch::Shell, ui::cr::shell::MULTI_WINDOW));
         let pref = ui::cr::shell::requested().unwrap_or_else(|| services().initial_prefs.theme);
         ui::cr::shell::launch(pref);
     }
@@ -305,11 +321,20 @@ impl owner_claim::ClaimHooks for AppClaimHooks {
     }
 }
 
-/// Flush the current state before the process exits or the window loop returns.
+/// Whether a process that opens `launch` opens the windows of the last run again (FR-P8 (3)):
+/// the shell, on an OS with more than one window. The gallery reaches no server, Android's one
+/// window is the screen, and the `--vscode-window` helper never gets here.
+fn reopens(launch: Launch, multi_window: bool) -> bool {
+    matches!(launch, Launch::Shell) && multi_window
+}
+
+/// Flush the current state before the process exits or the window loop returns. The window
+/// record is not written here: a quit keeps the windows that were open (FR-P8 (3)).
 pub(crate) fn shutdown() -> i32 {
     // The unsaved buffers of every editor window still open first (hot exit, FR-L31.6a): nothing
     // else here needs them.
     editor_backup::flush_on_exit();
+    open_windows::release();
     let s = services();
     // A save still on the wire finishes (bounded) before the process ends and cuts it off.
     if !s.rt.block_on(crate::editor::writes::wait_settled(crate::editor::session::SHUTDOWN_WRITE_WAIT)) {
@@ -436,6 +461,20 @@ mod launch_tests {
     fn fr_s12_the_shell_claims_and_the_gallery_does_not() {
         assert!(claims_owner(Launch::Shell));
         assert!(!claims_owner(Launch::Gallery));
+    }
+
+    /// SPEC FR-P8 (3): only the desktop shell with more than one window opens the last run's
+    /// windows again; the gallery and Android do not.
+    #[test]
+    fn fr_p8_windows_only_the_multi_window_shell_reopens() {
+        assert!(reopens(Launch::Shell, true));
+        assert!(!reopens(Launch::Shell, false), "Android's one window");
+        assert!(!reopens(Launch::Gallery, true));
+        let source = include_str!("mod.rs").split("#[cfg(test)]").next().unwrap();
+        let shell = source.split("bridge::start_shared();").nth(1).unwrap();
+        assert!(shell.contains("open_windows::start(reopens(Launch::Shell, ui::cr::shell::MULTI_WINDOW));"));
+        let gallery = source.split("fn open_window()").nth(1).unwrap().split("} else {").next().unwrap();
+        assert!(!gallery.contains("open_windows::start"), "the gallery reopens nothing");
     }
 
     /// No code path starts this app again to open an editor: the editor is a window of the shell

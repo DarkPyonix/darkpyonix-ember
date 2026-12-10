@@ -623,7 +623,7 @@ pub struct ToolEntry {
     pub name: String,
     #[serde(default)]
     pub access: ToolAccess,
-    /// The GitHub integration's status endpoint (the `FR-L35` card's `GET /api/integrations/github`).
+    /// The endpoint that supplies the integration card data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_path: Option<String>,
     /// `on`, `warn`, `off` or `busy` when the server reports it.
@@ -638,6 +638,19 @@ pub struct ToolEntry {
     /// The version the server recorded for a CLI or skill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// A CLI's recommended skills as its registration reported them (FR-S18a): empty for a CLI
+    /// registered without any and for every other row. A recommendation may name a skill that is
+    /// not registered on this server.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recommended_skills: Vec<RecommendedSkill>,
+}
+
+/// One recommended skill of a CLI (FR-S18a): the skill's id and display name.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RecommendedSkill {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
 }
 
 /// `POST /api/tools/clis` (FR-S18): register a CLI or a skill. A skill names its folder in
@@ -4199,6 +4212,20 @@ mod tools_tests {
         assert_eq!(c.of(ToolKind::Cli).len(), 1);
         // An empty body is an empty catalog.
         assert_eq!(serde_json::from_value::<ToolsCatalog>(json!({})).unwrap(), ToolsCatalog::default());
+        // FR-S18a: a CLI row as the server sends it, with its recommendations; a row without them
+        // reads as none.
+        let cli: ToolEntry = serde_json::from_value(json!({
+            "id": "gh", "name": "gh", "command": "gh", "server_path": "/opt/homebrew/bin/gh", "version": "2.62.0",
+            "kind_detail": "cli", "recommended_skills": [{"id": "gh-pr", "name": "gh-pr"}, {"id": "pr-review", "name": "PR 리뷰"}],
+            "access": {"default": "ask"}
+        }))
+        .unwrap();
+        assert_eq!(cli.version.as_deref(), Some("2.62.0"));
+        assert_eq!(cli.recommended_skills, vec![
+            RecommendedSkill { id: "gh-pr".into(), name: "gh-pr".into() },
+            RecommendedSkill { id: "pr-review".into(), name: "PR 리뷰".into() },
+        ]);
+        assert!(c.clis[0].recommended_skills.is_empty());
     }
 
     #[test]

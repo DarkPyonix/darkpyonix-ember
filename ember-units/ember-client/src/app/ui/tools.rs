@@ -12,6 +12,7 @@
 //! read-only view, the project and session lists) are plain functions here, tested without a
 //! renderer. `ui::cr::tools` draws them.
 
+use crate::app::ui::github_card::{CiResult, GithubCard};
 pub use crate::core::api::{
     access_cap, effective_mode, AccessLevel, AccessScope, EffectiveMode, ToolAccess, ToolAccessEdit, ToolEntry, ToolKind,
     ToolMode, ToolsCatalog,
@@ -51,6 +52,22 @@ pub const SESSION_OPEN: &str = "설정";
 /// The conversation top bar's shield button (mockup `data-act="tasheet"`).
 pub const SESSION_TOOLS_BUTTON: &str = "이 세션의 도구 접근";
 pub const OPEN_IN_TOOLS: &str = "도구 화면에서 보기";
+/// The header's primary action (mockup `data-tladd`). The one kind the client can register is a
+/// CLI or a skill (`POST /api/tools/clis`, FR-S18a), so it opens that sheet. The mockup's 연동 추가
+/// and MCP 서버 추가 have no call behind them and are not drawn.
+pub const ADD_TOOL: &str = "도구 추가";
+/// The CLI row's line in the access sheet's subtitle (mockup `tlDraw`: `CLI & Skill · 2.62.0 ·
+/// 서버에서 실행`, FR-X8).
+pub const RUNS_ON_SERVER: &str = "서버에서 실행";
+/// A recommended skill that is already registered on this server, or one that is not (FR-S18a).
+pub const REC_REGISTERED: &str = "등록됨";
+pub const REC_NOT_REGISTERED: &str = "등록 안 됨";
+pub const REC_NONE: &str = "이 CLI를 등록할 때 받은 추천 스킬이 없습니다";
+/// The integration card's 규칙 (mockup `data-intmanage`): GitHub's rule is the routine's CI
+/// trigger, so it opens 루틴.
+pub const RULES: &str = "규칙";
+/// The server card's line under its name (mockup `.tl-srv-l`).
+pub const SERVER_SUB: &str = "모든 에이전트 CLI가 여기서 실행됩니다";
 
 /// The CLI & Skill section's title (FR-S18, INTENT D59), the same in both languages.
 pub const KIND_CLI_SKILL: &str = "CLI & Skill";
@@ -71,11 +88,14 @@ pub const CANCEL: &str = "취소";
 pub const REGISTER_FAILED: &str = "등록하지 못했습니다";
 /// The skill row's access sheet intro (mockup `tlAccessBody`).
 pub const SKILL_INTRO: &str = "ember-server에 등록한 스킬입니다. 허용된 세션의 에이전트에만 전달하고, 노드 터미널로 중계하지 않습니다.";
-/// The recommended-skill spot of a CLI's access sheet. How the list is kept is not decided (owner
-/// 2026-11-30, #1242), so this is a static notice and never a list.
+/// The recommended-skill box of a CLI's access sheet (FR-S18b): the list the CLI's installer
+/// reported when it was registered.
 pub const REC_SKILLS_HEAD: &str = "추천 스킬";
-pub const REC_SKILLS_PILL: &str = "미정";
-pub const REC_SKILLS_NOTE: &str = "추천 스킬 목록: 관리 방식 미정 (#1242). CLI를 설치하면 함께 쓸 스킬을 여기에 보여 줍니다.";
+pub const REC_SKILLS_NOTE: &str = "이 CLI를 등록할 때 설치 도구가 알려 준 스킬입니다. 추천은 권한을 바꾸지 않고, 등록하기 전에는 아무것도 등록하지 않습니다.";
+/// The owner's one click on a recommendation that is not registered (FR-S18b).
+pub const REC_REGISTER: &str = "스킬 등록";
+/// The register sheet's line when a recommendation opened it (FR-S18b).
+pub const PREFILL_INTRO: &str = "추천 스킬을 등록합니다. 서버에 있는 그 스킬의 폴더를 정하고 등록을 누르면 등록됩니다.";
 /// The section title of a kind (mockup `TL_KIND`).
 pub fn kind_label(kind: ToolKind) -> &'static str {
     match kind {
@@ -90,16 +110,79 @@ pub fn kind_pill(kind: ToolKind, e: &ToolEntry) -> Option<&'static str> {
     (kind == ToolKind::Cli).then(|| if is_skill(kind, e) { PILL_SKILL } else { PILL_CLI })
 }
 
-/// The access sheet's subtitle (mockup `TL_KIND[kind][0] + " · " + t.sub`): the kind, and for a
-/// CLI & Skill row its pill and version, e.g. `CLI & Skill · Skill · 1.0.0`.
+/// The access sheet's subtitle (mockup `TL_KIND[kind][0] + " · " + t.sub`): for a CLI its version
+/// and that it runs on the server (`CLI & Skill · 2.62.0 · 서버에서 실행`), for a skill its pill and
+/// version (`CLI & Skill · Skill · 1.0.0`), for another kind the kind and the server's detail line.
 pub fn sheet_subtitle(kind: ToolKind, e: &ToolEntry) -> String {
-    match kind_pill(kind, e) {
-        Some(pill) => match e.version.as_deref().filter(|v| !v.is_empty()) {
-            Some(v) => format!("{KIND_CLI_SKILL} · {pill} · {v}"),
-            None => format!("{KIND_CLI_SKILL} · {pill}"),
-        },
-        None => kind_label(kind).to_string(),
+    let version = e.version.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let parts: Vec<&str> = match kind_pill(kind, e) {
+        Some(PILL_SKILL) => [Some(KIND_CLI_SKILL), Some(PILL_SKILL), version].into_iter().flatten().collect(),
+        Some(_) => [Some(KIND_CLI_SKILL), version, Some(RUNS_ON_SERVER)].into_iter().flatten().collect(),
+        None => [Some(kind_label(kind)), e.detail.as_deref().map(str::trim).filter(|d| !d.is_empty())].into_iter().flatten().collect(),
+    };
+    parts.join(" · ")
+}
+
+/// One recommended skill of a CLI (FR-S18a): its display name and whether a skill of that id or
+/// name is registered on this server (a recommendation may name one that is not).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecSkill {
+    /// The id the installer reported; a skill registered from it keeps this id (FR-S18b).
+    pub id: String,
+    pub name: String,
+    pub registered: bool,
+}
+
+/// The recommended skills the server keeps for a CLI row, in its order, each checked against the
+/// catalogue's registered skills.
+pub fn rec_skills(c: &ToolsCatalog, e: &ToolEntry) -> Vec<RecSkill> {
+    let skills: Vec<&ToolEntry> = c.clis.iter().filter(|t| is_skill(ToolKind::Cli, t)).collect();
+    e.recommended_skills
+        .iter()
+        .map(|r| RecSkill {
+            id: r.id.clone(),
+            name: if r.name.is_empty() { r.id.clone() } else { r.name.clone() },
+            registered: skills.iter().any(|t| t.id == r.id || t.id == format!("{}-skill", r.id) || (!r.name.is_empty() && t.name == r.name)),
+        })
+        .collect()
+}
+
+/// A recommendation the owner chose to register (FR-S18b): the register sheet opens on Skill with
+/// its id and name, and the CLI it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillPrefill {
+    pub id: String,
+    pub name: String,
+    pub cli: String,
+}
+
+impl SkillPrefill {
+    /// The prefill for recommendation `rec` of the CLI row `cli`.
+    pub fn of(rec: &RecSkill, cli: &ToolEntry) -> SkillPrefill {
+        SkillPrefill { id: rec.id.clone(), name: rec.name.clone(), cli: tool_name(cli) }
     }
+
+    /// The register sheet's head line for it: the skill's name and the CLI that recommended it.
+    pub fn line(&self) -> String {
+        format!("{} · {} {REC_SKILLS_HEAD}", self.name, self.cli)
+    }
+}
+
+/// What 등록 sends for a prefilled recommendation, or `None` while the folder is empty: the
+/// recommendation's id as both `id` and `command`, so the CLI's row then reads it as registered
+/// ([`rec_skills`]), its name, and the folder (FR-S18b).
+pub fn skill_registration(prefill: &SkillPrefill, path: &str) -> Option<crate::core::api::RegisterCli> {
+    let path = path.trim();
+    if path.is_empty() || prefill.id.is_empty() {
+        return None;
+    }
+    Some(crate::core::api::RegisterCli {
+        id: prefill.id.clone(),
+        name: if prefill.name.is_empty() { prefill.id.clone() } else { prefill.name.clone() },
+        command: prefill.id.clone(),
+        server_path: Some(path.to_string()),
+        kind_detail: "skill",
+    })
 }
 
 /// The access sheet's first line for a row: a skill has its own, otherwise the kind's.
@@ -237,6 +320,139 @@ pub fn state_pill(kind: ToolKind, state: Option<&str>) -> Option<(&'static str, 
         "busy" => ("연결 중", StateTone::Blue),
         _ => return None,
     })
+}
+
+/// The picture on a tool's tile (mockup `tlGlyph` for an integration, `I("server-stack")` for an
+/// MCP server, `I("cmd")` for a CLI, `I("spark")` for a skill).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Glyph {
+    Git,
+    Calendar,
+    Hash,
+    Chats,
+    Mail,
+    Linear,
+    Globe,
+    ServerStack,
+    Cmd,
+    Spark,
+}
+
+pub fn glyph(kind: ToolKind, e: &ToolEntry) -> Glyph {
+    let id = e.id.as_str();
+    match kind {
+        ToolKind::McpServer => Glyph::ServerStack,
+        ToolKind::Cli if is_skill(kind, e) => Glyph::Spark,
+        ToolKind::Cli => Glyph::Cmd,
+        ToolKind::Integration => match id.to_ascii_lowercase().as_str() {
+            "github" => Glyph::Git,
+            "calendar" | "google-calendar" | "gcal" => Glyph::Calendar,
+            "slack" => Glyph::Hash,
+            "discord" => Glyph::Chats,
+            "mail" | "gmail" => Glyph::Mail,
+            "linear" => Glyph::Linear,
+            _ => Glyph::Globe,
+        },
+    }
+}
+
+/// An integration card's lines under its name (mockup `.int-acct` and the sync line): the
+/// server's one detail line split at its first ` · `, the account first.
+pub fn detail_lines(detail: Option<&str>) -> Vec<String> {
+    let Some(d) = detail.map(str::trim).filter(|d| !d.is_empty()) else {
+        return Vec::new();
+    };
+    match d.split_once(" · ") {
+        Some((a, rest)) => vec![a.to_string(), rest.to_string()],
+        None => vec![d.to_string()],
+    }
+}
+
+/// A section head's line (mockup `tlSecHead`): the integrations count what is connected and what
+/// needs attention before the kind's line (`3개 연결 · 1개 주의 · 외부 신호가 ...`); the CLI &
+/// Skill section's line counts its CLIs and skills ([`cli_section_hint`]).
+pub fn section_line(s: &ToolSection) -> String {
+    if s.kind != ToolKind::Integration {
+        return s.hint.clone();
+    }
+    let count = |st: &str| s.rows.iter().filter(|r| r.state.as_deref() == Some(st)).count();
+    let warn = count("warn");
+    let warn = if warn > 0 { format!("{warn}개 주의 · ") } else { String::new() };
+    format!("{}개 연결 · {warn}{}", count("on"), s.hint)
+}
+
+/// The server card's three numbers (mockup `.tl-srv-k`): the number, its total (drawn small after
+/// a slash) and its label.
+pub fn server_numbers(c: &ToolsCatalog) -> [(String, Option<String>, &'static str); 3] {
+    let on = |v: &[ToolEntry]| v.iter().filter(|t| t.state.as_deref() == Some("on")).count();
+    [
+        (on(&c.integrations).to_string(), Some(c.integrations.len().to_string()), "연동 연결"),
+        (on(&c.mcp_servers).to_string(), Some(c.mcp_servers.len().to_string()), "MCP 사용 가능"),
+        (c.clis.len().to_string(), None, kind_label(ToolKind::Cli)),
+    ]
+}
+
+/// One chip of a tool's access summary (mockup `.tl-c`): a mode with its dot, or the individual
+/// settings (`개별 N`, no mode) when there are any. A zero count is drawn faint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessChip {
+    pub mode: Option<ToolMode>,
+    pub label: String,
+    pub zero: bool,
+}
+
+pub fn access_chips(s: &AccessSummary) -> Vec<AccessChip> {
+    let mut v: Vec<AccessChip> = MODES
+        .iter()
+        .map(|m| AccessChip { mode: Some(*m), label: format!("{} {}", mode_short(*m), s.count(*m)), zero: s.count(*m) == 0 })
+        .collect();
+    if s.exceptions > 0 {
+        v.push(AccessChip { mode: None, label: format!("개별 {}", s.exceptions), zero: false });
+    }
+    v
+}
+
+/// One of the sheet's three summary tiles (mockup `.tl-meta`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetaTile {
+    pub head: String,
+    pub line: String,
+}
+
+/// 프로젝트 N, 에이전트 N with their explicit settings and unset count, and 세션 N (실제 적용) with
+/// what applies to every session.
+pub fn meta_tiles(a: &ToolAccess, d: &Directory) -> [MetaTile; 3] {
+    [
+        MetaTile {
+            head: format!("{PROJECTS_HEAD} {}", d.projects.len()),
+            line: level_line(d.projects.iter().map(|id| a.projects.get(id).copied())),
+        },
+        MetaTile {
+            head: format!("{AGENTS_HEAD} {}", d.agents.len()),
+            line: level_line(d.agents.iter().map(|g| a.agents.get(g).copied())),
+        },
+        MetaTile { head: format!("{SESSIONS_HEAD} {} (실제 적용)", d.sessions.len()), line: session_summary(a, &d.sessions).line() },
+    ]
+}
+
+/// Whether a metric reads as a number (`6`, `88%`, `100+`) and takes the big type; a word such as
+/// 알 수 없음 takes the smaller one.
+pub fn metric_is_number(v: &str) -> bool {
+    let t = v.trim().trim_end_matches(['%', '+']);
+    !t.is_empty() && t.parse::<f64>().is_ok()
+}
+
+/// The GitHub card's big numbers (mockup `.int-stats`: 열린 PR, 리뷰 대기, CI 통과율), from the
+/// `FR-L35` card. The repository count is in the CI line and the repository rows, so it is left out.
+pub fn github_metrics(card: &GithubCard) -> Vec<(&'static str, String)> {
+    card.kpis.iter().skip(1).cloned().collect()
+}
+
+/// The GitHub card's CI strip (mockup `.int-ci`, `최근 CI 14회 · develop`): the first repository
+/// that has runs, newest first, and its line.
+pub fn ci_strip(card: &GithubCard) -> Option<(Vec<CiResult>, String)> {
+    let r = card.repos.iter().find(|r| r.error.is_none() && !r.ci.is_empty())?;
+    Some((r.ci.clone(), format!("최근 CI {}회 · {}", r.ci.len(), r.name)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -382,6 +598,8 @@ pub struct ToolRow {
     pub name: String,
     pub detail: Option<String>,
     pub pill: Option<(&'static str, StateTone)>,
+    /// The server's `state` (`on`, `warn`, `off`, `busy`), for the section line and an off card.
+    pub state: Option<String>,
     pub access: ToolAccess,
     /// The default mode, as the row's first chip.
     pub default_line: String,
@@ -399,11 +617,17 @@ pub struct ToolRow {
     pub skill: bool,
     /// The `CLI` or `Skill` pill of a CLI & Skill row.
     pub pill_kind: Option<&'static str>,
+    /// The version the server recorded for a CLI or a skill, beside the pill (mockup `c.ver`).
+    pub version: Option<String>,
+    /// The tile's picture.
+    pub glyph: Glyph,
 }
 
-/// Whether a row is the GitHub integration (its id, or the status path the server gives it).
+/// Whether a row is the GitHub integration (its id, or the GitHub status path).
 pub fn is_github(kind: ToolKind, e: &ToolEntry) -> bool {
-    kind == ToolKind::Integration && (e.id.eq_ignore_ascii_case("github") || e.status_path.is_some())
+    kind == ToolKind::Integration
+        && (e.id.eq_ignore_ascii_case("github")
+            || e.status_path.as_deref() == Some("/api/integrations/github"))
 }
 
 pub fn tool_name(e: &ToolEntry) -> String {
@@ -423,6 +647,7 @@ pub fn row(kind: ToolKind, e: &ToolEntry, dir: &Directory) -> ToolRow {
         name: tool_name(e),
         detail: e.detail.clone(),
         pill: state_pill(kind, e.state.as_deref()),
+        state: e.state.clone(),
         access: e.access.clone(),
         default_line: format!("{DEFAULT_ROW} {}", mode_label(e.access.default)),
         project_exceptions: e.access.projects.iter().map(|(p, m)| (p.clone(), *m)).collect(),
@@ -432,6 +657,8 @@ pub fn row(kind: ToolKind, e: &ToolEntry, dir: &Directory) -> ToolRow {
         relayed: kind == ToolKind::Cli && !skill,
         skill,
         pill_kind: kind_pill(kind, e),
+        version: e.version.clone().filter(|v| !v.trim().is_empty()),
+        glyph: glyph(kind, e),
     }
 }
 
@@ -678,6 +905,8 @@ pub struct ScopeRow {
     pub tri: Tri,
     /// The session list shows the effective mode and its reason beside the control.
     pub effective: Option<EffectiveMode>,
+    /// The row's tile picture (a skill's spark, a CLI's prompt, ...).
+    pub glyph: Glyph,
 }
 
 fn short_or_unset(m: Option<ToolMode>) -> &'static str {
@@ -708,7 +937,7 @@ pub fn scope_row(kind: ToolKind, e: &ToolEntry, dir: &Directory, scope: &Scope) 
             (caption, session_tri(a, s), Some(session_effective(a, s)))
         }
     };
-    ScopeRow { kind, id: e.id.clone(), name: tool_name(e), caption, tri, effective }
+    ScopeRow { kind, id: e.id.clone(), name: tool_name(e), caption, tri, effective, glyph: glyph(kind, e) }
 }
 
 /// Every tool of the catalog by kind, in the screen's order, for one project or one session.
@@ -823,7 +1052,10 @@ mod tests {
                     status_path: Some("/api/integrations/github".into()),
                     ..entry("github", "GitHub", Ask, &[("ember", Allow), ("site", Deny)], &[("codex", Ask)], &[("s1", Deny)])
                 },
-                entry("slack", "Slack", Deny, &[], &[], &[]),
+                ToolEntry {
+                    status_path: Some("/api/tools/integrations/slack/metrics".into()),
+                    ..entry("slack", "Slack", Deny, &[], &[], &[])
+                },
             ],
             mcp_servers: vec![entry("playwright", "Playwright", Ask, &[("ember", Allow)], &[], &[])],
             clis: vec![entry("gh", "gh", Allow, &[], &[("claude-code", Ask)], &[("s2", Deny)])],
@@ -908,7 +1140,6 @@ mod tests {
         assert_eq!(sheet_subtitle(ToolKind::McpServer, &c.mcp_servers[0]), "MCP 서버");
         assert!(shows_rec_skills(ToolKind::Cli, &c.clis[0]) && !shows_rec_skills(ToolKind::Cli, &c.clis[1]));
         assert_eq!(entry_intro(ToolKind::Cli, &c.clis[1]), SKILL_INTRO);
-        assert!(REC_SKILLS_NOTE.contains("관리 방식 미정 (#1242)"));
         assert_eq!((ADD_LABEL, FIELD_COMMAND, FIELD_PATH, FIELD_SKILL_DIR), ("CLI 또는 Skill 등록", "명령 이름", "서버의 경로", "스킬 폴더 (SKILL.md)"));
     }
 
@@ -922,6 +1153,29 @@ mod tests {
         assert_eq!((skill.id.as_str(), skill.name.as_str(), skill.kind_detail), ("pr-review-skill", "pr-review", "skill"));
         assert!(registration(false, "  ", "/x").is_none());
         assert!(registration(true, "", "").is_none());
+    }
+
+    #[test]
+    fn fr_s18b_a_prefilled_registration_keeps_the_recommendations_id() {
+        use crate::core::api::RecommendedSkill;
+        let gh = ToolEntry { recommended_skills: vec![RecommendedSkill { id: "pr-review".into(), name: "PR 리뷰".into() }], ..entry("gh", "gh", Allow, &[], &[], &[]) };
+        let c = catalog();
+        let rec = &rec_skills(&c, &gh)[0];
+        let prefill = SkillPrefill::of(rec, &gh);
+        assert_eq!(prefill, SkillPrefill { id: "pr-review".into(), name: "PR 리뷰".into(), cli: "gh".into() });
+        assert_eq!(prefill.line(), "PR 리뷰 · gh 추천 스킬");
+        // No folder yet: nothing is sent.
+        assert!(skill_registration(&prefill, "  ").is_none());
+        let body = skill_registration(&prefill, " /srv/skills/pr-review ").unwrap();
+        assert_eq!((body.id.as_str(), body.command.as_str(), body.name.as_str(), body.kind_detail), ("pr-review", "pr-review", "PR 리뷰", "skill"));
+        assert_eq!(body.server_path.as_deref(), Some("/srv/skills/pr-review"));
+        // Once registered with that id, the CLI's row reads the recommendation as registered.
+        let mut after = catalog();
+        after.clis.push(ToolEntry { kind_detail: Some("skill".into()), ..entry(&body.id, &body.name, Ask, &[], &[], &[]) });
+        assert!(rec_skills(&after, &gh)[0].registered);
+        // A recommendation with no name registers under its id.
+        let bare = SkillPrefill { id: "pdf".into(), name: String::new(), cli: "gh".into() };
+        assert_eq!(skill_registration(&bare, "/srv/skills/pdf").unwrap().name, "pdf");
     }
 
     fn chips_of(c: &ToolsCatalog) -> Vec<String> {
@@ -1140,6 +1394,132 @@ mod tests {
     }
 
     #[test]
+    fn fr_l38_tiles_take_the_mockups_glyph_per_tool() {
+        let e = |id: &str| entry(id, id, Allow, &[], &[], &[]);
+        assert_eq!(glyph(ToolKind::Integration, &e("github")), Glyph::Git);
+        assert_eq!(glyph(ToolKind::Integration, &e("calendar")), Glyph::Calendar);
+        assert_eq!(glyph(ToolKind::Integration, &e("slack")), Glyph::Hash);
+        assert_eq!(glyph(ToolKind::Integration, &e("discord")), Glyph::Chats);
+        assert_eq!(glyph(ToolKind::Integration, &e("mail")), Glyph::Mail);
+        assert_eq!(glyph(ToolKind::Integration, &e("linear")), Glyph::Linear);
+        assert_eq!(glyph(ToolKind::Integration, &e("jira")), Glyph::Globe, "an integration the client does not know");
+        assert_eq!(glyph(ToolKind::McpServer, &e("github-mcp")), Glyph::ServerStack, "the kind decides, not the id");
+        assert_eq!(glyph(ToolKind::Cli, &e("gh")), Glyph::Cmd);
+        // FR-S18: a skill in the CLI & Skill kind takes the spark (mockup `I("spark")`).
+        let skill = ToolEntry { kind_detail: Some("skill".into()), ..e("pdf") };
+        assert_eq!(glyph(ToolKind::Cli, &skill), Glyph::Spark);
+        assert_eq!(row(ToolKind::Cli, &skill, &dir()).glyph, Glyph::Spark);
+    }
+
+    #[test]
+    fn fr_l38_card_lines_come_from_the_servers_detail() {
+        assert_eq!(detail_lines(Some("DarkPyonix · 1분 전 동기화")), ["DarkPyonix", "1분 전 동기화"]);
+        assert_eq!(detail_lines(Some("연결 안 됨")), ["연결 안 됨"]);
+        assert_eq!(detail_lines(Some("a · b · c")), ["a", "b · c"]);
+        assert!(detail_lines(Some("  ")).is_empty());
+        assert!(detail_lines(None).is_empty());
+        // The sheet's subtitle (mockup `tlDraw`): a CLI's version and that it runs on the server,
+        // the kind and the detail for another kind.
+        let gh = ToolEntry { version: Some("2.62.0".into()), detail: Some("/opt/homebrew/bin/gh".into()), ..entry("gh", "gh", Allow, &[], &[], &[]) };
+        assert_eq!(sheet_subtitle(ToolKind::Cli, &gh), "CLI & Skill · 2.62.0 · 서버에서 실행");
+        assert_eq!(sheet_subtitle(ToolKind::Cli, &ToolEntry { version: None, ..gh.clone() }), "CLI & Skill · 서버에서 실행");
+        let pw = ToolEntry { detail: Some("stdio · npx @playwright/mcp".into()), ..entry("playwright", "Playwright", Ask, &[], &[], &[]) };
+        assert_eq!(sheet_subtitle(ToolKind::McpServer, &pw), "MCP 서버 · stdio · npx @playwright/mcp");
+        let github = ToolEntry { detail: Some("DarkPyonix · 1분 전 동기화".into()), ..entry("github", "GitHub", Ask, &[], &[], &[]) };
+        assert_eq!(sheet_subtitle(ToolKind::Integration, &github), "연동 · DarkPyonix · 1분 전 동기화");
+    }
+
+    #[test]
+    fn fr_s18a_a_clis_recommended_skills_are_checked_against_the_registered_skills() {
+        use crate::core::api::RecommendedSkill;
+        let rec = |id: &str, name: &str| RecommendedSkill { id: id.into(), name: name.into() };
+        let gh = ToolEntry {
+            recommended_skills: vec![rec("gh-pr", "gh-pr"), rec("pr-review", "PR 리뷰"), rec("pdf", "")],
+            ..entry("gh", "gh", Allow, &[], &[], &[])
+        };
+        let mut c = catalog();
+        c.clis.push(ToolEntry { kind_detail: Some("skill".into()), ..entry("gh-pr", "gh-pr", Ask, &[], &[], &[]) });
+        // Registered from the sheet: the id carries `-skill` (`registration`).
+        c.clis.push(ToolEntry { kind_detail: Some("skill".into()), ..entry("pdf-skill", "pdf", Ask, &[], &[], &[]) });
+        let got = rec_skills(&c, &gh);
+        assert_eq!(
+            got,
+            vec![
+                RecSkill { id: "gh-pr".into(), name: "gh-pr".into(), registered: true },
+                RecSkill { id: "pr-review".into(), name: "PR 리뷰".into(), registered: false },
+                RecSkill { id: "pdf".into(), name: "pdf".into(), registered: true },
+            ]
+        );
+        // A CLI is not a skill: one named like a recommendation does not count.
+        let mut only_cli = catalog();
+        only_cli.clis.push(entry("pr-review", "pr-review", Ask, &[], &[], &[]));
+        assert!(!rec_skills(&only_cli, &gh)[1].registered);
+        assert!(rec_skills(&c, &entry("uv", "uv", Allow, &[], &[], &[])).is_empty(), "none sent, none shown");
+        // The demo's gh carries the mockup's recommendations.
+        let demo = crate::app::demo::tools_catalog();
+        let demo_gh = demo.clis.iter().find(|t| t.id == "gh").unwrap();
+        assert!(rec_skills(&demo, demo_gh).iter().any(|r| r.registered) && rec_skills(&demo, demo_gh).iter().any(|r| !r.registered));
+    }
+
+    #[test]
+    fn fr_l38_section_line_counts_connected_and_warned_integrations() {
+        let c = crate::app::demo::tools_catalog();
+        let s = sections(&c, &dir(), Filter::All);
+        assert_eq!(section_line(&s[0]), "3개 연결 · 1개 주의 · 외부 신호가 팀원의 일이 됩니다");
+        assert_eq!(section_line(&s[1]), kind_hint(ToolKind::McpServer));
+        // FR-S18: the CLI & Skill section counts its CLIs and skills (mockup `tlCliSection`).
+        assert!(section_line(&s[2]).starts_with("CLI 5개 · Skill 2개 · ember-server에 한 번 등록하고"), "{}", section_line(&s[2]));
+        // Nothing to warn about: the warn part is left out.
+        let none = sections(&catalog(), &dir(), Filter::All);
+        assert_eq!(section_line(&none[0]), "0개 연결 · 외부 신호가 팀원의 일이 됩니다");
+        let n = server_numbers(&c);
+        assert_eq!((n[0].0.as_str(), n[0].1.as_deref(), n[0].2), ("3", Some("6"), "연동 연결"));
+        assert_eq!((n[1].0.as_str(), n[1].1.as_deref()), ("2", Some("4")));
+        assert_eq!((n[2].0.as_str(), n[2].1.as_deref(), n[2].2), ("7", None, "CLI & Skill"));
+    }
+
+    #[test]
+    fn fr_l38_access_chips_count_each_mode_and_the_individual_settings() {
+        let chips = access_chips(&AccessSummary { allow: 16, ask: 4, deny: 0, exceptions: 3 });
+        let labels: Vec<&str> = chips.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["허용 16", "확인 4", "차단 0", "개별 3"]);
+        assert_eq!(chips.iter().map(|c| c.mode).collect::<Vec<_>>(), [Some(Allow), Some(Ask), Some(Deny), None]);
+        assert_eq!(chips.iter().map(|c| c.zero).collect::<Vec<_>>(), [false, false, true, false], "a zero count is faint");
+        // No agent or session setting: no 개별 chip.
+        assert_eq!(access_chips(&AccessSummary { allow: 1, ask: 0, deny: 0, exceptions: 0 }).len(), 3);
+    }
+
+    #[test]
+    fn fr_l38_sheet_meta_tiles_sum_each_level() {
+        let t = meta_tiles(&github(), &dir());
+        assert_eq!(t[0], MetaTile { head: "프로젝트 3".into(), line: "허용 1 · 확인 0 · 차단 1 · 설정 안 함 1".into() });
+        assert_eq!(t[1], MetaTile { head: "에이전트 2".into(), line: "허용 0 · 확인 1 · 차단 0 · 설정 안 함 1".into() });
+        assert_eq!(t[2], MetaTile { head: "세션 3 (실제 적용)".into(), line: "허용 0 · 확인 1 · 차단 2".into() });
+    }
+
+    #[test]
+    fn fr_l38_github_metrics_and_ci_strip_come_from_the_fr_l35_card() {
+        use crate::app::ui::github_card::{sample_github_state, GithubSampleKind};
+        let ok = GithubCard::from_state(Some(&sample_github_state(GithubSampleKind::Ok)));
+        let m = github_metrics(&ok);
+        assert_eq!(m, vec![("열린 PR", "5".to_string()), ("리뷰 요청", "1".to_string()), ("CI 통과율", "86%".to_string())]);
+        let (runs, line) = ci_strip(&ok).expect("the sample has runs");
+        assert_eq!(runs.len(), 4);
+        assert_eq!(line, "최근 CI 4회 · demo/ember");
+        // Not connected: no strip, and the numbers are words.
+        let off = GithubCard::from_state(Some(&sample_github_state(GithubSampleKind::Off)));
+        assert!(ci_strip(&off).is_none());
+        assert!(github_metrics(&off).iter().all(|(_, v)| !metric_is_number(v)));
+        assert!(ci_strip(&GithubCard::from_state(None)).is_none());
+        for n in ["6", "88%", "100+", "3.5"] {
+            assert!(metric_is_number(n), "{n}");
+        }
+        for w in ["알 수 없음", "", "%"] {
+            assert!(!metric_is_number(w), "{w}");
+        }
+    }
+
+    #[test]
     fn fr_l38_demo_catalog_follows_the_mockup_data() {
         let c = crate::app::demo::tools_catalog();
         assert_eq!(c.integrations.len(), 6);
@@ -1161,10 +1541,11 @@ mod tests {
     #[test]
     fn nfr_l4_tools_text_has_no_em_dash_and_no_plain_da_endings() {
         let mut all: Vec<&str> = vec![
-            TITLE, SUBTITLE, RULE_NOTE, SHEET_RULE, SERVER_NOTE, RELAY_NOTE, SKILL_INTRO, ADD_LABEL, ADD_CLI_INTRO, ADD_SKILL_INTRO, REC_SKILLS_HEAD, REC_SKILLS_PILL, REC_SKILLS_NOTE, REGISTER_FAILED, ACCESS, DEFAULT_ROW, DEFAULT_HINT, PROJECTS_HEAD,
+            TITLE, SUBTITLE, RULE_NOTE, SHEET_RULE, SERVER_NOTE, RELAY_NOTE, SKILL_INTRO, ADD_LABEL, ADD_CLI_INTRO, ADD_SKILL_INTRO, REC_SKILLS_HEAD, REC_SKILLS_NOTE, REC_REGISTER, PREFILL_INTRO, REGISTER_FAILED, ACCESS, DEFAULT_ROW, DEFAULT_HINT, PROJECTS_HEAD,
             AGENTS_HEAD, AGENTS_HINT, SESSIONS_HEAD, SESSIONS_HINT, READ_ONLY_NOTE, EMPTY_SECTION, NO_SESSIONS, LOADING,
             LOAD_FAILED, SAVE_FAILED, SCOPE_TITLE, PROJECT_SCOPE_HINT, PROJECT_SCOPE_INTRO, SESSION_SCOPE_INTRO,
-            SESSION_FOLLOWS, OPEN_IN_TOOLS, SESSION_OPEN, SESSION_TOOLS_BUTTON,
+            SESSION_FOLLOWS, OPEN_IN_TOOLS, SESSION_OPEN, SESSION_TOOLS_BUTTON, ADD_TOOL, RULES, RUNS_ON_SERVER, REC_REGISTERED, REC_NOT_REGISTERED, REC_NONE,
+            SERVER_SUB,
         ];
         for k in ToolKind::ALL {
             all.extend([kind_label(k), kind_hint(k), kind_intro(k)]);

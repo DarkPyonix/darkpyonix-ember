@@ -29,6 +29,7 @@ pub mod runtime_dir;
 pub mod sandbox;
 pub mod schedules;
 pub mod hub;
+pub mod integrations;
 pub mod knowledge_agents;
 pub mod session;
 pub mod session_shim;

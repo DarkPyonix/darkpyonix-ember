@@ -1325,8 +1325,9 @@ pub fn PaneTranscript(session: &str, agent: &str) {
 /// New output is followed with the toolkit's scroll state, as the transcript is
 /// (compose-rust#385, `FollowNewest`): the pane opens at its newest line and stays there unless
 /// the reader scrolled up.
-/// Outside the demo it attaches as a read-only viewer to the project's one running agent terminal on
-/// the session's computer, and detaches when the pane leaves the screen (the terminal keeps running).
+/// Outside the demo it attaches as a read-only viewer to the member's running agent terminal on
+/// the session's computer, found by the member's session id (FR-L18.5), and detaches when the pane
+/// leaves the screen (the terminal keeps running).
 pub fn PaneTerminal(member: &Member, project: &str) {
     use crate::app::terminal_stream::{start_view_with, TermReach, TerminalHandle};
     use crate::app::ui::term_pane::{self as tp, TermRole, TermView};
@@ -1352,11 +1353,11 @@ pub fn PaneTerminal(member: &Member, project: &str) {
             });
         }
         let computer_id = computer.get();
-        let (handle_start, project_start) = (handle.clone(), project.to_string());
+        let (handle_start, project_start, sid_start) = (handle.clone(), project.to_string(), sid.clone());
         disposable_effect((sid.clone(), computer_id.clone()), move || {
             if let Some(id) = &computer_id {
                 // Over the transport when the server is a peer (FR-N9, #867), else over HTTP as before.
-                *handle_start.borrow_mut() = Some(start_view_with(TermReach::of_app(), id, &project_start, None));
+                *handle_start.borrow_mut() = Some(start_view_with(TermReach::of_app(), id, &project_start, &sid_start, None));
             }
             let handle_stop = handle_start.clone();
             on_dispose(move || {

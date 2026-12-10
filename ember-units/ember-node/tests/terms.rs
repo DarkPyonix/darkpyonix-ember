@@ -529,6 +529,70 @@ async fn fr_p9_a_keeper_made_outside_ember_is_in_the_nodes_list() {
     .await;
 }
 
+/// FR-L18.5 (1)-(3): a create records the Ember session it serves; the node reports it and
+/// lists only that session's terminals for `TermList.session`.
+#[tokio::test]
+async fn fr_l18_5_a_terminal_records_its_session_lists_and_filters_by_it() {
+    let f = start().await;
+    within(async {
+        let mut a = req(&f.root, &["sleep", "30"]);
+        a.origin = TermOrigin::Agent as i32;
+        a.session = Some("s-alice".into());
+        let mut b = req(&f.root, &["sleep", "30"]);
+        b.origin = TermOrigin::Agent as i32;
+        b.session = Some("s-bob".into());
+        let none = req(&f.root, &["sleep", "30"]);
+        let a = f.client.term_create(a).await.unwrap().term.unwrap();
+        let b = f.client.term_create(b).await.unwrap().term.unwrap();
+        let none = f.client.term_create(none).await.unwrap().term.unwrap();
+        assert_eq!(a.session.as_deref(), Some("s-alice"), "the create answer reports the session");
+        assert_eq!(f.client.term_get(&b.id).await.unwrap().session.as_deref(), Some("s-bob"));
+        assert_eq!(none.session, None, "a creator that names no session leaves it out");
+
+        let alice = f.client.term_list(TermList { session: Some("s-alice".into()), ..Default::default() }).await.unwrap();
+        assert_eq!(alice.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec![a.id.as_str()]);
+        let bob = f
+            .client
+            .term_list(TermList { session: Some("s-bob".into()), origin: Some(TermOrigin::Agent as i32), running: Some(true), ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(bob.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec![b.id.as_str()]);
+        let nobody = f.client.term_list(TermList { session: Some("s-carol".into()), ..Default::default() }).await.unwrap();
+        assert!(nobody.is_empty(), "{nobody:?}");
+        let all = f.client.term_list(TermList::default()).await.unwrap();
+        assert_eq!(all.len(), 3, "no session filter lists every terminal");
+
+        for id in [a.id, b.id, none.id] {
+            f.client.term_kill(&id, Some(9)).await.unwrap();
+        }
+    })
+    .await;
+}
+
+/// FR-L18.5 (1): the session id lives in the keeper, so a node started again reports it and
+/// filters by it.
+#[tokio::test]
+async fn fr_l18_5_the_session_survives_a_node_restart() {
+    let f = start().await;
+    within(async {
+        let mut r = req(&f.root, &["/bin/sh"]);
+        r.origin = TermOrigin::Agent as i32;
+        r.session = Some("s-alice".into());
+        let t = f.client.term_create(r).await.unwrap().term.unwrap();
+
+        let (c2, _node2) = TermServer::start(config(&f.root, &f.state), &f.keepers).await;
+        let t2 = c2.term_get(&t.id).await.unwrap();
+        assert!(t2.adopted);
+        assert_eq!(t2.session.as_deref(), Some("s-alice"), "the session comes back from the keeper's tags");
+        let listed = c2.term_list(TermList { session: Some("s-alice".into()), ..Default::default() }).await.unwrap();
+        assert_eq!(listed.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec![t.id.as_str()]);
+
+        c2.term_kill(&t.id, Some(9)).await.unwrap();
+        wait_state(&c2, &t.id, TermState::Exited).await;
+    })
+    .await;
+}
+
 /// #474: a node with a running-session cap refuses one more create with `Conflict`; a keyed
 /// create of a running session still answers it, and killing one frees a slot.
 #[cfg(unix)]

@@ -189,3 +189,42 @@ async fn fr_w4_local_terms_two_calls_share_one_node() {
     })
     .await;
 }
+
+/// FR-L18.5 (3): the relay passes a create's `session` and the list's `?session=` to the node
+/// unchanged, and reports each terminal's session.
+#[tokio::test]
+async fn fr_l18_5_the_relay_passes_the_session_on_create_and_list() {
+    let keepers = CoreKeepers::new();
+    within(async {
+        let (base, task) = serve(computers(&keepers)).await;
+        let http = |p: &str| format!("http://{base}/api/computers/local/terms{p}");
+        let c = reqwest::Client::new();
+
+        let mut ids = Vec::new();
+        for (key, session) in [("ls-a", "s-alice"), ("ls-b", "s-bob")] {
+            let mut body = create_body(key);
+            body["origin"] = json!("agent");
+            body["session"] = json!(session);
+            let r = c.post(http("")).json(&body).send().await.unwrap();
+            assert_eq!(r.status(), 201);
+            let created: TermCreateResponse = r.json().await.unwrap();
+            assert_eq!(created.term.session.as_deref(), Some(session), "the create answer carries the session");
+            ids.push(created.term.id);
+        }
+
+        let alice: Vec<TermInfo> =
+            c.get(http("?origin=agent&running=true&session=s-alice")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(alice.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec![ids[0].as_str()]);
+        assert_eq!(alice[0].session.as_deref(), Some("s-alice"));
+        let raw: Value = c.get(http("?session=s-bob")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(raw[0]["session"], "s-bob", "the JSON field is `session`");
+        assert_eq!(raw.as_array().map(Vec::len), Some(1));
+
+        for tid in &ids {
+            let r = c.post(http(&format!("/{tid}/kill"))).json(&json!({ "signal": 9 })).send().await.unwrap();
+            assert_eq!(r.status(), 204);
+        }
+        task.abort();
+    })
+    .await;
+}

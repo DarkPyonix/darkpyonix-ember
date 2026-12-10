@@ -124,6 +124,12 @@ pub fn terms_list_url(base: &str, computer_id: &str, project: &str, origin: Opti
     url
 }
 
+/// `{terms_list_url}&session=`: a member's running agent terminals in a project, by the Ember
+/// session id that started them (FR-L18.5).
+pub fn member_terms_url(base: &str, computer_id: &str, project: &str, session: &str) -> String {
+    format!("{}&session={}", terms_list_url(base, computer_id, project, Some("agent"), true), encode_segment(session))
+}
+
 /// Idempotency key of the editor's terminal for a project folder.
 pub fn session_key(project: &str, folder: &str) -> String {
     format!("{project}:{folder}")
@@ -220,6 +226,9 @@ pub struct TermInfo {
     pub cwd: std::path::PathBuf,
     #[serde(default)]
     pub created_ms: u64,
+    /// The Ember session that started it, if its creator named one (FR-L18.5).
+    #[serde(default)]
+    pub session: Option<String>,
 }
 
 /// One attached client.
@@ -275,21 +284,17 @@ impl TermHello {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TermPick {
     One(String),
-    /// The project has no running agent terminal.
+    /// The member's session has no running agent terminal.
     None,
-    /// More than one runs and nothing in the list says which is the member's.
-    Ambiguous,
 }
 
-/// The terminal of a member's agent: the one running terminal of the project that an agent started.
-/// The node's list carries no link from a terminal to a member, so with two or more it does not guess.
-pub fn pick_agent_terminal(list: &[TermInfo]) -> TermPick {
-    let mut running = list.iter().filter(|t| t.origin == "agent" && t.state == "running");
-    match (running.next(), running.next()) {
-        (None, _) => TermPick::None,
-        (Some(t), None) => TermPick::One(t.id.clone()),
-        (Some(_), Some(_)) => TermPick::Ambiguous,
-    }
+/// The terminal of a member's agent (FR-L18.5): the running agent terminal that the member's
+/// Ember session started, the most recently created one when it started several.
+pub fn pick_agent_terminal(list: &[TermInfo], session: &str) -> TermPick {
+    list.iter()
+        .filter(|t| t.origin == "agent" && t.state == "running" && t.session.as_deref() == Some(session))
+        .max_by_key(|t| t.created_ms)
+        .map_or(TermPick::None, |t| TermPick::One(t.id.clone()))
 }
 
 /// Frames the node (through the relay) sends down the attach socket.
@@ -949,7 +954,7 @@ impl TerminalHandle {
         self.shared.session.lock().unwrap_or_else(|e| e.into_inner()).state.clone()
     }
 
-    /// For a viewer: why there is no terminal ([`TermPick::None`] or [`TermPick::Ambiguous`]); `None`
+    /// For a viewer: why there is no terminal ([`TermPick::None`]); `None`
     /// while one is attached or being looked for.
     pub fn pick(&self) -> Option<TermPick> {
         self.shared.pick.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -1287,20 +1292,14 @@ pub(crate) fn below_api(path: String) -> String {
     path.strip_prefix("/api").map(str::to_owned).unwrap_or(path)
 }
 
-/// The list of a project's terminals ([`terms_list_url`]) on `reach`.
-pub fn list_target(
-    reach: &TermReach,
-    computer_id: &str,
-    project: &str,
-    origin: Option<&str>,
-    running: bool,
-) -> Result<TermTarget, ClientError> {
+/// The list of a member's agent terminals in a project ([`member_terms_url`]) on `reach`.
+pub fn list_target(reach: &TermReach, computer_id: &str, project: &str, session: &str) -> Result<TermTarget, ClientError> {
     match reach {
         TermReach::Http(base) => {
             refuse_peer_base(base)?;
-            Ok(TermTarget::Url(terms_list_url(base, computer_id, project, origin, running)))
+            Ok(TermTarget::Url(member_terms_url(base, computer_id, project, session)))
         }
-        TermReach::Peer(_) => Ok(TermTarget::Api(below_api(terms_list_url("", computer_id, project, origin, running)))),
+        TermReach::Peer(_) => Ok(TermTarget::Api(below_api(member_terms_url("", computer_id, project, session)))),
     }
 }
 
@@ -1387,20 +1386,21 @@ pub fn start_view_with(
     reach: TermReach,
     computer_id: &str,
     project: &str,
+    session: &str,
     on_change: Option<ChangeCallback>,
 ) -> TerminalHandle {
     let api = match reach {
         TermReach::Http(base) if is_peer_base(&base) => {
             return refused_handle(crate::app::device_link::UNREACHABLE, on_change);
         }
-        TermReach::Http(base) => return start_view(&base, computer_id, project, on_change),
+        TermReach::Http(base) => return start_view(&base, computer_id, project, session, on_change),
         TermReach::Peer(api) => api,
     };
     let (shared, rx) = new_shared(on_change);
     let task_shared = Arc::downgrade(&shared);
-    let (computer, project) = (computer_id.to_owned(), project.to_owned());
+    let (computer, project, session) = (computer_id.to_owned(), project.to_owned(), session.to_owned());
     spawn_task(async move {
-        let r = view_peer(&task_shared, &api, &computer, &project, rx).await;
+        let r = view_peer(&task_shared, &api, &computer, &project, &session, rx).await;
         finish(&task_shared, r);
     });
     TerminalHandle { shared }
@@ -1471,10 +1471,11 @@ async fn view_peer(
     api: &crate::core::api::Api,
     computer: &str,
     project: &str,
+    session: &str,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) -> Result<(), ClientError> {
     let reach = TermReach::Peer(api.clone());
-    let TermTarget::Api(path) = list_target(&reach, computer, project, Some("agent"), true)? else {
+    let TermTarget::Api(path) = list_target(&reach, computer, project, session)? else {
         return Err(ClientError::Protocol("the terminal list has no path over the transport".into()));
     };
     let (status, body) = api.raw_request(reqwest::Method::GET, &path, None).await.map_err(api_failure)?;
@@ -1485,7 +1486,7 @@ async fn view_peer(
         });
     }
     let list: Vec<TermInfo> = serde_json::from_slice(&body).map_err(|e| ClientError::Protocol(e.to_string()))?;
-    let pick = pick_agent_terminal(&list);
+    let pick = pick_agent_terminal(&list, session);
     let TermPick::One(term_id) = &pick else {
         if let Some(strong) = shared.upgrade() {
             *strong.pick.lock().unwrap_or_else(|e| e.into_inner()) = Some(pick);
@@ -1785,14 +1786,16 @@ where
     }
 }
 
-/// Watches a project's agent terminal on `computer_id`, read-only: lists the project's running
-/// terminals, takes the one agent terminal there is ([`pick_agent_terminal`]) and attaches with
-/// [`TermHello::viewer`]. With none, or with several, nothing is attached and [`TerminalHandle::pick`]
-/// says which. Dropping the last clone of the handle detaches; the terminal keeps running.
+/// Watches a member's agent terminal on `computer_id`, read-only (FR-L18.5): lists the project's
+/// running agent terminals of Ember session `session`, takes the member's one
+/// ([`pick_agent_terminal`]) and attaches with [`TermHello::viewer`]. With none, nothing is
+/// attached and [`TerminalHandle::pick`] says so. Dropping the last clone of the handle detaches;
+/// the terminal keeps running.
 pub fn start_view(
     base_url: &str,
     computer_id: &str,
     project: &str,
+    session: &str,
     on_change: Option<ChangeCallback>,
 ) -> TerminalHandle {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1806,9 +1809,10 @@ pub fn start_view(
     });
     shared.update(|s| s.connecting());
     let task_shared = Arc::downgrade(&shared);
-    let (base, computer, project) = (base_url.to_owned(), computer_id.to_owned(), project.to_owned());
+    let (base, computer, project, session) =
+        (base_url.to_owned(), computer_id.to_owned(), project.to_owned(), session.to_owned());
     crate::app::services::services().rt.spawn(async move {
-        if let Err(e) = view(&task_shared, &base, &computer, &project, rx).await
+        if let Err(e) = view(&task_shared, &base, &computer, &project, &session, rx).await
             && let Some(shared) = task_shared.upgrade() {
                 shared.update(|s| s.fail(e.to_string()));
             }
@@ -1824,17 +1828,18 @@ async fn view(
     base: &str,
     computer: &str,
     project: &str,
+    session: &str,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) -> Result<(), ClientError> {
     let token = crate::core::token::token_allowed_for(base)
         .then(crate::core::token::server_token_from_env)
         .flatten();
-    let mut get = reqwest::Client::new().get(terms_list_url(base, computer, project, Some("agent"), true));
+    let mut get = reqwest::Client::new().get(member_terms_url(base, computer, project, session));
     if let Some(token) = &token {
         get = get.bearer_auth(token);
     }
     let list: Vec<TermInfo> = get.send().await?.error_for_status()?.json().await?;
-    let pick = pick_agent_terminal(&list);
+    let pick = pick_agent_terminal(&list, session);
     let TermPick::One(term_id) = &pick else {
         if let Some(strong) = shared.upgrade() {
             *strong.pick.lock().unwrap_or_else(|e| e.into_inner()) = Some(pick);
@@ -1889,19 +1894,46 @@ mod tests {
         assert_eq!(terms_list_url("http://s:1", "c", "p", None, false), "http://s:1/api/computers/c/terms?project=p");
     }
 
-    fn term(id: &str, origin: &str, state: &str) -> TermInfo {
-        TermInfo { id: id.into(), origin: origin.into(), state: state.into(), ..Default::default() }
+    fn term(id: &str, origin: &str, state: &str, session: Option<&str>, created_ms: u64) -> TermInfo {
+        TermInfo {
+            id: id.into(),
+            origin: origin.into(),
+            state: state.into(),
+            session: session.map(str::to_owned),
+            created_ms,
+            ..Default::default()
+        }
     }
 
     #[test]
-    fn fr_l18_a_member_terminal_is_picked_only_when_it_is_the_one_running_agent_terminal() {
-        assert_eq!(pick_agent_terminal(&[]), TermPick::None);
-        assert_eq!(pick_agent_terminal(&[term("a", "agent", "running")]), TermPick::One("a".into()));
-        let mixed = [term("e", "ide-ember", "running"), term("x", "agent", "exited"), term("a", "agent", "running")];
-        assert_eq!(pick_agent_terminal(&mixed), TermPick::One("a".into()), "other origins and ended terminals do not count");
-        let two = [term("a", "agent", "running"), term("b", "agent", "running")];
-        assert_eq!(pick_agent_terminal(&two), TermPick::Ambiguous, "two candidates and no link to a member: no guess");
-        assert_eq!(pick_agent_terminal(&[term("e", "ide-ember", "running")]), TermPick::None);
+    fn fr_l18_5_the_list_url_carries_the_session() {
+        assert_eq!(
+            member_terms_url("http://s:1/", "c 1", "my proj", "s 1"),
+            "http://s:1/api/computers/c%201/terms?project=my%20proj&origin=agent&running=true&session=s%201"
+        );
+    }
+
+    #[test]
+    fn fr_l18_5_the_pane_picks_the_members_terminal_by_session() {
+        let me = Some("s-alice");
+        assert_eq!(pick_agent_terminal(&[], "s-alice"), TermPick::None);
+        assert_eq!(pick_agent_terminal(&[term("a", "agent", "running", me, 1)], "s-alice"), TermPick::One("a".into()));
+        let mixed = [
+            term("e", "ide-ember", "running", me, 1),
+            term("x", "agent", "exited", me, 2),
+            term("o", "agent", "running", Some("s-bob"), 3),
+            term("n", "agent", "running", None, 4),
+            term("a", "agent", "running", me, 1),
+        ];
+        assert_eq!(
+            pick_agent_terminal(&mixed, "s-alice"),
+            TermPick::One("a".into()),
+            "other origins, ended terminals, other sessions and terminals of no session do not count"
+        );
+        let two_others = [term("o", "agent", "running", Some("s-bob"), 1), term("p", "agent", "running", Some("s-carol"), 2)];
+        assert_eq!(pick_agent_terminal(&two_others, "s-alice"), TermPick::None, "other members' terminals are never shown");
+        let two_mine = [term("a", "agent", "running", me, 5), term("b", "agent", "running", me, 9), term("c", "agent", "running", me, 7)];
+        assert_eq!(pick_agent_terminal(&two_mine, "s-alice"), TermPick::One("b".into()), "the most recently created one");
     }
 
     #[test]
@@ -2266,8 +2298,8 @@ mod tests {
         assert!(reach.is_peer());
         // Over the transport: paths below `/api` for the `Api`, never a URL built from `peer:<id>`.
         assert_eq!(
-            list_target(&reach, "local", "/w", Some("agent"), true).unwrap(),
-            TermTarget::Api("/computers/local/terms?project=%2Fw&origin=agent&running=true".into())
+            list_target(&reach, "local", "/w", "s1").unwrap(),
+            TermTarget::Api("/computers/local/terms?project=%2Fw&origin=agent&running=true&session=s1".into())
         );
         assert_eq!(
             attach_target(&reach, "c 1", "t/1").unwrap(),
@@ -2283,8 +2315,8 @@ mod tests {
         assert!(!reach.is_peer());
         // Unchanged: the same URLs the HTTP path built before.
         assert_eq!(
-            list_target(&reach, "local", "/w", Some("agent"), true).unwrap(),
-            TermTarget::Url(terms_list_url("http://127.0.0.1:8740", "local", "/w", Some("agent"), true))
+            list_target(&reach, "local", "/w", "s1").unwrap(),
+            TermTarget::Url(member_terms_url("http://127.0.0.1:8740", "local", "/w", "s1"))
         );
         assert_eq!(
             attach_target(&reach, "local", "t1").unwrap(),
@@ -2292,7 +2324,7 @@ mod tests {
         );
         // `peer:<id>` with no transport `Api` is refused with the device sentence, not dialed.
         let peerish = TermReach::Http("peer:abcd".into());
-        for r in [list_target(&peerish, "local", "/w", None, false), attach_target(&peerish, "local", "t1")] {
+        for r in [list_target(&peerish, "local", "/w", "s1"), attach_target(&peerish, "local", "t1")] {
             match r {
                 Err(ClientError::Refused(t)) => assert_eq!(t, crate::app::device_link::UNREACHABLE),
                 other => panic!("{other:?}"),

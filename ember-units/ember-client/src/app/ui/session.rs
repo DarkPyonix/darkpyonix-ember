@@ -13,9 +13,6 @@
 //!
 //! What the pinned toolkit or the server cannot do yet, with the workaround used
 //! (`GAPS-WORKLIST.md`):
-//! - the Terminal toggle attaches read-only to the project's agent terminal (`term_pane`,
-//!   `terminal_stream::pick_agent_terminal`); the node's list does not link a terminal to a
-//!   session, so with two or more running it names none rather than guess;
 //! - the server has no context, outputs, changes, PR, timeline or port APIs for a session.
 
 use std::collections::HashSet;

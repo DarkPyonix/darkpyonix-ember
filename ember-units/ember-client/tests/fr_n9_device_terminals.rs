@@ -71,6 +71,7 @@ async fn fr_n9_a_device_pane_attaches_to_a_terminal_over_the_transport() {
         "origin": "agent",
         "project": project,
         "key": format!("fr-n9-{n}"),
+        "session": "s-fr-n9",
     });
     let (status, created) = tokio::time::timeout(
         Duration::from_secs(30),
@@ -83,8 +84,8 @@ async fn fr_n9_a_device_pane_attaches_to_a_terminal_over_the_transport() {
     let created: serde_json::Value = serde_json::from_slice(&created).unwrap();
     let tid = created["term"]["id"].as_str().unwrap().to_string();
 
-    // The session pane's path: list the project's agent terminal and watch it.
-    let pane = terminal_stream::start_view_with(reach.clone(), "local", &project, None);
+    // The session pane's path: list the member's agent terminal by its session id and watch it.
+    let pane = terminal_stream::start_view_with(reach.clone(), "local", &project, "s-fr-n9", None);
     until("the pane attached", 30, || pane.snapshot().status == TerminalStatus::Connected).await;
     assert_eq!(pane.pick(), None, "one agent terminal, picked");
 
@@ -107,7 +108,7 @@ async fn fr_n9_a_device_pane_attaches_to_a_terminal_over_the_transport() {
     // A device whose scope has no terminals gets the FR-N8 sentence, on the list and on the attach.
     let narrow = DeviceLink::new(narrow_t.clone(), server.clone()).api();
     let narrow_reach = TermReach::select(narrow.base_url(), &narrow);
-    let denied_pane = terminal_stream::start_view_with(narrow_reach.clone(), "local", &project, None);
+    let denied_pane = terminal_stream::start_view_with(narrow_reach.clone(), "local", &project, "s-fr-n9", None);
     until("the narrow pane refused", 30, || failed_text(&denied_pane).is_some()).await;
     assert_eq!(failed_text(&denied_pane), Some(SCOPE_DENIED));
     let denied_attach = terminal_stream::attach_existing_with(narrow_reach, "local", &tid, None);

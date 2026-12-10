@@ -174,7 +174,7 @@ impl ExecBridge {
         grants: Grants,
         offers: Offers,
     ) -> anyhow::Result<ExecBridge> {
-        use crate::owner::door::pipe::PipeSecurity;
+        use ember_platform::pipe::PipeSecurity;
         let name = format!(r"\\.\pipe\ember-exec-{}", random_hex(8));
         let security = Arc::new(PipeSecurity::current_user()?);
         let first = {

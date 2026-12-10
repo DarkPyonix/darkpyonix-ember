@@ -51,6 +51,8 @@ pub mod fs_kind;
 pub mod machine;
 #[cfg(feature = "host")]
 pub mod ports;
+#[cfg(all(windows, feature = "host"))]
+pub mod pipe;
 #[cfg(feature = "host")]
 pub mod sandbox;
 #[cfg(all(unix, feature = "host"))]

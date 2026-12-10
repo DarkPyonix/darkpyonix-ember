@@ -180,7 +180,7 @@ impl ServerCliShims {
 
 /// Binds the socket of the work whose shim directory is `dir` and serves it on the current
 /// Tokio runtime: Unix, a socket of mode 0600 in that directory; Windows, a named pipe of a fresh
-/// name that refuses remote clients. Returns what `EMBER_SERVER_CLI_SOCKET` names.
+/// name that only the node's user may open and that refuses remote clients. Returns what `EMBER_SERVER_CLI_SOCKET` names.
 #[cfg(unix)]
 fn listen(dir: &Path, _work_id: &[u8], origin: Origin) -> io::Result<(PathBuf, tokio::task::JoinHandle<()>)> {
     use std::os::unix::fs::PermissionsExt;
@@ -210,9 +210,9 @@ fn listen(dir: &Path, _work_id: &[u8], origin: Origin) -> io::Result<(PathBuf, t
 
 #[cfg(windows)]
 fn listen(_dir: &Path, work_id: &[u8], origin: Origin) -> io::Result<(PathBuf, tokio::task::JoinHandle<()>)> {
-    use tokio::net::windows::named_pipe::ServerOptions;
+    let security = ember_platform::pipe::PipeSecurity::current_user()?;
     let name = format!(r"\\.\pipe\ember-server-cli-{}-{}", hex::encode(work_id), uuid::Uuid::new_v4().simple());
-    let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&name)?;
+    let mut server = security.create(&name, true)?;
     let pipe = name.clone();
     let accept = tokio::spawn(async move {
         loop {
@@ -221,7 +221,7 @@ fn listen(_dir: &Path, work_id: &[u8], origin: Origin) -> io::Result<(PathBuf, t
                 return;
             }
             let connected = server;
-            server = match ServerOptions::new().reject_remote_clients(true).create(&pipe) {
+            server = match security.create(&pipe, false) {
                 Ok(next) => next,
                 Err(error) => {
                     tracing::warn!("a server CLI pipe stopped: {error}");

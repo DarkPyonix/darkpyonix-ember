@@ -245,7 +245,8 @@ one kind of work the node opens.
   `ember-server-cli` binary, and puts it in front of the process's `PATH`.
   *[leader decision, 2026-12-11]* In that private folder (mode 0700) it binds one socket for that
   work alone (a Unix domain socket of mode 0600, owner-only; on Windows a named pipe per work of
-  a random name that refuses remote clients) and sets only `EMBER_SERVER_CLI_SOCKET` to it. The
+  a random name whose ACL lets in the node's user alone (owner-only) and that refuses remote
+  clients) and sets only `EMBER_SERVER_CLI_SOCKET` to it. The
   socket a call arrives on names the work; no token variable exists, because the terminal keeper
   drops every variable named like a secret (FR-P9). The socket is closed and removed with the
   folder when the work ends (release).

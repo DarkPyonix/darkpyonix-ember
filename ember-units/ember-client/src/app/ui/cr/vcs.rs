@@ -7199,12 +7199,17 @@ mod tests {
         assert_eq!(stage_check_outline(Check::Off, &p), p.grey.strong);
         assert_eq!(stage_check_outline(Check::On, &p), p.ink);
         assert_eq!(stage_check_outline(Check::Partial, &p), p.ink);
+        // `vcs.css:69-72`: on is an ink box with an ink-text tick; partial is a surface box with
+        // an ink dash inside the ink outline, not a filled box.
+        assert_eq!(stage_check_fill(Check::On, &p), (p.ink, p.ink_text));
+        assert_eq!(stage_check_fill(Check::Partial, &p), (p.surface, p.ink));
         let src = include_str!("vcs.rs");
         let code = &src[..src.find("#[cfg(test)]").expect("tests")];
         assert_eq!(code.matches("Checkbox!(").count(), 1, "every stage check goes through StageCheckWith");
         let start = code.find("fn StageCheckWith(").expect("StageCheckWith");
         let body = &code[start..start + code[start..].find("\n}\n").expect("end of StageCheckWith")];
         assert!(body.contains("indeterminate = check == Check::Partial"), "{body}");
+        assert!(body.contains("stage_check_fill(check, p)"), "{body}");
         assert!(!body.contains("alpha(0.0)"), "no invisible checkbox: {body}");
         assert!(!body.contains("NavIcon") && !body.contains(".background("), "nothing painted: {body}");
         assert!(!code.contains("TODO(compose-rust#767)"));

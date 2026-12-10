@@ -931,6 +931,7 @@ dependencies = [
  "ember-network",
  "ember-node",
  "ember-platform",
+ "ember-server",
  "futures",
  "getrandom 0.3.4",
  "http-body-util",

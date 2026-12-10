@@ -281,9 +281,9 @@ impl AgentAdapter for CodexAdapter {
         let resp = match (&req.resume_native_id, &req.fork_from) {
             (None, Some(from)) => {
                 // FR-S5: `thread/fork {threadId, lastTurnId}` copies the thread through that turn.
-                // Its params have no `environments`, so a fork on another computer is left to the
-                // conversation copy.
-                anyhow::ensure!(req.remote.is_none(), "thread/fork cannot target a remote exec-server");
+                // Its params have no `environments`: the fork's turns pick the executor, as every
+                // `turn/start` carries them (recorded in `tests/fixtures/codex/fork-remote.jsonl`).
+                params.remove("environments");
                 params.insert("threadId".into(), json!(from.native_id));
                 if let Some(keep) = from.keep_turns {
                     let list = conn
@@ -1372,6 +1372,27 @@ mod tests {
         // The approval was resolved by `serverRequest/resolved`, then the turn ended.
         assert!(m.approvals.is_empty());
         assert!(m.turn_id.is_none());
+    }
+
+    /// A native fork in a fresh app-server whose tools run through an exec-server (codex-cli
+    /// 0.167.0, recorded): `thread/fork` takes no `environments`, and the fork's turn, which
+    /// carries them, ran its command on the executor.
+    #[test]
+    fn fr_s5_a_fork_on_an_executor_runs_its_tools_there() {
+        let lines = fixture(include_str!("../../tests/fixtures/codex/fork-remote.jsonl"));
+        let out: Vec<&Value> = lines.iter().filter(|(d, _)| d == "out").map(|(_, m)| m).collect();
+        let remote = RemoteExec { environment_id: "ember-probe".into(), exec_server_url: "ws://127.0.0.1:47391".into() };
+        assert_eq!(out[0]["params"], environment_add_params(&remote));
+        assert_eq!(out[1]["method"], "thread/fork");
+        assert!(out[1]["params"].get("environments").is_none());
+        let fork = lines.iter().find(|(_, m)| m["id"] == 2 && m.get("result").is_some()).unwrap().1["result"]["thread"].clone();
+        assert!(fork["environments"].as_array().unwrap().iter().any(|e| e["environmentId"] == "ember-probe"));
+        let fork_id = fork["id"].as_str().unwrap();
+        let text = out[2]["params"]["input"][0]["text"].as_str().unwrap();
+        let envs = environments_param(&remote, std::path::Path::new("/w"));
+        assert_eq!(out[2]["params"], turn_start_params(fork_id, text, &envs, None));
+        let ran = lines.iter().find(|(_, m)| m["method"] == "item/completed").unwrap().1["params"]["item"].clone();
+        assert_eq!((ran["type"].as_str(), ran["exitCode"].as_i64()), (Some("commandExecution"), Some(0)));
     }
 
     #[test]

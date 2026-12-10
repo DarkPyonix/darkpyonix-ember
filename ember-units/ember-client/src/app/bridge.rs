@@ -617,6 +617,7 @@ async fn refresh_slow(s: &'static Services, first: bool) {
         }
         Err(e) => tracing::debug!("agents refresh failed: {e}"),
     }
+    s.ui.live.running_shims.set(s.client.api().running_shim_count().await.ok());
     refresh_agent_settings(s).await;
     move_device_styles(s).await;
     // Probing asks every node and can take a while; last.

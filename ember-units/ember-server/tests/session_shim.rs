@@ -80,6 +80,21 @@ async fn stop(mut c: ShimClient) {
 }
 
 #[tokio::test]
+async fn fr_l20_shim_count_includes_detached_shims_without_reattaching() {
+    let dir = tempfile::tempdir().unwrap();
+    let _guard = ShimGuard::new(&[dir.path()]);
+    let mut client = spawn_shim(&shim_bin(), dir.path(), &spec("resident", dir.path())).await.unwrap();
+    let (_, offset) = read_until(&mut client, "tick 1").await;
+    drop(client);
+    let stale = dir.path().join("stale.json");
+    std::fs::write(&stale, r#"{"session":"stale","shim_pid":2147483647,"agent_pid":0}"#).unwrap();
+
+    assert_eq!(ember_server::session_shim::count_running(dir.path()).unwrap(), 1);
+    assert!(stale.is_file());
+    stop(attach(dir.path(), "resident", offset).await.unwrap()).await;
+}
+
+#[tokio::test]
 async fn fr_s8_agent_keeps_running_after_server_handle_is_dropped() {
     let dir = tempfile::tempdir().unwrap();
     let _guard = ShimGuard::new(&[dir.path()]);

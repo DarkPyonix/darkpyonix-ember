@@ -51,6 +51,7 @@ pub struct SharedLive {
     pub agents_rescan: MutableState<crate::app::ui::agents::Rescan>,
     /// When the agent detection last answered (ms since epoch); `None` before the first answer.
     pub agents_checked_ms: MutableState<Option<u64>>,
+    pub running_shims: MutableState<Option<usize>>,
     /// Global new-member defaults (`GET /api/agents/defaults`, FR-L20, #481, #670).
     pub agent_defaults: MutableState<crate::core::api::AgentDefaults>,
     /// Revision counter incremented when server-stored agent defaults or settings change.
@@ -91,6 +92,7 @@ impl SharedLive {
             agents: mutable_state_of(Vec::new()),
             agents_rescan: mutable_state_of(Default::default()),
             agents_checked_ms: mutable_state_of(None),
+            running_shims: mutable_state_of(None),
             agent_defaults: mutable_state_of(Default::default()),
             agent_store_rev: mutable_state_of(0),
             usage: mutable_state_of(Vec::new()),

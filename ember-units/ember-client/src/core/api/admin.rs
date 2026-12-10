@@ -343,6 +343,12 @@ struct KnowledgeAgentsResponse {
     agents: Vec<KnowledgeAgent>,
 }
 
+/// `GET /api/agents/shims` response (FR-L20).
+#[derive(Debug, Clone, Deserialize)]
+pub struct AgentShimsResponse {
+    pub running: usize,
+}
+
 /// `GET /api/agents/settings` response (FR-L20, FR-S8).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct AgentSettingsResponse {
@@ -734,6 +740,12 @@ impl Api {
     /// `PUT /api/agents/defaults`: save global new-member defaults (FR-L20, #481, #670).
     pub async fn put_agent_defaults(&self, defaults: &AgentDefaults) -> ApiResult<AgentDefaults> {
         self.call_json(Method::PUT, "/agents/defaults", Some(Self::to_body(defaults)?)).await
+    }
+
+    /// `GET /api/agents/shims`: how many agent shims are resident, detached ones included (FR-L20).
+    pub async fn running_shim_count(&self) -> ApiResult<usize> {
+        let shims: AgentShimsResponse = self.call_json(Method::GET, "/agents/shims", None).await?;
+        Ok(shims.running)
     }
 
     /// `GET /api/agents/settings`: per-harness settings (`mem_limit_mb`, FR-L20, FR-S8).

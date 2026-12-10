@@ -179,6 +179,11 @@ fn active_runtime() -> Option<Arc<ShimRuntime>> {
     RUNTIME.read().unwrap().clone()
 }
 
+pub async fn running_shim_count() -> anyhow::Result<usize> {
+    let Some(runtime) = active_runtime() else { return Ok(0) };
+    Ok(tokio::task::spawn_blocking(move || session_shim::count_running(&runtime.dir)).await??)
+}
+
 /// Whether recorded metadata identifies a shim that has died while its server is still running.
 pub fn shim_died(session: &str) -> bool {
     active_runtime().is_some_and(|rt| {

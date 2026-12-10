@@ -871,7 +871,11 @@ pub async fn spawn_shim(
 
 /// Sessions that have shim metadata in `dir`.
 pub fn scan(dir: &Path) -> Vec<ShimMeta> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    read_metadata(dir).unwrap_or_default()
+}
+
+fn read_metadata(dir: &Path) -> std::io::Result<Vec<ShimMeta>> {
+    let rd = std::fs::read_dir(dir)?;
     let mut out = Vec::new();
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -883,7 +887,17 @@ pub fn scan(dir: &Path) -> Vec<ShimMeta> {
             }
         }
     }
-    out
+    Ok(out)
+}
+
+/// Counts live shim processes without opening their control sockets or cleaning up metadata.
+pub fn count_running(dir: &Path) -> std::io::Result<usize> {
+    let running: std::collections::HashSet<_> = read_metadata(dir)?
+        .into_iter()
+        .map(|meta| meta.shim_pid)
+        .filter(|&pid| pid > 0 && i32::try_from(pid).is_ok() && pid_alive(pid))
+        .collect();
+    Ok(running.len())
 }
 
 pub enum Reattach {

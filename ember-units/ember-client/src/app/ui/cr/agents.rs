@@ -241,6 +241,7 @@ fn post_notice(text: &str) {
 #[derive(Clone, PartialEq, Default)]
 pub struct AgentsLive {
     pub detected: Vec<DetectedAgent>,
+    pub running_shims: Option<usize>,
     pub accounts: Vec<AccountInfo>,
     pub chatgpt: Vec<ChatGptAccount>,
     pub default_ids: Vec<String>,
@@ -302,6 +303,7 @@ pub fn AgentsScreen() {
         let accounts = account_infos(&accounts_raw);
         let live = AgentsLive {
             detected,
+            running_shims: s.ui.live.running_shims.get(),
             accounts,
             chatgpt: chatgpt.clone(),
             default_ids,
@@ -1060,13 +1062,6 @@ fn HarnessSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact: 
         .collect();
     let limits: Vec<Option<u32>> = installed_h.iter().map(|h| store.get().settings(*h).mem_limit_mb).collect();
     let mem_total = crate::app::ui::agents::kpi_mem_total_mb(&limits).map(crate::app::ui::agents::mem_total_label);
-    // TODO(server): no shim or session-process count reaches the client; samples count the
-    // harnesses that support a shim, flagged 예시.
-    let shim_count = if live.sample {
-        Some(installed_h.iter().filter(|h| h.shim_supported()).count())
-    } else {
-        crate::app::ui::agents::kpi_shim(None)
-    };
     let checked = crate::app::services::try_services().and_then(|s| s.ui.live.agents_checked_ms.get());
     let last_detect = if live.sample {
         "방금".to_string()
@@ -1084,8 +1079,8 @@ fn HarnessSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact: 
         ),
         (
             "상주 shim",
-            crate::app::ui::agents::kpi_text(shim_count.map(|n| n.to_string())),
-            sample_pill(example && shim_count.is_some()),
+            crate::app::ui::agents::kpi_text(live.running_shims.map(|n| n.to_string())),
+            None,
         ),
         ("세션 메모리 한도 합", crate::app::ui::agents::kpi_text(mem_total), None),
         ("마지막 감지", last_detect, sample_pill(example && checked.is_some() || live.sample)),
@@ -2873,6 +2868,7 @@ pub fn sample_live() -> AgentsLive {
     let default_ids = vec!["claude:ncmnd".into(), "codex:ncmnd".into()];
     AgentsLive {
         detected,
+        running_shims: None,
         accounts,
         chatgpt,
         default_ids,
@@ -4172,6 +4168,35 @@ mod tests {
         for want in ["Claude Code", "실행 방식", "상주 shim", "세션당 메모리 한도", "기본 프로필"] {
             assert!(text.contains(want), "missing harness content {want}");
         }
+    }
+
+    /// The 상주 shim tile shows the count `GET /api/agents/shims` returned, and 아직 정보가 없습니다
+    /// while the client has no reading (FR-L20).
+    #[test]
+    fn fr_l20_shim_tile_shows_the_server_count_and_no_info_without_a_reading() {
+        fn harness_text(running_shims: Option<usize>) -> String {
+            let mut host = Host::new(move || {
+                Box::new(Recomposer::new(move || {
+                    let mut live = sample_live();
+                    live.running_shims = running_shims;
+                    AgentsScreenWith(
+                        live,
+                        sample_computers(),
+                        sample_bars(),
+                        Load::Ready(crate::app::demo::usage_summary(crate::app::demo::now_ms())),
+                        Section::Harness,
+                    )
+                }))
+            });
+            let batch = compose_rust::protocol::decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+            batch.iter().map(|m| format!("{m:?}")).collect()
+        }
+        let read = harness_text(Some(4321));
+        assert!(read.contains("상주 shim"));
+        assert!(read.contains("4321"), "the tile shows the server's count");
+        let unread = harness_text(None);
+        assert!(!unread.contains("4321"));
+        assert!(unread.contains(crate::app::ui::agents::NO_INFO), "no reading says 아직 정보가 없습니다");
     }
 
     #[test]

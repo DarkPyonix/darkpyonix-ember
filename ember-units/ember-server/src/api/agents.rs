@@ -34,12 +34,19 @@ pub fn routes() -> Router<Arc<Sessions>> {
     Router::new()
         // `/api/agents/<word>` has three segments, `/api/agents/{agent}/settings` and
         // `/api/agents/profiles/{id}` four; the static `profiles` wins over `{agent}`.
+        .route("/api/agents/shims", get(agent_shims))
         .route("/api/agents/settings", get(get_agent_settings))
         .route("/api/agents/defaults", get(get_agent_defaults).put(put_agent_defaults))
         .route("/api/agents/models", get(get_models))
         .route("/api/agents/profiles", get(list_profiles))
         .route("/api/agents/profiles/{id}", put(put_profile).delete(delete_profile))
         .route("/api/agents/{agent}/settings", put(put_agent_settings))
+}
+
+/// `GET /api/agents/shims`: how many agent shims are resident, detached ones included (FR-L20).
+async fn agent_shims() -> ApiResult<impl IntoResponse> {
+    let running = crate::agents::proc::running_shim_count().await?;
+    Ok(Json(json!({ "running": running })))
 }
 
 fn bad(m: impl Into<String>) -> ApiError {

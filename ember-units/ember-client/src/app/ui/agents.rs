@@ -581,12 +581,6 @@ pub fn kpi_installed(detected: &[DetectedAgent]) -> Option<usize> {
     }
 }
 
-/// Running shims. TODO(server): the client holds no shim or session-process count, so there is
-/// never a source yet; the argument is where one will come from.
-pub fn kpi_shim(running: Option<usize>) -> Option<usize> {
-    running
-}
-
 /// The sum of the memory limits set on the installed harnesses, in MB. `None` when no
 /// installed harness has a limit (the limits are the server's settings, FR-L20c).
 pub fn kpi_mem_total_mb(limits_of_installed: &[Option<u32>]) -> Option<u64> {
@@ -1515,7 +1509,6 @@ mod tests {
 
     #[test]
     fn fr_l20_kpi_without_source_says_no_info() {
-        assert_eq!(kpi_text(kpi_shim(None).map(|n| n.to_string())), "아직 정보가 없습니다");
         assert_eq!(kpi_text(kpi_installed(&[]).map(|n| n.to_string())), NO_INFO);
         assert_eq!(kpi_mem_total_mb(&[None, None]), None);
         assert_eq!(kpi_mem_total_mb(&[]), None);

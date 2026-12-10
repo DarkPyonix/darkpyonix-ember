@@ -235,6 +235,24 @@ async fn fr_s8_settings_routes_need_the_token() {
     assert_eq!(st, StatusCode::OK);
 }
 
+#[tokio::test]
+async fn fr_l20_shim_count_requires_auth_and_defaults_to_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = auth::load_or_create_token(dir.path()).unwrap();
+    let app = auth::protect(
+        ember_server::api::router(sessions()),
+        ServerAuth::new(token.clone(), LISTEN.parse().unwrap(), []),
+    );
+    let path = "/api/agents/shims";
+    assert_eq!(call(&app, Method::GET, path, None).await.0, StatusCode::UNAUTHORIZED);
+
+    let bearer = format!("Bearer {token}");
+    let (status, body) =
+        call_with(&app, Method::GET, path, None, &[("authorization", &bearer)]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"running": 0}));
+}
+
 #[test]
 fn fr_l20_load_settings_applies_a_stored_value() {
     let store = Arc::new(Store::open_in_memory().unwrap());

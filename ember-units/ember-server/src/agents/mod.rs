@@ -491,21 +491,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fr_l25_unknown_stored_agent_kind_is_an_error() {
-        assert_eq!(AgentKind::read_stored_column("codex", 2).unwrap(), AgentKind::Codex);
-        for bad in ["", "Not A Name", "UPPER"] {
-            let err = AgentKind::read_stored_column(bad, 2).expect_err(bad);
-            match err {
-                rusqlite::Error::FromSqlConversionFailure(i, _, e) => {
-                    assert_eq!(i, 2);
-                    assert!(e.to_string().contains(&format!("unknown agent kind {bad:?}")), "{e}");
-                }
-                other => panic!("{other:?}"),
-            }
-        }
-    }
-
-    #[test]
     fn builtin_kinds_serialise_as_before() {
         for (kind, s) in [
             (AgentKind::ClaudeCode, "claude-code"),

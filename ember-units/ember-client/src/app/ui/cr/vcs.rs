@@ -7229,23 +7229,36 @@ mod tests {
         assert!(body.contains("p.orange.soft"), "the warning tile is soft orange");
     }
 
+    /// #1396: a stage check is the toolkit checkbox as it is (compose-rust#960 has the radius,
+    /// the outline and the mixed state), with nothing painted over or under it.
     #[test]
-    fn fr_l19_stage_checks_are_ink_squares_with_a_partial_dash() {
+    fn fr_l19_stage_checks_are_the_toolkit_checkbox() {
         let p = super::super::theme::LIGHT;
         assert_eq!(STAGE_CHECK_SIDE, 18.0);
         assert_eq!(STAGE_CHECK_RADIUS, 5.0);
-        let on = stage_check_look(Check::On, &p);
-        assert_eq!((on.fill, on.border, on.mark, on.mark_color), (p.ink, p.ink, CheckMark::Tick, p.ink_text));
-        let part = stage_check_look(Check::Partial, &p);
-        assert_eq!((part.fill, part.border, part.mark, part.mark_color), (p.surface, p.ink, CheckMark::Dash, p.ink));
-        let off = stage_check_look(Check::Off, &p);
-        assert_eq!((off.fill, off.border, off.mark), (p.surface, p.grey.strong, CheckMark::None));
-        const { assert!(STAGE_CHECK_HIT_W >= STAGE_CHECK_SIDE, "the tap area is at least the square") };
-        // Every stage check on the screen is the painted square; the only toolkit checkbox left is
-        // the invisible one inside `StageCheck` that keeps the role and the keyboard.
+        assert_eq!(stage_check_outline(Check::Off, &p), p.grey.strong);
+        assert_eq!(stage_check_outline(Check::On, &p), p.ink);
+        assert_eq!(stage_check_outline(Check::Partial, &p), p.ink);
         let src = include_str!("vcs.rs");
         let code = &src[..src.find("#[cfg(test)]").expect("tests")];
-        assert_eq!(code.matches("Checkbox!(").count(), 1);
+        assert_eq!(code.matches("Checkbox!(").count(), 1, "every stage check goes through StageCheckWith");
+        let start = code.find("fn StageCheckWith(").expect("StageCheckWith");
+        let body = &code[start..start + code[start..].find("\n}\n").expect("end of StageCheckWith")];
+        assert!(body.contains("indeterminate = check == Check::Partial"), "{body}");
+        assert!(!body.contains("alpha(0.0)"), "no invisible checkbox: {body}");
+        assert!(!body.contains("NavIcon") && !body.contains(".background("), "nothing painted: {body}");
+        assert!(!code.contains("TODO(compose-rust#767)"));
+    }
+
+    /// #1396: the lane graph waits for compose-rust#308; no dot stands in for it.
+    #[test]
+    fn fr_g5_history_row_has_no_stand_in_lane_mark() {
+        let src = include_str!("vcs.rs");
+        let code = &src[..src.find("#[cfg(test)]").expect("tests")];
+        let start = code.find("fn HistoryRow(").expect("HistoryRow");
+        let body = &code[start..start + code[start..].find("\n}\n").expect("end of HistoryRow")];
+        assert!(!body.contains("dot_color") && !body.contains("size(8.0, 8.0)"), "{body}");
+        assert!(!code.contains("TODO(compose-rust#308)"));
     }
 
     #[compose_rust::runtime::Composable]

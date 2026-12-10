@@ -31,6 +31,8 @@
 //! - `GET /api/teams/{team_id}` → `TeamView`
 //! - `GET /api/teams/{team_id}/mail?after=&limit=` → `[Mail]` (all of the team's mail)
 //! - `POST /api/teams/{team_id}/members/{session_id}/end` → `Member`
+//! - `GET /api/projects/{name}/timeline?since=<ms>` → the project's timeline: lanes of activity
+//!   spans per session and the hand-offs between them (FR-L18.5, see [`crate::timeline`])
 //!
 //! Terminal tools (FR-T9, see [`super::terminal`]; the caller needs a grant, else `403 forbidden`):
 //! - `GET  /api/a2a/terminal/{target}?lines=&since=&wait_ms=` → `{lines:[{seq,text}], last_seq}`
@@ -83,6 +85,7 @@ pub fn router(a2a: Arc<A2a>) -> Router {
         .route("/api/sessions/{id}/team", get(session_team))
         .route("/api/teams/{team_id}", get(team))
         .route("/api/teams/{team_id}/mail", get(team_mail))
+        .route("/api/projects/{name}/timeline", get(project_timeline))
         .route(
             "/api/teams/{team_id}/members/{session_id}/end",
             post(user_end_member),
@@ -282,6 +285,21 @@ async fn session_team(
     Path(id): Path<String>,
 ) -> ApiResult<impl IntoResponse> {
     Ok(Json(a.team_of(&id)?))
+}
+
+#[derive(Deserialize)]
+struct TimelineQuery {
+    since: Option<i64>,
+}
+
+/// FR-L18.5: the project's lanes and hand-offs over the window `since` names.
+async fn project_timeline(
+    State(a): State<Arc<A2a>>,
+    Path(name): Path<String>,
+    Query(q): Query<TimelineQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let (from, to) = crate::timeline::window(q.since, crate::store::now_ms());
+    Ok(Json(crate::timeline::timeline(a.sessions.store(), &a.store, &name, from, to)?))
 }
 
 async fn team(State(a): State<Arc<A2a>>, Path(team_id): Path<String>) -> ApiResult<impl IntoResponse> {

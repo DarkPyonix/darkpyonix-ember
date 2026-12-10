@@ -98,8 +98,10 @@ const NO_CONVERSATION: &str = "아직 대화가 없습니다";
 const ICON_CHAT_SVG: &str = include_str!("../../../../assets/nav/chat.svg");
 const MODEL_LOCKED: &str = "실행 중인 세션의 모델은 바꿀 수 없습니다";
 const NO_SESSION: &str = "세션이 없습니다";
+const TIMELINE_TITLE: &str = "에이전트 간 통신";
+const TIMELINE_EMPTY: &str = "기록된 활동이 없습니다";
 use crate::app::ui::session::{
-    ComputerHost, WebPagesLoad, WebTap, computer_host,
+    ComputerHost, TimelinePlayback, WebPagesLoad, WebTap, computer_host, timeline_summary,
     web_pages_from, web_tap,
 };
 
@@ -2673,6 +2675,247 @@ fn KanbanColView(
         }) };
 }
 
+fn hex_rgb(c: Color) -> String {
+    format!("#{:06x}", c.to_argb() & 0x00ff_ffff)
+}
+
+/// The agent-to-agent communication timeline (`.tlcard` in the mockup). The client has no
+/// recorded lanes or hand-offs for a project yet, so the card shows its empty line instead of
+/// made-up lanes (FR-L18, #1366).
+fn TimelineCard() {
+    let window = current_window_size();
+    let p = ember_theme().palette;
+    let speed = remember(|| mutable_state_of(1_u8));
+    let playback = remember(|| mutable_state_of(TimelinePlayback::new()));
+    let pb = playback.get();
+    let cur_spd = speed.get();
+    let total_events = 0;
+    let active_event = pb.active_index(total_events);
+    if pb.playing {
+        let pb_tick = playback;
+        let step_ms = if cur_spd >= 2 { 450 } else { 900 };
+        launched_effect((pb.playing, pb.cursor, cur_spd), move || async move {
+            delay(std::time::Duration::from_millis(step_ms)).await;
+            let mut next = pb_tick.get_untracked();
+            if next.playing {
+                next.step_next(total_events);
+                pb_tick.set(next);
+            }
+        });
+    }
+    let is_phone = window.width_dp <= 560.0;
+    let wait_swatch_svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="18" height="10" viewBox="0 0 18 10" fill="none"><defs><pattern id="ws" width="5" height="5" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse"><line x1="0" y1="0" x2="0" y2="5" stroke="{}" stroke-width="1.5" stroke-opacity="0.6"/></pattern></defs><rect x="0.5" y="0.5" width="17" height="9" rx="2.5" fill="url(#ws)" stroke="{}" stroke-width="1" stroke-opacity="0.65"/></svg>"#,
+        hex_rgb(p.blue.strong),
+        hex_rgb(p.blue.strong)
+    );
+    let wait_swatch_id = compose_rust::asset(AssetKind::Svg, leak_doc(wait_swatch_svg));
+
+    let hand_swatch_svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M1.5 1V6.5C1.5 7.6 2.4 8.5 3.5 8.5H9" stroke="{}" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
+        hex_rgb(p.text_2)
+    );
+    let hand_swatch_id = compose_rust::asset(AssetKind::Svg, leak_doc(hand_swatch_svg));
+
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
+                .fill_max_width()
+                .background(paint(p.surface))
+                .border(1.0, paint(p.line))
+                .squircle(CORNER_LG), content = move || {
+            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = move || {
+                    // 1. Header (.tl-head: ~73dp high)
+                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], modifier = Modifier::new().fill_max_width().height(72.0).padding(SP[3]), {
+                            { use ::compose_rust::ui::Column; Column!(spacing = 4.0, modifier = Modifier::new().weight(1.0), {
+                                    Label(
+                                        TIMELINE_TITLE,
+                                        Fs::Lg,
+                                        Weight::Semibold,
+                                        Some(paint(p.text)),
+                                        Some(1),
+                                    );
+                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, {
+                                            NavIcon(ICON_CHECK_SVG, p.green.strong.to_argb(), 15.0);
+                                            Label(
+                                                timeline_summary(),
+                                                Fs::Xs,
+                                                Weight::Regular,
+                                                Some(paint(p.muted)),
+                                                Some(1),
+                                            );
+                                        }) };
+                                }) };
+                        }) };
+                    { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
+
+                    // 2. Body (.tl-body): no recorded activity to draw.
+                    { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().padding(SP[3]), content = move || {
+                            Label(TIMELINE_EMPTY, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
+                        }) };
+                    { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
+
+                    // 3. Footer (.tl-foot: ~72dp high): play (40x40), restart (32x32), speed 1x/2x, time, legend
+                    let spd_st = speed;
+                    let pb_play = playback;
+                    let pb_rst = playback;
+                    let play_icon = if pb.playing { ICON_PAUSE_SVG } else { ICON_PLAY_SVG };
+                    let play_label = pb.action_label();
+                    let step_label = format!("{}/{}", active_event.map(|i| i + 1).unwrap_or(0), total_events);
+                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], modifier = Modifier::new()
+                                .fill_max_width()
+                                .height(72.0)
+                                .background(paint(p.surface_2))
+                                .padding(SP[3]), content = move || {
+                            NamedClickable(
+                                play_label,
+                                Modifier::new()
+                                    .size(40.0, 40.0)
+                                    .background(paint(p.ink))
+                                    .shape_role(ShapeRole::Full),
+                                Alignment::Center,
+                                move || {
+                                    let mut next = pb_play.get_untracked();
+                                    next.toggle_play(total_events);
+                                    pb_play.set(next);
+                                },
+                                move || NavIcon(play_icon, p.ink_text.to_argb(), 16.0),
+                            );
+                            NamedClickable(
+                                "처음부터 재생",
+                                Modifier::new()
+                                    .size(32.0, 32.0)
+                                    .background(paint(p.surface))
+                                    .border(1.0, paint(p.line))
+                                    .shape_role(ShapeRole::Full),
+                                Alignment::Center,
+                                move || {
+                                    let mut next = pb_rst.get_untracked();
+                                    next.restart();
+                                    pb_rst.set(next);
+                                },
+                                || NavIcon(ICON_REPEAT_SVG, p.text_2.to_argb(), 15.0),
+                            );
+                            // 1x / 2x mini segmented control
+                            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::Center, modifier = Modifier::new()
+                                        .height(26.0)
+                                        .background(paint(p.surface))
+                                        .border(1.0, paint(p.line))
+                                        .corner_radius(13.0)
+                                        .padding(2.0), content = move || {
+                                    for (s_val, s_lbl) in [(1_u8, "1x"), (2_u8, "2x")] {
+                                        let sel = cur_spd == s_val;
+                                        let (bg, fg) = if sel {
+                                            (paint(p.ink), p.ink_text)
+                                        } else {
+                                            (paint(Color::argb(0)), p.muted)
+                                        };
+                                        let sp_c = spd_st;
+                                        Clickable(
+                                            Modifier::new()
+                                                .height(22.0)
+                                                .background(bg)
+                                                .corner_radius(11.0),
+                                            Alignment::Center,
+                                            move || sp_c.set(s_val),
+                                            move || {
+                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::Center, {
+                                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(8.0)) };
+                                                        Label(
+                                                            s_lbl,
+                                                            Fs::Xs,
+                                                            Weight::Semibold,
+                                                            Some(paint(fg)),
+                                                            Some(1),
+                                                        );
+                                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(8.0)) };
+                                                    }) };
+                                            },
+                                        );
+                                    }
+                                }) };
+                            Label(
+                                &step_label,
+                                Fs::Xs,
+                                Weight::Medium,
+                                Some(paint(p.muted)),
+                                Some(1),
+                            );
+                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                            if !is_phone {
+                                // 5-item legend (.tl-legend)
+                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[3], content = move || {
+                                        // 1. 생각
+                                        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, {
+                                                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
+                                                        .size(18.0, 10.0)
+                                                        .background(paint(p.blue.soft))
+                                                        .border(1.0, paint(p.blue.strong))
+                                                        .corner_radius(3.0)) };
+                                                Label(
+                                                    "생각",
+                                                    Fs::Xs,
+                                                    Weight::Regular,
+                                                    Some(paint(p.text_2)),
+                                                    Some(1),
+                                                );
+                                            }) };
+                                        // 2. 도구 호출
+                                        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, {
+                                                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
+                                                        .size(18.0, 10.0)
+                                                        .background(paint(p.blue.strong))
+                                                        .corner_radius(3.0)) };
+                                                Label(
+                                                    "도구 호출",
+                                                    Fs::Xs,
+                                                    Weight::Regular,
+                                                    Some(paint(p.text_2)),
+                                                    Some(1),
+                                                );
+                                            }) };
+                                        // 3. 대기 (hatched)
+                                        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, content = move || {
+                                                { use ::compose_rust::ui::Image; Image!(wait_swatch_id, modifier = Modifier::new().size(18.0, 10.0)) };
+                                                Label(
+                                                    "대기",
+                                                    Fs::Xs,
+                                                    Weight::Regular,
+                                                    Some(paint(p.text_2)),
+                                                    Some(1),
+                                                );
+                                            }) };
+                                        // 4. 핸드오프 (L-shaped)
+                                        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, content = move || {
+                                                { use ::compose_rust::ui::Image; Image!(hand_swatch_id, modifier = Modifier::new().size(10.0, 10.0)) };
+                                                Label(
+                                                    "핸드오프",
+                                                    Fs::Xs,
+                                                    Weight::Regular,
+                                                    Some(paint(p.text_2)),
+                                                    Some(1),
+                                                );
+                                            }) };
+                                        // 5. 실패 (12x12 circle)
+                                        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, {
+                                                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
+                                                        .size(12.0, 12.0)
+                                                        .background(paint(p.red.soft))
+                                                        .border(1.0, paint(p.red.strong))
+                                                        .corner_radius(6.0)) };
+                                                Label(
+                                                    "실패",
+                                                    Fs::Xs,
+                                                    Weight::Regular,
+                                                    Some(paint(p.text_2)),
+                                                    Some(1),
+                                                );
+                                            }) };
+                                    }) };
+                            }
+                        }) };
+                }) };
+        }) };
+}
+
 fn tone_pill(t: StatusTone) -> PillTone {
     match t {
         StatusTone::Green => PillTone::Green,
@@ -3107,6 +3350,9 @@ pub fn StatusView(
                                 }
                             }) };
                     }
+
+                    // 2. Agent-to-agent communication timeline card (.tlcard)
+                    TimelineCard();
 
                     // 3. Outer Kanban card (.skan) with 5 columns
                     let cols_c = columns.clone();
@@ -5960,11 +6206,11 @@ mod tests {
 
     #[test]
     fn fr_l18_status_view_draws_no_made_up_timeline() {
-        // The client keeps no event times or hand-offs for a project's members, so the status view
-        // has no agent communication timeline rather than one drawn from fixed lanes.
+        // The client keeps no event times or hand-offs for a project's members, so the timeline
+        // card shows its empty line rather than lanes drawn from fixed data.
         let src = include_str!("session.rs");
         let production = src.split("#[cfg(test)]").next().unwrap();
-        for gone in ["DEMO_TL_LANES", "TimelineCard", "TlLane", "16.4s"] {
+        for gone in ["DEMO_TL_LANES", "TlLane", "16.4s", "$0.24"] {
             assert!(!production.contains(gone), "{gone}");
         }
     }

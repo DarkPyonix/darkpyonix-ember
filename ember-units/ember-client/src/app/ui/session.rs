@@ -942,8 +942,9 @@ pub fn current_ide(remembered: Option<IdeKind>) -> IdeKind {
 
 /// Exactly the three IDEs of D32, the remembered one first.
 pub fn ide_choices(remembered: Option<IdeKind>) -> Vec<IdeChoice> {
-    let mut kinds: Vec<IdeKind> = IdeKind::ALL.to_vec();
-    if let Some(k) = remembered {
+    let platform = crate::app::mobile_ide::IdePlatform::current();
+    let mut kinds: Vec<IdeKind> = IdeKind::ALL.into_iter().filter(|k| crate::app::mobile_ide::offered(platform, *k)).collect();
+    if let Some(k) = remembered.filter(|k| crate::app::mobile_ide::offered(platform, *k)) {
         kinds.retain(|x| *x != k);
         kinds.insert(0, k);
     }

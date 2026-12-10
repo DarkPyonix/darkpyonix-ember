@@ -78,7 +78,8 @@ Known limits:
   and tokens, not content.
 - `monitor`: the mockup's values move every second, so its render is not the same between runs.
 - `search` and `new-session` have no mockup state with a deterministic entry: app only.
-- The Ember editor window has no `EMBER_CR_ROUTE` value and is not in the table.
+- `editor`: no route. The editor capture needs the preview project's fixture data, so it waits on
+  fixture captures (compose-rust issue #1183, #1366).
 - A sheet that is opened by a click in the mockup (`project-sheet-*`, `files-share`,
   `vcs-pr-detail`) depends on that control being present at every width.
 
@@ -161,7 +162,8 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
   것이고 내용을 비교하는 것이 아니다.
 - `monitor`: 목업의 값이 1초마다 움직이므로 렌더가 실행마다 같지 않다.
 - `search`와 `new-session`은 목업에 결정적으로 들어갈 수 있는 상태가 없다. 앱만 캡처한다.
-- Ember 에디터 창은 `EMBER_CR_ROUTE` 값이 없어서 표에 없다.
+- `editor`: 경로가 없다. 에디터 캡처에는 미리보기 프로젝트의 픽스처 데이터가 필요하므로 픽스처 캡처를
+  기다린다 (compose-rust 이슈 #1183, #1366).
 - 목업에서 클릭으로 여는 시트(`project-sheet-*`, `files-share`, `vcs-pr-detail`)는 그 컨트롤이
   모든 폭에 있어야 열린다.
 

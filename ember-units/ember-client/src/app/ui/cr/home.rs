@@ -21,7 +21,7 @@ pub use crate::app::ui::home::{
     apply_suggestion, can_send, computers_line, default_mode, filter_models,
     harness_block, kpis, mode_after_harness_change, composer_chip_rows, composer_chip_width, composer_chip_line, ChipLine, mode_header, mode_picker_rows_pending, mode_tap, popover_width, model_catalog, modes_for,
     project_options, project_tile_line, resolve_cwd, shortcut_label, split_chip_rows,
-    success_percent, title_from_message, CrewMember, Dash, Harness, HarnessBar, Kpi, ModelOption,
+    title_from_message, CrewMember, Dash, Harness, HarnessBar, Kpi, ModelOption,
     ModeRow, PermMode, ProjectTile, Selection, StatusCounts, ComposerAttachment, ATTACH_HINT, COMPOSER_PLACEHOLDER, DEFAULT_PROJECT,
     EMPTY_CREW, EMPTY_HARNESS_USAGE, EMPTY_PROJECTS, GREETING, SUGGESTIONS, UNAVAILABLE,
 };
@@ -2042,6 +2042,7 @@ fn Dashboard(d: &Dash, ui: &SharedUi, l: Layout, content_w: f32, phone: bool, on
     });
     let eff = ui.live.members_usage.get();
     let k = kpis(&d.counts, d.online, d.computers, &eff);
+    let success = crate::app::ui::home::success_tile(&eff);
     let window_failed = crate::app::ui::home::window_turns(&eff).map(|(_, failed)| failed).unwrap_or(0);
     { use ::compose_rust::ui::Column; Column!(spacing = SP[4], modifier = Modifier::new().fill_max_width(), {
         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
@@ -2078,19 +2079,19 @@ fn Dashboard(d: &Dash, ui: &SharedUi, l: Layout, content_w: f32, phone: bool, on
         // Three small tiles: in a row when wide, success beside wait up to 900, else stacked.
         if l.wide {
             EqualRow(GAP_CARD, vec![
-                Box::new(|| SuccessTile(&d.counts)) as Part,
+                Box::new(|| SuccessCard(&success)) as Part,
                 Box::new(|| UnavailableFill(ICON_CLOCK, "승인 대기 시간", true)),
                 Box::new(|| LoadTile(ui, true)),
             ]);
         } else if l.pair_mid {
             EqualRow(GAP_CARD, vec![
-                Box::new(|| SuccessTile(&d.counts)) as Part,
+                Box::new(|| SuccessCard(&success)) as Part,
                 Box::new(|| UnavailableFill(ICON_CLOCK, "승인 대기 시간", true)),
             ]);
             LoadTile(ui, false);
         } else {
             Weighted(true, GAP_CARD, vec![
-                (1.0, Box::new(|| SuccessTile(&d.counts)) as Part),
+                (1.0, Box::new(|| SuccessCard(&success)) as Part),
                 (1.0, Box::new(|| Unavailable(ICON_CLOCK, "승인 대기 시간"))),
             ]);
             LoadTile(ui, false);
@@ -2707,18 +2708,19 @@ fn CrewTile(crew: &[CrewMember], online: usize, computers: usize, ui: &SharedUi,
     });
 }
 
-/// 작업 성공률 (`.hm-succ`): the donut of finished against failed sessions and its legend.
-fn SuccessTile(c: &StatusCounts) {
+/// 작업 성공률 (`.hm-succ`): the donut of the window's completed against failed turns and its
+/// legend, the 성공률 KPI's rule (FR-L23.2).
+fn SuccessCard(t: &crate::app::ui::home::SuccessTile) {
     let p = ember_theme().palette;
-    let ok = c.done + c.unread;
-    let ended = ok + c.failed;
-    let pct = success_percent(ok, c.failed);
+    let (ok, failed) = (t.ok, t.failed);
+    let ended = ok + failed;
+    let pct = t.percent;
     Tile(|| {
         CardHead(ICON_CHECK, "작업 성공률", || {});
         { use ::compose_rust::ui::Row; Row!(spacing = SP[4], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
             { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(132.0, 132.0), {
-                let frac = |n: usize| if ended == 0 { 0.0 } else { n as f32 / ended as f32 };
-                ring_image(132.0, 16.0, &[(p.green.strong.to_argb(), frac(ok)), (p.red.strong.to_argb(), frac(c.failed))]);
+                let frac = |n: u64| if ended == 0 { 0.0 } else { n as f32 / ended as f32 };
+                ring_image(132.0, 16.0, &[(p.green.strong.to_argb(), frac(ok)), (p.red.strong.to_argb(), frac(failed))]);
                 { use ::compose_rust::ui::Column; Column!(alignment = Alignment::Center, {
                     let text = pct.map(|v| format!("{v}%")).unwrap_or_else(|| "집계 전".to_string());
                     Label(&text, Fs::Xl2, Weight::Regular, None, Some(1));
@@ -2726,7 +2728,7 @@ fn SuccessTile(c: &StatusCounts) {
                 }) };
             }) };
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().weight(1.0), {
-                for (label, n, color) in [("성공", ok, p.green.strong), ("실패", c.failed, p.red.strong)] {
+                for (label, n, color) in [("성공", ok, p.green.strong), ("실패", failed, p.red.strong)] {
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                         Dot(color);
                         Label(label, Fs::Sm, Weight::Regular, None, Some(1));
@@ -2734,6 +2736,7 @@ fn SuccessTile(c: &StatusCounts) {
                         Label(&n.to_string(), Fs::Sm, Weight::Semibold, None, None);
                     }) };
                 }
+                Label(t.note.unwrap_or(crate::app::ui::home::EFF_WINDOW), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
                 Label("CI 결과는 GitHub 연동에서 옵니다", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
             }) };
         }) };

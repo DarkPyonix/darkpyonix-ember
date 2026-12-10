@@ -1239,6 +1239,30 @@ pub fn window_turns(eff: &Load<MembersUsage>) -> Option<(u64, u64)> {
     }
 }
 
+/// The 작업 성공률 tile (`.hm-succ`): the window's completed and failed turns over every member,
+/// the rule of the 성공률 KPI (FR-L23.2). Session statuses do not count.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SuccessTile {
+    pub ok: u64,
+    pub failed: u64,
+    /// `None` while nothing completed or failed, so the ring says so instead of 0 or 100.
+    pub percent: Option<u32>,
+    /// Why there is no rate: loading, failed, nothing ended, or only interrupted turns.
+    pub note: Option<&'static str>,
+}
+
+/// The 작업 성공률 tile from the window's answer.
+pub fn success_tile(eff: &Load<MembersUsage>) -> SuccessTile {
+    let (ok, failed) = window_turns(eff).unwrap_or((0, 0));
+    let percent = success_percent(ok as usize, failed as usize);
+    let note = match eff_status_text(eff) {
+        Some(t) => Some(t),
+        None if percent.is_none() => Some(EFF_NO_OUTCOME),
+        None => None,
+    };
+    SuccessTile { ok, failed, percent, note }
+}
+
 /// What the tile says instead of rows: loading, failed, or no member in the window. `None` when
 /// there are rows.
 pub fn eff_status_text(eff: &Load<MembersUsage>) -> Option<&'static str> {

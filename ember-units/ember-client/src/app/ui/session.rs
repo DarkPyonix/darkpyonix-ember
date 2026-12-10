@@ -67,15 +67,117 @@ const BRANCH_FAILED: &str = "확인하지 못했습니다";
 const PR_LOADING: &str = "불러오는 중입니다";
 const PR_NONE_OPEN: &str = "열린 풀 리퀘스트가 없습니다";
 
-/// Every sentence this screen shows, checked for plain "~다" endings (NFR-L4).
-/// The summary line of the agent-to-agent timeline card. The figures are demo data; a real
-/// session has no duration comparison and no cost (FR-U7: cost is unknown, never invented).
-pub fn timeline_summary(demo: bool) -> &'static str {
-    if demo {
-        "5명 · 16.4s · 순차 실행보다 2.4배 빠름 · $0.24"
-    } else {
-        "비용은 알 수 없습니다"
+// ---- agent communication timeline (FR-L18.5) ----------------------------------------------------
+
+/// While the timeline is read.
+pub const TIMELINE_LOADING: &str = "불러오는 중입니다";
+/// No lane in the window.
+pub const TIMELINE_EMPTY: &str = "최근 60분 동안 기록된 활동이 없습니다";
+/// The read failed; the cause goes to the debug log.
+pub const TIMELINE_FAILED: &str = "타임라인을 불러오지 못했습니다";
+
+/// What a stretch of a lane was, as the server named it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineKind {
+    Think,
+    Tool,
+    Wait,
+    Fail,
+}
+
+impl TimelineKind {
+    /// `None` for a kind this client does not know; such a span is not drawn.
+    pub fn parse(s: &str) -> Option<TimelineKind> {
+        match s {
+            "think" => Some(TimelineKind::Think),
+            "tool" => Some(TimelineKind::Tool),
+            "wait" => Some(TimelineKind::Wait),
+            "fail" => Some(TimelineKind::Fail),
+            _ => None,
+        }
     }
+}
+
+/// After a read: the new timeline, except that a failed refresh keeps one already read.
+pub fn settle_timeline(
+    old: &crate::app::ui::usage::Load<crate::core::api::ProjectTimeline>,
+    got: Result<crate::core::api::ProjectTimeline, String>,
+) -> crate::app::ui::usage::Load<crate::core::api::ProjectTimeline> {
+    use crate::app::ui::usage::Load;
+    match (old, got) {
+        (_, Ok(t)) => Load::Ready(t),
+        (Load::Ready(_), Err(e)) => {
+            tracing::debug!("timeline refresh failed: {e}");
+            old.clone()
+        }
+        (_, Err(e)) => {
+            tracing::debug!("timeline read failed: {e}");
+            Load::Failed(e)
+        }
+    }
+}
+
+/// The line the card shows instead of lanes; `None` when there are lanes. A failure never shows
+/// the transport's text.
+pub fn timeline_empty_text(load: &crate::app::ui::usage::Load<crate::core::api::ProjectTimeline>) -> Option<&'static str> {
+    use crate::app::ui::usage::Load;
+    match load {
+        Load::Loading => Some(TIMELINE_LOADING),
+        Load::Failed(_) => Some(TIMELINE_FAILED),
+        Load::Ready(t) if t.lanes.is_empty() => Some(TIMELINE_EMPTY),
+        Load::Ready(_) => None,
+    }
+}
+
+/// The window's length in whole minutes (at least 1).
+pub fn timeline_minutes(t: &crate::core::api::ProjectTimeline) -> i64 {
+    ((t.to - t.from + 30_000) / 60_000).max(1)
+}
+
+/// The card's summary: members, hand-offs and the window, "2명 · 핸드오프 3번 · 최근 60분".
+pub fn timeline_summary(t: &crate::core::api::ProjectTimeline) -> String {
+    format!("{}명 · 핸드오프 {}번 · 최근 {}분", t.lanes.len(), t.handoffs.len(), timeline_minutes(t))
+}
+
+/// The axis under the plot: the window in quarters, "-60분" ... "-15분", then "지금".
+pub fn timeline_axis(t: &crate::core::api::ProjectTimeline) -> Vec<String> {
+    let mins = timeline_minutes(t);
+    (0..5).map(|i| if i == 4 { "지금".to_string() } else { format!("-{}분", mins * (4 - i) / 4) }).collect()
+}
+
+/// Where time `at` (Unix ms) falls on a plot `width` wide, clamped to the plot.
+pub fn timeline_x(t: &crate::core::api::ProjectTimeline, at: i64, width: f32) -> f32 {
+    let span = (t.to - t.from).max(1) as f32;
+    (((at - t.from) as f32 / span) * width).clamp(0.0, width)
+}
+
+/// One span placed on the plot: its kind and its left and right edge. An open span runs to the
+/// window's end.
+pub fn timeline_bars(t: &crate::core::api::ProjectTimeline, lane: usize, width: f32) -> Vec<(TimelineKind, f32, f32)> {
+    let Some(l) = t.lanes.get(lane) else {
+        return Vec::new();
+    };
+    l.spans
+        .iter()
+        .filter_map(|s| {
+            let kind = TimelineKind::parse(&s.kind)?;
+            let x0 = timeline_x(t, s.start, width);
+            let x1 = timeline_x(t, s.end.unwrap_or(t.to), width);
+            Some((kind, x0, x1.max(x0)))
+        })
+        .collect()
+}
+
+/// The lanes a hand-off joins, `(sender, recipient)`; `None` when one of them has no lane.
+pub fn handoff_lanes(t: &crate::core::api::ProjectTimeline, index: usize) -> Option<(usize, usize)> {
+    let h = t.handoffs.get(index)?;
+    let at = |id: &str| t.lanes.iter().position(|l| l.session_id == id);
+    Some((at(&h.from_session)?, at(&h.to_session)?))
+}
+
+/// The playback position, "k/M" (hand-offs), "0/0" when there are none.
+pub fn playback_label(pb: &TimelinePlayback, total: usize) -> String {
+    format!("{}/{}", pb.active_index(total).map(|i| i + 1).unwrap_or(0), total)
 }
 
 /// Playback state for the agent communication timeline (FR-L18).
@@ -152,7 +254,11 @@ impl TimelinePlayback {
     }
 }
 
+/// Every sentence this screen shows, checked for plain "~다" endings (NFR-L4).
 pub const UI_STRINGS: &[&str] = &[
+    TIMELINE_LOADING,
+    TIMELINE_EMPTY,
+    TIMELINE_FAILED,
     crate::app::ui::question::WITHDRAWN_LINE,
     crate::app::ui::question::CARD_TITLE,
     crate::app::ui::question::NEEDS_ANSWER,
@@ -3223,11 +3329,86 @@ mod tests {
         ]
     }
 
+    fn timeline() -> crate::core::api::ProjectTimeline {
+        use crate::core::api::{ProjectTimeline, TimelineHandoff, TimelineLane, TimelineSpan};
+        let span = |kind: &str, start: i64, end: Option<i64>| TimelineSpan { kind: kind.into(), start, end };
+        let lane = |id: &str, leader: bool, spans: Vec<TimelineSpan>| TimelineLane {
+            session_id: id.into(),
+            title: id.into(),
+            agent: "codex".into(),
+            leader,
+            spans,
+        };
+        let handoff = |id: &str, from: &str, to: &str, at: i64| TimelineHandoff {
+            id: id.into(),
+            from_session: from.into(),
+            to_session: to.into(),
+            at,
+            delivered_at: Some(at),
+            report: false,
+        };
+        ProjectTimeline {
+            project: "acme".into(),
+            from: 0,
+            to: 3_600_000,
+            lanes: vec![
+                lane("lead", true, vec![span("think", 0, Some(900_000)), span("odd", 900_000, Some(1_000_000))]),
+                lane("dev", false, vec![span("tool", 1_800_000, None), span("fail", 3_600_000, Some(3_600_000))]),
+            ],
+            handoffs: vec![handoff("m1", "lead", "dev", 900_000), handoff("m2", "dev", "gone", 1_000_000)],
+        }
+    }
+
     #[test]
-    fn fr_u7_timeline_cost_is_demo_only() {
-        assert!(timeline_summary(true).contains("$0.24"));
-        assert!(!timeline_summary(false).contains('$'));
-        assert_eq!(timeline_summary(false), "비용은 알 수 없습니다");
+    fn fr_l18_5_summary_axis_and_positions_come_from_the_timeline() {
+        let t = timeline();
+        assert_eq!(timeline_summary(&t), "2명 · 핸드오프 2번 · 최근 60분");
+        assert!(!timeline_summary(&t).contains('$'), "cost is never invented (FR-U7)");
+        assert_eq!(timeline_axis(&t), ["-60분", "-45분", "-30분", "-15분", "지금"]);
+        assert_eq!(timeline_x(&t, 1_800_000, 400.0), 200.0);
+        assert_eq!(timeline_x(&t, -5, 400.0), 0.0);
+        assert_eq!(timeline_x(&t, 9_999_999, 400.0), 400.0);
+        assert_eq!(timeline_bars(&t, 0, 400.0), vec![(TimelineKind::Think, 0.0, 100.0)], "an unknown kind is not drawn");
+        assert_eq!(
+            timeline_bars(&t, 1, 400.0),
+            vec![(TimelineKind::Tool, 200.0, 400.0), (TimelineKind::Fail, 400.0, 400.0)],
+            "an open span runs to the window's end"
+        );
+        assert!(timeline_bars(&t, 5, 400.0).is_empty());
+    }
+
+    #[test]
+    fn fr_l18_5_handoffs_join_their_lanes_and_drive_playback() {
+        let t = timeline();
+        assert_eq!(handoff_lanes(&t, 0), Some((0, 1)));
+        assert_eq!(handoff_lanes(&t, 1), None, "a recipient without a lane joins nothing");
+        assert_eq!(handoff_lanes(&t, 9), None);
+        let mut pb = TimelinePlayback::new();
+        assert_eq!(playback_label(&pb, t.handoffs.len()), "1/2");
+        pb.toggle_play(t.handoffs.len());
+        pb.step_next(t.handoffs.len());
+        assert_eq!(playback_label(&pb, t.handoffs.len()), "2/2");
+        assert!(!pb.playing, "playback stops at the last hand-off");
+        assert_eq!(playback_label(&TimelinePlayback::new(), 0), "0/0");
+    }
+
+    #[test]
+    fn fr_l18_5_card_states() {
+        use crate::app::ui::usage::Load;
+        let t = timeline();
+        assert_eq!(timeline_empty_text(&Load::Loading), Some(TIMELINE_LOADING));
+        assert_eq!(timeline_empty_text(&Load::Failed("connection refused".into())), Some(TIMELINE_FAILED));
+        let empty = crate::core::api::ProjectTimeline { lanes: vec![], ..t.clone() };
+        assert_eq!(timeline_empty_text(&Load::Ready(empty)), Some(TIMELINE_EMPTY));
+        assert_eq!(timeline_empty_text(&Load::Ready(t.clone())), None);
+        // A failed refresh keeps a timeline already read; a first failure is a failure.
+        let ready = Load::Ready(t.clone());
+        assert_eq!(settle_timeline(&ready, Err("x".into())), ready);
+        assert_eq!(settle_timeline(&Load::Loading, Err("x".into())), Load::Failed("x".into()));
+        assert_eq!(settle_timeline(&Load::Failed("x".into()), Ok(t.clone())), Load::Ready(t));
+        for line in [TIMELINE_LOADING, TIMELINE_EMPTY, TIMELINE_FAILED] {
+            assert!(line.ends_with('다'), "{line}");
+        }
     }
 
     #[test]

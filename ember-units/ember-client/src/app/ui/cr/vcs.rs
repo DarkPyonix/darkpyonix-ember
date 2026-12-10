@@ -323,7 +323,6 @@ fn StageCheckWith(modifier: Modifier, check: Check, side: f32, hit_h: f32, on_to
     let p = ember_theme().palette;
     let mut on_toggle = on_toggle;
     let (fill, mark) = stage_check_fill(check, p);
-    // TODO(compose-rust#1212): the mockup's 1.5 px outline and its inset partial bar.
     { use ::compose_rust::ui::Checkbox; Checkbox!(check == Check::On, move |_| on_toggle(), container_color = paint(fill), check_color = paint(mark), size = side, indeterminate = check == Check::Partial, outline_color = paint(stage_check_outline(check, p)), modifier = modifier.width(STAGE_CHECK_HIT_W.max(side)).height(hit_h.max(side)).corner_radius(STAGE_CHECK_RADIUS)) };
 }
 

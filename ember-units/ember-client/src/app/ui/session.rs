@@ -244,6 +244,9 @@ pub const UI_STRINGS: &[&str] = &[
     BRANCH_FAILED,
     PR_LOADING,
     PR_NONE_OPEN,
+    // The timeline card's summary and its body without recorded activity (`cr::session`, #1366).
+    "비용은 알 수 없습니다",
+    "기록된 활동이 없습니다",
 ];
 
 // ---------------------------------------------------------------------------------------------

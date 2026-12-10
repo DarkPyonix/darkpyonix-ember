@@ -1889,7 +1889,7 @@ fn PaneGrid(
     let view = remember_with_key(proj.clone(), || {
         mutable_state_of(DragView { source: None, indicator: None })
     });
-    let fixed = rows.len() > crate::app::ui::pane_drag::MAX_ROWS;
+    let fixed = crate::app::ui::session::grid_scrolls(rows);
     let row_height = move |h: f32| if fixed { RowHeight::Fixed(PANE_H) } else { RowHeight::Fill(h) };
     let flat: Vec<String> = rows.iter().flatten().cloned().collect();
 

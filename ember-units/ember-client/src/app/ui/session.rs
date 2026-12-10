@@ -1128,12 +1128,30 @@ fn chunk_rows(ids: &[String], per_row: usize) -> Vec<Vec<String>> {
     ids.chunks(per_row.max(1)).map(<[String]>::to_vec).collect()
 }
 
+/// Members past which an automatic tab stops fitting 3 rows and scrolls instead.
+pub const AUTO_FIT_MAX: usize = crate::app::ui::pane_drag::MAX_ROWS * crate::app::ui::pane_drag::MAX_PER_ROW;
+
+/// Panes to a row in an automatic tab above `AUTO_FIT_MAX` members.
+pub const AUTO_SCROLL_PER_ROW: usize = 3;
+
 /// The rows of an automatic tab: `AUTO_PER_ROW` to a row while that fits in the 3 rows a drop
-/// can make, and past that as few to a row as keeps it at 3 rows (7 to 9 members go 3 to a row).
+/// can make, and past that as few to a row as keeps it at 3 rows (7 to 9 members go 3 to a row,
+/// 10 to 12 go 4). Above 12 members a row holds 3 and the rows run on; the grid then scrolls
+/// (`grid_scrolls`) rather than squeezing or clipping a pane.
 pub fn automatic_rows(all: &[String]) -> Vec<Vec<String>> {
     let max_rows = crate::app::ui::pane_drag::MAX_ROWS;
-    let per_row = AUTO_PER_ROW.max(all.len().div_ceil(max_rows));
+    let per_row = if all.len() > AUTO_FIT_MAX {
+        AUTO_SCROLL_PER_ROW
+    } else {
+        AUTO_PER_ROW.max(all.len().div_ceil(max_rows))
+    };
     chunk_rows(all, per_row)
+}
+
+/// Whether the multi view's grid scrolls: past 3 rows each row takes the fixed pane height
+/// (`PANE_H`) and the grid scrolls vertically; up to 3 rows they share the height.
+pub fn grid_scrolls(rows: &[Vec<String>]) -> bool {
+    rows.len() > crate::app::ui::pane_drag::MAX_ROWS
 }
 
 /// The rows a tab shows now: members that still exist, in the tab's rows, with rows left empty
@@ -2163,6 +2181,33 @@ mod tests {
             let rows = tab_rows(&t, &strings(&ids[..n]));
             assert!(rows.len() <= crate::app::ui::pane_drag::MAX_ROWS, "{n} members");
             assert_eq!(rows.concat(), strings(&ids[..n]), "every member, in order");
+        }
+    }
+
+    #[test]
+    fn fr_l18_2_automatic_tab_above_twelve_keeps_three_to_a_row_and_scrolls() {
+        let t = PaneTab::all("탭");
+        let ids: Vec<String> = (0..30).map(|i| format!("m{i}")).collect();
+        // 12 still fits 3 rows, 4 to a row, and does not scroll.
+        let twelve = tab_rows(&t, &ids[..12]);
+        assert_eq!(twelve.iter().map(Vec::len).collect::<Vec<_>>(), vec![4, 4, 4]);
+        assert!(!grid_scrolls(&twelve));
+        for (n, shape) in [(13, vec![3, 3, 3, 3, 1]), (30, vec![3; 10])] {
+            let rows = tab_rows(&t, &ids[..n]);
+            assert_eq!(rows.iter().map(Vec::len).collect::<Vec<_>>(), shape, "{n} members");
+            // Nothing is dropped or reordered, and no row is wider than 3.
+            assert_eq!(rows.concat(), ids[..n].to_vec(), "{n} members");
+            assert!(rows.iter().all(|r| r.len() <= AUTO_SCROLL_PER_ROW), "{n} members");
+            // The grid scrolls, so every row keeps the full pane height instead of sharing it.
+            assert!(grid_scrolls(&rows), "{n} members");
+            let rects = crate::app::ui::pane_drag::grid_rects(
+                &rows,
+                900.0,
+                crate::app::ui::pane_drag::RowHeight::Fixed(PANE_H),
+                8.0,
+            );
+            assert_eq!(rects.len(), n, "{n} members: every pane is laid out");
+            assert!(rects.iter().all(|(_, r)| r.h == PANE_H && r.w > 0.0), "{n} members: none shrunk");
         }
     }
 

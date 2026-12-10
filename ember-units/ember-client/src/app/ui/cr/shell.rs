@@ -565,16 +565,16 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
     let pref = ui.theme_pref.get();
     let width = sidebar_width(rail, auto_rail());
     let theme_svg = if theme.scheme == Scheme::Dark { ICON_MOON_SVG } else { ICON_SUN_SVG };
-    // The automatic rail (below 1280 dp) keeps its old centred layout (FR-L10.6).
-    let legacy = rail && auto_rail();
-    let side = if legacy { 0.0 } else { SIDE_PAD };
+    // The automatic rail (below 1280 dp) keeps its centred layout (FR-L10.6).
+    let centred_rail = rail && auto_rail();
+    let side = if centred_rail { 0.0 } else { SIDE_PAD };
     // Spacers include the column's 2 px gap on either side.
-    let top = if legacy { 14.0 } else { SP[4] };
+    let top = if centred_rail { 14.0 } else { SP[4] };
     // macOS: the traffic lights float over the sidebar's top-left, so the first row starts below them.
     let top = top + crate::app::ui::safe_area::sidebar_top_inset(crate::app::ui::safe_area::safe_area());
-    let below_brand = if legacy { 10.0 } else { 20.0 };
+    let below_brand = if centred_rail { 10.0 } else { 20.0 };
     // `.side` bottom padding 8 dp (was 20); the column's 2 dp gap is part of it.
-    let bottom = if legacy { 26.0 } else { SP[1] - 2.0 };
+    let bottom = if centred_rail { 26.0 } else { SP[1] - 2.0 };
     let demo_tools = show_demo_tools();
     let plat_ios = remember(|| mutable_state_of(false));
     let plat_label = if plat_ios.get() { "플랫폼: iOS" } else { "플랫폼: 기타" };
@@ -582,7 +582,7 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(width - 1.0).fill_max_height().background(paint(p.bg)), {
                 { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(side)) };
-                    { use ::compose_rust::ui::Column; Column!(spacing = 2.0, alignment = if legacy { Alignment::TopCenter } else { Alignment::TopStart }, modifier = Modifier::new().weight(1.0).fill_max_height(), {
+                    { use ::compose_rust::ui::Column; Column!(spacing = 2.0, alignment = if centred_rail { Alignment::TopCenter } else { Alignment::TopStart }, modifier = Modifier::new().weight(1.0).fill_max_height(), {
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(top)) };
                             let ud = ui.clone();
                             Brand(rail, move || press_logo(&ud), on_collapse);
@@ -597,7 +597,7 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[1])) };
                             // In the rail the border spans the 44 px tool width only.
                             let divider = Modifier::new().height(1.0).background(paint(p.line));
-                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = if legacy { divider.width(44.0) } else { divider.fill_max_width() }) };
+                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = if centred_rail { divider.width(44.0) } else { divider.fill_max_width() }) };
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(4.0)) };
                             let u = ui.clone();
                             ToolRow(theme_svg, &format!("테마: {}", pref.label()), rail, move || {
@@ -619,9 +619,9 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
                                 });
                             }
                             // `.me`: 8 margin and 8 padding above the avatar.
-                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(if legacy { 16.0 } else { ME_PAD + ME_PAD })) };
+                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(if centred_rail { 16.0 } else { ME_PAD + ME_PAD })) };
                             UserRow(rail);
-                            if !legacy {
+                            if !centred_rail {
                                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(ME_PAD)) };
                             }
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(bottom)) };

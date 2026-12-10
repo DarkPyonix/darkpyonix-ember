@@ -13,7 +13,7 @@
 //! 프로젝트의 경로는 git 저장소가 아닙니다"), the server out of reach ([`UNREACHABLE_NOTE`]) or the
 //! node's failure line.
 //!
-//! What the pinned toolkit cannot do yet, with the workaround used (`GAPS-WORKLIST.md`):
+//! What the pinned toolkit cannot do yet (`GAPS-WORKLIST.md`):
 //! - no lane graph: the history is a list; the graph is not built and waits for compose-rust#308 (FR-G5).
 
 use std::collections::{BTreeMap, BTreeSet};

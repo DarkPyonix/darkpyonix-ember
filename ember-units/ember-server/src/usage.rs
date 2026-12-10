@@ -208,19 +208,21 @@ impl Store {
         }
         drop(stmt);
         // FR-U7a: each request's wait is the time to the first answer with its id in its session,
-        // counted when that answer falls inside the window.
+        // counted when a person sent that first answer and it falls inside the window.
         let mut waits: Vec<u64> = {
             let mut stmt = conn.prepare(
-                "SELECT MIN(a.at) - r.at
+                "SELECT a.at - r.at
                  FROM events r
                  JOIN sessions s ON s.id = r.session_id
-                 JOIN events a ON a.session_id = r.session_id AND a.seq > r.seq
-                   AND json_extract(a.event, '$.kind') = 'approval_resolved'
-                   AND json_extract(a.event, '$.approval_id') = json_extract(r.event, '$.approval_id')
+                 JOIN events a ON a.session_id = r.session_id
+                   AND a.seq = (SELECT MIN(f.seq) FROM events f
+                                WHERE f.session_id = r.session_id AND f.seq > r.seq
+                                  AND json_extract(f.event, '$.kind') = 'approval_resolved'
+                                  AND json_extract(f.event, '$.approval_id') = json_extract(r.event, '$.approval_id'))
                  WHERE json_extract(r.event, '$.kind') = 'approval_requested'
+                   AND json_extract(a.event, '$.by_person') = 1
                    AND (?3 IS NULL OR s.project = ?3)
-                 GROUP BY r.session_id, r.seq
-                 HAVING MIN(a.at) >= ?1 AND MIN(a.at) < ?2",
+                   AND a.at >= ?1 AND a.at < ?2",
             )?;
             let rows = stmt.query_map(params![first, today + DAY_MS, project], |r| r.get::<_, i64>(0))?;
             rows.map(|w| w.map(|w| w.max(0) as u64)).collect::<rusqlite::Result<_>>()?

@@ -96,6 +96,17 @@ name = "ember-server-cli"
 path = "src/bin/ember-server-cli.rs"
 required-features = ["local-node"]
 
+# Codex runs its tools through an executor over a node composed into the test (FR-L18.11).
+[[test]]
+name = "codex"
+path = "tests/codex.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_u6_codex_proxy"
+path = "tests/fr_u6_codex_proxy.rs"
+required-features = ["local-node"]
+
 # The server binary's composition (SPEC FR-D1, the one exception): tests/composed/, one process
 # per file as before, each built only with the feature `local-node`.
 [[test]]

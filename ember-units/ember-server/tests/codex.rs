@@ -74,6 +74,8 @@ async fn codex_read_edit_run_with_approval_then_resume() {
     let model =
         Some(std::env::var("EMBER_E2E_CODEX_MODEL").unwrap_or_else(|_| "gpt-6-luna".into()));
 
+    let (_executor, remote) = executor(dir.path());
+
     // Turn 1: read, edit, run a command that needs approval.
     let (tx, mut rx) = mpsc::channel(1024);
     let req = StartRequest {
@@ -82,7 +84,7 @@ async fn codex_read_edit_run_with_approval_then_resume() {
         model: model.clone(),
         env: Vec::new(),
         instructions: None,
-        remote: None,
+        remote: Some(remote.clone()),
         mcp_servers: Vec::new(),
         computer: None,
         runs: None,
@@ -133,7 +135,7 @@ async fn codex_read_edit_run_with_approval_then_resume() {
         model,
         env: Vec::new(),
         instructions: None,
-        remote: None,
+        remote: Some(remote.clone()),
         mcp_servers: Vec::new(),
         computer: None,
         runs: None,
@@ -181,4 +183,16 @@ async fn fr_l20e_codex_model_list_live() {
     assert!(!models.is_empty(), "a logged-in codex lists at least one model");
     assert!(models.iter().all(|m| !m.id.is_empty() && !m.name.is_empty()));
     assert!(models.iter().all(|m| m.efforts.iter().all(|e| ["High", "Medium", "Low"].contains(&e.as_str()))));
+}
+
+/// An executor of this server's Codex exec-server protocol (FR-X9l) over a node composed into
+/// the test (FR-W4), rooted at `root`: Codex runs its tools through it, as in the server
+/// (FR-L18.11).
+fn executor(root: &std::path::Path) -> (ember_server::computers::codex_exec::CodexExecutor, ember_server::agents::RemoteExec) {
+    let config = ember_node::config::NodeConfig::new("local", vec![root.to_path_buf()]);
+    let node = ember_node::api::Node::new(config).unwrap();
+    let work = ember_network::work::client::WorkClient::in_process(ember_node::work::handler(node));
+    let e = ember_server::computers::codex_exec::CodexExecutor::start(work, None, None).unwrap();
+    let remote = ember_server::agents::RemoteExec { environment_id: "ember-local".into(), exec_server_url: e.url().to_string() };
+    (e, remote)
 }

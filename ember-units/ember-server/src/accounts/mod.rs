@@ -193,7 +193,7 @@ fn row_to_account(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
     let agent: String = r.get(1)?;
     Ok(Account {
         id: r.get(0)?,
-        agent: AgentKind::from_stored(&agent).unwrap_or(AgentKind::Scripted),
+        agent: AgentKind::read_stored_column(&agent, 1)?,
         label: r.get(2)?,
         config_dir: r.get(3)?,
         status: r.get(4)?,

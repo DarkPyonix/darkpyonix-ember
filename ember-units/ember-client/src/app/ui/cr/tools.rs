@@ -38,7 +38,7 @@
 
 use compose_rust::runtime::{launched_effect, mutable_state_of, remember, remember_with_key, MutableState};
 use compose_rust::ui::{Modifier, Role};
-use compose_rust::{Alignment, Color, IconRole, ShapeRole};
+use compose_rust::{Alignment, Color, ShapeRole};
 
 use super::channels::{Avatar, SegChip};
 use super::components::{
@@ -346,9 +346,9 @@ fn ToolTile(svg: &'static str, logo: bool, off: bool, size: f32) {
 /// Skill register sheet, the one kind the client can register (FR-S18a).
 fn AddToolButton(phone: bool, on_click: impl FnMut() + 'static) {
     if phone {
-        InkIconButton(IconRole::Add, on_click);
+        InkIconButton(crate::app::ui::cr::shell::ICON_PLUS_SVG, ADD_TOOL, on_click);
     } else {
-        AppButton(ADD_TOOL, Some(IconRole::Add), ButtonKind::Primary, false, true, false, on_click);
+        AppButton(ADD_TOOL, Some(crate::app::ui::cr::shell::ICON_PLUS_SVG), ButtonKind::Primary, false, true, false, on_click);
     }
 }
 

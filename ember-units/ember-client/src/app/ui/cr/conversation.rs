@@ -788,7 +788,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                 let u = ui.clone();
                 AppButton(
                     "프로젝트로 돌아가기",
-                    Some(IconRole::Back),
+                    Some(crate::app::ui::cr::shell::ICON_BACK_SVG),
                     ButtonKind::Default,
                     false,
                     true,
@@ -1058,7 +1058,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Sm, content = move || {
                                             AppButton(
                                                 "IDE 열기",
-                                                Some(IconRole::Forward),
+                                                Some(crate::app::ui::cr::shell::ICON_FORWARD_SVG),
                                                 ButtonKind::Default,
                                                 true,
                                                 true,
@@ -1385,7 +1385,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                     let sid_int = sid.clone();
                                     AppButton(
                                         if compact { "" } else { "중단" },
-                                        Some(IconRole::Close),
+                                        Some(crate::app::ui::cr::shell::ICON_CLOSE_SVG),
                                         ButtonKind::Default,
                                         true,
                                         true,

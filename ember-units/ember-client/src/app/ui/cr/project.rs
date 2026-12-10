@@ -15,7 +15,7 @@
 use compose_rust::runtime::{launched_effect, mutable_state_of, remember, remember_with_key, MutableState};
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
-use compose_rust::{Alignment, IconRole, ShapeRole};
+use compose_rust::{Alignment, ShapeRole};
 
 use crate::core::wire::Project;
 use crate::core::LauncherStatus;
@@ -413,7 +413,7 @@ fn ListActions(st: &Ui, ui: &SharedUi, w: f32) {
     // FR-L26: 새 프로젝트 opens the creation sheet in live mode as well as demo mode.
     let open_new = move || n.set(true);
     if w > 900.0 {
-        AppButton("새 프로젝트", Some(IconRole::Library), ButtonKind::Default, false, true, false, open_new);
+        AppButton("새 프로젝트", Some(crate::app::ui::cr::session::ICON_FOLDER_SVG), ButtonKind::Default, false, true, false, open_new);
     } else {
         // `project.js`: the `folder` icon button named 새 프로젝트.
         IconButton(super::session::ICON_FOLDER_SVG, "새 프로젝트", false, open_new);
@@ -426,9 +426,9 @@ fn ListActions(st: &Ui, ui: &SharedUi, w: f32) {
 fn NewMemberButton(ui: &SharedUi, project: Option<String>, w: f32) {
     let u = ui.clone();
     if w > 560.0 {
-        AppButton("새 팀원", Some(IconRole::Add), ButtonKind::Primary, false, true, false, move || u.open_new_session(project.clone()));
+        AppButton("새 팀원", Some(crate::app::ui::cr::shell::ICON_PLUS_SVG), ButtonKind::Primary, false, true, false, move || u.open_new_session(project.clone()));
     } else {
-        InkIconButton(IconRole::Add, move || u.open_new_session(project.clone()));
+        InkIconButton(crate::app::ui::cr::shell::ICON_PLUS_SVG, "새 팀원", move || u.open_new_session(project.clone()));
     }
 }
 
@@ -841,7 +841,7 @@ fn FullProject(b: &ProjectBox, chips: &[ComputerChip], st: &Ui, ui: &SharedUi, w
     // (round icon buttons on a phone, leaving room for the menu button).
     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
         let full = st.full;
-        AppButton("프로젝트", Some(IconRole::Back), ButtonKind::Default, true, true, false, move || full.set(None));
+        AppButton("프로젝트", Some(crate::app::ui::cr::shell::ICON_BACK_SVG), ButtonKind::Default, true, true, false, move || full.set(None));
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
         let (u, id) = (ui.clone(), b.id.clone());
         let vcs = move || {
@@ -856,10 +856,10 @@ fn FullProject(b: &ProjectBox, chips: &[ComputerChip], st: &Ui, ui: &SharedUi, w
             OpenSessionButton(b, ui, true);
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(PHONE_MENU_ROOM)) };
         } else {
-            AppButton("버전 관리", Some(IconRole::History), ButtonKind::Default, true, true, false, vcs);
-            AppButton("설정", Some(IconRole::Settings), ButtonKind::Default, true, true, false, open_settings);
+            AppButton("버전 관리", Some(crate::app::ui::cr::shell::ICON_CLOCK_SVG), ButtonKind::Default, true, true, false, vcs);
+            AppButton("설정", Some(crate::app::ui::shell::ICON_GEAR_SVG), ButtonKind::Default, true, true, false, open_settings);
             let (u, first, id) = (ui.clone(), b.members.first().map(|m| m.session_id.clone()), b.id.clone());
-            AppButton("세션 열기", Some(IconRole::Forward), ButtonKind::Primary, true, true, false, move || match &first {
+            AppButton("세션 열기", Some(crate::app::ui::cr::shell::ICON_FORWARD_SVG), ButtonKind::Primary, true, true, false, move || match &first {
                 Some(s) => u.open_conversation(s),
                 None => u.open_new_session(Some(id.clone())),
             });
@@ -1013,7 +1013,7 @@ fn IdeMenu(b: &ProjectBox, ui: &SharedUi, compact: bool) {
         || {
             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::Center, spacing = 4.0, {
                 let (o, ui_btn, ide_btn) = (open, ui.clone(), ide);
-                AppButton(if compact { "IDE" } else { "IDE 열기" }, Some(IconRole::Forward), ButtonKind::Default, false, true, false, move || {
+                AppButton(if compact { "IDE" } else { "IDE 열기" }, Some(crate::app::ui::cr::shell::ICON_FORWARD_SVG), ButtonKind::Default, false, true, false, move || {
                     if !has_session {
                         notice::post("세션이 없어 IDE를 열 수 없습니다");
                     } else {
@@ -2010,7 +2010,7 @@ pub(super) fn SettingsSheet(
                                 shell::choose(&u, NavMenu::Channels);
                             });
                             let (u, closed_v, id) = (shared_ui().clone(), closed, b.id.clone());
-                            AppButton("버전 관리", Some(IconRole::History), ButtonKind::Default, true, nav_enabled, false, move || {
+                            AppButton("버전 관리", Some(crate::app::ui::cr::shell::ICON_CLOCK_SVG), ButtonKind::Default, true, nav_enabled, false, move || {
                                 closed_v.set(None);
                                 u.set_selected_project(Some(id.clone()));
                                 shell::choose(&u, NavMenu::VersionControl);
@@ -2756,6 +2756,18 @@ mod tests {
     }
 
     #[test]
+    fn fr_l26_project_buttons_draw_heroicons_not_toolkit_glyphs() {
+        // `docs/DESIGN.md` section 7: icons are Heroicons outline. The project screen's buttons
+        // took the nearest `IconRole` glyph until `AppButton` drew an SVG in the toolkit
+        // Button's content slot.
+        let production = include_str!("project.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains("IconRole"), "no toolkit glyph is left on the project screen");
+        let model = include_str!("../project.rs");
+        let header = model.split("\n\n").next().unwrap();
+        assert!(!header.contains("workaround"), "the header lists no stand-in");
+    }
+
+    #[test]
     fn fr_l26_header_has_no_icon_above_900() {
         assert!(!search_icon_visible(901.0));
         assert!(!search_icon_visible(1440.0));
@@ -3043,7 +3055,7 @@ mod tests {
             "ListActions must not post SOON when clicking 새 프로젝트: {list_actions}"
         );
         assert!(
-            list_actions.contains("AppButton(\"새 프로젝트\", Some(IconRole::Library), ButtonKind::Default, false, true, false, open_new);"),
+            list_actions.contains("AppButton(\"새 프로젝트\", Some(crate::app::ui::cr::session::ICON_FOLDER_SVG), ButtonKind::Default, false, true, false, open_new);"),
             "새 프로젝트 button must be enabled outside demo mode: {list_actions}"
         );
 

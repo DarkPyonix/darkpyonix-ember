@@ -4909,7 +4909,7 @@ pub fn SessionScreen(focus: Option<String>) {
                         let u = ui.clone();
                         AppButton(
                             "새 세션",
-                            Some(IconRole::Compose),
+                            Some(crate::app::ui::cr::session::ICON_EDIT_SVG),
                             ButtonKind::Primary,
                             false,
                             true,
@@ -5187,7 +5187,7 @@ pub fn SessionScreen(focus: Option<String>) {
                                 } else {
                                     AppButton(
                                         "IDE 열기",
-                                        Some(IconRole::Forward),
+                                        Some(crate::app::ui::cr::shell::ICON_FORWARD_SVG),
                                         ButtonKind::Default,
                                         true,
                                         false,

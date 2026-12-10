@@ -208,6 +208,30 @@ pub(crate) fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<Regist
     .optional()
 }
 
+/// The most uses of an integration's tool set the card reads (FR-S14c).
+pub(crate) const ACTIVITY_LIMIT: i64 = 20;
+
+/// One use of an integration's agent tool set.
+#[derive(Serialize)]
+pub(crate) struct ActivityRow {
+    session_id: String,
+    tool: String,
+    outcome: String,
+    at: i64,
+}
+
+/// The latest uses of integration `id`'s tool set, newest first.
+pub(crate) fn activity(conn: &Connection, id: &str) -> rusqlite::Result<Vec<ActivityRow>> {
+    let mut query = conn.prepare(
+        "SELECT session_id, tool, outcome, at FROM tool_integration_activity
+         WHERE integration = ?1 ORDER BY seq DESC LIMIT ?2",
+    )?;
+    let rows = query.query_map(params![id, ACTIVITY_LIMIT], |row| {
+        Ok(ActivityRow { session_id: row.get(0)?, tool: row.get(1)?, outcome: row.get(2)?, at: row.get(3)? })
+    })?;
+    rows.collect()
+}
+
 pub(crate) fn list(conn: &Connection) -> rusqlite::Result<Vec<RegisteredIntegration>> {
     let mut query =
         conn.prepare("SELECT id, name, provider, connection FROM tool_integrations ORDER BY id")?;

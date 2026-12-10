@@ -1,12 +1,14 @@
 //! Integrations as a session's agent tools (SPEC FR-S14c, #1371, INTENT D68).
 //!
-//! Each registered integration (`tool_integrations`, FR-S14) whose connection the server holds is
-//! attached to every agent at its start as one MCP tool set, `ember-<integration id>`, run by the
+//! Each registered GitHub integration (`tool_integrations`, FR-S14) is attached to every agent at
+//! its start as one MCP tool set, `ember-<integration id>`, run by the
 //! Ember MCP gateway in its integration mode (`ember-a2a mcp gateway --integration <id>`,
 //! [`crate::mcp::gateway`]). The gateway starts no server of its own: it lists the tools and
 //! forwards each call to ember-server ([`calls`]), which decides it on the gateway's one path
 //! (`crate::mcp::calls::settle`) and calls the provider with the connection it holds. So the
 //! credential never reaches the agent's start request, environment, arguments or tool results.
+//! When the server no longer holds the integration's connection, its calls answer
+//! `not_connected`; the session computer's `gh` login is never a fallback (INTENT D68).
 //!
 //! GitHub is the one provider with tools ([`github`]); the other providers' connections feed
 //! their cards only.
@@ -43,11 +45,15 @@ impl AgentIntegrations {
         sessions.add_start_config_hook(self.start_config_hook());
     }
 
-    /// Whether `entry` has tools for agents: a GitHub integration whose connection is provisioned.
-    /// Without one it is not offered at all; the session computer's `gh` login is never a
-    /// fallback (INTENT D68).
+    /// Whether `entry` has tools for agents: a GitHub integration. It stays offered when its
+    /// connection is gone, so the agent hears `not_connected` instead of losing the tool set.
     fn offered(&self, entry: &RegisteredIntegration) -> bool {
-        entry.provider == Provider::Github && self.provisioning.github(&entry.connection).is_some()
+        entry.provider == Provider::Github
+    }
+
+    /// The API root and token of `entry`'s connection when the server holds it.
+    fn connection(&self, entry: &RegisteredIntegration) -> Option<(&str, &str)> {
+        self.provisioning.github(&entry.connection)
     }
 
     /// The registered integration `id` when it is offered to agents.

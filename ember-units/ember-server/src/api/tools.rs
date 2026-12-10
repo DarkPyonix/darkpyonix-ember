@@ -140,6 +140,7 @@ pub fn router_with_integrations(
         .route("/api/tools/clis", post(register_cli))
         .route("/api/tools/integrations", post(register_integration))
         .route("/api/tools/integrations/{id}/metrics", get(integration_metrics))
+        .route("/api/tools/integrations/{id}/activity", get(integration_activity))
         .route("/api/tools/{kind}/{id}/access", put(update_access))
         .with_state(Tools {
             store,
@@ -287,6 +288,20 @@ async fn integration_metrics(
         .map_err(storage_error)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
     Ok(Json(tools.integrations.metrics(entry).await))
+}
+
+/// `GET /api/tools/integrations/{id}/activity` (FR-S14c): the latest uses of the integration's
+/// agent tool set, newest first.
+async fn integration_activity(
+    State(tools): State<Tools>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let conn = tools.store.conn();
+    if integration_cards::get(&conn, &id).map_err(storage_error)?.is_none() {
+        return Err(error(StatusCode::NOT_FOUND, "not_found", "Integration not found"));
+    }
+    let activity = integration_cards::activity(&conn, &id).map_err(storage_error)?;
+    Ok(Json(json!({ "activity": activity })))
 }
 
 async fn update_access(

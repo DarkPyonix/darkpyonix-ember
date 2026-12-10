@@ -50,6 +50,8 @@ pub const GATEWAY_ENV: [&str; 3] = ["EMBER_URL", "EMBER_RUNTIME_TOKEN", "EMBER_S
 pub const DENIED_ACCESS: &str = "Ember's Tools access does not allow this MCP tool in this session.";
 /// Denied by the person who answered the approval (`code: person`).
 pub const DENIED_PERSON: &str = "The person declined this MCP tool call in Ember.";
+/// The integration's server-held connection is missing (`code: not_connected`, FR-S14c).
+pub const NOT_CONNECTED: &str = "Not connected: ask the owner to connect GitHub on the server.";
 /// The server is gone, off or out of scope, or the session's agent run ended (`code: unavailable`).
 pub const UNAVAILABLE: &str = "This MCP server is not available to this session in Ember.";
 /// The server could not be asked.
@@ -82,6 +84,7 @@ pub fn sentence_for_code(code: Option<&str>) -> &'static str {
     match code {
         Some("access") => DENIED_ACCESS,
         Some("person") => DENIED_PERSON,
+        Some("not_connected") => NOT_CONNECTED,
         _ => UNAVAILABLE,
     }
 }
@@ -563,6 +566,7 @@ mod tests {
             (200, json!({"decision": "deny", "code": "access", "error": "secret text"}), DENIED_ACCESS),
             (200, json!({"decision": "deny", "code": "person"}), DENIED_PERSON),
             (200, json!({"decision": "deny", "code": "unavailable"}), UNAVAILABLE),
+            (200, json!({"decision": "deny", "code": "not_connected"}), NOT_CONNECTED),
             (200, json!({"decision": "maybe"}), UNREACHABLE),
             (401, json!({"code": "unauthorized", "error": "x"}), UNAVAILABLE),
             (500, json!({"error": "boom"}), UNREACHABLE),

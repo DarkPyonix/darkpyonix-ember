@@ -7,8 +7,9 @@
 //! | POST   | `/api/a2a/integrations/calls` | `{integration, call, tool, arguments?}` → `{decision: "allow", result}` or `{decision: "deny", code}` |
 //!
 //! Both take the session's runtime token, like the MCP call route (`crate::mcp::calls`), and are
-//! served on the local listener only. An integration that is not registered, or whose connection
-//! the server does not hold, is 404 `not_found`. A read tool follows the integration's effective
+//! served on the local listener only. An integration that is not registered is 404 `not_found`;
+//! one whose connection the server no longer holds answers `{decision: "deny", code:
+//! "not_connected"}`, before any approval is raised. A read tool follows the integration's effective
 //! Tools access (`FR-L38`) for the session; a write tool needs an allow (or ask) set at the
 //! project, agent or session level, so the default alone never opens it. The decision, ask and
 //! its held approval (`mcp__ember-<id>__<tool>`) included, is the gateway's one path
@@ -102,6 +103,10 @@ async fn decide(State(c): State<IntegrationCalls>, headers: HeaderMap, Json(body
         Err(e) => return internal(e),
     };
     let integrations = &c.integrations;
+    if integrations.connection(&entry).is_none() {
+        integrations.record(&entry.id, &session, tool.name, Outcome::Refused);
+        return deny("not_connected");
+    }
     let record = |outcome: Outcome| integrations.record(&entry.id, &session, tool.name, outcome);
     // Read at each step, so an access change, or the integration or its connection going away,
     // applies while the call waits.
@@ -142,9 +147,9 @@ async fn decide(State(c): State<IntegrationCalls>, headers: HeaderMap, Json(body
         }
     }
     // Read again after the wait: the connection is the one the server holds now.
-    let Some((api_url, token)) = c.integrations.provisioning.github(&entry.connection) else {
+    let Some((api_url, token)) = c.integrations.connection(&entry) else {
         record(Outcome::Refused);
-        return deny("unavailable");
+        return deny("not_connected");
     };
     let result = match github::call(c.integrations.provisioning.http(), api_url, token, tool.name, &body.arguments).await {
         Ok(answer) => {

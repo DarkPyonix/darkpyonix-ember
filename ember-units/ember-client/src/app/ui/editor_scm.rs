@@ -1787,7 +1787,7 @@ pub mod view {
                                             super::RowKind::Added => ("background:var(--surface-2);", " "),
                                         };
                                         let (no, text) = base.map(|(n, t)| (n.to_string(), t)).unwrap_or_default();
-                                        // TODO(compose-rust, unfiled: no view zone above a code editor's first line):
+                                        // TODO(compose-rust#1121): no view zone above a code editor's first line;
                                         // base lines removed above the first line stay a red rule and a hover list.
                                         let mark = if rule.is_empty() { "" } else { "box-shadow:inset 0 2px 0 var(--c-red);" };
                                         (bg, sign, no, text, mark, deleted_lines_title(&rule))

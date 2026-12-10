@@ -37,10 +37,37 @@ pub enum AgentKind {
     Codex,
     /// Google Antigravity's `agy` CLI.
     Antigravity,
-    /// In-process fake used by tests; never offered to users.
+    /// In-process fake used by tests; never offered to users. Test builds only (FR-D1).
+    #[cfg(any(test, feature = "scripted-agent"))]
     Scripted,
     /// An agent driven through the Agent Client Protocol, by its configured name (FR-A2).
     Acp(AcpName),
+    /// A stored kind this build does not know, by its stored name (FR-D1, #1386). Never parsed
+    /// from API input, never has an adapter, and a session of this kind cannot be started.
+    Unknown(StoredName),
+}
+
+/// The stored name of an unknown agent kind, interned for the life of the process. The set is
+/// bounded by the names stored in the database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StoredName(&'static str);
+
+impl StoredName {
+    fn intern(name: &str) -> StoredName {
+        static NAMES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<&'static str>>> =
+            std::sync::OnceLock::new();
+        let mut names = NAMES.get_or_init(Default::default).lock().unwrap();
+        if let Some(k) = names.get(name) {
+            return StoredName(k);
+        }
+        let k: &'static str = Box::leak(name.to_string().into_boxed_str());
+        names.insert(k);
+        StoredName(k)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        self.0
+    }
 }
 
 /// The configured name of an ACP agent, interned for the life of the process.
@@ -115,8 +142,10 @@ impl AgentKind {
             AgentKind::ClaudeCode => "claude-code",
             AgentKind::Codex => "codex",
             AgentKind::Antigravity => "antigravity",
+            #[cfg(any(test, feature = "scripted-agent"))]
             AgentKind::Scripted => "scripted",
             AgentKind::Acp(name) => name.as_str(),
+            AgentKind::Unknown(name) => name.as_str(),
         }
     }
 
@@ -126,15 +155,33 @@ impl AgentKind {
             "claude-code" => Some(AgentKind::ClaudeCode),
             "codex" => Some(AgentKind::Codex),
             "antigravity" => Some(AgentKind::Antigravity),
+            #[cfg(any(test, feature = "scripted-agent"))]
             "scripted" => Some(AgentKind::Scripted),
             _ => AcpName::lookup(s).map(AgentKind::Acp),
         }
     }
 
     /// Like [`AgentKind::parse`], but a valid ACP name that is not configured (any more) is kept
-    /// as that ACP agent instead of being rejected. For rows read back from the database.
-    pub fn from_stored(s: &str) -> Option<AgentKind> {
-        AgentKind::parse(s).or_else(|| AcpName::intern(s, false).map(AgentKind::Acp))
+    /// as that ACP agent instead of being rejected, and any other name is kept as
+    /// [`AgentKind::Unknown`] (FR-D1): never another agent. For rows read back from the database.
+    pub fn from_stored(s: &str) -> AgentKind {
+        AgentKind::parse(s)
+            .or_else(|| AcpName::intern(s, false).map(AgentKind::Acp))
+            .unwrap_or_else(|| AgentKind::Unknown(StoredName::intern(s)))
+    }
+
+    /// Is this a stored kind this build does not know (FR-D1)?
+    pub fn is_unknown(self) -> bool {
+        matches!(self, AgentKind::Unknown(_))
+    }
+
+    /// Is this the scripted test agent? Always false outside test builds.
+    pub fn is_scripted(self) -> bool {
+        #[cfg(any(test, feature = "scripted-agent"))]
+        if self == AgentKind::Scripted {
+            return true;
+        }
+        false
     }
 
     /// Is this an Agent Client Protocol agent?

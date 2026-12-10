@@ -2375,6 +2375,7 @@ mod tests {
             id: id.into(),
             project: project.into(),
             agent: agent.into(),
+            agent_unknown: false,
             cwd: format!("/w/{project}"),
             model: None,
             native_id: None,

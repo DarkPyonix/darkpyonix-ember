@@ -292,6 +292,10 @@ pub struct SessionRecord {
     pub project: String,
     /// Agent kind (`claude-code`, `codex`, …). A string so new agents need no client change.
     pub agent: String,
+    /// The server does not know the stored kind in `agent` (FR-D1): an unknown agent that cannot
+    /// be started. Sent only as `true`; absent means known.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_unknown: bool,
     pub cwd: String,
     #[serde(default)]
     pub model: Option<String>,
@@ -318,6 +322,15 @@ pub struct SessionRecord {
 }
 
 impl SessionRecord {
+    /// The agent as shown to the user: its kind, or 알 수 없는 에이전트 with the stored name (FR-D1).
+    pub fn agent_display(&self) -> String {
+        if self.agent_unknown {
+            format!("알 수 없는 에이전트 ({})", self.agent)
+        } else {
+            self.agent.clone()
+        }
+    }
+
     /// Take the user-editable metadata (title, pin, archive) from `other`, keeping this
     /// record's activity fields. Returns whether anything changed.
     pub fn take_meta(&mut self, other: &SessionRecord) -> bool {

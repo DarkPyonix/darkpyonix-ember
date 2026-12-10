@@ -74,6 +74,9 @@ pub enum SessionError {
     NotFound(String),
     #[error("agent {0} is not available on this server")]
     AgentUnavailable(&'static str),
+    /// The session's stored agent kind is not one this build knows (FR-D1): it cannot start.
+    #[error("unknown agent {0}: this session cannot be started")]
+    UnknownAgent(&'static str),
     /// The requested account cannot be used, or the router found none available (FR-U2/U3).
     #[error("{0}")]
     Account(String),
@@ -521,7 +524,7 @@ impl Sessions {
             .store
             .harness_setting(DEFAULTS_HARNESS_ID, DEFAULT_AGENT_KEY)?
             .and_then(|a| match AgentKind::parse(&a) {
-                Some(k) if k != AgentKind::Scripted => Some(k.as_str().to_string()),
+                Some(k) if !k.is_scripted() => Some(k.as_str().to_string()),
                 _ => None,
             });
         let model = self
@@ -580,7 +583,7 @@ impl Sessions {
     /// The agents a session can be created for, in agent order, `scripted` left out.
     pub fn offered_agents(&self) -> Vec<AgentKind> {
         let mut kinds: Vec<AgentKind> =
-            self.adapters.keys().copied().filter(|k| *k != AgentKind::Scripted).collect();
+            self.adapters.keys().copied().filter(|k| !k.is_scripted()).collect();
         kinds.sort_by_key(|k| k.as_str());
         kinds
     }
@@ -743,7 +746,7 @@ impl Sessions {
     pub async fn detect_agents(&self) -> Vec<Detected> {
         let mut out = Vec::new();
         for adapter in self.adapters.values() {
-            if adapter.kind() != AgentKind::Scripted {
+            if !adapter.kind().is_scripted() {
                 out.push(adapter.detect().await);
             }
         }
@@ -756,7 +759,7 @@ impl Sessions {
     pub async fn probe_agents(&self) -> Vec<Probe> {
         let mut out = Vec::new();
         for adapter in self.adapters.values() {
-            if adapter.kind() == AgentKind::Scripted {
+            if adapter.kind().is_scripted() {
                 continue;
             }
             let d = adapter.detect().await;
@@ -820,6 +823,9 @@ impl Sessions {
         new: NewSession,
         account: Option<&str>,
     ) -> Result<SessionRecord, SessionError> {
+        if new.agent.is_unknown() {
+            return Err(SessionError::UnknownAgent(new.agent.as_str()));
+        }
         if !self.adapters.contains_key(&new.agent) {
             return Err(SessionError::AgentUnavailable(new.agent.as_str()));
         }
@@ -902,6 +908,9 @@ impl Sessions {
             return Ok(run.clone());
         }
         let rec = self.store.session(id)?.ok_or_else(|| SessionError::NotFound(id.into()))?;
+        if rec.agent.is_unknown() {
+            return Err(SessionError::UnknownAgent(rec.agent.as_str()));
+        }
         let adapter = self
             .adapters
             .get(&rec.agent)

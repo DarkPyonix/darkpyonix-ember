@@ -1299,7 +1299,7 @@ The owner decided both open questions of #84 on 2026-12-04:
 - Q-E84b, "이 5개로 확정, 릴리스 차단": the pinned list stays `ms-python.python`, `ms-python.debugpy`, `dbaeumer.vscode-eslint`, `redhat.vscode-yaml` and `mhutchie.git-graph`, and both NFR-W1 steps (activation and deep checks) of `test-ose.yml` block the OSE build, so a regression blocks a release (`publish-ose.yml` runs only after a green OSE build).
 
 
-### D65: An agent reaches GitHub through the server's connection, not the session computer's gh *[leader 2026-12-11, #1371]*
+### D68: An agent reaches GitHub through the server's connection, not the session computer's gh *[leader 2026-12-11, #1371]*
 
 Integrations reach a session's agent as MCP tool sets of the Ember MCP gateway (`FR-S14c`, #1269). For those tool sets the server provisions and holds the GitHub connection (`FR-S14`), and calls GitHub with it; the agent never receives the credential.
 

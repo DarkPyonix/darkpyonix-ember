@@ -123,23 +123,27 @@ fn demo_run(id: &str, entries_st: &MutableState<Vec<Entry>>, tick: &MutableState
     if try_services().is_none() {
         return;
     }
+    // An unknown agent never runs (#1393); `on_run_now` refuses it before this.
+    let Some(sel) = r.sel.selection() else {
+        return;
+    };
     let (entries_st, tick) = (*entries_st, *tick);
     let id = id.to_string();
     run_shared(
         async move {
             tokio::time::sleep(std::time::Duration::from_millis(DEMO_RUN_MS)).await;
             let body = crate::core::wire::NewSession {
-                project: r.sel.project.clone(),
-                agent: r.sel.option.harness.kind().to_string(),
+                project: sel.project.clone(),
+                agent: sel.option.harness.kind().to_string(),
                 cwd: String::new(),
-                model: r.sel.option.model_id(),
+                model: sel.option.model_id(),
                 title: Some(demo_session_title(&r.name)),
                 // A routine run is an agent conversation (FR-S19).
                 chat_mode: crate::core::wire::ChatMode::Agent,
                 agent_profile: None,
                 account: None,
-                mode: Some(r.sel.mode.key().to_string()),
-                effort: r.sel.option.effort.map(str::to_string),
+                mode: Some(sel.mode.key().to_string()),
+                effort: sel.option.effort.map(str::to_string),
             };
             let svc = services();
             let sid = svc.create_session(&body).await.ok().map(|rec| rec.id);
@@ -1825,11 +1829,11 @@ fn RoutineRow(
     let last_run = runs.first();
 
     // An unknown agent has no vendor colour (#1393).
-    let vendor_color = match routine.sel.option.harness {
-        _ if routine.unknown_agent.is_some() => p.muted,
-        Harness::ClaudeCode => p.orange.strong,
-        Harness::Codex => p.blue.strong,
-        Harness::Gemini => p.sky.strong,
+    let vendor_color = match routine.sel.harness() {
+        None => p.muted,
+        Some(Harness::ClaudeCode) => p.orange.strong,
+        Some(Harness::Codex) => p.blue.strong,
+        Some(Harness::Gemini) => p.sky.strong,
     };
 
     let row_border = if selected { p.ink } else { p.line };
@@ -1943,11 +1947,12 @@ fn DetailPane(
     let project_name = r.sel.project.clone();
     let harness_label = agent_label(r);
     // An unknown agent has no harness, so its character is drawn without a kind (#1393).
-    let harness_kind: &'static str = if r.unknown_agent.is_some() { "" } else { r.sel.option.harness.kind() };
+    let harness_kind: &'static str = r.sel.harness().map_or("", Harness::kind);
     let agent_project = r.sel.project.clone();
     let runs_project = r.sel.project.clone();
-    let model_title = r.sel.option.row_title();
-    let mode_label = r.sel.mode.label().to_string();
+    // An unknown agent has no model or mode to name (#1393).
+    let model_title = r.sel.option().map(|o| o.row_title()).unwrap_or_default();
+    let mode_label = r.sel.mode().map_or("없음", |m| m.label()).to_string();
     let prompt_text = r.prompt.clone();
     let computer = computer_chip_text(r.sel.computer.as_deref(), computers);
     // A run in progress (the optimistic row or a server run still Running) disables 지금 실행,
@@ -2515,12 +2520,14 @@ fn FormFields(ctx: &FormCtx) {
         .copied()
         .filter(|h| harness_block(*h, &agents, &[]).is_none())
         .collect();
-    let models = model_choices(&model_catalog(), &allowed, d.sel.option.harness, false);
+    let models = model_choices(&model_catalog(), &allowed, d.sel.harness(), false);
     let model_labels: Vec<String> = models.iter().map(|o| o.chip_label()).collect();
-    let model_at = models.iter().position(|o| *o == d.sel.option).unwrap_or(0);
-    let modes: Vec<crate::app::ui::home::PermMode> = modes_for(d.sel.option.harness).to_vec();
+    let model_at = models.iter().position(|o| Some(*o) == d.sel.option()).unwrap_or(0);
+    // An unknown agent has no modes until a harness is picked (#1393).
+    let modes: Vec<crate::app::ui::home::PermMode> =
+        d.sel.harness().map(|h| modes_for(h).to_vec()).unwrap_or_default();
     let mode_labels: Vec<String> = modes.iter().map(|m| m.label().to_string()).collect();
-    let mode_at = modes.iter().position(|m| *m == d.sel.mode).unwrap_or(0);
+    let mode_at = modes.iter().position(|m| Some(*m) == d.sel.mode()).unwrap_or(0);
     let schedule_hint = schedule_description(
         d.trigger,
         &d.cron,
@@ -2635,9 +2642,11 @@ fn FormFields(ctx: &FormCtx) {
                 FormLabel("하네스 · 모델 · 추론 강도");
                 let (pick, choices) = (*draft, models.clone());
                 // An unknown agent shows its stored name until a known harness is picked (#1393).
-                let current = match &d.unknown_agent {
-                    Some(stored) => crate::app::ui::routines::unknown_agent_label(stored),
-                    None => model_labels[model_at.min(model_labels.len().saturating_sub(1))].clone(),
+                let current = match &d.sel.agent {
+                    crate::app::ui::routines::RoutineAgent::Unknown(stored) => {
+                        crate::app::ui::routines::unknown_agent_label(stored)
+                    }
+                    crate::app::ui::routines::RoutineAgent::Known { .. } => model_labels[model_at.min(model_labels.len().saturating_sub(1))].clone(),
                 };
                 NamedSelect("하네스 · 모델 · 추론 강도", &current, &model_labels, model_at, 320.0, move |i| {
                     if let Some(o) = choices.get(i).copied() {
@@ -2651,12 +2660,16 @@ fn FormFields(ctx: &FormCtx) {
             }
             FormField::Mode => {
                 FormLabel("권한 모드");
-                let (pick, choices) = (*draft, modes.clone());
-                NamedSelect("권한 모드", &mode_labels[mode_at], &mode_labels, mode_at, 300.0, move |i| {
-                    if let Some(m) = choices.get(i).copied() {
-                        pick.update(|d| d.sel = d.sel.with_mode(m));
-                    }
-                });
+                if modes.is_empty() {
+                    Label("하네스를 고르시면 권한 모드를 고를 수 있습니다", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
+                } else {
+                    let (pick, choices) = (*draft, modes.clone());
+                    NamedSelect("권한 모드", &mode_labels[mode_at], &mode_labels, mode_at, 300.0, move |i| {
+                        if let Some(m) = choices.get(i).copied() {
+                            pick.update(|d| d.sel = d.sel.with_mode(m));
+                        }
+                    });
+                }
             }
             FormField::Computer => {
                 FormLabel("컴퓨터");
@@ -2748,10 +2761,9 @@ pub fn sample_entries() -> Vec<Entry> {
                     mode: default_mode(Harness::ClaudeCode),
                     computer: Some("mac-mini".into()),
                     chat_mode: crate::core::wire::ChatMode::Agent,
-                },
+                }.into(),
                 continue_session: None,
-                unknown_agent: None,
-            },
+                },
             runs: vec![
                 Run {
                     at: now - 180,
@@ -2786,10 +2798,9 @@ pub fn sample_entries() -> Vec<Entry> {
                     mode: default_mode(Harness::Codex),
                     computer: Some("mac-mini".into()),
                     chat_mode: crate::core::wire::ChatMode::Agent,
-                },
+                }.into(),
                 continue_session: None,
-                unknown_agent: None,
-            },
+                },
             runs: vec![
                 Run {
                     at: now - 60,
@@ -2819,10 +2830,9 @@ pub fn sample_entries() -> Vec<Entry> {
                     mode: default_mode(Harness::ClaudeCode),
                     computer: Some("ws-linux-01".into()),
                     chat_mode: crate::core::wire::ChatMode::Agent,
-                },
+                }.into(),
                 continue_session: None,
-                unknown_agent: None,
-            },
+                },
             runs: vec![Run {
                 at: now - 5 * 1440,
                 status: RunStatus::Done,
@@ -2845,10 +2855,9 @@ pub fn sample_entries() -> Vec<Entry> {
                     mode: default_mode(Harness::Codex),
                     computer: Some("win-desktop".into()),
                     chat_mode: crate::core::wire::ChatMode::Agent,
-                },
+                }.into(),
                 continue_session: None,
-                unknown_agent: None,
-            },
+                },
             runs: vec![
                 Run {
                     at: now - 420,
@@ -2878,10 +2887,9 @@ pub fn sample_entries() -> Vec<Entry> {
                     mode: default_mode(Harness::ClaudeCode),
                     computer: Some("ws-linux-01".into()),
                     chat_mode: crate::core::wire::ChatMode::Agent,
-                },
+                }.into(),
                 continue_session: None,
-                unknown_agent: None,
-            },
+                },
             runs: vec![
                 Run {
                     at: now - 10,
@@ -2911,10 +2919,9 @@ pub fn sample_entries() -> Vec<Entry> {
                     mode: default_mode(Harness::Gemini),
                     computer: Some("win-desktop".into()),
                     chat_mode: crate::core::wire::ChatMode::Agent,
-                },
+                }.into(),
                 continue_session: None,
-                unknown_agent: None,
-            },
+                },
             runs: vec![Run {
                 at: now - 3 * 1440,
                 status: RunStatus::Done,
@@ -2937,10 +2944,9 @@ pub fn sample_entries() -> Vec<Entry> {
                     mode: default_mode(Harness::ClaudeCode),
                     computer: Some("mac-mini".into()),
                     chat_mode: crate::core::wire::ChatMode::Agent,
-                },
+                }.into(),
                 continue_session: None,
-                unknown_agent: None,
-            },
+                },
             runs: vec![Run {
                 at: now - 1440,
                 status: RunStatus::Done,
@@ -2981,9 +2987,8 @@ mod tests {
             sel: Selection {
                 project: project.into(),
                 ..Selection::initial()
-            },
+            }.into(),
             continue_session: None,
-            unknown_agent: None,
         }
     }
 
@@ -3590,14 +3595,14 @@ mod tests {
     #[test]
     fn fr_l25_model_picker_lists_every_runnable_harness_but_one_for_a_server_routine() {
         let all = model_catalog();
-        let free = model_choices(&all, &[Harness::ClaudeCode, Harness::Codex], Harness::ClaudeCode, false);
+        let free = model_choices(&all, &[Harness::ClaudeCode, Harness::Codex], Some(Harness::ClaudeCode), false);
         assert!(free.iter().any(|o| o.harness == Harness::ClaudeCode));
         assert!(free.iter().any(|o| o.harness == Harness::Codex));
         assert!(!free.iter().any(|o| o.harness == Harness::Gemini));
-        let server = model_choices(&all, &[Harness::ClaudeCode, Harness::Codex], Harness::Codex, true);
+        let server = model_choices(&all, &[Harness::ClaudeCode, Harness::Codex], Some(Harness::Codex), true);
         assert!(!server.is_empty() && server.iter().all(|o| o.harness == Harness::Codex));
         // The current harness stays listed even when it cannot run now, so the picker shows it.
-        let kept = model_choices(&all, &[], Harness::Codex, false);
+        let kept = model_choices(&all, &[], Some(Harness::Codex), false);
         assert!(kept.iter().all(|o| o.harness == Harness::Codex) && !kept.is_empty());
     }
 
@@ -3717,8 +3722,8 @@ mod tests {
         assert_eq!(d.trigger, Trigger::Time);
         assert_eq!(d.cron, "0 9 * * *");
         assert_eq!(d.sel.project, "ember");
-        assert_eq!(d.sel.option, default_option(Harness::ClaudeCode));
-        assert_eq!(d.sel.mode, default_mode(Harness::ClaudeCode));
+        assert_eq!(d.sel.option().unwrap(), default_option(Harness::ClaudeCode));
+        assert_eq!(d.sel.mode().unwrap(), default_mode(Harness::ClaudeCode));
         assert_eq!(d.sel.computer, None);
     }
 
@@ -3766,9 +3771,9 @@ mod tests {
     fn fr_l25_harness_change_moves_the_mode_like_the_composer() {
         let mut d = FormDraft::new("ember");
         d.sel = d.sel.with_mode(PermMode::Plan);
-        assert_eq!(d.sel.mode, PermMode::Plan);
+        assert_eq!(d.sel.mode().unwrap(), PermMode::Plan);
         d.sel = d.sel.with_harness(Harness::Codex);
-        assert_eq!(d.sel.mode, default_mode(Harness::Codex));
+        assert_eq!(d.sel.mode().unwrap(), default_mode(Harness::Codex));
     }
 
     #[test]
@@ -4374,10 +4379,9 @@ mod tests {
                 time_zone: Some("UTC".into()),
                 prompt: "로컬 프롬프트".into(),
                 enabled: true,
-                sel: Selection::initial(),
+                sel: Selection::initial().into(),
                 continue_session: None,
-                unknown_agent: None,
-            });
+                });
         });
         assert!(with_store(|s| s.entries().iter().any(|e| e.routine.id == "test-rt-local")));
         clear_local_store();
@@ -4392,10 +4396,9 @@ mod tests {
                 time_zone: Some("UTC".into()),
                 prompt: "로컬 프롬프트 2".into(),
                 enabled: true,
-                sel: Selection::initial(),
+                sel: Selection::initial().into(),
                 continue_session: None,
-                unknown_agent: None,
-            });
+                });
         });
         assert!(with_store(|s| s.entries().iter().any(|e| e.routine.id == "test-rt-local-2")));
         crate::app::services::services().reset_demo();

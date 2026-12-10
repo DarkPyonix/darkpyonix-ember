@@ -20,7 +20,7 @@ use crate::core::wire::{
 };
 
 use super::home::{
-    DEFAULT_PROJECT, Harness, Selection, default_mode, default_option,
+    DEFAULT_PROJECT, Harness, ModelOption, PermMode, Selection, default_mode, default_option,
 };
 use super::shell::NavMenu;
 
@@ -345,14 +345,106 @@ pub struct Routine {
     pub prompt: String,
     pub enabled: bool,
     /// Project, model and effort, mode and computer, the same choices as the Home composer.
-    pub sel: Selection,
+    pub sel: RoutineSel,
     /// Session id when this routine continues an existing session (`ScheduleTarget::Continue`).
     pub continue_session: Option<String>,
-    /// The stored agent kind when the client does not know it (FR-L25, #1393). Such a routine
-    /// has no harness: [`agent_label`] names the stored kind, it cannot run ([`can_run`]) and it
-    /// cannot be saved until the user picks a known harness. `sel` then only carries the
-    /// project and computer; its harness, model and mode are never shown or sent.
-    pub unknown_agent: Option<String>,
+}
+
+/// A routine's agent: a known harness with its model and mode, or a stored kind the client
+/// does not know (FR-L25, #1393). An unknown agent has no model and no mode at all, so none
+/// can be shown, run or sent by mistake.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoutineAgent {
+    Known { option: ModelOption, mode: PermMode },
+    Unknown(String),
+}
+
+/// A routine's choices: [`Selection`] whose agent may be unknown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutineSel {
+    pub project: String,
+    pub agent: RoutineAgent,
+    /// Computer id; `None` is the main server.
+    pub computer: Option<String>,
+    pub chat_mode: crate::core::wire::ChatMode,
+}
+
+impl From<Selection> for RoutineSel {
+    fn from(s: Selection) -> RoutineSel {
+        RoutineSel {
+            project: s.project,
+            agent: RoutineAgent::Known { option: s.option, mode: s.mode },
+            computer: s.computer,
+            chat_mode: s.chat_mode,
+        }
+    }
+}
+
+impl RoutineSel {
+    /// The composer selection, `None` while the agent is unknown.
+    pub fn selection(&self) -> Option<Selection> {
+        match &self.agent {
+            RoutineAgent::Known { option, mode } => Some(Selection {
+                project: self.project.clone(),
+                option: *option,
+                mode: *mode,
+                computer: self.computer.clone(),
+                chat_mode: self.chat_mode,
+            }),
+            RoutineAgent::Unknown(_) => None,
+        }
+    }
+
+    pub fn option(&self) -> Option<ModelOption> {
+        match &self.agent {
+            RoutineAgent::Known { option, .. } => Some(*option),
+            RoutineAgent::Unknown(_) => None,
+        }
+    }
+
+    pub fn mode(&self) -> Option<PermMode> {
+        match &self.agent {
+            RoutineAgent::Known { mode, .. } => Some(*mode),
+            RoutineAgent::Unknown(_) => None,
+        }
+    }
+
+    pub fn harness(&self) -> Option<Harness> {
+        self.option().map(|o| o.harness)
+    }
+
+    /// Choosing a harness: as [`Selection::with_harness`]; an unknown agent takes the
+    /// harness's default model and mode.
+    pub fn with_harness(&self, h: Harness) -> RoutineSel {
+        match self.selection() {
+            Some(sel) => sel.with_harness(h).into(),
+            None => self.with_agent(default_option(h), default_mode(h)),
+        }
+    }
+
+    /// Choosing a picker row: as [`Selection::with_option`]; an unknown agent takes the row
+    /// and its harness's default mode.
+    pub fn with_option(&self, o: ModelOption) -> RoutineSel {
+        match self.selection() {
+            Some(sel) => sel.with_option(o).into(),
+            None => self.with_agent(o, default_mode(o.harness)),
+        }
+    }
+
+    /// Choosing a mode. An unknown agent has no mode to change.
+    pub fn with_mode(&self, m: PermMode) -> RoutineSel {
+        match self.selection() {
+            Some(sel) => sel.with_mode(m).into(),
+            None => self.clone(),
+        }
+    }
+
+    fn with_agent(&self, option: ModelOption, mode: PermMode) -> RoutineSel {
+        RoutineSel {
+            agent: RoutineAgent::Known { option, mode },
+            ..self.clone()
+        }
+    }
 }
 
 /// The name of an agent kind the client does not know.
@@ -368,15 +460,15 @@ pub fn unknown_agent_label(stored: &str) -> String {
 
 /// The routine's agent as the screen names it: the harness, or the unknown-agent label.
 pub fn agent_label(r: &Routine) -> String {
-    match &r.unknown_agent {
-        Some(stored) => unknown_agent_label(stored),
-        None => r.sel.option.harness.label().to_string(),
+    match &r.sel.agent {
+        RoutineAgent::Unknown(stored) => unknown_agent_label(stored),
+        RoutineAgent::Known { option, .. } => option.harness.label().to_string(),
     }
 }
 
 /// Whether the routine can run now: never while its agent is unknown.
 pub fn can_run(r: &Routine) -> bool {
-    r.unknown_agent.is_none()
+    r.sel.harness().is_some()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -729,16 +821,16 @@ pub fn schedule_description(trigger: Trigger, cron: &str, time_zone: &str, now: 
 pub fn model_choices(
     catalog: &[super::home::ModelOption],
     allowed: &[Harness],
-    current: Harness,
+    current: Option<Harness>,
     server: bool,
 ) -> Vec<super::home::ModelOption> {
     catalog
         .iter()
         .filter(|o| {
             if server {
-                o.harness == current
+                Some(o.harness) == current
             } else {
-                o.harness == current || allowed.contains(&o.harness)
+                Some(o.harness) == current || allowed.contains(&o.harness)
             }
         })
         .copied()
@@ -826,9 +918,7 @@ pub struct FormDraft {
     pub cron: String,
     pub time_zone: String,
     pub prompt: String,
-    pub sel: Selection,
-    /// See [`Routine::unknown_agent`]; cleared by [`FormDraft::pick_harness`].
-    pub unknown_agent: Option<String>,
+    pub sel: RoutineSel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -873,8 +963,8 @@ impl FormDraft {
             sel: Selection {
                 project: project.into(),
                 ..base
-            },
-            unknown_agent: None,
+            }
+            .into(),
         }
     }
 
@@ -889,7 +979,6 @@ impl FormDraft {
             time_zone: r.time_zone.as_deref().unwrap_or(DEFAULT_TIME_ZONE).into(),
             prompt: r.prompt.clone(),
             sel: r.sel.clone(),
-            unknown_agent: r.unknown_agent.clone(),
         }
     }
 
@@ -897,7 +986,6 @@ impl FormDraft {
     /// is no longer unknown.
     pub fn pick_harness(&mut self, h: Harness) {
         self.sel = self.sel.with_harness(h);
-        self.unknown_agent = None;
     }
 
     /// Switching trigger replaces the text with that trigger's starting value.
@@ -948,7 +1036,7 @@ impl FormDraft {
             }
             _ => {}
         }
-        if self.unknown_agent.is_some() {
+        if self.sel.harness().is_none() {
             out.push(FormError::AgentUnknown);
         }
         if self.prompt.trim().is_empty() {
@@ -980,7 +1068,6 @@ impl FormDraft {
             enabled,
             sel: self.sel.clone(),
             continue_session: None,
-            unknown_agent: self.unknown_agent.clone(),
         }
     }
 }
@@ -1233,14 +1320,12 @@ pub fn run_from_server(r: &ScheduleRun) -> Run {
 /// A server schedule as a routine. Model and mode are the harness defaults, since the server
 /// stores neither; the routine's name comes from `ScheduleTarget::New { title }` when present and
 /// non-empty, falling back to [`name_from_prompt`]. An agent kind the client does not know is
-/// kept as [`Routine::unknown_agent`], never replaced by another harness (#1393).
+/// kept as [`RoutineAgent::Unknown`] with no model or mode, never replaced by another harness
+/// (#1393).
 pub fn schedule_to_routine(s: &Schedule) -> Routine {
-    let known = Harness::from_kind(&s.agent);
-    let unknown_agent = known.is_none().then(|| s.agent.clone());
-    let base = Selection::initial();
-    let (option, mode) = match known {
-        Some(h) => (default_option(h), default_mode(h)),
-        None => (base.option, base.mode),
+    let agent = match Harness::from_kind(&s.agent) {
+        Some(h) => RoutineAgent::Known { option: default_option(h), mode: default_mode(h) },
+        None => RoutineAgent::Unknown(s.agent.clone()),
     };
     let (name, continue_session) = match &s.target {
         ScheduleTarget::New { title: Some(t) } if !t.trim().is_empty() => {
@@ -1265,15 +1350,13 @@ pub fn schedule_to_routine(s: &Schedule) -> Routine {
         },
         prompt: s.prompt.clone(),
         enabled: !s.paused,
-        sel: Selection {
+        sel: RoutineSel {
             project: s.project.clone(),
-            option,
-            mode,
+            agent,
             computer: s.computer_id.clone().filter(|c| c != "local"),
             chat_mode: crate::core::wire::ChatMode::Agent,
         },
         continue_session,
-        unknown_agent,
     }
 }
 
@@ -1312,7 +1395,7 @@ pub fn draft_schedule_kind(d: &FormDraft) -> ScheduleKind {
 pub fn new_schedule(d: &FormDraft, cwd: &str) -> NewSchedule {
     NewSchedule {
         project: d.sel.project.clone(),
-        agent: Some(d.sel.option.harness.kind().to_string()),
+        agent: d.sel.harness().map(|h| h.kind().to_string()),
         account: None,
         computer: d.sel.computer.clone(),
         cwd: Some(cwd.to_string()),
@@ -1330,7 +1413,7 @@ pub fn new_schedule(d: &FormDraft, cwd: &str) -> NewSchedule {
 pub fn schedule_patch(d: &FormDraft) -> SchedulePatch {
     SchedulePatch {
         project: Some(d.sel.project.clone()),
-        agent: Some(d.sel.option.harness.kind().to_string()),
+        agent: d.sel.harness().map(|h| h.kind().to_string()),
         computer: Some(d.sel.computer.clone().unwrap_or_default()),
         cwd: None,
         target: Some(ScheduleTarget::New {
@@ -1352,8 +1435,7 @@ pub fn changes_frozen_fields(d: &FormDraft, old: &Routine) -> bool {
 /// Whether the draft sets a harness the stored routine does not have: a known harness picked
 /// for an unknown agent, or a different known harness. A draft still unknown sets none.
 fn harness_changed(d: &FormDraft, old: &Routine) -> bool {
-    d.unknown_agent.is_none()
-        && (old.unknown_agent.is_some() || d.sel.option.harness != old.sel.option.harness)
+    d.sel.harness().is_some() && d.sel.harness() != old.sel.harness()
 }
 
 /// Shown while the server cannot be reached.
@@ -1382,7 +1464,9 @@ pub fn changed_patch(d: &FormDraft, old: &Routine) -> SchedulePatch {
     let cont = old.continue_session.is_some();
     SchedulePatch {
         project: (!cont && d.sel.project != old.sel.project).then(|| d.sel.project.clone()),
-        agent: (!cont && harness_changed(d, old)).then(|| d.sel.option.harness.kind().to_string()),
+        agent: (!cont && harness_changed(d, old))
+            .then(|| d.sel.harness().map(|h| h.kind().to_string()))
+            .flatten(),
         computer: (!cont && d.sel.computer != old.sel.computer)
             .then(|| d.sel.computer.clone().unwrap_or_default()),
         cwd: None,
@@ -1410,10 +1494,12 @@ pub fn unsaved_fields(d: &FormDraft, old: &Routine) -> Vec<&'static str> {
     if cont && harness_changed(d, old) {
         out.push("하네스");
     }
-    if d.unknown_agent.is_none() && d.sel.option != default_option(d.sel.option.harness) {
+    if d.sel.option().is_some_and(|o| o != default_option(o.harness)) {
         out.push("모델");
     }
-    if d.unknown_agent.is_none() && d.sel.mode != default_mode(d.sel.option.harness) {
+    if let (Some(o), Some(m)) = (d.sel.option(), d.sel.mode())
+        && m != default_mode(o.harness)
+    {
         out.push("권한 모드");
     }
     if cont && d.sel.computer != old.sel.computer {
@@ -1620,9 +1706,8 @@ mod tests {
             sel: Selection {
                 project: project.into(),
                 ..Selection::initial()
-            },
+            }.into(),
             continue_session: None,
-            unknown_agent: None,
         }
     }
 
@@ -1881,8 +1966,8 @@ mod tests {
         assert_eq!(d.trigger, Trigger::Time);
         assert_eq!(d.cron, "0 9 * * *");
         assert_eq!(d.sel.project, "ember");
-        assert_eq!(d.sel.option, default_option(Harness::ClaudeCode));
-        assert_eq!(d.sel.mode, default_mode(Harness::ClaudeCode));
+        assert_eq!(d.sel.option().unwrap(), default_option(Harness::ClaudeCode));
+        assert_eq!(d.sel.mode().unwrap(), default_mode(Harness::ClaudeCode));
         assert_eq!(d.sel.computer, None);
     }
 
@@ -1939,9 +2024,9 @@ mod tests {
     fn fr_l25_harness_change_moves_the_mode_like_the_composer() {
         let mut d = FormDraft::new("ember");
         d.sel = d.sel.with_mode(PermMode::Plan);
-        assert_eq!(d.sel.mode, PermMode::Plan);
+        assert_eq!(d.sel.mode().unwrap(), PermMode::Plan);
         d.sel = d.sel.with_harness(Harness::Codex);
-        assert_eq!(d.sel.mode, default_mode(Harness::Codex));
+        assert_eq!(d.sel.mode().unwrap(), default_mode(Harness::Codex));
     }
 
     #[test]
@@ -2282,7 +2367,7 @@ mod tests {
         assert_eq!(r.cron, "0 9 * * 1-5");
         assert!(r.enabled);
         assert_eq!(r.sel.project, "ember");
-        assert_eq!(r.sel.option.harness, Harness::Codex);
+        assert_eq!(r.sel.harness().unwrap(), Harness::Codex);
         assert_eq!(r.sel.computer, None, "local is the main server");
         assert_eq!(e.next_at, Some(2), "server ms become minutes");
         assert_eq!(e.runs.len(), 1);
@@ -2461,7 +2546,7 @@ mod tests {
         if let Some(other_opt) = crate::app::ui::home::model_catalog()
             .iter()
             .copied()
-            .find(|o| o.harness == old.sel.option.harness && *o != default_option(old.sel.option.harness))
+            .find(|o| o.harness == old.sel.harness().unwrap() && *o != default_option(old.sel.harness().unwrap()))
         {
             custom.sel = custom.sel.with_option(other_opt);
         }

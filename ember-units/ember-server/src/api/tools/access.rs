@@ -94,13 +94,12 @@ impl ToolKind {
     }
 
     /// The default of a tool with no stored policy (FR-S14): allow for an MCP server, which the
-    /// owner added to the registry to hand to sessions (FR-A7), and for an integration, whose
-    /// read tools are answered with no access set while its write tools need an explicit level
-    /// (FR-S14c); ask for a CLI, which runs with the server's logins.
+    /// owner added to the registry to hand to sessions (FR-A7), and ask for an integration or a
+    /// CLI, which hold the server's credentials and logins.
     fn default_mode(self) -> AccessMode {
         match self {
-            Self::Mcp | Self::Integration => AccessMode::Allow,
-            Self::Cli => AccessMode::Ask,
+            Self::Mcp => AccessMode::Allow,
+            Self::Integration | Self::Cli => AccessMode::Ask,
         }
     }
 }
@@ -223,7 +222,7 @@ mod tests {
     #[test]
     fn fr_s14_a_tool_with_no_policy_defaults_by_kind() {
         assert_eq!(ToolKind::Mcp.default_mode(), AccessMode::Allow);
-        assert_eq!(ToolKind::Integration.default_mode(), AccessMode::Allow);
+        assert_eq!(ToolKind::Integration.default_mode(), AccessMode::Ask);
         assert_eq!(ToolKind::Cli.default_mode(), AccessMode::Ask);
     }
 

@@ -10,9 +10,11 @@
 //! - `GET /api/a2a/integrations/{id}/tools` (runtime token) lists the tools, each with `write`;
 //! - `POST /api/a2a/integrations/calls` (runtime token) `{integration, call, tool, arguments}`
 //!   answers `{decision: "allow", result}` or `{decision: "deny", code}`, like the MCP call route;
-//! - read tools follow the integration's Tools access (`FR-L38`, default allow); a write tool is
-//!   refused unless a project, agent or session level of that access allows (or asks) it, so the
-//!   default alone never opens a write.
+//! - read tools follow the integration's Tools access (`FR-L38`, default ask: a read with no
+//!   access set is held for approval); a write tool is refused unless a project, agent or session
+//!   level of that access allows (or asks) it, so the default alone never opens a write;
+//! - a registered integration whose server-held connection is gone answers `not_connected`;
+//! - each use is listed by `GET /api/tools/integrations/{id}/activity` for the card.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -118,13 +120,17 @@ struct World {
 
 /// `connected`: whether the operator provisioned a server-held GitHub connection.
 async fn world(connected: bool) -> World {
+    world_with(connected, connected).await
+}
+
+/// `registered`: the integration was registered while its connection was provisioned;
+/// `held`: the connection is still provisioned when the agents start (false: removed since).
+async fn world_with(registered: bool, held: bool) -> World {
     let github = FakeGithub::default();
     let api_url = github.serve().await;
-    let provisioned = if connected {
-        json!({"gh-server": {"provider": "github", "token": CREDENTIAL, "api_url": api_url}}).to_string()
-    } else {
-        "{}".to_string()
-    };
+    let connection = json!({"gh-server": {"provider": "github", "token": CREDENTIAL, "api_url": api_url}}).to_string();
+    let provisioned = if registered { connection } else { "{}".to_string() };
+    let held_now = if held { provisioned.clone() } else { "{}".to_string() };
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open_in_memory().unwrap());
     let agents = Recording::default();
@@ -135,13 +141,13 @@ async fn world(connected: bool) -> World {
     a2a.install();
     let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
     mcp.install(&sessions);
-    let provisioning = Arc::new(Provisioning::from_json(&provisioned).unwrap());
+    let provisioning = Arc::new(Provisioning::from_json(&held_now).unwrap());
     let integrations = ember_server::integrations::AgentIntegrations::new(store.clone(), provisioning.clone());
     integrations.install(&sessions);
     let app = ember_server::api::tools::router_with_integrations(store.clone(), mcp.clone(), Provisioning::from_json(&provisioned).unwrap())
         .merge(ember_server::integrations::calls::router(a2a, sessions.clone(), integrations))
         .layer(axum::Extension(ember_server::owner::OwnerCaller { name: "owner".into() }));
-    if connected {
+    if registered {
         let (status, body) = call(
             &app,
             "POST",
@@ -217,6 +223,21 @@ async fn use_tool(w: &World, token: &str, call_id: &str, tool: &str, arguments: 
     v
 }
 
+fn events(w: &World, id: &str) -> Vec<AgentEvent> {
+    w.sessions.store().events_after(id, 0).unwrap().into_iter().map(|e| e.event).collect()
+}
+
+fn requested_tool(w: &World, id: &str, approval_id: &str) -> Option<String> {
+    events(w, id).into_iter().find_map(|e| match e {
+        AgentEvent::ApprovalRequested { approval_id: a, tool, .. } if a == approval_id => Some(tool),
+        _ => None,
+    })
+}
+
+async fn activity(w: &World, id: &str) -> (StatusCode, Value) {
+    call(&w.app, "GET", &format!("/api/tools/integrations/{id}/activity"), None, None).await
+}
+
 fn list_pulls() -> Value {
     json!({"owner": "acme", "repo": "app"})
 }
@@ -259,10 +280,11 @@ async fn fr_s14c_tools_list_marks_reads_and_writes() {
 }
 
 #[tokio::test]
-async fn fr_s14c_a_read_tool_is_on_by_default_and_uses_the_server_connection() {
+async fn fr_s14c_an_allowed_read_tool_uses_the_server_connection() {
     let w = world(true).await;
     let id = started(&w).await;
     let token = w.agents.token(&id);
+    set_access(&w, json!({"scope": "project", "id": "acme", "mode": "allow"})).await;
     let answer = use_tool(&w, &token, "r1", "list_pull_requests", list_pulls()).await;
     assert_eq!(answer["decision"], "allow", "{answer}");
     assert!(answer["result"].to_string().contains("Add tools"));
@@ -321,4 +343,67 @@ async fn fr_s14c_without_a_server_connection_github_is_not_offered() {
     let (status, _) = call(&w.app, "POST", "/api/a2a/integrations/calls", Some(&token), Some(body)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(w.github.received().is_empty());
+}
+
+#[tokio::test]
+async fn fr_s14c_a_read_with_no_access_set_is_held_as_ask() {
+    let w = world(true).await;
+    let id = started(&w).await;
+    let token = w.agents.token(&id);
+    let app = w.app.clone();
+    let task = tokio::spawn(async move {
+        let body = json!({"integration": INTEGRATION, "call": "h1", "tool": "list_pull_requests", "arguments": list_pulls()});
+        call(&app, "POST", "/api/a2a/integrations/calls", Some(&token), Some(body)).await
+    });
+    wait_for("the held read", || requested_tool(&w, &id, "ember-held:h1").is_some()).await;
+    assert_eq!(requested_tool(&w, &id, "ember-held:h1").unwrap(), format!("mcp__ember-{INTEGRATION}__list_pull_requests"));
+    assert!(w.github.received().is_empty(), "nothing reaches GitHub while the read waits");
+    assert!(!task.is_finished());
+    w.sessions.answer(&id, "ember-held:h1", ApprovalDecision::AllowOnce).await.unwrap();
+    let (status, answer) = task.await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer["decision"], "allow", "{answer}");
+    assert_eq!(w.github.received().len(), 1);
+}
+
+#[tokio::test]
+async fn fr_s14c_a_removed_server_connection_answers_not_connected() {
+    let w = world_with(true, false).await;
+    let id = started(&w).await;
+    let req = w.agents.request(&id);
+    assert!(
+        req.mcp_servers.iter().any(|s| s.name == format!("ember-{INTEGRATION}")),
+        "still attached, so the agent hears why it cannot use GitHub"
+    );
+    let token = w.agents.token(&id);
+    set_access(&w, json!({"scope": "project", "id": "acme", "mode": "allow"})).await;
+    let answer = use_tool(&w, &token, "n1", "list_pull_requests", list_pulls()).await;
+    assert_eq!(answer, json!({"decision": "deny", "code": "not_connected"}));
+    assert!(w.github.received().is_empty());
+}
+
+#[tokio::test]
+async fn fr_s14c_each_use_is_listed_for_the_integration_card() {
+    let w = world(true).await;
+    let id = started(&w).await;
+    let token = w.agents.token(&id);
+    let (status, empty) = activity(&w, INTEGRATION).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(empty, json!({"activity": []}));
+
+    set_access(&w, json!({"scope": "project", "id": "acme", "mode": "allow"})).await;
+    use_tool(&w, &token, "a1", "list_pull_requests", list_pulls()).await;
+    use_tool(&w, &token, "a2", "create_issue_comment", comment()).await;
+    let (status, list) = activity(&w, INTEGRATION).await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = list["activity"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    // Newest first.
+    assert_eq!((rows[0]["tool"].as_str(), rows[0]["outcome"].as_str()), (Some("create_issue_comment"), Some("refused")));
+    assert_eq!((rows[1]["tool"].as_str(), rows[1]["outcome"].as_str()), (Some("list_pull_requests"), Some("allowed")));
+    assert_eq!(rows[0]["session_id"], id.as_str());
+    assert!(rows[0]["at"].as_i64().unwrap() > 0);
+
+    let (status, _) = activity(&w, "no-such-integration").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

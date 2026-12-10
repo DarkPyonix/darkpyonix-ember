@@ -482,7 +482,7 @@ const ROOM_SPARK_SVG: &str = include_str!("../../../../assets/nav/room-spark.svg
 
 /// The room's mark (`channels.js` roomIcon): a rounded tile in the project's colour with the
 /// room's own motif, chosen from the room id (`room_motif`). The motifs are drawn still; the
-/// mockup's animation is not built (TODO(compose-rust#1199): no looping animation).
+/// mockup's animation is not built.
 fn RoomIcon(room_id: &str, project: &str, size: f32) {
     use crate::app::ui::channels::{room_motif, RoomMotif};
     let p = ember_theme().palette;

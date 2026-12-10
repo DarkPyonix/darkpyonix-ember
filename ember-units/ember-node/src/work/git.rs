@@ -243,6 +243,14 @@ async fn run(
             let r: git_blame::GitBlameRequest = arguments(body)?;
             value(git_blame::blame(node.policy(), &r).await?)
         }
+        GitOperation::Head => {
+            let r: GitRepoRequest = arguments(body)?;
+            value(git_changes::head(node.policy(), &r).await?)
+        }
+        GitOperation::Numstat => {
+            let r: git_changes::GitNumstatRequest = arguments(body)?;
+            value(git_changes::numstat(node.policy(), &r).await?)
+        }
         GitOperation::Github => {
             let r: git_github::GitGithubRequest = arguments(body)?;
             value(git_github::summarize(node.policy(), &r).await?)

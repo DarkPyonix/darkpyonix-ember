@@ -22,6 +22,8 @@
 //! | `merge` | `{}` (FR-G16) |
 //! | `merge/abort`, `merge/commit` | `{confirm}` (FR-G17) |
 //! | `blame` | `{path, line, contents?}` (FR-L31.8: one line's last commit for the editor) |
+//! | `head` | `{}` (FR-L18.9: the checked out commit, `{sha}`, `null` before the first commit) |
+//! | `numstat` | `{base}` (FR-L18.9: the work tree's changes since `base`, with line counts) |
 //!
 //! The server does not interpret the body. It adds `repo`, the working directory of the
 //! project's most recent unarchived session (or of the session named by `?session=<id>`), and

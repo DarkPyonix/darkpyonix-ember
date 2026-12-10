@@ -1325,40 +1325,21 @@ pub fn PaneTranscript(session: &str, agent: &str) {
 /// New output is followed with the toolkit's scroll state, as the transcript is
 /// (compose-rust#385, `FollowNewest`): the pane opens at its newest line and stays there unless
 /// the reader scrolled up.
-/// Outside the demo it attaches as a read-only viewer to the member's running agent terminal on
-/// the session's computer, found by the member's session id (FR-L18.10), and detaches when the pane
-/// leaves the screen (the terminal keeps running).
+/// Outside the demo it shows the member session's newest agent run, read-only, from the server's
+/// run record (FR-L18.11), and stops reading when the pane leaves the screen.
 pub fn PaneTerminal(member: &Member, project: &str) {
-    use crate::app::terminal_stream::{start_view_with, TermReach, TerminalHandle};
+    use crate::app::terminal_stream::{start_run_view, TermReach, TerminalHandle};
     use crate::app::ui::term_pane::{self as tp, TermRole, TermView};
     let p = ember_theme().palette;
     let demo = services().demo.is_some();
     let sid = member.session_id.clone();
-    let computer = remember_with_key(sid.clone(), || mutable_state_of(None::<String>));
     let revision = remember_with_key(sid.clone(), || mutable_state_of(0u64));
     let handle = remember_with_key(sid.clone(), || Rc::new(RefCell::new(None::<TerminalHandle>)));
     if !demo {
-        {
-            let (sid, computer) = (sid.clone(), computer);
-            launched_effect(sid.clone(), move || async move {
-                let (s_id, c_st) = (sid.clone(), computer);
-                run_shared(
-                    async move { services().client.api().session_computer(&s_id).await.map_err(|e| e.to_string()) },
-                    move |r: Result<CurrentComputer, String>| {
-                        if let Ok(c) = r {
-                            c_st.set(Some(c.computer.id));
-                        }
-                    },
-                );
-            });
-        }
-        let computer_id = computer.get();
-        let (handle_start, project_start, sid_start) = (handle.clone(), project.to_string(), sid.clone());
-        disposable_effect((sid.clone(), computer_id.clone()), move || {
-            if let Some(id) = &computer_id {
-                // Over the transport when the server is a peer (FR-N9, #867), else over HTTP as before.
-                *handle_start.borrow_mut() = Some(start_view_with(TermReach::of_app(), id, &project_start, &sid_start, None));
-            }
+        let (handle_start, sid_start) = (handle.clone(), sid.clone());
+        disposable_effect(sid.clone(), move || {
+            // Over the transport when the server is a peer (FR-N9, #867), else over HTTP.
+            *handle_start.borrow_mut() = Some(start_run_view(TermReach::of_app(), &sid_start, None));
             let handle_stop = handle_start.clone();
             on_dispose(move || {
                 if let Some(h) = handle_stop.borrow_mut().take() {
@@ -1381,13 +1362,11 @@ pub fn PaneTerminal(member: &Member, project: &str) {
     let _ = revision.get();
     let attached = handle.borrow().clone();
     let state = attached.as_ref().map(TerminalHandle::snapshot);
-    let pick = attached.as_ref().and_then(TerminalHandle::pick);
+    let no_run = attached.as_ref().is_some_and(TerminalHandle::no_run);
     let view = if demo {
         tp::view_for_member(true, None, &member.agent, &member.agent, project, &member.task)
-    } else if computer.get().is_none() {
-        TermView::Connecting
     } else {
-        tp::view_for_attached(state.as_ref(), pick.as_ref())
+        tp::view_for_run(state.as_ref(), no_run)
     };
     let note = |text: &str| {
         let text = text.to_string();

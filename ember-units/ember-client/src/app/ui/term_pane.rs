@@ -20,7 +20,7 @@ pub const RENDER_LINES: usize = 500;
 pub const CONNECTING: &str = "터미널에 연결하는 중입니다";
 pub const NO_TERMINAL: &str = "이 팀원에게는 볼 수 있는 터미널이 없습니다";
 pub const FAILED: &str = "터미널에 연결하지 못했습니다. 잠시 뒤에 다시 시도해 주세요";
-pub const NO_AGENT_TERMINAL: &str = "이 팀원의 실행 중인 에이전트 터미널이 없습니다";
+pub const NO_RUN: &str = "이 팀원은 아직 실행한 명령이 없습니다";
 pub const DROPPED: &str = "터미널 연결이 끊어졌습니다";
 pub const EMPTY: &str = "터미널에 아직 출력이 없습니다";
 
@@ -225,14 +225,13 @@ pub fn view_for_member(
     }
 }
 
-/// The view of a member's terminal attached through the relay (FR-L18.10): why there is none when the
-/// member's session has no running agent terminal, else the stream's state (connecting until it reports).
-pub fn view_for_attached(state: Option<&TerminalState>, pick: Option<&crate::app::terminal_stream::TermPick>) -> TermView {
-    use crate::app::terminal_stream::TermPick;
-    match pick {
-        Some(TermPick::None) => TermView::Note(NO_AGENT_TERMINAL),
-        Some(TermPick::One(_)) | None => state.map(view_from_state).unwrap_or(TermView::Connecting),
+/// The view of a member's newest agent run (FR-L18.11): says so when the session has no run yet,
+/// else the run's screen (connecting until it reports).
+pub fn view_for_run(state: Option<&TerminalState>, no_run: bool) -> TermView {
+    if no_run {
+        return TermView::Note(NO_RUN);
     }
+    state.map(view_from_state).unwrap_or(TermView::Connecting)
 }
 
 /// Sample screen for `EMBER_DEMO_DATA`, shaped like the mockup's `termHtml`.
@@ -375,23 +374,21 @@ mod tests {
 
     #[test]
     fn fr_l18_terminal_strings_are_clean() {
-        for s in [CONNECTING, NO_TERMINAL, FAILED, DROPPED, EMPTY, NO_AGENT_TERMINAL] {
+        for s in [CONNECTING, NO_TERMINAL, FAILED, DROPPED, EMPTY, NO_RUN] {
             assert!(!s.contains('\u{2014}') && !s.contains("준비 중"));
         }
     }
 
     #[test]
-    fn fr_l18_10_no_terminal_for_the_member_says_so() {
-        use crate::app::terminal_stream::TermPick;
-        assert_eq!(view_for_attached(None, Some(&TermPick::None)), TermView::Note(NO_AGENT_TERMINAL));
-        assert_eq!(view_for_attached(None, Some(&TermPick::One("t".into()))), TermView::Connecting);
-        assert_eq!(view_for_attached(None, None), TermView::Connecting);
+    fn fr_l18_11_no_run_for_the_member_says_so() {
+        assert_eq!(view_for_run(None, true), TermView::Note(NO_RUN));
+        assert_eq!(view_for_run(None, false), TermView::Connecting);
         let state = TerminalState {
             status: TerminalStatus::Connected,
             lines: vec!["$ ls".into()],
             ..Default::default()
         };
-        match view_for_attached(Some(&state), None) {
+        match view_for_run(Some(&state), false) {
             TermView::Lines { rows, .. } => assert_eq!(rows[0].1, "$ ls"),
             other => panic!("expected lines, got {other:?}"),
         }

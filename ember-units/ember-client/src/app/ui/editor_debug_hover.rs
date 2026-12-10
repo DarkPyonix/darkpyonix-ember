@@ -34,8 +34,8 @@ use crate::editor_conn::uri::UriComponents;
 const HOVER_EVAL_BASE: u64 = 1 << 41;
 /// Code-OSS's `editor.hover.hidingDelay` default: how long a card waits after the pointer left
 /// its expression before it goes, so the pointer can reach it.
-// TODO(compose-rust#1091): keep Code-OSS's safe triangle once the hover reports the pointer's
-// window position; this fixed grace stands in for it.
+// TODO(compose-rust#1091): add Code-OSS's safe triangle beside this delay once the hover
+// reports the pointer's window position.
 pub(crate) const HIDING_DELAY: Duration = Duration::from_millis(300);
 /// Separates the parts of a tree row's path.
 const SEP: char = '\u{1f}';

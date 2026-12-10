@@ -1718,7 +1718,12 @@ impl Computers {
             let dir = self.runtime_dir.lock().unwrap().clone().unwrap_or_else(|| {
                 crate::runtime_dir::runtime_dir(&crate::runtime_dir::data_dir_from_vars(|name| std::env::var_os(name)))
             });
-            *bridge = Some(bridge::ExecBridge::start(dialer, &dir, self.server_clis.get().cloned())?);
+            *bridge = Some(bridge::ExecBridge::start(
+                dialer,
+                &dir,
+                self.server_clis.get().cloned(),
+                self.runs.get().cloned(),
+            )?);
         }
         let b = bridge.as_ref().expect("started above");
         Ok((b.address().to_string(), b.grant(session, &c.id, peer)))

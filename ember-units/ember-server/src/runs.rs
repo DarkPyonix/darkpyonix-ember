@@ -235,6 +235,16 @@ impl Runs {
         }))
     }
 
+    /// The stored output of run `id` (tests of the places that record runs).
+    #[cfg(test)]
+    pub(crate) fn output_for_test(&self, id: &str) -> Vec<u8> {
+        self.db
+            .lock()
+            .unwrap()
+            .query_row("SELECT output FROM runs WHERE id = ?1", params![id], |row| row.get(0))
+            .unwrap_or_default()
+    }
+
     fn insert(&self, info: &RunInfo) -> anyhow::Result<()> {
         let db = self.db.lock().unwrap();
         db.execute(

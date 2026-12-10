@@ -7,7 +7,10 @@ use std::time::Instant;
 
 use ember_client::editor::engine::ReadPurpose;
 use ember_client::editor::languages::LanguageRegistry;
-use ember_client::editor::webview::host::{FakeHost, HostCall, HostEvent, PaneStatus, WebviewDriver, WebviewPanes, WAITING_TEXT};
+use ember_client::editor::webview::host::{HostEvent, PaneStatus, WebviewDriver, WebviewPanes, WAITING_TEXT};
+
+mod fake_webview_host;
+use fake_webview_host::{FakeHost, HostCall};
 use ember_client::editor::webview::resource::{self, Decision, ResourceResponse};
 use ember_client::editor::webview::theme::{self, Fonts, ThemeKind};
 use ember_client::editor::webview::{shim, Out, Pending, WebviewEvent, WebviewKind, WebviewUpdate, Webviews};

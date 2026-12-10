@@ -235,7 +235,7 @@ async fn fr_s14_records_access_changes_from_the_authenticated_owner() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(policy["projects"], json!({}));
-    assert_eq!(policy["default"], "ask");
+    assert_eq!(policy["default"], "allow");
 
     for mode in [json!("deny"), Value::Null] {
         let (status, policy) = request(

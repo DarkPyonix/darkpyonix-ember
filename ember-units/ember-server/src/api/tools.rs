@@ -133,7 +133,7 @@ pub fn router(store: Arc<Store>, mcp: Arc<McpRegistry>) -> Router {
 pub fn router_with_integrations(
     store: Arc<Store>,
     mcp: Arc<McpRegistry>,
-    provisioning: Provisioning,
+    provisioning: impl Into<Arc<Provisioning>>,
 ) -> Router {
     Router::new()
         .route("/api/tools", get(catalogue))
@@ -144,7 +144,7 @@ pub fn router_with_integrations(
         .with_state(Tools {
             store,
             mcp,
-            integrations: Arc::new(provisioning),
+            integrations: provisioning.into(),
         })
 }
 
@@ -329,10 +329,9 @@ async fn update_access(
     let policy = access::update(&tools.store, kind, &id, change, &actor)
         .map_err(storage_error)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Session not found"))?;
-    if matches!(kind, ToolKind::Mcp | ToolKind::Cli) {
-        // A call held for approval resolves at once when its mode is no longer ask (FR-S14, FR-S18).
-        tools.mcp.access_changed();
-    }
+    // A call held for approval resolves at once when its mode is no longer ask (FR-S14, FR-S18,
+    // and an integration tool set's call, FR-S14c).
+    tools.mcp.access_changed();
     Ok(Json(policy))
 }
 

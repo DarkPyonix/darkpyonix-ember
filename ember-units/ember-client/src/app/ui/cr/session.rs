@@ -38,6 +38,7 @@ pub use crate::app::ui::session::{
     token_value_text, token_width_pct, vendor_accent, InfoCard, KanbanColumn, PANE_H, PaneMove, PaneTab,
     PaneToggle, ProjectPanes, SIDE_LIST_W, SOON, Section, SessionView, SideListMode, UI_STRINGS,
     add_pane, can_move, close_pane, current_mode, environment_rows, ide_choices, kanban, SessionBranch,
+    ChangesCard, ContextCard,
     kanban_column, lease_plan, mode_chip_label, mode_chip_warns, mode_rows, model_chip_label,
     move_pane, multi_view_paged, swipe_pane_width, SWIPE_GAP, reorder_pane, resolve_project, side_list_mode,
     side_sections, single_target, toolbar_fold_level, toolbar_width, view_chips_below,
@@ -2262,6 +2263,8 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
     let branch = remember_with_key(sid.clone(), || mutable_state_of(SessionBranch::Loading));
     let collapsed = remember_with_key(sid.clone(), || mutable_state_of(HashSet::<usize>::new()));
     let is_demo = services().demo.is_some();
+    let context = remember_with_key(sid.clone(), || mutable_state_of(ContextCard::Loading));
+    let changes = remember_with_key(sid.clone(), || mutable_state_of(ChangesCard::Loading));
 
     {
         let sid_load = sid.clone();
@@ -2320,6 +2323,24 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
             );
         });
     }
+    // FR-L18.7, FR-L18.9: the 컨텍스트 and 변경 사항 cards, read when the panel opens and again
+    // when the session's status changes (each turn's end), only from the server's answers.
+    {
+        let status_key = rec.as_ref().map(|r| format!("{:?}", r.status)).unwrap_or_default();
+        let (sid_load, ctx_st, chg_st) = (sid.clone(), context, changes);
+        launched_effect((sid.clone(), status_key), move || async move {
+            let s_ctx = sid_load.clone();
+            run_shared(
+                async move { services().client.api().session_context(&s_ctx).await },
+                move |r| ctx_st.set(ContextCard::from_result(r)),
+            );
+            let s_chg = sid_load;
+            run_shared(
+                async move { services().client.api().session_changes(&s_chg).await },
+                move |r| chg_st.set(ChangesCard::from_result(r)),
+            );
+        });
+    }
     let comp_now = computer.get();
     let repository = rec
         .as_ref()
@@ -2357,6 +2378,10 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
                         let md_c = model_str.clone();
                         let comp_c = comp_str.clone();
                         let title_text = card.label();
+                        let ctx_now = context.get();
+                        let chg_now = changes.get();
+                        let header_ctx = ctx_now.lines().map(|(head, _)| head);
+                        let header_chg = if card == InfoCard::Changes { chg_now.totals() } else { None };
 
                         EmberCard(false, true, None, Some(SP[2]), None, move || {
                             { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new().fill_max_width(), content = move || {
@@ -2389,6 +2414,15 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
                                                         12.0,
                                                     );
                                                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                                                    if card == InfoCard::Context {
+                                                        if let Some(h) = &header_ctx {
+                                                            Label(h, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                                                        }
+                                                    }
+                                                    if let Some((add, del)) = &header_chg {
+                                                        Label(add, Fs::Xs, Weight::Medium, Some(paint(p.green.strong)), Some(1));
+                                                        Label(del, Fs::Xs, Weight::Medium, Some(paint(p.red.strong)), Some(1));
+                                                    }
                                                 }) };
                                         },
                                     );
@@ -2453,6 +2487,36 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
                                                     Label(SOON, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
                                                 }
                                             }
+                                            InfoCard::Context => match (ctx_now.note(), ctx_now.lines(), ctx_now.fraction()) {
+                                                (Some(note), _, _) => Label(note, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(2)),
+                                                (None, Some((head, figures)), Some(fraction)) => {
+                                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), content = move || {
+                                                            Label(&head, Fs::Sm, Weight::Semibold, None, Some(1));
+                                                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                                                            Label(&figures, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                                                        }) };
+                                                    TrackBar(fraction * 100.0, 6.0, p.blue.strong);
+                                                }
+                                                _ => {}
+                                            },
+                                            InfoCard::Changes => match &chg_now {
+                                                ChangesCard::Loading => Label(crate::app::ui::session::PANEL_LOADING, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1)),
+                                                ChangesCard::Note(note) => Label(note, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(2)),
+                                                ChangesCard::Ready { rows, .. } => {
+                                                    for r in rows.iter() {
+                                                        let row = r.clone();
+                                                        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), content = move || {
+                                                                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), {
+                                                                    Label(&row.path, Fs::Sm, Weight::Regular, None, Some(1));
+                                                                }) };
+                                                                if let Some((add, del)) = row.counts {
+                                                                    Label(&format!("+{add}"), Fs::Xs, Weight::Medium, Some(paint(p.green.strong)), Some(1));
+                                                                    Label(&format!("-{del}"), Fs::Xs, Weight::Medium, Some(paint(p.red.strong)), Some(1));
+                                                                }
+                                                            }) };
+                                                    }
+                                                }
+                                            },
                                         }
                                     }
                                 }) };

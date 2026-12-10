@@ -1,4 +1,4 @@
-//! Tokens per session and per day (SPEC FR-U7).
+//! Tokens per session and per day (SPEC FR-U7), and the median approval wait (FR-U7a).
 //!
 //! Every `usage` event an agent adapter emits is already stored in `events`, so the totals are
 //! queries over that table and nothing is recorded twice. A turn's counts are what the harness
@@ -86,6 +86,22 @@ pub struct UsageSummary {
     pub totals: Tokens,
     pub by_agent: Vec<AgentUsage>,
     pub cost_note: &'static str,
+    /// Approvals answered inside the window (FR-U7a).
+    pub approvals_answered: u64,
+    /// Median time from an approval request to its answer, in ms, over the approvals answered
+    /// inside the window; `None` (serialised `null`) when none was answered (FR-U7a).
+    pub approval_wait_median_ms: Option<u64>,
+}
+
+/// The median of `waits` (the mean of the two middle values, rounded down, for an even count);
+/// `None` for no value. Sorts `waits` in place.
+pub fn median_ms(waits: &mut [u64]) -> Option<u64> {
+    if waits.is_empty() {
+        return None;
+    }
+    waits.sort_unstable();
+    let mid = waits.len() / 2;
+    Some(if waits.len() % 2 == 1 { waits[mid] } else { (waits[mid - 1] + waits[mid]) / 2 })
 }
 
 const DAY_MS: i64 = 86_400_000;
@@ -190,8 +206,31 @@ impl Store {
             totals.add(input, output, turns);
             agents.entry(agent).or_default().add(input, output, turns);
         }
+        drop(stmt);
+        // FR-U7a: each request's wait is the time to the first answer with its id in its session,
+        // counted when that answer falls inside the window.
+        let mut waits: Vec<u64> = {
+            let mut stmt = conn.prepare(
+                "SELECT MIN(a.at) - r.at
+                 FROM events r
+                 JOIN sessions s ON s.id = r.session_id
+                 JOIN events a ON a.session_id = r.session_id AND a.seq > r.seq
+                   AND json_extract(a.event, '$.kind') = 'approval_resolved'
+                   AND json_extract(a.event, '$.approval_id') = json_extract(r.event, '$.approval_id')
+                 WHERE json_extract(r.event, '$.kind') = 'approval_requested'
+                   AND (?3 IS NULL OR s.project = ?3)
+                 GROUP BY r.session_id, r.seq
+                 HAVING MIN(a.at) >= ?1 AND MIN(a.at) < ?2",
+            )?;
+            let rows = stmt.query_map(params![first, today + DAY_MS, project], |r| r.get::<_, i64>(0))?;
+            rows.map(|w| w.map(|w| w.max(0) as u64)).collect::<rusqlite::Result<_>>()?
+        };
+        let approvals_answered = waits.len() as u64;
+        let approval_wait_median_ms = median_ms(&mut waits);
         let days: Vec<DayUsage> = by_day.into_values().collect();
         Ok(UsageSummary {
+            approvals_answered,
+            approval_wait_median_ms,
             from: days.first().map(|d| d.day.clone()).unwrap_or_default(),
             to: days.last().map(|d| d.day.clone()).unwrap_or_default(),
             days,

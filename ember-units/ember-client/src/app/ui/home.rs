@@ -11,6 +11,8 @@
 //! TODO, never an estimate.
 
 use crate::core::wire::DailyUsage;
+use crate::core::api::UsageSummary;
+use crate::app::ui::usage::Load;
 use crate::core::state::{LauncherStatus, Reachability, State};
 
 use crate::app::model;
@@ -1097,10 +1099,10 @@ pub fn kpi_value_parts(kpi: &Kpi) -> (String, String) {
     (kpi.value.clone(), kpi.unit.to_string())
 }
 
-/// The four KPIs: running members, online computers, success rate, approval wait.
-/// Approval wait shows how many are waiting now (the client has that) but not the median
-/// (TODO(server): no approval timing in the client's state).
-pub fn kpis(counts: &StatusCounts, online: usize, computers: usize) -> [Kpi; 4] {
+/// The four KPIs: running members, online computers, success rate, approval wait. The approval
+/// wait is the server's median over the usage window (`approval_wait_median_ms` of
+/// `GET /api/usage/summary`, FR-U7a), with how many wait now beside it.
+pub fn kpis(counts: &StatusCounts, online: usize, computers: usize, usage: &Load<UsageSummary>) -> [Kpi; 4] {
     let success = success_percent(counts.done + counts.unread, counts.failed);
     [
         Kpi {
@@ -1133,14 +1135,59 @@ pub fn kpis(counts: &StatusCounts, online: usize, computers: usize) -> [Kpi; 4] 
                 available: false,
             },
         },
-        Kpi {
-            label: "승인 대기 중앙값",
-            value: UNAVAILABLE.to_string(),
-            unit: "",
-            note: Some(format!("지금 {}건 대기", counts.waiting)),
-            available: false,
+        {
+            let note = Some(format!("지금 {}건 대기", counts.waiting));
+            let (value, unit, available) = match usage {
+                Load::Ready(u) => match u.approval_wait_median_ms {
+                    Some(ms) => {
+                        let (v, unit) = approval_wait_parts(ms);
+                        (v, unit, true)
+                    }
+                    None => (APPROVAL_WAIT_NONE.to_string(), "", false),
+                },
+                Load::Loading => (crate::app::ui::usage::LOADING.to_string(), "", false),
+                Load::Failed(_) => (crate::app::ui::usage::FAILED.to_string(), "", false),
+            };
+            Kpi { label: "승인 대기 중앙값", value, unit, note, available }
         },
     ]
+}
+
+/// The approval wait KPI with no answered approval in the window (FR-U7a): not 0.
+pub const APPROVAL_WAIT_NONE: &str = "없음";
+/// The approval wait tile with no answered approval in the window (FR-U7a).
+pub const APPROVAL_WAIT_EMPTY: &str = "아직 답한 승인이 없습니다";
+
+/// A wait in ms as a number and its unit: whole seconds below a minute, else minutes below an
+/// hour, else hours, with at most one decimal ("1.5", "분").
+pub fn approval_wait_parts(ms: u64) -> (String, &'static str) {
+    let one = |v: f64| {
+        let t = (v * 10.0).round() / 10.0;
+        if t.fract() == 0.0 { format!("{t:.0}") } else { format!("{t:.1}") }
+    };
+    if ms < 60_000 {
+        ((ms / 1000).to_string(), "초")
+    } else if ms < 3_600_000 {
+        (one(ms as f64 / 60_000.0), "분")
+    } else {
+        (one(ms as f64 / 3_600_000.0), "시간")
+    }
+}
+
+/// The 승인 대기 시간 tile (FR-U7a): the median with its unit as the headline and the count it
+/// is taken over, or the empty, loading or failed sentence.
+pub fn approval_wait_tile(usage: &Load<UsageSummary>) -> (String, String) {
+    match usage {
+        Load::Ready(u) => match u.approval_wait_median_ms {
+            Some(ms) => {
+                let (v, unit) = approval_wait_parts(ms);
+                (format!("{v}{unit}"), format!("답한 승인 {}건의 중앙값", u.approvals_answered))
+            }
+            None => (APPROVAL_WAIT_EMPTY.to_string(), String::new()),
+        },
+        Load::Loading => (crate::app::ui::usage::LOADING.to_string(), String::new()),
+        Load::Failed(_) => (crate::app::ui::usage::FAILED.to_string(), String::new()),
+    }
 }
 
 /// One bar of the usage-by-harness tile: sessions per harness. This is a session count, not

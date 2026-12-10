@@ -2872,7 +2872,7 @@ mod tests {
     #[test]
     fn fr_l25_unknown_agent_is_an_explicit_state_with_the_stored_name() {
         let r = schedule_to_routine(&unknown_agent_schedule());
-        assert_eq!(r.unknown_agent.as_deref(), Some("mystery-agent"));
+        assert_eq!(r.sel.agent, RoutineAgent::Unknown("mystery-agent".into()));
         assert_eq!(agent_label(&r), "알 수 없는 에이전트 (mystery-agent)");
         assert!(!agent_label(&r).contains(Harness::ClaudeCode.label()));
         assert!(!can_run(&r), "an unknown agent cannot run now");
@@ -2880,7 +2880,7 @@ mod tests {
             ScheduleKind::Cron { expr: "0 9 * * *".into(), tz: "UTC".into() },
             false,
         ));
-        assert_eq!(known.unknown_agent, None);
+        assert_eq!(known.sel.harness(), Some(Harness::Codex));
         assert_eq!(agent_label(&known), Harness::Codex.label());
         assert!(can_run(&known));
     }
@@ -2889,19 +2889,34 @@ mod tests {
     fn fr_l25_unknown_agent_blocks_saving_until_a_known_harness_is_picked() {
         let old = schedule_to_routine(&unknown_agent_schedule());
         let mut d = FormDraft::from_routine(&old);
-        assert_eq!(d.unknown_agent.as_deref(), Some("mystery-agent"));
+        assert_eq!(d.sel.agent, RoutineAgent::Unknown("mystery-agent".into()));
         assert!(d.errors().contains(&FormError::AgentUnknown));
         assert!(FormError::AgentUnknown.message().contains("알 수 없는 에이전트"));
         // A prompt edit that keeps the agent unknown never sends an agent.
         d.prompt = "다른 프롬프트".into();
         assert_eq!(changed_patch(&d, &old).agent, None);
-        // Picking any known harness, even the one the placeholder selection holds, clears the
-        // state and sends that harness.
-        let picked = d.sel.option.harness;
+        // Picking a known harness ends the state and sends that harness with its defaults.
+        let picked = Harness::Gemini;
         d.pick_harness(picked);
-        assert_eq!(d.unknown_agent, None);
+        assert_eq!(d.sel.option(), Some(default_option(picked)));
         assert!(!d.errors().contains(&FormError::AgentUnknown));
         assert_eq!(changed_patch(&d, &old).agent.as_deref(), Some(picked.kind()));
-        assert_eq!(d.into_routine("x", true).unknown_agent, None);
+        assert_eq!(d.into_routine("x", true).sel.harness(), Some(picked));
+    }
+
+    #[test]
+    fn fr_l25_unknown_agent_holds_no_model_or_mode() {
+        let r = schedule_to_routine(&unknown_agent_schedule());
+        assert_eq!(r.sel.option(), None, "no stand-in model");
+        assert_eq!(r.sel.mode(), None, "no stand-in permission mode");
+        assert_eq!(r.sel.harness(), None);
+        assert_eq!(r.sel.selection(), None);
+        let d = FormDraft::from_routine(&r);
+        assert_eq!(d.sel.option(), None);
+        assert_eq!(d.sel.with_mode(PermMode::Plan).mode(), None, "a mode needs a harness");
+        // Project and computer still load.
+        assert_eq!(r.sel.project, "ember");
+        assert_eq!(r.sel.computer, None);
+        assert!(unsaved_fields(&d, &r).is_empty());
     }
 }

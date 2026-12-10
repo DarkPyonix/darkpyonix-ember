@@ -24,8 +24,12 @@
 //!   writes `{"deep": pass|fail|not-run, "reason"}` to `$OSE_REGRESS_DEEP/<id>.json`; the harness
 //!   compares those with `expected.json`. The webview check runs the view command, waits for the
 //!   panel and its HTML, reports the page shown and ready, sends the entry's message and waits for
-//!   the answer. The debug check is not built (the client has no debug service, #445): it reports
-//!   `not-run`, and `not-run: no python3` when the machine has no `python3`.
+//!   the answer. The debug check (FR-L31.42, #445) opens the program, sets a breakpoint at the
+//!   entry's line, starts a `debugpy` launch configuration through the session's debug service
+//!   (retried while the extension host has not registered the type yet), and passes when the
+//!   session stops for the breakpoint with its top frame at that line, then stops the session;
+//!   it reports `not-run: no python3` when the machine has no
+//!   `python3`.
 //!
 //! Environment the harness sets: `OSE_REGRESS_ADDR` (`127.0.0.1:<port>` of the running server),
 //! `OSE_REGRESS_WS` (a copy of `regression/workspace/` on the server's machine), `OSE_REGRESS_MODE`
@@ -41,6 +45,7 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use ember_client::editor::debugger::{ConfigSelector, DebugRequest, DebugUpdate, SessionState};
 use ember_client::editor::webview::{WebviewEvent, WebviewKind, WebviewMessage, WebviewUpdate};
 use ember_client::editor::{EditorSession, SessionConfig, SessionUpdate};
 use serde_json::{json, Value};
@@ -510,13 +515,6 @@ fn fr_e9_per_extension_records_add_up_across_sessions() {
     assert_eq!(startup.to_json(), json!([{ "actor": "MainThreadSecretState", "method": "$getPassword", "count": 2, "extensions": ["a.ext"] }]));
 }
 
-/// What the editor client still needs before the debug check can run (#445). Kept in one place so
-/// the reason in `deep.json` and the README list stay the same.
-const DEBUG_NOT_BUILT: &str = "the Ember editor client has no debug service yet: MainThreadDebugService \
-($registerDebugTypes, $registerDebugConfigurationProvider, $registerDebugAdapterDescriptorFactory, $acceptDAMessage) \
-gets default replies and ExtHostDebugService ($resolveDebugConfiguration, $startDASession, $sendDAMessage, $stopDASession) \
-is never called, so no DAP request reaches debugpy (#445)";
-
 fn has_python3() -> bool {
     std::process::Command::new("python3").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
 }
@@ -617,6 +615,100 @@ async fn webview_check(
     }
 }
 
+/// The debug check: `program` of the workspace opened, a breakpoint at its 1-based `line`, and a
+/// `debugpy` launch of it; passes when a session stops for the breakpoint with its top frame at
+/// `line`, and the session is stopped after.
+async fn debug_check(
+    session: &EditorSession,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<SessionUpdate>,
+    ws: &Path,
+    program: &str,
+    line: u32,
+) -> DeepResult {
+    let path = ws.join(program);
+    let Some(path) = path.to_str() else { return DeepResult::fail("the program path is not UTF-8") };
+    let uri = session.uri(path);
+    if let Err(e) = session.open(uri.clone()) {
+        return DeepResult::fail(format!("{program} not opened: {e}"));
+    }
+    if let Err(e) = session.focus(uri.clone()) {
+        return DeepResult::fail(format!("{program} not focused: {e}"));
+    }
+    if let Err(e) = session.debug(DebugRequest::ToggleBreakpoint { uri, line }) {
+        return DeepResult::fail(format!("breakpoint not set: {e}"));
+    }
+    let config = json!({
+        "type": "debugpy",
+        "request": "launch",
+        "name": "regression",
+        "program": path,
+        "console": "internalConsole",
+        "stopOnEntry": false,
+    });
+    let mut last = String::new();
+    // The debug types arrive when the extension host has read the extensions: start again while
+    // the type is not known.
+    for attempt in 1..=30 {
+        if let Err(e) = session.start_debugging(ConfigSelector::Config(config.clone())) {
+            return DeepResult::fail(format!("start not sent: {e}"));
+        }
+        let end = tokio::time::Instant::now() + Duration::from_secs(30);
+        let outcome = loop {
+            match tokio::time::timeout_at(end, rx.recv()).await {
+                Ok(Some(SessionUpdate::Debug(DebugUpdate::StartFailed { message }))) => break Err(message),
+                Ok(Some(SessionUpdate::Debug(DebugUpdate::Sessions { sessions, .. }))) => {
+                    let stop = sessions.iter().find_map(|s| match &s.state {
+                        SessionState::Stopped { reason, .. } => Some((s.id.clone(), reason.clone())),
+                        _ => None,
+                    });
+                    if let Some(stop) = stop {
+                        break Ok(stop);
+                    }
+                }
+                Ok(Some(SessionUpdate::ConnectionLost { reason })) => return DeepResult::fail(format!("connection lost: {reason}")),
+                Ok(Some(_)) => {}
+                Ok(None) => return DeepResult::fail("session ended"),
+                Err(_) => return DeepResult::fail(format!("no stop within 30 s after attempt {attempt}")),
+            }
+        };
+        match outcome {
+            Ok((id, reason)) => {
+                let result = if reason == "breakpoint" { top_frame(rx, &id, line).await } else {
+                    DeepResult::fail(format!("stopped for {reason}, not for the breakpoint"))
+                };
+                let _ = session.debug(DebugRequest::Stop { session: Some(id) });
+                return result;
+            }
+            Err(message) if message.contains("is not supported") => {
+                last = message;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            Err(message) => return DeepResult::fail(format!("the session did not start: {message}")),
+        }
+    }
+    DeepResult::fail(format!("the debug type never registered: {last}"))
+}
+
+/// The call stack the stop of session `id` loads: passes when its top frame is at `line`.
+async fn top_frame(rx: &mut tokio::sync::mpsc::UnboundedReceiver<SessionUpdate>, id: &str, line: u32) -> DeepResult {
+    let end = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match tokio::time::timeout_at(end, rx.recv()).await {
+            Ok(Some(SessionUpdate::Debug(DebugUpdate::CallStack { session, frames, .. }))) if session == id => {
+                return match frames.first() {
+                    Some(top) if top.line == line => DeepResult::pass(format!("stopped at the breakpoint; top frame {} at line {line}", top.name)),
+                    Some(top) => DeepResult::fail(format!("the top frame {} is at line {}, not {line}", top.name, top.line)),
+                    None => DeepResult::fail("the call stack is empty"),
+                };
+            }
+            Ok(Some(SessionUpdate::ConnectionLost { reason })) => return DeepResult::fail(format!("connection lost: {reason}")),
+            Ok(Some(_)) => {}
+            Ok(None) => return DeepResult::fail("session ended"),
+            Err(_) => return DeepResult::fail("stopped at the breakpoint, but no call stack within 30 s"),
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "the deep client of .github/scripts/ose/regress.sh (OSE_REGRESS_MODE=deep): needs OSE_REGRESS_ADDR and OSE_REGRESS_WS"]
 async fn nfr_w1_deep_checks() {
@@ -648,10 +740,7 @@ async fn nfr_w1_deep_checks() {
             // Python is the runner's (the check needs an interpreter for debugpy's adapter and the
             // program); without it the check cannot run at all.
             DeepCheck::Debug { .. } if !has_python3() => DeepResult::not_run("no python3"),
-            DeepCheck::Debug { program, line } => {
-                let _ = (program, line);
-                DeepResult::not_run(DEBUG_NOT_BUILT)
-            }
+            DeepCheck::Debug { program, line } => debug_check(&session, &mut rx, &ws, program, *line).await,
         };
         println!("[regress-deep] {id}: {} ({})", result.status, result.reason);
         if let Some(dir) = &out {

@@ -25,9 +25,13 @@ pub struct EditorTarget {
     /// The server's relay route to the OSE (`/api/computers/{id}/ide/relay/{launch}`, FR-W4),
     /// dialed instead of `endpoint` when set (FR-N9.1). Empty when unknown.
     pub relay: String,
-    /// The session whose VS Code launch the fallback asks for (`POST /api/sessions/{id}/ide/vscode`,
-    /// FR-W4c (1c), `crate::app::ide::VsCodeFallback`). Empty when VS Code was not offered.
-    pub vscode_session: String,
+    /// The session the editor was opened from (`IdeLaunch.session`): the window record names it
+    /// to open the window again at the next start (FR-P8 (3)), and the VS Code fallback asks for
+    /// its launch (`POST /api/sessions/{id}/ide/vscode`, FR-W4c (1c)). Empty when unknown.
+    pub session: String,
+    /// The server offers VS Code for [`Self::session`], so the fallback has a button
+    /// (`crate::app::ide::VsCodeFallback`).
+    pub vscode: bool,
 }
 
 impl std::fmt::Debug for EditorTarget {
@@ -42,7 +46,8 @@ impl std::fmt::Debug for EditorTarget {
             .field("server_url", &self.server_url)
             .field("computer", &self.computer)
             .field("relay", &self.relay)
-            .field("vscode_session", &self.vscode_session)
+            .field("session", &self.session)
+            .field("vscode", &self.vscode)
             .finish()
     }
 }
@@ -1172,14 +1177,6 @@ pub fn editor_grid_style(has_left: bool, has_bottom: bool) -> String {
 /// #320). No title bar height is taken out here: the viewport already excludes it.
 pub fn editor_page_size_style() -> &'static str {
     "width:100vw; height:100vh;"
-}
-
-/// The padding of the page's error message, which is drawn with no top bar above it. The
-/// message starts below the title strip the window reports (`strip_top`, 0 until the first
-/// report and where the window manager draws the title bar) on every system (FR-L33).
-pub fn editor_error_padding(strip_top: f32) -> String {
-    let top = 20.0 + strip_top.max(0.0);
-    format!("padding:20px; padding-top:{top}px;")
 }
 
 /// The top bar's padding past the window controls, exactly as the window reports them on every
@@ -2847,7 +2844,8 @@ mod tests {
             server_url: "http://srv:1".into(),
             computer: "node-a".into(),
             relay: "/api/computers/node-a/ide/relay/l1".into(),
-            vscode_session: "s1".into(),
+            session: "s1".into(),
+            vscode: true,
         };
         let text = format!("{target:?}");
         assert!(text.contains("/api/computers/node-a/ide/relay/l1"), "{text}");

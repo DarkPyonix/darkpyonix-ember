@@ -9,7 +9,8 @@
 //! - [`messages`]: the wire types and `encode`/`decode`; unknown kinds are logged and
 //!   kept, not dropped (FR-B2).
 //! - [`webview_bridge`]: the [`WebviewBridge`] trait every platform implements, plus a
-//!   [`LoopbackBridge`] for tests. No platform webview implementation lives here yet.
+//!   [`LoopbackBridge`] for tests. The platform implementation is the `ember-ide-webview`
+//!   window (`crate::ide_webview`, feature `ide-webview`); this module links no webview.
 //! - [`host`]: what the native host does with a message: it turns a `tab_detach` into an
 //!   `open_window` request for a [`WindowOpener`] (FR-B3) and pushes
 //!   `sibling_window_closed` back into webviews (FR-B4).
@@ -23,7 +24,7 @@ pub mod messages;
 mod url;
 
 pub use webview_bridge::{BridgeError, LoopbackBridge, WebviewBridge};
-pub use host::{notify_sibling_closed, BridgeHost, HostOutcome, WindowOpener};
+pub use host::{epoch_ms_now, notify_sibling_closed, BridgeHost, HostOutcome, WindowOpener};
 pub use messages::{
     decode, encode, BridgeMessage, DecodeError, Inbound, OpenWindow, Position,
     Range, ScreenPoint, Scroll, SiblingWindowClosed, TabDetach, Workspace, HANDLER_NAME,

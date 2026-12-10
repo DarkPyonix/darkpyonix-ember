@@ -12,7 +12,7 @@ use wry::{PageLoadEvent, WebContext, WebView, WebViewBuilder};
 
 use crate::ide_webview::cli::{
     classify_navigation, window_title_for_page, ChromeMode, Config, NavigationDecision,
-    DARKPYONIX_BG_RGBA, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
+    USER_CLOSED_EXIT_CODE, DARKPYONIX_BG_RGBA, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
     MIN_WINDOW_WIDTH,
 };
 use crate::ide_webview::opener::{
@@ -181,14 +181,14 @@ pub fn run(config: Config) -> Result<(), String> {
         return Ok(());
     }
 
-    if let Some(dir) = config.data_dir.as_deref() {
-        if let Err(err) = std::fs::create_dir_all(dir) {
-            tracing::warn!(
-                dir = %dir.display(),
-                error = %err,
-                "could not create webview data directory; continuing with platform default"
-            );
-        }
+    if let Some(dir) = config.data_dir.as_deref()
+        && let Err(err) = std::fs::create_dir_all(dir)
+    {
+        tracing::warn!(
+            dir = %dir.display(),
+            error = %err,
+            "could not create webview data directory; continuing with platform default"
+        );
     }
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -271,6 +271,7 @@ pub fn run(config: Config) -> Result<(), String> {
                         tracing::info!(
                             source = %source_window_id,
                             new_window_id = %req.window_id,
+                            latency_ms = ?host.last_detach_latency_ms(),
                             "opening detached IDE window"
                         );
                     }
@@ -346,8 +347,10 @@ pub fn run(config: Config) -> Result<(), String> {
                         );
                     }
                 }
+                // The user closed the last window: its own exit code, so the app forgets the
+                // window (FR-P8 (3)); a quit or the parent's end exits with 0 and is kept.
                 if registry.is_empty() {
-                    *control_flow = ControlFlow::Exit;
+                    *control_flow = ControlFlow::ExitWithCode(USER_CLOSED_EXIT_CODE);
                 }
             }
             _ => {}

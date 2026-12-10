@@ -526,6 +526,17 @@ impl main_thread_language_features::LanguageFeatures for SessionCore {
         self.registry_call("MainThreadLanguageFeatures.$registerHoverProvider", call)
     }
 
+    /// The debug hover asks these for its expression (FR-L31.42, `getEvaluatableExpressionAtPosition`).
+    fn register_evaluatable_expression_provider(
+        &mut self,
+        _cx: &Ctx,
+        args: main_thread_language_features::RegisterEvaluatableExpressionProviderArgs,
+    ) -> Outcome {
+        let call = selector(args.selector)
+            .map(|selector| RegistryCall::RegisterEvaluatableExpressionProvider { handle: args.handle, selector });
+        self.registry_call("MainThreadLanguageFeatures.$registerEvaluatableExpressionProvider", call)
+    }
+
     fn register_code_lens_support(&mut self, _cx: &Ctx, args: main_thread_language_features::RegisterCodeLensSupportArgs) -> Outcome {
         let call = selector(args.selector)
             .map(|selector| RegistryCall::RegisterCodeLensSupport { handle: args.handle, selector, event_handle: args.event_handle });

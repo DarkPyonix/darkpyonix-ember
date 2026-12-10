@@ -117,27 +117,88 @@ pub fn ide_launch_with(
     }
 }
 
+/// The files of the mockup's project tree (`docs/design/mockup/editor.js` `ED_TREE` and
+/// `ED_FILES`), so the editor capture shows the tree and the text the mockup draws (FR-L37, #477).
+pub const MOCKUP_FILES: &[(&str, &str)] = &[
+    ("ember-units/ember-server/src/session_shim.rs", "use crate::router::Router;\nuse crate::session::{Session, SessionId};\n\n/// Attaches a session to the IDE router (#128).\npub struct SessionShim {\n    router: Router,\n    egress: Egress,\n}\n\nimpl SessionShim {\n    pub fn attach(&mut self, session: &Session) -> Result<()> {\n        let id = session.id().clone();\n        // Clone before the IDE router takes ownership (#128).\n        let handle = session.handle().clone();\n        self.router.insert(id.clone(), handle);\n        self.egress.watch(&id)?;\n        Ok(())\n    }\n\n    pub fn detach(&mut self, id: &SessionId) {\n        if let Some(h) = self.router.remove(id) {\n            h.close();\n        }\n        self.egress.stop(id);\n        tracing::debug!(%id, \"shim detached\");\n    }\n}\n"),
+    ("ember-units/ember-server/src/session.rs", "use std::collections::HashMap;\n\npub struct Router {\n    routes: HashMap<SessionId, Handle>,\n}\n\nimpl Router {\n    pub fn new() -> Self {\n        Self { routes: HashMap::new() }\n    }\n\n    pub fn insert(&mut self, id: SessionId, h: Handle) {\n        self.routes.insert(id, h);\n    }\n}\n"),
+    ("ember-units/ember-server/Cargo.toml", "[package]\nname = \"ember-server\"\nversion = \"0.4.0\"\nedition = \"2021\"\n\n[dependencies]\ntokio = { version = \"1\", features = [\"full\"] }\ntracing = \"0.1\"\n"),
+    ("docs/SPEC.md", "# Ember SPEC\n\n## FR-L28 Editor\n\nThe native editor opens files from the project worktree.\nStatus: draft (#151).\n"),
+    ("AGENTS.md", "# AGENTS.md\n\nGuidance for working in this repository.\n"),
+];
+
+/// The mockup tree's folders that hold no file of their own (`ED_TREE`, FR-L37).
+pub const MOCKUP_DIRS: &[&str] = &[".github", "ember-units/ember-server/tests", "ember-units/ember-client"];
+
+/// The mockup's open tabs, the first one current (`editor.js` `st.tabs`, FR-L37).
+pub const PREVIEW_TABS: &[&str] = &[
+    "ember-units/ember-server/src/session_shim.rs",
+    "ember-units/ember-server/src/session.rs",
+    "ember-units/ember-server/Cargo.toml",
+];
+
+/// What the editor preview route opens in the window (FR-L37 (b), (d)): absolute paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewEditor {
+    /// Full tabs in order; the first is current.
+    pub tabs: Vec<String>,
+    /// Explorer folders to expand, as 열린 파일 찾기 expands them.
+    pub expanded: Vec<String>,
+    /// The explorer row to select.
+    pub selected: String,
+    /// The caret in the current tab, 0-based line and column.
+    pub caret: (u32, u32),
+}
+
+/// [`PreviewEditor`] for the preview folder `folder`. Pure.
+pub fn preview_editor(folder: &str) -> PreviewEditor {
+    let root = folder.trim_end_matches('/');
+    PreviewEditor {
+        tabs: preview_tab_paths(folder),
+        expanded: PREVIEW_EXPANDED.iter().map(|d| format!("{root}/{d}")).collect(),
+        selected: format!("{root}/{PREVIEW_CURRENT}"),
+        caret: PREVIEW_CARET,
+    }
+}
+
+/// [`PREVIEW_TABS`] as the paths of a demo folder. Pure, for tests.
+pub fn preview_tab_paths(folder: &str) -> Vec<String> {
+    PREVIEW_TABS.iter().map(|p| format!("{}/{p}", folder.trim_end_matches('/'))).collect()
+}
+
 /// Seed missing files without replacing files edited in an earlier demo run.
 pub fn prepare_folder(data_dir: &Path, project: &str) -> io::Result<PathBuf> {
     let folder = data_dir
         .join("demo")
         .join(crate::app::config::safe_file_stem(project));
     std::fs::create_dir_all(folder.join("src"))?;
-    for (name, contents) in [
-        ("README.md", "# 데모 프로젝트\n\nEmber 편집기 예제입니다.\n"),
-        (
-            "Cargo.toml",
-            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-        ),
-        (
-            "src/main.rs",
-            "fn main() {\n    println!(\"안녕하세요!\");\n}\n",
-        ),
-        (
-            "package.json",
-            "{\n  \"name\": \"demo\",\n  \"version\": \"0.1.0\"\n}\n",
-        ),
-    ] {
+    seed_files(
+        &folder,
+        [
+            ("README.md", "# 데모 프로젝트\n\nEmber 편집기 예제입니다.\n"),
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            ),
+            (
+                "src/main.rs",
+                "fn main() {\n    println!(\"안녕하세요!\");\n}\n",
+            ),
+            (
+                "package.json",
+                "{\n  \"name\": \"demo\",\n  \"version\": \"0.1.0\"\n}\n",
+            ),
+        ],
+    )?;
+    Ok(folder)
+}
+
+/// Writes each file that does not exist yet; a file edited in an earlier run is kept.
+fn seed_files<'a>(folder: &Path, files: impl IntoIterator<Item = (&'a str, &'a str)>) -> io::Result<()> {
+    for (name, contents) in files {
+        if let Some(parent) = folder.join(name).parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -148,6 +209,75 @@ pub fn prepare_folder(data_dir: &Path, project: &str) -> io::Result<PathBuf> {
             Err(e) => return Err(e),
         }
     }
+    Ok(())
+}
+
+/// The project the editor preview route opens (FR-L37 (d)): the mockup's.
+pub const PREVIEW_PROJECT: &str = "darkpyonix-ember";
+/// The branch of the preview project's demo repository (FR-L37 (d)).
+pub const PREVIEW_BRANCH: &str = "feat/session-shim";
+/// The file the mockup has current, dirty and selected (FR-L37 (d)).
+pub const PREVIEW_CURRENT: &str = "ember-units/ember-server/src/session_shim.rs";
+/// The folders the mockup's explorer has expanded (FR-L37 (d)).
+pub const PREVIEW_EXPANDED: &[&str] = &["docs", "ember-units", "ember-units/ember-server", "ember-units/ember-server/src"];
+/// The mockup's caret, 0-based: line 15, column 22 (FR-L37 (d)).
+pub const PREVIEW_CARET: (u32, u32) = (14, 21);
+/// The mockup's changed files, as the demo repository's working-tree changes (FR-L37 (d)).
+pub const PREVIEW_CHANGED: &[&str] = &[PREVIEW_CURRENT, "ember-units/ember-server/src/session.rs", "docs/SPEC.md"];
+/// The demo profile's user settings: Code-OSS's git extension does not offer the parent folder's
+/// repository (FR-L37 (d)).
+pub const PREVIEW_USER_SETTINGS: &str = "{\n  \"git.openRepositoryInParentFolders\": \"never\"\n}\n";
+
+/// The line of the current file that is only in its unsaved buffer (FR-L37 (d)).
+const PREVIEW_UNSAVED_LINE: &str = "        tracing::debug!(%id, \"shim detached\");\n";
+
+/// The text a mockup file has on disk: the current file without its unsaved line. Pure.
+pub fn preview_disk_text(name: &str, contents: &str) -> String {
+    if name == PREVIEW_CURRENT { contents.replacen(PREVIEW_UNSAVED_LINE, "", 1) } else { contents.to_string() }
+}
+
+/// The preview project's folder, `<data>/demo/darkpyonix-ember`, with the mockup's tree (FR-L37 (b), (d)).
+pub fn prepare_preview_folder(data_dir: &Path) -> io::Result<PathBuf> {
+    let folder = data_dir.join("demo").join(crate::app::config::safe_file_stem(PREVIEW_PROJECT));
+    for dir in MOCKUP_DIRS {
+        std::fs::create_dir_all(folder.join(dir))?;
+    }
+    let disk: Vec<(&str, String)> = MOCKUP_FILES.iter().map(|(n, c)| (*n, preview_disk_text(n, c))).collect();
+    seed_files(&folder, disk.iter().map(|(n, c)| (*n, c.as_str())).chain([("README.md", "# darkpyonix-ember\n")]))?;
+    Ok(folder)
+}
+
+/// The hot exit backup a window closed with the current file unsaved leaves (FR-L31.6a), for the
+/// preview project in `folder` (FR-L37 (d)). Pure.
+pub fn preview_backup(folder: &str, now_ms: u64) -> crate::app::editor_backup::BackupFile {
+    use crate::app::editor_backup::{BackupEntry, BackupFile, BaseMark, BACKUP_VERSION};
+    let path = format!("{}/{PREVIEW_CURRENT}", folder.trim_end_matches('/'));
+    let text = MOCKUP_FILES.iter().find(|(n, _)| *n == PREVIEW_CURRENT).map(|(_, c)| *c).unwrap_or_default();
+    BackupFile {
+        version: BACKUP_VERSION,
+        written_at_ms: now_ms,
+        computer: String::new(),
+        project: PREVIEW_PROJECT.to_string(),
+        folder: folder.to_string(),
+        current: Some(path.clone()),
+        entries: vec![BackupEntry { path, text: text.to_string(), base: Some(BaseMark::of(&preview_disk_text(PREVIEW_CURRENT, text))) }],
+    }
+}
+
+/// Prepares everything the preview route opens (FR-L37 (d)): the folder, the backup of a finished
+/// window (pid 0, never a live one) and the demo profile's settings when it has none. Returns the folder.
+pub fn prepare_preview(data_dir: &Path) -> io::Result<PathBuf> {
+    use crate::app::editor_backup::{backup_dir, encode, window_file_name, BackupKey};
+    let folder = prepare_preview_folder(data_dir)?;
+    let folder_s = folder.to_string_lossy().into_owned();
+    let dir = backup_dir(data_dir);
+    std::fs::create_dir_all(&dir)?;
+    let key = BackupKey::new("", PREVIEW_PROJECT, &folder_s);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    std::fs::write(dir.join(window_file_name(&key, 0)), encode(&preview_backup(&folder_s, now)))?;
+    let user = data_dir.join("editor").join("User");
+    std::fs::create_dir_all(&user)?;
+    seed_files(&user, [("settings.json", PREVIEW_USER_SETTINGS)])?;
     Ok(folder)
 }
 
@@ -230,7 +360,7 @@ pub fn github_state() -> crate::app::ui::github_card::GithubState {
 /// (`demo-s1` to `demo-s9`). The screen marks it (예시).
 pub fn tools_catalog() -> crate::core::api::ToolsCatalog {
     use crate::core::api::ToolMode::{Allow, Ask, Deny};
-    use crate::core::api::{ToolAccess, ToolEntry, ToolMode, ToolsCatalog};
+    use crate::core::api::{RecommendedSkill, ToolAccess, ToolEntry, ToolMode, ToolsCatalog};
     type Lv<'a> = &'a [(&'a str, ToolMode)];
     let map = |v: Lv| -> std::collections::BTreeMap<String, ToolMode> { v.iter().map(|(k, m)| (k.to_string(), *m)).collect() };
     let tool = |id: &str, name: &str, state: &str, detail: &str, def: ToolMode, projects: Lv, agents: Lv, sessions: Lv| ToolEntry {
@@ -242,6 +372,12 @@ pub fn tools_catalog() -> crate::core::api::ToolsCatalog {
         detail: Some(detail.into()),
         kind_detail: None,
         version: None,
+        recommended_skills: Vec::new(),
+    };
+    // A CLI as the server lists it (FR-S18a): its version apart from the path and login line.
+    let cli = |id: &str, version: &str, state: &str, detail: &str, def: ToolMode, projects: Lv, agents: Lv, sessions: Lv| ToolEntry {
+        version: Some(version.into()),
+        ..tool(id, id, state, detail, def, projects, agents, sessions)
     };
     let skill = |id: &str, name: &str, detail: &str, def: ToolMode, projects: Lv, sessions: Lv| ToolEntry {
         kind_detail: Some("skill".into()),
@@ -271,13 +407,20 @@ pub fn tools_catalog() -> crate::core::api::ToolsCatalog {
             tool("figma", "Figma", "off", "http · http://127.0.0.1:3845/mcp · 도구 7개", Deny, &[(P1, Ask)], &[], &[("demo-s2", Allow)]),
         ],
         clis: vec![
-            tool("gh", "gh", "on", "2.62.0 · /opt/homebrew/bin/gh · 서버 로그인 DarkPyonix", Allow, &[], &[], &[("demo-s4", Ask)]),
-            tool("gcloud", "gcloud", "on", "497.0.0 · ~/google-cloud-sdk/bin/gcloud · 서버 로그인 ncmnd13", Deny, &[(P2, Ask)], &[], &[("demo-s6", Allow)]),
-            tool("docker", "docker", "on", "27.3.1 · /usr/local/bin/docker · 서버의 Docker 엔진", Ask, &[(P1, Allow), (P2, Allow)], &[(CX, Ask)], &[("demo-s6", Allow)]),
-            tool("kubectl", "kubectl", "warn", "1.31.2 · /opt/homebrew/bin/kubectl · 서버 컨텍스트 dev-cluster", Deny, &[(P2, Ask)], &[], &[]),
-            tool("uv", "uv", "on", "0.5.4 · ~/.local/bin/uv · 인증 필요 없음", Allow, &[], &[], &[]),
-            skill("pdf", "pdf", "스킬 · ~/.claude/skills/pdf", Allow, &[(P1, Allow)], &[]),
-            skill("gh-pr", "gh-pr", "스킬 · ~/.claude/skills/gh-pr", Ask, &[(P2, Deny)], &[("demo-s4", Allow)]),
+            // gh carries the installer's recommendations (FR-S18a): one registered here, one not.
+            ToolEntry {
+                recommended_skills: vec![
+                    RecommendedSkill { id: "gh-pr".into(), name: "gh-pr".into() },
+                    RecommendedSkill { id: "pr-review".into(), name: "PR 리뷰".into() },
+                ],
+                ..cli("gh", "2.62.0", "on", "/opt/homebrew/bin/gh · 서버 로그인 DarkPyonix", Allow, &[], &[], &[("demo-s4", Ask)])
+            },
+            cli("gcloud", "497.0.0", "on", "~/google-cloud-sdk/bin/gcloud · 서버 로그인 ncmnd13", Deny, &[(P2, Ask)], &[], &[("demo-s6", Allow)]),
+            cli("docker", "27.3.1", "on", "/usr/local/bin/docker · 서버의 Docker 엔진", Ask, &[(P1, Allow), (P2, Allow)], &[(CX, Ask)], &[("demo-s6", Allow)]),
+            cli("kubectl", "1.31.2", "warn", "/opt/homebrew/bin/kubectl · 서버 컨텍스트 dev-cluster", Deny, &[(P2, Ask)], &[], &[]),
+            cli("uv", "0.5.4", "on", "~/.local/bin/uv · 인증 필요 없음", Allow, &[], &[], &[]),
+            skill("pdf", "pdf", "~/.claude/skills/pdf", Allow, &[(P1, Allow)], &[]),
+            skill("gh-pr", "gh-pr", "~/.claude/skills/gh-pr", Ask, &[(P2, Deny)], &[("demo-s4", Allow)]),
         ],
     }
 }
@@ -1324,7 +1467,7 @@ impl DemoSource {
             return Err(GitError::new(404, "not_a_repo", "not a git repository"));
         }
         let mut all = self.git.lock().unwrap();
-        all.entry(project.to_string()).or_insert_with(GitState::seed).run(op, body)
+        all.entry(project.to_string()).or_insert_with(|| GitState::for_project(project)).run(op, body)
     }
 
     /// The GitHub card's data (`GET /api/integrations/github`, FR-G13): two repositories, one
@@ -1738,6 +1881,35 @@ fn str_of<'a>(body: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 impl GitState {
+    /// The repository a project starts with: the preview project's is the mockup's (FR-L37 (d)).
+    fn for_project(project: &str) -> GitState {
+        if project == PREVIEW_PROJECT { GitState::preview() } else { GitState::seed() }
+    }
+
+    /// The mockup's repository (FR-L37 (d)): on `feat/session-shim`, 2 ahead, no merge, and the
+    /// mockup's changed files modified in the working tree (`editor.js` `ED_MOD`, `ED_GUT`).
+    fn preview() -> GitState {
+        let modified = |path: &str, unstaged: Vec<String>| DemoFile { path: path.into(), old_path: None, kind: Kind::Modified, staged: vec![], unstaged };
+        let up = format!("origin/{PREVIEW_BRANCH}");
+        GitState {
+            current: PREVIEW_BRANCH.into(),
+            branches: vec![
+                DemoBranch { name: PREVIEW_BRANCH.into(), upstream: Some(up), ahead: 2, behind: 0 },
+                DemoBranch { name: "develop".into(), upstream: Some("origin/develop".into()), ahead: 0, behind: 0 },
+                DemoBranch { name: "main".into(), upstream: Some("origin/main".into()), ahead: 0, behind: 0 },
+            ],
+            files: vec![
+                modified(PREVIEW_CURRENT, vec![hunk("@@ -11,4 +11,6 @@ impl SessionShim {", &["     pub fn attach(&mut self, session: &Session) -> Result<()> {", "         let id = session.id().clone();", "+        // Clone before the IDE router takes ownership (#128).", "+        let handle = session.handle().clone();", "-        self.router.insert(id.clone(), session.handle());", "+        self.router.insert(id.clone(), handle);", "         self.egress.watch(&id)?;"])]),
+                modified("ember-units/ember-server/src/session.rs", vec![hunk("@@ -11,3 +11,3 @@ impl Router {", &["-    pub fn insert(&mut self, id: SessionId, handle: Handle) {", "+    pub fn insert(&mut self, id: SessionId, h: Handle) {", "         self.routes.insert(id, h);", "     }"])]),
+                modified("docs/SPEC.md", vec![hunk("@@ -5,2 +5,2 @@", &[" The native editor opens files from the project worktree.", "-Status: draft.", "+Status: draft (#151)."])]),
+            ],
+            merging: false,
+            conflicts: Vec::new(),
+            stashes: Vec::new(),
+            ..GitState::seed()
+        }
+    }
+
     fn seed() -> GitState {
         let b = |name: &str, up: Option<&str>, ahead, behind| DemoBranch { name: name.into(), upstream: up.map(Into::into), ahead, behind };
         let f = |path: &str, old: Option<&str>, kind, staged: Vec<String>, unstaged: Vec<String>| DemoFile {
@@ -2572,6 +2744,84 @@ mod tests {
             assert!(folder.join(name).is_file(), "missing {name}");
         }
         assert!(folder.starts_with(data.path()));
+    }
+
+    /// FR-L37 (#477): the preview folder holds the mockup's tree and text; the current file lacks
+    /// its unsaved line on disk. The other demo folders keep only their sample files.
+    #[test]
+    fn fr_l37_demo_folder_holds_the_mockup_tree() {
+        let data = tempfile::tempdir().unwrap();
+        let folder = prepare_preview_folder(data.path()).unwrap();
+        assert!(folder.ends_with("demo/darkpyonix-ember"));
+        for (name, contents) in MOCKUP_FILES {
+            let disk = std::fs::read_to_string(folder.join(name)).unwrap();
+            if *name == PREVIEW_CURRENT {
+                assert_eq!(disk.lines().count() + 1, contents.lines().count(), "one unsaved line");
+            } else {
+                assert_eq!(disk, *contents, "{name}");
+            }
+        }
+        for dir in MOCKUP_DIRS {
+            assert!(folder.join(dir).is_dir(), "missing {dir}");
+        }
+        for tab in PREVIEW_TABS {
+            assert!(MOCKUP_FILES.iter().any(|(n, _)| n == tab), "tab {tab} is a mockup file");
+        }
+        let sample = prepare_folder(data.path(), "demo-project").unwrap();
+        assert!(!sample.join(PREVIEW_CURRENT).exists(), "sample folders stay sample folders");
+    }
+
+    /// FR-L37 (d): the preview repository is the mockup's.
+    #[test]
+    fn fr_l37_preview_repository_is_on_the_mockup_branch_with_its_changes() {
+        let g = GitState::for_project(PREVIEW_PROJECT);
+        let b = g.branch();
+        assert_eq!((b.name.as_str(), b.ahead, b.behind), (PREVIEW_BRANCH, 2, 0));
+        assert!(!g.merging && g.conflicts.is_empty());
+        let paths: Vec<&str> = g.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, PREVIEW_CHANGED.to_vec());
+        assert!(g.files.iter().all(|f| f.kind == Kind::Modified && f.staged.is_empty() && !f.unstaged.is_empty()));
+        for f in &g.files {
+            for file in crate::app::ui::vcs::parse_unified(&f.diff(false)) {
+                for h in &file.hunks {
+                    let old = h.lines.iter().filter(|l| l.kind != crate::app::ui::vcs::LineKind::Add).count() as u32;
+                    let new = h.lines.iter().filter(|l| l.kind != crate::app::ui::vcs::LineKind::Del).count() as u32;
+                    assert_eq!((old, new), (h.old_len, h.new_len), "{}", f.path);
+                }
+            }
+        }
+        assert_eq!(GitState::for_project("demo-project").current, "feat/git-api", "other projects keep the seed");
+    }
+
+    /// FR-L37 (d): the backup a window closed with unsaved edits leaves makes the current tab dirty.
+    #[test]
+    fn fr_l37_preview_backup_makes_the_current_tab_dirty() {
+        use crate::app::editor_backup::{backup_dir, collect_for_key, BackupKey, BaseMark};
+        let data = tempfile::tempdir().unwrap();
+        let folder = prepare_preview(data.path()).unwrap();
+        let folder_s = folder.to_string_lossy().into_owned();
+        let key = BackupKey::new("", PREVIEW_PROJECT, &folder_s);
+        let got = collect_for_key(&backup_dir(data.path()), &key, 4242, 0, 30, |_| false).merged.expect("a backup to restore");
+        let path = format!("{folder_s}/{PREVIEW_CURRENT}");
+        assert_eq!(got.current.as_deref(), Some(path.as_str()));
+        let disk = std::fs::read_to_string(folder.join(PREVIEW_CURRENT)).unwrap();
+        assert_eq!(got.entries.len(), 1);
+        assert_eq!(got.entries[0].base, Some(BaseMark::of(&disk)), "edited from the disk text");
+        assert_ne!(got.entries[0].text, disk, "the buffer is unsaved");
+    }
+
+    /// FR-L37 (d): the demo profile sets Code-OSS's setting for the parent folder notice, and an
+    /// existing settings file is kept.
+    #[test]
+    fn fr_l37_preview_profile_turns_off_the_parent_folder_notice() {
+        let data = tempfile::tempdir().unwrap();
+        prepare_preview(data.path()).unwrap();
+        let file = data.path().join("editor/User/settings.json");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v["git.openRepositoryInParentFolders"], "never");
+        std::fs::write(&file, "{}").unwrap();
+        prepare_preview(data.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
     }
 
     #[test]

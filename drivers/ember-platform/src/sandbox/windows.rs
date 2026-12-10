@@ -714,7 +714,9 @@ fn release(registry: &Path, marks: &[Mark], group: Option<*mut std::ffi::c_void>
             Held::Placeholder(p) => remove_placeholder(p),
             Held::DenyRead(path) => {
                 if let Some(group) = group {
-                    let _ = acl::revoke(path, group);
+                    if let Err(e) = acl::revoke(path, group) {
+                        eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot lift the read deny on {}: {e}", path.display());
+                    }
                 }
             }
         }

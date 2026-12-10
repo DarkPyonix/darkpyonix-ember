@@ -4,14 +4,19 @@
 //! server names the registered commands in the work that starts a process
 //! (`ExecStart.server_clis`, `TermCreate.server_clis`). For that work the node makes a directory
 //! of shims, one per name, each a link to the `ember-server-cli` binary, and puts it in front of
-//! the process's `PATH` with a socket and a token ([`ServerCliShims::prepare`]). A shim that
-//! runs connects to the socket, presents the token and sends a `server_cli` call. The node
-//! replaces the call's origin with the work id the token stands for, sets its directory relative
+//! the process's `PATH`, with a socket of that work's own in the same private directory
+//! ([`ServerCliShims::prepare`]). A shim that runs connects to the socket and sends a
+//! `server_cli` call. The socket names the work: the node replaces the call's origin with its
+//! work id, sets its directory relative
 //! to the work's project root (the server runs the CLI in that directory of the project folder,
 //! which it sees through its project mount over the node's file work), opens a stream to the
 //! server on its work connection and relays the frames both ways; it never resolves or runs the
 //! command itself (`docs/design/NODE-WORK.md`, "Calls from the node"). A call from outside the
 //! project folder is refused here with `FORBIDDEN_PATH`.
+//!
+//! The stream goes back on the connection the work came in on: [`ServerCliShims::prepare`] takes
+//! the opener of that connection ([`opener`]), or, for a node composed into the server's process,
+//! the server's own opener, and every call of that work's shims uses it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
@@ -22,19 +27,26 @@ use std::sync::{Arc, Mutex};
 use ember_network::transport::{BiStream, Connection};
 use ember_network::work::{self as wire, input, Cancel, Encoding, Input, Output, RefusalCode, Work, WorkContext};
 use futures::future::BoxFuture;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
-/// The variable that names the socket a shim connects to.
+/// The variable that names the socket a shim connects to: its work's own.
 pub const ENV_SOCKET: &str = "EMBER_SERVER_CLI_SOCKET";
-/// The variable that holds the token a shim presents, which stands for the work it runs in.
-pub const ENV_TOKEN: &str = "EMBER_SERVER_CLI_TOKEN";
 /// The shim binary, installed beside `ember-node`.
 pub const SHIM_BIN: &str = "ember-server-cli";
-/// A token is 32 random bytes, sent as 64 lowercase hex digits.
-pub const TOKEN_LEN: usize = 64;
+/// The socket's name in a work's shim directory (Unix).
+#[cfg(unix)]
+const SOCKET_NAME: &str = "s";
 
-/// Opens a stream to the server this node is enrolled to, on its work connection.
+/// Opens a stream to the server that sent the work, on the connection the work came in on.
 pub type OpenCall = Arc<dyn Fn() -> BoxFuture<'static, io::Result<BiStream>> + Send + Sync>;
+
+/// The shim's binary installed beside the running program (`ember-node`, or `ember-server` for
+/// its composed node), when it is there.
+pub fn shim_beside_current_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let shim = exe.parent()?.join(format!("{SHIM_BIN}{}", std::env::consts::EXE_SUFFIX));
+    shim.is_file().then_some(shim)
+}
 
 /// The opener for the work connection the server dialed: the node opens the call's stream on it.
 pub fn opener(connection: Connection) -> OpenCall {
@@ -42,6 +54,22 @@ pub fn opener(connection: Connection) -> OpenCall {
         let connection = connection.clone();
         Box::pin(async move { connection.open_bi().await.map_err(io::Error::other) })
     })
+}
+
+/// The shims of the node whose state directory is `state_dir` ([`ServerCliShims::for_node`]).
+/// `shim_exe` is the installed `ember-server-cli` ([`shim_beside_current_exe`]). Without a state
+/// directory or that binary the node makes no shims, and a registered name runs on the node as
+/// any other command; the reason is logged.
+pub fn start(state_dir: Option<&Path>, shim_exe: Option<PathBuf>) -> Option<Arc<ServerCliShims>> {
+    let Some(state_dir) = state_dir else {
+        tracing::warn!("no state directory, so the CLIs registered on the server run on this node as any other command");
+        return None;
+    };
+    let Some(shim_exe) = shim_exe else {
+        tracing::warn!("{SHIM_BIN} is not installed beside this program, so the CLIs registered on the server run on this node as any other command");
+        return None;
+    };
+    Some(ServerCliShims::for_node(state_dir, shim_exe))
 }
 
 /// Whether `name` can be a shim's file name: the command names ember-server registers
@@ -53,142 +81,172 @@ fn valid_name(name: &str) -> bool {
 }
 
 struct Prepared {
-    token: String,
     dir: PathBuf,
+    /// The loop accepting calls on the work's socket; aborting it closes the socket.
+    accept: tokio::task::JoinHandle<()>,
 }
 
-/// The shims of the work running on this node, and the socket their calls come in on.
+/// What a work's socket stands for: the work whose process reaches it, that work's project
+/// folder, and the opener of the connection the work came in on.
+#[derive(Clone)]
+pub struct Origin {
+    pub work_id: Vec<u8>,
+    pub project_root: PathBuf,
+    open: OpenCall,
+}
+
+/// The shims of the work running on this node, each work with its own socket.
 pub struct ServerCliShims {
     /// One directory of shims per work id under this one.
     root: PathBuf,
-    /// The socket (Unix) or pipe name (Windows) shims connect to.
-    socket: PathBuf,
     /// The `ember-server-cli` binary each shim links to.
     shim_exe: PathBuf,
-    open: OpenCall,
-    /// Work id to its token and shim directory.
+    /// Work id to its shim directory and the loop serving its socket.
     work: Mutex<HashMap<Vec<u8>, Prepared>>,
-    /// Token to work id and project root.
-    tokens: Mutex<HashMap<String, (Vec<u8>, PathBuf)>>,
 }
 
 impl ServerCliShims {
-    /// `root` is a directory only the node's user can open (the node's runtime directory);
-    /// `socket` is where [`ServerCliShims::serve`] listens; `shim_exe` is the installed
-    /// `ember-server-cli`.
-    pub fn new(root: PathBuf, socket: PathBuf, shim_exe: PathBuf, open: OpenCall) -> Arc<Self> {
-        Arc::new(Self {
-            root,
-            socket,
-            shim_exe,
-            open,
-            work: Mutex::new(HashMap::new()),
-            tokens: Mutex::new(HashMap::new()),
-        })
+    /// `root` is a directory only the node's user can open (the node's state directory);
+    /// `shim_exe` is the installed `ember-server-cli`.
+    pub fn new(root: PathBuf, shim_exe: PathBuf) -> Arc<Self> {
+        Arc::new(Self { root, shim_exe, work: Mutex::new(HashMap::new()) })
+    }
+
+    /// The shims of the node whose state directory is `state_dir`: their directories, each with
+    /// its work's socket, under `<state dir>/server-cli`.
+    pub fn for_node(state_dir: &Path, shim_exe: PathBuf) -> Arc<Self> {
+        Self::new(state_dir.join("server-cli"), shim_exe)
     }
 
     /// The variables to add to the environment of the process that `work_id` starts, so that
-    /// each command of `clis` runs on the server. `path` is the `PATH` the process would have
-    /// had. No commands, or no absolute project root: no variables, and nothing on disk.
-    pub fn prepare(&self, work_id: &[u8], clis: &wire::ServerClis, path: Option<OsString>) -> io::Result<BTreeMap<String, String>> {
+    /// each command of `clis` runs on the server; its calls open their streams with `open`.
+    /// `path` is the `PATH` the process would have had. The work's socket is bound here and
+    /// served on the current Tokio runtime until [`ServerCliShims::release`]. No commands, or no
+    /// absolute project root: no variables, and nothing on disk.
+    pub fn prepare(
+        &self,
+        work_id: &[u8],
+        clis: &wire::ServerClis,
+        path: Option<OsString>,
+        open: OpenCall,
+    ) -> io::Result<BTreeMap<String, String>> {
         let names: Vec<&String> = clis.commands.iter().filter(|n| valid_name(n)).collect();
         let project_root = PathBuf::from(&clis.project_root);
         if names.is_empty() || !project_root.is_absolute() {
             return Ok(BTreeMap::new());
         }
+        // A work prepared again gets a fresh directory and socket.
+        self.release(work_id);
         let dir = self.root.join(hex::encode(work_id));
         std::fs::create_dir_all(&dir)?;
         restrict(&self.root)?;
+        restrict(&dir)?;
         for name in names {
             link_shim(&self.shim_exe, &dir, name)?;
         }
-        let mut bytes = [0u8; 32];
-        bytes[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-        bytes[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-        let token = hex::encode(bytes);
+        let origin = Origin { work_id: work_id.to_vec(), project_root, open };
+        let (socket, accept) = match listen(&dir, work_id, origin) {
+            Ok(bound) => bound,
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(error);
+            }
+        };
         let mut dirs = vec![dir.clone()];
         dirs.extend(std::env::split_paths(&path.unwrap_or_default()));
         let path = std::env::join_paths(dirs).map_err(io::Error::other)?;
         let env = BTreeMap::from([
             ("PATH".to_string(), path.to_string_lossy().into_owned()),
-            (ENV_SOCKET.to_string(), self.socket.to_string_lossy().into_owned()),
-            (ENV_TOKEN.to_string(), token.clone()),
+            (ENV_SOCKET.to_string(), socket.to_string_lossy().into_owned()),
         ]);
-        let prepared = Prepared { token: token.clone(), dir };
-        let old = self.work.lock().unwrap().insert(work_id.to_vec(), prepared);
-        let mut tokens = self.tokens.lock().unwrap();
-        if let Some(old) = old {
-            tokens.remove(&old.token);
-        }
-        tokens.insert(token, (work_id.to_vec(), project_root));
+        self.work.lock().unwrap().insert(work_id.to_vec(), Prepared { dir, accept });
         Ok(env)
     }
 
-    /// The work ended: its token stops working and its shims are removed.
+    /// The work ended: its socket is closed and its shims and socket are removed.
     pub fn release(&self, work_id: &[u8]) {
         let Some(prepared) = self.work.lock().unwrap().remove(work_id) else { return };
-        self.tokens.lock().unwrap().remove(&prepared.token);
+        prepared.accept.abort();
         if let Err(error) = std::fs::remove_dir_all(&prepared.dir) {
             tracing::debug!(dir = %prepared.dir.display(), "server CLI shims not removed: {error}");
         }
     }
 
-    fn origin(&self, token: &str) -> Option<(Vec<u8>, PathBuf)> {
-        self.tokens.lock().unwrap().get(token).cloned()
+    /// Whether `work_id` has shims and a socket now.
+    pub fn is_prepared(&self, work_id: &[u8]) -> bool {
+        self.work.lock().unwrap().contains_key(work_id)
     }
+}
 
-    /// Accept shim connections until the listener fails.
-    #[cfg(unix)]
-    pub async fn serve(self: Arc<Self>) -> io::Result<()> {
-        let _ = std::fs::remove_file(&self.socket);
-        let listener = tokio::net::UnixListener::bind(&self.socket)?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&self.socket, std::fs::Permissions::from_mode(0o600))?;
-        }
+/// Binds the socket of the work whose shim directory is `dir` and serves it on the current
+/// Tokio runtime: Unix, a socket of mode 0600 in that directory; Windows, a named pipe of a fresh
+/// name that only the node's user may open and that refuses remote clients. Returns what `EMBER_SERVER_CLI_SOCKET` names.
+#[cfg(unix)]
+fn listen(dir: &Path, _work_id: &[u8], origin: Origin) -> io::Result<(PathBuf, tokio::task::JoinHandle<()>)> {
+    use std::os::unix::fs::PermissionsExt;
+    let socket = dir.join(SOCKET_NAME);
+    let _ = std::fs::remove_file(&socket);
+    let listener = tokio::net::UnixListener::bind(&socket)?;
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+    let accept = tokio::spawn(async move {
         loop {
-            let (stream, _) = listener.accept().await?;
-            let shims = self.clone();
-            tokio::spawn(async move {
-                let (reader, writer) = stream.into_split();
-                shims.relay_call(reader, writer).await;
-            });
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    let origin = origin.clone();
+                    tokio::spawn(async move {
+                        let (reader, writer) = stream.into_split();
+                        origin.relay_call(reader, writer).await;
+                    });
+                }
+                Err(error) => {
+                    tracing::warn!("a server CLI socket stopped: {error}");
+                    return;
+                }
+            }
         }
-    }
+    });
+    Ok((socket, accept))
+}
 
-    /// Accept shim connections until the pipe cannot be created.
-    #[cfg(windows)]
-    pub async fn serve(self: Arc<Self>) -> io::Result<()> {
-        use tokio::net::windows::named_pipe::ServerOptions;
-        let name = self.socket.as_os_str().to_owned();
-        let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&name)?;
+#[cfg(windows)]
+fn listen(_dir: &Path, work_id: &[u8], origin: Origin) -> io::Result<(PathBuf, tokio::task::JoinHandle<()>)> {
+    let security = ember_platform::pipe::PipeSecurity::current_user()?;
+    let name = format!(r"\\.\pipe\ember-server-cli-{}-{}", hex::encode(work_id), uuid::Uuid::new_v4().simple());
+    let mut server = security.create(&name, true)?;
+    let pipe = name.clone();
+    let accept = tokio::spawn(async move {
         loop {
-            server.connect().await?;
+            if let Err(error) = server.connect().await {
+                tracing::warn!("a server CLI pipe stopped: {error}");
+                return;
+            }
             let connected = server;
-            server = ServerOptions::new().reject_remote_clients(true).create(&name)?;
-            let shims = self.clone();
+            server = match security.create(&pipe, false) {
+                Ok(next) => next,
+                Err(error) => {
+                    tracing::warn!("a server CLI pipe stopped: {error}");
+                    return;
+                }
+            };
+            let origin = origin.clone();
             tokio::spawn(async move {
                 let (reader, writer) = tokio::io::split(connected);
-                shims.relay_call(reader, writer).await;
+                origin.relay_call(reader, writer).await;
             });
         }
-    }
+    });
+    Ok((PathBuf::from(name), accept))
+}
 
-    /// One shim connection: the token, the call, then frames both ways until the call ends.
+impl Origin {
+    /// One shim connection on this work's socket: the call, then frames both ways until the
+    /// call ends.
     pub async fn relay_call<R, W>(&self, mut shim_in: R, mut shim_out: W)
     where
         R: AsyncRead + Unpin + Send,
         W: AsyncWrite + Unpin + Send,
     {
-        let mut token = [0u8; TOKEN_LEN];
-        if shim_in.read_exact(&mut token).await.is_err() {
-            return;
-        }
-        let Some((origin, project_root)) = std::str::from_utf8(&token).ok().and_then(|t| self.origin(t)) else {
-            let refusal = wire::refused(RefusalCode::UnknownOrigin, "this terminal's server CLI token is not valid");
-            let _ = wire::write_frame(&mut shim_out, &refusal).await;
-            return;
-        };
+        let Origin { work_id: origin, project_root, open } = self;
         let mut work: Work = match wire::read_frame(&mut shim_in).await {
             Ok(Some(work)) => work,
             Ok(None) => return,
@@ -202,8 +260,8 @@ impl ServerCliShims {
             let _ = wire::write_frame(&mut shim_out, &refusal).await;
             return;
         };
-        // The origin is the work the token was made for, whatever the shim said.
-        call.origin = origin;
+        // The origin is the work of the socket the call came in on, whatever the shim said.
+        call.origin = origin.clone();
         let Some(project_cwd) = relative_to(&project_root, Path::new(&call.node_cwd)) else {
             let refusal = wire::refused(
                 RefusalCode::ForbiddenPath,
@@ -219,7 +277,7 @@ impl ServerCliShims {
         // The node relays frames as they are, so both legs use one encoding: plain.
         work.encoding = Encoding::None as i32;
 
-        let stream = match (self.open)().await {
+        let stream = match open().await {
             Ok(stream) => stream,
             Err(error) => {
                 let refusal = wire::refused(RefusalCode::Internal, format!("the server could not be reached: {error}"));
@@ -312,12 +370,8 @@ fn link_shim(exe: &Path, dir: &Path, name: &str) -> io::Result<()> {
     std::fs::hard_link(exe, &link).or_else(|_| std::fs::copy(exe, &link).map(|_| ()))
 }
 
-/// What the shim sends first on its connection: the token, then the call (`FR-X8`).
-pub async fn shim_hello<W: AsyncWrite + Unpin>(writer: &mut W, token: &str, call: wire::ServerCliCall) -> io::Result<()> {
-    if token.len() != TOKEN_LEN {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "the server CLI token is malformed"));
-    }
-    writer.write_all(token.as_bytes()).await?;
+/// What the shim sends first on its connection: the call.
+pub async fn shim_hello<W: AsyncWrite + Unpin>(writer: &mut W, call: wire::ServerCliCall) -> io::Result<()> {
     let work = Work { kind: Some(wire::work::Kind::ServerCli(call)), context: None, encoding: Encoding::None as i32 };
     wire::write_frame(writer, &work).await.map_err(io::Error::other)
 }
@@ -335,6 +389,8 @@ pub fn refusal_exit_code(output: &Output) -> i32 {
         _ => 1,
     }
 }
+
+pub mod shim;
 
 #[cfg(all(test, unix))]
 mod tests;

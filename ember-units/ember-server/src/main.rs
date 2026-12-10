@@ -101,12 +101,14 @@ use ember_server::store::Store;
 ///   is required for a non-loopback address; `EMBER_GUEST_ALLOWED_HOSTS` and
 ///   `EMBER_GUEST_PUBLIC_URL` name the hosts guests use. See `guest_door`.
 ///
-/// `ember-server __keep-pty …` is the local node's PTY keeper (FR-P6): dispatched before any
-/// runtime or logging starts, as in `ember-node`, so a keeper holds one fd and little memory.
+/// `ember-server __sandbox-run …` supervises a sandboxed command of the local node (see
+/// `ember_platform::sandbox`): dispatched before any runtime or logging starts, as in
+/// `ember-node`.
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some(ember_platform::pty::KEEPER_SUBCOMMAND) {
-        std::process::exit(ember_platform::pty::keeper_main(&args[2..]));
+    if args.get(1).map(String::as_str) == Some(ember_platform::sandbox::SUPERVISOR_SUBCOMMAND) {
+        // The local node's supervisor of a sandboxed command with placeholders.
+        std::process::exit(ember_platform::sandbox::supervisor_main(&args[2..]));
     }
     serve_main()
 }
@@ -306,6 +308,7 @@ async fn serve_main() -> anyhow::Result<()> {
     let browser_egress_store: Arc<dyn ember_server::browser::EgressStore> = store.clone();
     let store_for_mcp = store.clone();
     let store_for_tools = store.clone();
+    let store_for_server_clis = store.clone();
     let store_for_channels = store.clone();
     let store_for_guest = store.clone();
     let store_for_editor = store.clone();
@@ -331,22 +334,25 @@ async fn serve_main() -> anyhow::Result<()> {
     );
     // The ember-exec shim's bridge socket lives in the runtime dir (FR-X9i, FR-A11).
     computers.set_runtime_dir(ember_server::runtime_dir::runtime_dir(&data_dir));
-    // The local computer's terminals outlive this process (FR-P6): records and PTY keepers in
-    // `<data dir>/local-node`; a restart re-adopts them. EMBER_NODE_KEEP_PTY=0 turns it off.
-    // The local computer is this binary's own node, handed to the server (SPEC FR-D1 process
-    // structure, the one exception).
-    #[cfg(feature = "local-node")]
-    let local_node_options = local_node::LocalNodeOptions::from_env(&data_dir);
-    #[cfg(feature = "local-node")]
+    // The CLIs registered in the Tools section run here when a node's terminal or command calls
+    // them: every process the server starts on a computer is offered them, and the calls
+    // come back on the work connections, or in this process from the local node.
     {
-        computers.set_local_start(local_node::start(local_node_options.clone()));
-        if local_node_options.has_records() {
-            match computers.start_local() {
-                Ok(_) => tracing::info!("local node resumed the terminals of the previous run"),
-                Err(e) => tracing::warn!("local node could not resume terminals: {e}"),
-            }
-        }
+        use ember_server::api::tools::server_cli::{Approvals, CallOrigins, MountedProjects, ServerClis};
+        let approvals: Arc<dyn Approvals> = Arc::new(sessions.clone());
+        let clis = ServerClis::new(
+            store_for_server_clis,
+            Arc::new(CallOrigins::default()),
+            approvals,
+            Arc::new(MountedProjects::new(&computers)),
+        );
+        computers.serve_server_clis(Arc::new(clis));
     }
+    // The local computer is this binary's own node, handed to the server (SPEC FR-D1 process
+    // structure, the one exception). Its terminals are core terminal keepers, which outlive this
+    // process (FR-P9); the node finds them again when it starts.
+    #[cfg(feature = "local-node")]
+    computers.set_local_start(local_node::start(local_node::LocalNodeOptions::from_env(&data_dir)));
     // Claude Code's file tools on other computers (EMBER_MOUNT=off|nfs|fuse|projfs|auto).
     // Opened like every other node client, so computers registered by peer mount too.
     if let Some(mounts) = computers::mount::ProjectMounts::from_env(computers.node_fs()) {
@@ -589,6 +595,15 @@ async fn serve_main() -> anyhow::Result<()> {
     a2a.settle_tokens_after_restart(&recovery);
     // After binding, so agents woken by queued messages can reach the API.
     a2a.start();
+    // FR-X4: node jobs started for sessions; their followers start again for every computer with
+    // an unreported job, after A2A delivery runs so a report can enter its session.
+    let session_jobs = ember_server::jobs::SessionJobs::new(
+        a2a.clone(),
+        sessions.clone(),
+        Arc::new(ember_server::jobs::ComputersJobs { computers: computers.clone(), sessions: sessions.clone() }),
+        ember_server::jobs::JobTimes::default(),
+    );
+    session_jobs.start();
     // Scheduled tasks (FR-A8): the first tick reports triggers missed while the server was down.
     let scheduler = Scheduler::new(sessions.clone(), Arc::new(SystemClock));
     {
@@ -617,16 +632,6 @@ async fn serve_main() -> anyhow::Result<()> {
     // "Open IDE" takes its computers from the registry and the session's current computer
     // (FR-L7, FR-W4); EMBER_IDE_COMPUTERS stays as an override merged onto them.
     let ide = Arc::new(ember_server::api::ide::IdeConfig::from_env()?);
-    // FR-P5 (#26): VS Code tasks run through `ember-term`, which finds the local node by its
-    // `local.json`; the node starts now so the file names the running node. [provisional]
-    #[cfg(feature = "local-node")]
-    if local_node::find_ember_term_dir(std::env::var_os("EMBER_TERM_BIN"), std::env::current_exe().ok()).is_some()
-        && local_node_options.state_dir.is_some()
-    {
-        if let Err(e) = computers.start_local() {
-            tracing::warn!("local node did not start for ember-term: {e}");
-        }
-    }
     // FR-W7, FR-W7a (D56): the editor settings, applied to each computer through its manager; the
     // local computer through the manager above, in this process.
     let editor_settings = Arc::new(
@@ -685,6 +690,7 @@ async fn serve_main() -> anyhow::Result<()> {
         ))
         .merge(ember_server::mcp::api::router(mcp))
         .merge(ember_server::channels::api::router_with_a2a_door(store_for_channels, sessions.clone(), &data_dir, a2a.clone(), guest_door.clone()))
+        .merge(ember_server::jobs::api::router(session_jobs, a2a.clone()))
         .merge(ember_server::a2a::api::router(a2a))
         .merge(ember_server::accounts::api::router(accounts))
         .merge(ember_server::chatgpt::api::router(chatgpt))

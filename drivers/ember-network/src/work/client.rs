@@ -21,11 +21,26 @@
 //! [`WorkClient::fs_write`] and the rest. A read collects the chunks that follow its head; a write
 //! sends its bytes as chunk inputs. The data kinds open bulk streams (`FR-X9g`).
 //!
+//! Terminal work (`FR-X9b`) is one call per kind ([`WorkClient::term_create`],
+//! [`WorkClient::term_list`] and the rest); an attach ([`WorkClient::term_attach`]) is a live
+//! handle like an exec's.
+//!
+//! Jobs (`FR-X9m`) are one call per operation: [`WorkClient::job_start`], [`WorkClient::jobs`],
+//! [`WorkClient::job`], [`WorkClient::job_kill`] and [`WorkClient::job_remove`];
+//! [`WorkClient::node_events`] follows the node's event log.
+//!
+//! File transfers to a node's receiver (`FR-X9d`) are one call per kind as well:
+//! [`WorkClient::transfer_offer`], [`WorkClient::transfer_write`] (its bytes as chunk inputs on a
+//! bulk stream), [`WorkClient::transfer_complete`] and the rest.
+//!
 //! An exec ([`WorkClient::exec`]) is a live handle: its events come from [`ExecEvents`], and
 //! stdin, resize, signals and `Cancel` go through [`ExecSender`]. Both halves hold the stream's
 //! connection, because dropping a connection closes its streams. Only [`ExecSender::cancel`]
 //! cancels: a handle dropped without it leaves the command detached on the node, which kills it
 //! after its grace period (`FR-X9c`).
+//!
+//! A client may carry the server's [`ProcessHook`] ([`WorkClient::with_process_hook`]): each `ExecStart` and `TermCreate` goes out with the `server_clis` the hook offers,
+//! and the hook hears when that exec's events end or that terminal exits.
 
 use std::sync::{Arc, Mutex};
 
@@ -37,8 +52,15 @@ use crate::editor_config::{ApplyReport, EditorSettingsState, NodeEditorSettings}
 
 use crate::transport::{CloseReason, Connection, Dialer, PeerAddr, RecvHalf, SendHalf, TransportError};
 
+mod jobs;
+#[cfg(feature = "node-proto")]
+mod metrics;
 mod ose;
+mod term;
+pub use jobs::NodeEventStream;
 pub use ose::{OseRelay, OseRelayEvents, OseRelaySender};
+mod transfer;
+pub use term::{TermAttachment, TermEvents, TermSender};
 
 use super::handler::{self, WorkHandler, DEPTH};
 use super::{
@@ -46,8 +68,8 @@ use super::{
     Compression, Describe, DirListing, Empty, Encoding, ExecInput, ExecStart, FileChunk, FileReadHead, FileStat,
     FileWritten, FrameError, FrameReader, FrameWriter, FsGlob, FsGrep, FsList, FsLstat, FsMkdir, FsPwrite, FsRead,
     FsReadlink, FsRemove, FsRename, FsSetattr, FsStat, FsSymlink, FsWatch, FsWrite, GlobMatches, GrepMatches, Input,
-    LinkTarget, NodeDescription, Output, PtySize, RefusalCode, Work, WorkContext, ENCODINGS, MAX_WRITE,
-    SERVICE,
+    LinkTarget, NodeDescription, Output, ProcessEnd, ProcessHook, ProcessWork, PtySize, RefusalCode, Sandbox,
+    ServerClis, Work, WorkContext, ENCODINGS, MAX_WRITE, SERVICE,
 };
 
 /// Why a unit of work did not go as asked.
@@ -65,7 +87,8 @@ pub enum WorkError {
     /// The node refused the work.
     #[error("refused ({code:?}): {message}")]
     Refused { code: RefusalCode, message: String, errno: String, actual_sha256: Option<String> },
-    /// The command did not start (an exec's first event was its error).
+    /// The command did not start, or the terminal did not attach (the first event of the exec
+    /// or the attach was its error).
     #[error("the command did not start: {0}")]
     NotStarted(String),
     /// The node answered something the schema does not allow here.
@@ -167,6 +190,10 @@ pub struct WorkClient {
     reach: Reach,
     agent: String,
     session: String,
+    /// The sandbox every unit of work this client sends stays in (`FR-X9l`).
+    scope: Option<Sandbox>,
+    /// Offered every exec and terminal this client starts.
+    hook: Option<Arc<dyn ProcessHook>>,
     description: Arc<Mutex<Option<NodeDescription>>>,
 }
 
@@ -198,7 +225,35 @@ impl WorkClient {
     }
 
     fn with_reach(reach: Reach) -> Self {
-        Self { reach, agent: String::new(), session: String::new(), description: Arc::default() }
+        Self { reach, agent: String::new(), session: String::new(), scope: None, hook: None, description: Arc::default() }
+    }
+
+    /// A client whose every `ExecStart` and `TermCreate` is offered to `hook` first and goes out
+    /// with the `server_clis` it answers; the hook hears when each of those processes ends.
+    pub fn with_process_hook(mut self, hook: Arc<dyn ProcessHook>) -> Self {
+        self.hook = Some(hook);
+        self
+    }
+
+    /// The session this client serves; empty when it serves none.
+    pub fn session(&self) -> &str {
+        &self.session
+    }
+
+    /// Offers the process work of `context` to the hook: sets `server_clis` to its answer and
+    /// returns what tells it the process ended. Without a hook, `server_clis` is left as it is.
+    fn offer_process(
+        &self,
+        context: &WorkContext,
+        session: &str,
+        project: Option<&str>,
+        cwd: &str,
+        server_clis: &mut Option<ServerClis>,
+    ) -> ProcessEnd {
+        let Some(hook) = &self.hook else { return ProcessEnd::none() };
+        let work = ProcessWork { work_id: &context.work_id, session, project, cwd };
+        *server_clis = hook.offer(&work);
+        ProcessEnd::new(hook.clone(), context.work_id.clone())
     }
 
     /// The agent and the session the work serves, sent in each work's context for the node's log.
@@ -206,6 +261,12 @@ impl WorkClient {
         self.agent = agent.into();
         self.session = session.into();
         self
+    }
+
+    /// A client sending the same work, each unit in `scope`'s file scope: the node refuses file
+    /// work that reads or changes a path the sandbox does not allow (`FR-X9l`).
+    pub fn scoped(&self, scope: Option<Sandbox>) -> Self {
+        Self { scope, ..self.clone() }
     }
 
     /// The node's transport address, when the client dials the node itself.
@@ -235,7 +296,13 @@ impl WorkClient {
         if let Some(description) = kept {
             return Ok(description);
         }
-        let work = Work { kind: Some(work::Kind::Describe(Describe {})), ..Default::default() };
+        self.describe_now().await
+    }
+
+    /// The node's description asked anew (`Describe`), which reaches the node on every call: the
+    /// server's health probe (SPEC `FR-X10a`). It replaces the kept description.
+    pub async fn describe_now(&self) -> Result<NodeDescription> {
+        let work = Work { kind: Some(work::Kind::Describe(Describe::default())), ..Default::default() };
         let mut stream = self.open(work, Compression::None).await?;
         let description = match stream.read().await? {
             output::Kind::Description(description) => description,
@@ -243,6 +310,17 @@ impl WorkClient {
         };
         *self.description.lock().unwrap() = Some(description.clone());
         Ok(description)
+    }
+
+    /// The node's description with its environment (`Describe { environment: true }`, SPEC
+    /// `FR-X9n`), asked anew on every call and never kept: the node probes its toolchains for it.
+    pub async fn environment(&self) -> Result<NodeDescription> {
+        let work = Work { kind: Some(work::Kind::Describe(Describe { environment: true })), ..Default::default() };
+        let mut stream = self.open(work, Compression::None).await?;
+        match stream.read().await? {
+            output::Kind::Description(description) if description.environment.is_some() => Ok(description),
+            other => Err(WorkError::Protocol(format!("expected a description with the environment, got {other:?}"))),
+        }
     }
 
     /// The encoding for the frames after a `Work`: zstd when both sides speak it.
@@ -264,6 +342,7 @@ impl WorkClient {
             work_id,
             agent: self.agent.clone(),
             session: self.session.clone(),
+            scope: self.scope.clone(),
             ..Default::default()
         }
     }
@@ -359,8 +438,13 @@ impl WorkClient {
 
     /// Opens a stream for `kind` with a fresh context and the negotiated encoding.
     async fn start(&self, kind: work::Kind) -> Result<WorkStream> {
+        self.start_in(self.context(), kind).await
+    }
+
+    /// Opens a stream for `kind` with `context` and the negotiated encoding.
+    async fn start_in(&self, context: WorkContext, kind: work::Kind) -> Result<WorkStream> {
         let encoding = self.encoding().await?;
-        let work = Work { kind: Some(kind.clone()), context: Some(self.context()), encoding: encoding as i32 };
+        let work = Work { kind: Some(kind.clone()), context: Some(context), encoding: encoding as i32 };
         let compression = compression(&work, &kind).map_err(refusal_error)?;
         self.open(work, compression).await
     }
@@ -507,12 +591,16 @@ impl WorkClient {
     }
 
     /// Starts a command on the node and returns its live handle once the node reports it started.
-    pub async fn exec(&self, start: ExecStart) -> Result<Exec> {
+    /// With a process hook, the command goes out with the `server_clis` the hook offers for the
+    /// session this client serves, and the hook hears when the exec's events end.
+    pub async fn exec(&self, mut start: ExecStart) -> Result<Exec> {
         let encoding = self.encoding().await?;
+        let context = self.context();
+        let ending = self.offer_process(&context, &self.session, None, "", &mut start.server_clis);
+        let work_id = context.work_id.clone();
         let kind = work::Kind::Exec(start);
-        let work = Work { kind: Some(kind.clone()), context: Some(self.context()), encoding: encoding as i32 };
+        let work = Work { kind: Some(kind.clone()), context: Some(context), encoding: encoding as i32 };
         let compression = compression(&work, &kind).map_err(refusal_error)?;
-        let work_id = work.context.as_ref().map(|context| context.work_id.clone()).unwrap_or_default();
         let mut stream = self.open(work, compression).await?;
         let pid = match stream.read().await? {
             output::Kind::Exec(super::ExecEvent { kind: Some(exec_event::Kind::Started(pid)) }) => pid,
@@ -523,7 +611,7 @@ impl WorkClient {
         };
         let WorkStream { conn, sending, receiving } = stream;
         let sender = ExecSender { inner: Arc::new(tokio::sync::Mutex::new(sending)), _conn: conn.clone() };
-        let events = ExecEvents { receiving, done: false, _conn: conn };
+        let events = ExecEvents { receiving, done: false, ending: Some(ending), _conn: conn };
         Ok(Exec { pid, work_id, sender, events })
     }
 }
@@ -895,10 +983,12 @@ impl ExecSender {
     }
 }
 
-/// The event half of an exec.
+/// The event half of an exec. When its events end, or it is dropped, the client's process hook
+/// hears that the exec ended.
 pub struct ExecEvents {
     receiving: Receiving,
     done: bool,
+    ending: Option<ProcessEnd>,
     _conn: Option<Connection>,
 }
 
@@ -914,17 +1004,23 @@ impl ExecEvents {
             Ok(Some(output::Kind::Exec(super::ExecEvent { kind: Some(kind) }))) => kind,
             Ok(Some(other)) => return Err(WorkError::Protocol(format!("expected an exec event, got {other:?}"))),
             Ok(None) => {
-                self.done = true;
+                self.finish();
                 return Ok(None);
             }
             Err(error) => {
-                self.done = true;
+                self.finish();
                 return Err(error);
             }
         };
         if matches!(kind, exec_event::Kind::Exit(_) | exec_event::Kind::Error(_)) {
-            self.done = true;
+            self.finish();
         }
         Ok(Some(kind))
+    }
+
+    /// No event follows: the process hook hears the exec ended.
+    fn finish(&mut self) {
+        self.done = true;
+        self.ending = None;
     }
 }

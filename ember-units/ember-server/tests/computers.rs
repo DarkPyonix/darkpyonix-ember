@@ -548,7 +548,7 @@ async fn codex_on_a_node_gets_a_loopback_exec_server() {
     assert!(remote.exec_server_url.starts_with("ws://127.0.0.1:"), "{}", remote.exec_server_url);
     assert!(!req.env.iter().any(|(k, _)| k == "CLAUDE_CODE_SHELL_PREFIX"));
 
-    // One relay per computer, reused by the next start.
+    // One executor per computer (FR-X9l), reused by the next start.
     let mut again = StartRequest::default();
     c.configure_start(&record("s-codex", AgentKind::Codex), &mut again).unwrap();
     assert_eq!(again.remote.unwrap().exec_server_url, remote.exec_server_url);
@@ -945,4 +945,59 @@ async fn fr_x10a_a_probe_lists_no_announcement_the_node_did_not_send() {
     for key in ["os", "os_name", "os_version", "arch", "kinds"] {
         assert!(pi.get(key).is_none(), "{key} in {pi}");
     }
+}
+
+/// Whether something accepts TCP connections at the `ws://host:port/...` of a Codex executor,
+/// waiting up to two seconds for a stopped one to close its listener.
+async fn executor_listening(url: &str, expect: bool) -> bool {
+    let addr = url.trim_start_matches("ws://").split('/').next().unwrap().to_string();
+    for _ in 0..40 {
+        let up = tokio::net::TcpStream::connect(&addr).await.is_ok();
+        if up == expect {
+            return up;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    !expect
+}
+
+#[tokio::test]
+async fn fr_x9l_each_codex_session_gets_an_executor_of_its_own_which_its_next_launch_or_the_computers_removal_stops() {
+    let net = MemNetwork::new();
+    let c = Computers::with_transport(
+        Registry::open_in_memory().unwrap(),
+        fake_connector(),
+        None,
+        Some(Dialer::new(net.transport())),
+    );
+    let node = PeerAddr::new(net.transport().peer_id());
+    let pi = c.register("pi", &node).unwrap();
+    for s in ["s-a", "s-b"] {
+        c.registry().set_session_computer(s, &pi.id, Some(&env_for("pi")), None).unwrap();
+    }
+    let launch = |session: &str| {
+        let mut req = StartRequest::default();
+        c.configure_start(&record(session, AgentKind::Codex), &mut req).unwrap();
+        req.remote.expect("a Codex session on a node gets a remote executor").exec_server_url
+    };
+    let (a, b) = (launch("s-a"), launch("s-b"));
+    assert_ne!(a, b, "two sessions on one computer get two executors");
+    assert!(executor_listening(&a, true).await && executor_listening(&b, true).await);
+
+    // The session's next launch replaces its executor; the other session's stays.
+    let a2 = launch("s-a");
+    assert_ne!(a2, a);
+    assert!(!executor_listening(&a, false).await, "the replaced executor stopped");
+    assert!(executor_listening(&a2, true).await && executor_listening(&b, true).await);
+
+    // Removing the computer stops every executor that sends work to it. A computer sessions
+    // still point at cannot be removed, so the links go first, in the registry only: that is
+    // not a switch, so the executors are still running until the removal.
+    for s in ["s-a", "s-b"] {
+        c.registry().set_session_computer(s, LOCAL, None, None).unwrap();
+    }
+    assert!(executor_listening(&a2, true).await && executor_listening(&b, true).await);
+    c.remove(&pi.id).unwrap();
+    assert!(!executor_listening(&a2, false).await);
+    assert!(!executor_listening(&b, false).await);
 }

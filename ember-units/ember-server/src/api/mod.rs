@@ -561,6 +561,8 @@ async fn delete_project(State(s): State<Arc<Sessions>>, Path(name): Path<String>
                 if let Err(e) = s.release(&id).await {
                     tracing::warn!(project = %name, session = %id, "failed to release deleted session: {e:#}");
                 }
+                // A deleted session has ended for good: its per-session resources go.
+                s.session_ended(&id);
             }
             tracing::info!(project = %name, "project deleted");
             s.publish(Push::ProjectDeleted { name });

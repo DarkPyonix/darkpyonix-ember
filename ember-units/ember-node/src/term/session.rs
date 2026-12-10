@@ -1,14 +1,14 @@
-//! One persistent terminal session: its PTY, terminal model, attached clients and the input /
-//! control / size policy of FR-P4.
+//! One persistent terminal session: its core keeper (FR-P9), terminal model, attached clients
+//! and the input / control / size policy of FR-P4.
 //!
-//! Concurrency: a session is a mutex around [`Inner`] plus three plain threads (PTY reader, PTY
-//! writer, exit waiter). Everything that changes the stream (output fed to the model, an attach
+//! Concurrency: a session is a mutex around [`Inner`] plus the keeper connection's thread
+//! ([`keeper::attach`]). Everything that changes the stream (output fed to the model, an attach
 //! taking a snapshot, input, resize) happens under the one lock, so
 //!
 //! - a snapshot and the live stream that follows it never overlap or leave a gap, and
-//! - input from all clients reaches the PTY in the order the lock was taken (arrival order);
-//!   it is queued to the writer thread under the lock, so a program that stops reading its
-//!   input never blocks the session.
+//! - input from all clients reaches the keeper in the order the lock was taken (arrival order);
+//!   it is queued to the connection under the lock, so a program that stops reading its input
+//!   never blocks the session.
 //!
 //! Each client has a bounded event queue. A client that falls behind by more than
 //! [`CLIENT_QUEUE`] events is dropped (it gets an `error` and can re-attach for a fresh
@@ -17,23 +17,19 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use ember_platform::exec::{kill_group, DRAIN_GRACE};
-use ember_platform::pty::{self, Pty};
 use ember_platform::types::PtySize;
-use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use super::keeper::{self, Frame, Link};
 use super::screen::{Screen, SNAPSHOT_BYTES};
 use super::Shared;
-use crate::jobs::now_ms;
-use ember_network::node_proto::*;
+use crate::jobs::{now_ms, NodeEventKind};
+
+use super::model::{TermClient, TermEvent, TermHello, TermInfo, TermOrigin, TermRefusal, TermSnapshot, TermState};
 
 /// Events queued per client before it is considered too slow and dropped.
 pub const CLIENT_QUEUE: usize = 512;
-/// Default `kill`: SIGHUP, then SIGKILL after this long.
-pub const KILL_GRACE: Duration = Duration::from_secs(3);
 /// A session without output or input for this long releases its model's row cache.
 const IDLE_COMPACT_MS: u64 = 10_000;
 /// The recent output a session keeps, so a client that re-attaches can resume from an offset.
@@ -41,22 +37,20 @@ pub const OUTPUT_RING: usize = 1 << 20;
 
 static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
 
-/// The persisted part of a session (`<state>/terms/<id>.json`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// What the node knows of a session. The keeper holds what lasts (its tags, FR-P9); this is
+/// rebuilt from its announce when the node starts.
+#[derive(Debug, Clone)]
 pub struct TermRecord {
     pub id: String,
-    #[serde(default)]
     pub key: Option<String>,
     /// The requested title.
-    #[serde(default)]
     pub title: Option<String>,
     pub origin: TermOrigin,
-    #[serde(default)]
     pub project: Option<String>,
     pub argv: Vec<String>,
     pub cwd: PathBuf,
-    #[serde(default)]
     pub tags: std::collections::BTreeMap<String, String>,
+    /// The keeper's child (the shell or program).
     pub pid: Option<u32>,
     pub state: TermState,
     pub exit_code: Option<i32>,
@@ -65,24 +59,10 @@ pub struct TermRecord {
     pub created_ms: u64,
     pub finished_ms: Option<u64>,
     pub last_activity_ms: u64,
-    /// The keeper holding a duplicate of the PTY master, if one was started.
-    #[serde(default)]
-    pub keeper_socket: Option<PathBuf>,
-    #[serde(default)]
+    /// Found running when this node started, rather than created by it.
     pub adopted: bool,
-    /// The Ember session the terminal serves; absent in records of older nodes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The Ember session the terminal serves.
     pub session: Option<String>,
-}
-
-/// Who reaps the session's process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Child {
-    /// Started by this node run: `waitpid` reports its exit status.
-    Ours,
-    /// Re-adopted after a node restart: not our child, so its exit is noticed by polling and its
-    /// status is unknown.
-    Adopted,
 }
 
 struct Client {
@@ -115,8 +95,8 @@ impl Client {
 struct Inner {
     rec: TermRecord,
     screen: Option<Screen>,
-    pty: Option<Arc<Pty>>,
-    writer: Option<std::sync::mpsc::Sender<Vec<u8>>>,
+    /// The connection to the keeper while the child runs.
+    link: Option<Link>,
     clients: Vec<Client>,
     controller: Option<u64>,
     /// The most recently active client (input, or an `active` attach).
@@ -158,26 +138,18 @@ fn valid(size: PtySize) -> bool {
 }
 
 impl Session {
-    /// A running session on `pty`. `restore` is a snapshot from a graceful node shutdown, fed to
-    /// the fresh model so the scrollback carries over.
-    pub fn start(shared: Arc<Shared>, rec: TermRecord, pty: Pty, child: Child, restore: Option<Vec<u8>>) -> anyhow::Result<Arc<Self>> {
-        let mut screen = Screen::new(rec.size.cols, rec.size.rows);
-        if let Some(bytes) = restore {
-            screen.feed(&bytes);
-            screen.take_replies();
-        }
-        let reader = pty.reader()?;
-        let writer = pty.writer()?;
-        let (wtx, wrx) = std::sync::mpsc::channel::<Vec<u8>>();
-        let pid = rec.pid;
+    /// The session of the keeper at `control`. The keeper replays its output ring on attach,
+    /// which rebuilds the screen; a finished keeper then sends its exit and the link is closed,
+    /// so the keeper can end on its own (core FR-M11).
+    pub fn start(shared: Arc<Shared>, rec: TermRecord, control: &str) -> anyhow::Result<Arc<Self>> {
+        let screen = Screen::new(rec.size.cols, rec.size.rows);
         let session = Arc::new(Session {
             id: rec.id.clone(),
             epoch: new_epoch(),
             inner: Mutex::new(Inner {
                 rec,
                 screen: Some(screen),
-                pty: Some(Arc::new(pty)),
-                writer: Some(wtx),
+                link: None,
                 clients: Vec::new(),
                 controller: None,
                 active: None,
@@ -187,92 +159,25 @@ impl Session {
             }),
             shared,
         });
-        session.persist();
-
-        let short = &session.id[..8.min(session.id.len())];
-        std::thread::Builder::new().name(format!("term-{short}-w")).spawn(move || {
-            use std::io::Write;
-            let mut w = writer;
-            for data in wrx {
-                if w.write_all(&data).and_then(|_| w.flush()).is_err() {
-                    break;
-                }
-            }
-        })?;
-
-        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
-        {
-            let s = session.clone();
-            std::thread::Builder::new().name(format!("term-{short}-r")).spawn(move || {
-                use std::io::Read;
-                let mut r = reader;
-                let mut buf = vec![0u8; 32 * 1024];
-                loop {
-                    match r.read(&mut buf) {
-                        // Linux reports EIO once the slave side is closed.
-                        Ok(0) => break,
-                        Ok(n) => s.on_output(&buf[..n]),
-                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(_) => break,
-                    }
-                }
-                let _ = done_tx.send(());
-            })?;
-        }
-        {
-            let s = session.clone();
-            std::thread::Builder::new().name(format!("term-{short}-x")).spawn(move || {
-                let Some(pid) = pid else { return };
-                let (code, signal) = match child {
-                    Child::Ours => {
-                        #[cfg(unix)]
-                        {
-                            wait_status(pid)
-                        }
-                        #[cfg(not(unix))]
-                        {
-                            let pty = s.inner.lock().unwrap().pty.clone();
-                            pty.map(|p| p.wait_child()).unwrap_or((None, None))
-                        }
-                    }
-                    Child::Adopted => {
-                        while pty::alive(pid) {
-                            std::thread::sleep(Duration::from_millis(500));
-                        }
-                        (None, None)
-                    }
-                };
-                let _ = done_rx.recv_timeout(DRAIN_GRACE);
+        let short = session.id.chars().take(8).collect::<String>();
+        let s = session.clone();
+        let link = keeper::attach(control, &short, move |frame| match frame {
+            Frame::Output(data) => s.on_output(&data),
+            Frame::Exit { code, signal } => {
                 s.on_exit(code, signal);
-            })?;
+                s.inner.lock().unwrap().link = None;
+            }
+            // The keeper went away while the child ran (the machine is going down, or it was
+            // killed): nothing more will come.
+            Frame::Closed => s.on_exit(None, None),
+        })?;
+        {
+            let mut g = session.inner.lock().unwrap();
+            if g.rec.state == TermState::Running {
+                g.link = Some(link);
+            }
         }
         Ok(session)
-    }
-
-    /// A session with no process: finished, or lost in a node restart.
-    pub fn inert(shared: Arc<Shared>, rec: TermRecord) -> Arc<Self> {
-        Arc::new(Session {
-            id: rec.id.clone(),
-            epoch: new_epoch(),
-            inner: Mutex::new(Inner {
-                rec,
-                screen: None,
-                pty: None,
-                writer: None,
-                clients: Vec::new(),
-                controller: None,
-                active: None,
-                compacted: true,
-                ring: Default::default(),
-                output_end: 0,
-            }),
-            shared,
-        })
-    }
-
-    fn persist(&self) {
-        let rec = self.inner.lock().unwrap().rec.clone();
-        self.shared.save(&rec);
     }
 
     pub fn info(&self) -> TermInfo {
@@ -302,13 +207,9 @@ impl Session {
         Some(TermSnapshot { size, data: screen.snapshot_within(SNAPSHOT_BYTES), text: screen.text() })
     }
 
-    /// Snapshot bytes for a graceful node shutdown (running sessions only).
-    pub fn shutdown_snapshot(&self) -> Option<Vec<u8>> {
-        let mut g = self.inner.lock().unwrap();
-        if g.rec.state != TermState::Running {
-            return None;
-        }
-        g.screen.as_mut().map(|s| s.snapshot())
+    /// Close the keeper connection without ending anything (a session found twice).
+    pub fn close(&self) {
+        self.inner.lock().unwrap().link = None;
     }
 
     /// Release memory of a finished session's model (keeps the record).
@@ -352,8 +253,8 @@ impl Session {
         // Attached interactive clients answer terminal queries themselves; with none, the model
         // answers so a program that asks (e.g. for the cursor position) does not hang.
         if !replies.is_empty() && g.clients.iter().all(|c| c.read_only) {
-            if let Some(w) = &g.writer {
-                let _ = w.send(replies);
+            if let Some(link) = &g.link {
+                link.input(&replies);
             }
         }
         g.ring.extend(data);
@@ -367,7 +268,7 @@ impl Session {
     }
 
     fn on_exit(&self, code: Option<i32>, signal: Option<i32>) {
-        let (rec, info) = {
+        let info = {
             let mut g = self.inner.lock().unwrap();
             if g.rec.state != TermState::Running {
                 return;
@@ -382,32 +283,19 @@ impl Session {
             g.clients.clear();
             g.controller = None;
             g.active = None;
-            g.writer = None;
-            g.pty = None;
-            (g.rec.clone(), g.info())
+            g.link = None;
+            g.info()
         };
         tracing::info!(term = %self.id, ?code, ?signal, "terminal session finished");
-        if let Some(sock) = &rec.keeper_socket {
-            pty::stop_keeper(sock);
-        }
-        self.shared.save(&rec);
         self.shared.emit(NodeEventKind::TermFinished { term: info });
     }
 
     /// Attach a client. Its queue starts with `attached`, then (if asked) `snapshot`, then the
-    /// live stream; for a finished session, `attached`, `snapshot`, `exit`.
-    pub fn attach(&self, hello: TermHello) -> Result<(u64, mpsc::Receiver<TermEvent>), String> {
-        self.attach_at(hello, None).map(|attached| (attached.client, attached.events))
-    }
-
-    /// As [`Session::attach`], resuming from `from`, an (epoch, output offset) pair, when the
-    /// epoch is this session's and the session still holds the output from that offset: then
-    /// the queue has that output in place of the snapshot.
+    /// live stream; for a finished session, `attached`, `snapshot`, `exit`. With `from`, an
+    /// (epoch, output offset) pair, when the epoch is this session's and the session still holds
+    /// the output from that offset, the queue has that output in place of the snapshot.
     pub fn attach_at(&self, hello: TermHello, from: Option<(u64, u64)>) -> Result<Attached, String> {
         let mut g = self.inner.lock().unwrap();
-        if g.rec.state == TermState::Lost {
-            return Err(format!("terminal session {} was lost when ember node restarted", self.id));
-        }
         let id = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel(CLIENT_QUEUE);
         let running = g.rec.state == TermState::Running;
@@ -492,8 +380,8 @@ impl Session {
         g.rec.last_activity_ms = now_ms();
         g.compacted = false;
         g.apply_size();
-        if let Some(w) = &g.writer {
-            let _ = w.send(data);
+        if let Some(link) = &g.link {
+            link.input(&data);
         }
     }
 
@@ -546,60 +434,17 @@ impl Session {
         }
     }
 
-    /// Signal the session: the terminal's foreground job and the shell's process group. With no
-    /// signal: SIGHUP (what closing a terminal sends), then SIGKILL after [`KILL_GRACE`].
+    /// Signal the session through its keeper: the terminal's foreground job and the shell's
+    /// process group. With no signal: SIGHUP, then SIGKILL after 3 s (the keeper's default;
+    /// Windows ends the job).
     pub fn kill(self: &Arc<Self>, signal: Option<i32>) {
-        let (pid, pty) = {
-            let g = self.inner.lock().unwrap();
-            if g.rec.state != TermState::Running {
-                return;
-            }
-            (g.rec.pid, g.pty.clone())
-        };
-        let Some(pid) = pid else { return };
-        signal_session(pid, pty.as_deref(), signal.unwrap_or(ember_platform::exec::SIGHUP));
-        if signal.is_none() {
-            let s = self.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(KILL_GRACE);
-                if s.is_running() {
-                    signal_session(pid, pty.as_deref(), ember_platform::exec::SIGKILL);
-                }
-            });
+        let g = self.inner.lock().unwrap();
+        if g.rec.state != TermState::Running {
+            return;
         }
-    }
-}
-
-fn signal_session(pid: u32, pty: Option<&Pty>, signal: i32) {
-    if let Some(fg) = pty.and_then(|p| p.foreground_pgrp()) {
-        if fg as u32 != pid {
-            kill_group(fg as u32, signal);
+        if let Some(link) = &g.link {
+            link.kill(signal);
         }
-    }
-    kill_group(pid, signal);
-}
-
-/// `waitpid` on our own child; (exit code, signal).
-#[cfg(unix)]
-fn wait_status(pid: u32) -> (Option<i32>, Option<i32>) {
-    let mut status: libc::c_int = 0;
-    loop {
-        // SAFETY: waiting on our own child pid.
-        let r = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, 0) };
-        if r == -1 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-            continue;
-        }
-        if r == -1 {
-            return (None, None);
-        }
-        break;
-    }
-    if libc::WIFEXITED(status) {
-        (Some(libc::WEXITSTATUS(status)), None)
-    } else if libc::WIFSIGNALED(status) {
-        (None, Some(libc::WTERMSIG(status)))
-    } else {
-        (None, None)
     }
 }
 
@@ -635,7 +480,7 @@ impl Inner {
             tags: r.tags.clone(),
             clients: self.public_clients(),
             controller: self.controller_client(),
-            survives_node_restart: r.state == TermState::Running && r.keeper_socket.is_some(),
+            survives_node_restart: r.state == TermState::Running,
             adopted: r.adopted,
             has_screen: self.screen.is_some(),
             session: r.session.clone(),
@@ -670,10 +515,8 @@ impl Inner {
         if size == self.rec.size {
             return;
         }
-        if let Some(p) = &self.pty {
-            if let Err(e) = p.resize(size) {
-                tracing::debug!(term = %self.rec.id, "resize: {e}");
-            }
+        if let Some(link) = &self.link {
+            link.resize(size);
         }
         if let Some(s) = self.screen.as_mut() {
             s.resize(size.cols, size.rows);

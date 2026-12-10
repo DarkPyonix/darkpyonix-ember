@@ -3,7 +3,9 @@
 //!
 //! While the shown session is stopped, a pointer that rests on an expression in the file of the
 //! focused frame shows the expression's value instead of the language hover: the expression is
-//! the one `getExactExpressionStartAndEnd` finds ([`crate::editor::debugger::hover`]), the
+//! the one a language extension's `EvaluatableExpressionProvider` gives, which the session core
+//! asks first ([`DebugUpdate::HoverExpression`](crate::editor::debugger::DebugUpdate)), else the
+//! one `getExactExpressionStartAndEnd` finds ([`crate::editor::debugger::hover`]); the
 //! session layer evaluates it in the `hover` context or looks it up in the frame's scopes, and a
 //! structured value opens as a tree whose children load as it expands (`variablesReference`).
 //! Where there is no expression, or it has no value there, the language hover shows, as
@@ -38,15 +40,20 @@ pub(crate) const HIDING_DELAY: Duration = Duration::from_millis(300);
 /// Separates the parts of a tree row's path.
 const SEP: char = '\u{1f}';
 
-/// What a hover is over: the expression on one line of a document, in widget coordinates
-/// (0-based line, 0-based UTF-16 columns, `end` exclusive), and where the pointer rested.
+/// What a hover is over: the expression's range in a document, in widget coordinates (0-based
+/// lines, 0-based UTF-16 columns, `end` exclusive), and where the pointer rested. Until a
+/// provider answers, the range is the word rule's on `line` (empty, at the pointer, where the
+/// word rule finds nothing).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct HoverTarget {
     pub uri: UriComponents,
     pub line: u32,
     pub start: u32,
+    pub end_line: u32,
     pub end: u32,
     pub expression: String,
+    /// The range came from an `EvaluatableExpressionProvider`: a rest anywhere in it keeps it.
+    pub provided: bool,
     pub session: String,
     pub frame_id: i64,
     pub pointer: WidgetPos,
@@ -57,9 +64,20 @@ pub(crate) struct HoverTarget {
 impl HoverTarget {
     fn same_place(&self, other: &HoverTarget) -> bool {
         self.uri == other.uri
-            && (self.line, self.start, self.end) == (other.line, other.start, other.end)
+            && (self.line, self.start, self.end_line, self.end) == (other.line, other.start, other.end_line, other.end)
             && self.session == other.session
             && self.frame_id == other.frame_id
+    }
+
+    /// A provider's range holds `other`'s pointer, in the same frame.
+    fn holds(&self, other: &HoverTarget) -> bool {
+        let at = (other.pointer.line, other.pointer.col);
+        self.provided
+            && self.uri == other.uri
+            && self.session == other.session
+            && self.frame_id == other.frame_id
+            && (self.line, self.start) <= at
+            && at < (self.end_line, self.end)
     }
 }
 
@@ -155,23 +173,34 @@ impl DebugHover {
             self.hide();
             return RestStep::Language;
         };
-        let Some(found) = expression_at(line_text, pos.col + 1) else {
-            self.hide();
-            return RestStep::Language;
+        // The word rule's expression; the session core asks a language extension's
+        // `EvaluatableExpressionProvider` first, so a rest with none still asks.
+        let found = expression_at(line_text, pos.col + 1);
+        let (start, end, expression) = match &found {
+            Some(f) => (f.start_column - 1, f.end_column - 1, Some(f.expression.clone())),
+            None => (pos.col, pos.col, None),
         };
         let target = HoverTarget {
             uri: uri.clone(),
             line: pos.line,
-            start: found.start_column - 1,
-            end: found.end_column - 1,
-            expression: found.expression,
+            start,
+            end_line: pos.line,
+            end,
+            expression: expression.clone().unwrap_or_default(),
+            provided: false,
             session: focus.session.clone(),
             frame_id: focus.frame_id,
             pointer: pos,
             decoration,
         };
-        let same_shown = self.shown.as_ref().is_some_and(|s| s.target.same_place(&target));
-        let same_pending = self.pending.as_ref().is_some_and(|(_, t)| t.same_place(&target));
+        let same_shown = self
+            .shown
+            .as_ref()
+            .is_some_and(|s| s.target.same_place(&target) || s.target.holds(&target));
+        let same_pending = self
+            .pending
+            .as_ref()
+            .is_some_and(|(_, t)| t.same_place(&target) || t.holds(&target));
         if same_shown || same_pending {
             return RestStep::Keep;
         }
@@ -184,10 +213,31 @@ impl DebugHover {
             uri: uri.clone(),
             line: target.line + 1,
             column: target.start + 1,
-            expression: target.expression.clone(),
+            pointer_column: pos.col + 1,
+            expression,
         };
         self.pending = Some((id, target));
         RestStep::Debug(Box::new(request))
+    }
+
+    /// An `EvaluatableExpressionProvider` gave hover `id` its expression and 1-based range
+    /// (`end_column` exclusive): the card shows it and the highlight covers it.
+    pub fn expression_given(
+        &mut self,
+        id: u64,
+        expression: &str,
+        (start_line, start_column): (u32, u32),
+        (end_line, end_column): (u32, u32),
+    ) {
+        let Some((_, target)) = self.pending.as_mut().filter(|p| p.0 == id) else {
+            return;
+        };
+        target.expression = expression.to_owned();
+        target.line = start_line.saturating_sub(1);
+        target.start = start_column.saturating_sub(1);
+        target.end_line = end_line.saturating_sub(1);
+        target.end = end_column.saturating_sub(1);
+        target.provided = true;
     }
 
     /// The answer to a hover request: the value, or why there is none.
@@ -563,6 +613,12 @@ pub(crate) mod view {
                     }
                 }
             }
+            DebugUpdate::HoverExpression { id, expression, start_line, start_column, end_line, end_column } => {
+                HOVER.with_borrow_mut(|h| {
+                    h.expression_given(*id, expression, (*start_line, *start_column), (*end_line, *end_column))
+                });
+                false
+            }
             DebugUpdate::Variables { session, reference, variables, error } => {
                 HOVER.with_borrow_mut(|h| h.variables(session, *reference, variables, error.as_ref()))
             }
@@ -608,7 +664,7 @@ pub(crate) mod view {
     pub fn highlight(uri: &UriComponents, version: u32) -> Option<Decoration> {
         HOVER.with_borrow(|h| {
             let t = h.visible(Instant::now()).filter(|t| t.uri == *uri)?;
-            Some(Decoration::range_background(version, CodeRange::of(t.line, t.start, t.line, t.end), HIGHLIGHT))
+            Some(Decoration::range_background(version, CodeRange::of(t.line, t.start, t.end_line, t.end), HIGHLIGHT))
         })
     }
 

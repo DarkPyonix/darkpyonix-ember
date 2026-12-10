@@ -21,7 +21,7 @@ fn task(label: &str) -> TaskDef {
 }
 
 fn ctx() -> VarContext {
-    VarContext { folder: "/w".into(), file: None }
+    VarContext { folder: "/w".into(), file: None, task_variables: BTreeMap::new() }
 }
 
 fn registry() -> Registry {
@@ -73,9 +73,9 @@ fn fr_l31_42_task_output_feeds_the_problems() {
     let (m, _) = matchers_for(&registry(), &task("build"), &ctx(), "/w");
     let mut c = ProblemCollector::new(m, false, known.clone());
     let mut status = TrackStatus::default();
-    let changes = feed(&mut c, vec!["# example".into(), "./main.go:3:5: undefined: x".into()], false, Vec::new(), &mut known, &mut status);
+    let changes = feed(&mut c, vec!["# example".into(), "./main.go:3:5: undefined: x".into()], false, Vec::new(), &mut known, &mut status, &mut BTreeMap::new());
     assert!(changes.is_empty(), "a start-stop run reports a file when it moves on or ends: {changes:?}");
-    let changes = feed(&mut c, Vec::new(), true, Vec::new(), &mut known, &mut status);
+    let changes = feed(&mut c, Vec::new(), true, Vec::new(), &mut known, &mut status, &mut BTreeMap::new());
     assert_eq!(changes.len(), 1, "{changes:?}");
     let (owner, entries) = &changes[0];
     assert_eq!(owner, "go");
@@ -93,9 +93,9 @@ fn fr_l31_42_task_output_feeds_the_problems() {
     assert!(c.is_watching());
     c.about_to_start();
     let mut status = TrackStatus::default();
-    feed(&mut c, vec!["make: building".into()], false, Vec::new(), &mut known, &mut status);
+    feed(&mut c, vec!["make: building".into()], false, Vec::new(), &mut known, &mut status, &mut BTreeMap::new());
     assert_eq!(status, TrackStatus { began: true, ready: false });
-    let changes = feed(&mut c, vec!["a.c:2: oops".into(), "make: done".into()], false, Vec::new(), &mut known, &mut status);
+    let changes = feed(&mut c, vec!["a.c:2: oops".into(), "make: done".into()], false, Vec::new(), &mut known, &mut status, &mut BTreeMap::new());
     assert_eq!(status, TrackStatus { began: true, ready: true });
     assert_eq!(changes[0].0, "make");
     assert_eq!(changes[0].1[0].0, "/w/a.c");
@@ -144,7 +144,7 @@ fn fr_l31_42_a_searching_matcher_gets_the_quick_open_files() {
 
     let mut known = BTreeMap::new();
     let mut status = TrackStatus::default();
-    let changes = feed(&mut collector, vec!["util.c:4: broken".into()], true, Vec::new(), &mut known, &mut status);
+    let changes = feed(&mut collector, vec!["util.c:4: broken".into()], true, Vec::new(), &mut known, &mut status, &mut BTreeMap::new());
     let paths: Vec<&str> = changes.iter().flat_map(|(_, e)| e.iter().map(|(p, _)| p.as_str())).collect();
     assert_eq!(paths, ["/w/src/lib/util.c"], "{changes:?}");
 }

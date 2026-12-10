@@ -374,6 +374,12 @@ jobs:
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$sdk/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
           ls "$sdk/ndk/$NDK_VERSION/toolchains/llvm/prebuilt"
+      # Maven Central answers 429 Too Many Requests to busy runners (em-train-24, #1261); its
+      # requests go to Google's mirror of it instead (as in test.yml).
+      - name: Use Google's Maven Central mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp .github/scripts/android/maven-mirror.init.gradle.kts ~/.gradle/init.d/
       - uses: actions/cache@v4
         with:
           path: |

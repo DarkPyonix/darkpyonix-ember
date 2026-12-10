@@ -125,7 +125,7 @@ pub fn terms_list_url(base: &str, computer_id: &str, project: &str, origin: Opti
 }
 
 /// `{terms_list_url}&session=`: a member's running agent terminals in a project, by the Ember
-/// session id that started them (FR-L18.5).
+/// session id that started them (FR-L18.10).
 pub fn member_terms_url(base: &str, computer_id: &str, project: &str, session: &str) -> String {
     format!("{}&session={}", terms_list_url(base, computer_id, project, Some("agent"), true), encode_segment(session))
 }
@@ -226,7 +226,7 @@ pub struct TermInfo {
     pub cwd: std::path::PathBuf,
     #[serde(default)]
     pub created_ms: u64,
-    /// The Ember session that started it, if its creator named one (FR-L18.5).
+    /// The Ember session that started it, if its creator named one (FR-L18.10).
     #[serde(default)]
     pub session: Option<String>,
 }
@@ -288,7 +288,7 @@ pub enum TermPick {
     None,
 }
 
-/// The terminal of a member's agent (FR-L18.5): the running agent terminal that the member's
+/// The terminal of a member's agent (FR-L18.10): the running agent terminal that the member's
 /// Ember session started, the most recently created one when it started several.
 pub fn pick_agent_terminal(list: &[TermInfo], session: &str) -> TermPick {
     list.iter()
@@ -1786,7 +1786,7 @@ where
     }
 }
 
-/// Watches a member's agent terminal on `computer_id`, read-only (FR-L18.5): lists the project's
+/// Watches a member's agent terminal on `computer_id`, read-only (FR-L18.10): lists the project's
 /// running agent terminals of Ember session `session`, takes the member's one
 /// ([`pick_agent_terminal`]) and attaches with [`TermHello::viewer`]. With none, nothing is
 /// attached and [`TerminalHandle::pick`] says so. Dropping the last clone of the handle detaches;
@@ -1906,7 +1906,7 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_5_the_list_url_carries_the_session() {
+    fn fr_l18_10_the_list_url_carries_the_session() {
         assert_eq!(
             member_terms_url("http://s:1/", "c 1", "my proj", "s 1"),
             "http://s:1/api/computers/c%201/terms?project=my%20proj&origin=agent&running=true&session=s%201"
@@ -1914,7 +1914,7 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_5_the_pane_picks_the_members_terminal_by_session() {
+    fn fr_l18_10_the_pane_picks_the_members_terminal_by_session() {
         let me = Some("s-alice");
         assert_eq!(pick_agent_terminal(&[], "s-alice"), TermPick::None);
         assert_eq!(pick_agent_terminal(&[term("a", "agent", "running", me, 1)], "s-alice"), TermPick::One("a".into()));

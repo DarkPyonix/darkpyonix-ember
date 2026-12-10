@@ -190,10 +190,10 @@ async fn fr_w4_local_terms_two_calls_share_one_node() {
     .await;
 }
 
-/// FR-L18.5 (3): the relay passes a create's `session` and the list's `?session=` to the node
+/// FR-L18.10 (3): the relay passes a create's `session` and the list's `?session=` to the node
 /// unchanged, and reports each terminal's session.
 #[tokio::test]
-async fn fr_l18_5_the_relay_passes_the_session_on_create_and_list() {
+async fn fr_l18_10_the_relay_passes_the_session_on_create_and_list() {
     let keepers = CoreKeepers::new();
     within(async {
         let (base, task) = serve(computers(&keepers)).await;

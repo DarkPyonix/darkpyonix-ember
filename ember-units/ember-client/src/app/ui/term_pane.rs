@@ -225,7 +225,7 @@ pub fn view_for_member(
     }
 }
 
-/// The view of a member's terminal attached through the relay (FR-L18.5): why there is none when the
+/// The view of a member's terminal attached through the relay (FR-L18.10): why there is none when the
 /// member's session has no running agent terminal, else the stream's state (connecting until it reports).
 pub fn view_for_attached(state: Option<&TerminalState>, pick: Option<&crate::app::terminal_stream::TermPick>) -> TermView {
     use crate::app::terminal_stream::TermPick;
@@ -381,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_5_no_terminal_for_the_member_says_so() {
+    fn fr_l18_10_no_terminal_for_the_member_says_so() {
         use crate::app::terminal_stream::TermPick;
         assert_eq!(view_for_attached(None, Some(&TermPick::None)), TermView::Note(NO_AGENT_TERMINAL));
         assert_eq!(view_for_attached(None, Some(&TermPick::One("t".into()))), TermView::Connecting);

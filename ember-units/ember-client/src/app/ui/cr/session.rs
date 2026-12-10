@@ -1326,7 +1326,7 @@ pub fn PaneTranscript(session: &str, agent: &str) {
 /// (compose-rust#385, `FollowNewest`): the pane opens at its newest line and stays there unless
 /// the reader scrolled up.
 /// Outside the demo it attaches as a read-only viewer to the member's running agent terminal on
-/// the session's computer, found by the member's session id (FR-L18.5), and detaches when the pane
+/// the session's computer, found by the member's session id (FR-L18.10), and detaches when the pane
 /// leaves the screen (the terminal keeps running).
 pub fn PaneTerminal(member: &Member, project: &str) {
     use crate::app::terminal_stream::{start_view_with, TermReach, TerminalHandle};

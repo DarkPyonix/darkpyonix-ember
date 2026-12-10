@@ -529,10 +529,10 @@ async fn fr_p9_a_keeper_made_outside_ember_is_in_the_nodes_list() {
     .await;
 }
 
-/// FR-L18.5 (1)-(3): a create records the Ember session it serves; the node reports it and
+/// FR-L18.10 (1)-(3): a create records the Ember session it serves; the node reports it and
 /// lists only that session's terminals for `TermList.session`.
 #[tokio::test]
-async fn fr_l18_5_a_terminal_records_its_session_lists_and_filters_by_it() {
+async fn fr_l18_10_a_terminal_records_its_session_lists_and_filters_by_it() {
     let f = start().await;
     within(async {
         let mut a = req(&f.root, &["sleep", "30"]);
@@ -569,10 +569,10 @@ async fn fr_l18_5_a_terminal_records_its_session_lists_and_filters_by_it() {
     .await;
 }
 
-/// FR-L18.5 (1): the session id lives in the keeper, so a node started again reports it and
+/// FR-L18.10 (1): the session id lives in the keeper, so a node started again reports it and
 /// filters by it.
 #[tokio::test]
-async fn fr_l18_5_the_session_survives_a_node_restart() {
+async fn fr_l18_10_the_session_survives_a_node_restart() {
     let f = start().await;
     within(async {
         let mut r = req(&f.root, &["/bin/sh"]);

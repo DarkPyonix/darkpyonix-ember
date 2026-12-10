@@ -579,6 +579,30 @@ pub struct ToolRow {
     pub glyph: Glyph,
 }
 
+/// The card's heading over an integration's latest agent uses (FR-S14c).
+pub const ACTIVITY_TITLE: &str = "최근 에이전트 사용";
+/// How many uses the card shows.
+pub const ACTIVITY_SHOWN: usize = 3;
+
+/// The card's word for a use's outcome.
+pub fn outcome_label(outcome: &str) -> &'static str {
+    match outcome {
+        "allowed" => "허용됨",
+        "held" => "확인 대기",
+        "refused" => "거부됨",
+        _ => "실패",
+    }
+}
+
+/// The card's lines for an integration's latest uses: `<tool> · <outcome> · <session name>`, at
+/// most [`ACTIVITY_SHOWN`], newest first as the server sends them; none when there are none.
+pub fn activity_lines(uses: &[crate::core::api::IntegrationUse], dir: &Directory) -> Vec<String> {
+    uses.iter()
+        .take(ACTIVITY_SHOWN)
+        .map(|u| format!("{} · {} · {}", u.tool, outcome_label(&u.outcome), dir.session_name(&u.session_id)))
+        .collect()
+}
+
 /// Whether a row is the GitHub integration (its id, or the GitHub status path).
 pub fn is_github(kind: ToolKind, e: &ToolEntry) -> bool {
     kind == ToolKind::Integration
@@ -971,6 +995,37 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use ToolMode::{Allow, Ask, Deny};
+
+    #[test]
+    fn fr_s14c_the_card_lists_the_latest_agent_uses() {
+        use crate::core::api::IntegrationUse;
+        let dir = Directory {
+            sessions: vec![Member { id: "s1".into(), name: "README 정리".into(), project: "p".into(), agent: "codex".into() }],
+            ..Default::default()
+        };
+        let u = |tool: &str, outcome: &str, session: &str| IntegrationUse {
+            session_id: session.into(),
+            tool: tool.into(),
+            outcome: outcome.into(),
+            at: 1,
+        };
+        assert!(activity_lines(&[], &dir).is_empty(), "no uses, no lines");
+        let uses = [
+            u("create_issue_comment", "refused", "s1"),
+            u("list_pull_requests", "allowed", "s1"),
+            u("list_pull_requests", "held", "gone"),
+            u("list_pull_requests", "failed", "s1"),
+        ];
+        assert_eq!(
+            activity_lines(&uses, &dir),
+            [
+                "create_issue_comment · 거부됨 · README 정리",
+                "list_pull_requests · 허용됨 · README 정리",
+                "list_pull_requests · 확인 대기 · gone",
+            ]
+        );
+        assert_eq!(outcome_label("failed"), "실패");
+    }
 
     fn map(v: &[(&str, ToolMode)]) -> BTreeMap<String, ToolMode> {
         v.iter().map(|(k, m)| (k.to_string(), *m)).collect()

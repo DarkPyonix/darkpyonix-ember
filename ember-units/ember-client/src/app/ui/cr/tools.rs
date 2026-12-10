@@ -505,15 +505,48 @@ fn is_off(r: &ToolRow) -> bool {
     r.state.as_deref() == Some("off")
 }
 
-/// An integration other than GitHub: its head, its access chips and 접근 권한. The server sends no
-/// numbers, rules or timeline for these, so none is drawn.
+/// An integration other than GitHub: its head, its latest agent uses (FR-S14c), its access chips
+/// and 접근 권한. The server sends no numbers, rules or timeline for these, so none is drawn.
 fn IntCard(r: &ToolRow, dir: &Directory, sheet: MutableState<Option<SheetTarget>>) {
     let off = is_off(r);
+    let uses = remember_integration_uses(&r.id);
     IntFrame(off, || {
         IntHead(&r.name, glyph_svg(r.glyph), off, &detail_lines(r.detail.as_deref()), r.pill.map(|(t, tone)| (t, state_tone(tone))));
+        IntActivity(&activity_lines(&uses.get(), dir));
         AccessChips(r, dir, off);
         AccessButton(r, sheet);
     });
+}
+
+/// The integration's latest agent uses (`GET /api/tools/integrations/{id}/activity`), read once
+/// per mount; empty in demo mode and when the read fails (the card then shows none).
+fn remember_integration_uses(id: &str) -> MutableState<Vec<crate::core::api::IntegrationUse>> {
+    let uses = remember_with_key(format!("int-uses:{id}"), || mutable_state_of(Vec::new()));
+    let (u, id) = (uses, id.to_string());
+    launched_effect(("int-uses", id.clone()), move || async move {
+        let Some(s) = try_services().filter(|s| s.demo.is_none()) else {
+            return;
+        };
+        run_shared(
+            async move { s.client.api().integration_activity(&id).await.unwrap_or_default() },
+            move |got| u.set(got),
+        );
+    });
+    uses
+}
+
+/// 최근 에이전트 사용 with one muted line per use; nothing when there is none.
+fn IntActivity(lines: &[String]) {
+    if lines.is_empty() {
+        return;
+    }
+    let p = ember_theme().palette;
+    { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+        Label(ACTIVITY_TITLE, Fs::Xs, Weight::Semibold, None, Some(1));
+        for l in lines {
+            Label(l, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+        }
+    }) };
 }
 
 /// `.tl-list`: MCP servers or CLIs as rows of one card, a `line` between rows.

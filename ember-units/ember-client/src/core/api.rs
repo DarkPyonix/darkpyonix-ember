@@ -653,6 +653,29 @@ pub struct RecommendedSkill {
     pub name: String,
 }
 
+/// One use of an integration's agent tool set (`GET /api/tools/integrations/{id}/activity`,
+/// FR-S14c): `outcome` is `allowed`, `held`, `refused` or `failed`, `at` Unix milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct IntegrationUse {
+    #[serde(default)]
+    pub session_id: String,
+    pub tool: String,
+    pub outcome: String,
+    #[serde(default)]
+    pub at: i64,
+}
+
+#[derive(Deserialize)]
+struct IntegrationActivity {
+    #[serde(default)]
+    activity: Vec<IntegrationUse>,
+}
+
+/// The path of an integration's activity.
+pub fn integration_activity_path(id: &str) -> String {
+    format!("/tools/integrations/{}/activity", seg(id))
+}
+
 /// `POST /api/tools/clis` (FR-S18): register a CLI or a skill. A skill names its folder in
 /// `server_path`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1466,6 +1489,12 @@ impl Api {
     /// project and per agent.
     pub async fn tools(&self) -> ApiResult<ToolsCatalog> {
         self.get("/tools").await
+    }
+
+    /// The latest uses of a registered integration's agent tool set, newest first (FR-S14c).
+    pub async fn integration_activity(&self, id: &str) -> ApiResult<Vec<IntegrationUse>> {
+        let a: IntegrationActivity = self.get(&integration_activity_path(id)).await?;
+        Ok(a.activity)
     }
 
     /// Change one scoped mode of a tool's access (owner only; another member gets 403
@@ -4080,6 +4109,17 @@ mod device_scope_tests {
 #[cfg(test)]
 mod tools_tests {
     use super::*;
+
+    #[test]
+    fn fr_s14c_integration_activity_decodes_and_escapes_the_id() {
+        let a: IntegrationActivity = serde_json::from_value(json!({"activity": [
+            {"session_id": "s1", "tool": "create_issue_comment", "outcome": "refused", "at": 5, "later": 1}
+        ]}))
+        .unwrap();
+        assert_eq!(a.activity[0].tool, "create_issue_comment");
+        assert_eq!(a.activity[0].outcome, "refused");
+        assert_eq!(integration_activity_path("acme github"), "/tools/integrations/acme%20github/activity");
+    }
 
     #[test]
     fn fr_l38_tools_catalog_decodes_the_server_body_and_ignores_unknown_fields() {

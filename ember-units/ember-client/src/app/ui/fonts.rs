@@ -8,21 +8,19 @@
 //! uses 400, 500 (types, `editor.css` `.t-ty`) and 400 italic (comments, `.t-com`).
 //!
 //! The launcher registers only Inter and Pretendard at start (NFR-L1, #1082). JetBrains Mono
-//! (824,600 bytes) is registered the first time a text asks for the `Mono` role
-//! ([`text_role`]), and the running theme gains it in the same batch, because most launcher
-//! screens draw no code. The editor window is a code view and registers it with its theme
-//! ([`editor_theme`]).
+//! (824,600 bytes) is the `Mono` role's lazy first family ([`mono_stack`]): its bytes reach the
+//! Renderer only when text in that role is first drawn (compose-rust FR-48.4 rule 7, #1385),
+//! because most launcher screens draw no code.
 //!
 //! The Inter faces are subset to the code points Pretendard does not already draw (NFR-L1,
 //! #1082): Greek, Cyrillic and the symbols both families carry come from Pretendard, whose
 //! Latin is drawn from Inter. That keeps 1,236,500 of the release's 1,867,500 bytes. The
 //! modification is recorded beside the license in `assets/fonts/Inter-SUBSET.txt`.
 
-use std::cell::Cell;
 use std::sync::OnceLock;
 
 use compose_rust::schema::OverlayTokens;
-use compose_rust::{asset, AssetKind, ColorRole, ColorScheme, DesignSystem, FontStack, Palette, Theme, TypeRole};
+use compose_rust::{asset, lazy_asset, AssetKind, ColorRole, ColorScheme, DesignSystem, FontStack, Palette, Theme, TypeRole};
 
 /// One bundled face: its file name under `assets/fonts/` and its bytes.
 pub struct Face {
@@ -73,51 +71,22 @@ pub fn app_font() -> u32 {
     })
 }
 
-thread_local! {
-    /// The `Mono` stack's font id, once something on this thread has asked for it. Kept per
-    /// thread because compose-rust's asset registry is: an id names a font only on the thread
-    /// that registered it.
-    static MONO: Cell<Option<u32>> = const { Cell::new(None) };
+/// The `Mono` stack: JetBrains Mono as a lazy family, then Pretendard for Hangul in comments and
+/// strings.
+///
+/// The JetBrains Mono faces are set aside with `lazy_asset`, so naming the stack in a theme
+/// sends none of their bytes; the Renderer asks for them the first time text in the role is
+/// drawn and holds that frame until they arrive (NFR-L1, #1082, #1385). Pretendard is the
+/// prose stack's, already registered.
+pub fn mono_stack() -> FontStack {
+    let lazy: Vec<u32> = JETBRAINS_MONO.iter().map(|f| lazy_asset(AssetKind::Font, f.bytes)).collect();
+    FontStack::new().lazy_family(lazy).family(register(&PRETENDARD))
 }
 
-/// Registers JetBrains Mono, with Pretendard behind it for Hangul in comments and strings,
-/// once per thread, and returns the stack's font id for the `Mono` role.
-///
-/// Only a code view calls this directly ([`editor_theme`]); launcher text reaches it through
-/// [`text_role`], so the launcher does not register the faces until a text needs them
-/// (NFR-L1, #1082).
+/// The `Mono` stack's font id. The same bytes give the same id, so this can run every time a
+/// theme is built.
 pub fn mono_font() -> u32 {
-    if let Some(id) = MONO.get() {
-        return id;
-    }
-    let _ = app_font();
-    let id = FontStack::new().family(register(&JETBRAINS_MONO)).family(register(&PRETENDARD)).register();
-    MONO.set(Some(id));
-    id
-}
-
-/// Whether the `Mono` stack has been registered on this thread (NFR-L1, #1082).
-pub fn mono_registered() -> bool {
-    MONO.get().is_some()
-}
-
-/// The role a text is set in, with its font ready: the first `Mono` text registers JetBrains
-/// Mono and gives the running theme its `Mono` font (NFR-L1, #1082).
-///
-/// Every launcher text in the `Mono` role names its role through this. The registration and the
-/// new theme ride the batch of the render that asked, and the Renderer applies a whole batch
-/// before it draws any of it, so the first mono text is drawn in JetBrains Mono. The check
-/// reads the running theme, not [`mono_registered`], so a theme set after the first call
-/// without `Mono` gets it back on the next mono text.
-///
-/// TODO(compose-rust#1086): once a theme role can name a lazily registered font, set it in
-/// `app_theme` and remove this helper and its call-site test.
-pub fn text_role(role: TypeRole) -> TypeRole {
-    if role == TypeRole::Mono && compose_rust::theme::current_theme().font(TypeRole::Mono).is_none() {
-        let id = mono_font();
-        compose_rust::theme::set_theme(compose_rust::theme::current_theme().with_font(TypeRole::Mono, id));
-    }
-    role
+    mono_stack().register()
 }
 
 // Overlay surfaces and ink follow the same tokens as Ember's own components.
@@ -232,25 +201,20 @@ pub const APP_OVERLAY: OverlayTokens = OverlayTokens::new()
     .toast_padding(16, 10)
     .toast_type(13, 18);
 
-/// The toolkit theme the app launches with: the prose roles in Inter and Pretendard. `Mono`
-/// is JetBrains Mono once a text has asked for it ([`text_role`]); until then the launcher
-/// has not registered it and the theme leaves the role unset (NFR-L1, #1082).
+/// The toolkit theme the app launches with: the prose roles in Inter and Pretendard, `Mono` in
+/// the lazy JetBrains Mono stack ([`mono_stack`], NFR-L1).
 pub fn app_theme(scheme: ColorScheme) -> Theme {
-    let theme = Theme::unified(DesignSystem::Cupertino)
+    Theme::unified(DesignSystem::Cupertino)
         .with_palette(&APP_PALETTE)
         .with_overlay_tokens(&APP_OVERLAY)
         .with_color_scheme(scheme)
-        .with_default_font(app_font());
-    match MONO.get() {
-        Some(id) => theme.with_font(TypeRole::Mono, id),
-        None => theme,
-    }
+        .with_default_font(app_font())
+        .with_font(TypeRole::Mono, mono_font())
 }
 
-/// The theme of the separate editor window: [`app_theme`] with the editor palette and `Mono`
-/// in JetBrains Mono from the start, because the window is a code view.
+/// The theme of the separate editor window: [`app_theme`] with the editor palette.
 pub fn editor_theme(scheme: ColorScheme) -> Theme {
-    app_theme(scheme).with_palette(&EDITOR_PALETTE).with_font(TypeRole::Mono, mono_font())
+    app_theme(scheme).with_palette(&EDITOR_PALETTE)
 }
 
 #[cfg(test)]

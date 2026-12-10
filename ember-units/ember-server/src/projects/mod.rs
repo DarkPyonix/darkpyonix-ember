@@ -672,6 +672,7 @@ impl Store {
             tx.execute("DELETE FROM session_proxy WHERE session_id = ?1", params![sid])?;
             tx.execute("DELETE FROM session_knowledge_agent WHERE session_id = ?1", params![sid])?;
             tx.execute("DELETE FROM session_prs WHERE session_id = ?1", params![sid])?;
+            tx.execute("DELETE FROM session_start_commit WHERE session_id = ?1", params![sid])?;
             if has_a2a_tokens {
                 tx.execute("DELETE FROM a2a_tokens WHERE session_id = ?1", params![sid])?;
             }

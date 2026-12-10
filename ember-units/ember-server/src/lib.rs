@@ -34,6 +34,7 @@ pub mod context;
 pub mod session;
 pub mod session_prs;
 pub mod session_shim;
+pub mod session_start;
 pub mod skills;
 pub mod store;
 pub mod test_hooks;

@@ -148,6 +148,8 @@ async fn serve_main() -> anyhow::Result<()> {
         return ember_server::owner::cli::run(&args, &data_dir).await;
     }
     let store = Arc::new(Store::open(&data_dir.join("ember.db"))?);
+    // An agent's runs (FR-L18.11): runs left running by the last server are marked interrupted.
+    let runs = ember_server::runs::Runs::open(&data_dir.join("runs.db"))?;
     // Agents never see the data dir or the OSE data root (FR-A11): OS sandbox where available,
     // Ember's own file handlers and Claude Code's deny rules otherwise.
     {
@@ -671,6 +673,7 @@ async fn serve_main() -> anyhow::Result<()> {
     let app = ember_server::api::router(sessions.clone())
         .merge(computers::api::router(computers.clone(), sessions.clone()))
         .merge(computers::terms::router(computers.clone()))
+        .merge(ember_server::runs::router(runs.clone(), sessions.clone()))
         .merge(computers::metrics::router(computers.clone()))
         .merge(computers::fs::router(computers.clone()))
         .merge(computers::transfers::router(computers.clone()))

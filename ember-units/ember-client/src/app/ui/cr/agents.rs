@@ -68,16 +68,6 @@ fn mirror_load() -> AgentStore {
         .unwrap_or_default()
 }
 
-/// The store the screen shows. The demo never asks a server, so its settings are its own sample
-/// (the harness defaults) and count as loaded.
-fn screen_store(demo: bool) -> AgentStore {
-    let mut store = mirror_load();
-    if demo {
-        store.settings_loaded = true;
-    }
-    store
-}
-
 fn mirror_save(store: AgentStore) {
     if let Ok(mut g) = MIRROR.lock() {
         *g = Some(store);
@@ -360,14 +350,13 @@ pub fn AgentsScreenWith(
     let section = remember(move || mutable_state_of(initial_section));
     SAMPLE.store(live.sample, std::sync::atomic::Ordering::Relaxed);
     let sample = live.sample;
-    let demo = live.demo;
-    let store = remember(move || mutable_state_of(if sample { sample_store() } else { screen_store(demo) }));
+    let store = remember(move || mutable_state_of(if sample { sample_store() } else { mirror_load() }));
     if let Some(s) = crate::app::services::try_services() {
         let rev = s.ui.live.agent_store_rev.get();
         let seen = remember(move || mutable_state_of(rev));
         if seen.get_untracked() != rev {
             seen.set(rev);
-            store.set(screen_store(demo));
+            store.set(mirror_load());
         }
     }
     let window = crate::app::ui::window_size::current_window_size();
@@ -1059,7 +1048,7 @@ fn harness_shim_desc(h: AgentHarness) -> &'static str {
 }
 
 /// The pill beside the 상주 shim count: 켜짐 in blue, as the mockup's tile; 예시 when the count
-/// comes from sample or demo settings; none while there is no count.
+/// comes from the sample settings; none while there is no count.
 pub fn shim_kpi_pill(count: Option<usize>, example: bool) -> Option<(&'static str, PillTone)> {
     count.map(|_| if example { ("예시", PillTone::Orange) } else { ("켜짐", PillTone::Blue) })
 }
@@ -3070,11 +3059,6 @@ mod tests {
             crate::app::ui::agents::kpi_shim_on(&store, &live.detected),
             installed.map(|n| n - 1)
         );
-    }
-
-    #[test]
-    fn fr_l20c_shim_kpi_demo_counts_its_own_settings() {
-        assert!(screen_store(true).settings_loaded);
     }
 
     #[test]

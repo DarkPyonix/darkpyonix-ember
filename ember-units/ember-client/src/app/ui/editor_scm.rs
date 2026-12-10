@@ -2921,10 +2921,15 @@ mod tests {
         assert_eq!(m.markers, vec![DiffLineMarker { line: 1, kind: DiffLineKind::Modified }]);
     }
 
+    /// Lines removed above the first line wait on compose-rust#1121 (a view zone above the first
+    /// line): the base side draws no stand-in for them, no red rule and no hover list (#1385).
     #[test]
-    fn fr_l31_10_deleted_lines_are_named_on_the_row_below() {
-        assert_eq!(view::deleted_lines_title(&[]), "");
-        assert_eq!(view::deleted_lines_title(&[(3, "c".into()), (4, "d".into())]), "삭제된 줄 2개\n3: c\n4: d");
+    fn fr_l31_10_lines_removed_above_the_first_line_wait_on_compose_rust_1121() {
+        let source = include_str!("editor_scm.rs");
+        let body = &source[source.find("fn editable_body(").unwrap()..source.find("/// Shows the Git window").unwrap()];
+        assert!(!body.contains("var(--c-red);"), "no red rule on the first row");
+        assert!(!source.contains(concat!("fn deleted_lines", "_title")), "no hover list of removed lines");
+        assert!(body.contains(concat!("TODO(compose-rust#", "1121)")), "the marker stays until #1121 ships");
     }
 
     const PATCH_ONE_TWO: &str = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n";
@@ -3064,25 +3069,21 @@ mod tests {
         // "b" removed between "a" and "c", "e" removed at the end, "z" removed above the first line.
         let a = align_working_rows("z\na\nb\nc\nd\ne", "a\nc\nd");
         let rows = base_rows(&a);
-        let line = |index: usize, no: u32, text: &str, rule: &[(u32, &str)]| BaseRow::Line {
-            index,
-            kind: RowKind::Same,
-            base: Some((no, text.to_string())),
-            rule: rule.iter().map(|(n, t)| (*n, t.to_string())).collect(),
-        };
+        let line = |index: usize, no: u32, text: &str| BaseRow::Line { index, kind: RowKind::Same, base: Some((no, text.to_string())) };
         assert_eq!(
             rows,
             vec![
-                line(0, 2, "a", &[(1, "z")]),
+                line(0, 2, "a"),
                 BaseRow::Removed(3, "b".into()),
-                line(1, 4, "c", &[]),
-                line(2, 5, "d", &[]),
+                line(1, 4, "c"),
+                line(2, 5, "d"),
                 BaseRow::Removed(6, "e".into()),
             ]
         );
         let zones = diff_view_zones(&a).zones();
         let placed: Vec<(u32, f32)> = zones.iter().map(|z| (z.after_line, z.height_lines)).collect();
         assert_eq!(placed, vec![(0, 1.0), (2, 1.0)], "a zone after the line above each removed run, none above the first line");
+        // "z" (removed above the first line) is not shown until compose-rust#1121.
         // Both sides hold the same number of rows below the first line.
         let editor_rows = a.rows.len() as f32 + zones.iter().map(|z| z.height_lines).sum::<f32>();
         assert_eq!(rows.len() as f32, editor_rows);

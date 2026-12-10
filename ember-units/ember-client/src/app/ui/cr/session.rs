@@ -99,7 +99,6 @@ const ICON_CHAT_SVG: &str = include_str!("../../../../assets/nav/chat.svg");
 const MODEL_LOCKED: &str = "실행 중인 세션의 모델은 바꿀 수 없습니다";
 const NO_SESSION: &str = "세션이 없습니다";
 const TIMELINE_TITLE: &str = "에이전트 간 통신";
-const TIMELINE_EMPTY: &str = "기록된 활동이 없습니다";
 use crate::app::ui::session::{
     ComputerHost, TimelinePlayback, WebPagesLoad, WebTap, computer_host, timeline_summary,
     web_pages_from, web_tap,
@@ -2749,7 +2748,7 @@ fn TimelineCard() {
 
                     // 2. Body (.tl-body): no recorded activity to draw.
                     { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().padding(SP[3]), content = move || {
-                            Label(TIMELINE_EMPTY, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
+                            Label("기록된 활동이 없습니다", Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
                         }) };
                     { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
 

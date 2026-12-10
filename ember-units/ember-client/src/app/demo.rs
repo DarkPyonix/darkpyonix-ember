@@ -534,7 +534,6 @@ pub fn project_day(now: i64, sessions: &[(String, String)]) -> crate::core::api:
         by_agent,
         cost_note: Some("no price table".into()),
         days: vec![day],
-        ..UsageSummary::default()
     }
 }
 

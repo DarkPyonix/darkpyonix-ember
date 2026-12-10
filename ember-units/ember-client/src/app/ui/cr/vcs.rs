@@ -327,8 +327,7 @@ pub fn stage_check_look(check: Check, p: &Palette) -> StageCheckLook {
 
 const ICON_TICK_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>"#;
 
-// TODO(compose-rust#767): v0.0.7 `Checkbox` takes a container
-// and check colour and a size (#428, closed), but no shape or corner radius and no partial state. The square is painted and
+// The pinned `Checkbox` takes a container and check colour and a size (#428, closed), but no shape or corner radius and no partial state. The square is painted and
 // the toolkit checkbox lies over it at alpha 0, so the role, the checked state, keyboard focus and
 // the tap stay the toolkit's. A partial check reports unchecked to assistive tech.
 /// A stage check (`.vcs-cb`): a painted `side` px square over an invisible toolkit checkbox that
@@ -2721,7 +2720,7 @@ fn HistoryRow(e: &HistoryEntry, layout: PaneLayout, selected: bool, on_select: i
     let row_label = format!("커밋 {} {}", e.short, e.subject);
     NamedClickableOn(&row_label, frame, Some(fill), Alignment::TopStart, on_select, move || {
         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[2]), {
-            // TODO(compose-rust#308): lane graph indicator dot. Full SVG/Canvas parent-edge curves wait on compose-rust#308.
+            // Lane graph indicator dot; no parent-edge curves are drawn.
             let dot_color = if e.is_merge { p.sky.strong } else { p.blue.strong };
             { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(8.0, 8.0).background(paint(dot_color)).shape_role(ShapeRole::Full)) };
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().weight(1.0), {

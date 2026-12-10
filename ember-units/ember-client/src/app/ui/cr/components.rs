@@ -4030,10 +4030,7 @@ mod tests {
             for marker in [concat!("workaround kept", " until"), concat!("TODO(", "GAPS"), concat!("#166 ", "workaround")] {
                 assert!(!production.contains(marker), "{name} still has {marker}");
             }
-            for (at, _) in production.match_indices(concat!("TODO(compose-rust#", "")) {
-                let issue: String = production[at + 18..].chars().take_while(|c| c.is_ascii_digit()).collect();
-                assert!(["767", "308"].contains(&issue.as_str()), "{name} waits on compose-rust#{issue}, which is in the pin");
-            }
+            assert!(!production.contains(concat!("TODO(", "compose-rust#")), "{name} carries a toolkit marker");
         }
     }
 

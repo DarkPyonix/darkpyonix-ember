@@ -293,7 +293,45 @@ mod tests {
         crate::events::AgentEvent::ApprovalResolved {
             approval_id: id.into(),
             decision: crate::events::ApprovalDecision::AllowOnce,
+            by_person: true,
         }
+    }
+
+    fn auto_resolved(id: &str) -> crate::events::AgentEvent {
+        crate::events::AgentEvent::ApprovalResolved {
+            approval_id: id.into(),
+            decision: crate::events::ApprovalDecision::AllowOnce,
+            by_person: false,
+        }
+    }
+
+    #[test]
+    fn fr_u7a_automatic_resolutions_do_not_move_the_median() {
+        let store = Store::open_in_memory().unwrap();
+        let a = store.create_session("p", crate::agents::AgentKind::Scripted, "/", None, "a").unwrap();
+        let day = 1_793_836_800_000; // 2026-11-05 00:00 UTC
+        // A person answers after 30 s; approve-all resolves one at once; a timeout after 600 s;
+        // a row stored before `by_person` existed (no field) counts as automatic.
+        for (seq, ev, at) in [
+            (1, asked("p1"), day + 1_000),
+            (2, answered("p1"), day + 31_000),
+            (3, asked("x1"), day + 40_000),
+            (4, auto_resolved("x1"), day + 40_000),
+            (5, asked("x2"), day + 50_000),
+            (6, auto_resolved("x2"), day + 650_000),
+            (7, asked("x3"), day + 700_000),
+        ] {
+            store.append(&a.id, &ev).unwrap();
+            set_at(&store, &a.id, seq, at);
+        }
+        let old: crate::events::AgentEvent =
+            serde_json::from_value(serde_json::json!({"kind": "approval_resolved", "approval_id": "x3", "decision": "allow_once"})).unwrap();
+        assert_eq!(old, auto_resolved("x3"), "a stored row without by_person reads as automatic");
+        store.append(&a.id, &old).unwrap();
+        set_at(&store, &a.id, 8, day + 710_000);
+        let s = store.usage_summary(day + 800_000, 1, None).unwrap();
+        assert_eq!(s.approvals_answered, 1);
+        assert_eq!(s.approval_wait_median_ms, Some(30_000));
     }
 
     #[test]

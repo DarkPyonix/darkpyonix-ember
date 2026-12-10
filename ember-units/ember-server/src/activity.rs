@@ -169,7 +169,7 @@ mod tests {
         let mut events = vec![
             (1, AgentEvent::UserMessage { text: "fix it".into() }),
             (2, req("a1", "Edit", json!({"file_path": "/w/src/main.rs"}))),
-            (3, AgentEvent::ApprovalResolved { approval_id: "a1".into(), decision: ApprovalDecision::AllowOnce }),
+            (3, AgentEvent::ApprovalResolved { approval_id: "a1".into(), decision: ApprovalDecision::AllowOnce, by_person: true }),
         ];
         let a = pick_from(&events).unwrap();
         assert_eq!((a.kind, a.text.as_str(), a.at), (ActivityKind::UserMessage, "fix it", 1));

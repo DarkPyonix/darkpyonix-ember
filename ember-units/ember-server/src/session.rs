@@ -1244,7 +1244,7 @@ impl Sessions {
             SessionError::Other(anyhow::anyhow!("session {id} has no running agent"))
         })?;
         live.events
-            .send(AgentEvent::ApprovalResolved { approval_id: approval_id.to_string(), decision })
+            .send(AgentEvent::ApprovalResolved { approval_id: approval_id.to_string(), decision, by_person: false })
             .await
             .map_err(|_| anyhow::anyhow!("agent for session {id} has exited"))?;
         live.run.lock().await.answer(approval_id, decision).await?;
@@ -1323,7 +1323,7 @@ impl Sessions {
             ApprovalDecision::AllowAlways => ApprovalDecision::AllowOnce,
             other => other,
         };
-        self.record(id, &AgentEvent::ApprovalResolved { approval_id: approval_id.to_string(), decision })?;
+        self.record(id, &AgentEvent::ApprovalResolved { approval_id: approval_id.to_string(), decision, by_person: false })?;
         // The waiter may have gone just now; its drop finds nothing held and records nothing.
         let _ = held.answer.send(decision);
         Ok(())
@@ -1813,7 +1813,7 @@ mod pending_tests {
         let pending = pending_approvals_of(vec![
             asked("a1", "SomeNewTool", true),
             asked("a2", "Bash", false),
-            AgentEvent::ApprovalResolved { approval_id: "a2".into(), decision: ApprovalDecision::AllowOnce },
+            AgentEvent::ApprovalResolved { approval_id: "a2".into(), decision: ApprovalDecision::AllowOnce, by_person: true },
         ]);
         assert_eq!(pending.len(), 1);
         assert_eq!((pending[0].0.as_str(), pending[0].1.as_str(), pending[0].3), ("a1", "SomeNewTool", true));

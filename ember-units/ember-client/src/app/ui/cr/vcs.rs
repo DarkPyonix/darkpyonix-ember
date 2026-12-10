@@ -293,64 +293,27 @@ pub const STAGE_CHECK_SIDE: f32 = 18.0;
 pub const STAGE_LINE_CHECK_SIDE: f32 = 14.0;
 /// Corner radius of a stage check (`vcs.css:68`, `border-radius:5px`).
 pub const STAGE_CHECK_RADIUS: f32 = CORNER_2XS;
-/// Border width of a stage check that is off or partial (`vcs.css:68`).
-pub const STAGE_CHECK_BORDER: f32 = 1.5;
 /// Width of the tap area around a stage check; its height is the row's.
 pub const STAGE_CHECK_HIT_W: f32 = 26.0;
 
-/// What a stage check draws inside its square.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckMark {
-    None,
-    Tick,
-    Dash,
-}
-
-/// The painted look of a stage check (`vcs.css:68-72`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StageCheckLook {
-    pub fill: Color,
-    pub border: Color,
-    pub mark: CheckMark,
-    pub mark_color: Color,
-}
-
-/// Off: `surface` with a `grey` border. On: `ink` fill and border with an `ink_text` tick.
-/// Partial: `surface` with an `ink` border and an `ink` dash.
-pub fn stage_check_look(check: Check, p: &Palette) -> StageCheckLook {
+/// The outline of a stage check (`vcs.css:68-72`): `grey` when off, `ink` when on or partial.
+pub fn stage_check_outline(check: Check, p: &Palette) -> Color {
     match check {
-        Check::Off => StageCheckLook { fill: p.surface, border: p.grey.strong, mark: CheckMark::None, mark_color: p.ink },
-        Check::On => StageCheckLook { fill: p.ink, border: p.ink, mark: CheckMark::Tick, mark_color: p.ink_text },
-        Check::Partial => StageCheckLook { fill: p.surface, border: p.ink, mark: CheckMark::Dash, mark_color: p.ink },
+        Check::Off => p.grey.strong,
+        Check::On | Check::Partial => p.ink,
     }
 }
 
-const ICON_TICK_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>"#;
-
-// TODO(compose-rust#767): v0.0.7 `Checkbox` takes a container
-// and check colour and a size (#428, closed), but no shape or corner radius and no partial state. The square is painted and
-// the toolkit checkbox lies over it at alpha 0, so the role, the checked state, keyboard focus and
-// the tap stay the toolkit's. A partial check reports unchecked to assistive tech.
-/// A stage check (`.vcs-cb`): a painted `side` px square over an invisible toolkit checkbox that
-/// fills a [`STAGE_CHECK_HIT_W`] by `hit_h` tap area. A tap calls `on_toggle`.
+/// A stage check (`.vcs-cb`): the toolkit checkbox, a `side` px box with radius 5 in a
+/// [`STAGE_CHECK_HIT_W`] by `hit_h` node, mixed when partial. A tap calls `on_toggle`.
 fn StageCheck(check: Check, side: f32, hit_h: f32, on_toggle: impl FnMut() + 'static) {
     StageCheckWith(Modifier::new(), check, side, hit_h, on_toggle);
 }
 
 fn StageCheckWith(modifier: Modifier, check: Check, side: f32, hit_h: f32, on_toggle: impl FnMut() + 'static) {
     let p = ember_theme().palette;
-    let look = stage_check_look(check, p);
     let mut on_toggle = on_toggle;
-    { use ::compose_rust::ui::Box; Box!(modifier = modifier.width(STAGE_CHECK_HIT_W.max(side)).height(hit_h.max(side)), alignment = Alignment::Center, content = move || {
-        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(side, side).background(paint(look.fill)).border(STAGE_CHECK_BORDER, paint(look.border)).corner_radius(STAGE_CHECK_RADIUS), alignment = Alignment::Center, content = move || match look.mark {
-                CheckMark::None => {}
-                CheckMark::Tick => NavIcon(ICON_TICK_SVG, look.mark_color.to_argb(), side - 4.0),
-                CheckMark::Dash => {
-                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(side - 6.0 - 2.0 * STAGE_CHECK_BORDER).height(2.0).background(paint(look.mark_color)).corner_radius(1.0)) };
-                }
-            }) };
-        { use ::compose_rust::ui::Checkbox; Checkbox!(check == Check::On, move |_| on_toggle(), modifier = Modifier::new().fill_max_size().alpha(0.0)) };
-    }) };
+    { use ::compose_rust::ui::Checkbox; Checkbox!(check == Check::On, move |_| on_toggle(), container_color = paint(p.ink), check_color = paint(p.ink_text), size = side, indeterminate = check == Check::Partial, outline_color = paint(stage_check_outline(check, p)), modifier = modifier.width(STAGE_CHECK_HIT_W.max(side)).height(hit_h.max(side)).corner_radius(STAGE_CHECK_RADIUS)) };
 }
 
 /// Height of a 충돌 list row (`.vcs-file`, `vcs.css:59`, #694).
@@ -2721,9 +2684,6 @@ fn HistoryRow(e: &HistoryEntry, layout: PaneLayout, selected: bool, on_select: i
     let row_label = format!("커밋 {} {}", e.short, e.subject);
     NamedClickableOn(&row_label, frame, Some(fill), Alignment::TopStart, on_select, move || {
         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[2]), {
-            // TODO(compose-rust#308): lane graph indicator dot. Full SVG/Canvas parent-edge curves wait on compose-rust#308.
-            let dot_color = if e.is_merge { p.sky.strong } else { p.blue.strong };
-            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(8.0, 8.0).background(paint(dot_color)).shape_role(ShapeRole::Full)) };
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().weight(1.0), {
                 Txt(&e.subject, TypeRole::BodyStrong, Some(paint(p.text)), Some(2), Some(TextOverflow::Ellipsis), None, None);
                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {

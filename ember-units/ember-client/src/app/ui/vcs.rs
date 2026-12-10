@@ -14,7 +14,7 @@
 //! node's failure line.
 //!
 //! What the pinned toolkit cannot do yet, with the workaround used (`GAPS-WORKLIST.md`):
-//! - no SVG graph: the history is a list first (TODO(compose-rust#308): draw the graph on a `Canvas`).
+//! - no lane graph: the history is a list; the graph is not built and waits for compose-rust#308 (FR-G5).
 
 use std::collections::{BTreeMap, BTreeSet};
 

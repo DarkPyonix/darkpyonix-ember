@@ -6347,7 +6347,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(section_count(Section::Changes, Some(&snap)), Some(1));
-        assert_eq!(section_count(Section::Branches, Some(&snap)), Some(2));
+        assert_eq!(section_count(Section::Branches, Some(&snap)), None, "the branch section reads its own count");
         assert_eq!(section_count(Section::Stash, Some(&snap)), None, "no stash read yet");
         assert_eq!(section_count_with_stash(Section::Stash, Some(&snap), Some(3)), Some(3));
         assert_eq!(section_count_with_stash(Section::Stash, None, Some(0)), Some(0));

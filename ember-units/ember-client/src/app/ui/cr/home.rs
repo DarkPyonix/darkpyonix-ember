@@ -1231,10 +1231,10 @@ impl Composer {
     /// End jump to the ends while nothing is typed and `Ctrl+1` to `Ctrl+9` choose a row
     /// (`model_key`, #574). The field consumes the keys it acts on. The search takes the focus
     /// when the picker opens, as the mockup's `open()` focuses `[data-mpq]` ([leader,
-    /// 2026-11-21], #888). The rows are a list named 모델, each a list item that says it is
-    /// selected when it is the active row Ember draws, the honest stand-in for the mockup's
-    /// listbox, options and `aria-activedescendant`, which the toolkit cannot express (no
-    /// combobox, listbox or option role and no relation from the field to a row). When `shown` is
+    /// 2026-11-21], #888). The rows are plain list items in a list named 모델 and claim no
+    /// selected state. TODO(compose-rust#942): the mockup's listbox, options and
+    /// `aria-activedescendant` wait on the toolkit's combobox, listbox and option roles and a
+    /// relation from the field to the active row. When `shown` is
     /// true and `active` changes, a `launched_effect` scrolls the list's `ScrollState` via
     /// `model_row_scroll_target` so the active row stays in view (FR-L15, #1080).
     fn model_body(&self, ui: &SharedUi, sel: &Selection, phone: bool, shown: bool, close: impl FnMut() + Clone + 'static) {
@@ -1456,8 +1456,9 @@ fn model_row_fill(chosen: bool, active: bool, p: &Palette) -> Option<Color> {
 /// 14/600 over the harness glyph, the harness and, in red, why the row cannot be chosen; then
 /// the shortcut in a `surface-2` key cap 52 wide (review K5) and 8 after it. A row that cannot
 /// be chosen is drawn at half strength and says why when tapped. It is a list item, not a menu
-/// item, and it says it is selected when it is the active row, the one Enter takes ([leader,
-/// 2026-11-21], #888): a menu item would hand the popover to the toolkit's menu keyboard.
+/// item ([leader, 2026-11-21], #888): a menu item would hand the popover to the toolkit's menu
+/// keyboard. The active row, the one Enter takes, is drawn only (TODO(compose-rust#942): the
+/// option role and its selected state).
 fn ModelRow(o: &ModelOption, block: Option<&'static str>, chosen: bool, active: bool, shortcut: Option<String>, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     let m = pop_metrics(PopKind::Mode);
@@ -1471,7 +1472,6 @@ fn ModelRow(o: &ModelOption, block: Option<&'static str>, chosen: bool, active: 
         .background(fill)
         .corner_radius(m.row_radius)
         .role(Role::ListItem)
-        .selected(active)
         .click_action(true);
     Clickable(if block.is_some() { modifier.alpha(0.5) } else { modifier }, Alignment::CenterStart, on_click, || {
         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
@@ -3489,9 +3489,9 @@ mod tests {
     #[test]
     fn fr_l15_the_model_popover_is_a_searchable_list_not_a_menu() {
         // [leader, 2026-11-21], #888: the search and a list of options, so the toolkit's menu
-        // keyboard (compose-rust#810) does not take the popover over. No combobox, listbox or
-        // option role exists in the toolkit, so the rows are list items in a list named 모델,
-        // and the selected one is the active row Ember draws (the chosen one when it opens).
+        // keyboard (compose-rust#810) does not take the popover over. The rows are plain list
+        // items in a list named 모델 and none claims a selected state: the option role and its
+        // selection wait on compose-rust#942.
         let _guard = crate::app::services::test_guard();
         let (_host, tree, _c) = model_picker_host();
         // The picker's box is the node named 하네스와 모델 선택; nothing in it is a menu.
@@ -3526,8 +3526,8 @@ mod tests {
         assert!(menu_like.is_empty(), "no menu or menu item in the picker: {menu_like:?}");
         let rows = model_row_semantics(&tree, &OPUS_ROWS);
         assert!(rows.iter().all(|s| s.contains("role: ListItem,")), "{rows:?}");
-        assert_ne!(rows[0], rows[1], "the active row (the chosen 높음) is selected");
-        assert_eq!(rows[1], rows[2], "the others are not: {rows:?}");
+        assert!(rows.iter().all(|s| !s.contains("selected: Some(true)")), "no row claims a selected state: {rows:?}");
+        assert!(rows.windows(2).all(|w| w[0] == w[1]), "the rows carry the same plain role: {rows:?}");
         // The rows sit in one list named 모델.
         let (row, _) = tree.click_target(OPUS_ROWS[0]);
         let mut at = tree.parent.get(&row).copied();
@@ -3541,7 +3541,7 @@ mod tests {
         }
         let list = list.expect("the rows are in a list");
         assert!(tree.log.iter().any(|m| m.contains(&format!("node_id: {list},")) && m.contains(super::super::a11y::MODEL_LIST)), "the list is named 모델");
-        // The search is a text field, the closest the toolkit has to a combobox.
+        // The search is a plain text field (the combobox role waits on compose-rust#942).
         let (field, _) = tree.field("모델 검색", PropertyKind::OnKeyDown);
         assert!(!semantics_of(&tree, field).is_some_and(|s| s.contains("Menu")), "the field claims no menu role");
     }
@@ -3549,8 +3549,8 @@ mod tests {
     #[test]
     fn fr_l15_the_model_popover_opens_in_the_search_and_enter_takes_the_drawn_row() {
         // [leader, 2026-11-21], #888: the search has the focus when the picker opens (the
-        // mockup's `open()` focuses `[data-mpq]`), the arrows move the drawn active row, which
-        // is the selected one, and Enter takes that row.
+        // mockup's `open()` focuses `[data-mpq]`), the arrows move the drawn active row and
+        // Enter takes that row. The rows claim no selected state (compose-rust#942).
         let _guard = crate::app::services::test_guard();
         let (mut host, mut tree, c) = model_picker_host();
         tree.read(host.render_frame(1).expect("frame"));
@@ -3558,8 +3558,7 @@ mod tests {
         assert!(tree.log.iter().any(|m| m == &format!("RequestFocus {{ node_id: {field} }}")), "the search asks for the focus: {:?}", tree.log.iter().filter(|m| m.starts_with("RequestFocus")).collect::<Vec<_>>());
         key_down(&mut host, &mut tree, compose_rust::Key::ArrowDown, false, 0x51, "ArrowDown");
         let rows = model_row_semantics(&tree, &OPUS_ROWS);
-        assert_ne!(rows[1], rows[0], "the drawn active row moved to 보통 and is the selected one");
-        assert_eq!(rows[0], rows[2], "{rows:?}");
+        assert!(rows.windows(2).all(|w| w[0] == w[1]), "moving the drawn row changes no row's semantics: {rows:?}");
         let (node_id, handler_id) = tree.field("모델 검색", PropertyKind::OnSubmit);
         host.dispatch(HostEvent::new(node_id, handler_id, compose_rust::EventPayload::TextSubmitted(""))).expect("enter");
         let sel = c.selection.get_untracked();

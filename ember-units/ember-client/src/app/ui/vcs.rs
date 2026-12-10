@@ -3039,7 +3039,6 @@ pub fn section_count(section: Section, snap: Option<&RepoSnapshot>) -> Option<us
     let s = snap?;
     match section {
         Section::Changes => Some(s.changes.len()),
-        Section::Branches => Some(s.branches.len()),
         Section::Conflicts => Some(s.conflicts.len()),
         _ => None,
     }
@@ -3331,11 +3330,11 @@ pub fn team_rows(branches: &[BranchEntry], members: &[MemberCwd], prs: Option<&[
     rows
 }
 
-/// Like `section_count_with_branches`, plus the count the 팀 작업 section read (`None` until read;
-/// the snapshot count stands in meanwhile).
+/// Like `section_count_with_branches`, plus the count the 팀 작업 section read (`None` until read,
+/// so no count shows before the section has its rows).
 pub fn section_count_with_team(section: Section, snap: Option<&RepoSnapshot>, stash: Option<usize>, prs: Option<usize>, branches: Option<usize>, team: Option<usize>) -> Option<usize> {
     match section {
-        Section::Team => team.or_else(|| section_count(section, snap)),
+        Section::Team => team,
         _ => section_count_with_branches(section, snap, stash, prs, branches),
     }
 }
@@ -3352,13 +3351,13 @@ pub fn section_count_with(section: Section, snap: Option<&RepoSnapshot>, stash: 
     section_count_with_branches(section, snap, stash, prs, None)
 }
 
-/// Like `section_count_with`, plus the count the branch section read (`None` until read; the
-/// snapshot's branch count stands in meanwhile).
+/// Like `section_count_with`, plus the count the branch section read (`None` until read, so no
+/// count shows before the section has its list).
 pub fn section_count_with_branches(section: Section, snap: Option<&RepoSnapshot>, stash: Option<usize>, prs: Option<usize>, branches: Option<usize>) -> Option<usize> {
     match section {
         Section::Stash => stash,
         Section::PullRequests => prs,
-        Section::Branches => branches.or_else(|| section_count(section, snap)),
+        Section::Branches => branches,
         _ => section_count(section, snap),
     }
 }
@@ -5168,7 +5167,7 @@ rename to new.txt
         assert_eq!(section_count_with(Section::PullRequests, None, Some(9), Some(3)), Some(3));
         assert_eq!(section_count_with(Section::Stash, None, Some(9), Some(3)), Some(9));
         let snap = RepoSnapshot { branches: s(&["main"]), ..Default::default() };
-        assert_eq!(section_count_with(Section::Branches, Some(&snap), None, Some(3)), Some(1));
+        assert_eq!(section_count_with(Section::Branches, Some(&snap), None, Some(3)), None, "the branch section has not read its list");
     }
 
     // ---- FR-G9: branches ----
@@ -5269,7 +5268,7 @@ rename to new.txt
         assert_eq!(section_count_with_branches(Section::Branches, None, None, None, None), None);
         assert_eq!(section_count_with_branches(Section::Branches, None, None, None, Some(4)), Some(4));
         let snap = RepoSnapshot { branches: s(&["main", "x"]), ..Default::default() };
-        assert_eq!(section_count_with_branches(Section::Branches, Some(&snap), None, None, None), Some(2), "snapshot count until read");
+        assert_eq!(section_count_with_branches(Section::Branches, Some(&snap), None, None, None), None, "no count until the branch section reads its list");
         assert_eq!(section_count_with_branches(Section::Branches, Some(&snap), None, None, Some(5)), Some(5));
         assert_eq!(section_count_with_branches(Section::Stash, Some(&snap), Some(1), None, Some(5)), Some(1));
     }
@@ -5442,6 +5441,9 @@ rename to new.txt
         assert_eq!(section_count_with_team(Section::Team, None, None, None, None, None), None);
         assert_eq!(section_count_with_team(Section::Team, None, None, None, None, Some(3)), Some(3));
         assert_eq!(section_count_with_team(Section::Branches, None, None, None, Some(4), Some(3)), Some(4));
+        let snap = RepoSnapshot { branches: s(&["main", "x"]), ..Default::default() };
+        assert_eq!(section_count_with_team(Section::Team, Some(&snap), None, None, None, None), None, "no count until the team section reads its rows");
+        assert_eq!(section_count_with_team(Section::Branches, Some(&snap), None, None, None, None), None, "the snapshot's branches are not the branch section's count");
     }
 
     #[test]

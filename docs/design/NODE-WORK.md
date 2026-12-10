@@ -242,11 +242,15 @@ one kind of work the node opens.
   work's id, for that node, with the session the work serves (or the project, for a terminal of
   no session) and the project folder.
 - For that work the node makes a directory of shims, one link per name to its
-  `ember-server-cli` binary, puts it in front of the process's `PATH`, and adds
-  `EMBER_SERVER_CLI_SOCKET` and `EMBER_SERVER_CLI_TOKEN`. The token stands for the work id and
-  stops working when the work ends.
-- A shim sends the token and a `Work { server_cli: ServerCliCall }` over the node's local socket.
-  The node puts the token's work id in `ServerCliCall.origin`, whatever the shim sent, sets
+  `ember-server-cli` binary, and puts it in front of the process's `PATH`.
+  *[leader decision, 2026-12-11]* In that private folder (mode 0700) it binds one socket for that
+  work alone (a Unix domain socket of mode 0600, owner-only; on Windows a named pipe per work of
+  a random name that refuses remote clients) and sets only `EMBER_SERVER_CLI_SOCKET` to it. The
+  socket a call arrives on names the work; no token variable exists, because the terminal keeper
+  drops every variable named like a secret (FR-P9). The socket is closed and removed with the
+  folder when the work ends (release).
+- A shim connects to that socket and sends a `Work { server_cli: ServerCliCall }`.
+  The node puts the socket's work id in `ServerCliCall.origin`, whatever the shim sent, sets
   `project_cwd` to the shim's directory relative to the project folder (refusing a call from
   outside it with `FORBIDDEN_PATH`), and opens a stream on the `ember-work` connection the server
   dialed. It relays the frames as they are, both
@@ -271,7 +275,7 @@ The code: `ember-units/ember-server/src/api/tools/server_cli.rs` (`ServerClis`, 
 `src/bin/ember-server-cli.rs`. The work client and the work receiver of the exec and terminal
 group call them: the server's client accepts the streams a node opens on its work connection and
 passes them to `ServerClis::serve`; the node's receiver prepares and releases the shims around each
-exec and terminal and serves the local socket.
+exec and terminal, each with its own socket.
 
 ## Moving callers
 

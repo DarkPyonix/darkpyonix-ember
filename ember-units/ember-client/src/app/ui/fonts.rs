@@ -452,13 +452,13 @@ mod tests {
         }
     }
 
-    /// Runs `f` on a thread of its own, so the thread-local `Mono` registration starts unset.
+    /// Runs `f` on a thread of its own, so compose-rust's per-thread asset registry starts empty.
     fn on_fresh_thread(f: impl FnOnce() + Send + 'static) {
         std::thread::spawn(f).join().expect("the test thread");
     }
 
     /// Design review 2026-11-13 C6: `Mono` is the bundled JetBrains Mono stack, not a system face,
-    /// in the editor window from the start and in the launcher once a mono text has asked.
+    /// in the launcher and in the editor window alike.
     #[test]
     fn design_c6_mono_role_is_the_bundled_jetbrains_mono() {
         on_fresh_thread(|| {
@@ -467,65 +467,39 @@ mod tests {
             assert_ne!(mono, 0);
             assert_eq!(mono, mono_font());
             assert_ne!(Some(mono), editor.font(TypeRole::Body));
-            // Registered now, so a launcher theme built afterwards carries it too.
             assert_eq!(app_theme(ColorScheme::Light).font(TypeRole::Mono), Some(mono));
         });
     }
 
-    /// NFR-L1 (#1082): the launcher starts without JetBrains Mono; its theme leaves `Mono`
-    /// unset and nothing has registered the faces.
+    /// NFR-L1 (#1082, #1385): the launcher theme names `Mono` from the start, and JetBrains Mono
+    /// is its lazy first family, so its bytes reach the Renderer only when mono text is first
+    /// drawn (compose-rust FR-48.4 rule 7). Pretendard behind it is registered with the prose
+    /// stack, and the prose roles stay on the prose stack.
     #[test]
-    fn nfr_l1_startup_theme_leaves_mono_unregistered() {
+    fn nfr_l1_mono_is_a_lazy_family_in_the_launcher_theme() {
         on_fresh_thread(|| {
+            let stack = mono_stack();
+            assert_eq!(stack.families().len(), 2);
+            assert!(stack.is_lazy(0), "JetBrains Mono waits until a mono text is drawn");
+            assert!(!stack.is_lazy(1), "Pretendard is already registered for the prose roles");
+            let lazy: Vec<u32> = JETBRAINS_MONO.iter().map(|f| compose_rust::lazy_asset(AssetKind::Font, f.bytes)).collect();
+            assert_eq!(stack.families()[0], lazy);
             let theme = app_theme(ColorScheme::Light);
-            assert!(!mono_registered(), "building the launcher theme registers no mono face");
-            assert_eq!(theme.font(TypeRole::Mono), None);
-            assert_eq!(theme.font(TypeRole::Body), Some(app_font()));
-            assert_eq!(theme.font(TypeRole::Title), Some(app_font()));
-            // Prose roles never ask for mono.
+            assert_eq!(theme.font(TypeRole::Mono), Some(stack.register()));
+            assert_eq!(theme.font(TypeRole::Mono), Some(mono_font()));
             for role in [TypeRole::Body, TypeRole::Title, TypeRole::Label, TypeRole::Caption] {
-                assert_eq!(text_role(role), role);
+                assert_eq!(theme.font(role), Some(app_font()), "{role:?}");
             }
-            assert!(!mono_registered());
         });
     }
 
-    /// NFR-L1 (#1082): the first `Mono` text registers the stack and gives the running theme its
-    /// `Mono` font; the prose font is untouched and a second call changes nothing.
+    /// NFR-L1 (#1385): no launcher text routes its role through a helper to register the font;
+    /// the theme carries it.
     #[test]
-    fn nfr_l1_mono_registers_on_first_need() {
-        on_fresh_thread(|| {
-            compose_rust::theme::set_theme(app_theme(ColorScheme::Light));
-            assert_eq!(compose_rust::theme::current_theme().font(TypeRole::Mono), None);
-            assert_eq!(text_role(TypeRole::Mono), TypeRole::Mono);
-            assert!(mono_registered());
-            let running = compose_rust::theme::current_theme();
-            assert_eq!(running.font(TypeRole::Mono), Some(mono_font()));
-            assert_eq!(running.font(TypeRole::Body), Some(app_font()));
-            assert_eq!(running.palette.and_then(|p| p.get(ColorRole::Surface, ColorScheme::Light)), Some(LIGHT.surface));
-            text_role(TypeRole::Mono);
-            assert_eq!(compose_rust::theme::current_theme(), running);
-        });
-    }
-
-    /// NFR-L1 (#1082): every launcher text in the `Mono` role names it through `text_role`, so
-    /// none is drawn before the stack is registered.
-    #[test]
-    fn nfr_l1_launcher_mono_text_goes_through_text_role() {
-        let sources = [
-            ("components.rs", include_str!("cr/components.rs")),
-            ("vcs.rs", include_str!("cr/vcs.rs")),
-        ];
-        for (file, source) in sources {
-            let production = source.split("#[cfg(test)]").next().unwrap();
-            assert!(!production.contains("type_role = TypeRole::Mono"), "{file} names Mono without text_role");
-            assert!(!production.contains("Some(TypeRole::Mono) } else"), "{file} names Mono without text_role");
+    fn nfr_l1_launcher_mono_text_names_the_role_directly() {
+        for (file, source) in [("components.rs", include_str!("cr/components.rs")), ("vcs.rs", include_str!("cr/vcs.rs"))] {
+            assert!(!source.contains("text_role"), "{file} still registers Mono by hand");
         }
-        let components = include_str!("cr/components.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(components.contains("type_role = o.type_role.map(crate::app::ui::fonts::text_role)"), "fields resolve their role");
-        // Txt; a mono name in a row is a `MonoLine` since the measuring copy went (#1201).
-        assert_eq!(components.matches("Some(crate::app::ui::fonts::text_role(TypeRole::Mono))").count(), 1, "Txt");
-        assert_eq!(components.matches("type_role = crate::app::ui::fonts::text_role(TypeRole::Mono)").count(), 2, "MonoLabel and MonoLine");
     }
 
     /// #873: the toast is the mockup's inverted ink pill (dark on light theme, light on dark),

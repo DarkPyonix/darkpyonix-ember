@@ -294,28 +294,7 @@ fn init(target: EditorTarget) {
     let workbench_logs = use_hook(|| Signal::new_in_scope(Vec::<String>::new(), root));
     // The branch in the bars comes from the first status read, so it starts with the window.
     let scm = use_hook(|| { let scm = crate::app::ui::editor_scm::Scm::new(&target.project, revision); scm.refresh(); scm });
-    let notifications = use_hook(|| {
-        let mut n = crate::editor::notifications::Notifications::new();
-        // Debug-only capture hook (FR-L31.16): seeds toasts and a modal so a builder can capture them
-        // without an extension that calls `$showMessage`. Ids above 1<<40 never match a real call.
-        if cfg!(debug_assertions) && std::env::var("EMBER_EDITOR_DEMO_NOTIFICATIONS").is_ok_and(|v| v == "1") {
-            use crate::editor::{ExtensionMessage, MessageAction, MessageSeverity};
-            let act = |t: &str, h: i64, c: bool| MessageAction { title: t.into(), handle: h, is_close_affordance: c };
-            let base = 1u64 << 40;
-            let demo = [
-                (MessageSeverity::Info, "Git 저장소를 찾았습니다.", vec![], false),
-                (MessageSeverity::Warning, "rust-analyzer가 Cargo.toml을 다시 읽어야 합니다.", vec![act("다시 읽기", 0, false), act("나중에", 1, false)], false),
-                (MessageSeverity::Error, "언어 서버가 종료되었습니다.", vec![act("다시 시작", 0, false)], false),
-            ];
-            for (i, (severity, message, actions, modal)) in demo.into_iter().enumerate() {
-                n.push(ExtensionMessage { id: base + i as u64, severity, message: message.into(), source: Some("rust-analyzer".into()), actions, modal, detail: None }, now_ms());
-            }
-            if std::env::var("EMBER_EDITOR_DEMO_MODAL").is_ok_and(|v| v == "1") {
-                n.push(ExtensionMessage { id: base + 9, severity: MessageSeverity::Warning, message: "변경 내용을 버리시겠습니까?".into(), source: Some("Git".into()), actions: vec![act("버리기", 0, false), act("유지", 1, true)], modal: true, detail: Some("이 작업은 되돌릴 수 없습니다.".into()) }, now_ms());
-            }
-        }
-        Rc::new(RefCell::new(n))
-    });
+    let notifications = use_hook(|| Rc::new(RefCell::new(crate::editor::notifications::Notifications::new())));
     let extensions = use_hook(|| crate::app::ui::editor_extensions::Extensions::new(&target.computer, revision));
     let agent = use_hook(|| crate::app::ui::editor_agent::AgentTool::new(&target.project, &target.folder, revision));
     let vscode = crate::app::ide::VsCodeFallback::for_editor(&target);

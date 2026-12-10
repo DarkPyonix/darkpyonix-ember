@@ -102,3 +102,40 @@ fn fr_x9_node_depends_on_no_http_server_framework() {
     }
     assert!(found.is_empty(), "ember-node depends on an HTTP server framework: {found:?}");
 }
+
+/// FR-X9 criterion 4 (FR-C2): the node's gate is built as `main` builds it, from the allow-list
+/// that `ember-node enrol` writes. The enrolled server is served work; a connection from another
+/// identity is refused.
+#[tokio::test]
+async fn fr_x9_the_node_takes_work_only_from_its_enrolled_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let root = dir.path().canonicalize().unwrap().join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let net = MemNetwork::new();
+    let (node_t, server_t, other_t) = (net.transport(), net.transport(), net.transport());
+
+    let enrolment = ember_node::enrol::Enrolment {
+        server: "http://server".into(),
+        node_token: "test-token".into(),
+        server_peer_id: Some(server_t.peer_id().to_string()),
+        name: "n".into(),
+        computer_id: "c".into(),
+        enrolled_ms: 1,
+    };
+    let lock = ember_node::enrol::lock_state_dir(&state).unwrap();
+    ember_node::enrol::write_enrolment(&lock, &enrolment, Some(&server_t.peer_id().to_string()), false).unwrap();
+    drop(lock);
+
+    let allowed = ember_node::transport::allowed_peers(Some(&state)).unwrap();
+    assert!(allowed.contains(&server_t.peer_id()), "enrolment allows its server");
+    assert!(!allowed.contains(&other_t.peer_id()), "enrolment allows no other identity");
+    let gate = PeerGate::allow_list(allowed.iter().copied());
+    let node = Node::new(NodeConfig::new("test-token", vec![root])).unwrap();
+    tokio::spawn(ember_node::work::serve(&node_t, node, gate).unwrap());
+
+    let server = WorkClient::new(Dialer::new(server_t), node_t.peer_id());
+    within(wait_up(&server)).await;
+    let other = WorkClient::new(Dialer::new(other_t), node_t.peer_id());
+    assert!(within(other.describe_now()).await.is_err(), "a server the node is not enrolled to was served");
+}

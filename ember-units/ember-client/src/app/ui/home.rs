@@ -2489,6 +2489,22 @@ mod tests {
     }
 
     #[test]
+    fn fr_l23_eff_success_tile_counts_window_turns_not_session_statuses() {
+        // Session statuses say nothing: the tile is the window's completed and failed turns.
+        let eff = window(&[(5, 1, 9), (3, 1, 0)]);
+        let t = success_tile(&eff);
+        assert_eq!(t, SuccessTile { ok: 8, failed: 2, percent: Some(80), note: None });
+        // Interrupted turns only: no rate, and the tile says why.
+        let t = success_tile(&window(&[(0, 0, 4)]));
+        assert_eq!((t.ok, t.failed, t.percent), (0, 0, None));
+        assert_eq!(t.note, Some(EFF_NO_OUTCOME));
+        // Before the answer: loading, not zero.
+        let t = success_tile(&Load::Loading);
+        assert_eq!((t.percent, t.note), (None, Some(crate::app::ui::usage::LOADING)));
+        assert_eq!(success_tile(&window(&[])).note, Some(EFF_NONE));
+    }
+
+    #[test]
     fn fr_l23_eff_kpi_is_completed_over_completed_and_failed_of_every_member() {
         // Session statuses no longer decide it: three failed sessions, but the window's turns
         // are 20 completed and 5 failed over eight members, two of them beyond the tile's six.

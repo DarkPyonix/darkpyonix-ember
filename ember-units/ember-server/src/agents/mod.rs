@@ -136,18 +136,6 @@ impl AgentKind {
         AgentKind::parse(s).or_else(|| AcpName::intern(s, false).map(AgentKind::Acp))
     }
 
-    /// The agent kind stored in column `column` of a row. A kind that is neither built in nor a
-    /// valid ACP name is an error naming it, never another kind (FR-L25, #1393).
-    pub fn read_stored_column(s: &str, column: usize) -> rusqlite::Result<AgentKind> {
-        AgentKind::from_stored(s).ok_or_else(|| {
-            rusqlite::Error::FromSqlConversionFailure(
-                column,
-                rusqlite::types::Type::Text,
-                format!("unknown agent kind {s:?}").into(),
-            )
-        })
-    }
-
     /// Is this an Agent Client Protocol agent?
     pub fn is_acp(self) -> bool {
         matches!(self, AgentKind::Acp(_))

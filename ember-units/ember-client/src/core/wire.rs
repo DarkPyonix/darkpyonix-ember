@@ -981,6 +981,22 @@ mod question_wire_tests {
     use super::*;
     use serde_json::json;
 
+    /// FR-D1 (#1386): a session whose agent kind the server does not know is shown as an
+    /// unknown agent with its stored name, never as another agent.
+    #[test]
+    fn fr_d1_unknown_agent_session_shows_stored_name() {
+        let rec: SessionRecord = serde_json::from_value(json!({
+            "id": "s", "project": "p", "agent": "old-thing", "agent_unknown": true, "cwd": "/",
+            "status": "idle", "title": "t", "created_at": 0, "updated_at": 0, "last_seq": 0,
+            "chat_mode": "agent"
+        }))
+        .unwrap();
+        assert!(rec.agent_unknown);
+        assert_eq!(rec.agent_display(), "알 수 없는 에이전트 (old-thing)");
+        let known = SessionRecord { agent_unknown: false, agent: "codex".into(), ..rec };
+        assert_eq!(known.agent_display(), "codex");
+    }
+
     #[test]
     fn fr_l23_event_schedule_kind_round_trips() {
         let k = ScheduleKind::Event { on: EventOn::CiFailed, repository: "o/r".into(), branch: None };

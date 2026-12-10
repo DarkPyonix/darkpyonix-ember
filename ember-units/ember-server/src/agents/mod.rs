@@ -510,7 +510,7 @@ mod tests {
         assert_eq!(AgentKind::parse("acp-test-unregistered"), None);
         assert!(serde_json::from_value::<AgentKind>(serde_json::json!("acp-test-unregistered")).is_err());
         // A stored row keeps its name even when the agent is not configured.
-        let stored = AgentKind::from_stored("acp-test-unregistered").unwrap();
+        let stored = AgentKind::from_stored("acp-test-unregistered");
         assert_eq!(stored.as_str(), "acp-test-unregistered");
         assert!(stored.is_acp());
 
@@ -519,9 +519,24 @@ mod tests {
         assert_eq!(serde_json::to_value(kind).unwrap(), serde_json::json!("acp-test-kind"));
         assert_eq!(serde_json::from_value::<AgentKind>(serde_json::json!("acp-test-kind")).unwrap(), kind);
         assert_eq!(AgentKind::parse("acp-test-kind"), Some(kind));
-        assert_eq!(AgentKind::from_stored("acp-test-kind"), Some(kind));
+        assert_eq!(AgentKind::from_stored("acp-test-kind"), kind);
         // Registering again returns the same interned name.
         assert_eq!(AcpName::register("acp-test-kind"), Some(name));
+    }
+
+    /// FR-D1 (#1386): a stored kind this build does not know keeps its name in the unknown
+    /// state; it never becomes another agent, and API input never parses to it.
+    #[test]
+    fn fr_d1_unknown_stored_kind_is_kept_not_scripted() {
+        for name in ["no such/agent", "Weird Agent", ""] {
+            let k = AgentKind::from_stored(name);
+            assert!(k.is_unknown(), "{name:?}");
+            assert_eq!(k.as_str(), name);
+            assert_eq!(serde_json::to_value(k).unwrap(), serde_json::json!(name));
+            assert_eq!(AgentKind::parse(name), None);
+        }
+        assert_eq!(AgentKind::from_stored("codex"), AgentKind::Codex);
+        assert!(AgentKind::from_stored("acp-test-gone").is_acp());
     }
 
     #[test]

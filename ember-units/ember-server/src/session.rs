@@ -1841,6 +1841,29 @@ mod pending_tests {
         assert!(!p[0].3);
     }
 
+    /// FR-D1 (#1386): a session whose stored agent kind is unknown loads with that name and
+    /// cannot be started: sending fails with `UnknownAgent` and no run is made.
+    #[tokio::test]
+    async fn fr_d1_session_with_unknown_agent_loads_and_cannot_start() {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let rec = store.create_session("p", AgentKind::Scripted, "/tmp", None, "t").unwrap();
+        store
+            .conn()
+            .execute("UPDATE sessions SET agent = 'no such/agent' WHERE id = ?1", [&rec.id])
+            .unwrap();
+        let loaded = store.session(&rec.id).unwrap().unwrap();
+        assert!(loaded.agent.is_unknown());
+        assert_eq!(loaded.agent.as_str(), "no such/agent");
+        let json = serde_json::to_value(&loaded).unwrap();
+        assert_eq!(json["agent"], "no such/agent");
+        assert_eq!(json["agent_unknown"], true);
+
+        let s = Sessions::new(store, vec![Arc::new(crate::agents::scripted::ScriptedAdapter) as Arc<dyn AgentAdapter>]);
+        let err = s.send(&rec.id, "hi").await.unwrap_err();
+        assert!(matches!(err, SessionError::UnknownAgent(name) if name == "no such/agent"), "{err:?}");
+        assert!(s.live.lock().await.get(&rec.id).is_none());
+    }
+
     /// FR-A5 (#683): a failed `store.append` in `Sessions::record` still releases the question's
     /// double-answer key, so it does not stay held until the turn ends.
     #[test]

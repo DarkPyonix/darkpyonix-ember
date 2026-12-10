@@ -1,0 +1,59 @@
+//! FR-L37 (#1398): the review hooks are read only in a `review-capture` build. Without the
+//! feature the one reader answers `None`, and no production file reads a hook variable itself.
+
+use std::path::Path;
+
+use ember_client::app::capture;
+
+/// The hook variables a production file must not read directly.
+const HOOKS: [&str; 4] = ["\"EMBER_CR_", "\"EMBER_EDITOR_SETTINGS\"", "\"EMBER_EDITOR_SETTINGS_QUERY\"", "\"EMBER_EDITOR_LANG_SHEET\""];
+
+#[cfg(not(feature = "review-capture"))]
+#[test]
+fn fr_l37_a_plain_build_reads_no_hook() {
+    // SAFETY: this test binary sets and reads the variable on one thread.
+    unsafe { std::env::set_var("EMBER_CR_ROUTE", "vcs") };
+    assert_eq!(capture::env("EMBER_CR_ROUTE"), None);
+    assert!(!capture::ON);
+    unsafe { std::env::remove_var("EMBER_CR_ROUTE") };
+}
+
+#[cfg(feature = "review-capture")]
+#[test]
+fn fr_l37_a_capture_build_reads_the_hook() {
+    // SAFETY: as above.
+    unsafe { std::env::set_var("EMBER_CR_ROUTE", "vcs") };
+    assert_eq!(capture::env("EMBER_CR_ROUTE").as_deref(), Some("vcs"));
+    unsafe { std::env::remove_var("EMBER_CR_ROUTE") };
+}
+
+fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("read src") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn fr_l37_review_hooks_read_only_in_capture_builds() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_files(&src, &mut files);
+    let mut found = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file).expect("read");
+        let production = text.split("#[cfg(test)]").next().unwrap_or_default();
+        for (n, line) in production.lines().enumerate() {
+            let reads = line.contains("env::var(") || line.contains("var_os(");
+            if reads && HOOKS.iter().any(|h| line.contains(h)) {
+                found.push(format!("{}:{}: {}", file.display(), n + 1, line.trim()));
+            }
+        }
+        assert!(!production.contains("cfg!(debug_assertions) { std::env::var(\"EMBER_"), "{}", file.display());
+    }
+    assert!(found.is_empty(), "hooks read outside app::capture:\n{}", found.join("\n"));
+}

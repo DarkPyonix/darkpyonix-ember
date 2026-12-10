@@ -1692,7 +1692,7 @@ mod tests {
             };
             let event = compose_rust::protocol::HostEvent::new(node, handler, compose_rust::EventPayload::Clicked);
             let (bytes, _) = host.dispatch(event).expect("click");
-            self.read(&bytes);
+            self.read(bytes);
         }
     }
 
@@ -1713,14 +1713,14 @@ mod tests {
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(rec_register_probe)));
         let mut screen = Screen::default();
-        screen.read(&host.rebuild().expect("rebuild"));
+        screen.read(host.rebuild().expect("rebuild"));
         let (catalog, prefill, add, sheet) = register_states();
         let rows = cli_rows(catalog);
         // gh's recommendations: gh-pr is registered, PR 리뷰 is not and has the one 스킬 등록.
         assert!(screen.has("gh-pr") && screen.has("PR 리뷰") && screen.has(REC_REGISTER));
 
         screen.click(&mut host, REC_REGISTER);
-        screen.read(&host.render_frame(1).expect("frame"));
+        screen.read(host.render_frame(1).expect("frame"));
         let want = SkillPrefill { id: "pr-review".into(), name: "PR 리뷰".into(), cli: "gh".into() };
         assert_eq!(prefill.get_untracked(), Some(want.clone()));
         assert!(add.get_untracked() && sheet.get_untracked().is_none(), "the access sheet closes and the register sheet opens");
@@ -1730,13 +1730,13 @@ mod tests {
 
         // 등록 with no folder sends nothing and keeps the form.
         screen.click(&mut host, REGISTER);
-        screen.read(&host.render_frame(2).expect("frame"));
+        screen.read(host.render_frame(2).expect("frame"));
         assert_eq!(cli_rows(catalog), rows);
         assert!(add.get_untracked() && prefill.get_untracked().is_some());
 
         // 취소 drops the prefill and sends nothing.
         screen.click(&mut host, CANCEL);
-        screen.read(&host.render_frame(3).expect("frame"));
+        screen.read(host.render_frame(3).expect("frame"));
         assert!(!add.get_untracked() && prefill.get_untracked().is_none());
         assert_eq!(cli_rows(catalog), rows);
     }

@@ -154,6 +154,11 @@ path = "tests/composed/fr_w4_local_node_hardening.rs"
 required-features = ["local-node"]
 
 [[test]]
+name = "fr_l18_11_local_runs"
+path = "tests/composed/fr_l18_11_local_runs.rs"
+required-features = ["local-node"]
+
+[[test]]
 name = "fr_w4_local_terms"
 path = "tests/composed/fr_w4_local_terms.rs"
 required-features = ["local-node"]

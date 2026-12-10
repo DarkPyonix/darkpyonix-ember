@@ -39,6 +39,9 @@ use crate::store::now_ms;
 pub const OUTPUT_CAP: usize = 1024 * 1024;
 /// Sent before the kept bytes of a run whose earlier output was dropped.
 pub const TRUNCATED_MARKER: &[u8] = b"[earlier output dropped: only the last 1 MiB is kept]\r\n";
+
+/// The output frame a live reader gets where it fell behind and missed chunks.
+pub const LAGGED_MARKER: &[u8] = b"[live output dropped: this reader fell behind]\r\n";
 /// Runs a list answers.
 pub const LIST_LIMIT: usize = 50;
 /// Runs a session keeps; older ones are deleted when a new one starts.
@@ -474,6 +477,29 @@ async fn attach(
     ws.on_upgrade(move |socket| serve_reader(socket, found))
 }
 
+/// Sends a live run's events to one reader until the run ends. A reader that fell behind gets
+/// [`LAGGED_MARKER`] where the chunks it missed were, never a silent gap.
+async fn feed_live(mut rx: broadcast::Receiver<RunEvent>, out_tx: &tokio::sync::mpsc::UnboundedSender<RunFrame>) {
+    loop {
+        match rx.recv().await {
+            Ok(RunEvent::Output(data)) => {
+                let _ = out_tx.send(RunFrame::Output { data });
+            }
+            Ok(RunEvent::End(info)) => {
+                let _ = out_tx.send(RunFrame::Exit { code: info.exit_code, signal: info.signal });
+                break;
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                let _ = out_tx.send(RunFrame::Output { data: LAGGED_MARKER.to_vec() });
+            }
+            Err(broadcast::error::RecvError::Closed) => {
+                let _ = out_tx.send(RunFrame::Exit { code: None, signal: None });
+                break;
+            }
+        }
+    }
+}
+
 fn frame(f: &RunFrame) -> Message {
     Message::Text(serde_json::to_string(f).expect("serialisable").into())
 }
@@ -506,24 +532,7 @@ async fn serve_reader(socket: WebSocket, (info, first, live): (RunInfo, Vec<u8>,
                 let _ = out_tx.send(RunFrame::Exit { code, signal });
             }
             None => {}
-            Some(mut rx) => loop {
-                match rx.recv().await {
-                    Ok(RunEvent::Output(data)) => {
-                        let _ = out_tx.send(RunFrame::Output { data });
-                    }
-                    Ok(RunEvent::End(info)) => {
-                        let _ = out_tx.send(RunFrame::Exit { code: info.exit_code, signal: info.signal });
-                        break;
-                    }
-                    Err(broadcast::error::RecvError::Lagged(n)) => {
-                        tracing::debug!("a run reader missed {n} chunks");
-                    }
-                    Err(broadcast::error::RecvError::Closed) => {
-                        let _ = out_tx.send(RunFrame::Exit { code: None, signal: None });
-                        break;
-                    }
-                }
-            },
+            Some(rx) => feed_live(rx, &out_tx).await,
         }
     };
     let down = async move {
@@ -544,6 +553,27 @@ async fn serve_reader(socket: WebSocket, (info, first, live): (RunInfo, Vec<u8>,
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn fr_l18_11_a_reader_that_fell_behind_gets_the_gap_marker() {
+        let (tx, rx) = broadcast::channel(2);
+        for chunk in [b"a".to_vec(), b"b".to_vec(), b"c".to_vec(), b"d".to_vec()] {
+            tx.send(RunEvent::Output(chunk)).unwrap();
+        }
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+        let reader = tokio::spawn(async move { super::feed_live(rx, &out_tx).await });
+        drop(tx);
+        reader.await.unwrap();
+        let mut got = Vec::new();
+        while let Ok(f) = out_rx.try_recv() {
+            got.push(match f {
+                super::RunFrame::Output { data } => data,
+                super::RunFrame::Exit { code: None, signal: None } => b"<exit>".to_vec(),
+                other => panic!("unexpected {other:?}"),
+            });
+        }
+        assert_eq!(got, vec![super::LAGGED_MARKER.to_vec(), b"c".to_vec(), b"d".to_vec(), b"<exit>".to_vec()]);
+    }
+
     use super::*;
 
     fn rec(runs: &Arc<Runs>) -> RunRecorder {

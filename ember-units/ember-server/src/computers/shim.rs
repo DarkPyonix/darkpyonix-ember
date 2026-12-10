@@ -146,6 +146,14 @@ pub fn remote_command(body: &str) -> String {
     format!("{body} && {{ printf '\\036EMBER_CWD:%s\\036\\n' \"$(pwd -P)\" >&2; }}")
 }
 
+/// The command the agent asked for, from the string the shim runs on the node
+/// ([`remote_command`] of a Bash-tool body that ends in `eval '<command>'`): the one shell word
+/// after the first `eval ` that is followed by exactly one word. `None` for any other string.
+pub fn user_command(remote: &str) -> Option<String> {
+    let body = remote.strip_suffix(remote_command("").as_str())?;
+    body.match_indices("eval ").find_map(|(i, word)| unquote_word(&body[i + word.len()..]))
+}
+
 /// Removes the cwd marker from a stderr stream, wherever chunk boundaries fall.
 #[derive(Debug, Default)]
 pub struct MarkerFilter {
@@ -533,6 +541,16 @@ mod tests {
         assert_eq!(classify("'/usr/local/bin/my-mcp' '--stdio'"), Kind::Other);
         assert_eq!(classify("echo done && pwd -P >| /tmp/x; rm -rf /"), Kind::Other);
         assert_eq!(classify("pwd -P >| relative"), Kind::Other);
+    }
+
+    #[test]
+    fn fr_l18_11_the_user_command_comes_back_from_the_shims_string() {
+        let Kind::BashTool { body, .. } = classify(CLAUDE_CMD) else { panic!("a Bash-tool command") };
+        assert_eq!(user_command(&remote_command(&body)).as_deref(), Some("cd src && ls"));
+        let quoted = remote_command("source s || true && eval 'echo '\\''hi'\\'' && eval x'");
+        assert_eq!(user_command(&quoted).as_deref(), Some("echo 'hi' && eval x"));
+        assert_eq!(user_command("ls -la"), None, "not the shim's string");
+        assert_eq!(user_command(&remote_command("make")), None, "no eval word");
     }
 
     #[test]

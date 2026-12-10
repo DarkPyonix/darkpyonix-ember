@@ -644,6 +644,7 @@ impl AcpAdapter {
             fork_from: req.fork_from.clone(),
             mcp_servers: req.mcp_servers.clone(),
             computer: req.computer.clone(),
+            runs: req.runs.clone(),
             prepend_instructions,
             agent: self.config.name.clone(),
         };
@@ -679,7 +680,7 @@ pub(crate) fn translate_drained_lines(lines: &[String]) -> Vec<AgentEvent> {
 /// a call that already has its result gets no second one (#310).
 pub(crate) fn translate_drained_lines_after(lines: &[String], stored: &[AgentEvent]) -> Vec<AgentEvent> {
     // Terminals belonged to the dead connection: `terminal` content falls back to a placeholder.
-    let host = Host::new(PathBuf::new(), None);
+    let host = Host::new(PathBuf::new(), None, None);
     let mut mapper = Mapper::after_stored(stored);
     let mut out = Vec::new();
     for line in lines {
@@ -744,6 +745,8 @@ pub(crate) struct Setup {
     pub fork_from: Option<ForkFrom>,
     pub mcp_servers: Vec<McpServer>,
     pub computer: Option<super::RemoteComputer>,
+    /// Records each `terminal/create` as a run (FR-L18.11).
+    pub runs: Option<crate::runs::RunRecorder>,
     /// Put in front of the first prompt (agents without an instructions argument).
     pub prepend_instructions: Option<String>,
     /// The agent's name (`AcpConfig::name`), for agent-specific error texts.
@@ -773,7 +776,7 @@ where
         mapper: Mutex::new(Mapper::default()),
         approvals: Mutex::new(HashMap::new()),
         next_approval: AtomicU64::new(1),
-        host: Arc::new(Host::new(cwd.clone(), setup.computer)),
+        host: Arc::new(Host::new(cwd.clone(), setup.computer, setup.runs)),
         replaying: AtomicBool::new(false),
         closing: AtomicBool::new(false),
         turn_active: AtomicBool::new(false),
@@ -1886,6 +1889,8 @@ struct Host {
     cwd: PathBuf,
     /// The work wire of the session's computer, for files and commands; `None` on this server.
     work: Option<WorkClient>,
+    /// Records each command as a run of the session (FR-L18.11).
+    runs: Option<crate::runs::RunRecorder>,
     terminals: Mutex<HashMap<String, Arc<Term>>>,
     /// Final output of released terminals, newest last.
     released: Mutex<VecDeque<(String, String)>>,
@@ -1909,6 +1914,26 @@ struct Term {
     output: Mutex<OutputBuf>,
     exit: watch::Sender<Option<ExitStatus>>,
     kill: Notify,
+    /// Its run record (FR-L18.11); the agent's view of the command does not depend on it.
+    run: Option<crate::runs::RunWriter>,
+}
+
+impl Term {
+    /// Output the command wrote, for the agent and for the run record.
+    fn push(&self, data: &[u8]) {
+        self.output.lock().unwrap().push(data);
+        if let Some(run) = &self.run {
+            run.output(data);
+        }
+    }
+
+    /// The command ended: `raw_signal` is the signal number, `exit` what the agent reads.
+    fn ended(&self, exit: ExitStatus, raw_signal: Option<i32>) {
+        if let Some(run) = &self.run {
+            run.exit(exit.code, raw_signal);
+        }
+        self.exit.send_replace(Some(exit));
+    }
 }
 
 /// Output kept within the byte limit, truncated from the front.
@@ -1992,10 +2017,11 @@ fn signal_name(sig: i32) -> String {
 }
 
 impl Host {
-    fn new(cwd: PathBuf, computer: Option<super::RemoteComputer>) -> Host {
+    fn new(cwd: PathBuf, computer: Option<super::RemoteComputer>, runs: Option<crate::runs::RunRecorder>) -> Host {
         Host {
             cwd,
             work: computer.map(|c| c.work),
+            runs,
             terminals: Mutex::new(HashMap::new()),
             released: Mutex::new(VecDeque::new()),
             next_terminal: AtomicU64::new(1),
@@ -2130,10 +2156,14 @@ impl Host {
             .and_then(Value::as_u64)
             .map(|l| l as usize)
             .unwrap_or(DEFAULT_OUTPUT_LIMIT);
+        let mut command_line = vec![command.clone()];
+        command_line.extend(args.iter().cloned());
+        let run = self.runs.as_ref().map(|r| r.start(command_line, &cwd.display().to_string()));
         let term = Arc::new(Term {
             output: Mutex::new(OutputBuf::new(limit)),
             exit: watch::Sender::new(None),
             kill: Notify::new(),
+            run,
         });
         match &self.work {
             Some(work) => {
@@ -2184,7 +2214,7 @@ async fn pump_output<R: AsyncRead + Unpin>(term: Arc<Term>, mut r: R) {
     loop {
         match r.read(&mut buf).await {
             Ok(0) | Err(_) => return,
-            Ok(n) => term.output.lock().unwrap().push(&buf[..n]),
+            Ok(n) => term.push(&buf[..n]),
         }
     }
 }
@@ -2214,38 +2244,38 @@ async fn drive_local_terminal(
     for r in readers {
         let _ = tokio::time::timeout(Duration::from_secs(1), r).await;
     }
-    let exit = match status {
+    let (exit, raw_signal) = match status {
         Ok(s) => {
             #[cfg(unix)]
-            let signal = std::os::unix::process::ExitStatusExt::signal(&s).map(signal_name);
+            let raw: Option<i32> = std::os::unix::process::ExitStatusExt::signal(&s);
             #[cfg(not(unix))]
-            let signal = None;
-            ExitStatus { code: s.code(), signal }
+            let raw: Option<i32> = None;
+            (ExitStatus { code: s.code(), signal: raw.map(signal_name) }, raw)
         }
-        Err(_) => ExitStatus { code: None, signal: None },
+        Err(_) => (ExitStatus { code: None, signal: None }, None),
     };
-    term.exit.send_replace(Some(exit));
+    term.ended(exit, raw_signal);
 }
 
 async fn drive_node_terminal(term: Arc<Term>, exec: Exec) {
     use wire::exec_event::Kind;
     let (tx, mut rx) = exec.into_split();
     let _ = tx.close_stdin().await;
-    let exit = loop {
+    let (exit, raw_signal) = loop {
         tokio::select! {
             ev = rx.recv() => match ev {
                 Ok(Some(Kind::Stdout(out) | Kind::Stderr(out))) => {
-                    term.output.lock().unwrap().push(&out.data);
+                    term.push(&out.data);
                 }
                 Ok(Some(Kind::Exit(status))) => {
-                    break ExitStatus { code: status.code, signal: status.signal.map(signal_name) };
+                    break (ExitStatus { code: status.code, signal: status.signal.map(signal_name) }, status.signal);
                 }
                 Ok(Some(Kind::Error(message))) => {
-                    term.output.lock().unwrap().push(format!("\n{message}\n").as_bytes());
-                    break ExitStatus { code: None, signal: None };
+                    term.push(format!("\n{message}\n").as_bytes());
+                    break (ExitStatus { code: None, signal: None }, None);
                 }
                 Ok(Some(Kind::Started(_))) => {}
-                Ok(None) | Err(_) => break ExitStatus { code: None, signal: None },
+                Ok(None) | Err(_) => break (ExitStatus { code: None, signal: None }, None),
             },
             _ = term.kill.notified() => {
                 // SIGTERM to the process group, as before; the exit still arrives on the stream.
@@ -2253,7 +2283,7 @@ async fn drive_node_terminal(term: Arc<Term>, exec: Exec) {
             }
         }
     };
-    term.exit.send_replace(Some(exit));
+    term.ended(exit, raw_signal);
 }
 
 // ---------------------------------------------------------------------------------------------

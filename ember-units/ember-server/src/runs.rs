@@ -16,6 +16,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -333,7 +334,7 @@ impl RunRecorder {
                 }
             });
         }
-        RunWriter { runs: self.runs.clone(), live, ended: false }
+        RunWriter { runs: self.runs.clone(), live, ended: AtomicBool::new(false) }
     }
 }
 
@@ -342,7 +343,7 @@ impl RunRecorder {
 pub struct RunWriter {
     runs: Arc<Runs>,
     live: Arc<Mutex<Live>>,
-    ended: bool,
+    ended: AtomicBool,
 }
 
 impl RunWriter {
@@ -369,16 +370,11 @@ impl RunWriter {
         }
     }
 
-    /// The command ended with `code` or by `signal`.
-    pub fn exit(mut self, code: Option<i32>, signal: Option<i32>) {
-        self.end(code, signal);
-    }
-
-    fn end(&mut self, code: Option<i32>, signal: Option<i32>) {
-        if self.ended {
+    /// The command ended with `code` or by `signal`. Only the first end counts.
+    pub fn exit(&self, code: Option<i32>, signal: Option<i32>) {
+        if self.ended.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.ended = true;
         let id = {
             let mut l = self.live.lock().unwrap();
             l.info.state = RunState::Exited;
@@ -396,7 +392,7 @@ impl RunWriter {
 
 impl Drop for RunWriter {
     fn drop(&mut self) {
-        self.end(None, None);
+        self.exit(None, None);
     }
 }
 

@@ -998,6 +998,8 @@ pub struct Computers {
     /// The CLIs registered on this server as nodes call them, once served
     /// ([`Computers::serve_server_clis`]).
     server_clis: std::sync::OnceLock<Arc<crate::api::tools::server_cli::ServerClis>>,
+    /// The run record (FR-L18.11): every command run for a session's agent is recorded there.
+    runs: std::sync::OnceLock<Arc<crate::runs::Runs>>,
 }
 
 /// Probes in a row that must agree before a fallback or return happens (FR-X3).
@@ -1071,6 +1073,7 @@ impl Computers {
             local: Mutex::new(None),
             works: Mutex::new(HashMap::new()),
             server_clis: std::sync::OnceLock::new(),
+            runs: std::sync::OnceLock::new(),
         })
     }
 
@@ -1314,6 +1317,11 @@ impl Computers {
     /// dir of the data dir the environment names.
     pub fn set_runtime_dir(&self, dir: PathBuf) {
         *self.runtime_dir.lock().unwrap() = Some(dir);
+    }
+
+    /// Records the commands run for sessions' agents in `runs` from now on (FR-L18.11).
+    pub fn set_runs(&self, runs: Arc<crate::runs::Runs>) {
+        let _ = self.runs.set(runs);
     }
 
     /// The proxy URL through which a browser egresses from computer `id` (FR-R1): `None` for
@@ -1734,6 +1742,8 @@ impl Computers {
     /// Route the agent's tools to a session's current computer: Codex's executor or the
     /// Claude Code shell shim. The environment block is [`Computers::instructions`].
     pub fn configure_start(&self, rec: &SessionRecord, req: &mut StartRequest) -> anyhow::Result<()> {
+        // Every session's commands are recorded, on this server's computer too (FR-L18.11).
+        req.runs = self.runs.get().map(|runs| runs.recorder(&rec.id));
         let Some(sc) = self.registry.session_computer(&rec.id)? else {
             return Ok(());
         };

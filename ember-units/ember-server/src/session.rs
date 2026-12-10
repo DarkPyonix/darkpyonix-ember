@@ -935,6 +935,7 @@ impl Sessions {
             remote: None,
             mcp_servers: Vec::new(),
             computer: None,
+            runs: None,
             fork_from: None,
             mem_limit_mb: self.mem_limit_mb(rec.agent),
             allowed_tools: Vec::new(),

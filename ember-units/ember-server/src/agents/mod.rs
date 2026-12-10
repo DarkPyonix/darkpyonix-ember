@@ -191,6 +191,9 @@ pub struct StartRequest {
     /// perform the agent's tool I/O themselves: the ACP adapter serves the agent's `fs/*` and
     /// `terminal/*` requests through it ([`acp`]). `None` = this server.
     pub computer: Option<RemoteComputer>,
+    /// Records the commands the server runs for this session's agent (FR-L18.11): the ACP
+    /// adapter records each `terminal/create`. `None` records nothing.
+    pub runs: Option<crate::runs::RunRecorder>,
     /// Start as a native fork of another session instead of a new or resumed one (FR-S5). Set only
     /// for a fork whose parent the agent can fork. `resume_native_id` is `None` then. An adapter
     /// that fails to fork returns an error; the session layer falls back to the conversation copy.
@@ -276,6 +279,7 @@ impl std::fmt::Debug for StartRequest {
             .field("remote", &self.remote)
             .field("mcp_servers", &self.mcp_servers)
             .field("computer", &self.computer)
+            .field("runs", &self.runs)
             .field("fork_from", &self.fork_from)
             .field("mem_limit_mb", &self.mem_limit_mb)
             .field("allowed_tools", &self.allowed_tools)

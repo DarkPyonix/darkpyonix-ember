@@ -241,6 +241,79 @@ mod tests {
         assert_eq!(store.day_start_ms("2026-02-31").unwrap(), None);
     }
 
+    fn asked(id: &str) -> crate::events::AgentEvent {
+        crate::events::AgentEvent::ApprovalRequested {
+            approval_id: id.into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({}),
+            needs_person: false,
+        }
+    }
+
+    fn answered(id: &str) -> crate::events::AgentEvent {
+        crate::events::AgentEvent::ApprovalResolved {
+            approval_id: id.into(),
+            decision: crate::events::ApprovalDecision::AllowOnce,
+        }
+    }
+
+    #[test]
+    fn fr_u7a_no_answered_approval_is_none_not_zero() {
+        let store = Store::open_in_memory().unwrap();
+        let a = store.create_session("p", crate::agents::AgentKind::Scripted, "/", None, "a").unwrap();
+        // Asked, never answered.
+        store.append(&a.id, &asked("x")).unwrap();
+        let s = store.usage_summary(crate::store::now_ms(), 7, None).unwrap();
+        assert_eq!(s.approval_wait_median_ms, None);
+        assert_eq!(s.approvals_answered, 0);
+    }
+
+    #[test]
+    fn fr_u7a_median_of_answered_waits_inside_the_window() {
+        let store = Store::open_in_memory().unwrap();
+        let a = store.create_session("p", crate::agents::AgentKind::Scripted, "/", None, "a").unwrap();
+        let b = store.create_session("q", crate::agents::AgentKind::Scripted, "/", None, "b").unwrap();
+        let day = 1_793_836_800_000; // 2026-11-05 00:00 UTC
+        // Session a: waits of 10 s and 40 s; an unanswered request.
+        for (seq, ev, at) in [
+            (1, asked("a1"), day + 1_000),
+            (2, answered("a1"), day + 11_000),
+            (3, asked("a2"), day + 20_000),
+            (4, answered("a2"), day + 60_000),
+            (5, asked("a3"), day + 70_000),
+        ] {
+            store.append(&a.id, &ev).unwrap();
+            set_at(&store, &a.id, seq, at);
+        }
+        // Session b (project q): waits of 20 s and 30 s, and one answered the day before the
+        // window, which does not count.
+        for (seq, ev, at) in [
+            (1, asked("b0"), day - 3 * DAY_MS),
+            (2, answered("b0"), day - 3 * DAY_MS + 999_000),
+            (3, asked("b1"), day + 100_000),
+            (4, answered("b1"), day + 120_000),
+            (5, asked("b2"), day + 200_000),
+            (6, answered("b2"), day + 230_000),
+        ] {
+            store.append(&b.id, &ev).unwrap();
+            set_at(&store, &b.id, seq, at);
+        }
+        let s = store.usage_summary(day + 300_000, 2, None).unwrap();
+        assert_eq!(s.approvals_answered, 4);
+        // 10, 20, 30, 40 s: the mean of the two middle values.
+        assert_eq!(s.approval_wait_median_ms, Some(25_000));
+        let q = store.usage_summary(day + 300_000, 2, Some("q")).unwrap();
+        assert_eq!(q.approvals_answered, 2);
+        assert_eq!(q.approval_wait_median_ms, Some(25_000));
+        let p = store.usage_summary(day + 300_000, 2, Some("p")).unwrap();
+        assert_eq!(p.approval_wait_median_ms, Some(25_000));
+        let one = store.usage_summary(day + 300_000, 1, Some("q")).unwrap();
+        assert_eq!(one.approvals_answered, 2);
+        assert_eq!(median_ms(&mut vec![30_000]), Some(30_000));
+        assert_eq!(median_ms(&mut vec![]), None);
+        assert_eq!(median_ms(&mut vec![3, 1, 2]), Some(2));
+    }
+
     #[test]
     fn day_format_is_checked() {
         assert!(valid_day("2026-11-06"));

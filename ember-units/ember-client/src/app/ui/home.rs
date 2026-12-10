@@ -2299,21 +2299,76 @@ mod tests {
             failed: 1,
             ..Default::default()
         };
-        let k = kpis(&c, 2, 3);
+        let k = kpis(&c, 2, 3, &Load::Loading);
         assert_eq!((k[0].value.as_str(), k[0].unit), ("2", "명"));
         assert_eq!(k[0].note.as_deref(), Some("대기 1"));
         assert_eq!(k[1].value, "2/3");
         assert_eq!((k[2].value.as_str(), k[2].unit), ("75", "%"));
         assert!(k.iter().take(3).all(|x| x.available));
-        // The median approval wait is not in the client: no number, a note and the state.
-        assert_eq!(k[3].value, UNAVAILABLE);
+        // The summary is not in yet: the usage loading sentence, never a number.
+        assert_eq!(k[3].value, crate::app::ui::usage::LOADING);
         assert!(!k[3].available);
         assert_eq!(k[3].note.as_deref(), Some("지금 1건 대기"));
     }
 
     #[test]
+    fn fr_u7a_approval_wait_kpi_shows_the_server_median() {
+        let c = StatusCounts { waiting: 2, ..Default::default() };
+        let summary = |median: Option<u64>, n: u64| {
+            Load::Ready(crate::core::api::UsageSummary {
+                approval_wait_median_ms: median,
+                approvals_answered: n,
+                ..Default::default()
+            })
+        };
+        let k = kpis(&c, 0, 0, &summary(Some(95_000), 4));
+        assert_eq!(k[3].label, "승인 대기 중앙값");
+        assert_eq!((k[3].value.as_str(), k[3].unit), ("1.5", "분"));
+        assert!(k[3].available);
+        assert_eq!(k[3].note.as_deref(), Some("지금 2건 대기"));
+        // No answered approval: said so, not 0.
+        let k = kpis(&c, 0, 0, &summary(None, 0));
+        assert_eq!(k[3].value, APPROVAL_WAIT_NONE);
+        assert!(!k[3].available);
+        let k = kpis(&c, 0, 0, &Load::Failed("x".into()));
+        assert_eq!(k[3].value, crate::app::ui::usage::FAILED);
+        assert!(!k[3].available);
+    }
+
+    #[test]
+    fn fr_u7a_approval_wait_tile_text() {
+        let ready = Load::Ready(crate::core::api::UsageSummary {
+            approval_wait_median_ms: Some(42_000),
+            approvals_answered: 3,
+            ..Default::default()
+        });
+        assert_eq!(approval_wait_tile(&ready), ("42초".to_string(), "답한 승인 3건의 중앙값".to_string()));
+        let none = Load::Ready(crate::core::api::UsageSummary::default());
+        assert_eq!(approval_wait_tile(&none), (APPROVAL_WAIT_EMPTY.to_string(), String::new()));
+        assert_eq!(approval_wait_tile(&Load::Loading).0, crate::app::ui::usage::LOADING);
+        assert_eq!(approval_wait_tile(&Load::Failed("e".into())).0, crate::app::ui::usage::FAILED);
+    }
+
+    #[test]
+    fn fr_u7a_wait_reads_in_seconds_minutes_or_hours() {
+        assert_eq!(approval_wait_parts(0), ("0".to_string(), "초"));
+        assert_eq!(approval_wait_parts(42_400), ("42".to_string(), "초"));
+        assert_eq!(approval_wait_parts(60_000), ("1".to_string(), "분"));
+        assert_eq!(approval_wait_parts(95_000), ("1.5".to_string(), "분"));
+        assert_eq!(approval_wait_parts(3_600_000), ("1".to_string(), "시간"));
+        assert_eq!(approval_wait_parts(5_400_000), ("1.5".to_string(), "시간"));
+    }
+
+    #[test]
+    fn fr_u7a_no_server_todo_for_the_approval_wait() {
+        let src = include_str!("home.rs");
+        let production = src.split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains(concat!("TODO", "(server")));
+    }
+
+    #[test]
     fn fr_l23_success_rate_with_nothing_ended_is_unavailable_not_zero() {
-        let k = kpis(&StatusCounts::default(), 0, 0);
+        let k = kpis(&StatusCounts::default(), 0, 0, &Load::Loading);
         assert!(!k[2].available);
         assert_ne!(k[2].value, "0");
         assert_eq!(k[1].value, "0/0");
@@ -2453,7 +2508,7 @@ mod tests {
             }
         }
         let c = StatusCounts::default();
-        for k in kpis(&c, 0, 0) {
+        for k in kpis(&c, 0, 0, &Load::Loading) {
             strings.push(k.label.to_string());
             strings.push(k.value.clone());
             strings.extend(k.note.clone());

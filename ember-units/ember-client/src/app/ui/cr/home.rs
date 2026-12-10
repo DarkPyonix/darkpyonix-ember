@@ -3776,10 +3776,21 @@ mod design_review_tests {
         assert!(!production.contains("ROW_TILE_H"));
         let row = production.split("fn EqualRow(").nth(1).unwrap().split("\n}\n").next().unwrap();
         assert!(row.contains("intrinsic_size = true") && row.contains(".weight(1.0).fill_max_height()"), "{row}");
-        assert!(production.contains("Box::new(|| UnavailableFill(ICON_CLOCK, \"승인 대기 시간\", true))"));
+        assert!(production.contains("Box::new(|| ApprovalWaitTile(ui, true))"));
         assert!(production.contains("DrawList::builder().view_box(w, bh)"));
         assert!(production.contains("Canvas!(list.build(), modifier = Modifier::new().fill_max_width().height(bh))"));
         assert!(!production.contains("(w - 8.0).max(1.0)"));
+    }
+
+    #[test]
+    fn fr_u7a_approval_wait_tile_reads_the_server_median() {
+        // The tile reads `approval_wait_median_ms` of `GET /api/usage/summary` through
+        // `approval_wait_tile`, and no 준비 중 tile or server TODO stands in for it.
+        let production = source().split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains("\"승인 대기 시간\")"));
+        assert!(!production.contains(concat!("TODO", "(server")));
+        let tile = production.split("fn ApprovalWaitTile(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(tile.contains("ui.live.usage_summary.get()") && tile.contains("approval_wait_tile(&load)"), "{tile}");
     }
 
     #[test]

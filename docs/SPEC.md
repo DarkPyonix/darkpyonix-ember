@@ -355,7 +355,13 @@ FR-L19 team work cards (#568) [provisional]: Each worktree card in **팀 작업*
     fork that fails at start: the fresh session is seeded with the copied conversation as before,
     and a notice says why.
   - **Per agent** (verified 2026-10-25 against the installed CLIs, see `docs/design/NATIVE-FORK.md`):
-    Codex `thread/fork {threadId, lastTurnId}` is `AtTurn`; Claude Code `--resume <id>
+    Codex `thread/fork {threadId, lastTurnId}` is `AtTurn`, on an executor too (every Codex
+    session runs its tools through one, `FR-L18.11`): `thread/fork` takes no `environments`, and
+    the fork's turns pick the executor because every `turn/start` carries them (verified
+    2026-12-11 with codex-cli 0.167.0 against `codex exec-server`: a fork made in a fresh
+    app-server ran its command on the exec-server, seen by a variable only the exec-server had;
+    recorded in `tests/fixtures/codex/fork-remote.jsonl`, test
+    `fr_s5_a_fork_on_an_executor_runs_its_tools_there` in `agents/codex.rs`); Claude Code `--resume <id>
     --fork-session` is `Latest` (`--resume-session-at <message uuid>` is a hidden print-mode flag
     that would need the message uuid from the session file, not used); ACP `session/fork
     {sessionId, cwd, mcpServers}` is `Latest` and only when the agent advertises

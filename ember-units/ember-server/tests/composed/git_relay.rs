@@ -21,12 +21,16 @@ use ember_network::work::WorkContext;
 use ember_server::computers::{Computers, Registry};
 use mem_node::{nobody, MemNet};
 use ember_server::session::{NewSession, Sessions};
+use ember_server::session_start::StartCommit;
 use ember_server::store::Store;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
 type Seen = Arc<Mutex<Vec<(String, WorkContext, Value)>>>;
+
+/// The commit the stub node reports checked out.
+const START: &str = "0123456789abcdef0123456789abcdef01234567";
 
 fn stub_node(mem: &MemNet) -> (PeerAddr, Seen) {
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
@@ -40,6 +44,18 @@ fn stub_node(mem: &MemNet) -> (PeerAddr, Seen) {
                 "status" if body["repo"] == "/not/a/repo" => (404, json!({ "error": "not_a_repo" })),
                 "commit" => (409, json!({ "error": "nothing to commit" })),
                 "stage" => (204, Value::Null),
+                "head" if body["repo"] == "/not/a/repo" => (404, json!({ "code": "not_a_repo", "error": "git 저장소가 아닙니다" })),
+                "head" if body["repo"] == "/work/fresh" => (200, json!({ "sha": null })),
+                "head" if body.get("x").is_none() => (200, json!({ "sha": START })),
+                "numstat" if body["repo"] == "/work/gone" => (404, json!({ "code": "not_found", "error": "gone" })),
+                "numstat" if body["base"].is_string() => (200, json!({
+                    "base": body["base"],
+                    "files": [{ "path": "a.rs", "status": "modified", "additions": 2, "deletions": 1 }],
+                    "additions": 2,
+                    "deletions": 1
+                })),
+                "pr/create" if body["title"] == "refused" => (409, json!({ "error": "gh refused" })),
+                "pr/create" if body["title"].is_string() => (200, json!({ "number": 7, "url": "https://github.com/o/r/pull/7" })),
                 _ => (200, json!({ "op": op, "echo": body })),
             };
             mem_node::git_reply(status, value)
@@ -130,7 +146,7 @@ fn fr_g4_the_contract_ops_are_all_routed() {
     let mut ops = computers_ops();
     ops.sort();
     let mut want =
-        vec!["status", "toplevel", "diff", "stage", "unstage", "apply", "commit", "checkout", "branch", "fetch", "pull", "push", "conflicts", "log", "branches", "prs", "pr", "pr/review", "pr/merge", "pr/create", "commit/show", "revert", "cherry-pick", "merge", "merge/abort", "merge/commit", "stash/list", "stash/push", "stash/apply", "stash/pop", "stash/drop", "conflict", "resolve", "blame"];
+        vec!["status", "toplevel", "diff", "stage", "unstage", "apply", "commit", "checkout", "branch", "fetch", "pull", "push", "conflicts", "log", "branches", "prs", "pr", "pr/review", "pr/merge", "pr/create", "commit/show", "revert", "cherry-pick", "merge", "merge/abort", "merge/commit", "stash/list", "stash/push", "stash/apply", "stash/pop", "stash/drop", "conflict", "resolve", "blame", "head", "numstat"];
     want.sort();
     assert_eq!(ops, want);
 }
@@ -185,6 +201,149 @@ async fn fr_g11_pr_ops_with_a_slash_are_relayed() {
     let seen = seen.lock().unwrap();
     assert_eq!(seen[0].0, "pr/merge");
     assert_eq!(seen[0].2, json!({ "repo": "/work/alpha", "number": 7, "method": "squash", "delete_branch": true, "head_sha": "0123456789abcdef0123456789abcdef01234567", "confirm": true }));
+}
+
+#[tokio::test]
+async fn fr_l18_8_pr_create_with_a_session_records_an_output() {
+    let (f, _) = on_node("/work/alpha").await;
+    let sid = new_session(&f.sessions, "alpha", "/work/alpha-wt");
+    let body = json!({ "title": " Add a card ", "head": "feat/card", "draft": false, "confirm": true });
+    let (st, out) = call(&f.app, &format!("/api/projects/alpha/git/pr/create?session={sid}"), Some(body.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{out}");
+    let prs = f.sessions.store().session_prs(&sid).unwrap();
+    assert_eq!(prs.len(), 1);
+    assert_eq!((prs[0].number, prs[0].title.as_str(), prs[0].url.as_str(), prs[0].head.as_deref()), (7, "Add a card", "https://github.com/o/r/pull/7", Some("feat/card")));
+    // Without `?session=` nothing is recorded: the relay does not guess whose pull request it is.
+    let first = f.sessions.store().sessions(Some("alpha")).unwrap().into_iter().find(|r| r.id != sid).unwrap();
+    call(&f.app, "/api/projects/alpha/git/pr/create", Some(body)).await;
+    assert!(f.sessions.store().session_prs(&first.id).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn fr_l18_8_failed_pr_create_records_nothing() {
+    let (f, _) = on_node("/work/alpha").await;
+    let sid = new_session(&f.sessions, "alpha", "/work/alpha");
+    let body = json!({ "title": "refused", "draft": false, "confirm": true });
+    let (st, _) = call(&f.app, &format!("/api/projects/alpha/git/pr/create?session={sid}"), Some(body)).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert!(f.sessions.store().session_prs(&sid).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn fr_l18_8_deleting_a_session_drops_its_prs() {
+    let (f, _) = on_node("/work/alpha").await;
+    let sid = new_session(&f.sessions, "alpha", "/work/alpha");
+    let body = json!({ "title": "t", "draft": false, "confirm": true });
+    call(&f.app, &format!("/api/projects/alpha/git/pr/create?session={sid}"), Some(body)).await;
+    assert_eq!(f.sessions.store().session_prs(&sid).unwrap().len(), 1);
+    let archive = ember_server::projects::ProjectPatch { archived: Some(true), ..Default::default() };
+    f.sessions.store().patch_project("alpha", &archive).unwrap();
+    f.sessions.store().delete_project("alpha").unwrap();
+    assert!(f.sessions.store().session_prs(&sid).unwrap().is_empty());
+}
+
+async fn get(app: &Router, uri: &str) -> (StatusCode, Value) {
+    let resp = app.clone().oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap()).await.unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn fr_l18_9_session_start_records_the_head_of_its_folder() {
+    let (f, _) = on_node("/work/alpha").await;
+    let recorder = ember_server::api::git::record_start_commits(f.sessions.clone(), f.computers.clone());
+    let sid = new_session(&f.sessions, "alpha", "/work/alpha-wt");
+    let mut stored = StartCommit::Unknown;
+    for _ in 0..200 {
+        stored = f.sessions.store().start_commit(&sid).unwrap();
+        if stored != StartCommit::Unknown {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(stored, StartCommit::Sha(START.into()));
+    recorder.abort();
+}
+
+#[tokio::test]
+async fn fr_l18_9_no_repo_at_start_records_nothing() {
+    let (f, _) = on_node("/not/a/repo").await;
+    let sid = f.sessions.store().sessions(Some("alpha")).unwrap()[0].id.clone();
+    let got = ember_server::api::git::record_start_commit(&f.sessions, &f.computers, &sid).await.unwrap();
+    assert_eq!(got, StartCommit::Unknown);
+    let (st, v) = get(&f.app, &format!("/api/sessions/{sid}/changes")).await;
+    assert_eq!((st, v["code"].clone()), (StatusCode::NOT_FOUND, json!("not_a_repo")));
+    // A repository with no commit stores that, and the card says there is nothing to compare.
+    let fresh = new_session(&f.sessions, "alpha", "/work/fresh");
+    let (st, v) = get(&f.app, &format!("/api/sessions/{fresh}/changes")).await;
+    assert_eq!((st, v["code"].clone()), (StatusCode::CONFLICT, json!("no_start_commit")));
+    assert_eq!(f.sessions.store().start_commit(&fresh).unwrap(), StartCommit::NoCommit);
+}
+
+#[tokio::test]
+async fn fr_l18_9_start_commit_is_recorded_on_a_later_call_when_the_node_was_down() {
+    let f = fixture();
+    let sid = new_session(&f.sessions, "alpha", "/work/alpha");
+    let dead = f.computers.registry().insert_peer("gone", &nobody()).unwrap();
+    f.sessions.store().assign_computer("alpha", &dead.id).unwrap();
+    assert_eq!(ember_server::api::git::record_start_commit(&f.sessions, &f.computers, &sid).await.unwrap(), StartCommit::Unknown);
+    let (st, _) = get(&f.app, &format!("/api/sessions/{sid}/changes")).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    assert_eq!(f.sessions.store().start_commit(&sid).unwrap(), StartCommit::Unknown);
+    // The node is back: the next call reads and stores the commit, then compares with it.
+    let (addr, _) = stub_node(&f.mem);
+    let back = f.computers.registry().insert_peer("studio", &addr).unwrap();
+    f.sessions.store().unassign_computer("alpha", &dead.id).unwrap();
+    f.sessions.store().assign_computer("alpha", &back.id).unwrap();
+    let (st, v) = get(&f.app, &format!("/api/sessions/{sid}/changes")).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(f.sessions.store().start_commit(&sid).unwrap(), StartCommit::Sha(START.into()));
+}
+
+#[tokio::test]
+async fn fr_l18_9_changes_keep_the_agents_own_commits() {
+    let (f, seen) = on_node("/work/alpha").await;
+    let sid = f.sessions.store().sessions(Some("alpha")).unwrap()[0].id.clone();
+    let (st, v) = get(&f.app, &format!("/api/sessions/{sid}/changes")).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        v,
+        json!({
+            "session_id": sid,
+            "base": START,
+            "files": [{ "path": "a.rs", "status": "modified", "additions": 2, "deletions": 1 }],
+            "additions": 2,
+            "deletions": 1
+        })
+    );
+    // The comparison is with the start commit, not HEAD, so commits made since stay in.
+    let seen = seen.lock().unwrap();
+    let numstat = seen.iter().find(|(op, _, _)| op == "numstat").unwrap();
+    assert_eq!(numstat.2, json!({ "repo": "/work/alpha", "base": START }));
+}
+
+#[tokio::test]
+async fn fr_l18_9_changes_route_passes_not_a_repo() {
+    let (f, _) = on_node("/not/a/repo").await;
+    let sid = f.sessions.store().sessions(Some("alpha")).unwrap()[0].id.clone();
+    let (st, v) = get(&f.app, &format!("/api/sessions/{sid}/changes")).await;
+    assert_eq!((st, v["code"].clone()), (StatusCode::NOT_FOUND, json!("not_a_repo")));
+}
+
+#[tokio::test]
+async fn fr_l18_9_changes_route_answers_start_commit_gone() {
+    let (f, _) = on_node("/work/gone").await;
+    let sid = f.sessions.store().sessions(Some("alpha")).unwrap()[0].id.clone();
+    let (st, v) = get(&f.app, &format!("/api/sessions/{sid}/changes")).await;
+    assert_eq!((st, v["code"].clone()), (StatusCode::CONFLICT, json!("start_commit_gone")));
+}
+
+#[tokio::test]
+async fn fr_l18_9_changes_route_404s_for_an_unknown_session() {
+    let f = fixture();
+    let (st, _) = get(&f.app, "/api/sessions/nope/changes").await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

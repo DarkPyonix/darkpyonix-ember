@@ -758,6 +758,9 @@ struct Mapper {
     /// Token usage summed over this turn's model calls.
     turn_usage: (u64, u64),
     last_total_tokens: Option<u64>,
+    /// FR-L18.7: the newest `(last.totalTokens, modelContextWindow)` this turn, reported with
+    /// the turn's end.
+    turn_context: Option<(u64, u64)>,
     /// An `Error` was already emitted for this turn.
     turn_errored: bool,
     /// Reset times (Unix ms) of the windows the latest `account/rateLimits/updated` showed
@@ -800,6 +803,11 @@ impl Mapper {
                     self.last_total_tokens = total;
                     self.turn_usage.0 += u64_at(p, "/tokenUsage/last/inputTokens");
                     self.turn_usage.1 += u64_at(p, "/tokenUsage/last/outputTokens");
+                }
+                let used = p.pointer("/tokenUsage/last/totalTokens").and_then(Value::as_u64);
+                let window = p.pointer("/tokenUsage/modelContextWindow").and_then(Value::as_u64).filter(|w| *w > 0);
+                if let (Some(used), Some(window)) = (used, window) {
+                    self.turn_context = Some((used, window));
                 }
                 Vec::new()
             }
@@ -893,6 +901,9 @@ impl Mapper {
         let (input_tokens, output_tokens) = std::mem::take(&mut self.turn_usage);
         if input_tokens + output_tokens > 0 {
             out.push(AgentEvent::Usage { input_tokens, output_tokens });
+        }
+        if let Some((used_tokens, window_tokens)) = self.turn_context.take() {
+            out.push(AgentEvent::Context { used_tokens, window_tokens, model: None });
         }
         out.push(AgentEvent::TurnEnded { outcome });
         self.last_finished_turn = str_at(p, "/turn/id").map(str::to_string).or(self.turn_id.take());
@@ -1329,6 +1340,22 @@ mod tests {
     }
 
     #[test]
+    fn fr_l18_7_codex_token_usage_reports_context() {
+        let mut m = Mapper::default();
+        let update = |last: u64, window: Value| {
+            json!({"tokenUsage": {"total": {"totalTokens": last}, "last": {"totalTokens": last, "inputTokens": last, "outputTokens": 0}, "modelContextWindow": window}})
+        };
+        m.on_notification("thread/tokenUsage/updated", &update(100, json!(1000)));
+        m.on_notification("thread/tokenUsage/updated", &update(300, json!(1000)));
+        let end = m.on_notification("turn/completed", &json!({"turn": {"id": "t", "status": "completed"}}));
+        assert!(end.contains(&AgentEvent::Context { used_tokens: 300, window_tokens: 1000, model: None }));
+        // Without a window nothing is reported.
+        m.on_notification("thread/tokenUsage/updated", &update(400, Value::Null));
+        let end = m.on_notification("turn/completed", &json!({"turn": {"id": "u", "status": "completed"}}));
+        assert!(!end.iter().any(|e| matches!(e, AgentEvent::Context { .. })));
+    }
+
+    #[test]
     fn real_session_maps_to_normalised_events() {
         let lines = fixture(SESSION);
         let mut m = Mapper::default();
@@ -1369,6 +1396,7 @@ mod tests {
                 },
                 &AgentEvent::AssistantMessage { text: message.into() },
                 &AgentEvent::Usage { input_tokens: 16_394 + 16_464, output_tokens: 46 + 25 },
+                &AgentEvent::Context { used_tokens: 16_489, window_tokens: 258_400, model: None },
                 &AgentEvent::TurnEnded { outcome: TurnOutcome::Completed },
             ]
         );

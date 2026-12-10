@@ -663,6 +663,8 @@ async fn serve_main() -> anyhow::Result<()> {
     // The MCP gateway's call route (FR-S14): agents run here, so it is served locally only.
     let mcp_calls = ember_server::mcp::calls::router(a2a.clone(), sessions.clone(), mcp.clone());
     let skill_calls = ember_server::skills::calls_router(a2a.clone(), sessions.clone(), mcp.clone());
+    // FR-L18.9: every new session's start commit, for its 변경 사항 card.
+    let _ = ember_server::api::git::record_start_commits(sessions.clone(), computers.clone());
     let app = ember_server::api::router(sessions.clone())
         .merge(computers::api::router(computers.clone(), sessions.clone()))
         .merge(computers::terms::router(computers.clone()))

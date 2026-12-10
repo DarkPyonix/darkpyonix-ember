@@ -2863,6 +2863,52 @@ impl Api {
     pub async fn subagents(&self, session_id: &str) -> ApiResult<SubAgents> {
         self.get(&format!("/sessions/{}/subagents", seg(session_id))).await
     }
+
+    /// A session's context use as its harness reported it (FR-L18.7).
+    pub async fn session_context(&self, session_id: &str) -> ApiResult<SessionContext> {
+        self.get(&format!("/sessions/{}/context", seg(session_id))).await
+    }
+
+    /// The files changed in a session's folder since its start commit (FR-L18.9).
+    pub async fn session_changes(&self, session_id: &str) -> ApiResult<SessionChanges> {
+        self.get(&format!("/sessions/{}/changes", seg(session_id))).await
+    }
+}
+
+/// `GET /api/sessions/{id}/context` (FR-L18.7). Without `supported` no figure is known.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SessionContext {
+    pub session_id: String,
+    pub supported: bool,
+    /// `harness` or `not_reported_yet` when not supported.
+    pub reason: Option<String>,
+    pub used_tokens: Option<u64>,
+    pub window_tokens: Option<u64>,
+    pub model: Option<String>,
+    pub reported_at: Option<i64>,
+}
+
+/// One file of [`SessionChanges`]. A file without counts (binary, or too large) has neither.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SessionChange {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: String,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+}
+
+/// `GET /api/sessions/{id}/changes` (FR-L18.9).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SessionChanges {
+    pub session_id: String,
+    pub base: String,
+    pub files: Vec<SessionChange>,
+    pub additions: u64,
+    pub deletions: u64,
 }
 
 #[cfg(test)]

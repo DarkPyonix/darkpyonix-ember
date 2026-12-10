@@ -40,7 +40,7 @@ pub use crate::app::ui::routines::{
     weekday_bars, weekday_card_height, weekday_chart_size, DayBar,
     Entry, FormDraft, FormError, FormField, Leave, LeaveDecision, leave_decision, routine_form_dirty,
     ROUTINE_DISCARD_QUESTION, FormLayout, Group, FORM_FIELDS, form_layout, form_rows, form_two_columns,
-    model_choices, schedule_description, when_big_max_lines, LocalStore, Minutes, PaneMode, Routine, RoutineKpi,
+    agent_label, can_run, model_choices, schedule_description, UNKNOWN_AGENT, UNKNOWN_AGENT_RUN_NOTICE, when_big_max_lines, LocalStore, Minutes, PaneMode, Routine, RoutineKpi,
     RoutineStore, Run, RunStatus, StoreError, Trigger, LOCAL_NOTE, LOCAL_OFFSET_MIN, OFFLINE_NOTE,
 };
 use crate::app::ui::home::{
@@ -860,6 +860,11 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
         let entries_st = entries_state;
         let online_st = online_state;
         move |id: String| {
+            // A routine whose agent is unknown never runs as another harness (#1393).
+            if entries_st.get().iter().any(|e| e.routine.id == id && !can_run(&e.routine)) {
+                notice::post(UNKNOWN_AGENT_RUN_NOTICE);
+                return;
+            }
             if is_remote(&id) {
                 remote_run_now(&id, &entries_st, &online_st, &tick_ref);
                 return;
@@ -1815,11 +1820,13 @@ fn RoutineRow(
     let routine_enabled = routine.enabled;
     let routine_trigger = routine.trigger;
     let routine_line = schedule_line(routine);
-    let routine_harness = routine.sel.option.harness.label().to_string();
+    let routine_harness = agent_label(routine);
     let computer = computer_chip_text(routine.sel.computer.as_deref(), computers);
     let last_run = runs.first();
 
+    // An unknown agent has no vendor colour (#1393).
     let vendor_color = match routine.sel.option.harness {
+        _ if routine.unknown_agent.is_some() => p.muted,
         Harness::ClaudeCode => p.orange.strong,
         Harness::Codex => p.blue.strong,
         Harness::Gemini => p.sky.strong,
@@ -1934,8 +1941,9 @@ fn DetailPane(
     let routine_cron = r.cron.clone();
     let routine_line = schedule_line(r);
     let project_name = r.sel.project.clone();
-    let harness_label = r.sel.option.harness.label().to_string();
-    let harness_kind: &'static str = r.sel.option.harness.kind();
+    let harness_label = agent_label(r);
+    // An unknown agent has no harness, so its character is drawn without a kind (#1393).
+    let harness_kind: &'static str = if r.unknown_agent.is_some() { "" } else { r.sel.option.harness.kind() };
     let agent_project = r.sel.project.clone();
     let runs_project = r.sel.project.clone();
     let model_title = r.sel.option.row_title();
@@ -2271,7 +2279,7 @@ fn RunTile(run: &Run, now: Minutes, simulated: bool, agent: &'static str, projec
     let row = run_row_text(run, now, simulated);
     let sub = run_tile_sub(run, run.session.as_deref().and_then(run_member_name).as_deref());
     let state = run_char_state(run.status);
-    let name = Harness::from_kind(agent).map(|h| h.label()).unwrap_or(agent);
+    let name = Harness::from_kind(agent).map(|h| h.label()).unwrap_or(UNKNOWN_AGENT);
     let project = project.to_string();
     let tile = Modifier::new()
         .fill_max_width()
@@ -2626,10 +2634,16 @@ fn FormFields(ctx: &FormCtx) {
             FormField::Model => {
                 FormLabel("하네스 · 모델 · 추론 강도");
                 let (pick, choices) = (*draft, models.clone());
-                NamedSelect("하네스 · 모델 · 추론 강도", &model_labels[model_at.min(model_labels.len().saturating_sub(1))], &model_labels, model_at, 320.0, move |i| {
+                // An unknown agent shows its stored name until a known harness is picked (#1393).
+                let current = match &d.unknown_agent {
+                    Some(stored) => crate::app::ui::routines::unknown_agent_label(stored),
+                    None => model_labels[model_at.min(model_labels.len().saturating_sub(1))].clone(),
+                };
+                NamedSelect("하네스 · 모델 · 추론 강도", &current, &model_labels, model_at, 320.0, move |i| {
                     if let Some(o) = choices.get(i).copied() {
                         pick.update(|d| {
-                            d.sel = d.sel.with_harness(o.harness).with_option(o);
+                            d.pick_harness(o.harness);
+                            d.sel = d.sel.with_option(o);
                         });
                     }
                 });
@@ -2736,6 +2750,7 @@ pub fn sample_entries() -> Vec<Entry> {
                     chat_mode: crate::core::wire::ChatMode::Agent,
                 },
                 continue_session: None,
+                unknown_agent: None,
             },
             runs: vec![
                 Run {
@@ -2773,6 +2788,7 @@ pub fn sample_entries() -> Vec<Entry> {
                     chat_mode: crate::core::wire::ChatMode::Agent,
                 },
                 continue_session: None,
+                unknown_agent: None,
             },
             runs: vec![
                 Run {
@@ -2805,6 +2821,7 @@ pub fn sample_entries() -> Vec<Entry> {
                     chat_mode: crate::core::wire::ChatMode::Agent,
                 },
                 continue_session: None,
+                unknown_agent: None,
             },
             runs: vec![Run {
                 at: now - 5 * 1440,
@@ -2830,6 +2847,7 @@ pub fn sample_entries() -> Vec<Entry> {
                     chat_mode: crate::core::wire::ChatMode::Agent,
                 },
                 continue_session: None,
+                unknown_agent: None,
             },
             runs: vec![
                 Run {
@@ -2862,6 +2880,7 @@ pub fn sample_entries() -> Vec<Entry> {
                     chat_mode: crate::core::wire::ChatMode::Agent,
                 },
                 continue_session: None,
+                unknown_agent: None,
             },
             runs: vec![
                 Run {
@@ -2894,6 +2913,7 @@ pub fn sample_entries() -> Vec<Entry> {
                     chat_mode: crate::core::wire::ChatMode::Agent,
                 },
                 continue_session: None,
+                unknown_agent: None,
             },
             runs: vec![Run {
                 at: now - 3 * 1440,
@@ -2919,6 +2939,7 @@ pub fn sample_entries() -> Vec<Entry> {
                     chat_mode: crate::core::wire::ChatMode::Agent,
                 },
                 continue_session: None,
+                unknown_agent: None,
             },
             runs: vec![Run {
                 at: now - 1440,
@@ -2962,6 +2983,7 @@ mod tests {
                 ..Selection::initial()
             },
             continue_session: None,
+            unknown_agent: None,
         }
     }
 
@@ -4354,6 +4376,7 @@ mod tests {
                 enabled: true,
                 sel: Selection::initial(),
                 continue_session: None,
+                unknown_agent: None,
             });
         });
         assert!(with_store(|s| s.entries().iter().any(|e| e.routine.id == "test-rt-local")));
@@ -4371,6 +4394,7 @@ mod tests {
                 enabled: true,
                 sel: Selection::initial(),
                 continue_session: None,
+                unknown_agent: None,
             });
         });
         assert!(with_store(|s| s.entries().iter().any(|e| e.routine.id == "test-rt-local-2")));

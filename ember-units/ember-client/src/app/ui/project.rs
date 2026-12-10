@@ -2628,6 +2628,7 @@ mod tests {
             enabled: true,
             sel: crate::app::ui::home::Selection { project: project.into(), ..crate::app::ui::home::Selection::initial() },
             continue_session: None,
+            unknown_agent: None,
         }
     }
 

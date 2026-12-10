@@ -348,6 +348,35 @@ pub struct Routine {
     pub sel: Selection,
     /// Session id when this routine continues an existing session (`ScheduleTarget::Continue`).
     pub continue_session: Option<String>,
+    /// The stored agent kind when the client does not know it (FR-L25, #1393). Such a routine
+    /// has no harness: [`agent_label`] names the stored kind, it cannot run ([`can_run`]) and it
+    /// cannot be saved until the user picks a known harness. `sel` then only carries the
+    /// project and computer; its harness, model and mode are never shown or sent.
+    pub unknown_agent: Option<String>,
+}
+
+/// The name of an agent kind the client does not know.
+pub const UNKNOWN_AGENT: &str = "알 수 없는 에이전트";
+/// Shown when 지금 실행 is pressed on a routine whose agent is unknown.
+pub const UNKNOWN_AGENT_RUN_NOTICE: &str =
+    "알 수 없는 에이전트의 루틴은 실행할 수 없습니다. 편집에서 하네스를 고르셔야 합니다";
+
+/// `알 수 없는 에이전트 (<stored name>)`.
+pub fn unknown_agent_label(stored: &str) -> String {
+    format!("{UNKNOWN_AGENT} ({stored})")
+}
+
+/// The routine's agent as the screen names it: the harness, or the unknown-agent label.
+pub fn agent_label(r: &Routine) -> String {
+    match &r.unknown_agent {
+        Some(stored) => unknown_agent_label(stored),
+        None => r.sel.option.harness.label().to_string(),
+    }
+}
+
+/// Whether the routine can run now: never while its agent is unknown.
+pub fn can_run(r: &Routine) -> bool {
+    r.unknown_agent.is_none()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -798,11 +827,14 @@ pub struct FormDraft {
     pub time_zone: String,
     pub prompt: String,
     pub sel: Selection,
+    /// See [`Routine::unknown_agent`]; cleared by [`FormDraft::pick_harness`].
+    pub unknown_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormError {
     NameEmpty,
+    AgentUnknown,
     ScheduleInvalid,
     TimeZoneInvalid,
     EventEmpty,
@@ -821,6 +853,7 @@ impl FormError {
                 "저장소는 owner/name 또는 owner/name#branch 형식으로 입력하셔야 합니다"
             }
             FormError::PromptEmpty => "프롬프트를 입력하셔야 합니다",
+            FormError::AgentUnknown => "알 수 없는 에이전트입니다. 하네스를 고르셔야 합니다",
         }
     }
 }
@@ -841,6 +874,7 @@ impl FormDraft {
                 project: project.into(),
                 ..base
             },
+            unknown_agent: None,
         }
     }
 
@@ -855,7 +889,15 @@ impl FormDraft {
             time_zone: r.time_zone.as_deref().unwrap_or(DEFAULT_TIME_ZONE).into(),
             prompt: r.prompt.clone(),
             sel: r.sel.clone(),
+            unknown_agent: r.unknown_agent.clone(),
         }
+    }
+
+    /// The user picked `h` in the model picker: it becomes the harness, and an unknown agent
+    /// is no longer unknown.
+    pub fn pick_harness(&mut self, h: Harness) {
+        self.sel = self.sel.with_harness(h);
+        self.unknown_agent = None;
     }
 
     /// Switching trigger replaces the text with that trigger's starting value.
@@ -906,6 +948,9 @@ impl FormDraft {
             }
             _ => {}
         }
+        if self.unknown_agent.is_some() {
+            out.push(FormError::AgentUnknown);
+        }
         if self.prompt.trim().is_empty() {
             out.push(FormError::PromptEmpty);
         }
@@ -935,6 +980,7 @@ impl FormDraft {
             enabled,
             sel: self.sel.clone(),
             continue_session: None,
+            unknown_agent: self.unknown_agent.clone(),
         }
     }
 }
@@ -1186,9 +1232,16 @@ pub fn run_from_server(r: &ScheduleRun) -> Run {
 
 /// A server schedule as a routine. Model and mode are the harness defaults, since the server
 /// stores neither; the routine's name comes from `ScheduleTarget::New { title }` when present and
-/// non-empty, falling back to [`name_from_prompt`].
+/// non-empty, falling back to [`name_from_prompt`]. An agent kind the client does not know is
+/// kept as [`Routine::unknown_agent`], never replaced by another harness (#1393).
 pub fn schedule_to_routine(s: &Schedule) -> Routine {
-    let harness = Harness::from_kind(&s.agent).unwrap_or(Harness::ClaudeCode);
+    let known = Harness::from_kind(&s.agent);
+    let unknown_agent = known.is_none().then(|| s.agent.clone());
+    let base = Selection::initial();
+    let (option, mode) = match known {
+        Some(h) => (default_option(h), default_mode(h)),
+        None => (base.option, base.mode),
+    };
     let (name, continue_session) = match &s.target {
         ScheduleTarget::New { title: Some(t) } if !t.trim().is_empty() => {
             (t.trim().to_string(), None)
@@ -1214,12 +1267,13 @@ pub fn schedule_to_routine(s: &Schedule) -> Routine {
         enabled: !s.paused,
         sel: Selection {
             project: s.project.clone(),
-            option: default_option(harness),
-            mode: default_mode(harness),
+            option,
+            mode,
             computer: s.computer_id.clone().filter(|c| c != "local"),
             chat_mode: crate::core::wire::ChatMode::Agent,
         },
         continue_session,
+        unknown_agent,
     }
 }
 
@@ -1291,8 +1345,15 @@ pub fn schedule_patch(d: &FormDraft) -> SchedulePatch {
 /// Whether the draft changes a field beyond prompt and schedule.
 pub fn changes_frozen_fields(d: &FormDraft, old: &Routine) -> bool {
     d.sel.project != old.sel.project
-        || d.sel.option.harness != old.sel.option.harness
+        || harness_changed(d, old)
         || d.sel.computer != old.sel.computer
+}
+
+/// Whether the draft sets a harness the stored routine does not have: a known harness picked
+/// for an unknown agent, or a different known harness. A draft still unknown sets none.
+fn harness_changed(d: &FormDraft, old: &Routine) -> bool {
+    d.unknown_agent.is_none()
+        && (old.unknown_agent.is_some() || d.sel.option.harness != old.sel.option.harness)
 }
 
 /// Shown while the server cannot be reached.
@@ -1321,8 +1382,7 @@ pub fn changed_patch(d: &FormDraft, old: &Routine) -> SchedulePatch {
     let cont = old.continue_session.is_some();
     SchedulePatch {
         project: (!cont && d.sel.project != old.sel.project).then(|| d.sel.project.clone()),
-        agent: (!cont && d.sel.option.harness != old.sel.option.harness)
-            .then(|| d.sel.option.harness.kind().to_string()),
+        agent: (!cont && harness_changed(d, old)).then(|| d.sel.option.harness.kind().to_string()),
         computer: (!cont && d.sel.computer != old.sel.computer)
             .then(|| d.sel.computer.clone().unwrap_or_default()),
         cwd: None,
@@ -1347,13 +1407,13 @@ pub fn unsaved_fields(d: &FormDraft, old: &Routine) -> Vec<&'static str> {
     if cont && d.sel.project != old.sel.project {
         out.push("프로젝트");
     }
-    if cont && d.sel.option.harness != old.sel.option.harness {
+    if cont && harness_changed(d, old) {
         out.push("하네스");
     }
-    if d.sel.option != default_option(d.sel.option.harness) {
+    if d.unknown_agent.is_none() && d.sel.option != default_option(d.sel.option.harness) {
         out.push("모델");
     }
-    if d.sel.mode != default_mode(d.sel.option.harness) {
+    if d.unknown_agent.is_none() && d.sel.mode != default_mode(d.sel.option.harness) {
         out.push("권한 모드");
     }
     if cont && d.sel.computer != old.sel.computer {
@@ -1562,6 +1622,7 @@ mod tests {
                 ..Selection::initial()
             },
             continue_session: None,
+            unknown_agent: None,
         }
     }
 

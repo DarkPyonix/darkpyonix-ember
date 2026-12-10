@@ -553,6 +553,7 @@ pub fn demo_routines() -> Vec<crate::app::ui::routines::Entry> {
                 chat_mode: crate::core::wire::ChatMode::Agent,
             },
             continue_session: None,
+            unknown_agent: None,
         },
         runs: vec![Run {
             at: now - 120,

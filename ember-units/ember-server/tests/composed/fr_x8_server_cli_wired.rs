@@ -380,18 +380,18 @@ async fn fr_x8_wired_work_of_no_project_gets_no_shims() {
     let f = fixture(None).await;
     within(async {
         f.access(json!({"scope": "default", "mode": "allow"})).await;
-        let probe = format!("command -v {TOOL} || echo no-shim; echo \"token=$EMBER_SERVER_CLI_TOKEN.\"");
+        let probe = format!("command -v {TOOL} || echo no-shim; echo \"socket=$EMBER_SERVER_CLI_SOCKET.\"");
         // Work that serves no session and no project.
         let exec = f.work().exec(f.shell(&probe)).await.unwrap();
         let work_id = exec.work_id().to_vec();
         assert!(f.origins.get(computers::LOCAL, &work_id).is_none(), "no origin recorded");
         let (_sender, mut events) = exec.into_split();
         let (out, _) = run_to_exit(&mut events).await;
-        assert!(out.contains("no-shim") && out.contains("token=."), "{out}");
+        assert!(out.contains("no-shim") && out.contains("socket=."), "{out}");
         // A session whose folder is not an absolute path has no project folder either.
         let elsewhere = f.store.create_session(PROJECT, AgentKind::Scripted, "relative/folder", None, "Elsewhere").unwrap().id;
         let out = run(&f.work().serving(AGENT, elsewhere), f.shell(&probe)).await;
-        assert!(out.contains("no-shim") && out.contains("token=."), "{out}");
+        assert!(out.contains("no-shim") && out.contains("socket=."), "{out}");
         assert_eq!(f.server_runs(), 0);
     })
     .await;

@@ -44,8 +44,7 @@ async fn start() -> Fixture {
     let root = base.join("root");
     std::fs::create_dir_all(&root).unwrap();
     let shims_dir = base.join("shims");
-    let shims = ServerCliShims::new(shims_dir.clone(), base.join("s"), PathBuf::from(env!("CARGO_BIN_EXE_ember-server-cli")));
-    tokio::spawn(shims.clone().serve());
+    let shims = ServerCliShims::new(shims_dir.clone(), PathBuf::from(env!("CARGO_BIN_EXE_ember-server-cli")));
     let node = Node::new(NodeConfig::new("test-token", vec![root.clone()])).unwrap().with_server_cli_shims(shims);
     let net = MemNetwork::new();
     let (node_t, server_t) = (net.transport(), net.transport());
@@ -137,9 +136,9 @@ async fn fr_x8_an_exec_with_server_clis_calls_the_server_on_its_connection_and_d
 #[tokio::test]
 async fn fr_x8_an_exec_without_server_clis_gets_no_shims() {
     let f = start().await;
-    let exec = f.client.exec(shell(&f.root, &format!("command -v {TOOL} || echo none; echo \"token=$EMBER_SERVER_CLI_TOKEN\""), None)).await.unwrap();
+    let exec = f.client.exec(shell(&f.root, &format!("command -v {TOOL} || echo none; echo \"socket=$EMBER_SERVER_CLI_SOCKET\""), None)).await.unwrap();
     let (_sender, mut events) = exec.into_split();
     let (output, _) = run_to_exit(&mut events).await;
-    assert!(output.contains("none") && output.contains("token=\n"), "{output}");
+    assert!(output.contains("none") && output.contains("socket=\n"), "{output}");
     assert!(f.calls.lock().unwrap().is_empty());
 }

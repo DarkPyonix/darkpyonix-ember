@@ -4,8 +4,8 @@
 //!
 //! The node links this binary under each registered command name in a directory in front of the
 //! `PATH` of the processes the server starts ([`crate::server_cli`]). Run as `gh auth
-//! status`, it sends the call to the node over `EMBER_SERVER_CLI_SOCKET` with the token in
-//! `EMBER_SERVER_CLI_TOKEN`; the node passes it to the server, which runs its own `gh` with its
+//! status`, it sends the call to the node over `EMBER_SERVER_CLI_SOCKET`, the socket of the
+//! work it runs in, which names that work; the node passes it to the server, which runs its own `gh` with its
 //! own login. This process relays its standard input, output and error, the terminal size (when
 //! it runs in a terminal or the Windows console, it switches it to raw mode and the call gets a
 //! server PTY of that size that follows resizes, through `ember_platform::console`) and exits
@@ -23,7 +23,7 @@ use ember_network::work::{
     self as wire, exec_event, exec_input, input, output, Cancel, Empty, ExecInput, Input, Output, ServerCliAnswer,
     ServerCliCall,
 };
-use super::{refusal_exit_code, shim_hello, ENV_SOCKET, ENV_TOKEN};
+use super::{refusal_exit_code, shim_hello, ENV_SOCKET};
 use ember_platform::console;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
@@ -34,7 +34,7 @@ pub fn main() -> ! {
     let argv0 = argv.next().unwrap_or_default();
     let command = Path::new(&argv0).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let args: Vec<String> = argv.map(|a| a.to_string_lossy().into_owned()).collect();
-    let (Some(socket), Ok(token)) = (std::env::var_os(ENV_SOCKET), std::env::var(ENV_TOKEN)) else {
+    let Some(socket) = std::env::var_os(ENV_SOCKET) else {
         eprintln!("{command}: a CLI registered on the Ember server; it runs only in a terminal or command the server started");
         exit(127);
     };
@@ -45,7 +45,7 @@ pub fn main() -> ! {
             exit(1);
         }
     };
-    let code = runtime.block_on(run(&command, args, socket, token));
+    let code = runtime.block_on(run(&command, args, socket));
     exit(code);
 }
 
@@ -59,7 +59,7 @@ async fn connect(socket: OsString) -> std::io::Result<impl AsyncRead + AsyncWrit
     tokio::net::windows::named_pipe::ClientOptions::new().open(socket)
 }
 
-async fn run(command: &str, args: Vec<String>, socket: OsString, token: String) -> i32 {
+async fn run(command: &str, args: Vec<String>, socket: OsString) -> i32 {
     let stream = match connect(socket).await {
         Ok(stream) => stream,
         Err(error) => {
@@ -78,7 +78,7 @@ async fn run(command: &str, args: Vec<String>, socket: OsString, token: String) 
         // The node sets it from node_cwd and the work's project root.
         project_cwd: String::new(),
     };
-    if let Err(error) = shim_hello(&mut to_node, &token, call).await {
+    if let Err(error) = shim_hello(&mut to_node, call).await {
         eprintln!("{command}: {error}");
         return 1;
     }

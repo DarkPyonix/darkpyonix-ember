@@ -305,7 +305,7 @@ jobs:
       - name: cargo build (ember-server bins, mount-projfs)
         shell: bash
         run: |
-          cargo build --locked --manifest-path ember-units/ember-server/Cargo.toml --bins --features mount-projfs
+          cargo build --locked --manifest-path ember-units/ember-server/Cargo.toml --bins --features mount-projfs,scripted-agent
           bin="$PWD/ember-units/ember-server/target/debug/ember-server.exe"
           test -f "$bin" || { echo "ember-server was not built at $bin" >&2; exit 1; }
           # A Windows path: the test spawns it directly, and `/d/a/...` is only bash's spelling.
@@ -399,12 +399,13 @@ jobs:
         working-directory: ember-units/ember-client
         run: cargo clippy --locked --all-targets -- -D warnings
       # The client's tests drive the real server binary (SPEC FR-D1 test hooks): build it with
-      # `local-node` (a default feature) and export its path; the tests fail in CI without it.
+      # `local-node` (a default feature) and the scripted test agent (`scripted-agent`, SPEC FR-D1)
+      # and export its path; the tests fail in CI without it.
       - name: cargo build (ember-server for the client tests)
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
         working-directory: ember-units/ember-server
         run: |
-          cargo build --locked --bin ember-server
+          cargo build --locked --bin ember-server --features scripted-agent
           bin="$PWD/target/debug/ember-server"
           test -x "$bin" || { echo "ember-server was not built at $bin" >&2; exit 1; }
           echo "EMBER_SERVER_BIN=$bin" >> "$GITHUB_ENV"

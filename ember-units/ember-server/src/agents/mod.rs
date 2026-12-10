@@ -18,6 +18,7 @@ pub mod catalog;
 pub mod claude_code;
 pub mod codex;
 pub mod proc;
+#[cfg(any(test, feature = "scripted-agent"))]
 pub mod scripted;
 
 /// Which agent CLI a session runs.

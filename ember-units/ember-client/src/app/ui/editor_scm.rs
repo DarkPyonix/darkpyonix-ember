@@ -1770,8 +1770,8 @@ pub mod view {
                                             super::RowKind::Added => ("background:var(--surface-2);", " "),
                                         };
                                         let (no, text) = base.map(|(n, t)| (n.to_string(), t)).unwrap_or_default();
-                                        // TODO(compose-rust#1121): no view zone above a code editor's first line, so
-                                        // base lines removed above the first line are not shown.
+                                        // No view zone can precede a code editor's first line, so base lines
+                                        // removed above the first line are not shown.
                                         (bg, sign, no, text)
                                     }
                                     super::BaseRow::Removed(no, text) => ("background:var(--c-red-soft);", "-", no.to_string(), text),
@@ -2911,7 +2911,7 @@ mod tests {
         let body = &source[source.find("fn editable_body(").unwrap()..source.find("/// Shows the Git window").unwrap()];
         assert!(!body.contains("var(--c-red);"), "no red rule on the first row");
         assert!(!source.contains(concat!("fn deleted_lines", "_title")), "no hover list of removed lines");
-        assert!(body.contains(concat!("TODO(compose-rust#", "1121)")), "the marker stays until #1121 ships");
+        assert!(!source.contains(concat!("TODO(", "compose-rust#")), "no toolkit marker in code");
     }
 
     const PATCH_ONE_TWO: &str = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n";

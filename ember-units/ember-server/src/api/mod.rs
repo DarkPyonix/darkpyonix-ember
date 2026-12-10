@@ -32,6 +32,7 @@
 //! | GET    | `/api/usage/summary?days=7&project=` or `?day=YYYY-MM-DD` | `{from, to, days:[{day, input_tokens, output_tokens, total_tokens, turns, cost_usd, sessions, by_agent:[{agent, ...}]}], input_tokens, output_tokens, total_tokens, turns, cost_usd, by_agent, cost_note}` |
 //! | GET    | `/api/sessions/activity?project=` | `[{session_id, kind, text, at}]` (FR-S17) |
 //! | GET    | `/api/sessions/{id}/subagents` | `{session_id, supported, threads:[{task_id, call_id, agent_type, description, status, started_at, updated_at}]}` (FR-S16) |
+//! | GET    | `/api/sessions/{id}/context` | `{session_id, supported, reason?, used_tokens?, window_tokens?, model?, items, reported_at?}` (FR-L18.7) |
 //! | GET    | `/api/sessions/{id}/usage` | `{session_id, input_tokens, output_tokens, total_tokens, turns, cost_usd, reported, cost_note}`; also `usage` in `GET /sessions/{id}` |
 //!
 //! (`GET /api/usage` is per account, in `crate::accounts::api`.)
@@ -91,6 +92,7 @@ pub fn router(sessions: Arc<Sessions>) -> Router {
         .route("/api/sessions/{id}/subagents", get(subagents))
         .route("/api/sessions/activity", get(activities))
         .route("/api/sessions/{id}/usage", get(session_usage))
+        .route("/api/sessions/{id}/context", get(session_context))
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/{name}", get(get_project).patch(patch_project).delete(delete_project))
         .route("/api/projects/{name}/computers/{computer_id}", put(assign).delete(unassign))
@@ -353,6 +355,12 @@ struct ActivityQuery {
 /// FR-S17: every session's latest activity.
 async fn activities(State(s): State<Arc<Sessions>>, Query(q): Query<ActivityQuery>) -> ApiResult<impl IntoResponse> {
     Ok(Json(s.store().activities(q.project.as_deref())?))
+}
+
+/// FR-L18.7: a session's context use, as its harness reported it.
+async fn session_context(State(s): State<Arc<Sessions>>, Path(id): Path<String>) -> ApiResult<impl IntoResponse> {
+    let context = s.store().session_context(&id)?.ok_or_else(|| SessionError::NotFound(id.clone()))?;
+    Ok(Json(context))
 }
 
 /// FR-S16: a session's sub-agent threads.

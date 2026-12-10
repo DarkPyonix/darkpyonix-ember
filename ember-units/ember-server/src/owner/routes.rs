@@ -228,6 +228,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("PUT", "/api/sessions/{id}/approve-all", Owner),
     ("GET", "/api/sessions/{id}/computer", Token),
     ("PUT", "/api/sessions/{id}/computer", Token),
+    ("GET", "/api/sessions/{id}/context", Token),
     ("PUT", "/api/sessions/{id}/designated-computer", Token),
     ("GET", "/api/sessions/{id}/events", Token),
     ("GET", "/api/sessions/{id}/export", Token),

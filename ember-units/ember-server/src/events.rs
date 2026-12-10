@@ -44,6 +44,15 @@ pub enum AgentEvent {
     ApprovalResolved { approval_id: String, decision: ApprovalDecision },
     /// Token usage reported by the agent (FR-U3).
     Usage { input_tokens: u64, output_tokens: u64 },
+    /// How full the agent's context is, as its harness reported it (FR-L18.7): the tokens of the
+    /// last model call and the model's window. Only an adapter whose harness reports both emits
+    /// it; nothing is estimated.
+    Context {
+        used_tokens: u64,
+        window_tokens: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
     /// The agent's account hit a rate or usage limit (FR-U3). `resets_at` is a Unix time in
     /// milliseconds when the agent reported one. Usually followed by an `Error` and a failed turn.
     RateLimited { resets_at: Option<i64>, message: String },

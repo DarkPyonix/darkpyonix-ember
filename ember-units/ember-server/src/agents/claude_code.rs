@@ -954,6 +954,8 @@ pub struct LineParser {
     native_id: Option<String>,
     /// Task ids started as sub-agents (FR-S16): only their updates are sub-agent events.
     sub_agents: std::collections::HashSet<String>,
+    /// The main model named by the `init` line; its `modelUsage` entry gives the window.
+    model: Option<String>,
 }
 
 impl LineParser {
@@ -996,6 +998,9 @@ impl LineParser {
                 }
             }
             "system" if v["subtype"] == "init" => {
+                if let Some(model) = v["model"].as_str() {
+                    self.model = Some(model.to_string());
+                }
                 if let Some(id) = v["session_id"].as_str() {
                     if self.native_id.as_deref() != Some(id) {
                         self.native_id = Some(id.to_string());
@@ -1065,6 +1070,9 @@ impl LineParser {
                             + n("cache_read_input_tokens"),
                         output_tokens: n("output_tokens"),
                     }));
+                }
+                if let Some(context) = self.context(&v) {
+                    out.push(Parsed::Event(context));
                 }
                 let failed = v["is_error"].as_bool().unwrap_or(false)
                     || v["subtype"].as_str().is_some_and(|s| s.starts_with("error"));
@@ -1166,6 +1174,20 @@ fn tool_result_text(content: &Value) -> String {
     }
 }
 
+impl LineParser {
+    /// FR-L18.7: the context of the turn's last model call (`usage.iterations`, last entry: its
+    /// prompt and output tokens) against the main model's `modelUsage.<model>.contextWindow`.
+    /// Nothing when the `init` line named no model or the result lacks either figure.
+    fn context(&self, result: &Value) -> Option<AgentEvent> {
+        let model = self.model.as_deref()?;
+        let window_tokens = result["modelUsage"][model]["contextWindow"].as_u64().filter(|w| *w > 0)?;
+        let last = result["usage"]["iterations"].as_array()?.last()?;
+        let n = |k: &str| last[k].as_u64().unwrap_or(0);
+        let used_tokens = n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens") + n("output_tokens");
+        Some(AgentEvent::Context { used_tokens, window_tokens, model: Some(model.to_string()) })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1195,6 +1217,7 @@ mod tests {
                 Parsed::PermissionRequest { tool, .. } => format!("perm:{tool}"),
                 Parsed::Event(AgentEvent::AssistantMessage { .. }) => "message".into(),
                 Parsed::Event(AgentEvent::Usage { .. }) => "usage".into(),
+                Parsed::Event(AgentEvent::Context { .. }) => "context".into(),
                 Parsed::TurnEnd { error } => format!("end:{}", error.is_some()),
                 other => format!("{other:?}"),
             })
@@ -1210,6 +1233,7 @@ mod tests {
                 "result:2:false",
                 "message",
                 "usage",
+                "context",
                 "end:false"
             ]
         );
@@ -1252,6 +1276,26 @@ mod tests {
             input_tokens: 18 + 12378 + 38098,
             output_tokens: 297,
         })));
+    }
+
+    #[test]
+    fn fr_l18_7_claude_result_reports_context() {
+        let out = parse_all(RECORDED);
+        // write_then_bash.jsonl: the last iteration is 8 + 3902 + 23287 prompt and 63 output
+        // tokens, and the init model's window is 200000.
+        assert!(out.contains(&Parsed::Event(AgentEvent::Context {
+            used_tokens: 8 + 3902 + 23287 + 63,
+            window_tokens: 200_000,
+            model: Some("claude-haiku-4-5-20251001".into()),
+        })));
+    }
+
+    #[test]
+    fn fr_l18_7_claude_result_without_a_window_reports_no_context() {
+        let mut p = LineParser::default();
+        p.parse(r#"{"type":"system","subtype":"init","session_id":"s","model":"m"}"#);
+        let out = p.parse(r#"{"type":"result","subtype":"success","usage":{"input_tokens":1,"output_tokens":1,"iterations":[{"input_tokens":1,"output_tokens":1}]},"modelUsage":{"other":{"contextWindow":100}}}"#);
+        assert!(!out.iter().any(|p| matches!(p, Parsed::Event(AgentEvent::Context { .. }))));
     }
 
     /// Claude Code 2.1.332 running one `Agent` sub-agent in the background (FR-S16).

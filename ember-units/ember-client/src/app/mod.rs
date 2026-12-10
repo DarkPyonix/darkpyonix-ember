@@ -22,6 +22,7 @@
 pub mod android;
 pub mod atomic_file;
 pub mod bridge;
+pub mod capture;
 pub mod clock;
 pub mod config;
 /// Test and preview fixtures; the app has no path to them.

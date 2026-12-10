@@ -300,7 +300,7 @@ pub fn ConversationActionsMenu(id: &str) {
     let s = services();
     let sid = id.to_string();
     let actions_menu = remember_with_key(format!("{sid}:actions_menu"), || {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("more"))
+        mutable_state_of(crate::app::capture::env("EMBER_CR_SESSION_MENU").as_deref() == Some("more"))
     });
 
     let info = {
@@ -404,7 +404,7 @@ pub fn SessionComputerMenu(id: &str, compact_trigger: bool) {
         mutable_state_of(None::<CurrentComputer>)
     });
     let computer_menu = remember_with_key(format!("{sid}:comp_menu"), || {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("computer"))
+        mutable_state_of(crate::app::capture::env("EMBER_CR_SESSION_MENU").as_deref() == Some("computer"))
     });
 
     {

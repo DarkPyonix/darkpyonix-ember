@@ -17,8 +17,9 @@
 #   MOCKUP_DIR     the mockup folder (home.html, vcs.html, ...): docs/design/mockup in this
 #                  repository, as the CI job "Screen previews" passes it (#222). Without it the
 #                  run writes the app captures only (no mockup renders, no pairs).
-#   EMBER_APP_BIN  the client binary (default: ember-units/ember-client/target/debug/ember-app). A debug build,
-#                  because the EMBER_CR_* review hooks exist in debug builds only.
+#   EMBER_APP_BIN  the client binary (default: ember-units/ember-client/target/debug/ember-app). Built with
+#                  `cargo build --features review-capture`, because the EMBER_CR_* review hooks
+#                  are read only in that build (SPEC FR-L37).
 #   OUT_DIR        output folder (default: .scratch/preview).
 #   CHROME_BIN     Chrome or Chromium for the mockup (default: Playwright's cached Chromium,
 #                  then Google Chrome).

@@ -723,12 +723,13 @@ fn ProcessRowViewWith(row: &ProcessRow, layout: TableLayout, max_cpu: f32, mut o
 
 /// A review window (`EMBER_CR_ROUTE=monitor`): the monitor sheet over the shell, for the
 /// computer at index `EMBER_CR_COMPUTER` (0 when unset) of the client's own computer list. With no
-/// server there is no computer, and the sheet says so.
+/// server there is no computer, and the sheet says so. Built only for review captures.
+#[cfg(any(test, feature = "review-capture"))]
 #[compose_rust::runtime::Composable]
 pub fn preview() {
     let ui = shared_ui().clone();
     let _ = ui.live.launcher.get();
-    let index: usize = std::env::var("EMBER_CR_COMPUTER").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let index: usize = crate::app::capture::env("EMBER_CR_COMPUTER").and_then(|v| v.parse().ok()).unwrap_or(0);
     let (boxes, chips) = crate::app::services::services().client.read(|s| {
         let boxes = crate::app::ui::project::project_boxes(s);
         let chips = crate::app::ui::project::computer_chips(s, &boxes);

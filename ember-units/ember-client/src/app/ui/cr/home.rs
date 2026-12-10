@@ -405,7 +405,7 @@ pub(super) enum Pick {
 /// composer shows the warning chip, and `EMBER_CR_HOME_SUGGEST=0..2` takes a suggestion, for
 /// review captures.
 fn initial_pick() -> Option<Pick> {
-    pick_from(std::env::var("EMBER_CR_HOME_PICK").ok().as_deref()).0
+    pick_from(crate::app::capture::env("EMBER_CR_HOME_PICK").as_deref()).0
 }
 
 /// The list a `EMBER_CR_HOME_PICK` value opens and whether it also arms the bypass confirm.
@@ -432,7 +432,7 @@ fn mode_from(value: Option<&str>) -> Option<PermMode> {
 }
 
 fn initial_suggestion() -> Option<String> {
-    let i = std::env::var("EMBER_CR_HOME_SUGGEST").ok()?.parse::<usize>().ok()?;
+    let i = crate::app::capture::env("EMBER_CR_HOME_SUGGEST")?.parse::<usize>().ok()?;
     SUGGESTIONS.get(i).map(|s| s.to_string())
 }
 
@@ -734,7 +734,7 @@ fn DashLayer(ui: &SharedUi, l: Layout, content_w: f32, pad: f32, phone: bool, fo
     let p = ember_theme().palette;
     let dash = services().client.read(crate::app::ui::home::read_dash);
     let dash_scroll = cu::remember_scroll_state();
-    match capture_scroll(std::env::var("EMBER_CR_SCROLL").ok().as_deref()) {
+    match capture_scroll(crate::app::capture::env("EMBER_CR_SCROLL").as_deref()) {
         Some(CaptureScroll::End) => super::project::ScrollToEnd(dash_scroll.clone()),
         Some(CaptureScroll::To(dp)) => super::project::ScrollToOnce(dash_scroll.clone(), dp),
         None => {}
@@ -829,7 +829,7 @@ impl Composer {
             .map(|s| Selection::initial_with_defaults(&s.ui.live.agent_defaults.get_untracked()))
             .unwrap_or_else(Selection::initial);
         Composer {
-            selection: mutable_state_of(match mode_from(std::env::var("EMBER_CR_HOME_MODE").ok().as_deref()) {
+            selection: mutable_state_of(match mode_from(crate::app::capture::env("EMBER_CR_HOME_MODE").as_deref()) {
                 Some(m) => base_sel.with_mode(m),
                 None => base_sel,
             }),
@@ -843,7 +843,7 @@ impl Composer {
             busy: mutable_state_of(false),
             open: mutable_state_of(initial_pick()),
             mode_pending: mutable_state_of(
-                pick_from(std::env::var("EMBER_CR_HOME_PICK").ok().as_deref()).1.then(|| (PermMode::Bypass, now_ms())),
+                pick_from(crate::app::capture::env("EMBER_CR_HOME_PICK").as_deref()).1.then(|| (PermMode::Bypass, now_ms())),
             ),
             harness_filter: mutable_state_of(None),
             query: mutable_state_of(String::new()),

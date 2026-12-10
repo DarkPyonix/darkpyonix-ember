@@ -385,7 +385,7 @@ fn common_failure_text(error: &ApiError) -> String {
     }
 }
 
-/// A state of the panel a capture asks for (debug builds only, [`capture_hook`]). Every state
+/// A state of the panel a capture asks for (review-capture builds only, [`capture_hook`]). Every state
 /// opens the 확장 window when the editor window starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Capture {
@@ -418,7 +418,7 @@ pub fn capture_hook_with(value: Option<&str>, debug: bool) -> Option<Capture> {
 }
 
 pub fn capture_hook() -> Option<Capture> {
-    capture_hook_with(std::env::var("EMBER_CR_EDITOR_EXTENSIONS").ok().as_deref(), cfg!(debug_assertions))
+    capture_hook_with(crate::app::capture::env("EMBER_CR_EDITOR_EXTENSIONS").as_deref(), crate::app::capture::ON)
 }
 
 fn sample_results() -> Vec<GalleryExtension> {

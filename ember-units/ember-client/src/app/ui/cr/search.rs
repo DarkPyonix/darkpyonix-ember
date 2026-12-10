@@ -62,7 +62,7 @@ fn muted() -> Option<Paint> {
 
 pub fn SearchScreen() {
     let ui = shared_ui().clone();
-    let query = remember(|| mutable_state_of(std::env::var("EMBER_CR_QUERY").unwrap_or_default()));
+    let query = remember(|| mutable_state_of(crate::app::capture::env("EMBER_CR_QUERY").unwrap_or_default()));
     // The hits for `hits_for`; stale answers (an older query) are dropped.
     let hits = remember(|| mutable_state_of(Vec::<SearchHit>::new()));
     let hits_for = remember(|| mutable_state_of(String::new()));

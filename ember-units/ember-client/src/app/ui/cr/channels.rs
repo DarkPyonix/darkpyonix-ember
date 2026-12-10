@@ -245,7 +245,7 @@ fn ChannelsView(rooms: Vec<Room>, load: Load, feed: Option<Feed>) {
     let new_ch = super::new_channel::NewChannelState::new();
     // `EMBER_CR_ROOM=<index>` opens a room at the start, for review captures.
     let open = remember(|| {
-        let index = std::env::var("EMBER_CR_ROOM").ok().and_then(|v| v.parse::<usize>().ok());
+        let index = crate::app::capture::env("EMBER_CR_ROOM").and_then(|v| v.parse::<usize>().ok());
         let id = index.and_then(|i| rooms.get(i)).map(|r| r.id.clone());
         if let (Some(d), true) = (detail_state(), id.is_some()) {
             d.set(true);

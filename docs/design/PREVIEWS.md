@@ -13,7 +13,7 @@ For each row of `.github/scripts/preview/screens.tsv`, at each size and theme, i
 
 1. renders the mockup page in headless Chromium at the same size and theme
    (`side_by_side.py render`, Playwright through `uv run --with playwright`);
-2. starts the debug client with no server, a fresh `EMBER_DATA_DIR`, `EMBER_CR_SHELL`,
+2. starts the client built with `review-capture` with no server, a fresh `EMBER_DATA_DIR`, `EMBER_CR_SHELL`,
    `EMBER_CR_SIZE`, `EMBER_CR_ROUTE` and the row's other `EMBER_CR_*` hooks, waits for the first
    frame, and captures the window by its own window id (`window-id.js`). The client has no demo
    data, so a screen shows its not connected and empty states. The `EMBER_CR_*` review hooks
@@ -46,7 +46,7 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
 | Variable | Meaning | Default |
 |---|---|---|
 | `MOCKUP_DIR` | The mockup folder, `docs/design/mockup` in this repository. Without it, only the app is captured (no pairs, no `uv` needed). | none |
-| `EMBER_APP_BIN` | The client binary. A debug build, because the review hooks exist in debug builds only. | `ember-units/ember-client/target/debug/ember-app` |
+| `EMBER_APP_BIN` | The client binary, built with `cargo build --features review-capture`, because the review hooks are read only in that build (FR-L37, #1398). | `ember-units/ember-client/target/debug/ember-app` |
 | `OUT_DIR` | Output folder. | `.scratch/preview/` |
 | `CHROME_BIN` | The browser that renders the mockup. | Playwright's cached Chromium, then Google Chrome |
 
@@ -100,7 +100,7 @@ a window capture (#222).
 
 1. 목업 페이지를 헤드리스 Chromium에서 같은 크기와 테마로 그린다
    (`side_by_side.py render`, `uv run --with playwright`로 Playwright를 쓴다).
-2. 디버그 클라이언트를 서버 없이, 새 `EMBER_DATA_DIR`, `EMBER_CR_SHELL`, `EMBER_CR_SIZE`,
+2. `review-capture`로 빌드한 클라이언트를 서버 없이, 새 `EMBER_DATA_DIR`, `EMBER_CR_SHELL`, `EMBER_CR_SIZE`,
    `EMBER_CR_ROUTE`, 그리고 그 행의 다른 `EMBER_CR_*` 훅과 함께 띄우고, 첫 프레임을 기다린 뒤 그
    창을 자기 창 id로 캡처한다 (`window-id.js`). 클라이언트에는 데모 데이터가 없으므로 화면은
    연결되지 않은 상태와 빈 상태를 보여 준다. `EMBER_CR_*` 리뷰 훅은 구역, 시트, 항목을 고를 뿐
@@ -131,7 +131,7 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
 | 변수 | 뜻 | 기본값 |
 |---|---|---|
 | `MOCKUP_DIR` | 목업 폴더, 이 저장소의 `docs/design/mockup`. 주지 않으면 앱만 캡처한다(짝 이미지 없음, `uv` 불필요). | 없음 |
-| `EMBER_APP_BIN` | 클라이언트 바이너리. 리뷰 훅이 디버그 빌드에만 있으므로 디버그 빌드를 쓴다. | `ember-units/ember-client/target/debug/ember-app` |
+| `EMBER_APP_BIN` | 클라이언트 바이너리. 리뷰 훅은 `review-capture` 기능으로 빌드한 바이너리만 읽으므로 `cargo build --features review-capture`로 빌드한다(FR-L37, #1398). | `ember-units/ember-client/target/debug/ember-app` |
 | `OUT_DIR` | 출력 폴더. | `.scratch/preview/` |
 | `CHROME_BIN` | 목업을 그리는 브라우저. | Playwright가 받아 둔 Chromium, 없으면 Google Chrome |
 

@@ -359,7 +359,7 @@ pub(super) struct State {
 impl State {
     pub(super) fn new() -> State {
         State {
-            sheet: mutable_state_of((std::env::var("EMBER_CR_FILES_SHEET").as_deref() == Ok("send")).then(SendDraft::default)),
+            sheet: mutable_state_of((crate::app::capture::env("EMBER_CR_FILES_SHEET").as_deref() == Some("send")).then(SendDraft::default)),
             answered: mutable_state_of(Vec::new()),
             filter: mutable_state_of(HistoryFilter::All),
             peer: mutable_state_of(0),
@@ -399,7 +399,7 @@ pub fn FilesScreenWith(model: &FilesModel, pending: Vec<Offer>, members: Vec<Cre
         pending
     };
     // `EMBER_CR_FILES_SHEET=share` opens the share sheet at the start, for review captures.
-    let share_open = remember(|| mutable_state_of(std::env::var("EMBER_CR_FILES_SHEET").as_deref() == Ok("share")));
+    let share_open = remember(|| mutable_state_of(crate::app::capture::env("EMBER_CR_FILES_SHEET").as_deref() == Some("share")));
     let window = crate::app::ui::window_size::current_window_size();
     let w = window.width_dp;
     let compact = w <= 560.0;
@@ -408,7 +408,7 @@ pub fn FilesScreenWith(model: &FilesModel, pending: Vec<Offer>, members: Vec<Cre
     let offers = visible_offers(&live_pending, &st.answered.get());
     let ready = live_model.ready;
     let page_scroll = cu::remember_scroll_state();
-    match capture_scroll(std::env::var("EMBER_CR_SCROLL").ok().as_deref()) {
+    match capture_scroll(crate::app::capture::env("EMBER_CR_SCROLL").as_deref()) {
         Some(CaptureScroll::End) => super::project::ScrollToEnd(page_scroll.clone()),
         Some(CaptureScroll::To(dp)) => super::project::ScrollToOnce(page_scroll.clone(), dp),
         None => {}

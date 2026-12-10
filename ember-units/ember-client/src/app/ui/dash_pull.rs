@@ -214,7 +214,7 @@ pub fn wheel_dp(delta: f32, mode: compose_rust::WheelDeltaMode, page_dp: f32) ->
 /// `home.html#pull` do, for captures. `EMBER_CR_SCROLL` (the dashboard capture hook of
 /// `cr::home`) opens it as well, since the dashboard is no longer below the composer.
 pub fn initial_from_env() -> DashPull {
-    initial_from(std::env::var("EMBER_CR_DASH").ok().as_deref(), std::env::var("EMBER_CR_SCROLL").is_ok())
+    initial_from(crate::app::capture::env("EMBER_CR_DASH").as_deref(), crate::app::capture::env("EMBER_CR_SCROLL").is_some())
 }
 
 fn initial_from(dash: Option<&str>, scroll_hook: bool) -> DashPull {

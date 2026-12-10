@@ -299,8 +299,7 @@ pub fn AgentsScreen() {
         (AgentsLive::default(), Vec::new(), Vec::new(), Load::Loading)
     };
 
-    let initial_section = std::env::var("EMBER_CR_AGENTS_SECTION")
-        .ok()
+    let initial_section = crate::app::capture::env("EMBER_CR_AGENTS_SECTION")
         .map(|sec| resolve_section(&sec))
         .unwrap_or_else(|| match crate::app::ui::agents::sheet_hook() {
             Some(crate::app::ui::agents::SheetHook::Harness | crate::app::ui::agents::SheetHook::Account) => Section::Models,

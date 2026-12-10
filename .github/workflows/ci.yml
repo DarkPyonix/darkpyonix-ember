@@ -1,8 +1,14 @@
 name: CI
+run-name: "CI (suites: ${{ inputs.browser_loop && 'browser-loop' || inputs.suites || 'all' }})"
 
 on:
   workflow_dispatch:
     inputs:
+      suites:
+        description: "Suites to run: all, or a comma list of test, ose, windows-preview, vscode-extension, intellij-plugin, previews (#1421). Trains and develop verification always use all."
+        type: string
+        required: false
+        default: all
       browser_loop:
         description: "Run only the 50-repeat tests/browser.rs matrix (#344)"
         type: boolean
@@ -22,28 +28,53 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  # Parses the suites input once (.github/scripts/ci/select-suites.sh, tested by
+  # .github/scripts/tests/ci-suites.test.sh); an unknown suite name fails here.
+  suites:
     if: ${{ !inputs.browser_loop }}
+    runs-on: ubuntu-latest
+    outputs:
+      test: ${{ steps.select.outputs.test }}
+      ose: ${{ steps.select.outputs.ose }}
+      windows-preview: ${{ steps.select.outputs.windows-preview }}
+      vscode-extension: ${{ steps.select.outputs.vscode-extension }}
+      intellij-plugin: ${{ steps.select.outputs.intellij-plugin }}
+      previews: ${{ steps.select.outputs.previews }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Select suites
+        id: select
+        env:
+          SUITES: ${{ inputs.suites }}
+        run: bash .github/scripts/ci/select-suites.sh "$SUITES" | tee -a "$GITHUB_OUTPUT"
+  test:
+    needs: suites
+    if: ${{ needs.suites.outputs['test'] == 'true' }}
     uses: ./.github/workflows/test.yml
     secrets: inherit
   test_ose:
-    if: ${{ !inputs.browser_loop }}
+    needs: suites
+    if: ${{ needs.suites.outputs['ose'] == 'true' }}
     uses: ./.github/workflows/test-ose.yml
     secrets: inherit
   test_windows_preview:
-    if: ${{ !inputs.browser_loop }}
+    needs: suites
+    if: ${{ needs.suites.outputs['windows-preview'] == 'true' }}
     uses: ./.github/workflows/test-windows-preview.yml
     secrets: inherit
   test_vscode_extension:
-    if: ${{ !inputs.browser_loop }}
+    needs: suites
+    if: ${{ needs.suites.outputs['vscode-extension'] == 'true' }}
     uses: ./.github/workflows/test-vscode-extension.yml
     secrets: inherit
   test_intellij_plugin:
-    if: ${{ !inputs.browser_loop }}
+    needs: suites
+    if: ${{ needs.suites.outputs['intellij-plugin'] == 'true' }}
     uses: ./.github/workflows/test-intellij-plugin.yml
     secrets: inherit
   test_previews:
-    if: ${{ !inputs.browser_loop }}
+    needs: suites
+    if: ${{ needs.suites.outputs['previews'] == 'true' }}
     uses: ./.github/workflows/test-previews.yml
     secrets: inherit
   test_browser_loop:

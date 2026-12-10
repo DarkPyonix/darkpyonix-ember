@@ -304,6 +304,15 @@ pub fn stage_check_outline(check: Check, p: &Palette) -> Color {
     }
 }
 
+/// The fill and mark of a stage check that is on or partial (`vcs.css:69-72`): on is an `ink`
+/// box with an `ink_text` tick, partial a `surface` box with an `ink` dash. Off uses neither.
+pub fn stage_check_fill(check: Check, p: &Palette) -> (Color, Color) {
+    match check {
+        Check::Partial => (p.surface, p.ink),
+        Check::Off | Check::On => (p.ink, p.ink_text),
+    }
+}
+
 /// A stage check (`.vcs-cb`): the toolkit checkbox, a `side` px box with radius 5 in a
 /// [`STAGE_CHECK_HIT_W`] by `hit_h` node, mixed when partial. A tap calls `on_toggle`.
 fn StageCheck(check: Check, side: f32, hit_h: f32, on_toggle: impl FnMut() + 'static) {
@@ -313,7 +322,8 @@ fn StageCheck(check: Check, side: f32, hit_h: f32, on_toggle: impl FnMut() + 'st
 fn StageCheckWith(modifier: Modifier, check: Check, side: f32, hit_h: f32, on_toggle: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     let mut on_toggle = on_toggle;
-    { use ::compose_rust::ui::Checkbox; Checkbox!(check == Check::On, move |_| on_toggle(), container_color = paint(p.ink), check_color = paint(p.ink_text), size = side, indeterminate = check == Check::Partial, outline_color = paint(stage_check_outline(check, p)), modifier = modifier.width(STAGE_CHECK_HIT_W.max(side)).height(hit_h.max(side)).corner_radius(STAGE_CHECK_RADIUS)) };
+    let (fill, mark) = stage_check_fill(check, p);
+    { use ::compose_rust::ui::Checkbox; Checkbox!(check == Check::On, move |_| on_toggle(), container_color = paint(fill), check_color = paint(mark), size = side, indeterminate = check == Check::Partial, outline_color = paint(stage_check_outline(check, p)), modifier = modifier.width(STAGE_CHECK_HIT_W.max(side)).height(hit_h.max(side)).corner_radius(STAGE_CHECK_RADIUS)) };
 }
 
 /// Height of a 충돌 list row (`.vcs-file`, `vcs.css:59`, #694).

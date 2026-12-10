@@ -1105,7 +1105,7 @@ The kernel, manager and hub contracts are defined in `darkpyonix-core`: `docs/PR
 
 ## §E: Editor core
 
-*[user, 2026-11-22: "Ember 자체 편집기를 1.0에 넣는건 내가 하지 마라고 한 적이 없다. 왜 뺄 생각을 하니. 빨리 일 착수시켜."]* The Ember 에디터 is 1.0 work (`INTENT.md` D9a, D38: the functions of Code-OSS, the design of the mockup). `ember-units/ember-client/src/editor_conn`, `ember-units/ember-client/src/editor` and the Ember 에디터 window exist and their tests run in CI. A row is done when its acceptance column passes and the Status table names the tests and a green run; a row without one is a draft. Phase A of #32 (`docs/design/POST-1-0-EDITOR-CORE.md` section 8, steps 1 to 9) closes #32; the rest is tracked in narrower issues [leader, 2026-11-20, Q-E1]. See `IMPLEMENTATION.md`, `docs/design/EDITOR-CONNECTION.md` and `docs/design/EDITOR-SESSION.md`.
+*[user, 2026-11-22: "Ember 자체 편집기를 1.0에 넣는건 내가 하지 마라고 한 적이 없다. 왜 뺄 생각을 하니. 빨리 일 착수시켜."]* The Ember 에디터 is 1.0 work (`INTENT.md` D9a, D38: the functions of Code-OSS, the design of the mockup). `ember-units/ember-client/src/editor_conn`, `ember-units/ember-client/src/editor` and the Ember 에디터 window exist and their tests run in CI. A row is done when its acceptance column passes and the Status table names the tests and a green run; a row without one is a draft. Phase A of #32 (`IMPLEMENTATION.md` §7, steps 1 to 9) closes #32; the rest is tracked in narrower issues [leader, 2026-11-20, Q-E1]. See `IMPLEMENTATION.md`, `docs/design/EDITOR-CONNECTION.md` and `docs/design/EDITOR-SESSION.md`.
 
 | ID | Requirement | Acceptance |
 | -- | ----------- | ---------- |

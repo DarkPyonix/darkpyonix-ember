@@ -1964,17 +1964,20 @@ struct CommitDraft {
     amend: MutableState<bool>,
 }
 
+/// The staging a change list opens with: every changed line checked, as in mockup v8's
+/// 변경 사항 (a line is on unless the user turned it off). The commit then stages whatever is
+/// still checked, so the user unchecks what stays out rather than checking what goes in (#517).
+fn initial_staging(diffs: &[FileDiff]) -> Staging {
+    Staging::new(diffs, true)
+}
+
 /// Remembers a [`CommitDraft`] for `snap` (empty without one); `scope` is the project and the
 /// reload count, so a reload or another project starts the staging again.
 fn commit_draft(snap: Option<&RepoSnapshot>, scope: Option<(String, u64)>) -> CommitDraft {
     let diffs = snap.map(|s| s.changes.clone()).unwrap_or_default();
     let staged = snap.map(|s| s.staged.clone()).unwrap_or_default();
-    let staging_key = (scope, snap.map(|s| s.branch.clone()), staged.clone(), diffs.clone());
-    let staging = remember_with_key(staging_key, || {
-        let mut state = Staging::new(&diffs, false);
-        for diff in &diffs { if staged.contains(&diff.path) { state.toggle_file(diff); } }
-        mutable_state_of(state)
-    });
+    let staging_key = (scope, snap.map(|s| s.branch.clone()), staged, diffs.clone());
+    let staging = remember_with_key(staging_key, || mutable_state_of(initial_staging(&diffs)));
     let summary = remember(|| mutable_state_of(String::new()));
     let body = remember(|| mutable_state_of(String::new()));
     let amend = remember(|| mutable_state_of(false));
@@ -6256,6 +6259,20 @@ mod tests {
         assert_eq!(all.check(&d), Check::On);
         all.toggle_file(&d);
         assert_eq!(all.check(&d), Check::Off);
+    }
+
+    #[test]
+    fn fr_l19_changes_open_with_every_line_staged() {
+        // #517: mockup v8 opens 변경 사항 with every file checked, whatever the index holds.
+        let snap = sample_snapshot();
+        let st = initial_staging(&snap.changes);
+        for d in &snap.changes {
+            if d.added() + d.removed() > 0 {
+                assert_eq!(st.check(d), Check::On, "{}", d.path);
+            }
+        }
+        // Everything checked plans no unstaging of what the index already holds.
+        assert!(!plan_staging(&snap, &st).iter().any(|op| matches!(op, crate::app::ui::vcs::StageOp::Unstage(_))));
     }
 
     #[test]

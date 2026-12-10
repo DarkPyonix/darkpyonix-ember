@@ -1104,7 +1104,7 @@ pub fn kpi_value_parts(kpi: &Kpi) -> (String, String) {
 /// completed turns over completed plus failed turns of the last 7 days, interrupted turns in
 /// neither ([`window_turns`]).
 /// Approval wait shows how many are waiting now (the client has that) but not the median
-/// (TODO(server): no approval timing in the client's state).
+/// (the server sends no approval timing, #1380).
 pub fn kpis(counts: &StatusCounts, online: usize, computers: usize, eff: &Load<MembersUsage>) -> [Kpi; 4] {
     let turns = window_turns(eff);
     let success = turns.and_then(|(ok, failed)| success_percent(ok as usize, failed as usize).map(|p| (p, failed)));

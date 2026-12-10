@@ -2167,7 +2167,7 @@ fn KpiCell(kpi: &Kpi, tone: PillTone, rule: bool) {
 }
 
 /// A tile for what the server does not report yet: the title and "준비 중입니다".
-/// TODO(server, FR-U7): approval wait.
+/// The 승인 대기 시간 tile uses it: the server sends no approval timing (#1380).
 fn Unavailable(icon: &'static str, title: &str) {
     UnavailableFill(icon, title, false);
 }

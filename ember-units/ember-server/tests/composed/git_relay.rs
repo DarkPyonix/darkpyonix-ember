@@ -40,6 +40,8 @@ fn stub_node(mem: &MemNet) -> (PeerAddr, Seen) {
                 "status" if body["repo"] == "/not/a/repo" => (404, json!({ "error": "not_a_repo" })),
                 "commit" => (409, json!({ "error": "nothing to commit" })),
                 "stage" => (204, Value::Null),
+                "pr/create" if body["title"] == "refused" => (409, json!({ "error": "gh refused" })),
+                "pr/create" if body["title"].is_string() => (200, json!({ "number": 7, "url": "https://github.com/o/r/pull/7" })),
                 _ => (200, json!({ "op": op, "echo": body })),
             };
             mem_node::git_reply(status, value)
@@ -185,6 +187,45 @@ async fn fr_g11_pr_ops_with_a_slash_are_relayed() {
     let seen = seen.lock().unwrap();
     assert_eq!(seen[0].0, "pr/merge");
     assert_eq!(seen[0].2, json!({ "repo": "/work/alpha", "number": 7, "method": "squash", "delete_branch": true, "head_sha": "0123456789abcdef0123456789abcdef01234567", "confirm": true }));
+}
+
+#[tokio::test]
+async fn fr_l18_8_pr_create_with_a_session_records_an_output() {
+    let (f, _) = on_node("/work/alpha").await;
+    let sid = new_session(&f.sessions, "alpha", "/work/alpha-wt");
+    let body = json!({ "title": " Add a card ", "head": "feat/card", "draft": false, "confirm": true });
+    let (st, out) = call(&f.app, &format!("/api/projects/alpha/git/pr/create?session={sid}"), Some(body.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{out}");
+    let prs = f.sessions.store().session_prs(&sid).unwrap();
+    assert_eq!(prs.len(), 1);
+    assert_eq!((prs[0].number, prs[0].title.as_str(), prs[0].url.as_str(), prs[0].head.as_deref()), (7, "Add a card", "https://github.com/o/r/pull/7", Some("feat/card")));
+    // Without `?session=` nothing is recorded: the relay does not guess whose pull request it is.
+    let first = f.sessions.store().sessions(Some("alpha")).unwrap().into_iter().find(|r| r.id != sid).unwrap();
+    call(&f.app, "/api/projects/alpha/git/pr/create", Some(body)).await;
+    assert!(f.sessions.store().session_prs(&first.id).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn fr_l18_8_failed_pr_create_records_nothing() {
+    let (f, _) = on_node("/work/alpha").await;
+    let sid = new_session(&f.sessions, "alpha", "/work/alpha");
+    let body = json!({ "title": "refused", "draft": false, "confirm": true });
+    let (st, _) = call(&f.app, &format!("/api/projects/alpha/git/pr/create?session={sid}"), Some(body)).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert!(f.sessions.store().session_prs(&sid).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn fr_l18_8_deleting_a_session_drops_its_prs() {
+    let (f, _) = on_node("/work/alpha").await;
+    let sid = new_session(&f.sessions, "alpha", "/work/alpha");
+    let body = json!({ "title": "t", "draft": false, "confirm": true });
+    call(&f.app, &format!("/api/projects/alpha/git/pr/create?session={sid}"), Some(body)).await;
+    assert_eq!(f.sessions.store().session_prs(&sid).unwrap().len(), 1);
+    let archive = ember_server::projects::ProjectPatch { archived: Some(true), ..Default::default() };
+    f.sessions.store().patch_project("alpha", &archive).unwrap();
+    f.sessions.store().delete_project("alpha").unwrap();
+    assert!(f.sessions.store().session_prs(&sid).unwrap().is_empty());
 }
 
 #[tokio::test]

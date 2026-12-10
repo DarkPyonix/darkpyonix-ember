@@ -111,6 +111,12 @@ async fn relay(
             .unwrap_or_else(|| LOCAL.to_string()),
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     };
+    // FR-L18.8: a pull request made for a named session is recorded once the node made it.
+    let pr_args = (operation == GitOperation::PrCreate && q.session.is_some()).then(|| {
+        let text = |k: &str| body.get(k).and_then(Value::as_str).map(str::to_string);
+        (text("title").unwrap_or_default(), text("head"))
+    });
+    let session_id = rec.id.clone();
     let request = match Request::new(operation, rec.cwd, Value::Object(body)) {
         Ok(request) => request,
         Err(e) => return error(StatusCode::BAD_REQUEST, e.to_string()),
@@ -121,9 +127,18 @@ async fn relay(
     };
     match client.git(request).await {
         Ok((204, _)) => StatusCode::NO_CONTENT.into_response(),
-        Ok((status, body)) => (
-            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), Json(body)
-        ).into_response(),
+        Ok((status, body)) => {
+            if let (true, Some((title, head))) = ((200..300).contains(&status), &pr_args) {
+                let number = body.get("number").and_then(Value::as_u64);
+                let url = body.get("url").and_then(Value::as_str);
+                if let (Some(number), Some(url)) = (number, url) {
+                    if let Err(e) = store.record_session_pr(&session_id, number, title.trim(), url, head.as_deref()) {
+                        tracing::warn!("could not record pull request #{number} of session {session_id}: {e:#}");
+                    }
+                }
+            }
+            (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), Json(body)).into_response()
+        }
         Err(e) => error(StatusCode::BAD_GATEWAY, format!("computer {computer_id}: {e}")),
     }
 }

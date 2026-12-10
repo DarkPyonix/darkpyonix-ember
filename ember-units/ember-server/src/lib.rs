@@ -32,6 +32,7 @@ pub mod hub;
 pub mod knowledge_agents;
 pub mod context;
 pub mod session;
+pub mod session_prs;
 pub mod session_shim;
 pub mod skills;
 pub mod store;

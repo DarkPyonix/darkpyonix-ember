@@ -1415,13 +1415,13 @@ mod tests {
         assert!(desk.contains("height(BRAND_ROW_H)") && desk.contains("width(6.0)") && desk.contains("FoldButton(true"), "{desk}");
         assert!(!desk.contains("LogoButton") && !desk.contains("Column!"), "the control takes the mark's place, no stack");
         let side = prod_src().split("pub fn Sidebar(").nth(1).unwrap().split("\n}\n").next().unwrap();
-        assert!(side.contains("let top = if legacy {") && side.contains("let below_brand = if legacy {"), "no vertical change on the desktop collapse");
+        assert!(side.contains("let top = if centred_rail {") && side.contains("let below_brand = if centred_rail {"), "no vertical change on the desktop collapse");
         let prod = include_str!("shell.rs").split("#[cfg(test)]").next().unwrap();
         let row = prod.split("pub fn NavRow(").nth(1).unwrap().split("\n}\n").next().unwrap();
-        let legacy_end = row.find("return;").unwrap();
+        let auto_rail_end = row.find("return;").unwrap();
         let icon = row.find("NavIcon(menu.svg()").unwrap();
-        assert!(row[..legacy_end].contains("rail && auto_rail()"), "only the automatic rail is the old layout");
-        assert!(row[legacy_end..icon].contains("ROW_PAD") && !row[legacy_end..icon].contains("if rail"), "the icon's x ignores `rail`");
+        assert!(row[..auto_rail_end].contains("rail && auto_rail()"), "only the automatic rail keeps the centred layout");
+        assert!(row[auto_rail_end..icon].contains("ROW_PAD") && !row[auto_rail_end..icon].contains("if rail"), "the icon's x ignores `rail`");
     }
 
     /// FR-L10.6: the footer is tight and the server line is real: green and `<server> · 연결됨`

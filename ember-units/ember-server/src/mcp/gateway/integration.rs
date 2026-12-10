@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
-use super::{decision_from_response, denied_result, new_call_id, rpc_error, trim_eol, write_frame, Decision, Held, HeldCalls, Out, CALLS_PATH, UNREACHABLE};
+use super::{decision_from_response, new_call_id, rpc_error, trim_eol, write_frame, Decision, Held, HeldCalls, Out, CALLS_PATH, UNREACHABLE};
 use crate::a2a::client::Client;
 
 /// The route that lists an integration's tools (runtime token).

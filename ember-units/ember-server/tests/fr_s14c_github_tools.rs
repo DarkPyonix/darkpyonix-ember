@@ -391,16 +391,17 @@ async fn fr_s14c_each_use_is_listed_for_the_integration_card() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(empty, json!({"activity": []}));
 
+    // With no access set, a write is refused (the default never allows a write).
+    use_tool(&w, &token, "a1", "create_issue_comment", comment()).await;
     set_access(&w, json!({"scope": "project", "id": "acme", "mode": "allow"})).await;
-    use_tool(&w, &token, "a1", "list_pull_requests", list_pulls()).await;
-    use_tool(&w, &token, "a2", "create_issue_comment", comment()).await;
+    use_tool(&w, &token, "a2", "list_pull_requests", list_pulls()).await;
     let (status, list) = activity(&w, INTEGRATION).await;
     assert_eq!(status, StatusCode::OK);
     let rows = list["activity"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
     // Newest first.
-    assert_eq!((rows[0]["tool"].as_str(), rows[0]["outcome"].as_str()), (Some("create_issue_comment"), Some("refused")));
-    assert_eq!((rows[1]["tool"].as_str(), rows[1]["outcome"].as_str()), (Some("list_pull_requests"), Some("allowed")));
+    assert_eq!((rows[0]["tool"].as_str(), rows[0]["outcome"].as_str()), (Some("list_pull_requests"), Some("allowed")));
+    assert_eq!((rows[1]["tool"].as_str(), rows[1]["outcome"].as_str()), (Some("create_issue_comment"), Some("refused")));
     assert_eq!(rows[0]["session_id"], id.as_str());
     assert!(rows[0]["at"].as_i64().unwrap() > 0);
 

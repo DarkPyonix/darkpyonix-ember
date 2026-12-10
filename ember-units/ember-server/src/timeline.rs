@@ -15,6 +15,12 @@ use crate::a2a::store::{A2aMessage, A2aStore};
 use crate::events::{AgentEvent, SessionStatus, TurnOutcome};
 use crate::store::Store;
 
+/// Store migration (FR-L18.5): the timeline reads a session's events from a time onward, so the
+/// events of one session are indexed by time and a window read never walks the whole history.
+pub const EVENTS_AT_INDEX_MIGRATION: &str = "
+CREATE INDEX IF NOT EXISTS idx_events_session_at ON events (session_id, at);
+";
+
 /// The window when the client names none: the last 60 minutes.
 pub const DEFAULT_WINDOW_MS: i64 = 60 * 60 * 1000;
 /// The longest window served: 24 hours.

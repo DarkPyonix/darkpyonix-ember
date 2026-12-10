@@ -299,7 +299,11 @@ async fn project_timeline(
     Query(q): Query<TimelineQuery>,
 ) -> ApiResult<impl IntoResponse> {
     let (from, to) = crate::timeline::window(q.since, crate::store::now_ms());
-    Ok(Json(crate::timeline::timeline(a.sessions.store(), &a.store, &name, from, to)?))
+    // The fold reads every session's window of events: SQLite work kept off the async workers.
+    let timeline = tokio::task::spawn_blocking(move || crate::timeline::timeline(a.sessions.store(), &a.store, &name, from, to))
+        .await
+        .map_err(|e| A2aError::Other(anyhow::anyhow!("timeline task failed: {e}")))??;
+    Ok(Json(timeline))
 }
 
 async fn team(State(a): State<Arc<A2a>>, Path(team_id): Path<String>) -> ApiResult<impl IntoResponse> {

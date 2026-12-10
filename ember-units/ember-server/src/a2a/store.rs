@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS a2a_messages (
 );
 CREATE INDEX IF NOT EXISTS a2a_messages_pending ON a2a_messages (to_session, delivered_at);
 CREATE INDEX IF NOT EXISTS a2a_messages_from ON a2a_messages (from_session, created_at);
+CREATE INDEX IF NOT EXISTS a2a_messages_created ON a2a_messages (created_at);
 CREATE TABLE IF NOT EXISTS a2a_terminal_grants (
     reader      TEXT NOT NULL,
     target      TEXT NOT NULL,

@@ -2885,6 +2885,8 @@ pub struct TimelineLane {
     pub title: String,
     pub agent: String,
     pub leader: bool,
+    /// The session was archived after it worked in the window; its lane stays, marked.
+    pub archived: bool,
     pub spans: Vec<TimelineSpan>,
 }
 

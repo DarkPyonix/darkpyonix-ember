@@ -61,6 +61,8 @@ pub struct Lane {
     pub status: SessionStatus,
     /// The project's leader (`leader_session`, FR-L26).
     pub leader: bool,
+    /// The session was archived; its lane stays so the history does not vanish.
+    pub archived: bool,
     pub spans: Vec<Span>,
 }
 
@@ -228,11 +230,12 @@ impl Store {
     }
 }
 
-/// The timeline of `project` over `[from, to]`. Lanes are the project's sessions that are not
-/// archived and have a span or a hand-off in the window: the leader first, then by first activity.
+/// The timeline of `project` over `[from, to]`. Lanes are the project's sessions, archived ones
+/// included and marked, that have a span or a hand-off in the window: the leader first, then by
+/// first activity.
 pub fn timeline(store: &Store, a2a: &A2aStore, project: &str, from: i64, to: i64) -> anyhow::Result<Timeline> {
     let leader = store.project(project)?.and_then(|p| p.leader_session);
-    let sessions: Vec<_> = store.sessions(Some(project))?.into_iter().filter(|s| !s.archived).collect();
+    let sessions = store.sessions(Some(project))?;
     let ids: HashSet<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
     let handoffs = handoffs(&a2a.messages_since(from)?, &ids, from);
 
@@ -260,6 +263,7 @@ pub fn timeline(store: &Store, a2a: &A2aStore, project: &str, from: i64, to: i64
                 agent: s.agent.as_str().to_string(),
                 status: s.status,
                 leader: leader.as_deref() == Some(s.id.as_str()),
+                archived: s.archived,
                 spans,
             },
         ));

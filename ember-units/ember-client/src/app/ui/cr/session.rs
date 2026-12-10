@@ -105,7 +105,7 @@ const NO_SESSION: &str = "세션이 없습니다";
 const TIMELINE_TITLE: &str = "에이전트 간 통신";
 use crate::app::ui::session::{
     ComputerHost, TimelineKind, TimelinePlayback, WebPagesLoad, WebTap, computer_host, handoff_lanes,
-    playback_label, timeline_axis, timeline_bars, timeline_empty_text, timeline_summary, timeline_x,
+    lane_pills, playback_label, timeline_axis, timeline_bars, timeline_empty_text, timeline_summary, timeline_x,
     web_pages_from, web_tap,
 };
 
@@ -2860,6 +2860,9 @@ struct TlRow {
     sub: String,
     agent: String,
     leader: bool,
+    /// Drawn muted, with the 보관됨 pill.
+    archived: bool,
+    pills: Vec<&'static str>,
     status: LauncherStatus,
     strong: Color,
 }
@@ -3006,6 +3009,8 @@ fn TimelineCard(project: &str, members: &[Member]) {
                 sub,
                 agent: lane.agent.clone(),
                 leader: lane.leader,
+                archived: lane.archived,
+                pills: lane_pills(lane),
                 status: member.map(|m| m.status).unwrap_or(LauncherStatus::Unknown),
                 strong: tl_tone(idx, p).0,
             }
@@ -3125,7 +3130,13 @@ fn TimelineCard(project: &str, members: &[Member]) {
                                                 let pr_l = proj_owned.clone();
                                                 let strong_col = lane.strong;
                                                 let lit = active_lanes.is_some_and(|(a, b)| a == lane_idx || b == lane_idx);
-                                                let row_mod = if lit {
+                                                let row_mod = if lane.archived {
+                                                    Modifier::new()
+                                                        .fill_max_width()
+                                                        .height(55.0)
+                                                        .alpha(0.6)
+                                                        .padding(SP[1])
+                                                } else if lit {
                                                     Modifier::new()
                                                         .fill_max_width()
                                                         .height(55.0)
@@ -3167,15 +3178,11 @@ fn TimelineCard(project: &str, members: &[Member]) {
                                                                                 &lane.name,
                                                                                 Fs::Sm,
                                                                                 Weight::Semibold,
-                                                                                Some(paint(p.text)),
+                                                                                Some(paint(if lane.archived { p.muted } else { p.text })),
                                                                                 Some(1),
                                                                             );
-                                                                            if lane.leader {
-                                                                                Pill(
-                                                                                    "오케스트레이터",
-                                                                                    PillTone::Grey,
-                                                                                    true,
-                                                                                );
+                                                                            for pill in lane.pills.iter() {
+                                                                                Pill(pill, PillTone::Grey, true);
                                                                             }
                                                                         }) };
                                                                     Label(
@@ -6716,6 +6723,7 @@ mod tests {
             title: id.into(),
             agent: "codex".into(),
             leader,
+            archived: false,
             spans,
         };
         let handoff = |id: &str, from: &str, to: &str, at: i64| TimelineHandoff {
@@ -6762,5 +6770,8 @@ mod tests {
         let card = src.split("fn TimelineCard(").nth(1).unwrap().split("\nfn ").next().unwrap();
         assert!(card.contains("request_project_timeline(project)"), "the card reads the server's timeline");
         assert!(card.contains("timeline_empty_text(&load)"));
+        // An archived member's lane is drawn marked: its pills (보관됨) and a muted row.
+        assert!(card.contains("pills: lane_pills(lane)") && card.contains("for pill in lane.pills.iter()"));
+        assert!(card.contains("if lane.archived {") && card.contains(".alpha(0.6)"));
     }
 }

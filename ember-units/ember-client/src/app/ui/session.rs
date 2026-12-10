@@ -175,6 +175,23 @@ pub fn handoff_lanes(t: &crate::core::api::ProjectTimeline, index: usize) -> Opt
     Some((at(&h.from_session)?, at(&h.to_session)?))
 }
 
+/// The pill on the lead's lane.
+pub const LEADER_PILL: &str = "오케스트레이터";
+/// The pill on an archived member's lane, drawn muted.
+pub const ARCHIVED_PILL: &str = "보관됨";
+
+/// The pills beside a lane's name: the leader's mark, and the archived mark.
+pub fn lane_pills(lane: &crate::core::api::TimelineLane) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if lane.leader {
+        out.push(LEADER_PILL);
+    }
+    if lane.archived {
+        out.push(ARCHIVED_PILL);
+    }
+    out
+}
+
 /// The playback position, "k/M" (hand-offs), "0/0" when there are none.
 pub fn playback_label(pb: &TimelinePlayback, total: usize) -> String {
     format!("{}/{}", pb.active_index(total).map(|i| i + 1).unwrap_or(0), total)
@@ -3337,6 +3354,7 @@ mod tests {
             title: id.into(),
             agent: "codex".into(),
             leader,
+            archived: false,
             spans,
         };
         let handoff = |id: &str, from: &str, to: &str, at: i64| TimelineHandoff {
@@ -3390,6 +3408,16 @@ mod tests {
         assert_eq!(playback_label(&pb, t.handoffs.len()), "2/2");
         assert!(!pb.playing, "playback stops at the last hand-off");
         assert_eq!(playback_label(&TimelinePlayback::new(), 0), "0/0");
+    }
+
+    #[test]
+    fn fr_l18_5_an_archived_lane_is_marked() {
+        let mut t = timeline();
+        assert_eq!(lane_pills(&t.lanes[0]), [LEADER_PILL]);
+        assert!(lane_pills(&t.lanes[1]).is_empty());
+        t.lanes[1].archived = true;
+        assert_eq!(lane_pills(&t.lanes[1]), [ARCHIVED_PILL]);
+        assert_eq!(ARCHIVED_PILL, "보관됨");
     }
 
     #[test]

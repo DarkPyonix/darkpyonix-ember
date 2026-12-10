@@ -75,6 +75,7 @@ async fn fr_l18_5_route_serves_lanes_and_handoffs_from_recorded_data() {
     let report = a.insert_report(&dev.id, &lead.id, "끝났습니다").unwrap();
     a.insert_message(&lead.id, &other.id, None, "다른 프로젝트").unwrap();
     a.insert_channel_message("c1", "나", &dev.id, "사람이 쓴 말").unwrap();
+    let to_archived = a.insert_message(&lead.id, &gone.id, None, "보관 전에 맡긴 일").unwrap();
 
     let before = now_ms();
     let (st, v) = get(&w.app, "/api/projects/acme/timeline").await;
@@ -85,10 +86,15 @@ async fn fr_l18_5_route_serves_lanes_and_handoffs_from_recorded_data() {
 
     let lanes = v["lanes"].as_array().unwrap();
     let ids: Vec<&str> = lanes.iter().map(|l| l["session_id"].as_str().unwrap()).collect();
-    assert_eq!(ids, [lead.id.as_str(), dev.id.as_str()], "leader first; no idle, archived or other project's lane");
+    assert_eq!(
+        ids,
+        [lead.id.as_str(), dev.id.as_str(), gone.id.as_str()],
+        "leader first, then by first activity; the archived member keeps its lane; no idle or other project's lane"
+    );
     assert!(!ids.contains(&idle.id.as_str()));
     assert_eq!(lanes[0]["leader"], true);
     assert_eq!(lanes[1]["leader"], false);
+    assert_eq!((lanes[1]["archived"].clone(), lanes[2]["archived"].clone()), (json!(false), json!(true)));
     assert_eq!((lanes[1]["title"].clone(), lanes[1]["agent"].clone()), (json!("포트 설정"), json!("scripted")));
 
     let kinds = |l: &Value| l["spans"].as_array().unwrap().iter().map(|s| s["kind"].as_str().unwrap().to_string()).collect::<Vec<_>>();
@@ -102,12 +108,17 @@ async fn fr_l18_5_route_serves_lanes_and_handoffs_from_recorded_data() {
     }
 
     let h = v["handoffs"].as_array().unwrap();
-    assert_eq!(h.len(), 2, "{h:?}");
+    assert_eq!(h.len(), 3, "{h:?}");
     assert_eq!(
         (h[0]["id"].clone(), h[0]["from_session"].clone(), h[0]["to_session"].clone(), h[0]["at"].clone(), h[0]["report"].clone()),
         (json!(handoff.id), json!(lead.id), json!(dev.id), json!(handoff.created_at), json!(false))
     );
     assert_eq!((h[1]["id"].clone(), h[1]["report"].clone()), (json!(report.id), json!(true)));
+    assert_eq!(
+        (h[2]["id"].clone(), h[2]["to_session"].clone()),
+        (json!(to_archived.id), json!(gone.id)),
+        "a hand-off to a member archived later is kept"
+    );
 }
 
 #[tokio::test]

@@ -75,8 +75,10 @@ impl From<EditorDefaultIde> for IdeKind {
 /// and sends it with the IDE listing (`GET /api/sessions/{id}/ide`, `default_ide`) the header
 /// already loads, so this reads that listing. A project with no pick of its own launches this
 /// one; `None` (no listing yet, or a failed one) opens the chooser.
+/// On a phone the Ember 에디터 is the default whatever the computer says (`mobile_ide::default_ide`).
 pub fn effective_default_ide(listing: Option<&Result<IdeLaunch, String>>) -> Option<IdeKind> {
-    listing?.as_ref().ok().map(|l| IdeKind::from(l.default_ide))
+    let computer = listing.and_then(|l| l.as_ref().ok()).map(|l| IdeKind::from(l.default_ide));
+    crate::app::mobile_ide::default_ide(crate::app::mobile_ide::IdePlatform::current(), computer)
 }
 
 /// The `(project, folder)` the Ember editor opens (FR-L31); empty until the launch data arrives.
@@ -341,6 +343,10 @@ pub fn open_vscode_launch(launch: &crate::core::api::VsCodeLaunch, relay: IdeRel
     if vscode_window_open(&key) {
         tracing::info!(project = %key.project, folder = %key.folder, "the VS Code window is already open");
         return Ok(());
+    }
+    // A phone starts no second process and no Node, and does not offer VS Code.
+    if crate::app::mobile_ide::IdePlatform::current().is_mobile() {
+        return Err("VS Code is not offered on a phone".to_owned());
     }
     let child = open_ide_relay(&relay)?;
     vscode_windows().push(key.clone());

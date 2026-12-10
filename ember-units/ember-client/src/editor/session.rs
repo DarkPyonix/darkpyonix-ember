@@ -901,6 +901,12 @@ impl EditorSession {
         self.send(Command::Input(Input::TaskMarkers { owner, entries }))
     }
 
+    /// The values of `${taskVar:<name>}` the window's tasks captured (FR-L31.42), for the launch
+    /// configurations that start from now on.
+    pub fn task_variables(&self, variables: std::collections::BTreeMap<String, String>) -> Result<(), Error> {
+        self.send(Command::Input(Input::TaskVariables { variables }))
+    }
+
     /// The problem matchers Code-OSS ships and the running extensions contribute (FR-L31.42).
     pub fn problem_matchers(&self) -> &std::sync::Arc<crate::editor::problem_matcher::Registry> {
         &self.problem_matchers

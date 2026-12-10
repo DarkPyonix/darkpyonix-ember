@@ -181,14 +181,14 @@ pub fn run(config: Config) -> Result<(), String> {
         return Ok(());
     }
 
-    if let Some(dir) = config.data_dir.as_deref() {
-        if let Err(err) = std::fs::create_dir_all(dir) {
-            tracing::warn!(
-                dir = %dir.display(),
-                error = %err,
-                "could not create webview data directory; continuing with platform default"
-            );
-        }
+    if let Some(dir) = config.data_dir.as_deref()
+        && let Err(err) = std::fs::create_dir_all(dir)
+    {
+        tracing::warn!(
+            dir = %dir.display(),
+            error = %err,
+            "could not create webview data directory; continuing with platform default"
+        );
     }
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -271,6 +271,7 @@ pub fn run(config: Config) -> Result<(), String> {
                         tracing::info!(
                             source = %source_window_id,
                             new_window_id = %req.window_id,
+                            latency_ms = ?host.last_detach_latency_ms(),
                             "opening detached IDE window"
                         );
                     }

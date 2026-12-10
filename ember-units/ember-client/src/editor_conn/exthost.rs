@@ -699,6 +699,14 @@ pub fn provide_hover(handle: i64, uri: &UriComponents, pos: Position) -> Call {
         .cancellable()
 }
 
+/// `$provideEvaluatableExpression(handle, resource, position, token)` →
+/// `IEvaluatableExpression | undefined` (`{ range: IRange, expression?: string }`), the debug
+/// hover's expression (FR-L31.42).
+pub fn provide_evaluatable_expression(handle: i64, uri: &UriComponents, pos: Position) -> Call {
+    Call::new(proxy::EXT_HOST_LANGUAGE_FEATURES, "$provideEvaluatableExpression", vec![Arg::Json(handle.into()), j(uri), j(&pos)])
+        .cancellable()
+}
+
 pub fn release_hover(handle: i64, id: i64) -> Call {
     Call::new(proxy::EXT_HOST_LANGUAGE_FEATURES, "$releaseHover", vec![Arg::Json(handle.into()), Arg::Json(id.into())])
 }

@@ -163,6 +163,9 @@ pub enum Input {
     /// What the problem matchers of a task found (FR-L31.42): the markers of `owner` per file,
     /// `None` removing them, as `MainThreadDiagnostics.$changeMany` gives them.
     TaskMarkers { owner: String, entries: Vec<(UriComponents, Option<Vec<crate::editor_conn::exthost::MarkerData>>)> },
+    /// The values of `${taskVar:<name>}` the window's tasks captured (FR-L31.42): the named
+    /// groups of the `endsPattern` that ended a background pass, the latest value of a name kept.
+    TaskVariables { variables: BTreeMap<String, String> },
     /// Result of reading one persisted extension storage file (`MainThreadStorage`).
     StorageRead { shared: bool, extension_id: String, result: Result<Option<Vec<u8>>, String> },
     /// Result of moving a corrupt extension storage file aside to `*.corrupt.<millis>-<seq>`.
@@ -344,6 +347,9 @@ enum Pending {
     Webview(crate::editor::webview::Pending),
     /// A call of the debug session layer.
     Debug(crate::editor::debugger::Pending),
+    /// `$provideEvaluatableExpression` of provider number `order` (0 = best) for debug hover
+    /// `hover` (FR-L31.42).
+    EvaluatableExpression { hover: u64, order: usize },
 }
 
 /// The running search: the window's id, the provider session, its call, and the open documents whose
@@ -394,6 +400,8 @@ pub struct SessionCore {
     active: Option<String>,
     registry: Registry,
     diagnostics: Diagnostics,
+    /// The values of `${taskVar:<name>}` the window's tasks captured (FR-L31.42).
+    task_variables: BTreeMap<String, String>,
     lenses: CodeLenses,
     highlights: Highlights,
     textmate_runs: HashMap<String, TextmateRuns>,
@@ -435,6 +443,8 @@ pub struct SessionCore {
     webviews: crate::editor::webview::Webviews,
     /// Debug configurations, sessions and breakpoints.
     debug: crate::editor::debugger::DebugState,
+    /// Debug hovers waiting for the `EvaluatableExpressionProvider`s of their document, by hover id.
+    eval_asks: HashMap<u64, debugging::EvalAsk>,
     /// Persistent extension storage (`MainThreadStorage`).
     storage: crate::editor::storage::ExtensionStorage,
     next_token: Token,
@@ -485,6 +495,7 @@ impl SessionCore {
             active: None,
             registry: Registry::new(),
             diagnostics: Diagnostics::new(),
+            task_variables: BTreeMap::new(),
             lenses: CodeLenses::new(),
             highlights: Highlights::new(),
             textmate_runs: HashMap::new(),
@@ -515,6 +526,7 @@ impl SessionCore {
             lang: language::LangState::default(),
             webviews: crate::editor::webview::Webviews::new(),
             debug: crate::editor::debugger::DebugState::new(now),
+            eval_asks: HashMap::new(),
             storage: crate::editor::storage::ExtensionStorage::default(),
             next_token: 0,
             next_editor: 0,
@@ -599,6 +611,7 @@ impl SessionCore {
             Input::SecretState { req, result } => self.on_secret_state_result(req, result),
             Input::Debug(request) => self.on_debug_request(request),
             Input::TaskMarkers { owner, entries } => self.on_task_markers(&owner, entries),
+            Input::TaskVariables { variables } => self.on_task_variables(variables),
             Input::StorageRead { shared, extension_id, result } => {
                 let next = self.next_token + 1;
                 let outcome = self.storage.on_read_done(self.now, shared, &extension_id, result, || next);
@@ -2063,6 +2076,7 @@ impl SessionCore {
                 self.apply_webview(out);
             }
             Pending::Debug(pending) => self.on_debug_reply(pending, result),
+            Pending::EvaluatableExpression { hover, order } => self.on_evaluatable_expression(hover, order, result),
         }
     }
 

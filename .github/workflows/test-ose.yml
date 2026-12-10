@@ -10,6 +10,10 @@
 # downloaded, verified and unpacked, the Ember editor session's live tests run against it, and
 # the extension regression installs the pinned list and reads the extension host log, then
 # its deep run opens a webview and (once built) a debug session through the same client (#929).
+#
+# Persistent terminals (SPEC FR-P9 acceptance (6), #1238): on each live target, with only the core
+# DarkPyonix manager running, a terminal opened in the OSE editor survives a window reload and an
+# editor server restart, then the Ember client lists it and kills it (.github/scripts/ose/terminals.sh).
 name: OSE build
 
 on:
@@ -286,6 +290,101 @@ jobs:
             ${{ runner.temp }}/regress-deep-out
           if-no-files-found: ignore
           retention-days: 14
+
+  terminals:
+    name: Persistent terminals (${{ matrix.target }})
+    needs: [product, build]
+    # SPEC FR-P9 acceptance (6), #1238: on the OSE path, with only the core DarkPyonix manager
+    # running, a terminal opened in the editor survives a window reload and an editor server
+    # restart; then the Ember client lists that VS Code terminal and kills it. The live targets
+    # only (Linux and macOS; the manager's keepers run on Windows too, but OSE's live runs are
+    # Unix only). Not a gate until its first green run (gates change in their own PR).
+    if: ${{ !cancelled() && needs.product.result == 'success' && github.event_name != 'pull_request' && needs.product.outputs.live_matrix != '{"include":[]}' }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.product.outputs.live_matrix) }}
+    runs-on: ${{ matrix.run_runner }}
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      # The core commit whose manager and terminal keepers this job runs (FR-P9), as in test.yml.
+      # Bump it on purpose.
+      CORE_REF: d683058958438afb27bbe77e71e80f5bf955f90a
+      # Compose publishes no Intel Mac renderer (see the live job).
+      OSE_TERM_CARGO_ARGS: ${{ matrix.target == 'darwin-x64' && '--features=compose-rust/mock-renderer' || '' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: DarkPyonix/darkpyonix
+          ref: ${{ env.CORE_REF }}
+          path: .scratch/core
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: dpx-ose-${{ matrix.target }}
+          path: ose-download
+
+      - name: Verify the checksum and unpack
+        id: ose
+        run: |
+          cd ose-download
+          if command -v sha256sum >/dev/null; then sha256sum -c ./*.sha256; else shasum -a 256 -c ./*.sha256; fi
+          mkdir -p "$RUNNER_TEMP/ose"
+          tar -xzf ./*.tar.gz -C "$RUNNER_TEMP/ose"
+          dir="$(ls -d "$RUNNER_TEMP"/ose/dpx-ose-*-${{ matrix.target }} | head -1)"
+          test -x "$dir/bin/dpx-ose-server"
+          test -f "$dir/extensions/darkpyonix-notebook/package.json" || { echo "the archive has no built-in vscode-darkpyonix" >&2; exit 1; }
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ needs.product.outputs.node }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .scratch/core/darkpyonix/manager
+            ember-units/ember-server
+            ember-units/ember-client
+
+      - name: Renderer system libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxext-dev libgl1-mesa-dev libfontconfig1-dev libfreetype-dev
+
+      - name: Build the DarkPyonix manager (core)
+        # The binary embeds the kernel package (terminal keepers included); keepers run on the
+        # runner's python3.
+        working-directory: .scratch/core/darkpyonix/manager
+        run: |
+          cargo build --release --locked -p darkpyonix
+          bin="$PWD/target/release/darkpyonix"
+          test -x "$bin" || { echo "the manager was not built at $bin" >&2; exit 1; }
+          echo "DPX_BIN=$bin" >> "$GITHUB_ENV"
+
+      - name: Build ember-server (the Ember half)
+        working-directory: ember-units/ember-server
+        run: |
+          cargo build --locked --bin ember-server
+          bin="$PWD/target/debug/ember-server"
+          test -x "$bin" || { echo "ember-server was not built at $bin" >&2; exit 1; }
+          echo "EMBER_SERVER_BIN=$bin" >> "$GITHUB_ENV"
+
+      - name: Terminal survives a window reload and an editor server restart; the client lists and kills it
+        run: .github/scripts/ose/terminals.sh "${{ steps.ose.outputs.dir }}" "$DPX_BIN"
+
+      - name: No keeper or editor left running
+        if: ${{ !cancelled() }}
+        run: |
+          if pgrep -f "_term_keeper" >/dev/null || pgrep -f "dpx-ose-server" >/dev/null; then
+            echo "left running:"; pgrep -lf "_term_keeper|dpx-ose-server" || true; exit 1
+          fi
 
   smoke-windows:
     name: Smoke (windows-x64)

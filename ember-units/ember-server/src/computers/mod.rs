@@ -1696,7 +1696,8 @@ impl Computers {
     /// computer's recorded environment, which the executor reports to codex.
     fn codex_executor_url(&self, rec: &SessionRecord, c: &Computer, env: Option<&EnvInfo>) -> anyhow::Result<String> {
         let work = self.work(&c.id)?.serving(rec.agent.as_str(), rec.id.clone());
-        let e = codex_exec::CodexExecutor::start(work, env.cloned())?;
+        let runs = self.runs.get().map(|runs| runs.recorder(&rec.id));
+        let e = codex_exec::CodexExecutor::start(work, env.cloned(), runs)?;
         let url = e.url().to_string();
         self.codex_executors.lock().unwrap().insert(rec.id.clone(), (c.id.clone(), e));
         Ok(url)

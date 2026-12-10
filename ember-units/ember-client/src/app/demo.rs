@@ -887,6 +887,7 @@ fn record(data_dir: &Path, r: DemoRecord<'_>) -> SessionRecord {
         id: id.into(),
         project: project.into(),
         agent: agent.into(),
+        agent_unknown: false,
         cwd: data_dir
             .join("demo")
             .join(crate::app::config::safe_file_stem(project))
@@ -1199,6 +1200,7 @@ impl DemoSource {
                         id: "demo-s3",
                         project: "second-project",
                         agent: "codex",
+                        agent_unknown: false,
                         title: "빌드 스크립트 점검",
                         status: SessionStatus::Running,
                         now: now - 60_000,

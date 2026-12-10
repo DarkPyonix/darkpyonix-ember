@@ -13,7 +13,7 @@ channels, computers) can be checked end to end.
 
 | Process | Address | Data | Notes |
 |---|---|---|---|
-| `ember-server` | `127.0.0.1:18740` (`SMOKE_PORT`) | `<run>/server` (`EMBER_DATA_DIR`) | `EMBER_SCRIPTED_AGENT=1`, `EMBER_HUB_URL=off`, `EMBER_SERVER_RELAY=off`, `EMBER_TRANSPORT=1` with `EMBER_RELAY_URL=off`, no guest door, `TMPDIR=<run>/tmp`; its printed peer id is kept in `<run>/server-peer-id` |
+| `ember-server` | `127.0.0.1:18740` (`SMOKE_PORT`) | `<run>/server` (`EMBER_DATA_DIR`) | built with the feature `scripted-agent` (the scripted test agent), `EMBER_HUB_URL=off`, `EMBER_SERVER_RELAY=off`, `EMBER_TRANSPORT=1` with `EMBER_RELAY_URL=off`, no guest door, `TMPDIR=<run>/tmp`; its printed peer id is kept in `<run>/server-peer-id` |
 | `ember-node` | `127.0.0.1:18741` (`SMOKE_NODE_PORT`) | `<run>/node` (`EMBER_NODE_STATE_DIR`) | loopback listener on that address; transport always on (random TCP port, kept in `<run>/node-transport-port`), `EMBER_RELAY_URL=off`; the server's peer id in `<run>/node/allowed-peers`; roots `<run>/work` only, `EMBER_NODE_KEEP_PTY=0`; its printed peer id is kept in `<run>/node-peer-id` |
 | `ember-app` | | `<run>/app` (`EMBER_DATA_DIR`) | `EMBER_SERVER_URL` set, `EMBER_DEMO_DATA` unset, token from `<run>/app/server-token` |
 

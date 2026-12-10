@@ -1511,7 +1511,7 @@ pub fn environment_rows(
                 .map(String::from)
                 .unwrap_or_else(|| COMPUTER_LOADING.to_string()),
         ),
-        ("하네스", rec.agent.clone()),
+        ("하네스", rec.agent_display()),
         (
             "모델",
             rec.model

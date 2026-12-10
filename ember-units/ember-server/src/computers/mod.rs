@@ -1728,7 +1728,9 @@ impl Computers {
             AgentKind::Antigravity => {
                 anyhow::bail!("Antigravity sessions cannot run on another computer yet")
             }
+            #[cfg(any(test, feature = "scripted-agent"))]
             AgentKind::Scripted => {}
+            AgentKind::Unknown(name) => anyhow::bail!("unknown agent {} cannot be started", name.as_str()),
             // ACP agents ask the client (Ember) to read/write files and run commands; the ACP
             // adapter serves those requests as work on this computer's node (FR-X9b, FR-X9j),
             // over the transport.
@@ -2408,6 +2410,7 @@ mod tests {
             id: id.into(),
             project: "acme".into(),
             agent,
+            agent_unknown: false,
             cwd: cwd.to_string_lossy().into_owned(),
             model: None,
             native_id: None,

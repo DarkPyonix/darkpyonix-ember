@@ -666,7 +666,6 @@ async fn connect_and_run(
                     Ok(p) => {
                         inner.apply(Input::Push(p));
                     }
-                    Err(DecodeError::Skipped(kind)) => tracing::trace!("ignoring push {kind}"),
                     // An unknown push type is additive: skip it.
                     Err(e) => tracing::warn!("skipping push message: {e}"),
                 },

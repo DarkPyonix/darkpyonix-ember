@@ -3000,7 +3000,7 @@ mod tests {
                 EmberCard(false, true, None, Some(16.0), None, || {
                     Pill("진행 중", PillTone::Blue, false);
                     AppButton("보내기", None, ButtonKind::Primary, false, true, false, || {});
-                    PickChip("프로젝트", Some(crate::app::ui::cr::shell::ICON_CLOSE_SVG), false, false, || {});
+                    PickChip("프로젝트", Some(IconRole::Close), false, false, || {});
                 });
             }))
         });

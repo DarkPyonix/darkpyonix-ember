@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use compose_rust::drawing::DrawList;
 use compose_rust::runtime::{mutable_state_of, remember, MutableState};
 use compose_rust::ui::Modifier;
-use compose_rust::{Alignment, Color, IconRole, ShapeRole};
+use compose_rust::{Alignment, Color, ShapeRole};
 use crate::core::state::Reachability;
 use crate::core::wire::DetectedAgent;
 

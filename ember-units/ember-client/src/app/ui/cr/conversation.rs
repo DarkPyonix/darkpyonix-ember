@@ -26,7 +26,7 @@ use crate::app::ui::window_size::current_window_size;
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{
-    Alignment, ColorRole, IconRole, Paint, ShapeRole, SpaceRole, TextAlign, TextOverflow, TypeRole,
+    Alignment, ColorRole, Paint, ShapeRole, SpaceRole, TextAlign, TextOverflow, TypeRole,
 };
 
 use crate::core::api::{QuestionCallError, QuestionReply};
@@ -2225,11 +2225,7 @@ pub fn TeamPanel(session: &str) {
                         let exp = expanded;
                         AppButton(
                             if is_open { "접기" } else { "펼치기" },
-                            Some(if is_open {
-                                IconRole::Collapse
-                            } else {
-                                IconRole::More
-                            }),
+                            None,
                             ButtonKind::Default,
                             true,
                             true,

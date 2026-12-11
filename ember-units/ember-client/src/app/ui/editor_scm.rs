@@ -2903,15 +2903,17 @@ mod tests {
         assert_eq!(m.markers, vec![DiffLineMarker { line: 1, kind: DiffLineKind::Modified }]);
     }
 
-    /// Lines removed above the first line wait on compose-rust#1121 (a view zone above the first
-    /// line): the base side draws no stand-in for them, no red rule and no hover list (#1385).
+    /// Lines removed above the first line are not shown today: no view zone can precede the first
+    /// line (compose-rust#1121, fix in compose-rust PR #1204), and the base side draws no stand-in
+    /// for them, no red rule and no hover list (#1385).
     #[test]
-    fn fr_l31_10_lines_removed_above_the_first_line_wait_on_compose_rust_1121() {
+    fn fr_l31_10_lines_removed_above_the_first_line_are_not_shown() {
         let source = include_str!("editor_scm.rs");
-        let body = &source[source.find("fn editable_body(").unwrap()..source.find("/// Shows the Git window").unwrap()];
+        let production = &source[..source.find("mod tests {").unwrap()];
+        let body = &production[production.find("fn editable_body(").unwrap()..production.find("/// Shows the Git window").unwrap()];
         assert!(!body.contains("var(--c-red);"), "no red rule on the first row");
-        assert!(!source.contains(concat!("fn deleted_lines", "_title")), "no hover list of removed lines");
-        assert!(!source.contains(concat!("TODO(", "compose-rust#")), "no toolkit marker in code");
+        assert!(!production.contains(concat!("fn deleted_lines", "_title")), "no hover list of removed lines");
+        assert!(!production.contains(concat!("TODO(", "compose-rust#")), "no toolkit marker in code");
     }
 
     const PATCH_ONE_TWO: &str = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n";

@@ -29,6 +29,9 @@ pub struct Server {
     _dir: ember_platform::test_support::ScratchSocketDir,
     /// `EMBER_SOCKET_DIR` for the binary: its sockets stay inside the repository (FR-D3a).
     sockets: ember_platform::test_support::ScratchSocketDir,
+    /// The `darkpyonix` its local node makes terminals with (`DARKPYONIX_BIN`, FR-P9); ends every
+    /// keeper the test made.
+    keepers: ember_platform::test_support::CoreKeepers,
 }
 
 /// How to start the server.
@@ -66,6 +69,7 @@ pub async fn start(opts: Options) -> Option<Server> {
     let bin = binary()?;
     let dir = ember_platform::test_support::ScratchSocketDir::new();
     let sockets = ember_platform::test_support::ScratchSocketDir::new();
+    let keepers = ember_platform::test_support::CoreKeepers::new();
     let data_dir = dir.path().join("data");
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -81,7 +85,7 @@ pub async fn start(opts: Options) -> Option<Server> {
                 .env("EMBER_TEST_HOOKS", "1")
         .env("EMBER_SESSION_SHIM", "off")
         .env("EMBER_OWNER_PRESENCE", "warn")
-        .env("EMBER_NODE_KEEP_PTY", "0")
+        .env("DARKPYONIX_BIN", keepers.bin())
         .env("EMBER_KEYSTORE", "file")
         .stdin(Stdio::null())
         .stdout(if opts.stdout { Stdio::piped() } else { Stdio::null() })
@@ -106,7 +110,7 @@ pub async fn start(opts: Options) -> Option<Server> {
         });
     }
     let token = wait_ready(addr, &data_dir).await;
-    Some(Server { child, addr, url: format!("http://{addr}"), token, transport, data_dir, stdout, _dir: dir, sockets })
+    Some(Server { child, addr, url: format!("http://{addr}"), token, transport, data_dir, stdout, _dir: dir, sockets, keepers })
 }
 
 /// Writes `token` as the server's token file, mode 0600 as the server keeps it.
@@ -305,7 +309,7 @@ impl Server {
                         .env("EMBER_TEST_HOOKS", "1")
             .env("EMBER_SESSION_SHIM", "off")
             .env("EMBER_OWNER_PRESENCE", "warn")
-            .env("EMBER_NODE_KEEP_PTY", "0")
+            .env("DARKPYONIX_BIN", self.keepers.bin())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
@@ -393,6 +397,8 @@ pub struct NodeProc {
     _dir: tempfile::TempDir,
     /// `EMBER_SOCKET_DIR` for the node: its sockets stay inside the repository (FR-D3a).
     _sockets: ember_platform::test_support::ScratchSocketDir,
+    /// The node's terminals (`DARKPYONIX_BIN`, FR-P9).
+    _keepers: ember_platform::test_support::CoreKeepers,
 }
 
 /// Starts the node binary admitting only `server` over the transport, or `None` when
@@ -404,17 +410,17 @@ pub async fn start_node(server: ember_network::transport::PeerId) -> Option<Node
     let home = dir.path().join("home");
     let state_dir = dir.path().join("state");
     let sockets = ember_platform::test_support::ScratchSocketDir::new();
+    let keepers = ember_platform::test_support::CoreKeepers::new();
     std::fs::create_dir_all(&home).unwrap();
     let mut child = Command::new(&bin)
         .env("HOME", &home)
         .env(ember_platform::test_support::ScratchSocketDir::ENV, sockets.path())
         .env("EMBER_NODE_ROOTS", &home)
         .env("EMBER_NODE_STATE_DIR", &state_dir)
-        .env("EMBER_NODE_LISTEN", format!("127.0.0.1:{}", free_port()))
         .env("EMBER_NODE_ALLOWED_PEERS", server.to_string())
         .env("EMBER_NODE_TRANSPORT_LISTEN", format!("127.0.0.1:{}", free_port()))
         .env("EMBER_RELAY_URL", "none")
-        .env("EMBER_NODE_KEEP_PTY", "0")
+        .env("DARKPYONIX_BIN", keepers.bin())
         .env("EMBER_KEYSTORE", "file")
         .env("EMBER_HUB_URL", "off")
         .stdin(Stdio::null())
@@ -443,7 +449,7 @@ pub async fn start_node(server: ember_network::transport::PeerId) -> Option<Node
             addr.direct.push(a);
         }
     }
-    Some(NodeProc { child, addr, home, state_dir, _dir: dir, _sockets: sockets })
+    Some(NodeProc { child, addr, home, state_dir, _dir: dir, _sockets: sockets, _keepers: keepers })
 }
 
 impl Drop for NodeProc {

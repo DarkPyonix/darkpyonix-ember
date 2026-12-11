@@ -10,16 +10,16 @@ anyhow = "1"
 # The one exception to FR-D1 (owner, 2026-11-30, "이거만 예외로 허용"): only the binary entry,
 # src/main.rs, composes this machine's node, behind the feature `local-node`.
 ember-node = { path = "../ember-node", optional = true }
-# The platform driver (SPEC FR-D3, #1178): PTY keeper, env description, file hashes, fs kind.
+# The platform driver (SPEC FR-D3, #1178): env description, file hashes, fs kind.
 ember-platform = { path = "../../drivers/ember-platform" }
 # The network driver, one crate (INTENT D58). Its transport (SPEC FR-N1, FR-N3, FR-N5) with the
 # default features (`letify`, `http`). `hub`: the darkpyonix.dev hub (registration, device list,
 # address directory, SPEC FR-N2). `transfer`: device-to-device file transfer over transport
-# streams (SPEC FR-F1..FR-F10, #487). `node-client`: the node API's messages, the key store, the
-# enrolment seal and the one typed node client (SPEC FR-D1, #1182). `work`: the node work wire and
+# streams (SPEC FR-F1..FR-F10, #487). `node-proto`: the shared JSON types, the key store and the
+# enrolment seal (SPEC FR-D1, #1182). `work`: the node work wire and
 # its client (SPEC FR-X9a, FR-X9b, FR-X9i), and
 # the server CLI calls nodes make (SPEC FR-X8).
-ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-client", "work"] }
+ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-proto", "work"] }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
@@ -126,16 +126,6 @@ path = "tests/composed/fr_p3_ws_origin.rs"
 required-features = ["local-node"]
 
 [[test]]
-name = "fr_p5_local_node_endpoint_file"
-path = "tests/composed/fr_p5_local_node_endpoint_file.rs"
-required-features = ["local-node"]
-
-[[test]]
-name = "fr_p6_local_terms_survive_restart"
-path = "tests/composed/fr_p6_local_terms_survive_restart.rs"
-required-features = ["local-node"]
-
-[[test]]
 name = "fr_p7_ports_relay"
 path = "tests/composed/fr_p7_ports_relay.rs"
 required-features = ["local-node"]
@@ -153,11 +143,6 @@ required-features = ["local-node"]
 [[test]]
 name = "fr_w4_local_node_hardening"
 path = "tests/composed/fr_w4_local_node_hardening.rs"
-required-features = ["local-node"]
-
-[[test]]
-name = "fr_w4_local_node_no_proxy"
-path = "tests/composed/fr_w4_local_node_no_proxy.rs"
 required-features = ["local-node"]
 
 [[test]]

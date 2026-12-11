@@ -504,7 +504,7 @@ async fn fr_x8_a_session_asks_the_person_and_an_answer_resolves_the_server_appro
     let decision = tokio::time::timeout(Duration::from_secs(5), asking).await.unwrap().unwrap().unwrap();
     assert_eq!(decision, ApprovalDecision::Deny);
     let resolved = store.events_after(&rec.id, 0).unwrap().into_iter().any(|e| {
-        matches!(e.event, crate::events::AgentEvent::ApprovalResolved { approval_id: ref id, decision: ApprovalDecision::Deny } if *id == approval_id)
+        matches!(e.event, crate::events::AgentEvent::ApprovalResolved { approval_id: ref id, decision: ApprovalDecision::Deny, .. } if *id == approval_id)
     });
     assert!(resolved, "the answer is in the transcript");
 }

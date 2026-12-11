@@ -357,8 +357,8 @@ impl std::fmt::Debug for McpServer {
 pub struct RemoteExec {
     /// Stable id for the environment inside the agent (one per computer).
     pub environment_id: String,
-    /// WebSocket URL of an exec-server speaking Codex's protocol (ember server's local relay to
-    /// the node's `/exec-server`).
+    /// WebSocket URL of an executor speaking Codex's exec-server protocol: ember server's own
+    /// (`crate::computers::codex_exec`, FR-X9l), which sends the work to the node.
     pub exec_server_url: String,
 }
 

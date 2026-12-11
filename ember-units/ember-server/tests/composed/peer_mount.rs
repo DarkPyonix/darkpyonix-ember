@@ -11,8 +11,6 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use ember_node::api::Node;
-use ember_network::node_proto::client::ClientError;
-use ember_network::node_proto::NODE_SERVICE;
 use ember_node::config::NodeConfig;
 use ember_server::agents::AgentKind;
 use ember_server::computers::mount::remote_fs::{CacheConfig, FileKind, FsErr, RemoteFs, SetAttr, ROOT_ID};
@@ -37,7 +35,7 @@ struct Fx {
     computers: Arc<Computers>,
     /// A real ember node that admits the server; its root is `root`, with an empty `root/proj`.
     pi: Computer,
-    /// A peer that accepts connections and streams for the node service but never answers.
+    /// A peer that accepts connections and streams for the work service but never answers.
     stuck: Computer,
     root: PathBuf,
     _node_t: Transport,
@@ -65,26 +63,23 @@ async fn start() -> Fx {
 
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
     let gate = PeerGate::allow_list([server_t.peer_id()]);
-    tokio::spawn(ember_node::transport::serve(&node_t, node.clone(), gate.clone()).unwrap());
     tokio::spawn(ember_node::work::serve(&node_t, node, gate).unwrap());
 
-    // Stalled peer: streams of the node service and of the work service are accepted and kept
-    // open, nothing is ever read or written.
+    // Stalled peer: streams of the work service are accepted and kept open, nothing is ever
+    // read or written.
     let held: Arc<Mutex<Vec<BiStream>>> = Arc::default();
-    for service in [NODE_SERVICE, ember_network::work::SERVICE] {
-        let mut listener = stuck_t.listen(service).unwrap();
-        let h = held.clone();
-        tokio::spawn(async move {
-            while let Some(conn) = listener.accept().await {
-                let h = h.clone();
-                tokio::spawn(async move {
-                    while let Ok(s) = conn.accept_bi().await {
-                        h.lock().unwrap().push(s);
-                    }
-                });
-            }
-        });
-    }
+    let mut listener = stuck_t.listen(ember_network::work::SERVICE).unwrap();
+    let h = held.clone();
+    tokio::spawn(async move {
+        while let Some(conn) = listener.accept().await {
+            let h = h.clone();
+            tokio::spawn(async move {
+                while let Ok(s) = conn.accept_bi().await {
+                    h.lock().unwrap().push(s);
+                }
+            });
+        }
+    });
 
     let dialer = Dialer::new(server_t);
     let computers = Computers::with_transport(
@@ -98,9 +93,9 @@ async fn start() -> Fx {
     let stuck = computers.register("stuck", &stuck_t.local_addr()).unwrap();
 
     // The node's listener is registered synchronously; retry briefly anyway.
-    let client = computers.client(&pi.id).unwrap().with_deadline(Duration::from_secs(2));
+    let work = computers.work(&pi.id).unwrap();
     within(async {
-        while client.health().await.is_err() {
+        while !matches!(tokio::time::timeout(Duration::from_secs(2), work.describe_now()).await, Ok(Ok(_))) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -178,17 +173,9 @@ async fn mount_filesystem_works_over_the_transport() {
 async fn a_stalled_peer_misses_the_deadline() {
     let f = start().await;
 
-    // Without a deadline a request to the stalled peer just waits.
-    let unbounded = f.computers.client(&f.stuck.id).unwrap();
-    assert!(tokio::time::timeout(Duration::from_millis(300), unbounded.health()).await.is_err());
-
-    // With one, it fails with a timeout, which counts as the node being unreachable.
-    let bounded = unbounded.with_deadline(Duration::from_millis(200));
-    let started = Instant::now();
-    let e = within(bounded.health()).await.unwrap_err();
-    assert!(matches!(e, ClientError::Timeout(_)), "{e:?}");
-    assert!(e.is_timeout() && e.is_transport(), "{e:?}");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // Without a deadline, work to the stalled peer just waits.
+    let unbounded = f.computers.work(&f.stuck.id).unwrap();
+    assert!(tokio::time::timeout(Duration::from_millis(300), unbounded.describe_now()).await.is_err());
 
     // The mount's connector applies its deadline to file work: it gives up before the mount's own
     // (much longer) per-call deadline would, and the outage is recorded.
@@ -284,7 +271,8 @@ async fn claude_session_on_a_peer_computer_gets_its_project_mounted() {
     // The same connector `main` passes to `ProjectMounts::from_env`.
     f.computers.enable_mounts(ProjectMounts::new(rec.clone(), f.computers.node_fs(), settings), Some(sockets.path())).unwrap();
 
-    let env = within(f.computers.client(&f.pi.id).unwrap().env()).await.unwrap();
+    let described = within(f.computers.work(&f.pi.id).unwrap().environment()).await.unwrap();
+    let env = ember_network::work::environment::decode(described).unwrap();
     f.computers.registry().set_session_computer("claude", &f.pi.id, Some(&env), None).unwrap();
     within(f.computers.prepare_start(&record("claude", &proj))).await.unwrap();
 

@@ -3665,8 +3665,6 @@ pub mod page {
                             key_handle.send_input(&bytes);
                         }
                 },
-                // TODO(dioxus-compose#205): the live renderer does not route paste and IME composition
-                // events yet; these handlers run in `HtmlDom` tests but not yet on screen.
                 oncompositionstart: move |_| TERMINAL_IME.with(|ime| ime.borrow_mut().start()),
                 oncompositionupdate: move |event| TERMINAL_IME.with(|ime| ime.borrow_mut().update(&event.data().data())),
                 oncompositionend: move |event| {

@@ -1378,7 +1378,7 @@ mod tests {
         let (_, st) = store
             .append(
                 &id,
-                &AgentEvent::ApprovalResolved { approval_id: "a1".into(), decision: ApprovalDecision::AllowOnce },
+                &AgentEvent::ApprovalResolved { approval_id: "a1".into(), decision: ApprovalDecision::AllowOnce, by_person: true },
             )
             .unwrap();
         assert_eq!(st, SessionStatus::Running, "all prompts in turn 51 resolved");
@@ -1512,6 +1512,7 @@ mod tests {
                 &AgentEvent::ApprovalResolved {
                     approval_id: "a-valid".into(),
                     decision: ApprovalDecision::AllowOnce,
+                    by_person: true,
                 },
             )
             .unwrap();

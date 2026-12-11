@@ -82,8 +82,9 @@ Main server (Computer A: ember-server + ember-shim + ember-a2a + ember-exec)
        └── Tool calls / commands execute on Computer B (`ember-node`) and return results
 ```
 
-Every arrow to Computer B goes over the server's transport to B's peer id (FR-X9h): the Codex
-exec-server relay, `/egress`, file calls and the work wire. A Claude Code teammate's Bash tool
+Every arrow to Computer B goes over the server's transport to B's peer id (FR-X9h): Codex's
+executor on the server (its process and file requests become work, FR-X9l), `/egress`, file
+calls and the work wire. A Claude Code teammate's Bash tool
 runs `ember-exec`, which has no transport identity of its own: it speaks work frames to the
 server's exec bridge on a 0600 socket (an owner-only pipe on Windows) with its launch's secret
 (`EMBER_EXEC_BRIDGE`, `EMBER_EXEC_SECRET`), and the bridge forwards them to B's `ember-work`

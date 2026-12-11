@@ -1059,7 +1059,7 @@ impl Sessions {
                     {
                         let (this, sid, approval_id) = (this.clone(), sid.clone(), approval_id.clone());
                         tokio::spawn(async move {
-                            if let Err(e) = this.answer(&sid, &approval_id, ApprovalDecision::AllowOnce).await {
+                            if let Err(e) = this.answer_auto(&sid, &approval_id, ApprovalDecision::AllowOnce).await {
                                 tracing::warn!(session = %sid, "auto-approve of an edit failed: {e}");
                             }
                         });
@@ -1075,7 +1075,7 @@ impl Sessions {
                             }
                             let (this, sid, approval_id) = (this.clone(), sid.clone(), approval_id.clone());
                             tokio::spawn(async move {
-                                if let Err(e) = this.answer(&sid, &approval_id, ApprovalDecision::AllowOnce).await {
+                                if let Err(e) = this.answer_auto(&sid, &approval_id, ApprovalDecision::AllowOnce).await {
                                     tracing::warn!(session = %sid, "auto-approve failed: {e}");
                                 }
                             });
@@ -1240,20 +1240,42 @@ impl Sessions {
         Ok(())
     }
 
+    /// A person's answer to an approval (the approvals API or a channel): recorded with
+    /// `by_person`, so it counts toward the approval wait (FR-U7a).
     pub async fn answer(
         self: &Arc<Self>,
         id: &str,
         approval_id: &str,
         decision: ApprovalDecision,
     ) -> Result<(), SessionError> {
+        self.answer_as(id, approval_id, decision, true).await
+    }
+
+    /// Ember's own answer (approve-all, `edits` mode): recorded without `by_person` (FR-U7a).
+    async fn answer_auto(
+        self: &Arc<Self>,
+        id: &str,
+        approval_id: &str,
+        decision: ApprovalDecision,
+    ) -> Result<(), SessionError> {
+        self.answer_as(id, approval_id, decision, false).await
+    }
+
+    async fn answer_as(
+        self: &Arc<Self>,
+        id: &str,
+        approval_id: &str,
+        decision: ApprovalDecision,
+        by_person: bool,
+    ) -> Result<(), SessionError> {
         if approval_id.starts_with(HELD_APPROVAL_PREFIX) {
-            return self.answer_held(id, approval_id, decision);
+            return self.answer_held(id, approval_id, decision, by_person);
         }
         let live = self.live.lock().await.get(id).cloned().ok_or_else(|| {
             SessionError::Other(anyhow::anyhow!("session {id} has no running agent"))
         })?;
         live.events
-            .send(AgentEvent::ApprovalResolved { approval_id: approval_id.to_string(), decision })
+            .send(AgentEvent::ApprovalResolved { approval_id: approval_id.to_string(), decision, by_person })
             .await
             .map_err(|_| anyhow::anyhow!("agent for session {id} has exited"))?;
         live.run.lock().await.answer(approval_id, decision).await?;
@@ -1314,7 +1336,13 @@ impl Sessions {
 
     /// [`Sessions::answer`] for a held approval. One that is no longer held (its waiter went with a
     /// server restart) is withdrawn from the session and refused.
-    fn answer_held(&self, id: &str, approval_id: &str, decision: ApprovalDecision) -> Result<(), SessionError> {
+    fn answer_held(
+        &self,
+        id: &str,
+        approval_id: &str,
+        decision: ApprovalDecision,
+        by_person: bool,
+    ) -> Result<(), SessionError> {
         let held = {
             let mut held = self.held.lock().unwrap();
             match held.get(approval_id) {
@@ -1332,7 +1360,7 @@ impl Sessions {
             ApprovalDecision::AllowAlways => ApprovalDecision::AllowOnce,
             other => other,
         };
-        self.record(id, &AgentEvent::ApprovalResolved { approval_id: approval_id.to_string(), decision })?;
+        self.record(id, &AgentEvent::ApprovalResolved { approval_id: approval_id.to_string(), decision, by_person })?;
         // The waiter may have gone just now; its drop finds nothing held and records nothing.
         let _ = held.answer.send(decision);
         Ok(())
@@ -1454,7 +1482,7 @@ impl Sessions {
 
     /// Switch approve-everything mode for `id` (FR-A5). Switching it on also allows every approval
     /// the running turn is waiting on; later requests are allowed as they arrive (see the event
-    /// pump). It works for every agent kind because it only answers through [`Sessions::answer`].
+    /// pump). It works for every agent kind because it only answers through [`Sessions::answer_auto`].
     pub async fn set_approve_all(self: &Arc<Self>, id: &str, enabled: bool) -> Result<(), SessionError> {
         self.store.session(id)?.ok_or_else(|| SessionError::NotFound(id.into()))?;
         let changed = {
@@ -1494,7 +1522,7 @@ impl Sessions {
                 if let Some(message) = notice {
                     self.record(id, &AgentEvent::Notice { message: message.into() })?;
                 }
-                if let Err(e) = self.answer(id, &approval_id, ApprovalDecision::AllowOnce).await {
+                if let Err(e) = self.answer_auto(id, &approval_id, ApprovalDecision::AllowOnce).await {
                     tracing::warn!(session = %id, "approve-all of pending {approval_id} failed: {e}");
                 }
             }
@@ -1822,7 +1850,7 @@ mod pending_tests {
         let pending = pending_approvals_of(vec![
             asked("a1", "SomeNewTool", true),
             asked("a2", "Bash", false),
-            AgentEvent::ApprovalResolved { approval_id: "a2".into(), decision: ApprovalDecision::AllowOnce },
+            AgentEvent::ApprovalResolved { approval_id: "a2".into(), decision: ApprovalDecision::AllowOnce, by_person: true },
         ]);
         assert_eq!(pending.len(), 1);
         assert_eq!((pending[0].0.as_str(), pending[0].1.as_str(), pending[0].3), ("a1", "SomeNewTool", true));

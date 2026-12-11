@@ -31,10 +31,12 @@
 #                        plus Clippy for server.
 #                        The client job also tests the `ide-webview` feature and builds its binary
 #   oniguruma            the editor core links Oniguruma (a C library) on Windows and macOS too
+#   seatbelt             the platform driver's sandbox tests on macOS, against the real sandbox-exec
 #   windows-node-server  ember-node and ember-server binaries build on Windows (#200), the server
 #                        with its ProjFS project mount (`mount-projfs`, FR-X8, #1234), the owner
-#                        presence tests run against the named-pipe door (FR-S12, #815), and the
-#                        ProjFS provider runs a real projection with ProjFS turned on
+#                        presence tests run against the named-pipe door (FR-S12, #815), the
+#                        ProjFS provider runs a real projection with ProjFS turned on, and the
+#                        Windows sandbox tests and its elevated setup run (FR-X9l, #1196)
 #   android              build the release-profile arm64 Android APK (FR-L36, #770)
 name: Test
 
@@ -278,6 +280,25 @@ jobs:
         working-directory: ember-units/ember-client
         run: cargo test --locked --test onig_link
 
+  seatbelt:
+    name: Seatbelt sandbox (macos-latest)
+    # The platform crate's tests run on Linux in "Cargo test (platform)"; the macOS sandbox
+    # enforcer runs the real /usr/bin/sandbox-exec, which only macOS has.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: drivers/ember-platform
+      - name: cargo test (sandbox enforcer)
+        run: "cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml sandbox::"
+
   windows-node-server:
     name: Windows node and server (windows-latest)
     runs-on: windows-latest
@@ -288,9 +309,28 @@ jobs:
       CARGO_BUILD_JOBS: "2"
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
+      # The core commit whose terminal keepers the tests run (FR-P9). Bump it on purpose.
+      CORE_REF: d683058958438afb27bbe77e71e80f5bf955f90a
     steps:
       - uses: actions/checkout@v5
+      # Terminals are keepers of the core darkpyonix package (SPEC FR-P9): the node, server and
+      # client tests run real ones from this checkout (ember_platform::test_support::CoreKeepers).
+      - uses: actions/checkout@v5
+        with:
+          repository: DarkPyonix/darkpyonix
+          ref: ${{ env.CORE_REF }}
+          path: .scratch/core
+      - name: Core checkout for the terminal keepers
+        shell: bash
+        run: |
+          test -f .scratch/core/darkpyonix/kernel/_term.py || { echo "core $CORE_REF has no terminal keeper" >&2; exit 1; }
+          core="$PWD/.scratch/core"
+          # A Windows path on Windows: the tests read it natively, and `/d/a/...` is only bash's spelling.
+          if command -v cygpath >/dev/null; then core="$(cygpath -w "$core")"; fi
+          echo "DARKPYONIX_CORE=$core" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -324,6 +364,32 @@ jobs:
         run: cargo test --locked --manifest-path ember-units/ember-server/Cargo.toml --test fr_s12_owner_presence
       - name: cargo test (owner presence, client)
         run: cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test fr_s12_owner_client
+      # FR-X9l on Windows: the restricted-token sandbox's planning, the setup detection and the
+      # runs (a denied write fails, an allowed one lands, broad write grants do not reach the
+      # command, missing read-only paths get placeholders, network-off and deny-read are refused
+      # until setup). The runner is an administrator and opts in with
+      # EMBER_TEST_WINDOWS_SANDBOX_SETUP=1, so the test then runs the elevated setup:
+      # a network-off run cannot reach a listener on 127.0.0.1 and a denied read fails with
+      # ERROR_ACCESS_DENIED. Then `ember-node sandbox setup` itself runs. The tests and the CLI
+      # keep their files, state directories included, in .scratch/.
+      # The Windows-only code of ember-platform (the sandbox, the console) is linted only here:
+      # clippy on the other runners never compiles it (#1374).
+      - name: cargo clippy (ember-platform, Windows)
+        run: cargo clippy --locked --manifest-path drivers/ember-platform/Cargo.toml --all-targets -- -D warnings
+      - name: cargo test (Windows sandbox)
+        env:
+          EMBER_TEST_WINDOWS_SANDBOX_SETUP: "1"
+        run: |
+          cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml --lib fr_x9l_windows
+          cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml --test fr_x9l_windows_sandbox
+      - name: ember-node sandbox setup (Windows sandbox)
+        shell: bash
+        run: |
+          dir="$PWD/.scratch/sandbox-setup-cli"
+          mkdir -p "$dir"
+          ember-units/ember-node/target/debug/ember-node.exe sandbox setup --state-dir "$(cygpath -w "$dir")"
+          test -f "$dir/sandbox/setup.json" || { echo "ember-node sandbox setup wrote no setup.json" >&2; exit 1; }
+          test -f "$dir/sandbox/users.json" || { echo "ember-node sandbox setup wrote no users.json" >&2; exit 1; }
 
   rust:
     name: Cargo test (${{ matrix.crate }})
@@ -350,6 +416,8 @@ jobs:
       CARGO_BUILD_JOBS: "2"
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
+      # The core commit whose terminal keepers the tests run (FR-P9). Bump it on purpose.
+      CORE_REF: d683058958438afb27bbe77e71e80f5bf955f90a
     steps:
       - uses: actions/checkout@v5
       - id: present
@@ -357,6 +425,23 @@ jobs:
         run: |
           if [ -f "${{ matrix.dir }}/Cargo.toml" ]; then echo "yes=true" >> "$GITHUB_OUTPUT"
           else echo "${{ matrix.dir }}/Cargo.toml not present on this ref; skipping"; echo "yes=false" >> "$GITHUB_OUTPUT"; fi
+      # Terminals are keepers of the core darkpyonix package (SPEC FR-P9): the node, server and
+      # client tests run real ones from this checkout (ember_platform::test_support::CoreKeepers).
+      - uses: actions/checkout@v5
+        if: steps.present.outputs.yes == 'true' && contains(fromJSON('["server", "node", "client"]'), matrix.crate)
+        with:
+          repository: DarkPyonix/darkpyonix
+          ref: ${{ env.CORE_REF }}
+          path: .scratch/core
+      - name: Core checkout for the terminal keepers
+        if: steps.present.outputs.yes == 'true' && contains(fromJSON('["server", "node", "client"]'), matrix.crate)
+        shell: bash
+        run: |
+          test -f .scratch/core/darkpyonix/kernel/_term.py || { echo "core $CORE_REF has no terminal keeper" >&2; exit 1; }
+          core="$PWD/.scratch/core"
+          # A Windows path on Windows: the tests read it natively, and `/d/a/...` is only bash's spelling.
+          if command -v cygpath >/dev/null; then core="$(cygpath -w "$core")"; fi
+          echo "DARKPYONIX_CORE=$core" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         if: steps.present.outputs.yes == 'true'
         with:
@@ -379,6 +464,15 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo docker image prune -af > /dev/null 2>&1 || true
           df -h /
+      # Linux nodes require bubblewrap for sandboxed exec work, and the platform and node tests run
+      # commands under it. Ubuntu 24.04 stops unprivileged user namespaces through AppArmor, and
+      # bubblewrap needs them.
+      - name: Bubblewrap
+        if: steps.present.outputs.yes == 'true' && (matrix.crate == 'platform' || matrix.crate == 'node')
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --dev /dev --proc /proc -- true
       - name: Renderer system libraries
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
         # The compose-rust renderer links X11, GL, fontconfig and freetype on Linux.
@@ -432,6 +526,24 @@ jobs:
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'platform'
         working-directory: drivers/ember-platform
         run: cargo test --locked --features projfs --lib projfs
+      # A root node's sandbox: the bubblewrap test binary run again as root, so the command must
+      # drop root and still cannot read a denied file. The test keeps its files in .scratch/.
+      - name: cargo test (sandbox as root)
+        if: steps.present.outputs.yes == 'true' && matrix.crate == 'platform'
+        working-directory: drivers/ember-platform
+        run: |
+          bin="$(cargo test --locked --test fr_x9l_linux_bwrap --no-run --message-format=json \
+            | jq -r 'select(.target.name == "fr_x9l_linux_bwrap" and .executable != null) | .executable' | tail -1)"
+          test -x "$bin" || { echo "the fr_x9l_linux_bwrap test binary was not built" >&2; exit 1; }
+          # A root node's sandbox namespace maps only root, so it searches another user's
+          # directory through its other bits alone (FR-X9l). Grant search (x only) to others on
+          # each ancestor of the workspace that lacks it, so the test's .scratch is reachable.
+          d="$GITHUB_WORKSPACE"
+          while [ "$d" != / ]; do
+            [ -n "$(find "$d" -maxdepth 0 ! -perm -o=x)" ] && sudo chmod o+x "$d"
+            d="$(dirname "$d")"
+          done
+          sudo env "PATH=$PATH" EMBER_TEST_AS_ROOT=1 "$bin" fr_x9l_linux_root --nocapture
       # The IDE window host is off by default (SPEC NFR-L2): its unit tests and its binary
       # need the feature. Without debug info: the client's library test binary is large, and
       # linking it with WebKitGTK as well is the heaviest link in the run. A failed link prints

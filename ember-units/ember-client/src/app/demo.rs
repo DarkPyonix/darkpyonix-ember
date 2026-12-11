@@ -464,6 +464,8 @@ pub fn usage_summary(now: i64) -> crate::core::api::UsageSummary {
         cost_usd: None,
         by_agent: Vec::new(),
         cost_note: Some("no price table".into()),
+        approvals_answered: 0,
+        approval_wait_median_ms: None,
         days,
     }
 }

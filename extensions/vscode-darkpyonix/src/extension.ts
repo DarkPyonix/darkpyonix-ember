@@ -1,8 +1,8 @@
 // DarkPyonix notebooks for VS Code: serializer, the "DarkPyonix" controller, collaboration and
-// kernel commands, plus Ember's persistent terminals and debuggees (terminals/, FR-P5, FR-P6,
-// #1184). The logic lives in editor-agnostic modules (format/, manager/, collab/, run/,
+// kernel commands, plus persistent terminals and debuggees on core terminal keepers (terminals/,
+// FR-P5, FR-P6, FR-P9). The logic lives in editor-agnostic modules (format/, manager/, collab/, run/,
 // connection.ts, terminals/core.ts, terminals/debug.ts); this file wires them to the VS Code API.
-// This is the Node entry (`main`); src/web.ts is the web worker entry (`browser`).
+// The only entry (`main`): it runs in the workspace (Node) extension host, also in VS Code Web.
 import * as vscode from "vscode";
 import { NotebookConnection } from "./connection";
 import { ApiError } from "./manager/client";
@@ -10,7 +10,7 @@ import { NotebookUiState, VsExecSink, VsNotebookHost } from "./vscode/notebookHo
 import { ManagerService, TOKEN_SECRET } from "./vscode/managerService";
 import { DarkPyonixSerializer, NOTEBOOK_TYPES, SERIALIZER_OPTIONS, cellIdOf } from "./vscode/serializer";
 import { CellStatusProvider, KernelStatusItem, RemoteDecorations, type NotebookEntry } from "./vscode/status";
-import { activateTerminals, deactivateTerminals, hostGlobals } from "./terminals/activate";
+import { activateTerminals, deactivateTerminals } from "./terminals/activate";
 
 const CONTROLLER_LABEL = "DarkPyonix";
 
@@ -27,10 +27,8 @@ export interface DarkPyonixApi {
 }
 
 export function activate(ctx: vscode.ExtensionContext): DarkPyonixApi {
-  // Persistent terminals first, so a notebook setup failure never takes them down. In the Node
-  // extension host there is no window origin: /__terms comes from ember.terminals.proxyUrl.
-  const g = hostGlobals();
-  activateTerminals(ctx, { ...g, userAgent: "", os: process.platform === "darwin" ? "osx" : "linux" });
+  // Persistent terminals first, so a notebook setup failure never takes them down.
+  activateTerminals(ctx);
 
   const log = vscode.window.createOutputChannel("DarkPyonix", { log: true });
   const service = new ManagerService(ctx, log);

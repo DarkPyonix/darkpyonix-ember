@@ -1,8 +1,6 @@
-//! Serving the node API over the peer-to-peer transport (SPEC `FR-N1`, `FR-N3`, `FR-N5`).
-//!
-//! The node API is served on transport service [`NODE_SERVICE`] through [`HttpListener`]
-//! ([`crate::api::peer_router`]): one transport stream = one HTTP/1.1 connection,
-//! so WebSockets (exec, events, exec-server, terminal attach) work unchanged.
+//! The node's peer-to-peer transport (SPEC `FR-N1`, `FR-N3`, `FR-N5`): its key, its listen
+//! address and its allow-list. The node serves one service on it, the work receiver `ember-work`
+//! ([`crate::work::serve`]); it serves no HTTP (SPEC `FR-X9h`).
 //!
 //! **Device authentication (`FR-N3`).** Only peers on the allow-list may connect; others are
 //! closed at accept, before any request is read. The list is the ember server(s) this node
@@ -12,10 +10,8 @@
 //! is the identity (SPEC `FR-X9h`).
 //!
 //! Configuration:
-//! - The transport always runs (SPEC `FR-X9h`): no setting turns it off.
-//!   `EMBER_NODE_TRANSPORT=only` serves it instead of the TCP listener (then no `local.json` is
-//!   written and `ember-term` cannot find the daemon); anything else keeps the TCP listener of
-//!   the routes that are not work yet beside it.
+//! - The transport always runs (SPEC `FR-X9h`): no setting turns it off, and the node has no
+//!   other listener but the optional SOCKS5 one ([`crate::egress`]).
 //! - `<state dir>/transport.key`: the node's persistent identity (created on first start, 0600).
 //! - `EMBER_NODE_TRANSPORT_LISTEN` ([`LISTEN_ENV`]): the `ip:port` the letify listener binds, so
 //!   the address given at registration (`POST /api/computers {addrs}`, SPEC `FR-X9h`) stays
@@ -25,15 +21,10 @@
 //!   [`crate::hub`]). When present, the node publishes its address to the hub's directory and
 //!   uses the hub's relay, so the server finds it by peer id alone (`FR-N2`).
 
-use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use ember_network::transport::http::HttpListener;
-use ember_network::transport::{PeerGate, PeerId, Transport};
-
-use crate::api::{self, Node};
-use ember_network::node_proto::NODE_SERVICE;
+use ember_network::transport::{PeerId, Transport};
 
 /// The fixed address the node's letify listener binds (SPEC `FR-X9h`), `ip:port`.
 pub const LISTEN_ENV: &str = "EMBER_NODE_TRANSPORT_LISTEN";
@@ -51,48 +42,10 @@ pub fn listen_from(value: Option<&str>) -> anyhow::Result<Option<std::net::Socke
     Ok(Some(addr))
 }
 
-pub const ENABLE_ENV: &str = "EMBER_NODE_TRANSPORT";
 pub const ALLOWED_PEERS_ENV: &str = "EMBER_NODE_ALLOWED_PEERS";
 /// One peer id (64 hex chars) per line; blank lines and `#` comments are ignored.
 pub const ALLOWED_PEERS_FILE: &str = "allowed-peers";
 pub const KEY_FILE: &str = "transport.key";
-
-/// Which listeners the daemon runs beside its transport, which always runs (SPEC `FR-X9h`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TransportMode {
-    /// The transport and the TCP listener (default).
-    Also,
-    /// The transport only.
-    Only,
-}
-
-impl TransportMode {
-    /// `only` is [`TransportMode::Only`]; every other value, including one that used to turn
-    /// the transport off, is [`TransportMode::Also`], because a node always runs its transport.
-    pub fn parse(value: &str) -> Self {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "only" => Self::Only,
-            "" | "1" | "on" | "true" | "yes" => Self::Also,
-            other => {
-                tracing::warn!("{ENABLE_ENV}={other:?} does not turn the transport off (FR-X9h); serving it beside TCP");
-                Self::Also
-            }
-        }
-    }
-
-    pub fn from_env() -> Self {
-        Self::parse(&std::env::var(ENABLE_ENV).unwrap_or_default())
-    }
-
-    pub fn tcp(self) -> bool {
-        self != Self::Only
-    }
-
-    /// Always true: no mode turns the transport off (SPEC `FR-X9h`).
-    pub fn transport(self) -> bool {
-        true
-    }
-}
 
 /// Parses peer ids separated by commas, whitespace or newlines; `#` starts a comment.
 pub fn parse_peer_list(text: &str) -> anyhow::Result<Vec<PeerId>> {
@@ -146,19 +99,6 @@ pub async fn bind(state_dir: &Path) -> anyhow::Result<Transport> {
     Ok(Transport::bind(cfg).await?)
 }
 
-/// Starts listening on [`NODE_SERVICE`] now and returns the future that serves the node API to
-/// peers `gate` admits (until dropped, or forever once the transport closes).
-pub fn serve(
-    transport: &Transport,
-    node: Node,
-    gate: PeerGate,
-) -> io::Result<impl Future<Output = io::Result<()>> + Send + 'static> {
-    let listener = transport.listen(NODE_SERVICE).map_err(io::Error::other)?;
-    // A backend that enforces admission below the gate is told about every allow and revoke.
-    gate.attach(transport);
-    Ok(api::serve_peer(HttpListener::with_gate(listener, gate), node))
-}
-
 #[cfg(test)]
 mod tests {
     /// FR-X9h: the listen address is an `ip:port` with a real port, or unset.
@@ -176,19 +116,7 @@ mod tests {
     use ember_network::transport::SecretKey;
 
     #[test]
-    fn fr_x9h_no_setting_turns_the_transport_off() {
-        for value in ["", "0", "off", "false", "no", "1", "on", "only", "maybe"] {
-            assert!(TransportMode::parse(value).transport(), "{value:?} turned the transport off");
-        }
-        assert!(TransportMode::parse("").tcp());
-        assert!(!TransportMode::parse("only").tcp());
-    }
-
-    #[test]
-    fn modes_and_peer_lists_parse() {
-        assert_eq!(TransportMode::parse("1"), TransportMode::Also);
-        assert_eq!(TransportMode::parse("only"), TransportMode::Only);
-
+    fn peer_lists_parse() {
         let a = SecretKey::generate().peer_id();
         let b = SecretKey::generate().peer_id();
         let text = format!("# servers\n{a}  # home\n\n{b},{a}\n");

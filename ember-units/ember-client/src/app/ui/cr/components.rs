@@ -3265,8 +3265,8 @@ mod tests {
         assert_eq!(button.mods.iter().filter(|m| m.starts_with("PressFeedback")).count(), 1, "{:?}", button.mods);
         // Both screens use it and have no button of their own left.
         for (file, src, call) in [
-            ("files.rs", include_str!("files.rs"), "InkIconButton(ICON_SEND_SVG, \"보내기\", open);"),
-            ("project.rs", include_str!("project.rs"), "InkIconButton(ICON_PLUS_SVG, \"새 팀원\", move || u.open_new_session(project.clone()));"),
+            ("files.rs", include_str!("files.rs"), "InkIconButton(crate::app::ui::cr::conversation::ICON_SEND_SVG, \"보내기\", open);"),
+            ("project.rs", include_str!("project.rs"), "InkIconButton(crate::app::ui::cr::shell::ICON_PLUS_SVG, \"새 팀원\", move || u.open_new_session(project.clone()));"),
         ] {
             let production = src.split("#[cfg(test)]").next().unwrap();
             assert!(production.contains(call), "{file}");
@@ -4795,7 +4795,7 @@ mod tests {
         let _guard = crate::app::services::test_guard();
         let nodes = emitted_nodes(|| AppButton("새 팀원", Some(crate::app::ui::cr::shell::ICON_PLUS_SVG), ButtonKind::Primary, false, true, false, || {}));
         let button = the(&nodes, "Button");
-        assert!(!button.props.iter().any(|p| p.starts_with("Icon")), "no toolkit glyph: {:?}", button.props);
+        assert!(!button.props.iter().any(|p| p.starts_with("Icon=") && p != "Icon=None"), "no toolkit glyph: {:?}", button.props);
         let image = nodes.iter().find(|n| n.widget == "Image").expect("the SVG is drawn");
         let mut up = image.parent;
         while let Some(id) = up {

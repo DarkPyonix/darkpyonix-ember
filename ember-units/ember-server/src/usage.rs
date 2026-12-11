@@ -388,9 +388,9 @@ mod tests {
         assert_eq!(p.approval_wait_median_ms, Some(25_000));
         let one = store.usage_summary(day + 300_000, 1, Some("q")).unwrap();
         assert_eq!(one.approvals_answered, 2);
-        assert_eq!(median_ms(&mut vec![30_000]), Some(30_000));
-        assert_eq!(median_ms(&mut vec![]), None);
-        assert_eq!(median_ms(&mut vec![3, 1, 2]), Some(2));
+        assert_eq!(median_ms(&mut [30_000]), Some(30_000));
+        assert_eq!(median_ms(&mut []), None);
+        assert_eq!(median_ms(&mut [3, 1, 2]), Some(2));
     }
 
     #[test]

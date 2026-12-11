@@ -176,11 +176,14 @@ impl AgentKind {
     }
 
     /// Is this the scripted test agent? Always false outside test builds.
+    #[cfg(any(test, feature = "scripted-agent"))]
     pub fn is_scripted(self) -> bool {
-        #[cfg(any(test, feature = "scripted-agent"))]
-        if self == AgentKind::Scripted {
-            return true;
-        }
+        self == AgentKind::Scripted
+    }
+
+    /// Is this the scripted test agent? Always false outside test builds.
+    #[cfg(not(any(test, feature = "scripted-agent")))]
+    pub fn is_scripted(self) -> bool {
         false
     }
 

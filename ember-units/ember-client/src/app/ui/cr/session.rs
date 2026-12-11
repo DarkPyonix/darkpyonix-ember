@@ -3228,10 +3228,10 @@ fn TimelineCard(project: &str, members: &[Member]) {
                                                 .fill_max_height()
                                                 .padding(SP[0]), content = move || {
                                             let (ticks, last) = axis.split_at(axis.len().saturating_sub(1));
-                                            for tick in ticks.iter().cloned() {
+                                            for tick in ticks.iter() {
                                                 { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), content = move || {
                                                         Label(
-                                                            &tick,
+                                                            tick,
                                                             Fs::Xs2,
                                                             Weight::Regular,
                                                             Some(paint(p.muted)),

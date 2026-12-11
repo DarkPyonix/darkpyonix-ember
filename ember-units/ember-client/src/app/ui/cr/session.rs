@@ -4811,7 +4811,7 @@ pub fn SessionScreen(focus: Option<String>) {
                         let u = ui.clone();
                         AppButton(
                             "새 세션",
-                            Some(crate::app::ui::cr::session::ICON_EDIT_SVG),
+                            Some(crate::app::ui::cr::shell::ICON_EDIT_SVG),
                             ButtonKind::Primary,
                             false,
                             true,

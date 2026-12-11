@@ -553,7 +553,7 @@ pub fn demo_routines() -> Vec<crate::app::ui::routines::Entry> {
                 mode: default_mode(Harness::ClaudeCode),
                 computer: Some("local".into()),
                 chat_mode: crate::core::wire::ChatMode::Agent,
-            },
+            }.into(),
             continue_session: None,
         },
         runs: vec![Run {

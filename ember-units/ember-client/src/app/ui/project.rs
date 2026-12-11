@@ -2628,7 +2628,7 @@ mod tests {
             time_zone: Some("UTC".into()),
             prompt: "CI 실패를 요약합니다".into(),
             enabled: true,
-            sel: crate::app::ui::home::Selection { project: project.into(), ..crate::app::ui::home::Selection::initial() },
+            sel: crate::app::ui::home::Selection { project: project.into(), ..crate::app::ui::home::Selection::initial() }.into(),
             continue_session: None,
         }
     }

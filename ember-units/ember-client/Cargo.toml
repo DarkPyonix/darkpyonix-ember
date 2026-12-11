@@ -49,6 +49,14 @@ name = "ember-ide-webview"
 path = "src/bin/ember-ide-webview.rs"
 required-features = ["ide-webview"]
 
+# The window tests that must end a process the way the app ends it (FR-L31.1, FR-P8 (3)). Its own
+# `main` runs each case's child half in a fresh process of this binary, so no lib test is an
+# ignored body re-run by its parent.
+[[test]]
+name = "fr_window_exit"
+path = "tests/fr_window_exit.rs"
+harness = false
+
 [features]
 default = ["tls"]
 # `tls` (FR-S11, #1048): the core's wss sockets to an `https` server (rustls with ring, webpki

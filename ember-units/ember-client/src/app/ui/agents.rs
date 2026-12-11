@@ -616,10 +616,21 @@ pub fn kpi_installed(detected: &[DetectedAgent]) -> Option<usize> {
     }
 }
 
-/// Running shims. TODO(server): the client holds no shim or session-process count, so there is
-/// never a source yet; the argument is where one will come from.
-pub fn kpi_shim(running: Option<usize>) -> Option<usize> {
-    running
+/// Installed harnesses whose resident shim is switched on (FR-S8), from the per-harness settings
+/// the server stores (`GET /api/agents/settings`, FR-L20c; an unset `shim` is on). `None` until
+/// both the detected agents and the settings have arrived, so the tile never counts defaults the
+/// server has not confirmed.
+pub fn kpi_shim_on(store: &AgentStore, detected: &[DetectedAgent]) -> Option<usize> {
+    if detected.is_empty() || !store.settings_loaded {
+        return None;
+    }
+    Some(
+        AgentHarness::ALL
+            .iter()
+            .filter(|h| detected.iter().any(|d| d.installed && AgentHarness::of_kind(&d.kind) == Some(**h)))
+            .filter(|h| h.shim_supported() && store.settings(**h).shim)
+            .count(),
+    )
 }
 
 /// The sum of the memory limits set on the installed harnesses, in MB. `None` when no
@@ -887,6 +898,9 @@ pub struct AgentStore {
     pub default_harness: Option<AgentHarness>,
     /// The model id the owner chose with it; `None` until chosen.
     pub default_model: Option<String>,
+    /// Whether [`AgentStore::harness`] holds the server's answer (`GET /api/agents/settings`)
+    /// rather than the harness defaults it starts with.
+    pub settings_loaded: bool,
 }
 
 impl AgentStore {
@@ -899,6 +913,7 @@ impl AgentStore {
             profiles: Vec::new(),
             default_harness: None,
             default_model: None,
+            settings_loaded: false,
         }
     }
 
@@ -948,6 +963,7 @@ impl AgentStore {
             out.effort = got.effort.or(d.effort);
             out.mode = got.mode.as_deref().and_then(home::PermMode::from_key).unwrap_or(d.mode);
         }
+        self.settings_loaded = true;
     }
 
     /// Take the server's profiles (`GET /api/agents/profiles`, FR-L20d). A profile of a harness
@@ -1548,9 +1564,68 @@ mod tests {
         assert_eq!(kpi_installed(&[det("codex", false, None)]), Some(0));
     }
 
+    fn settings_with_shim(entries: &[(&str, Option<bool>)]) -> crate::core::api::AgentSettingsResponse {
+        let settings = entries
+            .iter()
+            .map(|(kind, shim)| {
+                (kind.to_string(), crate::core::api::AgentHarnessSettings { shim: *shim, ..Default::default() })
+            })
+            .collect();
+        crate::core::api::AgentSettingsResponse { settings }
+    }
+
+    #[test]
+    fn fr_l20c_shim_kpi_counts_harnesses_with_the_shim_on() {
+        let detected = [
+            det("claude-code", true, Some("2.1.4")),
+            det("codex", true, None),
+            det("antigravity", true, None),
+            det("omp", false, None),
+        ];
+        let mut store = AgentStore::new();
+        // Codex switched off; Antigravity stored on; Claude Code unset, which is on.
+        store.apply_server_settings(&settings_with_shim(&[("codex", Some(false)), ("antigravity", Some(true))]));
+        assert_eq!(kpi_shim_on(&store, &detected), Some(2));
+        assert_eq!(kpi_text(kpi_shim_on(&store, &detected).map(|n| n.to_string())), "2");
+    }
+
+    #[test]
+    fn fr_l20c_shim_kpi_follows_a_settings_change() {
+        let detected = [det("claude-code", true, None), det("codex", true, None), det("antigravity", true, None)];
+        let mut store = AgentStore::new();
+        store.apply_server_settings(&settings_with_shim(&[]));
+        assert_eq!(kpi_shim_on(&store, &detected), Some(3), "an unset shim is on");
+        store.settings_mut(AgentHarness::Codex).shim = false;
+        assert_eq!(kpi_shim_on(&store, &detected), Some(2));
+        store.apply_server_settings(&settings_with_shim(&[("codex", Some(false)), ("claude-code", Some(false))]));
+        assert_eq!(kpi_shim_on(&store, &detected), Some(1));
+        store.apply_server_settings(&settings_with_shim(&[("codex", Some(true))]));
+        assert_eq!(kpi_shim_on(&store, &detected), Some(3));
+    }
+
+    #[test]
+    fn fr_l20c_shim_kpi_counts_only_installed_harnesses() {
+        let detected = [det("claude-code", true, None), det("codex", false, None)];
+        let mut store = AgentStore::new();
+        store.apply_server_settings(&settings_with_shim(&[]));
+        assert_eq!(kpi_shim_on(&store, &detected), Some(1));
+        assert_eq!(kpi_shim_on(&store, &[det("codex", false, None)]), Some(0));
+    }
+
+    #[test]
+    fn fr_l20c_shim_kpi_says_no_info_before_the_settings_arrive() {
+        let detected = [det("claude-code", true, None), det("codex", true, None)];
+        let store = AgentStore::new();
+        assert!(!store.settings_loaded);
+        assert_eq!(kpi_text(kpi_shim_on(&store, &detected).map(|n| n.to_string())), NO_INFO);
+        let mut loaded = AgentStore::new();
+        loaded.apply_server_settings(&settings_with_shim(&[]));
+        assert!(loaded.settings_loaded);
+        assert_eq!(kpi_shim_on(&loaded, &[]), None, "no detection answer yet");
+    }
+
     #[test]
     fn fr_l20_kpi_without_source_says_no_info() {
-        assert_eq!(kpi_text(kpi_shim(None).map(|n| n.to_string())), "아직 정보가 없습니다");
         assert_eq!(kpi_text(kpi_installed(&[]).map(|n| n.to_string())), NO_INFO);
         assert_eq!(kpi_mem_total_mb(&[None, None]), None);
         assert_eq!(kpi_mem_total_mb(&[]), None);

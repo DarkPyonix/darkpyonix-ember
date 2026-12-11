@@ -590,6 +590,39 @@ async fn fr_s18a_catalogue_keeps_cli_recommendations_and_skill_access_after_reop
 }
 
 #[tokio::test]
+async fn fr_s18b_recommendation_grants_no_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
+    let app = tools::router(store, mcp).layer(axum::Extension(ember_server::owner::OwnerCaller {
+        name: "Tools operator".into(),
+    }));
+    let register = "/api/tools/clis";
+    let cli = json!({"id": "gh", "name": "GitHub CLI", "command": "gh",
+        "recommended_skills": [{"id": "pr-review", "name": "PR review"}]});
+    assert_eq!(request(&app, Method::POST, register, cli).await.0, StatusCode::CREATED);
+    let access_of = |listing: &Value, id: &str| {
+        listing["clis"].as_array().unwrap().iter().find(|row| row["id"] == id).map(|row| row["access"].clone())
+    };
+    let unset = |default: &str| json!({"default": default, "projects": {}, "agents": {}, "sessions": {}});
+
+    // The recommendation registers nothing and sets no mode anywhere.
+    let (_, listing) = request(&app, Method::GET, "/api/tools", Value::Null).await;
+    assert_eq!(listing["clis"].as_array().unwrap().len(), 1, "{listing}");
+    assert_eq!(access_of(&listing, "gh"), Some(unset("ask")));
+    assert_eq!(access_of(&listing, "pr-review"), None);
+
+    // Registered as the client's 스킬 등록 sends it (the recommendation's id as id and command),
+    // the skill starts from its own default, and the CLI's access is unchanged.
+    let skill = json!({"id": "pr-review", "name": "PR review", "command": "pr-review", "kind_detail": "skill",
+        "server_path": dir.path().to_str().unwrap()});
+    assert_eq!(request(&app, Method::POST, register, skill).await.0, StatusCode::CREATED);
+    let (_, listing) = request(&app, Method::GET, "/api/tools", Value::Null).await;
+    assert_eq!(access_of(&listing, "pr-review"), Some(unset("ask")));
+    assert_eq!(access_of(&listing, "gh"), Some(unset("ask")));
+}
+
+#[tokio::test]
 async fn fr_s18a_registration_rejects_invalid_or_duplicate_skill_recommendations() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open_in_memory().unwrap());

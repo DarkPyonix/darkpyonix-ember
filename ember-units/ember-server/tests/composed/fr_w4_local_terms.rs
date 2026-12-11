@@ -1,6 +1,7 @@
-//! FR-W4 (#455): the local computer's terminal relay `/api/computers/local/terms` is served by an
-//! in-process node on a loopback listener, started on first use, with a random in-memory token.
-//! Written test first; not compiled by the author (sub-agents do not build).
+//! FR-W4 (#455), FR-X9b: the local computer's terminal relay `/api/computers/local/terms` is served
+//! by an in-process node, started on first use, as terminal work in memory. The node binds no
+//! port (FR-X9h); metrics are work too (FR-X7). Its terminals are real core keepers (FR-P9) of the
+//! test's own [`CoreKeepers`].
 
 #[path = "compose/mod.rs"]
 mod compose;
@@ -8,8 +9,9 @@ mod compose;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_network::node_proto::wire::*;
+use ember_server::computers::terms::body::*;
 use ember_server::computers::{self, Computers, Registry};
+use ember_platform::test_support::CoreKeepers;
 use ember_server::store::Store;
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -17,8 +19,12 @@ use tokio_tungstenite::tungstenite::Message;
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-fn computers() -> Arc<Computers> {
-    compose::composed(Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector()), Default::default())
+fn computers(keepers: &CoreKeepers) -> Arc<Computers> {
+    compose::composed_with_keepers(
+        Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector()),
+        Default::default(),
+        keepers,
+    )
 }
 
 async fn serve(c: Arc<Computers>) -> (String, tokio::task::JoinHandle<()>) {
@@ -89,8 +95,9 @@ async fn type_until(ws: &mut Ws, line: &str, needle: &str) {
 
 #[tokio::test]
 async fn fr_w4_local_terms_create_list_attach_kill_and_delete() {
+    let keepers = CoreKeepers::new();
     within(async {
-        let (base, task) = serve(computers()).await;
+        let (base, task) = serve(computers(&keepers)).await;
         let http = |p: &str| format!("http://{base}/api/computers/local/terms{p}");
         let c = reqwest::Client::new();
 
@@ -144,64 +151,41 @@ async fn fr_w4_local_terms_create_list_attach_kill_and_delete() {
 }
 
 #[tokio::test]
-async fn fr_w4_local_terms_listener_is_bound_lazily_on_loopback_and_needs_the_token() {
+async fn fr_w4_local_terms_node_starts_lazily() {
+    let keepers = CoreKeepers::new();
     within(async {
-        let c = computers();
-        assert!(compose::local_addr(&c).is_none(), "nothing is bound before the first terminal use");
-        // Other computers' routes and a listing of computers do not start it.
-        let _ = c.client("nope");
-        assert!(compose::local_addr(&c).is_none());
+        let c = computers(&keepers);
+        assert_eq!(compose::local_starts(&c), 0, "nothing starts before the first use");
+        // Other computers' work does not start it.
+        assert!(c.work("nope").is_err());
+        assert_eq!(compose::local_starts(&c), 0);
 
-        let client = c.local_node_client().unwrap();
-        let addr = compose::local_addr(&c).expect("started on first use");
-        assert!(addr.ip().is_loopback(), "{addr}");
-        // The client carries the token and works.
-        assert!(client.terms(&TermListQuery::default()).await.unwrap().is_empty());
-
-        // Without the token the node refuses.
-        let r = reqwest::get(format!("http://{addr}/terms")).await.unwrap();
-        assert_eq!(r.status(), 401);
-        let r = reqwest::Client::new().get(format!("http://{addr}/terms")).bearer_auth("local").send().await.unwrap();
-        assert_eq!(r.status(), 401, "a guessable token is refused");
+        let work = c.work(computers::LOCAL).unwrap();
+        assert_eq!(compose::local_starts(&c), 1, "started on first use");
+        // The terminals, the metrics and the description are work in memory (FR-X7, FR-X9b,
+        // FR-X10a).
+        assert!(work.term_list(Default::default()).await.unwrap().is_empty());
+        assert!(work.metrics(Some(0)).await.is_ok(), "metrics are work in memory");
+        assert_eq!(work.describe_now().await.unwrap().os, std::env::consts::OS);
     })
     .await;
 }
 
 #[tokio::test]
 async fn fr_w4_local_terms_two_calls_share_one_node() {
+    let keepers = CoreKeepers::new();
     within(async {
-        let c = computers();
-        c.local_node_client().unwrap();
-        let first = compose::local_addr(&c).unwrap();
-        c.local_node_client().unwrap();
-        assert_eq!(compose::local_addr(&c).unwrap(), first);
+        let c = computers(&keepers);
+        c.work(computers::LOCAL).unwrap();
+        c.work(computers::LOCAL).unwrap();
+        assert_eq!(compose::local_starts(&c), 1);
 
-        let a = c.local_node_client().unwrap();
-        let b = c.local_node_client().unwrap();
-        let made = a.term_create(&serde_json::from_value(create_body("shared")).unwrap()).await.unwrap();
-        assert!(b.terms(&TermListQuery::default()).await.unwrap().iter().any(|t| t.id == made.term.id));
-        a.term_kill(&made.term.id, None).await.unwrap();
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn fr_w4_local_terms_dropping_computers_closes_the_port() {
-    within(async {
-        let c = computers();
-        c.local_node_client().unwrap();
-        let addr = compose::local_addr(&c).unwrap();
-        assert!(tokio::net::TcpStream::connect(addr).await.is_ok());
-        drop(c);
-        let mut closed = false;
-        for _ in 0..200 {
-            if tokio::net::TcpStream::connect(addr).await.is_err() {
-                closed = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        assert!(closed, "the loopback port is closed after Computers is dropped");
+        let a = c.work(computers::LOCAL).unwrap();
+        let b = c.work(computers::LOCAL).unwrap();
+        let request: TermCreateRequest = serde_json::from_value(create_body("shared")).unwrap();
+        let made = a.term_create(request.into()).await.unwrap().term.unwrap();
+        assert!(b.term_list(Default::default()).await.unwrap().iter().any(|t| t.id == made.id));
+        a.term_kill(&made.id, None).await.unwrap();
     })
     .await;
 }

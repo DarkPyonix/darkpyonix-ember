@@ -53,6 +53,9 @@ pub struct SessionRecord {
     pub id: String,
     pub project: String,
     pub agent: AgentKind,
+    /// The stored agent kind is one this build does not know (FR-D1): shown as an unknown agent
+    /// with the stored name in `agent`, and the session cannot be started.
+    pub agent_unknown: bool,
     pub cwd: String,
     pub model: Option<String>,
     pub native_id: Option<String>,
@@ -812,7 +815,8 @@ fn row_to_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
     Ok(SessionRecord {
         id: r.get(0)?,
         project: r.get(1)?,
-        agent: AgentKind::from_stored(&agent).unwrap_or(AgentKind::Scripted),
+        agent: AgentKind::from_stored(&agent),
+        agent_unknown: AgentKind::from_stored(&agent).is_unknown(),
         cwd: r.get(3)?,
         model: r.get(4)?,
         native_id: r.get(5)?,

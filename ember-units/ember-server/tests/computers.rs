@@ -473,6 +473,7 @@ fn record(id: &str, agent: AgentKind) -> SessionRecord {
         id: id.into(),
         project: "acme".into(),
         agent,
+        agent_unknown: false,
         cwd: "/home/pi/proj".into(),
         model: None,
         native_id: None,

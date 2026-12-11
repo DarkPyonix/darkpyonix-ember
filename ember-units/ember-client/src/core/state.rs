@@ -781,6 +781,7 @@ mod tests {
             id: id.into(),
             project: project.into(),
             agent: "scripted".into(),
+            agent_unknown: false,
             cwd: "/tmp".into(),
             model: None,
             native_id: None,

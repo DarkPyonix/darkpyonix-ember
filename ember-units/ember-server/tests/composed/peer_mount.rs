@@ -241,6 +241,7 @@ fn record(id: &str, cwd: &Path) -> SessionRecord {
         id: id.into(),
         project: "acme".into(),
         agent: AgentKind::ClaudeCode,
+        agent_unknown: false,
         cwd: cwd.to_string_lossy().into_owned(),
         model: None,
         native_id: None,

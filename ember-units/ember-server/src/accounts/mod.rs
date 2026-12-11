@@ -97,7 +97,9 @@ pub fn isolation(agent: AgentKind) -> Result<Isolation, String> {
     match agent {
         AgentKind::ClaudeCode => dir("CLAUDE_CONFIG_DIR"),
         AgentKind::Codex => dir("CODEX_HOME"),
+        #[cfg(any(test, feature = "scripted-agent"))]
         AgentKind::Scripted => dir("EMBER_SCRIPTED_HOME"),
+        AgentKind::Unknown(name) => Err(format!("unknown agent {}", name.as_str())),
         // agy has no configuration-directory variable (`~/.gemini` is fixed, agy 1.2.10).
         AgentKind::Antigravity => Err("Antigravity accounts are not supported yet: agy keeps its \
              login in ~/.gemini and has no variable to point it at another directory"
@@ -193,7 +195,7 @@ fn row_to_account(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
     let agent: String = r.get(1)?;
     Ok(Account {
         id: r.get(0)?,
-        agent: AgentKind::from_stored(&agent).unwrap_or(AgentKind::Scripted),
+        agent: AgentKind::from_stored(&agent),
         label: r.get(2)?,
         config_dir: r.get(3)?,
         status: r.get(4)?,
@@ -451,7 +453,9 @@ impl Accounts {
                 String::new(),
                 "Antigravity accounts are not supported yet.",
             ),
+            #[cfg(any(test, feature = "scripted-agent"))]
             AgentKind::Scripted => (String::new(), String::new(), String::new(), "test agent"),
+            AgentKind::Unknown(_) => (String::new(), String::new(), String::new(), "unknown agent"),
             // Neither CLI has a non-interactive login or status command: the login is the CLI's
             // own interactive one, started with the account's variables.
             AgentKind::Acp(name) if name.as_str() == "gemini" => (
@@ -501,8 +505,9 @@ impl Accounts {
             .get(id)?
             .ok_or_else(|| AccountError::NotFound(id.into()))?;
         let status = match acc.agent {
+            #[cfg(any(test, feature = "scripted-agent"))]
             AgentKind::Scripted => "logged_in",
-            AgentKind::Antigravity => "unknown",
+            AgentKind::Antigravity | AgentKind::Unknown(_) => "unknown",
             // No portable login-status command exists for ACP agents.
             AgentKind::Acp(_) => "unknown",
             agent => {
@@ -1179,7 +1184,7 @@ mod tests {
     /// An ACP agent kind as stored, without registering it as a configured agent (the registry is
     /// process-wide and other tests check what is offered).
     fn acp(name: &str) -> AgentKind {
-        AgentKind::from_stored(name).unwrap()
+        AgentKind::from_stored(name)
     }
 
     fn lookup<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {

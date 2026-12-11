@@ -9,7 +9,7 @@ license = "Apache-2.0"
 #   src/transport/  the transport, always built (formerly the ember-transport crate)
 #   src/hub/        feature `hub` (formerly the ember-hub crate)
 #   src/transfer/   feature `transfer` (formerly the ember-transfer crate)
-#   src/node_proto/ feature `node-proto` (the node protocol, #1182), its client feature `node-client`
+#   src/node_proto/ feature `node-proto` (the node protocol, #1182)
 #   src/work/       feature `work` (the node work wire, protobuf, SPEC FR-X9a..FR-X9g)
 # A unit turns on only the layers it needs.
 [features]
@@ -44,18 +44,6 @@ node-proto = [
     "dep:sha2",
     "dep:x25519-dalek",
     "dep:zeroize",
-]
-# The one typed client of the node API (SPEC FR-D1, #1182), over HTTP or the transport: ember-server
-# and ember-node's `ember-term` use it. A feature of its own, because it brings the HTTP and
-# WebSocket clients.
-node-client = [
-    "node-proto",
-    "http",
-    "dep:http",
-    "dep:http-body-util",
-    "dep:reqwest",
-    "dep:serde_urlencoded",
-    "dep:tokio-tungstenite",
 ]
 # The node work wire: the protobuf schema in proto/work.proto and its framing (SPEC FR-X9a..FR-X9g).
 # The schema is compiled with no protoc binary: protox parses it in Rust and prost-build generates
@@ -117,12 +105,6 @@ keyring = { version = "3", optional = true, features = ["apple-native", "windows
 x25519-dalek = { version = "2", optional = true, features = ["static_secrets"] }
 zeroize = { version = "1", optional = true }
 
-# The node client (`node-client`). Versions follow ember-units/ember-server/Cargo.toml.
-http = { version = "1", optional = true }
-http-body-util = { version = "0.1", optional = true }
-# The query string of the terminal list.
-serde_urlencoded = { version = "0.7", optional = true }
-tokio-tungstenite = { version = "0.29", optional = true }
 
 [build-dependencies]
 prost-build = { version = "0.14", optional = true }
@@ -131,7 +113,7 @@ protox = { version = "0.9", optional = true }
 [dev-dependencies]
 # The tests of every layer run in one `cargo test`: the hub tests need the in-process hub
 # (`fake`), the transfer tests the `transfer` module, the keystore and seal tests `node-proto`, the work wire tests `work`.
-ember-network = { path = ".", features = ["hub", "transfer", "fake", "node-client", "work"] }
+ember-network = { path = ".", features = ["hub", "transfer", "fake", "node-proto", "work"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 serde_json = "1"
 tempfile = "3"

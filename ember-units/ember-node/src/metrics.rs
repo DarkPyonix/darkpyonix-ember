@@ -20,7 +20,7 @@
 //!
 //! Fans (FR-X7c) come from the platform driver too ([`ember_platform::machine::fans`]: the hwmon
 //! sysfs interface on Linux); elsewhere there are none and the sample says why
-//! ([`FANS_UNAVAILABLE`]). [`health`] is the node's health answer with its OS and kinds of work
+//! ([`FANS_UNAVAILABLE`]). [`os_about`] is the OS name and version the node's description carries
 //! (FR-X10a).
 
 use std::collections::HashMap;
@@ -77,26 +77,13 @@ pub fn chip_name(brand: &str) -> Option<String> {
 
 static SAMPLER: Mutex<Option<Sampler>> = Mutex::new(None);
 
-/// The OS name and version, read once per process (the health answer is probed every 30 s).
+/// The OS name and version, read once per process (the server probes the description every 30 s).
 static OS_ABOUT: std::sync::OnceLock<(Option<String>, Option<String>)> = std::sync::OnceLock::new();
 
-/// The kinds of agent work ember-node takes (SPEC FR-X10a): Common Agent only. Computer Use,
-/// Mobile Use and Browser Use are not built in the node.
-pub const NODE_KINDS: &[NodeKind] = &[NodeKind::CommonAgent];
-
-/// This node's health answer (SPEC FR-X10a): healthy, its version, what the computer is and the
-/// kinds of work it takes.
-pub fn health() -> Health {
-    let (os_name, os_version) = OS_ABOUT.get_or_init(ember_platform::machine::os_name_version).clone();
-    Health {
-        ok: true,
-        version: env!("CARGO_PKG_VERSION").into(),
-        os: Some(std::env::consts::OS.to_string()),
-        os_name,
-        os_version,
-        arch: Some(std::env::consts::ARCH.to_string()),
-        kinds: NODE_KINDS.to_vec(),
-    }
+/// The OS name and version the node's description carries (SPEC FR-X10a), read as the metrics
+/// sample reads them; `None` where the node cannot read them.
+pub fn os_about() -> (Option<String>, Option<String>) {
+    OS_ABOUT.get_or_init(ember_platform::machine::os_name_version).clone()
 }
 
 /// Why `fans` is empty on an OS where the node has no fan reading (FR-X7c).
@@ -287,28 +274,6 @@ mod tests {
         if ember_platform::machine::fans().is_none() {
             assert_eq!(reason.as_deref(), Some(FANS_UNAVAILABLE));
         }
-    }
-
-    #[test]
-    fn fr_x10a_health_names_the_os_and_common_agent() {
-        let h = health();
-        assert!(h.ok);
-        assert_eq!(h.os.as_deref(), Some(std::env::consts::OS));
-        assert_eq!(h.arch.as_deref(), Some(std::env::consts::ARCH));
-        assert_eq!(h.kinds, vec![NodeKind::CommonAgent]);
-        let v = serde_json::to_value(&h).unwrap();
-        assert_eq!(v["kinds"], serde_json::json!(["common_agent"]));
-        if ember_platform::os::current() == ember_platform::os::Os::MacOs {
-            assert_eq!(h.os_name.as_deref(), Some("macOS"));
-        }
-    }
-
-    #[test]
-    fn fr_x10a_a_health_without_the_announcement_decodes_empty() {
-        let h: Health = serde_json::from_str(r#"{"ok":true,"version":"0.1.0"}"#).unwrap();
-        assert_eq!(h, Health { ok: true, version: "0.1.0".into(), ..Default::default() });
-        let h: Health = serde_json::from_str(r#"{"ok":true,"version":"x","kinds":["common_agent","browser_use"]}"#).unwrap();
-        assert_eq!(h.kinds, vec![NodeKind::CommonAgent, NodeKind::BrowserUse]);
     }
 
     #[test]

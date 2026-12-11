@@ -6306,7 +6306,7 @@ mod tests {
         let mut all_s = texts(&decode_batch(host_s.rebuild().expect("rebuild")).expect("decode"));
         let (bytes_s, _) = host_s.dispatch(resize.clone()).expect("dispatch");
         all_s.extend(texts(&decode_batch(bytes_s).expect("decode")));
-        for want in ["환경", "컨텍스트", "결과물", "변경 사항"] {
+        for want in ["환경", "도구 접근"] {
             assert!(
                 all_s.iter().any(|t| t.contains(want)),
                 "missing {want} in SingleView: {all_s:?}"

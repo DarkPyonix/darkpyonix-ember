@@ -2368,7 +2368,7 @@ mod tests {
                 ..Default::default()
             })
         };
-        let k = kpis(&c, 0, 0, &summary(Some(95_000), 4));
+        let k = kpis(&c, 0, 0, &summary(Some(90_000), 4));
         assert_eq!(k[3].label, "승인 대기 중앙값");
         assert_eq!((k[3].value.as_str(), k[3].unit), ("1.5", "분"));
         assert!(k[3].available);
@@ -2401,7 +2401,8 @@ mod tests {
         assert_eq!(approval_wait_parts(0), ("0".to_string(), "초"));
         assert_eq!(approval_wait_parts(42_400), ("42".to_string(), "초"));
         assert_eq!(approval_wait_parts(60_000), ("1".to_string(), "분"));
-        assert_eq!(approval_wait_parts(95_000), ("1.5".to_string(), "분"));
+        assert_eq!(approval_wait_parts(90_000), ("1.5".to_string(), "분"));
+        assert_eq!(approval_wait_parts(95_000), ("1.6".to_string(), "분"));
         assert_eq!(approval_wait_parts(3_600_000), ("1".to_string(), "시간"));
         assert_eq!(approval_wait_parts(5_400_000), ("1.5".to_string(), "시간"));
     }

@@ -202,6 +202,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("DELETE", "/api/projects/{name}/computers/{computer_id}", Token),
     ("PUT", "/api/projects/{name}/computers/{computer_id}", Token),
     ("POST", "/api/projects/{name}/git/{*op}", Token),
+    ("GET", "/api/projects/{name}/timeline", Owner),
     ("GET", "/api/providers", Token),
     ("POST", "/api/providers", Owner),
     ("DELETE", "/api/providers/{id}", Owner),

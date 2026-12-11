@@ -280,6 +280,7 @@ const MIGRATIONS: &[&str] = &[
     crate::api::tools::CLI_SKILL_RECOMMENDATIONS_MIGRATION,
     crate::api::integration_cards::MIGRATION,
     crate::mcp::schema::HTTP_MIGRATION,
+    crate::timeline::EVENTS_AT_INDEX_MIGRATION,
     crate::api::integration_cards::GITHUB_MIGRATION,
 ];
 

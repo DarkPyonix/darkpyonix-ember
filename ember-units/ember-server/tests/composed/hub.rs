@@ -125,7 +125,7 @@ fn start_node(net: &MemNetwork, server: &Transport) -> (Transport, tempfile::Tem
     let root = dir.path().canonicalize().unwrap();
     let node = Node::new(NodeConfig::new(TOKEN, vec![root])).unwrap();
     let t = net.transport();
-    tokio::spawn(ember_node::transport::serve(&t, node, PeerGate::allow_list([server.peer_id()])).unwrap());
+    tokio::spawn(ember_node::work::serve(&t, node, PeerGate::allow_list([server.peer_id()])).unwrap());
     (t, dir)
 }
 

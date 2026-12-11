@@ -1,6 +1,7 @@
 name: VS Code extension
 
-# Type check, unit and integration tests (vitest, against the fake manager) and packaging of the
+# Type check, unit and integration tests (vitest, against the fake manager and real core terminal
+# keepers) and packaging of the
 # VS Code extensions, plus the extension's modules against the real DarkPyonix manager built from a
 # pinned darkpyonix-core commit. The in-VS Code e2e run (npm run test:e2e) needs an installed
 # VS Code and is not run here.
@@ -18,8 +19,16 @@ jobs:
     defaults:
       run:
         working-directory: extensions/vscode-darkpyonix
+    env:
+      # The core commit whose terminal keepers the terminal tests run (FR-P9). Bump it on purpose.
+      KEEPER_CORE_REF: d683058958438afb27bbe77e71e80f5bf955f90a
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: DarkPyonix/darkpyonix
+          ref: ${{ env.KEEPER_CORE_REF }}
+          path: .scratch/core
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -29,7 +38,13 @@ jobs:
       - name: Type check
         run: npm run typecheck
       - name: Test
-        run: npm test
+        env:
+          DARKPYONIX_CORE: ${{ github.workspace }}/.scratch/core
+        run: |
+          npm test
+          if pgrep -f "_term_keeper" >/dev/null; then
+            echo "terminal keepers left running:"; pgrep -af "_term_keeper" || true; exit 1
+          fi
       - name: Package
         run: npm run package
       - uses: actions/upload-artifact@v4

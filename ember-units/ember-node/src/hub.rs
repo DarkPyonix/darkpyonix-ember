@@ -62,7 +62,7 @@ pub fn registration_file(state_dir: &Path) -> RegistrationFile {
 
 /// What this node reports as its app on the hub (FR-H10).
 pub fn node_app() -> DeviceApp {
-    DeviceApp::new("ember-node", env!("CARGO_PKG_VERSION"), &[ember_network::node_proto::NODE_SERVICE])
+    DeviceApp::new("ember-node", env!("CARGO_PKG_VERSION"), &[ember_network::work::SERVICE])
 }
 
 fn load_pending_link(state_dir: &Path) -> Option<PendingLinkRecord> {

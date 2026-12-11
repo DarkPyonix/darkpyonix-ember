@@ -19,7 +19,7 @@
 # Secrets: the server token stays in a 0600 file under the run directory. It is passed to curl as a
 # header file (`-H @file`), so it is never on a command line this script runs, and never printed.
 # The node is registered by its peer id (FR-X9h): the registration carries no URL and no token. The
-# node's loopback token is its own: it makes one at start and keeps it in its 0600 `local.json`.
+# node serves no HTTP: it takes work over its transport only.
 set -euo pipefail
 # Throwaway keys stay in the run directory, never in the login keychain (FR-S13: auto would
 # probe the OS keystore and could raise a prompt).
@@ -202,22 +202,20 @@ start_node() {
   [ -s "$RUN/server-peer-id" ] || die "start the server first: the node needs its peer id"
   # FR-N3: the node takes work only from the peer ids in <state dir>/allowed-peers.
   cp "$RUN/server-peer-id" "$ND/allowed-peers"
-  # The node always runs its transport (FR-X9h). EMBER_NODE_LISTEN is its loopback listener for
-  # programs on this computer; the health check below uses it, and needs no token.
+  # The node always runs its transport (FR-X9h) and serves nothing else: its letify listener is
+  # bound at the node port (EMBER_NODE_TRANSPORT_LISTEN), the address it is registered with.
   local from; from="$(log_lines "$LOGS/node.log")"
-  env -u EMBER_NODE_TRANSPORT -u EMBER_NODE_SOCKS_LISTEN -u EMBER_NODE_TOKEN -u EMBER_NODE_ALLOWED_PEERS \
+  env -u EMBER_NODE_SOCKS_LISTEN -u EMBER_NODE_TOKEN -u EMBER_NODE_ALLOWED_PEERS \
     -u EMBER_LETIFY_ADVERTISE \
-    EMBER_NODE_LISTEN="127.0.0.1:$NODE_PORT" EMBER_RELAY_URL=off \
-    EMBER_NODE_ROOTS="$WORK" EMBER_NODE_STATE_DIR="$ND" EMBER_NODE_KEEP_PTY=0 EMBER_HUB_URL=off \
+    EMBER_NODE_TRANSPORT_LISTEN="127.0.0.1:$NODE_PORT" EMBER_RELAY_URL=off \
+    EMBER_NODE_ROOTS="$WORK" EMBER_NODE_STATE_DIR="$ND" EMBER_HUB_URL=off \
     TMPDIR="$RUN/tmp" RUST_LOG="${RUST_LOG:-info}" \
     nohup "$NODE_BIN" >>"$LOGS/node.log" 2>&1 &
   echo $! >"$RUN/node.pid"
-  wait_http "http://127.0.0.1:$NODE_PORT/health" "ember-node"
   printed_id "$LOGS/node.log" "$from" "ember node peer id: " >"$RUN/node-peer-id" \
     || die "the node printed no peer id; see $LOGS/node.log"
-  node_transport_port >"$RUN/node-transport-port" \
-    || die "could not find the node's transport port (lsof); see $LOGS/node.log"
-  say "ember-node on 127.0.0.1:$NODE_PORT, transport 127.0.0.1:$(cat "$RUN/node-transport-port") (pid $(cat "$RUN/node.pid"), roots $WORK, log $LOGS/node.log)"
+  echo "$NODE_PORT" >"$RUN/node-transport-port"
+  say "ember-node on transport 127.0.0.1:$NODE_PORT (pid $(cat "$RUN/node.pid"), roots $WORK, log $LOGS/node.log)"
 }
 
 # log_lines <file>: how many lines it has now (0 when missing), so a start reads only its own lines.
@@ -233,16 +231,6 @@ printed_id() {
     sleep 0.1
   done
   return 1
-}
-
-# node_transport_port: the node binds its letify TCP listener on a random port and, without a hub,
-# advertises no direct address, so the port is read from the node process's TCP listeners: the
-# one that is not its loopback HTTP listener.
-node_transport_port() {
-  local port
-  port="$(lsof -nP -a -p "$(cat "$RUN/node.pid")" -iTCP -sTCP:LISTEN -Fn 2>/dev/null \
-    | sed -n 's/^n.*:\([0-9][0-9]*\)$/\1/p' | grep -vx "$NODE_PORT" | head -1)"
-  [ -n "$port" ] && echo "$port"
 }
 
 start_app() {

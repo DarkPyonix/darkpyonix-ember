@@ -6,7 +6,7 @@
     (replace the binary path, then; the node needs no token, SPEC FR-X9h)
     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.darkpyonix.ember.node.plist
   AbandonProcessGroup: stopping the job does not kill what is left of its process group
-  (PTY keepers and shells), so persistent terminals survive a restart of the daemon.
+  (the core terminal keepers and their shells), so persistent terminals survive a restart of the daemon.
 -->
 <plist version="1.0">
 <dict>

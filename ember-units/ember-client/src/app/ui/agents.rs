@@ -250,6 +250,41 @@ pub fn mem_limit_label(limit: Option<u32>) -> String {
     }
 }
 
+/// The memory limit slider's stops: 1 GB to 16 GB, then one more stop at the right end that
+/// means no limit, so the slider can show an unset limit and drag back to it (#517).
+pub const MEM_SLIDER_MIN_GB: f32 = 1.0;
+pub const MEM_SLIDER_MAX_GB: f32 = 16.0;
+pub const MEM_SLIDER_NO_LIMIT: f32 = MEM_SLIDER_MAX_GB + 1.0;
+/// Discrete steps between the ends, so every stop is a whole number.
+pub const MEM_SLIDER_STEPS: u32 = (MEM_SLIDER_NO_LIMIT - MEM_SLIDER_MIN_GB) as u32 - 1;
+
+/// Where the slider's knob sits for `limit`: the no-limit stop when there is none.
+pub fn mem_slider_value(limit: Option<u32>) -> f32 {
+    match limit {
+        None => MEM_SLIDER_NO_LIMIT,
+        Some(mb) => ((mb / 1024) as f32).clamp(MEM_SLIDER_MIN_GB, MEM_SLIDER_MAX_GB),
+    }
+}
+
+/// The limit a slider position stores: `None` at the no-limit stop, whole GB in MiB otherwise.
+pub fn mem_limit_from_slider(v: f32) -> Option<u32> {
+    let stop = v.round().clamp(MEM_SLIDER_MIN_GB, MEM_SLIDER_NO_LIMIT);
+    if stop >= MEM_SLIDER_NO_LIMIT {
+        None
+    } else {
+        Some(stop as u32 * 1024)
+    }
+}
+
+/// The text beside the slider: the stored value as it is, never one the slider rounded to.
+pub fn mem_slider_label(limit: Option<u32>) -> String {
+    match limit {
+        None => "제한 없음".to_string(),
+        Some(mb) if mb % 1024 == 0 => format!("{} GB", mb / 1024),
+        Some(mb) => format!("{mb} MB"),
+    }
+}
+
 /// The next value after `current` in `options`, wrapping; the first when `current` is absent.
 /// A chip that cycles through a short list uses it.
 pub fn cycle<T: Clone + PartialEq>(options: &[T], current: Option<&T>) -> Option<T> {
@@ -1651,6 +1686,36 @@ mod tests {
         assert!(default_settings(AgentHarness::Antigravity).shim);
         assert!(default_settings(AgentHarness::ClaudeCode).shim);
         assert!(default_settings(AgentHarness::Codex).shim);
+    }
+
+    #[test]
+    fn fr_l20_memory_slider_has_a_no_limit_stop() {
+        // An unset limit sits on the stop past 16 GB and says so; it does not show 4 GB.
+        assert_eq!(mem_slider_value(None), 17.0);
+        assert_eq!(mem_slider_label(None), "제한 없음");
+        assert_ne!(mem_slider_value(None), mem_slider_value(Some(4096)));
+        // 1 GB to 16 GB plus the no-limit stop, each a whole number.
+        assert_eq!(MEM_SLIDER_MIN_GB, 1.0);
+        assert_eq!(MEM_SLIDER_NO_LIMIT, 17.0);
+        assert_eq!(MEM_SLIDER_STEPS, 15);
+        // Dragging to the end clears the limit; the other stops store whole GB in MiB.
+        assert_eq!(mem_limit_from_slider(17.0), None);
+        assert_eq!(mem_limit_from_slider(16.6), None);
+        assert_eq!(mem_limit_from_slider(16.0), Some(16384));
+        assert_eq!(mem_limit_from_slider(1.0), Some(1024));
+        assert_eq!(mem_limit_from_slider(0.2), Some(1024));
+        assert_eq!(mem_limit_from_slider(4.4), Some(4096));
+        // A set limit puts the knob on its GB stop and the label shows the stored value.
+        assert_eq!(mem_slider_value(Some(4096)), 4.0);
+        assert_eq!(mem_slider_value(Some(16384)), 16.0);
+        assert_eq!(mem_slider_value(Some(512)), 1.0);
+        assert_eq!(mem_slider_label(Some(4096)), "4 GB");
+        assert_eq!(mem_slider_label(Some(512)), "512 MB");
+        // A round trip through every stop keeps the value.
+        for gb in 1..=16u32 {
+            assert_eq!(mem_limit_from_slider(mem_slider_value(Some(gb * 1024))), Some(gb * 1024));
+        }
+        assert_eq!(mem_limit_from_slider(mem_slider_value(None)), None);
     }
 
     #[test]

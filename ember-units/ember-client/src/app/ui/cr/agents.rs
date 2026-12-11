@@ -24,8 +24,8 @@ use crate::core::wire::DetectedAgent;
 
 pub use crate::app::ui::agents::{
     add_account, remove_account, can_delete_profile, chatgpt_tokens_today, computer_status, cycle, default_settings,
-    effective_default, fail_options, format_tokens, harness_status, mem_limit_label, move_account,
-    nav_shape, new_profile, next_mem_limit, next_profile_id, pick_account, preview_text,
+    effective_default, fail_options, format_tokens, harness_status, mem_limit_label, mem_limit_from_slider, mem_slider_label, mem_slider_value, move_account,
+    nav_shape, new_profile, MEM_SLIDER_MIN_GB, MEM_SLIDER_NO_LIMIT, MEM_SLIDER_STEPS, next_mem_limit, next_profile_id, pick_account, preview_text,
     proxy_supported, resolve_profile, resolve_section,
     set_account_mode, step_threshold, threshold_label, AccountInfo, AccountMode, AgentHarness,
     AgentStore, HarnessSettings, NavShape, OnFail, Pick, Profile, Routing, Section, SkipReason,
@@ -1235,6 +1235,15 @@ pub fn usage_hero_side_by_side(window_dp: f32) -> bool {
 const USAGE_FIGURES_W: f32 = 320.0;
 const USAGE_BARS_W: f32 = 440.0;
 
+/// The memory limit slider's thumb diameter: the mockup's range input draws a 16 px knob.
+const MEM_THUMB_DP: f32 = 16.0;
+
+/// The memory limit slider's width: `.ag-range input` is 120 px, and 160 px in a window of
+/// 560 px or less, where the control sits under its text with the row's width to itself.
+fn mem_slider_width(window_width_dp: f32) -> f32 {
+    if window_width_dp <= 560.0 { 160.0 } else { 120.0 }
+}
+
 fn HarnessCard(
     h: AgentHarness,
     store: &MutableState<AgentStore>,
@@ -1407,20 +1416,21 @@ fn HarnessCard(
 
                 // Row 7: 세션당 메모리 한도
                 let store_mem = *store;
-                let cur_mb = settings.mem_limit_mb.unwrap_or(4096);
-                let cur_gb = (cur_mb / 1024).clamp(1, 16) as f32;
+                // No limit has its own stop at the right end, so nothing invents a 4 GB value (#517).
+                let cur_limit = settings.mem_limit_mb;
+                let cur_stop = mem_slider_value(cur_limit);
                 SettingRow(
                     "세션당 메모리 한도",
                     "넘으면 그 세션만 종료되고 다른 세션은 계속됩니다.",
                     move || {
                         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], {
                             // The Slider takes the mockup's colours and its name (compose-rust v0.0.7, #428).
-                            { use ::compose_rust::ui::Slider; Slider!(cur_gb, move |v| {
-                                    let gb = v.round().clamp(1.0, 16.0) as u32;
-                                    let mb = gb * 1024;
-                                    edit(&store_mem, |s| s.settings_mut(h).mem_limit_mb = Some(mb));
-                                }, range = (1.0, 16.0), steps = 15, track_color = paint(p.line), active_track_color = paint(p.ink), thumb_color = paint(p.ink), accessible_name = "세션당 메모리 한도", modifier = Modifier::new().width(120.0)) };
-                            Label(&format!("{} GB", cur_gb as u32), Fs::Sm, Weight::Medium, None, Some(1));
+                            // The thumb is the mockup's 16 px range knob, not the design system's larger one (#517).
+                            { use ::compose_rust::ui::Slider; Slider!(cur_stop, move |v| {
+                                    let limit = mem_limit_from_slider(v);
+                                    edit(&store_mem, |s| s.settings_mut(h).mem_limit_mb = limit);
+                                }, range = (MEM_SLIDER_MIN_GB, MEM_SLIDER_NO_LIMIT), steps = MEM_SLIDER_STEPS, track_color = paint(p.line), active_track_color = paint(p.ink), thumb_color = paint(p.ink), thumb_size = MEM_THUMB_DP, accessible_name = "세션당 메모리 한도", modifier = Modifier::new().width(mem_slider_width(crate::app::ui::window_size::current_window_size().width_dp))) };
+                            Label(&mem_slider_label(cur_limit), Fs::Sm, Weight::Medium, None, Some(1));
                         }) };
                     },
                 );
@@ -4356,5 +4366,40 @@ mod tests {
         let button = button.split("ButtonKind::Default").next().unwrap();
         assert!(button.contains("Some(IconRole::Refresh)"), "{button}");
         assert!(!production.contains("IconRole::History"), "the 에이전트 screen has no clock icon");
+    }
+
+    #[test]
+    fn fr_l20_memory_slider_is_wider_in_a_phone_window() {
+        // #517: mockup v8 `.ag-range input{width:160px}` under `@media (max-width:560px)`.
+        assert_eq!(mem_slider_width(1440.0), 120.0);
+        assert_eq!(mem_slider_width(768.0), 120.0);
+        assert_eq!(mem_slider_width(560.0), 160.0);
+        assert_eq!(mem_slider_width(390.0), 160.0);
+        let production = include_str!("agents.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(production.contains("modifier = Modifier::new().width(mem_slider_width("));
+    }
+
+    #[test]
+    fn fr_l20_memory_slider_thumb_is_the_mockup_size() {
+        // #517: the design system's thumb was oversized next to the mockup's 16 px knob.
+        assert_eq!(MEM_THUMB_DP, 16.0);
+        let production = include_str!("agents.rs").split("#[cfg(test)]").next().unwrap();
+        let slider = production.split("use ::compose_rust::ui::Slider; Slider!(cur_stop").nth(1).unwrap();
+        let slider = slider.split("accessible_name").next().unwrap();
+        assert!(slider.contains("thumb_size = MEM_THUMB_DP"), "{slider}");
+    }
+
+    #[test]
+    fn fr_l20_memory_slider_uses_the_no_limit_stop() {
+        // #517: an unset limit showed the slider at an invented 4 GB and could not be restored.
+        let production = include_str!("agents.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains("mem_limit_mb.unwrap_or("), "no default limit is invented");
+        assert!(production.contains("let cur_stop = mem_slider_value(cur_limit);"));
+        let slider = production.split("use ::compose_rust::ui::Slider; Slider!(cur_stop").nth(1).unwrap();
+        let slider = slider.split("accessible_name").next().unwrap();
+        assert!(slider.contains("let limit = mem_limit_from_slider(v);"), "{slider}");
+        assert!(slider.contains("mem_limit_mb = limit"), "{slider}");
+        assert!(slider.contains("range = (MEM_SLIDER_MIN_GB, MEM_SLIDER_NO_LIMIT), steps = MEM_SLIDER_STEPS"), "{slider}");
+        assert!(production.contains("Label(&mem_slider_label(cur_limit), Fs::Sm"));
     }
 }

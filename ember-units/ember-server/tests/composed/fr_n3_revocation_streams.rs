@@ -29,9 +29,10 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::routing::get;
 use ember_node::api::Node;
-use ember_network::node_proto::client::NodeClient;
+use ember_network::work::client::WorkClient;
 use ember_node::config::NodeConfig;
-use ember_network::node_proto::wire::*;
+use ember_platform::test_support::CoreKeepers;
+use ember_server::computers::terms::body::*;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
 use ember_server::computers::{self, Computers, Registry};
@@ -293,19 +294,22 @@ struct NodeFx {
     mem: MemNet,
     addr: PeerAddr,
     /// The node reached without the server's relay (the test's own view of it).
-    direct: NodeClient,
+    direct: WorkClient,
     root: std::path::PathBuf,
     _dir: tempfile::TempDir,
+    /// The node's terminals (FR-P9); ends every keeper the test made.
+    _keepers: CoreKeepers,
 }
 
 async fn start_node() -> NodeFx {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
+    let keepers = CoreKeepers::new();
     let mem = MemNet::new();
-    let addr = mem.serve(Node::new(NodeConfig::new(NODE_TOKEN, vec![root.clone()])).unwrap()).addr;
-    let direct = NodeClient::over_transport(mem.dialer(), addr.clone());
-    NodeFx { mem, addr, direct, root, _dir: dir }
+    let addr = mem.serve(Node::new(NodeConfig::new(NODE_TOKEN, vec![root.clone()])).unwrap().with_darkpyonix_bin(keepers.bin())).addr;
+    let direct = WorkClient::new(mem.dialer(), addr.clone());
+    NodeFx { mem, addr, direct, root, _dir: dir, _keepers: keepers }
 }
 
 fn hello(device: &str) -> String {
@@ -367,7 +371,7 @@ async fn fr_n3_revoked_device_terminal_attach_closes_and_the_terminal_keeps_runn
     ws.send(Message::text(hello("phone"))).await.unwrap();
     let first = next_text(&mut ws, Duration::from_secs(10)).await.expect("no frame").expect("ended");
     assert!(first.contains("attached"), "{first}");
-    assert_eq!(node.direct.term(&tid).await.unwrap().clients.len(), 1);
+    assert_eq!(node.direct.term_get(&tid).await.unwrap().clients.len(), 1);
     wait_live(|| f.devices.gate().live_connections(&phone_t.peer_id()), 1).await;
     // The shell's snapshot and prompt follow the attached frame at an unpredictable moment; read
     // them out first, or one of them is taken for a frame sent after the revoke.
@@ -380,14 +384,14 @@ async fn fr_n3_revoked_device_terminal_attach_closes_and_the_terminal_keeps_runn
     // The relay notices the lost stream and detaches the client on the node.
     let deadline = Instant::now() + HEARTBEAT;
     loop {
-        if node.direct.term(&tid).await.unwrap().clients.is_empty() {
+        if node.direct.term_get(&tid).await.unwrap().clients.is_empty() {
             break;
         }
         assert!(Instant::now() < deadline, "the node still lists the revoked device's client");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     // The terminal is the user's, not the device's: it is still running.
-    assert_eq!(node.direct.term(&tid).await.unwrap().state, TermState::Running);
+    assert_eq!(node.direct.term_get(&tid).await.unwrap().state(), ember_network::work::TermState::Running);
     // And the device cannot attach again.
     assert!(device_ws(&phone, &f.server_t, &format!("/api/computers/{}/terms/{tid}/attach", computer.id))
         .await

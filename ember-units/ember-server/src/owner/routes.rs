@@ -32,6 +32,8 @@ use RouteClass::{Exempt, OtherDoor, Owner, Token};
 pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("POST", "/api/a2a/integrations/calls", Exempt),
     ("GET", "/api/a2a/integrations/{id}/tools", Exempt),
+    ("GET", "/api/a2a/jobs", Exempt),
+    ("POST", "/api/a2a/jobs", Exempt),
     ("POST", "/api/a2a/mcp/calls", Exempt),
     ("DELETE", "/api/a2a/mcp/calls/{call}", Exempt),
     ("DELETE", "/api/a2a/mcp/http/{server}", Exempt),

@@ -1,14 +1,15 @@
 //! The node's file receiver (SPEC `FR-F13`, `FR-F15`, `FR-F16`, `INTENT.md` D24, #773).
 //!
-//! A computer receives files the owner sends it through the server: the server forwards each
-//! call of `/api/computers/{id}/transfers/*` to the routes here (`FR-F14`), so the bodies and
-//! answers are the server's own `/api/transfers*` ones and `ember-client` streams to either
-//! receiver the same way.
+//! A computer receives files the owner sends it through the server: the server carries out each
+//! call of `/api/computers/{id}/transfers/*` as transfer work on this node (`FR-F14`, `FR-X9d`,
+//! [`crate::work`]), and answers its client with the bodies of its own `/api/transfers*`, so
+//! `ember-client` streams to either receiver the same way.
 //!
 //! - Files go to `<state_dir>/received`, or `EMBER_NODE_RECEIVED_DIR` after the `FR-F12` check
 //!   against the state folder ([`ember_network::transfer::received_dir::check`]).
-//! - Writing is the shared [`ReceiveWriter`]: each chunk's SHA-256 before it is written, each
-//!   file's SHA-256 at the end, `0644`, never overwriting.
+//! - Writing is the shared [`ReceiveWriter`]: each write at its file's committed offset, each
+//!   file's SHA-256 at the end, `0644`, never overwriting. A chunk carries no hash of its own on
+//!   the work wire (`FR-X9d`).
 //! - Pending offers and active transfers are kept in `<state_dir>/transfers/ledger.json`. After
 //!   a restart each active transfer reopens its partial folder (adopted only when its record
 //!   matches, `FR-F11`) and continues from the verified offset; partial folders the ledger does
@@ -18,7 +19,7 @@
 //! - Before accepting, the free space of the received folder's file system must cover the bytes
 //!   still to arrive plus [`FREE_MARGIN`] (`FR-F16`).
 //!
-//! Without a state folder (tests, embedding) the receiver is off and every route answers 409.
+//! Without a state folder (tests, embedding) the receiver is off and every call is a conflict.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -31,7 +32,6 @@ use ember_network::transfer::store::{
     DeclaredFile, HistoryRecord, ReceiveWriter, StoreError, StoredFile, TransferDirection, TransferResult,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
 
 /// Folder under the state folder that holds the ledger and the history.
 pub const TRANSFERS_DIR: &str = "transfers";
@@ -64,13 +64,6 @@ impl ReceivePolicy {
         }
     }
 
-    fn as_str(self) -> &'static str {
-        match self {
-            ReceivePolicy::Owner => "owner",
-            ReceivePolicy::Ask => "ask",
-            ReceivePolicy::Off => "off",
-        }
-    }
 }
 
 /// Free bytes of the file system holding a path; `None` when unknown (then nothing is refused).
@@ -148,26 +141,34 @@ struct Ledger {
     active: Vec<Transfer>,
 }
 
-/// `POST /transfers/offers` body. `owner` is set by the server only.
-#[derive(Debug, Clone, Deserialize)]
-pub struct OfferBody {
+/// An offer of files to this node. `owner` is set by the server only (`FR-F15`).
+#[derive(Debug, Clone)]
+pub struct Offer {
     pub from: String,
-    #[serde(default)]
     pub peer_id: Option<String>,
     pub files: Vec<DeclaredFile>,
-    #[serde(default)]
     pub owner: bool,
 }
 
-/// `POST /transfers/{id}/chunks` body.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ChunkBody {
-    #[serde(default)]
-    pub file: usize,
-    pub offset: u64,
-    pub data_base64: String,
-    #[serde(default)]
-    pub sha256: Option<String>,
+/// What became of an offer.
+#[derive(Debug, Clone)]
+pub enum Offered {
+    /// An owner offer accepted at once (`FR-F15`).
+    Accepted(Transfer),
+    /// An offer waiting for an answer on this node.
+    Waiting(PendingOffer),
+}
+
+/// The receiver's state: what [`Receiver::snapshot`] returns.
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub transfers: Vec<Transfer>,
+    pub pending_offers: Vec<PendingOffer>,
+    pub received: Vec<StoredFile>,
+    pub history: Vec<HistoryRecord>,
+    pub policy: ReceivePolicy,
+    pub max_bytes: u64,
+    pub received_dir: PathBuf,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -178,13 +179,14 @@ pub enum RecvError {
     Expired(String),
     #[error("{0}")]
     BadRequest(String),
+    /// The receive mode is off (`FR-F15`).
     #[error("{0}")]
-    Forbidden(String),
+    ReceiveOff(String),
     #[error("{0}")]
     TooLarge(String),
     #[error("{0}")]
     Conflict(String),
-    /// Not enough free space (507, `FR-F16`).
+    /// Not enough free space (`FR-F16`).
     #[error("{0}")]
     NoSpace(String),
     #[error("{0}")]
@@ -306,7 +308,7 @@ pub struct Receiver {
 }
 
 impl Receiver {
-    /// A receiver that answers 409 to everything (no state folder).
+    /// A receiver that refuses everything as a conflict (no state folder).
     pub fn disabled() -> Self {
         Receiver { state: None, free: Mutex::new(Arc::new(free_bytes)) }
     }
@@ -405,28 +407,23 @@ impl Receiver {
         Ok(())
     }
 
-    /// `GET /transfers`: the same shape as the server's snapshot.
-    pub fn snapshot(&self) -> R<Value> {
+    /// The transfers, offers, received files, history and settings (`TransferState`).
+    pub fn snapshot(&self) -> R<Snapshot> {
         let mut g = self.st()?;
         g.expire_pending(now_ms())?;
-        Ok(json!({
-            "ready": true,
-            "devices": [],
-            "transfers": g.ledger.active,
-            "pending_offers": g.ledger.pending,
-            "received": g.received,
-            "history": g.history,
-            "settings": {
-                "receive_mode": g.policy.as_str(),
-                "auto_accept_peers": [],
-                "max_bytes": g.limits.max_bytes,
-                "received_dir": g.received_dir.to_string_lossy(),
-            },
-        }))
+        Ok(Snapshot {
+            transfers: g.ledger.active.clone(),
+            pending_offers: g.ledger.pending.clone(),
+            received: g.received.clone(),
+            history: g.history.clone(),
+            policy: g.policy,
+            max_bytes: g.limits.max_bytes,
+            received_dir: g.received_dir.clone(),
+        })
     }
 
-    /// `POST /transfers/offers` (`FR-F3`, `FR-F10`, `FR-F15`, `FR-F16`).
-    pub fn offer(&self, body: OfferBody) -> R<Value> {
+    /// An offer (`TransferOffer`, `FR-F3`, `FR-F10`, `FR-F15`, `FR-F16`).
+    pub fn offer(&self, body: Offer) -> R<Offered> {
         if body.files.is_empty() {
             return Err(RecvError::BadRequest("the offer has no files".into()));
         }
@@ -443,7 +440,7 @@ impl Receiver {
                 return Err(RecvError::TooLarge(format!("TooLarge: {e}")));
             }
             if g.policy == ReceivePolicy::Off {
-                return Err(RecvError::Forbidden("ReceiveOff: receive mode is off".into()));
+                return Err(RecvError::ReceiveOff("ReceiveOff: receive mode is off".into()));
             }
             (g.policy == ReceivePolicy::Owner && body.owner, g.received_dir.clone())
         };
@@ -475,14 +472,13 @@ impl Receiver {
             g.save_ledger()?;
         }
         if auto {
-            let t = self.accept(&id)?;
-            Ok(json!({ "status": "accepted", "id": id, "transfer": t }))
+            Ok(Offered::Accepted(self.accept(&id)?))
         } else {
-            Ok(json!({ "status": "offered", "id": id, "offer": offer }))
+            Ok(Offered::Waiting(offer))
         }
     }
 
-    /// `POST /transfers/offers/{id}/accept`.
+    /// Accepts a pending offer (`TransferAnswer`).
     pub fn accept(&self, id: &str) -> R<Transfer> {
         let (total, dir) = {
             let mut g = self.st()?;
@@ -525,7 +521,7 @@ impl Receiver {
         Ok(t)
     }
 
-    /// `POST /transfers/offers/{id}/decline`.
+    /// Declines a pending offer (`TransferAnswer`).
     pub fn decline(&self, id: &str) -> R<HistoryRecord> {
         let mut g = self.st()?;
         g.expire_pending(now_ms())?;
@@ -556,18 +552,15 @@ impl Receiver {
         Ok(g.writers.get_mut(id).expect("just inserted"))
     }
 
-    /// `GET /transfers/{id}/resume-offset/{file}` (`FR-F5`).
+    /// The committed offset of one file (`TransferResumeOffset`, `FR-F5`).
     pub fn resume_offset(&self, id: &str, file: usize) -> R<u64> {
         let mut g = self.st()?;
         Self::writer_for(&mut g, id)?.resume_offset(file).map_err(store_err)
     }
 
-    /// `POST /transfers/{id}/chunks` (`FR-F5`): the chunk's hash is checked before the write.
-    pub fn chunk(&self, id: &str, body: &ChunkBody) -> R<Transfer> {
-        use base64::Engine;
-        let data = base64::engine::general_purpose::STANDARD
-            .decode(body.data_base64.trim())
-            .map_err(|e| RecvError::BadRequest(format!("invalid base64 chunk: {e}")))?;
+    /// Writes `data` into file `file` at `offset`, its committed offset (`TransferWrite`,
+    /// `FR-F5`). The bytes carry no hash of their own (`FR-X9d`).
+    pub fn write(&self, id: &str, file: usize, offset: u64, data: &[u8]) -> R<Transfer> {
         let mut g = self.st()?;
         let state = g
             .ledger
@@ -582,14 +575,14 @@ impl Receiver {
             other => return Err(RecvError::Conflict(format!("transfer is in state {other:?}"))),
         }
         let done = Self::writer_for(&mut g, id)?
-            .write_chunk(body.file, body.offset, &data, body.sha256.as_deref())
+            .write_chunk(file, offset, data, None)
             .map_err(store_err)?;
         let t = g.ledger.active.iter_mut().find(|t| t.id == id).expect("checked above");
         t.done = done;
         Ok(t.clone())
     }
 
-    /// `POST /transfers/{id}/complete`: final hashes, then the files move into the folder.
+    /// Final hashes, then the files move into the folder (`TransferControl` `COMPLETE`).
     pub fn complete(&self, id: &str) -> R<Vec<StoredFile>> {
         let mut g = self.st()?;
         if !g.ledger.active.iter().any(|t| t.id == id) {
@@ -646,7 +639,7 @@ impl Receiver {
         self.set_state(id, &[Status::Paused, Status::Failed], Status::Sending)
     }
 
-    /// `POST /transfers/{id}/cancel`: an offer or a transfer; the partial folder goes (`FR-F4`).
+    /// An offer or a transfer; the partial folder goes (`TransferControl` `CANCEL`, `FR-F4`).
     pub fn cancel(&self, id: &str) -> R<HistoryRecord> {
         let mut g = self.st()?;
         g.expire_pending(now_ms())?;
@@ -695,13 +688,14 @@ mod tests {
     fn fr_f3_receiver_expires_a_pending_offer_across_restart() {
         let dir = tempfile::tempdir().unwrap();
         let receiver = Receiver::open(Some(dir.path()), None, ReceivePolicy::Ask).unwrap();
-        let offer = receiver.offer(OfferBody {
+        let offer = receiver.offer(Offer {
             from: "laptop".into(),
             peer_id: None,
             files: vec![DeclaredFile { name: "late.bin".into(), size: 12, sha256: None }],
             owner: false,
         }).unwrap();
-        let id = offer["id"].as_str().unwrap();
+        let Offered::Waiting(offer) = offer else { panic!("an offer without the owner mark waits") };
+        let id = offer.id.as_str();
         {
             let mut state = receiver.st().unwrap();
             state.ledger.pending[0].created_at = now_ms() - 301_000;
@@ -711,9 +705,9 @@ mod tests {
 
         let receiver = Receiver::open(Some(dir.path()), None, ReceivePolicy::Ask).unwrap();
         let snapshot = receiver.snapshot().unwrap();
-        assert_eq!(snapshot["pending_offers"], json!([]));
-        assert_eq!(snapshot["history"][0]["id"], id);
-        assert_eq!(snapshot["history"][0]["result"], "expired");
+        assert!(snapshot.pending_offers.is_empty());
+        assert_eq!(snapshot.history[0].id, id);
+        assert_eq!(snapshot.history[0].result, TransferResult::Expired);
         assert!(receiver.accept(id).is_err());
         assert!(receiver.decline(id).is_err());
         assert!(!dir.path().join("received/.partial").exists());

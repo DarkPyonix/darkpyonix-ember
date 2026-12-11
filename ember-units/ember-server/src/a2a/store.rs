@@ -1,5 +1,6 @@
 //! A2A tables (SPEC FR-T2, FR-T4–FR-T6): runtime tokens, the durable message queue and the
-//! on/off switches.
+//! on/off switches; and the node jobs started for sessions, whose end is reported through that
+//! queue (FR-X4).
 //!
 //! They live in the same SQLite file as the session store but on their own connection, so the
 //! session schema is untouched. Message rows double as the sliding-window history for loop
@@ -36,6 +37,25 @@ CREATE TABLE IF NOT EXISTS a2a_terminal_grants (
 CREATE TABLE IF NOT EXISTS a2a_switches (
     scope    TEXT PRIMARY KEY,
     enabled  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS session_jobs (
+    computer_id    TEXT NOT NULL,
+    job_id         TEXT NOT NULL,
+    session_id     TEXT NOT NULL,
+    computer_name  TEXT NOT NULL,
+    label          TEXT,
+    command        TEXT NOT NULL,
+    cwd            TEXT NOT NULL,
+    started_at     INTEGER NOT NULL,
+    reported_at    INTEGER,
+    PRIMARY KEY (computer_id, job_id)
+);
+CREATE INDEX IF NOT EXISTS session_jobs_open ON session_jobs (computer_id, reported_at);
+CREATE INDEX IF NOT EXISTS session_jobs_session ON session_jobs (session_id, started_at);
+CREATE TABLE IF NOT EXISTS job_event_offsets (
+    computer_id  TEXT PRIMARY KEY,
+    boot_id      TEXT NOT NULL,
+    seq          INTEGER NOT NULL
 );
 ";
 
@@ -132,7 +152,8 @@ pub struct SessionTokens {
 /// `origin_guest_until` marks the message as a guest's (FR-T17): the guest's allowance end in Unix
 /// milliseconds, with `origin_label` holding the guest's display name.
 ///
-/// `kind` is `report` for an FR-T8 report the server built (#995); `NULL` for every other message.
+/// `kind` is `report` for an FR-T8 report the server built (#995) and `job` for the report of a node
+/// job's end (FR-X4); `NULL` for every other message.
 const ADDED_COLUMNS: &[(&str, &str)] = &[
     ("origin_channel", "TEXT"),
     ("origin_label", "TEXT"),
@@ -145,6 +166,49 @@ pub const KIND_REPORT: &str = "report";
 
 /// Prefix of `from_session` for a message from a person in a channel.
 pub const CHANNEL_SENDER_PREFIX: &str = "channel:";
+
+/// [`A2aMessage::kind`] of the report of a node job's end (FR-X4).
+pub const KIND_JOB: &str = "job";
+
+/// Prefix of `from_session` for a job report: `job:<computer id>:<job id>`, never a session id.
+pub const JOB_SENDER_PREFIX: &str = "job:";
+
+/// A node job the server started for a session (FR-X4). The job belongs to the computer it
+/// started on, whatever the session's current computer is later.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionJob {
+    /// The node's job id.
+    pub id: String,
+    /// The computer the job runs on ([`crate::computers::LOCAL`] for this server).
+    pub computer: String,
+    /// The computer's name when the job started.
+    pub computer_name: String,
+    pub session_id: String,
+    pub label: Option<String>,
+    /// The shell command, or the argv joined by spaces.
+    pub command: String,
+    pub cwd: String,
+    /// Unix ms.
+    pub started_at: i64,
+    /// When its report was stored (Unix ms); `None` while the server still follows the job.
+    pub reported_at: Option<i64>,
+}
+
+const JOB_COLUMNS: &str = "job_id, computer_id, computer_name, session_id, label, command, cwd, started_at, reported_at";
+
+fn row_to_job(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionJob> {
+    Ok(SessionJob {
+        id: r.get(0)?,
+        computer: r.get(1)?,
+        computer_name: r.get(2)?,
+        session_id: r.get(3)?,
+        label: r.get(4)?,
+        command: r.get(5)?,
+        cwd: r.get(6)?,
+        started_at: r.get(7)?,
+        reported_at: r.get(8)?,
+    })
+}
 
 const MESSAGE_COLUMNS: &str = "id, from_session, to_session, reply_to, text, created_at, delivered_at, \
      origin_channel, origin_label, origin_guest_until, kind";
@@ -240,7 +304,8 @@ pub struct A2aMessage {
     /// Unix milliseconds. `origin_label` is then the guest's display name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin_guest_until: Option<i64>,
-    /// `Some("report")` for an FR-T8 report built by the server (#995); `None` otherwise.
+    /// `Some("report")` for an FR-T8 report built by the server (#995), `Some("job")` for the
+    /// report of a node job's end (FR-X4); `None` otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
 }
@@ -248,6 +313,11 @@ pub struct A2aMessage {
 impl A2aMessage {
     pub fn is_report(&self) -> bool {
         self.kind.as_deref() == Some(KIND_REPORT)
+    }
+
+    /// The report of a node job's end (FR-X4).
+    pub fn is_job_report(&self) -> bool {
+        self.kind.as_deref() == Some(KIND_JOB)
     }
 }
 
@@ -611,6 +681,121 @@ impl A2aStore {
         Ok(())
     }
 
+    /// Records a job the server started for a session (FR-X4).
+    pub fn insert_session_job(&self, job: &SessionJob) -> anyhow::Result<()> {
+        self.conn.lock().unwrap().execute(
+            &format!("INSERT INTO session_jobs ({JOB_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"),
+            params![
+                job.id,
+                job.computer,
+                job.computer_name,
+                job.session_id,
+                job.label,
+                job.command,
+                job.cwd,
+                job.started_at,
+                job.reported_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The jobs of `computer` whose report is not stored yet, oldest first.
+    pub fn open_jobs(&self, computer: &str) -> anyhow::Result<Vec<SessionJob>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {JOB_COLUMNS} FROM session_jobs WHERE computer_id = ?1 AND reported_at IS NULL
+             ORDER BY started_at, rowid"
+        ))?;
+        let rows = stmt.query_map(params![computer], row_to_job)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The computers that have a job whose report is not stored yet.
+    pub fn computers_with_open_jobs(&self) -> anyhow::Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT DISTINCT computer_id FROM session_jobs WHERE reported_at IS NULL")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The jobs started for `session`, oldest first.
+    pub fn session_jobs(&self, session: &str) -> anyhow::Result<Vec<SessionJob>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {JOB_COLUMNS} FROM session_jobs WHERE session_id = ?1 ORDER BY started_at, rowid"
+        ))?;
+        let rows = stmt.query_map(params![session], row_to_job)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The `boot_id` and `seq` of the last node event of `computer` the server handled.
+    pub fn job_event_offset(&self, computer: &str) -> anyhow::Result<Option<(String, u64)>> {
+        Ok(self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT boot_id, seq FROM job_event_offsets WHERE computer_id = ?1",
+                params![computer],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)),
+            )
+            .optional()?)
+    }
+
+    pub fn set_job_event_offset(&self, computer: &str, boot_id: &str, seq: u64) -> anyhow::Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO job_event_offsets (computer_id, boot_id, seq) VALUES (?1, ?2, ?3)
+             ON CONFLICT (computer_id) DO UPDATE SET boot_id = excluded.boot_id, seq = excluded.seq",
+            params![computer, boot_id, seq.min(i64::MAX as u64) as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Marks job `job` of `computer` reported and stores `text` as its report to the job's session,
+    /// in one transaction, so a job is reported exactly once (FR-X4). `None` when the server did
+    /// not start that job or its report is already stored.
+    pub fn insert_job_report(&self, computer: &str, job: &str, text: &str) -> anyhow::Result<Option<A2aMessage>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let session: Option<String> = tx
+            .query_row(
+                "SELECT session_id FROM session_jobs
+                 WHERE computer_id = ?1 AND job_id = ?2 AND reported_at IS NULL",
+                params![computer, job],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(session) = session else { return Ok(None) };
+        let now = now_ms();
+        tx.execute(
+            "UPDATE session_jobs SET reported_at = ?3 WHERE computer_id = ?1 AND job_id = ?2",
+            params![computer, job, now],
+        )?;
+        let msg = A2aMessage {
+            id: format!("msg_{}", uuid::Uuid::new_v4().simple()),
+            from_session: format!("{JOB_SENDER_PREFIX}{computer}:{job}"),
+            to_session: session,
+            reply_to: None,
+            text: text.into(),
+            created_at: now,
+            delivered_at: None,
+            origin_channel: None,
+            origin_label: None,
+            origin_guest_until: None,
+            kind: Some(KIND_JOB.into()),
+        };
+        tx.execute(
+            "INSERT INTO a2a_messages
+                 (id, from_session, to_session, reply_to, text, created_at, origin_channel, origin_label,
+                  origin_guest_until, kind)
+             VALUES (?1, ?2, ?3, NULL, ?4, ?5, NULL, NULL, NULL, ?6)",
+            params![msg.id, msg.from_session, msg.to_session, msg.text, msg.created_at, msg.kind],
+        )?;
+        tx.commit()?;
+        Ok(Some(msg))
+    }
+
     /// Messages sent by `from` since `since_ms`.
     pub fn sent_since(&self, from: &str, since_ms: i64) -> anyhow::Result<u32> {
         Ok(self.conn.lock().unwrap().query_row(
@@ -848,6 +1033,47 @@ mod tests {
         assert_eq!(s.revoke_session_tokens("s1").unwrap(), 2);
         assert_eq!(s.session_for_token(token).unwrap(), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn job(id: &str, computer: &str, session: &str) -> SessionJob {
+        SessionJob {
+            id: id.into(),
+            computer: computer.into(),
+            computer_name: "pi".into(),
+            session_id: session.into(),
+            label: Some("build".into()),
+            command: "make all".into(),
+            cwd: "/w".into(),
+            started_at: 1,
+            reported_at: None,
+        }
+    }
+
+    /// FR-X4: a job's report is stored once, with the job sender and kind, and the job leaves the
+    /// open list; a job the server did not start gets none.
+    #[test]
+    fn fr_x4_a_job_report_is_stored_once() {
+        let s = A2aStore::open_in_memory().unwrap();
+        s.insert_session_job(&job("j1", "pi-1", "s1")).unwrap();
+        s.insert_session_job(&job("j2", "pi-1", "s1")).unwrap();
+        assert_eq!(s.computers_with_open_jobs().unwrap(), vec!["pi-1".to_string()]);
+        let m = s.insert_job_report("pi-1", "j1", "ended").unwrap().expect("the first report");
+        assert_eq!((m.from_session.as_str(), m.to_session.as_str()), ("job:pi-1:j1", "s1"));
+        assert!(m.is_job_report() && !m.is_report());
+        assert_eq!(s.pending_for("s1").unwrap(), vec![m]);
+        assert_eq!(s.insert_job_report("pi-1", "j1", "again").unwrap(), None);
+        assert_eq!(s.insert_job_report("pi-1", "other", "x").unwrap(), None);
+        assert_eq!(s.insert_job_report("local", "j2", "x").unwrap(), None, "the job id is per computer");
+        assert_eq!(s.pending_for("s1").unwrap().len(), 1);
+        let open: Vec<String> = s.open_jobs("pi-1").unwrap().into_iter().map(|j| j.id).collect();
+        assert_eq!(open, vec!["j2".to_string()]);
+        let listed = s.session_jobs("s1").unwrap();
+        assert!(listed[0].reported_at.is_some() && listed[1].reported_at.is_none());
+        assert_eq!(s.sent_since("s1", 0).unwrap(), 0, "a job sender never counts as the session");
+        assert_eq!(s.job_event_offset("pi-1").unwrap(), None);
+        s.set_job_event_offset("pi-1", "b1", 7).unwrap();
+        s.set_job_event_offset("pi-1", "b2", 3).unwrap();
+        assert_eq!(s.job_event_offset("pi-1").unwrap(), Some(("b2".into(), 3)));
     }
 
     #[test]

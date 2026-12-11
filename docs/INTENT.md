@@ -613,6 +613,8 @@ Rejected: messages as the only channel between sessions.
 
 Rejected: the node receiving directly from the sending device (option B in `.scratch/p1S/773-options.md`), because the node admits only its servers (D39, D42) and the stream protocol cannot yet carry a real chunk; a spool on the server, because the file would then exist on a third machine; plain HTTP node targets; letting the server alone decide auto-accept for every offer, because a non-owner offer must still be answered.
 
+**Update of 2026-12-03: the relay sends work** *[provisional, leader 2026-12-03, lane C, #1279]*. Under D58 the node serves no HTTP route, so the server carries out each relayed call as transfer work on the node's work wire (`FR-X9d`); a chunk crosses it on a bulk stream with its offset and no hash of its own, because letify-link authenticates every record. The chunk hash the sending client attaches covers the client's leg and is checked by the server; the node keeps the final whole-file check.
+
 **Status.** Built and tested on `develop` (`FR-F1`–`FR-F16` and `FR-L27`–`FR-L27.10`; issues #152, #487, #527, #773, #786): `ember/transfer`, server `/api/transfers` and computer relay, `ember-node` receiver, `ember-client` upload/resume, and the `compose-rust` Files screen (with native file dialog on macOS). Relaying to a phone or another non-computer device (`FR-F7`) is not built. Remaining human/owner checks (`darkpyonix#141`): two-computer send, macOS UI send via native panel, and `#786` stopped-server capture.
 
 ### D25: One client design on every OS, after the owner's reference images; Liquid Glass on iOS only
@@ -1277,6 +1279,18 @@ Rejected: relaunching only on the next message for sessions that had a live agen
 
 *[leader, 2026-12-03]* Windows and the client: the client keeps its own record of open windows (`open-windows.json`, no tickets or URLs in it) and reopens them at its next start, and the client itself starts at login, on by default, with a switch in 설정 to turn it off, because windows come back after a reboot only if the client starts. Rejected: writing the record at exit (a crash or a reboot never reaches exit); reopening a window the user closed; leaving login start off by default (a reboot would then bring back the server and the sessions but no windows).
 
+### D61: Persistent terminals are the core keepers; the node and the VS Code extension are their clients *[user, 2026-11-30; leader, 2026-12-01]*
+
+The owner answered #1238 (2026-11-30): terminals live in keeper processes of the core darkpyonix package, found by multicast like kernels, with no record files; they outlive the editor server and the manager, and they are the default terminals of OSE and of Microsoft's `code serve-web`. Reboot restore follows herdr: cwd, label, kind and an agent's resume id only, no environment and no screen (core INTENT D28, core SPEC FR-M11, FR-M12). The leader, 2026-12-01: the move to them is one Ember PR that also deletes the old path, because no interim code merges.
+
+So Ember owns no PTY for a persistent terminal. *[provisional]*
+
+- The `vscode-darkpyonix` extension talks to the keepers directly (`darkpyonix term` and the keeper socket or pipe, core PROTOCOL §7). Its profile is "DarkPyonix (persistent)" and it works with only the manager running.
+- ember node keeps its terminal API for the Ember client, agents and A2A (`FR-P1` to `FR-P7`, `FR-X9e`), with its screen model, input order and control. Each node session is a client of one core keeper: `darkpyonix term new` creates it, the node attaches over PROTOCOL §7 and lists the keepers through discovery. Terminals made by VS Code and by Ember are then one list.
+- Deleted in the same PR: `ember-term`, the node's own PTY spawn and PTY keeper (`ember_platform::pty` keeper and adopt), the node terminal record store, and the `/__terms` route that only `ember-term` used.
+
+Rejected: keeping the node's own PTY sessions beside the keepers (two terminal systems, one of them unreachable without Ember, and two restore rules); moving the node's screen model into the keeper (the core keeper stays a byte ring with offsets, standard library only).
+
 ### D63: Claude Code on a Windows main server and a Mac or Linux node (open) *[provisional, 2026-12-04]*
 
 Status: open, sent to the owner on 2026-12-04 (#1237, `FR-X2`, `FR-X8`).
@@ -1297,6 +1311,14 @@ The owner decided both open questions of #84 on 2026-12-04:
 
 - Q-E84a, "안 함": the extension regression is not run against Microsoft's VS Code build for a side-by-side comparison. A run compares with `expected.json`, recorded from Ember's own green OSE runs.
 - Q-E84b, "이 5개로 확정, 릴리스 차단": the pinned list stays `ms-python.python`, `ms-python.debugpy`, `dbaeumer.vscode-eslint`, `redhat.vscode-yaml` and `mhutchie.git-graph`, and both NFR-W1 steps (activation and deep checks) of `test-ose.yml` block the OSE build, so a regression blocks a release (`publish-ose.yml` runs only after a green OSE build).
+
+### D67: The Windows sandbox token restricts with Everyone again, as codex-rs does *[leader, 2026-12-09, #1196]*
+
+The leader, 2026-12-09: Everyone goes back among the restricting SIDs of the Windows sandbox's `WRITE_RESTRICTED` token, as in codex-rs, still without Users, Authenticated Users and the logon SID (`FR-X9l`). This replaces the leader's 2026-12-03 choice, which left Everyone out so that an Everyone-writable folder would stay read-only to the command.
+
+Why: `bcrypt.dll` opens `\Device\CNG` and `\Device\KsecDD` for writing when it loads. Both devices carry the DACL `D:(A;;0x1201bf;;;WD)(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;RC)(A;;0x1201bf;;;AC)(A;;0x1201bf;;;S-1-15-2-2)` (read on a Windows 11 VM, 2026-12-09). `RESTRICTED` may only read them; write goes to Everyone, SYSTEM, Administrators and the two app package groups. Without one of those among the restricting SIDs, every command that imports `bcrypt.dll` exits with `STATUS_DLL_INIT_FAILED` before `main`: Rust programs that use the system random source, and OpenSSL in Node and Python. In the same VM, `cmd`, `whoami`, `rundll32` and a plain Rust program ran in the sandbox, while `LoadLibrary("bcrypt.dll")` failed with error 1114 (CI run 48210379782, TRAIN 7).
+
+Rejected: the app package groups `S-1-15-2-1` and `S-1-15-2-2` as restricting SIDs (`CreateRestrictedToken` refuses both with `ERROR_INVALID_PARAMETER`); Administrators or SYSTEM (the command could write wherever they may); keeping Everyone out (most commands an agent runs could not start); deny ACEs on Everyone-writable folders found by a scan, as codex-rs's audit does (it covers only the folders it scans). The cost: a folder whose ACL lets Everyone write becomes writable to the command. Folders that only Users, Authenticated Users or the logon session may write stay read-only.
 
 
 ### D68: An agent reaches GitHub through the server's connection, not the session computer's gh *[leader 2026-12-11, #1371]*

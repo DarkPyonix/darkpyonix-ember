@@ -44,8 +44,8 @@
       <ul>
         <li><a href="#owner">터미널의 주인</a></li>
         <li><a href="#survives">무엇을 견디는가</a></li>
-        <li><a href="#vscode">VS Code Web에서</a></li>
-        <li><a href="#ember-term">어느 셸에서나: ember-term</a></li>
+        <li><a href="#vscode">VS Code에서</a></li>
+        <li><a href="#cli">어느 셸에서나: darkpyonix term</a></li>
         <li><a href="#control">누가 제어하는가</a></li>
         <li><a href="#screen">스크롤백과 끝난 터미널</a></li>
         <li><a href="#debug">디버깅</a></li>
@@ -67,30 +67,35 @@
     <div class="note">
       <span class="label">현재 상태</span>
       <p>
-        <span class="pill partial">부분</span> ember node 쪽과 VS Code Web 쪽은 구현되어 있고,
-        <code>ember-units/ember-node/tests/terms.rs</code> 와 컴패니언 확장 자체의 테스트가 있습니다. 실제 창을
-        닫고 두 번째 기기에서 터미널을 다시 여는 종단 간 확인은 아직 하지 않았습니다. Ember
+        <span class="pill partial">부분</span> 터미널은 DarkPyonix 패키지의 터미널 키퍼에서 돕니다.
+        VS Code 쪽은 실제 키퍼로 테스트했고, ember node 쪽 테스트
+        <code>ember-units/ember-node/tests/terms.rs</code> 는 아직 CI에서 컴파일하지 않았습니다. 실제
+        창을 닫고 두 번째 기기에서 터미널을 다시 여는 종단 간 확인은 아직 하지 않았습니다. Ember
         에디터의 터미널 패널과 Ember 클라이언트의 터미널 목록은 계획 단계입니다. 진행은
-        <a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/26">#26</a> 에서 확인합니다.
+        <a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/26">#26</a> 과
+        <a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1238">#1238</a> 에서 확인합니다.
       </p>
     </div>
 
     <h2 id="owner">터미널의 주인</h2>
     <p>
-      터미널 프로세스는 그것이 도는 컴퓨터의 <strong>ember node</strong> 가 소유합니다. IDE 창도,
-      VS Code 자체의 터미널 호스트도, 클라이언트도 아닙니다. 창, 에이전트, 사람은 모두 터미널에
-      붙었다 떨어지는 클라이언트입니다. 붙고 떨어지는 일은 프로그램을 시작하거나 멈추지 않고,
-      프로그램은 스스로 끝나거나 누군가 죽일 때까지 돕니다.
+      터미널 하나는 <strong>터미널 키퍼</strong> 하나입니다. 키퍼는 터미널이 도는 컴퓨터에 있는
+      DarkPyonix 패키지(<code>darkpyonix term</code>)의 작은 프로세스로, 터미널과 최근 출력을
+      쥐고 있습니다. IDE 창도, VS Code 자체의 터미널 호스트도, ember node도, 클라이언트도 주인이
+      아니며, 키퍼는 이들보다 오래 삽니다. 창, 에이전트, 사람은 모두 키퍼에 붙었다 떨어지는
+      클라이언트입니다. 붙고 떨어지는 일은 프로그램을 시작하거나 멈추지 않고, 프로그램은 스스로
+      끝나거나 누군가 죽일 때까지 돕니다.
     </p>
     <p>
-      그래서 한 터미널을 VS Code Web과, 나중에는 Ember 에디터에서 동시에 볼 수 있습니다. VS Code
-      자체의 영구 터미널에는 기대지 않습니다. VS Code 서버가 재시작하거나 되살리기 제한 시간이
-      지나면 끝나기 때문입니다.
+      VS Code 확장은 키퍼와 직접 이야기합니다. ember node도 키퍼에 붙고, 그 위에 Ember에 필요한
+      것(화면을 위한 터미널 모델, 입력 순서, 제어권)을 더합니다. 그래서 VS Code에서 연 터미널과
+      Ember로 연 터미널이 한 목록에 나옵니다. VS Code 자체의 영구 터미널에는 기대지 않습니다.
+      VS Code 서버가 재시작하거나 되살리기 제한 시간이 지나면 끝나기 때문입니다.
     </p>
     <p>
       터미널마다 <strong>출처</strong>(<code>ide-vscode</code>, <code>ide-ember</code>,
       <code>agent</code>, <code>user</code>), 프로젝트, 제목, 태그를 기록합니다. 그래서 목록에서
-      터미널이 어디서 왔는지 보여 줄 수 있습니다.
+      터미널이 어디서 왔는지 보여 줄 수 있습니다. 이 값은 키퍼의 태그에 들어 있습니다.
     </p>
 
     <h2 id="survives">무엇을 견디는가</h2>
@@ -101,110 +106,92 @@
           <tr><td>창을 닫거나 새로 고침</td><td>아무 일도 없습니다. 창은 떨어지기만 합니다.</td></tr>
           <tr><td>다른 기기에서 IDE를 엶</td><td>터미널이 스크롤백, 화면과 함께 다시 목록에 나옵니다.</td></tr>
           <tr><td>VS Code 서버나 ember server 재시작</td><td>아무 일도 없습니다. 둘 다 클라이언트일 뿐입니다.</td></tr>
-          <tr><td>ember node 재시작</td><td>최선을 다합니다. 프로그램은 작은 PTY 키퍼 프로세스 덕에 살아남고, 재시작한 node가 다시 넘겨받습니다.</td></tr>
+          <tr><td>ember node 재시작</td><td>아무 일도 없습니다. 재시작한 node가 키퍼를 다시 찾고, 키퍼의 출력으로 화면을 다시 만듭니다.</td></tr>
+          <tr><td>컴퓨터 재부팅</td><td>키퍼는 끝납니다. DarkPyonix 매니저가 돌던 터미널을 같은 폴더에서 다시 띄웁니다. 화면은 이어지지 않습니다.</td></tr>
         </tbody>
       </table>
     </div>
-    <p>
-      키퍼는 자기 프로세스 세션에서 터미널 핸들의 사본을 쥐고 있으므로, node가 끝나도 셸이 끊기지
-      않습니다. 이 설계에서 몇 가지 한계가 따라옵니다.
-    </p>
     <ul>
-      <li>정상 종료 뒤에는 스크롤백과 화면이 이어집니다. 충돌 뒤에는 넘겨받은 터미널이 빈 화면으로
-          시작하고, 프로그램이 다시 그리면 채워집니다.</li>
-      <li>node가 없는 동안에는 아무도 터미널을 읽지 않습니다. 프로그램은 커널 버퍼가 찰 때까지
-          돌다가 기다립니다. 그 버퍼의 출력은 사라지지 않습니다.</li>
-      <li>넘겨받은 프로그램의 종료 상태는 알 수 없습니다.</li>
-      <li>서비스 관리자가 데몬과 함께 키퍼를 죽이면 안 됩니다. systemd는
-          <code>KillMode=process</code>, launchd는 <code>AbandonProcessGroup=true</code> 를 씁니다.
-          저장소에는 아직 이 유닛 파일이 없습니다.</li>
-      <li>node의 터미널 코드는 Unix 전용이라서 Windows에는 키퍼가 없습니다.</li>
-      <li><code>EMBER_NODE_KEEP_PTY=0</code> 은 키퍼를 끕니다. 그러면 터미널은 데몬과 함께
-          끝납니다.</li>
+      <li>키퍼는 기본으로 최근 출력 4&nbsp;MiB를 보관합니다. 아무도 붙어 있지 않을 때 나온 출력도
+          클라이언트가 다시 붙으면 볼 수 있습니다.</li>
+      <li>끝난 터미널은 지울 때까지, 또는 24시간 동안 붙은 클라이언트가 없을 때까지 출력과 종료
+          상태를 보관합니다.</li>
+      <li>서비스 관리자가 ember node와 함께 키퍼를 죽이면 안 됩니다.
+          <code>ember-units/ember-node/service/</code> 의 유닛 파일은 systemd에
+          <code>KillMode=process</code>, launchd에 <code>AbandonProcessGroup=true</code> 를 씁니다.</li>
+      <li>ember node의 비밀(토큰, 그리고 이름에 <code>TOKEN</code>, <code>SECRET</code>,
+          <code>PASSWORD</code> 가 들어 있거나 <code>_KEY</code> 로 끝나는 모든 변수)은 node가 띄운
+          터미널에 전달되지 않습니다.</li>
     </ul>
 
-    <h2 id="vscode">VS Code Web에서</h2>
+    <h2 id="vscode">VS Code에서</h2>
     <p>
       VS Code는 <strong>vscode-darkpyonix</strong> 확장(<code>extensions/vscode-darkpyonix</code>)으로
-      영구 터미널에 닿습니다. OSE는 이 확장을 내장 확장으로 담고 있습니다. 확장은
-      <code>/__terms</code> 아래에서 node에 닿습니다. VS Code 소스는 고치지 않습니다.
-    </p>
-    <div class="warn">
-      <span class="label">지금은 제공되지 않습니다</span>
-      <p>
-        <code>/__terms</code> 는 VS Code Web 프록시가 제공했고, 프록시는 2026-11-29에 삭제되었습니다
-        (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1184">#1184</a>). 이제 무엇이
-        이것을 제공할지는 아직 정하는 중이므로, <code>ember.terminals.proxyUrl</code> 을 지정하지
-        않으면 VS Code의 영구 터미널에는 닿을 곳이 없습니다.
-      </p>
-    </div>
-    <p>
-      닿을 곳이 생기면 다음과 같이 씁니다.
+      영구 터미널에 닿습니다. OSE는 이 확장을 내장 확장으로 담고 있습니다. 확장은 에디터 서버가 있는
+      컴퓨터의 작업 영역 확장 호스트에서 돌고, 그곳에서 <code>darkpyonix term</code> 을 실행합니다
+      (<code>darkpyonix.cliPath</code> 설정, 기본값 <code>darkpyonix</code>). Ember 없이
+      DarkPyonix만 있으면 됩니다. VS Code 소스는 고치지 않습니다.
     </p>
     <ol>
       <li>OSE에서는 설치할 것이 없습니다. 그 밖에서는 <code>vscode-darkpyonix</code> 의
-          <code>.vsix</code> 를 설치합니다.</li>
-      <li><strong>Ember (persistent)</strong> 프로필로 터미널을 엽니다.</li>
+          <code>.vsix</code> 와 DarkPyonix를 설치합니다.</li>
+      <li><strong>DarkPyonix (persistent)</strong> 프로필로 터미널을 엽니다.</li>
       <li>새 터미널과 작업의 기본값으로 삼으려면 명령 팔레트에서
           <em>Ember: Use Persistent Terminals for New Terminals and Tasks</em> 를 실행합니다. 이 명령은
-          기본 프로필을 바꾸고, 컴퓨터에 있는 <code>ember-term</code> 경로를 입력하면 작업용 자동화
-          프로필도 설정합니다. 아래 마지막 설정은 이 명령이 써 주지 않으므로 직접 추가합니다.</li>
+          아래 설정을 써 줍니다. Windows에서는 기본 프로필만 바꿉니다. 그곳에서 작업과 디버기는 평소대로
+          돌며 영구적이지 않습니다.</li>
     </ol>
 
     <figure class="codeblock" data-copy="복사" data-copied="복사됨">
-      <figcaption>jsonc: 사용자 설정 (설정 명령은 앞의 두 개를 써 줍니다)</figcaption>
-<pre><code><span class="at">"terminal.integrated.defaultProfile.osx"</span>:   <span class="s">"Ember (persistent)"</span>,   <span class="c">// .linux 도 같습니다</span>
-<span class="c">// 작업: VS Code는 자동화 셸을 `&lt;path&gt; -c "&lt;command line&gt;"` 로 실행합니다.</span>
-<span class="at">"terminal.integrated.automationProfile.osx"</span>: { <span class="at">"path"</span>: <span class="s">"/Users/me/.cargo/bin/ember-term"</span>, <span class="at">"args"</span>: [] }, <span class="c">// .linux 도 같습니다</span>
-<span class="c">// 직접 추가: ember-term이 작업에 작업 디렉터리 대신 워크스페이스를 태그로 붙이게 합니다.</span>
-<span class="at">"terminal.integrated.env.osx"</span>: { <span class="at">"EMBER_PROJECT"</span>: <span class="s">"${workspaceFolder}"</span> }</code></pre>
+      <figcaption>jsonc: 설정 명령이 써 주는 사용자 설정</figcaption>
+<pre><code><span class="at">"terminal.integrated.defaultProfile.osx"</span>:   <span class="s">"DarkPyonix (persistent)"</span>,   <span class="c">// .linux, .windows 도 같습니다</span>
+<span class="c">// 작업: VS Code는 자동화 셸을 `&lt;path&gt; &lt;args&gt; -c "&lt;command line&gt;"` 로 실행합니다.</span>
+<span class="at">"terminal.integrated.automationProfile.osx"</span>: { <span class="at">"path"</span>: <span class="s">"darkpyonix"</span>, <span class="at">"args"</span>: [<span class="s">"term"</span>, <span class="s">"run"</span>, <span class="s">"--tag"</span>, <span class="s">"vscode.mode=task"</span>] } <span class="c">// .linux 도 같습니다</span></code></pre>
     </figure>
 
     <p>
-      창이 시작될 때, 포커스를 얻을 때, 그리고 포커스가 있는 동안 5초마다 컴패니언은 프로젝트의
-      터미널을 조회하고 창에 아직 없는 것을 보여 줍니다. 어느 기기에서 열었든 실행 중인 VS Code
-      터미널과, 최근 10분 안에 끝난 작업이 출력과 함께 나옵니다.
+      창이 시작될 때, 포커스를 얻을 때, 그리고 포커스가 있는 동안 5초마다 확장은 키퍼를 조회하고
+      창에 아직 없는 프로젝트의 것을 보여 줍니다. 어느 기기에서 열었든 실행 중인 VS Code 터미널과
+      디버기, 아무도 붙어 있지 않은 실행 중인 작업, 그리고 최근 10분 안에 끝난 작업이 출력과 함께
+      나옵니다.
     </p>
     <ul>
       <li><strong>터미널 탭을 직접 닫으면</strong>(휴지통 아이콘) 프로그램을 죽입니다.
           <code>ember.terminals.killOnClose</code> 설정이 이것을 정합니다.</li>
       <li><strong>창을 닫거나 새로 고치면</strong> 떨어지기만 합니다.</li>
+      <li>영구 터미널에서 <code>code &lt;file&gt;</code> 은 지금의 에디터 서버에서 파일을 엽니다. 그
+          서버가 다시 떠도 마찬가지입니다.</li>
       <li>다른 명령: <em>Ember: Attach to a Persistent Terminal…</em>(출처와 상관없이 컴퓨터의 모든
-          터미널), <em>New Persistent Terminal</em>, <em>Take Control of Terminal</em>,
-          <em>Release Control of Terminal</em>, <em>Kill Persistent Terminal</em>.</li>
+          터미널), <em>New Persistent Terminal</em>, <em>Kill Persistent Terminal</em>.</li>
     </ul>
     <p>
-      <code>tasks.json</code> 의 작업은 <code>ember-term</code> 을 거쳐 영구 터미널에서 돕니다. 창이
-      닫히면 VS Code가 언젠가 작업 터미널을 정리하고, 그때 <code>ember-term</code> 은 떨어지기만
-      하므로 빌드는 계속 돕니다. VS Code 자체의 작업 상태(문제 매처, "작업 실행 중")는 다시 보인
-      터미널로 이어지지 않습니다.
+      <code>tasks.json</code> 의 작업은 <code>darkpyonix term run</code> 을 거쳐 영구 터미널에서
+      돌고, <code>term run</code> 은 작업의 종료 코드로 끝납니다. 창이 닫히면 VS Code가 언젠가 작업
+      터미널을 정리하고, 그때 <code>term run</code> 만 사라지므로 빌드는 키퍼에서 계속 돕니다.
+      VS Code 자체의 작업 상태(문제 매처, "작업 실행 중")는 다시 보인 터미널로 이어지지 않습니다.
     </p>
 
-    <h2 id="ember-term">어느 셸에서나: ember-term</h2>
+    <h2 id="cli">어느 셸에서나: darkpyonix term</h2>
     <p>
-      <code>ember-term</code> 은 ember node와 함께 빌드되는 작은 바이너리입니다. 자신이 도는
-      터미널을 node 세션에 붙이므로, 일반 터미널 프로필로도 쓸 수 있습니다.
+      DarkPyonix CLI는 같은 키퍼를 만들고 다룹니다. 그래서 어느 셸에서 시작한 터미널도 VS Code와
+      ember node에 함께 보입니다.
     </p>
 
     <figure class="codeblock" data-copy="복사" data-copied="복사됨">
       <figcaption>셸</figcaption>
-<pre><code>ember-term                              <span class="c"># 새 영구 셸</span>
-ember-term -c <span class="s">"make -j8"</span>                  <span class="c"># 새 세션에서 명령 실행, 그 종료 상태로 끝남</span>
-ember-term attach &lt;id&gt; [--passive]      <span class="c"># 기존 세션에 붙기</span>
-ember-term attach-or-create --key dev -- npm run dev
-ember-term list
-ember-term kill &lt;id&gt;</code></pre>
+<pre><code>darkpyonix term new [--cwd D] [--project P] [--tag k=v]... [-- argv...]   <span class="c"># 터미널 시작, announce를 JSON으로 출력</span>
+darkpyonix term run -c <span class="s">"make -j8"</span>         <span class="c"># 새 터미널에서 명령을 돌리고 여기서 붙음, 그 종료 코드로 끝남</span>
+darkpyonix term attach &lt;id&gt;               <span class="c"># 이 터미널에서 붙기, Ctrl-]로 떠남</span>
+darkpyonix term list [--json]
+darkpyonix term kill &lt;id&gt;
+darkpyonix term rm &lt;id&gt;                   <span class="c"># 끝난 터미널 지우기</span></code></pre>
     </figure>
-
-    <p>
-      node는 <code>EMBER_NODE_URL</code> 과 <code>EMBER_NODE_TOKEN</code>, 또는
-      <code>~/.ember/node/local.json</code> 으로 찾습니다. 자신의 환경 변수를 모두 넘기고, SIGHUP을
-      받으면 프로그램을 끝내지 않고 떨어지기만 합니다.
-    </p>
 
     <h2 id="control">누가 제어하는가</h2>
     <p>
-      한 터미널에 여러 기기가 동시에 붙을 수 있습니다. 기본적으로는 모두 입력할 수 있습니다.
+      한 터미널에 여러 기기가 동시에 붙을 수 있습니다. 기본적으로는 모두 입력할 수 있습니다. 아래의
+      제어권과 크기는 ember node가 자기 클라이언트(Ember 클라이언트, 에이전트)에 적용하는 규칙입니다.
+      VS Code 탭은 키퍼에 직접 붙으며 제어권 명령이 없습니다.
     </p>
     <ul>
       <li><strong>입력.</strong> 붙어 있는 모든 클라이언트의 키 입력은 node가 받은 순서대로
@@ -225,7 +212,7 @@ ember-term kill &lt;id&gt;</code></pre>
 
     <h2 id="screen">스크롤백과 끝난 터미널</h2>
     <p>
-      node는 모든 바이트를 받는 터미널 모델을 유지합니다. 붙으면 먼저 스냅샷(스크롤백, 화면, 커서,
+      ember node는 모든 바이트를 받는 터미널 모델을 유지합니다. 붙으면 먼저 스냅샷(스크롤백, 화면, 커서,
       입력 모드, 실행 중인 전체 화면 프로그램 포함)을 보내고, 이어서 실시간 스트림을 보냅니다. 둘
       사이에는 빈틈도 겹침도 없습니다.
     </p>
@@ -240,7 +227,7 @@ ember-term kill &lt;id&gt;</code></pre>
 
     <h2 id="debug">디버깅</h2>
     <p>
-      디버거로 시작한 프로그램은 보통 창이 닫힐 때 디버그 어댑터와 함께 죽습니다. 컴패니언은
+      디버거로 시작한 프로그램은 보통 창이 닫힐 때 디버그 어댑터와 함께 죽습니다. macOS와 Linux에서 확장은
       <code>"console": "integratedTerminal"</code> 을 쓰는 <code>launch</code> 를 바꿔 써서, 두 경우에
       이를 막습니다. 프로그램은 127.0.0.1에서 디버거가 기다리는 영구 터미널에서 돌고, VS Code는
       거기에 attach합니다.
@@ -262,21 +249,21 @@ ember-term kill &lt;id&gt;</code></pre>
 
     <h2 id="api">클라이언트 개발자용</h2>
     <p>
-      모든 클라이언트는 같은 node API를 씁니다. 이 컴퓨터에서는 <code>local.json</code> 의 토큰으로,
-      메인 서버에서는 전송으로 들어오며 서버의 피어 id가 곧 신원입니다. VS Code의 터미널은 같은
-      경로를 <code>/__terms</code> 아래에서 쓰며, 이 경로를 무엇이 제공할지는 정하는 중입니다
-      (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1184">#1184</a>).
+      Ember 클라이언트는 아래 서버의 터미널 경로를 씁니다. 서버는 각 호출을 그 컴퓨터의 node에
+      터미널 작업(work)으로 전송을 통해 보내며, 서버의 피어 id가 곧 신원입니다. node 자체에는 터미널
+      HTTP 경로가 없습니다. VS Code 확장과
+      <code>darkpyonix term</code> CLI는 대신 키퍼와 직접 이야기합니다(DarkPyonix PROTOCOL &sect;7).
     </p>
     <div class="tablewrap">
       <table>
         <thead><tr><th scope="col">경로</th><th scope="col">하는 일</th></tr></thead>
         <tbody>
-          <tr><td><code>POST /terms</code></td><td>세션을 만듭니다. <code>key</code> 를 주면 있으면 붙고 없으면 만듭니다.</td></tr>
-          <tr><td><code>GET /terms?project=&amp;origin=&amp;running=</code></td><td>세션 목록, 오래된 것부터.</td></tr>
-          <tr><td><code>GET /terms/{id}/snapshot</code></td><td>붙지 않고 현재 화면만 가져옵니다.</td></tr>
-          <tr><td><code>GET /terms/{id}/attach</code></td><td>WebSocket: hello를 보낸 뒤 입력을 보내고 이벤트를 받습니다.</td></tr>
-          <tr><td><code>POST /terms/{id}/control</code></td><td>제어권을 가져오거나 놓습니다.</td></tr>
-          <tr><td><code>POST /terms/{id}/kill</code></td><td>SIGHUP, 3초 뒤 SIGKILL.</td></tr>
+          <tr><td><code>POST /api/computers/{id}/terms</code></td><td>세션을 만듭니다. <code>key</code> 를 주면 있으면 붙고 없으면 만듭니다.</td></tr>
+          <tr><td><code>GET /api/computers/{id}/terms?project=&amp;origin=&amp;running=</code></td><td>세션 목록, 오래된 것부터.</td></tr>
+          <tr><td><code>GET /api/computers/{id}/terms/{tid}/snapshot</code></td><td>붙지 않고 현재 화면만 가져옵니다.</td></tr>
+          <tr><td><code>GET /api/computers/{id}/terms/{tid}/attach</code></td><td>WebSocket: hello를 보낸 뒤 입력을 보내고 이벤트를 받습니다.</td></tr>
+          <tr><td><code>POST /api/computers/{id}/terms/{tid}/control</code></td><td>제어권을 가져오거나 놓습니다.</td></tr>
+          <tr><td><code>POST /api/computers/{id}/terms/{tid}/kill</code></td><td>SIGHUP, 3초 뒤 SIGKILL.</td></tr>
         </tbody>
       </table>
     </div>

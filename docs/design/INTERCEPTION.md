@@ -17,8 +17,9 @@
 > environment is scrubbed (`FR-A11`); the bridge closes a connection with a wrong secret before
 > reading a frame and forwards a matching one to the node's `ember-work` service over the
 > transport. There is no `EMBER_EXEC_NODE_URL`, no node token in the shim's environment, and no
-> `EMBER_NODE_TRANSPORT=1` to set. The Codex relay opens the node's `/exec-server` over the
-> transport too. Where the text below says "ember node `/exec`", read "the exec bridge".
+> `EMBER_NODE_TRANSPORT=1` to set. Codex's executor is served by ember server itself and sends
+> its process and file requests to the node as work (`FR-X9l`, #1196); no codex binary runs on
+> the node (`FR-A12`), which supersedes recommendation 1 below. Where the text below says "ember node `/exec`", read "the exec bridge".
 >
 > Facts were checked on 2026-10-03 against **Claude Code 2.1.288** and **codex-cli 0.155.1** on
 > macOS. **[V]** marks a fact verified locally, with the evidence named. **[U]** marks a fact that
@@ -75,7 +76,7 @@
 
 ## Recommendation
 
-1. **Codex: (c).** ember node supervises `codex exec-server --listen stdio` on the node. It bridges
+1. **Codex: (c), superseded by `FR-X9l` (#1196): ember server serves the executor and sends work.** Originally: ember node supervises `codex exec-server --listen stdio` on the node. It bridges
    that stdio over the node transport as one more stream, next to the HTTP API, which is already
    listener-agnostic. ember server registers it with `environment/add`. First, verify with a real
    turn that the shell and apply_patch execute remotely.

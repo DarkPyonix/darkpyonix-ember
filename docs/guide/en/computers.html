@@ -250,7 +250,7 @@ curl -X POST http://127.0.0.1:8740/api/hub/devices/&lt;endpoint_id&gt;/computer 
       <table>
         <thead><tr><th scope="col">Agent</th><th scope="col">On another computer</th></tr></thead>
         <tbody>
-          <tr><td>Codex</td><td>Every tool runs on the node through <code>codex exec-server</code>, so Codex must be installed on that computer too.</td></tr>
+          <tr><td>Codex</td><td>Codex runs on the main server. Ember serves Codex's executor there and carries out every command and file change on the node, so the node needs no Codex. Codex's sandbox goes with the work: the node runs a sandboxed command under its OS's own sandbox, and keeps a sandboxed file request inside the paths the sandbox allows, with <code>.git</code>, <code>.agents</code>, <code>.codex</code> and <code>.aws</code> read-only as Codex keeps them. A node whose OS cannot enforce the sandbox refuses the command and says why; it never runs it with weaker restrictions. Full access (<code>danger-full-access</code>) asks for no sandbox, so its commands run on any node.</td></tr>
           <tr><td>Claude Code</td><td>Bash runs on the node through <code>ember-exec</code>. Read, Edit, Write, Glob and Grep work on the main server's disk, where the <a href="#mount">project mount</a> puts the node's folder.</td></tr>
           <tr><td>OMP and other ACP agents</td><td>File reads, writes and terminals that the agent asks Ember for run on the node.</td></tr>
           <tr><td>Antigravity</td><td>Not supported yet: "Antigravity sessions cannot run on another computer yet".</td></tr>

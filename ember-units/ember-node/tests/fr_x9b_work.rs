@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ember_node::api::Node;
+use ember_platform::test_support::CoreKeepers;
 use ember_node::config::NodeConfig;
-use ember_network::node_proto::TermListQuery;
+use ember_node::term::model::TermListQuery;
 use ember_node::work as node_work;
 use ember_network::transport::mem::MemNetwork;
 use ember_network::transport::{Connection, PeerGate, RecvHalf, SendHalf, Transport};
@@ -20,6 +21,8 @@ struct Fixture {
     net: MemNetwork,
     root: PathBuf,
     _dir: tempfile::TempDir,
+    // Last, so it outlives the node: dropping it ends every keeper the terminals ran in.
+    _keepers: CoreKeepers,
 }
 
 impl Drop for Fixture {
@@ -39,13 +42,15 @@ async fn start_with(times: node_work::WorkTimes) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
-    let node = Node::new(NodeConfig::new("test-token", vec![root.clone()])).unwrap();
+    // Terminals are keepers of the core darkpyonix package (FR-P9).
+    let keepers = CoreKeepers::new();
+    let node = Node::new(NodeConfig::new("test-token", vec![root.clone()])).unwrap().with_darkpyonix_bin(keepers.bin());
     let net = MemNetwork::new();
     let (node_t, server_t) = (net.transport(), net.transport());
     let gate = PeerGate::allow_list([server_t.peer_id()]);
     gate.attach(&node_t);
     tokio::spawn(node_work::serve_with(&node_t, node.clone(), gate, times).unwrap());
-    Fixture { node, node_t, server_t, net, root, _dir: dir }
+    Fixture { node, node_t, server_t, net, root, _dir: dir, _keepers: keepers }
 }
 
 async fn within<T>(future: impl std::future::Future<Output = T>) -> T {
@@ -89,7 +94,7 @@ async fn open_untimed(from: &Transport, node: &Transport, work: Work) -> Stream 
     let conn = from.connect(node.peer_id(), SERVICE).await.unwrap();
     let (mut send, recv) = conn.open_bi().await.unwrap().into_split();
     write_frame(&mut send, &work).await.unwrap();
-    let kind = work.kind.clone().unwrap_or(work::Kind::Describe(Describe {}));
+    let kind = work.kind.clone().unwrap_or(work::Kind::Describe(Describe::default()));
     let compression = compression(&work, &kind).unwrap_or(Compression::None);
     Stream { _conn: conn, send, recv, writer: FrameWriter::new(compression).unwrap(), reader: FrameReader::new(compression).unwrap() }
 }
@@ -176,7 +181,7 @@ fn refusal_code(kind: output::Kind) -> RefusalCode {
 #[tokio::test]
 async fn fr_x9a_describe_names_the_schema_and_the_common_agent_kind() {
     let f = start().await;
-    let mut stream = open(&f.server_t, &f.node_t, work::Kind::Describe(Describe {})).await;
+    let mut stream = open(&f.server_t, &f.node_t, work::Kind::Describe(Describe::default())).await;
     let output::Kind::Description(description) = next(&mut stream).await else { panic!("not a description") };
     assert_eq!(description.versions, [VERSION]);
     assert_eq!(description.kinds, [NodeKind::CommonAgent as i32]);
@@ -306,7 +311,7 @@ async fn fr_x9a_a_peer_not_on_the_allow_list_gets_no_answer() {
     let answered = tokio::time::timeout(Duration::from_secs(3), async {
         let conn = stranger.connect(f.node_t.peer_id(), SERVICE).await.ok()?;
         let (mut send, mut recv) = conn.open_bi().await.ok()?.into_split();
-        write_frame(&mut send, &Work { kind: Some(work::Kind::Describe(Describe {})), ..Default::default() }).await.ok()?;
+        write_frame(&mut send, &Work { kind: Some(work::Kind::Describe(Describe::default())), ..Default::default() }).await.ok()?;
         read_frame::<_, Output>(&mut recv).await.ok().flatten()
     })
     .await

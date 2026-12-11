@@ -327,8 +327,7 @@ pub fn stage_check_look(check: Check, p: &Palette) -> StageCheckLook {
 
 const ICON_TICK_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>"#;
 
-// TODO(compose-rust#767): v0.0.7 `Checkbox` takes a container
-// and check colour and a size (#428, closed), but no shape or corner radius and no partial state. The square is painted and
+// The pinned `Checkbox` takes a container and check colour and a size (#428, closed), but no shape or corner radius and no partial state. The square is painted and
 // the toolkit checkbox lies over it at alpha 0, so the role, the checked state, keyboard focus and
 // the tap stay the toolkit's. A partial check reports unchecked to assistive tech.
 /// A stage check (`.vcs-cb`): a painted `side` px square over an invisible toolkit checkbox that
@@ -1477,7 +1476,7 @@ fn DiffViewAtWidth(file: &FileDiff, staging: &MutableState<Staging>, pane_width:
                                 Label(sign_str, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
                             }) };
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
-                            { use ::compose_rust::ui::Text; Text!(&l.text, type_role = crate::app::ui::fonts::text_role(TypeRole::Mono), font_size = Fs::Xs2.size(), line_height = Fs::Xs2.line_height(), color = paint(p.text), max_lines = 1, word_break = compose_rust::WordBreak::KeepAll) };
+                            { use ::compose_rust::ui::Text; Text!(&l.text, type_role = TypeRole::Mono, font_size = Fs::Xs2.size(), line_height = Fs::Xs2.line_height(), color = paint(p.text), max_lines = 1, word_break = compose_rust::WordBreak::KeepAll) };
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
                         }) };
                     }
@@ -1964,17 +1963,20 @@ struct CommitDraft {
     amend: MutableState<bool>,
 }
 
+/// The staging a change list opens with: every changed line checked, as in mockup v8's
+/// 변경 사항 (a line is on unless the user turned it off). The commit then stages whatever is
+/// still checked, so the user unchecks what stays out rather than checking what goes in (#517).
+fn initial_staging(diffs: &[FileDiff]) -> Staging {
+    Staging::new(diffs, true)
+}
+
 /// Remembers a [`CommitDraft`] for `snap` (empty without one); `scope` is the project and the
 /// reload count, so a reload or another project starts the staging again.
 fn commit_draft(snap: Option<&RepoSnapshot>, scope: Option<(String, u64)>) -> CommitDraft {
     let diffs = snap.map(|s| s.changes.clone()).unwrap_or_default();
     let staged = snap.map(|s| s.staged.clone()).unwrap_or_default();
-    let staging_key = (scope, snap.map(|s| s.branch.clone()), staged.clone(), diffs.clone());
-    let staging = remember_with_key(staging_key, || {
-        let mut state = Staging::new(&diffs, false);
-        for diff in &diffs { if staged.contains(&diff.path) { state.toggle_file(diff); } }
-        mutable_state_of(state)
-    });
+    let staging_key = (scope, snap.map(|s| s.branch.clone()), staged, diffs.clone());
+    let staging = remember_with_key(staging_key, || mutable_state_of(initial_staging(&diffs)));
     let summary = remember(|| mutable_state_of(String::new()));
     let body = remember(|| mutable_state_of(String::new()));
     let amend = remember(|| mutable_state_of(false));
@@ -2721,7 +2723,7 @@ fn HistoryRow(e: &HistoryEntry, layout: PaneLayout, selected: bool, on_select: i
     let row_label = format!("커밋 {} {}", e.short, e.subject);
     NamedClickableOn(&row_label, frame, Some(fill), Alignment::TopStart, on_select, move || {
         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[2]), {
-            // TODO(compose-rust#308): lane graph indicator dot. Full SVG/Canvas parent-edge curves wait on compose-rust#308.
+            // Lane graph indicator dot; no parent-edge curves are drawn.
             let dot_color = if e.is_merge { p.sky.strong } else { p.blue.strong };
             { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(8.0, 8.0).background(paint(dot_color)).shape_role(ShapeRole::Full)) };
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().weight(1.0), {
@@ -6256,6 +6258,20 @@ mod tests {
         assert_eq!(all.check(&d), Check::On);
         all.toggle_file(&d);
         assert_eq!(all.check(&d), Check::Off);
+    }
+
+    #[test]
+    fn fr_l19_changes_open_with_every_line_staged() {
+        // #517: mockup v8 opens 변경 사항 with every file checked, whatever the index holds.
+        let snap = sample_snapshot();
+        let st = initial_staging(&snap.changes);
+        for d in &snap.changes {
+            if d.added() + d.removed() > 0 {
+                assert_eq!(st.check(d), Check::On, "{}", d.path);
+            }
+        }
+        // Everything checked plans no unstaging of what the index already holds.
+        assert!(!plan_staging(&snap, &st).iter().any(|op| matches!(op, crate::app::ui::vcs::StageOp::Unstage(_))));
     }
 
     #[test]

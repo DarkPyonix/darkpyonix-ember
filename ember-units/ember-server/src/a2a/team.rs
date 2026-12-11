@@ -688,7 +688,7 @@ fn check_profile(profile: Option<&str>, account: Option<&str>, agent: crate::age
 fn session_error(e: SessionError) -> A2aError {
     match e {
         SessionError::NotFound(id) => A2aError::NotFound(format!("session {id} not found")),
-        SessionError::AgentUnavailable(_) | SessionError::Account(_) | SessionError::Busy(_) => {
+        SessionError::AgentUnavailable(_) | SessionError::UnknownAgent(_) | SessionError::Account(_) | SessionError::Busy(_) => {
             A2aError::BadRequest(format!("{e:#}"))
         }
         SessionError::Other(e) => A2aError::Other(e),

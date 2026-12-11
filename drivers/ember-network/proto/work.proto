@@ -25,6 +25,7 @@ message Work {
     TermAttach term_attach = 24;
     TermControl term_control = 25;
     TermKill term_kill = 26;
+    TermRemove term_remove = 27;
     // Files (SPEC FR-X9j). The data kinds (read, write, pwrite) open bulk streams.
     FsStat fs_stat = 40;
     FsLstat fs_lstat = 41;
@@ -52,6 +53,24 @@ message Work {
     // The one kind the node sends: a CLI registered on the server, called in a node terminal
     // (SPEC FR-X8). Only the server serves it; a node refuses it with WRONG_DIRECTION.
     ServerCliCall server_cli = 79;
+    // Background jobs and the node's event log (SPEC FR-X9m).
+    JobStart job_start = 80;
+    Empty job_list = 81;
+    JobGet job_get = 82;
+    JobKill job_kill = 83;
+    JobRemove job_remove = 84;
+    // Streams the node's event log until the server cancels or drops it.
+    NodeEvents node_events = 85;
+    // One sample of the computer's status for the monitor (SPEC FR-X7). Answers ComputerSample.
+    MetricsGet metrics = 86;
+    // File transfers to the node's receiver (SPEC FR-X9d, FR-F13). A write opens a bulk stream.
+    Empty transfer_state = 90;
+    TransferOffer transfer_offer = 91;
+    TransferAnswer transfer_answer = 92;
+    TransferWrite transfer_write = 93;
+    TransferResumeOffset transfer_resume_offset = 94;
+    TransferControl transfer_control = 95;
+    Empty transfer_history_clear = 96;
   }
   // Who asked for the work and how to recognise it when it is sent again.
   WorkContext context = 2;
@@ -72,6 +91,9 @@ message WorkContext {
   // When re-attaching a running or finished streaming kind by its work id: the output offset
   // already received, so the node sends only what follows.
   optional uint64 resume_offset = 5;
+  // The file scope of the work (SPEC FR-X9l): a file kind checks each path against it after the
+  // node's path policy. Unset: no scope beyond the path policy.
+  Sandbox scope = 6;
 }
 
 enum Encoding {
@@ -95,7 +117,7 @@ message Input {
     // Also the input of a server_cli call.
     ExecInput exec = 10;
     TermInput term = 24;
-    // The bytes of an FsWrite or FsPwrite, in order, at most MAX_CHUNK each.
+    // The bytes of an FsWrite, FsPwrite or TransferWrite, in order, at most MAX_CHUNK each.
     FileChunk file_chunk = 44;
     GitChunk git = 60;
     OseRelayInput ose_relay = 75;
@@ -120,7 +142,7 @@ message Output {
     TermInfo term = 22;
     TermSnapshot term_snapshot = 23;
     TermEvent term_event = 24;
-    // A unary kind that has nothing to return (control, kill) succeeded.
+    // A unary kind that has nothing to return (control, kill, remove) succeeded.
     Done done = 25;
     // Files (SPEC FR-X9j).
     FileStat file_stat = 40;
@@ -143,6 +165,20 @@ message Output {
     // A server CLI call whose access is ask and that belongs to no session: ask the person at
     // the calling terminal (FR-X8).
     ServerCliAsk server_cli_ask = 79;
+    // Background jobs and the node's event log (SPEC FR-X9m). JobKill and JobRemove answer Done.
+    JobInfo job = 80;
+    JobInfoList job_list = 81;
+    JobDetail job_detail = 82;
+    NodeEvent node_event = 85;
+    // The computer's status (SPEC FR-X7).
+    ComputerSample metrics = 86;
+    // File transfers (SPEC FR-X9d).
+    TransferState transfer_state = 90;
+    TransferOffered transfer_offered = 91;
+    TransferRow transfer_row = 92;
+    TransferRecord transfer_record = 93;
+    TransferOffset transfer_offset = 94;
+    TransferStoredList transfer_stored = 95;
   }
 }
 
@@ -200,12 +236,25 @@ enum RefusalCode {
   // The server cannot see the files of the call's project: it has no project mount for its OS,
   // or the mount failed (FR-X8).
   NO_PROJECT_FILES = 28;
+  // The node cannot enforce the sandbox the work asks for (SPEC FR-X9l); the message says why.
+  SANDBOX_UNAVAILABLE = 29;
+  // File transfers (SPEC FR-X9d): the offer expired before an answer.
+  TRANSFER_EXPIRED = 90;
+  // The free space of the received-files folder does not cover the offer (FR-F16).
+  NO_SPACE = 91;
+  // The node's receive mode is off (FR-F15).
+  RECEIVE_OFF = 92;
 }
 
 // ------------------------------------------------------------------------------------------
 // Describe (FR-X10)
 
-message Describe {}
+message Describe {
+  // Also describe the node's computer for the agent's environment block (SPEC FR-X9n):
+  // NodeDescription.environment. Probing the toolchains takes time, so a plain Describe, which
+  // only negotiates, does not ask for it.
+  bool environment = 1;
+}
 
 message NodeDescription {
   // Schema packages the node speaks, such as "ember.work.v1".
@@ -217,6 +266,35 @@ message NodeDescription {
   string arch = 5;
   // Encodings the node reads and writes besides ENCODING_NONE.
   repeated Encoding encodings = 6;
+  // Set only when the Describe asked for it.
+  NodeEnvironment environment = 7;
+  // The OS name ("macOS", the NAME of /etc/os-release) and version ("15.2", VERSION_ID), as the
+  // metrics sample reads them (SPEC FR-X10a); absent where the node cannot read them.
+  optional string os_name = 8;
+  optional string os_version = 9;
+}
+
+// The node's computer, for the agent's environment block (SPEC FR-X3, FR-S7, FR-X9n).
+message NodeEnvironment {
+  // Human-readable OS release, such as "macOS 26.5" or the PRETTY_NAME of /etc/os-release.
+  optional string os_version = 1;
+  // Kernel release (uname -r).
+  optional string kernel = 2;
+  string hostname = 3;
+  optional string user = 4;
+  optional string home = 5;
+  // The user's login shell.
+  optional string shell = 6;
+  // The roots file and exec work is confined to.
+  repeated string roots = 7;
+  // Toolchains found on the node's PATH, by tool name.
+  map<string, Toolchain> toolchains = 8;
+}
+
+message Toolchain {
+  string path = 1;
+  // First non-empty line of the tool's version output.
+  optional string version = 2;
 }
 
 enum NodeKind {
@@ -278,6 +356,68 @@ message ExecStart {
   // The CLIs registered on the server (SPEC FR-X8). The node puts a shim for each in front of the
   // command's PATH; calling one runs it on the server (ServerCliCall).
   ServerClis server_clis = 7;
+  // Run confined by this sandbox (SPEC FR-X9l), never weaker: a node that cannot enforce it
+  // answers Refused { SANDBOX_UNAVAILABLE } and runs nothing. Unset: no sandbox.
+  Sandbox sandbox = 8;
+  // Build the environment from the node's own with Codex's rules, then add env. Unset: env and
+  // env_clear as above.
+  EnvPolicy env_policy = 9;
+}
+
+// What a sandboxed command or a scoped file work may touch (SPEC FR-X9l).
+message Sandbox {
+  // The whole filesystem is readable (Codex's `:root` read entry).
+  bool read_all = 1;
+  repeated SandboxPath paths = 2;
+  // Network access is allowed.
+  bool network = 3;
+  // Git-style glob patterns of paths that must not be read (Codex allows globs for deny only).
+  repeated string deny_read_globs = 4;
+}
+
+message SandboxPath {
+  oneof target {
+    // An absolute node path.
+    string path = 1;
+    // A path the node resolves itself.
+    SpecialPath special = 2;
+  }
+  SandboxAccess access = 3;
+}
+
+enum SandboxAccess {
+  SANDBOX_ACCESS_UNSPECIFIED = 0;
+  SANDBOX_ACCESS_READ = 1;
+  SANDBOX_ACCESS_WRITE = 2;
+  // Neither read nor write; wins over a read or write entry above it.
+  SANDBOX_ACCESS_DENY = 3;
+}
+
+enum SpecialPath {
+  SPECIAL_PATH_UNSPECIFIED = 0;
+  // The node's temporary directory ($TMPDIR, or the OS's).
+  SPECIAL_PATH_TMPDIR = 1;
+  // /tmp on Unix.
+  SPECIAL_PATH_SLASH_TMP = 2;
+  // The OS's read-only platform defaults a command needs to start.
+  SPECIAL_PATH_MINIMAL = 3;
+}
+
+// Codex's shell environment policy (codex-rs protocol `populate_env` at rust-v0.167.0).
+message EnvPolicy {
+  EnvInherit inherit = 1;
+  bool ignore_default_excludes = 2;
+  // Case-insensitive patterns with `*` and `?`.
+  repeated string exclude = 3;
+  repeated string include_only = 4;
+  map<string, string> set = 5;
+}
+
+enum EnvInherit {
+  ENV_INHERIT_UNSPECIFIED = 0;
+  ENV_INHERIT_ALL = 1;
+  ENV_INHERIT_CORE = 2;
+  ENV_INHERIT_NONE = 3;
 }
 
 message ExecInput {
@@ -327,7 +467,10 @@ enum TermState {
   TERM_STATE_UNSPECIFIED = 0;
   RUNNING = 1;
   EXITED = 2;
-  LOST = 3;
+  // 3 was LOST (a session of a previous node run that could not be re-adopted); terminals
+  // are core keepers now and are always re-attached.
+  reserved 3;
+  reserved "LOST";
 }
 
 enum TermRefusal {
@@ -524,6 +667,12 @@ message TermKill {
   string id = 1;
   // 0 is SIGHUP, escalating to SIGKILL after a grace period.
   int32 signal = 2;
+}
+
+// Forgets a finished session; a running one is refused with CONFLICT. Answered with Done.
+// Replaces DELETE /terms/{id}.
+message TermRemove {
+  string id = 1;
 }
 
 // ------------------------------------------------------------------------------------------
@@ -1074,4 +1223,374 @@ message ServerCliAsk {
 
 message ServerCliAnswer {
   bool allow = 1;
+}
+
+// ------------------------------------------------------------------------------------------
+// Background jobs and the node's event log (SPEC FR-X4, FR-X9m)
+
+// Starts a command with pipes that the node owns: it keeps running when the stream that started
+// it ends. Replaces POST /jobs.
+message JobStart {
+  oneof program {
+    // Run this argv directly, with no shell.
+    Argv argv = 1;
+    // Run through /bin/sh -c.
+    string shell = 2;
+  }
+  // Working directory; must be inside an allowed root.
+  string cwd = 3;
+  // Variables added to, or overriding, the node's environment.
+  map<string, string> env = 4;
+  // Start from an empty environment plus env.
+  bool env_clear = 5;
+  // Free-form label shown in listings, such as the session that started the job.
+  optional string label = 6;
+}
+
+enum JobState {
+  JOB_STATE_UNSPECIFIED = 0;
+  JOB_STATE_RUNNING = 1;
+  JOB_STATE_EXITED = 2;
+  JOB_STATE_SIGNALED = 3;
+}
+
+message JobInfo {
+  string id = 1;
+  optional string label = 2;
+  oneof program {
+    Argv argv = 3;
+    string shell = 4;
+  }
+  string cwd = 5;
+  // Set while the job runs.
+  optional uint32 pid = 6;
+  JobState state = 7;
+  // Set once the job finished.
+  ExitStatus exit = 8;
+  uint64 started_ms = 9;
+  optional uint64 finished_ms = 10;
+  // Bytes of output produced so far, stdout and stderr together.
+  uint64 output_bytes = 11;
+}
+
+// The node's jobs, oldest first.
+message JobInfoList {
+  repeated JobInfo jobs = 1;
+}
+
+message JobGet {
+  string id = 1;
+  // At most this many bytes of the output tail; unset for the whole kept tail.
+  optional uint64 tail = 2;
+}
+
+message JobDetail {
+  JobInfo job = 1;
+  // The last bytes of stdout and stderr together, lossily decoded as UTF-8.
+  string tail = 2;
+}
+
+message JobKill {
+  string id = 1;
+  // Signal for the job's process group; 0 is SIGTERM.
+  int32 signal = 2;
+}
+
+// Forgets a finished job.
+message JobRemove {
+  string id = 1;
+}
+
+// Streams the node's events with a seq greater than after: those the node still holds, then
+// each new one. Replaces the /events WebSocket.
+message NodeEvents {
+  uint64 after = 1;
+  // The run after counts in: the boot_id of the event that gave after. When it is set and is not
+  // the node's current boot_id, the node restarted since, so after is ignored and the stream
+  // starts at the first event the node holds.
+  optional string boot_id = 2;
+}
+
+message NodeEvent {
+  // Strictly increasing for the node's run; resume with after set to the last one seen.
+  uint64 seq = 1;
+  // Names this run of the node; another value means seq started again.
+  string boot_id = 2;
+  oneof kind {
+    JobInfo job_started = 3;
+    JobFinished job_finished = 4;
+    // A persistent terminal session was created, or adopted after a node restart.
+    TermInfo term_started = 5;
+    // A persistent terminal session's process exited, was killed, or was found lost.
+    TermInfo term_finished = 6;
+  }
+}
+
+message JobFinished {
+  JobInfo job = 1;
+  // The output tail at completion, as JobDetail.tail.
+  string tail = 2;
+}
+
+// ------------------------------------------------------------------------------------------
+// File transfers to the node's receiver (SPEC FR-X9d, FR-F13)
+//
+// The server carries out each call of its relay /api/computers/{id}/transfers/* as one unit of
+// work. A failed call is Refused: NOT_FOUND, TRANSFER_EXPIRED, BAD_REQUEST, RECEIVE_OFF,
+// TOO_LARGE, CONFLICT (an offset other than the committed one, a paused transfer, a node without
+// a state folder), NO_SPACE or INTERNAL.
+
+message TransferFile {
+  // A relative path; in an answer, the name the node cleaned it to (FR-F9).
+  string name = 1;
+  uint64 size = 2;
+  // The whole file's SHA-256 (hex), checked when the transfer completes (FR-F5).
+  optional string sha256 = 3;
+}
+
+// Offers files to the node. Answers TransferOffered.
+message TransferOffer {
+  string from = 1;
+  optional string peer_id = 2;
+  repeated TransferFile files = 3;
+  // Started by the owner account. Only the server sets it (FR-F15).
+  bool owner = 4;
+}
+
+// Accepts (answers the TransferRow) or declines (answers the TransferRecord) a pending offer.
+message TransferAnswer {
+  string id = 1;
+  bool accept = 2;
+}
+
+// Writes bytes of one file of an active transfer at its committed offset; size bytes follow as
+// FileChunk inputs whose offsets continue from offset. Answers the TransferRow.
+message TransferWrite {
+  string id = 1;
+  uint32 file = 2;
+  uint64 offset = 3;
+  uint64 size = 4;
+}
+
+// The bytes of one file of an active transfer committed to storage. Answers TransferOffset.
+message TransferResumeOffset {
+  string id = 1;
+  uint32 file = 2;
+}
+
+enum TransferOp {
+  TRANSFER_OP_UNSPECIFIED = 0;
+  // Check each whole-file hash and move the files into place. Answers TransferStoredList.
+  TRANSFER_OP_COMPLETE = 1;
+  // Answers the TransferRow.
+  TRANSFER_OP_PAUSE = 2;
+  // Answers the TransferRow.
+  TRANSFER_OP_RESUME = 3;
+  // An offer or a transfer; the partial folder goes. Answers the TransferRecord.
+  TRANSFER_OP_CANCEL = 4;
+}
+
+message TransferControl {
+  string id = 1;
+  TransferOp op = 2;
+}
+
+enum TransferStatus {
+  TRANSFER_STATUS_UNSPECIFIED = 0;
+  TRANSFER_STATUS_QUEUED = 1;
+  TRANSFER_STATUS_SENDING = 2;
+  TRANSFER_STATUS_PAUSED = 3;
+  TRANSFER_STATUS_DONE = 4;
+  TRANSFER_STATUS_FAILED = 5;
+  TRANSFER_STATUS_CANCELLED = 6;
+}
+
+enum TransferDirection {
+  TRANSFER_DIRECTION_UNSPECIFIED = 0;
+  TRANSFER_DIRECTION_SEND = 1;
+  TRANSFER_DIRECTION_RECEIVE = 2;
+}
+
+enum TransferResult {
+  TRANSFER_RESULT_UNSPECIFIED = 0;
+  TRANSFER_RESULT_DONE = 1;
+  TRANSFER_RESULT_FAILED = 2;
+  TRANSFER_RESULT_DECLINED = 3;
+  TRANSFER_RESULT_EXPIRED = 4;
+  TRANSFER_RESULT_CANCELLED = 5;
+}
+
+enum TransferReceiveMode {
+  TRANSFER_RECEIVE_MODE_UNSPECIFIED = 0;
+  TRANSFER_RECEIVE_MODE_OWNER = 1;
+  TRANSFER_RECEIVE_MODE_ASK = 2;
+  TRANSFER_RECEIVE_MODE_OFF = 3;
+}
+
+// An accepted transfer.
+message TransferRow {
+  string id = 1;
+  string name = 2;
+  string device = 3;
+  TransferDirection direction = 4;
+  uint64 total = 5;
+  uint64 done = 6;
+  optional uint64 bytes_per_sec = 7;
+  TransferStatus state = 8;
+  repeated TransferFile files = 9;
+}
+
+// An offer waiting for an answer on the node.
+message TransferPending {
+  string id = 1;
+  string from = 2;
+  optional string peer_id = 3;
+  repeated TransferFile files = 4;
+  repeated string cleaned_names = 5;
+  uint64 total = 6;
+  // Unix milliseconds.
+  int64 created_at = 7;
+  bool owner = 8;
+}
+
+// A file stored in the received-files folder.
+message TransferStored {
+  // Relative to the received-files folder.
+  string name = 1;
+  string path = 2;
+  uint64 size = 3;
+  string sha256 = 4;
+  string from = 5;
+}
+
+message TransferStoredList {
+  repeated TransferStored files = 1;
+}
+
+// One row of the history.
+message TransferRecord {
+  string id = 1;
+  string name = 2;
+  string device = 3;
+  TransferDirection direction = 4;
+  uint64 size = 5;
+  TransferResult result = 6;
+  // Unix milliseconds.
+  int64 timestamp_ms = 7;
+}
+
+message TransferState {
+  repeated TransferRow transfers = 1;
+  repeated TransferPending pending_offers = 2;
+  repeated TransferStored received = 3;
+  repeated TransferRecord history = 4;
+  TransferReceiveMode receive_mode = 5;
+  uint64 max_bytes = 6;
+  string received_dir = 7;
+}
+
+message TransferOffered {
+  oneof kind {
+    // An owner offer the node accepted at once (FR-F15).
+    TransferRow accepted = 1;
+    // An offer waiting for an answer.
+    TransferPending offered = 2;
+  }
+}
+
+message TransferOffset {
+  uint64 offset = 1;
+}
+
+// ------------------------------------------------------------------------------------------
+// Computer metrics (SPEC FR-X7)
+
+// Asks for one sample of the computer's status. Replaces GET /metrics.
+message MetricsGet {
+  // How many processes to list, busiest first; unset is the node's default (20). The node lists
+  // at most 200.
+  optional uint32 top = 1;
+}
+
+// One sample of the computer's status. A value the OS does not expose is unset or an empty
+// list, never an estimate. Network counters are cumulative since boot.
+message ComputerSample {
+  // Wall clock of the sample, milliseconds since the Unix epoch.
+  uint64 at_ms = 1;
+  SampleCpu cpu = 2;
+  SampleMemory memory = 3;
+  repeated SampleDisk disks = 4;
+  repeated SampleNet network = 5;
+  repeated SampleTemp temperatures = 6;
+  repeated SampleGpu gpus = 7;
+  // Why gpus is empty, when it is.
+  optional string gpu_reason = 8;
+  // The top processes, busiest first (CPU, then memory).
+  repeated SampleProcess processes = 9;
+  // How many processes the computer runs in all.
+  uint32 process_count = 10;
+  // The processor's name as the OS reports it.
+  optional string chip = 11;
+  optional string os_name = 12;
+  optional string os_version = 13;
+  // Why no process has power_watts, when none has.
+  optional string power_reason = 14;
+  repeated SampleFan fans = 15;
+  // Why fans is empty, when it is.
+  optional string fan_reason = 16;
+}
+
+message SampleCpu {
+  // Mean over all cores, 0 to 100.
+  optional float total_percent = 1;
+  // Per logical core, 0 to 100.
+  repeated float cores = 2;
+}
+
+message SampleMemory {
+  uint64 total_bytes = 1;
+  uint64 used_bytes = 2;
+  uint64 swap_total_bytes = 3;
+  uint64 swap_used_bytes = 4;
+}
+
+message SampleDisk {
+  string name = 1;
+  string mount = 2;
+  uint64 total_bytes = 3;
+  uint64 available_bytes = 4;
+}
+
+message SampleNet {
+  string interface = 1;
+  uint64 rx_bytes = 2;
+  uint64 tx_bytes = 3;
+}
+
+message SampleTemp {
+  string label = 1;
+  float celsius = 2;
+}
+
+message SampleGpu {
+  string name = 1;
+  optional float utilization_percent = 2;
+  optional uint64 memory_total_bytes = 3;
+  optional uint64 memory_used_bytes = 4;
+}
+
+message SampleProcess {
+  uint32 pid = 1;
+  string name = 2;
+  // Percent of one core.
+  float cpu_percent = 3;
+  // Resident memory.
+  uint64 memory_bytes = 4;
+  // Power drawn by the process, where the OS gives it.
+  optional float power_watts = 5;
+}
+
+message SampleFan {
+  string label = 1;
+  uint32 rpm = 2;
 }

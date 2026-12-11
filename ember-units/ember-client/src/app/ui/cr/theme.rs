@@ -149,6 +149,21 @@ impl EmberTheme {
         }
     }
 
+    /// The drop indicator's fill alpha over the blue (FR-L18.2): 12 % in light, as the mockup's
+    /// `.sdz` draws it, and 20 % in dark, where 12 % barely shows and the mockup has no dark rule.
+    pub fn drop_fill_alpha(&self) -> f32 {
+        match self.scheme {
+            Scheme::Light => 0.12,
+            Scheme::Dark => 0.20,
+        }
+    }
+
+    /// The drop indicator's fill: the palette's strong blue at `drop_fill_alpha`.
+    pub fn drop_fill(&self) -> Color {
+        let alpha = (self.drop_fill_alpha() * 255.0).round() as u32;
+        Color::argb((alpha << 24) | (self.palette.blue.strong.to_argb() & 0x00ff_ffff))
+    }
+
     /// `--shadow`: cards and the composer.
     pub fn shadow_sm(&self) -> Vec<Shadow> {
         match self.scheme {
@@ -604,6 +619,19 @@ mod tests {
         // FR-L34.1: the opacity sent to the toolkit, `.ripple-clip.in` light and dark.
         assert_eq!(EmberTheme::new(Scheme::Light).press_alpha(), 0.07);
         assert_eq!(EmberTheme::new(Scheme::Dark).press_alpha(), 0.10);
+    }
+
+    #[test]
+    fn fr_l18_2_drop_fill_is_12_percent_in_light_and_20_in_dark() {
+        let light = EmberTheme::new(Scheme::Light);
+        let dark = EmberTheme::new(Scheme::Dark);
+        assert_eq!(light.drop_fill_alpha(), 0.12);
+        assert_eq!(dark.drop_fill_alpha(), 0.20);
+        assert_eq!(light.drop_fill().to_argb() >> 24, 0x1f);
+        assert_eq!(dark.drop_fill().to_argb() >> 24, 0x33);
+        for t in [light, dark] {
+            assert_eq!(t.drop_fill().to_argb() & 0x00ff_ffff, t.palette.blue.strong.to_argb() & 0x00ff_ffff);
+        }
     }
 
     #[test]

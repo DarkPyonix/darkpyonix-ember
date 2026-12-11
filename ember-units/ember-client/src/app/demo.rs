@@ -887,6 +887,7 @@ fn record(data_dir: &Path, r: DemoRecord<'_>) -> SessionRecord {
         id: id.into(),
         project: project.into(),
         agent: agent.into(),
+        agent_unknown: false,
         cwd: data_dir
             .join("demo")
             .join(crate::app::config::safe_file_stem(project))

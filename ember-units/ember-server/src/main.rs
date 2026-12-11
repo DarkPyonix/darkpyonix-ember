@@ -6,7 +6,6 @@ use ember_server::accounts::Accounts;
 use ember_server::agents::antigravity::{self, AntigravityAdapter, HookBroker};
 use ember_server::agents::claude_code::ClaudeCodeAdapter;
 use ember_server::agents::codex::CodexAdapter;
-use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::acp::{self, AcpAdapter};
 use ember_server::a2a::{A2a, A2aConfig, A2aStore};
 use ember_server::agents::AgentAdapter;
@@ -41,7 +40,6 @@ use ember_server::store::Store;
 ///   read-only (INTENT D14); `EMBER_AGY_SANDBOX=1` adds agy's `--sandbox` (off by default)
 /// - `EMBER_AGENT_SANDBOX=off`: start agents without the OS sandbox that hides the data dir
 ///   (FR-A11; macOS `sandbox-exec`, Linux `bwrap`, used when found and working)
-/// - `EMBER_SCRIPTED_AGENT=1`: also offer the test agent (development only)
 /// - `EMBER_DEMO_DATA=1`: add a demo ChatGPT plan account with 14 days of usage (screenshots only)
 /// - `EMBER_ACP_AGENTS`: Agent Client Protocol agents to offer, as JSON: a list of preset names
 ///   (`["omp"]`) and/or objects `{"name", "command", "args", "model_args", "instructions_args",
@@ -202,9 +200,9 @@ async fn serve_main() -> anyhow::Result<()> {
         Arc::new(CodexAdapter::from_env()),
         Arc::new(AntigravityAdapter::from_env(&data_dir, agy_hooks.clone())),
     ];
-    if std::env::var("EMBER_SCRIPTED_AGENT").as_deref() == Ok("1") {
-        adapters.push(Arc::new(ScriptedAdapter));
-    }
+    // The scripted test agent, in test builds only (SPEC FR-D1, #1386).
+    #[cfg(feature = "scripted-agent")]
+    adapters.push(Arc::new(ember_server::agents::scripted::ScriptedAdapter));
     // Configured ACP agents (FR-A2); registering them makes their names valid agent kinds.
     for config in acp::configs_from_env()? {
         tracing::info!(agent = %config.name, command = %config.command.display(), "ACP agent configured");

@@ -6,6 +6,16 @@
   "routes": [
     {
       "method": "POST",
+      "template": "/api/a2a/integrations/calls",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/a2a/integrations/{id}/tools",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
       "template": "/api/a2a/mcp/calls",
       "class": "exempt"
     },
@@ -1118,6 +1128,11 @@
       "method": "POST",
       "template": "/api/tools/integrations",
       "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/tools/integrations/{id}/activity",
+      "class": "token"
     },
     {
       "method": "GET",

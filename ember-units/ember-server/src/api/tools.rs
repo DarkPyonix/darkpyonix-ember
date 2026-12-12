@@ -135,6 +135,15 @@ pub fn router_with_integrations(
     mcp: Arc<McpRegistry>,
     provisioning: Provisioning,
 ) -> Router {
+    router_with_shared_integrations(store, mcp, Arc::new(provisioning))
+}
+
+/// As [`router_with_integrations`], sharing the provisioning with the Discord bridge (FR-L38a).
+pub fn router_with_shared_integrations(
+    store: Arc<Store>,
+    mcp: Arc<McpRegistry>,
+    provisioning: Arc<Provisioning>,
+) -> Router {
     Router::new()
         .route("/api/tools", get(catalogue))
         .route("/api/tools/clis", post(register_cli))
@@ -144,7 +153,7 @@ pub fn router_with_integrations(
         .with_state(Tools {
             store,
             mcp,
-            integrations: Arc::new(provisioning),
+            integrations: provisioning,
         })
 }
 

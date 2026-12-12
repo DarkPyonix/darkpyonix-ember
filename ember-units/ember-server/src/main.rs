@@ -651,6 +651,14 @@ async fn serve_main() -> anyhow::Result<()> {
     // The MCP gateway's call route (FR-S14): agents run here, so it is served locally only.
     let mcp_calls = ember_server::mcp::calls::router(a2a.clone(), sessions.clone(), mcp.clone());
     let skill_calls = ember_server::skills::calls_router(a2a.clone(), sessions.clone(), mcp.clone());
+    // Provider connections, shared by the Tools routes and the Discord bridge (FR-L38a).
+    let provisioning = std::sync::Arc::new(ember_server::api::integration_cards::Provisioning::from_data_dir(&data_dir)?);
+    let discord_bridge = ember_server::api::integration_cards::discord_bridge::DiscordBridge::new(
+        store_for_tools.clone(),
+        sessions.clone(),
+        provisioning.clone(),
+    );
+    discord_bridge.clone().start();
     let app = ember_server::api::router(sessions.clone())
         .merge(computers::api::router(computers.clone(), sessions.clone()))
         .merge(computers::terms::router(computers.clone()))
@@ -666,11 +674,12 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(ember_server::editor_settings::router(editor_settings))
         .merge(ember_server::schedules::api::agent_router(scheduler.clone(), a2a.clone()))
         .merge(ember_server::schedules::api::router(scheduler))
-        .merge(ember_server::api::tools::router_with_integrations(
-            store_for_tools,
+        .merge(ember_server::api::tools::router_with_shared_integrations(
+            store_for_tools.clone(),
             mcp.clone(),
-            ember_server::api::integration_cards::Provisioning::from_data_dir(&data_dir)?,
+            provisioning.clone(),
         ))
+        .merge(discord_bridge.clone().router())
         .merge(ember_server::mcp::api::router(mcp))
         .merge(ember_server::channels::api::router_with_a2a_door(store_for_channels, sessions.clone(), &data_dir, a2a.clone(), guest_door.clone()))
         .merge(ember_server::jobs::api::router(session_jobs, a2a.clone()))

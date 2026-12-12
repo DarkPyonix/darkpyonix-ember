@@ -659,6 +659,7 @@ async fn serve_main() -> anyhow::Result<()> {
     let mcp_calls = ember_server::mcp::calls::router(a2a.clone(), sessions.clone(), mcp.clone());
     let integration_calls = ember_server::integrations::calls::router(a2a.clone(), sessions.clone(), integrations);
     let skill_calls = ember_server::skills::calls_router(a2a.clone(), sessions.clone(), mcp.clone());
+    let github_status = ember_server::api::integrations::GithubStatus::default();
     let app = ember_server::api::router(sessions.clone())
         .merge(computers::api::router(computers.clone(), sessions.clone()))
         .merge(computers::terms::router(computers.clone()))
@@ -668,7 +669,7 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(computers::ports::router(computers.clone()))
         .merge(ember_server::api::harnesses::router(sessions.clone(), computers.clone()))
         .merge(ember_server::api::git::router(sessions.clone(), computers.clone()))
-        .merge(ember_server::api::integrations::router(sessions.clone(), computers.clone()))
+        .merge(ember_server::api::integrations::router(sessions.clone(), computers.clone(), github_status.clone()))
         .merge(ember_server::api::ide::router_with_computers(sessions.clone(), ide, computers.clone()))
         .merge(ember_server::api::ide_extensions::router(computers.clone()))
         .merge(ember_server::editor_settings::router(editor_settings))
@@ -678,6 +679,7 @@ async fn serve_main() -> anyhow::Result<()> {
             store_for_tools,
             mcp.clone(),
             provisioning,
+            github_status,
         ))
         .merge(ember_server::mcp::api::router(mcp))
         .merge(ember_server::channels::api::router_with_a2a_door(store_for_channels, sessions.clone(), &data_dir, a2a.clone(), guest_door.clone()))

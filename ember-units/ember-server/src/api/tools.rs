@@ -16,6 +16,7 @@ use serde_json::json;
 use crate::mcp::{McpError, McpRegistry};
 use crate::store::Store;
 
+use super::integrations::GithubStatus;
 use super::integration_cards::{self, Integration, Metrics, Provisioning, RegisteredIntegration};
 
 pub(crate) mod access;
@@ -45,6 +46,7 @@ struct Tools {
     store: Arc<Store>,
     mcp: Arc<McpRegistry>,
     integrations: Arc<Provisioning>,
+    github: GithubStatus,
 }
 
 /// What a row of the CLI & Skill kind is (FR-S18): a command on the server or an agent skill.
@@ -127,6 +129,7 @@ pub fn router(store: Arc<Store>, mcp: Arc<McpRegistry>) -> Router {
         store,
         mcp,
         Provisioning::from_json("{}").expect("default provider configuration"),
+        GithubStatus::default(),
     )
 }
 
@@ -134,6 +137,7 @@ pub fn router_with_integrations(
     store: Arc<Store>,
     mcp: Arc<McpRegistry>,
     provisioning: impl Into<Arc<Provisioning>>,
+    github: GithubStatus,
 ) -> Router {
     Router::new()
         .route("/api/tools", get(catalogue))
@@ -146,6 +150,7 @@ pub fn router_with_integrations(
             store,
             mcp,
             integrations: provisioning.into(),
+            github,
         })
 }
 
@@ -245,12 +250,13 @@ async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, ApiErr
     // A registered integration's card state is whether the server holds its connection, the
     // check its metrics and an agent call make first (FR-S14c): no provider call, so the
     // catalogue stays as fast as a table read. Re-authentication shows in its metrics. The
-    // built-in GitHub card reads its state from its own status path.
+    // built-in GitHub entry takes the state of the last `/api/integrations/github` answer, the one
+    // its card shows (none before the first), read from that route's cache without a call.
     let registered_states = entries.into_iter().map(|row| {
         let state = if tools.integrations.contains(&row.connection, row.provider) { "on" } else { "off" };
         (row.into_public(), Some(state))
     });
-    for (entry, state) in std::iter::once((Integration::github(), None)).chain(registered_states) {
+    for (entry, state) in std::iter::once((Integration::github(), tools.github.state())).chain(registered_states) {
         integrations.push(WithAccess {
             access: with_access(ToolKind::Integration, &entry.id)?,
             entry,

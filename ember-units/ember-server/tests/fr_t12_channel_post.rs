@@ -337,3 +337,90 @@ async fn fr_t12_instructions_name_channel_post() {
     assert!(text.contains("ember-a2a channel post <channel-id>"), "{text}");
     assert!(text.contains("not shown in the channel"), "{text}");
 }
+
+// Replay of recorded real model turns (SPEC FR-T12, #1350). Each fixture is the MCP traffic of a
+// real turn in which a harness's model called `channel_post`, captured by
+// `.github/scripts/record-channel-post-turn.py` (one JSON object per line: `{"meta":...}` first,
+// then `{"ms","dir":"client"|"server","frame"}`). A missing fixture skips its test with a printed
+// reason; no stand-in fixture is ever committed.
+
+/// The fixture for `harness`, or `None` after printing why the replay is skipped.
+fn recorded_turn(harness: &str) -> Option<Vec<Value>> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/channel_post_turns")
+        .join(format!("{harness}.jsonl"));
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        eprintln!(
+            "SKIPPED fr_t12 replay for {harness}: no recorded turn at {} (needs a real model turn and a CLI \
+             credit; record it with .github/scripts/record-channel-post-turn.py, SPEC FR-T12, #1350)",
+            path.display()
+        );
+        return None;
+    };
+    Some(
+        text.lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{harness} fixture line is not JSON ({e}): {l}")))
+            .collect(),
+    )
+}
+
+/// Replay every successful recorded `channel_post` call of `harness` against the route.
+async fn replay_recorded_turn(harness: &str) {
+    let Some(rows) = recorded_turn(harness) else { return };
+    assert_eq!(rows[0]["meta"]["harness"], harness, "the fixture names its harness");
+    let frames = &rows[1..];
+    let mut replayed = 0;
+    let w = world().await;
+    w.mention(&w.alpha);
+    for call in frames.iter().filter(|r| {
+        r["dir"] == "client" && r["frame"]["method"] == "tools/call" && r["frame"]["params"]["name"] == "channel_post"
+    }) {
+        let id = &call["frame"]["id"];
+        let args = call["frame"]["params"]["arguments"].as_object().expect("arguments is an object");
+        let mut keys: Vec<&str> = args.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["channel", "text"], "{harness} sent exactly the documented arguments");
+        let text = args["text"].as_str().expect("text is a string");
+        let reply = frames
+            .iter()
+            .find(|r| r["dir"] == "server" && &r["frame"]["id"] == id)
+            .unwrap_or_else(|| panic!("{harness}: no server answer for call {id}"));
+        if reply["frame"]["result"]["isError"] == true {
+            continue; // a refused call is not a post; only successful ones are replayed
+        }
+        let said = reply["frame"]["result"]["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(said.starts_with("Posted message "), "{harness}: recorded answer was {said:?}");
+        if replayed >= ember_server::a2a::CHANNEL_POSTS_PER_MINUTE as usize {
+            break; // the same rate limit that applied to the model
+        }
+        let (st, m) = w.post_as(Some(&w.token(&w.alpha)), text).await;
+        assert_eq!(st, StatusCode::CREATED, "{harness}: replaying {text:?}: {m}");
+        assert_eq!(m["from"], w.alpha.as_str());
+        assert_eq!(m["text"], text);
+        replayed += 1;
+    }
+    assert!(replayed > 0, "{harness}: the fixture holds no successful channel_post call");
+    let mine = w.log().await.iter().filter(|m| m["from"] == w.alpha.as_str()).count();
+    assert_eq!(mine, replayed, "{harness}: every replayed post is in the channel log");
+}
+
+#[tokio::test]
+async fn fr_t12_replay_claude_code_recorded_turn() {
+    replay_recorded_turn("claude-code").await;
+}
+
+#[tokio::test]
+async fn fr_t12_replay_codex_recorded_turn() {
+    replay_recorded_turn("codex").await;
+}
+
+#[tokio::test]
+async fn fr_t12_replay_agy_recorded_turn() {
+    replay_recorded_turn("agy").await;
+}
+
+#[tokio::test]
+async fn fr_t12_replay_acp_recorded_turn() {
+    replay_recorded_turn("acp").await;
+}

@@ -29,7 +29,8 @@ What exists today:
   the leader and closes its task. The runner judges invariants I1 to I5 and writes
   `evidence.json` from an allow list, with no token, account credential, marker value or prompt
   text in it (`fr_t7_team_runner_judges_a_scripted_team`).
-- `team-run.sh` reads the configuration and reports `skipped`. Logins are the owner's, so a missing
+- `team-run.sh` runs `fr_t7_live_team`, which is built only with the ember-server feature
+  `live-cli` (SPEC FR-T7 wait, #1431), reads the configuration and reports `skipped`. Logins are the owner's, so a missing
   account is a skip, not a failure (FR-U1). The real-agent tiers T1 and T2 are not built (V2).
 - I6 (the leader learns of the result without polling) can now be judged, because FR-T8 reports
   reach the leader. Each report names the teammate's computer and account label (#995, #82 P3).

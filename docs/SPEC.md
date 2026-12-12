@@ -400,7 +400,7 @@ FR-L19 team work cards (#568) [provisional]: Each worktree card in **팀 작업*
 > session's computer through its node API (`FR-X1`). ACP agents are configured, not compiled in
 > (`EMBER_ACP_AGENTS`, preset `omp` = `omp acp`), and appear as agent kinds by their configured
 > name. *[provisional]* Covered by tests against an in-process fake ACP agent; the `FR-A2`
-> acceptance test against real OMP (`ember-units/ember-server/tests/acp_omp.rs`, `EMBER_E2E_OMP=1`) has not been
+> acceptance test against real OMP (`ember-units/ember-server/tests/acp_omp.rs`, feature `live-cli`, FR-A2 wait #1428) has not been
 > run (OMP is not installed on the main server). Gaps: no account isolation (`FR-U2`) or
 > transcript import for ACP agents; instructions reach agents without an instructions flag in
 > front of the first prompt of each process.
@@ -493,7 +493,7 @@ picked it as `Cwd` (FR-A5f denies that); `--sandbox` refused shell writes even i
 `tool_info.output`, `tool_info.error.message` and `text_delta`; `--new-project` left one project
 file per run in `~/.gemini/config/projects/` (not used by the adapter; the test files were
 removed). Not verified: browser tools; the read-only fallback against a real different agy
-version; the end-to-end adapter test (`EMBER_E2E_AGY=1`) on 1.2.16. Open: shell writes under
+version; the end-to-end adapter test (`tests/live_antigravity.rs`, feature `live-cli`, FR-A2 wait #1430) on 1.2.16. Open: shell writes under
 `--sandbox` (#65).
 
 **#65 findings (agy 1.4.6, 2026-10-25, macOS, project on `/Volumes`).** The failure reproduces on 1.4.6

@@ -262,10 +262,6 @@ pub struct McpRegistry {
     store: Arc<Store>,
     secrets: SecretBox,
     http_credentials: BTreeMap<String, Zeroizing<String>>,
-    /// Bumped on every change that can change a server's mode for a session (its Tools access,
-    /// its switch, its scope, its removal): a call held for approval reads the mode again
-    /// ([`calls`], FR-S14).
-    changes: tokio::sync::watch::Sender<u64>,
 }
 
 const COLUMNS: &str = "id, name, command, args, env_keys, enabled, scope, created_at, updated_at, http_url, http_revision";
@@ -314,7 +310,6 @@ impl McpRegistry {
             store,
             secrets,
             http_credentials,
-            changes: tokio::sync::watch::channel(0).0,
         })
     }
 
@@ -337,15 +332,17 @@ impl McpRegistry {
             .transpose()
     }
 
-    /// Something that can change a server's mode for a session changed: the Tools access of an
-    /// MCP server (`crate::api::tools`), or this registry's switch, scope or entries.
+    /// Something that can change a tool's mode for a session changed: the Tools access of any
+    /// tool (`crate::api::tools`), or this registry's switch, scope or entries. The signal is the
+    /// store's ([`Store::tool_access_changed`]), so a call held behind an integration tool set
+    /// (FR-S14c) wakes too: a call held for approval reads the mode again ([`calls`], FR-S14).
     pub fn access_changed(&self) {
-        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+        self.store.tool_access_changed();
     }
 
     /// Wakes on each [`McpRegistry::access_changed`] after this call.
     pub fn watch_access(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.changes.subscribe()
+        self.store.watch_tool_access()
     }
 
     /// Give every agent process this registry's servers (a start-config hook).

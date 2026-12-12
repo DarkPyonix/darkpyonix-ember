@@ -499,6 +499,11 @@ async fn serve_main() -> anyhow::Result<()> {
     // The central MCP registry (FR-A7): after the browser hook, so its server keeps its name.
     let mcp = McpRegistry::open(store_for_mcp.clone(), &data_dir)?;
     mcp.install(&sessions);
+    // The integrations' agent tool sets (FR-S14c): after the registry, with the connections the
+    // server holds (read once here, shared with the Tools catalogue's cards).
+    let provisioning = std::sync::Arc::new(ember_server::api::integration_cards::Provisioning::from_data_dir(&data_dir)?);
+    let integrations = ember_server::integrations::AgentIntegrations::new(store_for_mcp.clone(), provisioning.clone());
+    integrations.install(&sessions);
     // Registered skills the session's access allows (FR-S18).
     ember_server::skills::install(store_for_mcp.clone(), &sessions, ember_server::runtime_dir::runtime_dir(&data_dir));
 
@@ -650,7 +655,9 @@ async fn serve_main() -> anyhow::Result<()> {
     let enrol_app = enrol_door.as_ref().filter(|d| !d.auto_close).map(|d| d.app(enrol.clone()));
     // The MCP gateway's call route (FR-S14): agents run here, so it is served locally only.
     let mcp_calls = ember_server::mcp::calls::router(a2a.clone(), sessions.clone(), mcp.clone());
+    let integration_calls = ember_server::integrations::calls::router(a2a.clone(), sessions.clone(), integrations);
     let skill_calls = ember_server::skills::calls_router(a2a.clone(), sessions.clone(), mcp.clone());
+    let github_status = ember_server::api::integrations::GithubStatus::default();
     let app = ember_server::api::router(sessions.clone())
         .merge(computers::api::router(computers.clone(), sessions.clone()))
         .merge(computers::terms::router(computers.clone()))
@@ -660,7 +667,7 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(computers::ports::router(computers.clone()))
         .merge(ember_server::api::harnesses::router(sessions.clone(), computers.clone()))
         .merge(ember_server::api::git::router(sessions.clone(), computers.clone()))
-        .merge(ember_server::api::integrations::router(sessions.clone(), computers.clone()))
+        .merge(ember_server::api::integrations::router(sessions.clone(), computers.clone(), github_status.clone()))
         .merge(ember_server::api::ide::router_with_computers(sessions.clone(), ide, computers.clone()))
         .merge(ember_server::api::ide_extensions::router(computers.clone()))
         .merge(ember_server::editor_settings::router(editor_settings))
@@ -669,7 +676,8 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(ember_server::api::tools::router_with_integrations(
             store_for_tools,
             mcp.clone(),
-            ember_server::api::integration_cards::Provisioning::from_data_dir(&data_dir)?,
+            provisioning,
+            github_status,
         ))
         .merge(ember_server::mcp::api::router(mcp))
         .merge(ember_server::channels::api::router_with_a2a_door(store_for_channels, sessions.clone(), &data_dir, a2a.clone(), guest_door.clone()))
@@ -715,6 +723,7 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(devices::api::router(devices.clone()))
         .merge(antigravity::router(agy_hooks))
         .merge(mcp_calls)
+        .merge(integration_calls)
         .merge(skill_calls)
         .merge(ember_server::hub::api::admin_router(hub.clone(), computers.clone()))
         // FR-C1: minting an enrol code is an admin act, local and token-protected only. There is

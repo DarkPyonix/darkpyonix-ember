@@ -52,7 +52,16 @@ impl AccessPolicy {
         }
     }
 
+    /// The mode for a session: the most restrictive of the levels set for its project, agent
+    /// kind and session, else the default.
     pub fn effective(&self, project: &str, agent: &str, session: &str) -> AccessMode {
+        self.set_levels(project, agent, session).unwrap_or(self.default)
+    }
+
+    /// The most restrictive of the levels set for the session, without the default; `None` when
+    /// none is set. An integration's write tool needs an allow (or ask) here: the default alone
+    /// never opens a write (FR-S14c).
+    pub fn set_levels(&self, project: &str, agent: &str, session: &str) -> Option<AccessMode> {
         [
             self.projects.get(project),
             self.agents.get(agent),
@@ -62,7 +71,6 @@ impl AccessPolicy {
         .flatten()
         .copied()
         .max()
-        .unwrap_or(self.default)
     }
 }
 
@@ -265,5 +273,16 @@ mod tests {
         policy.agents.clear();
         policy.sessions.insert("conversation-b".into(), Allow);
         assert_eq!(policy.effective("beta", "codex", "conversation-b"), Allow);
+    }
+
+    #[test]
+    fn fr_s14c_set_levels_ignore_the_default() {
+        use AccessMode::{Allow, Deny};
+        let mut policy = AccessPolicy::new(Allow);
+        assert_eq!(policy.set_levels("alpha", "codex", "conversation-a"), None);
+        policy.sessions.insert("conversation-a".into(), Allow);
+        assert_eq!(policy.set_levels("alpha", "codex", "conversation-a"), Some(Allow));
+        policy.agents.insert("codex".into(), Deny);
+        assert_eq!(policy.set_levels("alpha", "codex", "conversation-a"), Some(Deny));
     }
 }

@@ -14,11 +14,13 @@ const MAX_CALENDAR_PAGES: usize = 8;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(in crate::api) enum Provider {
+pub(crate) enum Provider {
     Calendar,
     Slack,
     Discord,
     Gmail,
+    /// The server-held GitHub connection of an agent tool set (FR-S14c, INTENT D68).
+    Github,
 }
 
 impl Provider {
@@ -28,6 +30,7 @@ impl Provider {
             Self::Slack => "slack",
             Self::Discord => "discord",
             Self::Gmail => "gmail",
+            Self::Github => "github",
         }
     }
 }
@@ -56,6 +59,55 @@ pub(super) enum ProvisionedConnection {
     Gmail {
         token: ProviderToken,
     },
+    Github {
+        token: ProviderToken,
+        /// The REST API root, `https://api.github.com` unless the operator names a GitHub
+        /// Enterprise Server's (`https://<host>/api/v3`).
+        #[serde(default = "github_api_url", deserialize_with = "parse_api_url")]
+        api_url: String,
+    },
+}
+
+/// GitHub's REST API root.
+pub(crate) const GITHUB_API_URL: &str = "https://api.github.com";
+
+fn github_api_url() -> String {
+    GITHUB_API_URL.to_owned()
+}
+
+/// An http or https URL with no user, query or fragment, kept without its trailing slash.
+fn parse_api_url<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    let url = Url::parse(&text).map_err(|_| serde::de::Error::custom("invalid GitHub API URL"))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(serde::de::Error::custom("invalid GitHub API URL"));
+    }
+    Ok(text.trim_end_matches('/').to_owned())
+}
+
+/// A GitHub REST request with the server-held token (FR-S14c): the credential goes in the
+/// `Authorization` header, marked sensitive, and nowhere else.
+pub(crate) fn github_request(
+    client: &Client,
+    method: reqwest::Method,
+    api_url: &str,
+    path: &str,
+    token: &str,
+) -> Option<RequestBuilder> {
+    let mut auth = HeaderValue::from_str(&format!("Bearer {token}")).ok()?;
+    auth.set_sensitive(true);
+    Some(client
+        .request(method, format!("{api_url}{path}"))
+        .header(USER_AGENT, concat!("darkpyonix-ember/", env!("CARGO_PKG_VERSION")))
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .header(AUTHORIZATION, auth))
 }
 
 #[derive(Deserialize)]
@@ -93,6 +145,15 @@ impl ProvisionedConnection {
             Self::Slack { .. } => Provider::Slack,
             Self::Discord { .. } => Provider::Discord,
             Self::Gmail { .. } => Provider::Gmail,
+            Self::Github { .. } => Provider::Github,
+        }
+    }
+
+    /// The API root and token of a GitHub connection; `None` for any other provider.
+    pub(super) fn github(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Github { token, api_url } => Some((api_url.as_str(), token.as_str())),
+            _ => None,
         }
     }
 }
@@ -195,7 +256,33 @@ async fn read_connection(
                 None,
             ))
         }
+        ProvisionedConnection::Github { token, api_url } => {
+            let user: GithubUser = read_json(
+                github_request(client, reqwest::Method::GET, api_url, "/user", token.as_str())
+                    .ok_or(State::Unavailable)?,
+            )
+            .await?;
+            Ok(Metrics::account(Provider::Github, user.login, None))
+        }
     }
+}
+
+#[derive(Deserialize)]
+struct GithubUser {
+    login: String,
+}
+
+/// The body of a successful answer, at most [`MAX_RESPONSE_BYTES`]; `None` when it is longer or
+/// the connection broke. Shared by the cards and the GitHub tool set (FR-S14c).
+pub(crate) async fn read_body(response: &mut reqwest::Response) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
 }
 
 async fn read_json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, State> {
@@ -205,13 +292,7 @@ async fn read_json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, St
         status if !status.is_success() => return Err(State::Unavailable),
         _ => {}
     }
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| State::Unavailable)? {
-        if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
-            return Err(State::Unavailable);
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = read_body(&mut response).await.ok_or(State::Unavailable)?;
     serde_json::from_slice(&body).map_err(|_| State::Unavailable)
 }
 

@@ -1,0 +1,126 @@
+[package]
+name = "ember-network"
+version = "0.1.0"
+edition = "2021"
+description = "Ember's network driver in one crate (INTENT D58, SPEC FR-D2): the transport behind one interface (SPEC FR-N5, the letify-link backend and an in-memory fake), the darkpyonix.dev hub client (SPEC FR-N2) and device-to-device file transfer (SPEC FR-F1..FR-F10)"
+license = "Apache-2.0"
+
+# One crate, one module per layer (owner, 2026-11-29: a driver folder is its crate root):
+#   src/transport/  the transport, always built (formerly the ember-transport crate)
+#   src/hub/        feature `hub` (formerly the ember-hub crate)
+#   src/transfer/   feature `transfer` (formerly the ember-transfer crate)
+#   src/node_proto/ feature `node-proto` (the node protocol, #1182)
+#   src/work/       feature `work` (the node work wire, protobuf, SPEC FR-X9a..FR-X9g)
+# A unit turns on only the layers it needs.
+[features]
+default = ["letify", "http"]
+# letify-link backend (SPEC FR-N5, INTENT D36): a Noise session over TCP and punched UDP paths,
+# the main server as relay (INTENT D36). The legacy iroh backend is removed (#1163). The only place
+# where a transport library may be referenced (src/transport/).
+letify = ["dep:letify-link", "dep:reqwest", "dep:serde_json"]
+# Serve / dial HTTP (axum, hyper) over transport streams.
+http = ["dep:axum", "dep:hyper", "dep:hyper-util"]
+# The NFR-N1 measurement binary.
+bench = ["dep:serde_json"]
+# The darkpyonix.dev hub client: device registration (GitHub account), device list, address
+# directory (SPEC FR-N2). It uses only the transport's own types: the backend is never named
+# there (SPEC FR-N5).
+hub = ["dep:base64", "dep:reqwest", "dep:serde_json"]
+# An in-process fake of the hub (the subset of hub.openapi.yaml Ember uses), for tests.
+fake = ["hub", "dep:axum", "letify"]
+# File transfer between the user's devices: offer, answer and cancel over transport streams
+# (SPEC FR-F1..FR-F10). Peers are reached only through transport streams (SPEC FR-F6, FR-N5).
+transfer = ["dep:sha2", "dep:serde_json"]
+# What ember-server and ember-node share to talk to each other (SPEC FR-D1, #1182): the node API's
+# wire types, the node service name, the OS key store and the enrolment seal. A feature, so a unit
+# that never talks to a node (the client) does not build the keystore and the cipher.
+node-proto = [
+    "dep:anyhow",
+    "dep:chacha20poly1305",
+    "dep:ember-platform",
+    "dep:hkdf",
+    "dep:keyring",
+    "dep:serde_json",
+    "dep:sha2",
+    "dep:x25519-dalek",
+    "dep:zeroize",
+]
+# The node work wire: the protobuf schema in proto/work.proto and its framing (SPEC FR-X9a..FR-X9g).
+# The schema is compiled with no protoc binary: protox parses it in Rust and prost-build generates
+# the types from the descriptors it returns.
+work = ["dep:anyhow", "dep:serde_json", "dep:sha2", "dep:prost", "dep:zstd", "dep:prost-build", "dep:protox"]
+
+[dependencies]
+async-trait = "0.1"
+ed25519-dalek = "3"
+futures = "0.3"
+getrandom = "0.3"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+
+# The letify connection layer, pinned to the crates.io release 3.0.7 (INTENT D36, punching):
+# RelayOffer messages, RelayPairing, canonical Session::peer, close_when_revoked, QAD TCP
+# dial-back, the public punch driver (letify_link::driver) that runs every punch, and with the
+# `signal` feature the client of letify's signalling Worker (letify_link::signal), an auxiliary
+# punch rendezvous (owner, 2026-11-23).
+letify-link = { version = "=3.1.0", optional = true, features = ["relay", "signal"] }
+# The hub's pkarr directory over HTTP (`letify`) and the hub client (`hub`), one client
+# setting for both. `json` is what the hub client adds.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+
+axum = { version = "0.8", optional = true, features = ["ws"] }
+hyper = { version = "1", optional = true, features = ["client", "http1"] }
+hyper-util = { version = "0.1", optional = true, features = ["tokio"] }
+
+serde_json = { version = "1", optional = true }
+
+# The hub client (`hub`).
+base64 = { version = "0.22", optional = true }
+# File transfer (`transfer`), the enrol seal's HKDF-SHA256 (`node-proto`) and the hash of a VSIX
+# sent with the editor settings (`editor_config`, SPEC FR-W6).
+sha2 = { version = "0.10", optional = true }
+# The node work wire (`work`); zstd compresses its frames (SPEC FR-X9f).
+prost = { version = "0.14", optional = true }
+zstd = { version = "0.13", default-features = false, optional = true }
+
+# The node protocol (`node-proto`). Versions follow ember-units/ember-node/Cargo.toml, so the lock
+# files resolve the same crates.
+anyhow = { version = "1", optional = true }
+# The enrol seal's cipher (SPEC FR-C2d, #540).
+chacha20poly1305 = { version = "0.10", optional = true }
+# The value types the platform driver takes and returns (`ember_platform::types`: commands, exec
+# events, PTY size, environment, listening ports) are part of the node wire (SPEC FR-D3, #1178).
+ember-platform = { path = "../ember-platform", optional = true }
+# The enrol seal's key derivation, HKDF-SHA256 (SPEC FR-C2d, #540).
+hkdf = { version = "0.12", optional = true }
+# Secret keys in the OS keystore (SPEC FR-S13, #784): Keychain, Windows Credential Manager, Linux
+# Secret Service. `vendored` builds libdbus from source, so Linux CI needs no libdbus-dev and no
+# running Secret Service (the store is probed at runtime and falls back to the file).
+keyring = { version = "3", optional = true, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+# The enrol seal's key agreement (SPEC FR-C2d, #540). `static_secrets`: a key made from bytes this
+# crate drew itself.
+x25519-dalek = { version = "2", optional = true, features = ["static_secrets"] }
+zeroize = { version = "1", optional = true }
+
+
+[build-dependencies]
+prost-build = { version = "0.14", optional = true }
+protox = { version = "0.9", optional = true }
+
+[dev-dependencies]
+# The tests of every layer run in one `cargo test`: the hub tests need the in-process hub
+# (`fake`), the transfer tests the `transfer` module, the keystore and seal tests `node-proto`, the work wire tests `work`.
+ember-network = { path = ".", features = ["hub", "transfer", "fake", "node-proto", "work"] }
+tokio = { version = "1", features = ["full", "test-util"] }
+serde_json = "1"
+tempfile = "3"
+http-body-util = "0.1"
+tokio-tungstenite = "0.29"
+
+[[bin]]
+name = "ember-transport-bench"
+path = "src/bin/bench.rs"
+required-features = ["bench"]

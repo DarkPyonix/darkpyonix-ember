@@ -1,0 +1,162 @@
+[package]
+name = "ember-client"
+version = "0.1.1"
+# dioxus-compose is edition 2024 / Rust 1.88 (94ade333); this crate follows it.
+edition = "2024"
+rust-version = "1.88"
+description = "Ember's client unit in one crate (INTENT D58): the client core below the UI, the launcher and conversation UI on dioxus-compose with no webview (SPEC §L, E1), the editor core, the Code-OSS client, the OSE gateway and the IDE window bridge"
+license = "Apache-2.0"
+publish = false
+# `cargo run` and dx start the GUI endpoint.
+default-run = "ember-app"
+# Test data (grammar copies with their own licences) never goes into a package. `publish = false` already
+# keeps the crate off crates.io; this keeps the folder out should it ever be packaged.
+exclude = ["tests/fixtures/**"]
+
+# One crate, one module per former crate (owner, 2026-11-29: a unit folder is its crate root):
+#   src/core/         connection, sync and state model below the UI (formerly ember-client)
+#   src/app/          the launcher and conversation UI (formerly ember-app)
+#   src/editor/       the editor core's session layer (formerly ember-editor)
+#   src/editor_conn/  the Code-OSS client (formerly ember-editor-conn)
+#   src/gateway/      the loopback gateway to the OSE relay (formerly ember-gateway)
+#   src/bridge/       the IDE window's versioned messages (formerly ember-bridge)
+#   src/cli/          the CLI endpoint (FR-D5)
+#   src/ide_webview/  feature `ide-webview`: the standalone IDE window host (formerly
+#                     ember-ide-webview)
+#
+# A library with a one-line binary in front of it, the shape the compose-rust samples use:
+# the rlib is what the binaries and the tests link, and the cdylib is what the Android Activity
+# loads (FR-L36), because Android runs no `main` of ours. The iOS entry point comes later.
+[lib]
+name = "ember_client"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+# The GUI endpoint. The name stays `ember-app`: the release packages, the Dioxus and Android
+# builds and the tests start it by that name.
+[[bin]]
+name = "ember-app"
+path = "src/bin/ember-app.rs"
+
+# The CLI endpoint (INTENT D58, SPEC FR-D5); its logic is `src/cli/`.
+[[bin]]
+name = "ember"
+path = "src/bin/ember.rs"
+
+# The standalone IDE window host, the only binary that links a webview.
+[[bin]]
+name = "ember-ide-webview"
+path = "src/bin/ember-ide-webview.rs"
+required-features = ["ide-webview"]
+
+[features]
+default = ["tls"]
+# `tls` (FR-S11, #1048): the core's wss sockets to an `https` server (rustls with ring, webpki
+# roots, as the app's terminal relay, FR-L31.19). The app always needs it (the push and file
+# watch sockets reach an https server over wss), so it is a default feature.
+tls = ["dep:tokio-rustls", "dep:webpki-roots"]
+# The standalone IDE window host (`src/ide_webview/`, the `ember-ide-webview` binary). Off by
+# default: it is the only part that links a browser engine, and SPEC NFR-L2 forbids one in the
+# launcher's dependency graph (`.github/scripts/checks/check-no-webview.sh` and
+# `tests/no_webview.rs` check the default features). The three `tracing-subscriber` features are
+# that crate's defaults, which the host's logger had as its own crate.
+ide-webview = ["dep:wry", "dep:tao", "ember-platform/webview", "tracing-subscriber/smallvec", "tracing-subscriber/tracing-log", "tracing-subscriber/std"]
+
+[dependencies]
+# Random bytes for the gateway's tokens.
+getrandom = "0.3"
+# The UI toolkit. Base screens are written on compose-rust directly; IDE screens use
+# dioxus-compose (SPEC §L, INTENT D9). A git dependency rather than a path one so the manifest
+# does not depend on where this checkout sits relative to the toolkit checkout (a worktree is
+# three levels deeper than the main checkout). To build against a local checkout, see README.md
+# ("Local dioxus-compose"). The crate's build script fetches the renderer for its version; set
+# DIOXUS_COMPOSE_RENDERER_DIR to use a renderer you built yourself.
+# Both are git revs, not crates.io versions: compose-rust 0.0.12 and dioxus-compose 0.0.1 are
+# published, but neither release contains the revs below (schema turn 3 came after them), and
+# dioxus-compose takes compose-rust by git, so this crate does too and the lock has one copy.
+# dioxus-compose develop a40d3a70 (2026-11-27, after dioxus-compose#310); the compose-rust rev is
+# the one that dioxus-compose rev pins (9171cd5c: schema turn 3 with the app shell, sheet detents,
+# backdrop, floating navigation, menu entries and BackRequested; renderer schema 0x7ad61ec8fb100cee),
+# so the lock has one compose-rust.
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "8cf64810d341877c962fe99e897a13aff140f607", default-features = false }
+dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "1fa8bee9989080fe93731ac448c330d5ae764896" }
+
+# The network driver, one crate (INTENT D58). Its transport, so the app can join a server as a
+# device (SPEC FR-N9, #856): its device key, the bind, and the dialer `Api::over_transport`
+# takes, with the default backend (`letify`) and HTTP over streams (`http`), the features the
+# server uses. `hub`: the darkpyonix.dev hub, where the app registers as a `client` device and
+# pairs with a main server of the account (SPEC FR-N9, FR-N2, #1044).
+ember-network = { path = "../../drivers/ember-network", default-features = false, features = ["http", "letify", "hub"] }
+# The platform driver (SPEC FR-D3): the OS value the UI branches on, the URL handler, the
+# non-blocking token open, the OS keychain (`keychain`), starting at login (`login-item`, FR-P8)
+# and Velopack's installer (`self-update`, NFR-R2). Not its `host` feature: the client does not link the PTY and process
+# crates. `ide-webview` adds its `webview` feature.
+ember-platform = { path = "../../drivers/ember-platform", default-features = false, features = ["keychain", "login-item", "self-update"] }
+alacritty_terminal = { version = "0.26", default-features = false }
+base64 = "0.22"
+# The routine form validates and previews cron in the scheduler's IANA time zones. `clock`: the
+# device's own zone (`chrono::Local`), which the rooms' times and day dividers are shown in.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+chrono-tz = "0.10"
+croner = "2"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# TLS for the terminal relay (FR-L31.19, #333): wss verified against the webpki roots, the same
+# rustls stack reqwest uses below. rustls itself is listed only to install the ring provider.
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+# The client's I/O is async; the app owns one multi-thread runtime for it (PR-3: no domain
+# work on the UI thread).
+# `net` and `io-util` for the owner claim over the server's claim socket (FR-S12, #842); the
+# same features ember-client already turns on.
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs", "macros", "net", "io-util"] }
+# The HTTP stack of the core's `Api` (every server call, the app's accounts, computers, IDE
+# targets and settings included) and the terminal relay. `rustls-tls` (webpki roots, as in
+# ember-units/ember-node and ember-units/ember-server) gives https with certificate verification (FR-L31.19, #333).
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
+# OS data directory for the cache and preferences.
+dirs = "6"
+
+# The client core (`src/core/`). File transfer (FR-F5): chunks travel as base64 in JSON, files
+# and chunks carry a SHA-256.
+sha2 = "0.11"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+serde_urlencoded = "0.7"
+# Feature `tls`.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
+webpki-roots = { version = "1", optional = true }
+
+# The editor core (`src/editor/`, `src/editor_conn/`).
+# Oniguruma, the regex engine TextMate grammars are written for (variable-length lookbehind, \G, \g<name>
+# subroutines): a pure Rust engine rejects 26 rules of the Markdown and YAML grammars. onig_sys builds the C
+# library with `cc`, so the build needs a C compiler on every platform; the Oniguruma CI job proves it on
+# Windows and macOS (Linux is the Cargo test (client) job). No `generate` feature: it needs bindgen and libclang.
+onig = { version = "6.5", default-features = false }
+uuid = { version = "1", features = ["v4"] }
+
+# The standalone IDE window host (feature `ide-webview` only).
+tao = { version = "0.33", optional = true }
+wry = { version = "0.51", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+# The in-process hub for the hub pairing tests (`tests/fr_n9_hub_pairing.rs`, #1044).
+ember-network = { path = "../../drivers/ember-network", default-features = false, features = ["fake"] }
+# The server is never linked (SPEC FR-D1): tests drive the real binary, `EMBER_SERVER_BIN`
+# (`tests/server_bin/`).
+# Tests keep their sockets in a short directory inside the repository (SPEC FR-D3a).
+ember-platform = { path = "../../drivers/ember-platform", features = ["test-support"] }
+# Serves the in-process server on a loopback listener for the editor relay over HTTP
+# (`tests/fr_n9_device_editor.rs`) and the core's socket tests (`ws`); the version ember-server
+# uses.
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["full"] }
+# Compile-fail cases (`tests/compile_fail.rs`): calls the UI API must refuse to build.
+trybuild = "1"

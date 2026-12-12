@@ -57,7 +57,7 @@ Ember 는 세 개의 프로그램입니다.
 | `ember-app` | 사용자가 앉은 곳 | 메인 서버가 마지막으로 보낸 내용의 캐시. 그래서 바로 시작됩니다 |
 
 클라이언트는 HTTP 로 `ember-server` 와 통신합니다. `ember-server` 는 각 컴퓨터에 HTTP 로, 또는
-[iroh](https://github.com/n0-computer/iroh) 기반 P2P 전송(QUIC, 홀 펀칭과 릴레이)으로 연결합니다.
+[letify-link](https://crates.io/crates/letify-link) 기반 P2P 전송(TCP 위의 Noise 세션, 홀 펀칭, 메인 서버 릴레이)으로 연결합니다.
 darkpyonix.dev 허브를 쓰면 일회용 코드로 컴퓨터를 GitHub 계정에 연결합니다. 그래서 주소를
 입력하거나 포트를 열 필요가 없습니다.
 
@@ -89,7 +89,7 @@ Ember 는 아직 릴리스가 없습니다. 아래 표는
 
 ## 🚀 빌드와 실행
 
-`ember/` 아래의 각 크레이트는 자체 `Cargo.lock` 을 가진 별도 cargo 프로젝트입니다. 그래서 크레이트
+`ember-units/` 와 `drivers/` 아래의 각 크레이트는 자체 `Cargo.lock` 을 가진 별도 cargo 프로젝트입니다. 그래서 크레이트
 폴더 안에서 빌드합니다. 작업은 `develop` 에 들어갑니다.
 
 ```bash
@@ -98,12 +98,12 @@ cd darkpyonix-ember
 git checkout develop
 
 # 메인 서버
-cd ember/server
+cd ember-units/ember-server
 cargo build --release --locked
 ./target/release/ember-server
 
 # 클라이언트, 다른 터미널에서
-cd ember/app
+cd ember-units/ember-client
 EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked
 ```
 
@@ -130,8 +130,8 @@ HTTP 리스너에는 로그인이 없습니다. 그래서 루프백(기본값)�
 
 | 구성 요소 | 설명 |
 | --------- | ---- |
-| **ember** | 이 저장소입니다. `ember-server`, `ember-node`, 클라이언트, IDE 창으로 이루어집니다. IDE 창은 `ember/proxy/` 로 VS Code Web 을 감쌉니다. |
-| **vscode-darkpyonix** | DarkPyonix 노트북을 렌더링하는 VS Code 확장입니다. 가짜 매니저로 테스트했고, 실제 매니저로는 아직입니다. Ember 의 VS Code 런타임에 기본으로 설치됩니다. |
+| **ember** | 이 저장소입니다. `ember-server`, `ember-node`, 클라이언트, IDE 창으로 이루어집니다. IDE 창은 서버의 릴레이를 거쳐 VS Code Web (OSE) 을 엽니다. |
+| **vscode-darkpyonix** | DarkPyonix 노트북을 렌더링하고 Ember 의 영구 터미널을 담는 VS Code 확장입니다. 가짜 매니저로 테스트했고, 실제 매니저로는 아직입니다. Ember 의 VS Code 런타임에 기본으로 설치됩니다. |
 | **vscode-darkpyonix-theme** | DarkPyonix(phoenix) 디자인 언어의 VS Code 테마입니다. 진행 중입니다. |
 | **intellij-darkpyonix** | 같은 노트북 기능을 제공하는 IntelliJ, PyCharm 플러그인입니다. 진행 중이며 CI 에서 빌드하고 테스트합니다. |
 
@@ -150,19 +150,23 @@ HTTP 리스너에는 로그인이 없습니다. 그래서 루프백(기본값)�
 
 ```
 darkpyonix-ember/
-├─ ember/                크레이트마다 별도 cargo 프로젝트, 그리고 OSE, 프록시, 테스트 벡터
-│  ├─ server/            ember-server: 에이전트 CLI 를 감싸고, 세션을 저장하고, 업데이트를 푸시
-│  ├─ node/              ember-node: 각 컴퓨터에서 도구 동작을 수행
-│  ├─ app/               ember-app: dioxus-compose 위의 런처와 대화 UI
-│  ├─ client/            클라이언트 코어: UI 아래의 연결, 동기화, 상태
-│  ├─ transport/         P2P 연결 (iroh 백엔드와 메모리 내 가짜)
-│  ├─ hub/               darkpyonix.dev 허브 클라이언트: 기기 등록과 디렉터리
-│  ├─ bridge/            IDE 창 브리지: 버전이 붙은 웹뷰와 네이티브 사이 메시지
-│  ├─ editor-conn/       Code-OSS 서버용 Rust 클라이언트
-│  ├─ editor/            에디터 코어 세션 계층 (계획된 에디터, #32)
-│  ├─ proxy/             VS Code Web 래핑 계층 (Python, FastAPI)
-│  ├─ ose/               OSE: DarkPyonix 가 빌드한 Code-OSS, IDE 창의 기본 런타임
-│  └─ vectors/           기록한 대화 기록과 브리지 테스트 벡터
+├─ ember-units/          유닛 (INTENT D58). 유닛은 다른 유닛을 참조하지 않음.
+│  │                     유닛 폴더가 곧 크레이트 루트
+│  ├─ ember-client/      인터페이스, 크레이트 하나 (ember-client). src/ 아래 모듈:
+│  │                     core (UI 아래의 연결, 동기화, 상태), app (compose-rust 위의
+│  │                     에이전트 콘솔과 에디터 호스트), editor (Ember 에디터의 코어 세션
+│  │                     계층), editor_conn (Code-OSS 서버용 Rust 클라이언트), gateway
+│  │                     (서버의 OSE 릴레이로 가는 루프백 게이트웨이), bridge (IDE 창
+│  │                     메시지), ide_webview (독립 IDE 창 호스트, ide-webview 기능).
+│  │                     바이너리: ember-app (GUI 엔드포인트), ember-ide-webview
+│  ├─ ember-server/      ember-server: 모든 에이전트 CLI 를 실행하고, 세션을 저장하고,
+│  │                     업데이트를 푸시. vectors/ 에 기록한 대화 기록과 브리지 테스트 벡터
+│  └─ ember-node/        ember-node: 각 컴퓨터에서 작업을 수행
+├─ drivers/              각 유닛이 받는 드라이버 (INTENT D58). 드라이버 폴더가 곧 크레이트 루트
+│  └─ ember-network/     크레이트 하나 (ember-network). src/ 아래 모듈: transport
+│                        (letify-link 와 메모리 내 가짜), hub (darkpyonix.dev 허브
+│                        클라이언트, hub 기능), transfer (기기 간 파일, transfer 기능)
+├─ .github/scripts/ose/  OSE 빌드 파이프라인: DarkPyonix 가 빌드한 Code-OSS, IDE 창의 기본 런타임
 ├─ docs/
 │  └─ guide/             사용자 가이드, darkpyonix.dev/darkpyonix-ember 에서 제공
 ├─ extensions/           vscode-darkpyonix, vscode-darkpyonix-theme, intellij-darkpyonix

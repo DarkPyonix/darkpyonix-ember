@@ -1,8 +1,8 @@
 # DarkPyonix OSE: Code-OSS (MIT) VS Code web server, renamed and pointed at Open VSX.
-# See ember/ose/README.md. Builds run here, never on a developer machine.
+# See .github/scripts/ose/README.md. Builds run here, never on a developer machine.
 #
 #   called by ci.yml (the leader dispatches it) -> product + 5-target build matrix + smoke test,
-#                       artifacts uploaded, then the live checks on each target's own runner type
+#                       artifacts uploaded, then the live checks on each target's run runner
 #                       (Linux and macOS) and a smoke of the downloaded archive on Windows (#83)
 #   tag ose-v*       -> all of the above; publish-ose.yml then releases this run's artifacts
 #
@@ -30,6 +30,10 @@ jobs:
     name: Check product.json
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      # Downloads from raw.githubusercontent.com send this token (a higher rate limit than
+      # anonymous requests, which failed with 429).
+      GITHUB_TOKEN: ${{ github.token }}
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       node: ${{ steps.version.outputs.node }}
@@ -41,8 +45,8 @@ jobs:
       - id: version
         name: Resolve Code-OSS tag and its Node version
         run: |
-          tag="$(tr -d '[:space:]' < ember/ose/VERSION)"
-          node="$(curl -fsSL "https://raw.githubusercontent.com/microsoft/vscode/$tag/.nvmrc" | tr -d '[:space:]v')"
+          tag="$(tr -d '[:space:]' < .github/scripts/ose/VERSION)"
+          node="$(curl -fsSL --retry 5 --retry-all-errors -H "Authorization: Bearer $GITHUB_TOKEN" "https://raw.githubusercontent.com/microsoft/vscode/$tag/.nvmrc" | tr -d '[:space:]v')"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "node=$node" >> "$GITHUB_OUTPUT"
           echo "Code-OSS $tag, Node $node"
@@ -57,30 +61,34 @@ jobs:
         # windows-x64 builds natively on windows-2022 (Visual Studio 2022 build tools, as upstream's
         # win32 pipeline uses; #83, docs/INTENT.md D49). The live tests are Unix only, so
         # live_matrix leaves Windows out and the "Smoke (windows-x64)" job checks it instead.
+        # Each target has a build runner and a run runner (#1300): compile-only work runs on
+        # macos-15-intel, so darwin-arm64 is cross-built there (GitHub's hosted macOS arm64 jobs
+        # were cancelled unacquired), and only its Live checks, which run arm64 code, use macos-15.
+        # .github/scripts/tests/ose-runner-matrix.test.sh checks this list.
         run: |
-          all='[{"target":"linux-x64","runner":"ubuntu-22.04"},
-                {"target":"linux-arm64","runner":"ubuntu-22.04-arm"},
-                {"target":"darwin-arm64","runner":"macos-15"},
-                {"target":"darwin-x64","runner":"macos-15-intel"},
-                {"target":"windows-x64","runner":"windows-2022"}]'
+          all='[{"target":"linux-x64","build_runner":"ubuntu-22.04","run_runner":"ubuntu-22.04"},
+                {"target":"linux-arm64","build_runner":"ubuntu-22.04-arm","run_runner":"ubuntu-22.04-arm"},
+                {"target":"darwin-arm64","build_runner":"macos-15-intel","run_runner":"macos-15"},
+                {"target":"darwin-x64","build_runner":"macos-15-intel","run_runner":"macos-15-intel"},
+                {"target":"windows-x64","build_runner":"windows-2022","run_runner":"windows-2022"}]'
           picked="$(jq -c --arg t "${TARGETS:-}" \
             '[.[] | select(. as $e | $t == "" or ($t | split(",") | map(gsub("\\s";"")) | index($e.target) != null))]' <<< "$all")"
           echo "matrix=$(jq -c '{include: .}' <<< "$picked")" >> "$GITHUB_OUTPUT"
           echo "live_matrix=$(jq -c '{include: [.[] | select(.target | startswith("windows") | not)]}' <<< "$picked")" >> "$GITHUB_OUTPUT"
           echo "windows=$(jq -r 'any(.[]; .target == "windows-x64")' <<< "$picked")" >> "$GITHUB_OUTPUT"
       - name: Apply overrides and check (Open VSX, telemetry off, no MS marketplace)
-        run: ember/ose/build.sh --product-only
+        run: .github/scripts/ose/build.sh --product-only
       - name: Check default extensions are staged (FR-W6)
-        run: ember/ose/check-extensions.sh
+        run: .github/scripts/ose/check-extensions.sh
       - name: Extension regression harness self-test (NFR-W1)
-        run: ember/ose/regress.sh --self-test
-      - name: Tag matches ember/ose/VERSION
+        run: .github/scripts/ose/regress.sh --self-test
+      - name: Tag matches .github/scripts/ose/VERSION
         if: startsWith(github.ref, 'refs/tags/ose-v')
         run: |
           want="${{ steps.version.outputs.tag }}"
           got="${GITHUB_REF_NAME#ose-v}"
           # ose-v1.139.1 or ose-v1.139.1-dpx.2 (a rebuild of the same upstream tag)
-          case "$got" in "$want"|"$want"-*) ;; *) echo "tag $GITHUB_REF_NAME does not match ember/ose/VERSION ($want)"; exit 1 ;; esac
+          case "$got" in "$want"|"$want"-*) ;; *) echo "tag $GITHUB_REF_NAME does not match .github/scripts/ose/VERSION ($want)"; exit 1 ;; esac
 
   build:
     name: Build (${{ matrix.target }})
@@ -89,7 +97,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.product.outputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.build_runner }}
     timeout-minutes: 240
     defaults:
       run:
@@ -97,8 +105,8 @@ jobs:
         shell: bash
     env:
       CI: "true"
-      OSE_WORK_DIR: ${{ github.workspace }}/ember/ose/.work
-      OSE_OUT_DIR: ${{ github.workspace }}/ember/ose/dist
+      OSE_WORK_DIR: ${{ github.workspace }}/.github/scripts/ose/.work
+      OSE_OUT_DIR: ${{ github.workspace }}/.github/scripts/ose/dist
     steps:
       - name: Allow long paths (Windows)
         if: runner.os == 'Windows'
@@ -141,8 +149,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ember/ose/.work/vscode/.build/node
-            ember/ose/.work/vscode/.build/builtInExtensions
+            .github/scripts/ose/.work/vscode/.build/node
+            .github/scripts/ose/.work/vscode/.build/builtInExtensions
           key: ose-dl-${{ matrix.target }}-${{ needs.product.outputs.tag }}
 
       - name: Build, package and smoke-test
@@ -151,14 +159,16 @@ jobs:
           # Read-only token: upstream's build fetches built-in extensions and npm packages from
           # GitHub and is rate-limited without one (upstream passes GITHUB_TOKEN the same way).
           GITHUB_TOKEN: ${{ github.token }}
-        run: ember/ose/build.sh --target ${{ matrix.target }} --smoke
+        # A cross-built target (build_runner differs from run_runner) cannot run here, and build.sh
+        # refuses --smoke for it; its smoke test runs first in its Live checks instead (#1300).
+        run: .github/scripts/ose/build.sh --target ${{ matrix.target }} ${{ matrix.build_runner == matrix.run_runner && '--smoke' || '' }}
 
       - uses: actions/upload-artifact@v4
         with:
           name: dpx-ose-${{ matrix.target }}
           path: |
-            ember/ose/dist/*.tar.gz
-            ember/ose/dist/*.sha256
+            .github/scripts/ose/dist/*.tar.gz
+            .github/scripts/ose/dist/*.sha256
           if-no-files-found: error
           retention-days: 14
 
@@ -171,12 +181,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.product.outputs.live_matrix) }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    runs-on: ${{ matrix.run_runner }}
+    # 60 was enough for the editor crates alone; the tests now build the whole client crate.
+    timeout-minutes: 90
     env:
       CARGO_BUILD_JOBS: "2"
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
+      # The D58 client crate links Compose. The live OSE tests do not open a native window.
+      # Compose publishes no Intel Mac renderer, so use its mock renderer on that runner.
+      OSE_LIVE_CARGO_ARGS: ${{ matrix.target == 'darwin-x64' && '--features=compose-rust/mock-renderer' || '' }}
     steps:
       - uses: actions/checkout@v5
 
@@ -197,40 +211,70 @@ jobs:
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
           echo "EMBER_OSE_SERVER=$dir/bin/dpx-ose-server" >> "$GITHUB_ENV"
 
+      - name: Smoke test of the cross-built archive (start, /version, Open VSX search and install)
+        # The Build job could not run this target's server (#1300), so the smoke test it skipped
+        # runs here first, on the runner that runs the target.
+        if: matrix.build_runner != matrix.run_runner
+        run: .github/scripts/ose/smoke.sh "${{ steps.ose.outputs.dir }}"
+
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            ember/editor-conn
-            ember/editor
+          workspaces: ember-units/ember-client
+
+      # The live tests are tests of the one client crate (INTENT D58), so their binaries link
+      # the whole library: the compose-rust renderer links X11, GL, fontconfig and freetype on Linux.
+      - name: Renderer system libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxext-dev libgl1-mesa-dev libfontconfig1-dev libfreetype-dev
 
       - name: Live connection test (handshake, management, files, extension host)
-        run: cargo test --locked --manifest-path ember/editor-conn/Cargo.toml --test live_ose -- --ignored --nocapture
+        run: cargo test --locked ${{ env.OSE_LIVE_CARGO_ARGS }} --manifest-path ember-units/ember-client/Cargo.toml --test live_ose -- --ignored --nocapture
 
       - name: Live session tests (diagnostics, save, external change, explorer)
-        run: cargo test --locked --manifest-path ember/editor/Cargo.toml --test live_session -- --ignored --nocapture --test-threads 1
+        run: cargo test --locked ${{ env.OSE_LIVE_CARGO_ARGS }} --manifest-path ember-units/ember-client/Cargo.toml --test live_session -- --ignored --nocapture --test-threads 1 --skip live_session_probe_hover_codelens_inline
+
+      - name: Editor bridges and window flow, live (FR-E12)
+        # #32 phase A steps 2 and 3: hover, CodeLens and inline completion from the probe extension,
+        # and the window flow with redhat.vscode-yaml from Open VSX. Not a gate until its first green
+        # run (gates change in their own PR).
+        continue-on-error: true
+        run: |
+          cargo test --locked ${{ env.OSE_LIVE_CARGO_ARGS }} --manifest-path ember-units/ember-client/Cargo.toml --test live_session -- --ignored --nocapture --test-threads 1 live_session_probe_hover_codelens_inline
+          cargo test --locked ${{ env.OSE_LIVE_CARGO_ARGS }} --manifest-path ember-units/ember-client/Cargo.toml --test live_window_flow -- --ignored --nocapture --test-threads 1
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Live debugging with ms-python.debugpy (FR-L31.42)
+        # #445: a Python file stops at a breakpoint through the unmodified debugpy extension from
+        # Open VSX, a variable is read and the run continues. Not a gate until its first green run
+        # (gates change in their own PR); the leader flips it after that run.
+        continue-on-error: true
+        run: cargo test --locked ${{ env.OSE_LIVE_CARGO_ARGS }} --manifest-path ember-units/ember-client/Cargo.toml --test fr_l31_42_live_debug -- --ignored --nocapture
 
       - name: Live extension scan (FR-L31.14)
-        run: cargo test --locked --manifest-path ember/editor/Cargo.toml --test fr_l31_14_live_extensions -- --ignored --nocapture
+        run: cargo test --locked ${{ env.OSE_LIVE_CARGO_ARGS }} --manifest-path ember-units/ember-client/Cargo.toml --test fr_l31_14_live_extensions -- --ignored --nocapture
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ needs.product.outputs.node }}
 
       - name: Extension regression (NFR-W1)
-        # Not yet a release gate: expected.json holds unverified entries until the first real run,
-        # and the owner has not confirmed the list (#84). Remove continue-on-error after that.
-        continue-on-error: true
+        # A release gate (INTENT D64): a regression against expected.json fails the OSE build.
         env:
           OSE_REGRESS_OUT: ${{ runner.temp }}/regress-out
-          OSE_REGRESS_CLIENT: cargo test --locked --manifest-path ember/editor/Cargo.toml --test nfr_w1_extension_regression -- --ignored --nocapture
-        run: ember/ose/regress.sh "${{ steps.ose.outputs.dir }}"
+          OSE_REGRESS_CLIENT: cargo test --locked ${{ env.OSE_LIVE_CARGO_ARGS }} --manifest-path ember-units/ember-client/Cargo.toml --test nfr_w1_extension_regression -- --ignored --nocapture
+        run: .github/scripts/ose/regress.sh "${{ steps.ose.outputs.dir }}"
 
       - name: Extension deep checks (NFR-W1)
-        # The webview and debug checks of #929 through the same client. Not a gate until its first
-        # green run; the debug check reports not-run until the client has a debug service (#445).
-        continue-on-error: true
+        # The webview and debug checks of #929 through the same client; a release gate (INTENT D64).
         env:
           OSE_REGRESS_MODE: deep
           OSE_REGRESS_OUT: ${{ runner.temp }}/regress-deep-out
-          OSE_REGRESS_CLIENT: cargo test --locked --manifest-path ember/editor/Cargo.toml --test nfr_w1_extension_regression -- --ignored --nocapture
-        run: ember/ose/regress.sh "${{ steps.ose.outputs.dir }}"
+          OSE_REGRESS_CLIENT: cargo test --locked ${{ env.OSE_LIVE_CARGO_ARGS }} --manifest-path ember-units/ember-client/Cargo.toml --test nfr_w1_extension_regression -- --ignored --nocapture
+        run: .github/scripts/ose/regress.sh "${{ steps.ose.outputs.dir }}"
 
       - name: Keep the regression results
         if: ${{ !cancelled() }}
@@ -285,4 +329,4 @@ jobs:
           "dir=$($dir.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
 
       - name: Smoke test (start, /version, Open VSX search and install)
-        run: ember/ose/smoke.sh "$(cygpath -u '${{ steps.ose.outputs.dir }}')"
+        run: .github/scripts/ose/smoke.sh "$(cygpath -u '${{ steps.ose.outputs.dir }}')"

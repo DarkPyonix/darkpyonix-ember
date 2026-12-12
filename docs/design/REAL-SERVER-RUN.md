@@ -2,7 +2,7 @@
 
 Status: **written, not yet run.** The script and this note were written without starting any
 process (no build was available and the session does not start servers); the first run by the
-leader is the first verification. Script: `ember/server/scripts/real-server-smoke.sh`.
+leader is the first verification. Script: `ember-units/ember-server/scripts/real-server-smoke.sh`.
 
 The demo mode (`EMBER_DEMO_DATA=1`) shows the app with canned data and no server. This harness runs
 the actual app against an actual ember server and ember node on this Mac, with real agent
@@ -13,8 +13,8 @@ channels, computers) can be checked end to end.
 
 | Process | Address | Data | Notes |
 |---|---|---|---|
-| `ember-server` | `127.0.0.1:18740` (`SMOKE_PORT`) | `<run>/server` (`EMBER_DATA_DIR`) | `EMBER_SCRIPTED_AGENT=1`, `EMBER_HUB_URL=off`, `EMBER_SERVER_RELAY=off`, no transport, no guest door, `TMPDIR=<run>/tmp` |
-| `ember-node` | `127.0.0.1:18741` (`SMOKE_NODE_PORT`) | `<run>/node` (`EMBER_NODE_STATE_DIR`) | roots `<run>/work` only, `EMBER_NODE_KEEP_PTY=0`, random token in `<run>/secrets/node-token` |
+| `ember-server` | `127.0.0.1:18740` (`SMOKE_PORT`) | `<run>/server` (`EMBER_DATA_DIR`) | built with the feature `scripted-agent` (the scripted test agent), `EMBER_HUB_URL=off`, `EMBER_SERVER_RELAY=off`, `EMBER_TRANSPORT=1` with `EMBER_RELAY_URL=off`, no guest door, `TMPDIR=<run>/tmp`; its printed peer id is kept in `<run>/server-peer-id` |
+| `ember-node` | `127.0.0.1:18741` (`SMOKE_NODE_PORT`) | `<run>/node` (`EMBER_NODE_STATE_DIR`) | its letify transport listener on that address (`EMBER_NODE_TRANSPORT_LISTEN`, kept in `<run>/node-transport-port`); the node serves no HTTP; `EMBER_RELAY_URL=off`; the server's peer id in `<run>/node/allowed-peers`; roots `<run>/work` only; its printed peer id is kept in `<run>/node-peer-id` |
 | `ember-app` | | `<run>/app` (`EMBER_DATA_DIR`) | `EMBER_SERVER_URL` set, `EMBER_DEMO_DATA` unset, token from `<run>/app/server-token` |
 
 `<run>` is `<repo>/.scratch/real-server-smoke/live` for `up` and `.../check` for `check`
@@ -26,12 +26,21 @@ Isolation, and why each setting is there:
 
 - The server would otherwise use `~/.ember` and the app `~/Library/Application Support/ember`.
   Both are replaced by `EMBER_DATA_DIR` per process. The app's token lookup uses the same
-  variable (`ember/client/src/token.rs`), so it never falls back to `~/.ember/server-token`.
+  variable (`ember-units/ember-client/src/core/token.rs`), so it never falls back to `~/.ember/server-token`.
 - `TMPDIR` is the run's own folder: the server deletes stale private MCP config files from the
   temporary directory at start (`cleanup_stale_mcp_files`), and another server's files must not
   be among them.
-- Hub, relay roles and transport are off so the run never registers with darkpyonix.dev or opens
-  port 7443.
+- Hub, relays and relay roles are off so the run never registers with darkpyonix.dev, never dials
+  a public relay and never opens port 7443. The transport is on because the server reaches every
+  computer over it by peer id (`FR-X9h`); with no hub and no relay the two find each other only
+  through the direct address given at registration.
+- The node is registered the `FR-X9h` way: `POST /api/computers {name, peer, addrs}` with the peer
+  id the node printed at start (`ember node peer id: …` in `node.log`) and
+  `addrs: ["127.0.0.1:<node transport port>"]`. The node binds its letify TCP listener on a random
+  port and, with no hub, advertises no direct address, so the script reads the port from the node
+  process's TCP listeners with `lsof` (the one that is not `SMOKE_NODE_PORT`). The node admits the
+  server because the script copies the server's printed peer id (`ember server peer id: …` in
+  `server.log`) into `<run>/node/allowed-peers` before starting it.
 - The node's roots are the run's `work/` folder, not `$HOME`.
 
 What is not isolated: Claude Code sessions use the owner's own Claude login and write their
@@ -55,9 +64,9 @@ When a build is missing it exits with code 3 and prints, for one builder at a ti
 (`AGENTS.md`, "Sub-agents and builds"):
 
 ```sh
-(cd ember/server && CARGO_BUILD_JOBS=2 cargo build --release --bins)   # ember-server, ember-shim, ember-a2a, ember-exec
-(cd ember/node   && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-node
-(cd ember/app    && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-app
+(cd ember-units/ember-server && CARGO_BUILD_JOBS=2 cargo build --release --bins)   # ember-server, ember-shim, ember-a2a, ember-exec
+(cd ember-units/ember-node   && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-node
+(cd ember-units/ember-client    && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-app
 ```
 
 On 2026-11-07 no release `ember-server` or `ember-node` existed in any worktree, so these builds
@@ -66,15 +75,15 @@ come first.
 ## 3. Commands
 
 ```sh
-ember/server/scripts/real-server-smoke.sh check            # non-interactive, no model call, exit 0 or 1
-ember/server/scripts/real-server-smoke.sh up               # server, node, app, seeded project; prints the steps
-ember/server/scripts/real-server-smoke.sh steps            # print the manual steps again
-ember/server/scripts/real-server-smoke.sh status           # processes, computers, sessions, channels
-ember/server/scripts/real-server-smoke.sh app              # restart the app only
-ember/server/scripts/real-server-smoke.sh server-restart   # restart the server only, keeping its data
-ember/server/scripts/real-server-smoke.sh server-update    # replace the server while shims run (FR-S8, #128)
-ember/server/scripts/real-server-smoke.sh down             # stop app, server, node and the session agents
-ember/server/scripts/real-server-smoke.sh reset            # down, then delete the live run directory
+ember-units/ember-server/scripts/real-server-smoke.sh check            # non-interactive, no model call, exit 0 or 1
+ember-units/ember-server/scripts/real-server-smoke.sh up               # server, node, app, seeded project; prints the steps
+ember-units/ember-server/scripts/real-server-smoke.sh steps            # print the manual steps again
+ember-units/ember-server/scripts/real-server-smoke.sh status           # processes, computers, sessions, channels
+ember-units/ember-server/scripts/real-server-smoke.sh app              # restart the app only
+ember-units/ember-server/scripts/real-server-smoke.sh server-restart   # restart the server only, keeping its data
+ember-units/ember-server/scripts/real-server-smoke.sh server-update    # replace the server while shims run (FR-S8, #128)
+ember-units/ember-server/scripts/real-server-smoke.sh down             # stop app, server, node and the session agents
+ember-units/ember-server/scripts/real-server-smoke.sh reset            # down, then delete the live run directory
 ```
 
 Exit codes: 0 ok, 1 a check failed, 2 usage, 3 a binary is missing, 4 a port is taken.
@@ -83,18 +92,16 @@ Exit codes: 0 ok, 1 a check failed, 2 usage, 3 a binary is missing, 4 a port is 
 
 The server token stays in `<run>/server/server-token` (written by the server, 0600) and two 0600
 copies the script makes: a curl header file (`<run>/secrets/auth.header`, used as `-H @file`)
-and the app's `<run>/app/server-token`. The node token is generated into
-`<run>/secrets/node-token`; the computer registration body is built by `jq --rawfile` into a 0600
-file and deleted after the call, and that call's response body is never printed. No token is put on
-a command line the script runs or printed. The one exception is the node process itself, which
-reads its token from `EMBER_NODE_TOKEN` in its own environment (the node has no token-file
-option); that token is random per run and opens only that loopback node.
+and the app's `<run>/app/server-token`. No token is put on a command line the script runs or
+printed. The computer registration carries no secret: no URL and no node token, only the node's
+peer id and transport address (`FR-X9h`). The node has no loopback listener and no token the
+script would need: it serves only work over its transport.
 
 ## 4. `check`: what it proves without a model
 
 `check` starts its own server and node on `18750`/`18751` (`SMOKE_CHECK_PORT`,
 `SMOKE_CHECK_NODE_PORT`) in a fresh `<repo>/.scratch/real-server-smoke/check`, drives the HTTP API
-with curl and the scripted test agent (`ember/server/src/agents/scripted.rs`: one Bash tool call
+with curl and the scripted test agent (`ember-units/ember-server/src/agents/scripted.rs`: one Bash tool call
 that needs approval, then `echo: <text>`), stops everything and exits non-zero if any check
 failed. The app is not started.
 
@@ -102,7 +109,7 @@ failed. The app is not started.
 |---|---|
 | `/api/health` answers without a token; no token and a wrong token get 401; the file's token gets 200; `server-token` is 0600 | FR-S9 |
 | `/api/agents` answers; the installed agents are listed | FR-A6 |
-| ember-node registers as a computer and is reachable | FR-X1 |
+| ember-node registers as a computer by its peer id and is reachable over the transport | FR-X1, FR-X9h |
 | A project and two scripted sessions are created and listed | FR-L1, FR-S1, FR-L2 |
 | A message runs a turn that stops at `waiting_for_approval`; the approval request, user message, assistant reply and `turn_ended completed` are stored with consecutive sequence numbers | FR-S2, FR-A5 |
 | `@@beta` in alpha's message reaches beta as an `[ember a2a]` message | FR-T6, FR-T3 |

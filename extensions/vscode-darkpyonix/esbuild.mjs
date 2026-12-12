@@ -1,4 +1,5 @@
-// Bundles the extension into dist/extension.js (CommonJS, `vscode` external).
+// Bundles the extension into dist/extension.js (the workspace Node extension host, package.json
+// `main`; CommonJS, `vscode` external).
 // --e2e also bundles the VS Code integration suite into dist/e2e/suite.js.
 import * as esbuild from "esbuild";
 
@@ -15,7 +16,9 @@ const common = {
   logLevel: "info",
 };
 
-const builds = [{ ...common, entryPoints: ["src/extension.ts"], outfile: "dist/extension.js" }];
+const builds = [
+  { ...common, entryPoints: ["src/extension.ts"], outfile: "dist/extension.js" },
+];
 if (e2e) {
   builds.push({ ...common, entryPoints: ["test/e2e/suite.ts"], outfile: "dist/e2e/suite.js" });
 }

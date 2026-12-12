@@ -26,11 +26,13 @@ make_tree() { # dir
           "$m/ember-app-$t-macos-arm64.dmg" "$m/ember-app-$t-macos-arm64.app.zip"
     w="$d/dpx-ember-app-windows-x86_64"
     touch "$w/releases.win-x64.json" "$w/Ember-0.2.0-win-x64-full.nupkg" "$w/Ember-win-x64-Setup.exe" \
-          "$w/ember-app-$t-windows-x86_64.zip" "$w/Ember.msix"
+          "$w/ember-app-$t-windows-x86_64.zip" "$w/Ember.msix" "$w/Ember-win-x64.msi"
     for p in x86_64:linux-x64 aarch64:linux-arm64; do
         l="$d/dpx-ember-app-linux-${p%%:*}"
-        touch "$l/releases.${p#*:}.json" "$l/Ember-0.2.0-${p#*:}-full.nupkg" "$l/Ember.AppImage"
+        touch "$l/releases.${p#*:}.json" "$l/Ember-0.2.0-${p#*:}-full.nupkg" "$l/Ember.AppImage" \
+              "$l/ember-app-$t-linux-${p%%:*}.deb" "$l/ember-app-$t-linux-${p%%:*}.rpm"
     done
+    touch "$d/dpx-ember-app-linux-x86_64/ember-app-$t-linux-x86_64.flatpak"
     a="$d/dpx-ember-app-android-arm64"
     mkdir -p "$a"
     touch "$a/ember-app-$t-android-arm64.apk" "$a/ember-app-$t-android-arm64.apk.sha256"
@@ -50,6 +52,22 @@ make_tree "$work/nosetup"
 rm "$work/nosetup/dpx-ember-app-windows-x86_64/Ember-win-x64-Setup.exe"
 if bash "$script" "$work/nosetup" "$t" true >/dev/null 2>&1; then fail "missing Setup.exe accepted"; fi
 ok "a missing installer fails"
+
+# NFR-R1 (#1222): each package format is required.
+for missing in "windows-x86_64/Ember-win-x64.msi:.msi" \
+               "linux-x86_64/ember-app-$t-linux-x86_64.deb:.deb" \
+               "linux-x86_64/ember-app-$t-linux-x86_64.rpm:.rpm" \
+               "linux-x86_64/ember-app-$t-linux-x86_64.flatpak:Flatpak" \
+               "linux-aarch64/ember-app-$t-linux-aarch64.deb:.deb (aarch64)" \
+               "linux-aarch64/ember-app-$t-linux-aarch64.rpm:.rpm (aarch64)"; do
+    file="${missing%%:*}"; what="${missing#*:}"
+    d="$work/no-$(echo "$file" | tr '/.' '__')"
+    make_tree "$d"
+    rm "$d/dpx-ember-app-$file"
+    if bash "$script" "$d" "$t" true >/dev/null 2>"$work/err"; then fail "missing $what accepted"; fi
+    grep -q "dpx-ember-app-${file%%/*}\|${file#*/}" "$work/err" || fail "message does not name $what: $(cat "$work/err")"
+    ok "a missing $what fails, naming the file"
+done
 
 make_tree "$work/noapk"
 rm "$work/noapk/dpx-ember-app-android-arm64/ember-app-$t-android-arm64.apk"

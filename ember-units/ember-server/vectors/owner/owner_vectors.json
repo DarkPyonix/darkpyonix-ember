@@ -1,0 +1,1344 @@
+{
+  "_comment": "SPEC FR-S12, FR-D1 (#1183): the owner door's names and routes as the server defines them. ember-server's test fr_s12_owner_vectors_match_the_server checks this file against the server; ember-client's tests check the client against it, so neither unit links the other. A data folder is given as parts joined with the platform separator.",
+  "owner_header": "x-ember-owner",
+  "socket_file": "owner.sock",
+  "pipe_prefix": "\\\\.\\pipe\\ember-owner-",
+  "routes": [
+    {
+      "method": "GET",
+      "template": "/api/a2a/jobs",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/api/a2a/jobs",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/api/a2a/mcp/calls",
+      "class": "exempt"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/a2a/mcp/calls/{call}",
+      "class": "exempt"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/a2a/mcp/http/{server}",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/a2a/mcp/http/{server}",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/api/a2a/mcp/http/{server}",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/api/a2a/messages",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/a2a/messages/{id}",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/a2a/schedules",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/api/a2a/schedules",
+      "class": "exempt"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/a2a/schedules/{id}",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/api/a2a/skills/calls",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/a2a/settings",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/a2a/settings",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/a2a/targets",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/a2a/team",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/a2a/team/mail",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/api/a2a/team/mail",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/api/a2a/team/members",
+      "class": "exempt"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/a2a/team/members/{member}",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/a2a/team/tasks",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/api/a2a/team/tasks",
+      "class": "exempt"
+    },
+    {
+      "method": "PATCH",
+      "template": "/api/a2a/team/tasks/{number}",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/a2a/terminal/{target}",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/api/a2a/terminal/{target}/interrupt",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/api/a2a/terminal/{target}/text",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/accounts",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/accounts",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/accounts/route",
+      "class": "token"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/accounts/{id}",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/accounts/{id}",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/accounts/{id}/check",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/accounts/{id}/clear-limit",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/accounts/{id}/default",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/agents",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/agents/antigravity/hook",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/agents/defaults",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/agents/defaults",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/agents/models",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/agents/profiles",
+      "class": "token"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/agents/profiles/{id}",
+      "class": "owner"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/agents/profiles/{id}",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/agents/settings",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/agents/{agent}/settings",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/browsers",
+      "class": "token"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/browsers/{project}",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/browsers/{project}",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/browsers/{project}",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/browsers/{project}/agent-config",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/browsers/{project}/cdp",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/browsers/{project}/cdp/json/version",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/browsers/{project}/cdp/{nonce}",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/browsers/{project}/cdp/{nonce}/json/version",
+      "class": "exempt"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/browsers/{project}/data",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/browsers/{project}/egress",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/browsers/{project}/egress",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/browsers/{project}/input",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/browsers/{project}/view",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/channels",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/channels",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/channels/{id}",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/channels/{id}/feed",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/channels/{id}/feed/{approval_id}/answer",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/channels/{id}/guests",
+      "class": "token"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/channels/{id}/guests/{guest_id}",
+      "class": "owner"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/channels/{id}/guests/{guest_id}/allow",
+      "class": "owner"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/channels/{id}/guests/{guest_id}/allow",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/channels/{id}/invites",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/channels/{id}/invites",
+      "class": "owner"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/channels/{id}/invites/{invite_id}",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/channels/{id}/mentions/preview",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/channels/{id}/messages",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/channels/{id}/messages",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/channels/{id}/post",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/api/channels/{id}/questions/{question_id}/answer",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/channels/{id}/read",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/chatgpt",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/chatgpt/accounts",
+      "class": "token"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/chatgpt/accounts/{id}",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/chatgpt/accounts/{id}",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/chatgpt/accounts/{id}/clear-limit",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/chatgpt/accounts/{id}/models",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/chatgpt/accounts/{id}/refresh",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/chatgpt/signin",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/chatgpt/signin/complete",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/chatgpt/signin/{state}",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/enrol-codes",
+      "class": "owner"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/computers/enrol-codes/{id}",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/enrol-codes/{id}",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/enrol-codes/{id}/confirm",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/enrol-codes/{id}/deny",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/load",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/placements",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/{computer}/ide/relay/{launch_id}",
+      "class": "token"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/computers/{id}",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/{id}",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/{id}/editor/settings",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/computers/{id}/editor/settings",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/fs/{op}",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/fs/mkdir",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/fs/pwrite",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/fs/remove",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/fs/rename",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/fs/setattr",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/fs/symlink",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/{id}/fs/watch",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/fs/write",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/{id}/transfers",
+      "class": "token"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/computers/{id}/transfers/history",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/{id}/transfers/history",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/transfers/offers",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/transfers/offers/{oid}/accept",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/transfers/offers/{oid}/decline",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/transfers/{tid}/chunks",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/{id}/transfers/{tid}/resume-offset/{file}",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/transfers/{tid}/{op}",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/harnesses/detect",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/ide/extensions",
+      "class": "token"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/computers/{id}/ide/extensions/{extension}",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/{id}/metrics",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/{id}/ports",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/{id}/terms",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/terms",
+      "class": "token"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/computers/{id}/terms/{tid}",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/{id}/terms/{tid}",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/{id}/terms/{tid}/attach",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/terms/{tid}/control",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/terms/{tid}/kill",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/{id}/terms/{tid}/snapshot",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/devices",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/devices",
+      "class": "owner"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/devices/{peer}",
+      "class": "owner"
+    },
+    {
+      "method": "PATCH",
+      "template": "/api/devices/{peer}",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/editor/settings",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/editor/settings",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/guest-door",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/guest/accept",
+      "class": "other_door"
+    },
+    {
+      "method": "GET",
+      "template": "/api/guest/channels/{id}",
+      "class": "other_door"
+    },
+    {
+      "method": "GET",
+      "template": "/api/guest/channels/{id}/messages",
+      "class": "other_door"
+    },
+    {
+      "method": "POST",
+      "template": "/api/guest/channels/{id}/messages",
+      "class": "other_door"
+    },
+    {
+      "method": "GET",
+      "template": "/api/health",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/hub",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/hub/check",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/hub/devices",
+      "class": "token"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/hub/devices/{id}",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/hub/devices/{id}/computer",
+      "class": "owner"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/hub/link",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/hub/link",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/hub/link-codes/{code}",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/hub/link-codes/{code}",
+      "class": "owner"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/hub/registration",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/hub/sync-devices",
+      "class": "owner"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/hub/sync-devices",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/ide/extensions/search",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/integrations/github",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/knowledge-agents",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/mcp",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/mcp",
+      "class": "owner"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/mcp/{id}",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/mcp/{id}",
+      "class": "token"
+    },
+    {
+      "method": "PATCH",
+      "template": "/api/mcp/{id}",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/projects",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/projects",
+      "class": "token"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/projects/{name}",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/projects/{name}",
+      "class": "token"
+    },
+    {
+      "method": "PATCH",
+      "template": "/api/projects/{name}",
+      "class": "owner"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/projects/{name}/computers/{computer_id}",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/projects/{name}/computers/{computer_id}",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/projects/{name}/git/{*op}",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/providers",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/providers",
+      "class": "owner"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/providers/{id}",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/push",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/schedules",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/schedules",
+      "class": "token"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/schedules/{id}",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/schedules/{id}",
+      "class": "token"
+    },
+    {
+      "method": "PATCH",
+      "template": "/api/schedules/{id}",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/schedules/{id}/pause",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/schedules/{id}/resume",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/schedules/{id}/run",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/schedules/{id}/runs",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/search",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/server-token/rotate",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/sessions",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/activity",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}",
+      "class": "token"
+    },
+    {
+      "method": "PATCH",
+      "template": "/api/sessions/{id}",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/a2a",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/agents",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/sessions/{id}/agents",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/sessions/{id}/a2a",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/sessions/{id}/approvals/{approval_id}",
+      "class": "owner"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/sessions/{id}/approve-all",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/computer",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/sessions/{id}/computer",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/sessions/{id}/designated-computer",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/events",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/export",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/sessions/{id}/fork",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/ide",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/sessions/{id}/ide/vscode",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/sessions/{id}/interrupt",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/sessions/{id}/lease",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/mentions",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/sessions/{id}/messages",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/sessions/{id}/questions/{question_id}/answer",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/subagents",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/team",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/terminal-grants",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/sessions/{id}/terminal-grants",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/usage",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/teams/{team_id}",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/teams/{team_id}/mail",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/teams/{team_id}/members/{session_id}/end",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/test-hooks/reap-idle",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/test-hooks/sessions/{id}/events",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/test-hooks/transport",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/tools",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/tools/clis",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/tools/integrations",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/tools/integrations/{id}/metrics",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/tools/{kind}/{id}/access",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/transfers",
+      "class": "token"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/transfers/history",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/transfers/history",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/transfers/offers",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/transfers/offers/{id}/accept",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/transfers/offers/{id}/decline",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/transfers/received/{*path}",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/transfers/settings",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/transfers/{id}/cancel",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/transfers/{id}/chunks",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/transfers/{id}/complete",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/transfers/{id}/pause",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/transfers/{id}/resume",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/transfers/{id}/resume-offset/{file}",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/usage",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/usage/summary",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/whoami",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/auth/callback",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/enrol/redeem",
+      "class": "other_door"
+    },
+    {
+      "method": "DELETE",
+      "template": "/enrol/status/{enrol_id}",
+      "class": "other_door"
+    },
+    {
+      "method": "GET",
+      "template": "/enrol/status/{enrol_id}",
+      "class": "other_door"
+    },
+    {
+      "method": "GET",
+      "template": "/join",
+      "class": "other_door"
+    }
+  ],
+  "pipe_names": [
+    {
+      "canonical": "\\\\?\\C:\\Users\\me\\.ember",
+      "pipe": "\\\\.\\pipe\\ember-owner-6c3784769ac5b545"
+    },
+    {
+      "canonical": "/home/me/.ember",
+      "pipe": "\\\\.\\pipe\\ember-owner-e6ed86c696687b73"
+    },
+    {
+      "canonical": "",
+      "pipe": "\\\\.\\pipe\\ember-owner-e3b0c44298fc1c14"
+    },
+    {
+      "canonical": "D:\\Ember Data\\서버",
+      "pipe": "\\\\.\\pipe\\ember-owner-28cf6c0ba3a60d78"
+    }
+  ],
+  "data_dirs": [
+    {
+      "vars": [
+        [
+          "HOME",
+          "/h"
+        ]
+      ],
+      "data_dir_parts": [
+        "/h",
+        ".ember"
+      ]
+    },
+    {
+      "vars": [
+        [
+          "USERPROFILE",
+          "/u"
+        ]
+      ],
+      "data_dir_parts": [
+        "/u",
+        ".ember"
+      ]
+    },
+    {
+      "vars": [
+        [
+          "HOME",
+          ""
+        ],
+        [
+          "USERPROFILE",
+          "/u"
+        ]
+      ],
+      "data_dir_parts": [
+        "/u",
+        ".ember"
+      ]
+    },
+    {
+      "vars": [
+        [
+          "HOME",
+          "/h"
+        ],
+        [
+          "USERPROFILE",
+          "/u"
+        ]
+      ],
+      "data_dir_parts": [
+        "/h",
+        ".ember"
+      ]
+    },
+    {
+      "vars": [
+        [
+          "EMBER_DATA_DIR",
+          "/d"
+        ],
+        [
+          "USERPROFILE",
+          "/u"
+        ]
+      ],
+      "data_dir_parts": [
+        "/d"
+      ]
+    }
+  ]
+}

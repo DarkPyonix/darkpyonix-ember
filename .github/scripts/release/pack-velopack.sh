@@ -2,22 +2,21 @@
 # Packs the client app with Velopack for one OS and architecture (SPEC NFR-R1, NFR-R2, #880),
 # through compose-rust's scripts/package-velopack.py, and copies what the release needs into
 # OUT_DIR: Setup.exe (Windows), the .dmg and portable .zip (macOS), the .AppImage (Linux), every
-# .nupkg of the channel and releases.<channel>.json.
+# .nupkg of the channel and releases.<channel>.json; on Windows (channel win-*) also the .msi.
 #
-# compose-rust's script is still being revised; its call is kept here, in one place, with the
-# inputs at the top. Run from the repository root by the `client` job of publish-release.yml.
+# The call to compose-rust's script is in this one place, with the inputs at the top. Run from the repository root by the `client` job of publish-release.yml.
 set -euo pipefail
 
 # ---- inputs (environment) -------------------------------------------------------------------
 COMPOSE_RUST_DIR="${COMPOSE_RUST_DIR:-compose-rust}"          # the compose-rust checkout
-PROJECT_DIR="${PROJECT_DIR:-ember/app}"                       # Cargo.toml and Dioxus.toml (app id dev.darkpyonix.ember)
+PROJECT_DIR="${PROJECT_DIR:-ember-units/ember-client}"                       # Cargo.toml and Dioxus.toml (app id dev.darkpyonix.ember)
 EXECUTABLE="${EXECUTABLE:?EXECUTABLE: the built ember-app binary}"
 PACK_VERSION="${PACK_VERSION:?PACK_VERSION: the tag without the v}"
 PACK_TITLE="${PACK_TITLE:-Ember}"
 # One channel per OS and architecture: Velopack's defaults (osx, win, linux) collide when two
 # architectures of one OS share a release. The installed app checks the channel it was packed with.
 CHANNEL="${CHANNEL:?CHANNEL: osx-arm64, win-x64, linux-x64 or linux-arm64}"
-ICON="${ICON:-}"                                              # optional; vpk uses its default icon without one
+ICON="${ICON:-}"                                              # optional; without it, Dioxus.toml's [bundle] icon
 OUT_DIR="${OUT_DIR:-dist}"                                    # what the release uploads
 WORK_DIR="${WORK_DIR:-velopack}"                              # previous release and vpk output
 REPO="${REPO:-${GITHUB_REPOSITORY:-DarkPyonix/darkpyonix-ember}}"
@@ -54,6 +53,8 @@ args=(
     --output-dir "$out"
 )
 [ -n "$ICON" ] && args+=(--icon "$ICON")
+# The .msi is a Windows format (vpk pack --msi).
+case "$CHANNEL" in win-*) args+=(--msi) ;; esac
 # package-velopack.py expects a delta whenever --delta-dir is given, so only with a previous feed.
 [ -f "$prev/releases.$CHANNEL.json" ] && args+=(--delta-dir "$prev")
 
@@ -65,7 +66,7 @@ echo "+ $py $script ${args[*]}"
 shopt -s nullglob
 copied=0
 for f in "$out"/*.nupkg "$out/releases.$CHANNEL.json" "$out"/*-Setup.exe "$out"/*-Portable.zip \
-         "$out"/*.AppImage "$out"/*.dmg; do
+         "$out"/*.AppImage "$out"/*.dmg "$out"/*.msi; do
     cp "$f" "$OUT_DIR/"
     copied=$((copied + 1))
 done

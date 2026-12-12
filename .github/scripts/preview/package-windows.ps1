@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $stage = 'stage\ember-preview'
 New-Item -ItemType Directory -Force $stage | Out-Null
-Copy-Item ember\app\target\release\ember-app.exe $stage
+Copy-Item ember-units\ember-client\target\release\ember-app.exe $stage
 # The renderer ships its executable and a lib directory in bin/; they sit beside ember-app.exe.
 $bin = Get-ChildItem $Renderer -Recurse -Directory -Filter bin | Select-Object -First 1
 if ($bin) { Copy-Item "$($bin.FullName)\*" $stage -Recurse -Force }

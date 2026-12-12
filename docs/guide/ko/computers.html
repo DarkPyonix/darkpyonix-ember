@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>컴퓨터와 허브 · Ember 가이드</title>
-<meta name="description" content="HTTP 주소, 피어 주소, darkpyonix.dev 허브로 컴퓨터를 ember server에 등록하고, 프로젝트에 배정하고, 세션을 그 컴퓨터로 옮기는 방법.">
+<meta name="description" content="일회용 코드, 피어 id, darkpyonix.dev 허브로 컴퓨터를 ember server에 등록하고, 프로젝트에 배정하고, 세션을 그 컴퓨터로 옮기는 방법.">
 <link rel="alternate" hreflang="en" href="../en/computers.html">
 <link rel="alternate" hreflang="ko" href="computers.html">
 <link rel="alternate" hreflang="x-default" href="../en/computers.html">
@@ -42,8 +42,8 @@
       </ul>
       <h2>이 페이지</h2>
       <ul>
-        <li><a href="#by-url">HTTP 주소로</a></li>
-        <li><a href="#peer">피어 주소로</a></li>
+        <li><a href="#enrol">일회용 코드로</a></li>
+        <li><a href="#peer">피어 id로</a></li>
         <li><a href="#hub">허브를 통해</a></li>
         <li><a href="#assign">프로젝트에 배정</a></li>
         <li><a href="#switch">세션의 컴퓨터 전환</a></li>
@@ -57,9 +57,9 @@
     <p class="eyebrow">컴퓨터와 허브</p>
     <h1>세션을 다른 컴퓨터에서 일하게 하기</h1>
     <p class="lede">
-      컴퓨터는 <code>ember-node</code> 를 실행하고 메인 서버에 등록되면 Ember에 합류합니다. 등록
-      방법은 세 가지입니다: HTTP 주소, 피어 주소, 또는 darkpyonix.dev 계정에서 고르기. 등록한 뒤에는
-      어떤 세션이든 그 컴퓨터로 옮길 수 있습니다.
+      컴퓨터는 <code>ember-node</code> 를 실행하고 메인 서버에 피어 id로 등록되면 Ember에 합류합니다.
+      등록 방법은 세 가지입니다: 일회용 코드, 피어 id 직접 넘기기, 또는 darkpyonix.dev 계정에서 고르기.
+      URL이나 노드 토큰은 쓰지 않습니다. 등록한 뒤에는 어떤 세션이든 그 컴퓨터로 옮길 수 있습니다.
     </p>
     <div class="note">
       <span class="label">지금은 API로</span>
@@ -70,35 +70,46 @@
       </p>
     </div>
 
-    <h2 id="by-url">HTTP 주소로</h2>
+    <h2 id="enrol">일회용 코드로</h2>
     <p>
-      믿을 수 있는 네트워크의 컴퓨터라면 가장 간단한 방법입니다. 그 컴퓨터에서 메인 서버가 닿을 수
-      있는 주소로 노드를 시작합니다:
+      보통 쓰는 방법입니다. 메인 서버가 코드를 만들고, 컴퓨터가 그 코드를 쓰고, 내가 확인합니다.
+      서버는 모든 컴퓨터에 P2P 전송으로 닿으므로 <code>EMBER_TRANSPORT=1</code> 로 실행합니다.
+    </p>
+    <figure class="codeblock" data-copy="복사" data-copied="복사됨">
+      <figcaption>shell, 메인 서버에서</figcaption>
+<pre><code>ember-server owner enrol-code laptop
+<span class="c"># 컴퓨터에서 실행할 명령을 출력합니다:</span>
+<span class="c"># ember-node enrol &lt;code&gt; --server &lt;enrol door&gt; --server-fingerprint &lt;server peer id&gt;</span></code></pre>
+    </figure>
+    <p>
+      그 명령을 컴퓨터에서 실행합니다. 코드는 표준 입력(<code>-</code>)으로 넘겨야
+      <code>ps</code> 와 셸 기록에 남지 않습니다. 허브 없이 LAN에서 쓸 때처럼 메인 서버가 허브로 그
+      컴퓨터를 찾지 못하면 <code>--addr host:port</code> 를 붙입니다. 이 주소는 노드의 전송 리스너
+      주소(노드가 시작할 때 출력하는 <code>direct</code> 주소 가운데 하나)이고, HTTP 주소가 아닙니다.
     </p>
     <figure class="codeblock" data-copy="복사" data-copied="복사됨">
       <figcaption>shell, 컴퓨터에서</figcaption>
-<pre><code><span class="k">export</span> EMBER_NODE_TOKEN=<span class="s">"$(openssl rand -hex 32)"</span>
-<span class="k">echo</span> <span class="s">"$EMBER_NODE_TOKEN"</span>   <span class="c"># 다음 단계에서 필요합니다</span>
-EMBER_NODE_LISTEN=0.0.0.0:8741 EMBER_NODE_ROOTS=<span class="s">"$HOME/src"</span> ./target/release/ember-node</code></pre>
+<pre><code>printf <span class="s">'%s\n'</span> <span class="s">"$CODE"</span> | ./target/release/ember-node enrol - \
+  --server &lt;enrol door&gt; --server-fingerprint &lt;server peer id&gt; --addr 192.168.0.20:7000 --yes</code></pre>
     </figure>
-    <p>그다음 메인 서버에 등록합니다:</p>
+    <p>
+      컴퓨터는 자기 피어 id를 알리고 기다립니다. 메인 서버에서 등록이 보여 주는 지문과 노드가 출력한
+      지문을 비교한 뒤, 그 지문으로 확인합니다:
+    </p>
     <figure class="codeblock" data-copy="복사" data-copied="복사됨">
       <figcaption>shell, 메인 서버에서</figcaption>
-<pre><code>curl -X POST http://127.0.0.1:8740/api/computers \
-  -H <span class="s">'content-type: application/json'</span> \
-  -d <span class="s">'{"name": "linux-box", "url": "http://192.168.0.20:8741", "token": "&lt;the node token&gt;"}'</span>
-
-curl http://127.0.0.1:8740/api/computers   <span class="c"># 각 컴퓨터와 연결 상태 확인 결과</span></code></pre>
+<pre><code>ember-server owner call GET /api/computers/enrol-codes/&lt;id&gt;
+ember-server owner call POST /api/computers/enrol-codes/&lt;id&gt;/confirm <span class="s">'{"expect_fingerprint": "&lt;fingerprint&gt;"}'</span></code></pre>
     </figure>
     <p>
-      API는 토큰을 절대 돌려주지 않습니다. <code>EMBER_NODE_ROOTS</code> 는 노드가 다룰 수 있는
-      폴더를 제한하므로, 세션은 그 컴퓨터에서 그 밖의 것을 읽거나 실행하지 못합니다.
+      그러면 노드가 서버의 피어 id를 자기 <code>allowed-peers</code> 에 넣습니다. 노드를
+      <code>./target/release/ember-node</code> 로 시작합니다. 노드는 그 서버가 보낸 작업만 받습니다.
     </p>
 
-    <h2 id="peer">피어 주소로</h2>
+    <h2 id="peer">피어 id로</h2>
     <p>
-      P2P 전송을 쓰면 노드에 열어 둘 포트가 필요 없고, 양쪽이 각자의 키로 인증됩니다. 전송을 켜고
-      시작하면 양쪽 모두 자기 신원을 출력합니다.
+      컴퓨터는 언제나 피어 id로 등록합니다. 넘겨줄 URL도, 붙여 넣을 토큰도 없습니다. 노드는 서버를
+      서버의 피어 id로 들이고, 양쪽이 각자의 키로 인증됩니다.
     </p>
     <ol>
       <li>
@@ -107,32 +118,37 @@ curl http://127.0.0.1:8740/api/computers   <span class="c"># 각 컴퓨터와 �
         출력됩니다.
       </li>
       <li>
-        컴퓨터에서 그 서버 피어 id를 노드의 허용 목록에 넣고, 전송을 켜서 노드를 시작합니다. 목록이
-        비어 있으면 노드는 <code>no allowed peers: every transport connection will be refused</code>
-        라고 경고합니다.
+        컴퓨터에서 그 서버 피어 id를 노드의 허용 목록에 넣고 노드를 시작합니다. 노드는 언제나 전송을
+        켜고 실행됩니다. 목록이 비어 있으면 노드는
+        <code>no allowed peers: every transport connection will be refused</code> 라고 경고합니다.
 <figure class="codeblock" data-copy="복사" data-copied="복사됨">
   <figcaption>shell, 컴퓨터에서</figcaption>
 <pre><code>mkdir -p ~/.ember/node
 <span class="k">echo</span> <span class="s">"&lt;server peer id&gt;"</span> &gt;&gt; ~/.ember/node/allowed-peers
-EMBER_NODE_TRANSPORT=1 ./target/release/ember-node
+EMBER_NODE_ROOTS=<span class="s">"$HOME/src"</span> ./target/release/ember-node
 <span class="c"># ember node peer id: ...</span>
 <span class="c"># ember node peer addr: {"peer": ..., "relays": [...], "direct": [...]}</span></code></pre>
 </figure>
         실행 중인 노드는 <code>SIGHUP</code> 을 받으면 <code>allowed-peers</code> 를 다시 읽고, 목록에서
-        빠진 피어의 연결을 끊습니다.
+        빠진 피어의 연결을 끊습니다. <code>EMBER_NODE_ROOTS</code> 는 노드가 다룰 수 있는 폴더를
+        제한하므로, 세션은 그 컴퓨터에서 그 밖의 것을 읽거나 실행하지 못합니다.
       </li>
       <li>
-        노드를 피어 id로, 또는 주소 힌트까지 담긴 출력된 <code>peer addr</code> 객체 전체로 등록합니다:
+        노드를 피어 id로 등록합니다. 서버가 허브로 노드를 찾지 못하면, 노드가 출력한
+        <code>direct</code> 목록에서 고른 전송 리스너의 <code>host:port</code> 주소들을
+        <code>addrs</code> 로 함께 넘깁니다:
 <figure class="codeblock" data-copy="복사" data-copied="복사됨">
   <figcaption>shell, 메인 서버에서</figcaption>
 <pre><code>curl -X POST http://127.0.0.1:8740/api/computers \
   -H <span class="s">'content-type: application/json'</span> \
-  -d <span class="s">'{"name": "laptop", "peer": "&lt;node peer id&gt;", "token": "&lt;the node token&gt;"}'</span></code></pre>
+  -d <span class="s">'{"name": "laptop", "peer": "&lt;node peer id&gt;", "addrs": ["192.168.0.20:7000"]}'</span>
+
+curl http://127.0.0.1:8740/api/computers   <span class="c"># 각 컴퓨터와 연결 상태 확인 결과</span></code></pre>
 </figure>
       </li>
     </ol>
     <p>
-      이 경로에서도 노드 토큰은 키와 함께 쓰는 두 번째 인증 요소로 여전히 필요합니다.
+      <code>url</code> 이나 <code>token</code> 이 든 요청은 거절됩니다.
       <span class="pill partial">부분</span> 전송은 메모리 내 네트워크로 테스트했고, 실제 네트워크(집,
       사무실, LTE, 대칭형 NAT)에서의 측정은 남아 있습니다
       (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/10">#10</a>).
@@ -182,9 +198,8 @@ curl -X POST http://127.0.0.1:8740/api/hub/link-codes/&lt;CODE&gt; \
   -H <span class="s">'content-type: application/json'</span> -d <span class="s">'{"approve": true}'</span></code></pre>
     </figure>
     <p>
-      등록 정보는 <code>~/.ember/node/hub.json</code> 에 저장됩니다. 노드를
-      <code>EMBER_NODE_TRANSPORT=1</code> 로 다시 시작하거나 <code>SIGHUP</code> 을 보내면, 노드가 허브를
-      통해 자기 주소를 올립니다. <code>allowed-peers</code> 를 고치지 않고 내 계정의 메인 서버를
+      등록 정보는 <code>~/.ember/node/hub.json</code> 에 저장됩니다. 노드를 다시 시작하거나
+      <code>SIGHUP</code> 을 보내면, 노드가 허브를 통해 자기 주소를 올립니다. <code>allowed-peers</code> 를 고치지 않고 내 계정의 메인 서버를
       들이려면 <code>EMBER_NODE_HUB_ALLOW_SERVERS=1</code> 도 설정합니다. 상태는 언제든
       <code>ember-node hub status</code> 로 볼 수 있습니다.
     </p>
@@ -194,11 +209,12 @@ curl -X POST http://127.0.0.1:8740/api/hub/link-codes/&lt;CODE&gt; \
 <pre><code>curl http://127.0.0.1:8740/api/hub/devices   <span class="c"># 계정의 장치 목록과 endpoint_id</span>
 curl -X POST http://127.0.0.1:8740/api/hub/devices/&lt;endpoint_id&gt;/computer \
   -H <span class="s">'content-type: application/json'</span> \
-  -d <span class="s">'{"name": "laptop", "token": "&lt;the node token&gt;"}'</span></code></pre>
+  -d <span class="s">'{"name": "laptop"}'</span></code></pre>
     </figure>
     <p>
-      허브는 노드 토큰을 전달하지 않으므로 여기서도 토큰이 필요합니다. 컴퓨터는 피어 id만으로
-      저장되고, 서버는 허브의 디렉터리를 통해 그 주소를 찾습니다.
+      컴퓨터는 피어 id만으로 저장되고, 서버는 허브의 디렉터리를 통해 그 주소를 찾습니다. 노드는
+      서버를 피어 id로(<code>allowed-peers</code> 나 <code>EMBER_NODE_HUB_ALLOW_SERVERS=1</code> 로)
+      들이므로 토큰이 필요 없습니다.
     </p>
 
     <h2 id="assign">프로젝트에 배정하기</h2>
@@ -226,7 +242,7 @@ curl -X POST http://127.0.0.1:8740/api/hub/devices/&lt;endpoint_id&gt;/computer 
       <table>
         <thead><tr><th scope="col">에이전트</th><th scope="col">다른 컴퓨터에서</th></tr></thead>
         <tbody>
-          <tr><td>Codex</td><td>모든 도구가 <code>codex exec-server</code> 를 거쳐 노드에서 실행되므로, 그 컴퓨터에도 Codex가 설치되어 있어야 합니다.</td></tr>
+          <tr><td>Codex</td><td>Codex는 메인 서버에서 실행됩니다. Ember가 메인 서버에서 Codex의 실행기를 맡고 모든 명령과 파일 변경을 노드에서 수행하므로, 노드에는 Codex가 필요 없습니다. Codex의 샌드박스는 작업과 함께 노드로 갑니다. 노드는 샌드박스가 걸린 명령을 그 OS의 샌드박스 안에서 실행하고, 샌드박스가 걸린 파일 요청은 샌드박스가 허용한 경로 안에서만 수행하며, <code>.git</code>, <code>.agents</code>, <code>.codex</code>, <code>.aws</code>는 Codex와 같이 읽기 전용으로 둡니다. OS가 그 샌드박스를 지킬 수 없는 노드는 명령을 거부하고 이유를 알려 주며, 더 약한 제한으로 실행하지 않습니다. 전체 접근(<code>danger-full-access</code>)은 샌드박스를 요청하지 않으므로 어느 노드에서나 실행됩니다.</td></tr>
           <tr><td>Claude Code</td><td>Bash는 <code>ember-exec</code> 를 거쳐 노드에서 실행됩니다. Read, Edit, Write, Glob, Grep은 메인 서버의 디스크에서 동작하며, <a href="#mount">프로젝트 마운트</a>가 노드의 폴더를 그곳에 붙여 줍니다.</td></tr>
           <tr><td>OMP와 그 밖의 ACP 에이전트</td><td>에이전트가 Ember에 요청하는 파일 읽기, 쓰기, 터미널이 노드에서 실행됩니다.</td></tr>
           <tr><td>Antigravity</td><td>아직 지원하지 않습니다: "Antigravity sessions cannot run on another computer yet".</td></tr>
@@ -249,7 +265,7 @@ curl -X POST http://127.0.0.1:8740/api/hub/devices/&lt;endpoint_id&gt;/computer 
     </p>
     <ul>
       <li><strong>빌드:</strong> macOS 메인 서버는 <code>--features mount-nfs</code>, Linux는 <code>--features mount-fuse</code>(<a href="install.html#mount-build">설치</a>). <code>EMBER_MOUNT=off</code> 로 끌 수 있습니다.</li>
-      <li><strong>마운트 지점:</strong> 서버 사용자가 그 경로를 만들 수 있어야 합니다. 만들 수 없다면(다른 사용자의 홈, macOS의 <code>/home</code>, 새 최상위 폴더) <code>ember/server/scripts/ember-mount-setup.sh &lt;path&gt;</code> 를 한 번 실행합니다. 이 스크립트는 <code>sudo</code> 명령을 실행하기 전에 하나씩 출력하고, <code>--dry-run</code> 이면 출력만 합니다.</li>
+      <li><strong>마운트 지점:</strong> 서버 사용자가 그 경로를 만들 수 있어야 합니다. 만들 수 없다면(다른 사용자의 홈, macOS의 <code>/home</code>, 새 최상위 폴더) <code>ember-units/ember-server/scripts/ember-mount-setup.sh &lt;path&gt;</code> 를 한 번 실행합니다. 이 스크립트는 <code>sudo</code> 명령을 실행하기 전에 하나씩 출력하고, <code>--dry-run</code> 이면 출력만 합니다.</li>
       <li><strong>기존 폴더:</strong> 같은 경로에 비어 있지 않은 로컬 폴더가 있으면 그 위에 마운트하지 않습니다. <code>EMBER_MOUNT_SHADOW=1</code> 이면 마운트합니다.</li>
       <li><strong>범위:</strong> 세션의 폴더만 마운트합니다. 중첩된 프로젝트 폴더와, 같은 경로를 두 컴퓨터가 제공하는 경우는 거부합니다.</li>
       <li><strong>최신성:</strong> 쓰기는 즉시 노드로 갑니다. 노드에서 다른 프로그램이 바꾼 내용은 1초쯤 뒤에 보입니다(<code>EMBER_MOUNT_TTL_MS</code>, 기본 1000).</li>

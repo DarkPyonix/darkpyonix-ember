@@ -27,7 +27,7 @@ pub use crate::app::ui::home::{
     EMPTY_CREW, EMPTY_HARNESS_USAGE, EMPTY_PROJECTS, GREETING, SUGGESTIONS,
 };
 use crate::app::ui::home::{
-    approval_wait_tile, composer_pop_offset, mode_hover, model_active_row, model_key, model_pick, model_popover_height, model_row_detail,
+    approval_wait_has_value, approval_wait_tile, composer_pop_offset, mode_hover, model_active_row, model_key, model_pick, model_popover_height, model_row_detail,
     model_sheet_height, model_view, ModelEnter, ModelKey,
 };
 use super::components::{
@@ -2296,7 +2296,12 @@ fn ApprovalWaitTile(ui: &SharedUi, fill: bool) {
     let (headline, note) = approval_wait_tile(&load);
     TileFill(fill, || {
         CardHead(ICON_CLOCK, "승인 대기 시간", || {});
-        Label(&headline, Fs::Xl2, Weight::Regular, None, Some(1));
+        if approval_wait_has_value(&load) {
+            Label(&headline, Fs::Xl2, Weight::Regular, None, Some(1));
+        } else {
+            // The empty, loading or failed sentence, as the other tiles say theirs.
+            Label(&headline, Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
+        }
         if !note.is_empty() {
             Label(&note, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
         }
@@ -3911,6 +3916,8 @@ mod design_review_tests {
         assert!(!production.contains(concat!("TODO", "(server")));
         let tile = production.split("fn ApprovalWaitTile(").nth(1).unwrap().split("\n}\n").next().unwrap();
         assert!(tile.contains("ui.live.usage_summary.get()") && tile.contains("approval_wait_tile(&load)"), "{tile}");
+        // Only a median is drawn in the number's size; a sentence takes the empty-state style.
+        assert!(tile.contains("if approval_wait_has_value(&load) {") && tile.contains("Label(&headline, Fs::Md, Weight::Regular, Some(paint(p.muted)), None);"), "{tile}");
     }
 
     #[test]

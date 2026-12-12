@@ -1188,7 +1188,9 @@ pub const EFF_NO_OUTCOME: &str = "최근 7일 완료나 실패한 작업이 없�
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffRow {
     pub session_id: String,
-    /// The member's name (its session title), or its id when the client does not hold it.
+    /// The member's name as the project screen names it (`project::member_name`: the team's
+    /// name for it, else `<project>-<harness>`; mockup `mname`), never the task it works on.
+    /// Its id when the client does not hold the session.
     pub name: String,
     pub project: String,
     /// The harness (`claude-code`, `codex`, ...): the character and the bar's colour.
@@ -1205,7 +1207,8 @@ pub struct EffRow {
 }
 
 /// The tile's rows: the members of the window, most completed turns first, at most
-/// [`EFF_MAX_ROWS`]. Names come from the client's sessions; the counts only from the server.
+/// [`EFF_MAX_ROWS`]. Names come from the client's sessions and teams; the counts only from the
+/// server.
 pub fn eff_rows(state: &State, m: &MembersUsage) -> Vec<EffRow> {
     let mut members: Vec<&MemberUsageRow> = m.members.iter().collect();
     members.sort_by(|a, b| b.completed.cmp(&a.completed).then_with(|| a.session_id.cmp(&b.session_id)));
@@ -1216,7 +1219,12 @@ pub fn eff_rows(state: &State, m: &MembersUsage) -> Vec<EffRow> {
         .map(|r| {
             let session = state.session(&r.session_id);
             let (name, project) = match &session {
-                Some(v) => (v.record.title.clone(), v.record.project.clone()),
+                Some(v) => {
+                    let team_name =
+                        state.team_for_session(&r.session_id).and_then(|t| t.member(&r.session_id)).map(|m| m.name.as_str());
+                    let name = crate::app::ui::project::member_name(team_name, &v.record.project, &v.record.agent, &v.record.title);
+                    (name, v.record.project.clone())
+                }
                 None => (r.session_id.clone(), String::new()),
             };
             EffRow {
@@ -1344,6 +1352,12 @@ pub fn approval_wait_parts(ms: u64) -> (String, &'static str) {
     } else {
         (one(ms as f64 / 3_600_000.0), "시간")
     }
+}
+
+/// Whether the 승인 대기 시간 tile has a median to show as its number. Without one the tile
+/// says why in the card's ordinary empty-state text, not in the number's size.
+pub fn approval_wait_has_value(usage: &Load<UsageSummary>) -> bool {
+    matches!(usage, Load::Ready(u) if u.approval_wait_median_ms.is_some())
 }
 
 /// The 승인 대기 시간 tile (FR-U7a): the median with its unit as the headline and the count it
@@ -2585,6 +2599,11 @@ mod tests {
         assert_eq!(approval_wait_tile(&ready), ("42초".to_string(), "답한 승인 3건의 중앙값".to_string()));
         let none = Load::Ready(crate::core::api::UsageSummary::default());
         assert_eq!(approval_wait_tile(&none), (APPROVAL_WAIT_EMPTY.to_string(), String::new()));
+        // Only a median is a number; the empty, loading and failed sentences are not.
+        assert!(approval_wait_has_value(&ready));
+        assert!(!approval_wait_has_value(&none));
+        assert!(!approval_wait_has_value(&Load::Loading));
+        assert!(!approval_wait_has_value(&Load::Failed("e".into())));
         assert_eq!(approval_wait_tile(&Load::Loading).0, crate::app::ui::usage::LOADING);
         assert_eq!(approval_wait_tile(&Load::Failed("e".into())).0, crate::app::ui::usage::FAILED);
     }
@@ -2685,7 +2704,9 @@ mod tests {
         assert_eq!(rows.len(), EFF_MAX_ROWS);
         let ids: Vec<&str> = rows.iter().map(|r| r.session_id.as_str()).collect();
         assert_eq!(ids, ["m7", "m5", "m4", "m3", "m2", "m1"]);
-        assert_eq!((rows[0].name.as_str(), rows[0].project.as_str()), ("리뷰어", "ember"));
+        // The member's name, as the project screen names it, not the session's task title.
+        assert_eq!((rows[0].name.as_str(), rows[0].project.as_str()), ("ember-claude-code", "ember"));
+        assert_ne!(rows[0].name, "리뷰어");
         assert_eq!(rows[1].name, "m5", "a member the client does not hold is named by its id");
         assert_eq!(rows[0].completed, 8);
         assert_eq!(rows[0].bar, 1.0);

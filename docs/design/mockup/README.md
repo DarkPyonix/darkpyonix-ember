@@ -113,3 +113,13 @@ The owner asked for this on 2026-12-12: "앱 시작했을 때 계정 셋업 전�
   **연결 해제**, which goes back to demo data. 데모 초기화 also clears the choice
   (`localStorage` key `ember.account`).
 - The app's rule is SPEC `FR-L44`.
+
+## The user's name is the main server's owner name (2026-12-13, INTENT D69)
+
+- **계정** (`core.js` `accountSheet`) shows the owner's name, then an **이름** field with **저장**
+  and the line "사이드바와 홈 인사말에 표시됩니다. 메인 서버에 저장됩니다." The line
+  "GitHub 계정 · darkpyonix.dev 허브" under the name is gone: the server fills the name from the
+  hub account's GitHub login until a person sets one, and the sheet shows the one name.
+- The mockup's name is its demo data's (`data.js` `me`). In the app, a server with no name shows
+  **이름 없음**, a person glyph in the avatar, and the greeting without a name.
+- The app's rule is SPEC `FR-L44.7`; the server's is `FR-S20`.

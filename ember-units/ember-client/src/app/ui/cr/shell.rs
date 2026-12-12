@@ -45,10 +45,18 @@ pub const ICON_NETWORK_SVG: &str = include_str!("../../../../assets/nav/network.
 pub const ICON_FAN_SVG: &str = include_str!("../../../../assets/nav/fan.svg");
 pub const ICON_GAUGE_SVG: &str = include_str!("../../../../assets/nav/gauge.svg");
 pub const ICON_CLOSE_SVG: &str = include_str!("../../../../assets/nav/close.svg");
+/// Heroicons pencil-square, the 새 세션 action.
+pub const ICON_EDIT_SVG: &str = include_str!("../../../../assets/nav/edit.svg");
 pub const ICON_INFO_SVG: &str = include_str!("../../../../assets/nav/info.svg");
 pub const ICON_CHEVRON_DOWN_SVG: &str = include_str!("../../../../assets/nav/chevron-down.svg");
 /// The mockup's `back` (Heroicons arrow-left, `icons.js`).
 pub const ICON_BACK_SVG: &str = include_str!("../../../../assets/nav/back.svg");
+/// Heroicons arrow-right, the forward action of a button (세션 열기, IDE 열기).
+pub const ICON_FORWARD_SVG: &str = include_str!("../../../../assets/nav/arrow-right.svg");
+/// Heroicons clock, the history action of a button (버전 관리).
+pub const ICON_CLOCK_SVG: &str = include_str!("../../../../assets/nav/clock.svg");
+/// Heroicons arrow-path, the refresh action of a button.
+pub const ICON_REFRESH_SVG: &str = include_str!("../../../../assets/nav/refresh.svg");
 
 use crate::app::model;
 use crate::app::ui::coexist::{shared_ui, SharedUi};

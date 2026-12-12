@@ -2221,9 +2221,12 @@ fn EffRowView(r: &crate::app::ui::home::EffRow, ui: &SharedUi) {
     Clickable(Modifier::new().fill_max_width(), Alignment::CenterStart, move || u.open_conversation(&id), || {
         { use ::compose_rust::ui::Row; Row!(spacing = 10.0, alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().padding(8.0), {
             super::characters::Character(&r.agent, false, 30.0, &r.name, &r.project, super::characters::CharState::Idle, None);
-            { use ::compose_rust::ui::Column; Column!(spacing = 4.0, modifier = Modifier::new().weight(1.0), {
+            // `min-width:0` on the column and `.ellipsis` on the name: both take what is left and
+            // no width of their own, so a long member name is cut before the 토큰/작업 slot
+            // instead of being drawn over it (capture of 2026-12-13, "demo-project-claude-code").
+            { use ::compose_rust::ui::Column; Column!(spacing = 4.0, modifier = Modifier::new().weight(1.0).width(0.0), {
                 { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), content = || Label(&r.name, Fs::Sm, Weight::Semibold, None, Some(1))) };
+                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0).width(0.0), content = || Label(&r.name, Fs::Sm, Weight::Semibold, None, Some(1))) };
                     Label(&eff_tokens_text(&r.tokens_per_task), Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
                 }) };
                 // `.hm-ebar`: the bar as long as its share of the most completed, the count after it.
@@ -3070,6 +3073,15 @@ mod tests {
         assert_eq!(note_tone(3, &bad, 0), PillTone::Red);
         // The 성공률 note follows the window's failed turns (FR-L23.2), not failed sessions.
         assert_eq!(note_tone(2, &bad, 0), PillTone::Green);
+    }
+
+    #[test]
+    fn fr_l23_2_a_long_member_name_is_cut_before_the_tokens_slot() {
+        // The row's text column and the name's box are weighted with no width of their own.
+        let production = include_str!("home.rs").split("#[cfg(test)]").next().unwrap();
+        let row = production.split("fn EffRowView(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(row.contains("Column!(spacing = 4.0, modifier = Modifier::new().weight(1.0).width(0.0), {"), "{row}");
+        assert!(row.contains("Box!(modifier = Modifier::new().weight(1.0).width(0.0), content = || Label(&r.name, Fs::Sm, Weight::Semibold, None, Some(1)))"), "{row}");
     }
 
     #[test]

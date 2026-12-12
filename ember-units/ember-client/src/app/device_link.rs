@@ -37,13 +37,7 @@ pub const SERVER_PEER_ENV: &str = "EMBER_SERVER_PEER";
 pub const NOT_ALLOWED: &str = "이 기기가 서버에 등록되어 있지 않거나 등록이 해제되었습니다. 서버에서 ember-server owner devices add <이 기기의 peer id> <이름>으로 이 기기를 추가합니다.";
 
 /// The sentence for a server that could not be reached over the transport.
-pub const UNREACHABLE: &str = "서버에 연결하지 못했습니다. 설정의 서버 주소와, 이 기기가 서버에 등록되어 있는지 확인합니다.";
-
-/// The line 설정 shows once a check reached the server.
-pub const CONNECTED: &str = "서버에 연결되어 있습니다";
-
-/// A change in 설정 is read at start.
-pub const APPLIES_AFTER_RESTART: &str = "앱을 다시 시작하면 적용됩니다";
+pub const UNREACHABLE: &str = "서버에 연결하지 못했습니다. 계정의 메인 서버 주소와, 이 기기가 서버에 등록되어 있는지 확인합니다.";
 
 /// The start of the line the server prints with a fixed transport port (#863).
 pub const DEVICE_LINE_PREFIX: &str = "ember server device address:";

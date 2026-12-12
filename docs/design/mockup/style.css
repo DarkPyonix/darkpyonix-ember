@@ -620,3 +620,25 @@ span.mp-k{background:none}
 .chattoggle .i{width:14px;height:14px}
 .chattoggle.ct-knowledge{background:var(--c-sky-soft);color:var(--c-blue)}
 .chattoggle.ct-agent{background:var(--ink);color:var(--bg)}
+
+/* Account button and the first main server setup (owner, 2026-12-12) */
+button.me{border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;border-radius:var(--r-sm);align-self:stretch}
+button.me:hover{background:var(--hover)}
+.av.me-demo{background:none;color:var(--muted);border:1px dashed var(--muted)}
+.av.me-demo svg{width:16px;height:16px}
+.me-srv.off i{background:var(--c-grey)}
+.setup-sec{display:flex;flex-direction:column;gap:var(--sp3);padding:var(--sp4) var(--sp5);border-top:1px solid var(--line);min-width:0}
+.sheet-h+.setup-sec{border-top:0}
+.setup-lead{color:var(--text-2);line-height:1.5}
+.setup-hub,.setup-local{gap:var(--sp3);align-items:flex-start}
+.setup-code{display:flex;gap:var(--sp6);flex-wrap:wrap;align-items:flex-end;padding:var(--sp3) var(--sp4);border:1px solid var(--line);border-radius:var(--r);background:var(--surface-2);align-self:stretch}
+.setup-big{font-size:var(--fs-lg);letter-spacing:.08em}
+.setup-srv{display:flex;align-items:center;gap:var(--sp3);padding:var(--sp3) var(--sp4);border:1px solid var(--line);border-radius:var(--r);align-self:stretch;min-width:0}
+.setup-srv .t{font-weight:var(--fw-medium)}
+.setup-srv .s{font-size:var(--fs-xs);color:var(--muted)}
+.setup-end{display:flex;justify-content:flex-end}
+.setup-peer{display:flex;align-items:center;gap:var(--sp3);padding:var(--sp3) var(--sp4);border:1px solid var(--line);border-radius:var(--r);background:var(--surface-2)}
+.setup-peer>.col{flex:1}
+.setup-pid{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button.me>.av{display:grid}
+@media (max-width:1279px){.app:not(.overlay) button.me{align-self:center}}

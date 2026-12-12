@@ -2392,6 +2392,8 @@ mod tests {
             return; // the Renderer answered that this platform has no dialog (compose-rust#483)
         }
         let _guard = crate::app::services::test_guard();
+        // With a main server chosen: on demo data the sheet stages demo files instead.
+        let _server = crate::app::demo::test_state::with_server();
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
                 let st = remember(|| State {

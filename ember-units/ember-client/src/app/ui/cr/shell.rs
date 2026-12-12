@@ -33,6 +33,8 @@ pub const ICON_SEARCH_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" wid
 pub const ICON_MENU_SVG: &str = include_str!("../../../../assets/nav/menu.svg");
 pub const ICON_HASH_SVG: &str = include_str!("../../../../assets/nav/hash.svg");
 pub const ICON_USERS_SVG: &str = include_str!("../../../../assets/nav/users.svg");
+/// The person icon of the account button in demo (mockup `I("user")`, FR-L44.2).
+pub const ICON_USER_SVG: &str = include_str!("../../../../assets/nav/user.svg");
 pub const ICON_SMILE_SVG: &str = include_str!("../../../../assets/nav/smile.svg");
 pub const ICON_PLUS_SVG: &str = include_str!("../../../../assets/nav/plus.svg");
 pub const ICON_DATABASE_SVG: &str = include_str!("../../../../assets/nav/database.svg");
@@ -501,19 +503,42 @@ fn server_host() -> String {
     }
 }
 
-/// The user row at the foot of the sidebar: blue round avatar, name, and the server line (a dot
-/// and `<server> · 연결됨`). Collapsed only the avatar stays, at the same position
-/// (`.me div { opacity: 0 }`). `.me`: 8 padding, 12 gap; the two text lines at 1.25.
-pub fn UserRow(rail: bool) {
-    let p = ember_theme().palette;
-    let (name, _) = DEMO_USER;
-    let (line, lit) = match crate::app::services::try_services() {
+/// The footer's server line and whether it is lit, for the server this run uses (FR-L10.6).
+pub fn account_server_line() -> (String, bool) {
+    match crate::app::services::try_services() {
         Some(s) => {
             let (host, state) = (server_host(), s.client.read(|st| st.connection().clone()));
             server_line(&host, &state)
         }
         None => server_line("demo", &crate::core::state::ConnectionState::Offline),
+    }
+}
+
+/// The account button at the foot of the sidebar (FR-L44.2, FR-L10.6; mockup `meRow`). With a
+/// main server chosen: blue round avatar, name, and the server line (a dot and
+/// `<server> · 연결됨`). In demo: a dashed round avatar with the person icon, 계정 설정, and a
+/// grey dot with 데모로 실행 중. Collapsed only the avatar stays, at the same position
+/// (`.me div { opacity: 0 }`). `.me`: 8 padding, 12 gap; the two text lines at 1.25. Pressing it
+/// opens the account sheet (`super::account::AccountSheets`).
+pub fn UserRow(rail: bool) {
+    let p = ember_theme().palette;
+    let demo = crate::app::demo::is_active();
+    let (user, _) = DEMO_USER;
+    let (server, lit) = account_server_line();
+    let (name, line, lit) = if demo {
+        (crate::app::account::DEMO_NAME, crate::app::account::DEMO_LINE.to_string(), false)
+    } else {
+        (user, server, lit)
     };
+    let a11y = crate::app::account::button_name(demo, user, &line);
+    let tip = a11y.clone();
+    NamedClickable(
+        &a11y,
+        Modifier::new().fill_max_width().squircle(CORNER_SM),
+        Alignment::CenterStart,
+        crate::app::open_account_sheet,
+        move || {
+        let body = move || {
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
             let centred = rail && auto_rail();
             if centred {
@@ -521,18 +546,28 @@ pub fn UserRow(rail: bool) {
             } else {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(ME_PAD)) };
             }
-            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
-                        .size(28.0, 28.0)
-                        .background(paint(p.blue.strong))
-                        .corner_radius(14.0), alignment = Alignment::Center, {
-                    Label(
-                        &avatar_initial(name),
-                        Fs::Sm,
-                        Weight::Semibold,
-                        Some(paint(compose_rust::Color::rgb(0xffffff))),
-                        None,
-                    );
-                }) };
+            if demo {
+                // `.av.me-demo`: no fill, a 1 px dashed `muted` ring, the 16 px person icon.
+                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
+                            .size(28.0, 28.0)
+                            .border_dashed(1.0, paint(p.muted), 3.0, 3.0)
+                            .corner_radius(14.0), alignment = Alignment::Center, {
+                        NavIcon(ICON_USER_SVG, p.muted.to_argb(), 16.0);
+                    }) };
+            } else {
+                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
+                            .size(28.0, 28.0)
+                            .background(paint(p.blue.strong))
+                            .corner_radius(14.0), alignment = Alignment::Center, {
+                        Label(
+                            &avatar_initial(name),
+                            Fs::Sm,
+                            Weight::Semibold,
+                            Some(paint(compose_rust::Color::rgb(0xffffff))),
+                            None,
+                        );
+                    }) };
+            }
             if centred {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
             } else if !rail {
@@ -548,11 +583,20 @@ pub fn UserRow(rail: bool) {
                 }) };
             }
         }) };
+        };
+        // The rail shows the avatar alone, so its name is the tooltip, as for the rail's tools.
+        if rail {
+            { use ::compose_rust::ui::Tooltip; Tooltip!(tip, content = body) };
+        } else {
+            body();
+        }
+        },
+    );
 }
 
 /// Whether the demo-only sidebar/phone-menu rows (`플랫폼: 기타`, `데모 초기화`) are shown.
 pub fn show_demo_tools() -> bool {
-    crate::app::demo::active_from_env()
+    crate::app::demo::is_active()
 }
 
 /// The sidebar's width: [`SIDE_W`] expanded, [`COLLAPSED_W`] desktop-collapsed (1280 dp and
@@ -773,6 +817,12 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
                             .squircle(CORNER_MD)
                             .padding(4.0), {
                         { use ::compose_rust::ui::Column; Column!({
+                            // The account button of a phone (FR-L44.2; mockup `.pmenu-pop`).
+                            let o = open;
+                            menu_item(ICON_USER_SVG, &account_menu_label(), move || {
+                                o.set(false);
+                                crate::app::open_account_sheet();
+                            });
                             let (u, o) = (ui.clone(), open);
                             menu_item(theme_svg, "테마 전환", move || {
                                 u.set_theme_pref(u.theme_pref.get_untracked().next());
@@ -809,6 +859,12 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
         }) };
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
     }) };
+}
+
+/// The phone menu's account row: 계정 설정 (데모로 실행 중), or the user and the server
+/// (FR-L44.2).
+pub fn account_menu_label() -> String {
+    crate::app::account::menu_label(crate::app::demo::is_active(), DEMO_USER.0, &server_host())
 }
 
 /// `.pmenu-pop button`: 38 px high, 10 px side padding, 8 px gap.
@@ -972,6 +1028,8 @@ pub fn shell() {
             super::new_session::NewSessionDialog();
             // The owner claim's code entry and requests (FR-S12, #842).
             super::owner_claim::OwnerClaimSheet();
+            // The account button's sheet: 메인 서버 설정 in demo, 계정 otherwise (FR-L44.2).
+            super::account::AccountSheets();
         }) };
 }
 
@@ -1211,6 +1269,11 @@ pub fn ShellRoot() {
 pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Element) {
     use compose_rust::ui::Window;
     let shell_open = remember(|| mutable_state_of(!EDITOR_ONLY.load(std::sync::atomic::Ordering::Relaxed)));
+    // Starting again into a new main server (FR-L44.4): no window is composed, so the last one
+    // closes, the window loop ends and the exit path runs before the new process starts.
+    if shared_ui().restarting.get() {
+        return;
+    }
     let editors = shared_ui().editors.get();
     if shell_open.get() {
         let (w, h) = requested_size();
@@ -1924,27 +1987,23 @@ mod tests {
     }
 
     #[test]
-    fn fr_l28_demo_sidebar_tools_are_hidden_outside_demo_mode_and_reset_works() {
+    fn fr_l28_demo_sidebar_tools_show_in_demo_and_reset_works() {
         use compose_rust::protocol::decode_batch;
         use compose_rust::{Host, Recomposer};
 
         let _guard = crate::app::services::test_guard();
-        // Outside demo mode (when EMBER_DEMO_DATA is not "1"), neither Sidebar nor PhoneMenu
-        // renders the demo-only rows ("플랫폼: 기타", "데모 초기화").
-        if std::env::var(crate::app::demo::DEMO_ENV).ok().as_deref() != Some("1") {
-            assert!(!show_demo_tools());
-            let mut host_s = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
-            let batch_s = decode_batch(host_s.rebuild().expect("rebuild")).expect("decode");
-            assert!(has_text(&batch_s, "설정"));
-            assert!(!has_text(&batch_s, "플랫폼: 기타"));
-            assert!(!has_text(&batch_s, "데모 초기화"));
+        // The test services run on the demo source (FR-L44.1), so the sidebar and the phone menu
+        // show the demo-only rows ("플랫폼: 기타", "데모 초기화") beside 설정.
+        assert!(show_demo_tools());
+        let mut host_s = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
+        let batch_s = decode_batch(host_s.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch_s, "설정"));
+        assert!(has_text(&batch_s, "데모 초기화"));
 
-            let mut host_p = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
-            let batch_p = decode_batch(host_p.rebuild().expect("rebuild")).expect("decode");
-            assert!(has_text(&batch_p, "설정"));
-            assert!(!has_text(&batch_p, "플랫폼: 기타"));
-            assert!(!has_text(&batch_p, "데모 초기화"));
-        }
+        let mut host_p = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
+        let batch_p = decode_batch(host_p.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch_p, "설정"));
+        assert!(has_text(&batch_p, "데모 초기화"));
 
         // Verify `services().reset_demo()` genuinely restores demo state after a mutation.
         let s = crate::app::services::services();
@@ -1955,6 +2014,61 @@ mod tests {
         assert!(len_after_send > initial);
         assert!(s.reset_demo());
         assert_eq!(d.events_for("demo-s1").len(), initial);
+    }
+
+    /// FR-L44.2: on demo data the account button reads 계정 설정 and 데모로 실행 중 in the
+    /// sidebar, keeps its accessible name in the rail (the avatar alone), and is the phone
+    /// menu's first row.
+    #[test]
+    fn fr_l44_2_the_account_button_shows_the_demo_state() {
+        use compose_rust::protocol::decode_batch;
+        use compose_rust::{Host, Recomposer};
+        use crate::app::account::{menu_label, DEMO_A11Y, DEMO_LINE, DEMO_NAME};
+
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch, DEMO_NAME) && has_text(&batch, DEMO_LINE));
+        assert!(!has_text(&batch, DEMO_USER.0), "no user name before the account is set up");
+        let all: String = batch.iter().map(|m| format!("{m:?}")).collect();
+        assert!(all.contains(DEMO_A11Y), "the button's accessible name: {all}");
+
+        let mut host = Host::new(|| Box::new(Recomposer::new(rail_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(!has_text(&batch, DEMO_NAME), "the rail keeps the avatar alone");
+        let all: String = batch.iter().map(|m| format!("{m:?}")).collect();
+        assert!(all.contains(DEMO_A11Y), "the rail's button keeps its name: {all}");
+
+        let mut host = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch, &menu_label(true, DEMO_USER.0, "")), "the phone menu's account row");
+        assert_eq!(account_menu_label(), "계정 설정 (데모로 실행 중)");
+    }
+
+    /// FR-L44.2, FR-L44.5: with a main server chosen the button shows the user, and the
+    /// demo-only rows (플랫폼, 데모 초기화) are gone from the sidebar and the phone menu.
+    #[test]
+    fn fr_l44_2_the_account_button_shows_the_user_with_a_server() {
+        use compose_rust::protocol::decode_batch;
+        use compose_rust::{Host, Recomposer};
+        use crate::app::account::{DEMO_LINE, DEMO_NAME};
+
+        let _guard = crate::app::services::test_guard();
+        let _server = crate::app::demo::test_state::with_server();
+        assert!(!show_demo_tools());
+        let mut host = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch, DEMO_USER.0), "the user's name");
+        assert!(!has_text(&batch, DEMO_NAME) && !has_text(&batch, DEMO_LINE));
+        assert!(has_text(&batch, "설정") && !has_text(&batch, "데모 초기화"));
+        let all: String = batch.iter().map(|m| format!("{m:?}")).collect();
+        assert!(all.contains(&format!("계정 {}, 메인 서버 ", DEMO_USER.0)), "the button's accessible name: {all}");
+
+        let mut host = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch, &account_menu_label()), "the phone menu's account row");
+        assert!(account_menu_label().starts_with(DEMO_USER.0));
+        assert!(has_text(&batch, "설정") && !has_text(&batch, "데모 초기화"));
     }
 
     /// Every `SetModifier` one composition sends, as debug text.
@@ -2100,13 +2214,15 @@ mod tests {
             (click_nodes, mods, widgets, parents, texts, names)
         };
 
-        // 1. Standard rail (`Sidebar(true, ...)`): the mark (opens the dashboard, FR-L39), the
-        // fold control, 8 nav items and 3 footer tools = 13 buttons.
+        // 1. The rail (`Sidebar(true, ...)`) on demo data, as the test services are: the mark
+        // (opens the dashboard, FR-L39), the fold control, the nav items, the three footer
+        // tools, the two demo tools and the account button (FR-L44.2).
         let (rail_clicks, rail_mods, rail_widgets, rail_parents, rail_texts, rail_names) = extract_buttons(rail_probe);
         let expected_standard: Vec<&str> = [a11y::DASH_OPEN, a11y::SIDEBAR_TOGGLE]
             .into_iter()
             .chain(NavMenu::ALL.iter().map(|m| m.label()))
-            .chain([a11y::THEME, a11y::SEARCH, a11y::SETTINGS])
+            .chain([a11y::THEME, a11y::SEARCH, a11y::SETTINGS, a11y::PLATFORM, a11y::DEMO_RESET])
+            .chain([crate::app::account::DEMO_A11Y])
             .collect();
         assert_eq!(rail_clicks.len(), expected_standard.len(), "standard rail button count");
 

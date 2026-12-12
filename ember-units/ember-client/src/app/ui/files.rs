@@ -1003,11 +1003,11 @@ impl TransferService for DemoTransferService {
     }
 }
 
-/// Whether demo data is active (either via EMBER_CR_FILES_SAMPLE in debug builds, EMBER_DEMO_DATA or launcher demo).
+/// Whether demo data is active: the app runs on its demo source (FR-L44.1), or
+/// `EMBER_CR_FILES_SAMPLE` in a debug build.
 pub fn is_demo() -> bool {
     (cfg!(debug_assertions) && std::env::var("EMBER_CR_FILES_SAMPLE").as_deref() == Ok("1"))
-        || std::env::var("EMBER_DEMO_DATA").as_deref() == Ok("1")
-        || crate::app::demo::active_from_env()
+        || crate::app::demo::is_active()
 }
 
 static DEMO_SERVICE: OnceLock<DemoTransferService> = OnceLock::new();

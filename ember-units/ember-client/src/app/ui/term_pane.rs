@@ -237,7 +237,7 @@ pub fn view_for_attached(state: Option<&TerminalState>, pick: Option<&crate::app
     }
 }
 
-/// Sample screen for `EMBER_DEMO_DATA`, shaped like the mockup's `termHtml`.
+/// Sample screen for the demo (FR-L44.1), shaped like the mockup's `termHtml`.
 pub fn demo_lines(agent: &str, model: &str, project: &str, task: &str) -> Vec<String> {
     let dir = format!("~/{project}");
     let a = agent.to_lowercase();

@@ -97,3 +97,19 @@ The owner's four D59 features, as relayed by the leader. This mockup draws three
 - **Sidebar** (FR-L10.6): collapse and expand animate the grid width (`.22s cubic-bezier(.2,0,0,1)`; labels fade over `.16s`; no transition under `prefers-reduced-motion`). Collapsing changes only the width, and every icon keeps its x and y. The footer's second line is the main server and its state (`mac-mini · 연결됨`). Padding: `.side` bottom `var(--sp2)` (8px, was 20px); `.me` padding `var(--sp2)` (8px, was 12px 8px). Line heights: footer name and server line `1.25`; logo `Ember` and `darkpyonix` `1.2`.
 - **Captures** added: `project-knowledge`, `home-chatmode-agent` (replaces `home-chatmode-need`), and `sidebar-expanded`, `sidebar-collapsed`, `sidebar-mid` (1440 only; `sidebar-mid` is 90 ms into the collapse).
 - **Toggle above the composer** (FR-L42, owner 2026-11-30): compose-rust's text field has no first-line indent, so the 지식/에이전트 toggle sits just above the Home composer at its top-left. `.hm-cwrap` has the composer's width (`min(720px,100%)`) and a gap of `var(--sp2)` (8px) above the composer; the toggle is inset `var(--sp2)` (8px) from the composer's left edge. The input uses the full width from the composer's left padding. The 새 팀원 dialog already had the toggle in its own field, outside any input, so it is unchanged. Capture `home-chatmode-long` shows a long message wrapping across the full width.
+
+## Demo until a main server is chosen (2026-12-12, INTENT D68)
+
+The owner asked for this on 2026-12-12: "앱 시작했을 때 계정 셋업 전에는 데모로 시작되는게 맞아. 계정 버튼
+누르면 그때서야 첫 메인 서버 셋업 화면이 떠야지."
+
+- The mockup starts on demo data. The account button (the foot of the sidebar, the avatar in the
+  rail, the first row of the phone menu) shows a dashed avatar, **계정 설정** and **데모로 실행 중**.
+- Pressing it opens **메인 서버 설정** (`core.js` `setupSheet`): **이 컴퓨터의 서버** (the row 이 컴퓨터
+  with its address, what the check found and 연결), **허브로 연결** (register this device, the code,
+  the account's main servers) and **직접 입력** (this device's peer id with 복사, the server
+  address, the relay). Nothing asks for a server at start.
+- After 연결 the button shows the user and the server, and opens **계정** (`accountSheet`) with
+  **연결 해제**, which goes back to demo data. 데모 초기화 also clears the choice
+  (`localStorage` key `ember.account`).
+- The app's rule is SPEC `FR-L44`.

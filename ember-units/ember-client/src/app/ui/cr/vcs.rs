@@ -2362,7 +2362,7 @@ fn ConflictsBody(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
     let open = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_CONFLICT").ok().filter(|p| !p.is_empty())));
     // #878: demo services do not answer `git conflict`, and sample mode has `actions == None`, so
     // both open the sample conflict directly instead of staying on "불러오는 중입니다".
-    let use_sample = actions.is_none() || crate::app::demo::active_from_env();
+    let use_sample = actions.is_none() || crate::app::demo::is_active();
     let state = remember(|| {
         mutable_state_of(if use_sample { ConflictLoad::Ready(sample_conflict()) } else { ConflictLoad::Loading })
     });
@@ -9120,7 +9120,7 @@ mod tests {
             end += 1;
         }
         let body = &src[start..end];
-        assert!(body.contains("actions.is_none() || crate::app::demo::active_from_env()"), "{body}");
+        assert!(body.contains("actions.is_none() || crate::app::demo::is_active()"), "{body}");
         assert!(body.contains("ConflictLoad::Ready(sample_conflict())"), "{body}");
     }
 

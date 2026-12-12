@@ -95,13 +95,13 @@ fn sample_mode() -> bool {
     !has_server
         && should_use_sample_entries(
             std::env::var("EMBER_CR_ROUTE").ok().as_deref(),
-            crate::app::demo::active_from_env() || try_services().is_some_and(|s| s.demo.is_some()),
+            crate::app::demo::is_active(),
         )
 }
 
 /// Whether the demo is on. The simulated run needs this, not just the sample route (#494).
 fn demo_active() -> bool {
-    crate::app::demo::active_from_env() || try_services().is_some_and(|s| s.demo.is_some())
+    crate::app::demo::is_active()
 }
 
 /// The simulated run of the demo (#494): a "실행 중" entry now, then a finished one linking a new

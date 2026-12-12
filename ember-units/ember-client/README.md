@@ -16,15 +16,15 @@ Compose renderer, with **no webview** (E1, NFR-L2). All data comes from the core
 
 ```sh
 cd ember-units/ember-client
-EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run      # the main server (default shown)
+cargo run                                             # demo data until a main server is chosen (FR-L44.1)
+EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run      # a main server for this run
 ```
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `EMBER_SERVER_URL` | `http://127.0.0.1:8740` | Main server base URL |
-| `EMBER_SERVER_PEER` | (none) | The main server over the transport for this run (FR-N9): its peer id, `<peer id>@<ip>:<port>`, or the address JSON it prints. Beats `EMBER_SERVER_URL` and the address saved in 설정 |
-| `EMBER_RELAY_URL` | (backend default) | The relay for that reach, `letify://<server peer id>@host:7443`. Beats the relay saved in 설정 |
-| `EMBER_DEMO_DATA` | off | `1` with no `EMBER_SERVER_URL`: the app serves demo data itself and contacts no server (demo only) |
+| `EMBER_SERVER_URL` | (none) | Main server base URL for this run, plain HTTP. With neither this, `EMBER_SERVER_PEER` nor a server chosen in 메인 서버 설정 (the account button), the app runs on demo data and contacts no server (FR-L44.1) |
+| `EMBER_SERVER_PEER` | (none) | The main server over the transport for this run (FR-N9): its peer id, `<peer id>@<ip>:<port>`, or the address JSON it prints. Beats `EMBER_SERVER_URL` and the server chosen in 메인 서버 설정 |
+| `EMBER_RELAY_URL` | (backend default) | The relay for that reach, `letify://<server peer id>@host:7443`. Beats the relay saved with the chosen server |
 | `EMBER_DATA_DIR` | `<OS data dir>/ember` | Cache (`client-cache.json`), prefs (`prefs.json`), `exports/` |
 | `EMBER_LOG` | `warn,ember_client::app=info,ember_client::core=info` | `tracing` filter |
 | `DIOXUS_COMPOSE_RENDERER_DIR` | (download) | Use a renderer you built instead of the released one (absolute path) |
@@ -57,8 +57,7 @@ target (`rustup target add aarch64-linux-android`) and a JDK no newer than 21 in
 cd ember-units/ember-client
 JAVA_HOME=$(/usr/libexec/java_home -v 21) ./scripts/build-android.sh     # debug APK, arm64-v8a
 adb install -r target/dx/ember-app/debug/android/app/app/build/outputs/apk/debug/app-debug.apk
-adb shell am start -n dev.darkpyonix.ember/dev.dioxus.main.MainActivity \
-    --es EMBER_DEMO_DATA 1                                               # demo data, no server
+adb shell am start -n dev.darkpyonix.ember/dev.dioxus.main.MainActivity  # demo data until a server is chosen
 adb shell am start -n dev.darkpyonix.ember/dev.dioxus.main.MainActivity \
     --es EMBER_SERVER_URL http://192.168.0.10:8740                       # a main server
 ```
@@ -75,7 +74,7 @@ compose-rust writes no Activity over Ember's own, and with the Gradle daemon off
 | `src/app/android.rs` | The entry point and the JNI function behind back |
 | `src/app/ui/back.rs` | The back order: sheet, detail view, 홈, then leave the app |
 
-The launch settings are the string extras `EMBER_DEMO_DATA`, `EMBER_SERVER_URL`,
+The launch settings are the string extras `EMBER_SERVER_URL`,
 `EMBER_CR_SHELL` and `EMBER_CR_ROUTE`, read as the variables of the same names. Only a
 debuggable build reads them, and only when the process starts (stop the app first:
 `adb shell am force-stop dev.darkpyonix.ember`). A release build names a remote server only
@@ -122,7 +121,7 @@ copies the device's peer id to the server by hand:
    and replace the host with the public address or a DNS name. A server with no forwardable
    port (carrier-grade NAT) is not reachable from outside.
 
-2. On the device, open 설정 and read "이 기기의 peer id" (복사 copies it). The key behind it is
+2. On the device, press the account button (the foot of the sidebar; on a phone, the menu) and read "이 기기의 peer id" under 직접 입력 in 메인 서버 설정 (복사 copies it). The key behind it is
    `<data dir>/device.key`, made on first use with mode 0600.
 3. On the server's computer, allow the device:
 
@@ -131,9 +130,9 @@ copies the device's peer id to the server by hand:
    cargo run -- owner devices add <peer id> phone
    ```
 
-4. On the device, paste the `ember server device address:` line into 설정 > 이 기기 > 서버 주소
-   as printed (or type `<peer id>@<ip>:<port>`, or the `peer addr` JSON line). Press 저장 and
-   restart the app.
+4. On the device, paste the `ember server device address:` line into 메인 서버 설정 > 직접 입력 >
+   서버 주소 as printed (or type `<peer id>@<ip>:<port>`, or the `peer addr` JSON line) and press
+   연결. The desktop app starts again into the server; on a phone, open the app again.
 
 A device the server does not admit shows "이 기기가 서버에 등록되어 있지 않거나 등록이
 해제되었습니다." at start and in 설정. With `EMBER_TRANSPORT_LISTEN` the saved address keeps

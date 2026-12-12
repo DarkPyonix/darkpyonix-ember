@@ -1,4 +1,4 @@
-//! The account button's sheets (SPEC `FR-L44`, INTENT D68, #1443; mockup `setupSheet` and
+//! The account button's sheets (SPEC `FR-L44`, INTENT D69, #1443; mockup `setupSheet` and
 //! `accountSheet`): 메인 서버 설정 while the app runs on demo data, 계정 once a main server is
 //! chosen. Texts and what each 연결 saves are in `crate::app::account`; the hub and the
 //! hand-typed parts are `super::hub_pairing` and `super::this_device`.

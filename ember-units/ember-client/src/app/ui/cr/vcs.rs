@@ -1170,6 +1170,13 @@ pub fn section_pill_width(sec: Section, count: Option<usize>) -> f32 {
     w
 }
 
+/// Whether the section pills move to the chosen pill smoothly (FR-L34.6). They do when the
+/// person chose another section in a row that is already measured; the first pass and a
+/// correction after the row's range changed land at once.
+fn pill_scroll_glides(prev: Option<(Section, i32, i32)>, active: Section, range: i32) -> bool {
+    matches!(prev, Some((was, r, _)) if was != active && r == range)
+}
+
 /// Where the scrolling pill row is moved to so the current pill is whole on screen: 0 while it
 /// ends inside the row's `width`, else the distance that puts its end 6 dp inside the right edge
 /// (the Renderer clamps it to the row's scroll range). `counts` are in `Section::ALL` order.
@@ -1262,11 +1269,13 @@ fn SectionPillsWithCounts(active: Section, width: f32, view_w: f32, count_of: &d
         // 변경 사항 scrolled away at 360 (FR-L28.5, Flip 4 review 3.6).
         let to_key = to.round() as i32;
         let seen = remember(|| mutable_state_of(None::<(Section, i32, i32)>));
-        if seen.get_untracked() != Some((active, range, to_key)) {
+        let prev = seen.get_untracked();
+        if prev != Some((active, range, to_key)) {
             let target = scroll.clone();
+            let glide = pill_scroll_glides(prev, active, range);
             compose_rust::runtime::side_effect(move || {
                 seen.set(Some((active, range, to_key)));
-                target.scroll_to(to);
+                if glide { target.animate_scroll_to(to) } else { target.scroll_to(to) }
             });
         }
         { use ::compose_rust::ui::ScrollRow; ScrollRow!(scroll_state = &scroll, modifier = Modifier::new().fill_max_width(), content = pills) };
@@ -7778,7 +7787,12 @@ mod tests {
         let production = &src[..src.find("#[cfg(test)]").unwrap()];
         assert!(production.contains("let to = section_pills_reveal(active, view_w, &counts);"));
         assert!(production.contains("(section_width - nav).max(0.0),"), "the row's width leaves out the shell's navigation");
-        assert!(production.contains("target.scroll_to(to);"));
+        assert!(production.contains("if glide { target.animate_scroll_to(to) } else { target.scroll_to(to) }"));
+        // FR-L34.6: choosing another section glides; a correction after measuring does not.
+        assert!(pill_scroll_glides(Some((Section::Changes, 300, 0)), Section::Conflicts, 300));
+        assert!(!pill_scroll_glides(None, Section::Conflicts, 300), "the first pass lands at once");
+        assert!(!pill_scroll_glides(Some((Section::Conflicts, 0, 0)), Section::Conflicts, 300), "the range was measured");
+        assert!(!pill_scroll_glides(Some((Section::Changes, 0, 0)), Section::Conflicts, 300), "a new range lands at once");
         assert!(production.contains("seen.set(Some((active, range, to_key)));"), "sent again once the row's range is measured");
         assert!(production.contains("ScrollRow!(scroll_state = &scroll, modifier = Modifier::new().fill_max_width(), content = pills)"));
 
@@ -7799,7 +7813,8 @@ mod tests {
         // A later target is sent even when the measured range stays the same.
         let src = include_str!("vcs.rs");
         let production = &src[..src.find("#[cfg(test)]").unwrap()];
-        assert!(production.contains("if seen.get_untracked() != Some((active, range, to_key)) {"));
+        assert!(production.contains("let prev = seen.get_untracked();"));
+        assert!(production.contains("if prev != Some((active, range, to_key)) {"));
     }
 
     #[compose_rust::runtime::Composable]

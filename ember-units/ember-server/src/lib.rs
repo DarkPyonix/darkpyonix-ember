@@ -37,6 +37,7 @@ pub mod skills;
 pub mod store;
 pub mod test_hooks;
 pub mod subagents;
+pub mod timeline;
 pub mod transfers;
 pub mod transport;
 pub mod usage;

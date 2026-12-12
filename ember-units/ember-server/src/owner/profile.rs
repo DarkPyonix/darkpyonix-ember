@@ -1,4 +1,4 @@
-//! The owner profile (SPEC `FR-S20`; INTENT D69, #1445): the one name the server shows its
+//! The owner profile (SPEC `FR-S20`; INTENT D70, #1445): the one name the server shows its
 //! owner by, beside the owner key.
 //!
 //! | Method | Path | Body | Answer |

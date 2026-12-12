@@ -1,4 +1,4 @@
-//! The account button and the main server choice (SPEC `FR-L44`, INTENT D68, #1443).
+//! The account button and the main server choice (SPEC `FR-L44`, INTENT D69, #1443).
 //!
 //! The app runs on its demo source until a main server is chosen. This module has no UI: the
 //! texts, what each 연결 saves, and how a saved choice takes effect. The sheets are in

@@ -98,7 +98,7 @@ The owner's four D59 features, as relayed by the leader. This mockup draws three
 - **Captures** added: `project-knowledge`, `home-chatmode-agent` (replaces `home-chatmode-need`), and `sidebar-expanded`, `sidebar-collapsed`, `sidebar-mid` (1440 only; `sidebar-mid` is 90 ms into the collapse).
 - **Toggle above the composer** (FR-L42, owner 2026-11-30): compose-rust's text field has no first-line indent, so the 지식/에이전트 toggle sits just above the Home composer at its top-left. `.hm-cwrap` has the composer's width (`min(720px,100%)`) and a gap of `var(--sp2)` (8px) above the composer; the toggle is inset `var(--sp2)` (8px) from the composer's left edge. The input uses the full width from the composer's left padding. The 새 팀원 dialog already had the toggle in its own field, outside any input, so it is unchanged. Capture `home-chatmode-long` shows a long message wrapping across the full width.
 
-## Demo until a main server is chosen (2026-12-12, INTENT D68)
+## Demo until a main server is chosen (2026-12-12, INTENT D69)
 
 The owner asked for this on 2026-12-12: "앱 시작했을 때 계정 셋업 전에는 데모로 시작되는게 맞아. 계정 버튼
 누르면 그때서야 첫 메인 서버 셋업 화면이 떠야지."
@@ -114,7 +114,7 @@ The owner asked for this on 2026-12-12: "앱 시작했을 때 계정 셋업 전�
   (`localStorage` key `ember.account`).
 - The app's rule is SPEC `FR-L44`.
 
-## The user's name is the main server's owner name (2026-12-13, INTENT D69)
+## The user's name is the main server's owner name (2026-12-13, INTENT D70)
 
 - **계정** (`core.js` `accountSheet`) shows the owner's name, then an **이름** field with **저장**
   and the line "사이드바와 홈 인사말에 표시됩니다. 메인 서버에 저장됩니다." The line

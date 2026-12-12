@@ -62,6 +62,9 @@ pub struct SharedLive {
     pub owner_name: MutableState<Option<String>>,
     /// Tokens per UTC day over the last 14 days, all harnesses (FR-U7, #332).
     pub usage_summary: MutableState<crate::app::ui::usage::Load<UsageSummary>>,
+    /// Each member's turns and tokens over the last 7 local days (FR-L23.2): the Home 팀원별
+    /// 효율 tile and the 성공률 KPI.
+    pub members_usage: MutableState<crate::app::ui::usage::Load<crate::core::api::MembersUsage>>,
     /// The GitHub card's last answer (FR-L35), drawn on the Tools screen (FR-L38).
     pub github: MutableState<crate::app::ui::github_card::GithubFetch>,
     /// Today's tokens per project, keyed by project name (the Session status tile, FR-L18).
@@ -72,6 +75,8 @@ pub struct SharedLive {
     pub subagents: MutableState<std::collections::HashMap<String, crate::app::ui::usage::Load<crate::core::api::SubAgents>>>,
     /// The open pull requests per project, keyed by project name (the PR과 CI card, FR-L18.4).
     pub project_prs: MutableState<std::collections::HashMap<String, crate::app::ui::session::PrList>>,
+    /// The agent communication timeline per project, keyed by project name (FR-L18.5).
+    pub project_timeline: MutableState<std::collections::HashMap<String, crate::app::ui::usage::Load<crate::core::api::ProjectTimeline>>>,
 }
 
 impl Default for SharedLive {
@@ -99,11 +104,13 @@ impl SharedLive {
             usage: mutable_state_of(Vec::new()),
             owner_name: mutable_state_of(None),
             usage_summary: mutable_state_of(Default::default()),
+            members_usage: mutable_state_of(Default::default()),
             github: mutable_state_of(Default::default()),
             project_day: mutable_state_of(Default::default()),
             computer_load: mutable_state_of(Default::default()),
             subagents: mutable_state_of(Default::default()),
             project_prs: mutable_state_of(Default::default()),
+            project_timeline: mutable_state_of(Default::default()),
         }
     }
 

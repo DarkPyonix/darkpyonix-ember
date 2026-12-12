@@ -1330,3 +1330,14 @@ This narrows D41 for agents only. D41's `gh` login on the session computer stays
 Rejected: letting the GitHub tool set use the session computer's `gh` login (the agent on that computer could then act with the user's whole GitHub identity outside the per-project and per-agent access of `FR-L38`, and the call would not be recorded as Ember activity); not offering GitHub to agents at all (#1269 asks for it).
 
 Why: FR-S14 acceptance 4 keeps integration credentials on the server, and only a server-held connection lets the gateway decide and record every call.
+
+### D70: The local computer accepts the working folder of every session on it *[leader, provisional, 2026-12-13, #1453]*
+
+The server's own computer is one in-process node whose allowed roots were `$HOME` alone. The server starts an agent in any folder its user can reach, so a session on a second volume (`/Volumes/...`, `D:\work`) had a working agent and a refused pull request card, file tree, source control and terminals: the node answered "path is outside the allowed roots" for the same folder (real-server run of 2026-12-13).
+
+**Decision.** The working folder of a session on the server's own computer is an allowed root of the local node, beside `$HOME`, from the moment the session exists there (created, or switched back to this computer) and again after a restart. The server data dir and the OSE data root stay denied wherever the roots reach. A filesystem root (`/`, a drive root) is never added: a session started there keeps the `$HOME` rule. A refusal that remains is shown in Korean.
+
+**Why this adds no authority.** Whoever may create a session may already run an agent in that folder with the server user's rights; the roots confine the file API and working directories, not what a command does (`ember-node` `policy.rs`).
+
+**Rejected.** A list of extra roots the owner fills in 설정 (a second step the owner must know about before a project on another volume works). Rooting the local node at `/` (the file API of a paired device would then reach every folder, with or without a session there). Leaving the roots and only translating the refusal (the screens stay broken).
+

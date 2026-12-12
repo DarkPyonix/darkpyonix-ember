@@ -3287,6 +3287,10 @@ pub struct UsageSummary {
     pub cost_usd: Option<f64>,
     pub by_agent: Vec<AgentUsageRow>,
     pub cost_note: Option<String>,
+    /// Approvals answered inside the window (FR-U7a).
+    pub approvals_answered: u64,
+    /// Median request-to-answer time in ms; `None` when no approval was answered (FR-U7a).
+    pub approval_wait_median_ms: Option<u64>,
 }
 
 /// `GET /api/sessions/{id}/usage`. `reported: false` means the harness sent no token counts:

@@ -549,10 +549,13 @@ async fn codex_on_a_node_gets_a_loopback_exec_server() {
     assert!(remote.exec_server_url.starts_with("ws://127.0.0.1:"), "{}", remote.exec_server_url);
     assert!(!req.env.iter().any(|(k, _)| k == "CLAUDE_CODE_SHELL_PREFIX"));
 
-    // One executor per computer (FR-X9l), reused by the next start.
+    // Each launch gets a fresh executor of the session's own (FR-X9l), which replaces the
+    // earlier one (`fr_x9l_each_codex_session_gets_an_executor_of_its_own_...`).
     let mut again = StartRequest::default();
     c.configure_start(&record("s-codex", AgentKind::Codex), &mut again).unwrap();
-    assert_eq!(again.remote.unwrap().exec_server_url, remote.exec_server_url);
+    let again = again.remote.unwrap();
+    assert_eq!(again.environment_id, remote.environment_id);
+    assert_ne!(again.exec_server_url, remote.exec_server_url);
 
     // On this server, or with no recorded computer, Codex's tools run on this server's node too
     // (FR-L18.11); a server without that node fails the start rather than letting codex run

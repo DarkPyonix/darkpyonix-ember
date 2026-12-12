@@ -16,7 +16,7 @@
 use compose_rust::runtime::{mutable_state_of, remember, MutableState};
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
-use compose_rust::{Alignment, IconRole, ShapeRole};
+use compose_rust::{Alignment, ShapeRole};
 
 use crate::core::state::Computer;
 
@@ -430,9 +430,9 @@ pub fn FilesScreenWith(model: &FilesModel, pending: Vec<Offer>, members: Vec<Cre
                     let s = st.sheet;
                     let open = move || s.set(Some(SendDraft::default()));
                     if compact {
-                        InkIconButton(IconRole::Send, open);
+                        InkIconButton(crate::app::ui::cr::conversation::ICON_SEND_SVG, "보내기", open);
                     } else {
-                        AppButton("보내기", Some(IconRole::Send), ButtonKind::Primary, false, true, false, open);
+                        AppButton("보내기", Some(crate::app::ui::cr::conversation::ICON_SEND_SVG), ButtonKind::Primary, false, true, false, open);
                     }
                 };
                 if compact || w > 900.0 {
@@ -785,7 +785,7 @@ fn Stage(model: &FilesModel, members: &[CrewMember], extras: &Extras, st: &State
             let can_pick = file_picker_available() || demo;
             let (s, version) = (st.sheet, st.version);
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], {
-                AppButton("파일 고르기", Some(IconRole::Add), ButtonKind::Default, true, can_pick, false, move || {
+                AppButton("파일 고르기", Some(crate::app::ui::cr::shell::ICON_PLUS_SVG), ButtonKind::Default, true, can_pick, false, move || {
                     if demo {
                         s.set(Some(SendDraft {
                             target: None,
@@ -1713,7 +1713,7 @@ pub(super) fn SendSheet(st: &State, devices: &[Device], members: &[CrewMember], 
             Label(&files_line(d.files.len(), picker || demo), Fs::Sm, Weight::Regular, None, Some(2));
             if picker && !demo {
                 let (sheet, version) = (st.sheet, st.version);
-                AppButton("파일 고르기", Some(IconRole::Add), ButtonKind::Default, true, !lost, false, move || {
+                AppButton("파일 고르기", Some(crate::app::ui::cr::shell::ICON_PLUS_SVG), ButtonKind::Default, true, !lost, false, move || {
                     let (sheet, version) = (sheet, version);
                     pick_send_files(
                         move |picked| {
@@ -1760,7 +1760,7 @@ pub(super) fn SendSheet(st: &State, devices: &[Device], members: &[CrewMember], 
             let (files, s) = (d.files.clone(), st.sheet);
             let target = target_device.clone();
             let st_ver = st.version;
-            AppButton("보내기", Some(IconRole::Send), ButtonKind::Primary, true, can_send, false, move || {
+            AppButton("보내기", Some(crate::app::ui::cr::conversation::ICON_SEND_SVG), ButtonKind::Primary, true, can_send, false, move || {
                 if let Some(id) = target.as_deref() {
                     let svc = transfer_service();
                     match svc.send(id, files.clone()) {

@@ -90,7 +90,6 @@ pub const ICON_CHECK_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke=
 pub const ICON_PLAY_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="currentColor"><path d="M5.25 5.65c0-1.42 1.52-2.31 2.76-1.62l11.54 6.35c1.29.71 1.29 2.53 0 3.24L8.01 19.97c-1.24.69-2.76-.2-2.76-1.62V5.65Z"/></svg>"#;
 pub const ICON_PAUSE_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6.75 5.25a.75.75 0 0 1 .75-.75H9a.75.75 0 0 1 .75.75v13.5a.75.75 0 0 1-.75.75H7.5a.75.75 0 0 1-.75-.75V5.25Zm7.5 0a.75.75 0 0 1 .75-.75h1.5a.75.75 0 0 1 .75.75v13.5a.75.75 0 0 1-.75.75H15a.75.75 0 0 1-.75-.75V5.25Z"/></svg>"#;
 pub const ICON_REPEAT_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 12c0-1.23-.05-2.45-.14-3.66a4.11 4.11 0 0 0-3.7-3.7 48.66 48.66 0 0 0-7.32 0 4.11 4.11 0 0 0-3.7 3.7c-.09 1.21-.14 2.43-.14 3.66 0 1.23.05 2.45.14 3.66a4.11 4.11 0 0 0 3.7 3.7c2.43.2 4.89.2 7.32 0a4.11 4.11 0 0 0 3.7-3.7c.09-1.21.14-2.43.14-3.66Z"/></svg>"#;
-pub const ICON_EDIT_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m16.86 4.49 1.69-1.69a1.88 1.88 0 1 1 2.65 2.65L10.58 16.07a4.5 4.5 0 0 1-1.9 1.13L6 18l.8-2.68a4.5 4.5 0 0 1 1.13-1.9l8.93-8.93ZM19.5 7.13 16.86 4.49M18 14v4.75A2.25 2.25 0 0 1 15.75 21H5.25A2.25 2.25 0 0 1 3 18.75V8.25A2.25 2.25 0 0 1 5.25 6H10"/></svg>"#;
 pub const ICON_EXPAND_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15"/></svg>"#;
 pub const ICON_LIST_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5"/></svg>"#;
 pub const ICON_MORE_H_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.75 12a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0ZM12.75 12a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0ZM18.75 12a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0Z"/></svg>"#;
@@ -2365,17 +2364,7 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
                         let ag_c = agent_str.clone();
                         let md_c = model_str.clone();
                         let comp_c = comp_str.clone();
-                        let right_summary = match card {
-                            InfoCard::Environment => "",
-                            InfoCard::Context if is_demo => "31%",
-                            InfoCard::Outputs if is_demo => "2",
-                            InfoCard::Changes if is_demo => "+23 -6",
-                            _ => "",
-                        };
-                        let title_text = match card {
-                            InfoCard::Context if is_demo => "컨텍스트 구성",
-                            _ => card.label(),
-                        };
+                        let title_text = card.label();
 
                         EmberCard(false, true, None, Some(SP[2]), None, move || {
                             { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new().fill_max_width(), content = move || {
@@ -2408,15 +2397,6 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
                                                         12.0,
                                                     );
                                                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                                    if !right_summary.is_empty() {
-                                                        Label(
-                                                            right_summary,
-                                                            Fs::Xs,
-                                                            Weight::Medium,
-                                                            Some(paint(p.muted)),
-                                                            Some(1),
-                                                        );
-                                                    }
                                                 }) };
                                         },
                                     );
@@ -2480,84 +2460,6 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
                                                 } else {
                                                     Label(SOON, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
                                                 }
-                                            }
-                                            InfoCard::Context if is_demo => {
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                                                        Label("31.2% 사용됨", Fs::Sm, Weight::Semibold, Some(paint(p.text)), Some(1));
-                                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                                        Label("312.0k / 1M", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                                                    }) };
-                                                { use ::compose_rust::ui::Row; Row!(spacing = 1.0, modifier = Modifier::new()
-                                                            .fill_max_width()
-                                                            .height(6.0)
-                                                            .background(paint(p.surface_2))
-                                                            .corner_radius(3.0), {
-                                                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(24.4).fill_max_height().background(paint(p.blue.strong))) };
-                                                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(2.8).fill_max_height().background(paint(p.sky.strong))) };
-                                                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(4.0).fill_max_height().background(paint(p.orange.strong))) };
-                                                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(68.8).fill_max_height()) };
-                                                    }) };
-                                                for (col, lbl, tok, pct) in [
-                                                    (p.blue.strong, "메시지", "244.0k", "24.4%"),
-                                                    (p.sky.strong, "시스템 도구", "18.0k", "1.8%"),
-                                                    (p.green.strong, "스킬", "6.0k", "0.6%"),
-                                                    (p.orange.strong, "자동 압축 버퍼", "33.0k", "3.3%"),
-                                                    (p.line, "남은 공간", "688.0k", "68.8%"),
-                                                ] {
-                                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, modifier = Modifier::new().fill_max_width().padding(2.0), content = move || {
-                                                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(10.0, 10.0).background(paint(col)).corner_radius(3.0)) };
-                                                            Label(lbl, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(1));
-                                                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                                            Label(tok, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                                                            Label(pct, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
-                                                        }) };
-                                                }
-                                            }
-                                            InfoCard::Outputs if is_demo => {
-                                                for (ico, lbl, kind) in [
-                                                    (ICON_GIT_SVG, "#139 Wire shim into proxy", "PR"),
-                                                    (ICON_GLOBE_SVG, "http://192.168.0.10:3000", "웹 페이지"),
-                                                ] {
-                                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), content = move || {
-                                                            NavIcon(ico, p.muted.to_argb(), 15.0);
-                                                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), content = move || {
-                                                                Label(lbl, Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
-                                                            }) };
-                                                            Label(kind, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                                                        }) };
-                                                }
-                                            }
-                                            InfoCard::Changes if is_demo => {
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, modifier = Modifier::new().fill_max_width().padding(2.0), {
-                                                        NavIcon(ICON_EDIT_SVG, p.muted.to_argb(), 15.0);
-                                                        Label("+23", Fs::Sm, Weight::Medium, Some(paint(p.green.strong)), Some(1));
-                                                        Label("-6", Fs::Sm, Weight::Medium, Some(paint(p.red.strong)), Some(1));
-                                                        Label("· 파일 3개", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                                        Pill("PR #139 보기", PillTone::Grey, true);
-                                                    }) };
-                                                for (f_path, add_s, del_s) in [
-                                                    ("ember-units/ember-server/src/session_shim.rs", "+14", "-3"),
-                                                    ("ember-units/ember-server/src/session.rs", "+6", "-2"),
-                                                    ("docs/SPEC.md", "+3", "-1"),
-                                                ] {
-                                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, modifier = Modifier::new().fill_max_width().padding(2.0), content = move || {
-                                                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), content = move || {
-                                                                Label(f_path, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(1));
-                                                            }) };
-                                                            Label(add_s, Fs::Xs, Weight::Medium, Some(paint(p.green.strong)), Some(1));
-                                                            Label(del_s, Fs::Xs, Weight::Medium, Some(paint(p.red.strong)), Some(1));
-                                                        }) };
-                                                }
-                                            }
-                                            _ => {
-                                                Label(
-                                                    SOON,
-                                                    Fs::Sm,
-                                                    Weight::Regular,
-                                                    Some(paint(p.muted)),
-                                                    None,
-                                                );
                                             }
                                         }
                                     }
@@ -4917,7 +4819,7 @@ pub fn SessionScreen(focus: Option<String>) {
                         let u = ui.clone();
                         AppButton(
                             "새 세션",
-                            Some(IconRole::Compose),
+                            Some(crate::app::ui::cr::shell::ICON_EDIT_SVG),
                             ButtonKind::Primary,
                             false,
                             true,
@@ -5195,7 +5097,7 @@ pub fn SessionScreen(focus: Option<String>) {
                                 } else {
                                     AppButton(
                                         "IDE 열기",
-                                        Some(IconRole::Forward),
+                                        Some(crate::app::ui::cr::shell::ICON_FORWARD_SVG),
                                         ButtonKind::Default,
                                         true,
                                         false,
@@ -6565,7 +6467,7 @@ mod tests {
         let mut all_s = texts(&decode_batch(host_s.rebuild().expect("rebuild")).expect("decode"));
         let (bytes_s, _) = host_s.dispatch(resize.clone()).expect("dispatch");
         all_s.extend(texts(&decode_batch(bytes_s).expect("decode")));
-        for want in ["환경", "컨텍스트", "결과물", "변경 사항"] {
+        for want in ["환경", "도구 접근"] {
             assert!(
                 all_s.iter().any(|t| t.contains(want)),
                 "missing {want} in SingleView: {all_s:?}"

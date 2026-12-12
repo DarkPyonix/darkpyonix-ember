@@ -1097,6 +1097,12 @@ pub struct FieldOptions {
     /// Text that can be selected and copied but not edited, read as not editable by assistive
     /// technology (`TextField`'s `read_only`, compose-rust#826).
     pub read_only: bool,
+    /// The field is a combobox to assistive technology (`Role::ComboBox`, compose-rust#942 in
+    /// the pin), the search over a list box of options.
+    pub combobox: bool,
+    /// The option a combobox's keys point at while the caret stays in the field
+    /// (`Modifier::active_descendant`, `aria-activedescendant`): the handle bound to that option.
+    pub active_descendant: Option<cu::FocusHandle>,
 }
 
 /// The type step of a field's text and placeholder when no role is named (style.css `.field`).
@@ -1252,6 +1258,11 @@ fn FieldNode(o: FieldOptions, modifier: Modifier) {
     // and a long token such as a path or a URL breaks inside itself rather than clipping.
     let modifier = match o.label {
         Some(name) => modifier.label(name),
+        None => modifier,
+    };
+    let modifier = if o.combobox { modifier.role(Role::ComboBox) } else { modifier };
+    let modifier = match o.active_descendant.as_ref() {
+        Some(option) => modifier.active_descendant(option),
         None => modifier,
     };
     // FR-L10.2 (#844): the text and the placeholder take Ember's scale step, 14 px
@@ -1523,9 +1534,12 @@ pub fn button_style_for(kind: ButtonKind, small: bool, enabled: bool, p: &Palett
 }
 
 /// A pill button. Text is a call to action, so it ends in "하세요" or is a plain noun label.
+/// `icon` is a Heroicons outline SVG from the app's own set (`docs/DESIGN.md` section 7), drawn
+/// before the label in the button's content slot (compose-rust SPEC: a Button with children
+/// draws them instead of its label and keeps its press, focus and accessibility behaviour).
 pub fn AppButton(
     text: &str,
-    icon: Option<IconRole>,
+    icon: Option<&'static str>,
     kind: ButtonKind,
     small: bool,
     enabled: bool,
@@ -1534,9 +1548,11 @@ pub fn AppButton(
 ) {
     let theme = ember_theme();
     let s = button_style_for(kind, small, enabled, theme.palette);
-    // With an icon the renderer draws the text beside the glyph and the button itself had no
-    // name (review st, E: the branch menu's 만들기 was `AXButton desc=` with a separate text).
+    // With an icon the children replace the label, so the button is named by its text
+    // (review st, E: the branch menu's 만들기 was `AXButton desc=` with a separate text).
     let accessible_name = icon.map(|_| text);
+    let label = text.to_string();
+    let glyph = if small { ICON_BTN_GLYPH_SM } else { ICON_BTN_GLYPH };
     { use ::compose_rust::ui::Button; Button!(
         text,
         on_click,
@@ -1556,8 +1572,15 @@ pub fn AppButton(
                 .shape_role(ShapeRole::Full),
             s.fill,
         ),
-        icon = icon,
         accessible_name = accessible_name,
+        content = move || {
+            if let Some(svg) = icon {
+                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], {
+                    super::shell::NavIcon(svg, s.text.to_argb(), glyph);
+                    Label(&label, s.fs, s.weight, Some(paint(s.text)), Some(1));
+                }) };
+            }
+        },
     ) };
 }
 
@@ -1703,13 +1726,15 @@ pub fn IconButton(icon: &'static str, name: &'static str, small: bool, on_click:
 pub const ICON_BTN_GLYPH: f32 = 18.0;
 pub const ICON_BTN_GLYPH_SM: f32 = 16.0;
 
-/// The phone's form of a primary button: a 40 px `ink` circle with the toolkit glyph in
+/// The phone's form of a primary button: a 40 px `ink` circle with a Heroicons glyph in
 /// `ink_text` and no border (the mockup hides a primary button's label at 560 px and below,
 /// `.lbl{display:none}`). The files screen's 보내기 and the project screen's 새 팀원 use it; each
 /// built the same button by hand, outside [`pressable`] (FR-L34.5, #250).
-pub fn InkIconButton(icon: IconRole, on_click: impl FnMut() + 'static) {
+pub fn InkIconButton(icon: &'static str, name: &str, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
-    { use ::compose_rust::ui::Button; Button!("", on_click, icon = icon, variant = ButtonVariant::Text, color = paint(p.ink_text), modifier = pressable_on(Modifier::new().size(H_BTN, H_BTN).background(paint(p.ink)).shape_role(ShapeRole::Full), p.ink)) };
+    { use ::compose_rust::ui::Button; Button!("", on_click, accessible_name = name, variant = ButtonVariant::Text, color = paint(p.ink_text), modifier = pressable_on(Modifier::new().size(H_BTN, H_BTN).background(paint(p.ink)).shape_role(ShapeRole::Full), p.ink), content = move || {
+        super::shell::NavIcon(icon, p.ink_text.to_argb(), ICON_BTN_GLYPH);
+    }) };
 }
 
 /// The corner of [`BackButton`]: the mockup's `.icon-btn.sm.backbtn` is `border-radius:50%`
@@ -3140,7 +3165,7 @@ mod tests {
             ("AppButton", || AppButton("저장", None, ButtonKind::Default, false, true, false, || {})),
             ("AppButton primary small", || AppButton("저장", None, ButtonKind::Primary, true, true, false, || {})),
             ("IconButton", || IconButton(crate::app::ui::cr::shell::ICON_CLOSE_SVG, crate::app::ui::cr::a11y::CLOSE, false, || {})),
-            ("InkIconButton", || InkIconButton(IconRole::Add, || {})),
+            ("InkIconButton", || InkIconButton(crate::app::ui::cr::shell::ICON_PLUS_SVG, "새 팀원", || {})),
             ("PickChip", || PickChip("프로젝트", Some(IconRole::Close), false, false, || {})),
         ];
         cases.to_vec()
@@ -3232,7 +3257,7 @@ mod tests {
         let theme = ember_theme();
         let p = theme.palette;
         assert_eq!(H_BTN, 40.0);
-        let nodes = emitted_nodes(|| InkIconButton(IconRole::Send, || {}));
+        let nodes = emitted_nodes(|| InkIconButton(crate::app::ui::cr::conversation::ICON_SEND_SVG, "보내기", || {}));
         assert!(!nodes.iter().any(|n| n.widget == "Box"), "one toolkit button and nothing round it");
         let button = the(&nodes, "Button");
         assert!(button.props.iter().any(|x| x.starts_with("OnClick=")), "{:?}", button.props);
@@ -3250,8 +3275,8 @@ mod tests {
         assert_eq!(button.mods.iter().filter(|m| m.starts_with("PressFeedback")).count(), 1, "{:?}", button.mods);
         // Both screens use it and have no button of their own left.
         for (file, src, call) in [
-            ("files.rs", include_str!("files.rs"), "InkIconButton(IconRole::Send, open);"),
-            ("project.rs", include_str!("project.rs"), "InkIconButton(IconRole::Add, move || u.open_new_session(project.clone()));"),
+            ("files.rs", include_str!("files.rs"), "InkIconButton(crate::app::ui::cr::conversation::ICON_SEND_SVG, \"보내기\", open);"),
+            ("project.rs", include_str!("project.rs"), "InkIconButton(crate::app::ui::cr::shell::ICON_PLUS_SVG, \"새 팀원\", move || u.open_new_session(project.clone()));"),
         ] {
             let production = src.split("#[cfg(test)]").next().unwrap();
             assert!(production.contains(call), "{file}");
@@ -3300,7 +3325,7 @@ mod tests {
             ("FilterChip selected", || FilterChip("전체", true, || {})),
             ("ChoiceButton chosen", || ChoiceButton("선택", Choice::Toggle, true, false, true, || {})),
             ("AppButton primary", || AppButton("저장", None, ButtonKind::Primary, false, true, false, || {})),
-            ("InkIconButton", || InkIconButton(IconRole::Add, || {})),
+            ("InkIconButton", || InkIconButton(crate::app::ui::cr::shell::ICON_PLUS_SVG, "새 팀원", || {})),
             ("SendCircleButton", || crate::app::ui::cr::session::SendCircleButton(36.0, || {})),
         ];
         for (name, content) in inked {
@@ -4771,10 +4796,32 @@ mod tests {
     }
 
     #[test]
+    fn nfr_l3_an_app_button_icon_is_an_svg_in_the_button_content() {
+        // `docs/DESIGN.md` section 7 (Heroicons): the icon is the app's SVG drawn inside the
+        // toolkit Button, beside the label, never an `IconRole` glyph.
+        let _guard = crate::app::services::test_guard();
+        let nodes = emitted_nodes(|| AppButton("새 팀원", Some(crate::app::ui::cr::shell::ICON_PLUS_SVG), ButtonKind::Primary, false, true, false, || {}));
+        let button = the(&nodes, "Button");
+        assert!(!button.props.iter().any(|p| p.starts_with("Icon=") && p != "Icon=None"), "no toolkit glyph: {:?}", button.props);
+        let image = nodes.iter().find(|n| n.widget == "Image").expect("the SVG is drawn");
+        let mut up = image.parent;
+        while let Some(id) = up {
+            if id == button.id {
+                break;
+            }
+            up = nodes.iter().find(|n| n.id == id).and_then(|n| n.parent);
+        }
+        assert_eq!(up, Some(button.id), "the SVG is inside the button");
+        let ink = emitted_nodes(|| InkIconButton(crate::app::ui::cr::shell::ICON_PLUS_SVG, "새 팀원", || {}));
+        assert!(ink.iter().any(|n| n.widget == "Image"), "the round button draws the SVG too");
+        assert!(the(&ink, "Button").props.iter().any(|p| p.starts_with("AccessibleName") && p.contains("새 팀원")));
+    }
+
+    #[test]
     fn fr_l10_4_an_icon_button_is_named_by_its_text_and_a_field_by_its_label() {
         // Review st, E: the branch menu's 만들기 had an empty name and its field was named by
         // its placeholder.
-        let nodes = emitted_nodes(|| AppButton("만들기", Some(IconRole::Add), ButtonKind::Default, true, true, false, || {}));
+        let nodes = emitted_nodes(|| AppButton("만들기", Some(crate::app::ui::cr::shell::ICON_PLUS_SVG), ButtonKind::Default, true, true, false, || {}));
         let button = the(&nodes, "Button");
         assert!(button.props.iter().any(|p| p.starts_with("AccessibleName") && p.contains("만들기")), "{:?}", button.props);
         let field = emitted_nodes(|| EmberField(FieldOptions { placeholder: "feat/새-브랜치".into(), label: Some("새 브랜치 이름"), ..Default::default() }));

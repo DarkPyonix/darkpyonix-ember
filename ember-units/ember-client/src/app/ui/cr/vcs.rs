@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{
-    Alignment, Color, IconRole, Paint, ShapeRole, TextOverflow, TypeRole,
+    Alignment, Color, Paint, ShapeRole, TextOverflow, TypeRole,
     WindowSizeClass,
 };
 
@@ -293,63 +293,37 @@ pub const STAGE_CHECK_SIDE: f32 = 18.0;
 pub const STAGE_LINE_CHECK_SIDE: f32 = 14.0;
 /// Corner radius of a stage check (`vcs.css:68`, `border-radius:5px`).
 pub const STAGE_CHECK_RADIUS: f32 = CORNER_2XS;
-/// Border width of a stage check that is off or partial (`vcs.css:68`).
-pub const STAGE_CHECK_BORDER: f32 = 1.5;
 /// Width of the tap area around a stage check; its height is the row's.
 pub const STAGE_CHECK_HIT_W: f32 = 26.0;
 
-/// What a stage check draws inside its square.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckMark {
-    None,
-    Tick,
-    Dash,
-}
-
-/// The painted look of a stage check (`vcs.css:68-72`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StageCheckLook {
-    pub fill: Color,
-    pub border: Color,
-    pub mark: CheckMark,
-    pub mark_color: Color,
-}
-
-/// Off: `surface` with a `grey` border. On: `ink` fill and border with an `ink_text` tick.
-/// Partial: `surface` with an `ink` border and an `ink` dash.
-pub fn stage_check_look(check: Check, p: &Palette) -> StageCheckLook {
+/// The outline of a stage check (`vcs.css:68-72`): `grey` when off, `ink` when on or partial.
+pub fn stage_check_outline(check: Check, p: &Palette) -> Color {
     match check {
-        Check::Off => StageCheckLook { fill: p.surface, border: p.grey.strong, mark: CheckMark::None, mark_color: p.ink },
-        Check::On => StageCheckLook { fill: p.ink, border: p.ink, mark: CheckMark::Tick, mark_color: p.ink_text },
-        Check::Partial => StageCheckLook { fill: p.surface, border: p.ink, mark: CheckMark::Dash, mark_color: p.ink },
+        Check::Off => p.grey.strong,
+        Check::On | Check::Partial => p.ink,
     }
 }
 
-const ICON_TICK_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>"#;
+/// The fill and mark of a stage check that is on or partial (`vcs.css:69-72`): on is an `ink`
+/// box with an `ink_text` tick, partial a `surface` box with an `ink` dash. Off uses neither.
+pub fn stage_check_fill(check: Check, p: &Palette) -> (Color, Color) {
+    match check {
+        Check::Partial => (p.surface, p.ink),
+        Check::Off | Check::On => (p.ink, p.ink_text),
+    }
+}
 
-// The pinned `Checkbox` takes a container and check colour and a size (#428, closed), but no shape or corner radius and no partial state. The square is painted and
-// the toolkit checkbox lies over it at alpha 0, so the role, the checked state, keyboard focus and
-// the tap stay the toolkit's. A partial check reports unchecked to assistive tech.
-/// A stage check (`.vcs-cb`): a painted `side` px square over an invisible toolkit checkbox that
-/// fills a [`STAGE_CHECK_HIT_W`] by `hit_h` tap area. A tap calls `on_toggle`.
+/// A stage check (`.vcs-cb`): the toolkit checkbox, a `side` px box with radius 5 in a
+/// [`STAGE_CHECK_HIT_W`] by `hit_h` node, mixed when partial. A tap calls `on_toggle`.
 fn StageCheck(check: Check, side: f32, hit_h: f32, on_toggle: impl FnMut() + 'static) {
     StageCheckWith(Modifier::new(), check, side, hit_h, on_toggle);
 }
 
 fn StageCheckWith(modifier: Modifier, check: Check, side: f32, hit_h: f32, on_toggle: impl FnMut() + 'static) {
     let p = ember_theme().palette;
-    let look = stage_check_look(check, p);
     let mut on_toggle = on_toggle;
-    { use ::compose_rust::ui::Box; Box!(modifier = modifier.width(STAGE_CHECK_HIT_W.max(side)).height(hit_h.max(side)), alignment = Alignment::Center, content = move || {
-        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(side, side).background(paint(look.fill)).border(STAGE_CHECK_BORDER, paint(look.border)).corner_radius(STAGE_CHECK_RADIUS), alignment = Alignment::Center, content = move || match look.mark {
-                CheckMark::None => {}
-                CheckMark::Tick => NavIcon(ICON_TICK_SVG, look.mark_color.to_argb(), side - 4.0),
-                CheckMark::Dash => {
-                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(side - 6.0 - 2.0 * STAGE_CHECK_BORDER).height(2.0).background(paint(look.mark_color)).corner_radius(1.0)) };
-                }
-            }) };
-        { use ::compose_rust::ui::Checkbox; Checkbox!(check == Check::On, move |_| on_toggle(), modifier = Modifier::new().fill_max_size().alpha(0.0)) };
-    }) };
+    let (fill, mark) = stage_check_fill(check, p);
+    { use ::compose_rust::ui::Checkbox; Checkbox!(check == Check::On, move |_| on_toggle(), container_color = paint(fill), check_color = paint(mark), size = side, indeterminate = check == Check::Partial, outline_color = paint(stage_check_outline(check, p)), modifier = modifier.width(STAGE_CHECK_HIT_W.max(side)).height(hit_h.max(side)).corner_radius(STAGE_CHECK_RADIUS)) };
 }
 
 /// Height of a 충돌 list row (`.vcs-file`, `vcs.css:59`, #694).
@@ -912,7 +886,7 @@ pub(super) fn BranchMenu(open: MutableState<bool>, text: &str, branches: &[Strin
                         });
                     });
                     let (create_actions, create_value, generation) = (actions.clone(), new_branch, generation);
-                    AppButton(BRANCH_POP_CREATE, Some(IconRole::Add), ButtonKind::Default, true, has && branch_input(&new_branch.get()).is_some(), false, move || {
+                    AppButton(BRANCH_POP_CREATE, Some(crate::app::ui::cr::shell::ICON_PLUS_SVG), ButtonKind::Default, true, has && branch_input(&new_branch.get()).is_some(), false, move || {
                         if let (Some(actions), Some(name)) = (create_actions.as_ref(), branch_input(&create_value.get())) {
                             let submitted = create_value.get();
                             let (value, generation) = (create_value, generation);
@@ -1847,7 +1821,7 @@ spacing = SP[1], content = move || {
             let click_armed = armed;
             let button = move || AppButton(
                 &amend_button_label(&commit_label(&branch_name, staged_files), warning, is_armed),
-                Some(IconRole::Check),
+                Some(crate::app::ui::cr::session::ICON_CHECK_SVG),
                 ButtonKind::Primary,
                 false,
                 can_commit,
@@ -2723,9 +2697,6 @@ fn HistoryRow(e: &HistoryEntry, layout: PaneLayout, selected: bool, on_select: i
     let row_label = format!("커밋 {} {}", e.short, e.subject);
     NamedClickableOn(&row_label, frame, Some(fill), Alignment::TopStart, on_select, move || {
         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[2]), {
-            // Lane graph indicator dot; no parent-edge curves are drawn.
-            let dot_color = if e.is_merge { p.sky.strong } else { p.blue.strong };
-            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(8.0, 8.0).background(paint(dot_color)).shape_role(ShapeRole::Full)) };
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().weight(1.0), {
                 Txt(&e.subject, TypeRole::BodyStrong, Some(paint(p.text)), Some(2), Some(TextOverflow::Ellipsis), None, None);
                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
@@ -6363,7 +6334,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(section_count(Section::Changes, Some(&snap)), Some(1));
-        assert_eq!(section_count(Section::Branches, Some(&snap)), Some(2));
+        assert_eq!(section_count(Section::Branches, Some(&snap)), None, "the branch section reads its own count");
         assert_eq!(section_count(Section::Stash, Some(&snap)), None, "no stash read yet");
         assert_eq!(section_count_with_stash(Section::Stash, Some(&snap), Some(3)), Some(3));
         assert_eq!(section_count_with_stash(Section::Stash, None, Some(0)), Some(0));
@@ -7245,23 +7216,41 @@ mod tests {
         assert!(body.contains("p.orange.soft"), "the warning tile is soft orange");
     }
 
+    /// #1396: a stage check is the toolkit checkbox as it is (compose-rust#960 has the radius,
+    /// the outline and the mixed state), with nothing painted over or under it.
     #[test]
-    fn fr_l19_stage_checks_are_ink_squares_with_a_partial_dash() {
+    fn fr_l19_stage_checks_are_the_toolkit_checkbox() {
         let p = super::super::theme::LIGHT;
         assert_eq!(STAGE_CHECK_SIDE, 18.0);
         assert_eq!(STAGE_CHECK_RADIUS, 5.0);
-        let on = stage_check_look(Check::On, &p);
-        assert_eq!((on.fill, on.border, on.mark, on.mark_color), (p.ink, p.ink, CheckMark::Tick, p.ink_text));
-        let part = stage_check_look(Check::Partial, &p);
-        assert_eq!((part.fill, part.border, part.mark, part.mark_color), (p.surface, p.ink, CheckMark::Dash, p.ink));
-        let off = stage_check_look(Check::Off, &p);
-        assert_eq!((off.fill, off.border, off.mark), (p.surface, p.grey.strong, CheckMark::None));
-        const { assert!(STAGE_CHECK_HIT_W >= STAGE_CHECK_SIDE, "the tap area is at least the square") };
-        // Every stage check on the screen is the painted square; the only toolkit checkbox left is
-        // the invisible one inside `StageCheck` that keeps the role and the keyboard.
+        assert_eq!(stage_check_outline(Check::Off, &p), p.grey.strong);
+        assert_eq!(stage_check_outline(Check::On, &p), p.ink);
+        assert_eq!(stage_check_outline(Check::Partial, &p), p.ink);
+        // `vcs.css:69-72`: on is an ink box with an ink-text tick; partial is a surface box with
+        // an ink dash inside the ink outline, not a filled box.
+        assert_eq!(stage_check_fill(Check::On, &p), (p.ink, p.ink_text));
+        assert_eq!(stage_check_fill(Check::Partial, &p), (p.surface, p.ink));
         let src = include_str!("vcs.rs");
         let code = &src[..src.find("#[cfg(test)]").expect("tests")];
-        assert_eq!(code.matches("Checkbox!(").count(), 1);
+        assert_eq!(code.matches("Checkbox!(").count(), 1, "every stage check goes through StageCheckWith");
+        let start = code.find("fn StageCheckWith(").expect("StageCheckWith");
+        let body = &code[start..start + code[start..].find("\n}\n").expect("end of StageCheckWith")];
+        assert!(body.contains("indeterminate = check == Check::Partial"), "{body}");
+        assert!(body.contains("stage_check_fill(check, p)"), "{body}");
+        assert!(!body.contains("alpha(0.0)"), "no invisible checkbox: {body}");
+        assert!(!body.contains("NavIcon") && !body.contains(".background("), "nothing painted: {body}");
+        assert!(!code.contains("TODO(compose-rust#767)"));
+    }
+
+    /// #1396: the lane graph waits for compose-rust#308; no dot stands in for it.
+    #[test]
+    fn fr_g5_history_row_has_no_stand_in_lane_mark() {
+        let src = include_str!("vcs.rs");
+        let code = &src[..src.find("#[cfg(test)]").expect("tests")];
+        let start = code.find("fn HistoryRow(").expect("HistoryRow");
+        let body = &code[start..start + code[start..].find("\n}\n").expect("end of HistoryRow")];
+        assert!(!body.contains("dot_color") && !body.contains("size(8.0, 8.0)"), "{body}");
+        assert!(!code.contains("TODO(compose-rust#308)"));
     }
 
     #[compose_rust::runtime::Composable]

@@ -6775,4 +6775,124 @@ mod tests {
         assert!(card.contains("pills: lane_pills(lane)") && card.contains("for pill in lane.pills.iter()"));
         assert!(card.contains("if lane.archived {") && card.contains(".alpha(0.6)"));
     }
+
+    fn fr_l18_5_lane_label_pair() {
+        let p = super::ember_theme().palette;
+        let lane = |name: &str, leader: bool| super::TlRow {
+            name: name.to_string(),
+            sub: "scripted".to_string(),
+            agent: "scripted".to_string(),
+            leader,
+            archived: false,
+            pills: if leader { vec![crate::app::ui::session::LEADER_PILL] } else { Vec::new() },
+            status: LauncherStatus::Idle,
+            strong: p.blue.strong,
+        };
+        { use ::compose_rust::ui::Column; Column!(content = move || {
+            super::TlLaneLabel(&lane("lead-lane", true), "", false, Modifier::new().height(55.0));
+            super::TlLaneLabel(&lane("plain-lane", false), "", false, Modifier::new().height(55.0));
+        }) };
+    }
+
+    #[test]
+    fn fr_l18_5_every_lane_row_puts_avatar_dot_and_title_in_the_same_order() {
+        // t55 capture: the leader lane's title row (name and the 오케스트레이터 pill) was wider than
+        // the label column, so the Row gave the first child, the character, no width and the dot
+        // and title were drawn over the avatar. The name now takes an unfilled weight, so every
+        // lane row is avatar, then a column whose title row starts with the dot (`.tl-lab`).
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| Box::new(Recomposer::new(fr_l18_5_lane_label_pair)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        // (id, widget, parent, index, mods, props)
+        let mut nodes: Vec<(u32, String, Option<u32>, u32, Vec<String>, Vec<String>)> = Vec::new();
+        for m in batch.iter() {
+            match m {
+                Mutation::Create { node_id, widget } => nodes.push((*node_id, format!("{widget:?}"), None, 0, Vec::new(), Vec::new())),
+                Mutation::Insert { parent_id, node_id, index } => {
+                    if let Some(n) = nodes.iter_mut().find(|n| n.0 == *node_id) {
+                        n.2 = Some(*parent_id);
+                        n.3 = *index;
+                    }
+                }
+                Mutation::SetModifier { node_id, modifier, .. } => {
+                    if let Some(n) = nodes.iter_mut().find(|n| n.0 == *node_id) {
+                        n.4.push(format!("{modifier:?}"));
+                    }
+                }
+                Mutation::SetProp { node_id, property, value } => {
+                    if let Some(n) = nodes.iter_mut().find(|n| n.0 == *node_id) {
+                        n.5.push(format!("{property:?}={value:?}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let kids = |id: u32| {
+            let mut k: Vec<&(u32, String, Option<u32>, u32, Vec<String>, Vec<String>)> =
+                nodes.iter().filter(|n| n.2 == Some(id)).collect();
+            k.sort_by_key(|n| n.3);
+            k
+        };
+        let parent = |id: u32| nodes.iter().find(|n| n.0 == id).and_then(|n| n.2);
+        let text_node = |t: &str| {
+            nodes.iter().find(|n| n.5.iter().any(|p| p == &format!("Text=String({t:?})"))).unwrap_or_else(|| panic!("no {t}")).0
+        };
+        let lane_rows: Vec<u32> = nodes
+            .iter()
+            .filter(|n| n.1 == "Row" && n.4.iter().any(|m| m == "Height(55.0)"))
+            .map(|n| n.0)
+            .collect();
+        assert_eq!(lane_rows.len(), 2, "one row per lane");
+        let mut shapes = Vec::new();
+        for (row, name) in lane_rows.iter().zip(["lead-lane", "plain-lane"]) {
+            let row_kids = kids(*row);
+            let order: Vec<&str> = row_kids.iter().map(|n| n.1.as_str()).collect();
+            assert_eq!(order, ["Image", "Column"], "{name}: the avatar, then the text column");
+            let avatar = row_kids[0];
+            assert!(avatar.4.iter().any(|m| m == "Width(28.0)"), "{name}: the avatar keeps its 28: {:?}", avatar.4);
+            assert!(kids(avatar.0).is_empty(), "{name}: nothing is drawn inside the avatar");
+            let title_row = kids(row_kids[1].0)[0];
+            assert_eq!(title_row.1, "Row", "{name}: the column starts with the title row");
+            let title_kids = kids(title_row.0);
+            let dot = title_kids[0];
+            assert!(
+                dot.4.iter().any(|m| m == "Width(8.0)") && dot.4.iter().any(|m| m == "Height(8.0)"),
+                "{name}: the title row starts with the 8 px dot: {:?}",
+                dot.4
+            );
+            // The dot hangs from the title row, which hangs from the column beside the avatar.
+            let mut up = parent(dot.0);
+            let mut chain = Vec::new();
+            while let Some(id) = up {
+                chain.push(id);
+                up = parent(id);
+            }
+            assert!(!chain.contains(&avatar.0), "{name}: the dot is not inside the avatar");
+            assert!(chain.contains(&row_kids[1].0), "{name}: the dot is in the text column");
+            // The name gives way: its box is the title row's one weighted child, unfilled.
+            let name_box = parent(text_node(name)).expect("the name's box");
+            assert_eq!(parent(name_box), Some(title_row.0), "{name}: the name sits in the title row");
+            let weighted: Vec<u32> = title_kids
+                .iter()
+                .filter(|n| n.4.iter().any(|m| m.starts_with("Weight")))
+                .map(|n| n.0)
+                .collect();
+            assert_eq!(weighted, vec![name_box], "{name}: only the name is weighted");
+            assert!(
+                nodes.iter().any(|n| n.0 == name_box && n.4.iter().any(|m| m == "WeightUnfilled(1.0)")),
+                "{name}: the name's weight is unfilled, so a short name keeps the pill beside it"
+            );
+            shapes.push((order.len(), title_kids[0].1.clone(), title_kids[1].0 == name_box));
+        }
+        assert_eq!(shapes[0], shapes[1], "the leader row is laid out as every other row");
+        // The leader's pill comes after its name.
+        let pill = text_node(crate::app::ui::session::LEADER_PILL);
+        let lead_title = kids(kids(lane_rows[0])[1].0)[0].0;
+        let mut up = parent(pill);
+        while up.is_some_and(|id| parent(id) != Some(lead_title)) {
+            up = up.and_then(parent);
+        }
+        let pill_slot = nodes.iter().find(|n| Some(n.0) == up).expect("the pill in the title row");
+        assert!(pill_slot.3 > 1, "the pill follows the dot and the name");
+    }
 }

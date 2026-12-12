@@ -1,7 +1,7 @@
 # EDITOR-SESSION.md: The editor session between editor-conn and the CodeEditor widget
 
 > Status: **partial.** `ember-units/ember-client/src/editor/` (package `ember_client::editor`, #46) builds and its unit and flow
-> tests run in CI. The live test (`tests/live_session.rs`, `#[ignore]`) runs by hand; the widget
+> tests run in CI. The live test (`tests/live_session.rs`, a `live-ose` feature test target) runs in the Live checks job of `test-ose.yml`; the widget
 > side and "Open IDE → Ember" in the client are not built (#32).
 > Milestone: M8 (`PROJECT.md`), issue #32, SPEC §E (`FR-E1`–`FR-E4`). Written 2026-10-03.
 > Builds on `EDITOR-CONNECTION.md` (§6 step 3 and 4 of its plan).
@@ -226,7 +226,7 @@ the method, `FR-E9`) plus what `live_ose.rs` learned:
 ## 7. Uncertain APIs (not verified on screen)
 
 - The unit tests (`src/*`) and the pure flow tests (`tests/engine_flow.rs`) run in CI. The live
-  test (`tests/live_session.rs`, `#[ignore]`, `EMBER_OSE_SERVER`) runs by hand only.
+  test (`tests/live_session.rs`, `live-ose` feature, `EMBER_OSE_SERVER`) runs in the Live checks job of `test-ose.yml`.
 - `tokio::select!` handlers that reassign a variable borrowed by a branch future
   (`changes = None` in `session.rs`) rely on tokio dropping the branch futures before running the
   handler.

@@ -99,7 +99,7 @@ pub fn window_of(key: u64) -> Option<u32> {
 /// A value per window, on the thread that asks (the UI thread), declared as a plain `static`
 /// where a `thread_local!` used to hold the one value of the process:
 ///
-/// ```ignore
+/// ```text
 /// static OPEN: PerWindow<Cell<bool>> = PerWindow::new(|| Cell::new(false));
 /// OPEN.with(|open| open.set(true));
 /// ```

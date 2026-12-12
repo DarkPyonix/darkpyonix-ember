@@ -69,7 +69,9 @@ After the build, the **Live checks** job runs once per target on its run runner
 (`docs/SPEC.md`, FR-W4 acceptance step 4). It downloads the archive the run built, verifies the
 checksum, unpacks it, and runs the Ember editor session's live tests against it
 (`ember-units/ember-client/tests/live_ose.rs`, `ember-units/ember-client/tests/live_session.rs`,
-`ember-units/ember-client/tests/fr_l31_14_live_extensions.rs`), then the extension regression. A failing live
+`ember-units/ember-client/tests/fr_l31_14_live_extensions.rs`), then the extension regression. These tests are
+test targets of ember-client's `live-ose` feature (no code effect), so the normal `cargo test`
+neither builds nor ignores them; the job runs each with `--features live-ose`. A failing live
 test fails the run, so `publish-ose.yml` publishes nothing from it. In CI run 45000437147
 (2026-11-22, `ci/em-train-6`), all five build targets, all four Unix Live checks and NFR-W1
 regression legs (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`), and **Smoke
@@ -132,7 +134,7 @@ every `open` file and stays connected for `OSE_REGRESS_SETTLE` seconds (default 
 
 ```sh
 export EMBER_OSE_SERVER="$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)"
-export OSE_REGRESS_CLIENT='cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test nfr_w1_extension_regression -- --ignored --nocapture'
+export OSE_REGRESS_CLIENT='cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test nfr_w1_extension_regression -- --nocapture'
 OSE_REGRESS_OUT=.scratch/regress .github/scripts/ose/regress.sh "$(dirname "$(dirname "$EMBER_OSE_SERVER")")"
 ```
 

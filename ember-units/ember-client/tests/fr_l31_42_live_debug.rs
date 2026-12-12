@@ -1,12 +1,12 @@
 //! Debugging against a real OSE server: a Python file stops at a breakpoint, a variable is read and
 //! the run continues. The adapter is the unmodified `ms-python.debugpy` extension from Open VSX,
-//! run by the server's extension host, as in Code-OSS. Ignored by default and gated on
+//! run by the server's extension host, as in Code-OSS. Built only with the `live-ose` feature and gated on
 //! `EMBER_OSE_SERVER`, like `live_session.rs`; it needs the network to install the extensions and
 //! `python3` on the PATH (in CI, where `CI` is set, a missing `python3` fails the test):
 //!
 //! ```sh
 //! export EMBER_OSE_SERVER="$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
-//! cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test fr_l31_42_live_debug -- --ignored --nocapture
+//! cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test fr_l31_42_live_debug -- --nocapture
 //! ```
 //!
 //! `EMBER_DEBUGPY_EXTENSION` and `EMBER_PYTHON_EXTENSION` override the extension ids to install
@@ -200,7 +200,6 @@ fn install(bin: &Path, root: &Path, extensions: &Path, spec: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs a real OSE server (EMBER_OSE_SERVER), python3 and the network for Open VSX"]
 async fn fr_l31_42_live_python_stops_at_a_breakpoint_reads_a_variable_and_runs_on() {
     let Some(bin) = std::env::var_os("EMBER_OSE_SERVER").map(PathBuf::from) else {
         eprintln!("[live-debug] EMBER_OSE_SERVER not set; skipping");

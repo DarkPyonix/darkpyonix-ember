@@ -192,3 +192,51 @@ async fn fr_s14_owner_registers_only_provisioned_connections_without_exporting_c
         StatusCode::NOT_FOUND
     );
 }
+
+/// The catalogue gives each registered integration a card state from its server-held connection,
+/// the same check the metrics endpoint and an agent call make first (FR-S14c): a provisioned
+/// connection is `on`, a connection that is gone is `off`. No provider is called for it.
+#[tokio::test]
+async fn fr_s14c_catalogue_states_registered_integrations_from_their_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ember.db");
+    let provisioned = r#"{
+        "office-private": {
+            "provider": "calendar", "token": "provider-test-credential",
+            "calendar_id": "primary", "time_zone": "Asia/Seoul"
+        },
+        "team-chat": {"provider": "slack", "token": "provider-test-credential", "channels": []}
+    }"#;
+    let (app, owner) = router(&db, provisioned);
+    let slack = json!({"id": "team-slack", "name": "Team Slack", "provider": "slack",
+                       "connection": "team-chat"});
+    for body in [calendar(), slack] {
+        let (status, _) = request(&app, Method::POST, REGISTER, true, Some(&owner), body).await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+    drop(app);
+
+    // The calendar's connection stays; the Slack one is gone from the provisioning file.
+    let only_calendar = r#"{
+        "office-private": {
+            "provider": "calendar", "token": "provider-test-credential",
+            "calendar_id": "primary", "time_zone": "Asia/Seoul"
+        }
+    }"#;
+    let (app, _) = router(&db, only_calendar);
+    let (status, catalogue) =
+        request(&app, Method::GET, "/api/tools", true, None, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let integrations = catalogue["integrations"].as_array().unwrap();
+    let state = |id: &str| {
+        integrations
+            .iter()
+            .find(|row| row["id"] == id)
+            .map(|row| row.get("state").cloned())
+            .unwrap()
+    };
+    assert_eq!(state("work-calendar"), Some(json!("on")));
+    assert_eq!(state("team-slack"), Some(json!("off")));
+    // The built-in GitHub card keeps reading its state from its own status path.
+    assert_eq!(state("github"), None);
+}

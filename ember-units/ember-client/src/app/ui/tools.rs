@@ -1517,6 +1517,21 @@ mod tests {
     }
 
     #[test]
+    fn fr_s14c_a_registered_integration_whose_connection_is_gone_shows_off_and_is_not_counted() {
+        // The server states each registered integration from its connection (FR-S14c).
+        let mut c = catalog();
+        c.integrations.push(ToolEntry { state: Some("on".into()), ..entry("work-calendar", "Work calendar", Ask, &[], &[], &[]) });
+        c.integrations.push(ToolEntry { state: Some("off".into()), ..entry("team-slack", "Team Slack", Ask, &[], &[], &[]) });
+        let s = sections(&c, &dir(), Filter::All);
+        let card = |id: &str| s[0].rows.iter().find(|r| r.id == id).unwrap().pill;
+        assert_eq!(card("team-slack"), Some(("연결 안 됨", StateTone::Grey)));
+        assert_eq!(card("work-calendar"), Some(("연결됨", StateTone::Green)));
+        assert_eq!(section_line(&s[0]), "1개 연결 · 외부 신호가 팀원의 일이 됩니다");
+        let n = server_numbers(&c);
+        assert_eq!((n[0].0.as_str(), n[0].1.as_deref()), ("1", Some(c.integrations.len().to_string().as_str())));
+    }
+
+    #[test]
     fn fr_l38_section_line_counts_connected_and_warned_integrations() {
         let c = crate::app::demo::tools_catalog();
         let s = sections(&c, &dir(), Filter::All);

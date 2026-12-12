@@ -842,9 +842,9 @@ fn RepoBarWithActions(
     on_pick: impl FnMut(String) + Clone + 'static, actions: Option<Actions>,
 ) {
     // `EMBER_CR_VCS_MENU=project` opens the 저장소 menu at start, for captures.
-    let project_menu = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_MENU").as_deref() == Ok("project")));
+    let project_menu = remember(|| mutable_state_of(crate::app::capture::env("EMBER_CR_VCS_MENU").as_deref() == Some("project")));
     // `EMBER_CR_VCS_MENU=branch` opens the branch popover at start, for captures.
-    let branch_menu = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_MENU").as_deref() == Ok("branch")));
+    let branch_menu = remember(|| mutable_state_of(crate::app::capture::env("EMBER_CR_VCS_MENU").as_deref() == Some("branch")));
 
     let has = snap.is_some();
     let (ahead, behind) = snap.map_or((0, 0), |s| (s.ahead, s.behind));
@@ -2271,7 +2271,7 @@ fn MergeBanner(v: &MergeView, armed: &MutableState<Option<(usize, i64)>>, busy: 
 fn ConflictsBody(paths: &[String], actions: Option<Actions>, layout: PaneLayout) {
     let p = ember_theme().palette;
     // `EMBER_CR_VCS_CONFLICT=<path>` opens that file's editor directly, for captures without clicks.
-    let open = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_CONFLICT").ok().filter(|p| !p.is_empty())));
+    let open = remember(|| mutable_state_of(crate::app::capture::env("EMBER_CR_VCS_CONFLICT").filter(|p| !p.is_empty())));
     // Without a server there is nothing to load, so the editor says so instead of staying on
     // "불러오는 중입니다" (#878).
     let offline = actions.is_none();
@@ -2874,7 +2874,7 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
     let state = remember_with_key(key_project.clone(), || mutable_state_of(HistoryLoad::Loading));
     let retry = remember(|| mutable_state_of(0_u64));
     // `EMBER_CR_VCS_COMMIT=<n>` opens the n-th commit of the list directly, for captures without clicks.
-    let env_index = std::env::var("EMBER_CR_VCS_COMMIT").ok().and_then(|v| v.parse::<usize>().ok());
+    let env_index = crate::app::capture::env("EMBER_CR_VCS_COMMIT").and_then(|v| v.parse::<usize>().ok());
     let offline_pick = if actions.is_none() {
         without_server!(
             None,
@@ -4183,7 +4183,7 @@ fn BranchesPane(actions: Option<Actions>, count: MutableState<Option<usize>>, la
     let generation = remember(|| mutable_state_of(0_u64));
     let base = remember(|| mutable_state_of(None::<String>));
     // `EMBER_CR_VCS_MENU=base` opens the 기준 menu at start, for captures.
-    let base_menu = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_MENU").as_deref() == Ok("base")));
+    let base_menu = remember(|| mutable_state_of(crate::app::capture::env("EMBER_CR_VCS_MENU").as_deref() == Some("base")));
     let query = remember_with_key(key_project.clone(), || mutable_state_of(String::new()));
     let switch_busy = remember_with_key(key_project.clone(), || mutable_state_of(false));
     let switch_last = remember_with_key(key_project.clone(), || mutable_state_of(None::<i64>));
@@ -5085,7 +5085,7 @@ fn VcsScreenWithLoad(
     let bar_grid = repo_bar_grid(sheet_ctl.as_ref().map_or(window.width_dp, |c| c.window_w), sheet.then_some(content_width));
 
     // `EMBER_CR_VCS_SECTION=<key>` opens a section directly, for captures without clicks.
-    let section = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_SECTION").map(|k| route_section(&k)).unwrap_or(Section::Changes)));
+    let section = remember(|| mutable_state_of(crate::app::capture::env("EMBER_CR_VCS_SECTION").map(|k| route_section(&k)).unwrap_or(Section::Changes)));
     let tab = remember(|| mutable_state_of(PaneTab::Files));
     let selected_proj = remember(|| mutable_state_of(current_id));
     let stash_count = remember(|| mutable_state_of(None::<usize>));
@@ -5095,7 +5095,7 @@ fn VcsScreenWithLoad(
     // Keyed by the project: the PR pills of another project's branches must not carry over.
     let pr_list = remember_with_key(selected_proj.get(), || mutable_state_of(None::<Vec<PrEntry>>));
     // `EMBER_CR_VCS_PR=<n>` opens that pull request directly, and clicking a PR chip in 팀 작업 selects it too.
-    let selected_pr = remember_with_key(selected_proj.get(), || mutable_state_of(std::env::var("EMBER_CR_VCS_PR").ok().and_then(|v| v.parse::<u64>().ok())));
+    let selected_pr = remember_with_key(selected_proj.get(), || mutable_state_of(crate::app::capture::env("EMBER_CR_VCS_PR").and_then(|v| v.parse::<u64>().ok())));
 
     let current = selected_proj.get();
     let project = current.as_ref().and_then(|id| boxes.iter().find(|b| &b.id == id).cloned());
@@ -5939,7 +5939,7 @@ deleted file mode 100644
         let src = include_str!("vcs.rs").split("#[cfg(test)]").next().unwrap();
         let bar = src.split("fn RepoBarWithActions(").nth(1).unwrap().split("\nfn ").next().unwrap();
         assert!(!bar.contains("OptionSheet("), "the centred sheet is gone from the bar");
-        assert!(bar.contains("EMBER_CR_VCS_MENU\").as_deref() == Ok(\"project\")"));
+        assert!(bar.contains("EMBER_CR_VCS_MENU\").as_deref() == Some(\"project\")"));
     }
 
     fn base_menu_open() {
@@ -5997,7 +5997,7 @@ deleted file mode 100644
         assert!(rows.iter().all(|r| !r.chosen) && rows[1].title == "develop");
         let src = include_str!("vcs.rs").split("#[cfg(test)]").next().unwrap();
         assert!(!src.contains("OptionSheet("), "no centred option sheet is left in 버전 관리");
-        assert!(src.contains("EMBER_CR_VCS_MENU\").as_deref() == Ok(\"base\")"));
+        assert!(src.contains("EMBER_CR_VCS_MENU\").as_deref() == Some(\"base\")"));
     }
 
     #[test]

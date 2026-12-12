@@ -217,7 +217,8 @@ pub fn SessionRowWith(row: &SessionRow, menu_start_open: bool) {
 }
 
 /// A review window: the connection banner and a few session rows, the first with its menu open
-/// (`EMBER_CR_ROUTE=launcher-row`).
+/// (`EMBER_CR_ROUTE=launcher-row`). Built only for review captures (`app::capture`).
+#[cfg(any(test, feature = "review-capture"))]
 #[compose_rust::runtime::Composable]
 pub fn rows_preview() {
     let ui = shared_ui().clone();
@@ -236,13 +237,8 @@ pub fn rows_preview() {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[3], modifier = Modifier::new().fill_max_width(), {
                 ConnectionBannerView("오프라인: 저장된 데이터를 보여주는 중입니다", Tone::Neutral);
                 ConnectionBanner();
-                for (i, row) in rows.iter().take(4).enumerate() {
-                    // The demo sessions carry no preview; the first two get one to show the line.
-                    let mut row = row.clone();
-                    if i < 2 && row.preview.is_none() {
-                        row.preview = Some("테스트가 모두 통과했습니다. 변경 사항을 정리했어요.".to_string());
-                    }
-                    SessionRowWith(&row, false);
+                for row in rows.iter().take(4) {
+                    SessionRowWith(row, false);
                 }
             }) };
         }) };

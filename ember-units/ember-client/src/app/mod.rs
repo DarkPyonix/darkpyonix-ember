@@ -22,6 +22,7 @@
 pub mod android;
 pub mod atomic_file;
 pub mod bridge;
+pub mod capture;
 pub mod clock;
 pub mod config;
 /// Test and preview fixtures; the app has no path to them.
@@ -213,13 +214,17 @@ fn server_choice_from_env(prefs: &prefs::Prefs) -> Result<Option<device_link::Pe
 /// The desktop windows: the component gallery or the shell, whose process also holds every
 /// editor window (FR-L31).
 fn open_window() {
+    // Phase 1 review window (#220): the compose-rust components, no app. Compiled only in
+    // review-capture builds (FR-L37).
+    #[cfg(any(test, feature = "review-capture"))]
     if let Some(pref) = ui::cr::gallery::requested() {
-        // Phase 1 review window (#220): the compose-rust components, no app.
         if claims_owner(Launch::Gallery) {
             start_owner_claim();
         }
         ui::cr::gallery::launch(pref);
-    } else {
+        return;
+    }
+    {
         // Default launch (#220 phase 8): start the background bridge and open the compose-rust
         // shell. `EMBER_CR_SHELL` still overrides the initial theme preference when set.
         bridge::start_shared();
@@ -244,7 +249,8 @@ fn open_window() {
 enum Launch {
     /// The compose-rust shell, with the editor windows it opens.
     Shell,
-    /// The component gallery (review captures, no app).
+    /// The component gallery (review captures, no app; review-capture builds only).
+    #[cfg(any(test, feature = "review-capture"))]
     Gallery,
 }
 
@@ -455,8 +461,12 @@ mod launch_tests {
         let source = include_str!("mod.rs").split("#[cfg(test)]").next().unwrap();
         let shell = source.split("bridge::start_shared();").nth(1).unwrap();
         assert!(shell.contains("open_windows::start(reopens(Launch::Shell, ui::cr::shell::MULTI_WINDOW));"));
-        let gallery = source.split("fn open_window()").nth(1).unwrap().split("} else {").next().unwrap();
+        let gallery = source.split("fn open_window()").nth(1).unwrap().split("return;").next().unwrap();
         assert!(!gallery.contains("open_windows::start"), "the gallery reopens nothing");
+        assert!(
+            gallery.contains("#[cfg(any(test, feature = \"review-capture\"))]"),
+            "the gallery opens only in review-capture builds (FR-L37)"
+        );
     }
 
     /// No code path starts this app again to open an editor: the editor is a window of the shell

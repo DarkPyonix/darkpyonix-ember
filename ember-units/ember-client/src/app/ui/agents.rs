@@ -1378,7 +1378,7 @@ pub fn check_line(status: &str) -> String {
     }
 }
 
-/// A sheet a capture can open at start (`EMBER_CR_AGENTS_SHEET`, debug builds only).
+/// A sheet a capture can open at start (`EMBER_CR_AGENTS_SHEET`, review-capture builds only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SheetHook {
     Harness,
@@ -1401,7 +1401,7 @@ pub fn parse_sheet_hook(value: Option<&str>, debug: bool) -> Option<SheetHook> {
 
 /// The hook read from `EMBER_CR_AGENTS_SHEET`.
 pub fn sheet_hook() -> Option<SheetHook> {
-    parse_sheet_hook(std::env::var("EMBER_CR_AGENTS_SHEET").ok().as_deref(), cfg!(debug_assertions))
+    parse_sheet_hook(crate::app::capture::env("EMBER_CR_AGENTS_SHEET").as_deref(), crate::app::capture::ON)
 }
 
 /// The 계정 추가 state a capture opens: the form.

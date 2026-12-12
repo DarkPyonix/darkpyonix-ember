@@ -572,9 +572,9 @@ pub mod view {
                 return ui;
             }
             let root = ScopeId::ROOT;
-            // Debug builds only: `EMBER_EDITOR_SETTINGS_QUERY` fills the search field and
+            // Review-capture builds only (`app::capture`): `EMBER_EDITOR_SETTINGS_QUERY` fills the search field and
             // `EMBER_EDITOR_SETTINGS=workspace` starts on the workspace scope, for window captures.
-            let hook = |name: &str| if cfg!(debug_assertions) { std::env::var(name).ok() } else { None };
+            let hook = crate::app::capture::env;
             let target = if hook("EMBER_EDITOR_SETTINGS").as_deref() == Some("workspace") { SettingsScope::Workspace } else { SettingsScope::User };
             let ui = Ui {
                 query: Signal::new_in_scope(hook("EMBER_EDITOR_SETTINGS_QUERY").unwrap_or_default(), root),
@@ -588,15 +588,15 @@ pub mod view {
         })
     }
 
-    /// Debug builds only: `EMBER_EDITOR_SETTINGS` (any value) opens the settings view when the
+    /// Review-capture builds only (`app::capture`): `EMBER_EDITOR_SETTINGS` (any value) opens the settings view when the
     /// window starts, so a capture needs no key press. Called by the page on every render; it
     /// acts once.
     pub fn apply_capture_hook(s: &Shared) {
         thread_local! { static DONE: Cell<bool> = const { Cell::new(false) }; }
-        if !cfg!(debug_assertions) || DONE.with(|d| d.replace(true)) {
+        if !crate::app::capture::ON || DONE.with(|d| d.replace(true)) {
             return;
         }
-        if std::env::var("EMBER_EDITOR_SETTINGS").is_ok_and(|v| !v.is_empty() && v != "0") {
+        if crate::app::capture::env("EMBER_EDITOR_SETTINGS").is_some_and(|v| !v.is_empty() && v != "0") {
             open(s);
         }
     }

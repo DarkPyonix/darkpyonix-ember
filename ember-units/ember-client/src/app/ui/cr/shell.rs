@@ -935,7 +935,7 @@ pub fn shell() {
 
 /// The scheme asked for by `EMBER_CR_SHELL` (`light`, `dark`, or `1`), or `None` when off.
 pub fn requested() -> Option<ThemePref> {
-    match std::env::var("EMBER_CR_SHELL").ok()?.as_str() {
+    match crate::app::capture::env("EMBER_CR_SHELL")?.as_str() {
         "" | "0" => None,
         "dark" => Some(ThemePref::Dark),
         _ => Some(ThemePref::Light),
@@ -944,8 +944,7 @@ pub fn requested() -> Option<ThemePref> {
 
 /// `EMBER_CR_SIZE=1440x900`: the window's opening size, for capturing at 1440, 1024, 768, 390.
 fn requested_size() -> (u16, u16) {
-    std::env::var("EMBER_CR_SIZE")
-        .ok()
+    crate::app::capture::env("EMBER_CR_SIZE")
         .and_then(|v| {
             let (w, h) = v.split_once('x')?;
             Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
@@ -988,9 +987,10 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
     if ember_platform::os::current() != ember_platform::os::Os::Android {
         crate::app::ui::window_size::record_opened(f32::from(w), f32::from(h));
     }
-    // `EMBER_CR_ROUTE` opens a screen directly, for review captures.
+    // `EMBER_CR_ROUTE` opens a screen directly, for review captures (`app::capture`: read only in
+    // review-capture builds).
     let ui = shared_ui();
-    let content: fn() = match std::env::var("EMBER_CR_ROUTE").ok().as_deref() {
+    let content: fn() = match crate::app::capture::env("EMBER_CR_ROUTE").as_deref() {
         Some("search") => {
             ui.go(Route::Search);
             shell
@@ -999,7 +999,9 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
             ui.open_new_session(None);
             shell
         }
+        #[cfg(any(test, feature = "review-capture"))]
         Some("launcher-row") => super::launcher::rows_preview,
+        #[cfg(any(test, feature = "review-capture"))]
         Some("monitor") => super::monitor::preview,
         Some("channels") => {
             ui.set_menu(NavMenu::Channels);
@@ -1047,7 +1049,7 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
         Some("conversation") => {
             // `EMBER_CR_SESSION` names the session; without it the most recent one the client
             // knows opens, and with none the shell opens as it is.
-            let asked = std::env::var("EMBER_CR_SESSION").ok().filter(|v| !v.trim().is_empty());
+            let asked = crate::app::capture::env("EMBER_CR_SESSION").filter(|v| !v.trim().is_empty());
             let sid = asked.or_else(|| {
                 crate::app::services::try_services().and_then(|s| s.client.read(most_recent_session))
             });
@@ -1139,8 +1141,7 @@ fn most_recent_session(st: &crate::core::state::State) -> Option<String> {
 /// The opening size of an editor window: `EMBER_CR_SIZE=1100x400` opens a check window of that
 /// size beside the owner's, else 1280 x 820.
 pub fn editor_size() -> (f32, f32) {
-    let (w, h): (u16, u16) = std::env::var("EMBER_CR_SIZE")
-        .ok()
+    let (w, h): (u16, u16) = crate::app::capture::env("EMBER_CR_SIZE")
         .and_then(|v| {
             let (w, h) = v.split_once('x')?;
             Some((w.trim().parse().ok()?, h.trim().parse().ok()?))

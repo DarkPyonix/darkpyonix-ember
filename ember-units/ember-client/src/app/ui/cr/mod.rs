@@ -6,6 +6,8 @@ pub mod theme;
 pub mod components;
 pub mod a11y;
 pub mod compat;
+// The component gallery is a review window: compiled only in review-capture builds (FR-L37).
+#[cfg(any(test, feature = "review-capture"))]
 pub mod gallery;
 pub mod shell;
 pub mod launcher;

@@ -60,6 +60,10 @@ tls = ["dep:tokio-rustls", "dep:webpki-roots"]
 # launcher's dependency graph (`.github/scripts/checks/check-no-webview.sh` and
 # `tests/no_webview.rs` check the default features). The three `tracing-subscriber` features are
 # that crate's defaults, which the host's logger had as its own crate.
+# The review hooks (`app::capture`, SPEC FR-L37, #1398): `EMBER_CR_*` and the editor capture
+# variables open a screen, sheet or scroll position at start. Only the preview pipeline
+# (`.github/scripts/preview/`, `test-previews.yml`) builds with it; any other build reads none.
+review-capture = []
 ide-webview = ["dep:wry", "dep:tao", "ember-platform/webview", "tracing-subscriber/smallvec", "tracing-subscriber/tracing-log", "tracing-subscriber/std"]
 
 [dependencies]

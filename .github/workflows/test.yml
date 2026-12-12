@@ -4,6 +4,7 @@
 #   unit-isolation       .github/scripts/checks/check-no-agent-launch.sh (SPEC FR-A12, --self-test, allow-list) and
 #                        check-no-target-os-in-units.sh (SPEC FR-D3, --self-test, strict)
 #                        check-unit-isolation.sh (SPEC FR-D1 test 1, --self-test, one exception)
+#                        check-no-ignored-tests.sh (SPEC FR-D6, --self-test, ember-client)
 #   editor-conn-pin      ember-units/ember-client/src/editor_conn/rpc_ids.rs + PINNED_VERSION/PINNED_COMMIT match the
 #                        Code-OSS tag in .github/scripts/ose/VERSION (regenerated with gen_rpc_ids.sh), and
 #                        src/actors/generated.rs matches extHost.protocol.ts at PINNED_COMMIT
@@ -81,6 +82,10 @@ jobs:
         run: bash .github/scripts/checks/check-no-target-os-in-units.sh
       - name: Self-test .github/scripts/checks/check-no-target-os-in-units.sh
         run: bash .github/scripts/checks/check-no-target-os-in-units.sh --self-test
+      - name: Run .github/scripts/checks/check-no-ignored-tests.sh
+        run: bash .github/scripts/checks/check-no-ignored-tests.sh
+      - name: Self-test .github/scripts/checks/check-no-ignored-tests.sh
+        run: bash .github/scripts/checks/check-no-ignored-tests.sh --self-test
 
   sync-release:
     name: Release sync script

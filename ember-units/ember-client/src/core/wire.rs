@@ -319,6 +319,10 @@ pub struct SessionRecord {
     pub archived: bool,
     /// 지식 or 에이전트 (FR-S19), set when the conversation was created.
     pub chat_mode: ChatMode,
+    /// The server relaunched the agent after a restart and no user message has come since (FR-P8).
+    /// Absent from older servers: `false`.
+    #[serde(default)]
+    pub resumed: bool,
 }
 
 impl SessionRecord {

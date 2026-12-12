@@ -1,0 +1,13 @@
+{
+  "name": "fr-p9-terminal-probe",
+  "displayName": "FR-P9 terminal probe",
+  "description": "Test probe of .github/scripts/ose/terminals.sh (SPEC FR-P9, #1238): opens one persistent terminal through vscode-darkpyonix when asked, and reports the terminals each window shows.",
+  "version": "0.0.1",
+  "publisher": "ember-test",
+  "license": "MIT",
+  "engines": { "vscode": "^1.80.0" },
+  "main": "./extension.js",
+  "extensionKind": ["workspace"],
+  "activationEvents": ["onStartupFinished"],
+  "capabilities": { "untrustedWorkspaces": { "supported": true } }
+}

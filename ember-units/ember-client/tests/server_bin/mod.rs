@@ -29,9 +29,11 @@ pub struct Server {
     _dir: ember_platform::test_support::ScratchSocketDir,
     /// `EMBER_SOCKET_DIR` for the binary: its sockets stay inside the repository (FR-D3a).
     sockets: ember_platform::test_support::ScratchSocketDir,
-    /// The `darkpyonix` its local node makes terminals with (`DARKPYONIX_BIN`, FR-P9); ends every
-    /// keeper the test made.
-    keepers: ember_platform::test_support::CoreKeepers,
+    /// The `darkpyonix` its local node makes terminals with (`DARKPYONIX_BIN`, FR-P9).
+    darkpyonix: PathBuf,
+    /// The test's own keepers when [`Options::darkpyonix`] names none; ends every keeper the test
+    /// made.
+    _keepers: Option<ember_platform::test_support::CoreKeepers>,
 }
 
 /// How to start the server.
@@ -48,6 +50,10 @@ pub struct Options {
     pub token: Option<String>,
     /// Keep the server's standard output in [`Server::stdout`] instead of dropping it.
     pub stdout: bool,
+    /// The `darkpyonix` its local node runs, e.g. the core manager binary whose keepers another
+    /// program (the OSE editor, FR-P9) made; give its `DARKPYONIX_HOME` in [`Options::env`]. None:
+    /// the test's own [`CoreKeepers`](ember_platform::test_support::CoreKeepers).
+    pub darkpyonix: Option<PathBuf>,
 }
 
 /// The binary, or `None` (with a message) when a local run has no `EMBER_SERVER_BIN`. In CI a
@@ -69,7 +75,8 @@ pub async fn start(opts: Options) -> Option<Server> {
     let bin = binary()?;
     let dir = ember_platform::test_support::ScratchSocketDir::new();
     let sockets = ember_platform::test_support::ScratchSocketDir::new();
-    let keepers = ember_platform::test_support::CoreKeepers::new();
+    let keepers = opts.darkpyonix.is_none().then(ember_platform::test_support::CoreKeepers::new);
+    let darkpyonix = opts.darkpyonix.clone().unwrap_or_else(|| keepers.as_ref().expect("own keepers").bin().to_path_buf());
     let data_dir = dir.path().join("data");
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -85,7 +92,7 @@ pub async fn start(opts: Options) -> Option<Server> {
                 .env("EMBER_TEST_HOOKS", "1")
         .env("EMBER_SESSION_SHIM", "off")
         .env("EMBER_OWNER_PRESENCE", "warn")
-        .env("DARKPYONIX_BIN", keepers.bin())
+        .env("DARKPYONIX_BIN", &darkpyonix)
         .env("EMBER_KEYSTORE", "file")
         .stdin(Stdio::null())
         .stdout(if opts.stdout { Stdio::piped() } else { Stdio::null() })
@@ -110,7 +117,7 @@ pub async fn start(opts: Options) -> Option<Server> {
         });
     }
     let token = wait_ready(addr, &data_dir).await;
-    Some(Server { child, addr, url: format!("http://{addr}"), token, transport, data_dir, stdout, _dir: dir, sockets, keepers })
+    Some(Server { child, addr, url: format!("http://{addr}"), token, transport, data_dir, stdout, _dir: dir, sockets, darkpyonix, _keepers: keepers })
 }
 
 /// Writes `token` as the server's token file, mode 0600 as the server keeps it.
@@ -309,7 +316,7 @@ impl Server {
                         .env("EMBER_TEST_HOOKS", "1")
             .env("EMBER_SESSION_SHIM", "off")
             .env("EMBER_OWNER_PRESENCE", "warn")
-            .env("DARKPYONIX_BIN", self.keepers.bin())
+            .env("DARKPYONIX_BIN", &self.darkpyonix)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());

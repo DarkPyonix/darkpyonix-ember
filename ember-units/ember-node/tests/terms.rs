@@ -529,6 +529,40 @@ async fn fr_p9_a_keeper_made_outside_ember_is_in_the_nodes_list() {
     .await;
 }
 
+/// FR-P9, #1238: a keeper the VS Code extension made (its New command tags `vscode.profile=1`, a
+/// task `vscode.mode=task`) carries no `ember.origin`, and the node lists it as `ide-vscode`, so the
+/// client's list shows the origin IDE (FR-P6).
+#[tokio::test]
+async fn fr_p9_a_vscode_keeper_is_listed_as_ide_vscode() {
+    let f = start().await;
+    within(async {
+        let root = f.root.display().to_string();
+        let mut ids = Vec::new();
+        for tag in ["vscode.profile=1", "vscode.mode=task"] {
+            let made: serde_json::Value = serde_json::from_str(
+                f.keepers.term(&["new", "--cwd", &root, "--project", &root, "--tag", tag, "--", "/bin/sh"]).trim(),
+            )
+            .unwrap();
+            ids.push(made["term_id"].as_str().unwrap().to_string());
+        }
+        for id in &ids {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            let t = loop {
+                let all = f.client.term_list(TermList::default()).await.unwrap();
+                if let Some(t) = all.into_iter().find(|t| &t.id == id) {
+                    break t;
+                }
+                assert!(std::time::Instant::now() < deadline, "the node never listed keeper {id}");
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            };
+            assert_eq!(t.origin(), TermOrigin::IdeVscode, "keeper {id} has a vscode.* tag");
+            f.client.term_kill(id, None).await.unwrap();
+            wait_state(&f.client, id, TermState::Exited).await;
+        }
+    })
+    .await;
+}
+
 /// #474: a node with a running-session cap refuses one more create with `Conflict`; a keyed
 /// create of a running session still answers it, and killing one frees a slot.
 #[cfg(unix)]

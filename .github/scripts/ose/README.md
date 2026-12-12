@@ -20,6 +20,7 @@ design reaches VS Code only as the colour theme (`FR-W6`).
 | `check-product.sh` | Fails if a `product.json` is not on Open VSX, has telemetry on, or names a Microsoft marketplace/update/telemetry endpoint. |
 | `regress.sh` | Extension regression (NFR-W1, #84): installs `regression/extensions.json` from Open VSX at the pinned versions, parses extension host logs, compares with `regression/expected.json`. Activation needs a client (`OSE_REGRESS_CLIENT`); `--self-test` runs offline. See [Extension regression](#extension-regression). |
 | `smoke.sh` | Starts a packaged build and checks: workbench served, Open VSX search, extension install. |
+| `terminals.sh`, `terminals/` | Persistent terminals end to end (SPEC FR-P9 acceptance (6), #1238): with only the core DarkPyonix manager running, a terminal the built-in `vscode-darkpyonix` opens in the browser workbench (headless Chromium through Playwright; `terminals/window.mjs` and the test probe `terminals/probe/`) is a keeper that survives a window reload and an editor server restart; then the Ember client lists it as `ide-vscode` and kills it (`ember-client` test `fr_p9_ose_terminals`). Job "Persistent terminals (<target>)" of `test-ose.yml`. |
 
 Builds run in GitHub Actions (`.github/workflows/test-ose.yml`), never on a developer machine:
 `build.sh` refuses to run unless `CI=true` (or `OSE_ALLOW_LOCAL_BUILD=1`). `build.sh

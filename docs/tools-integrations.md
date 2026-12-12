@@ -40,7 +40,12 @@ ASCII 소문자, 숫자, 하이픈, 밑줄을 포함할 수 있으며 길이는 
   },
   "reports-gmail": {
     "provider": "gmail",
-    "token": "REPLACE_WITH_GMAIL_ACCESS_TOKEN"
+    "token": "REPLACE_WITH_GMAIL_ACCESS_TOKEN",
+    "weekly_summary": {
+      "to": "reports@example.com",
+      "weekday": "mon",
+      "hour": 9
+    }
   }
 }
 ```
@@ -56,6 +61,13 @@ ASCII 소문자, 숫자, 하이픈, 밑줄을 포함할 수 있으며 길이는 
   resolves the optional channel IDs against its live channel list. [Discord Guild API](https://docs.discord.com/developers/resources/guild)
 - Gmail uses a Google access token with `https://www.googleapis.com/auth/gmail.metadata` to read
   the connected account's address. [Gmail users.getProfile](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/getProfile)
+  The optional `weekly_summary` sends the last 7 days' token usage to `to` every `weekday` (`mon`
+  to `sun`) at `hour` (0 to 23), once the Gmail connection is registered in Tools. The day, the
+  hour and the week follow the owner's time zone preference, and the mail is written in the
+  owner's language preference (Korean or English). It
+  needs the `https://www.googleapis.com/auth/gmail.send` scope as well. The card shows the
+  schedule, the last successful send and the latest failure. Ember records each attempt without
+  the recipient or the message. [Gmail users.messages.send](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/send)
 
 The owner registers the connection through `POST /api/tools/integrations`. For example, send the
 following body to register `work-calendar`. The server includes the new row and its metrics path in
@@ -74,6 +86,11 @@ Slack activity, Discord delivery, and Gmail summary delivery are tracked in #127
   채널 ID를 지정한 경우 현재 채널 목록에서 이름을 확인합니다. [Discord Guild API](https://docs.discord.com/developers/resources/guild)
 - Gmail은 `https://www.googleapis.com/auth/gmail.metadata` 범위가 있는 Google 액세스 토큰으로
   연결된 계정의 이메일 주소를 읽습니다. [Gmail users.getProfile](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/getProfile)
+  `weekly_summary` 를 지정하고 도구에 Gmail 연동을 등록하면, 매주 `weekday` (`mon` ~ `sun`)
+  `hour` 시 (0 ~ 23) 에 지난 7일의 토큰 사용량을 `to` 로 보냅니다. 요일, 시각, 집계 기간은 소유자의
+  시간대 설정을 따르고, 메일은 소유자의 언어 설정 (한국어 또는 영어) 으로 작성됩니다. 이때
+  `https://www.googleapis.com/auth/gmail.send` 범위도 필요합니다. 카드는 발송 일정, 마지막 발송
+  성공 시각, 최근 실패를 표시합니다. Ember는 받는 사람과 메일 내용을 빼고 발송 시도만 기록합니다. [Gmail users.messages.send](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/send)
 
 소유자는 `POST /api/tools/integrations` 로 연동을 등록합니다. 아래 요청 본문은
 `work-calendar` 를 등록하는 예입니다. 새 항목과 지표 조회 경로는 `GET /api/tools` 에

@@ -5,6 +5,16 @@
   "pipe_prefix": "\\\\.\\pipe\\ember-owner-",
   "routes": [
     {
+      "method": "GET",
+      "template": "/api/a2a/jobs",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/api/a2a/jobs",
+      "class": "exempt"
+    },
+    {
       "method": "POST",
       "template": "/api/a2a/mcp/calls",
       "class": "exempt"

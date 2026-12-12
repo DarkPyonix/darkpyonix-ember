@@ -21,6 +21,7 @@ pub mod events;
 pub mod fork;
 pub mod guest_door;
 pub mod history;
+pub mod jobs;
 pub mod mcp;
 pub mod members;
 pub mod owner;

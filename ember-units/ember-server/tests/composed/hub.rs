@@ -245,6 +245,30 @@ async fn devices_allow_list_syncs_from_the_hub() {
     assert!(!f.devices.gate().is_allowed(&laptop));
 }
 
+/// FR-S20: linking names the owner by the hub account's GitHub login; a name a person set
+/// survives the next check.
+#[tokio::test]
+async fn fr_s20_linking_names_the_owner_by_the_hub_accounts_login() {
+    use ember_server::owner::profile::{self, OwnerProfile, Source};
+    let f = fixture().await;
+    assert_eq!(profile::load(&f.store).unwrap(), OwnerProfile::default(), "no name before the link");
+    register_server(&f).await;
+    assert_eq!(
+        profile::load(&f.store).unwrap(),
+        OwnerProfile { name: Some("octocat".into()), source: Some(Source::Hub) },
+        "the link's own check names the owner"
+    );
+    profile::set_name(&f.store, "이름").unwrap().unwrap();
+    let (_, state) = call(&f.app, Method::POST, "/api/hub/check", None).await;
+    assert_eq!(state["state"], "active");
+    assert_eq!(profile::load(&f.store).unwrap().name.as_deref(), Some("이름"));
+    // The set name removed: the next check names the owner by the login again.
+    profile::clear_set_name(&f.store).unwrap();
+    let (_, state) = call(&f.app, Method::POST, "/api/hub/check", None).await;
+    assert_eq!(state["state"], "active");
+    assert_eq!(profile::load(&f.store).unwrap().source, Some(Source::Hub));
+}
+
 #[tokio::test]
 async fn revocation_on_the_hub_is_detected_and_surfaced() {
     let f = fixture().await;

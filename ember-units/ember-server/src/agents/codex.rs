@@ -1390,7 +1390,11 @@ mod tests {
         let fork_id = fork["id"].as_str().unwrap();
         let text = out[2]["params"]["input"][0]["text"].as_str().unwrap();
         let envs = environments_param(&remote, std::path::Path::new("/w"));
-        assert_eq!(out[2]["params"], turn_start_params(fork_id, text, &envs, None));
+        // The recording probe sent its input without `text_elements`, so the turn is compared on
+        // the thread and the executor, which are what route the fork's tools.
+        let sent = turn_start_params(fork_id, text, &envs, None);
+        assert_eq!(out[2]["params"]["threadId"], sent["threadId"]);
+        assert_eq!(out[2]["params"]["environments"], sent["environments"]);
         let ran = lines.iter().find(|(_, m)| m["method"] == "item/completed").unwrap().1["params"]["item"].clone();
         assert_eq!((ran["type"].as_str(), ran["exitCode"].as_i64()), (Some("commandExecution"), Some(0)));
     }

@@ -1,4 +1,4 @@
-//! FR-W4e (INTENT D70, #1453): the server's own node accepts the working folder of every session
+//! FR-W4e (INTENT D71, #1453): the server's own node accepts the working folder of every session
 //! on this computer, beside `$HOME`, and keeps refusing the denied paths inside such a folder.
 //!
 //! The real local node, through `Computers::work(LOCAL)` as the file relay and project Git use it.

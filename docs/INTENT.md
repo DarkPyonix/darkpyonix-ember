@@ -1331,7 +1331,7 @@ Rejected: letting the GitHub tool set use the session computer's `gh` login (the
 
 Why: FR-S14 acceptance 4 keeps integration credentials on the server, and only a server-held connection lets the gateway decide and record every call.
 
-### D70: The local computer accepts the working folder of every session on it *[leader, provisional, 2026-12-13, #1453]*
+### D71: The local computer accepts the working folder of every session on it *[leader, provisional, 2026-12-13, #1453]*
 
 The server's own computer is one in-process node whose allowed roots were `$HOME` alone. The server starts an agent in any folder its user can reach, so a session on a second volume (`/Volumes/...`, `D:\work`) had a working agent and a refused pull request card, file tree, source control and terminals: the node answered "path is outside the allowed roots" for the same folder (real-server run of 2026-12-13).
 

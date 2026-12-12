@@ -6695,7 +6695,8 @@ mod tests {
         let mut host = Host::new(|| Box::new(Recomposer::new(fr_l18_5_lane_label_pair)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         // (id, widget, parent, index, mods, props)
-        let mut nodes: Vec<(u32, String, Option<u32>, u32, Vec<String>, Vec<String>)> = Vec::new();
+        type Node = (u32, String, Option<u32>, u32, Vec<String>, Vec<String>);
+        let mut nodes: Vec<Node> = Vec::new();
         for m in batch.iter() {
             match m {
                 Mutation::Create { node_id, widget } => nodes.push((*node_id, format!("{widget:?}"), None, 0, Vec::new(), Vec::new())),
@@ -6719,8 +6720,7 @@ mod tests {
             }
         }
         let kids = |id: u32| {
-            let mut k: Vec<&(u32, String, Option<u32>, u32, Vec<String>, Vec<String>)> =
-                nodes.iter().filter(|n| n.2 == Some(id)).collect();
+            let mut k: Vec<&Node> = nodes.iter().filter(|n| n.2 == Some(id)).collect();
             k.sort_by_key(|n| n.3);
             k
         };

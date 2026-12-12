@@ -211,7 +211,7 @@ pub(super) async fn unary(node: &Node, kind: work::Kind) -> wire::Output {
 }
 
 /// Reads the range `read` names: the head to answer first and the bytes its chunks carry.
-pub(super) async fn read(node: &Node, read: wire::FsRead) -> Result<(wire::FileReadHead, Vec<u8>), wire::Output> {
+pub(super) async fn read(node: &Node, read: wire::FsRead) -> Result<(wire::FileReadHead, Vec<u8>), Box<wire::Output>> {
     let n = node.clone();
     let request = fs::ReadRequest { path: PathBuf::from(read.path), offset: read.offset, len: read.len, hash: read.hash };
     match tokio::task::spawn_blocking(move || fs::read(n.policy(), &request)).await {
@@ -227,36 +227,36 @@ pub(super) async fn read(node: &Node, read: wire::FsRead) -> Result<(wire::FileR
             };
             Ok((head, r.data))
         }
-        Ok(Err(error)) => Err(refusal(&error)),
-        Err(error) => Err(wire::refused(RefusalCode::Internal, error.to_string())),
+        Ok(Err(error)) => Err(Box::new(refusal(&error))),
+        Err(error) => Err(Box::new(wire::refused(RefusalCode::Internal, error.to_string()))),
     }
 }
 
 /// Takes the bytes of a write, pwrite or transfer write (`FR-X9d`) from its `FileChunk` inputs:
 /// exactly the size it names, in order from its offset (0 for a write), at most
 /// [`wire::MAX_WRITE`].
-pub(super) async fn receive(kind: &work::Kind, inputs: &mut Inputs) -> Result<Vec<u8>, wire::Output> {
+pub(super) async fn receive(kind: &work::Kind, inputs: &mut Inputs) -> Result<Vec<u8>, Box<wire::Output>> {
     let (size, start) = match kind {
         work::Kind::FsWrite(w) => (w.size, 0),
         work::Kind::FsPwrite(p) => (p.size, p.offset),
         work::Kind::TransferWrite(t) => (t.size, t.offset),
         other => {
-            return Err(wire::refused(RefusalCode::Internal, format!("{} takes no file data", wire::work_name(other))))
+            return Err(Box::new(wire::refused(RefusalCode::Internal, format!("{} takes no file data", wire::work_name(other)))))
         }
     };
     if size > wire::MAX_WRITE {
-        return Err(wire::refused_errno(
+        return Err(Box::new(wire::refused_errno(
             RefusalCode::TooLarge,
             format!("a write of {size} bytes is over the {} byte limit", wire::MAX_WRITE),
             Some("EFBIG"),
-        ));
+        )));
     }
-    let bad = |message: String| wire::refused_errno(RefusalCode::BadRequest, message, Some("EINVAL"));
+    let bad = |message: String| Box::new(wire::refused_errno(RefusalCode::BadRequest, message, Some("EINVAL")));
     let mut data = Vec::with_capacity(size.min(4 << 20) as usize);
     while (data.len() as u64) < size {
         let input = match inputs.recv().await {
             Some(Ok(input)) => input,
-            Some(Err(error)) => return Err(error.refusal()),
+            Some(Err(error)) => return Err(Box::new(error.refusal())),
             None => return Err(bad(format!("the stream ended after {} of {size} bytes", data.len()))),
         };
         match wire::input_for(kind, &input)? {
@@ -270,8 +270,8 @@ pub(super) async fn receive(kind: &work::Kind, inputs: &mut Inputs) -> Result<Ve
                 }
                 data.extend_from_slice(&chunk.data);
             }
-            input::Kind::Cancel(_) => return Err(wire::refused(RefusalCode::BadRequest, "the write was cancelled")),
-            other => return Err(wire::refused(RefusalCode::WrongInput, format!("{other:?} is not file data"))),
+            input::Kind::Cancel(_) => return Err(Box::new(wire::refused(RefusalCode::BadRequest, "the write was cancelled"))),
+            other => return Err(Box::new(wire::refused(RefusalCode::WrongInput, format!("{other:?} is not file data")))),
         }
     }
     Ok(data)

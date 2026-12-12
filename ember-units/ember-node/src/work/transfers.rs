@@ -30,7 +30,7 @@ fn refusal(error: &RecvError) -> wire::Output {
 }
 
 /// Runs a receiver call off the async threads.
-async fn on_receiver<T, F>(node: &Node, f: F) -> Result<T, wire::Output>
+async fn on_receiver<T, F>(node: &Node, f: F) -> Result<T, Box<wire::Output>>
 where
     T: Send + 'static,
     F: FnOnce(&Receiver) -> Result<T, RecvError> + Send + 'static,
@@ -38,8 +38,8 @@ where
     let receiver = node.transfers().clone();
     match tokio::task::spawn_blocking(move || f(&receiver)).await {
         Ok(Ok(value)) => Ok(value),
-        Ok(Err(error)) => Err(refusal(&error)),
-        Err(error) => Err(wire::refused(RefusalCode::Internal, error.to_string())),
+        Ok(Err(error)) => Err(Box::new(refusal(&error))),
+        Err(error) => Err(Box::new(wire::refused(RefusalCode::Internal, error.to_string()))),
     }
 }
 
@@ -89,18 +89,18 @@ pub(super) async fn unary(node: &Node, kind: work::Kind) -> wire::Output {
                     on_receiver(node, move |r| r.cancel(&id)).await.map(|h| output::Kind::TransferRecord(record(h)))
                 }
                 Ok(wire::TransferOp::Unspecified) | Err(_) => {
-                    Err(wire::refused(RefusalCode::BadRequest, format!("unknown transfer operation {}", control.op)))
+                    Err(Box::new(wire::refused(RefusalCode::BadRequest, format!("unknown transfer operation {}", control.op))))
                 }
             }
         }
         work::Kind::TransferHistoryClear(_) => {
             on_receiver(node, |r| r.clear_history()).await.map(|()| output::Kind::Done(wire::Done {}))
         }
-        other => Err(wire::refused(RefusalCode::Internal, format!("{} is not transfer work", wire::work_name(&other)))),
+        other => Err(Box::new(wire::refused(RefusalCode::Internal, format!("{} is not transfer work", wire::work_name(&other))))),
     };
     match answer {
         Ok(kind) => out(kind),
-        Err(refusal) => refusal,
+        Err(refusal) => *refusal,
     }
 }
 
@@ -108,7 +108,7 @@ pub(super) async fn unary(node: &Node, kind: work::Kind) -> wire::Output {
 pub(super) async fn write(node: &Node, write: wire::TransferWrite, data: Vec<u8>) -> wire::Output {
     match on_receiver(node, move |r| r.write(&write.id, write.file as usize, write.offset, &data)).await {
         Ok(t) => out(output::Kind::TransferRow(row(t))),
-        Err(refusal) => refusal,
+        Err(refusal) => *refusal,
     }
 }
 

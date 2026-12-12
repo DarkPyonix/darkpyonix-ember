@@ -55,7 +55,7 @@ pub enum LinkError {
 #[derive(Debug)]
 pub enum LinkPoll {
     Pending,
-    Approved(Registration),
+    Approved(Box<Registration>),
 }
 
 /// A started link, waiting for approval.
@@ -143,14 +143,14 @@ impl DeviceLink {
                     .into());
                 }
                 tracing::info!(name = %device.name, role = %device.role, "registered with the hub");
-                Ok(LinkPoll::Approved(Registration {
+                Ok(LinkPoll::Approved(Box::new(Registration {
                     hub_url: self.client.base_url().to_string(),
                     device,
                     device_token,
                     resolve_token,
                     registered_at: now_secs(),
                     revoked_at: None,
-                }))
+                })))
             }
             Err(HubError::Forbidden(_)) => Err(LinkError::Denied),
             Err(HubError::NotFound(_)) => Err(LinkError::Expired(self.pending.user_code.clone())),
@@ -165,7 +165,7 @@ impl DeviceLink {
         let mut interval = self.interval();
         loop {
             match self.poll().await {
-                Ok(LinkPoll::Approved(r)) => return Ok(r),
+                Ok(LinkPoll::Approved(r)) => return Ok(*r),
                 Ok(LinkPoll::Pending) => {}
                 Err(LinkError::Hub(HubError::RateLimited)) => interval = (interval * 2).min(Duration::from_secs(60)),
                 Err(LinkError::Hub(e @ (HubError::Unreachable(_) | HubError::Status { .. }))) => {

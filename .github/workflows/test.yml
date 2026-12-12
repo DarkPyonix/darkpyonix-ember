@@ -293,9 +293,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: drivers/ember-platform
+      # The macOS-only code of ember-platform (the Seatbelt enforcer) is linted only here (#1435).
+      - name: cargo clippy (ember-platform, macOS)
+        run: cargo clippy --locked --manifest-path drivers/ember-platform/Cargo.toml --all-targets -- -D warnings
       - name: cargo test (sandbox enforcer)
         run: "cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml sandbox::"
 
@@ -445,7 +450,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         if: steps.present.outputs.yes == 'true'
         with:
-          components: ${{ (matrix.crate == 'server' || matrix.crate == 'client') && 'clippy' || '' }}
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         if: steps.present.outputs.yes == 'true'
         with:
@@ -454,6 +459,22 @@ jobs:
       - name: cargo clippy (server)
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'server'
         working-directory: ember-units/ember-server
+        run: cargo clippy --locked --all-targets -- -D warnings
+      # Every node target, tests included, is held to clippy's warnings as errors (#1435).
+      - name: cargo clippy (node)
+        if: steps.present.outputs.yes == 'true' && matrix.crate == 'node'
+        working-directory: ember-units/ember-node
+        run: cargo clippy --locked --all-targets -- -D warnings
+      # The network driver with its default features; its tests turn on `hub`, `transfer` and
+      # `fake` through its own dev-dependency, so `--all-targets` lints those too (#1435).
+      - name: cargo clippy (network)
+        if: steps.present.outputs.yes == 'true' && matrix.crate == 'network'
+        working-directory: drivers/ember-network
+        run: cargo clippy --locked --all-targets -- -D warnings
+      # The Linux code of ember-platform (bubblewrap, the PTY) and its shared code (#1435).
+      - name: cargo clippy (platform)
+        if: steps.present.outputs.yes == 'true' && matrix.crate == 'platform'
+        working-directory: drivers/ember-platform
         run: cargo clippy --locked --all-targets -- -D warnings
       # The merged client crate is built twice (default features, then `ide-webview`); two full
       # builds do not fit on the runner's free disk. Remove toolchains this job never uses.

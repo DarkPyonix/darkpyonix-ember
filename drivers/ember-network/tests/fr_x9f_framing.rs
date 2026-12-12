@@ -79,7 +79,7 @@ fn fr_x9f_a_work_without_an_encoding_gets_plain_frames() {
 fn fr_x9f_an_encoding_this_node_lacks_is_refused() {
     let work = Work { kind: Some(exec()), encoding: 99, ..Work::default() };
     let refusal = compression(&work, work_kind(&work).unwrap()).expect_err("encoding 99 does not exist");
-    assert_eq!(code(refusal), RefusalCode::UnsupportedEncoding);
+    assert_eq!(code(*refusal), RefusalCode::UnsupportedEncoding);
 }
 
 #[test]

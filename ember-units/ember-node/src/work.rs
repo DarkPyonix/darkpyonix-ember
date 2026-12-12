@@ -233,7 +233,7 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
         write @ (work::Kind::FsWrite(_) | work::Kind::FsPwrite(_)) => {
             let answer = match files::receive(&write, &mut inputs).await {
                 Ok(data) => once(&works, id, files::write(&node, write, data)).await,
-                Err(refusal) => refusal,
+                Err(refusal) => *refusal,
             };
             let _ = out.send(&answer).await;
         }
@@ -241,7 +241,7 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
         work::Kind::TransferWrite(write) => {
             let answer = match files::receive(&work::Kind::TransferWrite(write.clone()), &mut inputs).await {
                 Ok(data) => once(&works, id, transfers::write(&node, write, data)).await,
-                Err(refusal) => refusal,
+                Err(refusal) => *refusal,
             };
             let _ = out.send(&answer).await;
         }
@@ -635,7 +635,7 @@ impl Works {
         let Some(id) = id else {
             return match ExecJob::start(node, start) {
                 Ok(job) => Found::Exec(job),
-                Err(answer) => Found::Answer(answer),
+                Err(answer) => Found::Answer(*answer),
             };
         };
         let mut entries = self.entries.lock().unwrap();
@@ -655,8 +655,8 @@ impl Works {
                 Found::Exec(job)
             }
             Err(answer) => {
-                entries.insert(id.to_vec(), Entry::Answer { output: answer.clone(), at: Instant::now() });
-                Found::Answer(answer)
+                entries.insert(id.to_vec(), Entry::Answer { output: (*answer).clone(), at: Instant::now() });
+                Found::Answer(*answer)
             }
         }
     }
@@ -733,7 +733,7 @@ fn is_last(event: &proto::ExecEvent) -> bool {
 impl ExecJob {
     /// Starts the command, or the error event to answer with when it does not start. A start
     /// with a sandbox runs under this OS's enforcer or is refused (FR-X9l).
-    fn start(node: &Node, mut start: wire::ExecStart) -> Result<Arc<Self>, wire::Output> {
+    fn start(node: &Node, mut start: wire::ExecStart) -> Result<Arc<Self>, Box<wire::Output>> {
         let (confine, env_policy) = (start.sandbox.take(), start.env_policy.take());
         let mut request = exec_request(start);
         let run = ember_platform::sandbox::RunContext { terminal: request.pty.is_some(), state_dir: node.state_dir() };
@@ -746,7 +746,7 @@ impl ExecJob {
                 Some(size) => exec::spawn_pty(&request.command, &cwd, size),
                 None => exec::spawn_pipes(&request.command, &cwd, true),
             });
-        let running = started.map_err(|error| exec_event(proto::ExecEvent::Error { message: format!("{error:#}") }))?;
+        let running = started.map_err(|error| Box::new(exec_event(proto::ExecEvent::Error { message: format!("{error:#}") })))?;
         let pid = running.pid;
         let job = Arc::new(ExecJob {
             pid,

@@ -5944,7 +5944,7 @@ mod tests {
                 .iter()
                 .filter(|(n, s)| s == super::super::a11y::SEND && self.parents.contains_key(n))
                 .map(|(n, _)| *n)
-                .last()
+                .next_back()
                 .expect("a send button in the composer")
         }
 

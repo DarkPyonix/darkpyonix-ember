@@ -1319,3 +1319,14 @@ The leader, 2026-12-09: Everyone goes back among the restricting SIDs of the Win
 Why: `bcrypt.dll` opens `\Device\CNG` and `\Device\KsecDD` for writing when it loads. Both devices carry the DACL `D:(A;;0x1201bf;;;WD)(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;RC)(A;;0x1201bf;;;AC)(A;;0x1201bf;;;S-1-15-2-2)` (read on a Windows 11 VM, 2026-12-09). `RESTRICTED` may only read them; write goes to Everyone, SYSTEM, Administrators and the two app package groups. Without one of those among the restricting SIDs, every command that imports `bcrypt.dll` exits with `STATUS_DLL_INIT_FAILED` before `main`: Rust programs that use the system random source, and OpenSSL in Node and Python. In the same VM, `cmd`, `whoami`, `rundll32` and a plain Rust program ran in the sandbox, while `LoadLibrary("bcrypt.dll")` failed with error 1114 (CI run 48210379782, TRAIN 7).
 
 Rejected: the app package groups `S-1-15-2-1` and `S-1-15-2-2` as restricting SIDs (`CreateRestrictedToken` refuses both with `ERROR_INVALID_PARAMETER`); Administrators or SYSTEM (the command could write wherever they may); keeping Everyone out (most commands an agent runs could not start); deny ACEs on Everyone-writable folders found by a scan, as codex-rs's audit does (it covers only the folders it scans). The cost: a folder whose ACL lets Everyone write becomes writable to the command. Folders that only Users, Authenticated Users or the logon session may write stay read-only.
+
+
+### D68: An agent reaches GitHub through the server's connection, not the session computer's gh *[leader 2026-12-11, #1371]*
+
+Integrations reach a session's agent as MCP tool sets of the Ember MCP gateway (`FR-S14c`, #1269). For those tool sets the server provisions and holds the GitHub connection (`FR-S14`), and calls GitHub with it; the agent never receives the credential.
+
+This narrows D41 for agents only. D41's `gh` login on the session computer stays the path of the GitHub card and the 버전 관리 screen (`FR-L35`, `FR-G8`); an agent's integration tools never use it.
+
+Rejected: letting the GitHub tool set use the session computer's `gh` login (the agent on that computer could then act with the user's whole GitHub identity outside the per-project and per-agent access of `FR-L38`, and the call would not be recorded as Ember activity); not offering GitHub to agents at all (#1269 asks for it).
+
+Why: FR-S14 acceptance 4 keeps integration credentials on the server, and only a server-held connection lets the gateway decide and record every call.

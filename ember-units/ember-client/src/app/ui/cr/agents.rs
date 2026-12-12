@@ -569,9 +569,10 @@ fn ModelRadio(label: &str, selected: bool, on_click: impl FnMut() + 'static) {
     }
     let draw = list.build();
 
+    // The press tint and the focus ring are the radio's circle (FR-L34.2).
     NamedClickable(
         label,
-        Modifier::new().size(20.0, 20.0),
+        Modifier::new().size(20.0, 20.0).shape_role(ShapeRole::Full),
         Alignment::Center,
         on_click,
         move || {
@@ -3454,6 +3455,8 @@ mod tests {
         assert!(box_node.props.iter().any(|p| p.starts_with("OnClick=")), "{:?}", box_node.props);
         assert!(box_node.mods.iter().any(|m| m.starts_with("Semantics") && m.contains("Button")), "{:?}", box_node.mods);
         assert_eq!(box_node.mods.iter().filter(|m| m.starts_with("PressFeedback")).count(), 1, "{:?}", box_node.mods);
+        // FR-L34.2 (#1444): the radio presses in its circle.
+        assert!(box_node.mods.iter().any(|m| m.starts_with("ShapeRole(Full")), "{:?}", box_node.mods);
         let production = include_str!("agents.rs").split("#[cfg(test)]").next().unwrap();
         assert!(!production.contains(&["Focus", "Overlay"].concat()), "no overlay function of its own");
         assert!(!production.contains(&["cu::", "Button("].concat()), "no direct toolkit button");

@@ -5,6 +5,16 @@
   "pipe_prefix": "\\\\.\\pipe\\ember-owner-",
   "routes": [
     {
+      "method": "POST",
+      "template": "/api/a2a/integrations/calls",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/a2a/integrations/{id}/tools",
+      "class": "exempt"
+    },
+    {
       "method": "GET",
       "template": "/api/a2a/jobs",
       "class": "exempt"
@@ -866,6 +876,11 @@
     },
     {
       "method": "GET",
+      "template": "/api/projects/{name}/timeline",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
       "template": "/api/providers",
       "class": "token"
     },
@@ -1128,6 +1143,11 @@
       "method": "POST",
       "template": "/api/tools/integrations",
       "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/tools/integrations/{id}/activity",
+      "class": "token"
     },
     {
       "method": "GET",

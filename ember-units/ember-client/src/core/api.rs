@@ -653,6 +653,29 @@ pub struct RecommendedSkill {
     pub name: String,
 }
 
+/// One use of an integration's agent tool set (`GET /api/tools/integrations/{id}/activity`,
+/// FR-S14c): `outcome` is `allowed`, `held`, `refused` or `failed`, `at` Unix milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct IntegrationUse {
+    #[serde(default)]
+    pub session_id: String,
+    pub tool: String,
+    pub outcome: String,
+    #[serde(default)]
+    pub at: i64,
+}
+
+#[derive(Deserialize)]
+struct IntegrationActivity {
+    #[serde(default)]
+    activity: Vec<IntegrationUse>,
+}
+
+/// The path of an integration's activity.
+pub fn integration_activity_path(id: &str) -> String {
+    format!("/tools/integrations/{}/activity", seg(id))
+}
+
 /// `POST /api/tools/clis` (FR-S18): register a CLI or a skill. A skill names its folder in
 /// `server_path`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1466,6 +1489,12 @@ impl Api {
     /// project and per agent.
     pub async fn tools(&self) -> ApiResult<ToolsCatalog> {
         self.get("/tools").await
+    }
+
+    /// The latest uses of a registered integration's agent tool set, newest first (FR-S14c).
+    pub async fn integration_activity(&self, id: &str) -> ApiResult<Vec<IntegrationUse>> {
+        let a: IntegrationActivity = self.get(&integration_activity_path(id)).await?;
+        Ok(a.activity)
     }
 
     /// Change one scoped mode of a tool's access (owner only; another member gets 403
@@ -2865,6 +2894,83 @@ impl Api {
     }
 }
 
+// ---- agent communication timeline (FR-L18.5) ----------------------------------------------------
+
+/// One stretch of a lane, Unix milliseconds: `kind` is `think`, `tool`, `wait` or `fail`; `end`
+/// is `None` while the stretch is still open.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct TimelineSpan {
+    pub kind: String,
+    pub start: i64,
+    pub end: Option<i64>,
+}
+
+/// One session of the project, with the spans the server folded from its stored events.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct TimelineLane {
+    pub session_id: String,
+    pub title: String,
+    pub agent: String,
+    pub leader: bool,
+    /// The session was archived after it worked in the window; its lane stays, marked.
+    pub archived: bool,
+    pub spans: Vec<TimelineSpan>,
+}
+
+/// An A2A message from one session of the project to another, as the server stored it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct TimelineHandoff {
+    pub id: String,
+    pub from_session: String,
+    pub to_session: String,
+    pub at: i64,
+    pub delivered_at: Option<i64>,
+    pub report: bool,
+}
+
+/// `GET /api/projects/{name}/timeline`: the window `[from, to]`, the lanes (leader first) and
+/// the hand-offs, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ProjectTimeline {
+    pub project: String,
+    pub from: i64,
+    pub to: i64,
+    pub lanes: Vec<TimelineLane>,
+    pub handoffs: Vec<TimelineHandoff>,
+}
+
+impl Api {
+    /// The project's agent communication timeline over the server's default window, the last
+    /// 60 minutes (FR-L18.5).
+    pub async fn project_timeline(&self, project: &str) -> ApiResult<ProjectTimeline> {
+        self.get(&format!("/projects/{}/timeline", seg(project))).await
+    }
+}
+
+#[cfg(test)]
+mod timeline_tests {
+    use super::*;
+
+    #[test]
+    fn fr_l18_5_timeline_decodes_lanes_spans_and_handoffs() {
+        let t: ProjectTimeline = serde_json::from_value(json!({
+            "project": "acme", "from": 1000, "to": 5000,
+            "lanes": [{"session_id": "s1", "title": "리더", "agent": "codex", "status": "running", "leader": true,
+                       "spans": [{"kind": "think", "start": 1100, "end": 1200}, {"kind": "tool", "start": 1200, "end": null}]}],
+            "handoffs": [{"id": "m1", "from_session": "s1", "to_session": "s2", "at": 1300, "delivered_at": null, "report": false, "later": 1}]
+        }))
+        .unwrap();
+        assert_eq!((t.project.as_str(), t.from, t.to), ("acme", 1000, 5000));
+        assert!(t.lanes[0].leader);
+        assert_eq!(t.lanes[0].spans[1], TimelineSpan { kind: "tool".into(), start: 1200, end: None });
+        assert_eq!((t.handoffs[0].from_session.as_str(), t.handoffs[0].to_session.as_str(), t.handoffs[0].at), ("s1", "s2", 1300));
+    }
+}
+
 #[cfg(test)]
 mod load_placement_subagent_tests {
     use super::*;
@@ -4084,6 +4190,17 @@ mod device_scope_tests {
 #[cfg(test)]
 mod tools_tests {
     use super::*;
+
+    #[test]
+    fn fr_s14c_integration_activity_decodes_and_escapes_the_id() {
+        let a: IntegrationActivity = serde_json::from_value(json!({"activity": [
+            {"session_id": "s1", "tool": "create_issue_comment", "outcome": "refused", "at": 5, "later": 1}
+        ]}))
+        .unwrap();
+        assert_eq!(a.activity[0].tool, "create_issue_comment");
+        assert_eq!(a.activity[0].outcome, "refused");
+        assert_eq!(integration_activity_path("acme github"), "/tools/integrations/acme%20github/activity");
+    }
 
     #[test]
     fn fr_l38_tools_catalog_decodes_the_server_body_and_ignores_unknown_fields() {

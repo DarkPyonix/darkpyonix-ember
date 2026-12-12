@@ -623,6 +623,30 @@ pub struct ToolRow {
     pub glyph: Glyph,
 }
 
+/// The card's heading over an integration's latest agent uses (FR-S14c).
+pub const ACTIVITY_TITLE: &str = "최근 에이전트 사용";
+/// How many uses the card shows.
+pub const ACTIVITY_SHOWN: usize = 3;
+
+/// The card's word for a use's outcome.
+pub fn outcome_label(outcome: &str) -> &'static str {
+    match outcome {
+        "allowed" => "허용됨",
+        "held" => "확인 대기",
+        "refused" => "거부됨",
+        _ => "실패",
+    }
+}
+
+/// The card's lines for an integration's latest uses: `<tool> · <outcome> · <session name>`, at
+/// most [`ACTIVITY_SHOWN`], newest first as the server sends them; none when there are none.
+pub fn activity_lines(uses: &[crate::core::api::IntegrationUse], dir: &Directory) -> Vec<String> {
+    uses.iter()
+        .take(ACTIVITY_SHOWN)
+        .map(|u| format!("{} · {} · {}", u.tool, outcome_label(&u.outcome), dir.session_name(&u.session_id)))
+        .collect()
+}
+
 /// Whether a row is the GitHub integration (its id, or the GitHub status path).
 pub fn is_github(kind: ToolKind, e: &ToolEntry) -> bool {
     kind == ToolKind::Integration
@@ -1015,6 +1039,37 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use ToolMode::{Allow, Ask, Deny};
+
+    #[test]
+    fn fr_s14c_the_card_lists_the_latest_agent_uses() {
+        use crate::core::api::IntegrationUse;
+        let dir = Directory {
+            sessions: vec![Member { id: "s1".into(), name: "README 정리".into(), project: "p".into(), agent: "codex".into() }],
+            ..Default::default()
+        };
+        let u = |tool: &str, outcome: &str, session: &str| IntegrationUse {
+            session_id: session.into(),
+            tool: tool.into(),
+            outcome: outcome.into(),
+            at: 1,
+        };
+        assert!(activity_lines(&[], &dir).is_empty(), "no uses, no lines");
+        let uses = [
+            u("create_issue_comment", "refused", "s1"),
+            u("list_pull_requests", "allowed", "s1"),
+            u("list_pull_requests", "held", "gone"),
+            u("list_pull_requests", "failed", "s1"),
+        ];
+        assert_eq!(
+            activity_lines(&uses, &dir),
+            [
+                "create_issue_comment · 거부됨 · README 정리",
+                "list_pull_requests · 허용됨 · README 정리",
+                "list_pull_requests · 확인 대기 · gone",
+            ]
+        );
+        assert_eq!(outcome_label("failed"), "실패");
+    }
 
     fn map(v: &[(&str, ToolMode)]) -> BTreeMap<String, ToolMode> {
         v.iter().map(|(k, m)| (k.to_string(), *m)).collect()
@@ -1459,6 +1514,30 @@ mod tests {
         let demo = crate::app::demo::tools_catalog();
         let demo_gh = demo.clis.iter().find(|t| t.id == "gh").unwrap();
         assert!(rec_skills(&demo, demo_gh).iter().any(|r| r.registered) && rec_skills(&demo, demo_gh).iter().any(|r| !r.registered));
+    }
+
+    #[test]
+    fn fr_s14c_a_registered_integration_whose_connection_is_gone_shows_off_and_is_not_counted() {
+        // The server states each registered integration from its connection (FR-S14c).
+        let mut c = catalog();
+        c.integrations.push(ToolEntry { state: Some("on".into()), ..entry("work-calendar", "Work calendar", Ask, &[], &[], &[]) });
+        c.integrations.push(ToolEntry { state: Some("off".into()), ..entry("team-slack", "Team Slack", Ask, &[], &[], &[]) });
+        let s = sections(&c, &dir(), Filter::All);
+        let card = |id: &str| s[0].rows.iter().find(|r| r.id == id).unwrap().pill;
+        assert_eq!(card("team-slack"), Some(("연결 안 됨", StateTone::Grey)));
+        assert_eq!(card("work-calendar"), Some(("연결됨", StateTone::Green)));
+        assert_eq!(section_line(&s[0]), "1개 연결 · 외부 신호가 팀원의 일이 됩니다");
+        let n = server_numbers(&c);
+        assert_eq!((n[0].0.as_str(), n[0].1.as_deref()), ("1", Some(c.integrations.len().to_string().as_str())));
+        // The built-in GitHub entry carries the state of its cached status: connected, it counts.
+        assert!(is_github(ToolKind::Integration, &c.integrations[0]));
+        c.integrations[0].state = Some("on".into());
+        let s = sections(&c, &dir(), Filter::All);
+        assert_eq!(section_line(&s[0]), "2개 연결 · 외부 신호가 팀원의 일이 됩니다");
+        assert_eq!(server_numbers(&c)[0].0, "2");
+        c.integrations[0].state = Some("warn".into());
+        let s = sections(&c, &dir(), Filter::All);
+        assert_eq!(section_line(&s[0]), "1개 연결 · 1개 주의 · 외부 신호가 팀원의 일이 됩니다");
     }
 
     #[test]

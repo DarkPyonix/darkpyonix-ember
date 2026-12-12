@@ -69,6 +69,8 @@ pub struct SharedLive {
     pub subagents: MutableState<std::collections::HashMap<String, crate::app::ui::usage::Load<crate::core::api::SubAgents>>>,
     /// The open pull requests per project, keyed by project name (the PR과 CI card, FR-L18.4).
     pub project_prs: MutableState<std::collections::HashMap<String, crate::app::ui::session::PrList>>,
+    /// The agent communication timeline per project, keyed by project name (FR-L18.5).
+    pub project_timeline: MutableState<std::collections::HashMap<String, crate::app::ui::usage::Load<crate::core::api::ProjectTimeline>>>,
 }
 
 impl Default for SharedLive {
@@ -100,6 +102,7 @@ impl SharedLive {
             computer_load: mutable_state_of(Default::default()),
             subagents: mutable_state_of(Default::default()),
             project_prs: mutable_state_of(Default::default()),
+            project_timeline: mutable_state_of(Default::default()),
         }
     }
 

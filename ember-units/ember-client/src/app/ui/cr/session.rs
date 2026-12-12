@@ -33,7 +33,7 @@ use crate::core::LauncherStatus;
 pub use crate::app::ui::session::{
     INFO_PANEL_W, IdeChoice, status_card_width, status_grid_columns, status_page_pad, token_tile, ComputerRow, NodeStatus, PrList, PrRow, StatusTone, SubNode, TokenRow,
     COMPUTERS_CAPTION, COMPUTERS_EMPTY, LOAD_CARD_TITLE, PR_CARD_TITLE, SUBAGENT_CARD_TITLE,
-    TOKENS_CAPTION, TOKENS_EMPTY, computer_fill_pct, computer_rows, computer_value_text,
+    tokens_caption, tokens_empty_text, computer_fill_pct, computer_rows, computer_value_text,
     cpu_fill_tone, pr_count_text, running_by_computer, session_count_rows, subagent_empty_text, subagent_tree, token_rows,
     token_value_text, token_width_pct, vendor_accent, InfoCard, KanbanColumn, PANE_H, PaneMove, PaneTab,
     PaneToggle, ProjectPanes, SIDE_LIST_W, SOON, Section, SessionView, SideListMode, UI_STRINGS,
@@ -929,6 +929,24 @@ fn status_dot_color(s: LauncherStatus, p: &Palette) -> Color {
     }
 }
 
+/// The 재개됨 pill of a session the server relaunched after a restart (FR-P8, mockup `rsm`),
+/// drawn before its status mark on the row and after its status pill in the header; nothing for
+/// any other session. The decision is [`crate::app::ui::project::resumed_pill`].
+fn ResumedPill(on: bool) {
+    if on {
+        // The mockup's `title` as the toolkit's tooltip, as the rail buttons do.
+        let tip = crate::app::ui::project::RESUMED_TIP.to_string();
+        { use ::compose_rust::ui::Tooltip; Tooltip!(tip, {
+            Pill(crate::app::ui::project::RESUMED_LABEL, PillTone::Sky, true);
+        }) };
+    }
+}
+
+/// Whether the session shows the 재개됨 pill now.
+fn is_resumed(session_id: &str) -> bool {
+    services().client.read(|s| crate::app::ui::project::resumed_pill(s, session_id).is_some())
+}
+
 fn StatusDot(s: LauncherStatus) {
     let p = ember_theme().palette;
     let col = status_dot_color(s, p);
@@ -1080,6 +1098,7 @@ pub fn SideList(
                                                         let m_acc = m.accessible_name();
                                                         let m_task = m.task.clone();
                                                         let m_status = m.status;
+                                                        let m_resumed = is_resumed(&m.session_id);
                                                         let s_proj = sec_proj.clone();
 
                                                         Clickable(
@@ -1117,6 +1136,7 @@ pub fn SideList(
                                                                                     Some(1),
                                                                                 );
                                                                             }) };
+                                                                        ResumedPill(m_resumed);
                                                                         if m_status == LauncherStatus::Running {
                                                                             Spinner(12.0);
                                                                         } else {
@@ -1645,6 +1665,7 @@ pub fn Pane(
     }
 
     let (label, tone) = status_pill(member.status);
+    let id_resumed = is_resumed(&id);
     let busy = crate::app::model::is_busy(member.status);
     let can_left = can_move(&order_owned, &id, PaneMove::Left);
     let can_right = can_move(&order_owned, &id, PaneMove::Right);
@@ -1708,6 +1729,7 @@ pub fn Pane(
                             } else {
                                 Pill(label, tone.into(), true);
                             }
+                            ResumedPill(id_resumed);
                             let tg_seg = toggle;
                             if icon_toggle {
                                 // One icon button (`.ph-mode`): shows the view it opens, so the
@@ -2493,6 +2515,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
         services().client.read(|s| s.session(&sid).map(|v| v.record.chat_mode))
     };
 
+    let sid_resumed = is_resumed(&sid);
     let member_info = {
         let _ = ui.live.launcher.get();
         services().client.read(|s| {
@@ -2559,6 +2582,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                                             SP[1],
                                             || Pill(st_txt, st_tone.into(), true),
                                         );
+                                        ResumedPill(sid_resumed);
                                     } else {
                                         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
                                     }
@@ -2768,6 +2792,43 @@ struct TlRow {
     pills: Vec<&'static str>,
     status: LauncherStatus,
     strong: Color,
+}
+
+/// One lane's label (`.tl-lab`): the character, then a column of the title row (the lane's dot,
+/// the name and its pills) over the agent line. The name is the title row's one weighted part,
+/// unfilled (CSS `min-width:0` and `.ellipsis` on `.tl-lab b`): a long name, or one beside the
+/// 오케스트레이터 pill, is cut instead of widening the row. The column itself is `weight(1.0)`
+/// with `width(0.0)` (CSS `min-width:0`, as `components::NameThenPillLines`): without it the
+/// column kept its content's width, 26 dp more than the label column leaves beside the
+/// character for "acme-scripted" and the pill, and the title was drawn over the character
+/// (real-server capture of 2026-12-13).
+fn TlLaneLabel(lane: &TlRow, project: &str, is_phone: bool, row_mod: Modifier) {
+    let p = ember_theme().palette;
+    let lane = lane.clone();
+    let project = project.to_string();
+    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 8.0, modifier = row_mod, content = move || {
+            Character(&lane.agent, lane.leader, 28.0, &lane.name, &project, CharState::from_status(lane.status), None);
+            if is_phone {
+                return;
+            }
+            let lane = lane.clone();
+            { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().weight(1.0).width(0.0), content = move || {
+                    let lane_h = lane.clone();
+                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 5.0, modifier = Modifier::new().fill_max_width(), content = move || {
+                            let lane = &lane_h;
+                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(8.0, 8.0).background(paint(lane.strong)).corner_radius(4.0)) };
+                            let name = lane.name.clone();
+                            let archived = lane.archived;
+                            { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().weight_unfilled(1.0), content = move || {
+                                    Label(&name, Fs::Sm, Weight::Semibold, Some(paint(if archived { p.muted } else { p.text })), Some(1));
+                                }) };
+                            for pill in lane.pills.iter() {
+                                Pill(pill, PillTone::Grey, true);
+                            }
+                        }) };
+                    Label(&lane.sub, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                }) };
+        }) };
 }
 
 /// The lane colours in order, the leader's first, as the mockup's lanes.
@@ -3031,7 +3092,6 @@ fn TimelineCard(project: &str, members: &[Member]) {
                                             for (lane_idx, lane) in rows.iter().cloned().enumerate()
                                             {
                                                 let pr_l = proj_owned.clone();
-                                                let strong_col = lane.strong;
                                                 let lit = active_lanes.is_some_and(|(a, b)| a == lane_idx || b == lane_idx);
                                                 let row_mod = if lane.archived {
                                                     Modifier::new()
@@ -3051,53 +3111,7 @@ fn TimelineCard(project: &str, members: &[Member]) {
                                                         .height(55.0)
                                                         .padding(SP[1])
                                                 };
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 8.0, modifier = row_mod, content = move || {
-                                                        Character(
-                                                            &lane.agent,
-                                                            lane.leader,
-                                                            28.0,
-                                                            &lane.name,
-                                                            &pr_l,
-                                                            CharState::from_status(lane.status),
-                                                            None,
-                                                        );
-                                                        if !is_phone {
-                                                            let lane = lane.clone();
-                                                            { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().weight(1.0), content = move || {
-                                                                    let lane_h = lane.clone();
-                                                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 5.0, content = move || {
-                                                                            let lane = &lane_h;
-                                                                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
-                                                                                    .size(8.0, 8.0)
-                                                                                    .background(
-                                                                                        paint(
-                                                                                            strong_col,
-                                                                                        ),
-                                                                                    )
-                                                                                    .corner_radius(
-                                                                                        4.0,
-                                                                                    )) };
-                                                                            Label(
-                                                                                &lane.name,
-                                                                                Fs::Sm,
-                                                                                Weight::Semibold,
-                                                                                Some(paint(if lane.archived { p.muted } else { p.text })),
-                                                                                Some(1),
-                                                                            );
-                                                                            for pill in lane.pills.iter() {
-                                                                                Pill(pill, PillTone::Grey, true);
-                                                                            }
-                                                                        }) };
-                                                                    Label(
-                                                                        &lane.sub,
-                                                                        Fs::Xs,
-                                                                        Weight::Regular,
-                                                                        Some(paint(p.muted)),
-                                                                        Some(1),
-                                                                    );
-                                                                }) };
-                                                        }
-                                                    }) };
+                                                TlLaneLabel(&lane, &pr_l, is_phone, row_mod);
                                                 if lane_idx + 1 < lane_count {
                                                     { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
                                                 }
@@ -3348,6 +3362,10 @@ struct StatusCardsData {
     /// What the sub-agent card says with no tree (FR-S16).
     tree_empty: &'static str,
     tokens: Vec<TokenRow>,
+    /// The caption over the token rows (UTC day, and the demo's sample mark).
+    tokens_caption: String,
+    /// What the token block says with no rows: loading, failed or none reported today.
+    tokens_empty: &'static str,
     computers: Vec<ComputerRow>,
     counts: Vec<String>,
     compact: bool,
@@ -3529,11 +3547,11 @@ fn LoadCard(weighted: bool, d: StatusCardsData) {
     let name_w = if d.compact { 90.0 } else { 118.0 };
     StatusCardShell(weighted, ICON_CPU_SVG, LOAD_CARD_TITLE, || {}, move || {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().fill_max_width(), {
-            Label(TOKENS_CAPTION, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+            Label(&d.tokens_caption, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
             if d.tokens.is_empty() {
-                EmptyText(TOKENS_EMPTY);
+                EmptyText(d.tokens_empty);
             }
-            let max = d.tokens.iter().map(|t| t.k).max().unwrap_or(0);
+            let max = d.tokens.iter().map(|t| t.tokens).max().unwrap_or(0);
             for t in d.tokens.iter() {
                 let m = t.member.clone();
                 let project = d.project.clone();
@@ -3551,9 +3569,9 @@ fn LoadCard(weighted: bool, d: StatusCardsData) {
                     },
                     &t.member.name,
                     name_w,
-                    token_width_pct(t.k, max),
+                    token_width_pct(t.tokens, max),
                     tone_color(vendor_accent(&t.member.agent), p),
-                    &token_value_text(t.k),
+                    &token_value_text(t.tokens),
                 );
             }
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[1])) };
@@ -3822,6 +3840,11 @@ pub fn StatusView(
                         crate::app::bridge::request_computer_load();
                         let subagents = services().ui.live.subagents.get();
                         let load = services().ui.live.computer_load.get();
+                        // FR-U7: each member's tokens today, from the project's day summary
+                        // (the same request as the 오늘 토큰 tile above).
+                        crate::app::bridge::request_project_day(&proj_owned);
+                        let day = services().ui.live.project_day.get().get(&proj_owned).cloned().unwrap_or_default();
+                        let today = crate::app::ui::home::today_utc();
                         StatusCardsGrid(
                             window.width_dp,
                             StatusCardsData {
@@ -3832,7 +3855,9 @@ pub fn StatusView(
                                 },
                                 tree: subagent_tree(&members_for_cards, &subagents),
                                 tree_empty: subagent_empty_text(&members_for_cards, &subagents),
-                                tokens: token_rows(demo_cards, &members_for_cards),
+                                tokens: token_rows(&day, &today, &members_for_cards),
+                                tokens_caption: tokens_caption(demo_cards),
+                                tokens_empty: tokens_empty_text(&day),
                                 computers: computer_rows(&computers, &proj_owned, &load, &running),
                                 counts: session_count_rows(&members_for_cards),
                                 compact: window.width_dp <= 560.0,
@@ -6674,7 +6699,136 @@ mod tests {
         assert!(card.contains("request_project_timeline(project)"), "the card reads the server's timeline");
         assert!(card.contains("timeline_empty_text(&load)"));
         // An archived member's lane is drawn marked: its pills (보관됨) and a muted row.
-        assert!(card.contains("pills: lane_pills(lane)") && card.contains("for pill in lane.pills.iter()"));
+        assert!(card.contains("pills: lane_pills(lane)") && card.contains("TlLaneLabel(&lane, &pr_l, is_phone, row_mod);"));
+        let label = src.split("fn TlLaneLabel(").nth(1).unwrap().split("\nfn ").next().unwrap();
+        assert!(label.contains("for pill in lane.pills.iter()"));
         assert!(card.contains("if lane.archived {") && card.contains(".alpha(0.6)"));
+    }
+
+    fn fr_l18_5_lane_label_pair() {
+        let p = super::ember_theme().palette;
+        let lane = |name: &str, leader: bool| super::TlRow {
+            name: name.to_string(),
+            sub: "scripted".to_string(),
+            agent: "scripted".to_string(),
+            leader,
+            archived: false,
+            pills: if leader { vec![crate::app::ui::session::LEADER_PILL] } else { Vec::new() },
+            status: LauncherStatus::Idle,
+            strong: p.blue.strong,
+        };
+        { use ::compose_rust::ui::Column; Column!(content = move || {
+            super::TlLaneLabel(&lane("lead-lane", true), "", false, Modifier::new().height(55.0));
+            super::TlLaneLabel(&lane("plain-lane", false), "", false, Modifier::new().height(55.0));
+        }) };
+    }
+
+    #[test]
+    fn fr_l18_5_every_lane_row_puts_avatar_dot_and_title_in_the_same_order() {
+        // t55 capture: the leader lane's title row (name and the 오케스트레이터 pill) was wider than
+        // the label column, so the Row gave the first child, the character, no width and the dot
+        // and title were drawn over the avatar. The name now takes an unfilled weight, so every
+        // lane row is avatar, then a column whose title row starts with the dot (`.tl-lab`).
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| Box::new(Recomposer::new(fr_l18_5_lane_label_pair)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        // (id, widget, parent, index, mods, props)
+        type Node = (u32, String, Option<u32>, u32, Vec<String>, Vec<String>);
+        let mut nodes: Vec<Node> = Vec::new();
+        for m in batch.iter() {
+            match m {
+                Mutation::Create { node_id, widget } => nodes.push((*node_id, format!("{widget:?}"), None, 0, Vec::new(), Vec::new())),
+                Mutation::Insert { parent_id, node_id, index } => {
+                    if let Some(n) = nodes.iter_mut().find(|n| n.0 == *node_id) {
+                        n.2 = Some(*parent_id);
+                        n.3 = *index;
+                    }
+                }
+                Mutation::SetModifier { node_id, modifier, .. } => {
+                    if let Some(n) = nodes.iter_mut().find(|n| n.0 == *node_id) {
+                        n.4.push(format!("{modifier:?}"));
+                    }
+                }
+                Mutation::SetProp { node_id, property, value } => {
+                    if let Some(n) = nodes.iter_mut().find(|n| n.0 == *node_id) {
+                        n.5.push(format!("{property:?}={value:?}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let kids = |id: u32| {
+            let mut k: Vec<&Node> = nodes.iter().filter(|n| n.2 == Some(id)).collect();
+            k.sort_by_key(|n| n.3);
+            k
+        };
+        let parent = |id: u32| nodes.iter().find(|n| n.0 == id).and_then(|n| n.2);
+        let text_node = |t: &str| {
+            nodes.iter().find(|n| n.5.iter().any(|p| p == &format!("Text=String({t:?})"))).unwrap_or_else(|| panic!("no {t}")).0
+        };
+        let lane_rows: Vec<u32> = nodes
+            .iter()
+            .filter(|n| n.1 == "Row" && n.4.iter().any(|m| m == "Height(55.0)"))
+            .map(|n| n.0)
+            .collect();
+        assert_eq!(lane_rows.len(), 2, "one row per lane");
+        let mut shapes = Vec::new();
+        for (row, name) in lane_rows.iter().zip(["lead-lane", "plain-lane"]) {
+            let row_kids = kids(*row);
+            let order: Vec<&str> = row_kids.iter().map(|n| n.1.as_str()).collect();
+            assert_eq!(order, ["Image", "Column"], "{name}: the avatar, then the text column");
+            let avatar = row_kids[0];
+            assert!(avatar.4.iter().any(|m| m == "Width(28.0)"), "{name}: the avatar keeps its 28: {:?}", avatar.4);
+            assert!(kids(avatar.0).is_empty(), "{name}: nothing is drawn inside the avatar");
+            // The text column takes what the avatar leaves and never its content's own width.
+            let column = row_kids[1];
+            assert!(
+                column.4.iter().any(|m| m.starts_with("Weight")) && column.4.iter().any(|m| m == "Width(0.0)"),
+                "{name}: the text column is weighted with no width of its own: {:?}",
+                column.4
+            );
+            let title_row = kids(row_kids[1].0)[0];
+            assert_eq!(title_row.1, "Row", "{name}: the column starts with the title row");
+            let title_kids = kids(title_row.0);
+            let dot = title_kids[0];
+            assert!(
+                dot.4.iter().any(|m| m == "Width(8.0)") && dot.4.iter().any(|m| m == "Height(8.0)"),
+                "{name}: the title row starts with the 8 px dot: {:?}",
+                dot.4
+            );
+            // The dot hangs from the title row, which hangs from the column beside the avatar.
+            let mut up = parent(dot.0);
+            let mut chain = Vec::new();
+            while let Some(id) = up {
+                chain.push(id);
+                up = parent(id);
+            }
+            assert!(!chain.contains(&avatar.0), "{name}: the dot is not inside the avatar");
+            assert!(chain.contains(&row_kids[1].0), "{name}: the dot is in the text column");
+            // The name gives way: its box is the title row's one weighted child, unfilled.
+            let name_box = parent(text_node(name)).expect("the name's box");
+            assert_eq!(parent(name_box), Some(title_row.0), "{name}: the name sits in the title row");
+            let weighted: Vec<u32> = title_kids
+                .iter()
+                .filter(|n| n.4.iter().any(|m| m.starts_with("Weight")))
+                .map(|n| n.0)
+                .collect();
+            assert_eq!(weighted, vec![name_box], "{name}: only the name is weighted");
+            assert!(
+                nodes.iter().any(|n| n.0 == name_box && n.4.iter().any(|m| m == "WeightUnfilled(1.0)")),
+                "{name}: the name's weight is unfilled, so a short name keeps the pill beside it"
+            );
+            shapes.push((order.len(), title_kids[0].1.clone(), title_kids[1].0 == name_box));
+        }
+        assert_eq!(shapes[0], shapes[1], "the leader row is laid out as every other row");
+        // The leader's pill comes after its name.
+        let pill = text_node(crate::app::ui::session::LEADER_PILL);
+        let lead_title = kids(kids(lane_rows[0])[1].0)[0].0;
+        let mut up = parent(pill);
+        while up.is_some_and(|id| parent(id) != Some(lead_title)) {
+            up = up.and_then(parent);
+        }
+        let pill_slot = nodes.iter().find(|n| Some(n.0) == up).expect("the pill in the title row");
+        assert!(pill_slot.3 > 1, "the pill follows the dot and the name");
     }
 }

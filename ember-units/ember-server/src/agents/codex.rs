@@ -627,25 +627,35 @@ fn turn_start_params(thread_id: &str, text: &str, environments: Option<&Value>, 
     params
 }
 
+impl CodexRun {
+    /// Add `text` to the running turn with `turn/steer` (what Codex's own clients do with a
+    /// follow-up mid-turn). `false` when no turn runs or Codex refused it.
+    async fn steer_running_turn(&self, text: &str) -> bool {
+        let active = self.conn.mapper.lock().unwrap().turn_id.clone();
+        let Some(turn_id) = active else { return false };
+        let steer = self
+            .conn
+            .request(
+                "turn/steer",
+                json!({ "threadId": self.thread_id, "input": text_input(text), "expectedTurnId": turn_id }),
+            )
+            .await;
+        match steer {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::debug!(target: "codex", "turn/steer failed: {e:#}");
+                false
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl AgentRun for CodexRun {
     async fn send(&mut self, text: &str) -> anyhow::Result<()> {
-        let active = self.conn.mapper.lock().unwrap().turn_id.clone();
-        if let Some(turn_id) = active {
-            let steer = self
-                .conn
-                .request(
-                    "turn/steer",
-                    json!({ "threadId": self.thread_id, "input": text_input(text), "expectedTurnId": turn_id }),
-                )
-                .await;
-            match steer {
-                Ok(_) => return Ok(()),
-                // The turn ended between our check and the request: start a new one.
-                Err(e) => {
-                    tracing::debug!(target: "codex", "turn/steer failed, starting a turn: {e:#}")
-                }
-            }
+        // The turn may have ended between our check and the request: then start a new one.
+        if self.steer_running_turn(text).await {
+            return Ok(());
         }
         let params =
             turn_start_params(&self.thread_id, text, self.environments.as_ref(), self.effort.as_deref());
@@ -665,6 +675,18 @@ impl AgentRun for CodexRun {
                 Err(e)
             }
         }
+    }
+
+    /// FR-T3 mid-turn delivery (#997): `turn/steer` with `expectedTurnId` (in the 0.167.0
+    /// binary); its success is the acceptance. No turn, or an error, leaves the text with the
+    /// caller for the turn end.
+    async fn steer(&mut self, text: &str) -> anyhow::Result<Option<tokio::sync::oneshot::Receiver<bool>>> {
+        if !self.steer_running_turn(text).await {
+            return Ok(None);
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = tx.send(true);
+        Ok(Some(rx))
     }
 
     async fn answer(

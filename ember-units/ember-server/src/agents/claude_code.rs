@@ -32,6 +32,16 @@
 //!   answers with a `control_response` (`{"subtype":"success","response":{"still_queued":[]}}`
 //!   observed with 2.1.288) and ends the turn with a `result` of subtype `error_during_execution`,
 //!   which the adapter reports as `TurnEnded { Interrupted }` without an `Error`.
+//! * stdin, a message for the running turn (FR-T3 mid-turn delivery, #997; read from the protocol
+//!   schema embedded in `claude` 2.1.336): the same user frame with a top-level `"uuid"`. The CLI
+//!   queues a user message that arrives while a turn runs and folds it into that turn between tool
+//!   rounds; the turn's assistant and `result` frames then list it in `user_message_uuids` ("client
+//!   uuids of every user message whose prompt this turn has consumed so far"), which is the
+//!   acceptance. One still queued when the turn's `result` arrives is withdrawn with
+//!   `{"type":"control_request","request_id":"ember_steer_<uuid>","request":{"subtype":
+//!   "cancel_async_message","message_uuid":"<uuid>"}}`; the answer's `response.cancelled` is `true`
+//!   when it was still queued (dropped) and `false` when the CLI already took it for a turn of its
+//!   own, which counts as accepted.
 //! * stdout, `control_cancel_request` `{"request_id": …}` withdraws a pending permission prompt
 //!   (SDK `query.py`). The adapter drops the approval or question it holds and emits
 //!   `PromptWithdrawn { prompt_id }`; for an id it does not hold it emits nothing.
@@ -473,6 +483,45 @@ struct RunState {
     turn_seq: u64,
     interrupt_requested: bool,
     shutting_down: bool,
+    /// Messages handed to the running turn (#997) by the uuid sent with them, until the CLI
+    /// consumes them or a withdrawal answers.
+    steers: HashMap<String, tokio::sync::oneshot::Sender<bool>>,
+}
+
+/// Request id prefix of the `cancel_async_message` that withdraws an unconsumed steer (#997).
+const STEER_CANCEL_PREFIX: &str = "ember_steer_";
+
+/// The stdin frame of a user message; `uuid` is set for a message handed to a running turn.
+fn user_frame(text: &str, uuid: Option<&str>) -> Value {
+    let mut msg = json!({
+        "type": "user",
+        "message": { "role": "user", "content": text },
+        "parent_tool_use_id": null,
+        "session_id": "",
+    });
+    if let Some(uuid) = uuid {
+        msg["uuid"] = json!(uuid);
+    }
+    msg
+}
+
+/// The `cancel_async_message` control request that withdraws the queued message `uuid`.
+fn steer_cancel_request(uuid: &str) -> Value {
+    json!({
+        "type": "control_request",
+        "request_id": format!("{STEER_CANCEL_PREFIX}{uuid}"),
+        "request": { "subtype": "cancel_async_message", "message_uuid": uuid },
+    })
+}
+
+/// Settle the steers the CLI consumed: each is accepted.
+fn settle_consumed(state: &StdMutex<RunState>, uuids: &[String]) {
+    let mut st = state.lock().unwrap();
+    for uuid in uuids {
+        if let Some(tx) = st.steers.remove(uuid) {
+            let _ = tx.send(true);
+        }
+    }
 }
 
 /// A question request kept until it is answered or skipped.
@@ -689,16 +738,42 @@ async fn read_stdout(
                     let _ = write_line(&stdin, &msg).await;
                     continue;
                 }
+                Parsed::Consumed { uuids } => {
+                    settle_consumed(&state, &uuids);
+                    continue;
+                }
+                Parsed::SteerWithdrawn { uuid, cancelled } => {
+                    let mut st = state.lock().unwrap();
+                    if let Some(tx) = st.steers.remove(&uuid) {
+                        // Not cancelled: the CLI took it for a turn of its own, which runs now.
+                        if !cancelled {
+                            st.turn_active = true;
+                        }
+                        let _ = tx.send(!cancelled);
+                    }
+                    continue;
+                }
                 Parsed::TurnEnd { error } => {
-                    let interrupted = {
+                    let (interrupted, unconsumed) = {
                         let mut st = state.lock().unwrap();
                         let interrupted = st.interrupt_requested;
                         st.interrupt_requested = false;
                         st.turn_active = false;
                         st.pending.clear();
                         st.pending_questions.clear();
-                        interrupted
+                        let unconsumed: Vec<String> = st.steers.keys().cloned().collect();
+                        (interrupted, unconsumed)
                     };
+                    // #997: a message the turn did not take in is withdrawn, so the turn-end
+                    // delivery carries it instead of a turn the CLI would start by itself.
+                    for uuid in unconsumed {
+                        if let Err(e) = write_line(&stdin, &steer_cancel_request(&uuid)).await {
+                            tracing::warn!(target: "ember::claude", "withdrawing a mid-turn message failed: {e:#}");
+                            if let Some(tx) = state.lock().unwrap().steers.remove(&uuid) {
+                                let _ = tx.send(false);
+                            }
+                        }
+                    }
                     // An interrupted turn ends with an error `result`
                     // (`error_during_execution`, observed with 2.1.288); that is not a failure.
                     let outcome = match error {
@@ -721,7 +796,11 @@ async fn read_stdout(
     }
     // The process closed stdout. A turn cut short by anything but our own shutdown is reported.
     let (active, interrupted, shutting_down) = {
-        let st = state.lock().unwrap();
+        let mut st = state.lock().unwrap();
+        // Messages handed to the turn and not consumed stay with the caller (#997).
+        for (_, tx) in st.steers.drain() {
+            let _ = tx.send(false);
+        }
         (st.turn_active, st.interrupt_requested, st.shutting_down)
     };
     if active && !shutting_down {
@@ -758,13 +837,26 @@ impl AgentRun for ClaudeRun {
             st.turn_seq += 1;
             st.interrupt_requested = false;
         }
-        let msg = json!({
-            "type": "user",
-            "message": { "role": "user", "content": text },
-            "parent_tool_use_id": null,
-            "session_id": "",
-        });
-        write_line(&self.stdin, &msg).await
+        write_line(&self.stdin, &user_frame(text, None)).await
+    }
+
+    /// FR-T3 mid-turn delivery (#997): written on stdin with its own uuid while the turn runs; the
+    /// reader settles it from `user_message_uuids` or the withdrawal at the turn end.
+    async fn steer(&mut self, text: &str) -> anyhow::Result<Option<tokio::sync::oneshot::Receiver<bool>>> {
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        {
+            let mut st = self.state.lock().unwrap();
+            if !st.turn_active || st.interrupt_requested {
+                return Ok(None);
+            }
+            st.steers.insert(uuid.clone(), tx);
+        }
+        if let Err(e) = write_line(&self.stdin, &user_frame(text, Some(&uuid))).await {
+            self.state.lock().unwrap().steers.remove(&uuid);
+            return Err(e);
+        }
+        Ok(Some(rx))
     }
 
     async fn answer(
@@ -945,6 +1037,17 @@ pub enum Parsed {
     TurnEnd {
         error: Option<String>,
     },
+    /// `user_message_uuids` on an assistant or `result` frame: the user messages the turn has
+    /// consumed so far (#997).
+    Consumed {
+        uuids: Vec<String>,
+    },
+    /// The answer to our `cancel_async_message` for a steer: `cancelled` is whether it was
+    /// dropped from the queue (#997).
+    SteerWithdrawn {
+        uuid: String,
+        cancelled: bool,
+    },
 }
 
 /// Translates Claude Code stream-json stdout lines into [`Parsed`] items. Unknown or malformed
@@ -965,6 +1068,13 @@ impl LineParser {
             return Vec::new();
         };
         let mut out = Vec::new();
+        // #997: before the frame's own items, so a `result` settles its messages before its end.
+        if let Some(list) = v["user_message_uuids"].as_array() {
+            let uuids: Vec<String> = list.iter().filter_map(Value::as_str).map(str::to_string).collect();
+            if !uuids.is_empty() {
+                out.push(Parsed::Consumed { uuids });
+            }
+        }
         match v["type"].as_str().unwrap_or_default() {
             // FR-S16: sub-agent threads, recorded from 2.1.332. `task_started` names the thread
             // (only one with `subagent_type` is a sub-agent; a background command has none),
@@ -1141,7 +1251,15 @@ impl LineParser {
                 }
             }
             "control_response" => {
-                tracing::debug!(target: "ember::claude", "control_response: {}", v["response"]);
+                let r = &v["response"];
+                match r["request_id"].as_str().and_then(|id| id.strip_prefix(STEER_CANCEL_PREFIX)) {
+                    // An error answer (a CLI without the request) cancelled nothing.
+                    Some(uuid) => out.push(Parsed::SteerWithdrawn {
+                        uuid: uuid.to_string(),
+                        cancelled: r["subtype"] == "success" && r["response"]["cancelled"] == true,
+                    }),
+                    None => tracing::debug!(target: "ember::claude", "control_response: {r}"),
+                }
             }
             "control_cancel_request" => {
                 if let Some(id) = v["request_id"].as_str() {
@@ -1952,5 +2070,101 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             assert_eq!(cleanup_stale_mcp_files(&d.path().join("nope"), SystemTime::now()), 0);
         }
+    }
+
+    // FR-T3 mid-turn delivery (#997). Shapes from the protocol schema embedded in `claude`
+    // 2.1.336: the client uuid on the user frame, `user_message_uuids` on the reply frames, and
+    // `cancel_async_message` with its `cancelled` answer.
+    #[test]
+    fn fr_t3_claude_steer_frame_carries_its_uuid() {
+        let steered = user_frame("hi", Some("u-1"));
+        assert_eq!(steered["type"], "user");
+        assert_eq!(steered["message"]["content"], "hi");
+        assert_eq!(steered["uuid"], "u-1");
+        assert!(user_frame("hi", None).get("uuid").is_none());
+        let cancel = steer_cancel_request("u-1");
+        assert_eq!(cancel["type"], "control_request");
+        assert_eq!(cancel["request_id"], "ember_steer_u-1");
+        assert_eq!(cancel["request"]["subtype"], "cancel_async_message");
+        assert_eq!(cancel["request"]["message_uuid"], "u-1");
+    }
+
+    #[test]
+    fn fr_t3_claude_steer_is_accepted_by_user_message_uuids() {
+        let mut p = LineParser::default();
+        let assistant = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]},"user_message_uuids":["u-0","u-1"]}"#;
+        let out = p.parse(assistant);
+        assert_eq!(out[0], Parsed::Consumed { uuids: vec!["u-0".into(), "u-1".into()] });
+        let result = r#"{"type":"result","subtype":"success","is_error":false,"result":"done","user_message_uuids":["u-1"]}"#;
+        let out = p.parse(result);
+        assert_eq!(out.first(), Some(&Parsed::Consumed { uuids: vec!["u-1".into()] }));
+        assert_eq!(out.last(), Some(&Parsed::TurnEnd { error: None }));
+        // A frame without the list settles nothing.
+        assert!(!p
+            .parse(r#"{"type":"assistant","message":{"content":[]}}"#)
+            .iter()
+            .any(|o| matches!(o, Parsed::Consumed { .. })));
+
+        let state = StdMutex::new(RunState::default());
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        state.lock().unwrap().steers.insert("u-1".into(), tx);
+        settle_consumed(&state, &["u-9".to_string()]);
+        assert!(rx.try_recv().is_err(), "another uuid settles nothing");
+        settle_consumed(&state, &["u-0".to_string(), "u-1".to_string()]);
+        assert_eq!(rx.try_recv(), Ok(true));
+        assert!(state.lock().unwrap().steers.is_empty());
+    }
+
+    #[test]
+    fn fr_t3_claude_steer_withdrawal_answer_says_whether_it_was_dropped() {
+        let mut p = LineParser::default();
+        let answer = |body: &str| {
+            format!(r#"{{"type":"control_response","response":{{"request_id":"ember_steer_u-1",{body}}}}}"#)
+        };
+        assert_eq!(
+            p.parse(&answer(r#""subtype":"success","response":{"cancelled":true,"message_uuid":"u-1"}"#)),
+            vec![Parsed::SteerWithdrawn { uuid: "u-1".into(), cancelled: true }]
+        );
+        assert_eq!(
+            p.parse(&answer(r#""subtype":"success","response":{"cancelled":false}"#)),
+            vec![Parsed::SteerWithdrawn { uuid: "u-1".into(), cancelled: false }]
+        );
+        // A CLI that does not know the request cancelled nothing: the message runs on its own.
+        assert_eq!(
+            p.parse(&answer(r#""subtype":"error","error":"unsupported""#)),
+            vec![Parsed::SteerWithdrawn { uuid: "u-1".into(), cancelled: false }]
+        );
+        // Other control responses are not steers.
+        assert!(p
+            .parse(r#"{"type":"control_response","response":{"subtype":"success","request_id":"ember_1_x","response":{}}}"#)
+            .is_empty());
+    }
+
+    /// A real Claude Code 2.1.336 session (stream-json, paths scrubbed): a turn started without a
+    /// uuid runs `sleep 8`; 4 s in, a user message with uuid 93d928fe-... is written to stdin and
+    /// folded into the same turn.
+    #[test]
+    fn fr_t3_claude_steer_recorded_fold_is_accepted_and_the_turn_ends_once() {
+        const STEERED: &str = "93d928fe-6c02-4cb7-a944-be91cadb535e";
+        let out = parse_all(include_str!("../../tests/fixtures/claude/mid_turn_steer_2.1.336.jsonl"));
+        let ends: Vec<usize> =
+            out.iter().enumerate().filter(|(_, p)| matches!(p, Parsed::TurnEnd { .. })).map(|(i, _)| i).collect();
+        assert_eq!(ends.len(), 1, "one turn: {out:?}");
+        assert_eq!(out[ends[0]], Parsed::TurnEnd { error: None });
+        let first_consumed = out
+            .iter()
+            .position(|p| matches!(p, Parsed::Consumed { uuids } if uuids.iter().any(|u| u == STEERED)))
+            .expect("the steered uuid is listed as consumed");
+        assert!(first_consumed < ends[0], "accepted before the turn ends");
+
+        let state = StdMutex::new(RunState::default());
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        state.lock().unwrap().steers.insert(STEERED.to_string(), tx);
+        for p in &out {
+            if let Parsed::Consumed { uuids } = p {
+                settle_consumed(&state, uuids);
+            }
+        }
+        assert_eq!(rx.try_recv(), Ok(true));
     }
 }

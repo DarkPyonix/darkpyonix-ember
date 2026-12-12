@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{
-    Alignment, Color, IconRole, Paint, ShapeRole, TextOverflow, TypeRole,
+    Alignment, Color, Paint, ShapeRole, TextOverflow, TypeRole,
     WindowSizeClass,
 };
 
@@ -886,7 +886,7 @@ pub(super) fn BranchMenu(open: MutableState<bool>, text: &str, branches: &[Strin
                         });
                     });
                     let (create_actions, create_value, generation) = (actions.clone(), new_branch, generation);
-                    AppButton(BRANCH_POP_CREATE, Some(IconRole::Add), ButtonKind::Default, true, has && branch_input(&new_branch.get()).is_some(), false, move || {
+                    AppButton(BRANCH_POP_CREATE, Some(crate::app::ui::cr::shell::ICON_PLUS_SVG), ButtonKind::Default, true, has && branch_input(&new_branch.get()).is_some(), false, move || {
                         if let (Some(actions), Some(name)) = (create_actions.as_ref(), branch_input(&create_value.get())) {
                             let submitted = create_value.get();
                             let (value, generation) = (create_value, generation);
@@ -1821,7 +1821,7 @@ spacing = SP[1], content = move || {
             let click_armed = armed;
             let button = move || AppButton(
                 &amend_button_label(&commit_label(&branch_name, staged_files), warning, is_armed),
-                Some(IconRole::Check),
+                Some(crate::app::ui::cr::session::ICON_CHECK_SVG),
                 ButtonKind::Primary,
                 false,
                 can_commit,

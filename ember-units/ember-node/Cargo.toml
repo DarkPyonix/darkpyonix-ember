@@ -60,6 +60,11 @@ windows-sys = { version = "0.61", features = [
 [features]
 # The letify transport backend (SPEC FR-N5; the only backend since #1163). Already on through ember-network's default features (INTENT D36).
 letify = ["ember-network/letify"]
+# The NFR measurements (SPEC FR-D6, FR-X5, NFR-P1): no code effect. They take seconds and are
+# measured in a release build, so the normal `cargo test` does not build them; the Node
+# measurements job of `test.yml` runs them as a gate with
+# `cargo test --release --features measure`.
+measure = []
 
 [dev-dependencies]
 # Tests keep their sockets in a short directory inside the repository (SPEC FR-D3a).
@@ -72,3 +77,10 @@ tempfile = "3"
 axum = "0.8"
 # A paused clock for the merging tests (SPEC FR-X9f).
 tokio = { version = "1", features = ["full", "test-util"] }
+
+# NFR-P1 (idle-session memory, attach-to-snapshot latency): a measurement, built only with the
+# feature `measure` (SPEC FR-D6).
+[[test]]
+name = "term_nfr"
+path = "tests/term_nfr.rs"
+required-features = ["measure"]

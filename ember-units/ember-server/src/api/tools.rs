@@ -242,13 +242,19 @@ async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, ApiErr
     }
     let entries = integration_cards::list(&conn).map_err(storage_error)?;
     let mut integrations = Vec::with_capacity(entries.len() + 1);
-    for entry in std::iter::once(Integration::github())
-        .chain(entries.into_iter().map(RegisteredIntegration::into_public))
-    {
+    // A registered integration's card state is whether the server holds its connection, the
+    // check its metrics and an agent call make first (FR-S14c): no provider call, so the
+    // catalogue stays as fast as a table read. Re-authentication shows in its metrics. The
+    // built-in GitHub card reads its state from its own status path.
+    let registered_states = entries.into_iter().map(|row| {
+        let state = if tools.integrations.contains(&row.connection, row.provider) { "on" } else { "off" };
+        (row.into_public(), Some(state))
+    });
+    for (entry, state) in std::iter::once((Integration::github(), None)).chain(registered_states) {
         integrations.push(WithAccess {
             access: with_access(ToolKind::Integration, &entry.id)?,
             entry,
-            state: None,
+            state,
             detail: None,
         });
     }

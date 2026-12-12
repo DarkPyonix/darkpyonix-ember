@@ -1,7 +1,7 @@
 //! Native `tao` window and `wry` webview event loop.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::bridge::{BridgeError, BridgeHost, HostOutcome, WebviewBridge};
 use tao::dpi::{LogicalPosition, LogicalSize};
@@ -11,8 +11,8 @@ use tao::window::{Theme, Window, WindowBuilder, WindowId};
 use wry::{PageLoadEvent, WebContext, WebView, WebViewBuilder};
 
 use crate::ide_webview::cli::{
-    classify_navigation, window_title_for_page, ChromeMode, Config, NavigationDecision,
-    USER_CLOSED_EXIT_CODE, DARKPYONIX_BG_RGBA, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
+    classify_navigation, timing_line, window_title_for_page, ChromeMode, Config, NavigationDecision,
+    TIMING_ENV, USER_CLOSED_EXIT_CODE, DARKPYONIX_BG_RGBA, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
     MIN_WINDOW_WIDTH,
 };
 use crate::ide_webview::opener::{
@@ -39,6 +39,8 @@ pub enum UserEvent {
 struct ManagedWindow {
     logical_id: String,
     fallback_title: String,
+    /// When window creation started, for the NFR-B1 timing line.
+    created: Instant,
     window: Window,
     webview: WebView,
 }
@@ -73,6 +75,7 @@ fn spawn_window(
     chrome_mode: ChromeMode,
     cmd: &OpenWindowCommand,
 ) -> Result<(WindowId, ManagedWindow), String> {
+    let created = Instant::now();
     let mut wb = WindowBuilder::new()
         .with_title(&cmd.title)
         .with_inner_size(LogicalSize::new(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT))
@@ -158,6 +161,7 @@ fn spawn_window(
         ManagedWindow {
             logical_id: cmd.window_id.clone(),
             fallback_title: cmd.title.clone(),
+            created,
             window,
             webview,
         },
@@ -259,8 +263,7 @@ pub fn run(config: Config) -> Result<(), String> {
             Event::UserEvent(UserEvent::PageLoaded { logical_id, url }) => {
                 if let Some(managed) = registry.get(&logical_id) {
                     let next = window_title_for_page(&url, &managed.fallback_title);
-                    managed.window.set_title(&next);
-                }
+                    managed.window.set_title(&next);                }
             }
             Event::UserEvent(UserEvent::Ipc {
                 source_window_id,
@@ -290,6 +293,18 @@ pub fn run(config: Config) -> Result<(), String> {
                             reason = %reason,
                             "ignored bridge message"
                         );
+                    }
+                    HostOutcome::WorkbenchReady { source_window_id: ready_id } => {
+                        // The id is the logical one `detach.js` read from the shim, the key
+                        // of the registry.
+                        if let Some(managed) = registry.get(&ready_id) {
+                            let timing_env = std::env::var(TIMING_ENV).ok();
+                            if let Some(line) =
+                                timing_line(timing_env.as_deref(), &ready_id, managed.created.elapsed())
+                            {
+                                println!("{line}");
+                            }
+                        }
                     }
                     HostOutcome::Rejected(err) => {
                         tracing::warn!(

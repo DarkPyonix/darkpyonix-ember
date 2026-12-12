@@ -14,6 +14,11 @@ pub const DATA_DIR_ENV: &str = "EMBER_IDE_WEBVIEW_DATA_DIR";
 /// the machine (`ps`). Read once at start and removed from this process's environment
 /// ([`take_url_env`]), so nothing this window starts inherits it.
 pub const URL_ENV: &str = "EMBER_IDE_WEBVIEW_URL";
+/// Set to `1` or `true` to print one `NFR-B1 window=<id> ready_ms=<n>` line on stdout when a
+/// window's VS Code workbench is usable (the `workbench_ready` bridge message), measured from
+/// the start of window creation (SPEC NFR-B1,
+/// `.github/scripts/measure/nfr-b1.sh`).
+pub const TIMING_ENV: &str = "EMBER_IDE_WEBVIEW_TIMING";
 const DEFAULT_SMOKE_EXIT_MS: u64 = 500;
 
 /// Default desktop window dimensions in logical pixels.
@@ -229,7 +234,14 @@ pub fn derive_window_title(explicit: Option<&str>, url: &str) -> String {
     }
 }
 
-/// The window title after the page at `page_url` has loaded: `<folder> - Ember IDE` for the
+/// The NFR-B1 timing line for a window whose workbench is ready, `Some` only when `env` (the value of
+/// [`TIMING_ENV`]) is `1` or `true`. Never carries the page URL, which holds a ticket.
+pub fn timing_line(env: Option<&str>, window_id: &str, elapsed: std::time::Duration) -> Option<String> {
+    let on = env.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    on.then(|| format!("NFR-B1 window={window_id} ready_ms={:.1}", elapsed.as_secs_f64() * 1000.0))
+}
+
+/// The window title after the page at `page_url` has loaded:`<folder> - Ember IDE` for the
 /// page's workspace folder, else `fallback` (the title the window opened with). The page's own
 /// `document.title` (Code-OSS sets `<editor>, <folder>, <product>`) never becomes the window title,
 /// so every IDE window is named the same way whichever runtime serves it.
@@ -445,6 +457,16 @@ where
 mod tests {
     use super::*;
     use crate::bridge::{Position, Workspace};
+
+    #[test]
+    fn nfr_b1_timing_line_is_off_unless_the_env_asks_and_never_has_a_url() {
+        let d = std::time::Duration::from_micros(1_234_500);
+        assert_eq!(TIMING_ENV, "EMBER_IDE_WEBVIEW_TIMING");
+        assert_eq!(timing_line(None, "w1", d), None);
+        assert_eq!(timing_line(Some("0"), "w1", d), None);
+        assert_eq!(timing_line(Some("1"), "w1", d).as_deref(), Some("NFR-B1 window=w1 ready_ms=1234.5"));
+        assert!(timing_line(Some("TRUE"), "w1", d).is_some());
+    }
 
     /// Parse `args` (after the program name) with the page URL `env_url` from the environment.
     fn parse_env(

@@ -27,5 +27,5 @@ pub use webview_bridge::{BridgeError, LoopbackBridge, WebviewBridge};
 pub use host::{epoch_ms_now, notify_sibling_closed, BridgeHost, HostOutcome, WindowOpener};
 pub use messages::{
     decode, encode, BridgeMessage, DecodeError, Inbound, OpenWindow, Position,
-    Range, ScreenPoint, Scroll, SiblingWindowClosed, TabDetach, Workspace, HANDLER_NAME,
+    Range, ScreenPoint, Scroll, SiblingWindowClosed, TabDetach, WorkbenchReady, Workspace, HANDLER_NAME,
 };

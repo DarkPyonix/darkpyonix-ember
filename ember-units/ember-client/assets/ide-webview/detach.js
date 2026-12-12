@@ -51,7 +51,8 @@
   // ---------------------------------------------------------------------------------------
   // Protocol constants: keep in sync with ember-units/ember-client/bridge/src/messages.rs
   // ---------------------------------------------------------------------------------------
-  var KINDS = { tab_detach: true, sibling_window_closed: true, open_window: true };
+  var KINDS = { tab_detach: true, sibling_window_closed: true, open_window: true,
+                workbench_ready: true };
   var HANDLER_NAME = 'emberBridge';
   var EDITOR_KIND = 'vscode-web';
   // How far (CSS px) past the tab strip's rectangle the drop must land to count as a detach.
@@ -242,6 +243,27 @@
   // ---------------------------------------------------------------------------------------
   function now() {
     try { return performance.timeOrigin + performance.now(); } catch (e) { return Date.now(); }
+  }
+
+  /** VS Code's own "workbench restored" performance mark (workbench.ts, Code-OSS 1.139.1). */
+  var WORKBENCH_READY_MARK = 'code/didStartWorkbench';
+
+  /**
+   * NFR-B1: is the VS Code Web workbench usable? True once VS Code has set the performance mark
+   * `code/didStartWorkbench`. It sets the mark right before it moves the lifecycle to
+   * `Restored` (after the layout, including the visible editors, has restored, or after
+   * the restore finished if that took longer than 2 s). No DOM node or class marks that point:
+   * `.monaco-workbench` is added at the first render, and editor groups and status bar items
+   * appear before and after it. The mark is in the page's own performance timeline.
+   */
+  function isWorkbenchReady(win) {
+    try {
+      return win.performance.getEntriesByName(WORKBENCH_READY_MARK, 'mark').length > 0;
+    } catch (e) { return false; }
+  }
+
+  function buildWorkbenchReadyMessage(sourceWindowId) {
+    return { kind: 'workbench_ready', sourceWindowId: sourceWindowId };
   }
 
   function buildDetachMessage(o) {
@@ -562,6 +584,19 @@
       if (!r.ok) log('ember-bridge: detach not delivered', r);
     }, true);
 
+    // ---- workbench ready (NFR-B1): once per page, native host only ----
+    (function watchWorkbenchReady() {
+      var timer = null;
+      function check() {
+        if (!isWorkbenchReady(win)) return false;
+        if (timer !== null) win.clearInterval(timer);
+        send(win, buildWorkbenchReadyMessage(windowId()), null);
+        return true;
+      }
+      // A performance mark raises no event, so poll until it exists (once per page).
+      if (!check() && typeof win.setInterval === 'function') timer = win.setInterval(check, 25);
+    })();
+
     // ---- native → webview (FR-B4) ----
     function receive(data) {
       var res = decodeIncoming(data, log);
@@ -594,6 +629,8 @@
     extractFromTransfer: extractFromTransfer,
     parseStatusSelection: parseStatusSelection,
     buildDetachMessage: buildDetachMessage,
+    isWorkbenchReady: isWorkbenchReady,
+    buildWorkbenchReadyMessage: buildWorkbenchReadyMessage,
     decodeIncoming: decodeIncoming,
     buildWorkspaceQuery: buildWorkspaceQuery,
     pickTransport: pickTransport,

@@ -20,6 +20,8 @@ pub enum HostOutcome {
     Opened(OpenWindow),
     /// The opener refused or failed.
     OpenFailed { request: OpenWindow, error: String },
+    /// A window's workbench is usable (NFR-B1); the shell times it.
+    WorkbenchReady { source_window_id: String },
     /// Understood but nothing to do (already logged where relevant).
     Ignored { kind: String, reason: &'static str },
     /// Not a bridge message at all.
@@ -109,6 +111,9 @@ impl<O: WindowOpener> BridgeHost<O> {
                 }
                 self.open(req)
             }
+            BridgeMessage::WorkbenchReady(r) => {
+                HostOutcome::WorkbenchReady { source_window_id: r.source_window_id }
+            }
             BridgeMessage::SiblingWindowClosed(_) => HostOutcome::Ignored {
                 kind: "sibling_window_closed".to_owned(),
                 reason: "native-to-webview message received from a webview",
@@ -193,6 +198,14 @@ mod tests {
         host.handle_from_webview(&stamped);
         let latency = host.last_detach_latency_ms().expect("stamped detach has a latency");
         assert!((0.0..60_000.0).contains(&latency), "latency {latency} ms is not near zero");
+    }
+
+    #[test]
+    fn nfr_b1_workbench_ready_is_reported_not_opened() {
+        let mut host = BridgeHost::new(RecordingOpener::default(), "t");
+        let out = host.handle_from_webview(r#"{"kind":"workbench_ready","sourceWindowId":"w-9"}"#);
+        assert_eq!(out, HostOutcome::WorkbenchReady { source_window_id: "w-9".into() });
+        assert!(host.opener().opened.is_empty());
     }
 
     #[test]

@@ -1,7 +1,10 @@
 //! NFR-P1 measurement (SPEC §P): idle-session memory and attach-to-snapshot latency.
 //!
-//! Both tests are `#[ignore]` because they take about 15 s and are sensitive to machine load.
-//! Run on demand: `cargo test --locked --test term_nfr -- --ignored --nocapture --test-threads=1`.
+//! A measurement target, built only with the feature `measure` (SPEC FR-D6): the memory test takes
+//! about 15 s and both are sensitive to machine load, so they run one at a time. Each prints its
+//! figure and asserts the NFR-P1 bound (at most 2 MiB per idle session, attach to snapshot in at
+//! most 500 ms). The Node measurements job of `test.yml` runs them as a gate in a release build:
+//! `cargo test --locked --release --features measure --test term_nfr -- --nocapture --test-threads=1`.
 //!
 //! Scope: **in-memory transport only.** The 500 ms bound is asserted for the server's work client
 //! on the in-memory transport (terminal work, SPEC FR-X9b); a LAN is not measured here and the
@@ -84,7 +87,6 @@ fn rss_bytes() -> u64 {
 }
 
 #[tokio::test]
-#[ignore = "measurement (about 15 s); run with --ignored --test-threads=1"]
 async fn fifty_idle_sessions_cost_under_2_mb_each() {
     let f = start().await;
     // Warm up allocators, the thread pool and the first shell so the delta is per session.
@@ -106,7 +108,6 @@ async fn fifty_idle_sessions_cost_under_2_mb_each() {
 }
 
 #[tokio::test]
-#[ignore = "measurement; run with --ignored --test-threads=1 (in-memory transport only)"]
 async fn attach_to_snapshot_is_under_500_ms_on_the_in_memory_transport() {
     let f = start().await;
     let t = f.client.term_create(req(&f.root)).await.unwrap().term.unwrap();

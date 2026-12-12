@@ -11,10 +11,10 @@
 //!   listed extensions installed and then runs this test, which connects an `EditorSession`,
 //!   opens every `open` file (that sends `$activateByEvent("onLanguage:<id>")`) and waits. It
 //!   decides nothing: the harness reads the extension host log afterwards and compares it with
-//!   `expected.json`. Ignored by default and gated on `OSE_REGRESS_ADDR`:
+//!   `expected.json`. Built only with the `live-ose` feature and gated on `OSE_REGRESS_ADDR`:
 //!
 //! ```sh
-//! export OSE_REGRESS_CLIENT='cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test nfr_w1_extension_regression -- --ignored --nocapture'
+//! export OSE_REGRESS_CLIENT='cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test nfr_w1_extension_regression -- --nocapture'
 //! .github/scripts/ose/regress.sh "$(dirname "$(dirname "$EMBER_OSE_SERVER")")"
 //! ```
 //!
@@ -43,11 +43,16 @@
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
+#[cfg(feature = "live-ose")]
 use std::time::Duration;
 
+#[cfg(feature = "live-ose")]
 use ember_client::editor::debugger::{ConfigSelector, DebugRequest, DebugUpdate, SessionState};
+#[cfg(feature = "live-ose")]
 use ember_client::editor::webview::{WebviewEvent, WebviewKind, WebviewMessage, WebviewUpdate};
-use ember_client::editor::{EditorSession, SessionConfig, SessionUpdate};
+#[cfg(feature = "live-ose")]
+use ember_client::editor::{EditorSession, SessionConfig};
+use ember_client::editor::SessionUpdate;
 use serde_json::{json, Value};
 
 fn regression_dir() -> PathBuf {
@@ -297,6 +302,7 @@ fn fr_e9_per_extension_mode_opens_each_entry_in_its_own_session() {
     );
 }
 
+#[cfg(feature = "live-ose")]
 /// One session of the activation client: connect, open `opens` one after the other, stay `settle`
 /// seconds, disconnect. Returns the session's records and whether the connection was lost.
 async fn activation_session(addr: &str, ws: &Path, label: &str, opens: &[&Entry], settle: u64, print_scan: Option<&[Entry]>) -> (Gaps, bool) {
@@ -383,8 +389,8 @@ async fn activation_session(addr: &str, ws: &Path, label: &str, opens: &[&Entry]
     (gaps, lost)
 }
 
+#[cfg(feature = "live-ose")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "the activation client of .github/scripts/ose/regress.sh: needs OSE_REGRESS_ADDR and OSE_REGRESS_WS"]
 async fn nfr_w1_regression_client() {
     let (Some(addr), Some(ws)) = (std::env::var("OSE_REGRESS_ADDR").ok(), std::env::var_os("OSE_REGRESS_WS").map(PathBuf::from)) else {
         eprintln!("[regress-client] OSE_REGRESS_ADDR or OSE_REGRESS_WS not set; skipping");
@@ -515,10 +521,12 @@ fn fr_e9_per_extension_records_add_up_across_sessions() {
     assert_eq!(startup.to_json(), json!([{ "actor": "MainThreadSecretState", "method": "$getPassword", "count": 2, "extensions": ["a.ext"] }]));
 }
 
+#[cfg(feature = "live-ose")]
 fn has_python3() -> bool {
     std::process::Command::new("python3").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
 }
 
+#[cfg(feature = "live-ose")]
 /// Wait for a webview update matching `pick`, returning what `pick` returns. Commands that the
 /// extension host has not registered come back as `RunCommand` or `CommandFailed` and end the wait.
 async fn wait_webview<T>(
@@ -544,6 +552,7 @@ async fn wait_webview<T>(
     }
 }
 
+#[cfg(feature = "live-ose")]
 /// The webview check: the view command opens a panel, its HTML arrives, and one message goes to
 /// the extension and one comes back.
 async fn webview_check(
@@ -615,6 +624,7 @@ async fn webview_check(
     }
 }
 
+#[cfg(feature = "live-ose")]
 /// The debug check: `program` of the workspace opened, a breakpoint at its 1-based `line`, and a
 /// `debugpy` launch of it; passes when a session stops for the breakpoint with its top frame at
 /// `line`, and the session is stopped after.
@@ -689,6 +699,7 @@ async fn debug_check(
     DeepResult::fail(format!("the debug type never registered: {last}"))
 }
 
+#[cfg(feature = "live-ose")]
 /// The call stack the stop of session `id` loads: passes when its top frame is at `line`.
 async fn top_frame(rx: &mut tokio::sync::mpsc::UnboundedReceiver<SessionUpdate>, id: &str, line: u32) -> DeepResult {
     let end = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -709,8 +720,8 @@ async fn top_frame(rx: &mut tokio::sync::mpsc::UnboundedReceiver<SessionUpdate>,
     }
 }
 
+#[cfg(feature = "live-ose")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "the deep client of .github/scripts/ose/regress.sh (OSE_REGRESS_MODE=deep): needs OSE_REGRESS_ADDR and OSE_REGRESS_WS"]
 async fn nfr_w1_deep_checks() {
     if std::env::var("OSE_REGRESS_MODE").as_deref() != Ok("deep") {
         eprintln!("[regress-deep] OSE_REGRESS_MODE is not deep; skipping");

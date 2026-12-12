@@ -330,7 +330,7 @@ fn reopens(launch: Launch, multi_window: bool) -> bool {
 
 /// Flush the current state before the process exits or the window loop returns. The window
 /// record is not written here: a quit keeps the windows that were open (FR-P8 (3)).
-pub(crate) fn shutdown() -> i32 {
+pub fn shutdown() -> i32 {
     // The unsaved buffers of every editor window still open first (hot exit, FR-L31.6a): nothing
     // else here needs them.
     editor_backup::flush_on_exit();
@@ -369,66 +369,6 @@ fn flush_before_exit(
 
 #[cfg(test)]
 mod shutdown_tests {
-    /// Set in the child process of [`fr_l31_1_closing_an_editor_keeps_the_app_and_the_last_window_runs_shutdown`]:
-    /// the data folder its services use.
-    const CHILD_DIR: &str = "EMBER_TEST_CLOSE_EDITOR_DIR";
-    /// What the child prints once closing the editor has returned.
-    const STILL_RUNNING: &str = "still running after the editor closed";
-
-    /// The child half: services on their own data folder, an editor window open in the shell,
-    /// a pref changed in memory only, then 에디터 닫기, which closes that window and returns.
-    /// The process then ends the way the launch ends it when its last window closes.
-    #[test]
-    #[ignore = "run by fr_l31_1_closing_an_editor_keeps_the_app_and_the_last_window_runs_shutdown in a child process"]
-    fn fr_l31_1_child_closes_an_editor_then_its_last_window() {
-        let Ok(dir) = std::env::var(CHILD_DIR) else { return };
-        let data = std::path::PathBuf::from(dir);
-        let config = crate::app::config::AppConfig::from_values(Some("http://127.0.0.1:9".to_string()), Some(data), None);
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-        let client = rt.block_on(crate::core::Client::new(config.client_config())).unwrap();
-        let initial_prefs = crate::app::prefs::Prefs::default();
-        let s = crate::app::services::install(crate::app::services::Services {
-            config,
-            rt,
-            client,
-            demo: None,
-            outbox: std::sync::Arc::new(std::sync::Mutex::new(crate::app::model::Outbox::default())),
-            ui: crate::app::ui::coexist::SharedUi::new(initial_prefs.clone()),
-            initial_prefs,
-        });
-        s.ui.open_editor("ember".into(), "/work/ember".into());
-        // In memory only (`update_prefs` would save at once): only the exit path writes it.
-        let mut prefs = s.ui.prefs.get_untracked();
-        prefs.keymap = crate::app::ui::keymap::Keymap::JetBrains;
-        s.ui.prefs.set(prefs);
-        let key = s.ui.editors.get_untracked()[0].key;
-        s.ui.close_editor_key(key);
-        assert!(s.ui.editors.get_untracked().is_empty());
-        eprintln!("{STILL_RUNNING}");
-        std::process::exit(crate::app::shutdown());
-    }
-
-    #[test]
-    fn fr_l31_1_closing_an_editor_keeps_the_app_and_the_last_window_runs_shutdown() {
-        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
-        std::fs::create_dir_all(&scratch).unwrap();
-        let dir = tempfile::tempdir_in(scratch).unwrap();
-        // The libtest name is the module path without the crate name (`app::shutdown_tests::...`
-        // since the client crates merged), so derive it rather than hard-code it.
-        let module = module_path!().split_once("::").map_or(module_path!(), |(_, rest)| rest);
-        let child = format!("{module}::fr_l31_1_child_closes_an_editor_then_its_last_window");
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", child.as_str(), "--include-ignored", "--nocapture"])
-            .env(CHILD_DIR, dir.path())
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "the child did not exit cleanly: {:?}\n{stderr}", out.status);
-        assert!(stderr.contains(STILL_RUNNING), "closing the editor ended the process: {stderr}");
-        let saved = crate::app::prefs::load(&dir.path().join("prefs.json"));
-        assert_eq!(saved.keymap, crate::app::ui::keymap::Keymap::JetBrains, "prefs were not flushed at exit");
-    }
-
     #[test]
     fn fr_l31_1_editor_close_flushes_prefs_and_cache_before_exit() {
         let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");

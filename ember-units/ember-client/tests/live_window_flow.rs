@@ -1,9 +1,9 @@
 //! The Ember 에디터 window's flow against a real OSE, without a keyboard (SPEC FR-E12, #32 phase A
-//! step 3). Ignored by default and gated on `EMBER_OSE_SERVER`, like `live_session.rs`:
+//! step 3). Built only with the `live-ose` feature and gated on `EMBER_OSE_SERVER`, like `live_session.rs`:
 //!
 //! ```sh
 //! export EMBER_OSE_SERVER="$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
-//! cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test live_window_flow -- --ignored --nocapture
+//! cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test live_window_flow -- --nocapture
 //! ```
 //!
 //! The test plays the window's part: every session update goes into the [`WidgetBridge`] the
@@ -123,7 +123,6 @@ async fn pump(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs a real OSE server (EMBER_OSE_SERVER) and the network for Open VSX"]
 async fn live_window_flow_type_save_linter() {
     let Some(bin) = std::env::var_os("EMBER_OSE_SERVER").map(PathBuf::from) else {
         // FR-E12: in CI the live job always sets it, so a missing server there is a failure.

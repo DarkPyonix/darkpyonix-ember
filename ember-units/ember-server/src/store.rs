@@ -266,6 +266,7 @@ const MIGRATIONS: &[&str] = &[
     PROMPT_EVENTS_INDEX_MIGRATION,
     crate::projects::schema::LEADER_SESSION_MIGRATION,
     crate::editor_settings::MIGRATION,
+    crate::owner::profile::MIGRATION,
     SESSION_MODES_MIGRATION,
     crate::accounts::profiles::MIGRATION,
     crate::accounts::schema::USAGE_MIGRATION,

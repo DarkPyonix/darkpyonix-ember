@@ -599,6 +599,11 @@ impl ServerHub {
         self.save_registration(&reg)?;
         tracing::info!(name = %reg.device.name, hub = %reg.hub_url, "registered with the hub as main server");
         self.publish_app().await;
+        // Names the owner by the account's login (FR-S20); a hub that cannot be asked now is
+        // asked again when the watch starts.
+        if let Err(e) = self.check().await {
+            tracing::debug!("hub registration check after linking failed: {e}");
+        }
         // Now that the server is registered, discover the hub's relay, directory and long-poll support.
         let config = self.discover().await;
         if let Some(t) = self.transport.get() {
@@ -626,6 +631,13 @@ impl ServerHub {
         if state.is_revoked() {
             self.mark_revoked()?;
         }
+        // The hub confirmed the registration: its account's login names the owner unless a
+        // person set a name (FR-S20).
+        if let RegistrationState::Active(me) = &state {
+            if let Err(e) = crate::owner::profile::note_hub_login(&self.store, &me.github_login) {
+                tracing::warn!("could not store the owner name from the hub account: {e:#}");
+            }
+        }
         Ok(state)
     }
 
@@ -640,6 +652,11 @@ impl ServerHub {
         tokio::spawn(async move {
             if let Some(hub) = weak.upgrade() {
                 hub.publish_app().await;
+                // One `GET /me` at start, whichever way the watch goes on: it names the owner
+                // by the account's login (FR-S20).
+                if let Err(e) = hub.check().await {
+                    tracing::debug!("hub registration check at start failed: {e}");
+                }
             }
             // (registered_at, watcher): rebuilt when the registration changes.
             let mut watcher: Option<(i64, DeviceWatcher)> = None;

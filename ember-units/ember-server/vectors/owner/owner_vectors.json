@@ -1221,6 +1221,11 @@
     },
     {
       "method": "GET",
+      "template": "/api/usage/members",
+      "class": "token"
+    },
+    {
+      "method": "GET",
       "template": "/api/usage/summary",
       "class": "token"
     },

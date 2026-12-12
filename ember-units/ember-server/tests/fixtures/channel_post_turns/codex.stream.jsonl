@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"01a2430a-c6ce-77d0-b789-3f0672165bbc"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll locate the channel posting tool."}}
+{"type":"item.started","item":{"id":"item_1","type":"mcp_tool_call","server":"ember-channels","tool":"channel_post","arguments":{"channel":"6f1c2a9e-1b7d-4c55-9e0a-3f2b8d4c7a10","text":"The build status is unverified."},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"mcp_tool_call","server":"ember-channels","tool":"channel_post","arguments":{"channel":"6f1c2a9e-1b7d-4c55-9e0a-3f2b8d4c7a10","text":"The build status is unverified."},"result":{"content":[{"type":"text","text":"Posted message m-1 in channel 6f1c2a9e-1b7d-4c55-9e0a-3f2b8d4c7a10."}],"structured_content":null},"error":null,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":""}}
+{"type":"turn.completed","usage":{"input_tokens":65623,"cached_input_tokens":57216,"cache_write_input_tokens":0,"output_tokens":138,"reasoning_output_tokens":23}}

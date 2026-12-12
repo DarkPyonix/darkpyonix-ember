@@ -449,6 +449,7 @@ pub fn usage_summary(now: i64) -> crate::core::api::UsageSummary {
                 cost_usd: None,
                 sessions: 2,
                 by_agent: vec![claude, codex],
+                by_session: Vec::new(),
             }
         })
         .collect();
@@ -468,6 +469,108 @@ pub fn usage_summary(now: i64) -> crate::core::api::UsageSummary {
         approval_wait_median_ms: None,
         days,
     }
+}
+
+/// Today's tokens of one project for the demo (the Session status view): the project's
+/// sessions `(id, agent)` each with a sample count, and the day's totals and harness split
+/// summed from them, as the server's `day=` summary adds them up. The cost stays unknown.
+pub fn project_day(now: i64, sessions: &[(String, String)]) -> crate::core::api::UsageSummary {
+    use crate::core::api::{AgentUsageRow, SessionDayRow, UsageDayRow, UsageSummary};
+    const SAMPLE: [u64; 4] = [360_000, 210_000, 90_000, 40_000];
+    let mut by_session: Vec<SessionDayRow> = sessions
+        .iter()
+        .enumerate()
+        .map(|(i, (id, agent))| {
+            let total = SAMPLE[i % SAMPLE.len()];
+            SessionDayRow {
+                session_id: id.clone(),
+                agent: agent.clone(),
+                input_tokens: total * 4 / 5,
+                output_tokens: total - total * 4 / 5,
+                total_tokens: total,
+                turns: 3 + i as u64,
+                cost_usd: None,
+            }
+        })
+        .collect();
+    by_session.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens).then_with(|| a.session_id.cmp(&b.session_id)));
+    let mut by_agent: Vec<AgentUsageRow> = Vec::new();
+    for r in &by_session {
+        match by_agent.iter_mut().find(|a| a.agent == r.agent) {
+            Some(a) => {
+                a.input_tokens += r.input_tokens;
+                a.output_tokens += r.output_tokens;
+                a.total_tokens += r.total_tokens;
+                a.turns += r.turns;
+            }
+            None => by_agent.push(AgentUsageRow {
+                agent: r.agent.clone(),
+                input_tokens: r.input_tokens,
+                output_tokens: r.output_tokens,
+                total_tokens: r.total_tokens,
+                turns: r.turns,
+                cost_usd: None,
+            }),
+        }
+    }
+    let sum = |f: fn(&SessionDayRow) -> u64| by_session.iter().map(f).sum::<u64>();
+    let day = UsageDayRow {
+        day: day_string(now),
+        input_tokens: sum(|r| r.input_tokens),
+        output_tokens: sum(|r| r.output_tokens),
+        total_tokens: sum(|r| r.total_tokens),
+        turns: sum(|r| r.turns),
+        cost_usd: None,
+        sessions: by_session.len() as u64,
+        by_agent: by_agent.clone(),
+        by_session,
+    };
+    UsageSummary {
+        from: day.day.clone(),
+        to: day.day.clone(),
+        input_tokens: day.input_tokens,
+        output_tokens: day.output_tokens,
+        total_tokens: day.total_tokens,
+        turns: day.turns,
+        cost_usd: None,
+        by_agent,
+        cost_note: Some("no price table".into()),
+        days: vec![day],
+        approvals_answered: 0,
+        approval_wait_median_ms: None,
+    }
+}
+
+/// The 팀원별 효율 answer for the demo (FR-L23.2): the given sessions `(id, agent)`, each with
+/// sample turns and tokens in the shape `GET /api/usage/members` sends, most completed first.
+/// The figures follow the mockup's `homeStats.eff` (14, 11, 9, 8, 7 and 5 tasks); the sixth
+/// member's harness reported no usage, so its tokens per task read 알 수 없음. The tile marks the
+/// demo's figures 예시.
+pub fn members_usage(now: i64, sessions: &[(String, String)]) -> crate::core::api::MembersUsage {
+    use crate::core::api::{MemberUsageRow, MembersUsage};
+    // (completed, failed, interrupted, tokens per completed turn, reported)
+    const SAMPLE: [(u64, u64, u64, u64, bool); 6] = [
+        (14, 1, 2, 41_000, true),
+        (11, 1, 0, 32_000, true),
+        (9, 0, 1, 52_000, true),
+        (8, 1, 0, 38_000, true),
+        (7, 1, 3, 21_000, true),
+        (5, 1, 0, 0, false),
+    ];
+    let members = sessions
+        .iter()
+        .zip(SAMPLE)
+        .map(|((id, agent), (completed, failed, interrupted, per_task, reported))| MemberUsageRow {
+            session_id: id.clone(),
+            agent: agent.clone(),
+            completed,
+            failed,
+            interrupted,
+            total_tokens: completed * per_task,
+            reported,
+        })
+        .collect();
+    MembersUsage { from: day_string(now - 6 * DAY_MS), to: day_string(now), members }
 }
 
 /// A demo member's name; with `EMBER_CR_DEMO_LONG_NAMES=1` (review captures of a header that

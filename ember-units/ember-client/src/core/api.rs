@@ -3259,6 +3259,19 @@ pub struct AgentUsageRow {
     pub cost_usd: Option<f64>,
 }
 
+/// Tokens one session (a member) reported on one day. Missing fields decode as zero or `None`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SessionDayRow {
+    pub session_id: String,
+    pub agent: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+    pub turns: u64,
+    pub cost_usd: Option<f64>,
+}
+
 /// One UTC day of a summary.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -3271,6 +3284,9 @@ pub struct UsageDayRow {
     pub cost_usd: Option<f64>,
     pub sessions: u64,
     pub by_agent: Vec<AgentUsageRow>,
+    /// Every session that reported usage that day, most tokens first; one that reported
+    /// nothing is absent.
+    pub by_session: Vec<SessionDayRow>,
 }
 
 /// `GET /api/usage/summary`. `cost_usd` is `null` today: the SPEC has no price table.
@@ -3308,6 +3324,36 @@ pub struct SessionUsage {
     pub cost_note: Option<String>,
 }
 
+/// One member's (session's) ended turns and reported tokens over the window of
+/// `GET /api/usage/members` (FR-L23.2). `reported: false` means its harness sent no token counts
+/// there: `total_tokens` is then unknown, not zero.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MemberUsageRow {
+    pub session_id: String,
+    pub agent: String,
+    pub completed: u64,
+    pub failed: u64,
+    pub interrupted: u64,
+    pub total_tokens: u64,
+    pub reported: bool,
+}
+
+/// `GET /api/usage/members?days=&tz=`: every unarchived member that ended a turn in the last
+/// `days` local days of the zone, most completed turns first. `from` and `to` are local days.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MembersUsage {
+    pub from: String,
+    pub to: String,
+    pub members: Vec<MemberUsageRow>,
+}
+
+fn members_usage_path(days: u32, tz: &str) -> String {
+    let q = serde_urlencoded::to_string([("days", days.to_string()), ("tz", tz.to_string())]).unwrap_or_default();
+    format!("/usage/members?{q}")
+}
+
 fn usage_summary_path(period: &UsagePeriod, project: Option<&str>) -> String {
     let mut q: Vec<(&str, String)> = match period {
         UsagePeriod::Days(n) => vec![("days", n.to_string())],
@@ -3325,6 +3371,12 @@ impl Api {
     /// of one project. Cost is `None` until a price table is specified.
     pub async fn usage_summary(&self, period: &UsagePeriod, project: Option<&str>) -> ApiResult<UsageSummary> {
         self.get(&usage_summary_path(period, project)).await
+    }
+
+    /// Each member's completed, failed and interrupted turns and reported tokens over the last
+    /// `days` days counted in the IANA zone `tz` (FR-L23.2).
+    pub async fn usage_members(&self, days: u32, tz: &str) -> ApiResult<MembersUsage> {
+        self.get(&members_usage_path(days, tz)).await
     }
 
     /// Tokens one session's harness reported (FR-U7).
@@ -3514,6 +3566,34 @@ mod usage_summary_tests {
     use super::*;
 
     #[test]
+    fn fr_l23_eff_members_path_carries_days_and_the_zone() {
+        assert_eq!(members_usage_path(7, "Asia/Seoul"), "/usage/members?days=7&tz=Asia%2FSeoul");
+    }
+
+    #[test]
+    fn fr_l23_eff_members_decode_the_server_shape() {
+        let m: MembersUsage = serde_json::from_value(json!({
+            "from": "2026-11-04", "to": "2026-11-10",
+            "members": [
+                {"session_id": "s1", "agent": "codex", "completed": 4, "failed": 1, "interrupted": 2,
+                 "total_tokens": 1200, "reported": true},
+                {"session_id": "s2", "completed": 0, "failed": 0, "interrupted": 1}
+            ]
+        }))
+        .unwrap();
+        assert_eq!((m.from.as_str(), m.to.as_str()), ("2026-11-04", "2026-11-10"));
+        assert_eq!(m.members.len(), 2);
+        let a = &m.members[0];
+        assert_eq!((a.completed, a.failed, a.interrupted, a.total_tokens, a.reported), (4, 1, 2, 1200, true));
+        assert_eq!(a.agent, "codex");
+        let b = &m.members[1];
+        assert!(!b.reported, "a missing field decodes as not reported, never as a known 0");
+        assert_eq!(b.interrupted, 1);
+        let empty: MembersUsage = serde_json::from_value(json!({})).unwrap();
+        assert!(empty.members.is_empty());
+    }
+
+    #[test]
     fn fr_u7_summary_path_carries_days_day_and_project() {
         assert_eq!(usage_summary_path(&UsagePeriod::Days(7), None), "/usage/summary?days=7");
         assert_eq!(
@@ -3537,6 +3617,26 @@ mod usage_summary_tests {
         assert_eq!(s.total_tokens, 15);
         assert_eq!(s.cost_usd, None);
         assert_eq!(s.cost_note.as_deref(), Some("no price table"));
+    }
+
+    #[test]
+    fn fr_u7_summary_decodes_tokens_per_session_of_a_day() {
+        let s: UsageSummary = serde_json::from_value(json!({
+            "days": [{"day": "2026-11-06", "total_tokens": 45, "turns": 3,
+                      "by_session": [
+                          {"session_id": "s1", "agent": "codex", "input_tokens": 20, "output_tokens": 10, "total_tokens": 30, "turns": 2, "cost_usd": null},
+                          {"session_id": "s2", "total_tokens": 15}
+                      ]}]
+        }))
+        .unwrap();
+        let rows = &s.days[0].by_session;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].session_id, "s1");
+        assert_eq!(rows[0].agent, "codex");
+        assert_eq!(rows[0].total_tokens, 30);
+        assert_eq!(rows[1].agent, "", "a missing field decodes as empty, not an error");
+        let older: UsageDayRow = serde_json::from_value(json!({"day": "2026-11-06"})).unwrap();
+        assert!(older.by_session.is_empty());
     }
 
     #[test]

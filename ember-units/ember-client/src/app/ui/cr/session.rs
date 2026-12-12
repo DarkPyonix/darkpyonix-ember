@@ -33,7 +33,7 @@ use crate::core::LauncherStatus;
 pub use crate::app::ui::session::{
     INFO_PANEL_W, IdeChoice, status_card_width, status_grid_columns, status_page_pad, token_tile, ComputerRow, NodeStatus, PrList, PrRow, StatusTone, SubNode, TokenRow,
     COMPUTERS_CAPTION, COMPUTERS_EMPTY, LOAD_CARD_TITLE, PR_CARD_TITLE, SUBAGENT_CARD_TITLE,
-    TOKENS_CAPTION, TOKENS_EMPTY, computer_fill_pct, computer_rows, computer_value_text,
+    tokens_caption, tokens_empty_text, computer_fill_pct, computer_rows, computer_value_text,
     cpu_fill_tone, pr_count_text, running_by_computer, session_count_rows, subagent_empty_text, subagent_tree, token_rows,
     token_value_text, token_width_pct, vendor_accent, InfoCard, KanbanColumn, PANE_H, PaneMove, PaneTab,
     PaneToggle, ProjectPanes, SIDE_LIST_W, SOON, Section, SessionView, SideListMode, UI_STRINGS,
@@ -3390,6 +3390,10 @@ struct StatusCardsData {
     /// What the sub-agent card says with no tree (FR-S16).
     tree_empty: &'static str,
     tokens: Vec<TokenRow>,
+    /// The caption over the token rows (UTC day, and the demo's sample mark).
+    tokens_caption: String,
+    /// What the token block says with no rows: loading, failed or none reported today.
+    tokens_empty: &'static str,
     computers: Vec<ComputerRow>,
     counts: Vec<String>,
     compact: bool,
@@ -3571,11 +3575,11 @@ fn LoadCard(weighted: bool, d: StatusCardsData) {
     let name_w = if d.compact { 90.0 } else { 118.0 };
     StatusCardShell(weighted, ICON_CPU_SVG, LOAD_CARD_TITLE, || {}, move || {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().fill_max_width(), {
-            Label(TOKENS_CAPTION, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+            Label(&d.tokens_caption, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
             if d.tokens.is_empty() {
-                EmptyText(TOKENS_EMPTY);
+                EmptyText(d.tokens_empty);
             }
-            let max = d.tokens.iter().map(|t| t.k).max().unwrap_or(0);
+            let max = d.tokens.iter().map(|t| t.tokens).max().unwrap_or(0);
             for t in d.tokens.iter() {
                 let m = t.member.clone();
                 let project = d.project.clone();
@@ -3593,9 +3597,9 @@ fn LoadCard(weighted: bool, d: StatusCardsData) {
                     },
                     &t.member.name,
                     name_w,
-                    token_width_pct(t.k, max),
+                    token_width_pct(t.tokens, max),
                     tone_color(vendor_accent(&t.member.agent), p),
-                    &token_value_text(t.k),
+                    &token_value_text(t.tokens),
                 );
             }
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[1])) };
@@ -3864,6 +3868,11 @@ pub fn StatusView(
                         crate::app::bridge::request_computer_load();
                         let subagents = services().ui.live.subagents.get();
                         let load = services().ui.live.computer_load.get();
+                        // FR-U7: each member's tokens today, from the project's day summary
+                        // (the same request as the 오늘 토큰 tile above).
+                        crate::app::bridge::request_project_day(&proj_owned);
+                        let day = services().ui.live.project_day.get().get(&proj_owned).cloned().unwrap_or_default();
+                        let today = crate::app::ui::home::today_utc();
                         StatusCardsGrid(
                             window.width_dp,
                             StatusCardsData {
@@ -3874,7 +3883,9 @@ pub fn StatusView(
                                 },
                                 tree: subagent_tree(&members_for_cards, &subagents),
                                 tree_empty: subagent_empty_text(&members_for_cards, &subagents),
-                                tokens: token_rows(demo_cards, &members_for_cards),
+                                tokens: token_rows(&day, &today, &members_for_cards),
+                                tokens_caption: tokens_caption(demo_cards),
+                                tokens_empty: tokens_empty_text(&day),
                                 computers: computer_rows(&computers, &proj_owned, &load, &running),
                                 counts: session_count_rows(&members_for_cards),
                                 compact: window.width_dp <= 560.0,

@@ -2406,12 +2406,15 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
                                                     }) };
                                                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), {
                                                         NavIcon(ICON_FOLDER_SVG, p.muted.to_argb(), 16.0);
-                                                        Label("DarkPyonix/darkpyonix-ember", Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
+                                                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
+                                                                WrapLabel("DarkPyonix/darkpyonix-ember", Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
+                                                            }) };
                                                     }) };
                                                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), {
                                                         NavIcon(ICON_GIT_SVG, p.muted.to_argb(), 16.0);
-                                                        Label("feat/shim-wiring", Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
-                                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                                                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
+                                                                WrapLabel("feat/shim-wiring", Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
+                                                            }) };
                                                         Pill("worktree", PillTone::Grey, true);
                                                     }) };
                                                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), content = move || {
@@ -2436,7 +2439,7 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
                                                                 Some(1),
                                                             );
                                                             { use ::compose_rust::ui::Column; Column!(alignment = Alignment::CenterEnd, modifier = Modifier::new().weight(1.0), {
-                                                                    Label(
+                                                                    WrapLabel(
                                                                         v,
                                                                         Fs::Sm,
                                                                         Weight::Regular,
@@ -5371,7 +5374,7 @@ mod tests {
         let demo = prod.split("InfoCard::Environment if is_demo => {").nth(1).unwrap().split("InfoCard::Environment => {").next().unwrap();
         assert!(demo.contains("WrapLabel(\"DarkPyonix/darkpyonix-ember\""), "{demo}");
         assert!(demo.contains("WrapLabel(\"feat/shim-wiring\""), "{demo}");
-        assert!(!demo.contains("Label(\"DarkPyonix/") && !demo.contains(" Label(\"feat/"), "{demo}");
+        assert!(!demo.contains(" Label(\"DarkPyonix/") && !demo.contains(" Label(\"feat/"), "{demo}");
     }
     /// FR-L42: the single view's top bar shows the conversation's mode as a pill.
     #[test]

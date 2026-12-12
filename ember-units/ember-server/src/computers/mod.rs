@@ -334,6 +334,27 @@ impl From<rusqlite::Error> for ComputerError {
 /// other computer).
 pub const DUPLICATE_PEER: &str = "a computer with this peer id is already registered";
 
+/// The start of the refusal text when this server has no transport to reach a computer with.
+pub const NO_TRANSPORT: &str = "this server has no transport";
+
+/// The start and end of the refusal text for a name another computer has.
+const NAME_TAKEN_START: &str = "a computer named ";
+const NAME_TAKEN_END: &str = " already exists";
+
+/// The typed `code` of a registration refusal, so that a client tells them apart without reading
+/// the text: `peer_id_missing` (no peer id given), `peer_already_registered` (another computer
+/// has this peer id), `name_taken` (another computer has this name) and `transport_off` (this
+/// server has no transport). `None` for any other error.
+pub fn register_refusal_code(e: &ComputerError) -> Option<&'static str> {
+    match e {
+        ComputerError::MissingPeerId => Some("peer_id_missing"),
+        ComputerError::BadRequest(m) if m == DUPLICATE_PEER => Some("peer_already_registered"),
+        ComputerError::BadRequest(m) if m.starts_with(NAME_TAKEN_START) && m.ends_with(NAME_TAKEN_END) => Some("name_taken"),
+        ComputerError::BadRequest(m) if m.starts_with(NO_TRANSPORT) => Some("transport_off"),
+        _ => None,
+    }
+}
+
 /// Backfill `computers.peer_id` from `peer_json` during [`schema::PEER_ID_UNIQUE_MIGRATION`]
 /// (#640). Rows whose `peer_json` does not parse as a canonical `PeerAddr` (`FR-N6`) are skipped,
 /// and any pre-existing duplicate `peer_id` (possible on databases created before #637) is
@@ -473,7 +494,7 @@ impl Registry {
                         return Err(ComputerError::BadRequest(DUPLICATE_PEER.into()));
                     }
                 }
-                Err(ComputerError::BadRequest(format!("a computer named {name:?} already exists")))
+                Err(ComputerError::BadRequest(format!("{NAME_TAKEN_START}{name:?}{NAME_TAKEN_END}")))
             }
             Err(e) => Err(e.into()),
         }
@@ -1237,7 +1258,7 @@ impl Computers {
         }
         let Some(dialer) = &self.dialer else {
             return Err(ComputerError::BadRequest(format!(
-                "this server has no transport; set {}=1 to register computers",
+                "{NO_TRANSPORT}; set {}=1 to register computers",
                 crate::transport::ENABLE_ENV
             )));
         };

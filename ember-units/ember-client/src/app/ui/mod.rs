@@ -10,6 +10,7 @@ pub mod coexist;
 pub mod cr;
 pub mod compat;
 pub mod add_computer;
+pub mod hub_link;
 pub mod agents;
 pub mod back;
 pub mod channel_owner;

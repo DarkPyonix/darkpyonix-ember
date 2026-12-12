@@ -3735,6 +3735,481 @@ mod hub_device_tests {
     }
 }
 
+// ---- adding a computer by peer id or from the hub (FR-C2, FR-X9h, #1290) -------------------
+
+/// What both add routes answer with 201: the server's `Computer`. Its peer record is not read:
+/// the computer list is fetched again after an add.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AddedComputer {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// An add call failed. The kind decides the sentence on screen; the server's text never reaches
+/// it.
+#[derive(Debug)]
+pub enum AddComputerError {
+    /// 503: the hub is off on this server (hub pick only).
+    HubOff,
+    /// 400 `transport_off`: the server runs without the transport, so it reaches no computer.
+    TransportOff,
+    /// 400 `peer_already_registered`: a computer with this peer id is already in the list.
+    AlreadyRegistered,
+    /// 400 `name_taken`: another computer has this name.
+    NameTaken,
+    /// 422, or 400 `peer_id_missing`: the server could not read the peer id (or an address) as
+    /// a device key.
+    BadPeer,
+    /// 404 on the hub route: the device is not in the server's hub account.
+    UnknownDevice,
+    /// 409 or 410 on the hub route: the server is not linked to a hub account, or the hub
+    /// removed it.
+    HubNotLinked,
+    /// 502 on the hub route: the hub could not be reached.
+    HubUnreachable,
+    Api(ApiError),
+}
+
+impl AddComputerError {
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            AddComputerError::HubOff => Some(503),
+            AddComputerError::TransportOff | AddComputerError::AlreadyRegistered | AddComputerError::NameTaken => Some(400),
+            AddComputerError::BadPeer => Some(422),
+            AddComputerError::UnknownDevice => Some(404),
+            AddComputerError::HubNotLinked => Some(409),
+            AddComputerError::HubUnreachable => Some(502),
+            AddComputerError::Api(e) => e.status(),
+        }
+    }
+}
+
+impl From<ApiError> for AddComputerError {
+    fn from(e: ApiError) -> Self {
+        let code = e.code().map(str::to_string);
+        match (e.status(), code.as_deref()) {
+            (Some(503), _) => AddComputerError::HubOff,
+            (Some(400), Some("transport_off")) => AddComputerError::TransportOff,
+            (Some(400), Some("peer_already_registered")) => AddComputerError::AlreadyRegistered,
+            (Some(400), Some("name_taken")) => AddComputerError::NameTaken,
+            (Some(400), Some("peer_id_missing")) | (Some(422), _) => AddComputerError::BadPeer,
+            (Some(404), _) => AddComputerError::UnknownDevice,
+            (Some(409 | 410), _) => AddComputerError::HubNotLinked,
+            (Some(502), _) => AddComputerError::HubUnreachable,
+            _ => AddComputerError::Api(e),
+        }
+    }
+}
+
+/// `/computers`, below `/api`.
+pub(crate) fn computers_path() -> &'static str {
+    "/computers"
+}
+
+/// `POST /computers` body: `{name, peer}` and `addrs` only when given. The server refuses
+/// unknown fields, so nothing else is sent (no `url`, no `token`).
+pub(crate) fn add_computer_body(name: &str, peer: &str, addrs: &[String]) -> serde_json::Value {
+    if addrs.is_empty() {
+        json!({ "name": name, "peer": peer })
+    } else {
+        json!({ "name": name, "peer": peer, "addrs": addrs })
+    }
+}
+
+/// `/hub/devices/{endpoint_id}/computer`, below `/api`. The id is one path segment.
+pub(crate) fn hub_device_computer_path(endpoint_id: &str) -> String {
+    format!("{}/{}/computer", hub_devices_path(), seg(endpoint_id))
+}
+
+/// `POST /hub/devices/{id}/computer` body: `{name}` when the owner typed one, else `{}` (the
+/// server takes the hub's name).
+pub(crate) fn hub_device_computer_body(name: Option<&str>) -> serde_json::Value {
+    match name {
+        Some(n) => json!({ "name": n }),
+        None => json!({}),
+    }
+}
+
+impl Api {
+    /// Registers a computer by the peer id the owner typed (an owner route), with the optional
+    /// `host:port` addresses of the node's transport listener.
+    pub async fn add_computer(&self, name: &str, peer: &str, addrs: &[String]) -> Result<AddedComputer, AddComputerError> {
+        Ok(Self::decode(self.post(computers_path(), add_computer_body(name, peer, addrs)).await?)?)
+    }
+
+    /// Registers one of the hub account's devices as a computer (an owner route). The server
+    /// finds its address through the hub; `name` `None` keeps the hub's name.
+    pub async fn add_hub_computer(&self, endpoint_id: &str, name: Option<&str>) -> Result<AddedComputer, AddComputerError> {
+        Ok(Self::decode(self.post(&hub_device_computer_path(endpoint_id), hub_device_computer_body(name)).await?)?)
+    }
+}
+
+#[cfg(test)]
+mod add_computer_tests {
+    use super::*;
+
+    const PEER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn refusal(status: StatusCode, body: &'static str) -> AddComputerError {
+        Api::check(Raw { status, body: Bytes::from_static(body.as_bytes()) }).unwrap_err().into()
+    }
+
+    #[test]
+    fn fr_c2_owner_adds_a_computer_by_peer_id() {
+        assert_eq!(computers_path(), "/computers");
+        assert_eq!(add_computer_body("lab", PEER, &[]), json!({"name": "lab", "peer": PEER}));
+        let addrs = vec!["192.168.0.20:7000".to_string(), "[fe80::1]:7000".to_string()];
+        let body = add_computer_body("lab", PEER, &addrs);
+        assert_eq!(body, json!({"name": "lab", "peer": PEER, "addrs": ["192.168.0.20:7000", "[fe80::1]:7000"]}));
+        assert!(body.get("url").is_none() && body.get("token").is_none());
+        // The 201 answer is the server's Computer, with its peer record.
+        let c: AddedComputer = serde_json::from_value(json!({
+            "id": "c1", "name": "lab", "peer": {"peer": PEER, "relays": [], "direct": []}, "created_at": 5
+        }))
+        .unwrap();
+        assert_eq!(c, AddedComputer { id: "c1".into(), name: "lab".into() });
+        // POST /api/computers is an owner route: the owner key goes with it over HTTP.
+        assert!(crate::core::owner::owner_route(&Method::POST, "/api/computers"));
+    }
+
+    #[test]
+    fn fr_c2_owner_registers_a_hub_device() {
+        assert_eq!(hub_device_computer_path(PEER), format!("/hub/devices/{PEER}/computer"));
+        assert!(!hub_device_computer_path("a/b").contains("a/b"));
+        assert_eq!(hub_device_computer_body(None), json!({}));
+        assert_eq!(hub_device_computer_body(Some("gpu box")), json!({"name": "gpu box"}));
+        assert!(crate::core::owner::owner_route(&Method::POST, &format!("/api{}", hub_device_computer_path(PEER))));
+    }
+
+    #[test]
+    fn fr_c2_add_computer_refusals_are_typed_by_status_and_code() {
+        let bad = StatusCode::BAD_REQUEST;
+        assert!(matches!(
+            refusal(bad, r#"{"error":"a computer with this peer id is already registered","code":"peer_already_registered"}"#),
+            AddComputerError::AlreadyRegistered
+        ));
+        assert!(matches!(refusal(bad, r#"{"error":"x","code":"name_taken"}"#), AddComputerError::NameTaken));
+        assert!(matches!(refusal(bad, r#"{"error":"x","code":"transport_off"}"#), AddComputerError::TransportOff));
+        assert!(matches!(refusal(bad, r#"{"error":"x","code":"peer_id_missing"}"#), AddComputerError::BadPeer));
+        // axum's JSON rejection: a peer id that is not a device key, as plain text.
+        assert!(matches!(refusal(StatusCode::UNPROCESSABLE_ENTITY, "Failed to deserialize"), AddComputerError::BadPeer));
+        assert!(matches!(refusal(StatusCode::SERVICE_UNAVAILABLE, r#"{"error":"the hub is off"}"#), AddComputerError::HubOff));
+        assert!(matches!(refusal(StatusCode::NOT_FOUND, r#"{"error":"device x is not in this hub account"}"#), AddComputerError::UnknownDevice));
+        assert!(matches!(refusal(StatusCode::CONFLICT, r#"{"error":"not registered"}"#), AddComputerError::HubNotLinked));
+        assert!(matches!(refusal(StatusCode::GONE, r#"{"error":"revoked"}"#), AddComputerError::HubNotLinked));
+        assert!(matches!(refusal(StatusCode::BAD_GATEWAY, r#"{"error":"hub down"}"#), AddComputerError::HubUnreachable));
+        // A 400 with no known code stays the plain error, with its status.
+        let e = refusal(bad, r#"{"error":"invalid computer name"}"#);
+        assert!(matches!(e, AddComputerError::Api(_)));
+        assert_eq!(e.status(), Some(400));
+        let e = refusal(StatusCode::FORBIDDEN, r#"{"error":"x","code":"owner_required"}"#);
+        assert!(matches!(&e, AddComputerError::Api(a) if a.is_owner_required()));
+    }
+}
+
+// ---- linking the server to the hub and approving link codes (FR-C2, FR-N2, #1290) -----------
+
+/// A device as `GET /api/hub` names this server's registration: only what the sheet shows.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct HubLinkedDevice {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub role: String,
+}
+
+/// A link that waits for approval: the code to show and the address to open. `expires_at` is in
+/// Unix seconds.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct HubPendingLink {
+    pub user_code: String,
+    #[serde(default)]
+    pub verification_uri: String,
+    #[serde(default)]
+    pub verification_uri_complete: String,
+    #[serde(default)]
+    pub expires_at: i64,
+}
+
+impl HubPendingLink {
+    /// The address to open: the one that carries the code, else the plain approval page.
+    pub fn url(&self) -> &str {
+        if self.verification_uri_complete.trim().is_empty() {
+            &self.verification_uri
+        } else {
+            &self.verification_uri_complete
+        }
+    }
+}
+
+/// `GET /api/hub`: the parts of the server's hub status the add-computer sheet reads. Tolerant:
+/// a field the server did not send keeps its default.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct HubLinkStatus {
+    #[serde(default)]
+    pub hub_url: String,
+    /// This server's endpoint id on the hub.
+    #[serde(default)]
+    pub endpoint_id: String,
+    #[serde(default)]
+    pub registered: bool,
+    #[serde(default)]
+    pub device: Option<HubLinkedDevice>,
+    #[serde(default)]
+    pub revoked: bool,
+    #[serde(default)]
+    pub pending: Option<HubPendingLink>,
+    /// Why the last link attempt ended without a registration. Only whether it is set is read:
+    /// its text never reaches the screen.
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+/// `GET /api/hub/link-codes/{code}`: the device a pending code would let into the account.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct LinkCodeRequest {
+    #[serde(default)]
+    pub user_code: String,
+    pub endpoint_id: String,
+    #[serde(default)]
+    pub name: String,
+    /// `main_server`, `computer` or `client`.
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub expires_at: i64,
+}
+
+/// A hub link or approval call failed. The kind decides the sentence on screen; the server's text
+/// never reaches it.
+#[derive(Debug)]
+pub enum HubLinkError {
+    /// 503 `hub_off`: the server runs with the hub off.
+    HubOff,
+    /// 409 `already_linked`: this server is linked already.
+    AlreadyLinked,
+    /// 409 `readmit_required`: the hub knows this server's key (it removed it and the owner has
+    /// not re-admitted it on darkpyonix.dev).
+    ReadmitRequired,
+    /// 409 `hub_not_linked`: this server is not linked, so it cannot look up or decide a code.
+    NotLinked,
+    /// 410 `hub_revoked`: the hub removed this server.
+    Revoked,
+    /// 404 `not_found`: the code is unknown, decided already or expired.
+    CodeNotFound,
+    /// 404 without a code: this connection does not serve the route (linking and approving are
+    /// on the server's local listener only, never over the transport).
+    LocalOnly,
+    /// 403 `browser_approval_required`: only a browser signed in to darkpyonix.dev may approve
+    /// this code (a `main_server` link, or a re-admitted device's link).
+    BrowserApprovalRequired,
+    /// 429 `rate_limited`: the hub asks to wait.
+    RateLimited,
+    /// 502 `hub_unreachable`: the hub could not be reached, or answered unexpectedly.
+    HubUnreachable,
+    Api(ApiError),
+}
+
+impl HubLinkError {
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            HubLinkError::HubOff => Some(503),
+            HubLinkError::AlreadyLinked | HubLinkError::ReadmitRequired | HubLinkError::NotLinked => Some(409),
+            HubLinkError::Revoked => Some(410),
+            HubLinkError::CodeNotFound | HubLinkError::LocalOnly => Some(404),
+            HubLinkError::BrowserApprovalRequired => Some(403),
+            HubLinkError::RateLimited => Some(429),
+            HubLinkError::HubUnreachable => Some(502),
+            HubLinkError::Api(e) => e.status(),
+        }
+    }
+}
+
+impl From<ApiError> for HubLinkError {
+    fn from(e: ApiError) -> Self {
+        let code = e.code().map(str::to_string);
+        match (e.status(), code.as_deref()) {
+            (Some(503), _) => HubLinkError::HubOff,
+            (Some(409), Some("already_linked")) => HubLinkError::AlreadyLinked,
+            (Some(409), Some("readmit_required")) => HubLinkError::ReadmitRequired,
+            (Some(409), Some("hub_not_linked")) => HubLinkError::NotLinked,
+            (Some(410), _) => HubLinkError::Revoked,
+            (Some(404), Some("not_found")) => HubLinkError::CodeNotFound,
+            (Some(404), None) => HubLinkError::LocalOnly,
+            (Some(403), Some("browser_approval_required")) => HubLinkError::BrowserApprovalRequired,
+            (Some(429), _) => HubLinkError::RateLimited,
+            (Some(502), _) => HubLinkError::HubUnreachable,
+            _ => HubLinkError::Api(e),
+        }
+    }
+}
+
+/// `/hub`, below `/api`.
+pub(crate) fn hub_status_path() -> &'static str {
+    "/hub"
+}
+
+/// `/hub/link`, below `/api`.
+pub(crate) fn hub_link_path() -> &'static str {
+    "/hub/link"
+}
+
+/// `POST /hub/link` body: `{name}` when the owner typed one, else `{}` (the server names itself
+/// after its host).
+pub(crate) fn hub_link_body(name: Option<&str>) -> serde_json::Value {
+    match name {
+        Some(n) => json!({ "name": n }),
+        None => json!({}),
+    }
+}
+
+/// `/hub/link-codes/{code}`, below `/api`. The code is one path segment.
+pub(crate) fn hub_link_code_path(code: &str) -> String {
+    format!("/hub/link-codes/{}", seg(code))
+}
+
+/// `POST /hub/link-codes/{code}` body.
+pub(crate) fn hub_decide_body(approve: bool) -> serde_json::Value {
+    json!({ "approve": approve })
+}
+
+impl Api {
+    /// The server's hub registration: linked, waiting for approval, removed, or not linked.
+    pub async fn hub_status(&self) -> Result<HubLinkStatus, HubLinkError> {
+        Ok(self.get(hub_status_path()).await?)
+    }
+
+    /// Starts linking this server to the darkpyonix.dev account (an owner route). The answer is
+    /// the code and the address the owner opens in a signed-in browser; a link already waiting
+    /// is answered as it is.
+    pub async fn hub_link(&self, name: Option<&str>) -> Result<HubPendingLink, HubLinkError> {
+        Ok(Self::decode(self.post(hub_link_path(), hub_link_body(name)).await?)?)
+    }
+
+    /// Stops waiting for a link (an owner route).
+    pub async fn hub_link_cancel(&self) -> Result<(), HubLinkError> {
+        Self::check(self.send(Method::DELETE, hub_link_path(), None).await?)?;
+        Ok(())
+    }
+
+    /// Who a pending link code would let into the account.
+    pub async fn hub_link_code(&self, code: &str) -> Result<LinkCodeRequest, HubLinkError> {
+        Ok(self.get(&hub_link_code_path(code)).await?)
+    }
+
+    /// Approves or refuses a pending link code as the account's main server (an owner route).
+    pub async fn hub_decide_link_code(&self, code: &str, approve: bool) -> Result<(), HubLinkError> {
+        self.post(&hub_link_code_path(code), hub_decide_body(approve)).await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod hub_link_tests {
+    use super::*;
+
+    const PEER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn refusal(status: StatusCode, body: &'static str) -> HubLinkError {
+        Api::check(Raw { status, body: Bytes::from_static(body.as_bytes()) }).unwrap_err().into()
+    }
+
+    #[test]
+    fn fr_c2_owner_links_the_server_to_the_hub() {
+        assert_eq!(hub_status_path(), "/hub");
+        assert_eq!(hub_link_path(), "/hub/link");
+        assert_eq!(hub_link_body(None), json!({}));
+        assert_eq!(hub_link_body(Some("mini")), json!({"name": "mini"}));
+        // Linking and stopping are owner routes: the owner key goes with them over HTTP. Reading
+        // the status is not.
+        assert!(crate::core::owner::owner_route(&Method::POST, "/api/hub/link"));
+        assert!(crate::core::owner::owner_route(&Method::DELETE, "/api/hub/link"));
+        assert!(!crate::core::owner::owner_route(&Method::GET, "/api/hub"));
+
+        // The 202 answer is the server's PendingView.
+        let p: HubPendingLink = serde_json::from_value(json!({
+            "user_code": "BCDF-GHJK", "verification_uri": "https://darkpyonix.dev/link",
+            "verification_uri_complete": "https://darkpyonix.dev/link?code=BCDF-GHJK", "expires_at": 1700000900
+        }))
+        .unwrap();
+        assert_eq!(p.url(), "https://darkpyonix.dev/link?code=BCDF-GHJK");
+        assert_eq!(p.expires_at, 1_700_000_900);
+        let plain = HubPendingLink { verification_uri_complete: " ".into(), ..p.clone() };
+        assert_eq!(plain.url(), "https://darkpyonix.dev/link");
+
+        // The status: registered with the hub's device, waiting, or removed; extra fields are
+        // skipped and missing ones keep their default.
+        let st: HubLinkStatus = serde_json::from_value(json!({
+            "hub_url": "https://api.darkpyonix.dev", "relay_url": null, "relay_urls": [], "relay_source": "derived",
+            "pkarr_url": "https://api.darkpyonix.dev/pkarr", "long_poll": true, "endpoint_id": PEER,
+            "registered": true, "device": {"endpoint_id": PEER, "name": "mini", "role": "main_server", "created_at": 5,
+            "online": true}, "registered_at": 6, "revoked": false, "revoked_at": null, "pending": null,
+            "last_error": null, "sync_devices": false
+        }))
+        .unwrap();
+        assert!(st.registered && !st.revoked && st.pending.is_none());
+        assert_eq!(st.device, Some(HubLinkedDevice { name: "mini".into(), role: "main_server".into() }));
+        let waiting: HubLinkStatus = serde_json::from_value(json!({
+            "registered": false, "revoked": false, "last_error": null,
+            "pending": {"user_code": "BCDF-GHJK", "verification_uri": "https://darkpyonix.dev/link",
+                        "verification_uri_complete": "https://darkpyonix.dev/link?code=BCDF-GHJK", "expires_at": 1700000900}
+        }))
+        .unwrap();
+        assert_eq!(waiting.pending, Some(p.clone()));
+        let bare: HubLinkStatus = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(bare, HubLinkStatus::default());
+    }
+
+    #[test]
+    fn fr_c2_owner_approves_a_link_code() {
+        assert_eq!(hub_link_code_path("BCDF-GHJK"), "/hub/link-codes/BCDF-GHJK");
+        assert!(!hub_link_code_path("a/b?c").contains("a/b"));
+        assert_eq!(hub_decide_body(true), json!({"approve": true}));
+        assert_eq!(hub_decide_body(false), json!({"approve": false}));
+        // Deciding is an owner route; looking up who asks is not.
+        assert!(crate::core::owner::owner_route(&Method::POST, &format!("/api{}", hub_link_code_path("BCDF-GHJK"))));
+        assert!(!crate::core::owner::owner_route(&Method::GET, &format!("/api{}", hub_link_code_path("BCDF-GHJK"))));
+        let r: LinkCodeRequest = serde_json::from_value(json!({
+            "user_code": "BCDF-GHJK", "endpoint_id": PEER, "name": "laptop", "role": "computer", "expires_at": 9
+        }))
+        .unwrap();
+        assert_eq!(
+            r,
+            LinkCodeRequest { user_code: "BCDF-GHJK".into(), endpoint_id: PEER.into(), name: "laptop".into(), role: "computer".into(), expires_at: 9 }
+        );
+    }
+
+    #[test]
+    fn fr_c2_hub_link_refusals_are_typed_by_status_and_code() {
+        let conflict = StatusCode::CONFLICT;
+        assert!(matches!(refusal(StatusCode::SERVICE_UNAVAILABLE, r#"{"error":"the hub is off","code":"hub_off"}"#), HubLinkError::HubOff));
+        assert!(matches!(refusal(conflict, r#"{"error":"x","code":"already_linked"}"#), HubLinkError::AlreadyLinked));
+        assert!(matches!(refusal(conflict, r#"{"error":"x","code":"readmit_required"}"#), HubLinkError::ReadmitRequired));
+        assert!(matches!(refusal(conflict, r#"{"error":"x","code":"hub_not_linked"}"#), HubLinkError::NotLinked));
+        assert!(matches!(refusal(StatusCode::GONE, r#"{"error":"x","code":"hub_revoked"}"#), HubLinkError::Revoked));
+        assert!(matches!(refusal(StatusCode::NOT_FOUND, r#"{"error":"x","code":"not_found"}"#), HubLinkError::CodeNotFound));
+        // A route this connection does not serve answers 404 with no body.
+        assert!(matches!(refusal(StatusCode::NOT_FOUND, ""), HubLinkError::LocalOnly));
+        assert!(matches!(
+            refusal(StatusCode::FORBIDDEN, r#"{"error":"x","code":"browser_approval_required"}"#),
+            HubLinkError::BrowserApprovalRequired
+        ));
+        assert!(matches!(refusal(StatusCode::TOO_MANY_REQUESTS, r#"{"error":"x","code":"rate_limited"}"#), HubLinkError::RateLimited));
+        assert!(matches!(refusal(StatusCode::BAD_GATEWAY, r#"{"error":"x","code":"hub_unreachable"}"#), HubLinkError::HubUnreachable));
+        // A 409 with no known code stays the plain error, with its status.
+        let e = refusal(conflict, r#"{"error":"conflict on the hub (409): x"}"#);
+        assert!(matches!(e, HubLinkError::Api(_)));
+        assert_eq!(e.status(), Some(409));
+        let e = refusal(StatusCode::FORBIDDEN, r#"{"error":"x","code":"owner_required"}"#);
+        assert!(matches!(&e, HubLinkError::Api(a) if a.is_owner_required()));
+        let e = refusal(StatusCode::FORBIDDEN, r#"{"error":"x","code":"scope_denied"}"#);
+        assert!(matches!(&e, HubLinkError::Api(a) if a.is_scope_denied()));
+        assert_eq!(HubLinkError::LocalOnly.status(), Some(404));
+        assert_eq!(HubLinkError::Revoked.status(), Some(410));
+    }
+}
+
 // ---- Enrol code flow (FR-C1, FR-C2, FR-C2c, FR-C2g, D39) ----
 
 /// The answer to minting a one-time enrol code. The code and the command hold the secret, so

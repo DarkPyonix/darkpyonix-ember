@@ -647,6 +647,45 @@ async fn fr_x9h_registering_without_a_peer_id_is_400_peer_id_missing() {
     assert!(f.computers.registry().list().unwrap().is_empty());
 }
 
+/// FR-C2 (#1290): the refusals of a registration carry typed codes, which the client's add
+/// sheet reads instead of the text: a peer id already registered, a name in use, a peer id that
+/// is not a device key, and a server without the transport.
+#[tokio::test]
+async fn fr_c2_add_computer_refusals_carry_typed_codes() {
+    let f = fixture();
+    let app = api_app(&f);
+    let pi = peer().peer.to_string();
+    let (st, body) = call(&app, Method::POST, "/api/computers", Some(json!({ "name": "pi", "peer": pi }))).await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+
+    let (st, body) = call(&app, Method::POST, "/api/computers", Some(json!({ "name": "pi two", "peer": pi }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "peer_already_registered", "{body}");
+
+    let other = peer().peer.to_string();
+    let (st, body) = call(&app, Method::POST, "/api/computers", Some(json!({ "name": "pi", "peer": other }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "name_taken", "{body}");
+
+    let (st, _) = call_raw(&app, "/api/computers", json!({ "name": "bad", "peer": "zz" })).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Another refusal keeps no code.
+    let (st, body) = call(&app, Method::POST, "/api/computers", Some(json!({ "name": LOCAL, "peer": other }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.get("code").is_none(), "{body}");
+    assert_eq!(f.computers.registry().list().unwrap().len(), 1);
+
+    // A server with no transport reaches no computer.
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let sessions = Sessions::new(store.clone(), Vec::new());
+    let computers = Computers::with_transport(Registry::new(store), fake_connector(), Some("/opt/ember/bin/ember-exec".into()), None);
+    let app = computers::api::router(computers, sessions);
+    let (st, body) = call(&app, Method::POST, "/api/computers", Some(json!({ "name": "pi", "peer": other }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "transport_off", "{body}");
+}
+
 /// FR-X9h: there is no `url` field; a body that carries one is refused, with or without a peer.
 #[tokio::test]
 async fn fr_x9h_a_url_in_the_registration_is_refused() {

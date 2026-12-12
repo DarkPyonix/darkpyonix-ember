@@ -194,8 +194,11 @@ fn fr_p8_windows_atomic_0600() {
     let path = dir.path().join("data").join(OPEN_WINDOWS_FILE);
     record_in(&path, entry(WindowKind::Ember, "c", "p", "/f")).unwrap();
     record_in(&path, entry(WindowKind::Ember, "c", "q", "/g")).unwrap();
-    let names: Vec<String> = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-    assert_eq!(names, [OPEN_WINDOWS_FILE], "the temporary file is renamed, not left behind");
+    let mut names: Vec<String> = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    // The record and its lock file (which stays, as the record is replaced by a rename).
+    let lock = format!("{OPEN_WINDOWS_FILE}.lock");
+    assert_eq!(names, [OPEN_WINDOWS_FILE, lock.as_str()], "the temporary file is renamed, not left behind");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -383,4 +386,65 @@ fn fr_p8_windows_single_instance_lock() {
     // A lock that does not read is taken over.
     std::fs::write(dir.path().join(INSTANCE_LOCK_FILE), "garbage").unwrap();
     assert_eq!(try_lock(dir.path(), 300, now).unwrap(), LockOutcome::Acquired);
+}
+
+/// The app and its VS Code helpers are separate processes that both rewrite the record, so each
+/// read and rewrite holds a cross-process lock on `open-windows.json.lock` (FR-P8 (3)). Two
+/// writers, each opening its own file handles, record and forget many times at once, and no
+/// change is lost. (`File::lock` locks per open handle, so two threads with their own handles
+/// exclude each other as two processes do.)
+#[test]
+fn fr_p8_windows_concurrent_writers_lose_no_change() {
+    const ROUNDS: usize = 150;
+    let dir = scratch();
+    let path = dir.path().join(OPEN_WINDOWS_FILE);
+    let writers: Vec<_> = ["shell", "helper"]
+        .into_iter()
+        .map(|who| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                for i in 0..ROUNDS {
+                    let e = entry(WindowKind::Vscode, who, &format!("p{i}"), "/f");
+                    record_in(&path, e.clone()).unwrap();
+                    // Every odd window is closed by the user again.
+                    if i % 2 == 1 {
+                        forget_in(&path, &e.key()).unwrap();
+                    }
+                }
+            })
+        })
+        .collect();
+    for w in writers {
+        w.join().unwrap();
+    }
+    let mut got: Vec<(String, String)> = load(&path).windows.into_iter().map(|e| (e.computer, e.project)).collect();
+    got.sort();
+    let mut want: Vec<(String, String)> = ["shell", "helper"]
+        .into_iter()
+        .flat_map(|who| (0..ROUNDS).filter(|i| i % 2 == 0).map(move |i| (who.to_owned(), format!("p{i}"))))
+        .collect();
+    want.sort();
+    assert_eq!(got, want, "every record and every forget of both writers is kept");
+    assert!(dir.path().join(format!("{OPEN_WINDOWS_FILE}.lock")).exists(), "the lock is a sibling file");
+}
+
+/// A VS Code window already open is not opened twice: the first launch claims its computer,
+/// project and folder before the helper starts, so a second launch (a reopen racing a pick) finds
+/// it taken; the claim is given back when the helper fails to start or its window ends.
+#[test]
+fn fr_p8_windows_a_vscode_window_already_open_is_not_opened_twice() {
+    use ember_client::app::ide::{claim_vscode_window, release_vscode_window, vscode_window_open};
+    use ember_client::app::open_windows::WindowKey;
+    let key = WindowKey { kind: WindowKind::Vscode, computer: "fr-p8-claim".into(), project: "alpha".into(), folder: "/a".into() };
+    let other = WindowKey { folder: "/b".into(), ..key.clone() };
+    assert!(!vscode_window_open(&key));
+    assert!(claim_vscode_window(&key), "the first launch opens it");
+    assert!(vscode_window_open(&key));
+    assert!(!claim_vscode_window(&key), "a second launch opens no second window");
+    assert!(claim_vscode_window(&other), "another folder is another window");
+    release_vscode_window(&key);
+    assert!(!vscode_window_open(&key));
+    assert!(claim_vscode_window(&key), "after it ended it opens again");
+    release_vscode_window(&key);
+    release_vscode_window(&other);
 }

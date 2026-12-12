@@ -255,6 +255,7 @@ fn record(id: &str, cwd: &Path) -> SessionRecord {
         pinned: false,
         archived: false,
         chat_mode: ember_server::store::ChatMode::Agent,
+        resumed: false,
     }
 }
 

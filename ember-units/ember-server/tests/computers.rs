@@ -487,6 +487,7 @@ fn record(id: &str, agent: AgentKind) -> SessionRecord {
         pinned: false,
         archived: false,
         chat_mode: ember_server::store::ChatMode::Agent,
+        resumed: false,
     }
 }
 

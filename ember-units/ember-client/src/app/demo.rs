@@ -536,6 +536,8 @@ pub fn project_day(now: i64, sessions: &[(String, String)]) -> crate::core::api:
         by_agent,
         cost_note: Some("no price table".into()),
         days: vec![day],
+        approvals_answered: 0,
+        approval_wait_median_ms: None,
     }
 }
 

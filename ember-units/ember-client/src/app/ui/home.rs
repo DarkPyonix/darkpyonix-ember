@@ -17,6 +17,10 @@ use crate::core::state::{LauncherStatus, Reachability, State};
 
 use crate::app::model;
 
+/// What a row says while what it stands for is not offered yet (a harness or an integration
+/// the server does not serve).
+pub const UNAVAILABLE: &str = "준비 중입니다";
+
 /// The built-in project that holds Home chats by default (FR-L13).
 pub const DEFAULT_PROJECT: &str = "기본 프로젝트";
 
@@ -2658,6 +2662,7 @@ mod tests {
             id: "m7".into(),
             project: "ember".into(),
             agent: "claude-code".into(),
+            agent_unknown: false,
             cwd: "/w".into(),
             model: None,
             native_id: None,
@@ -2873,6 +2878,7 @@ mod tests {
     #[test]
     fn nfr_l4_home_text_has_no_plain_da_endings() {
         let mut strings: Vec<String> = vec![
+            UNAVAILABLE,
             DEFAULT_PROJECT,
             GREETING,
             COMPOSER_PLACEHOLDER,
@@ -2918,7 +2924,7 @@ mod tests {
 
     #[test]
     fn no_em_dash_in_home_strings() {
-        for s in [GREETING, COMPOSER_PLACEHOLDER] {
+        for s in [UNAVAILABLE, GREETING, COMPOSER_PLACEHOLDER] {
             assert!(!s.contains('\u{2014}'));
         }
     }

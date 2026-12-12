@@ -232,15 +232,15 @@ pub enum Compression {
 
 /// The encoding of the frames after `work` on its stream, or the refusal for an encoding this
 /// node does not support. `kind` is `work`'s kind ([`work_kind`]).
-pub fn compression(work: &Work, kind: &work::Kind) -> Result<Compression, Output> {
+pub fn compression(work: &Work, kind: &work::Kind) -> Result<Compression, Box<Output>> {
     match Encoding::try_from(work.encoding) {
         Ok(Encoding::None) => Ok(Compression::None),
         Ok(Encoding::Zstd) if carries_chunks(kind) => Ok(Compression::ZstdChunks),
         Ok(Encoding::Zstd) => Ok(Compression::ZstdStream),
-        Err(_) => Err(refused(
+        Err(_) => Err(Box::new(refused(
             RefusalCode::UnsupportedEncoding,
             format!("this node does not support encoding {}", work.encoding),
-        )),
+        ))),
     }
 }
 
@@ -450,16 +450,16 @@ pub fn refused_errno(code: RefusalCode, message: impl Into<String>, errno: Optio
 
 /// The kind a [`Work`] frame names, or the refusal for one whose kind this schema does not
 /// have. A kind added to a newer schema decodes here with `kind` unset.
-pub fn work_kind(work: &Work) -> Result<&work::Kind, Output> {
+pub fn work_kind(work: &Work) -> Result<&work::Kind, Box<Output>> {
     work.kind
         .as_ref()
-        .ok_or_else(|| refused(RefusalCode::UnknownKind, "this node does not know that kind of work"))
+        .ok_or_else(|| Box::new(refused(RefusalCode::UnknownKind, "this node does not know that kind of work")))
 }
 
 /// The input an [`Input`] frame carries, or the refusal for one that does not belong to the
 /// stream's work: an input of another kind, or any input to a kind that takes none.
-pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::Kind, Output> {
-    let wrong = || refused(RefusalCode::WrongInput, format!("{} takes no such input", work_name(work)));
+pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::Kind, Box<Output>> {
+    let wrong = || Box::new(refused(RefusalCode::WrongInput, format!("{} takes no such input", work_name(work))));
     match (work, input.kind.as_ref().ok_or_else(wrong)?) {
         (
             work::Kind::Exec(_)

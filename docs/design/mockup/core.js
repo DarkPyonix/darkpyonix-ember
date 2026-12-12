@@ -38,7 +38,7 @@ Object.keys(window.EMBER_DEMO).forEach(function(k){if(!(k in D)) D[k]=JSON.parse
 (D.projects||[]).forEach(function(p){if(p.characterStyle==="mallang") p.characterStyle="malang"; if(!p.characterStyle) p.characterStyle=p.charStyle||"mongle"});
 function save(){try{localStorage.setItem(KEY,JSON.stringify(D))}catch(e){}}
 /* demo reset clears saved state and per-project UI keys (session tabs and layouts, views, last project, IDE choice stays) */
-function resetDemo(){try{localStorage.removeItem(KEY); var ks=[]; for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i); if(/^ember-mock-(stabs|view|view-last|layout):/.test(k)||k==="ember-mock-lastproj") ks.push(k)} ks.forEach(function(k){localStorage.removeItem(k)})}catch(e){} location.reload()}
+function resetDemo(){try{localStorage.removeItem(KEY); localStorage.removeItem("ember.account"); var ks=[]; for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i); if(/^ember-mock-(stabs|view|view-last|layout):/.test(k)||k==="ember-mock-lastproj") ks.push(k)} ks.forEach(function(k){localStorage.removeItem(k)})}catch(e){} location.reload()}
 
 var IC=window.EMBER_ICONS;
 function I(n){return '<svg class="i" viewBox="0 0 24 24">'+IC[n]+'</svg>'}
@@ -143,9 +143,9 @@ function shell(active,inner){
   '<button class="tool" data-act="settings" title="설정" aria-label="설정">'+I("gear")+'<span class="lbl">설정</span></button>'+
   '<button class="tool" data-act="platform" title="플랫폼 미리보기 전환" aria-label="플랫폼 미리보기: '+platLabel()+'">'+I("cpu")+'<span class="lbl">플랫폼: '+platLabel()+'</span></button>'+
   '<button class="tool" data-act="reset" title="데모 초기화" aria-label="데모 초기화">'+I("refresh")+'<span class="lbl">데모 초기화</span></button></div>'+
-  '<div class="me">'+av("BREW","round sm")+'<div><b style="font-size:13px;display:block">BREW</b><div class="small muted me-srv" title="연결된 메인 서버"><i></i>mac-mini · 연결됨</div></div></div>'+
+  meRow()+
   '</aside>'+inner+
-  '<div class="phonemenu"><button class="icon-btn sm" data-act="pmenu" title="메뉴" aria-label="도구 메뉴" aria-haspopup="true">'+I("menu")+'</button><div class="pmenu-pop" role="menu"><button data-act="theme" role="menuitem">'+I("moon")+'테마 전환</button><button data-act="settings" role="menuitem">'+I("gear")+'설정</button><button data-act="platform" role="menuitem">'+I("cpu")+'플랫폼: '+platLabel()+'</button><button data-act="reset" role="menuitem">'+I("refresh")+'데모 초기화</button></div></div></div>'
+  '<div class="phonemenu"><button class="icon-btn sm" data-act="pmenu" title="메뉴" aria-label="도구 메뉴" aria-haspopup="true">'+I("menu")+'</button><div class="pmenu-pop" role="menu"><button data-act="account" role="menuitem" aria-haspopup="dialog">'+I("user")+(acctSet()?"BREW · mac-mini":"계정 설정 (데모로 실행 중)")+'</button><button data-act="theme" role="menuitem">'+I("moon")+'테마 전환</button><button data-act="settings" role="menuitem">'+I("gear")+'설정</button><button data-act="platform" role="menuitem">'+I("cpu")+'플랫폼: '+platLabel()+'</button><button data-act="reset" role="menuitem">'+I("refresh")+'데모 초기화</button></div></div></div>'
 }
 /* head(title, sub, searchId, extra, opts): opts.primary === false hides the "새 팀원" button,
    a string replaces it with that HTML. */
@@ -302,6 +302,29 @@ var Ember=window.Ember=window.Ember||{};
 Ember.screens=Ember.screens||{};
 Ember.data=D;
 Ember.__press={pressTarget:pressTarget,ripple:ripple,pressStart:pressStart,selector:PRESS_SEL};
+/* Account (owner, 2026-12-12): the app starts on demo data until the account is set up. The
+   account button is the only way into the first main server setup; nothing asks at start. */
+function acctSet(){return lsGet("ember.account","")==="1"}
+function meRow(){return acctSet()
+ ?'<button class="me" data-act="account" aria-haspopup="dialog" title="계정과 메인 서버" aria-label="계정 BREW, 메인 서버 mac-mini 연결됨">'+av("BREW","round sm")+'<div><b style="font-size:13px;display:block">BREW</b><div class="small muted me-srv"><i></i>mac-mini · 연결됨</div></div></button>'
+ :'<button class="me" data-act="account" aria-haspopup="dialog" title="계정 설정" aria-label="계정 설정 전, 데모로 실행 중. 눌러서 메인 서버를 설정합니다"><div class="av round sm me-demo">'+I("user")+'</div><div><b style="font-size:13px;display:block">계정 설정</b><div class="small muted me-srv off"><i></i>데모로 실행 중</div></div></button>'}
+function sheetHead(t){return '<div class="sheet-h"><b class="sheet-t">'+t+'</b><div class="sheet-acts"></div><button class="icon-btn sm" data-act="closemodal" aria-label="닫기">'+I("close")+'</button></div>'}
+function hubStep(step){
+ if(step===0) return '<button class="btn primary" data-act="hubreg">'+I("globe")+'허브에 이 기기 등록</button>';
+ if(step===1) return '<div class="setup-code"><div class="col"><span class="small muted">사용자 코드</span><b class="mono setup-big">WDJB-MJHT</b></div><div class="col" style="min-width:0"><span class="small muted">승인 주소</span><span class="mono">https://darkpyonix.dev/device</span></div></div><span class="small muted">승인 주소에서 GitHub로 로그인해 이 코드를 승인하면 등록됩니다. 승인을 기다리는 중입니다.</span>';
+ return '<span class="small muted">허브에 등록되어 있습니다. 연결할 메인 서버를 고릅니다.</span><div class="setup-srv"><div class="tile">'+I("server")+'</div><div class="col spacer" style="min-width:0"><span class="t">mac-mini</span><span class="s">BREW의 메인 서버 · 온라인</span></div><button class="btn primary sm" data-act="acctconnect">연결</button></div>'}
+function localRow(){return '<div class="setup-srv"><div class="tile">'+I("pc")+'</div><div class="col spacer" style="min-width:0"><span class="t">이 컴퓨터</span><span class="s mono">127.0.0.1:8740 · 실행 중</span></div><button class="btn primary sm" data-act="acctconnect">연결</button></div>'}
+function setupSheet(){sheet(sheetHead("메인 서버 설정")+
+ '<div class="setup-sec"><span class="setup-lead">지금은 데모 데이터로 실행 중입니다. 메인 서버에 연결하면 데모 대신 내 프로젝트, 세션, 컴퓨터가 보입니다.</span></div>'+
+ '<div class="setup-sec"><b>이 컴퓨터의 서버</b><span class="small muted">이 컴퓨터에서 실행 중인 메인 서버에 연결합니다. 처음 연결할 때 서버 콘솔에 표시된 코드로 소유자를 확인합니다.</span><div class="setup-local col">'+localRow()+'</div></div>'+
+ '<div class="setup-sec"><b>허브로 연결</b><span class="small muted">GitHub 계정의 darkpyonix.dev 허브에 이 기기를 등록하고, 계정의 메인 서버를 골라 연결합니다. 서버 주소와 릴레이를 입력하지 않아도 됩니다.</span><div class="setup-hub col">'+hubStep(0)+'</div></div>'+
+ '<div class="setup-sec"><b>직접 입력</b><span class="small muted">이 기기를 서버에 등록한 뒤, 메인 서버가 시작할 때 보여 주는 주소를 넣습니다.</span><div class="setup-peer"><div class="col" style="min-width:0"><span class="small muted">이 기기의 peer id</span><span class="mono setup-pid">7f3a9c1e5b2d8a40c6e1f9b37d5a2c8e4f0b6d19a3c7e5f1b9d2a4c6e8f0b3d5</span></div><button class="btn sm" data-act="acctcopy">복사</button></div><span class="small muted">서버에서 ember-server owner devices add &lt;peer id&gt; &lt;이름&gt;을 실행하면 이 기기가 등록됩니다.</span><input class="field" data-setup="addr" placeholder="&lt;peer id&gt;@&lt;ip&gt;:&lt;port&gt;" aria-label="서버 주소"><input class="field" data-setup="relay" placeholder="릴레이 (선택)" aria-label="릴레이"><div class="setup-end"><button class="btn" data-act="acctmanual">연결</button></div></div>',"acctmodal")}
+function accountSheet(){sheet(sheetHead("계정")+
+ '<div class="list-row" style="cursor:default">'+av("BREW","round sm")+'<div class="col spacer" style="min-width:0"><span class="t">BREW</span><span class="s">GitHub 계정 · darkpyonix.dev 허브</span></div></div>'+
+ '<div class="list-row" style="cursor:default"><div class="tile">'+I("server")+'</div><div class="col spacer" style="min-width:0"><span class="t">mac-mini</span><span class="s">메인 서버 · 연결됨</span></div><button class="btn sm danger" data-act="acctoff">연결 해제</button></div>'+
+ '<div class="setup-sec"><span class="small muted">연결을 해제하면 다시 데모 데이터로 실행합니다. 서버의 프로젝트와 세션은 그대로 남습니다.</span></div>',"acctmodal")}
+function acctConnect(){lsSet("ember.account","1"); try{sessionStorage.setItem("ember.acctToast","mac-mini에 연결했습니다")}catch(e){} location.reload()}
+function acctToast(){try{var t=sessionStorage.getItem("ember.acctToast"); if(t){sessionStorage.removeItem("ember.acctToast"); toast(t)}}catch(e){}}
 /* 설정 sheet: 로그인할 때 Ember 시작 (FR-P8 (4b), #1259), on by default */
 function settingsSheet(){var on=lsGet("ember.loginStart","1")==="1"; sheet('<div class="sheet-h"><b class="sheet-t">설정</b><div class="sheet-acts"></div><button class="icon-btn sm" data-act="closemodal" aria-label="닫기">'+I("close")+'</button></div><div class="list-row" style="cursor:default"><div class="tile">'+I("refresh")+'</div><div class="col spacer" style="min-width:0"><span class="t">로그인할 때 Ember 시작</span><span class="s">재부팅한 뒤에도 세션과 창이 다시 열립니다</span></div><button class="switch'+(on?" on":"")+'" data-act="loginstart" role="switch" aria-checked="'+on+'" aria-label="로그인할 때 Ember 시작"></button></div>',"setmodal")}
 function screenName(){return document.body.dataset.screen}
@@ -321,6 +344,12 @@ document.addEventListener("click",function(e){
   else if(act==="dash"){ if(Ember.dash&&screenName()==="home") Ember.dash.toggle(); else location.href="home.html#dash"}
   else if(act==="pmenu"){a.parentNode.classList.toggle("open")}
   else if(act==="settings") settingsSheet();
+  else if(act==="account"){var pm=a.closest(".phonemenu"); if(pm) pm.classList.remove("open"); if(acctSet()) accountSheet(); else setupSheet()}
+  else if(act==="hubreg"){var hb=a.closest(".setup-hub"); hb.innerHTML=hubStep(1); setTimeout(function(){if(document.body.contains(hb)) hb.innerHTML=hubStep(2)},1600)}
+  else if(act==="acctconnect") acctConnect();
+  else if(act==="acctcopy"){toast("복사했습니다")}
+  else if(act==="acctmanual"){var ad=$('[data-setup="addr"]'); if(!ad.value.trim()){toast("서버 주소를 입력하세요"); ad.focus()} else acctConnect()}
+  else if(act==="acctoff"){try{localStorage.removeItem("ember.account"); sessionStorage.setItem("ember.acctToast","연결을 해제했습니다. 데모로 실행합니다")}catch(e){} location.reload()}
   else if(act==="loginstart"){var lo=lsGet("ember.loginStart","1")!=="1"; lsSet("ember.loginStart",lo?"1":"0"); a.classList.toggle("on",lo); a.setAttribute("aria-checked",String(lo)); toast(lo?"로그인할 때 Ember를 시작합니다":"로그인할 때 Ember를 시작하지 않습니다")}
   else if(act==="closemodal"){var md=$(".modal"); if(md){if(sc.onModalClose) sc.onModalClose(md); md.remove()}}
   else if(act==="attach") toast("파일 첨부 (데모)");
@@ -336,7 +365,7 @@ document.addEventListener("click",function(e){
 });
 window.addEventListener("hashchange",function(){var sc=curScreen(); if(sc.onHash) sc.onHash()});
 document.addEventListener("keydown",function(e){if(e.key==="Escape"){var m=$(".modal"); if(m){var sc=curScreen(); if(sc.onModalClose) sc.onModalClose(m); m.remove()}}});
-function boot(){var sc=Ember.screens[screenName()]; if(sc&&sc.render) sc.render()}
+function boot(){var sc=Ember.screens[screenName()]; if(sc&&sc.render) sc.render(); acctToast()}
 document.addEventListener("DOMContentLoaded",boot);
 /* everything a screen needs, also reachable as globals */
 ["D","save","resetDemo","toggleTheme","I","esc","$","nowTime","toast","proj","sess","maxT","ST","pill","sdot","av","VC","vendorOf","bot","mname","lastProj","lsGet","lsSet","shell","head","card","sessRows","compRows","sorted","newSession","activity","member","mtile","ORDER","projSessions","lastMsg","stackAv","sheet","closeSheet","render","boot","toggleSide","squircle","squircleAll","squirclePath","sqRefresh","donut","teamSegs","togglePlatform","ripple","themePref","updateThemeButtons","BRAND","brandMark","IDEN","ideChoice"].forEach(function(k){try{Ember[k]=eval(k)}catch(err){}});

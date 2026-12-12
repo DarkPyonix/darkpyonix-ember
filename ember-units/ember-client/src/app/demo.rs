@@ -1,9 +1,10 @@
-//! Demo only (#199): the data ember-app serves itself when there is no server.
+//! The demo source (FR-L44.1, INTENT D68): the data ember-app serves itself until a main server
+//! is chosen.
 //!
-//! Replaced when a server is given. It is on only when `EMBER_DEMO_DATA=1` and `EMBER_SERVER_URL`
-//! is unset, so a single Windows PC without ember-server (the server and node are not Windows
-//! targets yet) can still show every screen. [`active`] is the one place that decides between
-//! this source and the server; [`crate::app::services::Services::demo`] holds the answer.
+//! The app starts on it when no server is chosen (`config::main_server` gives
+//! `MainServer::Demo`) and leaves it when the user picks a server in 메인 서버 설정. No
+//! environment variable turns it on or off. [`crate::app::services::Services::demo`] holds the
+//! source for the run; [`is_active`] is what the screens ask.
 //!
 //! The source fills the same places the server fills: the client's [`State`](crate::core::State)
 //! through [`Input`]s (projects, sessions, computers, transcripts) and the bridge's live signals
@@ -29,9 +30,7 @@ use crate::core::wire::{
 use crate::core::api::{Account, ChatGptAccount};
 use crate::core::wire::NewSession;
 
-/// The switch the demo launch sets (the server and the editor read the same one).
-pub const DEMO_ENV: &str = "EMBER_DEMO_DATA";
-/// The fixed id of the demo ChatGPT plan account (the same as the server's demo seed).
+/// The fixed id of the demo ChatGPT plan account.
 pub const CHATGPT_ID: &str = "demo-chatgpt-plan";
 /// How many days of usage the demo carries.
 pub const DAYS: i64 = 14;
@@ -53,24 +52,7 @@ pub fn unavailable(demo_active: bool) -> Option<&'static str> {
 /// The IDE list the demo serves itself (#218): Ember 에디터 opens the session's folder, the
 /// other two say they are not available. Pure, for tests.
 pub fn ide_launch(session: &str, project: &str, cwd: &str) -> crate::core::api::IdeLaunch {
-    ide_launch_with(session, project, cwd, demo_ose_from_env())
-}
-
-/// Env var that names a running OSE server (`host:port`, at the root, started without a connection token)
-/// for the demo's Ember 에디터 to connect to, since the demo has no node to start one.
-pub const DEMO_OSE_ENV: &str = "EMBER_DEMO_OSE";
-
-fn demo_ose_from_env() -> Option<crate::core::wire::EmberOseConnection> {
-    let raw = std::env::var(DEMO_OSE_ENV).ok()?;
-    let raw = raw.trim();
-    (!raw.is_empty()).then(|| crate::core::wire::EmberOseConnection {
-        endpoint: format!("http://{raw}"),
-        // The demo's OSE is dialed directly: there is no server relay in demo mode.
-        relay: None,
-        path: String::new(),
-        ticket: String::new(),
-        ose_commit: None,
-    })
+    ide_launch_with(session, project, cwd, None)
 }
 
 /// [`ide_launch`] with the OSE connection given. Pure, for tests.
@@ -293,18 +275,39 @@ pub fn new_project_name(raw: &str, existing: &[String]) -> Result<String, &'stat
     }
 }
 
-/// Whether the demo source is used: the switch is `1` and no server URL is given (an empty one
-/// counts as not given, like `AppConfig`). Pure, for tests.
-pub fn active(demo_switch: Option<&str>, server_url: Option<&str>) -> bool {
-    demo_switch == Some("1") && server_url.map(str::trim).is_none_or(str::is_empty)
+/// Whether the app runs on the demo source: no main server is chosen (FR-L44.1). False before
+/// the services are installed.
+pub fn is_active() -> bool {
+    #[cfg(test)]
+    if test_state::WITH_SERVER.with(|c| c.get()) {
+        return false;
+    }
+    crate::app::services::try_services().is_some_and(|s| s.demo.is_some())
 }
 
-/// [`active`] read from the environment.
-pub fn active_from_env() -> bool {
-    active(
-        std::env::var(DEMO_ENV).ok().as_deref(),
-        std::env::var("EMBER_SERVER_URL").ok().as_deref(),
-    )
+/// Tests of what a screen shows with a main server chosen. The test services run on the demo
+/// source (FR-L44.1), so such a test says so for its own thread.
+#[cfg(test)]
+pub(crate) mod test_state {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static WITH_SERVER: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// While it lives, [`super::is_active`] answers false on this thread.
+    pub(crate) struct WithServer(());
+
+    pub(crate) fn with_server() -> WithServer {
+        WITH_SERVER.with(|c| c.set(true));
+        WithServer(())
+    }
+
+    impl Drop for WithServer {
+        fn drop(&mut self) {
+            WITH_SERVER.with(|c| c.set(false));
+        }
+    }
 }
 
 pub fn now_ms() -> i64 {
@@ -2843,27 +2846,6 @@ mod tests {
     fn server_only_actions_are_blocked_only_in_the_demo() {
         assert_eq!(super::unavailable(true), Some("데모에서는 쓸 수 없습니다"));
         assert_eq!(super::unavailable(false), None);
-    }
-
-    #[test]
-    fn the_switch_off_means_no_demo() {
-        assert!(!active(None, None));
-        assert!(!active(Some("0"), None));
-        assert!(!active(Some("true"), None));
-        assert!(!active(Some(""), Some("")));
-    }
-
-    #[test]
-    fn the_switch_on_without_a_url_uses_the_demo() {
-        assert!(active(Some("1"), None));
-        assert!(active(Some("1"), Some("")));
-        assert!(active(Some("1"), Some("  ")));
-    }
-
-    #[test]
-    fn a_given_server_url_keeps_the_server_path() {
-        assert!(!active(Some("1"), Some("http://127.0.0.1:8740")));
-        assert!(!active(None, Some("http://127.0.0.1:8740")));
     }
 
     #[test]

@@ -153,6 +153,14 @@ pub struct SharedUi {
     /// The claim prompt the user dismissed (`owner_claim::prompt_key`); a new attempt, a new
     /// pending claim or a 403 `owner_required` opens the sheet again.
     pub owner_claim_dismissed: MutableState<Option<String>>,
+    /// The account button's sheet is open (FR-L44.2): 메인 서버 설정 in demo, 계정 otherwise.
+    pub account_open: MutableState<bool>,
+    /// Whether a main server runs on this computer, as last asked (FR-L44.3); written by
+    /// `crate::app::check_local_server` from a worker.
+    pub local_server: MutableState<crate::app::account::LocalServer>,
+    /// The app is starting again into a new main server choice (FR-L44.4): the shell composes
+    /// no window, so the window loop ends and the exit path runs.
+    pub restarting: MutableState<bool>,
     /// The update check (NFR-R2, #880), written by `self_update` from a worker.
     pub self_update: MutableState<crate::app::self_update::UpdateState>,
     /// `true` while the 루틴 screen's create or edit form is open and holds unsaved changes
@@ -186,6 +194,12 @@ impl SharedUi {
             characters: mutable_state_of(None),
             owner_claim: mutable_state_of(Default::default()),
             owner_claim_dismissed: mutable_state_of(None),
+            account_open: mutable_state_of(account_sheet_hook(
+                cfg!(debug_assertions),
+                std::env::var("EMBER_CR_ACCOUNT_SHEET").ok().as_deref(),
+            )),
+            local_server: mutable_state_of(Default::default()),
+            restarting: mutable_state_of(false),
             self_update: mutable_state_of(crate::app::self_update::UpdateState::NotInstalled),
             routine_form_dirty: mutable_state_of(false),
             routine_pending_leave: mutable_state_of(None),
@@ -382,9 +396,22 @@ pub fn shared_ui() -> &'static SharedUi {
     &services().ui
 }
 
+/// `EMBER_CR_ACCOUNT_SHEET=1` starts with the account button's sheet open, for the review
+/// captures of `FR-L37` (메인 서버 설정 on demo data, 계정 with a server). Debug builds only.
+fn account_sheet_hook(debug: bool, value: Option<&str>) -> bool {
+    debug && value == Some("1")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr_l37_the_account_sheet_hook_is_for_debug_builds_only() {
+        assert!(account_sheet_hook(true, Some("1")));
+        assert!(!account_sheet_hook(false, Some("1")), "a release build ignores it");
+        assert!(!account_sheet_hook(true, None) && !account_sheet_hook(true, Some("0")));
+    }
     use compose_rust::protocol::{decode_batch, Mutation};
     use compose_rust::schema::PropertyKind;
     use compose_rust::{Host, Recomposer};

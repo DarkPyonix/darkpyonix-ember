@@ -76,7 +76,7 @@ const ROW_H: f32 = 36.0;
 /// One metrics request: the demo source, or the server through the client API on the runtime.
 async fn fetch_metrics(id: String) -> Result<crate::core::api::MetricsSample, String> {
     let s = crate::app::services::services();
-    if s.demo.is_some() || crate::app::demo::active_from_env() {
+    if s.demo.is_some() {
         let now = crate::app::demo::now_ms().max(0) as u64;
         return Ok(demo_varied_sample(crate::app::demo::metrics_sample(now)));
     }
@@ -96,7 +96,7 @@ pub fn MonitorSheet(chip: Option<&ComputerChip>, boxes: &[ProjectBox], on_close:
         let poll = chip.is_some_and(|c| !matches!(c.reachability, Reachability::Offline));
         let id = chip.map(|c| c.id.clone()).unwrap_or_default();
         let feed_w = feed_state;
-        let demo = crate::app::services::services().demo.is_some() || crate::app::demo::active_from_env();
+        let demo = crate::app::services::services().demo.is_some();
         launched_effect((id.clone(), poll), move || async move {
             if !poll || id.is_empty() {
                 return;

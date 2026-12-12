@@ -11,12 +11,13 @@
 //! functions and types at the top of this file, tested without a renderer. The components
 //! below draw them. Dragging a pane to swap or split (FR-L18.2) is `pane_drag`.
 //!
-//! What the pinned toolkit or the server cannot do yet, with the workaround used
-//! (`GAPS-WORKLIST.md`):
-//! - the Terminal toggle attaches read-only to the project's agent terminal (`term_pane`,
-//!   `terminal_stream::pick_agent_terminal`); the node's list does not link a terminal to a
-//!   session, so with two or more running it names none rather than guess;
-//! - the server has no context, outputs, changes, PR, timeline or port APIs for a session.
+//! The Terminal toggle attaches read-only to the project's one running agent terminal
+//! (`term_pane`, `terminal_stream::pick_agent_terminal`). The node's terminal list does not yet
+//! record which session started a terminal (#1404), so with two or more agent terminals the pane
+//! names none. The single view's right panel draws only the cards whose data the server serves
+//! (환경, 도구 접근); 컨텍스트, 결과물 and 변경 사항 come with their server APIs (#1403, FR-L18.6).
+//! The status view's timeline is drawn from the server's timeline API (FR-L18.5, #1391), the PR
+//! card from `git/prs` (FR-L18.4) and the 웹 페이지 list from the node's ports.
 
 use std::collections::HashSet;
 
@@ -1129,11 +1130,37 @@ fn chunk_rows(ids: &[String], per_row: usize) -> Vec<Vec<String>> {
     ids.chunks(per_row.max(1)).map(<[String]>::to_vec).collect()
 }
 
+/// Members past which an automatic tab stops fitting 3 rows and scrolls instead.
+pub const AUTO_FIT_MAX: usize = crate::app::ui::pane_drag::MAX_ROWS * crate::app::ui::pane_drag::MAX_PER_ROW;
+
+/// Panes to a row in an automatic tab above `AUTO_FIT_MAX` members: the row limit a drop holds.
+pub const AUTO_SCROLL_PER_ROW: usize = crate::app::ui::pane_drag::MAX_PER_ROW;
+
+/// The rows of an automatic tab: `AUTO_PER_ROW` to a row while that fits in the 3 rows a drop
+/// can make, and past that as few to a row as keeps it at 3 rows (7 to 9 members go 3 to a row,
+/// 10 to 12 go 4). Above 12 members a row still holds 4 and the rows run on; the grid then scrolls
+/// (`grid_scrolls`) rather than squeezing or clipping a pane.
+pub fn automatic_rows(all: &[String]) -> Vec<Vec<String>> {
+    let max_rows = crate::app::ui::pane_drag::MAX_ROWS;
+    let per_row = if all.len() > AUTO_FIT_MAX {
+        AUTO_SCROLL_PER_ROW
+    } else {
+        AUTO_PER_ROW.max(all.len().div_ceil(max_rows))
+    };
+    chunk_rows(all, per_row)
+}
+
+/// Whether the multi view's grid scrolls: past 3 rows each row takes the fixed pane height
+/// (`PANE_H`) and the grid scrolls vertically; up to 3 rows they share the height.
+pub fn grid_scrolls(rows: &[Vec<String>]) -> bool {
+    rows.len() > crate::app::ui::pane_drag::MAX_ROWS
+}
+
 /// The rows a tab shows now: members that still exist, in the tab's rows, with rows left empty
-/// dropped. An automatic tab puts `AUTO_PER_ROW` members to a row.
+/// dropped. An automatic tab is laid out by `automatic_rows`.
 pub fn tab_rows(tab: &PaneTab, all: &[String]) -> Vec<Vec<String>> {
     match &tab.rows {
-        None => chunk_rows(all, AUTO_PER_ROW),
+        None => automatic_rows(all),
         Some(rows) => rows
             .iter()
             .map(|r| r.iter().filter(|id| all.contains(id)).cloned().collect::<Vec<_>>())
@@ -1397,34 +1424,18 @@ pub enum InfoCard {
     /// The session's 도구 접근 (FR-L38, owner 2026-11-29): its effective tool access and the sheet
     /// that sets its own level.
     Tools,
-    Context,
-    Outputs,
-    Changes,
 }
 
 impl InfoCard {
-    pub const ALL: [InfoCard; 5] = [
-        InfoCard::Environment,
-        InfoCard::Tools,
-        InfoCard::Context,
-        InfoCard::Outputs,
-        InfoCard::Changes,
-    ];
+    /// Only cards the server has data for (FR-L18.6); 컨텍스트, 결과물 and 변경 사항 wait for
+    /// their server APIs (#1403) and are not drawn.
+    pub const ALL: [InfoCard; 2] = [InfoCard::Environment, InfoCard::Tools];
 
     pub fn label(self) -> &'static str {
         match self {
             InfoCard::Environment => "환경",
             InfoCard::Tools => "도구 접근",
-            InfoCard::Context => "컨텍스트",
-            InfoCard::Outputs => "결과물",
-            InfoCard::Changes => "변경 사항",
         }
-    }
-
-    /// Whether the client has data for the card. Context (tokens per item), outputs (PRs,
-    /// artifacts, web pages) and changes (files, +/-) have no server API yet.
-    pub fn ready(self) -> bool {
-        matches!(self, InfoCard::Environment | InfoCard::Tools)
     }
 }
 
@@ -1485,7 +1496,7 @@ pub fn environment_rows(
                 .map(String::from)
                 .unwrap_or_else(|| COMPUTER_LOADING.to_string()),
         ),
-        ("하네스", rec.agent.clone()),
+        ("하네스", rec.agent_display()),
         (
             "모델",
             rec.model
@@ -2176,6 +2187,51 @@ mod tests {
     }
 
     #[test]
+    fn fr_l18_2_automatic_tab_caps_at_three_rows_from_five_to_nine_members() {
+        let t = PaneTab::all("탭");
+        let ids = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+        let shape = |n: usize| -> Vec<usize> { tab_rows(&t, &strings(&ids[..n])).iter().map(Vec::len).collect() };
+        assert_eq!(shape(5), vec![2, 2, 1]);
+        assert_eq!(shape(6), vec![2, 2, 2]);
+        assert_eq!(shape(7), vec![3, 3, 1]);
+        assert_eq!(shape(8), vec![3, 3, 2]);
+        assert_eq!(shape(9), vec![3, 3, 3]);
+        for n in 5..=9 {
+            let rows = tab_rows(&t, &strings(&ids[..n]));
+            assert!(rows.len() <= crate::app::ui::pane_drag::MAX_ROWS, "{n} members");
+            assert_eq!(rows.concat(), strings(&ids[..n]), "every member, in order");
+        }
+    }
+
+    #[test]
+    fn fr_l18_2_automatic_tab_above_twelve_keeps_four_to_a_row_and_scrolls() {
+        let t = PaneTab::all("탭");
+        let ids: Vec<String> = (0..30).map(|i| format!("m{i}")).collect();
+        // 12 still fits 3 rows, 4 to a row, and does not scroll.
+        let twelve = tab_rows(&t, &ids[..12]);
+        assert_eq!(twelve.iter().map(Vec::len).collect::<Vec<_>>(), vec![4, 4, 4]);
+        assert!(!grid_scrolls(&twelve));
+        for (n, shape) in [(13, vec![4, 4, 4, 1]), (30, vec![4, 4, 4, 4, 4, 4, 4, 2])] {
+            let rows = tab_rows(&t, &ids[..n]);
+            assert_eq!(rows.iter().map(Vec::len).collect::<Vec<_>>(), shape, "{n} members");
+            // Nothing is dropped or reordered, and no row is wider than a drop allows.
+            assert_eq!(rows.concat(), ids[..n].to_vec(), "{n} members");
+            assert_eq!(AUTO_SCROLL_PER_ROW, 4);
+            assert!(rows.iter().all(|r| r.len() <= crate::app::ui::pane_drag::MAX_PER_ROW), "{n} members");
+            // The grid scrolls, so every row keeps the full pane height instead of sharing it.
+            assert!(grid_scrolls(&rows), "{n} members");
+            let rects = crate::app::ui::pane_drag::grid_rects(
+                &rows,
+                900.0,
+                crate::app::ui::pane_drag::RowHeight::Fixed(PANE_H),
+                8.0,
+            );
+            assert_eq!(rects.len(), n, "{n} members: every pane is laid out");
+            assert!(rects.iter().all(|(_, r)| r.h == PANE_H && r.w > 0.0), "{n} members: none shrunk");
+        }
+    }
+
+    #[test]
     fn fr_l18_paging_stops_at_both_ends() {
         assert_eq!(page_step(0, 3, false), 0);
         assert_eq!(page_step(0, 3, true), 1);
@@ -2730,15 +2786,11 @@ mod tests {
     }
 
     #[test]
-    fn fr_l5_right_panel_has_five_cards_and_only_environment_and_tools_have_data() {
+    fn fr_l18_6_right_panel_draws_only_cards_with_server_data() {
         // FR-L38: 도구 접근 sits after 환경, as the mockup's right panel (`rpSec("tools")`).
+        // FR-L18.6: no card is drawn without its server API (#1403).
         let l: Vec<_> = InfoCard::ALL.iter().map(|c| c.label()).collect();
-        assert_eq!(l, ["환경", "도구 접근", "컨텍스트", "결과물", "변경 사항"]);
-        assert!(InfoCard::Environment.ready());
-        assert!(InfoCard::Tools.ready());
-        assert!(
-            !InfoCard::Context.ready() && !InfoCard::Outputs.ready() && !InfoCard::Changes.ready()
-        );
+        assert_eq!(l, ["환경", "도구 접근"]);
     }
 
     #[test]

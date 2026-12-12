@@ -1,11 +1,12 @@
-//! Background jobs (FR-X4) and the node → server event log (which also carries persistent
-//! terminal start/finish events, see [`crate::term`]).
+//! Background jobs (FR-X4) and the node's event log (which also carries persistent terminal
+//! start and finish events, see [`crate::term`]). The server reaches both through job and event
+//! work (`crate::work`, SPEC `FR-X9m`).
 //!
-//! A job is owned by the daemon, not by the request or connection that started it, so it keeps
-//! running when that connection drops or the session moves to another computer. Its combined
-//! output is kept in a bounded ring buffer. Start and completion are appended to an in-memory
-//! event log with sequence numbers; a server that reconnects asks for `after=<last seq>` and
-//! receives what it missed, as long as it is still within the last [`EVENT_HISTORY`] events.
+//! A job is owned by the daemon, not by the work stream that started it, so it keeps running
+//! when that stream ends or the session moves to another computer. Its combined output is kept
+//! in a bounded ring buffer. Start and completion are appended to an in-memory event log with
+//! sequence numbers; a server that subscribes again names the last `seq` it received and gets
+//! what it missed, as long as it is still within the last [`EVENT_HISTORY`] events.
 //!
 //! Jobs do **not** survive a daemon restart (open problem; see the crate docs).
 
@@ -15,10 +16,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ember_platform::exec::{self, kill_group};
-use ember_platform::types::ExecEvent;
+use ember_platform::types::{CommandSpec, ExecEvent, Program};
 use tokio::sync::broadcast;
 
-use ember_network::node_proto::*;
+use crate::term::model::TermInfo;
 
 /// Bytes of output kept per job.
 pub const TAIL_BYTES: usize = 256 * 1024;
@@ -27,6 +28,63 @@ pub const EVENT_HISTORY: usize = 1024;
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobState {
+    Running,
+    Exited,
+    Signaled,
+}
+
+/// What the node knows about one job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobInfo {
+    pub id: String,
+    /// Free-form label shown in listings (e.g. the session that started it).
+    pub label: Option<String>,
+    pub program: Program,
+    pub cwd: PathBuf,
+    /// Set while the job runs.
+    pub pid: Option<u32>,
+    pub state: JobState,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub started_ms: u64,
+    pub finished_ms: Option<u64>,
+    /// Total bytes of output produced so far (stdout and stderr together).
+    pub output_bytes: u64,
+}
+
+/// A job and the last bytes of its combined output, lossily decoded.
+#[derive(Debug, Clone)]
+pub struct JobDetail {
+    pub info: JobInfo,
+    pub tail: String,
+}
+
+/// One entry of the node's event log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeEvent {
+    /// Strictly increasing for the daemon's lifetime.
+    pub seq: u64,
+    /// Identifies this daemon run; a change means sequence numbers restarted.
+    pub boot_id: String,
+    pub kind: NodeEventKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeEventKind {
+    JobStarted { job: JobInfo },
+    JobFinished {
+        job: JobInfo,
+        /// Output tail at completion (same as [`JobDetail::tail`]).
+        tail: String,
+    },
+    /// A persistent terminal session was created (or re-adopted after a node restart).
+    TermStarted { term: TermInfo },
+    /// A persistent terminal session's process exited, was killed, or was found lost.
+    TermFinished { term: TermInfo },
 }
 
 struct Job {
@@ -98,13 +156,14 @@ impl Jobs {
         (backlog, rx)
     }
 
-    pub fn start(self: &Arc<Self>, req: &JobRequest, cwd: PathBuf) -> anyhow::Result<JobInfo> {
-        let running = exec::spawn_pipes(&req.command, &cwd, false)?;
+    /// Starts `command` in `cwd` (already checked against the path policy) as a job.
+    pub fn start(self: &Arc<Self>, command: &CommandSpec, label: Option<String>, cwd: PathBuf) -> anyhow::Result<JobInfo> {
+        let running = exec::spawn_pipes(command, &cwd, false)?;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let info = JobInfo {
             id: id.clone(),
-            label: req.label.clone(),
-            program: req.command.program.clone(),
+            label,
+            program: command.program.clone(),
             cwd,
             pid: Some(running.pid),
             state: JobState::Running,

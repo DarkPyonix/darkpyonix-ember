@@ -465,6 +465,8 @@ pub fn usage_summary(now: i64) -> crate::core::api::UsageSummary {
         cost_usd: None,
         by_agent: Vec::new(),
         cost_note: Some("no price table".into()),
+        approvals_answered: 0,
+        approval_wait_median_ms: None,
         days,
     }
 }
@@ -652,7 +654,7 @@ pub fn demo_routines() -> Vec<crate::app::ui::routines::Entry> {
                 mode: default_mode(Harness::ClaudeCode),
                 computer: Some("local".into()),
                 chat_mode: crate::core::wire::ChatMode::Agent,
-            },
+            }.into(),
             continue_session: None,
         },
         runs: vec![Run {
@@ -986,6 +988,7 @@ fn record(data_dir: &Path, r: DemoRecord<'_>) -> SessionRecord {
         id: id.into(),
         project: project.into(),
         agent: agent.into(),
+        agent_unknown: false,
         cwd: data_dir
             .join("demo")
             .join(crate::app::config::safe_file_stem(project))

@@ -30,7 +30,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use ember_network::hub::{
-    check_registration, ensure_resolve_token, Device, DeviceApp, DeviceLink, DeviceWatcher, HubClient, HubConfig,
+    check_registration, ensure_resolve_token, AddressRecord, Device, DeviceApp, DeviceLink, DeviceWatcher, HubClient, HubConfig,
     HubError, LinkError, PendingLink, Registration, RegistrationFile, RegistrationState, Role,
 };
 use serde::{Deserialize, Serialize};
@@ -62,7 +62,7 @@ pub fn registration_file(state_dir: &Path) -> RegistrationFile {
 
 /// What this node reports as its app on the hub (FR-H10).
 pub fn node_app() -> DeviceApp {
-    DeviceApp::new("ember-node", env!("CARGO_PKG_VERSION"), &[ember_network::node_proto::NODE_SERVICE])
+    DeviceApp::new("ember-node", env!("CARGO_PKG_VERSION"), &[ember_network::work::SERVICE])
 }
 
 fn load_pending_link(state_dir: &Path) -> Option<PendingLinkRecord> {
@@ -233,17 +233,55 @@ pub fn transport_config(state_dir: &Path, key: SecretKey) -> anyhow::Result<Tran
     })
 }
 
-/// [`transport_config`], with the relay and directory the hub advertises in `GET /config`
-/// (falling back to the derived ones when it does not serve it or cannot be reached), after
-/// fetching a resolve token for a registration that has none.
+/// [`transport_config`], with the directory the hub advertises in `GET /config` (falling back
+/// to the derived one when it does not serve it or cannot be reached), after fetching a resolve
+/// token for a registration that has none. The relay (FR-N2, INTENT D36): `EMBER_RELAY_URL`
+/// wins, then the `letify://` relay in the enrolled main server's record on the hub
+/// ([`server_record`]), then the hub's `/config` relays.
 pub async fn discovered_transport_config(state_dir: &Path, key: SecretKey) -> anyhow::Result<TransportConfig> {
-    if let Some(reg) = active_registration(state_dir)? {
+    let reg = active_registration(state_dir)?;
+    if let Some(reg) = reg.clone() {
         ensure_resolve(&registration_file(state_dir), reg).await;
     }
     Ok(match hub_in_use(state_dir)? {
-        Some((hub, token, device_token)) => hub.discover().await.transport_config_with_watch(key, token, device_token),
+        Some((hub, token, device_token)) => {
+            let hub = hub.discover().await;
+            let record = match &reg {
+                Some(reg) => server_record(state_dir, reg).await,
+                None => None,
+            };
+            let relay = hub.relay_config_for(record.as_ref());
+            hub.transport_config_with_watch(key, token, device_token).relay(relay)
+        }
         None => TransportConfig::from_env(key),
     })
+}
+
+/// The enrolled main server's address record on the hub (`GET /devices/{id}/addresses` with the
+/// node's device token), for its `letify://` relay (FR-N2). `None` when the node is not enrolled,
+/// the server delivered no peer id, or the hub has no record for it (logged).
+pub async fn server_record(state_dir: &Path, reg: &Registration) -> Option<AddressRecord> {
+    let enrolment = match crate::enrol::read_enrolment(state_dir) {
+        Ok(e) => e?,
+        Err(e) => {
+            tracing::warn!("reading the enrolment for the server's relay: {e}");
+            return None;
+        }
+    };
+    let id: PeerId = match enrolment.server_peer_id.as_deref()?.parse() {
+        Ok(id) => id,
+        Err(e) => {
+            tracing::warn!("the enrolled server's peer id does not parse: {e}");
+            return None;
+        }
+    };
+    match reg.client().addresses(&id).await {
+        Ok(record) => Some(record),
+        Err(e) => {
+            tracing::info!("no record of the main server {id} on the hub ({e}); using the hub's relays");
+            None
+        }
+    }
 }
 
 /// Turns the hub on for a running transport after a registration appeared (SIGHUP).
@@ -251,7 +289,8 @@ pub async fn apply_registration(transport: &Transport, state_dir: &Path, reg: &R
     let reg = ensure_resolve(&registration_file(state_dir), reg.clone()).await;
     let hub = hub_config_for(&reg).discover().await;
     transport.enable_hub(hub.directory_with_watch(reg.directory_token(), reg.active_token()))?;
-    transport.set_relays(hub.relay_config()).await?;
+    let record = server_record(state_dir, &reg).await;
+    transport.set_relays(hub.relay_config_for(record.as_ref())).await?;
     Ok(())
 }
 

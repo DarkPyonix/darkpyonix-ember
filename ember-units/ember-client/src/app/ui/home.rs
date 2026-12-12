@@ -6,19 +6,16 @@
 //! The decisions are plain functions and types in the first half of this file, unit-tested
 //! without a renderer. The components in the second half only hand them to dioxus-compose.
 //!
-//! Only numbers the client holds are shown. Tokens, cost and approval wait are not in the
-//! client's state yet (FR-U7 has no endpoint), so those tiles say [`UNAVAILABLE`] and carry a
-//! TODO, never an estimate.
+//! Only numbers the client or the server holds are shown: tokens, per-member turns and the
+//! approval wait come from the server's usage answers (FR-U7, FR-U7a, FR-L23.2), and a tile
+//! whose answer is loading, failed or empty says so, never an estimate.
 
 use crate::app::ui::usage::Load;
-use crate::core::api::{MemberUsageRow, MembersUsage};
+use crate::core::api::{MemberUsageRow, MembersUsage, UsageSummary};
 use crate::core::wire::DailyUsage;
 use crate::core::state::{LauncherStatus, Reachability, State};
 
 use crate::app::model;
-
-/// What a tile shows while the server does not provide its data.
-pub const UNAVAILABLE: &str = "준비 중입니다";
 
 /// The built-in project that holds Home chats by default (FR-L13).
 pub const DEFAULT_PROJECT: &str = "기본 프로젝트";
@@ -1084,7 +1081,7 @@ pub struct Kpi {
     pub unit: &'static str,
     /// A second line (waiting count, ...), when there is one.
     pub note: Option<String>,
-    /// `false`: the client has no data; `value` is [`UNAVAILABLE`].
+    /// `false`: there is no number; `value` says why (loading, failed, nothing to count).
     pub available: bool,
 }
 
@@ -1102,10 +1099,16 @@ pub fn kpi_value_parts(kpi: &Kpi) -> (String, String) {
 /// The four KPIs: running members, online computers, success rate, approval wait.
 /// The success rate is the 팀원별 효율 rule over every member of the window (FR-L23.2):
 /// completed turns over completed plus failed turns of the last 7 days, interrupted turns in
-/// neither ([`window_turns`]).
-/// Approval wait shows how many are waiting now (the client has that) but not the median
-/// (the server sends no approval timing, #1380).
-pub fn kpis(counts: &StatusCounts, online: usize, computers: usize, eff: &Load<MembersUsage>) -> [Kpi; 4] {
+/// neither ([`window_turns`]). The approval wait is the server's median over the usage window
+/// (`approval_wait_median_ms` of `GET /api/usage/summary`, FR-U7a), with how many wait now
+/// beside it.
+pub fn kpis(
+    counts: &StatusCounts,
+    online: usize,
+    computers: usize,
+    eff: &Load<MembersUsage>,
+    usage: &Load<UsageSummary>,
+) -> [Kpi; 4] {
     let turns = window_turns(eff);
     let success = turns.and_then(|(ok, failed)| success_percent(ok as usize, failed as usize).map(|p| (p, failed)));
     [
@@ -1139,12 +1142,20 @@ pub fn kpis(counts: &StatusCounts, online: usize, computers: usize, eff: &Load<M
                 available: false,
             },
         },
-        Kpi {
-            label: "승인 대기 중앙값",
-            value: UNAVAILABLE.to_string(),
-            unit: "",
-            note: Some(format!("지금 {}건 대기", counts.waiting)),
-            available: false,
+        {
+            let note = Some(format!("지금 {}건 대기", counts.waiting));
+            let (value, unit, available) = match usage {
+                Load::Ready(u) => match u.approval_wait_median_ms {
+                    Some(ms) => {
+                        let (v, unit) = approval_wait_parts(ms);
+                        (v, unit, true)
+                    }
+                    None => (APPROVAL_WAIT_NONE.to_string(), "", false),
+                },
+                Load::Loading => (crate::app::ui::usage::LOADING.to_string(), "", false),
+                Load::Failed(_) => (crate::app::ui::usage::FAILED.to_string(), "", false),
+            };
+            Kpi { label: "승인 대기 중앙값", value, unit, note, available }
         },
     ]
 }
@@ -1308,6 +1319,43 @@ pub fn zone_or_utc(zone: Option<String>) -> String {
     zone.map(|z| z.trim().to_string())
         .filter(|z| z.parse::<chrono_tz::Tz>().is_ok())
         .unwrap_or_else(|| "UTC".to_string())
+}
+
+/// The approval wait KPI with no answered approval in the window (FR-U7a): not 0.
+pub const APPROVAL_WAIT_NONE: &str = "없음";
+/// The approval wait tile with no answered approval in the window (FR-U7a).
+pub const APPROVAL_WAIT_EMPTY: &str = "아직 답한 승인이 없습니다";
+
+/// A wait in ms as a number and its unit: whole seconds below a minute, else minutes below an
+/// hour, else hours, with at most one decimal ("1.5", "분").
+pub fn approval_wait_parts(ms: u64) -> (String, &'static str) {
+    let one = |v: f64| {
+        let t = (v * 10.0).round() / 10.0;
+        if t.fract() == 0.0 { format!("{t:.0}") } else { format!("{t:.1}") }
+    };
+    if ms < 60_000 {
+        ((ms / 1000).to_string(), "초")
+    } else if ms < 3_600_000 {
+        (one(ms as f64 / 60_000.0), "분")
+    } else {
+        (one(ms as f64 / 3_600_000.0), "시간")
+    }
+}
+
+/// The 승인 대기 시간 tile (FR-U7a): the median with its unit as the headline and the count it
+/// is taken over, or the empty, loading or failed sentence.
+pub fn approval_wait_tile(usage: &Load<UsageSummary>) -> (String, String) {
+    match usage {
+        Load::Ready(u) => match u.approval_wait_median_ms {
+            Some(ms) => {
+                let (v, unit) = approval_wait_parts(ms);
+                (format!("{v}{unit}"), format!("답한 승인 {}건의 중앙값", u.approvals_answered))
+            }
+            None => (APPROVAL_WAIT_EMPTY.to_string(), String::new()),
+        },
+        Load::Loading => (crate::app::ui::usage::LOADING.to_string(), String::new()),
+        Load::Failed(_) => (crate::app::ui::usage::FAILED.to_string(), String::new()),
+    }
 }
 
 /// One bar of the usage-by-harness tile: sessions per harness. This is a session count, not
@@ -2487,27 +2535,83 @@ mod tests {
             failed: 1,
             ..Default::default()
         };
-        let k = kpis(&c, 2, 3, &window(&[(3, 1, 0)]));
+        let k = kpis(&c, 2, 3, &window(&[(3, 1, 0)]), &Load::Loading);
         assert_eq!((k[0].value.as_str(), k[0].unit), ("2", "명"));
         assert_eq!(k[0].note.as_deref(), Some("대기 1"));
         assert_eq!(k[1].value, "2/3");
         assert_eq!((k[2].value.as_str(), k[2].unit), ("75", "%"));
         assert!(k.iter().take(3).all(|x| x.available));
-        // The median approval wait is not in the client: no number, a note and the state.
-        assert_eq!(k[3].value, UNAVAILABLE);
+        // The summary is not in yet: the usage loading sentence, never a number.
+        assert_eq!(k[3].value, crate::app::ui::usage::LOADING);
         assert!(!k[3].available);
         assert_eq!(k[3].note.as_deref(), Some("지금 1건 대기"));
     }
 
     #[test]
+    fn fr_u7a_approval_wait_kpi_shows_the_server_median() {
+        let c = StatusCounts { waiting: 2, ..Default::default() };
+        let summary = |median: Option<u64>, n: u64| {
+            Load::Ready(crate::core::api::UsageSummary {
+                approval_wait_median_ms: median,
+                approvals_answered: n,
+                ..Default::default()
+            })
+        };
+        let k = kpis(&c, 0, 0, &Load::Loading, &summary(Some(90_000), 4));
+        assert_eq!(k[3].label, "승인 대기 중앙값");
+        assert_eq!((k[3].value.as_str(), k[3].unit), ("1.5", "분"));
+        assert!(k[3].available);
+        assert_eq!(k[3].note.as_deref(), Some("지금 2건 대기"));
+        // No answered approval: said so, not 0.
+        let k = kpis(&c, 0, 0, &Load::Loading, &summary(None, 0));
+        assert_eq!(k[3].value, APPROVAL_WAIT_NONE);
+        assert!(!k[3].available);
+        let k = kpis(&c, 0, 0, &Load::Loading, &Load::Failed("x".into()));
+        assert_eq!(k[3].value, crate::app::ui::usage::FAILED);
+        assert!(!k[3].available);
+    }
+
+    #[test]
+    fn fr_u7a_approval_wait_tile_text() {
+        let ready = Load::Ready(crate::core::api::UsageSummary {
+            approval_wait_median_ms: Some(42_000),
+            approvals_answered: 3,
+            ..Default::default()
+        });
+        assert_eq!(approval_wait_tile(&ready), ("42초".to_string(), "답한 승인 3건의 중앙값".to_string()));
+        let none = Load::Ready(crate::core::api::UsageSummary::default());
+        assert_eq!(approval_wait_tile(&none), (APPROVAL_WAIT_EMPTY.to_string(), String::new()));
+        assert_eq!(approval_wait_tile(&Load::Loading).0, crate::app::ui::usage::LOADING);
+        assert_eq!(approval_wait_tile(&Load::Failed("e".into())).0, crate::app::ui::usage::FAILED);
+    }
+
+    #[test]
+    fn fr_u7a_wait_reads_in_seconds_minutes_or_hours() {
+        assert_eq!(approval_wait_parts(0), ("0".to_string(), "초"));
+        assert_eq!(approval_wait_parts(42_400), ("42".to_string(), "초"));
+        assert_eq!(approval_wait_parts(60_000), ("1".to_string(), "분"));
+        assert_eq!(approval_wait_parts(90_000), ("1.5".to_string(), "분"));
+        assert_eq!(approval_wait_parts(95_000), ("1.6".to_string(), "분"));
+        assert_eq!(approval_wait_parts(3_600_000), ("1".to_string(), "시간"));
+        assert_eq!(approval_wait_parts(5_400_000), ("1.5".to_string(), "시간"));
+    }
+
+    #[test]
+    fn fr_u7a_no_server_todo_for_the_approval_wait() {
+        let src = include_str!("home.rs");
+        let production = src.split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains(concat!("TODO", "(server")));
+    }
+
+    #[test]
     fn fr_l23_success_rate_with_nothing_ended_is_unavailable_not_zero() {
-        let k = kpis(&StatusCounts::default(), 0, 0, &window(&[]));
+        let k = kpis(&StatusCounts::default(), 0, 0, &window(&[]), &Load::Loading);
         assert!(!k[2].available);
         assert_ne!(k[2].value, "0");
         assert_eq!(k[1].value, "0/0");
         assert_eq!(k[2].note.as_deref(), Some(EFF_NONE));
         // Before the answer the KPI says it is loading, not that nothing ended.
-        let k = kpis(&StatusCounts::default(), 0, 0, &Load::Loading);
+        let k = kpis(&StatusCounts::default(), 0, 0, &Load::Loading, &Load::Loading);
         assert!(!k[2].available);
         assert_eq!(k[2].note.as_deref(), Some(crate::app::ui::usage::LOADING));
     }
@@ -2535,12 +2639,12 @@ mod tests {
         let c = StatusCounts { failed: 3, ..Default::default() };
         let rows = [(5, 1, 9), (4, 1, 0), (3, 0, 0), (3, 1, 0), (2, 0, 0), (1, 1, 0), (1, 0, 0), (1, 1, 4)];
         let eff = window(&rows);
-        let k = kpis(&c, 0, 0, &eff);
+        let k = kpis(&c, 0, 0, &eff, &Load::Loading);
         assert_eq!(window_turns(&eff), Some((20, 5)));
         assert_eq!((k[2].value.as_str(), k[2].unit), ("80", "%"));
         assert_eq!(k[2].note.as_deref(), Some("최근 7일 실패 5"));
         // Interrupted turns count in neither: only interrupted turns give no rate.
-        let k = kpis(&c, 0, 0, &window(&[(0, 0, 3)]));
+        let k = kpis(&c, 0, 0, &window(&[(0, 0, 3)]), &Load::Loading);
         assert!(!k[2].available);
         assert_eq!(k[2].note.as_deref(), Some(EFF_NO_OUTCOME));
     }
@@ -2708,6 +2812,7 @@ mod tests {
             id: id.into(),
             project: project.into(),
             agent: agent.into(),
+            agent_unknown: false,
             cwd: format!("/w/{project}"),
             model: None,
             native_id: None,
@@ -2768,7 +2873,6 @@ mod tests {
     #[test]
     fn nfr_l4_home_text_has_no_plain_da_endings() {
         let mut strings: Vec<String> = vec![
-            UNAVAILABLE,
             DEFAULT_PROJECT,
             GREETING,
             COMPOSER_PLACEHOLDER,
@@ -2786,7 +2890,7 @@ mod tests {
             }
         }
         let c = StatusCounts::default();
-        for k in kpis(&c, 0, 0, &Load::Loading).into_iter().chain(kpis(&c, 0, 0, &window(&[(0, 0, 1)]))) {
+        for k in kpis(&c, 0, 0, &Load::Loading, &Load::Loading).into_iter().chain(kpis(&c, 0, 0, &window(&[(0, 0, 1)]), &Load::Loading)) {
             strings.push(k.label.to_string());
             strings.push(k.value.clone());
             strings.extend(k.note.clone());
@@ -2814,7 +2918,7 @@ mod tests {
 
     #[test]
     fn no_em_dash_in_home_strings() {
-        for s in [UNAVAILABLE, GREETING, COMPOSER_PLACEHOLDER] {
+        for s in [GREETING, COMPOSER_PLACEHOLDER] {
             assert!(!s.contains('\u{2014}'));
         }
     }

@@ -170,6 +170,7 @@ fn meta_path(dir: &Path, id: &str) -> PathBuf {
 fn spec_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.spec.json"))
 }
+#[cfg(unix)]
 fn log_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.log"))
 }
@@ -257,6 +258,8 @@ async fn copy_stderr_redacted(stderr: tokio::process::ChildStderr, mut log: std:
 }
 
 fn cleanup(dir: &Path, sockets: Option<&Path>, id: &str) {
+    #[cfg(not(unix))]
+    let _ = sockets;
     #[cfg(unix)]
     if let Ok(sock) = socket_path(dir, sockets, id) {
         let _ = std::fs::remove_file(sock);

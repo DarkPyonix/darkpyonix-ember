@@ -474,8 +474,9 @@ impl Store {
         if !self.members_of(&row)?.iter().any(|m| m.id == from) {
             return Err(ChannelError::Forbidden(format!("{from} is not a member of channel {channel}")));
         }
-        // Only the person's `@name` is gated and resolved for now (FR-T12, FR-T13); an agent's
-        // message is stored as written.
+        // Mention-chain depth is 1 (FR-T12): only the person's `@name` is resolved and gated
+        // (FR-T13). An agent's message parses no mention, so it delivers to no one and no chain or
+        // loop can form through a channel.
         let mentions: Vec<String> = if from == USER {
             let found = mention::parse_mentions(text, &self.members_of(&row)?);
             if !found.unknown.is_empty() {

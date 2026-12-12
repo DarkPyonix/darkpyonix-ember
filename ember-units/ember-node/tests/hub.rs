@@ -64,7 +64,7 @@ async fn register_stores_a_private_registration_and_configures_the_transport() {
     assert_ne!(h.token.as_deref(), Some(reg.device_token.as_str()));
     // The node reported its app with its own token (FR-H10).
     let app = fake.devices().into_iter().find(|d| d.endpoint_id == key.peer_id()).unwrap().app.expect("app");
-    assert_eq!((app.kind.as_str(), app.services.clone()), ("ember-node", vec!["ember-node".to_string()]));
+    assert_eq!((app.kind.as_str(), app.services.clone()), ("ember-node", vec!["ember-work".to_string()]));
 
     // With the hub's /config, its advertised relay is used (an IP-address hub derives none).
     fake.set_config_relays(vec!["https://relay.example.net".into()]);
@@ -210,4 +210,76 @@ async fn a_register_interrupted_while_waiting_resumes_the_same_link() {
     assert_eq!(reg.endpoint_id(), key.peer_id());
     assert_eq!(fake.pending_codes().len(), 0);
     assert!(!dir.path().join(hub::PENDING_LINK_FILE).exists());
+}
+
+/// FR-N2, INTENT D36 (#1402): an enrolled, registered node takes its relay from the `letify://`
+/// relay its main server published in its record on the hub, before the hub's `/config` relays.
+#[tokio::test(flavor = "multi_thread")]
+async fn fr_n2_node_takes_the_relay_from_its_servers_hub_record() {
+    use ember_network::transport::{BackendKind, LetifyConfig, RelayConfig, Transport};
+
+    let fake = FakeHub::start().await;
+    fake.set_config_relays(vec!["https://relay.example.net".into()]);
+
+    // The main server: on the letify backend with the relay role, publishing to the hub.
+    let server_key = SecretKey::generate();
+    fake.register(server_key.peer_id(), "server", Role::MainServer);
+    let letify = LetifyConfig { relay_listen: Some("127.0.0.1:0".parse().unwrap()), ..LetifyConfig::default() };
+    let server_cfg = HubConfig::new(fake.url())
+        .transport_config(server_key.clone(), fake.resolve_token(&server_key.peer_id()))
+        .backend(BackendKind::Letify)
+        .relay(RelayConfig::Default)
+        .bind_addr("127.0.0.1:0".parse().unwrap())
+        .letify(letify);
+    let server = Transport::bind(server_cfg).await.unwrap();
+    let relay = server.local_addr().relays.first().cloned().expect("the relay role advertises a relay");
+
+    // The node joins the account.
+    let dir = tempfile::tempdir().unwrap();
+    let key = SecretKey::generate();
+    let (code_tx, code_rx) = tokio::sync::oneshot::channel::<String>();
+    let browser = fake.browser();
+    let approver = tokio::spawn(async move {
+        let code = code_rx.await.unwrap();
+        browser.decide_link_code(&code, true).await.unwrap();
+    });
+    let reg = hub::register(dir.path(), &key, &HubConfig::new(fake.url()), "gpu box", Some(Duration::from_millis(50)), |p| {
+        code_tx.send(p.user_code.clone()).unwrap();
+    })
+    .await
+    .unwrap();
+    approver.await.unwrap();
+
+    // Not enrolled yet: no server record, the hub's /config relay.
+    assert!(hub::server_record(dir.path(), &reg).await.is_none());
+
+    // Enrolled to that server.
+    let enrol = serde_json::json!({
+        "server": "http://127.0.0.1:1",
+        "node_token": "node-token",
+        "server_peer_id": server_key.peer_id().to_string(),
+        "name": "gpu box",
+        "computer_id": "c1",
+        "enrolled_ms": 0,
+    });
+    let path = dir.path().join(ember_node::enrol::ENROL_FILE);
+    std::fs::write(&path, enrol.to_string()).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    // The server's record reaches the hub with its relay.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if hub::server_record(dir.path(), &reg).await.is_some_and(|r| r.letify_relays() == vec![relay.clone()]) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the server's record never named its relay");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let cfg = hub::discovered_transport_config(dir.path(), key.clone()).await.unwrap();
+    if std::env::var_os(ember_network::transport::RELAY_URL_ENV).is_none() {
+        assert_eq!(cfg.relay, RelayConfig::Custom(vec![relay]));
+    }
+    drop(server);
 }

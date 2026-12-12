@@ -1,21 +1,20 @@
 //! The Project screen (FR-L1 to FR-L4, FR-L24, FR-L26; `docs/DESIGN.md` section 6.2).
 //!
 //! Top to bottom: the computer strip, then the project boxes in 3, 2 or 1 columns. A box is two
-//! levels: a header (status disc, name, repository, counts, buttons) over an inset of up to five
+//! levels: a header (team donut, name, repository, counts, buttons) over an inset of up to five
 //! member tiles and a "+N" deck. Tapping the header opens the full project view; the gear opens
 //! the settings sheet. A computer chip opens the monitor sheet (`monitor.rs`).
 //!
 //! The decisions (columns per size class, member order, the deck count, who wears the leader
 //! badge, settings validation, which settings the server can save) are plain functions at the top
-//! of this file, tested without a renderer. The components below draw them.
+//! of this file, tested without a renderer. `ui::cr::project` draws them.
 //!
-//! What the pinned toolkit cannot do yet, with the workaround used (`GAPS-WORKLIST.md`):
-//! - no clickable Row/Column/Card: a text Button is the hit target of a header or a tile;
-//! - no Heroicons set: the nearest `IconRole` glyph;
-//! - no continuous-curve corners, one shadow: from `components.rs`;
-//! - no animated characters: static poses per state (`ui/characters.rs`, `docs/DESIGN.md` section 7);
-//! - the status donut would need `Canvas` arcs, which are unverified here: a disc with the member
-//!   count, tinted by the most urgent status.
+//! The drawing uses the pinned compose-rust directly (`ui::cr::project`): a header, a tile and the
+//! deck are containers with `on_click` (compose-rust#372); button icons are Heroicons SVGs in the
+//! toolkit Button's content slot (`components::AppButton`); cards take the squircle
+//! (`Modifier::corner_curve`, compose-rust#294) and the layered shadow (`Modifier::shadows`); a
+//! running or waiting character moves through the graphics layer (`ui::cr::characters`); the
+//! team donut is a segmented ring per status (`home::ring_image`).
 
 
 use crate::core::state::Reachability;
@@ -1835,6 +1834,7 @@ mod tests {
             project: "ember".into(),
             title: format!("task {id}"),
             agent: "claude-code".into(),
+            agent_unknown: false,
             cwd: "/work".into(),
             model: None,
             native_id: None,
@@ -2475,6 +2475,7 @@ mod tests {
             project: project.into(),
             title: format!("task {id}"),
             agent: "claude-code".into(),
+            agent_unknown: false,
             cwd: "/work".into(),
             model: None,
             native_id: None,
@@ -2626,7 +2627,7 @@ mod tests {
             time_zone: Some("UTC".into()),
             prompt: "CI 실패를 요약합니다".into(),
             enabled: true,
-            sel: crate::app::ui::home::Selection { project: project.into(), ..crate::app::ui::home::Selection::initial() },
+            sel: crate::app::ui::home::Selection { project: project.into(), ..crate::app::ui::home::Selection::initial() }.into(),
             continue_session: None,
         }
     }

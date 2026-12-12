@@ -3,16 +3,16 @@
 // VS Code serves a debug adapter's `runInTerminal` itself (extension host `$runInTerminal`), and
 // an extension cannot answer it: trackers only observe, and a DebugAdapterDescriptorFactory may
 // only be registered by the extension that defines the debug type. Even when that terminal is a
-// node session (automationProfile = ember-term), a *launch* debuggee dies with its adapter
+// persistent terminal (automationProfile = `darkpyonix term run`), a *launch* debuggee dies with its adapter
 // (js-debug's watchdog kills the target, debugpy's launcher kills the debuggee). So the extension
 // rewrites a `launch` + `console: integratedTerminal` configuration, in
 // resolveDebugConfigurationWithSubstitutedVariables, into:
-//   1. a node session (origin ide-vscode) running the program with the debugger listening on
+//   1. a terminal keeper (core `darkpyonix term new`) running the program with the debugger listening on
 //      127.0.0.1, port chosen by the OS (`node --inspect-brk=127.0.0.1:0`, debugpy.listen(0)),
 //   2. an `attach` configuration to the port printed by the debuggee.
 // An attach session leaves the debuggee running when it ends, and can be started again from any
 // window while the debuggee runs ("Re-attach debugger").
-import type { CreateBody, TermApi, TermInfo } from "./core";
+import { TAG, readKeeper, type Connect, type KeeperCli, type KeeperInfo, type NewTerm } from "./core";
 
 export const DEBUG_TAG = {
   id: "vscode.debug.id", // our id; also `__emberDebugId` in the debug configuration
@@ -79,7 +79,7 @@ const DEBUGPY_BOOT = [
 
 export type DebugPlan =
   | { skip: string }
-  | { skip?: undefined; kind: DebugKind; attach: DebugConfig; create: CreateBody & { program: { argv: string[] }; tags: Record<string, string> } };
+  | { skip?: undefined; kind: DebugKind; attach: DebugConfig; create: NewTerm & { argv: string[] } };
 
 export interface DebugContext {
   project?: string;
@@ -90,8 +90,8 @@ export interface DebugContext {
 }
 
 /**
- * Decides whether a resolved debug configuration is routed into a persistent session, and how.
- * Returns `{ skip: reason }` or `{ kind, create, attach }`: `create` is the POST /__terms body,
+ * Decides whether a resolved debug configuration is routed into a persistent terminal, and how.
+ * Returns `{ skip: reason }` or `{ kind, create, attach }`: `create` is the new keeper,
  * `attach` the attach configuration without its endpoint (see `attachFor`).
  */
 export function planDebugLaunch(config: DebugConfig | undefined, { project, device, debugId, debugpyPath, enabled = true }: DebugContext): DebugPlan {
@@ -141,16 +141,13 @@ export function planDebugLaunch(config: DebugConfig | undefined, { project, devi
     kind,
     attach,
     create: {
-      program: { argv: loginShellArgv(argv) },
+      argv: loginShellArgv(argv),
       cwd,
       env,
       project,
-      origin: "ide-vscode",
-      title: name,
-      key: `vscode:debug:${debugId}`,
       tags: {
-        "vscode.device": device,
-        "vscode.companion": "1",
+        [TAG.device]: device,
+        [TAG.title]: name,
         [DEBUG_TAG.id]: debugId,
         [DEBUG_TAG.name]: name,
         [DEBUG_TAG.type]: String(config.type),
@@ -179,7 +176,7 @@ export function parseDebugEndpoint(kind: string, text: string | undefined | null
   return last;
 }
 
-/** The attach configuration for a debuggee listening on `ep`, tied to its session. */
+/** The attach configuration for a debuggee listening on `ep`, tied to its keeper. */
 export function attachFor(kind: string, attach: DebugConfig, ep: Endpoint, { debugId, termId }: { debugId: string; termId: string }): DebugConfig {
   const out: DebugConfig = Object.assign({}, attach, { __emberDebugId: debugId, __emberTermId: termId });
   if (kind === "node-inspect") Object.assign(out, { address: ep.host, port: ep.port });
@@ -187,9 +184,9 @@ export function attachFor(kind: string, attach: DebugConfig, ep: Endpoint, { deb
   return out;
 }
 
-/** The attach configuration for a running debuggee session (re-attach), or null. */
-export function reattachConfig(session: TermInfo, text: string): DebugConfig | null {
-  const tags = session.tags || {};
+/** The attach configuration for a running debuggee keeper (re-attach), or null. */
+export function reattachConfig(keeper: KeeperInfo, text: string): DebugConfig | null {
+  const tags = keeper.tags || {};
   const kind = tags[DEBUG_TAG.kind];
   if (!kind || !tags[DEBUG_TAG.attach]) return null;
   const ep = parseDebugEndpoint(kind, text);
@@ -202,66 +199,49 @@ export function reattachConfig(session: TermInfo, text: string): DebugConfig | n
   }
   // Re-attaching never resumes on its own: the debuggee is already past --inspect-brk.
   delete attach.continueOnAttach;
-  return attachFor(kind, attach, ep, { debugId: tags[DEBUG_TAG.id], termId: session.id });
+  return attachFor(kind, attach, ep, { debugId: tags[DEBUG_TAG.id], termId: keeper.term_id });
 }
 
 /**
- * Debuggee sessions to offer "Re-attach debugger" for: running, of this project, with a debug
+ * Debuggee keepers to offer "Re-attach debugger" for: running, of this project, with a debug
  * id that no debug session in this window is attached to and that was not offered here yet.
  */
-export function planReattach(sessions: TermInfo[], { project, attached, offered }: { project?: string; attached: Set<string>; offered: Set<string> }): TermInfo[] {
-  return sessions.filter((s) => {
+export function planReattach(keepers: KeeperInfo[], { project, attached, offered }: { project?: string; attached: Set<string>; offered: Set<string> }): KeeperInfo[] {
+  return keepers.filter((s) => {
     const tags = s.tags || {};
     const id = tags[DEBUG_TAG.id];
-    if (!id || !tags[DEBUG_TAG.kind] || s.state !== "running" || s.origin !== "ide-vscode") return false;
+    if (!id || !tags[DEBUG_TAG.kind] || s.state !== "running") return false;
     if (project && s.project !== project) return false;
     return !attached.has(id) && !offered.has(id);
   });
 }
 
-/** The part of TermApi that launchDebuggee uses (a fake in tests). */
-export type LaunchApi = Pick<TermApi, "create" | "request" | "get" | "kill">;
-
 /**
- * Starts a debuggee in a node session and waits for its debugger endpoint. `api` is a TermApi;
- * `show(term)` shows the session's terminal. Resolves to the attach configuration; rejects with
- * the reason (and kills the session) when the debuggee ends or prints nothing in time.
+ * Starts a debuggee in a new keeper and waits for its debugger endpoint in the keeper's output.
+ * `show(keeper)` shows its terminal. Resolves to the attach configuration; rejects with the
+ * reason when the debuggee ends first, or kills the keeper when it prints nothing in time.
  */
 export async function launchDebuggee(
   plan: Exclude<DebugPlan, { skip: string }>,
-  { api, debugId, show = () => {}, sleep, now = Date.now, timeoutMs = READY_TIMEOUT_MS, pollMs = 150 }: {
-    api: LaunchApi;
+  { cli, connect, debugId, show = () => {}, timeoutMs = READY_TIMEOUT_MS }: {
+    cli: Pick<KeeperCli, "create" | "kill">;
+    connect: Connect;
     debugId: string;
-    show?: (term: TermInfo) => void;
-    sleep: (ms: number) => Promise<unknown>;
-    now?: () => number;
+    show?: (keeper: KeeperInfo) => void;
     timeoutMs?: number;
-    pollMs?: number;
   },
 ): Promise<DebugConfig> {
-  const res = await api.create(plan.create);
-  const term = res.term;
-  show(term);
-  const deadline = now() + timeoutMs;
-  let text = "";
-  for (;;) {
-    try {
-      const snap = await api.request("GET", `/__terms/${encodeURIComponent(term.id)}/snapshot`);
-      text = (snap && snap.text) || "";
-      const ep = parseDebugEndpoint(plan.kind, text);
-      if (ep) return attachFor(plan.kind, plan.attach, ep, { debugId, termId: term.id });
-    } catch (e) {
-      if ((e as { status?: number }).status !== 409) throw e; // 409: no screen yet
-    }
-    const info = await api.get(term.id).catch(() => null);
-    if (info && info.state !== "running") {
-      const tail = text.trim().split("\n").slice(-3).join(" / ");
-      throw new Error(`the debuggee ended before the debugger could attach${tail ? ": " + tail : ""}`);
-    }
-    if (now() >= deadline) {
-      await api.kill(term.id).catch(() => {});
+  const keeper = await cli.create(plan.create);
+  show(keeper);
+  let text: string;
+  try {
+    text = await readKeeper(connect, keeper, { until: (t) => !!parseDebugEndpoint(plan.kind, t), timeoutMs });
+  } catch (e) {
+    if ((e as { timeout?: boolean }).timeout) {
+      await cli.kill(keeper.term_id).catch(() => {});
       throw new Error("the debuggee did not report a debugger port in time");
     }
-    await sleep(pollMs);
+    throw new Error(`the debuggee ended before the debugger could attach: ${(e as Error).message}`);
   }
+  return attachFor(plan.kind, plan.attach, parseDebugEndpoint(plan.kind, text)!, { debugId, termId: keeper.term_id });
 }

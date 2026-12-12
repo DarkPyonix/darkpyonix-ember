@@ -1,6 +1,6 @@
 //! ember server on the in-memory fake transport (SPEC FR-N1, FR-N3, FR-N5): a real ember node
-//! registered by peer and reached through the server's dialer (health, env, terminal attach;
-//! commands over the work wire, FR-X9b, and through the shim's bridge, FR-X9i), and the server's
+//! registered by peer and reached through the server's dialer (its description, env; commands and a
+//! terminal attach over the work wire, FR-X9b, and through the shim's bridge, FR-X9i), and the server's
 //! own API served to allowed devices only.
 
 use std::collections::BTreeMap;
@@ -12,10 +12,11 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use ember_node::api::Node;
 use ember_network::work::client::{ExecEvents, WorkClient};
-use ember_network::work::{exec_event, exec_start, ExecStart, ExitStatus};
+use ember_network::work::{
+    exec_event, exec_start, term_create, term_event, Argv, ExecStart, ExitStatus, PtySize, TermAttach, TermCreate, TermOrigin,
+};
 use ember_node::config::NodeConfig;
-use ember_network::node_proto::wire::*;
-use ember_platform::types::{Program, PtySize};
+use ember_platform::test_support::CoreKeepers;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind, StartRequest};
 use ember_server::computers::{self, Computers, Registry};
@@ -61,6 +62,8 @@ struct NodeFixture {
     gate: PeerGate,
     root: PathBuf,
     _dir: tempfile::TempDir,
+    /// The node's terminals (FR-P9); ends every keeper the test made.
+    _keepers: CoreKeepers,
 }
 
 /// A real ember node on `net` that admits only `server`.
@@ -68,12 +71,12 @@ fn start_node(net: &MemNetwork, server: &Transport) -> NodeFixture {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
-    let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
+    let keepers = CoreKeepers::new();
+    let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap().with_darkpyonix_bin(keepers.bin());
     let node_t = net.transport();
     let gate = PeerGate::allow_list([server.peer_id()]);
-    tokio::spawn(ember_node::transport::serve(&node_t, node.clone(), gate.clone()).unwrap());
     tokio::spawn(ember_node::work::serve(&node_t, node, gate.clone()).unwrap());
-    NodeFixture { node_t, gate, root, _dir: dir }
+    NodeFixture { node_t, gate, root, _dir: dir, _keepers: keepers }
 }
 
 struct ServerFixture {
@@ -106,6 +109,7 @@ fn record(id: &str, agent: AgentKind) -> SessionRecord {
         id: id.into(),
         project: "acme".into(),
         agent,
+        agent_unknown: false,
         cwd: "/tmp".into(),
         model: None,
         native_id: None,
@@ -122,21 +126,16 @@ fn record(id: &str, agent: AgentKind) -> SessionRecord {
     }
 }
 
-fn term_req(root: &Path) -> TermCreateRequest {
-    let mut env = BTreeMap::new();
+fn term_req(root: &Path) -> TermCreate {
+    let mut env = std::collections::HashMap::new();
     env.insert("PS1".to_string(), "$ ".to_string());
-    TermCreateRequest {
-        program: Some(Program::Argv(vec!["/bin/sh".into()])),
-        cwd: root.to_path_buf(),
+    TermCreate {
+        program: Some(term_create::Program::Argv(Argv { args: vec!["/bin/sh".into()] })),
+        cwd: root.display().to_string(),
         env,
-        env_clear: false,
         size: Some(PtySize { rows: 24, cols: 80 }),
-        origin: TermOrigin::IdeVscode,
-        project: None,
-        title: None,
-        key: None,
-        tags: Default::default(),
-        session: None,
+        origin: TermOrigin::IdeVscode as i32,
+        ..Default::default()
     }
 }
 
@@ -172,7 +171,7 @@ async fn node_registered_by_peer_is_reached_over_the_transport() {
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["code"], "peer_id_missing", "{body}");
 
-    // Health + env through the registry's probe.
+    // Health, and the environment as Describe work (FR-X9n), through the registry's probe.
     let (st, status) = within(call(&app, Method::GET, &format!("/api/computers/{gpu_id}"), None)).await;
     assert_eq!(st, StatusCode::OK, "{status}");
     assert_eq!(status["reachable"], true, "{status}");
@@ -186,43 +185,30 @@ async fn node_registered_by_peer_is_reached_over_the_transport() {
     assert_eq!(stdout, b"from-42\n");
     assert_eq!(status.code, Some(0));
 
-    // A terminal attach through the same node client the server uses.
-    let client = s.computers.client(&gpu_id).unwrap();
-
-    let term = within(client.term_create(&term_req(&n.root))).await.unwrap().term;
-    let hello = TermHello {
-        device: "server-test".into(),
-        kind: None,
-        pid: None,
-        size: None,
-        active: true,
-        read_only: false,
-        snapshot: true,
-    };
-    let mut a = within(client.term_attach(&term.id, &hello)).await.unwrap();
-    a.tx.input(b"echo attached-$((1+1))\n".to_vec()).await.unwrap();
+    // A terminal attach through the same work client (FR-X9b).
+    let term = within(work.term_create(term_req(&n.root))).await.unwrap().term.unwrap();
+    let hello = TermAttach { id: term.id.clone(), device: "server-test".into(), active: true, ..Default::default() };
+    let mut a = within(work.term_attach(hello)).await.unwrap();
+    a.sender().input(b"echo attached-$((1+1))\n").await.unwrap();
     let mut seen = String::new();
     within(async {
         while !seen.contains("attached-2") {
             match a.recv().await.unwrap() {
-                Some(TermEvent::Output { data }) | Some(TermEvent::Snapshot { data, .. }) => {
-                    seen.push_str(&String::from_utf8_lossy(&data))
-                }
-                Some(TermEvent::Exit { .. }) | None => panic!("terminal ended: {seen:?}"),
+                Some(term_event::Kind::Output(output)) => seen.push_str(&String::from_utf8_lossy(&output.data)),
+                Some(term_event::Kind::Snapshot(snapshot)) => seen.push_str(&String::from_utf8_lossy(&snapshot.data)),
+                Some(term_event::Kind::Exit(_)) | None => panic!("terminal ended: {seen:?}"),
                 Some(_) => {}
             }
         }
     })
     .await;
     drop(a);
-    within(client.term_kill(&term.id, Some(9))).await.unwrap();
+    within(work.term_kill(&term.id, Some(9))).await.unwrap();
 
     // Claude Code on a peer node: the shim gets the server bridge's address and a secret, and
     // runs its command through the bridge (FR-X9i criteria 1 and 4).
-    s.computers
-        .registry()
-        .set_session_computer("s-claude", &gpu_id, Some(&client.env().await.unwrap()), None)
-        .unwrap();
+    let env = ember_network::work::environment::decode(within(work.environment()).await.unwrap()).unwrap();
+    s.computers.registry().set_session_computer("s-claude", &gpu_id, Some(&env), None).unwrap();
     let mut req = StartRequest::default();
     s.computers.configure_start(&record("s-claude", AgentKind::ClaudeCode), &mut req).unwrap();
     let env: BTreeMap<_, _> = req.env.iter().cloned().collect();
@@ -235,7 +221,7 @@ async fn node_registered_by_peer_is_reached_over_the_transport() {
     assert_eq!(stdout, b"bridged\n");
     assert_eq!(status.code, Some(5));
 
-    // Codex: the exec-server relay is created for the peer node too.
+    // Codex: its executor (FR-X9l) is created for the peer node too.
     let mut req = StartRequest::default();
     s.computers.registry().set_session_computer("s-codex", &gpu_id, None, None).unwrap();
     s.computers.configure_start(&record("s-codex", AgentKind::Codex), &mut req).unwrap();
@@ -307,7 +293,7 @@ async fn fr_x9i_bridge_socket_is_private_and_refuses_a_wrong_secret() {
     let mut describe = Vec::new();
     {
         let work = ember_network::work::Work {
-            kind: Some(ember_network::work::work::Kind::Describe(ember_network::work::Describe {})),
+            kind: Some(ember_network::work::work::Kind::Describe(ember_network::work::Describe::default())),
             ..Default::default()
         };
         ember_network::work::write_frame(&mut describe, &work).await.unwrap();
@@ -338,19 +324,19 @@ async fn node_refuses_a_revoked_server() {
     let s = start_server(server_t.clone());
     let gpu = s.computers.register("gpu", &PeerAddr::new(n.node_t.peer_id())).unwrap();
     assert_eq!(s.st.dialer.transport().peer_id(), server_t.peer_id());
-    let client = s.computers.client(&gpu.id).unwrap();
-    assert!(within(client.health()).await.unwrap().ok);
+    let work = s.computers.work(&gpu.id).unwrap();
+    within(work.describe_now()).await.unwrap();
 
     // The node revokes the server: its connection is closed and new ones are refused.
     n.gate.revoke(&server_t.peer_id());
-    assert!(within(client.health()).await.is_err());
+    assert!(within(work.describe_now()).await.is_err());
     let status = within(s.computers.status(&gpu.id)).await.unwrap();
     assert_eq!(status.reachable, Some(false));
 
     // Another server (unknown peer) is refused too.
     let other = start_server(net.transport());
     let gpu = other.computers.register("gpu", &PeerAddr::new(n.node_t.peer_id())).unwrap();
-    assert!(within(other.computers.client(&gpu.id).unwrap().health()).await.is_err());
+    assert!(within(other.computers.work(&gpu.id).unwrap().describe_now()).await.is_err());
 }
 
 #[tokio::test]
@@ -413,4 +399,71 @@ async fn server_api_over_the_transport_admits_only_devices() {
     assert!(device_health(&phone, &server_t).await.is_err());
     let (st, _) = call(&admin, Method::DELETE, &format!("/api/devices/{}", phone_t.peer_id()), None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+/// FR-A12: Codex can read a file and execute a command on a node with just the work service.
+#[tokio::test]
+async fn fr_a12_codex_uses_exec_and_file_work_without_a_node_http_service() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let net = MemNetwork::new();
+    let server_t = net.transport();
+    let node_t = net.transport();
+    let server = start_server(server_t.clone());
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    std::fs::write(root.join("node-only.txt"), b"hello from work").unwrap();
+    let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
+    let gate = PeerGate::allow_list([server_t.peer_id()]);
+    gate.attach(&node_t);
+    tokio::spawn(ember_node::work::serve(&node_t, node, gate).unwrap());
+    let computer = server.computers.registry().insert_peer("work-only", &node_t.local_addr()).unwrap();
+    let mut session = record("codex-work", AgentKind::Codex);
+    session.cwd = root.to_str().unwrap().into();
+    server.computers.registry().set_session_computer(&session.id, &computer.id, None, None).unwrap();
+    let mut start = StartRequest::default();
+    server.computers.configure_start(&session, &mut start).unwrap();
+
+    let (mut socket, _) = within(tokio_tungstenite::connect_async(start.remote.unwrap().exec_server_url)).await.unwrap();
+    for request in [
+        json!({ "id": 1, "method": "initialize", "params": { "clientName": "ember-test" } }),
+        json!({ "id": 2, "method": "fs/readFile", "params": { "path": reqwest::Url::from_file_path(root.join("node-only.txt")).unwrap().as_str() } }),
+        json!({ "id": 3, "method": "process/start", "params": {
+            "processId": "work-process", "cwd": reqwest::Url::from_directory_path(&root).unwrap().as_str(),
+            "argv": ["/bin/sh", "-c", "printf remote-work"], "env": {}, "tty": false
+        } }),
+    ] {
+        socket.send(Message::text(request.to_string())).await.unwrap();
+        let reply = loop {
+            let text = within(socket.next()).await.unwrap().unwrap().into_text().unwrap();
+            let reply: Value = serde_json::from_str(&text).unwrap();
+            if reply["id"] == request["id"] {
+                break reply;
+            }
+        };
+        assert!(reply.get("error").is_none(), "{reply}");
+        match request["id"].as_u64().unwrap() {
+            1 => assert!(reply["result"]["sessionId"].is_string(), "{reply}"),
+            2 => assert_eq!(reply["result"]["dataBase64"], "aGVsbG8gZnJvbSB3b3Jr"),
+            _ => assert_eq!(reply["result"]["processId"], "work-process"),
+        }
+        if request["id"] == 1 {
+            socket.send(Message::text(json!({ "method": "initialized" }).to_string())).await.unwrap();
+        }
+    }
+    let mut output = String::new();
+    loop {
+        let text = within(socket.next()).await.unwrap().unwrap().into_text().unwrap();
+        let event: Value = serde_json::from_str(&text).unwrap();
+        match event["method"].as_str() {
+            Some("process/output") => output.push_str(event["params"]["chunk"].as_str().unwrap()),
+            Some("process/exited") => {
+                assert_eq!(event["params"]["exitCode"], 0, "{event}");
+                break;
+            }
+            other => panic!("unexpected event {other:?}: {event}"),
+        }
+    }
+    assert_eq!(output, "cmVtb3RlLXdvcms=");
 }

@@ -116,6 +116,10 @@ impl Drop for Server {
 /// What the debug updates said so far.
 #[derive(Default)]
 struct Seen {
+    /// Every update with its time since the first start, for the failure report (#445: on
+    /// linux-x64 the first start neither stops nor fails, and the step log alone cannot say why).
+    trace: Vec<String>,
+    t0: Option<Instant>,
     sessions: Vec<SessionInfo>,
     terminated: bool,
     console: String,
@@ -131,7 +135,22 @@ impl Seen {
             .any(|s| matches!(s.state, SessionState::Stopped { .. }))
     }
 
+    fn note(&mut self, what: &str) {
+        let at = self.t0.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        let mut line = format!("{at:7.2}s {what}");
+        if line.len() > 600 {
+            let mut cut = 600;
+            while !line.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            line.truncate(cut);
+            line.push_str(" ...");
+        }
+        self.trace.push(line);
+    }
+
     fn take(&mut self, update: DebugUpdate) {
+        self.note(&format!("{update:?}"));
         match update {
             DebugUpdate::Sessions { sessions, .. } => {
                 self.terminated |= sessions.iter().any(|s| s.state == SessionState::Terminated);
@@ -163,9 +182,49 @@ async fn pump(
                 panic!("connection lost: {reason}")
             }
             Ok(Some(SessionUpdate::Debug(update))) => seen.take(update),
-            Ok(Some(_)) => {}
+            Ok(Some(other)) => seen.note(&format!("(not debug) {other:?}")),
             Ok(None) => panic!("session ended"),
             Err(_) => return false,
+        }
+    }
+}
+
+/// Print what the failure report needs: every update the test saw, and the tail of every log the
+/// server wrote (the extension host, and the output channels of the Python and debugpy
+/// extensions), so a CI step log shows where the start stopped.
+fn report(seen: &Seen, root: &Path) {
+    eprintln!("[live-debug] {} updates since the first start:", seen.trace.len());
+    for l in &seen.trace {
+        eprintln!("[live-debug]   {l}");
+    }
+    let mut logs = Vec::new();
+    let mut dirs = vec![root.join("data")];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "log") {
+                logs.push(p);
+            }
+        }
+    }
+    logs.sort();
+    for p in logs {
+        let Ok(text) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        eprintln!(
+            "[live-debug] == {} ({} lines, last 80)",
+            p.strip_prefix(root).unwrap_or(&p).display(),
+            lines.len()
+        );
+        for l in &lines[lines.len().saturating_sub(80)..] {
+            eprintln!("[live-debug]   {l}");
         }
     }
 }
@@ -285,6 +344,7 @@ async fn fr_l31_42_live_python_stops_at_a_breakpoint_reads_a_variable_and_runs_o
     // The debug types arrive when the extension host has read the extensions; start again until
     // the type is known.
     let t = Instant::now();
+    seen.t0 = Some(t);
     let mut started = false;
     for attempt in 0..30 {
         seen.failed = None;
@@ -307,6 +367,26 @@ async fn fr_l31_42_live_python_stops_at_a_breakpoint_reads_a_variable_and_runs_o
             (Some(why), _) => panic!("the session did not start: {why}"),
             (None, false) => break,
         }
+    }
+    if !started {
+        // Diagnostics for #445, not a retry: the test fails either way. Keep reading for another
+        // 90 s to tell a late stop (a slow start) from a start that never goes anywhere.
+        let _ = pump(&mut rx, &mut seen, Duration::from_secs(90), |s| {
+            s.failed.is_some() || s.stopped()
+        })
+        .await;
+        eprintln!(
+            "[live-debug] after the 20 s window: {} at {:.1} s",
+            if seen.stopped() {
+                "stopped"
+            } else if seen.failed.is_some() {
+                "failed"
+            } else {
+                "still no stop"
+            },
+            t.elapsed().as_secs_f64()
+        );
+        report(&seen, &root);
     }
     assert!(
         started,

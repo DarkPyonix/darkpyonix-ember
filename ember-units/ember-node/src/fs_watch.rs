@@ -291,7 +291,7 @@ impl TotalGuard {
     fn take(&mut self, cap: usize) -> bool {
         let ok = self
             .total
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < cap).then_some(n + 1))
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < cap).then_some(n + 1))
             .is_ok();
         if ok {
             self.held += 1;

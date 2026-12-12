@@ -1906,7 +1906,7 @@ fn PaneGrid(
     let view = remember_with_key(proj.clone(), || {
         mutable_state_of(DragView { source: None, indicator: None })
     });
-    let fixed = rows.len() > crate::app::ui::pane_drag::MAX_ROWS;
+    let fixed = crate::app::ui::session::grid_scrolls(rows);
     let row_height = move |h: f32| if fixed { RowHeight::Fixed(PANE_H) } else { RowHeight::Fill(h) };
     let flat: Vec<String> = rows.iter().flatten().cloned().collect();
 
@@ -2034,13 +2034,14 @@ fn PaneGrid(
     }
 }
 
-/// The drop indicator over the grid (mockup `.sdz`): a dashed blue outline on a light blue
-/// fill over the half a split gives or the whole pane a swap takes, with its label in a blue
-/// pill. It takes no pointer input, so the panes under it keep theirs.
+/// The drop indicator over the grid (mockup `.sdz`): a dashed blue outline on a blue fill
+/// (`EmberTheme::drop_fill`, 12 % light, 20 % dark) over the half a split gives or the whole
+/// pane a swap takes, with its label in a blue pill. It takes no pointer input, so the panes under it keep theirs.
 fn DropIndicator(at: Option<(DragRect, DropZone)>) {
     let Some((r, zone)) = at else { return };
-    let p = ember_theme().palette;
-    let fill = Color::argb(0x1f00_0000 | (p.blue.strong.to_argb() & 0x00ff_ffff));
+    let theme = ember_theme();
+    let p = theme.palette;
+    let fill = theme.drop_fill();
     { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new()
                 .offset(r.x, r.y)
                 .size(r.w, r.h)

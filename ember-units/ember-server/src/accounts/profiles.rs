@@ -94,7 +94,7 @@ pub fn validate(store: &Store, body: &ProfileBody) -> Result<(), String> {
         return Err(format!("name must be 1 to {NAME_MAX} characters without control characters"));
     }
     match AgentKind::parse(&body.harness) {
-        Some(k) if k != AgentKind::Scripted => {}
+        Some(k) if !k.is_scripted() => {}
         _ => return Err(format!("unknown harness {}", body.harness)),
     }
     if body.accounts.is_empty() {

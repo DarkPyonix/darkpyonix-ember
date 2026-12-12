@@ -403,7 +403,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
                 arch: std::env::consts::ARCH.into(),
                 encodings: wire::ENCODINGS.iter().map(|encoding| *encoding as i32).collect(),
                 environment: if describe.environment {
-                    let env = ember_platform::envinfo::describe(node.policy().roots().to_vec()).await;
+                    let env = ember_platform::envinfo::describe(node.policy().roots()).await;
                     Some(wire::environment::encode(&env))
                 } else {
                     None

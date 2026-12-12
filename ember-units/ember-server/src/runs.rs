@@ -212,9 +212,9 @@ impl Runs {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// The run `id` of `session` as a reader starts it: its record, the bytes to show first and,
-    /// while it runs, the live chunks after them. `None` for an unknown run or another session's.
-    fn reader(&self, session: &str, id: &str) -> anyhow::Result<Option<(RunInfo, Vec<u8>, Option<broadcast::Receiver<RunEvent>>)>> {
+    /// The run `id` of `session` as a reader starts it ([`RunReader`]). `None` for an unknown
+    /// run or another session's.
+    fn reader(&self, session: &str, id: &str) -> anyhow::Result<Option<RunReader>> {
         let live = self.live.lock().unwrap().get(id).cloned();
         if let Some(live) = live {
             let l = live.lock().unwrap();
@@ -422,6 +422,10 @@ pub enum RunFrame {
     Refused { reason: &'static str },
 }
 
+/// A run as a reader starts it: its record, the bytes to show first and, while it runs, the live
+/// chunks after them.
+type RunReader = (RunInfo, Vec<u8>, Option<broadcast::Receiver<RunEvent>>);
+
 #[derive(Clone)]
 struct RouteState {
     runs: Arc<Runs>,
@@ -439,17 +443,19 @@ fn failure(code: StatusCode, msg: impl Into<String>) -> Response {
     (code, Json(json!({ "error": msg.into() }))).into_response()
 }
 
-fn known_session(s: &RouteState, id: &str) -> Result<(), Response> {
+/// `Ok` when the session exists; otherwise the status and message the route answers with
+/// ([`failure`]).
+fn known_session(s: &RouteState, id: &str) -> Result<(), (StatusCode, String)> {
     match s.sessions.store().session(id) {
         Ok(Some(_)) => Ok(()),
-        Ok(None) => Err(failure(StatusCode::NOT_FOUND, format!("session {id} not found"))),
-        Err(e) => Err(failure(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))),
+        Ok(None) => Err((StatusCode::NOT_FOUND, format!("session {id} not found"))),
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))),
     }
 }
 
 async fn list(State(s): State<RouteState>, UrlPath(id): UrlPath<String>) -> Response {
-    if let Err(r) = known_session(&s, &id) {
-        return r;
+    if let Err((code, msg)) = known_session(&s, &id) {
+        return failure(code, msg);
     }
     match s.runs.list(&id) {
         Ok(runs) => Json(runs).into_response(),
@@ -466,8 +472,8 @@ async fn attach(
     if let Err(code) = crate::api::origin::check_origin(&headers) {
         return failure(code, "origin not allowed");
     }
-    if let Err(r) = known_session(&s, &id) {
-        return r;
+    if let Err((code, msg)) = known_session(&s, &id) {
+        return failure(code, msg);
     }
     let found = match s.runs.reader(&id, &run) {
         Ok(Some(found)) => found,
@@ -504,7 +510,7 @@ fn frame(f: &RunFrame) -> Message {
     Message::Text(serde_json::to_string(f).expect("serialisable").into())
 }
 
-async fn serve_reader(socket: WebSocket, (info, first, live): (RunInfo, Vec<u8>, Option<broadcast::Receiver<RunEvent>>)) {
+async fn serve_reader(socket: WebSocket, (info, first, live): RunReader) {
     let (mut out, mut inp) = socket.split();
     let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<RunFrame>();
     let ended = info.state != RunState::Running;

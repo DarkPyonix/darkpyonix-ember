@@ -825,6 +825,21 @@
       "class": "owner"
     },
     {
+      "method": "DELETE",
+      "template": "/api/owner/profile",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/owner/profile",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/owner/profile",
+      "class": "owner"
+    },
+    {
       "method": "GET",
       "template": "/api/projects",
       "class": "token"

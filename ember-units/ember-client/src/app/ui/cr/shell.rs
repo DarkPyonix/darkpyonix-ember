@@ -641,6 +641,10 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
     }) };
 }
 
+/// The corner of a tab in the bottom tab bar, in dp: the pill behind the chosen tab, and the
+/// shape every tab presses in.
+pub const TAB_PILL_R: f32 = 20.0;
+
 /// The floating bottom bar: five equal-width tabs, icon above an 11 px label, red badges. It
 /// floats [`TABBAR_BOTTOM_GAP`] above the window's bottom safe area (`.side{bottom:calc(
 /// var(--tabbar-gap) + env(safe-area-inset-bottom))}`), which the toolkit reports in
@@ -673,14 +677,15 @@ pub fn BottomBar(active: NavMenu, counts: NavCounts, on_choose: impl FnMut(Botto
                             let ink = if tab == marked { p.text } else { p.muted };
                             // The selected tab sits on a `--sel` pill, 52 px high.
                             let bg = if tab == marked { paint(p.sel) } else { transparent() };
+                            // The pill is the tab itself, so the press tint and the focus ring
+                            // take its 20 dp corner (FR-L34.2). It fills its cell
+                            // (`.nav.tab{flex:1 1 0;min-width:0}` at 560 and below): a fixed 70 dp
+                            // pill overflowed a 360 window (FR-L28.1).
                             Clickable(
-                                Modifier::new().weight(1.0).height(52.0),
+                                Modifier::new().weight(1.0).height(52.0).background(bg).corner_radius(TAB_PILL_R),
                                 Alignment::Center,
                                 move || choose_tab(tab),
                                 || {
-                                  // The pill fills its cell (`.nav.tab{flex:1 1 0;min-width:0}` at 560
-                                  // and below): a fixed 70 dp pill overflowed a 360 window (FR-L28.1).
-                                  { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(52.0).background(bg).corner_radius(20.0), alignment = Alignment::Center, {
                                     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height(), alignment = Alignment::Center, {
                                         { use ::compose_rust::ui::Column; Column!(alignment = Alignment::TopCenter, spacing = 2.0, {
                                             NavIcon(tab.svg(), ink.to_argb(), 18.0);
@@ -695,7 +700,6 @@ pub fn BottomBar(active: NavMenu, counts: NavCounts, on_choose: impl FnMut(Botto
                                                     }) };
                                                 }) };
                                         }
-                                    }) };
                                     }) };
                                 },
                             );
@@ -1955,6 +1959,35 @@ mod tests {
         assert!(len_after_send > initial);
         assert!(s.reset_demo());
         assert_eq!(d.events_for("demo-s1").len(), initial);
+    }
+
+    /// FR-L34.2 (#1444): a tab of the bottom bar carries its pill (fill and 20 dp corner) on the
+    /// node that takes the click, so the press tint and the focus ring are the pill, not a
+    /// square over it.
+    #[test]
+    fn fr_l34_2_a_bottom_tab_presses_in_its_pill() {
+        use compose_rust::protocol::{decode_batch, Mutation};
+        use compose_rust::{Host, Recomposer};
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| Box::new(Recomposer::new(|| BottomBar(NavMenu::Home, NavCounts::default(), |_| {}))));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let mut clicked: Vec<u32> = Vec::new();
+        let mut mods: std::collections::HashMap<u32, Vec<String>> = std::collections::HashMap::new();
+        for m in batch.iter() {
+            match m {
+                Mutation::SetProp { node_id, property, .. } if format!("{property:?}") == "OnClick" => clicked.push(*node_id),
+                Mutation::SetModifier { node_id, modifier, .. } => mods.entry(*node_id).or_default().push(format!("{modifier:?}")),
+                _ => {}
+            }
+        }
+        assert_eq!(clicked.len(), BOTTOM_TABS.len(), "one pressed node per tab");
+        let corner = format!("Shape {{ top_start: {TAB_PILL_R:?}");
+        for id in clicked {
+            let m = &mods[&id];
+            assert!(m.iter().any(|x| x.starts_with(&corner)), "the tab's corner is on the pressed node: {m:?}");
+            assert!(m.iter().any(|x| x.starts_with("Background")), "and so is its fill: {m:?}");
+            assert!(m.iter().any(|x| x.starts_with("PressFeedback")), "{m:?}");
+        }
     }
 
     /// Every `SetModifier` one composition sends, as debug text.

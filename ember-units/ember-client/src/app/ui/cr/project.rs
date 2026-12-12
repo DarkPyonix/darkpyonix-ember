@@ -475,14 +475,11 @@ fn ComputerStrip(chips: &[ComputerChip], st: &Ui) {
         return;
     }
     let scroll = compose_rust::ui::remember_scroll_state();
-    // `ScrollState::viewport_size` (compose-rust#818, landed in #948) is after the current pin
-    // `e52fbd39`; adopt it at the next compose-rust bump in place of the window content width.
-    let viewport = content_width(crate::app::ui::window_size::current_window_size().width_dp, SP[6]);
     // Only the overflow is read here; each arrow reads the offset itself (#671).
     let arrows = strip_arrows_visible(scroll.max_offset());
     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().height(64.0), {
         if arrows {
-            StripArrow(ICON_ARROW_LEFT_SVG, super::a11y::SCROLL_LEFT, -1.0, &scroll, viewport);
+            StripArrow(ICON_ARROW_LEFT_SVG, super::a11y::SCROLL_LEFT, -1.0, &scroll);
         }
         { use ::compose_rust::ui::ScrollRow; ScrollRow!(scroll_state = &scroll, modifier = Modifier::new().weight(1.0).height(64.0), {
             for c in chips {
@@ -503,7 +500,7 @@ fn ComputerStrip(chips: &[ComputerChip], st: &Ui) {
             });
         }) };
         if arrows {
-            StripArrow(ICON_ARROW_RIGHT_SVG, super::a11y::SCROLL_RIGHT, 1.0, &scroll, viewport);
+            StripArrow(ICON_ARROW_RIGHT_SVG, super::a11y::SCROLL_RIGHT, 1.0, &scroll);
         }
     }) };
 }
@@ -525,7 +522,7 @@ const ICON_ARROW_RIGHT_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" wi
 /// assistive technology (`Modifier::label`, #671). Dimmed, inert and reported disabled at the end
 /// it points to: it reads the strip's `ScrollState` here, so a scroll composes it again, and a
 /// press reads the offset again and never a value kept from composition.
-fn StripArrow(svg: &'static str, label: &'static str, dir: f32, scroll: &cu::ScrollState, viewport: f32) {
+fn StripArrow(svg: &'static str, label: &'static str, dir: f32, scroll: &cu::ScrollState) {
     let p = ember_theme().palette;
     let enabled = strip_arrow_enabled(scroll.offset(), scroll.max_offset(), dir);
     let color = if enabled { p.text_2 } else { p.line };
@@ -537,6 +534,8 @@ fn StripArrow(svg: &'static str, label: &'static str, dir: f32, scroll: &cu::Scr
         move || {
             let (offset, max) = (s.offset(), s.max_offset());
             if strip_arrow_enabled(offset, max, dir) {
+                // One step is the strip's own visible width, as the renderer reported it.
+                let viewport = s.viewport_size();
                 s.animate_scroll_to(strip_scroll_target(offset, viewport, max + viewport, dir));
             }
         },
@@ -2583,8 +2582,8 @@ mod tests {
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
                 let scroll = cu::remember_scroll_state();
-                StripArrow(ICON_ARROW_LEFT_SVG, crate::app::ui::cr::a11y::SCROLL_LEFT, -1.0, &scroll, 500.0);
-                StripArrow(ICON_ARROW_RIGHT_SVG, crate::app::ui::cr::a11y::SCROLL_RIGHT, 1.0, &scroll, 500.0);
+                StripArrow(ICON_ARROW_LEFT_SVG, crate::app::ui::cr::a11y::SCROLL_LEFT, -1.0, &scroll);
+                StripArrow(ICON_ARROW_RIGHT_SVG, crate::app::ui::cr::a11y::SCROLL_RIGHT, 1.0, &scroll);
             }))
         });
         let all = texts(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
@@ -2621,6 +2620,9 @@ mod tests {
         assert!(!strip.contains("scroll.offset()"), "the strip keeps no offset from composition");
         // compose-rust#818 landed after pin e52fbd39; no stale TODO(compose-rust#818) remains.
         assert!(!strip.contains("TODO(compose-rust#818)"), "compose-rust#818 is closed");
+        // The step is the strip's viewport (compose-rust#818), read at the press, not the window.
+        assert!(arrow.contains("let viewport = s.viewport_size();"), "{arrow}");
+        assert!(!strip.contains("current_window_size()") && !arrow.contains("current_window_size()"));
         assert!(!strip.contains("TODO(compose-rust#817"), "the dash landed in v0.0.12");
         assert!(!strip.contains("TODO(compose-rust, #671)") && !arrow.contains("TODO("));
     }

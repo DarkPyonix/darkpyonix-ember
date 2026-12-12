@@ -1439,7 +1439,7 @@ pub fn PaneTerminal(member: &Member, project: &str) {
 }
 
 /// A pane's own composer: Enter sends, a message while the agent is busy is queued (FR-L6).
-/// The model and mode chips show only where the pane is wide enough (`fit`, FR-L18.5); the
+/// The model and mode chips show only where the pane is wide enough (`fit`, FR-L18.7); the
 /// field takes the width left over and the send or stop button keeps its size.
 pub fn PaneComposer(session: &str, busy: bool, fit: PaneFit) {
     let ui = shared_ui().clone();
@@ -1537,7 +1537,7 @@ pub fn PaneComposer(session: &str, busy: bool, fit: PaneFit) {
         }) };
 }
 
-/// What a pane shows at its own measured width (FR-L18.5, #1362), following the mockup's
+/// What a pane shows at its own measured width (FR-L18.7, #1362), following the mockup's
 /// `@container pane` rules in `session.css`: at 420 dp and below the header compacts (icon
 /// toggle, 24 dp avatar) and the composer drops the model and mode chips
 /// (`.pane-c .pc-model{display:none}`); at 260 dp and below the avatar hides
@@ -5854,7 +5854,7 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_5_pane_fit_follows_the_pane_width_not_the_window() {
+    fn fr_l18_7_pane_fit_follows_the_pane_width_not_the_window() {
         let one = super::pane_fit(902.0);
         assert!(one.chips && one.avatar && !one.compact_header, "one pane to a row: {one:?}");
         let two = super::pane_fit((902.0 - 12.0) / 2.0);
@@ -5986,11 +5986,11 @@ mod tests {
         t
     }
 
-    /// FR-L18.5 (#1362): at 1440 dp, three and four panes to a row leave each pane under 420,
+    /// FR-L18.7 (#1362): at 1440 dp, three and four panes to a row leave each pane under 420,
     /// so its composer is the field and the send button alone, the field taking the leftover
     /// width (`Weight`) and the button keeping its 30 dp; one pane to a row keeps the chips.
     #[test]
-    fn fr_l18_5_composer_at_three_and_four_panes_per_row_at_1440_drops_the_chips() {
+    fn fr_l18_7_composer_at_three_and_four_panes_per_row_at_1440_drops_the_chips() {
         let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));

@@ -26,7 +26,7 @@ pub use crate::app::ui::home::{
     EMPTY_CREW, EMPTY_HARNESS_USAGE, EMPTY_PROJECTS, GREETING, SUGGESTIONS, UNAVAILABLE,
 };
 use crate::app::ui::home::{
-    composer_pop_offset, mode_hover, model_active_row, model_key, model_pick, model_popover_height, model_row_detail,
+    approval_wait_tile, composer_pop_offset, mode_hover, model_active_row, model_key, model_pick, model_popover_height, model_row_detail,
     model_sheet_height, model_view, ModelEnter, ModelKey,
 };
 use super::components::{
@@ -2050,7 +2050,7 @@ fn Suggestions(c: &Composer, width_dp: f32) {
 fn Dashboard(d: &Dash, ui: &SharedUi, l: Layout, content_w: f32, phone: bool, on_close: impl FnMut() + 'static) {
     let week = services().client.read(|s| weekday_usage(s, now_ms()));
     let p = ember_theme().palette;
-    let k = kpis(&d.counts, d.online, d.computers);
+    let k = kpis(&d.counts, d.online, d.computers, &ui.live.usage_summary.get());
     { use ::compose_rust::ui::Column; Column!(spacing = SP[4], modifier = Modifier::new().fill_max_width(), {
         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
             // On a phone the mark sits at the head's left (`.hm-sh{padding:14px 52px}`).
@@ -2087,19 +2087,19 @@ fn Dashboard(d: &Dash, ui: &SharedUi, l: Layout, content_w: f32, phone: bool, on
         if l.wide {
             EqualRow(GAP_CARD, vec![
                 Box::new(|| SuccessTile(&d.counts)) as Part,
-                Box::new(|| UnavailableFill(ICON_CLOCK, "승인 대기 시간", true)),
+                Box::new(|| ApprovalWaitTile(ui, true)),
                 Box::new(|| LoadTile(ui, true)),
             ]);
         } else if l.pair_mid {
             EqualRow(GAP_CARD, vec![
                 Box::new(|| SuccessTile(&d.counts)) as Part,
-                Box::new(|| UnavailableFill(ICON_CLOCK, "승인 대기 시간", true)),
+                Box::new(|| ApprovalWaitTile(ui, true)),
             ]);
             LoadTile(ui, false);
         } else {
             Weighted(true, GAP_CARD, vec![
                 (1.0, Box::new(|| SuccessTile(&d.counts)) as Part),
-                (1.0, Box::new(|| Unavailable(ICON_CLOCK, "승인 대기 시간"))),
+                (1.0, Box::new(|| ApprovalWaitTile(ui, false))),
             ]);
             LoadTile(ui, false);
         }
@@ -2174,8 +2174,8 @@ fn KpiCell(kpi: &Kpi, tone: PillTone, rule: bool) {
     }) };
 }
 
-/// A tile for what the server does not report yet: the title and "준비 중입니다".
-/// TODO(server, FR-U7): approval wait and per-member efficiency.
+/// A tile for what the server does not report yet: the title and "준비 중입니다". Per-member
+/// efficiency is not served yet (#1302).
 fn Unavailable(icon: &'static str, title: &str) {
     UnavailableFill(icon, title, false);
 }
@@ -2216,6 +2216,21 @@ fn LoadTile(ui: &SharedUi, fill: bool) {
                     }) };
                 }
             }) };
+        }
+    });
+}
+
+/// 승인 대기 시간 (FR-U7a): the server's median request-to-answer time over the usage window
+/// (`GET /api/usage/summary`) and how many answered approvals it is taken over.
+fn ApprovalWaitTile(ui: &SharedUi, fill: bool) {
+    let p = ember_theme().palette;
+    let load = ui.live.usage_summary.get();
+    let (headline, note) = approval_wait_tile(&load);
+    TileFill(fill, || {
+        CardHead(ICON_CLOCK, "승인 대기 시간", || {});
+        Label(&headline, Fs::Xl2, Weight::Regular, None, Some(1));
+        if !note.is_empty() {
+            Label(&note, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
         }
     });
 }
@@ -3793,10 +3808,21 @@ mod design_review_tests {
         assert!(!production.contains("ROW_TILE_H"));
         let row = production.split("fn EqualRow(").nth(1).unwrap().split("\n}\n").next().unwrap();
         assert!(row.contains("intrinsic_size = true") && row.contains(".weight(1.0).fill_max_height()"), "{row}");
-        assert!(production.contains("Box::new(|| UnavailableFill(ICON_CLOCK, \"승인 대기 시간\", true))"));
+        assert!(production.contains("Box::new(|| ApprovalWaitTile(ui, true))"));
         assert!(production.contains("DrawList::builder().view_box(w, bh)"));
         assert!(production.contains("Canvas!(list.build(), modifier = Modifier::new().fill_max_width().height(bh))"));
         assert!(!production.contains("(w - 8.0).max(1.0)"));
+    }
+
+    #[test]
+    fn fr_u7a_approval_wait_tile_reads_the_server_median() {
+        // The tile reads `approval_wait_median_ms` of `GET /api/usage/summary` through
+        // `approval_wait_tile`, and no 준비 중 tile or server TODO stands in for it.
+        let production = source().split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains("\"승인 대기 시간\")"));
+        assert!(!production.contains(concat!("TODO", "(server")));
+        let tile = production.split("fn ApprovalWaitTile(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(tile.contains("ui.live.usage_summary.get()") && tile.contains("approval_wait_tile(&load)"), "{tile}");
     }
 
     #[test]

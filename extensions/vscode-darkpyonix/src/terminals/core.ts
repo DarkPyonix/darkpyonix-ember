@@ -1,32 +1,13 @@
-// Persistent terminals (SPEC §P, FR-P5, FR-P6; docs/design/TERMINALS.md §3): the vscode-free
-// parts. The /__terms client, the Pseudoterminal adapter, and which sessions a window shows on
-// its own. Integrated terminals become Pseudoterminals whose process is a persistent session
-// owned by ember node on the workspace's computer:
+// Persistent terminals (SPEC FR-P5, FR-P6, FR-P9; docs/design/TERMINALS.md §3): the vscode-free
+// parts. Each persistent terminal is a terminal keeper of the core darkpyonix package (core SPEC
+// FR-M11, PROTOCOL §7) on the computer the workspace extension host runs on:
 //
-//   xterm.js <-> Pseudoterminal (EmberPty) <-> wss://<base>/__terms/{id}/attach <-> ember node <-> PTY
+//   xterm.js <-> Pseudoterminal (KeeperPty) <-> keeper socket or named pipe <-> keeper <-> PTY
 //
-// No `vscode` import here, so vitest exercises it directly (test/unit/terminals.test.ts).
-// `fetch` and `WebSocket` are injected: globals in the extension host, fakes in tests.
-
-// ---------------------------------------------------------------------------------------------
-// Encoding
-
-export function bytesToBase64(bytes: Uint8Array): string {
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  }
-  return btoa(s);
-}
-
-export function base64ToBytes(b64: string): Uint8Array {
-  const s = atob(b64);
-  const out = new Uint8Array(s.length);
-  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
-  return out;
-}
-
-const encoder = new TextEncoder();
+// The `darkpyonix term` CLI makes, lists, kills and removes keepers; this module speaks the
+// keeper's frames itself. No `vscode` and no Node import here, so vitest exercises it directly
+// (test/unit/terminals.test.ts); the CLI runner and the socket are injected (keepers.ts in the
+// extension host, fakes in tests).
 
 export interface Disposable {
   dispose(): void;
@@ -54,51 +35,103 @@ export class Emitter<T> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The /__terms API
+// Keeper frames (core PROTOCOL §7.2): u32 big-endian length (type byte and body), u8 type, body.
 
-/** The part of a browser-style WebSocket the adapter uses. */
-export interface SocketLike {
-  readyState: number;
-  send(data: string): void;
-  close(): void;
-  onopen: ((ev?: unknown) => void) | null;
-  onmessage: ((m: { data: unknown }) => void) | null;
-  onclose: ((ev?: unknown) => void) | null;
-  onerror: ((ev?: unknown) => void) | null;
-}
-export type SocketCtor = new (url: string) => SocketLike;
+export const HELLO = 0x01;
+export const INPUT = 0x02;
+export const RESIZE = 0x03;
+export const KILL = 0x04;
+export const SET_CLI_HOOK = 0x05;
+export const ATTACHED = 0x81;
+export const SNAPSHOT = 0x82;
+export const OUTPUT = 0x83;
+export const INFO = 0x84;
+export const EXIT = 0x85;
+export const ERROR = 0x86;
+export const PROTO = 1;
+export const MAX_FRAME = 1 << 20;
 
-export interface FetchInit {
-  method: string;
-  credentials: "include";
-  headers: Record<string, string>;
-  body?: string;
-}
-export type FetchLike = (url: string, init: FetchInit) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
+const encoder = new TextEncoder();
 
-export interface Controller {
-  client: number;
-  device: string;
-}
-
-export interface TermClient {
-  kind?: string;
-  pid?: number;
-  [k: string]: unknown;
+export function frame(kind: number, body: Uint8Array): Uint8Array {
+  const out = new Uint8Array(5 + body.length);
+  new DataView(out.buffer).setUint32(0, body.length + 1);
+  out[4] = kind;
+  out.set(body, 5);
+  return out;
 }
 
-/** A session as ember node lists it (`GET /__terms`). */
-export interface TermInfo {
-  id: string;
-  title: string;
-  origin: string;
-  project?: string | null;
+export function jsonFrame(kind: number, value: unknown): Uint8Array {
+  return frame(kind, encoder.encode(JSON.stringify(value)));
+}
+
+export interface Frame {
+  kind: number;
+  body: Uint8Array;
+}
+
+/** Splits a byte stream into frames; throws on a length the protocol does not allow. */
+export class FrameReader {
+  private buf = new Uint8Array(0);
+
+  push(chunk: Uint8Array): Frame[] {
+    const joined = new Uint8Array(this.buf.length + chunk.length);
+    joined.set(this.buf);
+    joined.set(chunk, this.buf.length);
+    const out: Frame[] = [];
+    let at = 0;
+    while (joined.length - at >= 5) {
+      const length = new DataView(joined.buffer, joined.byteOffset + at, 4).getUint32(0);
+      if (length < 1 || length > MAX_FRAME) throw new Error(`bad keeper frame length ${length}`);
+      if (joined.length - at < 4 + length) break;
+      out.push({ kind: joined[at + 4], body: joined.slice(at + 5, at + 4 + length) });
+      at += 4 + length;
+    }
+    this.buf = joined.slice(at);
+    return out;
+  }
+}
+
+export function parseJson(body: Uint8Array): any {
+  try {
+    return body.length ? JSON.parse(new TextDecoder().decode(body)) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** SNAPSHOT: u32 head length, `{offset, size}`, the ring's bytes. */
+export function parseSnapshot(body: Uint8Array): { offset: number; data: Uint8Array } {
+  const n = new DataView(body.buffer, body.byteOffset, 4).getUint32(0);
+  const head = parseJson(body.subarray(4, 4 + n));
+  return { offset: Number(head.offset) || 0, data: body.subarray(4 + n) };
+}
+
+/** OUTPUT: u64 offset of the first byte, the bytes. */
+export function parseOutput(body: Uint8Array): { offset: number; data: Uint8Array } {
+  const offset = Number(new DataView(body.buffer, body.byteOffset, 8).getBigUint64(0));
+  return { offset, data: body.subarray(8) };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Keepers and the CLI
+
+/** A keeper as it announces itself (core PROTOCOL §7.1, `darkpyonix term list --json`). */
+export interface KeeperInfo {
+  term_id: string;
+  control: string;
   state: string;
+  pid?: number;
+  child_pid?: number | null;
+  exit?: { code: number | null; signal: number | string | null; at?: string } | null;
+  argv?: string[];
+  cwd?: string;
+  project?: string | null;
   tags?: Record<string, string>;
-  clients?: TermClient[];
-  controller?: Controller | null;
-  has_screen?: boolean;
-  finished_ms?: number | null;
+  title?: string;
+  size?: TermSize;
+  clients?: number;
+  started_at?: string;
 }
 
 export interface TermSize {
@@ -106,97 +139,90 @@ export interface TermSize {
   cols: number;
 }
 
-export type CreateBody = Record<string, unknown>;
-
-/** An HTTP error from the API, with its status. */
-export class TermApiError extends Error {
-  constructor(message: string, readonly status: number) {
-    super(message);
-  }
+/** What `darkpyonix term new` is given. */
+export interface NewTerm {
+  argv?: string[];
+  cwd?: string;
+  project?: string;
+  size?: TermSize;
+  env?: Record<string, string>;
+  tags: Record<string, string>;
 }
 
-export function wsUrl(base: string, path: string): string {
-  if (base.startsWith("https://")) return "wss://" + base.slice(8) + path;
-  if (base.startsWith("http://")) return "ws://" + base.slice(7) + path;
-  return base + path;
+/** The `darkpyonix term` commands the extension uses (keepers.ts runs the real CLI). */
+export interface KeeperCli {
+  list(): Promise<KeeperInfo[]>;
+  create(t: NewTerm): Promise<KeeperInfo>;
+  kill(id: string): Promise<void>;
+  remove(id: string): Promise<void>;
 }
 
-export class TermApi {
-  readonly baseUrl: string;
-  private readonly fetch: FetchLike;
-  private readonly WebSocket: SocketCtor;
-
-  constructor({ baseUrl, fetch, WebSocket }: { baseUrl: string; fetch: FetchLike; WebSocket: SocketCtor }) {
-    this.baseUrl = (baseUrl || "").replace(/\/+$/, "");
-    this.fetch = fetch;
-    this.WebSocket = WebSocket;
-  }
-
-  async request(method: string, path: string, body?: unknown): Promise<any> {
-    const init: FetchInit = { method, credentials: "include", headers: {} };
-    if (body !== undefined) {
-      init.headers["content-type"] = "application/json";
-      init.body = JSON.stringify(body);
-    }
-    const r = await this.fetch(this.baseUrl + path, init);
-    const text = await r.text();
-    let data: { error?: string } | null = null;
-    try {
-      data = text ? JSON.parse(text) : null;
-    } catch {
-      data = null;
-    }
-    if (!r.ok) throw new TermApiError((data && data.error) || `HTTP ${r.status}`, r.status);
-    return data;
-  }
-
-  list(query: Record<string, string | boolean | undefined | null> = {}): Promise<TermInfo[]> {
-    const qs = Object.entries(query)
-      .filter(([, v]) => v !== undefined && v !== null && v !== "")
-      .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
-      .join("&");
-    return this.request("GET", "/__terms" + (qs ? "?" + qs : ""));
-  }
-  create(body: CreateBody): Promise<{ created: boolean; term: TermInfo }> {
-    return this.request("POST", "/__terms", body);
-  }
-  get(id: string): Promise<TermInfo> {
-    return this.request("GET", `/__terms/${encodeURIComponent(id)}`);
-  }
-  kill(id: string, signal?: string): Promise<unknown> {
-    return this.request("POST", `/__terms/${encodeURIComponent(id)}/kill`, signal ? { signal } : {});
-  }
-  remove(id: string): Promise<unknown> {
-    return this.request("DELETE", `/__terms/${encodeURIComponent(id)}`);
-  }
-  control(id: string, client: number, take: boolean): Promise<unknown> {
-    return this.request("POST", `/__terms/${encodeURIComponent(id)}/control`, { client, take });
-  }
-  snapshot(id: string): Promise<{ text?: string } | null> {
-    return this.request("GET", `/__terms/${encodeURIComponent(id)}/snapshot`);
-  }
-  connect(id: string): SocketLike {
-    return new this.WebSocket(wsUrl(this.baseUrl, `/__terms/${encodeURIComponent(id)}/attach`));
-  }
+/** The arguments of `darkpyonix term new` for `t`. */
+export function newArgs(t: NewTerm): string[] {
+  const out = ["term", "new"];
+  if (t.cwd) out.push("--cwd", t.cwd);
+  if (t.size) out.push("--size", `${t.size.rows}x${t.size.cols}`);
+  if (t.project) out.push("--project", t.project);
+  for (const [k, v] of Object.entries(t.tags)) out.push("--tag", `${k}=${v}`);
+  for (const [k, v] of Object.entries(t.env || {})) out.push("--env", `${k}=${v}`);
+  if (t.argv && t.argv.length) out.push("--", ...t.argv);
+  return out;
 }
+
+/** Variables of the extension host that must not reach a terminal's environment. */
+const HOST_ONLY = /^(VSCODE_|ELECTRON_|APPLICATION_INSIGHTS_)/;
+
+/**
+ * The environment the CLI runs with (and a new keeper inherits): the extension host's without
+ * its own VS Code and Electron variables, plus `DARKPYONIX_HOME` when the settings name one.
+ * The keeper points `code` at the current editor server itself (SET_CLI_HOOK).
+ */
+export function cliEnv(env: Record<string, string | undefined>, home?: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) if (v !== undefined && !HOST_ONLY.test(k)) out[k] = v;
+  if (home) out.DARKPYONIX_HOME = home;
+  return out;
+}
+
+/**
+ * A connection to a keeper (keepers.ts: its socket through node:net on POSIX, the
+ * `darkpyonix term attach --frames` relay on Windows). `onClose` gets the reason when the
+ * connection was refused rather than lost (another account's keeper, an unknown id).
+ */
+export interface KeeperSocket {
+  write(data: Uint8Array): void;
+  end(): void;
+  onData(cb: (data: Uint8Array) => void): void;
+  onClose(cb: (refused?: string) => void): void;
+}
+export type Connect = (keeper: Pick<KeeperInfo, "term_id" | "control">) => KeeperSocket;
 
 // ---------------------------------------------------------------------------------------------
-// One terminal tab <-> one node session
+// One terminal tab <-> one keeper
 
 const RECONNECT_MS = [250, 500, 1000, 2000, 5000, 10000];
 const MAX_QUEUED_INPUT = 1 << 20;
-const NOTICE_EVERY_MS = 3000;
 
-export interface EmberPtyOptions {
-  api: TermApi;
-  device: string;
-  sessionId?: string;
-  create?: CreateBody;
+/** Tags of the terminals this extension makes. */
+export const TAG = {
+  profile: "vscode.profile", // "1": made from the profile or the New command
+  mode: "vscode.mode", // "task": a VS Code task run through `darkpyonix term run`
+  title: "vscode.title",
+  device: "vscode.device",
+} as const;
+
+export interface KeeperPtyOptions {
+  cli: KeeperCli;
+  connect: Connect;
+  /** Attach to this keeper; else `create` one on `open`. */
+  info?: KeeperInfo;
+  create?: NewTerm;
+  /** A background re-show: never resizes the terminal to this window. */
   passive?: boolean;
-  notify?: (msg: string) => void;
-  onSession?: (pty: EmberPty) => void;
+  /** The current editor server's `VSCODE_IPC_HOOK_CLI`, handed to the keeper on attach. */
+  cliHook?: string;
+  onSession?: (pty: KeeperPty) => void;
   onCreateSettled?: () => void;
-  now?: () => number;
   setTimeout?: (fn: () => void, ms: number) => unknown;
 }
 
@@ -206,22 +232,19 @@ export interface Dimensions {
   columns: number;
 }
 
-type Ev = { type: string; [k: string]: any };
-
 /**
- * A vscode.Pseudoterminal attached to a persistent session. It either creates the session on
- * `open` (`create` given) or attaches to `sessionId`. Closing it only detaches.
+ * A vscode.Pseudoterminal attached to a keeper. It either creates the keeper on `open` (`create`
+ * given) or attaches to `info`. Closing it only detaches; the keeper and its program go on.
  */
-export class EmberPty {
-  readonly api: TermApi;
-  readonly device: string;
-  sessionId: string | null;
-  private readonly createBody: CreateBody | null;
+export class KeeperPty {
+  info: KeeperInfo | null;
+  private readonly cli: KeeperCli;
+  private readonly connectTo: Connect;
+  private readonly createTerm: NewTerm | null;
   private readonly passive: boolean;
-  private readonly notify: (msg: string) => void;
-  private readonly onSession: (pty: EmberPty) => void;
+  private readonly cliHook: string | undefined;
+  private readonly onSession: (pty: KeeperPty) => void;
   private readonly onCreateSettled: () => void;
-  private readonly now: () => number;
   private readonly setTimeout: (fn: () => void, ms: number) => unknown;
 
   private readonly writeEmitter = new Emitter<string>();
@@ -232,12 +255,10 @@ export class EmberPty {
   readonly onDidChangeName = this.nameEmitter.event;
 
   private dims: TermSize | null = null;
-  private ws: SocketLike | null = null;
-  private client: number | null = null;
-  term: TermInfo | null = null;
-  private controller: Controller | null = null;
-  clients: TermClient[] = [];
-  private queue: string[] = [];
+  private sock: KeeperSocket | null = null;
+  private epoch: unknown = undefined;
+  private offset: number | null = null;
+  private queue: Uint8Array[] = [];
   private queued = 0;
   private decoder = new TextDecoder();
   private attachedOnce = false;
@@ -245,33 +266,31 @@ export class EmberPty {
   exited = false;
   private closed = false;
   private fatal = false;
-  private lastNotice = -Infinity;
   private lastName: string | null = null;
 
-  constructor(o: EmberPtyOptions) {
-    this.api = o.api;
-    this.device = o.device;
-    this.sessionId = o.sessionId || null;
-    this.createBody = o.create || null;
+  constructor(o: KeeperPtyOptions) {
+    this.cli = o.cli;
+    this.connectTo = o.connect;
+    this.info = o.info || null;
+    this.createTerm = o.create || null;
     this.passive = o.passive ?? false;
-    this.notify = o.notify ?? (() => {});
+    this.cliHook = o.cliHook;
     this.onSession = o.onSession ?? (() => {});
     this.onCreateSettled = o.onCreateSettled ?? (() => {});
-    this.now = o.now ?? Date.now;
     this.setTimeout = o.setTimeout ?? ((fn, ms) => setTimeout(fn, ms));
+  }
+
+  get sessionId(): string | null {
+    return this.info ? this.info.term_id : null;
   }
 
   // --- vscode.Pseudoterminal -----------------------------------------------------------------
 
   async open(initialDimensions: Dimensions | undefined): Promise<void> {
     this.dims = initialDimensions ? { rows: initialDimensions.rows, cols: initialDimensions.columns } : null;
-    if (!this.sessionId) {
+    if (!this.info) {
       try {
-        const body = Object.assign({}, this.createBody, this.dims ? { size: this.dims } : {});
-        const res = await this.api.create(body);
-        this.sessionId = res.term.id;
-        this.term = res.term;
-        this.onSession(this);
+        this.info = await this.cli.create(Object.assign({}, this.createTerm, this.dims ? { size: this.dims } : {}));
       } catch (e) {
         this.fatal = true;
         this.writeError(`could not start a persistent terminal: ${(e as Error).message}`);
@@ -279,176 +298,148 @@ export class EmberPty {
       } finally {
         this.onCreateSettled();
       }
-    } else {
-      this.onSession(this);
     }
+    this.onSession(this);
+    this.updateName();
     this.connect();
   }
 
   handleInput(data: string): void {
     if (this.exited || this.closed) return;
-    this.send({ type: "input", data: bytesToBase64(encoder.encode(data)) }, true);
+    this.send(frame(INPUT, encoder.encode(data)), true);
   }
 
   setDimensions(d: Dimensions): void {
     this.dims = { rows: d.rows, cols: d.columns };
-    this.send({ type: "resize", size: this.dims }, false);
+    this.send(jsonFrame(RESIZE, this.dims), false);
   }
 
   close(): void {
     // The terminal tab went away (user close, window close or reload): detach only. Killing on
     // a user close is decided by the extension through onDidCloseTerminal's exit reason.
     this.closed = true;
-    this.send({ type: "detach" }, false);
-    if (this.ws) {
-      try {
-        this.ws.close();
-      } catch {
-        /* already closed */
-      }
-    }
-  }
-
-  // --- control -------------------------------------------------------------------------------
-
-  takeControl(): void {
-    this.send({ type: "take_control" }, false);
-  }
-  releaseControl(): void {
-    this.send({ type: "release_control" }, false);
-  }
-  hasControl(): boolean {
-    return !!(this.controller && this.controller.client === this.client);
+    const s = this.sock;
+    this.sock = null;
+    if (s) s.end();
   }
 
   // --- connection ----------------------------------------------------------------------------
 
   private connect(): void {
-    if (this.closed || this.exited || this.fatal || !this.sessionId) return;
-    const ws = this.api.connect(this.sessionId);
-    this.ws = ws;
-    this.client = null;
-    ws.onopen = () => {
-      ws.send(
-        JSON.stringify({
-          device: this.device,
-          kind: "vscode-companion",
-          size: this.dims || undefined,
-          // A background re-show or a reconnect must not take the PTY to this window's size.
-          active: !this.passive && !this.attachedOnce,
-          read_only: false,
-          snapshot: true,
-        }),
-      );
-    };
-    ws.onmessage = (m) => {
-      let ev: Ev;
+    if (this.closed || this.fatal || !this.info) return;
+    let sock: KeeperSocket;
+    try {
+      sock = this.connectTo(this.info);
+    } catch (e) {
+      this.writeError(`cannot reach the terminal keeper: ${(e as Error).message}`);
+      this.fatal = true;
+      return;
+    }
+    this.sock = sock;
+    const reader = new FrameReader();
+    sock.onData((chunk) => {
+      if (this.sock !== sock) return;
+      let frames: Frame[];
       try {
-        ev = JSON.parse(typeof m.data === "string" ? m.data : String(m.data));
-      } catch {
+        frames = reader.push(chunk);
+      } catch (e) {
+        this.writeError((e as Error).message);
+        this.fatal = true;
+        sock.end();
         return;
       }
-      this.handleEvent(ev);
-    };
-    ws.onclose = () => {
-      if (this.ws !== ws) return;
-      this.ws = null;
-      this.client = null;
-      if (this.closed || this.exited || this.fatal) return;
+      for (const f of frames) this.handleFrame(f);
+    });
+    sock.onClose((refused) => {
+      if (this.sock !== sock) return;
+      this.sock = null;
+      if (this.closed || this.fatal) return;
+      if (refused) {
+        this.fatal = true;
+        this.writeError(`cannot reach the terminal keeper: ${refused}`);
+        return;
+      }
       const delay = RECONNECT_MS[Math.min(this.attempt, RECONNECT_MS.length - 1)];
-      if (this.attempt === 2) this.writeNote("connection to ember node lost; reconnecting...");
+      if (this.attempt === 2) this.writeNote("connection to the terminal keeper lost; reconnecting...");
       this.attempt++;
       this.setTimeout(() => this.connect(), delay);
-    };
-    ws.onerror = () => {
-      /* onclose follows */
-    };
+    });
+    const hello: Record<string, unknown> = { proto: PROTO };
+    if (this.offset !== null) Object.assign(hello, { from_offset: this.offset, epoch: this.epoch });
+    sock.write(jsonFrame(HELLO, hello));
+    if (this.cliHook) sock.write(jsonFrame(SET_CLI_HOOK, { path: this.cliHook }));
+    // The first attach of a tab the user opened takes the terminal to this window's size; a
+    // background re-show or a reconnect does not.
+    if (this.dims && !this.passive && !this.attachedOnce) sock.write(jsonFrame(RESIZE, this.dims));
+    for (const q of this.queue) sock.write(q);
+    this.queue = [];
+    this.queued = 0;
   }
 
-  private send(msg: Ev, queueIfNotReady: boolean): void {
-    const ready = this.ws && this.client !== null && this.ws.readyState === 1;
-    if (ready) {
-      this.ws!.send(JSON.stringify(msg));
-    } else if (queueIfNotReady && this.queued < MAX_QUEUED_INPUT) {
-      const s = JSON.stringify(msg);
-      this.queue.push(s);
-      this.queued += s.length;
+  private send(data: Uint8Array, queueIfNotReady: boolean): void {
+    if (this.sock) this.sock.write(data);
+    else if (queueIfNotReady && this.queued < MAX_QUEUED_INPUT) {
+      this.queue.push(data);
+      this.queued += data.length;
     }
   }
 
-  private handleEvent(ev: Ev): void {
-    switch (ev.type) {
-      case "attached": {
-        this.client = ev.client;
-        this.term = ev.term;
-        this.controller = ev.term.controller || null;
-        this.clients = ev.term.clients || [];
+  private handleFrame(f: Frame): void {
+    switch (f.kind) {
+      case ATTACHED: {
+        const m = parseJson(f.body);
+        this.epoch = m.epoch;
+        if (m.info) this.info = m.info;
         this.attachedOnce = true;
         this.attempt = 0;
-        for (const s of this.queue) this.ws!.send(s);
-        this.queue = [];
-        this.queued = 0;
         this.updateName();
         break;
       }
-      case "snapshot":
-        // Starts with a full reset (ESC c), so a re-attach redraws from scratch.
+      case SNAPSHOT: {
+        // The whole ring from its start: redraw from scratch.
+        const s = parseSnapshot(f.body);
         this.decoder = new TextDecoder();
-        this.writeEmitter.fire(this.decoder.decode(base64ToBytes(ev.data), { stream: true }));
+        this.writeEmitter.fire("\x1bc" + this.decoder.decode(s.data, { stream: true }));
+        this.offset = s.offset;
         break;
-      case "output":
-        this.writeEmitter.fire(this.decoder.decode(base64ToBytes(ev.data), { stream: true }));
+      }
+      case OUTPUT: {
+        const o = parseOutput(f.body);
+        const end = o.offset + o.data.length;
+        if (this.offset !== null && end <= this.offset) break; // already shown
+        const skip = this.offset !== null && o.offset < this.offset ? this.offset - o.offset : 0;
+        this.writeEmitter.fire(this.decoder.decode(o.data.subarray(skip), { stream: true }));
+        this.offset = end;
         break;
-      case "control":
-        this.controller = ev.controller || null;
-        this.updateName();
-        break;
-      case "clients":
-        this.clients = ev.clients || [];
-        break;
-      case "title":
-        if (this.term) this.term.title = ev.title || this.term.title;
-        this.updateName();
-        break;
-      case "refused": {
-        this.controller = ev.controller || this.controller;
-        const t = this.now();
-        if (t - this.lastNotice >= NOTICE_EVERY_MS) {
-          this.lastNotice = t;
-          this.notify(refusalText(ev.reason, ev.controller));
-        }
+      }
+      case INFO: {
+        const m = parseJson(f.body);
+        if (m && m.term_id) this.info = Object.assign({}, this.info, m);
         this.updateName();
         break;
       }
-      case "exit": {
+      case EXIT: {
+        if (this.exited) break;
         this.exited = true;
-        const code = ev.code;
-        const status = code !== null && code !== undefined ? `exit code ${code}` : ev.signal ? `signal ${ev.signal}` : "exited";
+        const m = parseJson(f.body);
+        const status = m.code !== null && m.code !== undefined ? `exit code ${m.code}` : m.signal ? `signal ${m.signal}` : "exited";
         this.writeNote(`process ended (${status})`);
-        const tags = (this.term && this.term.tags) || {};
-        // Task and debuggee terminals stay open with their output, like VS Code's own.
-        const keep = tags["ember-term.mode"] === "task" || !!tags["vscode.debug.kind"];
-        if (code === 0 && !keep) this.closeEmitter.fire(0);
+        if (m.code === 0 && !keepsOutput(this.info)) this.closeEmitter.fire(0);
         break;
       }
-      case "error":
-        if (/fell behind/.test(ev.message || "")) {
-          // Dropped for being slow: the reconnect fetches a fresh snapshot.
-          break;
-        }
+      case ERROR: {
+        const m = parseJson(f.body);
         this.fatal = true;
-        this.writeError(ev.message || "error");
+        this.writeError(m.message || m.code || "error");
         break;
+      }
       default:
         break;
     }
   }
 
   displayName(): string {
-    const base = (this.term && this.term.title) || "terminal";
-    if (this.controller && this.controller.client !== this.client) return `${base} (controlled by ${this.controller.device})`;
-    if (this.controller && this.controller.client === this.client) return `${base} (in control)`;
-    return base;
+    return titleOf(this.info);
   }
 
   private updateName(): void {
@@ -467,71 +458,115 @@ export class EmberPty {
   }
 }
 
-export function refusalText(reason: string | undefined, controller?: { device?: string } | null): string {
-  if (reason === "controlled") return `Terminal is controlled by ${controller ? controller.device : "another device"}; your input was not sent.`;
-  if (reason === "read_only") return "This terminal is attached read-only.";
-  if (reason === "not_running") return "The terminal session has ended.";
-  return "Input was not sent.";
+/** Task and debuggee terminals stay open with their output after a clean exit, like VS Code's own. */
+export function keepsOutput(info: KeeperInfo | null): boolean {
+  const tags = (info && info.tags) || {};
+  return tags[TAG.mode] === "task" || !!tags["vscode.debug.kind"];
+}
+
+export function titleOf(info: KeeperInfo | null): string {
+  if (!info) return "terminal";
+  return (info.tags && info.tags[TAG.title]) || info.title || "terminal";
 }
 
 // ---------------------------------------------------------------------------------------------
-// Which sessions this window shows on its own
-
-const RECENT_TASK_MS = 10 * 60 * 1000;
+// Reading a keeper's text (debuggee endpoints)
 
 /**
- * Sessions to show in this window without being asked: this project's running VS Code
- * terminals, and VS Code tasks that finished in the last minutes (their output), minus those
- * already shown here, those dismissed here, and ember-term sessions whose ember-term runs in one
- * of this window's own terminals (`localPids`: Terminal.processId of this window's terminals).
+ * Attaches to `keeper`, reads the screen text and detaches. Resolves once `until(text)` holds,
+ * or with the snapshot when no `until` is given; rejects when the program ends first (with the
+ * last lines) or after `timeoutMs` (`Error` with `timeout: true`).
  */
-export function planAutoAttach(
-  sessions: TermInfo[],
-  { project, shown, dismissed, localPids, now }: {
-    project?: string;
-    shown: Map<string, unknown>;
-    dismissed?: Set<string>;
-    localPids: Set<number>;
-    now: number;
-  },
-): TermInfo[] {
-  return sessions.filter((s) => {
-    if (s.origin !== "ide-vscode") return false;
-    if (project && s.project !== project) return false;
-    if (shown.has(s.id) || (dismissed && dismissed.has(s.id))) return false;
-    const tags = s.tags || {};
-    const termPid = tags["ember-term.pid"] ? Number(tags["ember-term.pid"]) : null;
-    if (termPid && localPids.has(termPid)) return false;
-    if ((s.clients || []).some((c) => c.kind === "ember-term" && c.pid && localPids.has(c.pid))) return false;
-    if (s.state === "running") return true;
-    return (
-      s.state === "exited" &&
-      tags["ember-term.mode"] === "task" &&
-      !!s.has_screen &&
-      s.finished_ms !== null &&
-      s.finished_ms !== undefined &&
-      now - s.finished_ms < RECENT_TASK_MS
-    );
+export function readKeeper(
+  connect: Connect,
+  keeper: Pick<KeeperInfo, "term_id" | "control">,
+  { until, timeoutMs = 30000, setTimeout: st = setTimeout, clearTimeout: ct = clearTimeout }: {
+    until?: (text: string) => boolean;
+    timeoutMs?: number;
+    setTimeout?: (fn: () => void, ms: number) => unknown;
+    clearTimeout?: (t: any) => void;
+  } = {},
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let text = "";
+    let done = false;
+    const decoder = new TextDecoder();
+    const sock = connect(keeper);
+    const finish = (err: Error | null) => {
+      if (done) return;
+      done = true;
+      ct(timer);
+      sock.end();
+      if (err) reject(err);
+      else resolve(text);
+    };
+    const timer = st(() => finish(Object.assign(new Error("timed out"), { timeout: true })), timeoutMs);
+    const reader = new FrameReader();
+    sock.onData((chunk) => {
+      let frames: Frame[];
+      try {
+        frames = reader.push(chunk);
+      } catch (e) {
+        finish(e as Error);
+        return;
+      }
+      for (const f of frames) {
+        if (f.kind === SNAPSHOT) text += decoder.decode(parseSnapshot(f.body).data, { stream: true });
+        else if (f.kind === OUTPUT) text += decoder.decode(parseOutput(f.body).data, { stream: true });
+        else if (f.kind === EXIT) {
+          if (until && until(text)) return finish(null);
+          const tail = text.trim().split("\n").slice(-3).join(" / ");
+          return finish(new Error(`the program ended${tail ? ": " + tail : ""}`));
+        } else if (f.kind === ERROR) return finish(new Error(parseJson(f.body).message || "keeper error"));
+        if ((f.kind === SNAPSHOT || f.kind === OUTPUT) && (!until || until(text))) return finish(null);
+      }
+    });
+    sock.onClose((refused) => finish(new Error(refused || "the terminal keeper closed the connection")));
+    sock.write(jsonFrame(HELLO, { proto: PROTO }));
   });
 }
 
-export function deviceLabel(override: string | undefined, userAgent: string | undefined, machineId: string | undefined): string {
+// ---------------------------------------------------------------------------------------------
+// Which keepers this window shows on its own
+
+const RECENT_TASK_MS = 10 * 60 * 1000;
+
+function within(path: string | undefined | null, folder: string | undefined): boolean {
+  if (!path || !folder) return false;
+  const f = folder.replace(/[\\/]+$/, "");
+  return path === f || path.startsWith(f + "/") || path.startsWith(f + "\\");
+}
+
+/** True for keepers this extension made: profile terminals, tasks and debuggees. */
+export function isOurs(k: KeeperInfo): boolean {
+  const tags = k.tags || {};
+  return tags[TAG.profile] === "1" || tags[TAG.mode] === "task" || !!tags["vscode.debug.kind"];
+}
+
+/**
+ * Keepers to show in this window without being asked: this project's running VS Code terminals,
+ * running tasks nobody is attached to (their `term run` went with an earlier window), and tasks
+ * that finished in the last minutes (their output), minus those already shown or dismissed here.
+ */
+export function planAutoAttach(
+  keepers: KeeperInfo[],
+  { project, shown, dismissed, now }: { project?: string; shown: Map<string, unknown>; dismissed?: Set<string>; now: number },
+): KeeperInfo[] {
+  return keepers.filter((k) => {
+    if (!isOurs(k)) return false;
+    if (project && k.project !== project && !within(k.cwd, project)) return false;
+    if (shown.has(k.term_id) || (dismissed && dismissed.has(k.term_id))) return false;
+    const task = (k.tags || {})[TAG.mode] === "task";
+    if (k.state === "running") return !task || !k.clients;
+    if (k.state !== "exited" || !task || !k.exit || !k.exit.at) return false;
+    const at = Date.parse(k.exit.at);
+    return Number.isFinite(at) && now - at < RECENT_TASK_MS;
+  });
+}
+
+export function deviceLabel(override: string | undefined, machineId: string | undefined): string {
   if (override) return override;
-  const ua = userAgent || "";
-  const kind = /iPad/.test(ua)
-    ? "iPad"
-    : /iPhone/.test(ua)
-      ? "iPhone"
-      : /Android/.test(ua)
-        ? "Android"
-        : /Macintosh|Mac OS X/.test(ua)
-          ? "Mac"
-          : /Windows/.test(ua)
-            ? "Windows"
-            : /Linux|X11|CrOS/.test(ua)
-              ? "Linux"
-              : "browser";
-  return `VS Code on ${kind}` + (machineId ? ` (${String(machineId).slice(0, 6)})` : "");
+  return "VS Code" + (machineId ? ` (${String(machineId).slice(0, 6)})` : "");
 }
 
 export function randomId(): string {
@@ -544,23 +579,18 @@ export function randomId(): string {
 // The setup command
 
 export const PROFILE_ID = "ember.terminal";
-export const PROFILE_TITLE = "Ember (persistent)";
-
-// The setup command's default for tasks: a bare `ember-term`, which the VS Code server finds on
-// its PATH. Ember puts the folder of ember-term first on the PATH of the OSE it starts and
-// points it at the built-in node (SPEC FR-P5, #26, [provisional]); with `code serve-web` started
-// by hand, ember-term must be on that PATH (cargo install puts it in ~/.cargo/bin).
-export const DEFAULT_EMBER_TERM = "ember-term";
+export const PROFILE_TITLE = "DarkPyonix (persistent)";
 
 /**
- * The `terminal.integrated.*` updates of the setup command: the default profile always, the
- * automation profile (tasks, debug runInTerminal) only when an ember-term path or name is given.
+ * The `terminal.integrated.*` updates of the setup command: the default profile on every OS, and
+ * on macOS and Linux the automation profile (tasks, debug runInTerminal) = `darkpyonix term run`,
+ * which VS Code calls with `-c <command>` and which ends with the command's exit code.
  */
-export function setupSettings(emberTerm: string | undefined): [string, unknown][] {
+export function setupSettings(cli: string): [string, unknown][] {
   const out: [string, unknown][] = [];
-  for (const os of ["osx", "linux"]) out.push([`defaultProfile.${os}`, PROFILE_TITLE]);
-  if (emberTerm) {
-    for (const os of ["osx", "linux"]) out.push([`automationProfile.${os}`, { path: emberTerm, args: [] }]);
+  for (const os of ["osx", "linux", "windows"]) out.push([`defaultProfile.${os}`, PROFILE_TITLE]);
+  for (const os of ["osx", "linux"]) {
+    out.push([`automationProfile.${os}`, { path: cli, args: ["term", "run", "--tag", `${TAG.mode}=task`] }]);
   }
   return out;
 }

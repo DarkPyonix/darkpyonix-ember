@@ -18,6 +18,7 @@ pub mod catalog;
 pub mod claude_code;
 pub mod codex;
 pub mod proc;
+#[cfg(any(test, feature = "scripted-agent"))]
 pub mod scripted;
 
 /// Which agent CLI a session runs.
@@ -36,10 +37,37 @@ pub enum AgentKind {
     Codex,
     /// Google Antigravity's `agy` CLI.
     Antigravity,
-    /// In-process fake used by tests; never offered to users.
+    /// In-process fake used by tests; never offered to users. Test builds only (FR-D1).
+    #[cfg(any(test, feature = "scripted-agent"))]
     Scripted,
     /// An agent driven through the Agent Client Protocol, by its configured name (FR-A2).
     Acp(AcpName),
+    /// A stored kind this build does not know, by its stored name (FR-D1, #1386). Never parsed
+    /// from API input, never has an adapter, and a session of this kind cannot be started.
+    Unknown(StoredName),
+}
+
+/// The stored name of an unknown agent kind, interned for the life of the process. The set is
+/// bounded by the names stored in the database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StoredName(&'static str);
+
+impl StoredName {
+    fn intern(name: &str) -> StoredName {
+        static NAMES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<&'static str>>> =
+            std::sync::OnceLock::new();
+        let mut names = NAMES.get_or_init(Default::default).lock().unwrap();
+        if let Some(k) = names.get(name) {
+            return StoredName(k);
+        }
+        let k: &'static str = Box::leak(name.to_string().into_boxed_str());
+        names.insert(k);
+        StoredName(k)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        self.0
+    }
 }
 
 /// The configured name of an ACP agent, interned for the life of the process.
@@ -114,8 +142,10 @@ impl AgentKind {
             AgentKind::ClaudeCode => "claude-code",
             AgentKind::Codex => "codex",
             AgentKind::Antigravity => "antigravity",
+            #[cfg(any(test, feature = "scripted-agent"))]
             AgentKind::Scripted => "scripted",
             AgentKind::Acp(name) => name.as_str(),
+            AgentKind::Unknown(name) => name.as_str(),
         }
     }
 
@@ -125,15 +155,36 @@ impl AgentKind {
             "claude-code" => Some(AgentKind::ClaudeCode),
             "codex" => Some(AgentKind::Codex),
             "antigravity" => Some(AgentKind::Antigravity),
+            #[cfg(any(test, feature = "scripted-agent"))]
             "scripted" => Some(AgentKind::Scripted),
             _ => AcpName::lookup(s).map(AgentKind::Acp),
         }
     }
 
     /// Like [`AgentKind::parse`], but a valid ACP name that is not configured (any more) is kept
-    /// as that ACP agent instead of being rejected. For rows read back from the database.
-    pub fn from_stored(s: &str) -> Option<AgentKind> {
-        AgentKind::parse(s).or_else(|| AcpName::intern(s, false).map(AgentKind::Acp))
+    /// as that ACP agent instead of being rejected, and any other name is kept as
+    /// [`AgentKind::Unknown`] (FR-D1): never another agent. For rows read back from the database.
+    pub fn from_stored(s: &str) -> AgentKind {
+        AgentKind::parse(s)
+            .or_else(|| AcpName::intern(s, false).map(AgentKind::Acp))
+            .unwrap_or_else(|| AgentKind::Unknown(StoredName::intern(s)))
+    }
+
+    /// Is this a stored kind this build does not know (FR-D1)?
+    pub fn is_unknown(self) -> bool {
+        matches!(self, AgentKind::Unknown(_))
+    }
+
+    /// Is this the scripted test agent? Always false outside test builds.
+    #[cfg(any(test, feature = "scripted-agent"))]
+    pub fn is_scripted(self) -> bool {
+        self == AgentKind::Scripted
+    }
+
+    /// Is this the scripted test agent? Always false outside test builds.
+    #[cfg(not(any(test, feature = "scripted-agent")))]
+    pub fn is_scripted(self) -> bool {
+        false
     }
 
     /// Is this an Agent Client Protocol agent?
@@ -306,8 +357,8 @@ impl std::fmt::Debug for McpServer {
 pub struct RemoteExec {
     /// Stable id for the environment inside the agent (one per computer).
     pub environment_id: String,
-    /// WebSocket URL of an exec-server speaking Codex's protocol (ember server's local relay to
-    /// the node's `/exec-server`).
+    /// WebSocket URL of an executor speaking Codex's exec-server protocol: ember server's own
+    /// (`crate::computers::codex_exec`, FR-X9l), which sends the work to the node.
     pub exec_server_url: String,
 }
 
@@ -509,7 +560,7 @@ mod tests {
         assert_eq!(AgentKind::parse("acp-test-unregistered"), None);
         assert!(serde_json::from_value::<AgentKind>(serde_json::json!("acp-test-unregistered")).is_err());
         // A stored row keeps its name even when the agent is not configured.
-        let stored = AgentKind::from_stored("acp-test-unregistered").unwrap();
+        let stored = AgentKind::from_stored("acp-test-unregistered");
         assert_eq!(stored.as_str(), "acp-test-unregistered");
         assert!(stored.is_acp());
 
@@ -518,9 +569,24 @@ mod tests {
         assert_eq!(serde_json::to_value(kind).unwrap(), serde_json::json!("acp-test-kind"));
         assert_eq!(serde_json::from_value::<AgentKind>(serde_json::json!("acp-test-kind")).unwrap(), kind);
         assert_eq!(AgentKind::parse("acp-test-kind"), Some(kind));
-        assert_eq!(AgentKind::from_stored("acp-test-kind"), Some(kind));
+        assert_eq!(AgentKind::from_stored("acp-test-kind"), kind);
         // Registering again returns the same interned name.
         assert_eq!(AcpName::register("acp-test-kind"), Some(name));
+    }
+
+    /// FR-D1 (#1386): a stored kind this build does not know keeps its name in the unknown
+    /// state; it never becomes another agent, and API input never parses to it.
+    #[test]
+    fn fr_d1_unknown_stored_kind_is_kept_not_scripted() {
+        for name in ["no such/agent", "Weird Agent", ""] {
+            let k = AgentKind::from_stored(name);
+            assert!(k.is_unknown(), "{name:?}");
+            assert_eq!(k.as_str(), name);
+            assert_eq!(serde_json::to_value(k).unwrap(), serde_json::json!(name));
+            assert_eq!(AgentKind::parse(name), None);
+        }
+        assert_eq!(AgentKind::from_stored("codex"), AgentKind::Codex);
+        assert!(AgentKind::from_stored("acp-test-gone").is_acp());
     }
 
     #[test]

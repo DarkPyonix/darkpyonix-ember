@@ -250,6 +250,41 @@ pub fn mem_limit_label(limit: Option<u32>) -> String {
     }
 }
 
+/// The memory limit slider's stops: 1 GB to 16 GB, then one more stop at the right end that
+/// means no limit, so the slider can show an unset limit and drag back to it (#517).
+pub const MEM_SLIDER_MIN_GB: f32 = 1.0;
+pub const MEM_SLIDER_MAX_GB: f32 = 16.0;
+pub const MEM_SLIDER_NO_LIMIT: f32 = MEM_SLIDER_MAX_GB + 1.0;
+/// Discrete steps between the ends, so every stop is a whole number.
+pub const MEM_SLIDER_STEPS: u32 = (MEM_SLIDER_NO_LIMIT - MEM_SLIDER_MIN_GB) as u32 - 1;
+
+/// Where the slider's knob sits for `limit`: the no-limit stop when there is none.
+pub fn mem_slider_value(limit: Option<u32>) -> f32 {
+    match limit {
+        None => MEM_SLIDER_NO_LIMIT,
+        Some(mb) => ((mb / 1024) as f32).clamp(MEM_SLIDER_MIN_GB, MEM_SLIDER_MAX_GB),
+    }
+}
+
+/// The limit a slider position stores: `None` at the no-limit stop, whole GB in MiB otherwise.
+pub fn mem_limit_from_slider(v: f32) -> Option<u32> {
+    let stop = v.round().clamp(MEM_SLIDER_MIN_GB, MEM_SLIDER_NO_LIMIT);
+    if stop >= MEM_SLIDER_NO_LIMIT {
+        None
+    } else {
+        Some(stop as u32 * 1024)
+    }
+}
+
+/// The text beside the slider: the stored value as it is, never one the slider rounded to.
+pub fn mem_slider_label(limit: Option<u32>) -> String {
+    match limit {
+        None => "제한 없음".to_string(),
+        Some(mb) if mb % 1024 == 0 => format!("{} GB", mb / 1024),
+        Some(mb) => format!("{mb} MB"),
+    }
+}
+
 /// The next value after `current` in `options`, wrapping; the first when `current` is absent.
 /// A chip that cycles through a short list uses it.
 pub fn cycle<T: Clone + PartialEq>(options: &[T], current: Option<&T>) -> Option<T> {
@@ -581,10 +616,21 @@ pub fn kpi_installed(detected: &[DetectedAgent]) -> Option<usize> {
     }
 }
 
-/// Running shims. TODO(server): the client holds no shim or session-process count, so there is
-/// never a source yet; the argument is where one will come from.
-pub fn kpi_shim(running: Option<usize>) -> Option<usize> {
-    running
+/// Installed harnesses whose resident shim is switched on (FR-S8), from the per-harness settings
+/// the server stores (`GET /api/agents/settings`, FR-L20c; an unset `shim` is on). `None` until
+/// both the detected agents and the settings have arrived, so the tile never counts defaults the
+/// server has not confirmed.
+pub fn kpi_shim_on(store: &AgentStore, detected: &[DetectedAgent]) -> Option<usize> {
+    if detected.is_empty() || !store.settings_loaded {
+        return None;
+    }
+    Some(
+        AgentHarness::ALL
+            .iter()
+            .filter(|h| detected.iter().any(|d| d.installed && AgentHarness::of_kind(&d.kind) == Some(**h)))
+            .filter(|h| h.shim_supported() && store.settings(**h).shim)
+            .count(),
+    )
 }
 
 /// The sum of the memory limits set on the installed harnesses, in MB. `None` when no
@@ -852,6 +898,9 @@ pub struct AgentStore {
     pub default_harness: Option<AgentHarness>,
     /// The model id the owner chose with it; `None` until chosen.
     pub default_model: Option<String>,
+    /// Whether [`AgentStore::harness`] holds the server's answer (`GET /api/agents/settings`)
+    /// rather than the harness defaults it starts with.
+    pub settings_loaded: bool,
 }
 
 impl AgentStore {
@@ -864,6 +913,7 @@ impl AgentStore {
             profiles: Vec::new(),
             default_harness: None,
             default_model: None,
+            settings_loaded: false,
         }
     }
 
@@ -913,6 +963,7 @@ impl AgentStore {
             out.effort = got.effort.or(d.effort);
             out.mode = got.mode.as_deref().and_then(home::PermMode::from_key).unwrap_or(d.mode);
         }
+        self.settings_loaded = true;
     }
 
     /// Take the server's profiles (`GET /api/agents/profiles`, FR-L20d). A profile of a harness
@@ -1513,9 +1564,68 @@ mod tests {
         assert_eq!(kpi_installed(&[det("codex", false, None)]), Some(0));
     }
 
+    fn settings_with_shim(entries: &[(&str, Option<bool>)]) -> crate::core::api::AgentSettingsResponse {
+        let settings = entries
+            .iter()
+            .map(|(kind, shim)| {
+                (kind.to_string(), crate::core::api::AgentHarnessSettings { shim: *shim, ..Default::default() })
+            })
+            .collect();
+        crate::core::api::AgentSettingsResponse { settings }
+    }
+
+    #[test]
+    fn fr_l20c_shim_kpi_counts_harnesses_with_the_shim_on() {
+        let detected = [
+            det("claude-code", true, Some("2.1.4")),
+            det("codex", true, None),
+            det("antigravity", true, None),
+            det("omp", false, None),
+        ];
+        let mut store = AgentStore::new();
+        // Codex switched off; Antigravity stored on; Claude Code unset, which is on.
+        store.apply_server_settings(&settings_with_shim(&[("codex", Some(false)), ("antigravity", Some(true))]));
+        assert_eq!(kpi_shim_on(&store, &detected), Some(2));
+        assert_eq!(kpi_text(kpi_shim_on(&store, &detected).map(|n| n.to_string())), "2");
+    }
+
+    #[test]
+    fn fr_l20c_shim_kpi_follows_a_settings_change() {
+        let detected = [det("claude-code", true, None), det("codex", true, None), det("antigravity", true, None)];
+        let mut store = AgentStore::new();
+        store.apply_server_settings(&settings_with_shim(&[]));
+        assert_eq!(kpi_shim_on(&store, &detected), Some(3), "an unset shim is on");
+        store.settings_mut(AgentHarness::Codex).shim = false;
+        assert_eq!(kpi_shim_on(&store, &detected), Some(2));
+        store.apply_server_settings(&settings_with_shim(&[("codex", Some(false)), ("claude-code", Some(false))]));
+        assert_eq!(kpi_shim_on(&store, &detected), Some(1));
+        store.apply_server_settings(&settings_with_shim(&[("codex", Some(true))]));
+        assert_eq!(kpi_shim_on(&store, &detected), Some(3));
+    }
+
+    #[test]
+    fn fr_l20c_shim_kpi_counts_only_installed_harnesses() {
+        let detected = [det("claude-code", true, None), det("codex", false, None)];
+        let mut store = AgentStore::new();
+        store.apply_server_settings(&settings_with_shim(&[]));
+        assert_eq!(kpi_shim_on(&store, &detected), Some(1));
+        assert_eq!(kpi_shim_on(&store, &[det("codex", false, None)]), Some(0));
+    }
+
+    #[test]
+    fn fr_l20c_shim_kpi_says_no_info_before_the_settings_arrive() {
+        let detected = [det("claude-code", true, None), det("codex", true, None)];
+        let store = AgentStore::new();
+        assert!(!store.settings_loaded);
+        assert_eq!(kpi_text(kpi_shim_on(&store, &detected).map(|n| n.to_string())), NO_INFO);
+        let mut loaded = AgentStore::new();
+        loaded.apply_server_settings(&settings_with_shim(&[]));
+        assert!(loaded.settings_loaded);
+        assert_eq!(kpi_shim_on(&loaded, &[]), None, "no detection answer yet");
+    }
+
     #[test]
     fn fr_l20_kpi_without_source_says_no_info() {
-        assert_eq!(kpi_text(kpi_shim(None).map(|n| n.to_string())), "아직 정보가 없습니다");
         assert_eq!(kpi_text(kpi_installed(&[]).map(|n| n.to_string())), NO_INFO);
         assert_eq!(kpi_mem_total_mb(&[None, None]), None);
         assert_eq!(kpi_mem_total_mb(&[]), None);
@@ -1651,6 +1761,36 @@ mod tests {
         assert!(default_settings(AgentHarness::Antigravity).shim);
         assert!(default_settings(AgentHarness::ClaudeCode).shim);
         assert!(default_settings(AgentHarness::Codex).shim);
+    }
+
+    #[test]
+    fn fr_l20_memory_slider_has_a_no_limit_stop() {
+        // An unset limit sits on the stop past 16 GB and says so; it does not show 4 GB.
+        assert_eq!(mem_slider_value(None), 17.0);
+        assert_eq!(mem_slider_label(None), "제한 없음");
+        assert_ne!(mem_slider_value(None), mem_slider_value(Some(4096)));
+        // 1 GB to 16 GB plus the no-limit stop, each a whole number.
+        assert_eq!(MEM_SLIDER_MIN_GB, 1.0);
+        assert_eq!(MEM_SLIDER_NO_LIMIT, 17.0);
+        assert_eq!(MEM_SLIDER_STEPS, 15);
+        // Dragging to the end clears the limit; the other stops store whole GB in MiB.
+        assert_eq!(mem_limit_from_slider(17.0), None);
+        assert_eq!(mem_limit_from_slider(16.6), None);
+        assert_eq!(mem_limit_from_slider(16.0), Some(16384));
+        assert_eq!(mem_limit_from_slider(1.0), Some(1024));
+        assert_eq!(mem_limit_from_slider(0.2), Some(1024));
+        assert_eq!(mem_limit_from_slider(4.4), Some(4096));
+        // A set limit puts the knob on its GB stop and the label shows the stored value.
+        assert_eq!(mem_slider_value(Some(4096)), 4.0);
+        assert_eq!(mem_slider_value(Some(16384)), 16.0);
+        assert_eq!(mem_slider_value(Some(512)), 1.0);
+        assert_eq!(mem_slider_label(Some(4096)), "4 GB");
+        assert_eq!(mem_slider_label(Some(512)), "512 MB");
+        // A round trip through every stop keeps the value.
+        for gb in 1..=16u32 {
+            assert_eq!(mem_limit_from_slider(mem_slider_value(Some(gb * 1024))), Some(gb * 1024));
+        }
+        assert_eq!(mem_limit_from_slider(mem_slider_value(None)), None);
     }
 
     #[test]

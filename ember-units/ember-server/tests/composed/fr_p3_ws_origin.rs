@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
-use ember_network::node_proto::wire::*;
+use ember_platform::test_support::CoreKeepers;
+use ember_server::computers::terms::body::*;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
 use ember_server::computers::{self, Registry};
@@ -31,14 +32,17 @@ struct Fx {
     tid: String,
     _mem: MemNet,
     _dir: tempfile::TempDir,
+    /// The node's terminals (FR-P9); ends every keeper the test made.
+    _keepers: CoreKeepers,
 }
 
 async fn setup() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
+    let keepers = CoreKeepers::new();
     let mem = MemNet::new();
-    let node = mem.serve(Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap());
+    let node = mem.serve(Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap().with_darkpyonix_bin(keepers.bin()));
 
     let store = Arc::new(Store::open_in_memory().unwrap());
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
@@ -68,7 +72,7 @@ async fn setup() -> Fx {
         .await
         .unwrap();
     let created: TermCreateResponse = r.json().await.unwrap();
-    Fx { base, cid, tid: created.term.id, _mem: mem, _dir: dir }
+    Fx { base, cid, tid: created.term.id, _mem: mem, _dir: dir, _keepers: keepers }
 }
 
 fn hello() -> String {

@@ -145,3 +145,22 @@ async fn fr_u7_cost_is_null_with_a_reason_not_an_estimate() {
     assert!(v["cost_usd"].is_null());
     assert!(v["cost_note"].is_string());
 }
+
+#[tokio::test]
+async fn fr_u7a_approve_all_answers_are_not_counted_a_person_answer_is() {
+    let s = sessions();
+    let app = ember_server::api::router(s.clone());
+    let auto = s.create(new_session("acme")).unwrap();
+    s.set_approve_all(&auto.id, true).await.unwrap();
+    s.send(&auto.id, "x").await.unwrap();
+    wait_status(&s, &auto.id, SessionStatus::Finished).await;
+    let (_, v) = get(&app, "/api/usage/summary").await;
+    assert_eq!(v["approvals_answered"], 0, "approve-all answered it, not a person");
+    assert!(v["approval_wait_median_ms"].is_null());
+
+    let person = s.create(new_session("acme")).unwrap();
+    turn(&s, &person.id, "y", 1).await;
+    let (_, v) = get(&app, "/api/usage/summary").await;
+    assert_eq!(v["approvals_answered"], 1);
+    assert!(v["approval_wait_median_ms"].is_u64());
+}

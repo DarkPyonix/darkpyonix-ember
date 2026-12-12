@@ -12,9 +12,6 @@
 //! missing the screen says why ([`Load::note`], FR-L19.3): loading, not a repository ("이
 //! 프로젝트의 경로는 git 저장소가 아닙니다"), the server out of reach ([`UNREACHABLE_NOTE`]) or the
 //! node's failure line.
-//!
-//! What the pinned toolkit cannot do yet, with the workaround used (`GAPS-WORKLIST.md`):
-//! - no SVG graph: the history is a list first (TODO(compose-rust#308): draw the graph on a `Canvas`).
 
 use std::collections::{BTreeMap, BTreeSet};
 

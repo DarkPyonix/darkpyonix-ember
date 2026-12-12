@@ -24,7 +24,9 @@
 #                        .github/scripts/tests/install-ose.test.sh (step 6: an Ember install
 #                        fetches the matching OSE release, #83) and
 #                        .github/scripts/tests/ose-runner-matrix.test.sh (OSE build and run
-#                        runners, darwin-arm64 cross build, #1300)
+#                        runners, darwin-arm64 cross build, #1300) and
+#                        .github/scripts/tests/check-arch.test.sh (every Mach-O file in a cross
+#                        build has the target arch, #1300)
 #   no-em-dash           .github/scripts/checks/check-no-em-dash.sh (AGENTS.md writing rules)
 #   rust                 cargo test for each crate (ember-units/ember-server, ember-units/ember-node,
 #                        drivers/ember-platform, drivers/ember-network, ember-units/ember-client),
@@ -103,6 +105,8 @@ jobs:
         run: bash .github/scripts/tests/install-ose.test.sh
       - name: Run .github/scripts/tests/ose-runner-matrix.test.sh
         run: bash .github/scripts/tests/ose-runner-matrix.test.sh
+      - name: Run .github/scripts/tests/check-arch.test.sh
+        run: bash .github/scripts/tests/check-arch.test.sh
 
   node-units:
     name: Node service units keep PTY keepers (FR-P6)

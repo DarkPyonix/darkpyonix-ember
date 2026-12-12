@@ -11,12 +11,13 @@
 //! functions and types at the top of this file, tested without a renderer. The components
 //! below draw them. Dragging a pane to swap or split (FR-L18.2) is `pane_drag`.
 //!
-//! What the pinned toolkit or the server cannot do yet, with the workaround used
-//! (`GAPS-WORKLIST.md`):
-//! - the Terminal toggle attaches read-only to the project's agent terminal (`term_pane`,
-//!   `terminal_stream::pick_agent_terminal`); the node's list does not link a terminal to a
-//!   session, so with two or more running it names none rather than guess;
-//! - the server has no context, outputs, changes, PR, timeline or port APIs for a session.
+//! The Terminal toggle attaches read-only to the project's one running agent terminal
+//! (`term_pane`, `terminal_stream::pick_agent_terminal`). The node's terminal list does not yet
+//! record which session started a terminal (#1404), so with two or more agent terminals the pane
+//! names none. The single view's right panel draws only the cards whose data the server serves
+//! (환경, 도구 접근); 컨텍스트, 결과물 and 변경 사항 come with their server APIs (#1403, FR-L18.6).
+//! The status view's timeline is drawn from the server's timeline API (FR-L18.5, #1391), the PR
+//! card from `git/prs` (FR-L18.4) and the 웹 페이지 list from the node's ports.
 
 use std::collections::HashSet;
 
@@ -1546,34 +1547,18 @@ pub enum InfoCard {
     /// The session's 도구 접근 (FR-L38, owner 2026-11-29): its effective tool access and the sheet
     /// that sets its own level.
     Tools,
-    Context,
-    Outputs,
-    Changes,
 }
 
 impl InfoCard {
-    pub const ALL: [InfoCard; 5] = [
-        InfoCard::Environment,
-        InfoCard::Tools,
-        InfoCard::Context,
-        InfoCard::Outputs,
-        InfoCard::Changes,
-    ];
+    /// Only cards the server has data for (FR-L18.6); 컨텍스트, 결과물 and 변경 사항 wait for
+    /// their server APIs (#1403) and are not drawn.
+    pub const ALL: [InfoCard; 2] = [InfoCard::Environment, InfoCard::Tools];
 
     pub fn label(self) -> &'static str {
         match self {
             InfoCard::Environment => "환경",
             InfoCard::Tools => "도구 접근",
-            InfoCard::Context => "컨텍스트",
-            InfoCard::Outputs => "결과물",
-            InfoCard::Changes => "변경 사항",
         }
-    }
-
-    /// Whether the client has data for the card. Context (tokens per item), outputs (PRs,
-    /// artifacts, web pages) and changes (files, +/-) have no server API yet.
-    pub fn ready(self) -> bool {
-        matches!(self, InfoCard::Environment | InfoCard::Tools)
     }
 }
 
@@ -2891,15 +2876,11 @@ mod tests {
     }
 
     #[test]
-    fn fr_l5_right_panel_has_five_cards_and_only_environment_and_tools_have_data() {
+    fn fr_l18_6_right_panel_draws_only_cards_with_server_data() {
         // FR-L38: 도구 접근 sits after 환경, as the mockup's right panel (`rpSec("tools")`).
+        // FR-L18.6: no card is drawn without its server API (#1403).
         let l: Vec<_> = InfoCard::ALL.iter().map(|c| c.label()).collect();
-        assert_eq!(l, ["환경", "도구 접근", "컨텍스트", "결과물", "변경 사항"]);
-        assert!(InfoCard::Environment.ready());
-        assert!(InfoCard::Tools.ready());
-        assert!(
-            !InfoCard::Context.ready() && !InfoCard::Outputs.ready() && !InfoCard::Changes.ready()
-        );
+        assert_eq!(l, ["환경", "도구 접근"]);
     }
 
     #[test]

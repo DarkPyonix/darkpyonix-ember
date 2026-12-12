@@ -93,7 +93,7 @@ scripted-agent = []
 # The tests that drive a real agent CLI with credentials CI does not have (SPEC FR-D6): no code
 # effect. Each such test is built only with this feature and records its SPEC wait on the line
 # above its `cfg` (`check-no-ignored-tests.sh`): `tests/live_claude_code.rs`, `tests/live_codex.rs`,
-# `tests/acp_omp.rs`, `tests/acp_gemini.rs`, `tests/live_antigravity.rs` and `fr_t7_live_team`.
+# `tests/acp_omp.rs`, `tests/acp_gemini.rs` and `tests/live_antigravity.rs`.
 live-cli = []
 # The letify transport backend (SPEC FR-N5; the only backend since #1163). Already on through ember-network's default features (INTENT D36).
 letify = ["ember-network/letify"]

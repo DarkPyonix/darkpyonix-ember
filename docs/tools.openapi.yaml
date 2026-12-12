@@ -128,3 +128,5 @@ components:
         channels:
           type: array
           items: {type: string}
+        notifications_delivered: {type: integer, minimum: 0, description: 'Slack only: approval messages Ember delivered through this connection in the last 7 days of the owner''s time zone'}
+        approvals_completed: {type: integer, minimum: 0, description: 'Slack only: approvals completed through this connection in the same window'}

@@ -1110,6 +1110,12 @@ impl Sessions {
         Ok(pending_approvals_of(events))
     }
 
+    /// Whether approval `approval_id` of session `id` waits for an answer (FR-S14c checks it before
+    /// a Slack message offers it and before a Slack button answers it).
+    pub fn approval_pending(&self, id: &str, approval_id: &str) -> anyhow::Result<bool> {
+        Ok(self.pending_approvals(id)?.iter().any(|(a, _, _, _)| a == approval_id))
+    }
+
     /// Questions of `id` that were asked and not answered, skipped or withdrawn by a turn end:
     /// `(question id, questions)`, oldest first (FR-A5).
     pub fn pending_questions(&self, id: &str) -> anyhow::Result<Vec<(String, Vec<Question>)>> {

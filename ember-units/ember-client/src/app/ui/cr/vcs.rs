@@ -7813,7 +7813,8 @@ mod tests {
         // A later target is sent even when the measured range stays the same.
         let src = include_str!("vcs.rs");
         let production = &src[..src.find("#[cfg(test)]").unwrap()];
-        assert!(production.contains("if seen.get_untracked() != Some((active, range, to_key)) {"));
+        assert!(production.contains("let prev = seen.get_untracked();"));
+        assert!(production.contains("if prev != Some((active, range, to_key)) {"));
     }
 
     #[compose_rust::runtime::Composable]

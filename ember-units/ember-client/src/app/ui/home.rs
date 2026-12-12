@@ -2694,6 +2694,7 @@ mod tests {
             account_reason: None,
             pinned: false,
             archived: false,
+            resumed: false,
             chat_mode: crate::core::wire::ChatMode::Agent,
         }]));
         // m7 completed the most; the server's order is not trusted.

@@ -4,7 +4,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use ember_server::{
-    api::{integration_cards::Provisioning, tools},
+    api::{integration_cards::Provisioning, integrations::GithubStatus, tools},
     auth::{self, ServerAuth},
     mcp::McpRegistry,
     owner::{Claimant, Owner, Presence, OWNER_HEADER},
@@ -26,6 +26,10 @@ const PROVISIONED: &str = r#"{
 }"#;
 
 fn router(db: &std::path::Path, provisioned: &str) -> (Router, String) {
+    router_with_github(db, provisioned, GithubStatus::default())
+}
+
+fn router_with_github(db: &std::path::Path, provisioned: &str, github: GithubStatus) -> (Router, String) {
     let store = Arc::new(Store::open(db).unwrap());
     let mcp = McpRegistry::open(store.clone(), db.parent().unwrap()).unwrap();
     let owner = Owner::new(Presence::Enforce);
@@ -41,7 +45,7 @@ fn router(db: &std::path::Path, provisioned: &str) -> (Router, String) {
     let config = Provisioning::from_json(provisioned).unwrap();
     (
         auth::protect_with_owner(
-            tools::router_with_integrations(store, mcp, config),
+            tools::router_with_integrations(store, mcp, config, github),
             auth,
             owner,
         ),
@@ -239,4 +243,32 @@ async fn fr_s14c_catalogue_states_registered_integrations_from_their_connection(
     assert_eq!(state("team-slack"), Some(json!("off")));
     // The built-in GitHub card keeps reading its state from its own status path.
     assert_eq!(state("github"), None);
+}
+
+/// The built-in GitHub entry's catalogue state is the state of the last `GET
+/// /api/integrations/github` answer, the one its card shows; nothing cached yet leaves it out.
+/// The catalogue never asks GitHub or a node for it (FR-S14c).
+#[tokio::test]
+async fn fr_s14c_catalogue_states_github_from_its_cached_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = GithubStatus::default();
+    let (app, _) = router_with_github(&dir.path().join("ember.db"), "{}", github.clone());
+    let github_state = |c: &Value| {
+        assert_eq!(c["integrations"][0]["id"], "github");
+        c["integrations"][0].get("state").cloned()
+    };
+    let (status, catalogue) =
+        request(&app, Method::GET, "/api/tools", true, None, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(github_state(&catalogue), None, "nothing cached yet");
+    for state in ["on", "warn", "off"] {
+        github.put(json!({"state": state, "account": "octo"}), std::time::Duration::from_secs(90));
+        let (_, catalogue) =
+            request(&app, Method::GET, "/api/tools", true, None, Value::Null).await;
+        assert_eq!(github_state(&catalogue), Some(json!(state)));
+    }
+    // An answer past its lifetime still states the entry: the card shows it until it reloads.
+    github.put(json!({"state": "on"}), std::time::Duration::ZERO);
+    let (_, catalogue) = request(&app, Method::GET, "/api/tools", true, None, Value::Null).await;
+    assert_eq!(github_state(&catalogue), Some(json!("on")));
 }

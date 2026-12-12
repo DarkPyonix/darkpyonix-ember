@@ -144,7 +144,7 @@ async fn world_with(registered: bool, held: bool) -> World {
     let provisioning = Arc::new(Provisioning::from_json(&held_now).unwrap());
     let integrations = ember_server::integrations::AgentIntegrations::new(store.clone(), provisioning.clone());
     integrations.install(&sessions);
-    let app = ember_server::api::tools::router_with_integrations(store.clone(), mcp.clone(), Provisioning::from_json(&provisioned).unwrap())
+    let app = ember_server::api::tools::router_with_integrations(store.clone(), mcp.clone(), Provisioning::from_json(&provisioned).unwrap(), Default::default())
         .merge(ember_server::integrations::calls::router(a2a, sessions.clone(), integrations))
         .layer(axum::Extension(ember_server::owner::OwnerCaller { name: "owner".into() }));
     if registered {

@@ -1529,6 +1529,15 @@ mod tests {
         assert_eq!(section_line(&s[0]), "1개 연결 · 외부 신호가 팀원의 일이 됩니다");
         let n = server_numbers(&c);
         assert_eq!((n[0].0.as_str(), n[0].1.as_deref()), ("1", Some(c.integrations.len().to_string().as_str())));
+        // The built-in GitHub entry carries the state of its cached status: connected, it counts.
+        assert!(is_github(ToolKind::Integration, &c.integrations[0]));
+        c.integrations[0].state = Some("on".into());
+        let s = sections(&c, &dir(), Filter::All);
+        assert_eq!(section_line(&s[0]), "2개 연결 · 외부 신호가 팀원의 일이 됩니다");
+        assert_eq!(server_numbers(&c)[0].0, "2");
+        c.integrations[0].state = Some("warn".into());
+        let s = sections(&c, &dir(), Filter::All);
+        assert_eq!(section_line(&s[0]), "1개 연결 · 1개 주의 · 외부 신호가 팀원의 일이 됩니다");
     }
 
     #[test]

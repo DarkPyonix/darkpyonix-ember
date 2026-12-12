@@ -485,6 +485,42 @@ async fn fetch_project_prs(s: &'static Services, project: &str) {
     }
 }
 
+/// Projects whose timeline card was shown; the slow timer refreshes them (FR-L18.5).
+static WATCHED_TIMELINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Ask for a project's agent communication timeline now (the status view opened). Cheap to call
+/// on every composition; the slow timer keeps it current after that.
+pub fn request_project_timeline(project: &str) {
+    {
+        let mut w = WATCHED_TIMELINES.lock().unwrap_or_else(|e| e.into_inner());
+        if w.iter().any(|p| p == project) {
+            return;
+        }
+        w.push(project.to_string());
+    }
+    let project = project.to_string();
+    services().spawn(async move { fetch_project_timeline(services(), &project).await });
+}
+
+/// Read `GET /api/projects/{name}/timeline`; a failed refresh keeps a timeline already read.
+async fn fetch_project_timeline(s: &'static Services, project: &str) {
+    let got = s.client.api().project_timeline(project).await.map_err(|e| e.to_string());
+    let old = s.ui.live.project_timeline.get_untracked().get(project).cloned().unwrap_or_default();
+    let new = crate::app::ui::session::settle_timeline(&old, got);
+    if new != old {
+        s.ui.live.project_timeline.update(|m| {
+            m.insert(project.to_string(), new);
+        });
+    }
+}
+
+async fn fetch_projects_timelines(s: &'static Services) {
+    let projects = WATCHED_TIMELINES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for p in projects {
+        fetch_project_timeline(s, &p).await;
+    }
+}
+
 /// Every session's latest activity (FR-S17); the event pushes keep it after that.
 async fn fetch_activities(s: &'static Services) {
     if s.demo.is_some() {
@@ -609,6 +645,7 @@ async fn refresh_slow(s: &'static Services, first: bool) {
     }
     fetch_project_days(s).await;
     fetch_projects_prs(s).await;
+    fetch_projects_timelines(s).await;
     match s.client.agents().await {
         Ok(a) => {
             s.ui.live.agents_checked_ms

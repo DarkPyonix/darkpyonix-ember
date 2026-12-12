@@ -866,6 +866,11 @@
     },
     {
       "method": "GET",
+      "template": "/api/projects/{name}/timeline",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
       "template": "/api/providers",
       "class": "token"
     },

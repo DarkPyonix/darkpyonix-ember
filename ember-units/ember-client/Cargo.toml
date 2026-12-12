@@ -57,6 +57,39 @@ name = "fr_window_exit"
 path = "tests/fr_window_exit.rs"
 harness = false
 
+# The tests that need a real OSE build (`EMBER_OSE_SERVER` or `EMBER_OSE_EXTENSIONS`). They are
+# built only with the `live-ose` feature, so the normal `cargo test` neither builds nor ignores
+# them; the Live checks job of `.github/workflows/test-ose.yml` runs them with `--features live-ose`.
+[[test]]
+name = "live_ose"
+path = "tests/live_ose.rs"
+required-features = ["live-ose"]
+
+[[test]]
+name = "live_session"
+path = "tests/live_session.rs"
+required-features = ["live-ose"]
+
+[[test]]
+name = "live_window_flow"
+path = "tests/live_window_flow.rs"
+required-features = ["live-ose"]
+
+[[test]]
+name = "fr_l31_14_live_extensions"
+path = "tests/fr_l31_14_live_extensions.rs"
+required-features = ["live-ose"]
+
+[[test]]
+name = "fr_l31_42_live_debug"
+path = "tests/fr_l31_42_live_debug.rs"
+required-features = ["live-ose"]
+
+[[test]]
+name = "textmate_real_grammars"
+path = "tests/textmate_real_grammars.rs"
+required-features = ["live-ose"]
+
 [features]
 default = ["tls"]
 # `tls` (FR-S11, #1048): the core's wss sockets to an `https` server (rustls with ring, webpki
@@ -69,6 +102,10 @@ tls = ["dep:tokio-rustls", "dep:webpki-roots"]
 # `tests/no_webview.rs` check the default features). The three `tracing-subscriber` features are
 # that crate's defaults, which the host's logger had as its own crate.
 ide-webview = ["dep:wry", "dep:tao", "ember-platform/webview", "tracing-subscriber/smallvec", "tracing-subscriber/tracing-log", "tracing-subscriber/std"]
+# `live-ose`: no code effect in the library. It selects the test targets above that need a real OSE
+# build and the two NFR-W1 clients of `.github/scripts/ose/regress.sh` in
+# `tests/nfr_w1_extension_regression.rs`, so that no test is `#[ignore]`d.
+live-ose = []
 
 [dependencies]
 # Random bytes for the gateway's tokens.

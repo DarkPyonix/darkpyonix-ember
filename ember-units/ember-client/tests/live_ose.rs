@@ -1,9 +1,9 @@
 //! End-to-end test against a real OSE server (Code-OSS [`PINNED_VERSION`], the build CI makes from
-//! `.github/scripts/ose/VERSION`). Ignored by default and gated on `EMBER_OSE_SERVER`:
+//! `.github/scripts/ose/VERSION`). Built only with the `live-ose` feature and gated on `EMBER_OSE_SERVER`:
 //!
 //! ```sh
 //! export EMBER_OSE_SERVER="$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
-//! cargo test --manifest-path ember-units/ember-client/Cargo.toml --test live_ose -- --ignored --nocapture
+//! cargo test --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test live_ose -- --nocapture
 //! ```
 //!
 //! Optional: `EMBER_OSE_VERBOSE=1` prints every extension-host → Ember call (and extension
@@ -431,7 +431,6 @@ impl Drop for Census {
 // ---- the test -----------------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs a real OSE server: EMBER_OSE_SERVER=<unpacked build>/bin/dpx-ose-server"]
 async fn live_ose_end_to_end() {
     let Some(bin) = std::env::var_os("EMBER_OSE_SERVER").map(PathBuf::from) else {
         eprintln!("[live-ose] EMBER_OSE_SERVER not set; skipping (ember-units/ember-client/scripts/fetch-ose-artifact.sh prints it)");

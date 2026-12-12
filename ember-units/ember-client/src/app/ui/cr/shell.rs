@@ -999,14 +999,28 @@ fn requested_size() -> (u16, u16) {
         .unwrap_or((1440, 900))
 }
 
-/// Every Ember window takes the same per-system chrome (FR-L33, `safe_area::chrome_for`): macOS
-/// `FullSize` with content under the traffic lights, Windows and Linux the system's own caption
-/// with its real buttons. Every window asks for a size
-/// report on each whole-dp change (compose-rust v0.0.7, #479), because the screens lay out from
-/// `width_dp` and `height_dp`, not only from the size class.
+/// The app icon (FR-L40) as the toolkit takes a window icon: a PNG asset. The renderer puts it
+/// on every window the application opens, so the taskbar and the dock show it.
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../../assets/brand/app-icon.png");
+
+/// Every Ember window takes the same chrome (FR-L33, `safe_area::chrome_for`): on a desktop
+/// `FullSize`, content from the top edge with the system's own controls over it, and the app
+/// icon (FR-L40). Every window asks for a size report on each whole-dp change (compose-rust
+/// v0.0.7, #479), because the screens lay out from `width_dp` and `height_dp`, not only from
+/// the size class.
 pub fn window_chrome(window: Window) -> Window {
+    window_chrome_for(window, crate::app::ui::safe_area::current_platform())
+}
+
+/// [`window_chrome`] for a named platform.
+pub fn window_chrome_for(window: Window, platform: crate::app::ui::safe_area::Platform) -> Window {
     let window = window.with_report_size(true);
-    match crate::app::ui::safe_area::chrome_for(crate::app::ui::safe_area::current_platform()) {
+    let window = if crate::app::ui::safe_area::has_window_icon(platform) {
+        window.with_icon(compose_rust::asset(compose_rust::schema::AssetKind::Png, APP_ICON_PNG))
+    } else {
+        window
+    };
+    match crate::app::ui::safe_area::chrome_for(platform) {
         Some(chrome) => window.with_chrome(chrome),
         None => window,
     }
@@ -1580,6 +1594,24 @@ mod tests {
         use crate::app::ui::safe_area::{safe_area_for, toolkit_safe_area, top_reservation, Platform};
         let r = top_reservation(safe_area_for(Platform::MacOs, toolkit_safe_area()), current_mode(false));
         Label(&format!("inset {} strip {}", r.sidebar_inset, r.content_strip), Fs::Md, Weight::Regular, None, None);
+    }
+
+    #[test]
+    fn fr_l33_every_desktop_window_is_full_size_with_the_app_icon() {
+        use crate::app::ui::safe_area::Platform;
+        use compose_rust::schema::{Chrome, Window};
+        for desktop in [Platform::MacOs, Platform::Windows, Platform::Linux] {
+            let w = window_chrome_for(Window::new(), desktop);
+            assert_eq!(w.chrome, Chrome::FullSize, "{desktop:?}: the default chrome adds its own caption strip (#1448)");
+            assert_ne!(w.icon, 0, "{desktop:?}: 0 is the toolkit's default icon (FR-L40)");
+            assert!(w.report_size);
+        }
+        let phone = window_chrome_for(Window::new(), Platform::Other);
+        assert_eq!(phone.chrome, Window::new().chrome);
+        assert_eq!(phone.icon, 0);
+        assert!(phone.report_size);
+        // The icon is a PNG, as `Window::with_icon` asks.
+        assert_eq!(&APP_ICON_PNG[..8], b"\x89PNG\r\n\x1a\n");
     }
 
     #[test]

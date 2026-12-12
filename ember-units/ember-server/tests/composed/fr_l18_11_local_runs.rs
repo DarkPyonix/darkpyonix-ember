@@ -22,6 +22,7 @@ fn record(id: &str, agent: AgentKind) -> SessionRecord {
         id: id.into(),
         project: "acme".into(),
         agent,
+        agent_unknown: false,
         cwd: "/tmp".into(),
         model: None,
         native_id: None,

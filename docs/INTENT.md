@@ -1320,7 +1320,17 @@ Why: `bcrypt.dll` opens `\Device\CNG` and `\Device\KsecDD` for writing when it l
 
 Rejected: the app package groups `S-1-15-2-1` and `S-1-15-2-2` as restricting SIDs (`CreateRestrictedToken` refuses both with `ERROR_INVALID_PARAMETER`); Administrators or SYSTEM (the command could write wherever they may); keeping Everyone out (most commands an agent runs could not start); deny ACEs on Everyone-writable folders found by a scan, as codex-rs's audit does (it covers only the folders it scans). The cost: a folder whose ACL lets Everyone write becomes writable to the command. Folders that only Users, Authenticated Users or the logon session may write stay read-only.
 
-### D68: The app starts on demo data until the account is set up *[user, 2026-12-12, leader relay, #1443]*
+### D68: An agent reaches GitHub through the server's connection, not the session computer's gh *[leader 2026-12-11, #1371]*
+
+Integrations reach a session's agent as MCP tool sets of the Ember MCP gateway (`FR-S14c`, #1269). For those tool sets the server provisions and holds the GitHub connection (`FR-S14`), and calls GitHub with it; the agent never receives the credential.
+
+This narrows D41 for agents only. D41's `gh` login on the session computer stays the path of the GitHub card and the 버전 관리 screen (`FR-L35`, `FR-G8`); an agent's integration tools never use it.
+
+Rejected: letting the GitHub tool set use the session computer's `gh` login (the agent on that computer could then act with the user's whole GitHub identity outside the per-project and per-agent access of `FR-L38`, and the call would not be recorded as Ember activity); not offering GitHub to agents at all (#1269 asks for it).
+
+Why: FR-S14 acceptance 4 keeps integration credentials on the server, and only a server-held connection lets the gateway decide and record every call.
+
+### D69: The app starts on demo data until the account is set up *[user, 2026-12-12, leader relay, #1443]*
 
 The owner, 2026-12-12: "앱 시작했을 때 계정 셋업 전에는 데모로 시작되는게 맞아. 계정 버튼 누르면 그때서야 첫 메인 서버 셋업 화면이 떠야지. 이건 목업 먼저 수정하고 UI도 맞추자."
 

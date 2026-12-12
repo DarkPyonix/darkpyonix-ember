@@ -123,6 +123,18 @@ async fn fr_u7_day_summary_totals_sessions_and_agents() {
     assert_eq!(one["days"].as_array().unwrap().len(), 1);
     assert_eq!(one["total_tokens"], 15);
 
+    // Each member (session) of the day, most tokens first, for the Session 오늘 토큰 card.
+    let members = one["days"][0]["by_session"].as_array().unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0]["session_id"], a.id.as_str());
+    assert_eq!(members[0]["agent"], "scripted");
+    assert_eq!(members[0]["total_tokens"], 15);
+    assert_eq!(members[0]["turns"], 1);
+    let all = today["by_session"].as_array().unwrap();
+    assert_eq!(all[0]["session_id"], b.id.as_str());
+    assert_eq!(all[0]["total_tokens"], 30);
+    assert_eq!(all[1]["session_id"], a.id.as_str());
+
     // A bad day is refused, a day in the past is empty.
     let (st, _) = get(&app, "/api/usage/summary?day=2026-02-31").await;
     assert_eq!(st, StatusCode::BAD_REQUEST);

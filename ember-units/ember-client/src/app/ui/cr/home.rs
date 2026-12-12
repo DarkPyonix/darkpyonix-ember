@@ -1284,11 +1284,15 @@ impl Composer {
             // inside the scrolled content, so the first row starts SP[1] down.
             let body_h = if phone { model_sheet_height(window_h) } else { model_popover_height(window_h) - 2.0 };
             let viewport_h = (body_h - SP[1] - MODEL_SEARCH_H - SP[0]).max(0.0);
+            // Whether the picker was already open at the last pass (FR-L34.6).
+            let was_shown = remember(|| mutable_state_of(false));
             compose_rust::runtime::launched_effect((shown, active), move || async move {
+                let glide = picker_scroll_glides(was_shown.get_untracked(), shown);
+                was_shown.set(shown);
                 if shown
                     && let Some(idx) = active
                         && let Some(target) = model_row_scroll_target(idx, SP[1], row_h, 0.0, scroll.offset(), viewport_h) {
-                            scroll.scroll_to(target);
+                            if glide { scroll.animate_scroll_to(target) } else { scroll.scroll_to(target) }
                         }
             });
         }
@@ -1424,6 +1428,12 @@ impl Composer {
             }) };
         }) };
     }
+}
+
+/// Whether the picker's move to its active row glides (FR-L34.6): a move of the active row in
+/// an open picker (the arrow keys) does; opening the picker lands on the row at once.
+pub(crate) fn picker_scroll_glides(was_shown: bool, shown: bool) -> bool {
+    was_shown && shown
 }
 
 /// Scroll offset needed to keep `active_index` inside the visible list viewport (FR-L15, #1080).
@@ -4019,7 +4029,14 @@ mod design_review_tests {
         assert!(body.contains("ScrollColumn!(scroll_state = &scroll_state,"), "model list ScrollColumn attaches scroll_state");
         assert!(body.contains("launched_effect((shown, active),"), "scroll effect tracks (shown, active)");
         assert!(body.contains("model_row_scroll_target("), "scroll effect calls model_row_scroll_target");
-        assert!(body.contains("scroll.scroll_to(target);"), "scroll effect calls scroll_to(target)");
+        assert!(body.contains("if glide { scroll.animate_scroll_to(target) } else { scroll.scroll_to(target) }"), "scroll effect moves to the target");
+    }
+
+    #[test]
+    fn fr_l34_6_the_picker_glides_to_a_row_only_while_it_is_open() {
+        assert!(picker_scroll_glides(true, true), "an arrow key in the open picker");
+        assert!(!picker_scroll_glides(false, true), "opening lands on the active row at once");
+        assert!(!picker_scroll_glides(true, false) && !picker_scroll_glides(false, false));
     }
 
     #[test]

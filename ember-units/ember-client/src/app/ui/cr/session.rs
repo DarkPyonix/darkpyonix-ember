@@ -1439,7 +1439,9 @@ pub fn PaneTerminal(member: &Member, project: &str) {
 }
 
 /// A pane's own composer: Enter sends, a message while the agent is busy is queued (FR-L6).
-pub fn PaneComposer(session: &str, busy: bool) {
+/// The model and mode chips show only where the pane is wide enough (`fit`, FR-L18.5); the
+/// field takes the width left over and the send or stop button keeps its size.
+pub fn PaneComposer(session: &str, busy: bool, fit: PaneFit) {
     let ui = shared_ui().clone();
     let window = current_window_size();
     let p = ember_theme().palette;
@@ -1447,7 +1449,7 @@ pub fn PaneComposer(session: &str, busy: bool) {
     let draft = remember_with_key(sid.clone(), || mutable_state_of(String::new()));
     // The field is uncontrolled; a send clears it through this handle (compose-rust#1075).
     let field = remember_with_key(sid.clone(), cu::TextFieldHandle::new);
-    let hide_chips = window.width_dp < 1150.0;
+    let hide_chips = !fit.chips;
     let short_model = window.width_dp < 1560.0;
 
     let send = {
@@ -1535,16 +1537,25 @@ pub fn PaneComposer(session: &str, busy: bool) {
         }) };
 }
 
-/// Width of one pane in the multi view: the window less the nav, the page padding on both sides
-/// and the gaps between `columns` panes. An unknown window (0 dp on this toolkit version at 390)
-/// gives 0, which counts as narrow (FR-L18, #585).
-pub fn pane_width(window_dp: f32, columns: usize, nav_dp: f32) -> f32 {
-    if window_dp <= 0.0 {
-        return 0.0;
-    }
-    let n = columns.max(1) as f32;
-    let body = window_dp - nav_dp - 2.0 * status_page_pad(window_dp);
-    ((body - SP[2] * (n - 1.0)) / n).max(0.0)
+/// What a pane shows at its own measured width (FR-L18.5, #1362), following the mockup's
+/// `@container pane` rules in `session.css`: at 420 dp and below the header compacts (icon
+/// toggle, 24 dp avatar) and the composer drops the model and mode chips
+/// (`.pane-c .pc-model{display:none}`); at 260 dp and below the avatar hides
+/// (`.pane-h .bot{display:none}`). A pane not measured yet (0 dp) takes the 420 rule and keeps
+/// its avatar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaneFit {
+    /// The model and mode chips in the composer.
+    pub chips: bool,
+    /// The member's avatar in the header.
+    pub avatar: bool,
+    /// The icon toggle and the 24 dp avatar in place of the segment and the 28 dp avatar.
+    pub compact_header: bool,
+}
+
+pub fn pane_fit(pane_w: f32) -> PaneFit {
+    let compact_header = pane_header_uses_icon_toggle(pane_w);
+    PaneFit { chips: !compact_header, avatar: pane_w <= 0.0 || pane_w > 260.0, compact_header }
 }
 
 /// Whether the pane header shows the single icon toggle (`.ph-mode`) instead of the 대화/터미널
@@ -1599,26 +1610,21 @@ pub fn Pane(
     member: &Member,
     all: &[String],
     order: &[String],
-    columns: usize,
     arm: Option<DragArm>,
     on_enlarge: impl Fn(String) + Clone + 'static,
 ) {
     let ui = shared_ui().clone();
-    let window = current_window_size();
     let p = ember_theme().palette;
     let id = member.session_id.clone();
     let proj_owned = project.to_string();
     let member_owned = member.clone();
     let all_owned = all.to_vec();
     let order_owned = order.to_vec();
-    let narrow_pane = window.width_dp < 1150.0;
-    let nav_dp = match crate::app::ui::shell::nav_mode(window.width_dp, false) {
-        crate::app::ui::shell::ShellMode::BottomTabs => 0.0,
-        crate::app::ui::shell::ShellMode::Rail => RAIL_W,
-        crate::app::ui::shell::ShellMode::Sidebar => SIDE_W,
-    };
-    let icon_toggle =
-        pane_header_uses_icon_toggle(pane_width(window.width_dp, columns, nav_dp));
+    // The pane measures itself; reading the measurement recomposes it when its width changes.
+    let size = compose_rust::runtime::remember_node_size();
+    let fit = pane_fit(size.measured().width_dp);
+    let narrow_pane = fit.compact_header;
+    let icon_toggle = fit.compact_header;
 
     let toggle = remember_with_key(id.clone(), || mutable_state_of(PaneToggle::Conversation));
     let menu = remember_with_key(id.clone(), || mutable_state_of(false));
@@ -1649,7 +1655,7 @@ pub fn Pane(
     let can_left = can_move(&order_owned, &id, PaneMove::Left);
     let can_right = can_move(&order_owned, &id, PaneMove::Right);
 
-    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height().observe_size_every_dp(size.token()), content = move || {
             let cur_toggle = toggle.get();
             { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Xs, modifier = Modifier::new()
                         .fill_max_width()
@@ -1678,15 +1684,17 @@ pub fn Pane(
                                 move || m_open.set(true),
                                 || NavIcon(ICON_GRIP_SVG, p.muted.to_argb(), 14.0),
                             );
-                            Character(
-                                &member_owned.agent,
-                                member_owned.leader,
-                                if narrow_pane { 24.0 } else { 28.0 },
-                                &member_owned.name,
-                                &proj_owned,
-                                CharState::from_status(member_owned.status),
-                                None,
-                            );
+                            if fit.avatar {
+                                Character(
+                                    &member_owned.agent,
+                                    member_owned.leader,
+                                    if narrow_pane { 24.0 } else { 28.0 },
+                                    &member_owned.name,
+                                    &proj_owned,
+                                    CharState::from_status(member_owned.status),
+                                    None,
+                                );
+                            }
                             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                                     Label(
                                         &member_owned.accessible_name(),
@@ -1769,7 +1777,7 @@ pub fn Pane(
 
                     if cur_toggle == PaneToggle::Conversation {
                         PaneTranscript(&id, &member_owned.agent);
-                        PaneComposer(&id, busy);
+                        PaneComposer(&id, busy, fit);
                     } else {
                         PaneTerminal(&member_owned, &proj_owned);
                     }
@@ -2000,7 +2008,6 @@ fn PaneGrid(
             let (pr, ms, al, vs, enl, arm, dimmed) =
                 (proj.clone(), members.clone(), all.clone(), flat.clone(), on_enlarge.clone(), arm.clone(), dimmed.clone());
             { use ::compose_rust::ui::Row; Row!(spacing = SP[2], modifier = row_mod, content = move || {
-                    let columns = row_c.len();
                     for id in row_c.iter() {
                         let m_opt = ms.iter().find(|m| &m.session_id == id).cloned();
                         let alpha = if dimmed.as_deref() == Some(id.as_str()) { DRAG_SOURCE_ALPHA } else { 1.0 };
@@ -2011,7 +2018,7 @@ fn PaneGrid(
                                     .fill_max_height()
                                     .alpha(alpha), content = move || {
                                 if let Some(m) = m_opt {
-                                    Pane(&pr_p, &m, &al_p, &vs_p, columns, Some(arm_p), enl_p);
+                                    Pane(&pr_p, &m, &al_p, &vs_p, Some(arm_p), enl_p);
                                 }
                             }) };
                     }
@@ -2197,7 +2204,7 @@ pub fn MultiView(
                                         { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().width(pane_w).fill_max_height(), content = move || {
                                                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SWIPE_GAP / 2.0)) };
                                                 { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0).fill_max_height(), content = move || {
-                                                        Pane(&pr, &m, &all_s, &vis_s, 1, None, enl.clone());
+                                                        Pane(&pr, &m, &all_s, &vis_s, None, enl.clone());
                                                     }) };
                                                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SWIPE_GAP / 2.0)) };
                                             }) };
@@ -5847,19 +5854,6 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_pane_width_unknown_window_is_narrow_and_columns_split_the_body() {
-        assert_eq!(super::pane_width(0.0, 2, 72.0), 0.0);
-        assert!(super::pane_header_uses_icon_toggle(super::pane_width(0.0, 1, 0.0)));
-        assert_eq!(super::pane_width(390.0, 1, 0.0), 366.0);
-        assert!(!super::pane_header_uses_icon_toggle(super::pane_width(1440.0, 2, 234.0)));
-    }
-
-    /// FR-L18.5 (#1362): a pane fits its header and composer to its own width, as the mockup's
-    /// `@container pane` rules do (`session.css`: at 420 and below the model and mode chips hide
-    /// and the header compacts, at 260 and below the avatar hides). The widths are the ones a
-    /// 1440 dp window gives a pane: 1440 less the sidebar (234), the session list (264) and the
-    /// page padding (2 x 20) leaves 902, split into panes `SP[2]` (12) apart.
-    #[test]
     fn fr_l18_5_pane_fit_follows_the_pane_width_not_the_window() {
         let one = super::pane_fit(902.0);
         assert!(one.chips && one.avatar && !one.compact_header, "one pane to a row: {one:?}");
@@ -6612,7 +6606,7 @@ mod tests {
             updated_at: 0,
         };
         let all = vec!["demo-s1".to_string(), "demo-s2".to_string()];
-        Pane("demo-p1", &m, &all, &all, 1, None, |_| {});
+        Pane("demo-p1", &m, &all, &all, None, |_| {});
     }
 
     /// FR-L34.3 (#1070): the phone IDE button (32x32), phone menu square (32x32), and the pane
@@ -6652,7 +6646,7 @@ mod tests {
             assert!(menu_mods.iter().any(|m| m == want), "phone MENU button missing {want}: {menu_mods:?}");
         }
 
-        // 3. Pane header buttons at 390 dp (pane_width = 366 <= 420, so icon_toggle is true):
+        // 3. Pane header buttons before the pane is measured (0 dp takes the 420 rule, so icon_toggle is true):
         // grip (18x28) and switch, enlarge, close (each 28x28).
         let pane_sent = PaneTabSent::of(host_pane_phone);
         let grip = pane_sent.clicked.iter().copied().find(|&id| {

@@ -94,21 +94,23 @@ scripted-agent = []
 letify = ["ember-network/letify"]
 
 # The shim of the CLIs registered on this server, installed beside the server binary so the node
-# composed into it makes their shims; built only with the feature `local-node`.
+# composed into it makes their shims; part of the binary's composition (SPEC FR-D1, src/main/),
+# built only with the feature `local-node`.
 [[bin]]
 name = "ember-server-cli"
-path = "src/bin/ember-server-cli.rs"
+path = "src/main/server_cli.rs"
 required-features = ["local-node"]
 
-# Codex runs its tools through an executor over a node composed into the test (FR-L18.11).
+# Codex runs its tools through an executor over a node composed into the test (FR-L18.11), so
+# these tests are part of the binary's composition (SPEC FR-D1, tests/composed/).
 [[test]]
 name = "codex"
-path = "tests/codex.rs"
+path = "tests/composed/codex.rs"
 required-features = ["local-node"]
 
 [[test]]
 name = "fr_u6_codex_proxy"
-path = "tests/fr_u6_codex_proxy.rs"
+path = "tests/composed/fr_u6_codex_proxy.rs"
 required-features = ["local-node"]
 
 # The server binary's composition (SPEC FR-D1, the one exception): tests/composed/, one process

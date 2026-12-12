@@ -8,7 +8,9 @@
 //! Environment: `EMBER_EXEC_BRIDGE`, `EMBER_EXEC_SECRET` (the server's bridge and this launch's
 //! secret, FR-X9i; without them everything runs locally), `EMBER_EXEC_REMOTE_SHELL` (default `bash`), `EMBER_EXEC_NON_TOOL`
 //! (`local`|`remote`), `EMBER_EXEC_FORWARD_ENV` (comma-separated names), `EMBER_MOUNT_CTL`
-//! (project mount control socket, notified after each remote command).
+//! (project mount control socket, notified after each remote command), `EMBER_MOUNT_ROOTS`
+//! (placed project mounts, `<placed>\t<node root>` per line: the node's path is sent as the
+//! command's directory).
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -47,6 +49,10 @@ fn main() {
                     }
                 }
             }
+        }
+        Plan::Refused { message } => {
+            eprintln!("ember-exec: {message}");
+            std::process::exit(126);
         }
         Plan::Remote { start, cwd_file } => {
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {

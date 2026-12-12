@@ -36,6 +36,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use super::node_path::{Kind as NodeKind, NodePath};
 use ember_network::transport::{RecvHalf, SendHalf};
 use ember_network::work::client::{OpenStream, WorkClient, WorkError};
 use ember_network::work::{exec_event, exec_start, Argv, ExecStart};
@@ -51,6 +52,11 @@ pub const ENV_REMOTE_SHELL: &str = "EMBER_EXEC_REMOTE_SHELL";
 pub const ENV_NON_TOOL: &str = "EMBER_EXEC_NON_TOOL";
 /// Comma-separated variable names copied from the shim's environment to the remote command.
 pub const ENV_FORWARD: &str = "EMBER_EXEC_FORWARD_ENV";
+/// The project mounts placed in a directory of their own on this server (ProjFS on a Windows
+/// server, FR-X8), one `<placed root>\t<node root>` per line. The shim sends the node's path as
+/// the command's directory and shows Claude Code the placed path again ([`remote_cwd`],
+/// [`local_cwd`]). Absent when every mount is at the node's path.
+pub const ENV_MOUNT_ROOTS: &str = "EMBER_MOUNT_ROOTS";
 /// Variables forwarded by default: what Claude Code sets for its tools, nothing server-specific.
 pub const DEFAULT_FORWARD: &[&str] = &["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "GIT_EDITOR", "COLUMNS", "LINES"];
 
@@ -217,6 +223,74 @@ pub struct ShimEnv {
     pub remote_shell: String,
     pub non_tool: Where,
     pub forward: BTreeMap<String, String>,
+    /// `(placed root, node root)` of the session's placed mounts ([`ENV_MOUNT_ROOTS`]).
+    pub mount_roots: Vec<(String, String)>,
+}
+
+/// [`ENV_MOUNT_ROOTS`] from placed mounts' `(placed root, node root)`. A path with a tab or a
+/// newline, or not UTF-8, cannot be told apart in the line format, so it is an error.
+pub fn encode_mount_roots(roots: &[(PathBuf, PathBuf)]) -> anyhow::Result<String> {
+    let mut lines = Vec::new();
+    for (placed, node) in roots {
+        let (Some(p), Some(n)) = (placed.to_str(), node.to_str()) else {
+            anyhow::bail!("a project mount path is not UTF-8: {}", placed.display());
+        };
+        anyhow::ensure!(
+            !p.contains(['\t', '\n']) && !n.contains(['\t', '\n']),
+            "a project mount path has a tab or a newline: {p}"
+        );
+        lines.push(format!("{p}\t{n}"));
+    }
+    Ok(lines.join("\n"))
+}
+
+fn parse_mount_roots(text: &str) -> Vec<(String, String)> {
+    text.lines().filter_map(|l| l.split_once('\t')).map(|(p, n)| (p.to_string(), n.to_string())).collect()
+}
+
+/// `root` and the names below it, written by the rules of `root`'s computer.
+fn join_native(root: &NodePath, names: &[String]) -> String {
+    let base = root.to_native();
+    if names.is_empty() {
+        return base;
+    }
+    let sep = if root.kind() == NodeKind::Unix { "/" } else { "\\" };
+    format!("{}{sep}{}", base.trim_end_matches(sep), names.join(sep))
+}
+
+/// The directory to run in on the node for the shim's own `cwd`. With placed mounts, `cwd` must
+/// be inside one and becomes the node's path (the node root plus the names below the placed
+/// root, joined by the node's rules); outside them it is refused, never sent as it is. With
+/// none, it is the path as it is.
+pub fn remote_cwd(roots: &[(String, String)], cwd: &Path) -> Result<String, String> {
+    if roots.is_empty() {
+        return Ok(cwd.display().to_string());
+    }
+    let shown = cwd.display().to_string();
+    let here = cwd
+        .to_str()
+        .and_then(|c| NodePath::parse(c).ok())
+        .ok_or_else(|| format!("the working directory {shown} is not a path inside a project mount"))?;
+    for (placed, node) in roots {
+        let (Ok(placed), Ok(node)) = (NodePath::parse(placed), NodePath::parse(node)) else { continue };
+        if let Some(below) = here.strip_prefix(&placed) {
+            return Ok(join_native(&node, &below));
+        }
+    }
+    Err(format!("the working directory {shown} is outside the project mount, so it has no path on the computer"))
+}
+
+/// The inverse of [`remote_cwd`]: the placed path of the node's directory `node_cwd`, or `None`
+/// when it is outside every mounted root.
+pub fn local_cwd(roots: &[(String, String)], node_cwd: &str) -> Option<String> {
+    if roots.is_empty() {
+        return Some(node_cwd.to_string());
+    }
+    let there = NodePath::parse(node_cwd).ok()?;
+    roots.iter().find_map(|(placed, node)| {
+        let (placed, node) = (NodePath::parse(placed).ok()?, NodePath::parse(node).ok()?);
+        there.strip_prefix(&node).map(|below| join_native(&placed, &below))
+    })
 }
 
 impl std::fmt::Debug for ShimEnv {
@@ -227,6 +301,7 @@ impl std::fmt::Debug for ShimEnv {
             .field("remote_shell", &self.remote_shell)
             .field("non_tool", &self.non_tool)
             .field("forward_keys", &self.forward.keys().collect::<Vec<_>>())
+            .field("mount_roots", &self.mount_roots)
             .finish()
     }
 }
@@ -246,6 +321,7 @@ impl ShimEnv {
                 _ => Where::Local,
             },
             forward: names.into_iter().filter_map(|n| get(&n).map(|v| (n, v))).collect(),
+            mount_roots: get(ENV_MOUNT_ROOTS).map(|t| parse_mount_roots(&t)).unwrap_or_default(),
         }
     }
 
@@ -261,6 +337,8 @@ pub enum Plan {
     Local { command: String },
     /// Run on the node; write the final cwd to `cwd_file` when there is one.
     Remote { start: ExecStart, cwd_file: Option<PathBuf> },
+    /// Not run: the shim's directory has no path on the node (outside the project mount).
+    Refused { message: String },
 }
 
 /// Decide where and how to run `inv`, with `cwd` as the remote working directory.
@@ -282,12 +360,16 @@ pub fn plan(inv: &Invocation, env: &ShimEnv, cwd: &Path) -> Plan {
         Kind::BashTool { body, cwd_file } => (remote_command(&body), Some(cwd_file)),
         Kind::Other => (inv.command.clone(), None),
     };
+    let cwd = match remote_cwd(&env.mount_roots, cwd) {
+        Ok(cwd) => cwd,
+        Err(message) => return Plan::Refused { message },
+    };
     Plan::Remote {
         start: ExecStart {
             program: Some(exec_start::Program::Argv(Argv {
                 args: vec![env.remote_shell.clone(), "-l".into(), "-c".into(), command],
             })),
-            cwd: cwd.display().to_string(),
+            cwd,
             env: env.forward.clone().into_iter().collect(),
             env_clear: false,
             pty: None,
@@ -463,6 +545,11 @@ pub async fn run_remote(env: &ShimEnv, start: ExecStart, cwd_file: Option<PathBu
         let _ = stderr.flush().await;
     }
     if let (Some(path), Some(cwd)) = (cwd_file, cwd) {
+        // Claude Code tracks the directory as this server sees it: the placed path (FR-X8).
+        let Some(cwd) = local_cwd(&env.mount_roots, &cwd) else {
+            eprintln!("ember-exec: {cwd} on the computer is outside the project mount; the working directory stays");
+            return code;
+        };
         if let Err(e) = std::fs::write(&path, format!("{cwd}\n")) {
             eprintln!("ember-exec: could not record the working directory in {}: {e}", path.display());
         }
@@ -486,6 +573,7 @@ mod tests {
             remote_shell: "/bin/sh".into(),
             non_tool: Where::Local,
             forward,
+            mount_roots: Vec::new(),
         };
         let text = format!("{e:?}");
         assert!(!text.contains(secret), "{text}");
@@ -597,6 +685,68 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    fn roots(placed: &str, node: &str) -> Vec<(String, String)> {
+        vec![(placed.into(), node.into())]
+    }
+
+    #[test]
+    fn fr_x8_a_placed_subdirectory_becomes_the_node_path() {
+        let r = roots(r"C:\ember\mounts\ab12\proj", "/Users/a/proj");
+        assert_eq!(remote_cwd(&r, Path::new(r"C:\ember\mounts\ab12\proj\src\x")).unwrap(), "/Users/a/proj/src/x");
+        // A Windows node is joined by its own rules.
+        let w = roots(r"C:\ember\mounts\ab12\proj", r"D:\work\proj");
+        assert_eq!(remote_cwd(&w, Path::new(r"C:\ember\mounts\ab12\proj\src")).unwrap(), r"D:\work\proj\src");
+    }
+
+    #[test]
+    fn fr_x8_the_placed_root_itself_is_the_node_root() {
+        let r = roots(r"C:\ember\mounts\ab12\proj", "/Users/a/proj");
+        assert_eq!(remote_cwd(&r, Path::new(r"C:\ember\mounts\ab12\proj")).unwrap(), "/Users/a/proj");
+        let top = roots(r"C:\ember\mounts\ab12\proj", "/");
+        assert_eq!(remote_cwd(&top, Path::new(r"C:\ember\mounts\ab12\proj\etc")).unwrap(), "/etc");
+        assert_eq!(remote_cwd(&top, Path::new(r"C:\ember\mounts\ab12\proj")).unwrap(), "/");
+    }
+
+    #[test]
+    fn fr_x8_a_directory_outside_the_placed_root_is_refused() {
+        let r = roots(r"C:\ember\mounts\ab12\proj", "/Users/a/proj");
+        for out in [r"C:\Users\me", r"C:\ember\mounts\ab12\proj2", r"C:\ember\mounts\ab12", "/Users/a/proj", "rel"] {
+            let e = remote_cwd(&r, Path::new(out)).unwrap_err();
+            assert!(e.contains(out), "{e}");
+        }
+        // And the plan refuses it, instead of sending the path raw.
+        let mut env = env_with_node();
+        env.mount_roots = r;
+        let inv = parse_args(&args(&[CLAUDE_CMD])).unwrap();
+        assert!(matches!(plan(&inv, &env, Path::new(r"C:\Users\me")), Plan::Refused { .. }));
+        assert!(matches!(plan(&inv, &env, Path::new(r"C:\ember\mounts\ab12\proj")), Plan::Remote { .. }));
+    }
+
+    #[test]
+    fn fr_x8_a_placed_windows_path_matches_without_case() {
+        let r = roots(r"C:\Ember\Mounts\AB12\Proj", "/Users/a/Proj");
+        assert_eq!(remote_cwd(&r, Path::new(r"c:\ember\mounts\ab12\proj\Src")).unwrap(), "/Users/a/Proj/Src");
+        assert_eq!(remote_cwd(&r, Path::new(r"\\?\C:\EMBER\mounts\ab12\PROJ")).unwrap(), "/Users/a/Proj");
+    }
+
+    #[test]
+    fn fr_x8_the_node_directory_is_shown_as_the_placed_path_again() {
+        let r = roots(r"C:\ember\mounts\ab12\proj", "/Users/a/proj");
+        assert_eq!(local_cwd(&r, "/Users/a/proj/src").unwrap(), r"C:\ember\mounts\ab12\proj\src");
+        assert_eq!(local_cwd(&r, "/Users/a/proj").unwrap(), r"C:\ember\mounts\ab12\proj");
+        assert_eq!(local_cwd(&r, "/tmp"), None);
+        assert_eq!(local_cwd(&[], "/tmp").unwrap(), "/tmp");
+    }
+
+    #[test]
+    fn fr_x8_mount_roots_travel_in_the_environment() {
+        let text = encode_mount_roots(&[(r"C:\m\1\proj".into(), "/Users/a/proj".into())]).unwrap();
+        assert_eq!(text, "C:\\m\\1\\proj\t/Users/a/proj");
+        let env = ShimEnv::from_vars(|k| (k == ENV_MOUNT_ROOTS).then(|| text.clone()));
+        assert_eq!(env.mount_roots, roots(r"C:\m\1\proj", "/Users/a/proj"));
+        assert!(encode_mount_roots(&[("a\tb".into(), "/x".into())]).is_err());
     }
 
     #[test]

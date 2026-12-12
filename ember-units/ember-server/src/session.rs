@@ -270,9 +270,10 @@ pub type StartConfigHook =
 
 /// Prepares what an agent process needs before it starts and may take time doing it (the
 /// project mount for a Claude Code session on another computer; see `crate::computers::mount`).
-/// Awaited before the start-config hooks; an error fails the start.
+/// Awaited before the start-config hooks; an error fails the start. A returned directory is the
+/// agent's cwd in place of the record's (a project the mounter placed, FR-X8).
 pub type PrepareHook = Arc<
-    dyn Fn(SessionRecord) -> futures::future::BoxFuture<'static, anyhow::Result<()>> + Send + Sync,
+    dyn Fn(SessionRecord) -> futures::future::BoxFuture<'static, anyhow::Result<Option<PathBuf>>> + Send + Sync,
 >;
 
 /// Called with a session id before a message is delivered to its agent. A returned note is
@@ -946,7 +947,9 @@ impl Sessions {
         };
         let prepare_hooks: Vec<PrepareHook> = self.prepare_hooks.lock().unwrap().clone();
         for hook in &prepare_hooks {
-            hook(rec.clone()).await?;
+            if let Some(cwd) = hook(rec.clone()).await? {
+                req.cwd = cwd;
+            }
         }
         let config_hooks: Vec<StartConfigHook> = self.start_config_hooks.lock().unwrap().clone();
         for hook in &config_hooks {

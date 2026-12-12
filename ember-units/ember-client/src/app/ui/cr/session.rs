@@ -1438,7 +1438,8 @@ pub fn PaneTerminal(member: &Member, project: &str) {
 }
 
 /// A pane's own composer: Enter sends, a message while the agent is busy is queued (FR-L6).
-pub fn PaneComposer(session: &str, busy: bool) {
+/// `chips` is whether the pane has room for the model and mode chips (`PaneDensity`).
+pub fn PaneComposer(session: &str, busy: bool, chips: bool) {
     let ui = shared_ui().clone();
     let window = current_window_size();
     let p = ember_theme().palette;
@@ -1446,7 +1447,6 @@ pub fn PaneComposer(session: &str, busy: bool) {
     let draft = remember_with_key(sid.clone(), || mutable_state_of(String::new()));
     // The field is uncontrolled; a send clears it through this handle (compose-rust#1075).
     let field = remember_with_key(sid.clone(), cu::TextFieldHandle::new);
-    let hide_chips = window.width_dp < 1150.0;
     let short_model = window.width_dp < 1560.0;
 
     let send = {
@@ -1480,7 +1480,7 @@ pub fn PaneComposer(session: &str, busy: bool) {
             }
             // 1-row .pane-c footer: [ModelChip] [ModeChip] [Input] [Stop/Send circle]
             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(SP[0]), {
-                    if !hide_chips {
+                    if chips {
                         ModelChip(&sid, short_model);
                         ModeChip(&sid, short_model);
                     }
@@ -1534,23 +1534,59 @@ pub fn PaneComposer(session: &str, busy: bool) {
         }) };
 }
 
-/// Width of one pane in the multi view: the window less the nav, the page padding on both sides
-/// and the gaps between `columns` panes. An unknown window (0 dp on this toolkit version at 390)
-/// gives 0, which counts as narrow (FR-L18, #585).
-pub fn pane_width(window_dp: f32, columns: usize, nav_dp: f32) -> f32 {
-    if window_dp <= 0.0 {
-        return 0.0;
-    }
-    let n = columns.max(1) as f32;
-    let body = window_dp - nav_dp - 2.0 * status_page_pad(window_dp);
-    ((body - SP[2] * (n - 1.0)) / n).max(0.0)
+/// How much of its chrome a pane has room for, from its own measured width (the mockup's
+/// `@container pane` steps). Up to 420 dp the header drops the status pill, the 대화/터미널
+/// segment and the enlarge button for a status dot and one view icon, the avatar is 24, and
+/// the composer drops its model and mode chips; up to 260 dp the avatar goes as well. A pane
+/// nothing has measured yet counts as the narrowest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneDensity {
+    /// 260 dp and below.
+    Tiny,
+    /// Above 260 and up to 420 dp.
+    Narrow,
+    /// Above 420 dp.
+    Wide,
 }
 
-/// Whether the pane header shows the single icon toggle (`.ph-mode`) instead of the 대화/터미널
-/// segment (`.ph-seg`): at 420 dp and below, or when the width is unknown (mockup
-/// `@container pane (max-width:420px)`, FR-L18, #585).
-pub fn pane_header_uses_icon_toggle(pane_w: f32) -> bool {
-    pane_w <= 0.0 || pane_w <= 420.0
+/// The widths a pane's density changes at. A width on a step belongs below it, as in the
+/// mockup's `max-width` queries, so each step is the next float above the mockup's number.
+pub const PANE_BREAKPOINTS: [f32; 2] = [260f32.next_up(), 420f32.next_up()];
+
+impl PaneDensity {
+    /// The density for a bucket of `PANE_BREAKPOINTS` (how many steps the width reached).
+    pub fn from_bucket(bucket: usize) -> Self {
+        match bucket {
+            0 => Self::Tiny,
+            1 => Self::Narrow,
+            _ => Self::Wide,
+        }
+    }
+
+    /// The density of a pane `width_dp` wide.
+    pub fn of_width(width_dp: f32) -> Self {
+        Self::from_bucket(PANE_BREAKPOINTS.iter().filter(|b| width_dp >= **b).count())
+    }
+
+    /// The header shows the one view icon (`.ph-mode`) and the status dot (`.ph-dot`) in
+    /// place of the segment and the pill, and leaves out the enlarge button (`.ph-focus`).
+    pub fn header_icons_only(self) -> bool {
+        self != Self::Wide
+    }
+
+    /// The header's avatar size, or `None` when it is left out.
+    pub fn avatar(self) -> Option<f32> {
+        match self {
+            Self::Tiny => None,
+            Self::Narrow => Some(24.0),
+            Self::Wide => Some(28.0),
+        }
+    }
+
+    /// The composer shows its model and mode chips (`.pc-model`).
+    pub fn composer_chips(self) -> bool {
+        self == Self::Wide
+    }
 }
 
 /// Compact segmented switcher inside a pane header (`.ph-seg`).
@@ -1598,26 +1634,24 @@ pub fn Pane(
     member: &Member,
     all: &[String],
     order: &[String],
-    columns: usize,
     arm: Option<DragArm>,
     on_enlarge: impl Fn(String) + Clone + 'static,
 ) {
     let ui = shared_ui().clone();
-    let window = current_window_size();
     let p = ember_theme().palette;
     let id = member.session_id.clone();
     let proj_owned = project.to_string();
     let member_owned = member.clone();
     let all_owned = all.to_vec();
     let order_owned = order.to_vec();
-    let narrow_pane = window.width_dp < 1150.0;
-    let nav_dp = match crate::app::ui::shell::nav_mode(window.width_dp, false) {
-        crate::app::ui::shell::ShellMode::BottomTabs => 0.0,
-        crate::app::ui::shell::ShellMode::Rail => RAIL_W,
-        crate::app::ui::shell::ShellMode::Sidebar => SIDE_W,
-    };
-    let icon_toggle =
-        pane_header_uses_icon_toggle(pane_width(window.width_dp, columns, nav_dp));
+    // The pane measures itself: the side list, the rail and how many panes share a row all
+    // change its width, and only the drawn width says what fits.
+    let pane_size = compose_rust::runtime::remember_node_size();
+    let density = PaneDensity::from_bucket(compose_rust::runtime::current_node_breakpoint(
+        pane_size,
+        &PANE_BREAKPOINTS,
+    ));
+    let icon_toggle = density.header_icons_only();
 
     let toggle = remember_with_key(id.clone(), || mutable_state_of(PaneToggle::Conversation));
     let menu = remember_with_key(id.clone(), || mutable_state_of(false));
@@ -1648,7 +1682,7 @@ pub fn Pane(
     let can_left = can_move(&order_owned, &id, PaneMove::Left);
     let can_right = can_move(&order_owned, &id, PaneMove::Right);
 
-    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height().observe_size_every_dp(pane_size.token()), content = move || {
             let cur_toggle = toggle.get();
             { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Xs, modifier = Modifier::new()
                         .fill_max_width()
@@ -1677,15 +1711,17 @@ pub fn Pane(
                                 move || m_open.set(true),
                                 || NavIcon(ICON_GRIP_SVG, p.muted.to_argb(), 14.0),
                             );
-                            Character(
-                                &member_owned.agent,
-                                member_owned.leader,
-                                if narrow_pane { 24.0 } else { 28.0 },
-                                &member_owned.name,
-                                &proj_owned,
-                                CharState::from_status(member_owned.status),
-                                None,
-                            );
+                            if let Some(avatar) = density.avatar() {
+                                Character(
+                                    &member_owned.agent,
+                                    member_owned.leader,
+                                    avatar,
+                                    &member_owned.name,
+                                    &proj_owned,
+                                    CharState::from_status(member_owned.status),
+                                    None,
+                                );
+                            }
                             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                                     Label(
                                         &member_owned.accessible_name(),
@@ -1702,7 +1738,7 @@ pub fn Pane(
                                         Some(1),
                                     );
                                 }) };
-                            if narrow_pane {
+                            if icon_toggle {
                                 StatusDot(member_owned.status);
                             } else {
                                 Pill(label, tone.into(), true);
@@ -1733,17 +1769,21 @@ pub fn Pane(
                                 MiniSeg(cur_toggle, move |t| tg_seg.set(t));
                             }
 
-                            let enl = on_enlarge.clone();
-                            let id_enl = id.clone();
-                            Clickable(
-                                Modifier::new()
-                                    .size(28.0, 28.0)
-                                    .min_touch_target(super::vcs::ICON_TOUCH_TARGET)
-                                    .squircle(CORNER_SM),
-                                Alignment::Center,
-                                move || enl(id_enl.clone()),
-                                || NavIcon(ICON_EXPAND_SVG, p.muted.to_argb(), 14.0),
-                            );
+                            // The enlarge button (`.ph-focus`) is left out of a narrow pane;
+                            // 싱글 in the top bar still opens the member.
+                            if !icon_toggle {
+                                let enl = on_enlarge.clone();
+                                let id_enl = id.clone();
+                                Clickable(
+                                    Modifier::new()
+                                        .size(28.0, 28.0)
+                                        .min_touch_target(super::vcs::ICON_TOUCH_TARGET)
+                                        .squircle(CORNER_SM),
+                                    Alignment::Center,
+                                    move || enl(id_enl.clone()),
+                                    || NavIcon(ICON_EXPAND_SVG, p.muted.to_argb(), 14.0),
+                                );
+                            }
 
                             let ui_close = ui.clone();
                             let proj_close = proj_owned.clone();
@@ -1768,7 +1808,7 @@ pub fn Pane(
 
                     if cur_toggle == PaneToggle::Conversation {
                         PaneTranscript(&id, &member_owned.agent);
-                        PaneComposer(&id, busy);
+                        PaneComposer(&id, busy, density.composer_chips());
                     } else {
                         PaneTerminal(&member_owned, &proj_owned);
                     }
@@ -1999,7 +2039,6 @@ fn PaneGrid(
             let (pr, ms, al, vs, enl, arm, dimmed) =
                 (proj.clone(), members.clone(), all.clone(), flat.clone(), on_enlarge.clone(), arm.clone(), dimmed.clone());
             { use ::compose_rust::ui::Row; Row!(spacing = SP[2], modifier = row_mod, content = move || {
-                    let columns = row_c.len();
                     for id in row_c.iter() {
                         let m_opt = ms.iter().find(|m| &m.session_id == id).cloned();
                         let alpha = if dimmed.as_deref() == Some(id.as_str()) { DRAG_SOURCE_ALPHA } else { 1.0 };
@@ -2010,7 +2049,7 @@ fn PaneGrid(
                                     .fill_max_height()
                                     .alpha(alpha), content = move || {
                                 if let Some(m) = m_opt {
-                                    Pane(&pr_p, &m, &al_p, &vs_p, columns, Some(arm_p), enl_p);
+                                    Pane(&pr_p, &m, &al_p, &vs_p, Some(arm_p), enl_p);
                                 }
                             }) };
                     }
@@ -2196,7 +2235,7 @@ pub fn MultiView(
                                         { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().width(pane_w).fill_max_height(), content = move || {
                                                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SWIPE_GAP / 2.0)) };
                                                 { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0).fill_max_height(), content = move || {
-                                                        Pane(&pr, &m, &all_s, &vis_s, 1, None, enl.clone());
+                                                        Pane(&pr, &m, &all_s, &vis_s, None, enl.clone());
                                                     }) };
                                                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SWIPE_GAP / 2.0)) };
                                             }) };
@@ -5740,20 +5779,53 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_pane_header_icon_toggle_at_420_and_below_segment_above() {
-        assert!(super::pane_header_uses_icon_toggle(360.0));
-        assert!(super::pane_header_uses_icon_toggle(420.0));
-        assert!(!super::pane_header_uses_icon_toggle(421.0));
-        assert!(!super::pane_header_uses_icon_toggle(600.0));
-        assert!(super::pane_header_uses_icon_toggle(0.0));
+    fn fr_l18_2_pane_density_follows_the_mockups_pane_container_steps() {
+        use super::PaneDensity::{self, Narrow, Tiny, Wide};
+        // Unmeasured, and the 1024 dp row of four (about 160 dp a pane) and the 1440 dp
+        // row of four (about 220) of #1362.
+        assert_eq!(PaneDensity::of_width(0.0), Tiny);
+        assert_eq!(PaneDensity::of_width(160.0), Tiny);
+        assert_eq!(PaneDensity::of_width(220.0), Tiny);
+        assert_eq!(PaneDensity::of_width(260.0), Tiny);
+        assert_eq!(PaneDensity::of_width(260.5), Narrow);
+        assert_eq!(PaneDensity::of_width(420.0), Narrow);
+        assert_eq!(PaneDensity::of_width(420.5), Wide);
+        assert_eq!(PaneDensity::of_width(600.0), Wide);
+        let buckets = [0, 1, 2].map(PaneDensity::from_bucket);
+        assert_eq!(buckets, [Tiny, Narrow, Wide]);
     }
 
     #[test]
-    fn fr_l18_pane_width_unknown_window_is_narrow_and_columns_split_the_body() {
-        assert_eq!(super::pane_width(0.0, 2, 72.0), 0.0);
-        assert!(super::pane_header_uses_icon_toggle(super::pane_width(0.0, 1, 0.0)));
-        assert_eq!(super::pane_width(390.0, 1, 0.0), 366.0);
-        assert!(!super::pane_header_uses_icon_toggle(super::pane_width(1440.0, 2, 234.0)));
+    fn fr_l18_2_a_narrow_pane_drops_the_chrome_the_mockup_drops() {
+        use super::PaneDensity::{Narrow, Tiny, Wide};
+        // Up to 420: dot and view icon, no enlarge button, no composer chips, a 24 avatar.
+        for d in [Tiny, Narrow] {
+            assert!(d.header_icons_only());
+            assert!(!d.composer_chips());
+        }
+        assert_eq!(Narrow.avatar(), Some(24.0));
+        // Up to 260 the avatar goes too.
+        assert_eq!(Tiny.avatar(), None);
+        assert!(!Wide.header_icons_only());
+        assert!(Wide.composer_chips());
+        assert_eq!(Wide.avatar(), Some(28.0));
+    }
+
+    #[test]
+    fn fr_l18_2_pane_chrome_follows_the_panes_own_width_not_the_window() {
+        let src = include_str!("session.rs").split("mod tests {").next().unwrap();
+        let pane = src.split("pub fn Pane(").nth(1).unwrap();
+        let pane = pane.split("\npub fn ").next().unwrap();
+        assert!(pane.contains("current_node_breakpoint("));
+        assert!(pane.contains("&PANE_BREAKPOINTS"));
+        assert!(pane.contains(".observe_size_every_dp(pane_size.token())"));
+        assert!(pane.contains("PaneComposer(&id, busy, density.composer_chips())"));
+        assert!(pane.contains("density.avatar()"));
+        assert!(!pane.contains("window.width_dp"));
+        let composer = src.split("pub fn PaneComposer(").nth(1).unwrap();
+        let composer = composer.split("\npub fn ").next().unwrap();
+        assert!(composer.contains("if chips {"));
+        assert!(!composer.contains("1150"));
     }
 
     #[test]
@@ -6348,7 +6420,7 @@ mod tests {
             updated_at: 0,
         };
         let all = vec!["demo-s1".to_string(), "demo-s2".to_string()];
-        Pane("demo-p1", &m, &all, &all, 1, None, |_| {});
+        Pane("demo-p1", &m, &all, &all, None, |_| {});
     }
 
     /// FR-L34.3 (#1070): the phone IDE button (32x32), phone menu square (32x32), and the pane
@@ -6388,8 +6460,9 @@ mod tests {
             assert!(menu_mods.iter().any(|m| m == want), "phone MENU button missing {want}: {menu_mods:?}");
         }
 
-        // 3. Pane header buttons at 390 dp (pane_width = 366 <= 420, so icon_toggle is true):
-        // grip (18x28) and switch, enlarge, close (each 28x28).
+        // 3. Pane header buttons in a narrow pane (unmeasured here, which counts as the
+        // narrowest): grip (18x28), and the view switch and close (each 28x28); the enlarge
+        // button is left out of a pane 420 dp or narrower.
         let pane_sent = PaneTabSent::of(host_pane_phone);
         let grip = pane_sent.clicked.iter().copied().find(|&id| {
             let mods = pane_sent.mods(id);
@@ -6408,7 +6481,7 @@ mod tests {
                 mods.iter().any(|m| m == "Width(28.0)") && mods.iter().any(|m| m == "Height(28.0)")
             })
             .collect();
-        assert_eq!(square_btns.len(), 3, "expected switch, enlarge and close 28x28 buttons: {square_btns:?}");
+        assert_eq!(square_btns.len(), 2, "expected switch and close 28x28 buttons: {square_btns:?}");
         for id in square_btns {
             let mods = pane_sent.mods(id);
             assert!(mods.contains(&want_touch), "pane header 28x28 button {id} missing 44 dp touch target: {mods:?}");

@@ -103,7 +103,8 @@ const MODEL_LOCKED: &str = "실행 중인 세션의 모델은 바꿀 수 없습�
 const NO_SESSION: &str = "세션이 없습니다";
 const TIMELINE_TITLE: &str = "에이전트 간 통신";
 use crate::app::ui::session::{
-    ComputerHost, TimelinePlayback, WebPagesLoad, WebTap, computer_host, timeline_summary,
+    ComputerHost, TimelineKind, TimelinePlayback, WebPagesLoad, WebTap, computer_host, handoff_lanes,
+    lane_pills, playback_label, timeline_axis, timeline_bars, timeline_empty_text, timeline_summary, timeline_x,
     web_pages_from, web_tap,
 };
 
@@ -2754,117 +2755,75 @@ fn KanbanColView(
         }) };
 }
 
-#[derive(Clone, Copy)]
-enum TlSegKind {
-    Gap,
-    Think,
-    Tool,
-    Wait,
-    Fail,
-}
-
-struct TlLane {
-    name: &'static str,
+/// One lane's label column as drawn (FR-L18.5): the member's name and character from the session
+/// list when the session is a member there, else the session title the server sent.
+#[derive(Clone)]
+struct TlRow {
+    name: String,
+    sub: String,
+    agent: String,
     leader: bool,
-    agent: &'static str,
-    sub: &'static str,
+    /// Drawn muted, with the 보관됨 pill.
+    archived: bool,
+    pills: Vec<&'static str>,
     status: LauncherStatus,
-    tone: fn(&Palette) -> (Color, Color),
-    segs: &'static [(f32, TlSegKind)],
+    strong: Color,
 }
 
-const DEMO_TL_LANES: [TlLane; 5] = [
-    TlLane {
-        name: "리더",
-        leader: true,
-        agent: "claude-code",
-        sub: "claude-code · opus-5.5",
-        status: LauncherStatus::Running,
-        tone: |p| (p.blue.strong, p.blue.soft),
-        segs: &[
-            (2.2, TlSegKind::Think),
-            (1.6, TlSegKind::Tool),
-            (2.8, TlSegKind::Wait),
-            (2.0, TlSegKind::Think),
-            (1.4, TlSegKind::Tool),
-            (3.4, TlSegKind::Wait),
-            (2.0, TlSegKind::Think),
-            (1.0, TlSegKind::Tool),
-        ],
-    },
-    TlLane {
-        name: "포트 설정 추가",
-        leader: false,
-        agent: "claude-code",
-        sub: "claude-code · sonnet-5.0",
-        status: LauncherStatus::WaitingForApproval,
-        tone: |p| (p.orange.strong, p.orange.soft),
-        segs: &[
-            (2.4, TlSegKind::Gap),
-            (2.4, TlSegKind::Think),
-            (3.6, TlSegKind::Tool),
-            (1.8, TlSegKind::Think),
-            (6.2, TlSegKind::Wait),
-        ],
-    },
-    TlLane {
-        name: "README 정리",
-        leader: false,
-        agent: "codex",
-        sub: "codex · gpt-5",
-        status: LauncherStatus::Finished,
-        tone: |p| (p.green.strong, p.green.soft),
-        segs: &[
-            (2.8, TlSegKind::Gap),
-            (2.0, TlSegKind::Think),
-            (4.2, TlSegKind::Tool),
-            (2.2, TlSegKind::Think),
-            (2.4, TlSegKind::Tool),
-            (2.8, TlSegKind::Gap),
-        ],
-    },
-    TlLane {
-        name: "라우터 점검",
-        leader: false,
-        agent: "claude-code",
-        sub: "claude-code · sonnet-5.0",
-        status: LauncherStatus::Running,
-        tone: |p| (p.sky.strong, p.sky.soft),
-        segs: &[
-            (3.8, TlSegKind::Gap),
-            (2.6, TlSegKind::Think),
-            (3.8, TlSegKind::Tool),
-            (2.4, TlSegKind::Think),
-            (3.8, TlSegKind::Tool),
-        ],
-    },
-    TlLane {
-        name: "빌드 검증",
-        leader: false,
-        agent: "codex",
-        sub: "codex · gpt-5",
-        status: LauncherStatus::Idle,
-        tone: |p| (p.grey.strong, p.grey.soft),
-        segs: &[
-            (6.8, TlSegKind::Gap),
-            (2.2, TlSegKind::Think),
-            (3.0, TlSegKind::Tool),
-            (1.6, TlSegKind::Fail),
-            (2.8, TlSegKind::Think),
-        ],
-    },
-];
+/// One lane's label (`.tl-lab`): the character, then a column of the title row (the lane's dot,
+/// the name and its pills) over the agent line. The name is the title row's one weighted part,
+/// unfilled (CSS `min-width:0` and `.ellipsis` on `.tl-lab b`): a long name, or one beside the
+/// 오케스트레이터 pill, is cut instead of widening the row, which made the Row give the character
+/// no width and draw the dot and title over it (t55 capture).
+fn TlLaneLabel(lane: &TlRow, project: &str, is_phone: bool, row_mod: Modifier) {
+    let p = ember_theme().palette;
+    let lane = lane.clone();
+    let project = project.to_string();
+    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 8.0, modifier = row_mod, content = move || {
+            Character(&lane.agent, lane.leader, 28.0, &lane.name, &project, CharState::from_status(lane.status), None);
+            if is_phone {
+                return;
+            }
+            let lane = lane.clone();
+            { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().weight(1.0), content = move || {
+                    let lane_h = lane.clone();
+                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 5.0, modifier = Modifier::new().fill_max_width(), content = move || {
+                            let lane = &lane_h;
+                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(8.0, 8.0).background(paint(lane.strong)).corner_radius(4.0)) };
+                            let name = lane.name.clone();
+                            let archived = lane.archived;
+                            { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().weight_unfilled(1.0), content = move || {
+                                    Label(&name, Fs::Sm, Weight::Semibold, Some(paint(if archived { p.muted } else { p.text })), Some(1));
+                                }) };
+                            for pill in lane.pills.iter() {
+                                Pill(pill, PillTone::Grey, true);
+                            }
+                        }) };
+                    Label(&lane.sub, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                }) };
+        }) };
+}
+
+/// The lane colours in order, the leader's first, as the mockup's lanes.
+fn tl_tone(idx: usize, p: &Palette) -> (Color, Color) {
+    let tones = [p.blue, p.orange, p.green, p.sky, p.grey];
+    let t = tones[idx % tones.len()];
+    (t.strong, t.soft)
+}
 
 fn hex_rgb(c: Color) -> String {
     format!("#{:06x}", c.to_argb() & 0x00ff_ffff)
 }
 
-fn tl_plot_svg(w: f32, p: &Palette) -> String {
-    let pw = w.max(200.0).round() as i32;
-    let ph = 280;
-    let t_max = 16.4_f32;
-    let x_of = |t: f32| -> f32 { (t / t_max) * (pw as f32) };
+const TL_LANE_H: i32 = 56;
 
+/// The plot of the server's timeline (FR-L18.5): quarter grid lines, one row per lane with its
+/// spans, and a vertical line per hand-off from the sender's lane to the recipient's. The
+/// hand-off playback points at (`active`) is drawn thicker.
+fn tl_plot_svg(t: &crate::core::api::ProjectTimeline, w: f32, active: Option<usize>, p: &Palette) -> String {
+    let pw = w.max(200.0).round() as i32;
+    let lanes = t.lanes.len().max(1) as i32;
+    let ph = lanes * TL_LANE_H;
     let surf = hex_rgb(p.surface);
     let line = hex_rgb(p.line);
     let red_s = hex_rgb(p.red.strong);
@@ -2873,63 +2832,46 @@ fn tl_plot_svg(w: f32, p: &Palette) -> String {
     let mut s = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{pw}" height="{ph}" viewBox="0 0 {pw} {ph}" fill="none">"#
     );
-
-    // Hatched diagonal patterns per lane color
     s.push_str("<defs>");
-    for (idx, lane) in DEMO_TL_LANES.iter().enumerate() {
-        let (st, _) = (lane.tone)(p);
-        let col = hex_rgb(st);
+    for idx in 0..t.lanes.len() {
+        let col = hex_rgb(tl_tone(idx, p).0);
         s.push_str(&format!(
             r#"<pattern id="hw{idx}" width="6" height="6" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse"><line x1="0" y1="0" x2="0" y2="6" stroke="{col}" stroke-width="1.8" stroke-opacity="0.55"/></pattern>"#
         ));
     }
     s.push_str("</defs>");
 
-    // Vertical dashed grid lines at 0s, 5s, 10s, 15s
-    for tick_t in [0.0_f32, 5.0, 10.0, 15.0] {
-        let tx = x_of(tick_t).clamp(0.5, (pw as f32) - 0.5);
+    for q in 0..5 {
+        let tx = ((q as f32) * (pw as f32) / 4.0).clamp(0.5, (pw as f32) - 0.5);
         s.push_str(&format!(
             r#"<line x1="{tx:.1}" y1="0" x2="{tx:.1}" y2="{ph}" stroke="{line}" stroke-width="1" stroke-dasharray="3 3"/>"#
         ));
     }
-
-    // Horizontal row dividers between lanes
-    for row in 1..5 {
-        let ry = row * 56;
-        s.push_str(&format!(
-            r#"<line x1="0" y1="{ry}" x2="{pw}" y2="{ry}" stroke="{line}" stroke-width="1"/>"#
-        ));
+    for row in 1..lanes {
+        let ry = row * TL_LANE_H;
+        s.push_str(&format!(r#"<line x1="0" y1="{ry}" x2="{pw}" y2="{ry}" stroke="{line}" stroke-width="1"/>"#));
     }
 
-    // Segments per lane
-    for (idx, lane) in DEMO_TL_LANES.iter().enumerate() {
-        let (st_col, sf_col) = (lane.tone)(p);
+    for idx in 0..t.lanes.len() {
+        let (st_col, sf_col) = tl_tone(idx, p);
         let st_hex = hex_rgb(st_col);
         let sf_hex = hex_rgb(sf_col);
-        let y_top = (idx as i32) * 56 + 17;
-        let mut cur_t = 0.0_f32;
-        for &(dur, kind) in lane.segs.iter() {
-            let x0 = x_of(cur_t) + 1.0;
-            let seg_w = (x_of(cur_t + dur) - x0 - 1.0).max(4.0);
-            cur_t += dur;
+        let y_top = (idx as i32) * TL_LANE_H + 17;
+        for (kind, x0, x1) in timeline_bars(t, idx, pw as f32) {
+            let min_w = if kind == TimelineKind::Fail { 12.0 } else { 4.0 };
+            let seg_w = (x1 - x0).max(min_w);
+            let x0 = x0.min(pw as f32 - seg_w).max(0.0);
             match kind {
-                TlSegKind::Gap => {}
-                TlSegKind::Think => {
-                    s.push_str(&format!(
-                        r#"<rect x="{x0:.1}" y="{y_top}" width="{seg_w:.1}" height="22" rx="7" fill="{sf_hex}" stroke="{st_hex}" stroke-width="1"/>"#
-                    ));
-                }
-                TlSegKind::Tool => {
-                    s.push_str(&format!(
-                        r#"<rect x="{x0:.1}" y="{y_top}" width="{seg_w:.1}" height="22" rx="7" fill="{st_hex}"/>"#
-                    ));
-                }
-                TlSegKind::Wait => {
-                    s.push_str(&format!(
-                        r#"<rect x="{x0:.1}" y="{y_top}" width="{seg_w:.1}" height="22" rx="7" fill="url(#hw{idx})" stroke="{st_hex}" stroke-width="1" stroke-opacity="0.65"/>"#
-                    ));
-                }
-                TlSegKind::Fail => {
+                TimelineKind::Think => s.push_str(&format!(
+                    r#"<rect x="{x0:.1}" y="{y_top}" width="{seg_w:.1}" height="22" rx="7" fill="{sf_hex}" stroke="{st_hex}" stroke-width="1"/>"#
+                )),
+                TimelineKind::Tool => s.push_str(&format!(
+                    r#"<rect x="{x0:.1}" y="{y_top}" width="{seg_w:.1}" height="22" rx="7" fill="{st_hex}"/>"#
+                )),
+                TimelineKind::Wait => s.push_str(&format!(
+                    r#"<rect x="{x0:.1}" y="{y_top}" width="{seg_w:.1}" height="22" rx="7" fill="url(#hw{idx})" stroke="{st_hex}" stroke-width="1" stroke-opacity="0.65"/>"#
+                )),
+                TimelineKind::Fail => {
                     let cx = x0 + seg_w * 0.5;
                     let cy = (y_top as f32) + 11.0;
                     s.push_str(&format!(
@@ -2951,49 +2893,73 @@ fn tl_plot_svg(w: f32, p: &Palette) -> String {
         }
     }
 
-    // Handoff connector lines between leader (lane 0) and member lanes (1..=4)
-    let handoffs: [(usize, f32); 8] = [
-        (1, 2.4),
-        (2, 2.8),
-        (3, 3.8),
-        (4, 6.8),
-        (1, 10.2),
-        (2, 13.6),
-        (4, 13.6),
-        (3, 16.2),
-    ];
-    for (target_lane, t_sec) in handoffs {
-        let hx = x_of(t_sec).clamp(4.0, (pw as f32) - 4.0);
-        let y0 = 28.0 + 9.0;
-        let y1 = (target_lane as f32) * 56.0 + 28.0 - 9.0;
-        let (st_col, _) = (DEMO_TL_LANES[target_lane].tone)(p);
-        let col = hex_rgb(st_col);
+    for (i, h) in t.handoffs.iter().enumerate() {
+        let Some((from, to)) = handoff_lanes(t, i) else {
+            continue;
+        };
+        let hx = timeline_x(t, h.at, pw as f32).clamp(4.0, (pw as f32) - 4.0);
+        let center = |lane: usize| (lane as f32) * (TL_LANE_H as f32) + (TL_LANE_H as f32) * 0.5;
+        let (ya, yb) = (center(from), center(to));
+        let (y0, y1) = if ya <= yb { (ya + 9.0, yb - 9.0) } else { (ya - 9.0, yb + 9.0) };
+        let col = hex_rgb(tl_tone(to, p).0);
+        let width = if active == Some(i) { 3.0 } else { 1.5 };
+        let r = if active == Some(i) { 5.0 } else { 3.5 };
         s.push_str(&format!(
-            r#"<line x1="{hx:.1}" y1="{y0:.1}" x2="{hx:.1}" y2="{y1:.1}" stroke="{col}" stroke-width="1.5"/>"#
+            r#"<line x1="{hx:.1}" y1="{y0:.1}" x2="{hx:.1}" y2="{y1:.1}" stroke="{col}" stroke-width="{width}"/>"#
         ));
-        s.push_str(&format!(
-            r#"<circle cx="{hx:.1}" cy="{y0:.1}" r="3.5" fill="{col}" stroke="{surf}" stroke-width="1.5"/>"#
-        ));
-        s.push_str(&format!(
-            r#"<circle cx="{hx:.1}" cy="{y1:.1}" r="3.5" fill="{col}" stroke="{surf}" stroke-width="1.5"/>"#
-        ));
+        for y in [y0, y1] {
+            s.push_str(&format!(
+                r#"<circle cx="{hx:.1}" cy="{y:.1}" r="{r}" fill="{col}" stroke="{surf}" stroke-width="1.5"/>"#
+            ));
+        }
     }
 
     s.push_str("</svg>");
     s
 }
 
-/// Deterministic agent-to-agent communication Gantt chart (`.tlcard` in mockup).
-fn TimelineCard(project: &str) {
+/// The agent-to-agent communication timeline (`.tlcard` in the mockup), drawn from the server's
+/// timeline of the project (FR-L18.5); playback steps through its hand-offs.
+fn TimelineCard(project: &str, members: &[Member]) {
     let window = current_window_size();
     let p = ember_theme().palette;
     let proj_owned = project.to_string();
+    crate::app::bridge::request_project_timeline(project);
+    let load = services().ui.live.project_timeline.get().get(project).cloned().unwrap_or_default();
+    let empty_text = timeline_empty_text(&load);
+    let data = match load {
+        crate::app::ui::usage::Load::Ready(t) => t,
+        _ => crate::core::api::ProjectTimeline::default(),
+    };
+    let summary = if empty_text.is_none() { timeline_summary(&data) } else { String::new() };
+    let axis = timeline_axis(&data);
+    let rows: Vec<TlRow> = data
+        .lanes
+        .iter()
+        .enumerate()
+        .map(|(idx, lane)| {
+            let member = members.iter().find(|m| m.session_id == lane.session_id);
+            let name = member.map(|m| m.name.clone()).unwrap_or_else(|| lane.title.clone());
+            let sub = if name == lane.title { lane.agent.clone() } else { format!("{} \u{b7} {}", lane.agent, lane.title) };
+            TlRow {
+                name,
+                sub,
+                agent: lane.agent.clone(),
+                leader: lane.leader,
+                archived: lane.archived,
+                pills: lane_pills(lane),
+                status: member.map(|m| m.status).unwrap_or(LauncherStatus::Unknown),
+                strong: tl_tone(idx, p).0,
+            }
+        })
+        .collect();
     let speed = remember(|| mutable_state_of(1_u8));
     let playback = remember(|| mutable_state_of(TimelinePlayback::new()));
     let pb = playback.get();
     let cur_spd = speed.get();
-    let total_events = DEMO_TL_LANES.len();
-    let active_lane = pb.active_index(total_events);
+    let total_events = data.handoffs.len();
+    let active_event = pb.active_index(total_events);
+    let active_lanes = active_event.and_then(|i| handoff_lanes(&data, i));
     if pb.playing {
         let pb_tick = playback;
         let step_ms = if cur_spd >= 2 { 450 } else { 900 };
@@ -3024,7 +2990,8 @@ fn TimelineCard(project: &str) {
         window.width_dp - 234.0 - 280.0 - 40.0
     };
     let plot_w = (outer_w - label_w - 24.0).max(220.0);
-    let plot_svg = tl_plot_svg(plot_w, p);
+    let plot_h = (rows.len().max(1) as f32) * (TL_LANE_H as f32);
+    let plot_svg = tl_plot_svg(&data, plot_w, active_event, p);
     let plot_id = compose_rust::asset(AssetKind::Svg, leak_doc(plot_svg));
 
     let wait_swatch_svg = format!(
@@ -3047,8 +3014,10 @@ fn TimelineCard(project: &str) {
                 .squircle(CORNER_LG), content = move || {
             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = move || {
                     // 1. Header (.tl-head: ~73dp high)
-                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], modifier = Modifier::new().fill_max_width().height(72.0).padding(SP[3]), {
-                            { use ::compose_rust::ui::Column; Column!(spacing = 4.0, modifier = Modifier::new().weight(1.0), {
+                    let summary = summary.clone();
+                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], modifier = Modifier::new().fill_max_width().height(72.0).padding(SP[3]), content = move || {
+                            let summary = summary.clone();
+                            { use ::compose_rust::ui::Column; Column!(spacing = 4.0, modifier = Modifier::new().weight(1.0), content = move || {
                                     Label(
                                         TIMELINE_TITLE,
                                         Fs::Lg,
@@ -3056,30 +3025,54 @@ fn TimelineCard(project: &str) {
                                         Some(paint(p.text)),
                                         Some(1),
                                     );
-                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, {
-                                            NavIcon(ICON_CHECK_SVG, p.green.strong.to_argb(), 15.0);
-                                            Label(
-                                                timeline_summary(services().demo.is_some()),
-                                                Fs::Xs,
-                                                Weight::Regular,
-                                                Some(paint(p.muted)),
-                                                Some(1),
-                                            );
-                                        }) };
+                                    if !summary.is_empty() {
+                                        let summary = summary.clone();
+                                        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, content = move || {
+                                                NavIcon(ICON_CHECK_SVG, p.green.strong.to_argb(), 15.0);
+                                                Label(
+                                                    &summary,
+                                                    Fs::Xs,
+                                                    Weight::Regular,
+                                                    Some(paint(p.muted)),
+                                                    Some(1),
+                                                );
+                                            }) };
+                                    }
                                 }) };
                         }) };
                     { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
 
-                    // 2. Body (.tl-body): left labels column + right SVG Gantt plot + time axis
+                    // 2. Body (.tl-body): left labels column + right SVG Gantt plot + time axis, or
+                    // the loading, empty or failure line.
+                    if let Some(text) = empty_text {
+                        { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().padding(SP[3]), content = move || {
+                                Label(text, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
+                            }) };
+                        return;
+                    }
+                    let rows = rows.clone();
+                    let axis = axis.clone();
+                    let proj_owned = proj_owned.clone();
                     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = move || {
-                            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, modifier = Modifier::new().fill_max_width().height(280.0), content = move || {
+                            let rows = rows.clone();
+                            let proj_owned = proj_owned.clone();
+                            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, modifier = Modifier::new().fill_max_width().height(plot_h), content = move || {
                                     // Left labels column (.tl-labs)
+                                    let rows = rows.clone();
+                                    let proj_owned = proj_owned.clone();
                                     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(label_w).fill_max_height(), content = move || {
-                                            for (lane_idx, lane) in DEMO_TL_LANES.iter().enumerate()
+                                            let lane_count = rows.len();
+                                            for (lane_idx, lane) in rows.iter().cloned().enumerate()
                                             {
                                                 let pr_l = proj_owned.clone();
-                                                let (strong_col, _) = (lane.tone)(p);
-                                                let row_mod = if active_lane == Some(lane_idx) {
+                                                let lit = active_lanes.is_some_and(|(a, b)| a == lane_idx || b == lane_idx);
+                                                let row_mod = if lane.archived {
+                                                    Modifier::new()
+                                                        .fill_max_width()
+                                                        .height(55.0)
+                                                        .alpha(0.6)
+                                                        .padding(SP[1])
+                                                } else if lit {
                                                     Modifier::new()
                                                         .fill_max_width()
                                                         .height(55.0)
@@ -3091,55 +3084,8 @@ fn TimelineCard(project: &str) {
                                                         .height(55.0)
                                                         .padding(SP[1])
                                                 };
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 8.0, modifier = row_mod, content = move || {
-                                                        Character(
-                                                            lane.agent,
-                                                            lane.leader,
-                                                            28.0,
-                                                            lane.name,
-                                                            &pr_l,
-                                                            CharState::from_status(lane.status),
-                                                            None,
-                                                        );
-                                                        if !is_phone {
-                                                            { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().weight(1.0), content = move || {
-                                                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 5.0, content = move || {
-                                                                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
-                                                                                    .size(8.0, 8.0)
-                                                                                    .background(
-                                                                                        paint(
-                                                                                            strong_col,
-                                                                                        ),
-                                                                                    )
-                                                                                    .corner_radius(
-                                                                                        4.0,
-                                                                                    )) };
-                                                                            Label(
-                                                                                lane.name,
-                                                                                Fs::Sm,
-                                                                                Weight::Semibold,
-                                                                                Some(paint(p.text)),
-                                                                                Some(1),
-                                                                            );
-                                                                            if lane.leader {
-                                                                                Pill(
-                                                                                    "오케스트레이터",
-                                                                                    PillTone::Grey,
-                                                                                    true,
-                                                                                );
-                                                                            }
-                                                                        }) };
-                                                                    Label(
-                                                                        lane.sub,
-                                                                        Fs::Xs,
-                                                                        Weight::Regular,
-                                                                        Some(paint(p.muted)),
-                                                                        Some(1),
-                                                                    );
-                                                                }) };
-                                                        }
-                                                    }) };
-                                                if lane_idx + 1 < DEMO_TL_LANES.len() {
+                                                TlLaneLabel(&lane, &pr_l, is_phone, row_mod);
+                                                if lane_idx + 1 < lane_count {
                                                     { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
                                                 }
                                             }
@@ -3154,22 +3100,25 @@ fn TimelineCard(project: &str) {
                                                 .weight(1.0)
                                                 .fill_max_height()
                                                 .padding(SP[0]), content = move || {
-                                            { use ::compose_rust::ui::Image; Image!(plot_id, modifier = Modifier::new().size(plot_w, 280.0)) };
+                                            { use ::compose_rust::ui::Image; Image!(plot_id, modifier = Modifier::new().size(plot_w, plot_h)) };
                                         }) };
                                 }) };
                             { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
                             // Time axis row (.tl-axis)
+                            let axis = axis.clone();
                             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().height(26.0), content = move || {
                                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(label_w)) };
                                     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
                                             .width(1.0)
                                             .fill_max_height()
                                             .background(paint(p.line))) };
+                                    let axis = axis.clone();
                                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new()
                                                 .weight(1.0)
                                                 .fill_max_height()
-                                                .padding(SP[0]), {
-                                            for tick in ["0s", "5s", "10s", "15s"] {
+                                                .padding(SP[0]), content = move || {
+                                            let (ticks, last) = axis.split_at(axis.len().saturating_sub(1));
+                                            for tick in ticks.iter() {
                                                 { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), content = move || {
                                                         Label(
                                                             tick,
@@ -3181,7 +3130,7 @@ fn TimelineCard(project: &str) {
                                                     }) };
                                             }
                                             Label(
-                                                "16.4s",
+                                                last.first().map(String::as_str).unwrap_or(""),
                                                 Fs::Xs2,
                                                 Weight::Regular,
                                                 Some(paint(p.muted)),
@@ -3198,11 +3147,7 @@ fn TimelineCard(project: &str) {
                     let pb_rst = playback;
                     let play_icon = if pb.playing { ICON_PAUSE_SVG } else { ICON_PLAY_SVG };
                     let play_label = pb.action_label();
-                    let step_label = format!(
-                        "{}/{} \u{b7} 16.4s",
-                        active_lane.map(|i| i + 1).unwrap_or(0),
-                        total_events
-                    );
+                    let step_label = playback_label(&pb, total_events);
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], modifier = Modifier::new()
                                 .fill_max_width()
                                 .height(72.0)
@@ -3795,7 +3740,7 @@ pub fn StatusView(
                     }
 
                     // 2. Agent-to-agent communication timeline card (.tlcard)
-                    TimelineCard(&proj_owned);
+                    TimelineCard(&proj_owned, &members_for_cards);
 
                     // 3. Outer Kanban card (.skan) with 5 columns
                     let cols_c = columns.clone();
@@ -6658,5 +6603,187 @@ mod tests {
             !has_dialog_or_sheet,
             "desktop session single view must not emit a centred Dialog or Sheet for popover menus"
         );
+    }
+
+    fn fr_l18_5_fixture() -> crate::core::api::ProjectTimeline {
+        use crate::core::api::{ProjectTimeline, TimelineHandoff, TimelineLane, TimelineSpan};
+        let span = |kind: &str, start: i64, end: Option<i64>| TimelineSpan { kind: kind.into(), start, end };
+        let lane = |id: &str, leader: bool, spans: Vec<TimelineSpan>| TimelineLane {
+            session_id: id.into(),
+            title: id.into(),
+            agent: "codex".into(),
+            leader,
+            archived: false,
+            spans,
+        };
+        let handoff = |id: &str, from: &str, to: &str, at: i64| TimelineHandoff {
+            id: id.into(),
+            from_session: from.into(),
+            to_session: to.into(),
+            at,
+            delivered_at: None,
+            report: false,
+        };
+        ProjectTimeline {
+            project: "acme".into(),
+            from: 0,
+            to: 3_600_000,
+            lanes: vec![
+                lane("lead", true, vec![span("think", 0, Some(900_000))]),
+                lane("dev", false, vec![span("tool", 1_800_000, None), span("fail", 3_600_000, Some(3_600_000))]),
+            ],
+            handoffs: vec![handoff("m1", "lead", "dev", 900_000), handoff("m2", "dev", "gone", 1_000_000)],
+        }
+    }
+
+    #[test]
+    fn fr_l18_5_plot_draws_the_servers_spans_and_handoffs() {
+        let p = super::ember_theme().palette;
+        let t = fr_l18_5_fixture();
+        let svg = super::tl_plot_svg(&t, 400.0, Some(0), p);
+        assert!(svg.contains(r#"height="112""#), "two lanes of 56");
+        assert_eq!(svg.matches("<rect").count(), 3, "one bar per span: think, tool, fail");
+        assert_eq!(svg.matches("<circle").count(), 2, "only the hand-off between two lanes is drawn");
+        assert!(svg.contains(r#"stroke-width="3""#), "the hand-off playback points at is thicker");
+        assert!(svg.contains(r#"<rect x="0.0" y="17" width="100.0""#), "the think span covers the first quarter");
+        let empty = crate::core::api::ProjectTimeline::default();
+        let svg = super::tl_plot_svg(&empty, 400.0, None, p);
+        assert_eq!((svg.matches("<rect").count(), svg.matches("<circle").count()), (0, 0));
+    }
+
+    #[test]
+    fn fr_l18_5_the_card_draws_no_made_up_lanes() {
+        let src = include_str!("session.rs").split("mod tests {").next().unwrap();
+        for gone in ["DEMO_TL_LANES", "TlSegKind", "16.4s", "포트 설정 추가", "README 정리"] {
+            assert!(!src.contains(gone), "{gone}");
+        }
+        let card = src.split("fn TimelineCard(").nth(1).unwrap().split("\nfn ").next().unwrap();
+        assert!(card.contains("request_project_timeline(project)"), "the card reads the server's timeline");
+        assert!(card.contains("timeline_empty_text(&load)"));
+        // An archived member's lane is drawn marked: its pills (보관됨) and a muted row.
+        assert!(card.contains("pills: lane_pills(lane)") && card.contains("TlLaneLabel(&lane, &pr_l, is_phone, row_mod);"));
+        let label = src.split("fn TlLaneLabel(").nth(1).unwrap().split("\nfn ").next().unwrap();
+        assert!(label.contains("for pill in lane.pills.iter()"));
+        assert!(card.contains("if lane.archived {") && card.contains(".alpha(0.6)"));
+    }
+
+    fn fr_l18_5_lane_label_pair() {
+        let p = super::ember_theme().palette;
+        let lane = |name: &str, leader: bool| super::TlRow {
+            name: name.to_string(),
+            sub: "scripted".to_string(),
+            agent: "scripted".to_string(),
+            leader,
+            archived: false,
+            pills: if leader { vec![crate::app::ui::session::LEADER_PILL] } else { Vec::new() },
+            status: LauncherStatus::Idle,
+            strong: p.blue.strong,
+        };
+        { use ::compose_rust::ui::Column; Column!(content = move || {
+            super::TlLaneLabel(&lane("lead-lane", true), "", false, Modifier::new().height(55.0));
+            super::TlLaneLabel(&lane("plain-lane", false), "", false, Modifier::new().height(55.0));
+        }) };
+    }
+
+    #[test]
+    fn fr_l18_5_every_lane_row_puts_avatar_dot_and_title_in_the_same_order() {
+        // t55 capture: the leader lane's title row (name and the 오케스트레이터 pill) was wider than
+        // the label column, so the Row gave the first child, the character, no width and the dot
+        // and title were drawn over the avatar. The name now takes an unfilled weight, so every
+        // lane row is avatar, then a column whose title row starts with the dot (`.tl-lab`).
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| Box::new(Recomposer::new(fr_l18_5_lane_label_pair)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        // (id, widget, parent, index, mods, props)
+        let mut nodes: Vec<(u32, String, Option<u32>, u32, Vec<String>, Vec<String>)> = Vec::new();
+        for m in batch.iter() {
+            match m {
+                Mutation::Create { node_id, widget } => nodes.push((*node_id, format!("{widget:?}"), None, 0, Vec::new(), Vec::new())),
+                Mutation::Insert { parent_id, node_id, index } => {
+                    if let Some(n) = nodes.iter_mut().find(|n| n.0 == *node_id) {
+                        n.2 = Some(*parent_id);
+                        n.3 = *index;
+                    }
+                }
+                Mutation::SetModifier { node_id, modifier, .. } => {
+                    if let Some(n) = nodes.iter_mut().find(|n| n.0 == *node_id) {
+                        n.4.push(format!("{modifier:?}"));
+                    }
+                }
+                Mutation::SetProp { node_id, property, value } => {
+                    if let Some(n) = nodes.iter_mut().find(|n| n.0 == *node_id) {
+                        n.5.push(format!("{property:?}={value:?}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let kids = |id: u32| {
+            let mut k: Vec<&(u32, String, Option<u32>, u32, Vec<String>, Vec<String>)> =
+                nodes.iter().filter(|n| n.2 == Some(id)).collect();
+            k.sort_by_key(|n| n.3);
+            k
+        };
+        let parent = |id: u32| nodes.iter().find(|n| n.0 == id).and_then(|n| n.2);
+        let text_node = |t: &str| {
+            nodes.iter().find(|n| n.5.iter().any(|p| p == &format!("Text=String({t:?})"))).unwrap_or_else(|| panic!("no {t}")).0
+        };
+        let lane_rows: Vec<u32> = nodes
+            .iter()
+            .filter(|n| n.1 == "Row" && n.4.iter().any(|m| m == "Height(55.0)"))
+            .map(|n| n.0)
+            .collect();
+        assert_eq!(lane_rows.len(), 2, "one row per lane");
+        let mut shapes = Vec::new();
+        for (row, name) in lane_rows.iter().zip(["lead-lane", "plain-lane"]) {
+            let row_kids = kids(*row);
+            let order: Vec<&str> = row_kids.iter().map(|n| n.1.as_str()).collect();
+            assert_eq!(order, ["Image", "Column"], "{name}: the avatar, then the text column");
+            let avatar = row_kids[0];
+            assert!(avatar.4.iter().any(|m| m == "Width(28.0)"), "{name}: the avatar keeps its 28: {:?}", avatar.4);
+            assert!(kids(avatar.0).is_empty(), "{name}: nothing is drawn inside the avatar");
+            let title_row = kids(row_kids[1].0)[0];
+            assert_eq!(title_row.1, "Row", "{name}: the column starts with the title row");
+            let title_kids = kids(title_row.0);
+            let dot = title_kids[0];
+            assert!(
+                dot.4.iter().any(|m| m == "Width(8.0)") && dot.4.iter().any(|m| m == "Height(8.0)"),
+                "{name}: the title row starts with the 8 px dot: {:?}",
+                dot.4
+            );
+            // The dot hangs from the title row, which hangs from the column beside the avatar.
+            let mut up = parent(dot.0);
+            let mut chain = Vec::new();
+            while let Some(id) = up {
+                chain.push(id);
+                up = parent(id);
+            }
+            assert!(!chain.contains(&avatar.0), "{name}: the dot is not inside the avatar");
+            assert!(chain.contains(&row_kids[1].0), "{name}: the dot is in the text column");
+            // The name gives way: its box is the title row's one weighted child, unfilled.
+            let name_box = parent(text_node(name)).expect("the name's box");
+            assert_eq!(parent(name_box), Some(title_row.0), "{name}: the name sits in the title row");
+            let weighted: Vec<u32> = title_kids
+                .iter()
+                .filter(|n| n.4.iter().any(|m| m.starts_with("Weight")))
+                .map(|n| n.0)
+                .collect();
+            assert_eq!(weighted, vec![name_box], "{name}: only the name is weighted");
+            assert!(
+                nodes.iter().any(|n| n.0 == name_box && n.4.iter().any(|m| m == "WeightUnfilled(1.0)")),
+                "{name}: the name's weight is unfilled, so a short name keeps the pill beside it"
+            );
+            shapes.push((order.len(), title_kids[0].1.clone(), title_kids[1].0 == name_box));
+        }
+        assert_eq!(shapes[0], shapes[1], "the leader row is laid out as every other row");
+        // The leader's pill comes after its name.
+        let pill = text_node(crate::app::ui::session::LEADER_PILL);
+        let lead_title = kids(kids(lane_rows[0])[1].0)[0].0;
+        let mut up = parent(pill);
+        while up.is_some_and(|id| parent(id) != Some(lead_title)) {
+            up = up.and_then(parent);
+        }
+        let pill_slot = nodes.iter().find(|n| Some(n.0) == up).expect("the pill in the title row");
+        assert!(pill_slot.3 > 1, "the pill follows the dot and the name");
     }
 }

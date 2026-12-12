@@ -4,7 +4,7 @@
 #   unit-isolation       .github/scripts/checks/check-no-agent-launch.sh (SPEC FR-A12, --self-test, allow-list) and
 #                        check-no-target-os-in-units.sh (SPEC FR-D3, --self-test, strict)
 #                        check-unit-isolation.sh (SPEC FR-D1 test 1, --self-test, one exception)
-#                        check-no-ignored-tests.sh (SPEC FR-D6, --self-test, ember-client)
+#                        check-no-ignored-tests.sh (SPEC FR-D6, --self-test, every unit and driver)
 #   editor-conn-pin      ember-units/ember-client/src/editor_conn/rpc_ids.rs + PINNED_VERSION/PINNED_COMMIT match the
 #                        Code-OSS tag in .github/scripts/ose/VERSION (regenerated with gen_rpc_ids.sh), and
 #                        src/actors/generated.rs matches extHost.protocol.ts at PINNED_COMMIT
@@ -29,7 +29,9 @@
 #   no-em-dash           .github/scripts/checks/check-no-em-dash.sh (AGENTS.md writing rules)
 #   rust                 cargo test for each crate (ember-units/ember-server, ember-units/ember-node,
 #                        drivers/ember-platform, drivers/ember-network, ember-units/ember-client),
-#                        plus Clippy for server.
+#                        plus Clippy for server (also with `live-cli`, whose tests compile but
+#                        wait for credentials, SPEC FR-D6), and each crate's `measure` targets in
+#                        release as gates (node: FR-X5, NFR-P1; network: NFR-N1).
 #                        The client job also tests the `ide-webview` feature and builds its binary
 #   oniguruma            the editor core links Oniguruma (a C library) on Windows and macOS too
 #   seatbelt             the platform driver's sandbox tests on macOS, against the real sandbox-exec
@@ -460,6 +462,12 @@ jobs:
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'server'
         working-directory: ember-units/ember-server
         run: cargo clippy --locked --all-targets -- -D warnings
+      # The real-CLI tests (feature `live-cli`) wait for credentials CI does not have (SPEC FR-D6:
+      # FR-A2, FR-L20e, FR-A10g, FR-T7 waits); they are compiled and linted here, never run.
+      - name: cargo clippy (server, live-cli tests)
+        if: steps.present.outputs.yes == 'true' && matrix.crate == 'server'
+        working-directory: ember-units/ember-server
+        run: cargo clippy --locked --all-targets --features live-cli -- -D warnings
       # The merged client crate is built twice (default features, then `ide-webview`); two full
       # builds do not fit on the runner's free disk. Remove toolchains this job never uses.
       - name: Free disk space
@@ -525,6 +533,18 @@ jobs:
         run: |
           if [ "${{ matrix.crate }}" = client ] && [ -z "${EMBER_SERVER_BIN:-}" ]; then echo "EMBER_SERVER_BIN is not set" >&2; exit 1; fi
           if [ -f Cargo.lock ]; then cargo test --locked; else cargo test; fi
+      # The NFR measurements (SPEC FR-D6): each prints its figures and asserts its SPEC bound, in a
+      # release build as SPEC measured them, one test at a time because they read this process's
+      # memory and time. Node: `memory.rs` `record_per_session_cost` (FR-X5) and `term_nfr.rs`
+      # (NFR-P1). Network: `letify_perf.rs` (NFR-N1 round trips on loopback).
+      - name: cargo test (Node measurements, release)
+        if: steps.present.outputs.yes == 'true' && matrix.crate == 'node'
+        working-directory: ember-units/ember-node
+        run: cargo test --locked --release --features measure --test memory --test term_nfr -- --nocapture --test-threads=1
+      - name: cargo test (Network measurements, release)
+        if: steps.present.outputs.yes == 'true' && matrix.crate == 'network'
+        working-directory: drivers/ember-network
+        run: cargo test --locked --release --features measure --test letify_perf -- --nocapture --test-threads=1
       # The ProjFS provider logic (FR-X8, #1234) is plain Rust and tested here too; its Windows
       # backend runs in the Windows job.
       - name: cargo test (projfs feature)

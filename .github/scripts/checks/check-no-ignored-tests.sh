@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
-# SPEC FR-D6: the full ember-client test run shows zero ignored tests. Scans non-comment lines of
-# ember-units/ember-client/src and tests for `#[ignore`. A hit passes only as a recorded wait: its
-# reason starts `SPEC <ID> wait:` and docs/SPEC.md has a row `| **<ID>** |`. Anything else fails:
-# a test that needs a real OSE build is a `live-ose` feature target, a child-process body runs
+# SPEC FR-D6: the full `cargo test` of every unit (ember-units/*/) and driver (drivers/*/) shows
+# zero ignored tests. Scans non-comment lines of each crate's src and tests.
+#
+# - `#[ignore` passes only as a recorded wait: its reason starts `SPEC <ID> wait:`.
+# - A test behind the feature `live-cli` (a real agent CLI that needs credentials CI does not
+#   have, ember-server) passes only when the nearest non-blank line above its
+#   `#[cfg(feature = "live-cli")]` or `#![cfg(feature = "live-cli")]` is a comment
+#   `// SPEC <ID> wait: <reason>`.
+# In both cases docs/SPEC.md must have a row `| **<ID>** |` whose text says `<ID> wait:`.
+# Anything else fails: a test that needs a real OSE build is a `live-ose` feature target, a
+# measurement is a `measure` feature target with its bound asserted, a child-process body runs
 # from a `harness = false` binary.
 #
 # `--self-test` runs the check on planted trees that must fail and clean trees that must pass.
@@ -16,26 +23,33 @@ if [ "${1:-}" = "--self-test" ]; then
   mkdir -p "$repo/.scratch"
   tmp="$(mktemp -d "$repo/.scratch/selftest-d6.XXXXXX")"
   trap '[ -n "${tmp:-}" ] && [ -d "$tmp" ] && rm -rf "$tmp"' EXIT
-  for t in ok wait bad badid; do
-    mkdir -p "$tmp/$t/ember-units/ember-client/src" "$tmp/$t/ember-units/ember-client/tests" "$tmp/$t/docs"
-    printf '| **FR-Z1** | a wait on a toolkit fix |\n' > "$tmp/$t/docs/SPEC.md"
+  for t in ok wait live bad badid driver nowait liveid livebare; do
+    mkdir -p "$tmp/$t/ember-units/ember-client/src" "$tmp/$t/ember-units/ember-server/tests" \
+      "$tmp/$t/drivers/ember-network/tests" "$tmp/$t/docs"
+    printf '| **FR-Z1** | a feature | FR-Z1 wait: a toolkit fix |\n| **FR-Z2** | no wait here |\n' > "$tmp/$t/docs/SPEC.md"
     printf '// #[ignore] named in a comment only\n#[test]\nfn f() {}\n' > "$tmp/$t/ember-units/ember-client/src/lib.rs"
   done
-  printf '#[test]\n#[ignore = "SPEC FR-Z1 wait: the toolkit fix"]\nfn w() {}\n' > "$tmp/wait/ember-units/ember-client/tests/w.rs"
-  printf '#[test]\n#[ignore = "needs a server"]\nfn g() {}\n' > "$tmp/bad/ember-units/ember-client/tests/g.rs"
+  printf '#[test]\n#[ignore = "SPEC FR-Z1 wait: the toolkit fix"]\nfn w() {}\n' > "$tmp/wait/ember-units/ember-server/tests/w.rs"
+  printf '//! A live test.\n// SPEC FR-Z1 wait: no credentials in CI\n\n#![cfg(feature = "live-cli")]\n' > "$tmp/live/ember-units/ember-server/tests/l.rs"
+  printf '// SPEC FR-Z1 wait: no credentials in CI\n#[cfg(feature = "live-cli")]\n#[test]\nfn l() {}\n' >> "$tmp/live/ember-units/ember-server/tests/l2.rs"
+  printf '#[test]\n#[ignore = "needs a server"]\nfn g() {}\n' > "$tmp/bad/ember-units/ember-server/tests/g.rs"
   printf '#[test]\n#[ignore]\nfn h() {}\n' > "$tmp/bad/ember-units/ember-client/src/h.rs"
-  printf '#[test]\n#[ignore = "SPEC FR-Z9 wait: no such row"]\nfn i() {}\n' > "$tmp/badid/ember-units/ember-client/tests/i.rs"
-  for t in ok wait; do
+  printf '#[test]\n#[ignore = "SPEC FR-Z9 wait: no such row"]\nfn i() {}\n' > "$tmp/badid/ember-units/ember-client/src/i.rs"
+  printf '#[tokio::test]\n#[ignore = "measurement"]\nasync fn m() {}\n' > "$tmp/driver/drivers/ember-network/tests/m.rs"
+  printf '#[test]\n#[ignore = "SPEC FR-Z2 wait: the row does not say so"]\nfn n() {}\n' > "$tmp/nowait/ember-units/ember-server/tests/n.rs"
+  printf '// SPEC FR-Z9 wait: no such row\n#![cfg(feature = "live-cli")]\n' > "$tmp/liveid/ember-units/ember-server/tests/l.rs"
+  printf '#[cfg(feature = "live-cli")]\n#[test]\nfn b() {}\n' > "$tmp/livebare/ember-units/ember-server/tests/b.rs"
+  for t in ok wait live; do
     CHECK_ROOT="$tmp/$t" bash "${BASH_SOURCE[0]}" >/dev/null \
       || { echo "self-test FAILED: the clean tree '$t' was rejected" >&2; exit 1; }
   done
-  for t in bad badid; do
+  for t in bad badid driver nowait liveid livebare; do
     if CHECK_ROOT="$tmp/$t" bash "${BASH_SOURCE[0]}" >/dev/null 2>&1; then
       echo "self-test FAILED: the planted ignore in '$t' was not detected" >&2
       exit 1
     fi
   done
-  echo "self-test OK: clean trees pass, planted ignores fail"
+  echo "self-test OK: clean trees pass, planted ignores and unrecorded live tests fail"
   exit 0
 fi
 
@@ -43,33 +57,58 @@ root="${CHECK_ROOT:-$(cd "$here/../../.." && pwd)}"
 cd "$root"
 
 dirs=()
-for d in ember-units/ember-client/src ember-units/ember-client/tests; do
-  [ -d "$d" ] && dirs+=("$d")
+for crate in ember-units/*/ drivers/*/; do
+  for sub in src tests; do
+    [ -d "$crate$sub" ] && dirs+=("${crate%/}/$sub")
+  done
 done
 if [ "${#dirs[@]}" -eq 0 ]; then
-  echo "no ember-client sources on this ref; skipping"
+  echo "no unit or driver sources on this ref; skipping"
   exit 0
 fi
 
+# A recorded wait: docs/SPEC.md has the row and the row says `<ID> wait:`.
+recorded() {
+  local id="$1"
+  [ -n "$id" ] && grep -F "| **$id** |" docs/SPEC.md 2>/dev/null | grep -qF "$id wait:"
+}
+
+# One line per hit: `<file>:<line>:<SPEC id or empty>:<text>`. A comment line is never a hit;
+# for a live-cli gate the id comes from the nearest non-blank line above it.
 hits="$(
-  find "${dirs[@]}" -type f -name '*.rs' -print0 \
-  | xargs -0 grep -n '#\[ignore' /dev/null 2>/dev/null \
-  | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+  find "${dirs[@]}" -type f -name '*.rs' -print0 | sort -z | xargs -0 awk '
+    FNR == 1 { prev = "" }
+    {
+      line = $0
+      if (line ~ /^[[:space:]]*\/\//) {
+        # comment
+      } else if (index(line, "#[ignore") > 0) {
+        id = ""
+        if (match(line, /#\[ignore[[:space:]]*=[[:space:]]*"SPEC [A-Z]+-[A-Za-z0-9.]+ wait:/)) {
+          id = substr(line, RSTART, RLENGTH); sub(/.*"SPEC /, "", id); sub(/ wait:$/, "", id)
+        }
+        print FILENAME ":" FNR ":" id ":" line
+      } else if (line ~ /#!?\[cfg\(feature[[:space:]]*=[[:space:]]*"live-cli"\)\]/) {
+        id = ""
+        if (match(prev, /^[[:space:]]*\/\/ SPEC [A-Z]+-[A-Za-z0-9.]+ wait:/)) {
+          id = substr(prev, RSTART, RLENGTH); sub(/.*SPEC /, "", id); sub(/ wait:$/, "", id)
+        }
+        print FILENAME ":" FNR ":" id ":" line " (needs a \"// SPEC <ID> wait:\" line above it and a SPEC row that says so)"
+      }
+      if (line ~ /[^[:space:]]/) prev = line
+    }'
 )"
 
 bad=""
-while IFS= read -r line; do
-  [ -n "$line" ] || continue
-  id="$(printf '%s\n' "$line" | sed -nE 's/.*#\[ignore[[:space:]]*=[[:space:]]*"SPEC ([A-Z]+-[A-Za-z0-9.]+) wait:.*/\1/p')"
-  if [ -n "$id" ] && grep -qF "| **$id** |" docs/SPEC.md 2>/dev/null; then
-    continue
-  fi
-  bad="$bad$line"$'\n'
+while IFS= read -r hit; do
+  [ -n "$hit" ] || continue
+  id="$(printf '%s\n' "$hit" | cut -d: -f3)"
+  recorded "$id" || bad="$bad$hit"$'\n'
 done <<< "$hits"
 
 if [ -n "$bad" ]; then
-  echo "FR-D6 violation: an ignored test that is not a SPEC-recorded wait (reason \"SPEC <ID> wait: ...\"):" >&2
+  echo "FR-D6 violation: an ignored or live-cli test that is not a SPEC-recorded wait:" >&2
   printf '%s' "$bad" >&2
   exit 1
 fi
-echo "no-ignored-tests OK: no ignored test in ember-client outside a SPEC-recorded wait (FR-D6)"
+echo "no-ignored-tests OK: no ignored test in ember-units or drivers outside a SPEC-recorded wait (FR-D6)"

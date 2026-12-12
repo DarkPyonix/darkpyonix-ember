@@ -92,6 +92,11 @@ and CI scripts and repository checks in `.github/scripts/`.
   merged).
 - **Push right after every commit.** Never push to `main` directly. Force-push only with the
   user's confirmation.
+- **Outside repositories need the owner's approval.** No issue, comment, pull request or fork on
+  a repository outside the DarkPyonix, thisisthepy and LogitAI organizations (for example
+  DioxusLabs/blitz) without the owner's explicit approval, asked through the leader first. An
+  upstream bug stays as our own issue, patch and SPEC note until the owner approves posting
+  (owner, 2026-12-12).
 - New features: search issues first
   (`gh issue list -R DarkPyonix/darkpyonix-ember --state all --search "<keyword>"`). If none
   fits, write one with completion criteria. Commit on a feature branch off `develop`, push, and

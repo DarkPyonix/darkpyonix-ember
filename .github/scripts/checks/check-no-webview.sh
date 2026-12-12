@@ -95,6 +95,26 @@ else
   echo "cargo not available: dependency graph not checked (sources and the manifest were)"
 fi
 
+# 4. The native translator (FR-L41.1 (6)): its crate and the app it generates link no webview,
+#    so neither its manifest nor its sources (which hold the generated project's manifest and
+#    main.rs) name a webview crate or API, optional or not.
+native=ember-units/ember-web-native
+if [ -f "$native/Cargo.toml" ]; then
+  native_deps="$(sed -n '/^\[.*dependencies\]/,/^\[/p' "$native/Cargo.toml" | grep -E '^[A-Za-z0-9_-]+[[:space:]]*=' | sed 's/[[:space:]]*=.*//' || true)"
+  found="$(printf '%s\n' "$native_deps" | grep -E "$crate_re" || true)"
+  if [ -n "$found" ]; then
+    echo "FR-L41.1 violation: $native/Cargo.toml declares a webview crate:" >&2
+    echo "$found" >&2
+    fail=1
+  fi
+  hits="$(grep -rn -E "$api_re" "$native/src" 2>/dev/null || true)"
+  if [ -n "$hits" ]; then
+    echo "FR-L41.1 violation: webview API referenced from the native translator or the app it generates:" >&2
+    echo "$hits" >&2
+    fail=1
+  fi
+fi
+
 if [ "$fail" -ne 0 ]; then
   exit 1
 fi

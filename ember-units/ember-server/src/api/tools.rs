@@ -1,5 +1,10 @@
 //! Read the server's Tools catalogue and register command names for node work. A registered CLI
 //! runs on the server when a node terminal calls it ([`server_cli`], SPEC `FR-X8`).
+//!
+//! A CLI may serve a web screen (`FR-S20` (2)): its record carries `web: {port, path}`, the
+//! loopback port on the server and the page path. While something listens on `127.0.0.1:<port>`,
+//! `GET /api/tools` lists `web.screen`, the id `cli-<cli id>` of the screen [`super::web`] keeps
+//! for it.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -39,6 +44,15 @@ CREATE TABLE tool_clis (
 pub(crate) const CLI_SKILL_RECOMMENDATIONS_MIGRATION: &str = "
 ALTER TABLE tool_clis ADD COLUMN recommended_skills_json TEXT NOT NULL DEFAULT '[]';
 ";
+
+/// A CLI's web screen (FR-S20 (2)): both columns are set or both are NULL.
+pub(crate) const CLI_WEB_MIGRATION: &str = "
+ALTER TABLE tool_clis ADD COLUMN web_port INTEGER;
+ALTER TABLE tool_clis ADD COLUMN web_path TEXT;
+";
+
+/// How long `GET /api/tools` waits for a CLI's web port to accept a connection.
+const LISTEN_PROBE: std::time::Duration = std::time::Duration::from_millis(500);
 
 #[derive(Clone)]
 struct Tools {
@@ -85,6 +99,19 @@ struct RegisteredCli {
     version: Option<String>,
     #[serde(default)]
     recommended_skills: Vec<RecommendedSkill>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    web: Option<CliWeb>,
+}
+
+/// The page a CLI serves on the server (FR-S20 (2)). `screen` is never taken from a request: it is
+/// set by the catalogue while the port listens.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CliWeb {
+    port: u16,
+    path: String,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    screen: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -179,7 +206,7 @@ fn storage_error(err: impl std::fmt::Display) -> ApiError {
 fn list_clis(store: &Store) -> rusqlite::Result<Vec<RegisteredCli>> {
     let conn = store.conn();
     let mut query = conn.prepare(
-        "SELECT id, name, command, server_path, version, kind_detail, recommended_skills_json
+        "SELECT id, name, command, server_path, version, kind_detail, recommended_skills_json, web_port, web_path
          FROM tool_clis ORDER BY id",
     )?;
     let rows = query.query_map([], |row| {
@@ -195,15 +222,56 @@ fn list_clis(store: &Store) -> rusqlite::Result<Vec<RegisteredCli>> {
             server_path: row.get(3)?,
             version: row.get(4)?,
             recommended_skills,
+            web: match (row.get::<_, Option<u16>>(7)?, row.get::<_, Option<String>>(8)?) {
+                (Some(port), Some(path)) => Some(CliWeb { port, path, screen: None }),
+                _ => None,
+            },
         })
     })?;
     rows.collect()
 }
 
+/// The port and page path of CLI `id`'s web screen, if it has one (FR-S20 (2)).
+pub(crate) fn cli_web(store: &Store, id: &str) -> rusqlite::Result<Option<(u16, String)>> {
+    let row = store
+        .conn()
+        .query_row(
+            "SELECT web_port, web_path FROM tool_clis WHERE id = ?1 AND kind_detail = 'cli'",
+            [id],
+            |row| Ok((row.get::<_, Option<u16>>(0)?, row.get::<_, Option<String>>(1)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        Some((Some(port), Some(path))) => Some((port, path)),
+        _ => None,
+    })
+}
+
+/// Whether something accepts a TCP connection on `127.0.0.1:port` of this server.
+async fn listens(port: u16) -> bool {
+    matches!(
+        tokio::time::timeout(LISTEN_PROBE, tokio::net::TcpStream::connect(("127.0.0.1", port))).await,
+        Ok(Ok(_))
+    )
+}
+
 async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, ApiError> {
-    let clis = list_clis(&tools.store).map_err(storage_error)?;
+    let mut clis = list_clis(&tools.store).map_err(storage_error)?;
+    // FR-S20 (2): a CLI's screen is listed only while its port listens. Probed before the store
+    // is locked, since the probe waits.
+    for cli in &mut clis {
+        let Some(web) = cli.web.as_mut() else { continue };
+        if listens(web.port).await {
+            web.screen = Some(super::web::cli_screen_id(&cli.id));
+        }
+    }
     let mcp_entries = tools.mcp.list().map_err(storage_error)?;
     let conn = tools.store.conn();
+    for cli in &clis {
+        if cli.web.as_ref().is_some_and(|web| web.screen.is_some()) {
+            super::web::upsert_cli_screen(&conn, &cli.id, &cli.name).map_err(storage_error)?;
+        }
+    }
     let with_access = |kind, id: &str| access::read(&conn, kind, id).map_err(storage_error);
     let mut mcp_servers = Vec::with_capacity(mcp_entries.len());
     for entry in mcp_entries {
@@ -361,6 +429,14 @@ fn valid_cli(cli: &RegisteredCli) -> bool {
         // A skill is a directory on the server (FR-S18), so it must name one.
         && (cli.kind_detail == KindDetail::Cli || cli.server_path.is_some())
         && (cli.kind_detail == KindDetail::Cli || cli.recommended_skills.is_empty())
+        // A CLI's web screen (FR-S20 (2)): a port and an absolute page path; a skill serves none.
+        && cli.web.as_ref().is_none_or(|web| {
+            cli.kind_detail == KindDetail::Cli
+                && web.port != 0
+                && web.path.starts_with('/')
+                && text(&web.path, 1024)
+                && !web.path.chars().any(char::is_whitespace)
+        })
         && cli.recommended_skills.len() <= 64
         && cli.recommended_skills.iter().all(|skill| {
             identifier(&skill.id, b"-_")
@@ -385,8 +461,8 @@ async fn register_cli(
         .store
         .conn()
         .execute(
-            "INSERT INTO tool_clis (id, name, command, server_path, version, kind_detail, recommended_skills_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
+            "INSERT INTO tool_clis (id, name, command, server_path, version, kind_detail, recommended_skills_json, web_port, web_path)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT DO NOTHING",
             params![
                 cli.id,
                 cli.name,
@@ -395,6 +471,8 @@ async fn register_cli(
                 cli.version,
                 cli.kind_detail.as_str(),
                 recommendations,
+                cli.web.as_ref().map(|web| web.port),
+                cli.web.as_ref().map(|web| web.path.as_str()),
             ],
         )
         .map_err(storage_error)?;

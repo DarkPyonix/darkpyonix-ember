@@ -46,7 +46,9 @@ tokio-tungstenite = "0.29"
 # The guest door's own HTTP/1 server (header-read timeout, which axum::serve lacks): both are
 # already in the tree through axum, no new crate. Features checked in the registry sources
 # (hyper 1.11.1, hyper-util 0.1.21): `server-graceful` is hyper-util's graceful shutdown helper.
-hyper = { version = "1", features = ["server", "http1"] }
+# `client`: the web screen proxy (FR-S20) speaks HTTP/1.1 to a page's server over a loopback or
+# node egress stream.
+hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["server", "server-graceful", "tokio", "http1"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -178,6 +180,12 @@ required-features = ["local-node"]
 [[test]]
 name = "fr_x7_metrics_relay"
 path = "tests/composed/fr_x7_metrics_relay.rs"
+required-features = ["local-node"]
+
+# FR-S20: a real node on the in-memory transport (tests/composed/mem_node), so the node's crate.
+[[test]]
+name = "fr_s20_web_screens"
+path = "tests/composed/fr_s20_web_screens.rs"
 required-features = ["local-node"]
 
 [[test]]

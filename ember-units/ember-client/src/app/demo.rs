@@ -372,6 +372,7 @@ pub fn tools_catalog() -> crate::core::api::ToolsCatalog {
         detail: Some(detail.into()),
         kind_detail: None,
         version: None,
+        web: None,
         recommended_skills: Vec::new(),
     };
     // A CLI as the server lists it (FR-S18a): its version apart from the path and login line.

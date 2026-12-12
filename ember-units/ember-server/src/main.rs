@@ -671,6 +671,8 @@ async fn serve_main() -> anyhow::Result<()> {
             mcp.clone(),
             ember_server::api::integration_cards::Provisioning::from_data_dir(&data_dir)?,
         ))
+        // FR-S20: web screens; the agent route checks the runtime token itself.
+        .merge(ember_server::api::web::router(sessions.clone(), computers.clone(), a2a.clone()))
         .merge(ember_server::mcp::api::router(mcp))
         .merge(ember_server::channels::api::router_with_a2a_door(store_for_channels, sessions.clone(), &data_dir, a2a.clone(), guest_door.clone()))
         .merge(ember_server::jobs::api::router(session_jobs, a2a.clone()))

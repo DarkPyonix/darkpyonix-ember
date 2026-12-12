@@ -2,6 +2,8 @@
 # SPEC FR-D6: the full `cargo test` of every unit (ember-units/*/) and driver (drivers/*/) shows
 # zero ignored tests. Scans non-comment lines of each crate's src and tests.
 #
+# - A doc example fenced ```ignore (or ```rust,ignore) always fails: cargo test reports it as
+#   ignored; an example that is not code is fenced ```text.
 # - `#[ignore` passes only as a recorded wait: its reason starts `SPEC <ID> wait:`.
 # - A test behind the feature `live-cli` (a real agent CLI that needs credentials CI does not
 #   have, ember-server) passes only when the nearest non-blank line above its
@@ -23,7 +25,7 @@ if [ "${1:-}" = "--self-test" ]; then
   mkdir -p "$repo/.scratch"
   tmp="$(mktemp -d "$repo/.scratch/selftest-d6.XXXXXX")"
   trap '[ -n "${tmp:-}" ] && [ -d "$tmp" ] && rm -rf "$tmp"' EXIT
-  for t in ok wait live bad badid driver nowait liveid livebare; do
+  for t in ok wait live bad badid driver nowait liveid livebare doc; do
     mkdir -p "$tmp/$t/ember-units/ember-client/src" "$tmp/$t/ember-units/ember-server/tests" \
       "$tmp/$t/drivers/ember-network/tests" "$tmp/$t/docs"
     printf '| **FR-Z1** | a feature | FR-Z1 wait: a toolkit fix |\n| **FR-Z2** | no wait here |\n' > "$tmp/$t/docs/SPEC.md"
@@ -39,11 +41,13 @@ if [ "${1:-}" = "--self-test" ]; then
   printf '#[test]\n#[ignore = "SPEC FR-Z2 wait: the row does not say so"]\nfn n() {}\n' > "$tmp/nowait/ember-units/ember-server/tests/n.rs"
   printf '// SPEC FR-Z9 wait: no such row\n#![cfg(feature = "live-cli")]\n' > "$tmp/liveid/ember-units/ember-server/tests/l.rs"
   printf '#[cfg(feature = "live-cli")]\n#[test]\nfn b() {}\n' > "$tmp/livebare/ember-units/ember-server/tests/b.rs"
+  printf '/// An example.\n///\n/// ```ignore\n/// f();\n/// ```\npub fn d() {}\n' > "$tmp/doc/ember-units/ember-client/src/d.rs"
+  printf '/// An example.\n///\n/// ```text\n/// f();\n/// ```\npub fn d() {}\n' >> "$tmp/ok/ember-units/ember-client/src/lib.rs"
   for t in ok wait live; do
     CHECK_ROOT="$tmp/$t" bash "${BASH_SOURCE[0]}" >/dev/null \
       || { echo "self-test FAILED: the clean tree '$t' was rejected" >&2; exit 1; }
   done
-  for t in bad badid driver nowait liveid livebare; do
+  for t in bad badid driver nowait liveid livebare doc; do
     if CHECK_ROOT="$tmp/$t" bash "${BASH_SOURCE[0]}" >/dev/null 2>&1; then
       echo "self-test FAILED: the planted ignore in '$t' was not detected" >&2
       exit 1
@@ -80,7 +84,10 @@ hits="$(
     FNR == 1 { prev = "" }
     {
       line = $0
-      if (line ~ /^[[:space:]]*\/\//) {
+      if (line ~ /^[[:space:]]*\/\/[\/!][[:space:]]*```[a-z_,]*ignore/) {
+        # a doc example cargo test reports as ignored; one that is not code is a `text` block
+        print FILENAME ":" FNR "::" line " (a doc example marked ignore: mark it text or make it run)"
+      } else if (line ~ /^[[:space:]]*\/\//) {
         # comment
       } else if (index(line, "#[ignore") > 0) {
         id = ""

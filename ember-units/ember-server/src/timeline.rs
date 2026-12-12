@@ -320,7 +320,7 @@ mod tests {
             (1, msg("go")),
             (2, call("a")),
             (3, AgentEvent::ApprovalRequested { approval_id: "p".into(), tool: "Bash".into(), input: serde_json::Value::Null, needs_person: false }),
-            (9, AgentEvent::ApprovalResolved { approval_id: "p".into(), decision: ApprovalDecision::AllowOnce }),
+            (9, AgentEvent::ApprovalResolved { approval_id: "p".into(), decision: ApprovalDecision::AllowOnce, by_person: true }),
             (11, result("a")),
             (12, ended(TurnOutcome::Completed)),
         ];

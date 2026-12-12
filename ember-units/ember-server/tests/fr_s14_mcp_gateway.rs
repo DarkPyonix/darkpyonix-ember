@@ -192,7 +192,7 @@ fn withdrawn(w: &World, id: &str, approval_id: &str) -> bool {
 
 fn resolved(w: &World, id: &str, approval_id: &str) -> Option<ApprovalDecision> {
     events(w, id).into_iter().find_map(|e| match e {
-        AgentEvent::ApprovalResolved { approval_id: a, decision } if a == approval_id => Some(decision),
+        AgentEvent::ApprovalResolved { approval_id: a, decision, .. } if a == approval_id => Some(decision),
         _ => None,
     })
 }

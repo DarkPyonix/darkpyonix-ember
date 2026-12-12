@@ -18,6 +18,9 @@ use super::wide;
 
 /// The well-known `RESTRICTED` SID.
 pub const RESTRICTED: &str = "S-1-5-12";
+/// Everyone. `\Device\CNG` and `\Device\KsecDD` grant it write and `RESTRICTED` only read, and
+/// `bcrypt.dll` opens them for writing when it loads (D67).
+pub const EVERYONE: &str = "S-1-1-0";
 /// `OWNER RIGHTS`: an ACE for it replaces the owner's implicit rights.
 pub const OWNER_RIGHTS: &str = "S-1-3-4";
 

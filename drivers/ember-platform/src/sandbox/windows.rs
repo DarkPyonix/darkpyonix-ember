@@ -18,7 +18,7 @@
 //! ([`elevated`]); that second supervisor starts the command with the restricted token as above,
 //! the account's SID among the restricting SIDs.
 
-pub mod acl;
+pub(crate) mod acl;
 pub mod elevated;
 pub mod plan;
 pub mod setup;
@@ -307,7 +307,7 @@ fn start(caps: &[String], argv: &[String], desktop: Option<&str>) -> i32 {
     match run(caps, argv, desktop) {
         Ok((code, desktop)) => {
             if code == STATUS_DLL_INIT_FAILED {
-                eprintln!("{SUPERVISOR_SUBCOMMAND}: {} could not initialize a system library on the desktop {desktop} (STATUS_DLL_INIT_FAILED)", argv[0]);
+                eprintln!("{SUPERVISOR_SUBCOMMAND}: {} could not initialize a system library (STATUS_DLL_INIT_FAILED) on the desktop {desktop}", argv[0]);
             }
             code
         }
@@ -714,7 +714,9 @@ fn release(registry: &Path, marks: &[Mark], group: Option<*mut std::ffi::c_void>
             Held::Placeholder(p) => remove_placeholder(p),
             Held::DenyRead(path) => {
                 if let Some(group) = group {
-                    let _ = acl::revoke(path, group);
+                    if let Err(e) = acl::revoke(path, group) {
+                        eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot lift the read deny on {}: {e}", path.display());
+                    }
                 }
             }
         }
@@ -788,6 +790,7 @@ fn run(caps: &[String], argv: &[String], desktop: Option<&str>) -> io::Result<(i
     let mut logon = unsafe { sid::logon_sid(base.as_raw_handle() as HANDLE) }.map_err(at("find the logon SID"))?;
     let session = LocalSid::from_string(&sid::random_sid_string())?;
     let restricted_sid = LocalSid::from_string(sid::RESTRICTED)?;
+    let everyone = LocalSid::from_string(sid::EVERYONE)?;
     let cap_sids = caps.iter().map(|s| LocalSid::from_string(s)).collect::<io::Result<Vec<_>>>()?;
     // The sandbox account's own SID restricts too, so the network filters, which match the
     // account, match the command (codex-rs `create_workspace_write_token_with_caps_and_user_from`).
@@ -802,6 +805,9 @@ fn run(caps: &[String], argv: &[String], desktop: Option<&str>) -> io::Result<(i
     restricting.extend(user.as_ref());
     restricting.push(&session);
     restricting.push(&restricted_sid);
+    // Without Everyone `bcrypt.dll` cannot load, so a command that uses it (Rust's system random
+    // source, OpenSSL) exits with STATUS_DLL_INIT_FAILED before `main` (D67).
+    restricting.push(&everyone);
     let logon_ptr: *mut std::ffi::c_void = logon.as_mut_ptr().cast();
     let token = token::restricted(&base, &restricting, &[logon_ptr, session.as_ptr()]).map_err(at("make the restricted token"))?;
     let own = match desktop {
@@ -874,8 +880,8 @@ fn run(caps: &[String], argv: &[String], desktop: Option<&str>) -> io::Result<(i
     Ok((code as i32, name))
 }
 
-/// `STATUS_DLL_INIT_FAILED`: a library's initialization failed, most often `user32` refused its
-/// window station or desktop.
+/// `STATUS_DLL_INIT_FAILED`: a library's initialization failed, such as `user32` refused its
+/// window station or desktop, or `bcrypt.dll` could not open its device for writing.
 const STATUS_DLL_INIT_FAILED: i32 = 0xC000_0142_u32 as i32;
 
 /// Names the step of [`run`] that failed, keeping the error's kind.

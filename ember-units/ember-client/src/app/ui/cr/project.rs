@@ -2661,6 +2661,7 @@ mod tests {
             project: "ember".into(),
             title: "활성 작업".into(),
             agent: "claude-code".into(),
+            agent_unknown: false,
             cwd: "/work".into(),
             model: None,
             native_id: None,

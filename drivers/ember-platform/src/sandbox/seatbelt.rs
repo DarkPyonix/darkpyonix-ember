@@ -491,7 +491,7 @@ fn glob_deny_policy(globs: &[String]) -> Result<String, Unavailable> {
                 "deny glob {pattern:?} holds a quote or a control character, which a Seatbelt regex cannot carry"
             )));
         }
-        let global_literal_basename = pattern.strip_prefix("/**/").map_or(false, |name| {
+        let global_literal_basename = pattern.strip_prefix("/**/").is_some_and(|name| {
             !matches!(name, "" | "." | "..") && !name.chars().any(|c| "/*?[]{}\\".contains(c))
         });
         let mut regex = glob_regex(pattern, true)

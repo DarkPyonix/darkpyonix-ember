@@ -928,6 +928,24 @@ fn status_dot_color(s: LauncherStatus, p: &Palette) -> Color {
     }
 }
 
+/// The 재개됨 pill of a session the server relaunched after a restart (FR-P8, mockup `rsm`),
+/// drawn before its status mark on the row and after its status pill in the header; nothing for
+/// any other session. The decision is [`crate::app::ui::project::resumed_pill`].
+fn ResumedPill(on: bool) {
+    if on {
+        // The mockup's `title` as the toolkit's tooltip, as the rail buttons do.
+        let tip = crate::app::ui::project::RESUMED_TIP.to_string();
+        { use ::compose_rust::ui::Tooltip; Tooltip!(tip, {
+            Pill(crate::app::ui::project::RESUMED_LABEL, PillTone::Sky, true);
+        }) };
+    }
+}
+
+/// Whether the session shows the 재개됨 pill now.
+fn is_resumed(session_id: &str) -> bool {
+    services().client.read(|s| crate::app::ui::project::resumed_pill(s, session_id).is_some())
+}
+
 fn StatusDot(s: LauncherStatus) {
     let p = ember_theme().palette;
     let col = status_dot_color(s, p);
@@ -1079,6 +1097,7 @@ pub fn SideList(
                                                         let m_acc = m.accessible_name();
                                                         let m_task = m.task.clone();
                                                         let m_status = m.status;
+                                                        let m_resumed = is_resumed(&m.session_id);
                                                         let s_proj = sec_proj.clone();
 
                                                         Clickable(
@@ -1116,6 +1135,7 @@ pub fn SideList(
                                                                                     Some(1),
                                                                                 );
                                                                             }) };
+                                                                        ResumedPill(m_resumed);
                                                                         if m_status == LauncherStatus::Running {
                                                                             Spinner(12.0);
                                                                         } else {
@@ -1644,6 +1664,7 @@ pub fn Pane(
     }
 
     let (label, tone) = status_pill(member.status);
+    let id_resumed = is_resumed(&id);
     let busy = crate::app::model::is_busy(member.status);
     let can_left = can_move(&order_owned, &id, PaneMove::Left);
     let can_right = can_move(&order_owned, &id, PaneMove::Right);
@@ -1707,6 +1728,7 @@ pub fn Pane(
                             } else {
                                 Pill(label, tone.into(), true);
                             }
+                            ResumedPill(id_resumed);
                             let tg_seg = toggle;
                             if icon_toggle {
                                 // One icon button (`.ph-mode`): shows the view it opens, so the
@@ -2492,6 +2514,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
         services().client.read(|s| s.session(&sid).map(|v| v.record.chat_mode))
     };
 
+    let sid_resumed = is_resumed(&sid);
     let member_info = {
         let _ = ui.live.launcher.get();
         services().client.read(|s| {
@@ -2558,6 +2581,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                                             SP[1],
                                             || Pill(st_txt, st_tone.into(), true),
                                         );
+                                        ResumedPill(sid_resumed);
                                     } else {
                                         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
                                     }

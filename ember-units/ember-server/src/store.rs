@@ -76,6 +76,9 @@ pub struct SessionRecord {
     pub archived: bool,
     /// 지식 or 에이전트, fixed at creation (FR-S19).
     pub chat_mode: ChatMode,
+    /// The server relaunched the agent after a restart and no user message has come since
+    /// (FR-P8). Derived from the stored events, never written.
+    pub resumed: bool,
 }
 
 /// A change to a session's user-editable metadata (FR-L9); `None` leaves a field alone.
@@ -322,7 +325,10 @@ fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-const SESSION_COLUMNS: &str = "id, project, agent, cwd, model, native_id, status, title, created_at, updated_at, last_seq, account_id, account_reason, pinned, archived, chat_mode";
+const SESSION_COLUMNS: &str = "id, project, agent, cwd, model, native_id, status, title, created_at, updated_at, last_seq, account_id, account_reason, pinned, archived, chat_mode, \
+    EXISTS (SELECT 1 FROM events r WHERE r.session_id = sessions.id AND json_extract(r.event, '$.kind') = 'resumed' \
+            AND r.seq > COALESCE((SELECT MAX(u.seq) FROM events u WHERE u.session_id = sessions.id \
+                                  AND json_extract(u.event, '$.kind') = 'user_message'), 0))";
 
 /// Current Unix time in milliseconds.
 pub fn now_ms() -> i64 {
@@ -839,6 +845,7 @@ fn row_to_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
                 )
             })?
         },
+        resumed: r.get(16)?,
     })
 }
 

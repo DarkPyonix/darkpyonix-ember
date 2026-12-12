@@ -65,10 +65,13 @@ pub fn launch() {
             std::process::exit(2);
         });
         prepare(config::AppPlatform::Desktop);
-        // A user close of the window is passed on as its own code, so the shell forgets the
-        // window (FR-P8 (3)).
+        // A user close of the window forgets it here, in the helper, which can outlive the
+        // shell, and is passed on as its own code (FR-P8 (3)).
         let code = match ide::run_vscode_window(&args) {
-            Ok(end) => end.exit_code(),
+            Ok(end) => {
+                ide::forget_ended_window(&args, end);
+                end.exit_code()
+            }
             Err(e) => {
                 tracing::warn!("the VS Code window ended: {e}");
                 eprintln!("ember-app: {e}");

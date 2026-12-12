@@ -211,3 +211,19 @@ async fn fr_p8_relaunch_starts_at_most_four_at_a_time_in_order() {
     let peak = running.lock().unwrap().1;
     assert!((1..=RELAUNCH_AT_ONCE).contains(&peak), "peak {peak}");
 }
+
+/// The session record says `resumed` from the stored events: a `Resumed` event sets it and the
+/// next user message clears it, so a client that loads the list shows the badge (FR-P8).
+#[tokio::test]
+async fn fr_p8_the_session_record_is_resumed_until_the_next_user_message() {
+    let store = Store::open_in_memory().unwrap();
+    let id = store.create_session("p", AgentKind::Scripted, "/w", None, "t").unwrap().id;
+    assert!(!store.session(&id).unwrap().unwrap().resumed);
+    store.append(&id, &AgentEvent::UserMessage { text: "hi".into() }).unwrap();
+    store.append(&id, &AgentEvent::TurnEnded { outcome: TurnOutcome::Interrupted }).unwrap();
+    store.append(&id, &AgentEvent::Resumed {}).unwrap();
+    assert!(store.session(&id).unwrap().unwrap().resumed);
+    assert!(store.sessions(Some("p")).unwrap().iter().any(|s| s.id == id && s.resumed));
+    store.append(&id, &AgentEvent::UserMessage { text: "again".into() }).unwrap();
+    assert!(!store.session(&id).unwrap().unwrap().resumed);
+}

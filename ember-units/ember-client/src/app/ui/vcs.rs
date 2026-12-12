@@ -5145,16 +5145,16 @@ rename to new.txt
         assert_eq!(prs_from(Err(login), 0), PrLoad::Failed("GitHub에 로그인되어 있지 않습니다.\ngh auth login".into()));
         // #1457: the node's 409 carries the code "conflict"; its own sentence is shown, not the
         // merge-conflict text.
-        let no_remote = ApiError::Status {
+        let no_remote = || ApiError::Status {
             status: 409,
             message: "이 저장소에는 GitHub 원격 저장소가 없습니다.\nno git remotes found".into(),
             code: Some("conflict".into()),
         };
         assert_eq!(
-            prs_from(Err(no_remote.clone()), 0),
+            prs_from(Err(no_remote()), 0),
             PrLoad::Failed("이 저장소에는 GitHub 원격 저장소가 없습니다.\nno git remotes found".into())
         );
-        assert!(commit_failure("커밋", &no_remote).starts_with("이 저장소에는 GitHub 원격 저장소가 없습니다."));
+        assert!(commit_failure("커밋", &no_remote()).starts_with("이 저장소에는 GitHub 원격 저장소가 없습니다."));
         // An English conflict from git keeps the conflict text.
         let merge = ApiError::Status { status: 409, message: "CONFLICT (content): Merge conflict in a.rs".into(), code: Some("conflict".into()) };
         assert!(failure_text("병합", &merge).starts_with("충돌이 발생하여"));

@@ -536,7 +536,7 @@ fn stop_reasons_map_to_turn_outcomes() {
 
 #[test]
 fn message_ids_split_messages() {
-    let host = Host::new("/".into(), None);
+    let host = Host::new("/".into(), None, None);
     let mut m = Mapper::default();
     let chunk = |id: &str, t: &str| json!({ "sessionUpdate": "agent_message_chunk", "messageId": id,
                                              "content": { "type": "text", "text": t } });

@@ -373,5 +373,6 @@ pub fn test_guard() -> std::sync::MutexGuard<'static, ()> {
     ui.editor_notices.set(Default::default());
     ui.editors.set(Vec::new());
     ui.route.set(crate::app::ui::Route::Projects);
+    ui.live.owner_name.set(None);
     guard
 }

@@ -334,6 +334,56 @@ fn settle(old: &Load<UsageSummary>, got: Result<UsageSummary, String>) -> Load<U
     }
 }
 
+/// Reads the owner's name (FR-L44.7): the demo source's on demo data, else the main server's.
+/// A failed read keeps what is shown (nothing, before the first answer).
+async fn fetch_owner_name(s: &'static Services) {
+    let got = match &s.demo {
+        Some(_) => Some(crate::app::demo::OWNER_NAME.to_string()),
+        None => match s.client.api().owner_profile().await {
+            Ok(p) => crate::app::account::owner_name(Some(&p)),
+            Err(e) => {
+                tracing::debug!("owner profile read failed: {e}");
+                return;
+            }
+        },
+    };
+    if s.ui.live.owner_name.get_untracked() != got {
+        s.ui.live.owner_name.set(got);
+    }
+}
+
+/// What a 저장 of the owner's name came to (FR-L44.7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameSave {
+    Saved,
+    /// The call needs the owner key; the carried text is the error for [`crate::app::ui::cr::notice`].
+    OwnerRequired(String),
+    Refused,
+    Failed,
+}
+
+/// Saves the owner's name on the main server and shows the saved name; `done` gets the outcome.
+pub fn save_owner_name(name: String, done: impl FnOnce(NameSave) + Send + 'static) {
+    let Some(s) = crate::app::services::try_services() else {
+        return;
+    };
+    s.spawn(async move {
+        let out = match s.client.api().set_owner_name(&name).await {
+            Ok(p) => {
+                s.ui.live.owner_name.set(crate::app::account::owner_name(Some(&p)));
+                NameSave::Saved
+            }
+            Err(e) if e.is_owner_required() => NameSave::OwnerRequired(e.to_string()),
+            Err(e) if e.is_invalid_name() => NameSave::Refused,
+            Err(e) => {
+                tracing::debug!("owner name save failed: {e}");
+                NameSave::Failed
+            }
+        };
+        done(out);
+    });
+}
+
 async fn fetch_usage_summary(s: &'static Services) {
     let got = match &s.demo {
         Some(_) => Ok(crate::app::demo::usage_summary(crate::app::demo::now_ms())),
@@ -571,6 +621,7 @@ async fn refresh_slow(s: &'static Services, first: bool) {
         s.ui.live.usage.set(usg);
         s.ui.live.agents.set(agt);
         crate::app::ui::home::install_catalog(crate::app::ui::home::catalog_from_server(&crate::app::demo::agent_models()));
+        fetch_owner_name(s).await;
         fetch_usage_summary(s).await;
         fetch_project_days(s).await;
         refresh_watched_metrics(s).await;
@@ -586,6 +637,7 @@ async fn refresh_slow(s: &'static Services, first: bool) {
             s.client.apply(Input::ComputersLoaded(merged));
         }
     // Every slow round: a switch or activity push missed while disconnected is caught here.
+    fetch_owner_name(s).await;
     fetch_placements(s).await;
     fetch_activities(s).await;
     refresh_watched_metrics(s).await;

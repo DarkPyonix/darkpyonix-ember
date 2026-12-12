@@ -165,6 +165,11 @@ impl ApiError {
         matches!(self, ApiError::Status { status: 403, code: Some(c), .. } if c == "owner_required")
     }
 
+    /// True for 400 `invalid_name` (`FR-S20`): the server refused the owner name.
+    pub fn is_invalid_name(&self) -> bool {
+        matches!(self, ApiError::Status { status: 400, code: Some(c), .. } if c == "invalid_name")
+    }
+
     /// True for 403 `scope_denied` (`FR-N8`, #366): over the transport, this device's scope
     /// does not allow the route. Retrying does not help; the owner changes the scope.
     pub fn is_scope_denied(&self) -> bool {
@@ -1384,6 +1389,17 @@ impl Api {
     /// `GET /api/whoami` (FR-N8): the door this client came through and its scope.
     pub async fn whoami(&self) -> ApiResult<Whoami> {
         self.get("/whoami").await
+    }
+
+    /// `GET /api/owner/profile` (FR-S20): the name the server shows its owner by.
+    pub async fn owner_profile(&self) -> ApiResult<OwnerProfile> {
+        self.get("/owner/profile").await
+    }
+
+    /// `PUT /api/owner/profile {name}` (FR-S20, an owner route): the saved profile. A refused
+    /// name is [`ApiError::is_invalid_name`].
+    pub async fn set_owner_name(&self, name: &str) -> ApiResult<OwnerProfile> {
+        Self::decode(self.send(Method::PUT, "/owner/profile", Some(json!({ "name": name }))).await?)
     }
 
     pub async fn agents(&self) -> ApiResult<Vec<DetectedAgent>> {
@@ -2974,6 +2990,17 @@ mod metrics_tests {
         let s: MetricsSample = serde_json::from_value(json!({})).unwrap();
         assert_eq!(s, MetricsSample::default());
     }
+}
+
+/// Answer of `GET /api/owner/profile` (FR-S20): the owner's name and where it came from (`set`
+/// by a person, or `hub` for the linked hub account's GitHub login). Both absent while the
+/// server has no name.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct OwnerProfile {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 /// Answer of `GET /api/whoami` (FR-N8). `door` is `local` or `transport`; `peer_id` is set only

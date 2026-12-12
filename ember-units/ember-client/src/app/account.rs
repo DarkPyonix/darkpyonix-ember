@@ -120,14 +120,74 @@ pub fn restarts(platform: AppPlatform) -> bool {
     platform == AppPlatform::Desktop
 }
 
-/// The account button's accessible name (FR-L44.2).
-pub fn button_name(demo: bool, user: &str, server_line: &str) -> String {
-    if demo { DEMO_A11Y.to_string() } else { format!("계정 {user}, 메인 서버 {server_line}") }
+/// The account button's accessible name (FR-L44.2). `user` is the owner's name, when known
+/// (FR-L44.7).
+pub fn button_name(demo: bool, user: Option<&str>, server_line: &str) -> String {
+    if demo { DEMO_A11Y.to_string() } else { format!("계정 {}, 메인 서버 {server_line}", shown_name(user)) }
 }
 
 /// The phone menu's account row (FR-L44.2).
-pub fn menu_label(demo: bool, user: &str, server: &str) -> String {
-    if demo { format!("{DEMO_NAME} ({DEMO_LINE})") } else { format!("{user} \u{b7} {server}") }
+pub fn menu_label(demo: bool, user: Option<&str>, server: &str) -> String {
+    if demo { format!("{DEMO_NAME} ({DEMO_LINE})") } else { format!("{} \u{b7} {server}", shown_name(user)) }
+}
+
+// ---- the owner's name (FR-L44.7) ----------------------------------------------------------
+
+/// Where the owner's name goes while it is not known: not read yet, the read failed, or the
+/// server has none.
+pub const NO_NAME: &str = "이름 없음";
+/// 계정: the name field.
+pub const NAME_ROW: &str = "이름";
+pub const NAME_PLACEHOLDER: &str = "표시할 이름";
+pub const NAME_SAVE: &str = "저장";
+pub const NAME_HINT: &str = "사이드바와 홈 인사말에 표시됩니다. 메인 서버에 저장됩니다.";
+pub const NAME_SAVED: &str = "이름을 저장했습니다.";
+pub const NAME_EMPTY: &str = "이름을 입력하세요.";
+pub const NAME_TOO_LONG: &str = "이름은 64자까지 쓸 수 있습니다.";
+pub const NAME_BAD_CHAR: &str = "이름에 쓸 수 없는 문자가 있습니다.";
+pub const NAME_REFUSED: &str = "서버가 이 이름을 받지 않았습니다.";
+pub const NAME_FAILED: &str = "이름을 저장하지 못했습니다.";
+/// The longest name, in characters: the server's limit (`FR-S20`).
+pub const NAME_MAX_CHARS: usize = 64;
+
+/// The owner's name out of the server's answer: trimmed, `None` when absent or blank.
+pub fn owner_name(profile: Option<&crate::core::api::OwnerProfile>) -> Option<String> {
+    let name = profile?.name.as_deref()?.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// The name as a row shows it: the name, or [`NO_NAME`].
+pub fn shown_name(name: Option<&str>) -> &str {
+    name.unwrap_or(NO_NAME)
+}
+
+/// 홈's greeting: `<name>, <question>`, or the question alone while the name is not known.
+pub fn greeting(name: Option<&str>, question: &str) -> String {
+    match name {
+        Some(n) => format!("{n}, {question}"),
+        None => question.to_string(),
+    }
+}
+
+/// The avatar's letter: the name's first character in upper case; `None` without a name (the
+/// avatar then shows the person glyph).
+pub fn avatar_letter(name: Option<&str>) -> Option<String> {
+    name?.chars().next().map(|c| c.to_uppercase().to_string())
+}
+
+/// Why 저장 does not send `typed`, by the server's rule (`FR-S20`): 1 to 64 characters after
+/// trimming, no control character. `None` when it may be sent.
+pub fn name_problem(typed: &str) -> Option<&'static str> {
+    let name = typed.trim();
+    if name.is_empty() {
+        Some(NAME_EMPTY)
+    } else if name.chars().any(char::is_control) {
+        Some(NAME_BAD_CHAR)
+    } else if name.chars().count() > NAME_MAX_CHARS {
+        Some(NAME_TOO_LONG)
+    } else {
+        None
+    }
 }
 
 /// The line shown after a choice was saved where the app cannot restart itself.
@@ -232,10 +292,41 @@ mod tests {
     }
 
     #[test]
+    fn fr_l44_7_the_name_shown_is_the_servers_or_none() {
+        use crate::core::api::OwnerProfile;
+        let profile = |name: Option<&str>| OwnerProfile { name: name.map(str::to_string), source: Some("set".into()) };
+        assert_eq!(owner_name(Some(&profile(Some(" 이름 ")))), Some("이름".to_string()));
+        assert_eq!(owner_name(Some(&profile(Some("  ")))), None, "a blank answer is no name");
+        assert_eq!(owner_name(Some(&profile(None))), None);
+        assert_eq!(owner_name(None), None, "no answer is no name");
+        // The server's answer with no name parses.
+        let empty: OwnerProfile = serde_json::from_str(r#"{"name":null,"source":null}"#).unwrap();
+        assert_eq!(owner_name(Some(&empty)), None);
+        let hub: OwnerProfile = serde_json::from_str(r#"{"name":"octocat","source":"hub"}"#).unwrap();
+        assert_eq!(owner_name(Some(&hub)).as_deref(), Some("octocat"));
+
+        assert_eq!(shown_name(Some("이름")), "이름");
+        assert_eq!(shown_name(None), NO_NAME);
+        assert_eq!(greeting(Some("이름"), "무엇을 도와줄까요?"), "이름, 무엇을 도와줄까요?");
+        assert_eq!(greeting(None, "무엇을 도와줄까요?"), "무엇을 도와줄까요?");
+        assert_eq!(avatar_letter(Some("brew")).as_deref(), Some("B"));
+        assert_eq!(avatar_letter(Some("이름")).as_deref(), Some("이"));
+        assert_eq!(avatar_letter(None), None);
+
+        assert_eq!(name_problem("  "), Some(NAME_EMPTY));
+        assert_eq!(name_problem("a\tb"), Some(NAME_BAD_CHAR));
+        assert_eq!(name_problem(&"가".repeat(NAME_MAX_CHARS + 1)), Some(NAME_TOO_LONG));
+        assert_eq!(name_problem(&"가".repeat(NAME_MAX_CHARS)), None, "64 characters, not 64 bytes");
+        assert_eq!(name_problem(" 이름 "), None);
+    }
+
+    #[test]
     fn fr_l44_2_button_and_menu_texts() {
-        assert_eq!(button_name(true, "BREW", "x"), DEMO_A11Y);
-        assert_eq!(button_name(false, "BREW", "mac-mini \u{b7} 연결됨"), "계정 BREW, 메인 서버 mac-mini \u{b7} 연결됨");
-        assert_eq!(menu_label(true, "BREW", "x"), "계정 설정 (데모로 실행 중)");
-        assert_eq!(menu_label(false, "BREW", "mac-mini"), "BREW \u{b7} mac-mini");
+        assert_eq!(button_name(true, Some("BREW"), "x"), DEMO_A11Y);
+        assert_eq!(button_name(false, Some("BREW"), "mac-mini \u{b7} 연결됨"), "계정 BREW, 메인 서버 mac-mini \u{b7} 연결됨");
+        assert_eq!(button_name(false, None, "mac-mini \u{b7} 연결됨"), "계정 이름 없음, 메인 서버 mac-mini \u{b7} 연결됨");
+        assert_eq!(menu_label(true, Some("BREW"), "x"), "계정 설정 (데모로 실행 중)");
+        assert_eq!(menu_label(false, Some("BREW"), "mac-mini"), "BREW \u{b7} mac-mini");
+        assert_eq!(menu_label(false, None, "mac-mini"), "이름 없음 \u{b7} mac-mini");
     }
 }

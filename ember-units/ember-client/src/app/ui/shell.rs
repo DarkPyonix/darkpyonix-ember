@@ -291,16 +291,8 @@ pub fn badge_text(n: usize) -> String {
     if n > 99 { "99+".into() } else { n.to_string() }
 }
 
-/// The signed-in user shown in the sidebar footer. No account source exists yet, so this is
-/// the mockup's demo user.
-pub const DEMO_USER: (&str, &str) = ("BREW", "ncmnd");
 /// The org line under the wordmark.
 pub const ORG_NAME: &str = "darkpyonix";
-
-/// First letter of a name, for the avatar.
-pub fn avatar_initial(name: &str) -> String {
-    name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()
-}
 
 /// Width of the three caption buttons Windows draws at the window's top-right (46 dp each).
 /// compose-rust #340 draws them when the app takes the caption; `LocalWindowCaption.buttonsWidth`
@@ -553,8 +545,6 @@ mod tests {
     #[test]
     fn sidebar_footer_and_brand_text() {
         assert_eq!(ORG_NAME, "darkpyonix");
-        assert_eq!(avatar_initial(DEMO_USER.0), "B");
-        assert_eq!(avatar_initial(""), "");
     }
 
     #[test]

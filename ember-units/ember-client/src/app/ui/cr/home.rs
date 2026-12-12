@@ -43,7 +43,7 @@ use crate::app::services::{run_shared, services};
 use crate::app::ui::coexist::{shared_ui, SharedUi};
 use crate::app::ui::usage;
 use crate::app::ui::dash_pull::DashPull;
-use crate::app::ui::shell::{NavMenu, ShellMode, DEMO_USER};
+use crate::app::ui::shell::{NavMenu, ShellMode};
 
 pub type Part<'a> = Box<dyn FnOnce() + 'a>;
 
@@ -1579,8 +1579,8 @@ fn Hero(c: &Composer, ui: &SharedUi, width_dp: f32, height_dp: f32, content_w: f
             }) };
             HeroBot("gemini", "wait", bot);
         }) };
-        // The mockup greets the signed-in user by name.
-        let greeting = format!("{}, {}", DEMO_USER.0, GREETING);
+        // The owner by name (FR-L44.7); the question alone while the name is not known.
+        let greeting = crate::app::account::greeting(ui.live.owner_name.get().as_deref(), GREETING);
         Label(&greeting, if l.compact { Fs::Xl2 } else { Fs::Xl3 }, GREETING_WEIGHT, None, Some(2));
         ComposerCard(c, ui, composer_width(content_w), l);
         Suggestions(c, width_dp);

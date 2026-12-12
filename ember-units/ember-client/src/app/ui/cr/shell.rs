@@ -22,9 +22,9 @@ use compose_rust::{
 };
 
 pub use crate::app::ui::shell::{
-    active_menu, avatar_initial, badge_text, caption_reserved_width, nav_badge, nav_mode,
+    active_menu, badge_text, caption_reserved_width, nav_badge, nav_mode,
     screen_for, tab_badge, tab_for_menu, toggled_collapse, tinted_svg, BottomTab, NavBadge,
-    NavCounts, NavMenu, Screen, ShellMode, BOTTOM_TABS, DEMO_USER, ICON_GEAR_SVG, ICON_MOON_SVG,
+    NavCounts, NavMenu, Screen, ShellMode, BOTTOM_TABS, ICON_GEAR_SVG, ICON_MOON_SVG,
     ICON_MORE_SVG, ICON_SUN_SVG, MORE_MENUS, ORG_NAME, WINDOWS_CAPTION_HEIGHT_DP,
 };
 use super::components::{Clickable, EmberSheet, Label, NamedClickable};
@@ -523,14 +523,16 @@ pub fn account_server_line() -> (String, bool) {
 pub fn UserRow(rail: bool) {
     let p = ember_theme().palette;
     let demo = crate::app::demo::is_active();
-    let (user, _) = DEMO_USER;
+    // The owner's name is the main server's (FR-L44.7); 이름 없음 while it is not known.
+    let owner = crate::app::ui::coexist::shared_ui().live.owner_name.get();
     let (server, lit) = account_server_line();
     let (name, line, lit) = if demo {
-        (crate::app::account::DEMO_NAME, crate::app::account::DEMO_LINE.to_string(), false)
+        (crate::app::account::DEMO_NAME.to_string(), crate::app::account::DEMO_LINE.to_string(), false)
     } else {
-        (user, server, lit)
+        (crate::app::account::shown_name(owner.as_deref()).to_string(), server, lit)
     };
-    let a11y = crate::app::account::button_name(demo, user, &line);
+    let letter = crate::app::account::avatar_letter(owner.as_deref());
+    let a11y = crate::app::account::button_name(demo, owner.as_deref(), &line);
     let tip = a11y.clone();
     NamedClickable(
         &a11y,
@@ -559,13 +561,11 @@ pub fn UserRow(rail: bool) {
                             .size(28.0, 28.0)
                             .background(paint(p.blue.strong))
                             .corner_radius(14.0), alignment = Alignment::Center, {
-                        Label(
-                            &avatar_initial(name),
-                            Fs::Sm,
-                            Weight::Semibold,
-                            Some(paint(compose_rust::Color::rgb(0xffffff))),
-                            None,
-                        );
+                        // The name's first letter, or the person glyph while there is no name.
+                        match &letter {
+                            Some(l) => Label(l, Fs::Sm, Weight::Semibold, Some(paint(compose_rust::Color::rgb(0xffffff))), None),
+                            None => NavIcon(ICON_USER_SVG, 0xffff_ffff, 16.0),
+                        }
                     }) };
             }
             if centred {
@@ -573,7 +573,7 @@ pub fn UserRow(rail: bool) {
             } else if !rail {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
                 { use ::compose_rust::ui::Column; Column!({
-                    Label(name, Fs::Sm, Weight::Semibold, None, Some(1));
+                    Label(&name, Fs::Sm, Weight::Semibold, None, Some(1));
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, {
                         let dot = if lit { p.green.strong } else { p.muted };
                         { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(6.0, 6.0).background(paint(dot)).corner_radius(3.0), {}) };
@@ -864,7 +864,8 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
 /// The phone menu's account row: 계정 설정 (데모로 실행 중), or the user and the server
 /// (FR-L44.2).
 pub fn account_menu_label() -> String {
-    crate::app::account::menu_label(crate::app::demo::is_active(), DEMO_USER.0, &server_host())
+    let owner = crate::app::ui::coexist::shared_ui().live.owner_name.get();
+    crate::app::account::menu_label(crate::app::demo::is_active(), owner.as_deref(), &server_host())
 }
 
 /// `.pmenu-pop button`: 38 px high, 10 px side padding, 8 px gap.
@@ -2029,7 +2030,7 @@ mod tests {
         let mut host = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         assert!(has_text(&batch, DEMO_NAME) && has_text(&batch, DEMO_LINE));
-        assert!(!has_text(&batch, DEMO_USER.0), "no user name before the account is set up");
+        assert!(!has_text(&batch, crate::app::account::NO_NAME), "no user row before the account is set up");
         let all: String = batch.iter().map(|m| format!("{m:?}")).collect();
         assert!(all.contains(DEMO_A11Y), "the button's accessible name: {all}");
 
@@ -2041,7 +2042,7 @@ mod tests {
 
         let mut host = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
-        assert!(has_text(&batch, &menu_label(true, DEMO_USER.0, "")), "the phone menu's account row");
+        assert!(has_text(&batch, &menu_label(true, None, "")), "the phone menu's account row");
         assert_eq!(account_menu_label(), "계정 설정 (데모로 실행 중)");
     }
 
@@ -2055,20 +2056,74 @@ mod tests {
 
         let _guard = crate::app::services::test_guard();
         let _server = crate::app::demo::test_state::with_server();
+        crate::app::ui::coexist::shared_ui().live.owner_name.set(Some("octocat".into()));
         assert!(!show_demo_tools());
         let mut host = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
-        assert!(has_text(&batch, DEMO_USER.0), "the user's name");
+        assert!(has_text(&batch, "octocat"), "the user's name");
         assert!(!has_text(&batch, DEMO_NAME) && !has_text(&batch, DEMO_LINE));
         assert!(has_text(&batch, "설정") && !has_text(&batch, "데모 초기화"));
         let all: String = batch.iter().map(|m| format!("{m:?}")).collect();
-        assert!(all.contains(&format!("계정 {}, 메인 서버 ", DEMO_USER.0)), "the button's accessible name: {all}");
+        assert!(all.contains("계정 octocat, 메인 서버 "), "the button's accessible name: {all}");
 
         let mut host = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         assert!(has_text(&batch, &account_menu_label()), "the phone menu's account row");
-        assert!(account_menu_label().starts_with(DEMO_USER.0));
+        assert!(account_menu_label().starts_with("octocat \u{b7} "));
         assert!(has_text(&batch, "설정") && !has_text(&batch, "데모 초기화"));
+    }
+
+    /// FR-L44.7: the account row, its avatar and the phone menu show the server's owner name.
+    #[test]
+    fn fr_l44_7_the_account_row_and_the_greeting_show_the_owner_name() {
+        use compose_rust::protocol::decode_batch;
+        use compose_rust::{Host, Recomposer};
+
+        let _guard = crate::app::services::test_guard();
+        let _server = crate::app::demo::test_state::with_server();
+        crate::app::ui::coexist::shared_ui().live.owner_name.set(Some("이름".into()));
+        let mut host = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch, "이름"), "the name");
+        assert!(has_text(&batch, "이"), "the avatar's letter");
+        assert!(!has_text(&batch, crate::app::account::NO_NAME));
+        assert_eq!(account_menu_label(), format!("이름 \u{b7} {}", server_host()));
+        // 홈 greets by the same state.
+        let home = include_str!("home.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(home.contains("crate::app::account::greeting(ui.live.owner_name.get().as_deref(), GREETING)"), "the greeting reads the owner name");
+    }
+
+    /// FR-L44.7: while the name is not known the row says so, the avatar has no letter, and
+    /// the greeting is the question alone.
+    #[test]
+    fn fr_l44_7_without_a_name_the_row_says_so_and_the_greeting_is_the_question() {
+        use compose_rust::protocol::decode_batch;
+        use compose_rust::{Host, Recomposer};
+        use crate::app::account::{greeting, NO_NAME};
+
+        let _guard = crate::app::services::test_guard();
+        let _server = crate::app::demo::test_state::with_server();
+        let mut host = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch, NO_NAME), "the row says there is no name");
+        let all: String = batch.iter().map(|m| format!("{m:?}")).collect();
+        assert!(all.contains(&format!("계정 {NO_NAME}, 메인 서버 ")), "the button's accessible name: {all}");
+        assert_eq!(account_menu_label(), format!("{NO_NAME} \u{b7} {}", server_host()));
+        assert_eq!(greeting(None, crate::app::ui::home::GREETING), "무엇을 도와줄까요?");
+    }
+
+    /// FR-L44.7: no name is written into the shell.
+    #[test]
+    fn fr_l44_7_no_name_constant_in_the_shell() {
+        let needle = ["DEMO", "USER"].join("_");
+        for (file, src) in [
+            ("app/ui/shell.rs", include_str!("../shell.rs")),
+            ("app/ui/cr/shell.rs", include_str!("shell.rs")),
+            ("app/ui/cr/home.rs", include_str!("home.rs")),
+            ("app/ui/cr/account.rs", include_str!("account.rs")),
+        ] {
+            assert!(!src.contains(&needle), "{file} still has the name constant");
+        }
     }
 
     /// Every `SetModifier` one composition sends, as debug text.

@@ -2773,8 +2773,11 @@ struct TlRow {
 /// One lane's label (`.tl-lab`): the character, then a column of the title row (the lane's dot,
 /// the name and its pills) over the agent line. The name is the title row's one weighted part,
 /// unfilled (CSS `min-width:0` and `.ellipsis` on `.tl-lab b`): a long name, or one beside the
-/// 오케스트레이터 pill, is cut instead of widening the row, which made the Row give the character
-/// no width and draw the dot and title over it (t55 capture).
+/// 오케스트레이터 pill, is cut instead of widening the row. The column itself is `weight(1.0)`
+/// with `width(0.0)` (CSS `min-width:0`, as `components::NameThenPillLines`): without it the
+/// column kept its content's width, 26 dp more than the label column leaves beside the
+/// character for "acme-scripted" and the pill, and the title was drawn over the character
+/// (real-server capture of 2026-12-13).
 fn TlLaneLabel(lane: &TlRow, project: &str, is_phone: bool, row_mod: Modifier) {
     let p = ember_theme().palette;
     let lane = lane.clone();
@@ -2785,7 +2788,7 @@ fn TlLaneLabel(lane: &TlRow, project: &str, is_phone: bool, row_mod: Modifier) {
                 return;
             }
             let lane = lane.clone();
-            { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().weight(1.0), content = move || {
+            { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().weight(1.0).width(0.0), content = move || {
                     let lane_h = lane.clone();
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 5.0, modifier = Modifier::new().fill_max_width(), content = move || {
                             let lane = &lane_h;
@@ -6742,6 +6745,13 @@ mod tests {
             let avatar = row_kids[0];
             assert!(avatar.4.iter().any(|m| m == "Width(28.0)"), "{name}: the avatar keeps its 28: {:?}", avatar.4);
             assert!(kids(avatar.0).is_empty(), "{name}: nothing is drawn inside the avatar");
+            // The text column takes what the avatar leaves and never its content's own width.
+            let column = row_kids[1];
+            assert!(
+                column.4.iter().any(|m| m.starts_with("Weight")) && column.4.iter().any(|m| m == "Width(0.0)"),
+                "{name}: the text column is weighted with no width of its own: {:?}",
+                column.4
+            );
             let title_row = kids(row_kids[1].0)[0];
             assert_eq!(title_row.1, "Row", "{name}: the column starts with the title row");
             let title_kids = kids(title_row.0);

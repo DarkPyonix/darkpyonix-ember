@@ -1331,3 +1331,12 @@ Demo data is therefore a state of the shipped app ("no main server chosen"), not
 **Overturned.** The leader's 2026-12-05 decision behind #1366 ("`EMBER_DEMO_DATA` is a demo stand-in in the shipping app with no SPEC ID. It is removed, with no flag left") is overturned for the demo source itself: the flags go, the source stays and gets a SPEC ID. AGENTS.md "No stand-ins for a missing part" still holds for a connected app: a screen whose server side is missing gets the server side, and no connected screen shows demo rows.
 
 **Rejected.** Starting on the local default `http://127.0.0.1:8740` and showing not-connected screens (what the app did: the first thing a new user saw was empty screens and, with a server on the same computer, the owner code sheet). A first-run wizard that blocks the app until a server is set (the owner wants the app usable at once). Keeping the flag beside the new state (two ways into one state).
+
+### D69: The user's name comes from an owner profile on the main server *[leader, provisional, 2026-12-12, #1445]*
+
+The client showed a constant, `DEMO_USER` ("BREW"), as the user on every run, also against a real main server: at the foot of the sidebar, in 홈's greeting, in the phone menu and in 계정. No server, hub or OS value stood behind it (AGENTS.md "No stand-ins for a missing part").
+
+**Decision.** The main server keeps an owner profile: one name, beside the owner key (`FR-S12`). When the server is linked to a hub account, the name is that account's GitHub login until a person sets another. The client shows the server's answer and has a state for "not known". On demo data the name is the demo source's. No name is hardcoded in the shell.
+
+**Rejected.** The OS account name of the computer the server runs on, as the source or as a fallback (it names a machine account, not the person, and differs per computer). Reading the hub account from the client (a device that is not paired through the hub has none, and two devices of one owner would disagree with a server that has a set name). Keeping the constant as the value shown before the profile loads (a stand-in again).
+

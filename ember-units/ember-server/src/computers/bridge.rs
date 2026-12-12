@@ -391,10 +391,12 @@ where
     };
     // The shim's half-close (its inputs ended, for example a dropped stdin) is passed on and the
     // node's frames still come back until the exit; the node's side ending ends the relay.
-    tokio::pin!(up, down);
-    tokio::select! {
-        _ = &mut down => {}
-        _ = &mut up => down.await,
+    {
+        tokio::pin!(up, down);
+        tokio::select! {
+            _ = &mut down => {}
+            _ = &mut up => down.await,
+        }
     }
     if let Some(record) = record {
         record.end();

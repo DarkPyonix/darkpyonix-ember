@@ -15,6 +15,7 @@ use ember_network::work::{
     ServerCliAnswer, ServerCliAsk, ServerClis, Work,
 };
 use ember_node::server_cli::{OpenCall, ServerCliShims, ENV_SOCKET};
+use ember_platform::test_support::ScratchSocketDir;
 use tokio::io::{duplex, split};
 
 const WORK: [u8; 16] = [8; 16];
@@ -78,6 +79,8 @@ fn fake_server() -> OpenCall {
 
 struct Node {
     _dir: tempfile::TempDir,
+    /// The shim directory, short so the work's socket fits `sun_path` under a deep `TMPDIR`.
+    _sockets: ScratchSocketDir,
     /// The shims, whose work's socket stays bound while this lives.
     _shims: Arc<ServerCliShims>,
     env: std::collections::BTreeMap<String, String>,
@@ -88,7 +91,10 @@ struct Node {
 async fn node(names: &[&str]) -> Node {
     let dir = tempfile::tempdir().unwrap();
     let shim = PathBuf::from(env!("CARGO_BIN_EXE_ember-server-cli"));
-    let shims = ServerCliShims::new(dir.path().join("shims"), shim);
+    // Each work's socket is bound in `<shims dir>/<32 hex>/`: a short directory in the
+    // repository keeps it within `sun_path` under a deep `TMPDIR` (FR-D3a).
+    let sockets = ScratchSocketDir::new();
+    let shims = ServerCliShims::new(sockets.path().to_path_buf(), shim);
     let project = dir.path().join("project");
     std::fs::create_dir_all(project.join("src")).unwrap();
     let project = std::fs::canonicalize(project).unwrap();
@@ -97,7 +103,7 @@ async fn node(names: &[&str]) -> Node {
         project_root: project.to_string_lossy().into_owned(),
     };
     let env = shims.prepare(&WORK, &clis, std::env::var_os("PATH"), fake_server()).unwrap();
-    Node { _dir: dir, _shims: shims, env, project }
+    Node { _dir: dir, _sockets: sockets, _shims: shims, env, project }
 }
 
 /// Runs `command` in a shell with the node's variables, as a terminal or exec the node started,

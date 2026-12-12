@@ -2868,6 +2868,40 @@ struct TlRow {
     strong: Color,
 }
 
+/// One lane's label (`.tl-lab`): the character, then a column of the title row (the lane's dot,
+/// the name and its pills) over the agent line. The name is the title row's one weighted part,
+/// unfilled (CSS `min-width:0` and `.ellipsis` on `.tl-lab b`): a long name, or one beside the
+/// 오케스트레이터 pill, is cut instead of widening the row, which made the Row give the character
+/// no width and draw the dot and title over it (t55 capture).
+fn TlLaneLabel(lane: &TlRow, project: &str, is_phone: bool, row_mod: Modifier) {
+    let p = ember_theme().palette;
+    let lane = lane.clone();
+    let project = project.to_string();
+    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 8.0, modifier = row_mod, content = move || {
+            Character(&lane.agent, lane.leader, 28.0, &lane.name, &project, CharState::from_status(lane.status), None);
+            if is_phone {
+                return;
+            }
+            let lane = lane.clone();
+            { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().weight(1.0), content = move || {
+                    let lane_h = lane.clone();
+                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 5.0, modifier = Modifier::new().fill_max_width(), content = move || {
+                            let lane = &lane_h;
+                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(8.0, 8.0).background(paint(lane.strong)).corner_radius(4.0)) };
+                            let name = lane.name.clone();
+                            let archived = lane.archived;
+                            { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().weight_unfilled(1.0), content = move || {
+                                    Label(&name, Fs::Sm, Weight::Semibold, Some(paint(if archived { p.muted } else { p.text })), Some(1));
+                                }) };
+                            for pill in lane.pills.iter() {
+                                Pill(pill, PillTone::Grey, true);
+                            }
+                        }) };
+                    Label(&lane.sub, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                }) };
+        }) };
+}
+
 /// The lane colours in order, the leader's first, as the mockup's lanes.
 fn tl_tone(idx: usize, p: &Palette) -> (Color, Color) {
     let tones = [p.blue, p.orange, p.green, p.sky, p.grey];
@@ -3129,7 +3163,6 @@ fn TimelineCard(project: &str, members: &[Member]) {
                                             for (lane_idx, lane) in rows.iter().cloned().enumerate()
                                             {
                                                 let pr_l = proj_owned.clone();
-                                                let strong_col = lane.strong;
                                                 let lit = active_lanes.is_some_and(|(a, b)| a == lane_idx || b == lane_idx);
                                                 let row_mod = if lane.archived {
                                                     Modifier::new()
@@ -3149,53 +3182,7 @@ fn TimelineCard(project: &str, members: &[Member]) {
                                                         .height(55.0)
                                                         .padding(SP[1])
                                                 };
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 8.0, modifier = row_mod, content = move || {
-                                                        Character(
-                                                            &lane.agent,
-                                                            lane.leader,
-                                                            28.0,
-                                                            &lane.name,
-                                                            &pr_l,
-                                                            CharState::from_status(lane.status),
-                                                            None,
-                                                        );
-                                                        if !is_phone {
-                                                            let lane = lane.clone();
-                                                            { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().weight(1.0), content = move || {
-                                                                    let lane_h = lane.clone();
-                                                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 5.0, content = move || {
-                                                                            let lane = &lane_h;
-                                                                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
-                                                                                    .size(8.0, 8.0)
-                                                                                    .background(
-                                                                                        paint(
-                                                                                            strong_col,
-                                                                                        ),
-                                                                                    )
-                                                                                    .corner_radius(
-                                                                                        4.0,
-                                                                                    )) };
-                                                                            Label(
-                                                                                &lane.name,
-                                                                                Fs::Sm,
-                                                                                Weight::Semibold,
-                                                                                Some(paint(if lane.archived { p.muted } else { p.text })),
-                                                                                Some(1),
-                                                                            );
-                                                                            for pill in lane.pills.iter() {
-                                                                                Pill(pill, PillTone::Grey, true);
-                                                                            }
-                                                                        }) };
-                                                                    Label(
-                                                                        &lane.sub,
-                                                                        Fs::Xs,
-                                                                        Weight::Regular,
-                                                                        Some(paint(p.muted)),
-                                                                        Some(1),
-                                                                    );
-                                                                }) };
-                                                        }
-                                                    }) };
+                                                TlLaneLabel(&lane, &pr_l, is_phone, row_mod);
                                                 if lane_idx + 1 < lane_count {
                                                     { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
                                                 }
@@ -6772,7 +6759,9 @@ mod tests {
         assert!(card.contains("request_project_timeline(project)"), "the card reads the server's timeline");
         assert!(card.contains("timeline_empty_text(&load)"));
         // An archived member's lane is drawn marked: its pills (보관됨) and a muted row.
-        assert!(card.contains("pills: lane_pills(lane)") && card.contains("for pill in lane.pills.iter()"));
+        assert!(card.contains("pills: lane_pills(lane)") && card.contains("TlLaneLabel(&lane, &pr_l, is_phone, row_mod);"));
+        let label = src.split("fn TlLaneLabel(").nth(1).unwrap().split("\nfn ").next().unwrap();
+        assert!(label.contains("for pill in lane.pills.iter()"));
         assert!(card.contains("if lane.archived {") && card.contains(".alpha(0.6)"));
     }
 

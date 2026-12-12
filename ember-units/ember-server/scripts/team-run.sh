@@ -14,4 +14,4 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export EMBER_E2E_TEAM=1
-exec cargo test --locked --manifest-path "$here/../Cargo.toml" --test live_team -- --ignored --nocapture fr_t7_live_team
+exec cargo test --locked --manifest-path "$here/../Cargo.toml" --features live-cli --test live_team -- --nocapture fr_t7_live_team

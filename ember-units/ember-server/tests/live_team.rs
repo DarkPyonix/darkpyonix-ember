@@ -7,7 +7,8 @@
 //! - `fr_t7_team_runner_judges_a_scripted_team` (CI, tier T0): the scripted agent stands in for
 //!   both agents, and the test makes the teammate's calls itself with the teammate's own token,
 //!   so the setup, the judging and the evidence file are proven without accounts.
-//! - `fr_t7_live_team` (`#[ignore]`, `EMBER_E2E_TEAM=1`, `ember-units/ember-server/scripts/team-run.sh`):
+//! - `fr_t7_live_team` (feature `live-cli`, SPEC FR-T7 wait, `EMBER_E2E_TEAM=1`,
+//!   `ember-units/ember-server/scripts/team-run.sh`):
 //!   tiers T1 and T2 with real Claude Code and Codex sessions. Not built (V2): it reads its
 //!   configuration and reports what it would run, then stops with "skipped". Logins are the
 //!   owner's (FR-U1), so a missing account is a skip, never a failure.
@@ -335,8 +336,9 @@ fn fr_t7_live_config_skips_without_logins_and_picks_the_tier() {
 }
 
 /// Tiers T1 and T2 with real agents. Not built (V2, #82): it stops here with the reason.
+// SPEC FR-T7 wait: two logged-in agent accounts for a CI runner and the V2 runner (#1431, #82).
+#[cfg(feature = "live-cli")]
 #[tokio::test]
-#[ignore = "real agents and logged-in accounts; run with ember-units/ember-server/scripts/team-run.sh"]
 async fn fr_t7_live_team() {
     match LiveConfig::from_env(|k| std::env::var(k).ok()) {
         Err(why) => println!("[team-run] skipped: {why}"),

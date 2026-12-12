@@ -134,6 +134,16 @@ async fn fr_t13_a_non_member_mention_is_refused_and_not_stored() {
     assert!(all.as_array().unwrap().is_empty(), "nothing stored");
 }
 
+/// Mention-chain depth 1 (FR-T12): an agent's message parses no mention, so a member's name is
+/// not stored as a mention and an unknown or non-member name is not refused (FR-T13 gates only
+/// the person's mentions).
+#[tokio::test]
+async fn fr_t12_an_agent_message_resolves_no_mention_and_refuses_no_name() {
+    let (store, _app, id, a, _) = fixture().await;
+    let m = store.post_channel_message(&id, &a, "@alpha @beta @ghost done").unwrap();
+    assert!(m.mentions.is_empty(), "an agent's message parses no mentions: {:?}", m.mentions);
+}
+
 #[tokio::test]
 async fn fr_t12_no_mention_is_stored_as_human_conversation() {
     let (_s, app, id, _, _) = fixture().await;

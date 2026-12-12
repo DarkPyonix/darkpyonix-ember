@@ -292,6 +292,10 @@ pub struct SessionRecord {
     pub project: String,
     /// Agent kind (`claude-code`, `codex`, …). A string so new agents need no client change.
     pub agent: String,
+    /// The server does not know the stored kind in `agent` (FR-D1): an unknown agent that cannot
+    /// be started. Sent only as `true`; absent means known.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_unknown: bool,
     pub cwd: String,
     #[serde(default)]
     pub model: Option<String>,
@@ -318,6 +322,15 @@ pub struct SessionRecord {
 }
 
 impl SessionRecord {
+    /// The agent as shown to the user: its kind, or 알 수 없는 에이전트 with the stored name (FR-D1).
+    pub fn agent_display(&self) -> String {
+        if self.agent_unknown {
+            format!("알 수 없는 에이전트 ({})", self.agent)
+        } else {
+            self.agent.clone()
+        }
+    }
+
     /// Take the user-editable metadata (title, pin, archive) from `other`, keeping this
     /// record's activity fields. Returns whether anything changed.
     pub fn take_meta(&mut self, other: &SessionRecord) -> bool {
@@ -980,6 +993,22 @@ pub struct SchedulePatch {
 mod question_wire_tests {
     use super::*;
     use serde_json::json;
+
+    /// FR-D1 (#1386): a session whose agent kind the server does not know is shown as an
+    /// unknown agent with its stored name, never as another agent.
+    #[test]
+    fn fr_d1_unknown_agent_session_shows_stored_name() {
+        let rec: SessionRecord = serde_json::from_value(json!({
+            "id": "s", "project": "p", "agent": "old-thing", "agent_unknown": true, "cwd": "/",
+            "status": "idle", "title": "t", "created_at": 0, "updated_at": 0, "last_seq": 0,
+            "chat_mode": "agent"
+        }))
+        .unwrap();
+        assert!(rec.agent_unknown);
+        assert_eq!(rec.agent_display(), "알 수 없는 에이전트 (old-thing)");
+        let known = SessionRecord { agent_unknown: false, agent: "codex".into(), ..rec };
+        assert_eq!(known.agent_display(), "codex");
+    }
 
     #[test]
     fn fr_l23_event_schedule_kind_round_trips() {

@@ -672,7 +672,7 @@ Each needs an issue in the owning repository before the screen that depends on i
 | Apple-style squircle | Partial | `Modifier::corner_curve` (compose-rust#294) draws it; a curve that does not fit shrinks the radius instead of the smoothing (§3) |
 | Hover on any widget | Missing | Pointer enter/exit for general widgets |
 | Size animation | Missing | `animate_content_size` / `AnimatedVisibility` for expanding rows |
-| Arbitrary icon set | Partial | `IconRole` is a closed set of about 27; vector asset icons are needed for Heroicons |
+| Arbitrary icon set | Available | Heroicons ship as the app's SVGs (`assets/nav/`), drawn with `Image`; a button takes one in the toolkit Button's content slot (`components::AppButton`, `InkIconButton`). `PickChip` still takes an `IconRole` |
 | Per-text font family | Partial | Needed for Inter and JetBrains Mono on desktop |
 | Canvas paths | Partial | Curves, fills and gradients (charts, characters, the logo) |
 | Backdrop blur | Partial | `Material` exists; dioxus does not map to it, and blur is theme-bound (iOS Liquid Glass bar) |

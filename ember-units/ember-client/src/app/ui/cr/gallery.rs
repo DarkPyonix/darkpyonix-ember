@@ -62,7 +62,7 @@ pub fn gallery() {
                 AppButton("보내기", None, ButtonKind::Primary, false, true, false, || {});
                 AppButton("취소", None, ButtonKind::Default, false, true, false, || {});
                 AppButton("삭제", None, ButtonKind::Destructive, false, true, false, || {});
-                AppButton("작게", Some(IconRole::Close), ButtonKind::Default, true, true, false, || {});
+                AppButton("작게", Some(crate::app::ui::cr::shell::ICON_CLOSE_SVG), ButtonKind::Default, true, true, false, || {});
                 IconButton(super::shell::ICON_CLOSE_SVG, super::a11y::CLOSE, false, || {});
                 IconButton(super::shell::ICON_CLOSE_SVG, super::a11y::CLOSE, true, || {});
             });

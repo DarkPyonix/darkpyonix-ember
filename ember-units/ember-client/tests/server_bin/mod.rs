@@ -1,8 +1,8 @@
 //! The real `ember-server` binary as a subprocess for the client's tests (SPEC FR-D1 test hooks,
 //! #1183): the client never links the server; it talks to it over HTTP and the transport.
 //!
-//! `EMBER_SERVER_BIN` names the binary (CI builds it with the `local-node` feature and exports
-//! it). Without it a test is skipped with a message, except in CI (`CI` set), where it fails.
+//! `EMBER_SERVER_BIN` names the binary (CI builds it with the `local-node` and `scripted-agent`
+//! features and exports it). Without it a test is skipped with a message, except in CI (`CI` set), where it fails.
 #![allow(dead_code)]
 
 use std::net::SocketAddr;
@@ -57,7 +57,7 @@ pub fn binary() -> Option<PathBuf> {
         Some(p) => Some(PathBuf::from(p)),
         None if std::env::var_os("CI").is_some() => panic!("{BIN_ENV} is not set in CI: build ember-server and export its path"),
         None => {
-            eprintln!("skipped: set {BIN_ENV} to an ember-server binary built with the local-node feature");
+            eprintln!("skipped: set {BIN_ENV} to an ember-server binary built with the local-node and scripted-agent features");
             None
         }
     }
@@ -82,8 +82,7 @@ pub async fn start(opts: Options) -> Option<Server> {
         .env(ember_platform::test_support::ScratchSocketDir::ENV, sockets.path())
         .env("HOME", &home)
         .env("EMBER_LISTEN", addr.to_string())
-        .env("EMBER_SCRIPTED_AGENT", "1")
-        .env("EMBER_TEST_HOOKS", "1")
+                .env("EMBER_TEST_HOOKS", "1")
         .env("EMBER_SESSION_SHIM", "off")
         .env("EMBER_OWNER_PRESENCE", "warn")
         .env("DARKPYONIX_BIN", keepers.bin())
@@ -307,8 +306,7 @@ impl Server {
         .env(ember_platform::test_support::ScratchSocketDir::ENV, self.sockets.path())
             .env("HOME", self.home())
             .env("EMBER_LISTEN", self.addr.to_string())
-            .env("EMBER_SCRIPTED_AGENT", "1")
-            .env("EMBER_TEST_HOOKS", "1")
+                        .env("EMBER_TEST_HOOKS", "1")
             .env("EMBER_SESSION_SHIM", "off")
             .env("EMBER_OWNER_PRESENCE", "warn")
             .env("DARKPYONIX_BIN", self.keepers.bin())

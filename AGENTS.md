@@ -92,6 +92,17 @@ and CI scripts and repository checks in `.github/scripts/`.
   merged).
 - **Push right after every commit.** Never push to `main` directly. Force-push only with the
   user's confirmation.
+- **Outside repositories need the owner's approval.** No issue, comment, pull request or fork on
+  a repository outside the DarkPyonix, thisisthepy and LogitAI organizations (for example
+  DioxusLabs/blitz) without the owner's explicit approval, asked through the leader first. An
+  upstream bug stays as our own issue, patch and SPEC note until the owner approves posting
+  (owner, 2026-12-12).
+- **External libraries stay on their latest release, and local patches go as soon as they are
+  unneeded.** An upstream fix we need stays as our own patch. Every external library is kept on
+  its latest release; each upgrade re-tests every patch against the new release and deletes, in
+  the same PR, each patch the release makes unneeded, so no patch outlives its reason (owner,
+  2026-12-12: "계속 패치로 유지하되, 외부 라이브러리 버전은 계속해서 최신 버전으로 업데이트
+  해서 패치가 필요 엇ㅂ어지면 바로 제거해.").
 - New features: search issues first
   (`gh issue list -R DarkPyonix/darkpyonix-ember --state all --search "<keyword>"`). If none
   fits, write one with completion criteria. Commit on a feature branch off `develop`, push, and

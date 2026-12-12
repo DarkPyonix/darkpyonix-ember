@@ -5356,6 +5356,23 @@ pub fn phone_header_title_max_w(window_w: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    /// FR-L18.3, #1437: a 환경 row's value (a folder path has no spaces) wraps anywhere on one
+    /// line with an end ellipsis inside its weighted column, and the key keeps its own width.
+    #[test]
+    fn fr_l18_3_environment_value_cuts_inside_the_card() {
+        let prod = include_str!("session.rs").split("mod tests {").next().unwrap();
+        let env = prod.split("InfoCard::Environment => {").nth(1).expect("the 환경 card").split("InfoCard::Tools =>").next().unwrap();
+        let (key, value) = env.split_once("Column!(alignment = Alignment::CenterEnd, modifier = Modifier::new().weight(1.0)").expect("the value column");
+        assert!(key.contains("Label(\n") && !key.contains("WrapLabel("), "the key is a plain Label outside the weight: {key}");
+        let value = value.split("}) };").next().unwrap();
+        assert!(value.contains("WrapLabel(\n"), "the value wraps anywhere: {value}");
+        assert!(value.contains("Some(1),"), "one line, so the end ellipsis applies: {value}");
+        // The demo rows' folder and branch are tokens too.
+        let demo = prod.split("InfoCard::Environment if is_demo => {").nth(1).unwrap().split("InfoCard::Environment => {").next().unwrap();
+        assert!(demo.contains("WrapLabel(\"DarkPyonix/darkpyonix-ember\""), "{demo}");
+        assert!(demo.contains("WrapLabel(\"feat/shim-wiring\""), "{demo}");
+        assert!(!demo.contains("Label(\"DarkPyonix/") && !demo.contains(" Label(\"feat/"), "{demo}");
+    }
     /// FR-L42: the single view's top bar shows the conversation's mode as a pill.
     #[test]
     fn fr_l42_the_single_view_top_bar_shows_the_chat_mode() {

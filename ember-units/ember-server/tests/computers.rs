@@ -473,6 +473,7 @@ fn record(id: &str, agent: AgentKind) -> SessionRecord {
         id: id.into(),
         project: "acme".into(),
         agent,
+        agent_unknown: false,
         cwd: "/home/pi/proj".into(),
         model: None,
         native_id: None,
@@ -548,21 +549,24 @@ async fn codex_on_a_node_gets_a_loopback_exec_server() {
     assert!(remote.exec_server_url.starts_with("ws://127.0.0.1:"), "{}", remote.exec_server_url);
     assert!(!req.env.iter().any(|(k, _)| k == "CLAUDE_CODE_SHELL_PREFIX"));
 
-    // One executor per computer (FR-X9l), reused by the next start.
+    // Each launch gets a fresh executor of the session's own (FR-X9l), which replaces the
+    // earlier one (`fr_x9l_each_codex_session_gets_an_executor_of_its_own_...`).
     let mut again = StartRequest::default();
     c.configure_start(&record("s-codex", AgentKind::Codex), &mut again).unwrap();
-    assert_eq!(again.remote.unwrap().exec_server_url, remote.exec_server_url);
+    let again = again.remote.unwrap();
+    assert_eq!(again.environment_id, remote.environment_id);
+    assert_ne!(again.exec_server_url, remote.exec_server_url);
 
-    // On this server, or with no recorded computer: no remote executor.
+    // On this server, or with no recorded computer, Codex's tools run on this server's node too
+    // (FR-L18.11); a server without that node fails the start rather than letting codex run
+    // them as its own child processes.
     c.registry().set_session_computer("s-local", LOCAL, Some(&env_for("server")), None).unwrap();
     let mut local = StartRequest::default();
-    c.configure_start(&record("s-local", AgentKind::Codex), &mut local).unwrap();
-    assert!(local.remote.is_none());
+    assert!(c.configure_start(&record("s-local", AgentKind::Codex), &mut local).is_err());
     let instr = c.instructions(&record("s-local", AgentKind::Codex)).unwrap().unwrap();
     assert!(instr.contains("\"this server\""), "{instr}");
-    let mut untouched = StartRequest::default();
-    c.configure_start(&record("s-none", AgentKind::Codex), &mut untouched).unwrap();
-    assert!(untouched.remote.is_none() && untouched.instructions.is_none() && untouched.env.is_empty());
+    let mut none = StartRequest::default();
+    assert!(c.configure_start(&record("s-none", AgentKind::Codex), &mut none).is_err());
     assert!(c.instructions(&record("s-none", AgentKind::Codex)).unwrap().is_none());
 }
 

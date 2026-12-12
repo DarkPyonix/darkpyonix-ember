@@ -16,6 +16,7 @@ fn setup(cwd: &Path) -> Setup {
         fork_from: None,
         mcp_servers: Vec::new(),
         computer: None,
+        runs: None,
         prepend_instructions: None,
         agent: "acp".into(),
     }
@@ -179,6 +180,28 @@ async fn terminal_runs_a_command_and_reports_its_output_and_exit() {
         })
         .unwrap();
     assert!(output.contains("out") && output.contains("err"), "{output}");
+    run.shutdown().await.unwrap();
+}
+
+/// FR-L18.11: a `terminal/create` is recorded as one run of the session with its command, output
+/// and exit, while the agent's own result stays as without the record.
+#[tokio::test]
+async fn fr_l18_11_a_terminal_create_records_one_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = crate::runs::Runs::open_in_memory().unwrap();
+    let setup = Setup { runs: Some(runs.recorder("s1")), ..setup(dir.path()) };
+    let (mut run, mut rx) = start(FakeOptions::default(), setup).await.unwrap();
+    assert_eq!(next(&mut rx).await, AgentEvent::NativeSession { native_id: "fake-session-1".into() });
+    let events = turn(&mut run, &mut rx, "run", ApprovalDecision::AllowOnce).await;
+    let msg = last_message(&events);
+    assert!(msg.starts_with("exit 3 output "), "{msg}");
+    let list = runs.list("s1").unwrap();
+    assert_eq!(list.len(), 1, "{list:?}");
+    let r = &list[0];
+    assert_eq!(r.command, vec!["sh", "-c", "printf out; printf err 1>&2; exit 3"]);
+    assert_eq!((r.state, r.exit_code), (crate::runs::RunState::Exited, Some(3)));
+    let listed = serde_json::to_value(r).unwrap();
+    assert_eq!(listed["cwd"], dir.path().display().to_string().as_str());
     run.shutdown().await.unwrap();
 }
 
@@ -513,7 +536,7 @@ fn stop_reasons_map_to_turn_outcomes() {
 
 #[test]
 fn message_ids_split_messages() {
-    let host = Host::new("/".into(), None);
+    let host = Host::new("/".into(), None, None);
     let mut m = Mapper::default();
     let chunk = |id: &str, t: &str| json!({ "sessionUpdate": "agent_message_chunk", "messageId": id,
                                              "content": { "type": "text", "text": t } });

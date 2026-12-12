@@ -329,6 +329,8 @@ jobs:
           if command -v cygpath >/dev/null; then core="$(cygpath -w "$core")"; fi
           echo "DARKPYONIX_CORE=$core" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -343,7 +345,7 @@ jobs:
       - name: cargo build (ember-server bins, mount-projfs)
         shell: bash
         run: |
-          cargo build --locked --manifest-path ember-units/ember-server/Cargo.toml --bins --features mount-projfs
+          cargo build --locked --manifest-path ember-units/ember-server/Cargo.toml --bins --features mount-projfs,scripted-agent
           bin="$PWD/ember-units/ember-server/target/debug/ember-server.exe"
           test -f "$bin" || { echo "ember-server was not built at $bin" >&2; exit 1; }
           # A Windows path: the test spawns it directly, and `/d/a/...` is only bash's spelling.
@@ -370,6 +372,10 @@ jobs:
       # a network-off run cannot reach a listener on 127.0.0.1 and a denied read fails with
       # ERROR_ACCESS_DENIED. Then `ember-node sandbox setup` itself runs. The tests and the CLI
       # keep their files, state directories included, in .scratch/.
+      # The Windows-only code of ember-platform (the sandbox, the console) is linted only here:
+      # clippy on the other runners never compiles it (#1374).
+      - name: cargo clippy (ember-platform, Windows)
+        run: cargo clippy --locked --manifest-path drivers/ember-platform/Cargo.toml --all-targets -- -D warnings
       - name: cargo test (Windows sandbox)
         env:
           EMBER_TEST_WINDOWS_SANDBOX_SETUP: "1"
@@ -487,12 +493,13 @@ jobs:
         working-directory: ember-units/ember-client
         run: cargo clippy --locked --all-targets -- -D warnings
       # The client's tests drive the real server binary (SPEC FR-D1 test hooks): build it with
-      # `local-node` (a default feature) and export its path; the tests fail in CI without it.
+      # `local-node` (a default feature) and the scripted test agent (`scripted-agent`, SPEC FR-D1)
+      # and export its path; the tests fail in CI without it.
       - name: cargo build (ember-server for the client tests)
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
         working-directory: ember-units/ember-server
         run: |
-          cargo build --locked --bin ember-server
+          cargo build --locked --bin ember-server --features scripted-agent
           bin="$PWD/target/debug/ember-server"
           test -x "$bin" || { echo "ember-server was not built at $bin" >&2; exit 1; }
           echo "EMBER_SERVER_BIN=$bin" >> "$GITHUB_ENV"

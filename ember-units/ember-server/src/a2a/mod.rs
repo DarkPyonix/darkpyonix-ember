@@ -450,14 +450,16 @@ enum ToolHarness {
 }
 
 impl ToolHarness {
-    /// `None` for the scripted test agent, which has no MCP client.
+    /// `None` for the scripted test agent, which has no MCP client, and for an unknown agent.
     fn of(agent: AgentKind) -> Option<ToolHarness> {
         match agent {
             AgentKind::ClaudeCode => Some(ToolHarness::Claude),
             AgentKind::Codex => Some(ToolHarness::Codex),
             AgentKind::Antigravity => Some(ToolHarness::Antigravity),
             AgentKind::Acp(_) => Some(ToolHarness::Acp),
+            #[cfg(any(test, feature = "scripted-agent"))]
             AgentKind::Scripted => None,
+            AgentKind::Unknown(_) => None,
         }
     }
 

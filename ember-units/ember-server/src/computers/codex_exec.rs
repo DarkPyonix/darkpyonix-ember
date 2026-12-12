@@ -88,7 +88,12 @@ impl CodexExecutor {
     /// Bind a loopback listener and serve Codex's executor protocol, carrying it out on the node
     /// `work` reaches. `env` is the node's recorded environment (FR-X3), for `environment/info`.
     /// Callable from synchronous code that runs inside a Tokio runtime (the session start hook).
-    pub fn start(work: WorkClient, env: Option<EnvInfo>) -> anyhow::Result<CodexExecutor> {
+    /// Every `process/start` is recorded in `runs` as a run of the session (FR-L18.11).
+    pub fn start(
+        work: WorkClient,
+        env: Option<EnvInfo>,
+        runs: Option<crate::runs::RunRecorder>,
+    ) -> anyhow::Result<CodexExecutor> {
         let handle = tokio::runtime::Handle::try_current().context("Codex's executor needs a Tokio runtime")?;
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         std_listener.set_nonblocking(true)?;
@@ -100,7 +105,7 @@ impl CodexExecutor {
             let _guard = handle.enter();
             tokio::net::TcpListener::from_std(std_listener)?
         };
-        let node = Arc::new(NodeSide { work, env });
+        let node = Arc::new(NodeSide { work, env, runs });
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let task = handle.spawn(async move {
             loop {
@@ -134,6 +139,8 @@ impl CodexExecutor {
 struct NodeSide {
     work: WorkClient,
     env: Option<EnvInfo>,
+    /// Records each process as a run of the session (FR-L18.11).
+    runs: Option<crate::runs::RunRecorder>,
 }
 
 // The handshake callback's signature is fixed by tungstenite, error type included.
@@ -704,6 +711,7 @@ impl Connection {
             set: policy.set,
         });
         let sandboxed = sandbox.is_some();
+        let (command, run_cwd) = (p.argv.clone(), cwd.clone());
         let start = ExecStart {
             program: Some(exec_start::Program::Argv(Argv { args: p.argv })),
             cwd,
@@ -722,8 +730,10 @@ impl Connection {
         if !stdin_open {
             let _ = sender.close_stdin().await;
         }
+        let run = self.node.runs.as_ref().map(|runs| runs.start(command, &run_cwd));
         let process = Arc::new(Process {
             sender,
+            run,
             tty: p.tty,
             state: Mutex::new(ProcessState { next_seq: 1, stdin_open, ..Default::default() }),
             changed: Notify::new(),
@@ -746,18 +756,24 @@ impl Connection {
     /// Carries the node's exec events to codex until the exit, then forgets the process after
     /// [`CLOSED_RETENTION`].
     async fn pump(self: Arc<Self>, id: String, process: Arc<Process>, mut events: ExecEvents) {
-        let (code, failure) = loop {
+        let (code, failure, status) = loop {
             match events.recv().await {
                 Ok(Some(exec_event::Kind::Stdout(o))) => self.output(&id, &process, false, o.data),
                 Ok(Some(exec_event::Kind::Stderr(o))) => self.output(&id, &process, true, o.data),
                 Ok(Some(exec_event::Kind::Started(_))) => {}
-                Ok(Some(exec_event::Kind::Exit(status))) => break (exit_code(&status), None),
-                Ok(Some(exec_event::Kind::Error(message))) => break (-1, Some(message)),
-                Ok(None) if process.terminated() => break (137, None),
-                Ok(None) => break (-1, Some("the node ended the command's stream without an exit".into())),
-                Err(e) => break (-1, Some(e.to_string())),
+                Ok(Some(exec_event::Kind::Exit(status))) => break (exit_code(&status), None, Some(status)),
+                Ok(Some(exec_event::Kind::Error(message))) => break (-1, Some(message), None),
+                Ok(None) if process.terminated() => break (137, None, None),
+                Ok(None) => break (-1, Some("the node ended the command's stream without an exit".into()), None),
+                Err(e) => break (-1, Some(e.to_string()), None),
             }
         };
+        if let Some(run) = &process.run {
+            match &status {
+                Some(status) => run.exit(status.code, status.signal),
+                None => run.exit(None, None),
+            }
+        }
         let seq = process.record(|st| {
             st.exit_code = Some(code);
             st.failure = failure;
@@ -784,6 +800,9 @@ impl Connection {
             "stdout"
         };
         let chunk = BASE64.encode(&data);
+        if let Some(run) = &process.run {
+            run.output(&data);
+        }
         let seq = process.record(|st| {
             st.retained += data.len();
             st.chunks.push_back(Chunk { seq: st.next_seq, stream, data });
@@ -1189,6 +1208,8 @@ fn exit_code(status: &ExitStatus) -> i32 {
 
 struct Process {
     sender: ExecSender,
+    /// Its run record (FR-L18.11).
+    run: Option<crate::runs::RunWriter>,
     tty: bool,
     state: Mutex<ProcessState>,
     changed: Notify,
@@ -1550,7 +1571,7 @@ mod tests {
 
     fn executor(node: &Arc<MemNode>) -> CodexExecutor {
         let work = WorkClient::in_process(Arc::new(MemHandler(node.clone())));
-        CodexExecutor::start(work, None).unwrap()
+        CodexExecutor::start(work, None, None).unwrap()
     }
 
     #[test]
@@ -1637,6 +1658,29 @@ mod tests {
         let read = request(&mut ws, 6, "process/read", json!({ "processId": "p1", "afterSeq": 1 }), &mut seen).await;
         assert_eq!(read["result"]["exited"], true, "{read}");
         assert_eq!(read["result"]["closed"], true);
+    }
+
+    /// FR-L18.11: a `process/start` is recorded as one run of the session, with its output and
+    /// exit; what codex reads is unchanged.
+    #[tokio::test]
+    async fn fr_l18_11_a_process_start_records_one_run() {
+        let node = Arc::new(MemNode::default());
+        let runs = crate::runs::Runs::open_in_memory().unwrap();
+        let work = WorkClient::in_process(Arc::new(MemHandler(node.clone())));
+        let executor = CodexExecutor::start(work, None, Some(runs.recorder("s1"))).unwrap();
+        let mut ws = connect(&executor).await;
+        let mut seen = Vec::new();
+        let start = json!({ "processId": "p", "argv": ["true"], "cwd": "file:///tmp", "env": {}, "tty": false });
+        let started = request(&mut ws, 1, "process/start", start, &mut seen).await;
+        assert!(started.get("error").is_none(), "{started}");
+        let exited = next(&mut ws).await;
+        assert_eq!(exited["method"], "process/exited", "{exited}");
+        assert_eq!(exited["params"]["exitCode"], 0);
+        let list = runs.list("s1").unwrap();
+        assert_eq!(list.len(), 1, "{list:?}");
+        assert_eq!(list[0].command, vec!["true"]);
+        assert_eq!((list[0].cwd.as_str(), list[0].exit_code), ("/tmp", Some(0)));
+        assert_eq!(list[0].state, crate::runs::RunState::Exited);
     }
 
     #[tokio::test]
@@ -1735,7 +1779,7 @@ mod tests {
             roots: Vec::new(),
             toolchains: Default::default(),
         };
-        CodexExecutor::start(work, Some(env)).unwrap()
+        CodexExecutor::start(work, Some(env), None).unwrap()
     }
 
     fn sent_exec(node: &MemNode) -> Option<ExecStart> {

@@ -1,11 +1,10 @@
 //! SPEC FR-N9 (#867): a session pane's terminal over the transport. The app's own terminal code
 //! (`ember_client::app::terminal_stream` with a [`TermReach::Peer`]) against the real ember-server binary
 //! that serves the terminal relay on its loopback transport, scoped by device (`FR-N8`, FR-D1 test
-//! hooks): the pane
-//! (`start_view_with`) and a writer (`attach_existing_with`) of an allowed device attach to a
-//! shell on the binary's composed local node, the writer's `echo hi-<nonce>` comes back on the pane, a
-//! `chat_only` device gets the FR-N8 sentence, and the revoked device's pane ends with the
-//! device sentence.
+//! hooks): a reader and a writer (`attach_existing_with`) of an allowed device attach to a
+//! shell on the binary's composed local node, the writer's `echo hi-<nonce>` comes back on the
+//! reader, a `chat_only` device gets the FR-N8 sentence, and the revoked device's reader ends with
+//! the device sentence.
 
 #[path = "server_bin/mod.rs"]
 mod server_bin;
@@ -83,10 +82,9 @@ async fn fr_n9_a_device_pane_attaches_to_a_terminal_over_the_transport() {
     let created: serde_json::Value = serde_json::from_slice(&created).unwrap();
     let tid = created["term"]["id"].as_str().unwrap().to_string();
 
-    // The session pane's path: list the project's agent terminal and watch it.
-    let pane = terminal_stream::start_view_with(reach.clone(), "local", &project, None);
-    until("the pane attached", 30, || pane.snapshot().status == TerminalStatus::Connected).await;
-    assert_eq!(pane.pick(), None, "one agent terminal, picked");
+    // A reader of the terminal over the transport.
+    let pane = terminal_stream::attach_existing_with(reach.clone(), "local", &tid, None);
+    until("the reader attached", 30, || pane.snapshot().status == TerminalStatus::Connected).await;
 
     // A writer on the same terminal through the same reach types; the pane shows the output.
     let writer = terminal_stream::attach_existing_with(reach.clone(), "local", &tid, None);
@@ -104,12 +102,9 @@ async fn fr_n9_a_device_pane_attaches_to_a_terminal_over_the_transport() {
     }
     assert!(shows_line(&writer, &line));
 
-    // A device whose scope has no terminals gets the FR-N8 sentence, on the list and on the attach.
+    // A device whose scope has no terminals gets the FR-N8 sentence on the attach.
     let narrow = DeviceLink::new(narrow_t.clone(), server.clone()).api();
     let narrow_reach = TermReach::select(narrow.base_url(), &narrow);
-    let denied_pane = terminal_stream::start_view_with(narrow_reach.clone(), "local", &project, None);
-    until("the narrow pane refused", 30, || failed_text(&denied_pane).is_some()).await;
-    assert_eq!(failed_text(&denied_pane), Some(SCOPE_DENIED));
     let denied_attach = terminal_stream::attach_existing_with(narrow_reach, "local", &tid, None);
     until("the narrow attach refused", 30, || failed_text(&denied_attach).is_some()).await;
     assert_eq!(failed_text(&denied_attach), Some(SCOPE_DENIED));
@@ -128,5 +123,5 @@ async fn fr_n9_a_device_pane_attaches_to_a_terminal_over_the_transport() {
         TermReach::select("http://127.0.0.1:8740", &ember_client::core::api::Api::new("http://127.0.0.1:8740").unwrap()),
         TermReach::Http(_)
     ));
-    drop((writer, denied_pane));
+    drop(writer);
 }

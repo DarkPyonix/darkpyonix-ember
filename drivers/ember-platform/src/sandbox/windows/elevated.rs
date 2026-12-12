@@ -726,7 +726,7 @@ mod tests {
         let (program, cwd, data) = (PathBuf::from(r"C:\ember-node.exe"), PathBuf::from(r"C:\work"), PathBuf::from(r"C:\data"));
         let full = run_reads(Account::Offline, &cwd, &[data.clone(), PathBuf::from(r"c:\DATA")], &program);
         assert_eq!(full, [data.clone(), program.clone(), cwd.clone()]);
-        let limited = run_reads(Account::LimitedOffline, &cwd, &[data.clone()], &program);
+        let limited = run_reads(Account::LimitedOffline, &cwd, std::slice::from_ref(&data), &program);
         assert_eq!(limited, [data, program]);
     }
 

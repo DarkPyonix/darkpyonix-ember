@@ -571,7 +571,7 @@ async fn term_create(node: &Node, calls: Option<&OpenCall>, id: Option<&[u8]>, c
             Some(shims)
         }
         Ok(None) => None,
-        Err(refusal) => return refusal,
+        Err(error) => return CliShims::refusal(&error),
     };
     let terms = node.terms().clone();
     // Spawning forks and may start a keeper: keep it off the async workers.
@@ -607,14 +607,17 @@ impl CliShims {
         id: Option<&[u8]>,
         clis: Option<&wire::ServerClis>,
         path: Option<std::ffi::OsString>,
-    ) -> Result<Option<(CliShims, BTreeMap<String, String>)>, wire::Output> {
+    ) -> io::Result<Option<(CliShims, BTreeMap<String, String>)>> {
         let (Some(shims), Some(calls), Some(id), Some(clis)) = (node.server_cli_shims(), calls, id, clis) else {
             return Ok(None);
         };
-        let env = shims
-            .prepare(id, clis, path, calls.clone())
-            .map_err(|error| wire::refused(RefusalCode::Internal, format!("the server CLI shims could not be made: {error}")))?;
+        let env = shims.prepare(id, clis, path, calls.clone())?;
         Ok(Some((CliShims { shims: shims.clone(), work_id: id.to_vec() }, env)))
+    }
+
+    /// The refusal for shims that could not be made.
+    fn refusal(error: &io::Error) -> wire::Output {
+        wire::refused(RefusalCode::Internal, format!("the server CLI shims could not be made: {error}"))
     }
 
     /// Keeps the shims until the node's terminal `term` is no longer running.
@@ -854,7 +857,7 @@ impl ExecJob {
             None if request.command.env_clear => None,
             None => std::env::var_os("PATH"),
         };
-        let shims = match CliShims::prepare(node, calls, id, clis.as_ref(), path)? {
+        let shims = match CliShims::prepare(node, calls, id, clis.as_ref(), path).map_err(|error| CliShims::refusal(&error))? {
             Some((shims, env)) => {
                 request.command.env.extend(env);
                 Some(shims)

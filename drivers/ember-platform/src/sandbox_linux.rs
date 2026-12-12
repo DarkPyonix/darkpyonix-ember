@@ -645,18 +645,6 @@ fn writable_symlink_component(path: &Path, write_paths: &[PathBuf]) -> Option<Pa
     None
 }
 
-/// The first component of `path` that does not exist.
-fn first_missing_component(path: &Path) -> Option<PathBuf> {
-    let mut current = PathBuf::new();
-    for c in path.components() {
-        current.push(c.as_os_str());
-        if std::fs::symlink_metadata(&current).is_err() {
-            return Some(current);
-        }
-    }
-    None
-}
-
 // ---------------------------------------------------------------------------------------------
 // Deny globs
 

@@ -13,7 +13,7 @@ mod screen;
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -123,6 +123,37 @@ pub fn terms_list_url(base: &str, computer_id: &str, project: &str, origin: Opti
     }
     url
 }
+
+/// `{base}/api/sessions/{session}/runs`: the agent runs of a session, newest first (FR-L18.11).
+pub fn runs_url(base: &str, session: &str) -> String {
+    format!("{}/api/sessions/{}/runs", base.trim_end_matches('/'), encode_segment(session))
+}
+
+/// `ws(s)://.../api/sessions/{session}/runs/{run}/attach`: one run, read-only (FR-L18.11).
+pub fn run_attach_url(base: &str, session: &str, run: &str) -> String {
+    let http = runs_url(base, session);
+    let ws = if let Some(rest) = http.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = http.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        http
+    };
+    format!("{ws}/{}/attach", encode_segment(run))
+}
+
+/// One agent run as the session's run list reports it (FR-L18.11); unknown fields are ignored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct RunSummary {
+    pub id: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub started_ms: i64,
+}
+
+/// How often the pane looks for a newer run.
+pub const RUN_POLL: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Idempotency key of the editor's terminal for a project folder.
 pub fn session_key(project: &str, folder: &str) -> String {
@@ -252,44 +283,6 @@ pub struct TermHello {
     pub active: bool,
     pub read_only: bool,
     pub snapshot: bool,
-}
-
-impl TermHello {
-    /// The first frame of a viewer that only watches. The node enforces `read_only` (it refuses this
-    /// client's input and never gives it control); `active: false` keeps its window from resizing the
-    /// terminal the others share. The server does not force this: the owner's own panel declares it.
-    pub fn viewer() -> Self {
-        Self {
-            device: device_name(),
-            kind: Some("ember-app".into()),
-            pid: Some(std::process::id()),
-            size: None,
-            active: false,
-            read_only: true,
-            snapshot: true,
-        }
-    }
-}
-
-/// Which of a project's terminals a member's pane shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TermPick {
-    One(String),
-    /// The project has no running agent terminal.
-    None,
-    /// More than one runs and nothing in the list says which is the member's.
-    Ambiguous,
-}
-
-/// The terminal of a member's agent: the one running terminal of the project that an agent started.
-/// The node's list carries no link from a terminal to a member, so with two or more it does not guess.
-pub fn pick_agent_terminal(list: &[TermInfo]) -> TermPick {
-    let mut running = list.iter().filter(|t| t.origin == "agent" && t.state == "running");
-    match (running.next(), running.next()) {
-        (None, _) => TermPick::None,
-        (Some(t), None) => TermPick::One(t.id.clone()),
-        (Some(_), Some(_)) => TermPick::Ambiguous,
-    }
 }
 
 /// Frames the node (through the relay) sends down the attach socket.
@@ -913,8 +906,8 @@ struct Shared {
     size: Mutex<(u16, u16)>,
     tx: tokio::sync::mpsc::UnboundedSender<String>,
     on_change: Option<ChangeCallback>,
-    /// Why a viewer has nothing to show (set by [`start_view`]).
-    pick: Mutex<Option<TermPick>>,
+    /// For the run pane: the session has no run yet (set by [`start_run_view`]).
+    no_run: AtomicBool,
 }
 
 /// Called after every state change, from the transport task.
@@ -949,10 +942,9 @@ impl TerminalHandle {
         self.shared.session.lock().unwrap_or_else(|e| e.into_inner()).state.clone()
     }
 
-    /// For a viewer: why there is no terminal ([`TermPick::None`] or [`TermPick::Ambiguous`]); `None`
-    /// while one is attached or being looked for.
-    pub fn pick(&self) -> Option<TermPick> {
-        self.shared.pick.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    /// For the run pane: true while the session has no run to show (FR-L18.11).
+    pub fn no_run(&self) -> bool {
+        self.shared.no_run.load(Ordering::Acquire)
     }
 
     /// Whether `other` is a clone of this handle (the same attachment).
@@ -1075,7 +1067,7 @@ fn start_with(
         size: Mutex::new((80, 24)),
         tx,
         on_change,
-        pick: Mutex::new(None),
+        no_run: AtomicBool::new(false),
     });
     shared.update(|s| s.connecting());
     let task_shared = Arc::downgrade(&shared);
@@ -1168,7 +1160,7 @@ pub fn attach_existing(base_url: &str, computer_id: &str, term_id: &str, on_chan
         size: Mutex::new((80, 24)),
         tx,
         on_change,
-        pick: Mutex::new(None),
+        no_run: AtomicBool::new(false),
     });
     shared.update(|s| s.connecting());
     let task_shared = Arc::downgrade(&shared);
@@ -1287,23 +1279,6 @@ pub(crate) fn below_api(path: String) -> String {
     path.strip_prefix("/api").map(str::to_owned).unwrap_or(path)
 }
 
-/// The list of a project's terminals ([`terms_list_url`]) on `reach`.
-pub fn list_target(
-    reach: &TermReach,
-    computer_id: &str,
-    project: &str,
-    origin: Option<&str>,
-    running: bool,
-) -> Result<TermTarget, ClientError> {
-    match reach {
-        TermReach::Http(base) => {
-            refuse_peer_base(base)?;
-            Ok(TermTarget::Url(terms_list_url(base, computer_id, project, origin, running)))
-        }
-        TermReach::Peer(_) => Ok(TermTarget::Api(below_api(terms_list_url("", computer_id, project, origin, running)))),
-    }
-}
-
 /// The attach socket of `term_id` ([`attach_url`]) on `reach`. Over HTTP the relay rule applies
 /// (FR-L31.19).
 pub fn attach_target(reach: &TermReach, computer_id: &str, term_id: &str) -> Result<TermTarget, ClientError> {
@@ -1366,7 +1341,7 @@ fn new_shared(on_change: Option<ChangeCallback>) -> (Arc<Shared>, tokio::sync::m
         size: Mutex::new((80, 24)),
         tx,
         on_change,
-        pick: Mutex::new(None),
+        no_run: AtomicBool::new(false),
     });
     shared.update(|s| s.connecting());
     (shared, rx)
@@ -1376,33 +1351,6 @@ fn new_shared(on_change: Option<ChangeCallback>) -> (Arc<Shared>, tokio::sync::m
 fn refused_handle(sentence: &'static str, on_change: Option<ChangeCallback>) -> TerminalHandle {
     let (shared, _rx) = new_shared(on_change);
     shared.update(|s| s.fail(sentence));
-    TerminalHandle { shared }
-}
-
-/// [`start_view`] on `reach` (FR-N9, #867): the session pane's entry. Over HTTP it is
-/// [`start_view`] unchanged; over the transport the list goes through the `Api` and the attach
-/// through [`crate::core::api::Api::open_peer_socket`]. A refusal (the device's scope, a revoked
-/// device, an unreachable server) ends in its sentence; the pane does not retry.
-pub fn start_view_with(
-    reach: TermReach,
-    computer_id: &str,
-    project: &str,
-    on_change: Option<ChangeCallback>,
-) -> TerminalHandle {
-    let api = match reach {
-        TermReach::Http(base) if is_peer_base(&base) => {
-            return refused_handle(crate::app::device_link::UNREACHABLE, on_change);
-        }
-        TermReach::Http(base) => return start_view(&base, computer_id, project, on_change),
-        TermReach::Peer(api) => api,
-    };
-    let (shared, rx) = new_shared(on_change);
-    let task_shared = Arc::downgrade(&shared);
-    let (computer, project) = (computer_id.to_owned(), project.to_owned());
-    spawn_task(async move {
-        let r = view_peer(&task_shared, &api, &computer, &project, rx).await;
-        finish(&task_shared, r);
-    });
     TerminalHandle { shared }
 }
 
@@ -1464,36 +1412,6 @@ fn finish(shared: &std::sync::Weak<Shared>, r: Result<(), ClientError>) {
         shared.update(|s| s.fail(e.to_string()));
     }
     shared.update(|s| s.disconnected());
-}
-
-async fn view_peer(
-    shared: &std::sync::Weak<Shared>,
-    api: &crate::core::api::Api,
-    computer: &str,
-    project: &str,
-    mut rx: tokio::sync::mpsc::UnboundedReceiver<String>,
-) -> Result<(), ClientError> {
-    let reach = TermReach::Peer(api.clone());
-    let TermTarget::Api(path) = list_target(&reach, computer, project, Some("agent"), true)? else {
-        return Err(ClientError::Protocol("the terminal list has no path over the transport".into()));
-    };
-    let (status, body) = api.raw_request(reqwest::Method::GET, &path, None).await.map_err(api_failure)?;
-    if !(200..300).contains(&status) {
-        return Err(match status_refusal(status, &body) {
-            Some(t) => ClientError::Refused(t),
-            None => ClientError::Protocol(format!("terminal list answered {status}: {}", String::from_utf8_lossy(&body))),
-        });
-    }
-    let list: Vec<TermInfo> = serde_json::from_slice(&body).map_err(|e| ClientError::Protocol(e.to_string()))?;
-    let pick = pick_agent_terminal(&list);
-    let TermPick::One(term_id) = &pick else {
-        if let Some(strong) = shared.upgrade() {
-            *strong.pick.lock().unwrap_or_else(|e| e.into_inner()) = Some(pick);
-        }
-        return Ok(());
-    };
-    let r = stream_peer(shared, api, computer, term_id, TermHello::viewer(), &mut rx, None).await;
-    after_peer_end(api, r).await.map(|_| ())
 }
 
 /// Attaches to `term_id` over the transport and runs until the stream ends. `policy` is the
@@ -1785,78 +1703,186 @@ where
     }
 }
 
-/// Watches a project's agent terminal on `computer_id`, read-only: lists the project's running
-/// terminals, takes the one agent terminal there is ([`pick_agent_terminal`]) and attaches with
-/// [`TermHello::viewer`]. With none, or with several, nothing is attached and [`TerminalHandle::pick`]
-/// says which. Dropping the last clone of the handle detaches; the terminal keeps running.
-pub fn start_view(
-    base_url: &str,
-    computer_id: &str,
-    project: &str,
-    on_change: Option<ChangeCallback>,
-) -> TerminalHandle {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let shared = Arc::new(Shared {
-        session: Mutex::new(TerminalSession::new()),
-        revision: AtomicU64::new(0),
-        size: Mutex::new((80, 24)),
-        tx,
-        on_change,
-        pick: Mutex::new(None),
-    });
-    shared.update(|s| s.connecting());
+/// Shows the newest agent run of Ember session `session`, read-only (FR-L18.11): lists the
+/// session's runs on `reach`, reads the newest, and every [`RUN_POLL`] looks for a newer one,
+/// which replaces it on the screen. With no run, [`TerminalHandle::no_run`] says so. Nothing is
+/// ever sent: a run takes no input. Dropping the last clone of the handle stops it.
+pub fn start_run_view(reach: TermReach, session: &str, on_change: Option<ChangeCallback>) -> TerminalHandle {
+    if let TermReach::Http(base) = &reach
+        && is_peer_base(base)
+    {
+        return refused_handle(crate::app::device_link::UNREACHABLE, on_change);
+    }
+    let (shared, rx) = new_shared(on_change);
     let task_shared = Arc::downgrade(&shared);
-    let (base, computer, project) = (base_url.to_owned(), computer_id.to_owned(), project.to_owned());
-    crate::app::services::services().rt.spawn(async move {
-        if let Err(e) = view(&task_shared, &base, &computer, &project, rx).await
-            && let Some(shared) = task_shared.upgrade() {
-                shared.update(|s| s.fail(e.to_string()));
-            }
-        if let Some(shared) = task_shared.upgrade() {
-            shared.update(|s| s.disconnected());
-        }
+    let session = session.to_owned();
+    spawn_task(async move {
+        let r = watch_runs(&task_shared, &reach, &session, rx).await;
+        finish(&task_shared, r);
     });
     TerminalHandle { shared }
 }
 
-async fn view(
+/// The run the pane shows: the newest of `runs` (the list is newest first).
+pub fn newest_run(runs: &[RunSummary]) -> Option<&RunSummary> {
+    runs.iter().max_by_key(|r| r.started_ms)
+}
+
+async fn watch_runs(
     shared: &std::sync::Weak<Shared>,
-    base: &str,
-    computer: &str,
-    project: &str,
+    reach: &TermReach,
+    session: &str,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) -> Result<(), ClientError> {
-    let token = crate::core::token::token_allowed_for(base)
-        .then(crate::core::token::server_token_from_env)
-        .flatten();
-    let mut get = reqwest::Client::new().get(terms_list_url(base, computer, project, Some("agent"), true));
-    if let Some(token) = &token {
-        get = get.bearer_auth(token);
-    }
-    let list: Vec<TermInfo> = get.send().await?.error_for_status()?.json().await?;
-    let pick = pick_agent_terminal(&list);
-    let TermPick::One(term_id) = &pick else {
-        if let Some(strong) = shared.upgrade() {
-            *strong.pick.lock().unwrap_or_else(|e| e.into_inner()) = Some(pick);
+    let mut shown: Option<String> = None;
+    loop {
+        let runs = list_runs(reach, session).await?;
+        // The handle is held only for these updates, so dropping it ends the pane.
+        let next = {
+            let Some(strong) = shared.upgrade() else { return Ok(()) };
+            match newest_run(&runs) {
+                None => {
+                    strong.no_run.store(true, Ordering::Release);
+                    strong.update(|s| s.disconnected());
+                    None
+                }
+                Some(run) if shown.as_deref() != Some(run.id.as_str()) => {
+                    strong.no_run.store(false, Ordering::Release);
+                    strong.update(|s| {
+                        *s = TerminalSession::new();
+                        s.connecting();
+                    });
+                    Some(run.id.clone())
+                }
+                Some(_) => None,
+            }
+        };
+        if let Some(run) = next {
+            shown = Some(run.clone());
+            read_run(shared, reach, session, &run, &mut rx).await?;
         }
-        return Ok(());
-    };
-    stream(shared, RelayTarget { base, computer, term_id, token }, TermHello::viewer(), &mut rx, None).await.map(|_| ())
+        tokio::select! {
+            _ = tokio::time::sleep(RUN_POLL) => {}
+            frame = rx.recv() => {
+                if frame.is_none() {
+                    return Ok(());
+                }
+            }
+        }
+        if shared.upgrade().is_none() {
+            return Ok(());
+        }
+    }
+}
+
+/// The session's runs on `reach`.
+async fn list_runs(reach: &TermReach, session: &str) -> Result<Vec<RunSummary>, ClientError> {
+    match reach {
+        TermReach::Http(base) => {
+            check_relay(base)?;
+            let token = crate::core::token::token_allowed_for(base)
+                .then(crate::core::token::server_token_from_env)
+                .flatten();
+            let mut get = reqwest::Client::new().get(runs_url(base, session));
+            if let Some(token) = &token {
+                get = get.bearer_auth(token);
+            }
+            Ok(get.send().await?.error_for_status()?.json().await?)
+        }
+        TermReach::Peer(api) => {
+            let path = below_api(runs_url("", session));
+            let (status, body) = api.raw_request(reqwest::Method::GET, &path, None).await.map_err(api_failure)?;
+            if !(200..300).contains(&status) {
+                return Err(match status_refusal(status, &body) {
+                    Some(t) => ClientError::Refused(t),
+                    None => ClientError::Protocol(format!("run list answered {status}: {}", String::from_utf8_lossy(&body))),
+                });
+            }
+            serde_json::from_slice(&body).map_err(|e| ClientError::Protocol(e.to_string()))
+        }
+    }
+}
+
+/// Reads run `run` until it ends or the socket closes.
+async fn read_run(
+    shared: &std::sync::Weak<Shared>,
+    reach: &TermReach,
+    session: &str,
+    run: &str,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+) -> Result<(), ClientError> {
+    match reach {
+        TermReach::Http(base) => {
+            check_relay(base)?;
+            ensure_tls_provider();
+            let mut upgrade = run_attach_url(base, session, run).into_client_request()?;
+            let token = crate::core::token::token_allowed_for(base)
+                .then(crate::core::token::server_token_from_env)
+                .flatten();
+            if let Some(token) = &token {
+                let value = HeaderValue::from_str(&crate::core::token::bearer_header(token))
+                    .map_err(|_| ClientError::Protocol("the server token is not a valid header value".into()))?;
+                upgrade.headers_mut().insert("Authorization", value);
+            }
+            let (mut ws, _) = tokio_tungstenite::connect_async(upgrade).await?;
+            read_run_socket(shared, &mut ws, rx).await
+        }
+        TermReach::Peer(api) => {
+            let path = below_api(runs_url("", session));
+            let path = format!("{path}/{}/attach", encode_segment(run));
+            let mut ws = api.open_peer_socket(&path).await.map_err(api_failure)?;
+            read_run_socket(shared, &mut ws, rx).await
+        }
+    }
+}
+
+/// Applies a run socket's frames (the terminal events `attached`, `output` and `exit`) until the
+/// run ends. Frames from the handle are never sent; its closing ends the read.
+async fn read_run_socket<S>(
+    shared: &std::sync::Weak<Shared>,
+    ws: &mut tokio_tungstenite::WebSocketStream<S>,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+) -> Result<(), ClientError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let live = || shared.upgrade().ok_or_else(|| ClientError::Protocol("terminal closed".into()));
+    loop {
+        tokio::select! {
+            incoming = ws.next() => match incoming {
+                None | Some(Ok(Message::Close(_))) => return Ok(()),
+                Some(Ok(Message::Text(text))) => {
+                    let event = match serde_json::from_str::<TermEvent>(&text) {
+                        Ok(event) => event,
+                        Err(e) => {
+                            tracing::warn!("skipping an unparsable run frame: {e}");
+                            live()?.update(|s| s.frame_error());
+                            continue;
+                        }
+                    };
+                    let end = matches!(event, TermEvent::Exit { .. });
+                    live()?.update(|s| s.apply_event(event));
+                    if end {
+                        return Ok(());
+                    }
+                }
+                Some(Ok(_)) => {}
+                Some(Err(tokio_tungstenite::tungstenite::Error::ConnectionClosed)) => return Ok(()),
+                Some(Err(e)) => return Err(e.into()),
+            },
+            outgoing = rx.recv() => {
+                if outgoing.is_none() {
+                    let _ = ws.close(None).await;
+                    return Ok(());
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fr_l18_a_viewer_attaches_read_only_without_resizing_the_shared_terminal() {
-        let hello = serde_json::to_value(TermHello::viewer()).unwrap();
-        assert_eq!(hello["read_only"], true);
-        assert_eq!(hello["active"], false, "a viewer must not take the terminal's size");
-        assert_eq!(hello["snapshot"], true);
-        assert_eq!(hello["kind"], "ember-app");
-        assert!(hello["size"].is_null());
-    }
 
     #[test]
     fn fr_l31_16_a_task_terminal_is_a_new_session_running_the_program() {
@@ -1889,19 +1915,23 @@ mod tests {
         assert_eq!(terms_list_url("http://s:1", "c", "p", None, false), "http://s:1/api/computers/c/terms?project=p");
     }
 
-    fn term(id: &str, origin: &str, state: &str) -> TermInfo {
-        TermInfo { id: id.into(), origin: origin.into(), state: state.into(), ..Default::default() }
+    #[test]
+    fn fr_l18_11_the_pane_reads_the_sessions_run_urls() {
+        assert_eq!(runs_url("http://s:1/", "s 1"), "http://s:1/api/sessions/s%201/runs");
+        assert_eq!(run_attach_url("https://s:1", "s1", "r/1"), "wss://s:1/api/sessions/s1/runs/r%2F1/attach");
+        assert_eq!(run_attach_url("http://s:1", "s1", "r1"), "ws://s:1/api/sessions/s1/runs/r1/attach");
+        let list: Vec<RunSummary> =
+            serde_json::from_str(r#"[{"id":"b","state":"running","started_ms":9,"command":["ls"]},{"id":"a","state":"exited","started_ms":5}]"#)
+                .unwrap();
+        assert_eq!(list[0].id, "b");
     }
 
     #[test]
-    fn fr_l18_a_member_terminal_is_picked_only_when_it_is_the_one_running_agent_terminal() {
-        assert_eq!(pick_agent_terminal(&[]), TermPick::None);
-        assert_eq!(pick_agent_terminal(&[term("a", "agent", "running")]), TermPick::One("a".into()));
-        let mixed = [term("e", "ide-ember", "running"), term("x", "agent", "exited"), term("a", "agent", "running")];
-        assert_eq!(pick_agent_terminal(&mixed), TermPick::One("a".into()), "other origins and ended terminals do not count");
-        let two = [term("a", "agent", "running"), term("b", "agent", "running")];
-        assert_eq!(pick_agent_terminal(&two), TermPick::Ambiguous, "two candidates and no link to a member: no guess");
-        assert_eq!(pick_agent_terminal(&[term("e", "ide-ember", "running")]), TermPick::None);
+    fn fr_l18_11_the_pane_shows_the_newest_run() {
+        let run = |id: &str, started_ms: i64| RunSummary { id: id.into(), state: "exited".into(), started_ms };
+        assert_eq!(newest_run(&[]), None);
+        let runs = [run("a", 5), run("c", 9), run("b", 7)];
+        assert_eq!(newest_run(&runs).map(|r| r.id.as_str()), Some("c"));
     }
 
     #[test]
@@ -2266,10 +2296,6 @@ mod tests {
         assert!(reach.is_peer());
         // Over the transport: paths below `/api` for the `Api`, never a URL built from `peer:<id>`.
         assert_eq!(
-            list_target(&reach, "local", "/w", Some("agent"), true).unwrap(),
-            TermTarget::Api("/computers/local/terms?project=%2Fw&origin=agent&running=true".into())
-        );
-        assert_eq!(
             attach_target(&reach, "c 1", "t/1").unwrap(),
             TermTarget::Api("/computers/c%201/terms/t%2F1/attach".into())
         );
@@ -2283,20 +2309,14 @@ mod tests {
         assert!(!reach.is_peer());
         // Unchanged: the same URLs the HTTP path built before.
         assert_eq!(
-            list_target(&reach, "local", "/w", Some("agent"), true).unwrap(),
-            TermTarget::Url(terms_list_url("http://127.0.0.1:8740", "local", "/w", Some("agent"), true))
-        );
-        assert_eq!(
             attach_target(&reach, "local", "t1").unwrap(),
             TermTarget::Url(attach_url("http://127.0.0.1:8740", "local", "t1"))
         );
         // `peer:<id>` with no transport `Api` is refused with the device sentence, not dialed.
         let peerish = TermReach::Http("peer:abcd".into());
-        for r in [list_target(&peerish, "local", "/w", None, false), attach_target(&peerish, "local", "t1")] {
-            match r {
-                Err(ClientError::Refused(t)) => assert_eq!(t, crate::app::device_link::UNREACHABLE),
-                other => panic!("{other:?}"),
-            }
+        match attach_target(&peerish, "local", "t1") {
+            Err(ClientError::Refused(t)) => assert_eq!(t, crate::app::device_link::UNREACHABLE),
+            other => panic!("{other:?}"),
         }
         // A remote plain http server is still refused as before (FR-L31.19).
         match attach_target(&TermReach::Http("http://192.0.2.1:8740".into()), "local", "t1") {

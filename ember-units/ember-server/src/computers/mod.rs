@@ -998,6 +998,8 @@ pub struct Computers {
     /// The CLIs registered on this server as nodes call them, once served
     /// ([`Computers::serve_server_clis`]).
     server_clis: std::sync::OnceLock<Arc<crate::api::tools::server_cli::ServerClis>>,
+    /// The run record (FR-L18.11): every command run for a session's agent is recorded there.
+    runs: std::sync::OnceLock<Arc<crate::runs::Runs>>,
 }
 
 /// Probes in a row that must agree before a fallback or return happens (FR-X3).
@@ -1071,6 +1073,7 @@ impl Computers {
             local: Mutex::new(None),
             works: Mutex::new(HashMap::new()),
             server_clis: std::sync::OnceLock::new(),
+            runs: std::sync::OnceLock::new(),
         })
     }
 
@@ -1314,6 +1317,11 @@ impl Computers {
     /// dir of the data dir the environment names.
     pub fn set_runtime_dir(&self, dir: PathBuf) {
         *self.runtime_dir.lock().unwrap() = Some(dir);
+    }
+
+    /// Records the commands run for sessions' agents in `runs` from now on (FR-L18.11).
+    pub fn set_runs(&self, runs: Arc<crate::runs::Runs>) {
+        let _ = self.runs.set(runs);
     }
 
     /// The proxy URL through which a browser egresses from computer `id` (FR-R1): `None` for
@@ -1662,16 +1670,21 @@ impl Computers {
         }
     }
 
-    /// Environment for a Claude Code process whose Bash tool runs on `c` through `ember-exec`.
-    fn claude_env(&self, session: &str, c: &Computer, env: Option<&EnvInfo>) -> anyhow::Result<Vec<(String, String)>> {
+    /// Environment for a Claude Code process whose Bash tool runs through `ember-exec` on the
+    /// node of computer `computer_id` (named `name`): a registered computer's over the transport,
+    /// or [`LOCAL`]'s in memory (FR-L18.11: every session's shell tool runs on a node).
+    fn claude_env(&self, session: &str, computer_id: &str, name: &str, env: Option<&EnvInfo>) -> anyhow::Result<Vec<(String, String)>> {
         let shim = self.shim.as_ref().ok_or_else(|| {
-            anyhow::anyhow!("the ember-exec shim was not found; set EMBER_EXEC_BIN to run Claude Code on {}", c.name)
+            anyhow::anyhow!("the ember-exec shim was not found; set EMBER_EXEC_BIN to run Claude Code on {name}")
         })?;
         anyhow::ensure!(shim.is_absolute(), "EMBER_EXEC_BIN must be an absolute path");
         // The shim has no transport identity: it reaches the node through the server's bridge,
         // with a secret of its own (FR-X9i). No node URL or token goes into its environment.
-        let peer = peer_addr(c)?;
-        let (address, secret) = self.bridge_grant(session, c, peer)?;
+        let target = match self.resolve(computer_id)? {
+            Some(c) => bridge::BridgeTarget::Peer(peer_addr(&c)?),
+            None => bridge::BridgeTarget::Local(self.work(LOCAL)?),
+        };
+        let (address, secret) = self.bridge_grant(session, computer_id, target)?;
         let mut vars = vec![
             ("CLAUDE_CODE_SHELL_PREFIX".to_string(), shim.to_string_lossy().into_owned()),
             (shim::ENV_BRIDGE.to_string(), address),
@@ -1686,11 +1699,12 @@ impl Computers {
     /// Loopback URL of a new Codex executor for the launch of `rec` on `c`, sending work that
     /// serves that session; it replaces the session's earlier executor, which stops. `env` is the
     /// computer's recorded environment, which the executor reports to codex.
-    fn codex_executor_url(&self, rec: &SessionRecord, c: &Computer, env: Option<&EnvInfo>) -> anyhow::Result<String> {
-        let work = self.work(&c.id)?.serving(rec.agent.as_str(), rec.id.clone());
-        let e = codex_exec::CodexExecutor::start(work, env.cloned())?;
+    fn codex_executor_url(&self, rec: &SessionRecord, computer_id: &str, env: Option<&EnvInfo>) -> anyhow::Result<String> {
+        let work = self.work(computer_id)?.serving(rec.agent.as_str(), rec.id.clone());
+        let runs = self.runs.get().map(|runs| runs.recorder(&rec.id));
+        let e = codex_exec::CodexExecutor::start(work, env.cloned(), runs)?;
         let url = e.url().to_string();
-        self.codex_executors.lock().unwrap().insert(rec.id.clone(), (c.id.clone(), e));
+        self.codex_executors.lock().unwrap().insert(rec.id.clone(), (computer_id.to_string(), e));
         Ok(url)
     }
 
@@ -1699,21 +1713,27 @@ impl Computers {
         self.codex_executors.lock().unwrap().remove(session);
     }
 
-    /// The bridge's address and a fresh secret for `session`'s launch that reaches `peer`,
+    /// The bridge's address and a fresh secret for `session`'s launch that reaches `target`,
     /// starting the bridge on first use (FR-X9i). The session's earlier secret is void.
-    fn bridge_grant(&self, session: &str, c: &Computer, peer: PeerAddr) -> anyhow::Result<(String, String)> {
+    fn bridge_grant(&self, session: &str, computer_id: &str, target: bridge::BridgeTarget) -> anyhow::Result<(String, String)> {
+        if matches!(target, bridge::BridgeTarget::Peer(_)) && self.dialer.is_none() {
+            anyhow::bail!("computer {computer_id} is reached over the transport, but this server has none");
+        }
         let mut bridge = self.bridge.lock().unwrap();
         if bridge.is_none() {
-            let dialer = self.dialer.clone().ok_or_else(|| {
-                anyhow::anyhow!("computer {} is reached over the transport, but this server has none", c.name)
-            })?;
+            let dialer = self.dialer.clone();
             let dir = self.runtime_dir.lock().unwrap().clone().unwrap_or_else(|| {
                 crate::runtime_dir::runtime_dir(&crate::runtime_dir::data_dir_from_vars(|name| std::env::var_os(name)))
             });
-            *bridge = Some(bridge::ExecBridge::start(dialer, &dir, self.server_clis.get().cloned())?);
+            *bridge = Some(bridge::ExecBridge::start(
+                dialer,
+                &dir,
+                self.server_clis.get().cloned(),
+                self.runs.get().cloned(),
+            )?);
         }
         let b = bridge.as_ref().expect("started above");
-        Ok((b.address().to_string(), b.grant(session, &c.id, peer)))
+        Ok((b.address().to_string(), b.grant(session, computer_id, target)))
     }
 
     /// The environment block for a session's current computer (FR-X3), or `None` when the
@@ -1734,31 +1754,49 @@ impl Computers {
     /// Route the agent's tools to a session's current computer: Codex's executor or the
     /// Claude Code shell shim. The environment block is [`Computers::instructions`].
     pub fn configure_start(&self, rec: &SessionRecord, req: &mut StartRequest) -> anyhow::Result<()> {
-        let Some(sc) = self.registry.session_computer(&rec.id)? else {
-            return Ok(());
-        };
-        let computer = self.resolve(&sc.computer_id)?;
-        req.env.push(("EMBER_COMPUTER_ID".into(), sc.computer_id.clone()));
+        // Every session's commands are recorded, on this server's computer too (FR-L18.11).
+        req.runs = self.runs.get().map(|runs| runs.recorder(&rec.id));
+        // A session that never switched is on this server's computer.
+        let sc = self.registry.session_computer(&rec.id)?;
+        if let Some(sc) = &sc {
+            req.env.push(("EMBER_COMPUTER_ID".into(), sc.computer_id.clone()));
+        }
+        let computer_id = sc.as_ref().map(|sc| sc.computer_id.clone()).unwrap_or_else(|| LOCAL.to_string());
+        let env = sc.as_ref().and_then(|sc| sc.env.as_ref());
+        let computer = self.resolve(&computer_id)?;
+        // Claude Code's and Codex's shell tools always run on a node, this server's own included,
+        // so the server carries out (and records) every command (FR-L18.11).
+        match rec.agent {
+            AgentKind::ClaudeCode => {
+                let name = computer.as_ref().map(|c| c.name.clone()).unwrap_or_else(|| LOCAL_NAME.to_string());
+                req.env.extend(self.claude_env(&rec.id, &computer_id, &name, env)?);
+                if computer.is_some() {
+                    if let Some((_, Some(ctl))) = self.mounts.get() {
+                        req.env.push((mount::ENV_CTL.into(), ctl.path.to_string_lossy().into_owned()));
+                    }
+                }
+                return Ok(());
+            }
+            AgentKind::Codex => {
+                req.remote = Some(RemoteExec {
+                    environment_id: format!("ember-{computer_id}"),
+                    exec_server_url: self.codex_executor_url(rec, &computer_id, env)?,
+                });
+                return Ok(());
+            }
+            _ => {}
+        }
         let Some(c) = computer else {
             return Ok(());
         };
         match rec.agent {
-            AgentKind::ClaudeCode => {
-                req.env.extend(self.claude_env(&rec.id, &c, sc.env.as_ref())?);
-                if let Some((_, Some(ctl))) = self.mounts.get() {
-                    req.env.push((mount::ENV_CTL.into(), ctl.path.to_string_lossy().into_owned()));
-                }
-            }
-            AgentKind::Codex => {
-                req.remote = Some(RemoteExec {
-                    environment_id: format!("ember-{}", c.id),
-                    exec_server_url: self.codex_executor_url(rec, &c, sc.env.as_ref())?,
-                });
-            }
+            AgentKind::ClaudeCode | AgentKind::Codex => {}
             AgentKind::Antigravity => {
                 anyhow::bail!("Antigravity sessions cannot run on another computer yet")
             }
+            #[cfg(any(test, feature = "scripted-agent"))]
             AgentKind::Scripted => {}
+            AgentKind::Unknown(name) => anyhow::bail!("unknown agent {} cannot be started", name.as_str()),
             // ACP agents ask the client (Ember) to read/write files and run commands; the ACP
             // adapter serves those requests as work on this computer's node (FR-X9b, FR-X9j),
             // over the transport.
@@ -2463,6 +2501,7 @@ mod tests {
             id: id.into(),
             project: "acme".into(),
             agent,
+            agent_unknown: false,
             cwd: cwd.to_string_lossy().into_owned(),
             model: None,
             native_id: None,

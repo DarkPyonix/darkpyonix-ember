@@ -235,6 +235,17 @@ impl WorkClient {
         self
     }
 
+    /// For a client of the node composed into this process: a byte stream to that node, served
+    /// as a transport stream is (the `Work` frame first, then frames in its encoding), for a relay
+    /// that speaks the frames itself (the server's exec bridge, SPEC `FR-X9i`). `None` for a
+    /// client that reaches its node another way.
+    pub fn in_process_stream(&self) -> Option<tokio::io::DuplexStream> {
+        let Reach::InProcess(handler) = &self.reach else { return None };
+        let (client, node) = tokio::io::duplex(2 * super::MAX_FRAME);
+        tokio::spawn(handler::serve_stream(handler.clone(), node));
+        Some(client)
+    }
+
     /// The session this client serves; empty when it serves none.
     pub fn session(&self) -> &str {
         &self.session

@@ -533,7 +533,7 @@ pub fn account_sid(name: &str) -> io::Result<String> {
 }
 
 /// The string form of the SID at `sid`.
-pub fn sid_string(sid: *mut c_void) -> io::Result<String> {
+pub(crate) fn sid_string(sid: *mut c_void) -> io::Result<String> {
     let mut text: *mut u16 = std::ptr::null_mut();
     // SAFETY: a valid SID and an out pointer LocalAlloc'd by the call.
     if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {

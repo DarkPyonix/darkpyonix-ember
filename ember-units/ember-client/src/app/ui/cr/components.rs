@@ -1097,6 +1097,12 @@ pub struct FieldOptions {
     /// Text that can be selected and copied but not edited, read as not editable by assistive
     /// technology (`TextField`'s `read_only`, compose-rust#826).
     pub read_only: bool,
+    /// The field is a combobox to assistive technology (`Role::ComboBox`, compose-rust#942 in
+    /// the pin), the search over a list box of options.
+    pub combobox: bool,
+    /// The option a combobox's keys point at while the caret stays in the field
+    /// (`Modifier::active_descendant`, `aria-activedescendant`): the handle bound to that option.
+    pub active_descendant: Option<cu::FocusHandle>,
 }
 
 /// The type step of a field's text and placeholder when no role is named (style.css `.field`).
@@ -1252,6 +1258,11 @@ fn FieldNode(o: FieldOptions, modifier: Modifier) {
     // and a long token such as a path or a URL breaks inside itself rather than clipping.
     let modifier = match o.label {
         Some(name) => modifier.label(name),
+        None => modifier,
+    };
+    let modifier = if o.combobox { modifier.role(Role::ComboBox) } else { modifier };
+    let modifier = match o.active_descendant.as_ref() {
+        Some(option) => modifier.active_descendant(option),
         None => modifier,
     };
     // FR-L10.2 (#844): the text and the placeholder take Ember's scale step, 14 px

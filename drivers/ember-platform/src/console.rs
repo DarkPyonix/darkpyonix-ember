@@ -53,7 +53,7 @@ pub fn size() -> Option<PtySize> {
         }
         let rows = i32::from(info.srWindow.Bottom) - i32::from(info.srWindow.Top) + 1;
         let cols = i32::from(info.srWindow.Right) - i32::from(info.srWindow.Left) + 1;
-        (rows > 0 && cols > 0).then(|| PtySize { rows: rows as u16, cols: cols as u16 })
+        (rows > 0 && cols > 0).then_some(PtySize { rows: rows as u16, cols: cols as u16 })
     }
 }
 

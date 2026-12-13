@@ -40,8 +40,16 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         needs_person: bool,
     },
-    /// An approval was answered.
-    ApprovalResolved { approval_id: String, decision: ApprovalDecision },
+    /// An approval was answered. `by_person` is true when a person sent the answer (the approvals
+    /// API or a channel) and absent when Ember or the adapter resolved it (approve-all, `edits`
+    /// mode, a timeout or a cancel); rows stored before it existed have none and count as
+    /// automatic (FR-U7a).
+    ApprovalResolved {
+        approval_id: String,
+        decision: ApprovalDecision,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_person: bool,
+    },
     /// Token usage reported by the agent (FR-U3).
     Usage { input_tokens: u64, output_tokens: u64 },
     /// The agent's account hit a rate or usage limit (FR-U3). `resets_at` is a Unix time in
@@ -375,6 +383,7 @@ mod tests {
         let s = s.after(&AgentEvent::ApprovalResolved {
             approval_id: "a".into(),
             decision: ApprovalDecision::AllowOnce,
+            by_person: true,
         });
         assert_eq!(s, SessionStatus::Running);
         let s = s.after(&AgentEvent::TurnEnded { outcome: TurnOutcome::Completed });

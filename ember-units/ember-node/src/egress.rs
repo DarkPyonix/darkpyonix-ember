@@ -13,8 +13,8 @@
 //! `EMBER_NODE_SOCKS_LISTEN=<addr>` also serves SOCKS5 on a TCP port, for direct use on a LAN.
 //! Clients connecting from loopback need no authentication; anyone else must use
 //! username/password authentication (RFC 1929) with the node's local token
-//! ([`crate::config::NodeConfig::token`], in `local.json`) as the password (the username is
-//! ignored).
+//! ([`crate::config::NodeConfig::token`]: `EMBER_NODE_TOKEN`, else the `node_token` of
+//! `enrol.json`) as the password (the username is ignored).
 //!
 //! # Policy
 //!

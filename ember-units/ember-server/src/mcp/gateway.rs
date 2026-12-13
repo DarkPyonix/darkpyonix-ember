@@ -18,6 +18,9 @@
 //!   no call can pass unchecked (batches left the protocol in 2025-06-18; Claude Code and Codex
 //!   send single frames).
 //!
+//! With `--integration <id>` there is no server process: the gateway answers an integration's
+//! tool set itself through ember-server ([`integration`], FR-S14c).
+//!
 //! Stdout carries protocol frames only. Diagnostics go to stderr and never contain the token or
 //! the URL.
 
@@ -31,8 +34,12 @@ use serde_json::{json, Value};
 
 use crate::a2a::client::Client;
 
+pub mod integration;
+
 /// `ember-a2a mcp <SUBCOMMAND>`.
 pub const SUBCOMMAND: &str = "gateway";
+/// `ember-a2a mcp gateway <INTEGRATION_FLAG> <integration id>`: an integration's tool set (FR-S14c).
+pub const INTEGRATION_FLAG: &str = "--integration";
 /// The route that decides one call (runtime token).
 pub const CALLS_PATH: &str = "/api/a2a/mcp/calls";
 /// What the gateway reads and the server it starts never gets: the session's runtime token is
@@ -43,6 +50,8 @@ pub const GATEWAY_ENV: [&str; 3] = ["EMBER_URL", "EMBER_RUNTIME_TOKEN", "EMBER_S
 pub const DENIED_ACCESS: &str = "Ember's Tools access does not allow this MCP tool in this session.";
 /// Denied by the person who answered the approval (`code: person`).
 pub const DENIED_PERSON: &str = "The person declined this MCP tool call in Ember.";
+/// The integration's server-held connection is missing (`code: not_connected`, FR-S14c).
+pub const NOT_CONNECTED: &str = "Not connected: ask the owner to connect GitHub on the server.";
 /// The server is gone, off or out of scope, or the session's agent run ended (`code: unavailable`).
 pub const UNAVAILABLE: &str = "This MCP server is not available to this session in Ember.";
 /// The server could not be asked.
@@ -52,7 +61,7 @@ pub const BATCH_REFUSED: &str = "The Ember MCP gateway does not accept tools/cal
 /// A second held `tools/call` with the id of one still held.
 pub const DUPLICATE_ID: &str = "A tools/call with this id is already waiting in the Ember MCP gateway.";
 
-const USAGE: &str = "usage: ember-a2a mcp gateway <server-id> (--http | -- <command> [args...])";
+const USAGE: &str = "usage: ember-a2a mcp gateway (<server-id> (--http | -- <command> [args...]) | --integration <integration-id>)";
 
 /// Ember's answer for one call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +84,7 @@ pub fn sentence_for_code(code: Option<&str>) -> &'static str {
     match code {
         Some("access") => DENIED_ACCESS,
         Some("person") => DENIED_PERSON,
+        Some("not_connected") => NOT_CONNECTED,
         _ => UNAVAILABLE,
     }
 }
@@ -294,9 +304,12 @@ fn hold_call(msg: Value, frame: Vec<u8>, held: &HeldCalls, out: &Out, server: &T
 
 /// Entry point of `ember-a2a mcp gateway`; returns the process exit code.
 pub fn run_stdio(args: &[String]) -> i32 {
-    if let [server, mode] = args {
-        if mode == "--http" {
-            return super::http::run(server);
+    if let [first, second] = args {
+        if second == "--http" {
+            return super::http::run(first);
+        }
+        if first == INTEGRATION_FLAG && !second.is_empty() {
+            return integration::run(second);
         }
     }
     let (server_id, command, rest) = match args {
@@ -553,6 +566,7 @@ mod tests {
             (200, json!({"decision": "deny", "code": "access", "error": "secret text"}), DENIED_ACCESS),
             (200, json!({"decision": "deny", "code": "person"}), DENIED_PERSON),
             (200, json!({"decision": "deny", "code": "unavailable"}), UNAVAILABLE),
+            (200, json!({"decision": "deny", "code": "not_connected"}), NOT_CONNECTED),
             (200, json!({"decision": "maybe"}), UNREACHABLE),
             (401, json!({"code": "unauthorized", "error": "x"}), UNAVAILABLE),
             (500, json!({"error": "boom"}), UNREACHABLE),

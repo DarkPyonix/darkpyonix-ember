@@ -4,7 +4,7 @@
 # …/bin/dpx-ose-server.cmd) on stdout, nothing else, so:
 #
 #   export EMBER_OSE_SERVER="$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)"
-#   cargo test --manifest-path ember-units/ember-client/Cargo.toml --test live_ose -- --ignored --nocapture
+#   cargo test --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test live_ose -- --nocapture
 #
 # Picks the most recent *successful* run of .github/workflows/test-ose.yml that still has an
 # unexpired artifact named dpx-ose-<target> (pull-request runs and dispatches limited to other

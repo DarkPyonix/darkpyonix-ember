@@ -57,6 +57,9 @@ pub struct SharedLive {
     pub agent_store_rev: MutableState<u64>,
     /// Tokens per account per UTC day, last 14 days (FR-U7); empty until loaded.
     pub usage: MutableState<Vec<DailyUsage>>,
+    /// The owner's name (FR-L44.7): the main server's (`GET /api/owner/profile`), or the demo
+    /// source's on demo data. `None` while it is not known.
+    pub owner_name: MutableState<Option<String>>,
     /// Tokens per UTC day over the last 14 days, all harnesses (FR-U7, #332).
     pub usage_summary: MutableState<crate::app::ui::usage::Load<UsageSummary>>,
     /// Each member's turns and tokens over the last 7 local days (FR-L23.2): the Home 팀원별
@@ -99,6 +102,7 @@ impl SharedLive {
             agent_defaults: mutable_state_of(Default::default()),
             agent_store_rev: mutable_state_of(0),
             usage: mutable_state_of(Vec::new()),
+            owner_name: mutable_state_of(None),
             usage_summary: mutable_state_of(Default::default()),
             members_usage: mutable_state_of(Default::default()),
             github: mutable_state_of(Default::default()),

@@ -275,6 +275,10 @@ pub fn new_project_name(raw: &str, existing: &[String]) -> Result<String, &'stat
     }
 }
 
+/// The demo source's owner name (FR-L44.7): what 홈 greets while the app runs on demo data. It
+/// is also the author of the demo's commits and pull requests.
+pub const OWNER_NAME: &str = "BREW";
+
 /// Whether the app runs on the demo source: no main server is chosen (FR-L44.1). False before
 /// the services are installed.
 pub fn is_active() -> bool {

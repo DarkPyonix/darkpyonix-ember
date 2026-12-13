@@ -8,13 +8,16 @@
 use compose_rust::ui::Modifier;
 use compose_rust::Alignment;
 
-use super::components::{AppButton, ButtonKind, EmberSheet, InsetPanel, Label};
+use compose_rust::runtime::{mutable_state_of, remember};
+
+use super::components::{AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, InsetPanel, Label};
+use super::notice;
+use super::shell::{NavIcon, ICON_USER_SVG};
 use super::theme::*;
 use crate::app::account::{self, Choice, LocalServer};
 use crate::app::config::AppPlatform;
 use crate::app::services::try_services;
 use crate::app::ui::coexist::shared_ui;
-use crate::app::ui::shell::{avatar_initial, DEMO_USER};
 
 /// The sheet of the account button, mounted once by the shell: 메인 서버 설정 in demo, 계정
 /// with a server chosen (FR-L44.2). Open while `SharedUi::account_open` is set.
@@ -83,12 +86,62 @@ pub fn SetupContent() {
     }) };
 }
 
+/// 계정's 이름 field (FR-L44.7): the owner's name as the main server keeps it, with 저장. A name
+/// the server would refuse is not sent; the reason shows under the field.
+fn NameField(current: Option<String>) {
+    let p = ember_theme().palette;
+    let typed = remember(|| mutable_state_of(current.unwrap_or_default()));
+    let problem = remember(|| mutable_state_of(None::<&'static str>));
+    let saving = remember(|| mutable_state_of(false));
+    Label(account::NAME_ROW, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0).width(0.0), content = || {
+            EmberField(FieldOptions {
+                fill_max_width: true,
+                placeholder: account::NAME_PLACEHOLDER.to_string(),
+                text: Some(typed.get_untracked()),
+                on_value_change: Some(Box::new(move |v| {
+                    problem.set(None);
+                    typed.set(v)
+                })),
+                ..Default::default()
+            });
+        }) };
+        AppButton(account::NAME_SAVE, None, ButtonKind::Default, false, !saving.get(), false, move || {
+            let name = typed.get_untracked();
+            if let Some(why) = account::name_problem(&name) {
+                problem.set(Some(why));
+                return;
+            }
+            saving.set(true);
+            crate::app::bridge::save_owner_name(name.trim().to_string(), move |out| {
+                use crate::app::bridge::NameSave;
+                saving.set(false);
+                match out {
+                    NameSave::Saved => notice::post_to(notice::SHELL_WINDOW, account::NAME_SAVED),
+                    // The worker names the window: the sheet is the shell's. The owner notice
+                // opens the owner code sheet (FR-S12).
+                    NameSave::OwnerRequired(text) => notice::post_to(notice::SHELL_WINDOW, text),
+                    NameSave::Refused => problem.set(Some(account::NAME_REFUSED)),
+                    NameSave::Failed => problem.set(Some(account::NAME_FAILED)),
+                }
+            });
+        });
+    }) };
+    match problem.get() {
+        Some(why) => Label(why, Fs::Xs, Weight::Regular, Some(paint(p.red.strong)), Some(2)),
+        None => Label(account::NAME_HINT, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2)),
+    }
+}
+
 /// 계정 (FR-L44.5): the user, the server with its state and 연결 해제, and what disconnecting
-/// does.
+/// does. The user is the main server's owner name, edited here (FR-L44.7).
 pub fn AccountContent() {
     let p = ember_theme().palette;
     let fixed = crate::app::server_fixed_by_env();
-    let (name, _) = DEMO_USER;
+    let owner = shared_ui().live.owner_name.get();
+    let name = account::shown_name(owner.as_deref());
+    let letter = account::avatar_letter(owner.as_deref());
     let (line, lit) = super::shell::account_server_line();
     { use ::compose_rust::ui::Column; Column!(spacing = SP[3], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
@@ -96,11 +149,15 @@ pub fn AccountContent() {
                     .size(28.0, 28.0)
                     .background(paint(p.blue.strong))
                     .corner_radius(14.0), alignment = Alignment::Center, {
-                Label(&avatar_initial(name), Fs::Sm, Weight::Semibold, Some(paint(compose_rust::Color::rgb(0xffffff))), None);
+                match &letter {
+                    Some(l) => Label(l, Fs::Sm, Weight::Semibold, Some(paint(compose_rust::Color::rgb(0xffffff))), None),
+                    None => NavIcon(ICON_USER_SVG, 0xffff_ffff, 16.0),
+                }
             }) };
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
             Label(name, Fs::Md, Weight::Semibold, Some(paint(p.text)), Some(1));
         }) };
+        NameField(owner.clone());
         InsetPanel(true, || {
             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                 { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().weight(1.0), {
@@ -213,8 +270,23 @@ mod tests {
     fn fr_l44_5_the_account_sheet_has_the_user_the_server_and_disconnect() {
         let _guard = crate::app::services::test_guard();
         let all = texts(AccountContent);
-        for want in [DEMO_USER.0, account::SERVER_ROW, account::DISCONNECT, account::DISCONNECT_NOTE] {
+        for want in [account::NO_NAME, account::SERVER_ROW, account::DISCONNECT, account::DISCONNECT_NOTE] {
             assert!(all.contains(want), "missing {want}: {all}");
         }
+    }
+
+    /// FR-L44.7: 계정 shows the owner's name with the 이름 field and 저장; 메인 서버 설정 (demo)
+    /// has no name field.
+    #[test]
+    fn fr_l44_7_the_account_sheet_edits_the_name_with_a_server_only() {
+        let _guard = crate::app::services::test_guard();
+        shared_ui().live.owner_name.set(Some("octocat".into()));
+        let all = texts(AccountContent);
+        for want in ["octocat", account::NAME_ROW, account::NAME_SAVE, account::NAME_HINT] {
+            assert!(all.contains(want), "missing {want}: {all}");
+        }
+        assert!(!all.contains(account::NO_NAME), "{all}");
+        let setup = texts(SetupContent);
+        assert!(!setup.contains(account::NAME_HINT) && !setup.contains(account::NAME_PLACEHOLDER), "{setup}");
     }
 }

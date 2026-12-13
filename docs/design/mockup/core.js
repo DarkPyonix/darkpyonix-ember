@@ -320,7 +320,8 @@ function setupSheet(){sheet(sheetHead("메인 서버 설정")+
  '<div class="setup-sec"><b>허브로 연결</b><span class="small muted">GitHub 계정의 darkpyonix.dev 허브에 이 기기를 등록하고, 계정의 메인 서버를 골라 연결합니다. 서버 주소와 릴레이를 입력하지 않아도 됩니다.</span><div class="setup-hub col">'+hubStep(0)+'</div></div>'+
  '<div class="setup-sec"><b>직접 입력</b><span class="small muted">이 기기를 서버에 등록한 뒤, 메인 서버가 시작할 때 보여 주는 주소를 넣습니다.</span><div class="setup-peer"><div class="col" style="min-width:0"><span class="small muted">이 기기의 peer id</span><span class="mono setup-pid">7f3a9c1e5b2d8a40c6e1f9b37d5a2c8e4f0b6d19a3c7e5f1b9d2a4c6e8f0b3d5</span></div><button class="btn sm" data-act="acctcopy">복사</button></div><span class="small muted">서버에서 ember-server owner devices add &lt;peer id&gt; &lt;이름&gt;을 실행하면 이 기기가 등록됩니다.</span><input class="field" data-setup="addr" placeholder="&lt;peer id&gt;@&lt;ip&gt;:&lt;port&gt;" aria-label="서버 주소"><input class="field" data-setup="relay" placeholder="릴레이 (선택)" aria-label="릴레이"><div class="setup-end"><button class="btn" data-act="acctmanual">연결</button></div></div>',"acctmodal")}
 function accountSheet(){sheet(sheetHead("계정")+
- '<div class="list-row" style="cursor:default">'+av("BREW","round sm")+'<div class="col spacer" style="min-width:0"><span class="t">BREW</span><span class="s">GitHub 계정 · darkpyonix.dev 허브</span></div></div>'+
+ '<div class="list-row" style="cursor:default">'+av(D.me,"round sm")+'<div class="col spacer" style="min-width:0"><span class="t">'+D.me+'</span></div></div>'+
+ '<div class="setup-sec"><span class="small" style="color:var(--text-2);font-weight:500">이름</span><div class="flex" style="gap:var(--sp2)"><input class="field sm spacer" id="acctName" placeholder="표시할 이름" value="'+D.me+'" aria-label="이름" style="min-width:0"><button class="btn sm" data-act="acctname">저장</button></div><span class="small muted">사이드바와 홈 인사말에 표시됩니다. 메인 서버에 저장됩니다.</span></div>'+
  '<div class="list-row" style="cursor:default"><div class="tile">'+I("server")+'</div><div class="col spacer" style="min-width:0"><span class="t">mac-mini</span><span class="s">메인 서버 · 연결됨</span></div><button class="btn sm danger" data-act="acctoff">연결 해제</button></div>'+
  '<div class="setup-sec"><span class="small muted">연결을 해제하면 다시 데모 데이터로 실행합니다. 서버의 프로젝트와 세션은 그대로 남습니다.</span></div>',"acctmodal")}
 function acctConnect(){lsSet("ember.account","1"); try{sessionStorage.setItem("ember.acctToast","mac-mini에 연결했습니다")}catch(e){} location.reload()}
@@ -344,6 +345,7 @@ document.addEventListener("click",function(e){
   else if(act==="dash"){ if(Ember.dash&&screenName()==="home") Ember.dash.toggle(); else location.href="home.html#dash"}
   else if(act==="pmenu"){a.parentNode.classList.toggle("open")}
   else if(act==="settings") settingsSheet();
+  else if(act==="acctname"){toast("이름을 저장했습니다.")}
   else if(act==="account"){var pm=a.closest(".phonemenu"); if(pm) pm.classList.remove("open"); if(acctSet()) accountSheet(); else setupSheet()}
   else if(act==="hubreg"){var hb=a.closest(".setup-hub"); hb.innerHTML=hubStep(1); setTimeout(function(){if(document.body.contains(hb)) hb.innerHTML=hubStep(2)},1600)}
   else if(act==="acctconnect") acctConnect();

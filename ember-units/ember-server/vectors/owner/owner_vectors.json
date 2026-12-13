@@ -5,6 +5,16 @@
   "pipe_prefix": "\\\\.\\pipe\\ember-owner-",
   "routes": [
     {
+      "method": "POST",
+      "template": "/api/a2a/integrations/calls",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/a2a/integrations/{id}/tools",
+      "class": "exempt"
+    },
+    {
       "method": "GET",
       "template": "/api/a2a/jobs",
       "class": "exempt"
@@ -825,6 +835,21 @@
       "class": "owner"
     },
     {
+      "method": "DELETE",
+      "template": "/api/owner/profile",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/owner/profile",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/owner/profile",
+      "class": "owner"
+    },
+    {
       "method": "GET",
       "template": "/api/projects",
       "class": "token"
@@ -1133,6 +1158,11 @@
       "method": "POST",
       "template": "/api/tools/integrations",
       "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/tools/integrations/{id}/activity",
+      "class": "token"
     },
     {
       "method": "GET",

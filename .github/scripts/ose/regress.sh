@@ -9,7 +9,7 @@
 # 2. starts the server on a copy of regression/workspace/ and runs OSE_REGRESS_CLIENT: the
 #    extension host only starts when a client connects. The client is Ember's editor session:
 #
-#      OSE_REGRESS_CLIENT='cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test nfr_w1_extension_regression -- --ignored --nocapture'
+#      OSE_REGRESS_CLIENT='cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test nfr_w1_extension_regression -- --nocapture'
 #
 #    It gets OSE_REGRESS_ADDR (127.0.0.1:<port>), OSE_REGRESS_WS (the workspace copy) and
 #    OSE_REGRESS_URL (http://127.0.0.1:<port>/, for a browser client). Without a client,

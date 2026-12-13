@@ -26,6 +26,7 @@
 pub mod cli;
 #[cfg(any(unix, windows))]
 pub mod door;
+pub mod profile;
 pub mod routes;
 
 use std::collections::HashMap;

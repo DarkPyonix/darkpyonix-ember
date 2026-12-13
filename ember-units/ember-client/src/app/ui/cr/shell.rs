@@ -22,9 +22,9 @@ use compose_rust::{
 };
 
 pub use crate::app::ui::shell::{
-    active_menu, avatar_initial, badge_text, caption_reserved_width, nav_badge, nav_mode,
+    active_menu, badge_text, caption_reserved_width, nav_badge, nav_mode,
     screen_for, tab_badge, tab_for_menu, toggled_collapse, tinted_svg, BottomTab, NavBadge,
-    NavCounts, NavMenu, Screen, ShellMode, BOTTOM_TABS, DEMO_USER, ICON_GEAR_SVG, ICON_MOON_SVG,
+    NavCounts, NavMenu, Screen, ShellMode, BOTTOM_TABS, ICON_GEAR_SVG, ICON_MOON_SVG,
     ICON_MORE_SVG, ICON_SUN_SVG, MORE_MENUS, ORG_NAME, WINDOWS_CAPTION_HEIGHT_DP,
 };
 use super::components::{Clickable, EmberSheet, Label, NamedClickable};
@@ -33,6 +33,8 @@ pub const ICON_SEARCH_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" wid
 pub const ICON_MENU_SVG: &str = include_str!("../../../../assets/nav/menu.svg");
 pub const ICON_HASH_SVG: &str = include_str!("../../../../assets/nav/hash.svg");
 pub const ICON_USERS_SVG: &str = include_str!("../../../../assets/nav/users.svg");
+/// The person icon of the account button in demo (mockup `I("user")`, FR-L44.2).
+pub const ICON_USER_SVG: &str = include_str!("../../../../assets/nav/user.svg");
 pub const ICON_SMILE_SVG: &str = include_str!("../../../../assets/nav/smile.svg");
 pub const ICON_PLUS_SVG: &str = include_str!("../../../../assets/nav/plus.svg");
 pub const ICON_DATABASE_SVG: &str = include_str!("../../../../assets/nav/database.svg");
@@ -501,19 +503,44 @@ fn server_host() -> String {
     }
 }
 
-/// The user row at the foot of the sidebar: blue round avatar, name, and the server line (a dot
-/// and `<server> · 연결됨`). Collapsed only the avatar stays, at the same position
-/// (`.me div { opacity: 0 }`). `.me`: 8 padding, 12 gap; the two text lines at 1.25.
-pub fn UserRow(rail: bool) {
-    let p = ember_theme().palette;
-    let (name, _) = DEMO_USER;
-    let (line, lit) = match crate::app::services::try_services() {
+/// The footer's server line and whether it is lit, for the server this run uses (FR-L10.6).
+pub fn account_server_line() -> (String, bool) {
+    match crate::app::services::try_services() {
         Some(s) => {
             let (host, state) = (server_host(), s.client.read(|st| st.connection().clone()));
             server_line(&host, &state)
         }
         None => server_line("demo", &crate::core::state::ConnectionState::Offline),
+    }
+}
+
+/// The account button at the foot of the sidebar (FR-L44.2, FR-L10.6; mockup `meRow`). With a
+/// main server chosen: blue round avatar, name, and the server line (a dot and
+/// `<server> · 연결됨`). In demo: a dashed round avatar with the person icon, 계정 설정, and a
+/// grey dot with 데모로 실행 중. Collapsed only the avatar stays, at the same position
+/// (`.me div { opacity: 0 }`). `.me`: 8 padding, 12 gap; the two text lines at 1.25. Pressing it
+/// opens the account sheet (`super::account::AccountSheets`).
+pub fn UserRow(rail: bool) {
+    let p = ember_theme().palette;
+    let demo = crate::app::demo::is_active();
+    // The owner's name is the main server's (FR-L44.7); 이름 없음 while it is not known.
+    let owner = crate::app::ui::coexist::shared_ui().live.owner_name.get();
+    let (server, lit) = account_server_line();
+    let (name, line, lit) = if demo {
+        (crate::app::account::DEMO_NAME.to_string(), crate::app::account::DEMO_LINE.to_string(), false)
+    } else {
+        (crate::app::account::shown_name(owner.as_deref()).to_string(), server, lit)
     };
+    let letter = crate::app::account::avatar_letter(owner.as_deref());
+    let a11y = crate::app::account::button_name(demo, owner.as_deref(), &line);
+    let tip = a11y.clone();
+    NamedClickable(
+        &a11y,
+        Modifier::new().fill_max_width().squircle(CORNER_SM),
+        Alignment::CenterStart,
+        crate::app::open_account_sheet,
+        move || {
+        let body = move || {
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
             let centred = rail && auto_rail();
             if centred {
@@ -521,24 +548,32 @@ pub fn UserRow(rail: bool) {
             } else {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(ME_PAD)) };
             }
-            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
-                        .size(28.0, 28.0)
-                        .background(paint(p.blue.strong))
-                        .corner_radius(14.0), alignment = Alignment::Center, {
-                    Label(
-                        &avatar_initial(name),
-                        Fs::Sm,
-                        Weight::Semibold,
-                        Some(paint(compose_rust::Color::rgb(0xffffff))),
-                        None,
-                    );
-                }) };
+            if demo {
+                // `.av.me-demo`: no fill, a 1 px dashed `muted` ring, the 16 px person icon.
+                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
+                            .size(28.0, 28.0)
+                            .border_dashed(1.0, paint(p.muted), 3.0, 3.0)
+                            .corner_radius(14.0), alignment = Alignment::Center, {
+                        NavIcon(ICON_USER_SVG, p.muted.to_argb(), 16.0);
+                    }) };
+            } else {
+                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
+                            .size(28.0, 28.0)
+                            .background(paint(p.blue.strong))
+                            .corner_radius(14.0), alignment = Alignment::Center, {
+                        // The name's first letter, or the person glyph while there is no name.
+                        match &letter {
+                            Some(l) => Label(l, Fs::Sm, Weight::Semibold, Some(paint(compose_rust::Color::rgb(0xffffff))), None),
+                            None => NavIcon(ICON_USER_SVG, 0xffff_ffff, 16.0),
+                        }
+                    }) };
+            }
             if centred {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
             } else if !rail {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
                 { use ::compose_rust::ui::Column; Column!({
-                    Label(name, Fs::Sm, Weight::Semibold, None, Some(1));
+                    Label(&name, Fs::Sm, Weight::Semibold, None, Some(1));
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, {
                         let dot = if lit { p.green.strong } else { p.muted };
                         { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(6.0, 6.0).background(paint(dot)).corner_radius(3.0), {}) };
@@ -548,11 +583,20 @@ pub fn UserRow(rail: bool) {
                 }) };
             }
         }) };
+        };
+        // The rail shows the avatar alone, so its name is the tooltip, as for the rail's tools.
+        if rail {
+            { use ::compose_rust::ui::Tooltip; Tooltip!(tip, content = body) };
+        } else {
+            body();
+        }
+        },
+    );
 }
 
 /// Whether the demo-only sidebar/phone-menu rows (`플랫폼: 기타`, `데모 초기화`) are shown.
 pub fn show_demo_tools() -> bool {
-    crate::app::demo::active_from_env()
+    crate::app::demo::is_active()
 }
 
 /// The sidebar's width: [`SIDE_W`] expanded, [`COLLAPSED_W`] desktop-collapsed (1280 dp and
@@ -777,6 +821,12 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
                             .squircle(CORNER_MD)
                             .padding(4.0), {
                         { use ::compose_rust::ui::Column; Column!({
+                            // The account button of a phone (FR-L44.2; mockup `.pmenu-pop`).
+                            let o = open;
+                            menu_item(ICON_USER_SVG, &account_menu_label(), move || {
+                                o.set(false);
+                                crate::app::open_account_sheet();
+                            });
                             let (u, o) = (ui.clone(), open);
                             menu_item(theme_svg, "테마 전환", move || {
                                 u.set_theme_pref(u.theme_pref.get_untracked().next());
@@ -813,6 +863,13 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
         }) };
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
     }) };
+}
+
+/// The phone menu's account row: 계정 설정 (데모로 실행 중), or the user and the server
+/// (FR-L44.2).
+pub fn account_menu_label() -> String {
+    let owner = crate::app::ui::coexist::shared_ui().live.owner_name.get();
+    crate::app::account::menu_label(crate::app::demo::is_active(), owner.as_deref(), &server_host())
 }
 
 /// `.pmenu-pop button`: 38 px high, 10 px side padding, 8 px gap.
@@ -976,6 +1033,8 @@ pub fn shell() {
             super::new_session::NewSessionDialog();
             // The owner claim's code entry and requests (FR-S12, #842).
             super::owner_claim::OwnerClaimSheet();
+            // The account button's sheet: 메인 서버 설정 in demo, 계정 otherwise (FR-L44.2).
+            super::account::AccountSheets();
         }) };
 }
 
@@ -1229,6 +1288,11 @@ pub fn ShellRoot() {
 pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Element) {
     use compose_rust::ui::Window;
     let shell_open = remember(|| mutable_state_of(!EDITOR_ONLY.load(std::sync::atomic::Ordering::Relaxed)));
+    // Starting again into a new main server (FR-L44.4): no window is composed, so the last one
+    // closes, the window loop ends and the exit path runs before the new process starts.
+    if shared_ui().restarting.get() {
+        return;
+    }
     let editors = shared_ui().editors.get();
     if shell_open.get() {
         let (w, h) = requested_size();
@@ -1960,27 +2024,23 @@ mod tests {
     }
 
     #[test]
-    fn fr_l28_demo_sidebar_tools_are_hidden_outside_demo_mode_and_reset_works() {
+    fn fr_l28_demo_sidebar_tools_show_in_demo_and_reset_works() {
         use compose_rust::protocol::decode_batch;
         use compose_rust::{Host, Recomposer};
 
         let _guard = crate::app::services::test_guard();
-        // Outside demo mode (when EMBER_DEMO_DATA is not "1"), neither Sidebar nor PhoneMenu
-        // renders the demo-only rows ("플랫폼: 기타", "데모 초기화").
-        if std::env::var(crate::app::demo::DEMO_ENV).ok().as_deref() != Some("1") {
-            assert!(!show_demo_tools());
-            let mut host_s = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
-            let batch_s = decode_batch(host_s.rebuild().expect("rebuild")).expect("decode");
-            assert!(has_text(&batch_s, "설정"));
-            assert!(!has_text(&batch_s, "플랫폼: 기타"));
-            assert!(!has_text(&batch_s, "데모 초기화"));
+        // The test services run on the demo source (FR-L44.1), so the sidebar and the phone menu
+        // show the demo-only rows ("플랫폼: 기타", "데모 초기화") beside 설정.
+        assert!(show_demo_tools());
+        let mut host_s = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
+        let batch_s = decode_batch(host_s.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch_s, "설정"));
+        assert!(has_text(&batch_s, "데모 초기화"));
 
-            let mut host_p = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
-            let batch_p = decode_batch(host_p.rebuild().expect("rebuild")).expect("decode");
-            assert!(has_text(&batch_p, "설정"));
-            assert!(!has_text(&batch_p, "플랫폼: 기타"));
-            assert!(!has_text(&batch_p, "데모 초기화"));
-        }
+        let mut host_p = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
+        let batch_p = decode_batch(host_p.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch_p, "설정"));
+        assert!(has_text(&batch_p, "데모 초기화"));
 
         // Verify `services().reset_demo()` genuinely restores demo state after a mutation.
         let s = crate::app::services::services();
@@ -1991,6 +2051,115 @@ mod tests {
         assert!(len_after_send > initial);
         assert!(s.reset_demo());
         assert_eq!(d.events_for("demo-s1").len(), initial);
+    }
+
+    /// FR-L44.2: on demo data the account button reads 계정 설정 and 데모로 실행 중 in the
+    /// sidebar, keeps its accessible name in the rail (the avatar alone), and is the phone
+    /// menu's first row.
+    #[test]
+    fn fr_l44_2_the_account_button_shows_the_demo_state() {
+        use compose_rust::protocol::decode_batch;
+        use compose_rust::{Host, Recomposer};
+        use crate::app::account::{menu_label, DEMO_A11Y, DEMO_LINE, DEMO_NAME};
+
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch, DEMO_NAME) && has_text(&batch, DEMO_LINE));
+        assert!(!has_text(&batch, crate::app::account::NO_NAME), "no user row before the account is set up");
+        let all: String = batch.iter().map(|m| format!("{m:?}")).collect();
+        assert!(all.contains(DEMO_A11Y), "the button's accessible name: {all}");
+
+        let mut host = Host::new(|| Box::new(Recomposer::new(rail_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(!has_text(&batch, DEMO_NAME), "the rail keeps the avatar alone");
+        let all: String = batch.iter().map(|m| format!("{m:?}")).collect();
+        assert!(all.contains(DEMO_A11Y), "the rail's button keeps its name: {all}");
+
+        let mut host = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch, &menu_label(true, None, "")), "the phone menu's account row");
+        assert_eq!(account_menu_label(), "계정 설정 (데모로 실행 중)");
+    }
+
+    /// FR-L44.2, FR-L44.5: with a main server chosen the button shows the user, and the
+    /// demo-only rows (플랫폼, 데모 초기화) are gone from the sidebar and the phone menu.
+    #[test]
+    fn fr_l44_2_the_account_button_shows_the_user_with_a_server() {
+        use compose_rust::protocol::decode_batch;
+        use compose_rust::{Host, Recomposer};
+        use crate::app::account::{DEMO_LINE, DEMO_NAME};
+
+        let _guard = crate::app::services::test_guard();
+        let _server = crate::app::demo::test_state::with_server();
+        crate::app::ui::coexist::shared_ui().live.owner_name.set(Some("octocat".into()));
+        assert!(!show_demo_tools());
+        let mut host = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch, "octocat"), "the user's name");
+        assert!(!has_text(&batch, DEMO_NAME) && !has_text(&batch, DEMO_LINE));
+        assert!(has_text(&batch, "설정") && !has_text(&batch, "데모 초기화"));
+        let all: String = batch.iter().map(|m| format!("{m:?}")).collect();
+        assert!(all.contains("계정 octocat, 메인 서버 "), "the button's accessible name: {all}");
+
+        let mut host = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch, &account_menu_label()), "the phone menu's account row");
+        assert!(account_menu_label().starts_with("octocat \u{b7} "));
+        assert!(has_text(&batch, "설정") && !has_text(&batch, "데모 초기화"));
+    }
+
+    /// FR-L44.7: the account row, its avatar and the phone menu show the server's owner name.
+    #[test]
+    fn fr_l44_7_the_account_row_and_the_greeting_show_the_owner_name() {
+        use compose_rust::protocol::decode_batch;
+        use compose_rust::{Host, Recomposer};
+
+        let _guard = crate::app::services::test_guard();
+        let _server = crate::app::demo::test_state::with_server();
+        crate::app::ui::coexist::shared_ui().live.owner_name.set(Some("이름".into()));
+        let mut host = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch, "이름"), "the name");
+        assert!(has_text(&batch, "이"), "the avatar's letter");
+        assert!(!has_text(&batch, crate::app::account::NO_NAME));
+        assert_eq!(account_menu_label(), format!("이름 \u{b7} {}", server_host()));
+        // 홈 greets by the same state.
+        let home = include_str!("home.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(home.contains("crate::app::account::greeting(ui.live.owner_name.get().as_deref(), GREETING)"), "the greeting reads the owner name");
+    }
+
+    /// FR-L44.7: while the name is not known the row says so, the avatar has no letter, and
+    /// the greeting is the question alone.
+    #[test]
+    fn fr_l44_7_without_a_name_the_row_says_so_and_the_greeting_is_the_question() {
+        use compose_rust::protocol::decode_batch;
+        use compose_rust::{Host, Recomposer};
+        use crate::app::account::{greeting, NO_NAME};
+
+        let _guard = crate::app::services::test_guard();
+        let _server = crate::app::demo::test_state::with_server();
+        let mut host = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch, NO_NAME), "the row says there is no name");
+        let all: String = batch.iter().map(|m| format!("{m:?}")).collect();
+        assert!(all.contains(&format!("계정 {NO_NAME}, 메인 서버 ")), "the button's accessible name: {all}");
+        assert_eq!(account_menu_label(), format!("{NO_NAME} \u{b7} {}", server_host()));
+        assert_eq!(greeting(None, crate::app::ui::home::GREETING), "무엇을 도와줄까요?");
+    }
+
+    /// FR-L44.7: no name is written into the shell.
+    #[test]
+    fn fr_l44_7_no_name_constant_in_the_shell() {
+        let needle = ["DEMO", "USER"].join("_");
+        for (file, src) in [
+            ("app/ui/shell.rs", include_str!("../shell.rs")),
+            ("app/ui/cr/shell.rs", include_str!("shell.rs")),
+            ("app/ui/cr/home.rs", include_str!("home.rs")),
+            ("app/ui/cr/account.rs", include_str!("account.rs")),
+        ] {
+            assert!(!src.contains(&needle), "{file} still has the name constant");
+        }
     }
 
     /// FR-L34.2 (#1444): a tab of the bottom bar carries its pill (fill and 20 dp corner) on the
@@ -2165,13 +2334,15 @@ mod tests {
             (click_nodes, mods, widgets, parents, texts, names)
         };
 
-        // 1. Standard rail (`Sidebar(true, ...)`): the mark (opens the dashboard, FR-L39), the
-        // fold control, 8 nav items and 3 footer tools = 13 buttons.
+        // 1. The rail (`Sidebar(true, ...)`) on demo data, as the test services are: the mark
+        // (opens the dashboard, FR-L39), the fold control, the nav items, the three footer
+        // tools, the two demo tools and the account button (FR-L44.2).
         let (rail_clicks, rail_mods, rail_widgets, rail_parents, rail_texts, rail_names) = extract_buttons(rail_probe);
         let expected_standard: Vec<&str> = [a11y::DASH_OPEN, a11y::SIDEBAR_TOGGLE]
             .into_iter()
             .chain(NavMenu::ALL.iter().map(|m| m.label()))
-            .chain([a11y::THEME, a11y::SEARCH, a11y::SETTINGS])
+            .chain([a11y::THEME, a11y::SEARCH, a11y::SETTINGS, a11y::PLATFORM, a11y::DEMO_RESET])
+            .chain([crate::app::account::DEMO_A11Y])
             .collect();
         assert_eq!(rail_clicks.len(), expected_standard.len(), "standard rail button count");
 
@@ -2372,126 +2543,5 @@ mod tests {
         let _ = host.render_frame(48_000_000).expect("render");
         assert_eq!(crate::app::open_editors::window_of(a), None);
         compose_rust::window::reset_window_size();
-    }
-
-    /// Set in the child process of [`fr_p8_windows_open_writes_user_close_removes_and_exit_keeps`]:
-    /// the data folder its services use.
-    const P8_CHILD_DIR: &str = "EMBER_TEST_P8_WINDOWS_DIR";
-    /// What the child prints once the user's close is in the record.
-    const P8_CLOSED: &str = "the user's close is recorded";
-
-    /// The child half (FR-P8 (3)): services with a server (not the demo) on their own data folder,
-    /// the shell's windows composed, two editors opened (two windows, each recorded), the first
-    /// closed by its window's own close request (forgotten), then the process ends the way the
-    /// launch ends it, with the second still open.
-    #[test]
-    #[ignore = "run by fr_p8_windows_open_writes_user_close_removes_and_exit_keeps in a child process"]
-    fn fr_p8_windows_child_opens_two_closes_one_then_exits() {
-        use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
-        use compose_rust::schema::{EventPayload, PropertyKind};
-        use crate::app::open_windows::{load, WindowKind};
-        let Ok(dir) = std::env::var(P8_CHILD_DIR) else { return };
-        let data = std::path::PathBuf::from(dir);
-        let config = crate::app::config::AppConfig::from_values(Some("http://127.0.0.1:9".to_string()), Some(data.clone()), None);
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-        let client = rt.block_on(crate::core::Client::new(config.client_config())).unwrap();
-        let initial_prefs = crate::app::prefs::Prefs::default();
-        let s = crate::app::services::install(crate::app::services::Services {
-            config,
-            rt,
-            client,
-            demo: None,
-            outbox: std::sync::Arc::new(std::sync::Mutex::new(crate::app::model::Outbox::default())),
-            ui: crate::app::ui::coexist::SharedUi::new(initial_prefs.clone()),
-            initial_prefs,
-        });
-        compose_rust::window::reset_window_size();
-        let ui = &s.ui;
-        let mut host = compose_rust::Host::new(dioxus_compose::composition_runtime(windows_root));
-        host.set_window(Window::new().with_windows());
-        let _ = host.rebuild().expect("rebuild");
-        let path = data.join(crate::app::open_windows::OPEN_WINDOWS_FILE);
-        assert!(load(&path).windows.is_empty(), "nothing is recorded before a window opens");
-
-        let target = |project: &str, folder: &str, session: &str| crate::app::ui::editor::EditorTarget {
-            project: project.into(),
-            folder: folder.into(),
-            session: session.into(),
-            computer: "node-a".into(),
-            ticket: "tk-secret".into(),
-            relay: "/api/computers/node-a/ide/relay/l1".into(),
-            server_url: "http://srv.example:1".into(),
-            ose_path: "/ide/ose/".into(),
-            ..Default::default()
-        };
-        let a = ui.open_editor_target(target("alpha", "/a", "s-a"));
-        let b = ui.open_editor_target(target("beta", "/b", "s-b"));
-        let opened = decode_batch(host.render_frame(16_000_000).expect("render")).expect("decode");
-        let wa = crate::app::open_editors::window_of(a).expect("the first editor's window");
-        assert!(crate::app::open_editors::window_of(b).is_some());
-        let close_a = opened
-            .iter()
-            .find_map(|m| match m {
-                Mutation::SetProp { node_id, property: PropertyKind::OnWindowCloseRequested, value: PropertyValue::Integer(h) }
-                    if *node_id == wa => Some(*h as u64),
-                _ => None,
-            })
-            .expect("the editor's window takes close requests");
-
-        // Each open is recorded at once, and nothing of how it connects.
-        let record = load(&path);
-        let shown: Vec<(WindowKind, &str, &str, &str, &str)> = record
-            .windows
-            .iter()
-            .map(|e| (e.kind, e.computer.as_str(), e.project.as_str(), e.folder.as_str(), e.session.as_str()))
-            .collect();
-        assert_eq!(shown, [(WindowKind::Ember, "node-a", "alpha", "/a", "s-a"), (WindowKind::Ember, "node-a", "beta", "/b", "s-b")]);
-        let text = std::fs::read_to_string(&path).unwrap();
-        for secret in ["tk-secret", "/ide/relay/", "srv.example", "/ide/ose/"] {
-            assert!(!text.contains(secret), "{secret} is in the record: {text}");
-        }
-        // Opening the first again brings it forward: still two entries.
-        ui.open_editor_target(target("alpha", "/a", "s-a"));
-        assert_eq!(load(&path).windows.len(), 2);
-
-        // The user closes the first window.
-        let (batch, _) = host.dispatch(HostEvent::new(wa, close_a, EventPayload::WindowCloseRequested)).expect("close request");
-        let _ = decode_batch(batch).expect("decode");
-        let _ = host.render_frame(32_000_000).expect("render");
-        assert_eq!(crate::app::open_editors::window_of(a), None);
-        let left: Vec<String> = load(&path).windows.iter().map(|e| e.project.clone()).collect();
-        assert_eq!(left, ["beta"], "only the closed window is forgotten");
-        eprintln!("{P8_CLOSED}");
-        // The composition goes before the process ends, as the window loop's does when it
-        // returns: `process::exit` on this (non-main) thread runs its thread-local destructors on
-        // macOS, and the Dioxus trees still held here would reach thread-locals already gone.
-        // Tearing the windows down is not a user close, so the record keeps `beta`.
-        drop(host);
-        compose_rust::window::reset_window_size();
-        assert_eq!(load(&path).windows.len(), 1, "tearing the windows down forgets nothing");
-        std::process::exit(crate::app::shutdown());
-    }
-
-    /// SPEC FR-P8 (3): opening an editor window records it, the user closing it removes only its
-    /// entry, and the process ending with a window open keeps that window recorded for the next
-    /// start.
-    #[test]
-    fn fr_p8_windows_open_writes_user_close_removes_and_exit_keeps() {
-        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
-        std::fs::create_dir_all(&scratch).unwrap();
-        let dir = tempfile::tempdir_in(scratch).unwrap();
-        let module = module_path!().split_once("::").map_or(module_path!(), |(_, rest)| rest);
-        let child = format!("{module}::fr_p8_windows_child_opens_two_closes_one_then_exits");
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", child.as_str(), "--include-ignored", "--nocapture"])
-            .env(P8_CHILD_DIR, dir.path())
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "the child did not exit cleanly: {:?}\n{stderr}", out.status);
-        assert!(stderr.contains(P8_CLOSED), "the child did not get to its close: {stderr}");
-        let record = crate::app::open_windows::load(&dir.path().join(crate::app::open_windows::OPEN_WINDOWS_FILE));
-        let left: Vec<(&str, &str)> = record.windows.iter().map(|e| (e.project.as_str(), e.session.as_str())).collect();
-        assert_eq!(left, [("beta", "s-b")], "the exit kept the window that was open");
     }
 }

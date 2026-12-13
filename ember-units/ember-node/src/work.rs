@@ -233,7 +233,7 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
         write @ (work::Kind::FsWrite(_) | work::Kind::FsPwrite(_)) => {
             let answer = match files::receive(&write, &mut inputs).await {
                 Ok(data) => once(&works, id, files::write(&node, write, data)).await,
-                Err(refusal) => refusal,
+                Err(refusal) => *refusal,
             };
             let _ = out.send(&answer).await;
         }
@@ -241,7 +241,7 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
         work::Kind::TransferWrite(write) => {
             let answer = match files::receive(&work::Kind::TransferWrite(write.clone()), &mut inputs).await {
                 Ok(data) => once(&works, id, transfers::write(&node, write, data)).await,
-                Err(refusal) => refusal,
+                Err(refusal) => *refusal,
             };
             let _ = out.send(&answer).await;
         }
@@ -312,7 +312,7 @@ async fn once(works: &Works, id: Option<Vec<u8>>, run: impl Future<Output = wire
             running.finish(answer.clone());
             answer
         }
-        Unary::Done(answer) => answer,
+        Unary::Done(answer) => *answer,
         // The same work is running for another stream: its result is this one's.
         Unary::Wait(mut result) => match result.wait_for(Option::is_some).await {
             Ok(answer) => answer.clone().expect("waited for a result"),
@@ -403,7 +403,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
                 arch: std::env::consts::ARCH.into(),
                 encodings: wire::ENCODINGS.iter().map(|encoding| *encoding as i32).collect(),
                 environment: if describe.environment {
-                    let env = ember_platform::envinfo::describe(node.policy().roots().to_vec()).await;
+                    let env = ember_platform::envinfo::describe(node.policy().roots()).await;
                     Some(wire::environment::encode(&env))
                 } else {
                     None
@@ -587,7 +587,8 @@ enum Entry {
     Exec(Arc<ExecJob>),
     /// Unary work being carried out; its result arrives on the channel.
     Running(watch::Receiver<Option<wire::Output>>),
-    Answer { output: wire::Output, at: Instant, bytes: usize },
+    /// Boxed: an answer is far larger than the other variants.
+    Answer { output: Box<wire::Output>, at: Instant, bytes: usize },
     /// Finished unary work whose result was large or reads state (a listing, Git): only its id
     /// is kept, and the same work sent again runs again.
     Forgotten { at: Instant },
@@ -623,7 +624,7 @@ impl Table {
             Entry::Forgotten { at }
         } else {
             self.bytes += bytes;
-            Entry::Answer { output, at, bytes }
+            Entry::Answer { output: Box::new(output), at, bytes }
         };
         self.order.push_back((id.clone(), at));
         if let Some(old) = self.map.insert(id, entry) {
@@ -661,7 +662,7 @@ enum Unary<'a> {
     /// Carry it out and finish it with the result.
     Run(RunningUnary<'a>),
     /// It finished before: this is its result.
-    Done(wire::Output),
+    Done(Box<wire::Output>),
     /// It is running for another stream: wait for its result.
     Wait(watch::Receiver<Option<wire::Output>>),
     /// The id names an exec.
@@ -699,7 +700,7 @@ impl Drop for RunningUnary<'_> {
 /// What a work id names.
 enum Found {
     Exec(Arc<ExecJob>),
-    Answer(wire::Output),
+    Answer(Box<wire::Output>),
 }
 
 impl Works {
@@ -743,7 +744,7 @@ impl Works {
             Some(Entry::Exec(job)) => return Found::Exec(job.clone()),
             Some(Entry::Answer { output, .. }) => return Found::Answer(output.clone()),
             Some(Entry::Running(_)) => {
-                return Found::Answer(wire::refused(RefusalCode::Conflict, "this work id belongs to other running work"))
+                return Found::Answer(Box::new(wire::refused(RefusalCode::Conflict, "this work id belongs to other running work")))
             }
             // A start error kept by id only starts again.
             Some(Entry::Forgotten { .. }) | None => {}
@@ -755,7 +756,7 @@ impl Works {
                 Found::Exec(job)
             }
             Err(answer) => {
-                entries.finish(id.to_vec(), answer.clone());
+                entries.finish(id.to_vec(), (*answer).clone());
                 Found::Answer(answer)
             }
         }
@@ -834,7 +835,7 @@ fn is_last(event: &proto::ExecEvent) -> bool {
 impl ExecJob {
     /// Starts the command, or the error event to answer with when it does not start. A start
     /// with a sandbox runs under this OS's enforcer or is refused (FR-X9l).
-    fn start(node: &Node, mut start: wire::ExecStart) -> Result<Arc<Self>, wire::Output> {
+    fn start(node: &Node, mut start: wire::ExecStart) -> Result<Arc<Self>, Box<wire::Output>> {
         let (confine, env_policy) = (start.sandbox.take(), start.env_policy.take());
         let mut request = exec_request(start);
         let run = ember_platform::sandbox::RunContext { terminal: request.pty.is_some(), state_dir: node.state_dir() };
@@ -847,7 +848,7 @@ impl ExecJob {
                 Some(size) => exec::spawn_pty(&request.command, &cwd, size),
                 None => exec::spawn_pipes(&request.command, &cwd, true),
             });
-        let running = started.map_err(|error| exec_event(proto::ExecEvent::Error { message: format!("{error:#}") }))?;
+        let running = started.map_err(|error| Box::new(exec_event(proto::ExecEvent::Error { message: format!("{error:#}") })))?;
         let pid = running.pid;
         let job = Arc::new(ExecJob {
             pid,
@@ -1560,7 +1561,10 @@ mod kept_work_tests {
             .map
             .values()
             .map(|entry| match entry {
-                Entry::Answer { output: wire::Output { kind: Some(output::Kind::Git(chunk)) }, .. } => chunk.data.len(),
+                Entry::Answer { output, .. } => match &output.kind {
+                    Some(output::Kind::Git(chunk)) => chunk.data.len(),
+                    _ => 0,
+                },
                 _ => 0,
             })
             .sum()

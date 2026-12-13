@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 mod providers;
-pub(super) use providers::{Metrics, Provider};
+pub(super) use providers::Metrics;
+pub(crate) use providers::{github_request, read_body, Provider};
 
 pub(crate) const MIGRATION: &str = "
 CREATE TABLE tool_integrations (
@@ -19,6 +20,30 @@ CREATE TABLE tool_integrations (
     provider    TEXT NOT NULL CHECK (provider IN ('calendar', 'slack', 'discord', 'gmail')),
     connection  TEXT NOT NULL UNIQUE
 );
+";
+
+/// A server-held GitHub connection can be registered (FR-S14c), and each use of an integration's
+/// agent tool set is recorded for its card. SQLite cannot change a CHECK, so the table is rebuilt.
+pub(crate) const GITHUB_MIGRATION: &str = "
+CREATE TABLE tool_integrations_next (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    provider    TEXT NOT NULL CHECK (provider IN ('calendar', 'slack', 'discord', 'gmail', 'github')),
+    connection  TEXT NOT NULL UNIQUE
+);
+INSERT INTO tool_integrations_next (id, name, provider, connection)
+    SELECT id, name, provider, connection FROM tool_integrations;
+DROP TABLE tool_integrations;
+ALTER TABLE tool_integrations_next RENAME TO tool_integrations;
+CREATE TABLE tool_integration_activity (
+    seq          INTEGER PRIMARY KEY,
+    integration  TEXT NOT NULL,
+    session_id   TEXT NOT NULL,
+    tool         TEXT NOT NULL,
+    outcome      TEXT NOT NULL CHECK (outcome IN ('allowed', 'held', 'refused', 'failed')),
+    at           INTEGER NOT NULL
+);
+CREATE INDEX tool_integration_activity_by_integration ON tool_integration_activity (integration, seq);
 ";
 
 /// The credential file belongs to the operator, and is never passed to an agent or node.
@@ -68,6 +93,17 @@ impl Provisioning {
             .is_some_and(|row| row.provider() == provider)
     }
 
+    /// The API root and token of the GitHub connection `alias`, for the server's own calls
+    /// (FR-S14c); `None` when it is not provisioned or not GitHub.
+    pub(crate) fn github(&self, alias: &str) -> Option<(&str, &str)> {
+        self.connections.get(alias)?.github()
+    }
+
+    /// The client every provider call uses: no redirects, short timeouts.
+    pub(crate) fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
     pub(super) async fn metrics(&self, row: RegisteredIntegration) -> Metrics {
         match self.connections.get(&row.connection) {
             Some(connection) if connection.provider() == row.provider => {
@@ -80,11 +116,11 @@ impl Provisioning {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct RegisteredIntegration {
-    pub(super) id: String,
-    pub(super) name: String,
-    pub(super) provider: Provider,
-    pub(super) connection: String,
+pub(crate) struct RegisteredIntegration {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) provider: Provider,
+    pub(crate) connection: String,
 }
 
 impl RegisteredIntegration {
@@ -152,6 +188,7 @@ fn registration(row: &rusqlite::Row<'_>) -> rusqlite::Result<RegisteredIntegrati
         "slack" => Provider::Slack,
         "discord" => Provider::Discord,
         "gmail" => Provider::Gmail,
+        "github" => Provider::Github,
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
     Ok(RegisteredIntegration {
@@ -162,7 +199,7 @@ fn registration(row: &rusqlite::Row<'_>) -> rusqlite::Result<RegisteredIntegrati
     })
 }
 
-pub(super) fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<RegisteredIntegration>> {
+pub(crate) fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<RegisteredIntegration>> {
     conn.query_row(
         "SELECT id, name, provider, connection FROM tool_integrations WHERE id = ?1",
         [id],
@@ -171,7 +208,31 @@ pub(super) fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<Regist
     .optional()
 }
 
-pub(super) fn list(conn: &Connection) -> rusqlite::Result<Vec<RegisteredIntegration>> {
+/// The most uses of an integration's tool set the card reads (FR-S14c).
+pub(crate) const ACTIVITY_LIMIT: i64 = 20;
+
+/// One use of an integration's agent tool set.
+#[derive(Serialize)]
+pub(crate) struct ActivityRow {
+    session_id: String,
+    tool: String,
+    outcome: String,
+    at: i64,
+}
+
+/// The latest uses of integration `id`'s tool set, newest first.
+pub(crate) fn activity(conn: &Connection, id: &str) -> rusqlite::Result<Vec<ActivityRow>> {
+    let mut query = conn.prepare(
+        "SELECT session_id, tool, outcome, at FROM tool_integration_activity
+         WHERE integration = ?1 ORDER BY seq DESC LIMIT ?2",
+    )?;
+    let rows = query.query_map(params![id, ACTIVITY_LIMIT], |row| {
+        Ok(ActivityRow { session_id: row.get(0)?, tool: row.get(1)?, outcome: row.get(2)?, at: row.get(3)? })
+    })?;
+    rows.collect()
+}
+
+pub(crate) fn list(conn: &Connection) -> rusqlite::Result<Vec<RegisteredIntegration>> {
     let mut query =
         conn.prepare("SELECT id, name, provider, connection FROM tool_integrations ORDER BY id")?;
     let rows = query.query_map([], registration)?;

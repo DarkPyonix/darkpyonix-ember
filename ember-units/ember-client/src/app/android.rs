@@ -16,8 +16,7 @@ use crate::app::config::AppConfig;
 
 /// The string extras a debuggable build accepts from the launching intent, each under the
 /// name of the environment variable it becomes. The Activity carries the same list.
-pub const INTENT_SETTINGS: [&str; 4] =
-    ["EMBER_DEMO_DATA", "EMBER_SERVER_URL", "EMBER_CR_SHELL", "EMBER_CR_ROUTE"];
+pub const INTENT_SETTINGS: [&str; 3] = ["EMBER_SERVER_URL", "EMBER_CR_SHELL", "EMBER_CR_ROUTE"];
 
 /// The configuration for an Android launch: the application's files directory is the data
 /// directory itself (the sandbox is already the app's own, so no `ember/` level is added),

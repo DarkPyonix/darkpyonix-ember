@@ -535,8 +535,10 @@ pub trait AgentRun: Send {
     /// turn, or no turn is running, and the caller keeps the text for the turn end. `Ok(Some(rx))`:
     /// the text was handed over; `rx` resolves to `true` once the harness says it took the text in,
     /// and to `false` if it dropped it (the caller then keeps it for the turn end). A dropped
-    /// sender counts as `false`. The adapter must not emit `UserMessage`; the caller records it on
-    /// acceptance. Default: no mechanism.
+    /// sender counts as `false`. On acceptance the adapter emits `UserMessage { text }` itself,
+    /// before it resolves `rx`: only its event order puts the message before the end of the turn
+    /// that took it, and a record made by the caller afterwards could land after `TurnEnded` and
+    /// leave the session shown as running. The caller records nothing. Default: no mechanism.
     async fn steer(&mut self, _text: &str) -> anyhow::Result<Option<tokio::sync::oneshot::Receiver<bool>>> {
         Ok(None)
     }

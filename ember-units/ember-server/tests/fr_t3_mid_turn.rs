@@ -48,8 +48,8 @@ impl AgentAdapter for Harness {
         if let (Some(id), Some(token)) = (env("EMBER_SESSION_ID"), env("EMBER_RUNTIME_TOKEN")) {
             self.tokens.lock().unwrap().insert(id, token);
         }
-        let inner = ScriptedAdapter.start(req, events).await?;
-        Ok(Box::new(SteerRun { inner, harness: self.clone(), active: false, held: Vec::new() }))
+        let inner = ScriptedAdapter.start(req, events.clone()).await?;
+        Ok(Box::new(SteerRun { inner, harness: self.clone(), events, active: false, held: Vec::new() }))
     }
 }
 
@@ -57,9 +57,11 @@ impl AgentAdapter for Harness {
 struct SteerRun {
     inner: Box<dyn AgentRun>,
     harness: Harness,
+    events: mpsc::Sender<AgentEvent>,
     /// A turn runs (the scripted turn ends inside `answer`).
     active: bool,
-    held: Vec<oneshot::Sender<bool>>,
+    /// The batches handed over and not answered yet, with their text.
+    held: Vec<(String, oneshot::Sender<bool>)>,
 }
 
 #[async_trait]
@@ -74,13 +76,17 @@ impl AgentRun for SteerRun {
         }
         self.harness.handed.lock().unwrap().push(text.to_string());
         let (tx, rx) = oneshot::channel();
-        self.held.push(tx);
+        self.held.push((text.to_string(), tx));
         Ok(Some(rx))
     }
     async fn answer(&mut self, approval_id: &str, decision: ApprovalDecision) -> anyhow::Result<()> {
         // The tool round: the held batches are taken in (or refused) before the turn goes on.
         let accept = !*self.harness.refuse.lock().unwrap();
-        for tx in self.held.drain(..) {
+        for (text, tx) in self.held.drain(..) {
+            // An accepted batch enters the session's events before the turn goes on and ends.
+            if accept {
+                self.events.send(AgentEvent::UserMessage { text }).await?;
+            }
             let _ = tx.send(accept);
         }
         let r = self.inner.answer(approval_id, decision).await;
@@ -217,6 +223,12 @@ async fn fr_t3_mid_turn_messages_reach_a_steerable_turn_batched() {
     assert_eq!(both.len(), 1);
     assert!(both[0].contains(&id3), "second and third batched: {got:?}");
     assert!(w.a2a.store().pending_for(&b).unwrap().is_empty());
+    // The first batch was recorded inside its turn: the follow-up found the session between turns
+    // and started one, which now waits on its approval.
+    let first = got.iter().position(|m| m.contains(&id1)).unwrap();
+    let follow_up = got.iter().position(|m| m.contains(&id2)).unwrap();
+    assert!(first < follow_up, "{got:?}");
+    wait_status(&w.sessions, &b, SessionStatus::WaitingForApproval).await;
 }
 
 #[tokio::test]

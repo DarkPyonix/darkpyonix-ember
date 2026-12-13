@@ -1231,8 +1231,8 @@ impl Sessions {
 
     /// Hand `text` to the turn `id` is running now (FR-T3 mid-turn delivery, #997), through
     /// [`AgentRun::steer`](crate::agents::AgentRun::steer). `Ok(None)` when the session has no
-    /// running agent or its harness takes no input mid-turn. Nothing is recorded here: the caller
-    /// records the message once the receiver resolves to `true`.
+    /// running agent or its harness takes no input mid-turn. Nothing is recorded here: the
+    /// harness emits the message as a `UserMessage` when it takes it in.
     pub async fn steer(
         &self,
         id: &str,

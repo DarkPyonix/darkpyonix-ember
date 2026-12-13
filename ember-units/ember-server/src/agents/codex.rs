@@ -678,12 +678,13 @@ impl AgentRun for CodexRun {
     }
 
     /// FR-T3 mid-turn delivery (#997): `turn/steer` with `expectedTurnId` (in the 0.167.0
-    /// binary); its success is the acceptance. No turn, or an error, leaves the text with the
-    /// caller for the turn end.
+    /// binary); its success is the acceptance, and the message enters the session's events then.
+    /// No turn, or an error, leaves the text with the caller for the turn end.
     async fn steer(&mut self, text: &str) -> anyhow::Result<Option<tokio::sync::oneshot::Receiver<bool>>> {
         if !self.steer_running_turn(text).await {
             return Ok(None);
         }
+        self.events.send(AgentEvent::UserMessage { text: text.to_string() }).await?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         let _ = tx.send(true);
         Ok(Some(rx))

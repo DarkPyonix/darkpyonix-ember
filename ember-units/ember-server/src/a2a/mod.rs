@@ -1851,8 +1851,8 @@ impl A2a {
 
     /// Hand `pending` to the running turn of `rec` as one batch (FR-T3 mid-turn delivery, #997).
     /// A harness without a mechanism, or with no turn running, leaves it queued for the turn end.
-    /// The batch is marked delivered, recorded as a user message and counted for FR-T8 only when
-    /// the harness accepts it; refused, it stays queued. Either way the target is flushed again,
+    /// The batch is marked delivered and counted for FR-T8 only when the harness accepts it (the
+    /// harness records it in the session as a user message then); refused, it stays queued. Either way the target is flushed again,
     /// so what queued meanwhile follows. Called under the target's flush lock.
     async fn steer(self: &Arc<Self>, rec: &SessionRecord, pending: Vec<A2aMessage>) -> anyhow::Result<()> {
         let target = rec.id.clone();
@@ -1867,12 +1867,7 @@ impl A2a {
             let accepted = rx.await.unwrap_or(false);
             if accepted {
                 match this.store.mark_delivered(&ids) {
-                    Ok(()) => {
-                        if let Err(e) = this.sessions.record_event(&target, &AgentEvent::UserMessage { text }) {
-                            tracing::warn!(target_session = %target, "recording a mid-turn A2A delivery failed: {e:#}");
-                        }
-                        this.note_delivered(&target, &pending);
-                    }
+                    Ok(()) => this.note_delivered(&target, &pending),
                     Err(e) => tracing::warn!(target_session = %target, "marking a mid-turn A2A delivery failed: {e:#}"),
                 }
             } else {

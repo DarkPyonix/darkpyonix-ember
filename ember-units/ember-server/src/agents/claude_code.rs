@@ -485,7 +485,31 @@ struct RunState {
     shutting_down: bool,
     /// Messages handed to the running turn (#997) by the uuid sent with them, until the CLI
     /// consumes them or a withdrawal answers.
-    steers: HashMap<String, tokio::sync::oneshot::Sender<bool>>,
+    steers: HashMap<String, Steer>,
+}
+
+/// One message handed to the running turn (#997): its text, recorded in the session when the
+/// CLI takes it in, and where the caller hears whether it was taken.
+#[derive(Debug)]
+struct Steer {
+    text: String,
+    taken: tokio::sync::oneshot::Sender<bool>,
+}
+
+impl Steer {
+    /// The CLI took the message in: it enters the session's events here, in the reader's order
+    /// (before the end of the turn that consumed it), and then the caller hears. False when the
+    /// session no longer reads events.
+    async fn accept(self, events: &mpsc::Sender<AgentEvent>) -> bool {
+        let sent = events.send(AgentEvent::UserMessage { text: self.text }).await.is_ok();
+        let _ = self.taken.send(sent);
+        sent
+    }
+
+    /// The message stays with the caller.
+    fn refuse(self) {
+        let _ = self.taken.send(false);
+    }
 }
 
 /// Request id prefix of the `cancel_async_message` that withdraws an unconsumed steer (#997).
@@ -514,14 +538,10 @@ fn steer_cancel_request(uuid: &str) -> Value {
     })
 }
 
-/// Settle the steers the CLI consumed: each is accepted.
-fn settle_consumed(state: &StdMutex<RunState>, uuids: &[String]) {
+/// The steers among `uuids`, which the CLI consumed, taken out of the state in that order.
+fn take_consumed(state: &StdMutex<RunState>, uuids: &[String]) -> Vec<Steer> {
     let mut st = state.lock().unwrap();
-    for uuid in uuids {
-        if let Some(tx) = st.steers.remove(uuid) {
-            let _ = tx.send(true);
-        }
-    }
+    uuids.iter().filter_map(|uuid| st.steers.remove(uuid)).collect()
 }
 
 /// A question request kept until it is answered or skipped.
@@ -739,17 +759,31 @@ async fn read_stdout(
                     continue;
                 }
                 Parsed::Consumed { uuids } => {
-                    settle_consumed(&state, &uuids);
+                    for steer in take_consumed(&state, &uuids) {
+                        if !steer.accept(&events).await {
+                            return;
+                        }
+                    }
                     continue;
                 }
                 Parsed::SteerWithdrawn { uuid, cancelled } => {
-                    let mut st = state.lock().unwrap();
-                    if let Some(tx) = st.steers.remove(&uuid) {
+                    let steer = {
+                        let mut st = state.lock().unwrap();
+                        let steer = st.steers.remove(&uuid);
                         // Not cancelled: the CLI took it for a turn of its own, which runs now.
-                        if !cancelled {
+                        if steer.is_some() && !cancelled {
                             st.turn_active = true;
                         }
-                        let _ = tx.send(!cancelled);
+                        steer
+                    };
+                    match steer {
+                        Some(steer) if cancelled => steer.refuse(),
+                        Some(steer) => {
+                            if !steer.accept(&events).await {
+                                return;
+                            }
+                        }
+                        None => {}
                     }
                     continue;
                 }
@@ -769,8 +803,9 @@ async fn read_stdout(
                     for uuid in unconsumed {
                         if let Err(e) = write_line(&stdin, &steer_cancel_request(&uuid)).await {
                             tracing::warn!(target: "ember::claude", "withdrawing a mid-turn message failed: {e:#}");
-                            if let Some(tx) = state.lock().unwrap().steers.remove(&uuid) {
-                                let _ = tx.send(false);
+                            let steer = state.lock().unwrap().steers.remove(&uuid);
+                            if let Some(steer) = steer {
+                                steer.refuse();
                             }
                         }
                     }
@@ -798,8 +833,8 @@ async fn read_stdout(
     let (active, interrupted, shutting_down) = {
         let mut st = state.lock().unwrap();
         // Messages handed to the turn and not consumed stay with the caller (#997).
-        for (_, tx) in st.steers.drain() {
-            let _ = tx.send(false);
+        for (_, steer) in st.steers.drain() {
+            steer.refuse();
         }
         (st.turn_active, st.interrupt_requested, st.shutting_down)
     };
@@ -841,16 +876,17 @@ impl AgentRun for ClaudeRun {
     }
 
     /// FR-T3 mid-turn delivery (#997): written on stdin with its own uuid while the turn runs; the
-    /// reader settles it from `user_message_uuids` or the withdrawal at the turn end.
+    /// reader settles it from `user_message_uuids` or the withdrawal at the turn end, and emits
+    /// its `UserMessage` when the CLI took it.
     async fn steer(&mut self, text: &str) -> anyhow::Result<Option<tokio::sync::oneshot::Receiver<bool>>> {
         let uuid = uuid::Uuid::new_v4().to_string();
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (taken, rx) = tokio::sync::oneshot::channel();
         {
             let mut st = self.state.lock().unwrap();
             if !st.turn_active || st.interrupt_requested {
                 return Ok(None);
             }
-            st.steers.insert(uuid.clone(), tx);
+            st.steers.insert(uuid.clone(), Steer { text: text.to_string(), taken });
         }
         if let Err(e) = write_line(&self.stdin, &user_frame(text, Some(&uuid))).await {
             self.state.lock().unwrap().steers.remove(&uuid);
@@ -2106,13 +2142,20 @@ mod tests {
             .any(|o| matches!(o, Parsed::Consumed { .. })));
 
         let state = StdMutex::new(RunState::default());
-        let (tx, mut rx) = tokio::sync::oneshot::channel();
-        state.lock().unwrap().steers.insert("u-1".into(), tx);
-        settle_consumed(&state, &["u-9".to_string()]);
+        let (taken, mut rx) = tokio::sync::oneshot::channel();
+        state.lock().unwrap().steers.insert("u-1".into(), Steer { text: "queued".into(), taken });
+        assert!(take_consumed(&state, &["u-9".to_string()]).is_empty());
         assert!(rx.try_recv().is_err(), "another uuid settles nothing");
-        settle_consumed(&state, &["u-0".to_string(), "u-1".to_string()]);
-        assert_eq!(rx.try_recv(), Ok(true));
+        let took = take_consumed(&state, &["u-0".to_string(), "u-1".to_string()]);
+        assert_eq!(took.len(), 1);
         assert!(state.lock().unwrap().steers.is_empty());
+        // Accepted: the message is in the session's events, and then the caller hears.
+        let (events, mut seen) = mpsc::channel(4);
+        for steer in took {
+            assert!(futures::executor::block_on(steer.accept(&events)));
+        }
+        assert!(matches!(seen.try_recv(), Ok(AgentEvent::UserMessage { text }) if text == "queued"));
+        assert_eq!(rx.try_recv(), Ok(true));
     }
 
     #[test]
@@ -2158,13 +2201,18 @@ mod tests {
         assert!(first_consumed < ends[0], "accepted before the turn ends");
 
         let state = StdMutex::new(RunState::default());
-        let (tx, mut rx) = tokio::sync::oneshot::channel();
-        state.lock().unwrap().steers.insert(STEERED.to_string(), tx);
+        let (taken, mut rx) = tokio::sync::oneshot::channel();
+        state.lock().unwrap().steers.insert(STEERED.to_string(), Steer { text: "steered".into(), taken });
+        let (events, mut seen) = mpsc::channel(4);
         for p in &out {
             if let Parsed::Consumed { uuids } = p {
-                settle_consumed(&state, uuids);
+                for steer in take_consumed(&state, uuids) {
+                    assert!(futures::executor::block_on(steer.accept(&events)));
+                }
             }
         }
+        assert!(matches!(seen.try_recv(), Ok(AgentEvent::UserMessage { text }) if text == "steered"));
+        assert!(seen.try_recv().is_err(), "recorded once");
         assert_eq!(rx.try_recv(), Ok(true));
     }
 }

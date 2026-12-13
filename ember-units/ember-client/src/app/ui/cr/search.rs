@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use compose_rust::runtime::{mutable_state_of, remember};
 use compose_rust::ui::Modifier;
-use compose_rust::{Alignment, ColorRole, IconRole, Paint, SpaceRole, TextOverflow, TypeRole};
+use compose_rust::{Alignment, ColorRole, Paint, SpaceRole, TextOverflow, TypeRole};
 
 use crate::core::wire::SearchHit;
 
@@ -137,7 +137,7 @@ pub fn SearchScreen() {
                     let back_ui = ui.clone();
                     AppButton(
                         "프로젝트",
-                        Some(IconRole::Back),
+                        Some(crate::app::ui::cr::shell::ICON_BACK_SVG),
                         ButtonKind::Default,
                         true,
                         true,

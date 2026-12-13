@@ -144,6 +144,9 @@ for word; user documents in 합니다체, internal documents in 한다체.
   Only the leader dispatches `ci.yml` on the latest ref; teammates ask the leader. Batch suites
   and changes into one run. The `dev-ci` group lets a running run finish and replaces a queued
   run with the newest dispatch. Release, tag, release-sync, publishing and Pages triggers remain.
+  The `suites` input (default `all`, or a comma list of suite names, #1421) runs a subset for a
+  focused check; trains and develop verification always use `all`, because only a full run
+  shows that nothing else broke.
 
 Workflows follow the shared thisisthepy naming rule [user, 2026-10-04], so the same check has the
 same name in every repository and main's required checks stay readable:

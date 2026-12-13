@@ -14,8 +14,8 @@ use ember_platform::sandbox::{self as platform, Access, EnvPolicy, Inherit, Scop
 use crate::policy::PathPolicy;
 
 /// The wire's sandbox as the platform's, or the refusal of a malformed one.
-pub(super) fn sandbox(wire: &wire::Sandbox) -> Result<platform::Sandbox, wire::Output> {
-    let bad = |message: String| wire::refused(RefusalCode::BadRequest, message);
+pub(super) fn sandbox(wire: &wire::Sandbox) -> Result<platform::Sandbox, Box<wire::Output>> {
+    let bad = |message: String| Box::new(wire::refused(RefusalCode::BadRequest, message));
     let mut paths = Vec::with_capacity(wire.paths.len());
     for entry in &wire.paths {
         let access = match wire::SandboxAccess::try_from(entry.access) {
@@ -49,12 +49,12 @@ pub(super) fn sandbox(wire: &wire::Sandbox) -> Result<platform::Sandbox, wire::O
 }
 
 /// The wire's environment policy as the platform's.
-pub(super) fn env_policy(wire: &wire::EnvPolicy) -> Result<EnvPolicy, wire::Output> {
+pub(super) fn env_policy(wire: &wire::EnvPolicy) -> Result<EnvPolicy, Box<wire::Output>> {
     let inherit = match wire::EnvInherit::try_from(wire.inherit) {
         Ok(wire::EnvInherit::All) => Inherit::All,
         Ok(wire::EnvInherit::Core) => Inherit::Core,
         Ok(wire::EnvInherit::None) => Inherit::None,
-        _ => return Err(wire::refused(RefusalCode::BadRequest, format!("an unknown env inherit ({})", wire.inherit))),
+        _ => return Err(Box::new(wire::refused(RefusalCode::BadRequest, format!("an unknown env inherit ({})", wire.inherit)))),
     };
     Ok(EnvPolicy {
         inherit,
@@ -74,7 +74,7 @@ pub(super) fn prepare(
     run: &ember_platform::sandbox::RunContext<'_>,
     sandbox: Option<&wire::Sandbox>,
     policy: Option<&wire::EnvPolicy>,
-) -> Result<(), wire::Output> {
+) -> Result<(), Box<wire::Output>> {
     if let Some(policy) = policy {
         let mut env = env_policy(policy)?.apply(std::env::vars(), ember_platform::os::CURRENT);
         env.extend(std::mem::take(&mut command.env));
@@ -85,7 +85,7 @@ pub(super) fn prepare(
         let sandbox = self::sandbox(sandbox)?;
         platform::enforcer()
             .wrap_run(&sandbox, command, run)
-            .map_err(|unavailable| wire::refused(RefusalCode::SandboxUnavailable, unavailable.reason))?;
+            .map_err(|unavailable| Box::new(wire::refused(RefusalCode::SandboxUnavailable, unavailable.reason)))?;
     }
     Ok(())
 }
@@ -177,7 +177,7 @@ pub(super) fn filter(scope: &Scope, mut answer: wire::Output) -> wire::Output {
 }
 
 /// The scope of `context`'s sandbox on this node, or the refusal of a malformed one.
-pub(super) fn scope(context: Option<&wire::WorkContext>) -> Result<Option<Scope>, wire::Output> {
+pub(super) fn scope(context: Option<&wire::WorkContext>) -> Result<Option<Scope>, Box<wire::Output>> {
     match context.and_then(|c| c.scope.as_ref()) {
         Some(wire) => Ok(Some(sandbox(wire)?.scope())),
         None => Ok(None),

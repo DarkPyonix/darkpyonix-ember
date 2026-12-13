@@ -10,6 +10,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 # No waiting in the test; the waits themselves are checked from the messages below.
 export OSE_RETRY_WAIT=0
+[ -f "$ose/retry.sh" ] || fail "the retry helper $ose/retry.sh is missing"
 # shellcheck source=/dev/null
 . "$ose/retry.sh"
 

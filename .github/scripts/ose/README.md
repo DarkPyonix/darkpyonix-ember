@@ -59,8 +59,10 @@ workflow then still had a `pull_request` trigger. GitHub held those runs for app
 gone since development CI became dispatch-only (`ci.yml` calls this workflow), so they do not recur.
 
 Compile-only work runs on `macos-15-intel`, so `darwin-arm64` is cross-built there with
-`npm_config_arch=arm64` (as upstream's darwin pipeline does), and `build.sh` checks that the bundled
-`node` and every compiled `build/Release/*.node` contain arm64. Only jobs that run arm64 code use
+`npm_config_arch=arm64` (as upstream's darwin pipeline does), and `build.sh` runs `check-arch.sh`,
+which checks that every Mach-O file in the tree contains arm64. That covers the bundled `node`,
+compiled `build/Release/*.node` modules and prebuilt binaries that are copied in, not compiled
+(`@vscode/ripgrep`'s `bin/rg`, `prebuilds/<platform>-<arch>/`). Only jobs that run arm64 code use
 `macos-15`, because GitHub cancelled hosted macOS arm64 build jobs unacquired (#1300). A
 cross-built archive cannot run on its build runner, so `build.sh` refuses `--smoke` for it, and
 `smoke.sh` runs first in that target's Live checks instead.

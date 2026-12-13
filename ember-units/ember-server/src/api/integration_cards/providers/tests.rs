@@ -122,3 +122,22 @@ fn fr_s14_provider_secrets_do_not_enter_card_payloads() {
     assert!(!payload.to_string().contains("credential-not-for-the-card"));
     assert!(!payload.to_string().contains("messagesTotal"));
 }
+
+#[test]
+fn fr_s14c_a_github_connection_takes_an_api_root() {
+    let connection: ProvisionedConnection =
+        serde_json::from_value(json!({"provider":"github","token":"ghs_x"})).unwrap();
+    assert_eq!(connection.provider(), Provider::Github);
+    assert_eq!(connection.github(), Some((GITHUB_API_URL, "ghs_x")));
+    let connection: ProvisionedConnection = serde_json::from_value(
+        json!({"provider":"github","token":"ghs_x","api_url":"https://ghe.example.test/api/v3/"}),
+    )
+    .unwrap();
+    assert_eq!(connection.github(), Some(("https://ghe.example.test/api/v3", "ghs_x")));
+    for bad in ["ftp://x", "https://u:p@x", "https://x/?q=1", "not a url"] {
+        let parsed = serde_json::from_value::<ProvisionedConnection>(
+            json!({"provider":"github","token":"ghs_x","api_url":bad}),
+        );
+        assert!(parsed.is_err(), "{bad}");
+    }
+}

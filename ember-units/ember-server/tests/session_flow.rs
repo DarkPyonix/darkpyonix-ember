@@ -1130,7 +1130,7 @@ fn fr_a5_status_stays_waiting_while_another_prompt_remains_and_survives_a_late_a
 
     // Resolving the last pending prompt `a2` finally moves the session to Running.
     let (_, st) = store
-        .append(&id, &AgentEvent::ApprovalResolved { approval_id: "a2".into(), decision: ApprovalDecision::AllowOnce })
+        .append(&id, &AgentEvent::ApprovalResolved { approval_id: "a2".into(), decision: ApprovalDecision::AllowOnce, by_person: true })
         .unwrap();
     assert_eq!(st, SessionStatus::Running);
 

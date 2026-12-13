@@ -80,7 +80,7 @@ function tlCliSection(){var C=D.tools.clis, nc=C.filter(function(c){return c.kin
    (sk?"":'<span class="tl-relay" title="노드 터미널에서 '+esc(c.name)+'을(를) 부르면 서버에서 실행하고 입력과 출력을 중계합니다">'+I("server")+'서버에서 실행 · 노드 터미널로 중계</span>')+'</div>'+
    '<div class="tl-side">'+tlSum(key)+tlAccBtn(key,c.name)+'</div></div>'}).join("")+'</div></section>'}
 /* recommended skills for a CLI: how the list is kept is not decided (owner 2026-11-30: "나중에"), so the spot is a marked placeholder, no list */
-function tlRecSkills(){return '<div class="tl-recsk"><div class="flex">'+I("spark")+'<b>추천 스킬</b><span class="pill sm orange">미정</span></div><p class="small muted">추천 스킬 목록: 관리 방식 미정 (#1242). CLI를 설치하면 함께 쓸 스킬을 여기에 보여 줍니다.</p></div>'}
+function tlRecSkills(){return '<div class="tl-recsk"><div class="flex">'+I("spark")+'<b>추천 스킬</b></div><p class="small muted">이 CLI를 등록할 때 설치 도구가 알려 준 스킬입니다. 추천은 권한을 바꾸지 않고, 등록하기 전에는 아무것도 등록하지 않습니다.</p></div>'}
 /* register sheet (tools.html#cli/add): kind CLI or Skill, and for a CLI the recommended-skill spot */
 var tlAddKind="cli";
 function tlAddOpen(){var sk=tlAddKind==="skill";

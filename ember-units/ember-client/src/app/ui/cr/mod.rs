@@ -33,6 +33,7 @@ pub mod vcs;
 pub mod settings;
 pub mod device_scope;
 pub mod editor_settings;
+pub mod account;
 pub mod hub_pairing;
 pub mod this_device;
 pub mod self_update;

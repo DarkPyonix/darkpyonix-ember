@@ -323,7 +323,7 @@ impl Service {
         let cleaned_paths = clean_offer_paths(&raw_names);
         let cleaned: Vec<FileEntry> = files
             .iter()
-            .zip(cleaned_paths.into_iter())
+            .zip(cleaned_paths)
             .map(|(f, comps)| FileEntry { name: comps.join("/"), size: f.size })
             .collect();
         handled.files = cleaned.clone();

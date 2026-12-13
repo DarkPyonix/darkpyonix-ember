@@ -642,7 +642,7 @@ fn data_size(data: &[u8]) -> Result<u64> {
 }
 
 /// An [`Output`] that is a refusal, as an error.
-fn refusal_error(output: Output) -> WorkError {
+fn refusal_error(output: Box<Output>) -> WorkError {
     match output.kind {
         Some(output::Kind::Refused(refused)) => WorkError::refused(refused),
         other => WorkError::Protocol(format!("expected a refusal, got {other:?}")),

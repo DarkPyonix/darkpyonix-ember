@@ -630,6 +630,19 @@ impl Registry {
         Ok(rows)
     }
 
+    /// The working folder of every session whose computer is this one: no `session_computer`
+    /// row, or [`LOCAL`] (SPEC `FR-W4e`). Each folder once, in no particular order.
+    pub fn local_session_folders(&self) -> Result<Vec<String>, ComputerError> {
+        let conn = self.store.conn();
+        let mut st = conn.prepare(
+            "SELECT DISTINCT s.cwd FROM sessions s
+             LEFT JOIN session_computer c ON c.session_id = s.id
+             WHERE c.computer_id IS NULL OR c.computer_id = ?1",
+        )?;
+        let rows = st.query_map(params![LOCAL], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
+        Ok(rows)
+    }
+
     /// Every (session, designated computer) pair, for the watcher.
     pub fn all_designated(&self) -> Result<Vec<(String, String)>, ComputerError> {
         let conn = self.store.conn();
@@ -804,6 +817,11 @@ impl NodeApi for LocalNode {
 pub trait LocalComputer: Send + Sync {
     /// The node's work, handed over in memory ([`WorkClient::in_process`]).
     fn work(&self) -> WorkClient;
+
+    /// Makes `folder` an allowed root of the node (SPEC `FR-W4e`: the working folder of a
+    /// session on this computer). False when the node does not take it (it does not exist, it
+    /// is a filesystem root, or it is one of the node's denied paths).
+    fn allow_folder(&self, folder: &std::path::Path) -> bool;
 }
 
 /// Starts this machine's node; see [`Computers::set_local_start`].
@@ -1010,6 +1028,8 @@ pub struct Computers {
     /// server runs without one, and the local computer's node routes answer that.
     local_start: Mutex<Option<LocalStart>>,
     local: Mutex<Option<Arc<dyn LocalComputer>>>,
+    /// The session folders the local node already took as roots (FR-W4e).
+    local_folders: Mutex<std::collections::HashSet<String>>,
     /// One work client per registered computer, with the peer it was made for, so clones share
     /// the node's description (FR-X9j). Dropped when the computer is removed; replaced when its
     /// peer changes.
@@ -1085,6 +1105,7 @@ impl Computers {
             register_listeners: Mutex::new(Vec::new()),
             local_start: Mutex::new(None),
             local: Mutex::new(None),
+            local_folders: Mutex::new(Default::default()),
             works: Mutex::new(HashMap::new()),
         })
     }
@@ -1152,16 +1173,47 @@ impl Computers {
 
     /// This machine's node, started on the first call.
     pub fn start_local(&self) -> Result<Arc<dyn LocalComputer>, ComputerError> {
-        let mut slot = self.local.lock().unwrap();
-        if let Some(local) = slot.as_ref() {
-            return Ok(local.clone());
-        }
-        let start = self.local_start.lock().unwrap().clone().ok_or_else(|| {
-            ComputerError::BadRequest("this server runs without the local computer's node".into())
-        })?;
-        let local = start()?;
-        *slot = Some(local.clone());
+        let local = {
+            let mut slot = self.local.lock().unwrap();
+            match slot.as_ref() {
+                Some(local) => local.clone(),
+                None => {
+                    let start = self.local_start.lock().unwrap().clone().ok_or_else(|| {
+                        ComputerError::BadRequest("this server runs without the local computer's node".into())
+                    })?;
+                    let local = start()?;
+                    *slot = Some(local.clone());
+                    local
+                }
+            }
+        };
+        self.allow_local_session_folders(local.as_ref());
         Ok(local)
+    }
+
+    /// SPEC `FR-W4e`: the working folder of every session on this computer is an allowed root
+    /// of its node. Run each time the local node is handed out, so a session created or switched
+    /// back since the last use is covered, and every session after a restart. A folder the node
+    /// took is not offered again; one it did not take (it does not exist yet) is offered again
+    /// next time.
+    fn allow_local_session_folders(&self, local: &dyn LocalComputer) {
+        let folders = match self.registry.local_session_folders() {
+            Ok(f) => f,
+            Err(e) => {
+                tracing::warn!("reading the local session folders failed: {e}");
+                return;
+            }
+        };
+        let mut taken = self.local_folders.lock().unwrap();
+        for folder in folders {
+            if taken.contains(&folder) {
+                continue;
+            }
+            if local.allow_folder(std::path::Path::new(&folder)) {
+                tracing::info!(folder = %folder, "local computer: session folder allowed");
+                taken.insert(folder);
+            }
+        }
     }
 
     /// The work client of computer `id` (FR-X9b, FR-X9j): this machine's node in memory for
@@ -1857,6 +1909,59 @@ mod tests {
 
     use super::*;
     use std::collections::BTreeMap;
+
+    /// FR-W4e: the folders are those of the sessions on this computer.
+    #[test]
+    fn fr_w4e_local_session_folders_are_the_sessions_on_this_computer() {
+        use crate::agents::AgentKind::Scripted;
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let registry = Registry::new(store.clone());
+        assert!(registry.local_session_folders().unwrap().is_empty());
+        let here = store.create_session("p", Scripted, "/vol/a", None, "here").unwrap();
+        store.create_session("p", Scripted, "/vol/a", None, "same folder").unwrap();
+        let away = store.create_session("p", Scripted, "/vol/b", None, "away").unwrap();
+        let back = store.create_session("q", Scripted, "/vol/c", None, "back").unwrap();
+        registry.set_session_computer(&away.id, "studio", None, None).unwrap();
+        registry.set_session_computer(&back.id, LOCAL, None, None).unwrap();
+        let mut folders = registry.local_session_folders().unwrap();
+        folders.sort();
+        assert_eq!(folders, ["/vol/a", "/vol/c"], "{}", here.id);
+    }
+
+    /// FR-W4e: the local node is offered each session folder when it is handed out, a taken
+    /// folder once, a refused one again.
+    #[test]
+    fn fr_w4e_the_local_node_gets_each_folder_once() {
+        use crate::agents::AgentKind::Scripted;
+        struct Probe(Mutex<Vec<String>>);
+        impl LocalComputer for Probe {
+            fn work(&self) -> WorkClient {
+                unreachable!("the test asks for no work")
+            }
+            fn allow_folder(&self, folder: &std::path::Path) -> bool {
+                self.0.lock().unwrap().push(folder.display().to_string());
+                folder != std::path::Path::new("/missing")
+            }
+        }
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let computers = Computers::new(Registry::new(store.clone()), default_connector());
+        let probe = Arc::new(Probe(Mutex::new(Vec::new())));
+        let handed: Arc<dyn LocalComputer> = probe.clone();
+        computers.set_local_start(Arc::new(move || Ok(handed.clone())));
+        store.create_session("p", Scripted, "/vol/a", None, "a").unwrap();
+        store.create_session("p", Scripted, "/missing", None, "m").unwrap();
+        computers.start_local().unwrap();
+        let mut first = std::mem::take(&mut *probe.0.lock().unwrap());
+        first.sort();
+        assert_eq!(first, ["/missing", "/vol/a"]);
+        // A session made after the node started is covered at the next use; the taken folder is
+        // not offered again, the refused one is.
+        store.create_session("p", Scripted, "/vol/b", None, "b").unwrap();
+        computers.start_local().unwrap();
+        let mut second = std::mem::take(&mut *probe.0.lock().unwrap());
+        second.sort();
+        assert_eq!(second, ["/missing", "/vol/b"]);
+    }
 
     #[test]
     fn fr_x10a_a_status_carries_the_announcement_and_leaves_out_what_was_not_sent() {

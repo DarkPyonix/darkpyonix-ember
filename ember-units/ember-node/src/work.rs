@@ -312,7 +312,7 @@ async fn once(works: &Works, id: Option<Vec<u8>>, run: impl Future<Output = wire
             running.finish(answer.clone());
             answer
         }
-        Unary::Done(answer) => answer,
+        Unary::Done(answer) => *answer,
         // The same work is running for another stream: its result is this one's.
         Unary::Wait(mut result) => match result.wait_for(Option::is_some).await {
             Ok(answer) => answer.clone().expect("waited for a result"),
@@ -564,7 +564,8 @@ enum Entry {
     Exec(Arc<ExecJob>),
     /// Unary work being carried out; its result arrives on the channel.
     Running(watch::Receiver<Option<wire::Output>>),
-    Answer { output: wire::Output, at: Instant },
+    /// Boxed: an answer is far larger than the other variants.
+    Answer { output: Box<wire::Output>, at: Instant },
 }
 
 /// What to do with unary work that carries an id.
@@ -572,7 +573,7 @@ enum Unary<'a> {
     /// Carry it out and finish it with the result.
     Run(RunningUnary<'a>),
     /// It finished before: this is its result.
-    Done(wire::Output),
+    Done(Box<wire::Output>),
     /// It is running for another stream: wait for its result.
     Wait(watch::Receiver<Option<wire::Output>>),
     /// The id names an exec.
@@ -590,7 +591,7 @@ struct RunningUnary<'a> {
 impl RunningUnary<'_> {
     fn finish(mut self, output: wire::Output) {
         let mut entries = self.works.entries.lock().unwrap();
-        entries.insert(self.id.clone(), Entry::Answer { output: output.clone(), at: Instant::now() });
+        entries.insert(self.id.clone(), Entry::Answer { output: Box::new(output.clone()), at: Instant::now() });
         if let Some(result) = self.result.take() {
             result.send_replace(Some(output));
         }
@@ -611,7 +612,7 @@ impl Drop for RunningUnary<'_> {
 /// What a work id names.
 enum Found {
     Exec(Arc<ExecJob>),
-    Answer(wire::Output),
+    Answer(Box<wire::Output>),
 }
 
 impl Works {
@@ -635,7 +636,7 @@ impl Works {
         let Some(id) = id else {
             return match ExecJob::start(node, start) {
                 Ok(job) => Found::Exec(job),
-                Err(answer) => Found::Answer(*answer),
+                Err(answer) => Found::Answer(answer),
             };
         };
         let mut entries = self.entries.lock().unwrap();
@@ -644,7 +645,7 @@ impl Works {
             Some(Entry::Exec(job)) => return Found::Exec(job.clone()),
             Some(Entry::Answer { output, .. }) => return Found::Answer(output.clone()),
             Some(Entry::Running(_)) => {
-                return Found::Answer(wire::refused(RefusalCode::Conflict, "this work id belongs to other running work"))
+                return Found::Answer(Box::new(wire::refused(RefusalCode::Conflict, "this work id belongs to other running work")))
             }
             None => {}
         }
@@ -655,8 +656,8 @@ impl Works {
                 Found::Exec(job)
             }
             Err(answer) => {
-                entries.insert(id.to_vec(), Entry::Answer { output: (*answer).clone(), at: Instant::now() });
-                Found::Answer(*answer)
+                entries.insert(id.to_vec(), Entry::Answer { output: answer.clone(), at: Instant::now() });
+                Found::Answer(answer)
             }
         }
     }

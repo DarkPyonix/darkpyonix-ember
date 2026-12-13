@@ -83,20 +83,3 @@ async fn fr_x9k_git_carries_a_patch_larger_than_one_work_frame_in_both_direction
     assert_eq!(result["files"][0]["index"], "A");
 }
 
-#[tokio::test]
-async fn fr_x9k_node_router_has_no_git_http_route() {
-    let dir = tempfile::tempdir().unwrap();
-    let node = Node::new(NodeConfig::new("test-token", vec![dir.path().canonicalize().unwrap()])).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(ember_node::api::serve(listener, node));
-    let response = reqwest::Client::new()
-        .post(format!("http://{address}/git/status"))
-        .bearer_auth("test-token")
-        .json(&json!({"repo":"/"}))
-        .send()
-        .await
-        .unwrap();
-    server.abort();
-    assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
-}

@@ -457,6 +457,8 @@ impl DebugView {
             }
             // The editor's run controls take these (`editor_debug`).
             DebugUpdate::RunTask { .. } | DebugUpdate::TaskFailed { .. } | DebugUpdate::ShowProblems => {}
+            // The debug hover takes this (`editor_debug_hover`).
+            DebugUpdate::HoverExpression { .. } => {}
         }
         fx
     }

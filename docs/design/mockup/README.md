@@ -83,7 +83,7 @@ the same access model also appears in the project settings and in each conversat
 
 The owner's four D59 features, as relayed by the leader. This mockup draws three of them. The fourth, runtime-editable UI (`FR-L43`), waits on research and has no screen yet.
 
-- **CLI & Skill** (`FR-S18`, #1242): the Tools section's CLI kind is now titled **CLI & Skill**. It lists CLIs and agent skills together, and each row carries a kind pill (**CLI** or **Skill**) plus the same access summary and **접근 권한** sheet as before (default, project, agent, session). Only CLI rows show **서버에서 실행 · 노드 터미널로 중계**, because a skill goes to the allowed sessions' agents and is not relayed. The register button is **CLI 또는 Skill 등록**, and it opens a sheet with a CLI/Skill switch (`tools.html#cli/add`, `#cli/add:skill`). A CLI's register sheet and its access sheet both carry a dashed **추천 스킬** placeholder marked **미정**, with the text "추천 스킬 목록: 관리 방식 미정 (#1242)". It shows no list, because how the list is kept is still open (owner: "나중에"). Skill rows are stored in `D.tools.clis` with `kind:"skill"`, and their keys stay `cli:<id>`, because the API name of the kind (`clis` today) is still open.
+- **CLI & Skill** (`FR-S18`, #1242): the Tools section's CLI kind is now titled **CLI & Skill**. It lists CLIs and agent skills together, and each row carries a kind pill (**CLI** or **Skill**) plus the same access summary and **접근 권한** sheet as before (default, project, agent, session). Only CLI rows show **서버에서 실행 · 노드 터미널로 중계**, because a skill goes to the allowed sessions' agents and is not relayed. The register button is **CLI 또는 Skill 등록**, and it opens a sheet with a CLI/Skill switch (`tools.html#cli/add`, `#cli/add:skill`). A CLI's register sheet and its access sheet both carry a dashed **추천 스킬** box. In the app, the access sheet lists the skills the CLI's installer reported, each marked 등록됨 or 등록 안 됨. For the owner, one that is not registered has **스킬 등록**, which opens the register sheet on Skill prefilled with it (`FR-S18b`, decided 2026-12-05; the earlier **미정** placeholder is gone). Skill rows are stored in `D.tools.clis` with `kind:"skill"`, and their keys stay `cli:<id>`, because the API name of the kind (`clis` today) is still open.
 - **지식 / 에이전트** (`FR-S19`, `FR-L42`, #1244): the home composer and the **새 팀원** dialog both get a required **대화 종류** picker (**지식**, **에이전트**). Neither option is picked at first, and sending without one outlines the picker in red and shows the toast "대화 종류를 고르세요: 지식 또는 에이전트". A conversation shows its mode as a badge in the session list, in the project member rows and in the conversation top bar. A 지식 conversation opens with a strip that explains the mode and carries **에이전트 만들기** marked **아직 없음**, because what it produces is still open. The data field is `chat:"knowledge"|"agent"`, and sessions saved without it count as 에이전트. Demo: `conversation.html#k1` (지식) and `s9`.
 - **PWA window** (`FR-L41`, #1243): `pwa.html` is the second Ember window. It has a native top bar (title, **ember-지식 대화에서 열림** link back, address, a **PWA** pill, reload, **앱으로 설치**) around a dashed frame labelled **웹뷰 (툴킷 webview 위젯)**, which holds the dashboard that `k1` made. Only that frame is a webview, so the launcher and conversation still pass check-no-webview. **앱으로 설치** (`pwa.html#install`, `#install:offline`, `#install:native`) offers three build modes: **온라인 페이지**, **오프라인 페이지** and **네이티브 (dioxus-compose)**, each with one line of description. A dashed **아직 정하지 않은 것** box lists the open points (where an app is installed, how native mode converts a page). The conversation's web card links there with **PWA 창으로 열기**.
 - **Captures**: `captures/2026-11-30-d59/`, light and dark at 1440 and 390: `tools-cli` (full page), `tools-cli-gh`, `tools-cli-skill`, `tools-cli-add`, `home-chatmode`, `home-chatmode-need`, `session-new`, `session-knowledge`, `session-multi`, `pwa`, `pwa-install`.
@@ -97,3 +97,29 @@ The owner's four D59 features, as relayed by the leader. This mockup draws three
 - **Sidebar** (FR-L10.6): collapse and expand animate the grid width (`.22s cubic-bezier(.2,0,0,1)`; labels fade over `.16s`; no transition under `prefers-reduced-motion`). Collapsing changes only the width, and every icon keeps its x and y. The footer's second line is the main server and its state (`mac-mini · 연결됨`). Padding: `.side` bottom `var(--sp2)` (8px, was 20px); `.me` padding `var(--sp2)` (8px, was 12px 8px). Line heights: footer name and server line `1.25`; logo `Ember` and `darkpyonix` `1.2`.
 - **Captures** added: `project-knowledge`, `home-chatmode-agent` (replaces `home-chatmode-need`), and `sidebar-expanded`, `sidebar-collapsed`, `sidebar-mid` (1440 only; `sidebar-mid` is 90 ms into the collapse).
 - **Toggle above the composer** (FR-L42, owner 2026-11-30): compose-rust's text field has no first-line indent, so the 지식/에이전트 toggle sits just above the Home composer at its top-left. `.hm-cwrap` has the composer's width (`min(720px,100%)`) and a gap of `var(--sp2)` (8px) above the composer; the toggle is inset `var(--sp2)` (8px) from the composer's left edge. The input uses the full width from the composer's left padding. The 새 팀원 dialog already had the toggle in its own field, outside any input, so it is unchanged. Capture `home-chatmode-long` shows a long message wrapping across the full width.
+
+## Demo until a main server is chosen (2026-12-12, INTENT D69)
+
+The owner asked for this on 2026-12-12: "앱 시작했을 때 계정 셋업 전에는 데모로 시작되는게 맞아. 계정 버튼
+누르면 그때서야 첫 메인 서버 셋업 화면이 떠야지."
+
+- The mockup starts on demo data. The account button (the foot of the sidebar, the avatar in the
+  rail, the first row of the phone menu) shows a dashed avatar, **계정 설정** and **데모로 실행 중**.
+- Pressing it opens **메인 서버 설정** (`core.js` `setupSheet`): **이 컴퓨터의 서버** (the row 이 컴퓨터
+  with its address, what the check found and 연결), **허브로 연결** (register this device, the code,
+  the account's main servers) and **직접 입력** (this device's peer id with 복사, the server
+  address, the relay). Nothing asks for a server at start.
+- After 연결 the button shows the user and the server, and opens **계정** (`accountSheet`) with
+  **연결 해제**, which goes back to demo data. 데모 초기화 also clears the choice
+  (`localStorage` key `ember.account`).
+- The app's rule is SPEC `FR-L44`.
+
+## The user's name is the main server's owner name (2026-12-13, INTENT D70)
+
+- **계정** (`core.js` `accountSheet`) shows the owner's name, then an **이름** field with **저장**
+  and the line "사이드바와 홈 인사말에 표시됩니다. 메인 서버에 저장됩니다." The line
+  "GitHub 계정 · darkpyonix.dev 허브" under the name is gone: the server fills the name from the
+  hub account's GitHub login until a person sets one, and the sheet shows the one name.
+- The mockup's name is its demo data's (`data.js` `me`). In the app, a server with no name shows
+  **이름 없음**, a person glyph in the avatar, and the greeting without a name.
+- The app's rule is SPEC `FR-L44.7`; the server's is `FR-S20`.

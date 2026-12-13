@@ -4,6 +4,7 @@
 # after load). A lone '-' means none. A '-' in the mockup page column means the mockup has no
 # state with a deterministic entry for that screen: the app is captured alone and no pair is made.
 home	home	-	home.html	-	-
+account-setup	home	EMBER_CR_ACCOUNT_SHEET=1	home.html	-	var a=[].slice.call(document.querySelectorAll('[data-act=account]'));(a.filter(function(e){return e.offsetParent})[0]||a[0]).click()
 project-list	project	-	project.html	-	-
 project-detail	project-detail	-	project.html#ember	-	-
 project-sheet-new	project	EMBER_CR_PROJECT_SHEET=new	project.html	-	document.querySelector('[data-act=pnew]').click()

@@ -2,9 +2,12 @@
 //! edits it and runs a command behind approvals, then a native resume by session id after the
 //! process stopped.
 //!
-//! Uses the real `omp` CLI (`omp acp`) and the user's configured provider, so it is ignored by
-//! default: `EMBER_E2E_OMP=1 cargo test --test acp_omp -- --ignored`
+//! Uses the real `omp` CLI (`omp acp`) and a configured model provider, which CI does not have, so
+//! it is built only with the feature `live-cli`:
+//! `cargo test --locked --features live-cli --test acp_omp -- --nocapture`
 //! (`EMBER_OMP_BIN` picks the binary, `EMBER_E2E_OMP_MODEL` the model; default: omp's own).
+// SPEC FR-A2 wait: a model provider's key for omp on a CI runner (#1428).
+#![cfg(feature = "live-cli")]
 
 use std::time::Duration;
 
@@ -52,12 +55,7 @@ fn last_message(events: &[AgentEvent]) -> String {
 }
 
 #[tokio::test]
-#[ignore = "runs the real omp CLI against the user's provider; set EMBER_E2E_OMP=1"]
 async fn omp_read_edit_run_with_approval_then_resume() {
-    if std::env::var("EMBER_E2E_OMP").as_deref() != Ok("1") {
-        eprintln!("EMBER_E2E_OMP!=1, skipping");
-        return;
-    }
     let bin = std::env::var_os("EMBER_OMP_BIN").map(Into::into);
     let adapter = AcpAdapter::new(AcpConfig::preset("omp", bin).unwrap()).unwrap();
     let detected = adapter.detect().await;

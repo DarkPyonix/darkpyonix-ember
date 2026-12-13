@@ -24,6 +24,7 @@
 
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PolicyError {
@@ -38,6 +39,9 @@ pub enum PolicyError {
 #[derive(Debug, Clone)]
 pub struct PathPolicy {
     roots: Vec<PathBuf>,
+    /// Roots added while the node runs ([`PathPolicy::add_root`]), canonical. Shared by every
+    /// clone, so a root added through one handle is seen by all of the node's work.
+    added: Arc<RwLock<Vec<PathBuf>>>,
     /// Canonical when the entry existed at construction, else its nearest existing ancestor made
     /// canonical plus the missing tail.
     denied: Vec<PathBuf>,
@@ -85,7 +89,7 @@ impl PathPolicy {
             anyhow::bail!("denied path must be absolute: {}", rel.display());
         }
         let denied = denied_given.iter().map(|d| canonical_or_lexical(d)).collect();
-        Ok(Self { roots: out, denied, denied_given })
+        Ok(Self { roots: out, added: Arc::new(RwLock::new(Vec::new())), denied, denied_given })
     }
 
     /// Whether `canonical` equals or is inside a denied entry (component-wise), as resolved at
@@ -122,12 +126,40 @@ impl PathPolicy {
         &self.denied
     }
 
-    pub fn roots(&self) -> &[PathBuf] {
-        &self.roots
+    /// Every allowed root: the configured ones, then those added while the node runs.
+    pub fn roots(&self) -> Vec<PathBuf> {
+        let mut all = self.roots.clone();
+        all.extend(self.added.read().unwrap().iter().cloned());
+        all
+    }
+
+    /// Whether `canonical` is inside an allowed root (the denied paths are a separate check).
+    pub fn in_roots(&self, canonical: &Path) -> bool {
+        self.roots.iter().any(|r| canonical.starts_with(r)) || self.added.read().unwrap().iter().any(|r| canonical.starts_with(r))
+    }
+
+    /// Adds `folder` as an allowed root while the node runs (SPEC `FR-W4e`: the server's own
+    /// computer accepts the working folder of each session on it). True when the folder is
+    /// inside the roots afterwards. Not added, and false: a relative path, a folder that does
+    /// not exist, a filesystem root, and a folder that is denied or inside a denied path. The
+    /// denied paths are refused inside an added root as inside any other.
+    pub fn add_root(&self, folder: &Path) -> bool {
+        if !folder.is_absolute() {
+            return false;
+        }
+        let Ok(canonical) = std::fs::canonicalize(folder) else { return false };
+        if !canonical.is_dir() || canonical.parent().is_none() || self.is_denied(&canonical) {
+            return false;
+        }
+        if self.in_roots(&canonical) {
+            return true;
+        }
+        self.added.write().unwrap().push(canonical);
+        true
     }
 
     fn check(&self, canonical: PathBuf, original: &Path) -> Result<PathBuf, PolicyError> {
-        if self.roots.iter().any(|r| canonical.starts_with(r)) && !self.is_denied(&canonical) {
+        if self.in_roots(&canonical) && !self.is_denied(&canonical) {
             Ok(canonical)
         } else {
             Err(PolicyError::Outside(original.to_path_buf()))
@@ -241,7 +273,7 @@ impl PathPolicy {
 
     /// Whether `canonical` is one of the roots themselves (which must not be removed or moved).
     pub fn is_root(&self, canonical: &Path) -> bool {
-        self.roots.iter().any(|r| r == canonical)
+        self.roots.iter().any(|r| r == canonical) || self.added.read().unwrap().iter().any(|r| r == canonical)
     }
 }
 
@@ -269,6 +301,65 @@ fn canonical_or_lexical(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FR-W4e: a folder added while the node runs is allowed like a configured root, and a
+    /// denied path inside it stays refused.
+    #[test]
+    fn fr_w4e_an_added_root_is_allowed_and_keeps_the_denied_paths() {
+        let t = tempfile::tempdir().unwrap();
+        let (home, other) = (t.path().join("home"), t.path().join("volume/work"));
+        let data = other.join(".ember");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(other.join("f"), b"x").unwrap();
+        std::fs::write(data.join("secret"), b"x").unwrap();
+        let p = PathPolicy::with_denied([home.clone()], [data.clone()]).unwrap();
+        assert!(matches!(p.resolve_existing(&other.join("f")), Err(PolicyError::Outside(_))));
+
+        assert!(p.add_root(&other));
+        assert!(p.resolve_existing(&other.join("f")).is_ok());
+        assert!(p.resolve_for_write(&other.join("new/file")).is_ok());
+        assert!(matches!(p.resolve_existing(&data.join("secret")), Err(PolicyError::Outside(_))), "denied inside the added root");
+        assert!(matches!(p.resolve_existing(&t.path().join("volume")), Err(PolicyError::Outside(_))), "the parent is not opened");
+        let canonical = std::fs::canonicalize(&other).unwrap();
+        assert!(p.is_root(&canonical), "an added root is a root: it is not removed or moved");
+        assert_eq!(p.roots(), vec![std::fs::canonicalize(&home).unwrap(), canonical]);
+        // Again, and a folder already inside the roots: true, and no second entry.
+        assert!(p.add_root(&other) && p.add_root(&home.clone()));
+        assert_eq!(p.roots().len(), 2);
+    }
+
+    /// FR-W4e: what is never added.
+    #[test]
+    fn fr_w4e_a_filesystem_root_or_a_missing_folder_is_not_added() {
+        let t = tempfile::tempdir().unwrap();
+        let (home, data) = (t.path().join("home"), t.path().join("data"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(data.join("inner")).unwrap();
+        std::fs::write(t.path().join("file"), b"x").unwrap();
+        let p = PathPolicy::with_denied([home], [data.clone()]).unwrap();
+        let root = t.path().ancestors().last().unwrap();
+        assert!(!p.add_root(root), "a filesystem root");
+        assert!(!p.add_root(&t.path().join("missing")));
+        assert!(!p.add_root(Path::new("relative")));
+        assert!(!p.add_root(&t.path().join("file")), "not a folder");
+        assert!(!p.add_root(&data) && !p.add_root(&data.join("inner")), "a denied path");
+        assert_eq!(p.roots().len(), 1);
+    }
+
+    /// FR-W4e: the node's work holds clones of the policy; a root added through one is seen by all.
+    #[test]
+    fn fr_w4e_clones_share_added_roots() {
+        let t = tempfile::tempdir().unwrap();
+        let (home, other) = (t.path().join("home"), t.path().join("other"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let p = PathPolicy::new([home]).unwrap();
+        let clone = p.clone();
+        assert!(p.add_root(&other));
+        assert!(clone.resolve_existing(&other).is_ok());
+        assert!(clone.in_roots(&std::fs::canonicalize(&other).unwrap()));
+    }
 
     #[cfg(unix)]
     #[test]

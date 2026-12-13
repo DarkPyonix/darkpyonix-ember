@@ -26,6 +26,20 @@ command = './scripts/build-android.sh --release --cargo-args=--locked'
   step = job.fetch('steps').find { |s| s['name'] == 'Build the APK' }
   check(step && step.fetch('run').include?(command), 'both jobs must use the release APK command')
 end
+mirror = '.github/scripts/android/maven-mirror.init.gradle.kts'
+init = File.read(mirror)
+check(init.include?('https://maven-central.storage-download.googleapis.com/maven2/') &&
+      init.include?('repo.maven.apache.org') &&
+      init.include?('pluginManagement.repositories') &&
+      init.include?('dependencyResolutionManagement.repositories'),
+      'the init script must point Maven Central at Google\'s mirror for plugins and dependencies')
+[dev, release].each do |job|
+  steps = job.fetch('steps')
+  install = steps.index { |s| s.fetch('run', '').include?("cp #{mirror} ~/.gradle/init.d/") }
+  build = steps.index { |s| s['name'] == 'Build the APK' }
+  check(install && build && install < build,
+        'both Android jobs must install the Maven Central mirror init script before the build')
+end
 steps = dev.fetch('steps')
 restore = steps.find { |s| s['id'] == 'gradle-cache' }
 check(restore && restore['uses'] == 'actions/cache/restore@v4' &&

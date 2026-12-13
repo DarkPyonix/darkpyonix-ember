@@ -45,7 +45,7 @@ pub const ENV_BRIDGE: &str = "EMBER_EXEC_BRIDGE";
 /// The secret this launch presents to the bridge (FR-X9i). Set after the agent environment is
 /// scrubbed (FR-A11), which removes it from anything the server inherited.
 pub const ENV_SECRET: &str = "EMBER_EXEC_SECRET";
-/// Shell that runs the command on the node (default `bash`); set from the node's `/env`.
+/// Shell that runs the command on the node (default `bash`); set from the node's environment description.
 pub const ENV_REMOTE_SHELL: &str = "EMBER_EXEC_REMOTE_SHELL";
 /// `local` (default) or `remote`: where non-Bash-tool invocations (hooks, MCP launches) run.
 pub const ENV_NON_TOOL: &str = "EMBER_EXEC_NON_TOOL";
@@ -260,7 +260,7 @@ pub enum Plan {
     /// Run the string with the local `$SHELL -c` (no node configured, or a non-tool invocation).
     Local { command: String },
     /// Run on the node; write the final cwd to `cwd_file` when there is one.
-    Remote { start: ExecStart, cwd_file: Option<PathBuf> },
+    Remote { start: Box<ExecStart>, cwd_file: Option<PathBuf> },
 }
 
 /// Decide where and how to run `inv`, with `cwd` as the remote working directory.
@@ -283,7 +283,7 @@ pub fn plan(inv: &Invocation, env: &ShimEnv, cwd: &Path) -> Plan {
         Kind::Other => (inv.command.clone(), None),
     };
     Plan::Remote {
-        start: ExecStart {
+        start: Box::new(ExecStart {
             program: Some(exec_start::Program::Argv(Argv {
                 args: vec![env.remote_shell.clone(), "-l".into(), "-c".into(), command],
             })),
@@ -292,7 +292,9 @@ pub fn plan(inv: &Invocation, env: &ShimEnv, cwd: &Path) -> Plan {
             env_clear: false,
             pty: None,
             server_clis: None,
-        },
+            sandbox: None,
+            env_policy: None,
+        }),
         cwd_file,
     }
 }

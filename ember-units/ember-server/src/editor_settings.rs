@@ -819,10 +819,10 @@ mod tests {
         let v = theme_vsix();
         let named = EditorExtension { id: THEME_EXTENSION.into(), version: None, vsix: Some(v.sha256.clone()) };
         let kept = node_settings(&EditorSettings::default());
-        assert_eq!(kept.extensions, [named.clone()]);
+        assert_eq!(kept.extensions, std::slice::from_ref(&named));
         assert!(kept.vsix.is_empty());
         let sent = node_body(&EditorSettings::default());
-        assert_eq!(sent.vsix, [v.clone()]);
+        assert_eq!(sent.vsix, std::slice::from_ref(&v));
         assert_eq!(sent.extensions, kept.extensions);
         assert!(sent.validate().is_ok(), "{:?}", sent.validate());
 

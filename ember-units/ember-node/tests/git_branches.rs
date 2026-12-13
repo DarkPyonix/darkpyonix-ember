@@ -28,8 +28,7 @@ struct Fx { _dir: tempfile::TempDir, root: PathBuf, client: ember_network::work:
 
 fn serve(root: &Path) -> ember_network::work::client::WorkClient {
     let node = Node::new(NodeConfig::new("token", vec![root.to_path_buf()])).unwrap();
-    let work = ember_network::work::client::WorkClient::in_process(ember_node::work::handler(node));
-    work
+    ember_network::work::client::WorkClient::in_process(ember_node::work::handler(node))
 }
 
 async fn fixture() -> Fx {

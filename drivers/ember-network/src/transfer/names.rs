@@ -10,6 +10,7 @@
 //! - prefix `_` to Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`,
 //!   `LPT1`..`LPT9`, case-insensitive, bare or with an extension);
 //! - cap at [`MAX_NAME_BYTES`] bytes on a char boundary.
+//!
 //! An empty result gets `received-<8 hex>`.
 
 use std::collections::HashSet;

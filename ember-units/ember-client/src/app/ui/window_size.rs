@@ -175,7 +175,6 @@ pub fn set_opened_for_test(size: Option<(f32, f32)>) {
 mod tests {
     use super::*;
     use compose_rust::runtime::Composable;
-    use compose_rust::ui as cu;
 
     fn zero() -> WindowSize {
         WindowSize::default()

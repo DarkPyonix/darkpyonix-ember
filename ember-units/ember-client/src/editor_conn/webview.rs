@@ -154,7 +154,7 @@ impl ExtensionDescription {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IconPath {
     ThemeIcon { id: String },
-    Images { light: UriComponents, dark: UriComponents },
+    Images { light: Box<UriComponents>, dark: Box<UriComponents> },
 }
 
 impl IconPath {
@@ -162,9 +162,9 @@ impl IconPath {
         if let Some(id) = v.get("id").and_then(Value::as_str) {
             return Some(Self::ThemeIcon { id: id.to_owned() });
         }
-        let light = serde_json::from_value(v.get("light")?.clone()).ok()?;
-        let dark = serde_json::from_value(v.get("dark")?.clone()).ok()?;
-        Some(Self::Images { light, dark })
+        let light: UriComponents = serde_json::from_value(v.get("light")?.clone()).ok()?;
+        let dark: UriComponents = serde_json::from_value(v.get("dark")?.clone()).ok()?;
+        Some(Self::Images { light: Box::new(light), dark: Box::new(dark) })
     }
 }
 
@@ -206,14 +206,17 @@ impl WebviewMessage {
     }
 }
 
+/// An array buffer marker: its index and, for a typed array, (type, byteOffset, byteLength).
+pub type BufferRef = (usize, Option<(u8, u64, u64)>);
+
 /// The `{"$$vscode_array_buffer_reference$$": true, ...}` markers in a message, in document order:
 /// `(index, view)` where `view` is `(type, byteOffset, byteLength)` for a typed array.
-pub fn array_buffer_refs(message: &Value) -> Vec<(usize, Option<(u8, u64, u64)>)> {
-    fn walk(v: &Value, out: &mut Vec<(usize, Option<(u8, u64, u64)>)>) {
+pub fn array_buffer_refs(message: &Value) -> Vec<BufferRef> {
+    fn walk(v: &Value, out: &mut Vec<BufferRef>) {
         match v {
             Value::Object(m) => {
-                if m.get("$$vscode_array_buffer_reference$$").and_then(Value::as_bool) == Some(true) {
-                    if let Some(i) = m.get("index").and_then(Value::as_u64) {
+                if m.get("$$vscode_array_buffer_reference$$").and_then(Value::as_bool) == Some(true)
+                    && let Some(i) = m.get("index").and_then(Value::as_u64) {
                         let view = m.get("view").and_then(|w| {
                             Some((
                                 w.get("type")?.as_u64()? as u8,
@@ -224,7 +227,6 @@ pub fn array_buffer_refs(message: &Value) -> Vec<(usize, Option<(u8, u64, u64)>)
                         out.push((i as usize, view));
                         return;
                     }
-                }
                 for x in m.values() {
                     walk(x, out);
                 }

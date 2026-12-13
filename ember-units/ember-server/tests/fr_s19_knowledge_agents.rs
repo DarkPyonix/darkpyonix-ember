@@ -24,7 +24,10 @@ use tower::ServiceExt;
 const LISTEN: &str = "127.0.0.1:8740";
 
 /// Codex underneath is the scripted agent; it records the instructions each start was given.
-struct RecordingCodex(Arc<Mutex<Vec<Option<String>>>>);
+/// The instructions each start carried, in start order.
+type Seen = Arc<Mutex<Vec<Option<String>>>>;
+
+struct RecordingCodex(Seen);
 
 #[async_trait]
 impl AgentAdapter for RecordingCodex {
@@ -40,7 +43,7 @@ impl AgentAdapter for RecordingCodex {
     }
 }
 
-fn fixture() -> (Arc<Sessions>, Router, Arc<Mutex<Vec<Option<String>>>>) {
+fn fixture() -> (Arc<Sessions>, Router, Seen) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let store = Arc::new(Store::open_in_memory().unwrap());
     let s = Sessions::new(store, vec![Arc::new(RecordingCodex(seen.clone())) as Arc<dyn AgentAdapter>]);
@@ -79,7 +82,7 @@ async fn knowledge(s: &Sessions, app: &Router) -> String {
     id
 }
 
-async fn wait_started(seen: &Arc<Mutex<Vec<Option<String>>>>, n: usize) {
+async fn wait_started(seen: &Seen, n: usize) {
     for _ in 0..400 {
         if seen.lock().unwrap().len() >= n {
             return;
@@ -111,7 +114,7 @@ async fn fr_s19_two_presses_make_two_agents_both_listed_on_the_conversation() {
 }
 
 /// Start a session of `agent` and wait until its start was recorded as the `n`th.
-async fn start_session(s: &Arc<Sessions>, app: &Router, seen: &Arc<Mutex<Vec<Option<String>>>>, agent: &str, n: usize) -> (String, String) {
+async fn start_session(s: &Arc<Sessions>, app: &Router, seen: &Seen, agent: &str, n: usize) -> (String, String) {
     let (st, rec) = create(app, "p", "agent", json!({ "agent_profile": agent })).await;
     assert_eq!(st, StatusCode::CREATED, "{rec}");
     let id = rec["id"].as_str().unwrap().to_string();

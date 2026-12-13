@@ -430,12 +430,11 @@ impl State {
             }
             Input::Push(Push::Event { status, event, activity }) => {
                 // FR-S17: the event's push carries the session's new activity line.
-                if let Some(a) = activity {
-                    if self.activity.get(&a.session_id) != Some(&a) {
+                if let Some(a) = activity
+                    && self.activity.get(&a.session_id) != Some(&a) {
                         ch.projects = true;
                         self.activity.insert(a.session_id.clone(), a);
                     }
-                }
                 self.on_event(Some(status), event, &mut ch)
             }
             Input::ActivitiesLoaded(list) => {
@@ -564,13 +563,12 @@ impl State {
                     Some(false) => Some(Reachability::Offline),
                     None => None,
                 };
-                if let (Some(now), Some(c)) = (now, self.computers.iter_mut().find(|c| c.id == computer_id)) {
-                    if c.reachability != now {
+                if let (Some(now), Some(c)) = (now, self.computers.iter_mut().find(|c| c.id == computer_id))
+                    && c.reachability != now {
                         c.reachability = now;
                         ch.computers = true;
                         ch.persist = true;
                     }
-                }
             }
             Input::Push(Push::TransferUpdated { id }) => {
                 ch.transfers.insert(id);
@@ -686,8 +684,12 @@ impl State {
                     if let Some(st) = status {
                         rec.status = st;
                     }
-                    if let AgentEvent::NativeSession { native_id } = &ev.event {
-                        rec.native_id = Some(native_id.clone());
+                    match &ev.event {
+                        AgentEvent::NativeSession { native_id } => rec.native_id = Some(native_id.clone()),
+                        // FR-P8: resumed until the next user message.
+                        AgentEvent::Resumed {} => rec.resumed = true,
+                        AgentEvent::UserMessage { .. } => rec.resumed = false,
+                        _ => {}
                     }
                     ch.sessions.insert(id.clone());
                     ch.persist = true;
@@ -723,11 +725,10 @@ impl State {
         // Members the new view no longer lists leave the index.
         self.team_of.retain(|sid, tid| *tid != id || team.member(sid).is_some());
         for m in &team.members {
-            if let Some(old) = self.team_of.insert(m.session_id.clone(), id.clone()) {
-                if old != id {
+            if let Some(old) = self.team_of.insert(m.session_id.clone(), id.clone())
+                && old != id {
                     ch.teams.insert(old);
                 }
-            }
         }
         self.teams.insert(id.clone(), team);
         ch.teams.insert(id);
@@ -784,6 +785,7 @@ mod tests {
             id: id.into(),
             project: project.into(),
             agent: "scripted".into(),
+            agent_unknown: false,
             cwd: "/tmp".into(),
             model: None,
             native_id: None,
@@ -797,6 +799,7 @@ mod tests {
             pinned: false,
             archived: false,
             chat_mode: crate::core::wire::ChatMode::Agent,
+            resumed: false,
         }
     }
 
@@ -825,6 +828,18 @@ mod tests {
             event: StoredEvent { session_id: id.into(), seq, at: seq, event },
             activity: None,
         })
+    }
+
+    /// FR-P8: a pushed `Resumed` event marks the record resumed, the next user message clears it.
+    #[test]
+    fn fr_p8_a_pushed_resumed_event_marks_the_record_until_the_next_user_message() {
+        let mut s = State::new();
+        s.apply(Input::SessionsLoaded(vec![rec("a", "p", SessionStatus::Idle, 0)]));
+        assert!(!s.session("a").unwrap().record.resumed);
+        s.apply(push("a", 1, SessionStatus::Idle, AgentEvent::Resumed {}));
+        assert!(s.session("a").unwrap().record.resumed);
+        s.apply(push("a", 2, SessionStatus::Running, AgentEvent::UserMessage { text: "go".into() }));
+        assert!(!s.session("a").unwrap().record.resumed);
     }
 
     #[test]

@@ -1,15 +1,14 @@
-//! The "허브로 연결" part of the "이 기기" section in 설정 (FR-N9, FR-N2, #1044): register this
-//! device with the darkpyonix.dev hub as a `client` device (user code and approval URL), list the
-//! account's main servers, and pair with one, which saves the hub record's peer id and the
-//! server's `letify://` relay as the server address and relay. The hand-typed fields stay below it
-//! under "직접 입력". Logic in `crate::app::hub_pairing`.
+//! The 허브로 연결 part of 메인 서버 설정 (FR-L44.3, FR-N9, FR-N2, #1044): register this device
+//! with the darkpyonix.dev hub as a `client` device (user code and approval URL), list the
+//! account's main servers, and pair with one. A pairing is the main server choice: the hub
+//! record's peer id and the server's `letify://` relay are saved and the app starts again into
+//! them (FR-L44.4). Logic in `crate::app::hub_pairing`.
 
 #![allow(non_snake_case)]
 
 use std::path::PathBuf;
 
 use compose_rust::runtime::{mutable_state_of, remember, MutableState};
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::TypeRole;
 
@@ -20,9 +19,8 @@ use crate::app::device_link;
 use ember_network::hub::Registration;
 use crate::app::hub_pairing::{self, Approval, MainServer, DEVICE_NAME, HUB_OFF};
 use crate::app::services::{run_shared, try_services};
-use crate::app::ui::coexist::shared_ui;
 
-pub const TITLE: &str = "허브로 연결";
+pub const TITLE: &str = crate::app::account::HUB_TITLE;
 pub const SUBTITLE: &str = "GitHub 계정의 darkpyonix.dev 허브에 이 기기를 등록하고, 계정의 메인 서버를 골라 연결합니다. 서버 주소와 릴레이를 입력하지 않아도 됩니다.";
 pub const REGISTER_LABEL: &str = "허브에 이 기기 등록";
 pub const CODE_LABEL: &str = "사용자 코드";
@@ -34,8 +32,6 @@ pub const NO_SERVERS: &str = "계정에 메인 서버가 없습니다.";
 pub const PAIR_LABEL: &str = "이 서버와 연결";
 pub const NO_RELAY_TAG: &str = "릴레이 없음";
 pub const ONLINE_TAG: &str = "온라인";
-pub const PAIRED: &str = "서버 주소와 릴레이를 허브에서 받아 저장했습니다. 앱을 다시 시작하면 적용됩니다.";
-pub const MANUAL_LABEL: &str = "직접 입력";
 const KEY_FAILED: &str = "기기 키를 읽거나 만들지 못했습니다";
 const NO_DATA_DIR: &str = "이 기기에는 허브 등록 정보를 둘 폴더가 없습니다";
 
@@ -48,30 +44,26 @@ enum Step {
     Servers(Vec<MainServer>),
 }
 
-/// Drawn by `this_device::ThisDeviceSection` above the hand-typed fields. `typed_peer`,
-/// `typed_relay` and `saved` are that section's field states, set on a pairing so the fields show
-/// what was saved.
-pub fn HubPairingSection(typed_peer: MutableState<String>, typed_relay: MutableState<String>, saved: MutableState<bool>) {
+/// Drawn by 메인 서버 설정 between this computer's server and the hand-typed fields. `enabled`
+/// is false when the environment names the server for this run (FR-L44.4).
+pub fn HubPairingSection(enabled: bool) {
     let p = ember_theme().palette;
     let data_dir: Option<PathBuf> = try_services().and_then(|s| s.config.data_dir.clone());
-    let live = try_services().is_some_and(|s| s.demo.is_none());
+    let live = enabled;
     let reg = {
         let d = data_dir.clone();
         remember(move || mutable_state_of(d.as_deref().and_then(hub_pairing::load)))
     };
     let step = remember(|| mutable_state_of(Step::Idle));
     let error = remember(|| mutable_state_of(None::<&'static str>));
-    let paired = remember(|| mutable_state_of(false));
 
-    Label(TITLE, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
-    Label(SUBTITLE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(3));
     InsetPanel(true, || {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
             let current = reg.get();
             let busy = matches!(step.get(), Step::Busy | Step::Waiting(_));
             match &current {
                 None => {
-                    let (dir, st, e, r) = (data_dir.clone(), step.clone(), error.clone(), reg.clone());
+                    let (dir, st, e, r) = (data_dir.clone(), step, error, reg);
                     AppButton(REGISTER_LABEL, None, ButtonKind::Default, true, live && !busy, false, move || {
                         let Some(dir) = dir.clone() else {
                             e.set(Some(NO_DATA_DIR));
@@ -79,8 +71,8 @@ pub fn HubPairingSection(typed_peer: MutableState<String>, typed_relay: MutableS
                         };
                         e.set(None);
                         st.set(Step::Busy);
-                        let shown = st.clone();
-                        let (st, e, r) = (st.clone(), e.clone(), r.clone());
+                        let shown = st;
+                        let (st, e, r) = (st, e, r);
                         run_shared(
                             register(dir, shown),
                             move |res| {
@@ -100,13 +92,13 @@ pub fn HubPairingSection(typed_peer: MutableState<String>, typed_relay: MutableS
                     let line = format!("{REGISTERED}: {}", registration.endpoint_id().fmt_short());
                     Label(&line, Fs::Xs, Weight::Medium, Some(paint(p.text)), Some(1));
                     let (dir, registration) = (data_dir.clone(), registration.clone());
-                    let (st, e, r) = (step.clone(), error.clone(), reg.clone());
+                    let (st, e, r) = (step, error, reg);
                     AppButton(LIST_LABEL, None, ButtonKind::Default, true, live && !busy, false, move || {
                         e.set(None);
                         st.set(Step::Busy);
                         let (dir, registration) = (dir.clone(), registration.clone());
                         let file = dir.as_deref().map(hub_pairing::registration_file);
-                        let (st, e, r) = (st.clone(), e.clone(), r.clone());
+                        let (st, e, r) = (st, e, r);
                         run_shared(
                             async move {
                                 hub_pairing::main_servers(&registration, file.as_ref()).await
@@ -148,31 +140,23 @@ pub fn HubPairingSection(typed_peer: MutableState<String>, typed_relay: MutableS
                         live,
                         {
                             let (dir, registration, peer) = (data_dir.clone(), registration.clone(), server.peer);
-                            let (e, r, done) = (error.clone(), reg.clone(), paired.clone());
-                            let (tp, tr, s) = (typed_peer.clone(), typed_relay.clone(), saved.clone());
+                            let (e, r) = (error, reg);
                             move || {
                                 e.set(None);
                                 let (dir, registration) = (dir.clone(), registration.clone());
                                 let file = dir.as_deref().map(hub_pairing::registration_file);
-                                let (e, r, done) = (e.clone(), r.clone(), done.clone());
-                                let (tp, tr, s) = (tp.clone(), tr.clone(), s.clone());
+                                let (e, r) = (e, r);
                                 run_shared(
                                     async move {
                                         hub_pairing::pair(&registration, file.as_ref(), &peer).await
                                     },
                                     move |res| match res {
-                                        Ok(pairing) => {
-                                            shared_ui().update_prefs(|pr| pairing.apply(pr));
-                                            tp.set(pairing.peer.clone());
-                                            tr.set(pairing.relay.clone());
-                                            s.set(false);
-                                            done.set(true);
-                                        }
+                                        // The pairing is the main server choice (FR-L44.4).
+                                        Ok(pairing) => crate::app::choose_main_server(pairing.choice()),
                                         Err(err) => {
                                             if matches!(err, hub_pairing::HubPairError::Removed) {
                                                 r.set(dir.as_deref().and_then(hub_pairing::load));
                                             }
-                                            done.set(false);
                                             e.set(Some(err.text_ko()));
                                         }
                                     },
@@ -186,12 +170,8 @@ pub fn HubPairingSection(typed_peer: MutableState<String>, typed_relay: MutableS
             if let Some(t) = error.get() {
                 Label(t, Fs::Xs, Weight::Regular, Some(paint(p.red.strong)), Some(3));
             }
-            if paired.get() {
-                Label(PAIRED, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(2));
-            }
         }) };
     });
-    Label(MANUAL_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
 }
 
 /// Registers this device with the hub as a `client` device, showing the approval in `shown`
@@ -226,7 +206,7 @@ mod tests {
 
     #[test]
     fn fr_n9_hub_lines_are_korean_sentences() {
-        for t in [SUBTITLE, WAITING, NO_SERVERS, PAIRED] {
+        for t in [SUBTITLE, WAITING, NO_SERVERS] {
             assert!(t.ends_with("다."), "{t}");
         }
         assert!(!TITLE.is_ascii() && !REGISTER_LABEL.is_ascii() && !PAIR_LABEL.is_ascii());

@@ -145,6 +145,8 @@ pub enum Input {
     SetLanguage { uri: UriComponents, language_id: Option<String> },
     /// The user's answer to the workspace trust prompt (FR-L31.18): `true` grants trust.
     DecideWorkspaceTrust { trusted: bool },
+    /// The window's colour scheme changed: `true` is dark (FR-L31.43).
+    SetColorTheme { dark: bool },
     /// The user closed extension message `id`: with the chosen button's handle, or `None` for
     /// `undefined` (FR-L31.16).
     AnswerMessage { id: u64, handle: Option<i64> },
@@ -161,6 +163,9 @@ pub enum Input {
     /// What the problem matchers of a task found (FR-L31.42): the markers of `owner` per file,
     /// `None` removing them, as `MainThreadDiagnostics.$changeMany` gives them.
     TaskMarkers { owner: String, entries: Vec<(UriComponents, Option<Vec<crate::editor_conn::exthost::MarkerData>>)> },
+    /// The values of `${taskVar:<name>}` the window's tasks captured (FR-L31.42): the named
+    /// groups of the `endsPattern` that ended a background pass, the latest value of a name kept.
+    TaskVariables { variables: BTreeMap<String, String> },
     /// Result of reading one persisted extension storage file (`MainThreadStorage`).
     StorageRead { shared: bool, extension_id: String, result: Result<Option<Vec<u8>>, String> },
     /// Result of moving a corrupt extension storage file aside to `*.corrupt.<millis>-<seq>`.
@@ -342,6 +347,9 @@ enum Pending {
     Webview(crate::editor::webview::Pending),
     /// A call of the debug session layer.
     Debug(crate::editor::debugger::Pending),
+    /// `$provideEvaluatableExpression` of provider number `order` (0 = best) for debug hover
+    /// `hover` (FR-L31.42).
+    EvaluatableExpression { hover: u64, order: usize },
 }
 
 /// The running search: the window's id, the provider session, its call, and the open documents whose
@@ -392,6 +400,8 @@ pub struct SessionCore {
     active: Option<String>,
     registry: Registry,
     diagnostics: Diagnostics,
+    /// The values of `${taskVar:<name>}` the window's tasks captured (FR-L31.42).
+    task_variables: BTreeMap<String, String>,
     lenses: CodeLenses,
     highlights: Highlights,
     textmate_runs: HashMap<String, TextmateRuns>,
@@ -433,6 +443,8 @@ pub struct SessionCore {
     webviews: crate::editor::webview::Webviews,
     /// Debug configurations, sessions and breakpoints.
     debug: crate::editor::debugger::DebugState,
+    /// Debug hovers waiting for the `EvaluatableExpressionProvider`s of their document, by hover id.
+    eval_asks: HashMap<u64, debugging::EvalAsk>,
     /// Persistent extension storage (`MainThreadStorage`).
     storage: crate::editor::storage::ExtensionStorage,
     next_token: Token,
@@ -483,6 +495,7 @@ impl SessionCore {
             active: None,
             registry: Registry::new(),
             diagnostics: Diagnostics::new(),
+            task_variables: BTreeMap::new(),
             lenses: CodeLenses::new(),
             highlights: Highlights::new(),
             textmate_runs: HashMap::new(),
@@ -513,6 +526,7 @@ impl SessionCore {
             lang: language::LangState::default(),
             webviews: crate::editor::webview::Webviews::new(),
             debug: crate::editor::debugger::DebugState::new(now),
+            eval_asks: HashMap::new(),
             storage: crate::editor::storage::ExtensionStorage::default(),
             next_token: 0,
             next_editor: 0,
@@ -579,6 +593,9 @@ impl SessionCore {
             Input::SetIndentation { uri, action } => self.on_set_indentation(&uri, action),
             Input::SetLanguage { uri, language_id } => self.on_set_language(&uri, language_id),
             Input::DecideWorkspaceTrust { trusted } => self.on_decide_trust(trusted),
+            Input::SetColorTheme { dark } => {
+                self.out.push(Effect::Rpc { token: None, call: crate::editor_conn::exthost::color_theme_call(dark) });
+            }
             Input::ActiveOutputChannel { id } => self.active_output = id,
             Input::AnswerMessage { id, handle } => {
                 if let Some(req) = self.pending_messages.remove(&id) {
@@ -594,6 +611,7 @@ impl SessionCore {
             Input::SecretState { req, result } => self.on_secret_state_result(req, result),
             Input::Debug(request) => self.on_debug_request(request),
             Input::TaskMarkers { owner, entries } => self.on_task_markers(&owner, entries),
+            Input::TaskVariables { variables } => self.on_task_variables(variables),
             Input::StorageRead { shared, extension_id, result } => {
                 let next = self.next_token + 1;
                 let outcome = self.storage.on_read_done(self.now, shared, &extension_id, result, || next);
@@ -1035,14 +1053,13 @@ impl SessionCore {
         let Some(doc) = self.docs.get(key) else { return };
         let disk = doc.disk_widget_text();
         let mut conflict = false;
-        if let Some(base) = base.map(|b| b.replace("\r\n", "\n")) {
-            if disk != base {
+        if let Some(base) = base.map(|b| b.replace("\r\n", "\n"))
+            && disk != base {
                 if normalized == base {
                     return;
                 }
                 conflict = normalized != disk;
             }
-        }
         if doc.widget_text() != normalized {
             self.replace_doc(key, |doc, generation| doc.restore(&normalized, generation));
             self.announce_buffer_state(key);
@@ -1091,11 +1108,10 @@ impl SessionCore {
                 self.cancel(vec![t]);
             }
         }
-        if let Some(sem) = self.semantic.remove(&key) {
-            if let Some((handle, result_id)) = sem.last_result {
+        if let Some(sem) = self.semantic.remove(&key)
+            && let Some((handle, result_id)) = sem.last_result {
                 self.rpc(exthost::release_document_semantic_tokens(handle, result_id));
             }
-        }
         self.semantic_due.remove(&key);
         let sem_inflight: Vec<(String, i64)> = self.semantic_inflight.keys().filter(|(d, _)| *d == key).cloned().collect();
         for k in sem_inflight {
@@ -1211,11 +1227,10 @@ impl SessionCore {
         // Monaco hides the hover on typing.
         let (tokens, shown) = self.hover.end_for(key);
         self.cancel(tokens);
-        if shown.is_some() {
-            if let Some(uri) = self.uri_of(key) {
+        if shown.is_some()
+            && let Some(uri) = self.uri_of(key) {
                 self.ui(SessionUpdate::HoverHidden { uri });
             }
-        }
         self.inline_after_change(key, range, text);
         let delay = self.opts.codelens_debounce;
         self.schedule_codelens(key, delay);
@@ -1301,11 +1316,10 @@ impl SessionCore {
         if let Some(key) = had_anchor_doc {
             self.touched.insert(key);
         }
-        if let Some(key) = shown {
-            if let Some(uri) = self.uri_of(&key) {
+        if let Some(key) = shown
+            && let Some(uri) = self.uri_of(&key) {
                 self.ui(SessionUpdate::HoverHidden { uri });
             }
-        }
     }
 
     // ---- line ending, encoding, language (FR-L31.7) --------------------------------------------
@@ -1888,11 +1902,10 @@ impl SessionCore {
             return;
         }
         let prev = self.semantic.get_mut(&key).and_then(|s| s.last_result.take());
-        if let Some((prev_handle, prev_id)) = prev {
-            if prev_id > 0 {
+        if let Some((prev_handle, prev_id)) = prev
+            && prev_id > 0 {
                 self.rpc(exthost::release_document_semantic_tokens(prev_handle, prev_id));
             }
-        }
         let entry = self.semantic.entry(key.clone()).or_default();
         entry.version = version;
         entry.runs = runs;
@@ -1963,24 +1976,22 @@ impl SessionCore {
             }
             RegistryChange::Unregistered { handle, kind: KindTag::InlineCompletions } => {
                 for k in keys {
-                    if let Some(st) = self.inline.get_mut(&k) {
-                        if st.ghost.as_ref().is_some_and(|g| g.item.handle == handle) {
+                    if let Some(st) = self.inline.get_mut(&k)
+                        && st.ghost.as_ref().is_some_and(|g| g.item.handle == handle) {
                             st.ghost = None;
                             self.touched.insert(k);
                         }
-                    }
                 }
             }
             RegistryChange::InlineCompletionsChanged { .. } => {
                 if !self.opts.inline_completions {
                     return;
                 }
-                if let Some(k) = self.active.clone() {
-                    if let (Some(delay), Some(pos)) = (self.inline_delay(&k), self.docs.get(&k).and_then(OpenDocument::cursor)) {
+                if let Some(k) = self.active.clone()
+                    && let (Some(delay), Some(pos)) = (self.inline_delay(&k), self.docs.get(&k).and_then(OpenDocument::cursor)) {
                         let now = self.now;
                         self.inline.entry(k).or_default().schedule(now, delay, pos, false);
                     }
-                }
             }
             _ => {}
         }
@@ -2025,11 +2036,10 @@ impl SessionCore {
         match p {
             Pending::CodeLens { doc, handle, version } => self.on_codelens_reply(token, doc, handle, version, result),
             Pending::CodeLensResolve { doc, handle, serial, index } => {
-                if let Ok(v) = result {
-                    if self.lenses.resolved(&doc, handle, serial, index, &v) {
+                if let Ok(v) = result
+                    && self.lenses.resolved(&doc, handle, serial, index, &v) {
                         self.touched.insert(doc);
                     }
-                }
             }
             Pending::Folding { doc, handle, version } => self.on_folding_reply(token, doc, handle, version, result),
             Pending::SemanticTokens { doc, handle, version } => self.on_semantic_reply(token, doc, handle, version, result),
@@ -2066,6 +2076,7 @@ impl SessionCore {
                 self.apply_webview(out);
             }
             Pending::Debug(pending) => self.on_debug_reply(pending, result),
+            Pending::EvaluatableExpression { hover, order } => self.on_evaluatable_expression(hover, order, result),
         }
     }
 
@@ -2365,13 +2376,12 @@ impl SessionCore {
                 }
                 // The buffer takes the new text only now that it is on disk, and only if nobody typed meanwhile;
                 // otherwise the watcher reports the change like any other.
-                if let Some((version, text)) = write.open {
-                    if self.docs.get(&write.key).is_some_and(|d| d.ext_version() == version) {
+                if let Some((version, text)) = write.open
+                    && self.docs.get(&write.key).is_some_and(|d| d.ext_version() == version) {
                         self.reset_doc(&write.key, &text, None);
                         self.ui(SessionUpdate::Dirty { uri: uri.clone(), dirty: false });
                         self.ui(SessionUpdate::Saved { uri: uri.clone() });
                     }
-                }
                 self.replace_file_done(write.id);
             }
             Err(e) => {
@@ -2400,11 +2410,10 @@ impl SessionCore {
             }
             None => false,
         };
-        if finished {
-            if let Some(job) = self.replaces.remove(&id) {
+        if finished
+            && let Some(job) = self.replaces.remove(&id) {
                 self.ui(SessionUpdate::ReplaceDone { id, report: job.report });
             }
-        }
     }
 
     // ---- syntax highlighting ------------------------------------------------------------------
@@ -2538,11 +2547,10 @@ impl SessionCore {
             self.rpc(exthost::release_code_lenses(handle, cache_id));
         }
         self.textmate_runs.remove(key);
-        if let Some(sem) = self.semantic.remove(key) {
-            if let Some((handle, result_id)) = sem.last_result {
+        if let Some(sem) = self.semantic.remove(key)
+            && let Some((handle, result_id)) = sem.last_result {
                 self.rpc(exthost::release_document_semantic_tokens(handle, result_id));
             }
-        }
         let fold_inflight: Vec<(String, i64)> = self.folding_inflight.keys().filter(|(d, _)| d == key).cloned().collect();
         for k in fold_inflight {
             if let Some(t) = self.folding_inflight.remove(&k) {
@@ -2652,8 +2660,8 @@ impl SessionCore {
                 });
             }
             self.ids.retain(IdSpace::HoverAnchor, &key, &live_hover);
-            if let Some(g) = self.inline.get(&key).and_then(|s| s.ghost.as_ref()) {
-                if !g.text.is_empty() {
+            if let Some(g) = self.inline.get(&key).and_then(|s| s.ghost.as_ref())
+                && !g.text.is_empty() {
                     decorations.push(Decoration {
                         id: g.id,
                         version,
@@ -2664,10 +2672,31 @@ impl SessionCore {
                         text: g.text.clone(),
                     });
                 }
-            }
             decorations.sort_by(|a, b| a.range.cmp(&b.range).then(a.kind.cmp(&b.kind)).then(a.id.cmp(&b.id)));
             let (uri, generation) = (doc.uri.clone(), doc.generation());
             self.out.push(Effect::Ui(SessionUpdate::Decorations { uri, generation, decorations }));
+        }
+    }
+}
+
+#[cfg(test)]
+mod fr_l31_43_tests {
+    use super::*;
+
+    #[test]
+    fn fr_l31_43_a_theme_change_reaches_the_host() {
+        let now = Instant::now();
+        let mut core = SessionCore::new(LanguageRegistry::from_extensions(&[]), CoreOptions::default(), now);
+        for dark in [false, true] {
+            let fx = core.handle(now, Input::SetColorTheme { dark });
+            let calls: Vec<_> = fx
+                .iter()
+                .filter_map(|e| match e {
+                    Effect::Rpc { call, .. } => Some(call.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(calls, vec![crate::editor_conn::exthost::color_theme_call(dark)]);
         }
     }
 }

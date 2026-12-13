@@ -6,8 +6,9 @@
 //!
 //! The decisions (harnesses, models, modes, the selection rules, KPIs, counts, ring and bar
 //! arithmetic) are `ui::home`'s plain functions, used as they are. Only numbers the client
-//! holds are shown; computer load comes from `GET /api/computers/load` (FR-X7a); what the server
-//! cannot report yet (approval wait, per-member efficiency) is a tile that says "준비 중입니다",
+//! holds are shown; computer load comes from `GET /api/computers/load` (FR-X7a) and per-member
+//! efficiency from `GET /api/usage/members` (FR-L23.2), the approval wait from
+//! `GET /api/usage/summary` (FR-U7a); a tile whose answer is loading, failed or empty says so,
 //! never an estimate.
 
 #![allow(non_snake_case)]
@@ -15,18 +16,18 @@
 use compose_rust::runtime::{mutable_state_of, remember, MutableState};
 use compose_rust::ui as cu;
 use compose_rust::ui::{Modifier, Role};
-use compose_rust::{Alignment, Color, DrawList, Paint, IconRole, ShapeRole};
+use compose_rust::{Alignment, Color, DrawList, Paint, ShapeRole};
 
 pub use crate::app::ui::home::{
     apply_suggestion, can_send, computers_line, default_mode, filter_models,
     harness_block, kpis, mode_after_harness_change, composer_chip_rows, composer_chip_width, composer_chip_line, ChipLine, mode_header, mode_picker_rows_pending, mode_tap, popover_width, model_catalog, modes_for,
     project_options, project_tile_line, resolve_cwd, shortcut_label, split_chip_rows,
-    success_percent, title_from_message, CrewMember, Dash, Harness, HarnessBar, Kpi, ModelOption,
+    title_from_message, CrewMember, Dash, Harness, HarnessBar, Kpi, ModelOption,
     ModeRow, PermMode, ProjectTile, Selection, StatusCounts, ComposerAttachment, ATTACH_HINT, COMPOSER_PLACEHOLDER, DEFAULT_PROJECT,
-    EMPTY_CREW, EMPTY_HARNESS_USAGE, EMPTY_PROJECTS, GREETING, SUGGESTIONS, UNAVAILABLE,
+    EMPTY_CREW, EMPTY_HARNESS_USAGE, EMPTY_PROJECTS, GREETING, SUGGESTIONS,
 };
 use crate::app::ui::home::{
-    composer_pop_offset, mode_hover, model_active_row, model_key, model_pick, model_popover_height, model_row_detail,
+    approval_wait_has_value, approval_wait_tile, composer_pop_offset, mode_hover, model_active_row, model_key, model_pick, model_popover_height, model_row_detail,
     model_sheet_height, model_view, ModelEnter, ModelKey,
 };
 use super::components::{
@@ -43,7 +44,7 @@ use crate::app::services::{run_shared, services};
 use crate::app::ui::coexist::{shared_ui, SharedUi};
 use crate::app::ui::usage;
 use crate::app::ui::dash_pull::DashPull;
-use crate::app::ui::shell::{NavMenu, ShellMode, DEMO_USER};
+use crate::app::ui::shell::{NavMenu, ShellMode};
 
 pub type Part<'a> = Box<dyn FnOnce() + 'a>;
 
@@ -262,10 +263,10 @@ pub fn bar_heights(values: &[u64], max_h: f32) -> Vec<f32> {
 }
 
 /// The tone of a KPI's note: a waiting count is good news, failures and waiting-now are not
-/// when they are above zero.
-pub fn note_tone(index: usize, counts: &StatusCounts) -> PillTone {
+/// when they are above zero. `failed` is the failed turns of the 성공률 window (FR-L23.2).
+pub fn note_tone(index: usize, counts: &StatusCounts, failed: u64) -> PillTone {
     match index {
-        2 if counts.failed > 0 => PillTone::Red,
+        2 if failed > 0 => PillTone::Red,
         3 if counts.waiting > 0 => PillTone::Red,
         _ => PillTone::Green,
     }
@@ -483,7 +484,7 @@ pub fn HomeScreen() {
     let _ = ui.live.launcher.get();
 
     // The lists are modals; they sit beside the scroller so no parent's spacing counts them.
-    let composer = remember(|| Composer::new());
+    let composer = remember(Composer::new);
     let state = ui.dash.get();
     // At 560 dp and below there is no sidebar, so the mark sits at the top left of Home
     // (`.hm-plogo`) and the dashboard has no close button in its head (the phone menu is there).
@@ -559,7 +560,7 @@ fn DashEffects(ui: &SharedUi, state: DashPull, wheel_gen: &MutableState<u64>, fo
         });
     }
     let open = state.is_open();
-    let (take, pour) = (focus.clone(), poured.clone());
+    let (take, pour) = (focus.clone(), *poured);
     launched_effect(open, move || async move {
         if open {
             take.request();
@@ -589,7 +590,7 @@ fn HomePage(
 ) {
     use crate::app::ui::dash_pull::{pull_allowed, wheel_dp};
     let handler = {
-        let (u, page, gesture, wheel_gen) = (ui.clone(), page.clone(), gesture.clone(), wheel_gen.clone());
+        let (u, page, gesture, wheel_gen) = (ui.clone(), page.clone(), gesture.clone(), *wheel_gen);
         move |e: compose_rust::PointerEvent| {
             let now = now_ms().max(0) as u64;
             let offset = page.offset();
@@ -761,8 +762,8 @@ fn DashLayer(ui: &SharedUi, l: Layout, content_w: f32, pad: f32, phone: bool, fo
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height().background(paint(p.bg)), focus_handle = focus, on_key_down = Some(keys), {
         { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &dash_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), {
             { use ::compose_rust::ui::Column; Column!(alignment = Alignment::Center, spacing = SP[4], modifier = Modifier::new().fill_max_width().padding(pad).animated_offset(shift).animated_alpha(fade), {
-                Dashboard(&dash, ui, l, content_w, phone, close.clone());
-                DashFoot(close.clone());
+                Dashboard(&dash, ui, l, content_w, phone, close);
+                DashFoot(close);
             }) };
         }) };
     }) };
@@ -937,19 +938,18 @@ impl Composer {
             cwd,
         };
         let project_name = sel.project.clone();
-        let (ui, busy, attachments) = (ui.clone(), self.busy.clone(), self.attachments.clone());
-        let selection = self.selection.clone();
+        let (ui, busy, attachments) = (ui.clone(), self.busy, self.attachments);
+        let selection = self.selection;
         run_shared(
             async move {
                 let s = services();
                 let rec = s.create_session(&body).await?;
                 let mut note = None;
                 // The demo (#199) has one computer and no node to switch.
-                if let Some(cid) = computer_id.filter(|_| s.demo.is_none()) {
-                    if let Err(e) = s.client.api().switch_computer(&rec.id, &cid).await {
+                if let Some(cid) = computer_id.filter(|_| s.demo.is_none())
+                    && let Err(e) = s.client.api().switch_computer(&rec.id, &cid).await {
                         note = Some(format!("메인 서버에서 시작했습니다. 컴퓨터를 바꾸지 못했습니다({e})"));
                     }
-                }
                 Ok::<_, String>((rec, note))
             },
             move |r| {
@@ -987,7 +987,7 @@ impl Composer {
         let sel = self.selection.get();
         let open = self.open.get();
         let close = {
-            let o = self.open.clone();
+            let o = self.open;
             move || o.set(None)
         };
         // Wider than 560 the project, model, mode and computer lists are popovers under the
@@ -1005,7 +1005,7 @@ impl Composer {
 
     /// Closing a chip's list: only the open one, so a late dismiss does not close another.
     fn close_pick(&self, pick: Pick) -> impl FnMut() + Clone + 'static {
-        let o = self.open.clone();
+        let o = self.open;
         move || {
             if o.get_untracked() == Some(pick) {
                 o.set(None);
@@ -1030,7 +1030,7 @@ impl Composer {
             .iter()
             .map(|p| PopRow { icon: Some(ICON_FOLDER), title: p.clone(), chosen: *p == sel.project, ..Default::default() })
             .collect();
-        let (selection, list) = (self.selection.clone(), options.clone());
+        let (selection, list) = (self.selection, options.clone());
         PopoverMenuWith(
             self.open.get() == Some(Pick::Project),
             PopMenu { name: super::a11y::PROJECT_PICKER, kind: PopKind::Mode, head: "", sub: None, rows: &rows, align: compose_rust::PopoverAlign::Start },
@@ -1061,7 +1061,7 @@ impl Composer {
             .enumerate()
             .map(|(i, n)| PopRow { icon: Some(ICON_PC), title: n.clone(), chosen: i == at, ..Default::default() })
             .collect();
-        let (selection, list) = (self.selection.clone(), computers.clone());
+        let (selection, list) = (self.selection, computers.clone());
         PopoverMenuWith(
             self.open.get() == Some(Pick::Computer),
             PopMenu { name: super::a11y::COMPUTER_PICKER, kind: PopKind::Mode, head: "", sub: None, rows: &rows, align: compose_rust::PopoverAlign::Start },
@@ -1079,7 +1079,7 @@ impl Composer {
 
     /// Closing the permission picker also withdraws a waiting bypass confirmation.
     fn dismiss_mode(&self) -> impl FnMut() + Clone + 'static {
-        let (o, pending) = (self.open.clone(), self.mode_pending.clone());
+        let (o, pending) = (self.open, self.mode_pending);
         move || {
             pending.set(None);
             if o.get_untracked() == Some(Pick::Mode) {
@@ -1145,7 +1145,7 @@ impl Composer {
     /// search and the default active row, as the mockup's `open()` does (the search field is
     /// new each time it opens).
     fn close_model(&self) -> impl FnMut() + Clone + 'static {
-        let (o, f, q, a) = (self.open.clone(), self.harness_filter.clone(), self.query.clone(), self.model_act.clone());
+        let (o, f, q, a) = (self.open, self.harness_filter, self.query, self.model_act);
         move || {
             f.set(None);
             q.set(String::new());
@@ -1232,10 +1232,11 @@ impl Composer {
     /// End jump to the ends while nothing is typed and `Ctrl+1` to `Ctrl+9` choose a row
     /// (`model_key`, #574). The field consumes the keys it acts on. The search takes the focus
     /// when the picker opens, as the mockup's `open()` focuses `[data-mpq]` ([leader,
-    /// 2026-11-21], #888). The rows are a list named 모델, each a list item that says it is
-    /// selected when it is the active row Ember draws, the honest stand-in for the mockup's
-    /// listbox, options and `aria-activedescendant`, which the toolkit cannot express (no
-    /// combobox, listbox or option role and no relation from the field to a row). When `shown` is
+    /// 2026-11-21], #888). As the mockup's `aria` markup, the search is a combobox, the rows are
+    /// the options of a list box named 모델, the chosen row is the selected option, and the
+    /// field points at the active row through `active_descendant`: each row is bound to its own
+    /// focus handle (`option_handles`, by row index) and the field names the active row's. When
+    /// `shown` is
     /// true and `active` changes, a `launched_effect` scrolls the list's `ScrollState` via
     /// `model_row_scroll_target` so the active row stays in view (FR-L15, #1080).
     fn model_body(&self, ui: &SharedUi, sel: &Selection, phone: bool, shown: bool, close: impl FnMut() + Clone + 'static) {
@@ -1284,22 +1285,34 @@ impl Composer {
             // inside the scrolled content, so the first row starts SP[1] down.
             let body_h = if phone { model_sheet_height(window_h) } else { model_popover_height(window_h) - 2.0 };
             let viewport_h = (body_h - SP[1] - MODEL_SEARCH_H - SP[0]).max(0.0);
+            // Whether the picker was already open at the last pass (FR-L34.6).
+            let was_shown = remember(|| mutable_state_of(false));
             compose_rust::runtime::launched_effect((shown, active), move || async move {
-                if shown {
-                    if let Some(idx) = active {
-                        if let Some(target) = model_row_scroll_target(idx, SP[1], row_h, 0.0, scroll.offset(), viewport_h) {
-                            scroll.scroll_to(target);
+                let glide = picker_scroll_glides(was_shown.get_untracked(), shown);
+                was_shown.set(shown);
+                if shown
+                    && let Some(idx) = active
+                        && let Some(target) = model_row_scroll_target(idx, SP[1], row_h, 0.0, scroll.offset(), viewport_h) {
+                            if glide { scroll.animate_scroll_to(target) } else { scroll.scroll_to(target) }
                         }
-                    }
-                }
             });
         }
+        // One focus handle per row index, kept across compositions, so the field can name the
+        // active row's node (`active_descendant`) and each row binds its own.
+        let option_handles = compose_rust::runtime::remember(|| std::rc::Rc::new(std::cell::RefCell::new(Vec::<cu::FocusHandle>::new())));
+        let handles: Vec<cu::FocusHandle> = {
+            let mut kept = option_handles.borrow_mut();
+            while kept.len() < rows.len() {
+                kept.push(cu::FocusHandle::new());
+            }
+            kept[..rows.len()].to_vec()
+        };
         let blocks: Vec<Option<&'static str>> = rows.iter().map(|o| harness_block(o.harness, &agents, &limited)).collect();
         // Choosing row `i` by a tap, Enter or `Ctrl+number`: a blocked row says why and the
         // picker stays open.
         let pick = {
             let (rows, agents, limited) = (rows.clone(), agents.clone(), limited.clone());
-            let (selection, done) = (self.selection.clone(), close.clone());
+            let (selection, done) = (self.selection, close.clone());
             move |i: usize| match model_pick(&rows, i, |h| harness_block(h, &agents, &limited)) {
                 ModelEnter::Choose(o) => {
                     selection.set(selection.get_untracked().with_option(o));
@@ -1338,7 +1351,7 @@ impl Composer {
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
                             NavIcon(super::shell::ICON_SEARCH_SVG, p.muted.to_argb(), 18.0);
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
-                            let (q, act) = (self.query.clone(), self.model_act.clone());
+                            let (q, act) = (self.query, self.model_act);
                             let enter = {
                                 let pick = pick.clone();
                                 move |_: String| {
@@ -1348,7 +1361,7 @@ impl Composer {
                                 }
                             };
                             let keys = {
-                                let (pick, act) = (pick.clone(), self.model_act.clone());
+                                let (pick, act) = (pick.clone(), self.model_act);
                                 let (n, query_empty) = (rows.len(), query.trim().is_empty());
                                 move |k: compose_rust::KeyEvent| {
                                     let name = match k.key() {
@@ -1386,6 +1399,8 @@ impl Composer {
                                 on_submit: Some(Box::new(enter)),
                                 on_key_down: Some(Box::new(keys)),
                                 focus: Some(search_focus.clone()),
+                                combobox: true,
+                                active_descendant: active.and_then(|i| handles.get(i).cloned()),
                                 ..Default::default()
                             });
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
@@ -1398,7 +1413,7 @@ impl Composer {
             // `.mp-body{flex:1 1 auto;overflow:auto;padding:4px 8px 8px}`: the list takes what
             // the fixed height leaves under the search.
             { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &scroll_state, modifier = Modifier::new().fill_max_width().weight(1.0), {
-                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding(SP[1]).role(Role::List).label(super::a11y::MODEL_LIST), {
+                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding(SP[1]).role(Role::ListBox).label(super::a11y::MODEL_LIST), {
                     if rows.is_empty() {
                         // `.mp-empty`.
                         { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().fill_max_width().padding(SP[4]), {
@@ -1408,12 +1423,18 @@ impl Composer {
                     for (i, o) in rows.iter().copied().enumerate() {
                         let block = blocks[i];
                         let pick = pick.clone();
-                        ModelRow(&o, block, o == sel.option, active == Some(i), if phone { None } else { shortcut_label(i) }, move || pick(i));
+                        ModelRow(&o, block, o == sel.option, active == Some(i), if phone { None } else { shortcut_label(i) }, &handles[i], move || pick(i));
                     }
                 }) };
             }) };
         }) };
     }
+}
+
+/// Whether the picker's move to its active row glides (FR-L34.6): a move of the active row in
+/// an open picker (the arrow keys) does; opening the picker lands on the row at once.
+pub(crate) fn picker_scroll_glides(was_shown: bool, shown: bool) -> bool {
+    was_shown && shown
 }
 
 /// Scroll offset needed to keep `active_index` inside the visible list viewport (FR-L15, #1080).
@@ -1458,10 +1479,11 @@ fn model_row_fill(chosen: bool, active: bool, p: &Palette) -> Option<Color> {
 /// (`pop_metrics(PopKind::Mode)`: 56 high at least, radius 8): 12 before the text, the name at
 /// 14/600 over the harness glyph, the harness and, in red, why the row cannot be chosen; then
 /// the shortcut in a `surface-2` key cap 52 wide (review K5) and 8 after it. A row that cannot
-/// be chosen is drawn at half strength and says why when tapped. It is a list item, not a menu
-/// item, and it says it is selected when it is the active row, the one Enter takes ([leader,
-/// 2026-11-21], #888): a menu item would hand the popover to the toolkit's menu keyboard.
-fn ModelRow(o: &ModelOption, block: Option<&'static str>, chosen: bool, active: bool, shortcut: Option<String>, on_click: impl FnMut() + 'static) {
+/// be chosen is drawn at half strength and says why when tapped. It is an option of the list
+/// box, selected when it is the chosen row, not a menu item ([leader, 2026-11-21], #888): a
+/// menu item would hand the popover to the toolkit's menu keyboard. It is bound to `handle`, so
+/// the search field can name it as its active descendant while it is the active row.
+fn ModelRow(o: &ModelOption, block: Option<&'static str>, chosen: bool, active: bool, shortcut: Option<String>, handle: &cu::FocusHandle, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     let m = pop_metrics(PopKind::Mode);
     let fill = match model_row_fill(chosen, active, p) {
@@ -1473,10 +1495,11 @@ fn ModelRow(o: &ModelOption, block: Option<&'static str>, chosen: bool, active: 
         .height(m.row_min_h)
         .background(fill)
         .corner_radius(m.row_radius)
-        .role(Role::ListItem)
-        .selected(active)
+        .role(Role::Option)
+        .selected(chosen)
         .click_action(true);
-    Clickable(if block.is_some() { modifier.alpha(0.5) } else { modifier }, Alignment::CenterStart, on_click, || {
+    let modifier = super::components::pressable(if block.is_some() { modifier.alpha(0.5) } else { modifier });
+    { use ::compose_rust::ui::Box; Box!(modifier = modifier, alignment = Alignment::CenterStart, on_click = Some(on_click), focus_handle = handle, content = || {
         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(m.row_pad.1)) };
             // Zero wide and weighted, so a long name ends in an ellipsis.
@@ -1494,7 +1517,7 @@ fn ModelRow(o: &ModelOption, block: Option<&'static str>, chosen: bool, active: 
             }
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
         }) };
-    });
+    }) };
 }
 
 /// One entry of the model popover's rail (mockup `.mp-rail-b`, review K3): a 36 dp button with
@@ -1567,8 +1590,8 @@ fn Hero(c: &Composer, ui: &SharedUi, width_dp: f32, height_dp: f32, content_w: f
             }) };
             HeroBot("gemini", "wait", bot);
         }) };
-        // The mockup greets the signed-in user by name.
-        let greeting = format!("{}, {}", DEMO_USER.0, GREETING);
+        // The owner by name (FR-L44.7); the question alone while the name is not known.
+        let greeting = crate::app::account::greeting(ui.live.owner_name.get().as_deref(), GREETING);
         Label(&greeting, if l.compact { Fs::Xl2 } else { Fs::Xl3 }, GREETING_WEIGHT, None, Some(2));
         ComposerCard(c, ui, composer_width(content_w), l);
         Suggestions(c, width_dp);
@@ -1785,7 +1808,7 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(w), {
         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(TOGGLE_INSET)) };
-            let selection = c.selection.clone();
+            let selection = c.selection;
             super::components::ChatToggle(sel.chat_mode, move || {
                 let now = selection.get_untracked();
                 selection.set(now.with_chat_mode(now.chat_mode.toggled()));
@@ -1802,7 +1825,7 @@ fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
     let sel = c.selection.get();
     let (_, computers) = c.live(ui);
     let message = c.typed.get().trim().to_string();
-    let sendable = can_send(&crate::app::ui::home::attachment_message(&message, &c.attachments.get()), c.busy.get());
+    let _sendable = can_send(&crate::app::ui::home::attachment_message(&message, &c.attachments.get()), c.busy.get());
     let placeholder = COMPOSER_PLACEHOLDER.to_string();
     let computer_text = crate::app::ui::home::computer_chip_text(sel.computer.as_deref(), &computers);
     let computer_text = if sel.computer.is_none() { c.local_name(ui) } else { computer_text };
@@ -1810,7 +1833,7 @@ fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
     let model_text = sel.option.chip_label();
     let mode_text = sel.mode.label().to_string();
     let chip = |text: &str, icon: &'static str, pick: Pick, width: ChipWidth| {
-        let open = c.open.clone();
+        let open = c.open;
         // The harness chip shows the harness's own glyph in its colour (`--v-claude` and so on),
         // at every width (design review B11; it was a generic terminal glyph).
         let (icon, tint) = composer_chip_icon(pick, icon, sel.option.harness);
@@ -1832,7 +1855,7 @@ fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
         ComposerChip(spec, move || open.set(Some(pick)));
     };
     let add = || {
-        let open = c.attachment_open.clone();
+        let open = c.attachment_open;
         // `.bigcomposer .attach`: the `plus` icon button named 첨부.
         super::components::IconButton(shell::ICON_PLUS_SVG, super::a11y::ATTACH, true, move || open.set(!open.get_untracked()));
     };
@@ -1852,7 +1875,7 @@ fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                 .padding(if l.compact { SP[2] } else { COMPOSER_PAD }), {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                 for item in c.attachments.get() {
-                    let attachments = c.attachments.clone();
+                    let attachments = c.attachments;
                     let path = item.path.clone();
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, {
                         Label(&item.name, Fs::Sm, Weight::Medium, Some(paint(p.text_2)), Some(1));
@@ -1865,7 +1888,7 @@ fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                 }
                 if c.attachment_open.get() {
                     Label(ATTACH_HINT, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
-                    let path = c.attachment_path.clone();
+                    let path = c.attachment_path;
                     let add = c.clone();
                     EmberField(FieldOptions {
                         fill_max_width: true,
@@ -1880,7 +1903,7 @@ fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                     let add = c.clone();
                     PickChip("첨부", None, false, false, move || add.add_attachment());
                 }
-                let (typed, ui2, c2) = (c.typed.clone(), ui.clone(), c.clone());
+                let (typed, ui2, c2) = (c.typed, ui.clone(), c.clone());
                 // The field is uncontrolled: it starts from what was typed, and a suggestion chip
                 // puts its text in it through the handle.
                 EmberField(FieldOptions {
@@ -1919,7 +1942,7 @@ fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                                 }
                                 2 => {
                                     let close = {
-                                        let o = c.open.clone();
+                                        let o = c.open;
                                         move || o.set(None)
                                     };
                                     let one = || chip(text, harness_glyph(sel.option.harness), Pick::Model, width);
@@ -2015,7 +2038,7 @@ fn Suggestions(c: &Composer, width_dp: f32) {
             { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
                 for (i, text) in line.iter().enumerate() {
                     // `home.js`: the chip's text goes into the field, and the caret with it.
-                    let (typed, field, focus) = (c.typed.clone(), c.field.clone(), c.field_focus.clone());
+                    let (typed, field, focus) = (c.typed, c.field.clone(), c.field_focus.clone());
                     let t = apply_suggestion(&c.typed.get_untracked(), text);
                     SuggestionChip(text, suggestion_icon(row * n + i), move || {
                         field.set_text(&t);
@@ -2038,7 +2061,15 @@ fn Suggestions(c: &Composer, width_dp: f32) {
 fn Dashboard(d: &Dash, ui: &SharedUi, l: Layout, content_w: f32, phone: bool, on_close: impl FnMut() + 'static) {
     let week = services().client.read(|s| weekday_usage(s, now_ms()));
     let p = ember_theme().palette;
-    let k = kpis(&d.counts, d.online, d.computers);
+    // The 성공률 KPI and the 팀원별 효율 tile read one answer (FR-L23.2).
+    let _requested = remember(|| {
+        crate::app::bridge::request_members_usage();
+        0u8
+    });
+    let eff = ui.live.members_usage.get();
+    let k = kpis(&d.counts, d.online, d.computers, &eff, &ui.live.usage_summary.get());
+    let success = crate::app::ui::home::success_tile(&eff);
+    let window_failed = crate::app::ui::home::window_turns(&eff).map(|(_, failed)| failed).unwrap_or(0);
     { use ::compose_rust::ui::Column; Column!(spacing = SP[4], modifier = Modifier::new().fill_max_width(), {
         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
             // On a phone the mark sits at the head's left (`.hm-sh{padding:14px 52px}`).
@@ -2057,7 +2088,7 @@ fn Dashboard(d: &Dash, ui: &SharedUi, l: Layout, content_w: f32, phone: bool, on
                 DashClose(on_close);
             }
         }) };
-        KpiStrip(&k, &d.counts, l);
+        KpiStrip(&k, &d.counts, window_failed, l);
         let stacked = !l.wide;
         // The trend's chart is a fixed-width canvas: the card's inner width.
         let chart_w = if l.wide { content_w * 8.0 / 12.0 - GAP_CARD - 2.0 * PAD_CARD_H } else { content_w - 2.0 * PAD_CARD_H }.max(200.0);
@@ -2070,24 +2101,24 @@ fn Dashboard(d: &Dash, ui: &SharedUi, l: Layout, content_w: f32, phone: bool, on
             (7.0, Box::new(|| HarnessTile(&d.harness, &week, ui, usage_w))),
             (5.0, Box::new(|| CrewTile(&d.crew, d.online, d.computers, ui, content_w * 5.0 / 12.0))),
         ]);
-        Unavailable(ICON_ZAP, "팀원별 효율");
+        EffTile(&eff, ui, l);
         // Three small tiles: in a row when wide, success beside wait up to 900, else stacked.
         if l.wide {
             EqualRow(GAP_CARD, vec![
-                Box::new(|| SuccessTile(&d.counts)) as Part,
-                Box::new(|| UnavailableFill(ICON_CLOCK, "승인 대기 시간", true)),
+                Box::new(|| SuccessCard(&success)) as Part,
+                Box::new(|| ApprovalWaitTile(ui, true)),
                 Box::new(|| LoadTile(ui, true)),
             ]);
         } else if l.pair_mid {
             EqualRow(GAP_CARD, vec![
-                Box::new(|| SuccessTile(&d.counts)) as Part,
-                Box::new(|| UnavailableFill(ICON_CLOCK, "승인 대기 시간", true)),
+                Box::new(|| SuccessCard(&success)) as Part,
+                Box::new(|| ApprovalWaitTile(ui, true)),
             ]);
             LoadTile(ui, false);
         } else {
             Weighted(true, GAP_CARD, vec![
-                (1.0, Box::new(|| SuccessTile(&d.counts)) as Part),
-                (1.0, Box::new(|| Unavailable(ICON_CLOCK, "승인 대기 시간"))),
+                (1.0, Box::new(|| SuccessCard(&success)) as Part),
+                (1.0, Box::new(|| ApprovalWaitTile(ui, false))),
             ]);
             LoadTile(ui, false);
         }
@@ -2115,13 +2146,13 @@ pub const KPI_SMALL: (Fs, Weight) = (Fs::Md, Weight::Medium);
 pub const KPI_SMALL_GAP: f32 = 2.0;
 
 /// `.hm-kpis`: label, the number with its unit and note pill; a 1 px rule between the columns.
-fn KpiStrip(k: &[Kpi; 4], counts: &StatusCounts, l: Layout) {
+fn KpiStrip(k: &[Kpi; 4], counts: &StatusCounts, failed: u64, l: Layout) {
     let cells: Vec<Part> = k
         .iter()
         .enumerate()
         .map(|(i, kpi)| -> Part {
             let first_in_line = i % l.kpi_cols == 0;
-            Box::new(move || KpiCell(kpi, note_tone(i, counts), !first_in_line))
+            Box::new(move || KpiCell(kpi, note_tone(i, counts, failed), !first_in_line))
         })
         .collect();
     Cols(l.kpi_cols, SP[4], cells);
@@ -2162,10 +2193,72 @@ fn KpiCell(kpi: &Kpi, tone: PillTone, rule: bool) {
     }) };
 }
 
-/// A tile for what the server does not report yet: the title and "준비 중입니다".
-/// TODO(server, FR-U7): approval wait and per-member efficiency.
-fn Unavailable(icon: &'static str, title: &str) {
-    UnavailableFill(icon, title, false);
+/// 팀원별 효율 (`.hm-eff`, `hmEff`, FR-L23.2): per member of the last 7 days in the device's
+/// zone, its character and name, its completed turns as a bar in its harness colour, its tokens
+/// per completed turn (토큰/작업) and a ring with its success rate; at most six, in three, two or
+/// one columns (`.hm-effg`). Every number is the server's; each row opens its conversation.
+fn EffTile(eff: &usage::Load<crate::core::api::MembersUsage>, ui: &SharedUi, l: Layout) {
+    use crate::app::ui::home::{eff_caption, eff_rows, eff_status_text, EFF_TITLE};
+    let p = ember_theme().palette;
+    let _ = ui.live.launcher.get();
+    let rows = match eff {
+        usage::Load::Ready(m) => services().client.read(|s| eff_rows(s, m)),
+        _ => Vec::new(),
+    };
+    let caption = eff_caption(services().demo.is_some());
+    Tile(|| {
+        CardHead(ICON_ZAP, EFF_TITLE, || {
+            Label(&caption, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+        });
+        if let Some(text) = eff_status_text(eff) {
+            Label(text, Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
+            if matches!(eff, usage::Load::Failed(_)) {
+                AppButton(usage::RETRY, None, ButtonKind::Default, true, true, false, crate::app::bridge::request_members_usage);
+            }
+        }
+        Cols(l.eff_cols, SP[2], rows.iter().map(|r| -> Part {
+            Box::new(move || EffRowView(r, ui))
+        }).collect());
+    });
+}
+
+/// One member of [`EffTile`] (`.hm-er`): the 30 dp character, the name with 토큰/작업 at the
+/// right, the bar with the completed count after it, and the 40 dp success ring.
+fn EffRowView(r: &crate::app::ui::home::EffRow, ui: &SharedUi) {
+    use crate::app::ui::home::{eff_ring_text, eff_tokens_text};
+    let p = ember_theme().palette;
+    let (u, id) = (ui.clone(), r.session_id.clone());
+    Clickable(Modifier::new().fill_max_width(), Alignment::CenterStart, move || u.open_conversation(&id), || {
+        { use ::compose_rust::ui::Row; Row!(spacing = 10.0, alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().padding(8.0), {
+            super::characters::Character(&r.agent, false, 30.0, &r.name, &r.project, super::characters::CharState::Idle, None);
+            // `min-width:0` on the column and `.ellipsis` on the name: both take what is left and
+            // no width of their own, so a long member name is cut before the 토큰/작업 slot
+            // instead of being drawn over it (capture of 2026-12-13, "demo-project-claude-code").
+            { use ::compose_rust::ui::Column; Column!(spacing = 4.0, modifier = Modifier::new().weight(1.0).width(0.0), {
+                { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0).width(0.0), content = || Label(&r.name, Fs::Sm, Weight::Semibold, None, Some(1))) };
+                    Label(&eff_tokens_text(&r.tokens_per_task), Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
+                }) };
+                // `.hm-ebar`: the bar as long as its share of the most completed, the count after it.
+                { use ::compose_rust::ui::Row; Row!(spacing = 8.0, alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                    if r.bar > 0.0 {
+                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(r.bar).height(10.0).background(paint(vendor_color(usage::Vendor::of(&r.agent), p))).shape_role(ShapeRole::Full)) };
+                    }
+                    Label(&r.completed.to_string(), Fs::Xs, Weight::Semibold, None, Some(1));
+                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0 - r.bar + 0.001)) };
+                }) };
+            }) };
+            // `.mini-ring`: the success rate, with no value when the member neither completed nor
+            // failed a turn (interrupted turns count in neither).
+            { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(40.0, 40.0).label(&eff_ring_text(r.success)), {
+                let frac = r.success.map(|v| v as f32 / 100.0).unwrap_or(0.0);
+                ring_image(40.0, 5.0, &[(p.green.strong.to_argb(), frac)]);
+                if let Some(v) = r.success {
+                    Label(&v.to_string(), Fs::Sm, Weight::Semibold, None, Some(1));
+                }
+            }) };
+        }) };
+    });
 }
 
 /// `.hm-load` (FR-X7a): per computer its name with a status dot, the CPU and memory meters and
@@ -2208,11 +2301,23 @@ fn LoadTile(ui: &SharedUi, fill: bool) {
     });
 }
 
-fn UnavailableFill(icon: &'static str, title: &str, fill: bool) {
+/// 승인 대기 시간 (FR-U7a): the server's median request-to-answer time over the usage window
+/// (`GET /api/usage/summary`) and how many answered approvals it is taken over.
+fn ApprovalWaitTile(ui: &SharedUi, fill: bool) {
     let p = ember_theme().palette;
+    let load = ui.live.usage_summary.get();
+    let (headline, note) = approval_wait_tile(&load);
     TileFill(fill, || {
-        CardHead(icon, title, || {});
-        Label(UNAVAILABLE, Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
+        CardHead(ICON_CLOCK, "승인 대기 시간", || {});
+        if approval_wait_has_value(&load) {
+            Label(&headline, Fs::Xl2, Weight::Regular, None, Some(1));
+        } else {
+            // The empty, loading or failed sentence, as the other tiles say theirs.
+            Label(&headline, Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
+        }
+        if !note.is_empty() {
+            Label(&note, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+        }
     });
 }
 
@@ -2258,7 +2363,7 @@ fn TokenTrendTile(ui: &SharedUi, chart_w: f32) {
             }
             for n in [7usize, 14] {
                 RangeToggle(n, days.get() == n, {
-                    let d = days.clone();
+                    let d = days;
                     move || d.set(n)
                 });
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
@@ -2282,7 +2387,7 @@ fn TokenTrendTile(ui: &SharedUi, chart_w: f32) {
                 }) };
             }
         }) };
-        let pick = picked.clone();
+        let pick = picked;
         { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(chart_w, H + 1.0), on_pointer = Some((TREND_POINTER_KINDS, move |e: ::compose_rust::PointerEvent| {
                 let day = match e.kind() {
                     compose_rust::PointerKind::Leave | compose_rust::PointerKind::Cancel => None,
@@ -2360,7 +2465,7 @@ fn trend_draw_list(values: &[u64], costs: &[Option<f64>], chart_w: f32, p: &Pale
 /// review 2026-11-14 H4, #849). The pill keeps the 42 dp width of #509.
 fn RangeToggle(n: usize, on: bool, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
-    let (fill, edge, text) = range_toggle_colors(on, &p);
+    let (fill, edge, text) = range_toggle_colors(on, p);
     Clickable(
         Modifier::new().size(42.0, 28.0).background(paint(fill)).border(1.0, paint(edge)).shape_role(ShapeRole::Full),
         Alignment::Center,
@@ -2532,7 +2637,7 @@ fn HarnessTile(bars: &[HarnessBar], week: &[WeekDay], ui: &SharedUi, chart_w: f3
         for seg in &day.segs {
             let sh = h * seg.fraction;
             top -= sh;
-            list = list.rect(paint(vendor_color(seg.vendor, &p)), x, top, w, sh, 0.0);
+            list = list.rect(paint(vendor_color(seg.vendor, p)), x, top, w, sh, 0.0);
         }
     }
     if max > 0 {
@@ -2576,7 +2681,7 @@ fn HarnessTile(bars: &[HarnessBar], week: &[WeekDay], ui: &SharedUi, chart_w: f3
                     for &i in row {
                         let e = &model.legend[i];
                         { use ::compose_rust::ui::Row; Row!(spacing = SP[0], alignment = Alignment::CenterStart, {
-                            Dot(vendor_color(e.vendor, &p));
+                            Dot(vendor_color(e.vendor, p));
                             Label(&e.label, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
                         }) };
                     }
@@ -2638,18 +2743,19 @@ fn CrewTile(crew: &[CrewMember], online: usize, computers: usize, ui: &SharedUi,
     });
 }
 
-/// 작업 성공률 (`.hm-succ`): the donut of finished against failed sessions and its legend.
-fn SuccessTile(c: &StatusCounts) {
+/// 작업 성공률 (`.hm-succ`): the donut of the window's completed against failed turns and its
+/// legend, the 성공률 KPI's rule (FR-L23.2).
+fn SuccessCard(t: &crate::app::ui::home::SuccessTile) {
     let p = ember_theme().palette;
-    let ok = c.done + c.unread;
-    let ended = ok + c.failed;
-    let pct = success_percent(ok, c.failed);
+    let (ok, failed) = (t.ok, t.failed);
+    let ended = ok + failed;
+    let pct = t.percent;
     Tile(|| {
         CardHead(ICON_CHECK, "작업 성공률", || {});
         { use ::compose_rust::ui::Row; Row!(spacing = SP[4], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
             { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(132.0, 132.0), {
-                let frac = |n: usize| if ended == 0 { 0.0 } else { n as f32 / ended as f32 };
-                ring_image(132.0, 16.0, &[(p.green.strong.to_argb(), frac(ok)), (p.red.strong.to_argb(), frac(c.failed))]);
+                let frac = |n: u64| if ended == 0 { 0.0 } else { n as f32 / ended as f32 };
+                ring_image(132.0, 16.0, &[(p.green.strong.to_argb(), frac(ok)), (p.red.strong.to_argb(), frac(failed))]);
                 { use ::compose_rust::ui::Column; Column!(alignment = Alignment::Center, {
                     let text = pct.map(|v| format!("{v}%")).unwrap_or_else(|| "집계 전".to_string());
                     Label(&text, Fs::Xl2, Weight::Regular, None, Some(1));
@@ -2657,7 +2763,7 @@ fn SuccessTile(c: &StatusCounts) {
                 }) };
             }) };
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().weight(1.0), {
-                for (label, n, color) in [("성공", ok, p.green.strong), ("실패", c.failed, p.red.strong)] {
+                for (label, n, color) in [("성공", ok, p.green.strong), ("실패", failed, p.red.strong)] {
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                         Dot(color);
                         Label(label, Fs::Sm, Weight::Regular, None, Some(1));
@@ -2665,6 +2771,7 @@ fn SuccessTile(c: &StatusCounts) {
                         Label(&n.to_string(), Fs::Sm, Weight::Semibold, None, None);
                     }) };
                 }
+                Label(t.note.unwrap_or(crate::app::ui::home::EFF_WINDOW), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
                 Label("CI 결과는 GitHub 연동에서 옵니다", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
             }) };
         }) };
@@ -2829,7 +2936,6 @@ mod tests {
 
     #[test]
     fn fr_l11_long_chips_leave_the_send_button_its_width() {
-        use compose_rust::schema::PropertyKind;
         let _guard = crate::app::services::test_guard();
         for width in [1440.0, 390.0] {
             let mut host = Host::new(move || Box::new(Recomposer::new(move || {
@@ -2970,11 +3076,46 @@ mod tests {
     #[test]
     fn fr_l23_kpi_notes_turn_red_only_for_failures_and_waiting() {
         let none = StatusCounts::default();
-        assert_eq!(note_tone(2, &none), PillTone::Green);
+        assert_eq!(note_tone(2, &none, 0), PillTone::Green);
         let bad = StatusCounts { failed: 1, waiting: 2, ..Default::default() };
-        assert_eq!(note_tone(0, &bad), PillTone::Green);
-        assert_eq!(note_tone(2, &bad), PillTone::Red);
-        assert_eq!(note_tone(3, &bad), PillTone::Red);
+        assert_eq!(note_tone(0, &bad, 1), PillTone::Green);
+        assert_eq!(note_tone(2, &bad, 1), PillTone::Red);
+        assert_eq!(note_tone(3, &bad, 0), PillTone::Red);
+        // The 성공률 note follows the window's failed turns (FR-L23.2), not failed sessions.
+        assert_eq!(note_tone(2, &bad, 0), PillTone::Green);
+    }
+
+    #[test]
+    fn fr_l23_2_a_long_member_name_is_cut_before_the_tokens_slot() {
+        // The row's text column and the name's box are weighted with no width of their own.
+        let production = include_str!("home.rs").split("#[cfg(test)]").next().unwrap();
+        let row = production.split("fn EffRowView(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(row.contains("Column!(spacing = 4.0, modifier = Modifier::new().weight(1.0).width(0.0), {"), "{row}");
+        assert!(row.contains("Box!(modifier = Modifier::new().weight(1.0).width(0.0), content = || Label(&r.name, Fs::Sm, Weight::Semibold, None, Some(1)))"), "{row}");
+    }
+
+    #[test]
+    fn fr_l23_eff_tile_replaces_the_unavailable_tile_and_its_server_marker() {
+        let production = include_str!("home.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains(concat!("Unavailable(ICON_ZAP, ", "\"팀원별 효율\")")), "no 준비 중 efficiency tile");
+        assert!(!production.contains(concat!("approval wait and per-member", " efficiency")), "no TODO(server) for efficiency");
+        assert!(!production.contains(concat!("(approval wait, per-member", " efficiency) is a tile")));
+        // One tile above the layout branches, so every layout (wide, mid, narrow) draws it.
+        let dash = production.split("fn Dashboard(").nth(1).unwrap().split("\nfn ").next().unwrap();
+        assert_eq!(dash.matches("EffTile(&eff, ui, l);").count(), 1);
+        let branches = dash.split("EffTile(&eff, ui, l);").nth(1).unwrap();
+        assert!(branches.contains("if l.wide") && branches.contains("l.pair_mid"));
+        // The KPI and the tile read the same answer.
+        assert!(dash.contains("kpis(&d.counts, d.online, d.computers, &eff, &ui.live.usage_summary.get())"));
+        // The tile names the window and the 토큰/작업 slot, in the device's columns.
+        let tile = production.split("fn EffTile(").nth(1).unwrap().split("\nfn ").next().unwrap();
+        assert!(tile.contains("eff_caption(") && tile.contains("Cols(l.eff_cols"));
+        let row = production.split("fn EffRowView(").nth(1).unwrap().split("\nfn ").next().unwrap();
+        assert!(row.contains("eff_tokens_text(&r.tokens_per_task)"));
+        assert!(row.contains("vendor_color(usage::Vendor::of(&r.agent)"));
+        assert!(row.contains("open_conversation"));
+        assert!(crate::app::ui::home::eff_caption(false).contains("최근 7일"));
+        assert!(crate::app::ui::home::eff_tokens_text("1").starts_with("토큰/작업"));
     }
 
     fn texts(batch: &[Mutation<'_>]) -> Vec<String> {
@@ -3122,7 +3263,7 @@ mod tests {
         // The rail is icon-only (review K3): three 36 dp buttons beside the send circle, none
         // of them a text.
         assert!(!tree.has(Harness::Codex.label()) && !tree.has(Harness::Gemini.label()), "rail entries are glyphs: {:?}", tree.sent);
-        assert!(tree.clickable_squares(MODEL_RAIL_BUTTON) >= Harness::ALL.len() + 1, "three rail buttons and the send circle");
+        assert!(tree.clickable_squares(MODEL_RAIL_BUTTON) > Harness::ALL.len(), "three rail buttons and the send circle");
         assert!(!tree.has("전체"), "the rail has no all entry (mockup v8)");
         assert!(tree.has("Opus 5.5 (높음)") && tree.has("Haiku 5.5 (낮음)"));
         assert!(!tree.has("GPT-5 (높음)"), "only the chosen harness is listed");
@@ -3493,9 +3634,9 @@ mod tests {
     #[test]
     fn fr_l15_the_model_popover_is_a_searchable_list_not_a_menu() {
         // [leader, 2026-11-21], #888: the search and a list of options, so the toolkit's menu
-        // keyboard (compose-rust#810) does not take the popover over. No combobox, listbox or
-        // option role exists in the toolkit, so the rows are list items in a list named 모델,
-        // and the selected one is the active row Ember draws (the chosen one when it opens).
+        // keyboard (compose-rust#810) does not take the popover over. The search is a combobox,
+        // the rows are options of a list box named 모델, and the chosen row (높음 when it opens)
+        // is the selected option.
         let _guard = crate::app::services::test_guard();
         let (_host, tree, _c) = model_picker_host();
         // The picker's box is the node named 하네스와 모델 선택; nothing in it is a menu.
@@ -3529,41 +3670,43 @@ mod tests {
             .collect();
         assert!(menu_like.is_empty(), "no menu or menu item in the picker: {menu_like:?}");
         let rows = model_row_semantics(&tree, &OPUS_ROWS);
-        assert!(rows.iter().all(|s| s.contains("role: ListItem,")), "{rows:?}");
-        assert_ne!(rows[0], rows[1], "the active row (the chosen 높음) is selected");
+        assert!(rows.iter().all(|s| s.contains("role: Option,")), "{rows:?}");
+        assert_ne!(rows[0], rows[1], "the chosen row (높음) is the selected option: {rows:?}");
         assert_eq!(rows[1], rows[2], "the others are not: {rows:?}");
-        // The rows sit in one list named 모델.
+        // The rows sit in one list box named 모델.
         let (row, _) = tree.click_target(OPUS_ROWS[0]);
         let mut at = tree.parent.get(&row).copied();
         let mut list = None;
         while let Some(id) = at {
-            if semantics_of(&tree, id).is_some_and(|s| s.contains("role: List,")) {
+            if semantics_of(&tree, id).is_some_and(|s| s.contains("role: ListBox,")) {
                 list = Some(id);
                 break;
             }
             at = tree.parent.get(&id).copied();
         }
-        let list = list.expect("the rows are in a list");
+        let list = list.expect("the rows are in a list box");
         assert!(tree.log.iter().any(|m| m.contains(&format!("node_id: {list},")) && m.contains(super::super::a11y::MODEL_LIST)), "the list is named 모델");
-        // The search is a text field, the closest the toolkit has to a combobox.
+        // The search is the combobox.
         let (field, _) = tree.field("모델 검색", PropertyKind::OnKeyDown);
-        assert!(!semantics_of(&tree, field).is_some_and(|s| s.contains("Menu")), "the field claims no menu role");
+        assert!(semantics_of(&tree, field).is_some_and(|s| s.contains("role: ComboBox,")), "the search is a combobox: {:?}", semantics_of(&tree, field));
     }
 
     #[test]
     fn fr_l15_the_model_popover_opens_in_the_search_and_enter_takes_the_drawn_row() {
         // [leader, 2026-11-21], #888: the search has the focus when the picker opens (the
-        // mockup's `open()` focuses `[data-mpq]`), the arrows move the drawn active row, which
-        // is the selected one, and Enter takes that row.
+        // mockup's `open()` focuses `[data-mpq]`), the arrows move the drawn active row, the
+        // field names that row as its active descendant, and Enter takes that row.
         let _guard = crate::app::services::test_guard();
         let (mut host, mut tree, c) = model_picker_host();
         tree.read(host.render_frame(1).expect("frame"));
         let (field, _) = tree.field("모델 검색", PropertyKind::OnKeyDown);
         assert!(tree.log.iter().any(|m| m == &format!("RequestFocus {{ node_id: {field} }}")), "the search asks for the focus: {:?}", tree.log.iter().filter(|m| m.starts_with("RequestFocus")).collect::<Vec<_>>());
         key_down(&mut host, &mut tree, compose_rust::Key::ArrowDown, false, 0x51, "ArrowDown");
+        let (second, _) = tree.click_target(OPUS_ROWS[1]);
+        let pointed = tree.props(field, "ActiveDescendant");
+        assert!(pointed.last().is_some_and(|m| m.contains(&format!("Integer({second})"))), "the field points at 보통: {pointed:?}");
         let rows = model_row_semantics(&tree, &OPUS_ROWS);
-        assert_ne!(rows[1], rows[0], "the drawn active row moved to 보통 and is the selected one");
-        assert_eq!(rows[0], rows[2], "{rows:?}");
+        assert_ne!(rows[0], rows[1], "the selected option stays the chosen row, not the active one: {rows:?}");
         let (node_id, handler_id) = tree.field("모델 검색", PropertyKind::OnSubmit);
         host.dispatch(HostEvent::new(node_id, handler_id, compose_rust::EventPayload::TextSubmitted(""))).expect("enter");
         let sel = c.selection.get_untracked();
@@ -3699,7 +3842,7 @@ mod tests {
         let screen = body("pub fn HomeScreen(");
         assert!(!screen.contains("Dashboard("), "HomeScreen draws no dashboard of its own");
         assert!(screen.contains("if state.is_open() {\n            DashLayer("), "the layer only while open");
-        assert!(body("fn DashLayer(").contains("Dashboard(&dash, ui, l, content_w, phone, close.clone());"));
+        assert!(body("fn DashLayer(").contains("Dashboard(&dash, ui, l, content_w, phone, close);"));
         // The page hands the wheel and a finger to the pull model, and gives up a wheel it took.
         for kind in [compose_rust::PointerKind::Wheel, compose_rust::PointerKind::Down, compose_rust::PointerKind::Move, compose_rust::PointerKind::Up, compose_rust::PointerKind::Cancel] {
             assert!(PULL_POINTER_KINDS.contains(kind), "{kind:?}");
@@ -3780,10 +3923,23 @@ mod design_review_tests {
         assert!(!production.contains("ROW_TILE_H"));
         let row = production.split("fn EqualRow(").nth(1).unwrap().split("\n}\n").next().unwrap();
         assert!(row.contains("intrinsic_size = true") && row.contains(".weight(1.0).fill_max_height()"), "{row}");
-        assert!(production.contains("Box::new(|| UnavailableFill(ICON_CLOCK, \"승인 대기 시간\", true))"));
+        assert!(production.contains("Box::new(|| ApprovalWaitTile(ui, true))"));
         assert!(production.contains("DrawList::builder().view_box(w, bh)"));
         assert!(production.contains("Canvas!(list.build(), modifier = Modifier::new().fill_max_width().height(bh))"));
         assert!(!production.contains("(w - 8.0).max(1.0)"));
+    }
+
+    #[test]
+    fn fr_u7a_approval_wait_tile_reads_the_server_median() {
+        // The tile reads `approval_wait_median_ms` of `GET /api/usage/summary` through
+        // `approval_wait_tile`, and no 준비 중 tile or server TODO stands in for it.
+        let production = source().split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains("\"승인 대기 시간\")"));
+        assert!(!production.contains(concat!("TODO", "(server")));
+        let tile = production.split("fn ApprovalWaitTile(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(tile.contains("ui.live.usage_summary.get()") && tile.contains("approval_wait_tile(&load)"), "{tile}");
+        // Only a median is drawn in the number's size; a sentence takes the empty-state style.
+        assert!(tile.contains("if approval_wait_has_value(&load) {") && tile.contains("Label(&headline, Fs::Md, Weight::Regular, Some(paint(p.muted)), None);"), "{tile}");
     }
 
     #[test]
@@ -3855,12 +4011,12 @@ mod design_review_tests {
             let option = model_catalog().into_iter().find(|o| o.harness == harness).expect("harness option");
             let label = option.chip_label();
             let mut host = Host::new(move || {
-                let opt = option.clone();
+                let opt = option;
                 Box::new(Recomposer::new(move || {
                     let c = remember(|| {
                         let c = Composer::new();
                         let mut sel = c.selection.get_untracked();
-                        sel.option = opt.clone();
+                        sel.option = opt;
                         c.selection.set(sel);
                         c
                     });
@@ -3980,14 +4136,21 @@ mod design_review_tests {
         assert!(body.contains("ScrollColumn!(scroll_state = &scroll_state,"), "model list ScrollColumn attaches scroll_state");
         assert!(body.contains("launched_effect((shown, active),"), "scroll effect tracks (shown, active)");
         assert!(body.contains("model_row_scroll_target("), "scroll effect calls model_row_scroll_target");
-        assert!(body.contains("scroll.scroll_to(target);"), "scroll effect calls scroll_to(target)");
+        assert!(body.contains("if glide { scroll.animate_scroll_to(target) } else { scroll.scroll_to(target) }"), "scroll effect moves to the target");
+    }
+
+    #[test]
+    fn fr_l34_6_the_picker_glides_to_a_row_only_while_it_is_open() {
+        assert!(picker_scroll_glides(true, true), "an arrow key in the open picker");
+        assert!(!picker_scroll_glides(false, true), "opening lands on the active row at once");
+        assert!(!picker_scroll_glides(true, false) && !picker_scroll_glides(false, false));
     }
 
     #[test]
     fn fr_l23_range_toggle_chosen_is_ink_and_the_other_outlined() {
         let p = ember_theme().palette;
-        assert_eq!(range_toggle_colors(true, &p), (p.ink, p.ink, p.ink_text));
-        assert_eq!(range_toggle_colors(false, &p), (p.surface, p.line, p.text_2));
+        assert_eq!(range_toggle_colors(true, p), (p.ink, p.ink, p.ink_text));
+        assert_eq!(range_toggle_colors(false, p), (p.surface, p.line, p.text_2));
     }
 
     #[test]

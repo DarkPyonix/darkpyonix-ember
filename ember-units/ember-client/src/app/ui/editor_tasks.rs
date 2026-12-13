@@ -261,12 +261,12 @@ pub fn parse_tasks_json(text: &str) -> Result<Vec<TaskDef>, String> {
             ),
             _ => (None, false),
         };
-        let depends = t.get("dependsOn").is_some_and(|d| !d.is_null() && d.as_array().map_or(true, |a| !a.is_empty()));
+        let depends = t.get("dependsOn").is_some_and(|d| !d.is_null() && d.as_array().is_none_or(|a| !a.is_empty()));
         let unsupported = if kind.is_none() {
             Some(format!("{kind_name} 형식의 작업은 확장 작업 제공자가 필요해 아직 실행할 수 없습니다."))
         } else if depends {
             Some("dependsOn이 있는 작업은 아직 실행할 수 없습니다.".to_string())
-        } else if command.as_ref().map_or(true, |c| c.value.trim().is_empty()) {
+        } else if command.as_ref().is_none_or(|c| c.value.trim().is_empty()) {
             Some("command가 없는 작업입니다.".to_string())
         } else {
             None
@@ -295,9 +295,12 @@ pub struct VarContext {
     pub folder: String,
     /// The file of the current tab, if any.
     pub file: Option<String>,
+    /// The values of `${taskVar:<name>}` the window's tasks captured (FR-L31.42).
+    pub task_variables: BTreeMap<String, String>,
 }
 
-/// `${...}` of Code-OSS's configuration resolver, for the workspace and file variables. Any other
+/// `${...}` of Code-OSS's configuration resolver, for the workspace, file and captured task
+/// variables. Any other
 /// variable is refused with its name, so a task never runs with a variable left in.
 pub fn resolve_vars(text: &str, ctx: &VarContext) -> Result<String, String> {
     let mut out = String::new();
@@ -348,7 +351,10 @@ fn resolve_one(name: &str, ctx: &VarContext) -> Result<String, String> {
             let rel = f.strip_prefix(&format!("{folder}/")).unwrap_or(&f).to_owned();
             rel.rfind('/').map(|i| rel[..i].to_owned()).unwrap_or_default()
         }
-        other => return Err(format!("변수 ${{{other}}}는 아직 지원하지 않습니다.")),
+        other => match other.strip_prefix("taskVar:").and_then(|n| ctx.task_variables.get(n)) {
+            Some(value) => value.clone(),
+            None => return Err(format!("변수 ${{{other}}}는 아직 지원하지 않습니다.")),
+        },
     })
 }
 
@@ -461,11 +467,10 @@ pub fn term_launch(l: TaskLaunch) -> crate::app::terminal_stream::TermLaunch {
 /// The task the top bar's 실행 runs: the chosen one, else the default build task, else the only one.
 pub fn pick_task<'a>(tasks: &'a [TaskDef], chosen: Option<&str>) -> Option<&'a TaskDef> {
     let runnable = || tasks.iter().filter(|t| t.unsupported.is_none());
-    if let Some(label) = chosen {
-        if let Some(t) = runnable().find(|t| t.label == label) {
+    if let Some(label) = chosen
+        && let Some(t) = runnable().find(|t| t.label == label) {
             return Some(t);
         }
-    }
     runnable()
         .find(|t| t.is_default && t.group.as_deref() == Some("build"))
         .or_else(|| if runnable().count() == 1 { runnable().next() } else { None })
@@ -557,7 +562,11 @@ pub mod view {
             notice(why);
             return None;
         }
-        let ctx = VarContext { folder: s.folder.clone(), file: s.tabs.read().current_path().map(str::to_owned) };
+        let ctx = VarContext {
+            folder: s.folder.clone(),
+            file: s.tabs.read().current_path().map(str::to_owned),
+            task_variables: crate::app::ui::editor_task_problems::task_variables(),
+        };
         let l = match launch(task, &ctx) {
             Ok(l) => l,
             Err(e) => {
@@ -778,7 +787,17 @@ mod tests {
     }"#;
 
     fn ctx() -> VarContext {
-        VarContext { folder: "/home/me/proj".into(), file: Some("/home/me/proj/src/main.rs".into()) }
+        VarContext { folder: "/home/me/proj".into(), file: Some("/home/me/proj/src/main.rs".into()), task_variables: BTreeMap::new() }
+    }
+
+    // `terminalTaskSystem._registerCapturedVariables`: a name an `endsPattern` captured resolves
+    // as `${taskVar:<name>}`; one no task captured is refused like any other unknown variable.
+    #[test]
+    fn fr_l31_42_a_task_reads_a_captured_task_variable() {
+        let mut c = ctx();
+        c.task_variables.insert("port".into(), "5678".into());
+        assert_eq!(resolve_vars("--port=${taskVar:port}", &c).unwrap(), "--port=5678");
+        assert_eq!(resolve_vars("${taskVar:host}", &c).unwrap_err(), "변수 ${taskVar:host}는 아직 지원하지 않습니다.");
     }
 
     #[test]
@@ -847,7 +866,7 @@ mod tests {
         let tasks = parse_tasks_json(SAMPLE).unwrap();
         assert!(launch(&tasks[3], &ctx()).is_err());
         assert_eq!(resolve_vars("${input:name}", &ctx()).unwrap_err(), "변수 ${input:name}는 아직 지원하지 않습니다.");
-        let no_file = VarContext { folder: "/p".into(), file: None };
+        let no_file = VarContext { folder: "/p".into(), file: None, task_variables: BTreeMap::new() };
         assert!(resolve_vars("${file}", &no_file).unwrap_err().contains("열린 파일이 없습니다"));
     }
 

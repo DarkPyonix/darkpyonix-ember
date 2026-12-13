@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ember_client::editor::{EditorSession, SessionConfig, StorageHub};
-use ember_client::editor_conn::exthost::{proxy, MSG_INITIALIZED, MSG_READY, MSG_TERMINATE};
+use ember_client::editor_conn::exthost::{self, proxy, MSG_INITIALIZED, MSG_READY, MSG_TERMINATE};
 use ember_client::editor_conn::frame::{Frame, FrameDecoder, MessageType};
 use ember_client::editor_conn::ipc::{decode_message, encode_message, request_type, response_type, IpcValue};
 use ember_client::editor_conn::rpc::{Arg, Reply, RpcMessage};
@@ -21,6 +21,15 @@ use ember_client::editor_conn::PINNED_COMMIT;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::sync::{mpsc, oneshot, Notify};
+
+/// Bound on `EditorSession::connect` against the scripted server: a hang fails with a message.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How many bootstrap calls the session awaits before `connect` returns; the fake extension host
+/// answers each of them (the arguments do not change the count).
+fn bootstrap_call_count() -> usize {
+    exthost::bootstrap_calls(None, true, &Value::Null, true).len()
+}
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
@@ -339,11 +348,10 @@ async fn run_fake_management(mut server: DuplexStream, disk: FakeRemoteDisk, aut
                 }
                 ("remoteExtensionsScanner", "scanExtensions") => Ok(IpcValue::json(&json!([])).unwrap()),
                 ("remoteFilesystem", "watch") => {
-                    if let IpcValue::Array(args) = &body {
-                        if let Some(p) = args.get(2).and_then(|a| a.to_json()["path"].as_str().map(str::to_owned)) {
+                    if let IpcValue::Array(args) = &body
+                        && let Some(p) = args.get(2).and_then(|a| a.to_json()["path"].as_str().map(str::to_owned)) {
                             watched.lock().unwrap().push(p);
                         }
-                    }
                     Ok(IpcValue::Undefined)
                 }
                 ("remoteFilesystem", "unwatch") => Ok(IpcValue::Undefined),
@@ -357,12 +365,11 @@ async fn run_fake_management(mut server: DuplexStream, disk: FakeRemoteDisk, aut
                     let injected = disk.read_failures.lock().unwrap().pop_front();
                     let snapshot = disk.files.lock().unwrap().get(&path).cloned();
                     let gate = disk.read_gate.lock().unwrap().clone();
-                    if let Some(gate) = gate {
-                        if gate.triggered.fetch_add(1, Ordering::SeqCst) == 0 {
+                    if let Some(gate) = gate
+                        && gate.triggered.fetch_add(1, Ordering::SeqCst) == 0 {
                             gate.entered.notify_waiters();
                             gate.release.notified().await;
                         }
-                    }
                     if let Some(msg) = injected {
                         Err(json!({ "name": "IOError", "message": msg }))
                     } else {
@@ -374,12 +381,11 @@ async fn run_fake_management(mut server: DuplexStream, disk: FakeRemoteDisk, aut
                 }
                 ("remoteFilesystem", "writeFile") => {
                     let gate = disk.write_gate.lock().unwrap().clone();
-                    if let Some(gate) = gate {
-                        if gate.triggered.fetch_add(1, Ordering::SeqCst) == 0 {
+                    if let Some(gate) = gate
+                        && gate.triggered.fetch_add(1, Ordering::SeqCst) == 0 {
                             gate.entered.notify_waiters();
                             gate.release.notified().await;
                         }
-                    }
                     let injected = disk.write_failures.lock().unwrap().pop_front();
                     if let Some(msg) = injected {
                         Err(json!({ "name": "IOError", "message": msg }))
@@ -519,7 +525,7 @@ async fn run_session_script_with(
     let done_cb = Arc::clone(&done_tx);
     let auth_cb = authority.to_owned();
 
-    let (session, _updates) = EditorSession::connect(config, move || {
+    let connect = EditorSession::connect(config, move || {
         let n = dials_cb.fetch_add(1, Ordering::SeqCst);
         let disk = disk_cb.clone();
         let ops = Arc::clone(&ops_cb);
@@ -552,9 +558,11 @@ async fn run_session_script_with(
             }
             Ok(client)
         }
-    })
-    .await
-    .expect("EditorSession::connect");
+    });
+    let (session, _updates) = tokio::time::timeout(CONNECT_TIMEOUT, connect)
+        .await
+        .expect("timed out waiting for EditorSession::connect (unanswered bootstrap call?)")
+        .expect("EditorSession::connect");
 
     let replies = tokio::time::timeout(Duration::from_secs(10), done_rx)
         .await
@@ -588,9 +596,9 @@ async fn run_fake_exthost_script(
         .await
         .unwrap();
 
-    // Answer bootstrap calls (`$initializeConfiguration`, `$initializeWorkspace`) first.
+    // Answer every bootstrap call the session makes before it returns from `connect` first.
     let mut bootstrap_seen = 0usize;
-    while bootstrap_seen < 2 {
+    while bootstrap_seen < bootstrap_call_count() {
         let frame = recv_frame(&mut server, &mut dec).await.expect("bootstrap frame");
         if frame.ty != MessageType::Regular {
             continue;
@@ -1113,7 +1121,7 @@ async fn connect_interactive_session_ext(
     let accept_tx_cb = accept_tx.clone();
     let term_ops_cb = Arc::clone(&on_terminate_ops);
 
-    let (session, _updates) = EditorSession::connect(config, move || {
+    let connect = EditorSession::connect(config, move || {
         let n = dials_cb.fetch_add(1, Ordering::SeqCst);
         let disk = disk_cb.clone();
         let auth = auth_cb.clone();
@@ -1162,7 +1170,7 @@ async fn connect_interactive_session_ext(
                             .unwrap();
 
                         let mut bootstrap_seen = 0usize;
-                        while bootstrap_seen < 2 {
+                        while bootstrap_seen < bootstrap_call_count() {
                             let frame = recv_frame(&mut server, &mut dec).await.expect("bootstrap");
                             if frame.ty != MessageType::Regular {
                                 continue;
@@ -1229,11 +1237,9 @@ async fn connect_interactive_session_ext(
                                             last_client_id = reply_frame.id;
                                             if let Ok(RpcMessage::ReplyOk { req, .. } | RpcMessage::ReplyErr { req, .. }) =
                                                 RpcMessage::decode(&reply_frame.data)
-                                            {
-                                                if req == req_id {
+                                                && req == req_id {
                                                     break;
                                                 }
-                                            }
                                         }
                                     }
                                     return;
@@ -1308,9 +1314,11 @@ async fn connect_interactive_session_ext(
             }
             Ok(client)
         }
-    })
-    .await
-    .expect("EditorSession::connect");
+    });
+    let (session, _updates) = tokio::time::timeout(CONNECT_TIMEOUT, connect)
+        .await
+        .expect("timed out waiting for EditorSession::connect (unanswered bootstrap call?)")
+        .expect("EditorSession::connect");
 
     (session, op_tx, accept_rx)
 }

@@ -242,11 +242,10 @@ pub fn on_command(state: &ClaimState, cmd: &Command) -> (Option<LinkOp>, ClaimSt
 /// `held` whether a key was granted on it: the next state, the wait before the next claim
 /// (`None`: wait for [`Command::Retry`]) and the next attempt count.
 pub fn after_close(last: &ClaimState, held: bool, attempt: u32, backoff: &Backoff) -> (ClaimState, Option<Duration>, u32) {
-    if let ClaimState::Refused { reason } = last {
-        if !retryable(reason) {
+    if let ClaimState::Refused { reason } = last
+        && !retryable(reason) {
             return (last.clone(), None, 0);
         }
-    }
     // A link that held a key starts the count again: the server most likely restarted.
     let attempt = if held { 0 } else { attempt };
     let ms = backoff.delay_ms(attempt);

@@ -56,11 +56,10 @@ fn is_drive_path(p: &str) -> bool {
 /// below `toplevel` as written, else git's own `prefix` (a symlinked or differently spelled
 /// folder). Empty when the folder is the root.
 pub fn folder_prefix(folder: &str, top: &Toplevel) -> String {
-    if !top.toplevel.is_empty() {
-        if let Some(rel) = below(&norm(&top.toplevel), &norm(folder)) {
+    if !top.toplevel.is_empty()
+        && let Some(rel) = below(&norm(&top.toplevel), &norm(folder)) {
             return rel;
         }
-    }
     norm(&top.prefix).trim_start_matches('/').to_string()
 }
 

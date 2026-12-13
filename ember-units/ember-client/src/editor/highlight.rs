@@ -333,11 +333,10 @@ impl Highlights {
     fn need(&mut self, root: &str, actions: &mut Vec<Action>) -> bool {
         let (_, missing) = self.closure(root);
         for scope in &missing {
-            if self.requested.insert(scope.clone()) {
-                if let Some(entry) = self.catalog.by_scope(scope) {
+            if self.requested.insert(scope.clone())
+                && let Some(entry) = self.catalog.by_scope(scope) {
                     actions.push(Action::Read { scope: scope.clone(), path: entry.path.clone() });
                 }
-            }
         }
         // Ready when nothing is missing, or when everything missing was already asked for and failed.
         missing.is_empty()

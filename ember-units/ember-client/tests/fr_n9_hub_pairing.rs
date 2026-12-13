@@ -33,11 +33,10 @@ async fn main_server(hub: &FakeHub) -> (Transport, String) {
     let client = hub.client().with_token(&token);
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        if let Ok(rec) = client.addresses(&key.peer_id()).await {
-            if !rec.letify_relays().is_empty() {
+        if let Ok(rec) = client.addresses(&key.peer_id()).await
+            && !rec.letify_relays().is_empty() {
                 break;
             }
-        }
         assert!(Instant::now() < deadline, "the server's record never named its relay on the hub");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -122,9 +121,9 @@ async fn fr_n9_fr_n2_pairing_stores_the_hubs_peer_id_and_relay() {
     assert_eq!(pairing.relay, relay, "the saved relay is the one in the server's hub record");
     assert!(pairing.relay.starts_with(&format!("letify://{}@", server.peer_id())));
 
-    // Saved as the server address and relay of 설정, read at the next start like typed values.
+    // Saved as the main server choice (FR-L44.3), read at the next start like typed values.
     let mut prefs = Prefs::default();
-    pairing.apply(&mut prefs);
+    pairing.choice().apply(&mut prefs);
     assert_eq!(prefs.server_peer.as_deref(), Some(pairing.peer.as_str()));
     assert_eq!(prefs.server_relay.as_deref(), Some(relay.as_str()));
     let setting = PeerSetting::parse(prefs.server_peer.as_deref().unwrap(), prefs.server_relay.as_deref()).unwrap();

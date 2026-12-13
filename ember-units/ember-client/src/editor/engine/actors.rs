@@ -108,11 +108,10 @@ impl SessionCore {
     /// is the decided answer (`acked`, `out`). A call that returns a value is also reported as a
     /// [`SessionUpdate::ProtocolGap`] (FR-E9).
     fn count_unimplemented(&mut self, r: &IncomingRequest) {
-        if let Some(p) = r.proxy {
-            if matches!(coverage::status(p, &r.method), Some(coverage::Status::Acked | coverage::Status::Out)) {
+        if let Some(p) = r.proxy
+            && matches!(coverage::status(p, &r.method), Some(coverage::Status::Acked | coverage::Status::Out)) {
                 return;
             }
-        }
         let proxy = r.proxy.map_or_else(|| format!("rpc{}", r.rpc_id), str::to_owned);
         let count = self.unimplemented.entry((proxy.clone(), r.method.clone())).or_insert(0);
         *count += 1;
@@ -525,6 +524,17 @@ impl main_thread_language_features::LanguageFeatures for SessionCore {
     fn register_hover_provider(&mut self, _cx: &Ctx, args: main_thread_language_features::RegisterHoverProviderArgs) -> Outcome {
         let call = selector(args.selector).map(|selector| RegistryCall::RegisterHoverProvider { handle: args.handle, selector });
         self.registry_call("MainThreadLanguageFeatures.$registerHoverProvider", call)
+    }
+
+    /// The debug hover asks these for its expression (FR-L31.42, `getEvaluatableExpressionAtPosition`).
+    fn register_evaluatable_expression_provider(
+        &mut self,
+        _cx: &Ctx,
+        args: main_thread_language_features::RegisterEvaluatableExpressionProviderArgs,
+    ) -> Outcome {
+        let call = selector(args.selector)
+            .map(|selector| RegistryCall::RegisterEvaluatableExpressionProvider { handle: args.handle, selector });
+        self.registry_call("MainThreadLanguageFeatures.$registerEvaluatableExpressionProvider", call)
     }
 
     fn register_code_lens_support(&mut self, _cx: &Ctx, args: main_thread_language_features::RegisterCodeLensSupportArgs) -> Outcome {

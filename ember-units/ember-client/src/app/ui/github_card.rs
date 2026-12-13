@@ -710,7 +710,6 @@ mod tests {
 
     #[test]
     fn fr_l35_github_account_default_branch_and_error_are_cleaned_and_capped() {
-        use crate::core::api as a;
         let dirty_account = "  octo\u{202E}user\t \n name  ";
         let long_account = "a".repeat(100);
         let dirty_branch = "  feature/\u{0007}branch\n ";

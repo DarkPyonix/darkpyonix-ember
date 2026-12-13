@@ -56,7 +56,7 @@ fn main() {
                     std::process::exit(255);
                 }
             };
-            let code = rt.block_on(shim::run_remote(&env, start, cwd_file));
+            let code = rt.block_on(shim::run_remote(&env, *start, cwd_file));
             // The command may have changed files on the node: drop the project mount's caches
             // so Claude's next Read sees them.
             if let Some(ctl) = std::env::var_os(ember_server::computers::mount::ENV_CTL) {

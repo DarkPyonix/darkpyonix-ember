@@ -647,12 +647,11 @@ pub(crate) fn start_or_continue(s: &Shared) {
         crate::app::ui::cr::notice::post("서버에 연결되어 있지 않아 디버깅을 시작할 수 없습니다.");
         return;
     }
-    if matches!(request, DebugRequest::Start { .. }) {
-        if let Some(reason) = blocked(s, Restricted::Debug) {
+    if matches!(request, DebugRequest::Start { .. })
+        && let Some(reason) = blocked(s, Restricted::Debug) {
             crate::app::ui::cr::notice::post(reason);
             return;
         }
-    }
     s.host.send(HostCommand::Debug(request));
 }
 

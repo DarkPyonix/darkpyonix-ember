@@ -11,12 +11,13 @@
 //! functions and types at the top of this file, tested without a renderer. The components
 //! below draw them. Dragging a pane to swap or split (FR-L18.2) is `pane_drag`.
 //!
-//! What the pinned toolkit or the server cannot do yet, with the workaround used
-//! (`GAPS-WORKLIST.md`):
-//! - the Terminal toggle attaches read-only to the project's agent terminal (`term_pane`,
-//!   `terminal_stream::pick_agent_terminal`); the node's list does not link a terminal to a
-//!   session, so with two or more running it names none rather than guess;
-//! - the server has no context, outputs, changes, PR, timeline or port APIs for a session.
+//! The Terminal toggle attaches read-only to the project's one running agent terminal
+//! (`term_pane`, `terminal_stream::pick_agent_terminal`). The node's terminal list does not yet
+//! record which session started a terminal (#1404), so with two or more agent terminals the pane
+//! names none. The single view's right panel draws only the cards whose data the server serves
+//! (환경, 도구 접근); 컨텍스트, 결과물 and 변경 사항 come with their server APIs (#1403, FR-L18.6).
+//! The status view's timeline is drawn from the server's timeline API (FR-L18.5, #1391), the PR
+//! card from `git/prs` (FR-L18.4) and the 웹 페이지 list from the node's ports.
 
 use std::collections::HashSet;
 
@@ -66,17 +67,135 @@ const BRANCH_NOT_REPO: &str = "git 저장소가 아닙니다";
 const BRANCH_FAILED: &str = "확인하지 못했습니다";
 const PR_LOADING: &str = "불러오는 중입니다";
 const PR_NONE_OPEN: &str = "열린 풀 리퀘스트가 없습니다";
-const TIMELINE_TITLE: &str = "에이전트 소통 타임라인";
 
-/// Every sentence this screen shows, checked for plain "~다" endings (NFR-L4).
-/// The summary line of the agent-to-agent timeline card. The figures are demo data; a real
-/// session has no duration comparison and no cost (FR-U7: cost is unknown, never invented).
-pub fn timeline_summary(demo: bool) -> &'static str {
-    if demo {
-        "5명 · 16.4s · 순차 실행보다 2.4배 빠름 · $0.24"
-    } else {
-        "비용은 알 수 없습니다"
+// ---- agent communication timeline (FR-L18.5) ----------------------------------------------------
+
+/// While the timeline is read.
+pub const TIMELINE_LOADING: &str = "불러오는 중입니다";
+/// No lane in the window.
+pub const TIMELINE_EMPTY: &str = "최근 60분 동안 기록된 활동이 없습니다";
+/// The read failed; the cause goes to the debug log.
+pub const TIMELINE_FAILED: &str = "타임라인을 불러오지 못했습니다";
+
+/// What a stretch of a lane was, as the server named it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineKind {
+    Think,
+    Tool,
+    Wait,
+    Fail,
+}
+
+impl TimelineKind {
+    /// `None` for a kind this client does not know; such a span is not drawn.
+    pub fn parse(s: &str) -> Option<TimelineKind> {
+        match s {
+            "think" => Some(TimelineKind::Think),
+            "tool" => Some(TimelineKind::Tool),
+            "wait" => Some(TimelineKind::Wait),
+            "fail" => Some(TimelineKind::Fail),
+            _ => None,
+        }
     }
+}
+
+/// After a read: the new timeline, except that a failed refresh keeps one already read.
+pub fn settle_timeline(
+    old: &crate::app::ui::usage::Load<crate::core::api::ProjectTimeline>,
+    got: Result<crate::core::api::ProjectTimeline, String>,
+) -> crate::app::ui::usage::Load<crate::core::api::ProjectTimeline> {
+    use crate::app::ui::usage::Load;
+    match (old, got) {
+        (_, Ok(t)) => Load::Ready(t),
+        (Load::Ready(_), Err(e)) => {
+            tracing::debug!("timeline refresh failed: {e}");
+            old.clone()
+        }
+        (_, Err(e)) => {
+            tracing::debug!("timeline read failed: {e}");
+            Load::Failed(e)
+        }
+    }
+}
+
+/// The line the card shows instead of lanes; `None` when there are lanes. A failure never shows
+/// the transport's text.
+pub fn timeline_empty_text(load: &crate::app::ui::usage::Load<crate::core::api::ProjectTimeline>) -> Option<&'static str> {
+    use crate::app::ui::usage::Load;
+    match load {
+        Load::Loading => Some(TIMELINE_LOADING),
+        Load::Failed(_) => Some(TIMELINE_FAILED),
+        Load::Ready(t) if t.lanes.is_empty() => Some(TIMELINE_EMPTY),
+        Load::Ready(_) => None,
+    }
+}
+
+/// The window's length in whole minutes (at least 1).
+pub fn timeline_minutes(t: &crate::core::api::ProjectTimeline) -> i64 {
+    ((t.to - t.from + 30_000) / 60_000).max(1)
+}
+
+/// The card's summary: members, hand-offs and the window, "2명 · 핸드오프 3번 · 최근 60분".
+pub fn timeline_summary(t: &crate::core::api::ProjectTimeline) -> String {
+    format!("{}명 · 핸드오프 {}번 · 최근 {}분", t.lanes.len(), t.handoffs.len(), timeline_minutes(t))
+}
+
+/// The axis under the plot: the window in quarters, "-60분" ... "-15분", then "지금".
+pub fn timeline_axis(t: &crate::core::api::ProjectTimeline) -> Vec<String> {
+    let mins = timeline_minutes(t);
+    (0..5).map(|i| if i == 4 { "지금".to_string() } else { format!("-{}분", mins * (4 - i) / 4) }).collect()
+}
+
+/// Where time `at` (Unix ms) falls on a plot `width` wide, clamped to the plot.
+pub fn timeline_x(t: &crate::core::api::ProjectTimeline, at: i64, width: f32) -> f32 {
+    let span = (t.to - t.from).max(1) as f32;
+    (((at - t.from) as f32 / span) * width).clamp(0.0, width)
+}
+
+/// One span placed on the plot: its kind and its left and right edge. An open span runs to the
+/// window's end.
+pub fn timeline_bars(t: &crate::core::api::ProjectTimeline, lane: usize, width: f32) -> Vec<(TimelineKind, f32, f32)> {
+    let Some(l) = t.lanes.get(lane) else {
+        return Vec::new();
+    };
+    l.spans
+        .iter()
+        .filter_map(|s| {
+            let kind = TimelineKind::parse(&s.kind)?;
+            let x0 = timeline_x(t, s.start, width);
+            let x1 = timeline_x(t, s.end.unwrap_or(t.to), width);
+            Some((kind, x0, x1.max(x0)))
+        })
+        .collect()
+}
+
+/// The lanes a hand-off joins, `(sender, recipient)`; `None` when one of them has no lane.
+pub fn handoff_lanes(t: &crate::core::api::ProjectTimeline, index: usize) -> Option<(usize, usize)> {
+    let h = t.handoffs.get(index)?;
+    let at = |id: &str| t.lanes.iter().position(|l| l.session_id == id);
+    Some((at(&h.from_session)?, at(&h.to_session)?))
+}
+
+/// The pill on the lead's lane.
+pub const LEADER_PILL: &str = "오케스트레이터";
+/// The pill on an archived member's lane, drawn muted.
+pub const ARCHIVED_PILL: &str = "보관됨";
+
+/// The pills beside a lane's name: the leader's mark, and the archived mark.
+pub fn lane_pills(lane: &crate::core::api::TimelineLane) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if lane.leader {
+        out.push(LEADER_PILL);
+    }
+    if lane.archived {
+        out.push(ARCHIVED_PILL);
+    }
+    out
+}
+
+/// The playback position, "k/M" (hand-offs), "0/0" when there are none.
+pub fn playback_label(pb: &TimelinePlayback, total: usize) -> String {
+    format!("{}/{}", pb.active_index(total).map(|i| i + 1).unwrap_or(0), total)
 }
 
 /// Playback state for the agent communication timeline (FR-L18).
@@ -153,7 +272,11 @@ impl TimelinePlayback {
     }
 }
 
+/// Every sentence this screen shows, checked for plain "~다" endings (NFR-L4).
 pub const UI_STRINGS: &[&str] = &[
+    TIMELINE_LOADING,
+    TIMELINE_EMPTY,
+    TIMELINE_FAILED,
     crate::app::ui::question::WITHDRAWN_LINE,
     crate::app::ui::question::CARD_TITLE,
     crate::app::ui::question::NEEDS_ANSWER,
@@ -1034,8 +1157,9 @@ pub fn current_ide(remembered: Option<IdeKind>) -> IdeKind {
 
 /// Exactly the three IDEs of D32, the remembered one first.
 pub fn ide_choices(remembered: Option<IdeKind>) -> Vec<IdeChoice> {
-    let mut kinds: Vec<IdeKind> = IdeKind::ALL.to_vec();
-    if let Some(k) = remembered {
+    let platform = crate::app::mobile_ide::IdePlatform::current();
+    let mut kinds: Vec<IdeKind> = IdeKind::ALL.into_iter().filter(|k| crate::app::mobile_ide::offered(platform, *k)).collect();
+    if let Some(k) = remembered.filter(|k| crate::app::mobile_ide::offered(platform, *k)) {
         kinds.retain(|x| *x != k);
         kinds.insert(0, k);
     }
@@ -1059,7 +1183,7 @@ pub enum PaneMove {
 }
 
 /// Swap `id` with its neighbour. False when it is at that end or not in the list.
-pub fn move_pane(order: &mut Vec<String>, id: &str, dir: PaneMove) -> bool {
+pub fn move_pane(order: &mut [String], id: &str, dir: PaneMove) -> bool {
     let Some(i) = order.iter().position(|x| x == id) else {
         return false;
     };
@@ -1129,11 +1253,37 @@ fn chunk_rows(ids: &[String], per_row: usize) -> Vec<Vec<String>> {
     ids.chunks(per_row.max(1)).map(<[String]>::to_vec).collect()
 }
 
+/// Members past which an automatic tab stops fitting 3 rows and scrolls instead.
+pub const AUTO_FIT_MAX: usize = crate::app::ui::pane_drag::MAX_ROWS * crate::app::ui::pane_drag::MAX_PER_ROW;
+
+/// Panes to a row in an automatic tab above `AUTO_FIT_MAX` members: the row limit a drop holds.
+pub const AUTO_SCROLL_PER_ROW: usize = crate::app::ui::pane_drag::MAX_PER_ROW;
+
+/// The rows of an automatic tab: `AUTO_PER_ROW` to a row while that fits in the 3 rows a drop
+/// can make, and past that as few to a row as keeps it at 3 rows (7 to 9 members go 3 to a row,
+/// 10 to 12 go 4). Above 12 members a row still holds 4 and the rows run on; the grid then scrolls
+/// (`grid_scrolls`) rather than squeezing or clipping a pane.
+pub fn automatic_rows(all: &[String]) -> Vec<Vec<String>> {
+    let max_rows = crate::app::ui::pane_drag::MAX_ROWS;
+    let per_row = if all.len() > AUTO_FIT_MAX {
+        AUTO_SCROLL_PER_ROW
+    } else {
+        AUTO_PER_ROW.max(all.len().div_ceil(max_rows))
+    };
+    chunk_rows(all, per_row)
+}
+
+/// Whether the multi view's grid scrolls: past 3 rows each row takes the fixed pane height
+/// (`PANE_H`) and the grid scrolls vertically; up to 3 rows they share the height.
+pub fn grid_scrolls(rows: &[Vec<String>]) -> bool {
+    rows.len() > crate::app::ui::pane_drag::MAX_ROWS
+}
+
 /// The rows a tab shows now: members that still exist, in the tab's rows, with rows left empty
-/// dropped. An automatic tab puts `AUTO_PER_ROW` members to a row.
+/// dropped. An automatic tab is laid out by `automatic_rows`.
 pub fn tab_rows(tab: &PaneTab, all: &[String]) -> Vec<Vec<String>> {
     match &tab.rows {
-        None => chunk_rows(all, AUTO_PER_ROW),
+        None => automatic_rows(all),
         Some(rows) => rows
             .iter()
             .map(|r| r.iter().filter(|id| all.contains(id)).cloned().collect::<Vec<_>>())
@@ -1397,34 +1547,18 @@ pub enum InfoCard {
     /// The session's 도구 접근 (FR-L38, owner 2026-11-29): its effective tool access and the sheet
     /// that sets its own level.
     Tools,
-    Context,
-    Outputs,
-    Changes,
 }
 
 impl InfoCard {
-    pub const ALL: [InfoCard; 5] = [
-        InfoCard::Environment,
-        InfoCard::Tools,
-        InfoCard::Context,
-        InfoCard::Outputs,
-        InfoCard::Changes,
-    ];
+    /// Only cards the server has data for (FR-L18.6); 컨텍스트, 결과물 and 변경 사항 wait for
+    /// their server APIs (#1403) and are not drawn.
+    pub const ALL: [InfoCard; 2] = [InfoCard::Environment, InfoCard::Tools];
 
     pub fn label(self) -> &'static str {
         match self {
             InfoCard::Environment => "환경",
             InfoCard::Tools => "도구 접근",
-            InfoCard::Context => "컨텍스트",
-            InfoCard::Outputs => "결과물",
-            InfoCard::Changes => "변경 사항",
         }
-    }
-
-    /// Whether the client has data for the card. Context (tokens per item), outputs (PRs,
-    /// artifacts, web pages) and changes (files, +/-) have no server API yet.
-    pub fn ready(self) -> bool {
-        matches!(self, InfoCard::Environment | InfoCard::Tools)
     }
 }
 
@@ -1485,7 +1619,7 @@ pub fn environment_rows(
                 .map(String::from)
                 .unwrap_or_else(|| COMPUTER_LOADING.to_string()),
         ),
-        ("하네스", rec.agent.clone()),
+        ("하네스", rec.agent_display()),
         (
             "모델",
             rec.model
@@ -1839,34 +1973,67 @@ pub fn vendor_accent(agent: &str) -> StatusTone {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TokenRow {
     pub member: Member,
-    /// Thousands of tokens today.
-    pub k: u32,
+    /// Tokens the member's harness reported today (UTC day), input and output together.
+    pub tokens: u64,
 }
 
-/// Token rows, biggest first. The server sends no per-member usage yet (TODO(server): FR-U7), so
-/// outside the demo there are none.
-pub fn token_rows(demo: bool, members: &[Member]) -> Vec<TokenRow> {
-    if !demo {
+/// The 팀원별 오늘 토큰 rows (FR-U7): every member of the project whose harness reported tokens
+/// today, from the day summary's `by_session` (`GET /api/usage/summary?day=&project=`), biggest
+/// first. A member that reported nothing today is left out rather than drawn as 0, because no
+/// report is unknown, not none used. Nothing while the summary loads or after it failed.
+pub fn token_rows(
+    load: &crate::app::ui::usage::Load<crate::core::api::UsageSummary>,
+    today: &str,
+    members: &[Member],
+) -> Vec<TokenRow> {
+    use crate::app::ui::usage::Load;
+    let Load::Ready(summary) = load else {
         return Vec::new();
-    }
-    const SAMPLE: [u32; 4] = [360, 210, 90, 40];
+    };
+    let Some(day) = summary.days.iter().find(|d| d.day == today) else {
+        return Vec::new();
+    };
     let mut rows: Vec<TokenRow> = members
         .iter()
-        .enumerate()
-        .map(|(i, m)| TokenRow { member: m.clone(), k: SAMPLE[i % SAMPLE.len()] })
+        .filter_map(|m| {
+            let r = day.by_session.iter().find(|r| r.session_id == m.session_id && r.turns > 0)?;
+            Some(TokenRow { member: m.clone(), tokens: r.total_tokens })
+        })
         .collect();
-    rows.sort_by(|a, b| b.k.cmp(&a.k));
+    rows.sort_by_key(|r| std::cmp::Reverse(r.tokens));
     rows
 }
 
-/// The bar fill width in percent, relative to the biggest value; 0 when there is none.
-pub fn token_width_pct(k: u32, max: u32) -> f32 {
-    if max == 0 { 0.0 } else { (k.min(max) as f32 / max as f32) * 100.0 }
+/// What the token block says when [`token_rows`] is empty: still loading, failed, or no member
+/// reported tokens today.
+pub fn tokens_empty_text(load: &crate::app::ui::usage::Load<crate::core::api::UsageSummary>) -> &'static str {
+    use crate::app::ui::usage::{Load, FAILED, LOADING};
+    match load {
+        Load::Loading => LOADING,
+        Load::Failed(_) => FAILED,
+        Load::Ready(_) => TOKENS_EMPTY,
+    }
 }
 
-/// The text at the right of a token row.
-pub fn token_value_text(k: u32) -> String {
-    format!("{k}k")
+/// The caption over the token block: "today" is the UTC day, and the demo's figures are marked
+/// as samples.
+pub fn tokens_caption(demo: bool) -> String {
+    use crate::app::ui::usage::UTC_NOTE;
+    if demo {
+        format!("{TOKENS_CAPTION} ({UTC_NOTE} · 예시)")
+    } else {
+        format!("{TOKENS_CAPTION} ({UTC_NOTE})")
+    }
+}
+
+/// The bar fill width in percent, relative to the biggest value; 0 when there is none.
+pub fn token_width_pct(tokens: u64, max: u64) -> f32 {
+    if max == 0 { 0.0 } else { (tokens.min(max) as f64 / max as f64 * 100.0) as f32 }
+}
+
+/// The text at the right of a token row: "360.0K", "1.2M", or the plain count below 1000.
+pub fn token_value_text(tokens: u64) -> String {
+    crate::app::ui::usage::format_compact(tokens)
 }
 
 /// One computer row of the 컴퓨터 block.
@@ -2112,8 +2279,10 @@ mod tests {
         use crate::app::prefs::{Prefs, load, save};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
-        let mut p = Prefs::default();
-        p.session_view = Some(SessionView::Single.key().to_string());
+        let mut p = Prefs {
+            session_view: Some(SessionView::Single.key().to_string()),
+            ..Default::default()
+        };
         let mut panes = ProjectPanes::default();
         panes.add_tab(&[strings(&["a", "b"])]);
         panes.select(1);
@@ -2138,6 +2307,51 @@ mod tests {
         assert_eq!(tab_rows(&t, &all), vec![strings(&["a", "b"]), strings(&["c", "d"]), strings(&["e"])]);
         assert_eq!(tab_rows(&t, &[]), Vec::<Vec<String>>::new());
         assert_eq!(AUTO_PER_ROW, 2, "no window width changes it");
+    }
+
+    #[test]
+    fn fr_l18_2_automatic_tab_caps_at_three_rows_from_five_to_nine_members() {
+        let t = PaneTab::all("탭");
+        let ids = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+        let shape = |n: usize| -> Vec<usize> { tab_rows(&t, &strings(&ids[..n])).iter().map(Vec::len).collect() };
+        assert_eq!(shape(5), vec![2, 2, 1]);
+        assert_eq!(shape(6), vec![2, 2, 2]);
+        assert_eq!(shape(7), vec![3, 3, 1]);
+        assert_eq!(shape(8), vec![3, 3, 2]);
+        assert_eq!(shape(9), vec![3, 3, 3]);
+        for n in 5..=9 {
+            let rows = tab_rows(&t, &strings(&ids[..n]));
+            assert!(rows.len() <= crate::app::ui::pane_drag::MAX_ROWS, "{n} members");
+            assert_eq!(rows.concat(), strings(&ids[..n]), "every member, in order");
+        }
+    }
+
+    #[test]
+    fn fr_l18_2_automatic_tab_above_twelve_keeps_four_to_a_row_and_scrolls() {
+        let t = PaneTab::all("탭");
+        let ids: Vec<String> = (0..30).map(|i| format!("m{i}")).collect();
+        // 12 still fits 3 rows, 4 to a row, and does not scroll.
+        let twelve = tab_rows(&t, &ids[..12]);
+        assert_eq!(twelve.iter().map(Vec::len).collect::<Vec<_>>(), vec![4, 4, 4]);
+        assert!(!grid_scrolls(&twelve));
+        for (n, shape) in [(13, vec![4, 4, 4, 1]), (30, vec![4, 4, 4, 4, 4, 4, 4, 2])] {
+            let rows = tab_rows(&t, &ids[..n]);
+            assert_eq!(rows.iter().map(Vec::len).collect::<Vec<_>>(), shape, "{n} members");
+            // Nothing is dropped or reordered, and no row is wider than a drop allows.
+            assert_eq!(rows.concat(), ids[..n].to_vec(), "{n} members");
+            assert_eq!(AUTO_SCROLL_PER_ROW, 4);
+            assert!(rows.iter().all(|r| r.len() <= crate::app::ui::pane_drag::MAX_PER_ROW), "{n} members");
+            // The grid scrolls, so every row keeps the full pane height instead of sharing it.
+            assert!(grid_scrolls(&rows), "{n} members");
+            let rects = crate::app::ui::pane_drag::grid_rects(
+                &rows,
+                900.0,
+                crate::app::ui::pane_drag::RowHeight::Fixed(PANE_H),
+                8.0,
+            );
+            assert_eq!(rects.len(), n, "{n} members: every pane is laid out");
+            assert!(rects.iter().all(|(_, r)| r.h == PANE_H && r.w > 0.0), "{n} members: none shrunk");
+        }
     }
 
     #[test]
@@ -2695,15 +2909,11 @@ mod tests {
     }
 
     #[test]
-    fn fr_l5_right_panel_has_five_cards_and_only_environment_and_tools_have_data() {
+    fn fr_l18_6_right_panel_draws_only_cards_with_server_data() {
         // FR-L38: 도구 접근 sits after 환경, as the mockup's right panel (`rpSec("tools")`).
+        // FR-L18.6: no card is drawn without its server API (#1403).
         let l: Vec<_> = InfoCard::ALL.iter().map(|c| c.label()).collect();
-        assert_eq!(l, ["환경", "도구 접근", "컨텍스트", "결과물", "변경 사항"]);
-        assert!(InfoCard::Environment.ready());
-        assert!(InfoCard::Tools.ready());
-        assert!(
-            !InfoCard::Context.ready() && !InfoCard::Outputs.ready() && !InfoCard::Changes.ready()
-        );
+        assert_eq!(l, ["환경", "도구 접근"]);
     }
 
     #[test]
@@ -3221,11 +3431,97 @@ mod tests {
         ]
     }
 
+    fn timeline() -> crate::core::api::ProjectTimeline {
+        use crate::core::api::{ProjectTimeline, TimelineHandoff, TimelineLane, TimelineSpan};
+        let span = |kind: &str, start: i64, end: Option<i64>| TimelineSpan { kind: kind.into(), start, end };
+        let lane = |id: &str, leader: bool, spans: Vec<TimelineSpan>| TimelineLane {
+            session_id: id.into(),
+            title: id.into(),
+            agent: "codex".into(),
+            leader,
+            archived: false,
+            spans,
+        };
+        let handoff = |id: &str, from: &str, to: &str, at: i64| TimelineHandoff {
+            id: id.into(),
+            from_session: from.into(),
+            to_session: to.into(),
+            at,
+            delivered_at: Some(at),
+            report: false,
+        };
+        ProjectTimeline {
+            project: "acme".into(),
+            from: 0,
+            to: 3_600_000,
+            lanes: vec![
+                lane("lead", true, vec![span("think", 0, Some(900_000)), span("odd", 900_000, Some(1_000_000))]),
+                lane("dev", false, vec![span("tool", 1_800_000, None), span("fail", 3_600_000, Some(3_600_000))]),
+            ],
+            handoffs: vec![handoff("m1", "lead", "dev", 900_000), handoff("m2", "dev", "gone", 1_000_000)],
+        }
+    }
+
     #[test]
-    fn fr_u7_timeline_cost_is_demo_only() {
-        assert!(timeline_summary(true).contains("$0.24"));
-        assert!(!timeline_summary(false).contains('$'));
-        assert_eq!(timeline_summary(false), "비용은 알 수 없습니다");
+    fn fr_l18_5_summary_axis_and_positions_come_from_the_timeline() {
+        let t = timeline();
+        assert_eq!(timeline_summary(&t), "2명 · 핸드오프 2번 · 최근 60분");
+        assert!(!timeline_summary(&t).contains('$'), "cost is never invented (FR-U7)");
+        assert_eq!(timeline_axis(&t), ["-60분", "-45분", "-30분", "-15분", "지금"]);
+        assert_eq!(timeline_x(&t, 1_800_000, 400.0), 200.0);
+        assert_eq!(timeline_x(&t, -5, 400.0), 0.0);
+        assert_eq!(timeline_x(&t, 9_999_999, 400.0), 400.0);
+        assert_eq!(timeline_bars(&t, 0, 400.0), vec![(TimelineKind::Think, 0.0, 100.0)], "an unknown kind is not drawn");
+        assert_eq!(
+            timeline_bars(&t, 1, 400.0),
+            vec![(TimelineKind::Tool, 200.0, 400.0), (TimelineKind::Fail, 400.0, 400.0)],
+            "an open span runs to the window's end"
+        );
+        assert!(timeline_bars(&t, 5, 400.0).is_empty());
+    }
+
+    #[test]
+    fn fr_l18_5_handoffs_join_their_lanes_and_drive_playback() {
+        let t = timeline();
+        assert_eq!(handoff_lanes(&t, 0), Some((0, 1)));
+        assert_eq!(handoff_lanes(&t, 1), None, "a recipient without a lane joins nothing");
+        assert_eq!(handoff_lanes(&t, 9), None);
+        let mut pb = TimelinePlayback::new();
+        assert_eq!(playback_label(&pb, t.handoffs.len()), "1/2");
+        pb.toggle_play(t.handoffs.len());
+        pb.step_next(t.handoffs.len());
+        assert_eq!(playback_label(&pb, t.handoffs.len()), "2/2");
+        assert!(!pb.playing, "playback stops at the last hand-off");
+        assert_eq!(playback_label(&TimelinePlayback::new(), 0), "0/0");
+    }
+
+    #[test]
+    fn fr_l18_5_an_archived_lane_is_marked() {
+        let mut t = timeline();
+        assert_eq!(lane_pills(&t.lanes[0]), [LEADER_PILL]);
+        assert!(lane_pills(&t.lanes[1]).is_empty());
+        t.lanes[1].archived = true;
+        assert_eq!(lane_pills(&t.lanes[1]), [ARCHIVED_PILL]);
+        assert_eq!(ARCHIVED_PILL, "보관됨");
+    }
+
+    #[test]
+    fn fr_l18_5_card_states() {
+        use crate::app::ui::usage::Load;
+        let t = timeline();
+        assert_eq!(timeline_empty_text(&Load::Loading), Some(TIMELINE_LOADING));
+        assert_eq!(timeline_empty_text(&Load::Failed("connection refused".into())), Some(TIMELINE_FAILED));
+        let empty = crate::core::api::ProjectTimeline { lanes: vec![], ..t.clone() };
+        assert_eq!(timeline_empty_text(&Load::Ready(empty)), Some(TIMELINE_EMPTY));
+        assert_eq!(timeline_empty_text(&Load::Ready(t.clone())), None);
+        // A failed refresh keeps a timeline already read; a first failure is a failure.
+        let ready = Load::Ready(t.clone());
+        assert_eq!(settle_timeline(&ready, Err("x".into())), ready);
+        assert_eq!(settle_timeline(&Load::Loading, Err("x".into())), Load::Failed("x".into()));
+        assert_eq!(settle_timeline(&Load::Failed("x".into()), Ok(t.clone())), Load::Ready(t));
+        for line in [TIMELINE_LOADING, TIMELINE_EMPTY, TIMELINE_FAILED] {
+            assert!(line.ends_with('다'), "{line}");
+        }
     }
 
     #[test]
@@ -3243,7 +3539,7 @@ mod tests {
     fn fr_l18_status_no_data_is_honest() {
         let ms = two_members();
         assert!(subagent_tree(&ms, &Default::default()).is_empty());
-        assert!(token_rows(false, &ms).is_empty());
+        assert!(token_rows(&Default::default(), "2026-11-06", &ms).is_empty());
         assert_eq!(TOKENS_EMPTY, "아직 없습니다");
         use crate::app::ui::usage::Load;
         assert_eq!(token_tile(&Load::Loading, "2026-11-06"), ("-".to_string(), "불러오는 중입니다".to_string()));
@@ -3255,8 +3551,12 @@ mod tests {
     #[test]
     fn fr_l18_status_demo_mode_shows_samples() {
         let ms = two_members();
-        assert!(!token_rows(true, &ms).is_empty());
         let now = crate::app::demo::now_ms();
+        let ids: Vec<(String, String)> = ms.iter().map(|m| (m.session_id.clone(), m.agent.clone())).collect();
+        let demo_day = crate::app::ui::usage::Load::Ready(crate::app::demo::project_day(now, &ids));
+        assert_eq!(token_rows(&demo_day, &crate::app::demo::day_string(now), &ms).len(), 2);
+        assert!(tokens_caption(true).contains("예시"));
+        assert!(!tokens_caption(false).contains("예시"));
         let mut sample = crate::app::demo::usage_summary(now);
         let today = crate::app::demo::day_string(now);
         sample.days.retain(|d| d.day == today);
@@ -3403,13 +3703,64 @@ mod tests {
         assert_eq!(vendor_accent("gemini"), StatusTone::Sky);
     }
 
+    fn day_with(day: &str, rows: &[(&str, u64)]) -> crate::app::ui::usage::Load<crate::core::api::UsageSummary> {
+        use crate::core::api::{SessionDayRow, UsageDayRow, UsageSummary};
+        let by_session: Vec<SessionDayRow> = rows
+            .iter()
+            .map(|(id, t)| SessionDayRow {
+                session_id: (*id).into(),
+                agent: "claude-code".into(),
+                total_tokens: *t,
+                turns: 1,
+                ..Default::default()
+            })
+            .collect();
+        crate::app::ui::usage::Load::Ready(UsageSummary {
+            days: vec![UsageDayRow {
+                day: day.into(),
+                total_tokens: rows.iter().map(|(_, t)| t).sum(),
+                turns: rows.len() as u64,
+                by_session,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    }
+
     #[test]
-    fn fr_l18_status_token_rows_sorted_descending() {
+    fn fr_u7_member_tokens_come_from_the_day_summary_biggest_first() {
         let mut ms = two_members();
         ms.push(member("c", LauncherStatus::Idle, false, 3));
-        let rows = token_rows(true, &ms);
-        assert_eq!(rows.len(), 3);
-        assert!(rows.windows(2).all(|w| w[0].k >= w[1].k));
+        let load = day_with("2026-11-06", &[("a", 1_200), ("c", 360_000), ("b", 90_000)]);
+        let rows = token_rows(&load, "2026-11-06", &ms);
+        let ids: Vec<&str> = rows.iter().map(|r| r.member.session_id.as_str()).collect();
+        assert_eq!(ids, ["c", "b", "a"]);
+        assert_eq!(rows[0].tokens, 360_000);
+        assert_eq!(token_value_text(rows[0].tokens), "360.0K");
+        assert_eq!(token_value_text(rows[2].tokens), "1.2K");
+    }
+
+    #[test]
+    fn fr_u7_member_without_a_report_today_is_left_out_not_zero() {
+        let ms = two_members();
+        // Only "a" reported today; "x" is a session of another project.
+        let load = day_with("2026-11-06", &[("a", 500), ("x", 9_000)]);
+        let rows = token_rows(&load, "2026-11-06", &ms);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].member.session_id, "a");
+        assert_eq!(token_value_text(rows[0].tokens), "500");
+        // A summary of another day gives no row for today.
+        assert!(token_rows(&load, "2026-11-07", &ms).is_empty());
+    }
+
+    #[test]
+    fn fr_u7_member_tokens_empty_state_says_why() {
+        use crate::app::ui::usage::Load;
+        assert_eq!(tokens_empty_text(&Load::Loading), "불러오는 중입니다");
+        assert_eq!(tokens_empty_text(&Load::Failed("x".into())), "불러오지 못했습니다");
+        assert_eq!(tokens_empty_text(&day_with("2026-11-06", &[])), "아직 없습니다");
+        assert!(token_rows(&Load::Failed("x".into()), "2026-11-06", &two_members()).is_empty());
+        assert!(tokens_caption(false).contains("UTC 기준"));
     }
 
     #[test]
@@ -3417,12 +3768,16 @@ mod tests {
         assert_eq!(token_width_pct(50, 100), 50.0);
         assert_eq!(token_width_pct(100, 100), 100.0);
         assert_eq!(token_width_pct(5, 0), 0.0);
-        assert_eq!(token_value_text(360), "360k");
+        assert_eq!(token_value_text(360), "360");
     }
 
     #[test]
-    fn fr_l18_status_token_rows_empty_without_demo() {
-        assert!(token_rows(false, &two_members()).is_empty());
+    fn fr_u7_member_tokens_have_no_server_todo_or_demo_stand_in() {
+        let src = include_str!("session.rs");
+        let production = src.split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains(concat!("TODO(server)", ": FR-U7")));
+        assert!(!production.contains("pub fn token_rows(demo: bool"));
+        assert!(production.contains("by_session"));
     }
 
     #[test]

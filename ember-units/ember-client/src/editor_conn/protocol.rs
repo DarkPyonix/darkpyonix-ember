@@ -212,14 +212,12 @@ impl PersistentProtocol {
     /// Returns frames to write and whether the socket should be considered dead.
     pub fn tick(&mut self, now: Instant) -> (Vec<Frame>, bool) {
         let mut out = Vec::new();
-        if self.incoming_msg_id > self.incoming_ack_id {
-            if let Some(t) = self.last_incoming_regular {
-                if now.duration_since(t) >= ACKNOWLEDGE_TIME {
+        if self.incoming_msg_id > self.incoming_ack_id
+            && let Some(t) = self.last_incoming_regular
+                && now.duration_since(t) >= ACKNOWLEDGE_TIME {
                     self.incoming_ack_id = self.incoming_msg_id;
                     self.emit(Frame::empty(MessageType::Ack, self.incoming_ack_id), &mut out);
                 }
-            }
-        }
         let timed_out = !self.reconnecting
             && now.duration_since(self.last_read) >= TIMEOUT_TIME
             && now.duration_since(self.last_timeout) >= TIMEOUT_TIME;

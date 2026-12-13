@@ -165,6 +165,11 @@ impl ApiError {
         matches!(self, ApiError::Status { status: 403, code: Some(c), .. } if c == "owner_required")
     }
 
+    /// True for 400 `invalid_name` (`FR-S20`): the server refused the owner name.
+    pub fn is_invalid_name(&self) -> bool {
+        matches!(self, ApiError::Status { status: 400, code: Some(c), .. } if c == "invalid_name")
+    }
+
     /// True for 403 `scope_denied` (`FR-N8`, #366): over the transport, this device's scope
     /// does not allow the route. Retrying does not help; the owner changes the scope.
     pub fn is_scope_denied(&self) -> bool {
@@ -623,7 +628,7 @@ pub struct ToolEntry {
     pub name: String,
     #[serde(default)]
     pub access: ToolAccess,
-    /// The GitHub integration's status endpoint (the `FR-L35` card's `GET /api/integrations/github`).
+    /// The endpoint that supplies the integration card data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_path: Option<String>,
     /// `on`, `warn`, `off` or `busy` when the server reports it.
@@ -638,6 +643,42 @@ pub struct ToolEntry {
     /// The version the server recorded for a CLI or skill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// A CLI's recommended skills as its registration reported them (FR-S18a): empty for a CLI
+    /// registered without any and for every other row. A recommendation may name a skill that is
+    /// not registered on this server.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recommended_skills: Vec<RecommendedSkill>,
+}
+
+/// One recommended skill of a CLI (FR-S18a): the skill's id and display name.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RecommendedSkill {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// One use of an integration's agent tool set (`GET /api/tools/integrations/{id}/activity`,
+/// FR-S14c): `outcome` is `allowed`, `held`, `refused` or `failed`, `at` Unix milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct IntegrationUse {
+    #[serde(default)]
+    pub session_id: String,
+    pub tool: String,
+    pub outcome: String,
+    #[serde(default)]
+    pub at: i64,
+}
+
+#[derive(Deserialize)]
+struct IntegrationActivity {
+    #[serde(default)]
+    activity: Vec<IntegrationUse>,
+}
+
+/// The path of an integration's activity.
+pub fn integration_activity_path(id: &str) -> String {
+    format!("/tools/integrations/{}/activity", seg(id))
 }
 
 /// `POST /api/tools/clis` (FR-S18): register a CLI or a skill. A skill names its folder in
@@ -1243,11 +1284,10 @@ impl Api {
         if raw.status == StatusCode::UNAUTHORIZED {
             return Err(ApiError::Unauthorized(message));
         }
-        if raw.status == StatusCode::BAD_REQUEST {
-            if let Some(unknown) = Self::not_a_member(&body) {
+        if raw.status == StatusCode::BAD_REQUEST
+            && let Some(unknown) = Self::not_a_member(&body) {
                 return Err(ApiError::NotAMember { message, unknown });
             }
-        }
         let code = serde_json::from_str::<serde_json::Value>(&body)
             .ok()
             .and_then(|v| v.get("code").and_then(|c| c.as_str()).map(str::to_string));
@@ -1374,6 +1414,17 @@ impl Api {
         self.get("/whoami").await
     }
 
+    /// `GET /api/owner/profile` (FR-S20): the name the server shows its owner by.
+    pub async fn owner_profile(&self) -> ApiResult<OwnerProfile> {
+        self.get("/owner/profile").await
+    }
+
+    /// `PUT /api/owner/profile {name}` (FR-S20, an owner route): the saved profile. A refused
+    /// name is [`ApiError::is_invalid_name`].
+    pub async fn set_owner_name(&self, name: &str) -> ApiResult<OwnerProfile> {
+        Self::decode(self.send(Method::PUT, "/owner/profile", Some(json!({ "name": name }))).await?)
+    }
+
     pub async fn agents(&self) -> ApiResult<Vec<DetectedAgent>> {
         self.get("/agents").await
     }
@@ -1454,6 +1505,12 @@ impl Api {
     /// project and per agent.
     pub async fn tools(&self) -> ApiResult<ToolsCatalog> {
         self.get("/tools").await
+    }
+
+    /// The latest uses of a registered integration's agent tool set, newest first (FR-S14c).
+    pub async fn integration_activity(&self, id: &str) -> ApiResult<Vec<IntegrationUse>> {
+        let a: IntegrationActivity = self.get(&integration_activity_path(id)).await?;
+        Ok(a.activity)
     }
 
     /// Change one scoped mode of a tool's access (owner only; another member gets 403
@@ -1944,12 +2001,11 @@ impl Api {
 /// `host:port` (`default_port` when none is written) for `TcpStream::connect`, with IPv6
 /// brackets removed.
 fn authority_addr(authority: &str, default_port: u16) -> (String, u16) {
-    if let Some(rest) = authority.strip_prefix('[') {
-        if let Some((host, tail)) = rest.split_once(']') {
+    if let Some(rest) = authority.strip_prefix('[')
+        && let Some((host, tail)) = rest.split_once(']') {
             let port = tail.strip_prefix(':').and_then(|p| p.parse().ok()).unwrap_or(default_port);
             return (host.to_string(), port);
         }
-    }
     match authority.rsplit_once(':') {
         Some((h, p)) => match p.parse() {
             Ok(port) => (h.to_string(), port),
@@ -2854,6 +2910,83 @@ impl Api {
     }
 }
 
+// ---- agent communication timeline (FR-L18.5) ----------------------------------------------------
+
+/// One stretch of a lane, Unix milliseconds: `kind` is `think`, `tool`, `wait` or `fail`; `end`
+/// is `None` while the stretch is still open.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct TimelineSpan {
+    pub kind: String,
+    pub start: i64,
+    pub end: Option<i64>,
+}
+
+/// One session of the project, with the spans the server folded from its stored events.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct TimelineLane {
+    pub session_id: String,
+    pub title: String,
+    pub agent: String,
+    pub leader: bool,
+    /// The session was archived after it worked in the window; its lane stays, marked.
+    pub archived: bool,
+    pub spans: Vec<TimelineSpan>,
+}
+
+/// An A2A message from one session of the project to another, as the server stored it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct TimelineHandoff {
+    pub id: String,
+    pub from_session: String,
+    pub to_session: String,
+    pub at: i64,
+    pub delivered_at: Option<i64>,
+    pub report: bool,
+}
+
+/// `GET /api/projects/{name}/timeline`: the window `[from, to]`, the lanes (leader first) and
+/// the hand-offs, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ProjectTimeline {
+    pub project: String,
+    pub from: i64,
+    pub to: i64,
+    pub lanes: Vec<TimelineLane>,
+    pub handoffs: Vec<TimelineHandoff>,
+}
+
+impl Api {
+    /// The project's agent communication timeline over the server's default window, the last
+    /// 60 minutes (FR-L18.5).
+    pub async fn project_timeline(&self, project: &str) -> ApiResult<ProjectTimeline> {
+        self.get(&format!("/projects/{}/timeline", seg(project))).await
+    }
+}
+
+#[cfg(test)]
+mod timeline_tests {
+    use super::*;
+
+    #[test]
+    fn fr_l18_5_timeline_decodes_lanes_spans_and_handoffs() {
+        let t: ProjectTimeline = serde_json::from_value(json!({
+            "project": "acme", "from": 1000, "to": 5000,
+            "lanes": [{"session_id": "s1", "title": "리더", "agent": "codex", "status": "running", "leader": true,
+                       "spans": [{"kind": "think", "start": 1100, "end": 1200}, {"kind": "tool", "start": 1200, "end": null}]}],
+            "handoffs": [{"id": "m1", "from_session": "s1", "to_session": "s2", "at": 1300, "delivered_at": null, "report": false, "later": 1}]
+        }))
+        .unwrap();
+        assert_eq!((t.project.as_str(), t.from, t.to), ("acme", 1000, 5000));
+        assert!(t.lanes[0].leader);
+        assert_eq!(t.lanes[0].spans[1], TimelineSpan { kind: "tool".into(), start: 1200, end: None });
+        assert_eq!((t.handoffs[0].from_session.as_str(), t.handoffs[0].to_session.as_str(), t.handoffs[0].at), ("s1", "s2", 1300));
+    }
+}
+
 #[cfg(test)]
 mod load_placement_subagent_tests {
     use super::*;
@@ -2965,6 +3098,17 @@ mod metrics_tests {
     }
 }
 
+/// Answer of `GET /api/owner/profile` (FR-S20): the owner's name and where it came from (`set`
+/// by a person, or `hub` for the linked hub account's GitHub login). Both absent while the
+/// server has no name.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct OwnerProfile {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
 /// Answer of `GET /api/whoami` (FR-N8). `door` is `local` or `transport`; `peer_id` is set only
 /// over the transport; `scope` is `full`, `read_only` or `chat_only`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3070,7 +3214,7 @@ mod tests {
     #[test]
     fn fr_s11_401_maps_to_the_auth_error() {
         let raw = Raw { status: StatusCode::UNAUTHORIZED, body: Bytes::from_static(br#"{"error":"unauthorized"}"#) };
-        let err = Api::check(raw).err().expect("401 is an error");
+        let err = Api::check(raw).expect_err("401 is an error");
         assert!(matches!(&err, ApiError::Unauthorized(m) if m == "unauthorized"));
         assert_eq!(err.status(), Some(401));
         let other = Raw { status: StatusCode::FORBIDDEN, body: Bytes::from_static(b"no") };
@@ -3083,14 +3227,14 @@ mod tests {
             status: StatusCode::BAD_REQUEST,
             body: Bytes::from_static(br#"{"error":"hours must be a whole number from 1 to 168","code":"invalid_hours"}"#),
         };
-        let e = Api::check(raw).err().expect("an error");
+        let e = Api::check(raw).expect_err("an error");
         assert_eq!(e.code(), Some("invalid_hours"));
         assert_eq!(e.status(), Some(400));
         assert_eq!(e.to_string(), "server answered 400: hours must be a whole number from 1 to 168");
         let raw = Raw { status: StatusCode::NOT_FOUND, body: Bytes::from_static(br#"{"error":"invite i1 not found","code":"not_found"}"#) };
-        assert_eq!(Api::check(raw).err().expect("an error").code(), Some("not_found"));
+        assert_eq!(Api::check(raw).expect_err("an error").code(), Some("not_found"));
         let raw = Raw { status: StatusCode::INTERNAL_SERVER_ERROR, body: Bytes::from_static(b"plain") };
-        assert_eq!(Api::check(raw).err().expect("an error").code(), None);
+        assert_eq!(Api::check(raw).expect_err("an error").code(), None);
     }
 
     #[test]
@@ -3105,7 +3249,7 @@ mod tests {
     fn fr_t10_client_not_a_member_maps_to_its_error() {
         let body = br#"{"error":"not a member: ghost","code":"not_a_member","reason":"not_a_member","unknown":["ghost","zed"]}"#;
         let raw = Raw { status: StatusCode::BAD_REQUEST, body: Bytes::from_static(body) };
-        let err = Api::check(raw).err().expect("400 is an error");
+        let err = Api::check(raw).expect_err("400 is an error");
         assert_eq!(err.status(), Some(400));
         assert!(err.to_string().contains("not a member: ghost"));
         match err {
@@ -3248,6 +3392,19 @@ pub struct AgentUsageRow {
     pub cost_usd: Option<f64>,
 }
 
+/// Tokens one session (a member) reported on one day. Missing fields decode as zero or `None`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SessionDayRow {
+    pub session_id: String,
+    pub agent: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+    pub turns: u64,
+    pub cost_usd: Option<f64>,
+}
+
 /// One UTC day of a summary.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -3260,6 +3417,9 @@ pub struct UsageDayRow {
     pub cost_usd: Option<f64>,
     pub sessions: u64,
     pub by_agent: Vec<AgentUsageRow>,
+    /// Every session that reported usage that day, most tokens first; one that reported
+    /// nothing is absent.
+    pub by_session: Vec<SessionDayRow>,
 }
 
 /// `GET /api/usage/summary`. `cost_usd` is `null` today: the SPEC has no price table.
@@ -3276,6 +3436,10 @@ pub struct UsageSummary {
     pub cost_usd: Option<f64>,
     pub by_agent: Vec<AgentUsageRow>,
     pub cost_note: Option<String>,
+    /// Approvals answered inside the window (FR-U7a).
+    pub approvals_answered: u64,
+    /// Median request-to-answer time in ms; `None` when no approval was answered (FR-U7a).
+    pub approval_wait_median_ms: Option<u64>,
 }
 
 /// `GET /api/sessions/{id}/usage`. `reported: false` means the harness sent no token counts:
@@ -3291,6 +3455,36 @@ pub struct SessionUsage {
     pub cost_usd: Option<f64>,
     pub reported: bool,
     pub cost_note: Option<String>,
+}
+
+/// One member's (session's) ended turns and reported tokens over the window of
+/// `GET /api/usage/members` (FR-L23.2). `reported: false` means its harness sent no token counts
+/// there: `total_tokens` is then unknown, not zero.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MemberUsageRow {
+    pub session_id: String,
+    pub agent: String,
+    pub completed: u64,
+    pub failed: u64,
+    pub interrupted: u64,
+    pub total_tokens: u64,
+    pub reported: bool,
+}
+
+/// `GET /api/usage/members?days=&tz=`: every unarchived member that ended a turn in the last
+/// `days` local days of the zone, most completed turns first. `from` and `to` are local days.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MembersUsage {
+    pub from: String,
+    pub to: String,
+    pub members: Vec<MemberUsageRow>,
+}
+
+fn members_usage_path(days: u32, tz: &str) -> String {
+    let q = serde_urlencoded::to_string([("days", days.to_string()), ("tz", tz.to_string())]).unwrap_or_default();
+    format!("/usage/members?{q}")
 }
 
 fn usage_summary_path(period: &UsagePeriod, project: Option<&str>) -> String {
@@ -3310,6 +3504,12 @@ impl Api {
     /// of one project. Cost is `None` until a price table is specified.
     pub async fn usage_summary(&self, period: &UsagePeriod, project: Option<&str>) -> ApiResult<UsageSummary> {
         self.get(&usage_summary_path(period, project)).await
+    }
+
+    /// Each member's completed, failed and interrupted turns and reported tokens over the last
+    /// `days` days counted in the IANA zone `tz` (FR-L23.2).
+    pub async fn usage_members(&self, days: u32, tz: &str) -> ApiResult<MembersUsage> {
+        self.get(&members_usage_path(days, tz)).await
     }
 
     /// Tokens one session's harness reported (FR-U7).
@@ -3499,6 +3699,34 @@ mod usage_summary_tests {
     use super::*;
 
     #[test]
+    fn fr_l23_eff_members_path_carries_days_and_the_zone() {
+        assert_eq!(members_usage_path(7, "Asia/Seoul"), "/usage/members?days=7&tz=Asia%2FSeoul");
+    }
+
+    #[test]
+    fn fr_l23_eff_members_decode_the_server_shape() {
+        let m: MembersUsage = serde_json::from_value(json!({
+            "from": "2026-11-04", "to": "2026-11-10",
+            "members": [
+                {"session_id": "s1", "agent": "codex", "completed": 4, "failed": 1, "interrupted": 2,
+                 "total_tokens": 1200, "reported": true},
+                {"session_id": "s2", "completed": 0, "failed": 0, "interrupted": 1}
+            ]
+        }))
+        .unwrap();
+        assert_eq!((m.from.as_str(), m.to.as_str()), ("2026-11-04", "2026-11-10"));
+        assert_eq!(m.members.len(), 2);
+        let a = &m.members[0];
+        assert_eq!((a.completed, a.failed, a.interrupted, a.total_tokens, a.reported), (4, 1, 2, 1200, true));
+        assert_eq!(a.agent, "codex");
+        let b = &m.members[1];
+        assert!(!b.reported, "a missing field decodes as not reported, never as a known 0");
+        assert_eq!(b.interrupted, 1);
+        let empty: MembersUsage = serde_json::from_value(json!({})).unwrap();
+        assert!(empty.members.is_empty());
+    }
+
+    #[test]
     fn fr_u7_summary_path_carries_days_day_and_project() {
         assert_eq!(usage_summary_path(&UsagePeriod::Days(7), None), "/usage/summary?days=7");
         assert_eq!(
@@ -3522,6 +3750,26 @@ mod usage_summary_tests {
         assert_eq!(s.total_tokens, 15);
         assert_eq!(s.cost_usd, None);
         assert_eq!(s.cost_note.as_deref(), Some("no price table"));
+    }
+
+    #[test]
+    fn fr_u7_summary_decodes_tokens_per_session_of_a_day() {
+        let s: UsageSummary = serde_json::from_value(json!({
+            "days": [{"day": "2026-11-06", "total_tokens": 45, "turns": 3,
+                      "by_session": [
+                          {"session_id": "s1", "agent": "codex", "input_tokens": 20, "output_tokens": 10, "total_tokens": 30, "turns": 2, "cost_usd": null},
+                          {"session_id": "s2", "total_tokens": 15}
+                      ]}]
+        }))
+        .unwrap();
+        let rows = &s.days[0].by_session;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].session_id, "s1");
+        assert_eq!(rows[0].agent, "codex");
+        assert_eq!(rows[0].total_tokens, 30);
+        assert_eq!(rows[1].agent, "", "a missing field decodes as empty, not an error");
+        let older: UsageDayRow = serde_json::from_value(json!({"day": "2026-11-06"})).unwrap();
+        assert!(older.by_session.is_empty());
     }
 
     #[test]
@@ -4071,6 +4319,17 @@ mod tools_tests {
     use super::*;
 
     #[test]
+    fn fr_s14c_integration_activity_decodes_and_escapes_the_id() {
+        let a: IntegrationActivity = serde_json::from_value(json!({"activity": [
+            {"session_id": "s1", "tool": "create_issue_comment", "outcome": "refused", "at": 5, "later": 1}
+        ]}))
+        .unwrap();
+        assert_eq!(a.activity[0].tool, "create_issue_comment");
+        assert_eq!(a.activity[0].outcome, "refused");
+        assert_eq!(integration_activity_path("acme github"), "/tools/integrations/acme%20github/activity");
+    }
+
+    #[test]
     fn fr_l38_tools_catalog_decodes_the_server_body_and_ignores_unknown_fields() {
         let c: ToolsCatalog = serde_json::from_value(json!({
             "integrations": [
@@ -4101,6 +4360,20 @@ mod tools_tests {
         assert_eq!(c.of(ToolKind::Cli).len(), 1);
         // An empty body is an empty catalog.
         assert_eq!(serde_json::from_value::<ToolsCatalog>(json!({})).unwrap(), ToolsCatalog::default());
+        // FR-S18a: a CLI row as the server sends it, with its recommendations; a row without them
+        // reads as none.
+        let cli: ToolEntry = serde_json::from_value(json!({
+            "id": "gh", "name": "gh", "command": "gh", "server_path": "/opt/homebrew/bin/gh", "version": "2.62.0",
+            "kind_detail": "cli", "recommended_skills": [{"id": "gh-pr", "name": "gh-pr"}, {"id": "pr-review", "name": "PR 리뷰"}],
+            "access": {"default": "ask"}
+        }))
+        .unwrap();
+        assert_eq!(cli.version.as_deref(), Some("2.62.0"));
+        assert_eq!(cli.recommended_skills, vec![
+            RecommendedSkill { id: "gh-pr".into(), name: "gh-pr".into() },
+            RecommendedSkill { id: "pr-review".into(), name: "PR 리뷰".into() },
+        ]);
+        assert!(c.clis[0].recommended_skills.is_empty());
     }
 
     #[test]

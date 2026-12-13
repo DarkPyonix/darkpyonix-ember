@@ -764,8 +764,8 @@ pub mod view {
                 .cloned()
                 .map(|sheet| (sheet, state.language.sheet_seq))
         };
-        if let Some((sheet, seq)) = open_list {
-            if let Some(list_action) = super::list_key_action(
+        if let Some((sheet, seq)) = open_list
+            && let Some(list_action) = super::list_key_action(
                 event.key(),
                 event.ctrl_key(),
                 event.shift_key(),
@@ -800,7 +800,6 @@ pub mod view {
                 }
                 return;
             }
-        }
         if event.key() == compose_rust::Key::Escape && dismiss_hint(s) {
             event.consume();
             return;
@@ -903,11 +902,10 @@ pub mod view {
     /// Escape closes the parameter hint. `true` when there was one.
     pub fn dismiss_hint(s: &Shared) -> bool {
         let had = s.host.state.lock().unwrap().language.signature.take().is_some();
-        if had {
-            if let Some(uri) = current(s) {
+        if had
+            && let Some(uri) = current(s) {
                 send(s, LanguageRequest::DismissSignatureHelp { uri });
             }
-        }
         had
     }
 
@@ -942,10 +940,10 @@ pub mod view {
             state.language.symbols.get(path).map(|symbols| symbol_names(symbols, line, col)).unwrap_or_default()
         };
         rsx! {
-            for (i, name) in names.iter().enumerate() {
+            for name in names.iter() {
                 {icon_tone("chev", 11, "muted")}
                 // The mockup's symbol crumb (`.ed-crumbs .fn`): `--text-2` in the code font.
-                span { key: "sym{i}", class: "fn", "{name}" }
+                span { class: "fn", "{name}" }
             }
         }
     }
@@ -981,11 +979,10 @@ pub mod view {
 
     fn rename(s: &Shared, new_name: &str) {
         let name = new_name.trim();
-        if let Some(Sheet::Rename { uri, pos, placeholder }) = close(s) {
-            if !name.is_empty() && name != placeholder {
+        if let Some(Sheet::Rename { uri, pos, placeholder }) = close(s)
+            && !name.is_empty() && name != placeholder {
                 send(s, LanguageRequest::Rename { uri, pos, new_name: name.to_string() });
             }
-        }
     }
 
     /// The capture hook: `EMBER_EDITOR_LANG_SHEET=completion|references|actions|rename|signature`
@@ -1399,7 +1396,7 @@ mod tests {
     fn fr_l31_symbol_crumbs_carry_the_mockup_fn_class() {
         let src = include_str!("editor_language.rs");
         let production = &src[..src.find("#[cfg(test)]").expect("tests")];
-        assert!(production.contains("span { key: \"sym{i}\", class: \"fn\", \"{name}\" }"), "a symbol crumb lost its fn class");
+        assert!(production.contains("span { class: \"fn\", \"{name}\" }"), "a symbol crumb lost its fn class");
         let css = include_str!("../../../assets/editor/editor.css");
         assert!(css.contains(".ed-crumbs .fn{color:var(--text-2);font-family:var(--mono)}"), "editor.css no longer styles .ed-crumbs .fn");
     }

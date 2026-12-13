@@ -6,7 +6,7 @@
 //! origin (same project, same computer). The source webview closes its own tab once the
 //! post succeeds (detach.js); dirty tabs are never detached.
 
-use crate::bridge::bridge::{BridgeError, WebviewBridge};
+use crate::bridge::webview_bridge::{BridgeError, WebviewBridge};
 use crate::bridge::messages::{decode, BridgeMessage, Inbound, OpenWindow, SiblingWindowClosed};
 
 /// Opens a new IDE window. Implemented by the platform shell.
@@ -30,12 +30,22 @@ pub struct BridgeHost<O> {
     opener: O,
     id_prefix: String,
     next_id: u64,
+    last_detach_latency_ms: Option<f64>,
+}
+
+/// The wall clock in epoch milliseconds, the clock `detach.js` stamps `sentAtMs` with
+/// (`Date.now()`).
+pub fn epoch_ms_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
 }
 
 impl<O: WindowOpener> BridgeHost<O> {
     /// `id_prefix` namespaces the window ids this host hands out (e.g. a process id).
     pub fn new(opener: O, id_prefix: impl Into<String>) -> Self {
-        BridgeHost { opener, id_prefix: id_prefix.into(), next_id: 1 }
+        BridgeHost { opener, id_prefix: id_prefix.into(), next_id: 1, last_detach_latency_ms: None }
     }
 
     pub fn opener(&self) -> &O {
@@ -44,6 +54,12 @@ impl<O: WindowOpener> BridgeHost<O> {
 
     pub fn opener_mut(&mut self) -> &mut O {
         &mut self.opener
+    }
+
+    /// Encode-to-receipt latency of the last `tab_detach` (NFR-B2), `None` when it carried no
+    /// `sentAtMs`.
+    pub fn last_detach_latency_ms(&self) -> Option<f64> {
+        self.last_detach_latency_ms
     }
 
     fn next_window_id(&mut self) -> String {
@@ -66,6 +82,11 @@ impl<O: WindowOpener> BridgeHost<O> {
     ///
     /// An unknown kind is not dropped silently: `decode` logs it (FR-B2).
     pub fn handle_from_webview(&mut self, payload: &str) -> HostOutcome {
+        self.handle_from_webview_at(payload, epoch_ms_now())
+    }
+
+    /// [`Self::handle_from_webview`] with the receipt time given, in epoch ms.
+    pub fn handle_from_webview_at(&mut self, payload: &str, now_ms: f64) -> HostOutcome {
         let inbound = match decode(payload) {
             Ok(i) => i,
             Err(e) => return HostOutcome::Rejected(e.to_string()),
@@ -78,6 +99,7 @@ impl<O: WindowOpener> BridgeHost<O> {
         };
         match msg {
             BridgeMessage::TabDetach(d) => {
+                self.last_detach_latency_ms = d.latency_ms(now_ms);
                 let id = self.next_window_id();
                 self.open(OpenWindow::from_detach(&d, id))
             }
@@ -108,7 +130,7 @@ pub fn notify_sibling_closed<B: WebviewBridge + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::bridge::LoopbackBridge;
+    use crate::bridge::webview_bridge::LoopbackBridge;
     use crate::bridge::messages::{encode, Position, TabDetach, Workspace};
 
     #[derive(Default)]
@@ -146,6 +168,31 @@ mod tests {
         assert_eq!(req.scroll.map(|s| s.top), Some(80.0));
         assert_eq!(host.opener().opened, vec![req.clone()]);
         assert!(req.vscode_web_path().unwrap().starts_with("/?folder=%2Fp&payload="));
+    }
+
+    #[test]
+    fn nfr_b2_detach_receipt_records_encode_to_receipt_latency() {
+        let mut host = BridgeHost::new(RecordingOpener::default(), "t");
+        assert_eq!(host.last_detach_latency_ms(), None);
+        let stamped = r#"{"kind":"tab_detach","sourceWindowId":"src",
+            "workspace":{"folder":"/p"},"fileUri":"file:///p/a.rs","sentAtMs":1000.0}"#;
+        assert!(matches!(host.handle_from_webview_at(stamped, 1003.5), HostOutcome::Opened(_)));
+        assert_eq!(host.last_detach_latency_ms(), Some(3.5));
+        // A detach without `sentAtMs` has no latency; the previous value is not reused.
+        assert!(matches!(host.handle_from_webview_at(&detach_json(), 2000.0), HostOutcome::Opened(_)));
+        assert_eq!(host.last_detach_latency_ms(), None);
+    }
+
+    #[test]
+    fn nfr_b2_wall_clock_receipt_is_epoch_ms() {
+        let mut host = BridgeHost::new(RecordingOpener::default(), "t");
+        let now = epoch_ms_now();
+        let stamped = format!(
+            r#"{{"kind":"tab_detach","sourceWindowId":"src","workspace":{{"folder":"/p"}},"fileUri":"file:///p/a.rs","sentAtMs":{now}}}"#
+        );
+        host.handle_from_webview(&stamped);
+        let latency = host.last_detach_latency_ms().expect("stamped detach has a latency");
+        assert!((0.0..60_000.0).contains(&latency), "latency {latency} ms is not near zero");
     }
 
     #[test]

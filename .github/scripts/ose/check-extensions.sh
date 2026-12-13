@@ -46,4 +46,13 @@ done
   || fail "OSE's default colour theme is not DarkPyonix Dark"
 jq -e '.contributes.configurationDefaults == null' "$repo/extensions/vscode-darkpyonix-theme/package.json" >/dev/null \
   || fail "the published theme in extensions/ must not force itself as the default"
+# The theme id the code keeps in every extension set (FR-W6, #1235: THEME_EXTENSION in
+# drivers/ember-network/src/editor_config.rs) is the theme's own publisher.name, so the set names
+# the extension the shipped VSIX holds.
+config_rs="$repo/drivers/ember-network/src/editor_config.rs"
+theme_id="$(jq -r '.publisher + "." + .name' "$repo/extensions/vscode-darkpyonix-theme/package.json")"
+code_id="$(sed -n 's/^pub const THEME_EXTENSION: &str = "\(.*\)";$/\1/p' "$config_rs")"
+[ -n "$code_id" ] || fail "THEME_EXTENSION not found in $config_rs"
+[ "$code_id" = "$theme_id" ] \
+  || fail "THEME_EXTENSION \"$code_id\" in $config_rs is not the theme's id \"$theme_id\""
 echo "check-extensions: PASS"

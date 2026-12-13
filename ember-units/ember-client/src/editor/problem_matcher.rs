@@ -23,8 +23,10 @@
 //! What differs, and why: `fileLocation` `autoDetect` checks no file, because the collector has no
 //! file system; a relative name is joined to the prefix and an absolute one is kept, which is
 //! what Code-OSS's check finds when the file is there. A folder's entries are searched in name
-//! order, where Code-OSS takes the order the file system lists them in. The variables an
-//! `endsPattern` captures are not kept, because no task variable reads them yet.
+//! order, where Code-OSS takes the order the file system lists them in.
+//!
+//! The named groups of an `endsPattern` that ends a pass come with the end
+//! ([`CollectorEvent::Captured`]), for the `${taskVar:<name>}` variables.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -71,6 +73,26 @@ impl Re {
     pub fn exec(&self, line: &str) -> Option<Vec<Option<String>>> {
         let captures = self.regex.captures(line)?;
         Some((0..captures.len()).map(|i| captures.at(i).map(str::to_owned)).collect())
+    }
+
+    /// `RegExp.exec(line).groups`: the named groups of the first match in `line`, `None` when it
+    /// does not match. A group that took no part is left out, and of groups sharing a name the
+    /// last that took part wins.
+    pub fn exec_named(&self, line: &str) -> Option<BTreeMap<String, String>> {
+        let captures = self.regex.captures(line)?;
+        let mut named = BTreeMap::new();
+        self.regex.foreach_name(|name, groups| {
+            if let Some(value) = groups.iter().rev().find_map(|&g| captures.at(g as usize)) {
+                named.insert(name.to_owned(), value.to_owned());
+            }
+            true
+        });
+        Some(named)
+    }
+
+    /// Whether the expression has a named group.
+    pub fn has_names(&self) -> bool {
+        self.regex.capture_names_len() > 0
     }
 }
 
@@ -672,6 +694,10 @@ pub enum CollectorEvent {
     /// A background pass ended (`BackgroundProcessingEnds`): the task is inactive, which is the
     /// point a debug start waits for.
     Ends,
+    /// The named groups of the `endsPattern` that ended a pass (`capturedVariables` of
+    /// `BackgroundProcessingEnds`), sent just before its [`CollectorEvent::Ends`] when the
+    /// pattern has named groups: the values of `${taskVar:<name>}`.
+    Captured { variables: BTreeMap<String, String> },
 }
 
 /// `IMarkerData.makeKeyOptionalMessage(marker, false)`: two markers with this key are one.
@@ -1046,11 +1072,14 @@ impl ProblemCollector {
         let backgrounds = self.backgrounds.clone();
         for (id, b) in backgrounds.iter().enumerate() {
             let Some(w) = &b.watching else { continue };
-            if w.ends.regexp.exec(line).is_none() {
+            let Some(variables) = w.ends.regexp.exec_named(line) else {
                 continue;
-            }
+            };
             if self.active_backgrounds.remove(&id) {
                 self.reset_current_resource();
+                if w.ends.regexp.has_names() {
+                    self.events.push(CollectorEvent::Captured { variables });
+                }
                 self.events.push(CollectorEvent::Ends);
                 result = true;
                 self.clean_markers(&b.owner);
@@ -1101,11 +1130,10 @@ impl Registry {
         }
         for m in contributed(extensions, "problemMatchers") {
             let mut errors = Vec::new();
-            if let Some(matcher) = r.parse_matcher(m, &mut errors) {
-                if let Some(name) = matcher.name.clone() {
+            if let Some(matcher) = r.parse_matcher(m, &mut errors)
+                && let Some(name) = matcher.name.clone() {
                     r.matchers.insert(name, matcher);
                 }
-            }
         }
         r
     }
@@ -1226,12 +1254,11 @@ impl Registry {
                 if source.is_some() {
                     m.source = source.clone();
                 }
-                if location_given.is_some() {
-                    if let Some(k) = file_location {
+                if location_given.is_some()
+                    && let Some(k) = file_location {
                         m.file_location = k;
                         m.file_prefix = file_prefix.clone();
                     }
-                }
                 if let Some(p) = &pattern {
                     m.pattern = p.clone();
                 }
@@ -1531,11 +1558,10 @@ fn watching_pattern(value: Option<&Value>, errors: &mut Vec<String>) -> Option<W
 /// `ProblemPatternParser.parse`: a pattern, a list of them, or a named list (`{ name, patterns }`).
 fn parse_pattern(value: &Value, errors: &mut Vec<String>) -> Option<PatternSet> {
     let checked = |v: &Value| v.get("regexp").is_some_and(Value::is_string);
-    if let Some(list) = value.get("patterns").and_then(Value::as_array).filter(|_| value.get("name").is_some_and(Value::is_string)) {
-        if list.iter().all(checked) {
+    if let Some(list) = value.get("patterns").and_then(Value::as_array).filter(|_| value.get("name").is_some_and(Value::is_string))
+        && list.iter().all(checked) {
             return multi_pattern(list, errors).map(PatternSet::Multi);
         }
-    }
     if let Some(list) = value.as_array() {
         if list.iter().all(checked) {
             return multi_pattern(list, errors).map(PatternSet::Multi);

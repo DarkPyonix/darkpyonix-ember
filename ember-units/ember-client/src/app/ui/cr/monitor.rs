@@ -76,7 +76,7 @@ const ROW_H: f32 = 36.0;
 /// One metrics request: the demo source, or the server through the client API on the runtime.
 async fn fetch_metrics(id: String) -> Result<crate::core::api::MetricsSample, String> {
     let s = crate::app::services::services();
-    if s.demo.is_some() || crate::app::demo::active_from_env() {
+    if s.demo.is_some() {
         let now = crate::app::demo::now_ms().max(0) as u64;
         return Ok(demo_varied_sample(crate::app::demo::metrics_sample(now)));
     }
@@ -96,7 +96,7 @@ pub fn MonitorSheet(chip: Option<&ComputerChip>, boxes: &[ProjectBox], on_close:
         let poll = chip.is_some_and(|c| !matches!(c.reachability, Reachability::Offline));
         let id = chip.map(|c| c.id.clone()).unwrap_or_default();
         let feed_w = feed_state;
-        let demo = crate::app::services::services().demo.is_some() || crate::app::demo::active_from_env();
+        let demo = crate::app::services::services().demo.is_some();
         launched_effect((id.clone(), poll), move || async move {
             if !poll || id.is_empty() {
                 return;
@@ -925,7 +925,7 @@ mod tests {
     }
 
     fn composed_text(f: fn()) -> String {
-        let mut host = Host::new(move || Box::new(Recomposer::new(move || f())));
+        let mut host = Host::new(move || Box::new(Recomposer::new(f)));
         let batch = compose_rust::protocol::decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         batch.iter().map(|m| format!("{m:?}")).collect()
     }
@@ -968,19 +968,17 @@ mod tests {
         use compose_rust::PropertyKind;
         let mut target_nodes = Vec::new();
         for m in batch {
-            if let Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) } = m {
-                if s.starts_with(prefix) {
+            if let Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) } = m
+                && s.starts_with(prefix) {
                     target_nodes.push(*node_id);
                 }
-            }
         }
         for node_id in target_nodes {
             for m in batch {
-                if let Mutation::SetProp { node_id: nid, property: PropertyKind::MaxLines, value: PropertyValue::Integer(n) } = m {
-                    if *nid == node_id && *n == 1 {
+                if let Mutation::SetProp { node_id: nid, property: PropertyKind::MaxLines, value: PropertyValue::Integer(n) } = m
+                    && *nid == node_id && *n == 1 {
                         return true;
                     }
-                }
             }
         }
         false

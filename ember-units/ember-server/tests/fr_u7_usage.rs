@@ -123,6 +123,18 @@ async fn fr_u7_day_summary_totals_sessions_and_agents() {
     assert_eq!(one["days"].as_array().unwrap().len(), 1);
     assert_eq!(one["total_tokens"], 15);
 
+    // Each member (session) of the day, most tokens first, for the Session 오늘 토큰 card.
+    let members = one["days"][0]["by_session"].as_array().unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0]["session_id"], a.id.as_str());
+    assert_eq!(members[0]["agent"], "scripted");
+    assert_eq!(members[0]["total_tokens"], 15);
+    assert_eq!(members[0]["turns"], 1);
+    let all = today["by_session"].as_array().unwrap();
+    assert_eq!(all[0]["session_id"], b.id.as_str());
+    assert_eq!(all[0]["total_tokens"], 30);
+    assert_eq!(all[1]["session_id"], a.id.as_str());
+
     // A bad day is refused, a day in the past is empty.
     let (st, _) = get(&app, "/api/usage/summary?day=2026-02-31").await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
@@ -144,4 +156,23 @@ async fn fr_u7_cost_is_null_with_a_reason_not_an_estimate() {
     let (_, v) = get(&app, &format!("/api/sessions/{}/usage", a.id)).await;
     assert!(v["cost_usd"].is_null());
     assert!(v["cost_note"].is_string());
+}
+
+#[tokio::test]
+async fn fr_u7a_approve_all_answers_are_not_counted_a_person_answer_is() {
+    let s = sessions();
+    let app = ember_server::api::router(s.clone());
+    let auto = s.create(new_session("acme")).unwrap();
+    s.set_approve_all(&auto.id, true).await.unwrap();
+    s.send(&auto.id, "x").await.unwrap();
+    wait_status(&s, &auto.id, SessionStatus::Finished).await;
+    let (_, v) = get(&app, "/api/usage/summary").await;
+    assert_eq!(v["approvals_answered"], 0, "approve-all answered it, not a person");
+    assert!(v["approval_wait_median_ms"].is_null());
+
+    let person = s.create(new_session("acme")).unwrap();
+    turn(&s, &person.id, "y", 1).await;
+    let (_, v) = get(&app, "/api/usage/summary").await;
+    assert_eq!(v["approvals_answered"], 1);
+    assert!(v["approval_wait_median_ms"].is_u64());
 }

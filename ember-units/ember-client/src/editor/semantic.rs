@@ -185,8 +185,8 @@ pub fn overlay_semantic_runs(
         // Deduplicate overlapping semantic tokens (earlier start wins).
         let mut clean_sem: Vec<DocRun> = Vec::with_capacity(sem_runs.len());
         for s in sem_runs {
-            if let Some(last) = clean_sem.last() {
-                if s.start < last.end {
+            if let Some(last) = clean_sem.last()
+                && s.start < last.end {
                     if s.end <= last.end {
                         continue;
                     }
@@ -198,7 +198,6 @@ pub fn overlay_semantic_runs(
                     });
                     continue;
                 }
-            }
             clean_sem.push(s);
         }
 

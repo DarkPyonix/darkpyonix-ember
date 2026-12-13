@@ -935,9 +935,9 @@ impl TransferService for DemoTransferService {
 
     fn control(&self, transfer_id: &str, action: TransferAction) {
         let mut trs = self.transfers.lock().unwrap();
-        if let Some(t) = trs.iter_mut().find(|x| x.id == transfer_id) {
-            if let Ok(()) = apply(t, action) {
-                if t.state == TransferState::Cancelled {
+        if let Some(t) = trs.iter_mut().find(|x| x.id == transfer_id)
+            && let Ok(()) = apply(t, action)
+                && t.state == TransferState::Cancelled {
                     let t_clone = t.clone();
                     trs.retain(|x| x.id != transfer_id);
                     let mut hist = self.history.lock().unwrap();
@@ -954,8 +954,6 @@ impl TransferService for DemoTransferService {
                         },
                     );
                 }
-            }
-        }
     }
 
     fn send(&self, device_id: &str, files: Vec<String>) -> Result<(), String> {
@@ -1005,11 +1003,11 @@ impl TransferService for DemoTransferService {
     }
 }
 
-/// Whether demo data is active (either via EMBER_CR_FILES_SAMPLE in debug builds, EMBER_DEMO_DATA or launcher demo).
+/// Whether demo data is active: the app runs on its demo source (FR-L44.1), or
+/// `EMBER_CR_FILES_SAMPLE` in a debug build.
 pub fn is_demo() -> bool {
     (cfg!(debug_assertions) && std::env::var("EMBER_CR_FILES_SAMPLE").as_deref() == Ok("1"))
-        || std::env::var("EMBER_DEMO_DATA").as_deref() == Ok("1")
-        || crate::app::demo::active_from_env()
+        || crate::app::demo::is_active()
 }
 
 static DEMO_SERVICE: OnceLock<DemoTransferService> = OnceLock::new();
@@ -1484,13 +1482,11 @@ pub fn send_state(
     service_ready: bool,
 ) -> (Option<&'static str>, bool) {
     let mut blocker = send_blocker(d, picker_available, service_ready);
-    if blocker.is_none() {
-        if let Some(t) = &d.target {
-            if !target_selectable(devices, t) {
+    if blocker.is_none()
+        && let Some(t) = &d.target
+            && !target_selectable(devices, t) {
                 blocker = Some(TARGET_OFFLINE);
             }
-        }
-    }
     if blocker.is_none() && !matches!(d.target, Some(SendTarget::Device(_))) {
         blocker = Some(AGENT_SEND_UNSUPPORTED);
     }

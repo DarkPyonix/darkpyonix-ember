@@ -12,9 +12,6 @@
 //! missing the screen says why ([`Load::note`], FR-L19.3): loading, not a repository ("이
 //! 프로젝트의 경로는 git 저장소가 아닙니다"), the server out of reach ([`UNREACHABLE_NOTE`]) or the
 //! node's failure line.
-//!
-//! What the pinned toolkit cannot do yet, with the workaround used (`GAPS-WORKLIST.md`):
-//! - no SVG graph: the history is a list first (TODO(compose-rust#308): draw the graph on a `Canvas`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -476,19 +473,17 @@ fn path_field(s: &str) -> String {
 /// The new-side path of a `diff --git <a> <b>` header (the text after `diff --git `). Handles
 /// quoted names on either side, and unquoted names with spaces.
 fn git_header_path(rest: &str) -> String {
-    if rest.starts_with('"') {
-        if let Some((_, tail)) = unquote_c(rest) {
+    if rest.starts_with('"')
+        && let Some((_, tail)) = unquote_c(rest) {
             let tail = tail.trim_start();
             return strip_side(&path_field(tail)).to_string();
         }
-    }
-    if let Some(i) = rest.rfind(" \"") {
-        if let Some((b, _)) = unquote_c(&rest[i + 1..]) {
+    if let Some(i) = rest.rfind(" \"")
+        && let Some((b, _)) = unquote_c(&rest[i + 1..]) {
             return strip_side(&b).to_string();
         }
-    }
     // Same name on both sides: `a/P b/P` is 2L + 5 bytes long.
-    if rest.starts_with("a/") && rest.len() >= 5 && (rest.len() - 5) % 2 == 0 {
+    if rest.starts_with("a/") && rest.len() >= 5 && (rest.len() - 5).is_multiple_of(2) {
         let l = (rest.len() - 5) / 2;
         if rest.is_char_boundary(2 + l) && rest[2 + l..].starts_with(" b/") && rest[2..2 + l] == rest[2 + l + 3..] {
             return rest[2 + l + 3..].to_string();
@@ -602,26 +597,24 @@ pub fn parse_unified(text: &str) -> Vec<FileDiff> {
         } else if let Some(p) = line.strip_prefix("--- ") {
             // A header only when no hunk is open (checked above), so a new file starts when the
             // current one already has hunks.
-            if open.is_some() || cur.as_ref().map_or(true, |f| !f.hunks.is_empty()) {
+            if open.is_some() || cur.as_ref().is_none_or(|f| !f.hunks.is_empty()) {
                 close(&mut cur, &mut open);
                 files.extend(cur.take());
                 cur = Some(blank(""));
             }
-            if let Some(f) = cur.as_mut() {
-                if p != "/dev/null" {
+            if let Some(f) = cur.as_mut()
+                && p != "/dev/null" {
                     let old = path_field(p);
                     f.old_path = Some(strip_side(&old).to_string());
                     if f.path.is_empty() {
                         f.path = strip_side(&old).to_string();
                     }
                 }
-            }
         } else if let Some(p) = line.strip_prefix("+++ ") {
-            if let Some(f) = cur.as_mut() {
-                if p != "/dev/null" {
+            if let Some(f) = cur.as_mut()
+                && p != "/dev/null" {
                     f.path = strip_side(&path_field(p)).to_string();
                 }
-            }
         } else if let Some(f) = cur.as_mut() {
             if let Some(m) = line.strip_prefix("new file mode ") {
                 f.status = FileStatus::Added;
@@ -1496,7 +1489,7 @@ pub struct CommitDetailView {
 pub enum CommitDetailLoad {
     Idle,
     Loading,
-    Ready(CommitDetailView),
+    Ready(Box<CommitDetailView>),
     Failed(String),
 }
 
@@ -1590,7 +1583,7 @@ pub async fn fetch_commit_detail(project: &str, sha: &str) -> Result<GitCommitDe
 /// The detail as a view state. A failure keeps the node's Korean line, else a Korean one.
 pub fn commit_detail_from(result: Result<GitCommitDetail, ApiError>, now: i64) -> CommitDetailLoad {
     match result {
-        Ok(d) => CommitDetailLoad::Ready(commit_detail_view(&d, now)),
+        Ok(d) => CommitDetailLoad::Ready(Box::new(commit_detail_view(&d, now))),
         Err(e) => CommitDetailLoad::Failed(commit_failure("커밋 확인", &e)),
     }
 }
@@ -1688,12 +1681,6 @@ impl CommitAction {
         }
     }
 
-    fn done_text(self) -> &'static str {
-        match self {
-            CommitAction::Revert => "되돌렸습니다",
-            CommitAction::CherryPick => "가져왔습니다",
-        }
-    }
 }
 
 /// Why an action cannot start, before any call. A merge commit cannot be cherry-picked (it has
@@ -2033,7 +2020,7 @@ pub struct PrDetailView {
 pub enum PrDetailLoad {
     Idle,
     Loading,
-    Ready(PrDetailView),
+    Ready(Box<PrDetailView>),
     Failed(String),
 }
 
@@ -2126,7 +2113,7 @@ pub fn pr_detail_view(d: &GitPrDetail) -> PrDetailView {
 /// The detail as a view state. A failure keeps the node's Korean line, else a Korean one.
 pub fn pr_detail_from(result: Result<GitPrDetail, ApiError>) -> PrDetailLoad {
     match result {
-        Ok(d) => PrDetailLoad::Ready(pr_detail_view(&d)),
+        Ok(d) => PrDetailLoad::Ready(Box::new(pr_detail_view(&d))),
         Err(e) => PrDetailLoad::Failed(korean_failure("풀 리퀘스트를 확인", &e)),
     }
 }
@@ -2452,7 +2439,7 @@ pub const BRANCH_CREATE_NOTE: &str = "만들고 전환할 때 커밋하지 않�
 pub const STASH_NOW_NOTE: &str = "스태시는 추적하지 않는 파일을 포함하지 않습니다.";
 
 pub fn branch_switch_allowed(busy: bool, last: Option<i64>, now: i64) -> bool {
-    !busy && last.map_or(true, |time| now.saturating_sub(time) >= 600)
+    !busy && last.is_none_or(|time| now.saturating_sub(time) >= 600)
 }
 
 pub fn branch_matches(name: &str, query: &str) -> bool {
@@ -2559,7 +2546,7 @@ pub fn branches_from(result: Result<GitBranches, ApiError>, now: i64) -> BranchL
 /// The 기본 브랜치 row (the first default one) and the 작업 브랜치 rows (all others, in order).
 pub fn split_branches(list: &[BranchEntry]) -> (Option<&BranchEntry>, Vec<&BranchEntry>) {
     let default = list.iter().find(|b| b.default);
-    let rest = list.iter().filter(|b| default.map_or(true, |d| !std::ptr::eq(*b, d))).collect();
+    let rest = list.iter().filter(|b| default.is_none_or(|d| !std::ptr::eq(*b, d))).collect();
     (default, rest)
 }
 
@@ -3049,7 +3036,6 @@ pub fn section_count(section: Section, snap: Option<&RepoSnapshot>) -> Option<us
     let s = snap?;
     match section {
         Section::Changes => Some(s.changes.len()),
-        Section::Branches => Some(s.branches.len()),
         Section::Conflicts => Some(s.conflicts.len()),
         _ => None,
     }
@@ -3263,12 +3249,11 @@ pub fn apply_team_row_snapshot_and_mode(rows: &mut [TeamRow], snap: Option<&Repo
         if is_demo {
             r.computer = Some("mac-mini".to_string());
         }
-        if r.current {
-            if let Some(d) = snap_dirty {
+        if r.current
+            && let Some(d) = snap_dirty {
                 r.dirty_count = Some(d);
                 r.conflict = snap_conflict;
             }
-        }
     }
 }
 
@@ -3342,11 +3327,11 @@ pub fn team_rows(branches: &[BranchEntry], members: &[MemberCwd], prs: Option<&[
     rows
 }
 
-/// Like `section_count_with_branches`, plus the count the 팀 작업 section read (`None` until read;
-/// the snapshot count stands in meanwhile).
+/// Like `section_count_with_branches`, plus the count the 팀 작업 section read (`None` until read,
+/// so no count shows before the section has its rows).
 pub fn section_count_with_team(section: Section, snap: Option<&RepoSnapshot>, stash: Option<usize>, prs: Option<usize>, branches: Option<usize>, team: Option<usize>) -> Option<usize> {
     match section {
-        Section::Team => team.or_else(|| section_count(section, snap)),
+        Section::Team => team,
         _ => section_count_with_branches(section, snap, stash, prs, branches),
     }
 }
@@ -3363,13 +3348,13 @@ pub fn section_count_with(section: Section, snap: Option<&RepoSnapshot>, stash: 
     section_count_with_branches(section, snap, stash, prs, None)
 }
 
-/// Like `section_count_with`, plus the count the branch section read (`None` until read; the
-/// snapshot's branch count stands in meanwhile).
+/// Like `section_count_with`, plus the count the branch section read (`None` until read, so no
+/// count shows before the section has its list).
 pub fn section_count_with_branches(section: Section, snap: Option<&RepoSnapshot>, stash: Option<usize>, prs: Option<usize>, branches: Option<usize>) -> Option<usize> {
     match section {
         Section::Stash => stash,
         Section::PullRequests => prs,
-        Section::Branches => branches.or_else(|| section_count(section, snap)),
+        Section::Branches => branches,
         _ => section_count(section, snap),
     }
 }
@@ -4287,7 +4272,7 @@ rename to new.txt
             ..Default::default()
         };
         assert_eq!(section_count(Section::Changes, Some(&snap)), Some(1));
-        assert_eq!(section_count(Section::Branches, Some(&snap)), Some(2));
+        assert_eq!(section_count(Section::Branches, Some(&snap)), None, "the snapshot's branches are not a count (FR-G9)");
         assert_eq!(section_count(Section::Stash, Some(&snap)), None, "no stash read yet");
         assert_eq!(section_count_with_stash(Section::Stash, Some(&snap), Some(2)), Some(2));
     }
@@ -5179,7 +5164,7 @@ rename to new.txt
         assert_eq!(section_count_with(Section::PullRequests, None, Some(9), Some(3)), Some(3));
         assert_eq!(section_count_with(Section::Stash, None, Some(9), Some(3)), Some(9));
         let snap = RepoSnapshot { branches: s(&["main"]), ..Default::default() };
-        assert_eq!(section_count_with(Section::Branches, Some(&snap), None, Some(3)), Some(1));
+        assert_eq!(section_count_with(Section::Branches, Some(&snap), None, Some(3)), None, "the branch section has not read its list");
     }
 
     // ---- FR-G9: branches ----
@@ -5280,7 +5265,7 @@ rename to new.txt
         assert_eq!(section_count_with_branches(Section::Branches, None, None, None, None), None);
         assert_eq!(section_count_with_branches(Section::Branches, None, None, None, Some(4)), Some(4));
         let snap = RepoSnapshot { branches: s(&["main", "x"]), ..Default::default() };
-        assert_eq!(section_count_with_branches(Section::Branches, Some(&snap), None, None, None), Some(2), "snapshot count until read");
+        assert_eq!(section_count_with_branches(Section::Branches, Some(&snap), None, None, None), None, "no count until the branch section reads its list");
         assert_eq!(section_count_with_branches(Section::Branches, Some(&snap), None, None, Some(5)), Some(5));
         assert_eq!(section_count_with_branches(Section::Stash, Some(&snap), Some(1), None, Some(5)), Some(1));
     }
@@ -5453,6 +5438,9 @@ rename to new.txt
         assert_eq!(section_count_with_team(Section::Team, None, None, None, None, None), None);
         assert_eq!(section_count_with_team(Section::Team, None, None, None, None, Some(3)), Some(3));
         assert_eq!(section_count_with_team(Section::Branches, None, None, None, Some(4), Some(3)), Some(4));
+        let snap = RepoSnapshot { branches: s(&["main", "x"]), ..Default::default() };
+        assert_eq!(section_count_with_team(Section::Team, Some(&snap), None, None, None, None), None, "no count until the team section reads its rows");
+        assert_eq!(section_count_with_team(Section::Branches, Some(&snap), None, None, None, None), None, "the snapshot's branches are not the branch section's count");
     }
 
     #[test]
@@ -5625,12 +5613,14 @@ rename to new.txt
     #[test]
     fn fr_l19_team_real_mode_snapshot_and_pr_fallback_rules() {
         let b = branches_of(&[("feat/x", false, Some("/w/x")), ("main", true, Some("/r"))]);
-        let mut snap = RepoSnapshot::default();
-        snap.changes = vec![
-            FileDiff { path: "a.rs".into(), old_path: None, status: FileStatus::Modified, binary: false, mode: None, hunks: vec![] },
-            FileDiff { path: "b.rs".into(), old_path: None, status: FileStatus::Added, binary: false, mode: None, hunks: vec![] },
-        ];
-        snap.conflicts = vec!["a.rs".into()];
+        let snap = RepoSnapshot {
+            changes: vec![
+                FileDiff { path: "a.rs".into(), old_path: None, status: FileStatus::Modified, binary: false, mode: None, hunks: vec![] },
+                FileDiff { path: "b.rs".into(), old_path: None, status: FileStatus::Added, binary: false, mode: None, hunks: vec![] },
+            ],
+            conflicts: vec!["a.rs".into()],
+            ..Default::default()
+        };
 
         // 1. Real mode (is_demo == false) with loaded snapshot and shared PR fallback while team_pr_load is Loading:
         //    - current worktree ("main") gets dirty_count = Some(2), conflict = true, computer = None ("알 수 없음")

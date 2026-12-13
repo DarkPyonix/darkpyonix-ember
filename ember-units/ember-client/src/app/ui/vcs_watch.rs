@@ -127,7 +127,7 @@ pub fn watch_and_refresh(project: Option<&str>, load: &MutableState<Load>) {
     let tick = remember_with_key(project.clone(), || mutable_state_of(0_u64));
     let computer = remember_with_key((project.clone(), session.clone()), || mutable_state_of(None::<String>));
     {
-        let (session, computer) = (session.clone(), computer.clone());
+        let (session, computer) = (session.clone(), computer);
         launched_effect(session.clone(), move || async move {
             let Some(sid) = session else { return };
             crate::app::services::run_shared(
@@ -142,11 +142,11 @@ pub fn watch_and_refresh(project: Option<&str>, load: &MutableState<Load>) {
     let handle = remember_with_key(project.clone(), || Rc::new(RefCell::new(None::<Subscription>)));
     let computer_id = computer.get();
     {
-        let (handle, tick, project, folder) = (handle.clone(), tick.clone(), project.clone(), folder.clone().map(|f| f.1));
+        let (handle, tick, project, folder) = (handle.clone(), tick, project.clone(), folder.clone().map(|f| f.1));
         disposable_effect((project.clone(), folder.clone(), computer_id.clone()), move || {
             if let (Some(folder), Some(computer)) = (folder, computer_id) {
                 let key = WatchKey { computer, folder: folder.into(), recursive: true };
-                let bump = tick.clone();
+                let bump = tick;
                 *handle.borrow_mut() = crate::app::fs_watch::subscribe(key, &tag(&project), Box::new(move |n| bump.set(n)));
             }
             let stop = handle.clone();
@@ -157,7 +157,7 @@ pub fn watch_and_refresh(project: Option<&str>, load: &MutableState<Load>) {
         });
     }
     let n = tick.get();
-    let load = load.clone();
+    let load = *load;
     launched_effect((project.clone(), n), move || async move {
         if n == 0 || project.is_empty() || crate::app::services::try_services().is_none() {
             return;

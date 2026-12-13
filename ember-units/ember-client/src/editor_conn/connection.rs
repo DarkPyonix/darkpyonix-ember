@@ -196,11 +196,10 @@ impl ConnectionHandle {
                     f.encode_into(&mut buf);
                 }
                 if wr.write_all(&buf).await.is_err() || wr.flush().await.is_err() {
-                    if let Some(inner) = inner_w.upgrade() {
-                        if inner.generation.load(Ordering::SeqCst) == this_gen {
+                    if let Some(inner) = inner_w.upgrade()
+                        && inner.generation.load(Ordering::SeqCst) == this_gen {
                             let _ = inner.events_tx.send(ConnEvent::Lost(LostReason::SocketClosed));
                         }
-                    }
                     break;
                 }
             }

@@ -237,7 +237,7 @@ pub fn view_for_attached(state: Option<&TerminalState>, pick: Option<&crate::app
     }
 }
 
-/// Sample screen for `EMBER_DEMO_DATA`, shaped like the mockup's `termHtml`.
+/// Sample screen for the demo (FR-L44.1), shaped like the mockup's `termHtml`.
 pub fn demo_lines(agent: &str, model: &str, project: &str, task: &str) -> Vec<String> {
     let dir = format!("~/{project}");
     let a = agent.to_lowercase();
@@ -303,7 +303,7 @@ mod tests {
             b.push_text(&format!("l{i}\n"));
         }
         assert_eq!(b.all(), vec!["l7", "l8", "l9"]);
-        assert!(SCROLLBACK_LINES >= 10_000);
+        const { assert!(SCROLLBACK_LINES >= 10_000) };
     }
 
     #[test]
@@ -388,9 +388,11 @@ mod tests {
         assert_eq!(view_for_attached(None, Some(&TermPick::None)), TermView::Note(NO_AGENT_TERMINAL));
         assert_eq!(view_for_attached(None, Some(&TermPick::Ambiguous)), TermView::Note(AMBIGUOUS_TERMINAL));
         assert_eq!(view_for_attached(None, None), TermView::Connecting);
-        let mut state = TerminalState::default();
-        state.status = TerminalStatus::Connected;
-        state.lines = vec!["$ ls".into()];
+        let state = TerminalState {
+            status: TerminalStatus::Connected,
+            lines: vec!["$ ls".into()],
+            ..Default::default()
+        };
         match view_for_attached(Some(&state), None) {
             TermView::Lines { rows, .. } => assert_eq!(rows[0].1, "$ ls"),
             other => panic!("expected lines, got {other:?}"),

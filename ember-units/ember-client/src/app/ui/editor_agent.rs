@@ -10,7 +10,7 @@ use dioxus_compose::prelude::*;
 use crate::core::LauncherStatus;
 
 fn one_line_preview(text: &str, max_chars: usize) -> String {
-    let clean = text.replace('\n', " ").replace('\r', " ");
+    let clean = text.replace(['\n', '\r'], " ");
     let trimmed = clean.trim();
     if trimmed.chars().count() > max_chars {
         let head: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();

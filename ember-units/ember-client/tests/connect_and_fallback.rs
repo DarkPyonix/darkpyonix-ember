@@ -445,11 +445,10 @@ async fn run_fake_management(mut server: DuplexStream, disk: Arc<Mutex<Vec<u8>>>
                 IpcValue::VsBuffer(bytes)
             }
             ("remoteFilesystem", "writeFile") => {
-                if let IpcValue::Array(args) = &body {
-                    if let Some(bytes) = args.get(1).and_then(IpcValue::as_bytes) {
+                if let IpcValue::Array(args) = &body
+                    && let Some(bytes) = args.get(1).and_then(IpcValue::as_bytes) {
                         *disk.lock().unwrap() = bytes.to_vec();
                     }
-                }
                 IpcValue::Undefined
             }
             ("remoteFilesystem", "watch") => {
@@ -759,12 +758,11 @@ async fn pinned_commit_connects_lists_workspace_opens_edits_shows_diagnostics_an
     let mut saw_saved = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while tokio::time::Instant::now() < deadline {
-        if let Ok(Some((call_name, _))) = tokio::time::timeout(Duration::from_millis(200), rpc_log_rx.recv()).await {
-            if call_name == "ExtHostDocuments.$acceptModelSaved" {
+        if let Ok(Some((call_name, _))) = tokio::time::timeout(Duration::from_millis(200), rpc_log_rx.recv()).await
+            && call_name == "ExtHostDocuments.$acceptModelSaved" {
                 saw_saved = true;
                 break;
             }
-        }
     }
     assert!(saw_saved, "extension host did not receive ExtHostDocuments.$acceptModelSaved");
 

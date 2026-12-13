@@ -340,11 +340,10 @@ pub fn panel_error(action: TermAction, err: &ClientError) -> String {
     if let ClientError::Refused(text) = err {
         return (*text).to_owned();
     }
-    if let ClientError::Http(e) = err {
-        if matches!(e.status().map(|s| s.as_u16()), Some(401 | 403)) {
+    if let ClientError::Http(e) = err
+        && matches!(e.status().map(|s| s.as_u16()), Some(401 | 403)) {
             return AUTH_REFUSED_TEXT.to_owned();
         }
-    }
     match action {
         TermAction::List => "터미널 목록을 불러오지 못했습니다. 잠시 뒤 다시 시도하세요.",
         TermAction::Create => "새 터미널을 만들지 못했습니다. 잠시 뒤 다시 시도하세요.",

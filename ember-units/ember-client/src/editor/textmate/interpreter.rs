@@ -775,11 +775,10 @@ impl Grammar {
                         let content = push_scopes(&name_scopes, rule.content_name.as_ref().map(|n| expand_name(n, text, caps)));
                         let top = stack.frames.last_mut().expect("a frame");
                         top.content_scopes = content;
-                        if *end_has_backrefs {
-                            if let Some(p) = end {
+                        if *end_has_backrefs
+                            && let Some(p) = end {
                                 top.end = Some(resolve_backrefs(&p.source, text, caps));
                             }
-                        }
                         if !advanced && has_same_rule(&stack.frames) {
                             stack.frames.pop();
                             out.produce(stack, len);
@@ -793,11 +792,10 @@ impl Grammar {
                         let content = push_scopes(&name_scopes, rule.content_name.as_ref().map(|n| expand_name(n, text, caps)));
                         let top = stack.frames.last_mut().expect("a frame");
                         top.content_scopes = content;
-                        if *while_has_backrefs {
-                            if let Some(p) = while_ {
+                        if *while_has_backrefs
+                            && let Some(p) = while_ {
                                 top.end = Some(resolve_backrefs(&p.source, text, caps));
                             }
-                        }
                         if !advanced && has_same_rule(&stack.frames) {
                             stack.frames.pop();
                             out.produce(stack, len);
@@ -1121,8 +1119,8 @@ fn consider(
         let hit = search(regex, text, pos, &mut region).map(|_| region);
         cache.map.insert(key, CacheEntry { from: pos, hit });
     }
-    if let Some(CacheEntry { hit: Some(region), .. }) = cache.map.get(&key) {
-        if let Some((start, _)) = region.pos(0) {
+    if let Some(CacheEntry { hit: Some(region), .. }) = cache.map.get(&key)
+        && let Some((start, _)) = region.pos(0) {
             let better = match best {
                 Some(b) => start < b.start || (start == b.start && order < b.order),
                 None => true,
@@ -1131,7 +1129,6 @@ fn consider(
                 *best = Some(Best { start, order, rule, key });
             }
         }
-    }
 }
 
 struct Out {

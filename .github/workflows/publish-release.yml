@@ -81,8 +81,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           for b in ember-units/ember-server/target/release/ember-server ember-units/ember-server/target/release/ember-exec \
-                   ember-units/ember-server/target/release/ember-a2a ember-units/ember-node/target/release/ember-node \
-                   ember-units/ember-node/target/release/ember-term; do
+                   ember-units/ember-server/target/release/ember-a2a ember-units/ember-node/target/release/ember-node; do
             codesign --force --deep -s - "$b"
             codesign --verify --verbose "$b"
           done
@@ -101,15 +100,16 @@ jobs:
             mkdir -p "stage/$name"
             for p in "$@"; do cp "ember-units/ember-$crate/target/release/$p" "stage/$name/"; done
             cp ember-units/ember-server/scripts/install-ose.sh "stage/$name/"
+            # A Linux node requires bubblewrap for sandboxed exec work; install-bwrap.sh installs it.
+            if [ "$crate" = node ] && [ "${TARGET#linux-}" != "$TARGET" ]; then
+              cp ember-units/ember-node/scripts/install-bwrap.sh "stage/$name/"
+            fi
             echo "$ose_release" > "stage/$name/OSE_VERSION"
             tar -C stage -czf "dist/$name.tar.gz" "$name"
             (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi > "$name.tar.gz.sha256")
           }
-          # ember-term ships next to ember-server too: the server puts that folder on the
-          # OSE's PATH for VS Code tasks (SPEC FR-P5, #26).
-          cp ember-units/ember-node/target/release/ember-term ember-units/ember-server/target/release/ember-term
-          pack server ember-server ember-exec ember-a2a ember-term
-          pack node ember-node ember-term
+          pack server ember-server ember-exec ember-a2a
+          pack node ember-node
           ls -l dist
       - uses: actions/upload-artifact@v4
         with:

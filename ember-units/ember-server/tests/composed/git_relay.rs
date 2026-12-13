@@ -204,7 +204,7 @@ async fn fr_g11_pr_ops_with_a_slash_are_relayed() {
 }
 
 #[tokio::test]
-async fn fr_l18_8_pr_create_with_a_session_records_an_output() {
+async fn fr_l18_13_pr_create_with_a_session_records_an_output() {
     let (f, _) = on_node("/work/alpha").await;
     let sid = new_session(&f.sessions, "alpha", "/work/alpha-wt");
     let body = json!({ "title": " Add a card ", "head": "feat/card", "draft": false, "confirm": true });
@@ -220,7 +220,7 @@ async fn fr_l18_8_pr_create_with_a_session_records_an_output() {
 }
 
 #[tokio::test]
-async fn fr_l18_8_failed_pr_create_records_nothing() {
+async fn fr_l18_13_failed_pr_create_records_nothing() {
     let (f, _) = on_node("/work/alpha").await;
     let sid = new_session(&f.sessions, "alpha", "/work/alpha");
     let body = json!({ "title": "refused", "draft": false, "confirm": true });
@@ -230,7 +230,7 @@ async fn fr_l18_8_failed_pr_create_records_nothing() {
 }
 
 #[tokio::test]
-async fn fr_l18_8_deleting_a_session_drops_its_prs() {
+async fn fr_l18_13_deleting_a_session_drops_its_prs() {
     let (f, _) = on_node("/work/alpha").await;
     let sid = new_session(&f.sessions, "alpha", "/work/alpha");
     let body = json!({ "title": "t", "draft": false, "confirm": true });
@@ -250,7 +250,7 @@ async fn get(app: &Router, uri: &str) -> (StatusCode, Value) {
 }
 
 #[tokio::test]
-async fn fr_l18_9_session_start_records_the_head_of_its_folder() {
+async fn fr_l18_14_session_start_records_the_head_of_its_folder() {
     let (f, _) = on_node("/work/alpha").await;
     let recorder = ember_server::api::git::record_start_commits(f.sessions.clone(), f.computers.clone());
     let sid = new_session(&f.sessions, "alpha", "/work/alpha-wt");
@@ -267,7 +267,7 @@ async fn fr_l18_9_session_start_records_the_head_of_its_folder() {
 }
 
 #[tokio::test]
-async fn fr_l18_9_no_repo_at_start_records_nothing() {
+async fn fr_l18_14_no_repo_at_start_records_nothing() {
     let (f, _) = on_node("/not/a/repo").await;
     let sid = f.sessions.store().sessions(Some("alpha")).unwrap()[0].id.clone();
     let got = ember_server::api::git::record_start_commit(&f.sessions, &f.computers, &sid).await.unwrap();
@@ -282,7 +282,7 @@ async fn fr_l18_9_no_repo_at_start_records_nothing() {
 }
 
 #[tokio::test]
-async fn fr_l18_9_start_commit_is_recorded_on_a_later_call_when_the_node_was_down() {
+async fn fr_l18_14_start_commit_is_recorded_on_a_later_call_when_the_node_was_down() {
     let f = fixture();
     let sid = new_session(&f.sessions, "alpha", "/work/alpha");
     let dead = f.computers.registry().insert_peer("gone", &nobody()).unwrap();
@@ -302,7 +302,7 @@ async fn fr_l18_9_start_commit_is_recorded_on_a_later_call_when_the_node_was_dow
 }
 
 #[tokio::test]
-async fn fr_l18_9_changes_keep_the_agents_own_commits() {
+async fn fr_l18_14_changes_keep_the_agents_own_commits() {
     let (f, seen) = on_node("/work/alpha").await;
     let sid = f.sessions.store().sessions(Some("alpha")).unwrap()[0].id.clone();
     let (st, v) = get(&f.app, &format!("/api/sessions/{sid}/changes")).await;
@@ -324,7 +324,7 @@ async fn fr_l18_9_changes_keep_the_agents_own_commits() {
 }
 
 #[tokio::test]
-async fn fr_l18_9_changes_route_passes_not_a_repo() {
+async fn fr_l18_14_changes_route_passes_not_a_repo() {
     let (f, _) = on_node("/not/a/repo").await;
     let sid = f.sessions.store().sessions(Some("alpha")).unwrap()[0].id.clone();
     let (st, v) = get(&f.app, &format!("/api/sessions/{sid}/changes")).await;
@@ -332,7 +332,7 @@ async fn fr_l18_9_changes_route_passes_not_a_repo() {
 }
 
 #[tokio::test]
-async fn fr_l18_9_changes_route_answers_start_commit_gone() {
+async fn fr_l18_14_changes_route_answers_start_commit_gone() {
     let (f, _) = on_node("/work/gone").await;
     let sid = f.sessions.store().sessions(Some("alpha")).unwrap()[0].id.clone();
     let (st, v) = get(&f.app, &format!("/api/sessions/{sid}/changes")).await;
@@ -340,7 +340,7 @@ async fn fr_l18_9_changes_route_answers_start_commit_gone() {
 }
 
 #[tokio::test]
-async fn fr_l18_9_changes_route_404s_for_an_unknown_session() {
+async fn fr_l18_14_changes_route_404s_for_an_unknown_session() {
     let f = fixture();
     let (st, _) = get(&f.app, "/api/sessions/nope/changes").await;
     assert_eq!(st, StatusCode::NOT_FOUND);

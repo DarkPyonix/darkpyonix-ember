@@ -1,4 +1,4 @@
-//! FR-L18.9: the `head` and `numstat` git work of a session folder, on repositories under
+//! FR-L18.14: the `head` and `numstat` git work of a session folder, on repositories under
 //! `.scratch/`.
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -22,8 +22,8 @@
 //! | `merge` | `{}` (FR-G16) |
 //! | `merge/abort`, `merge/commit` | `{confirm}` (FR-G17) |
 //! | `blame` | `{path, line, contents?}` (FR-L31.8: one line's last commit for the editor) |
-//! | `head` | `{}` (FR-L18.9: the checked out commit, `{sha}`, `null` before the first commit) |
-//! | `numstat` | `{base}` (FR-L18.9: the work tree's changes since `base`, with line counts) |
+//! | `head` | `{}` (FR-L18.14: the checked out commit, `{sha}`, `null` before the first commit) |
+//! | `numstat` | `{base}` (FR-L18.14: the work tree's changes since `base`, with line counts) |
 //!
 //! The server does not interpret the body. It adds `repo`, the working directory of the
 //! project's most recent unarchived session (or of the session named by `?session=<id>`), and
@@ -34,7 +34,7 @@
 //! client as the node sent it. An unreachable node is 502; an unknown project, op or a project
 //! without a session is 404.
 //!
-//! FR-L18.9: `GET /api/sessions/{id}/changes` answers the session folder's changes since the
+//! FR-L18.14: `GET /api/sessions/{id}/changes` answers the session folder's changes since the
 //! session's start commit, which [`record_start_commits`] reads with `head` when a session is
 //! announced and the route reads again while none is stored.
 
@@ -114,7 +114,7 @@ async fn relay(
         Ok(id) => id,
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     };
-    // FR-L18.8: a pull request made for a named session is recorded once the node made it.
+    // FR-L18.13: a pull request made for a named session is recorded once the node made it.
     let pr_args = (operation == GitOperation::PrCreate && q.session.is_some()).then(|| {
         let text = |k: &str| body.get(k).and_then(Value::as_str).map(str::to_string);
         (text("title").unwrap_or_default(), text("head"))
@@ -178,7 +178,7 @@ async fn session_git(
     client.git(request).await.map_err(|e| error(StatusCode::BAD_GATEWAY, format!("computer {computer_id}: {e}")))
 }
 
-/// Read and store the start commit of `session_id` unless one is stored (FR-L18.9). A folder
+/// Read and store the start commit of `session_id` unless one is stored (FR-L18.14). A folder
 /// that is not a repository, or a node not reached, stores nothing.
 pub async fn record_start_commit(sessions: &Sessions, computers: &Computers, session_id: &str) -> anyhow::Result<StartCommit> {
     let store = sessions.store();
@@ -195,7 +195,7 @@ pub async fn record_start_commit(sessions: &Sessions, computers: &Computers, ses
     }
 }
 
-/// Record the start commit of every session the server announces (FR-L18.9). A missed
+/// Record the start commit of every session the server announces (FR-L18.14). A missed
 /// announcement (a lagging receiver) is read by the route's own retry.
 pub fn record_start_commits(sessions: Arc<Sessions>, computers: Arc<Computers>) -> tokio::task::JoinHandle<()> {
     let mut rx = sessions.subscribe();
@@ -221,7 +221,7 @@ fn coded(status: StatusCode, code: &str, msg: &str) -> Response {
     (status, Json(json!({ "code": code, "error": msg }))).into_response()
 }
 
-/// FR-L18.9: the session folder's changes since its start commit.
+/// FR-L18.14: the session folder's changes since its start commit.
 async fn changes(State(s): State<GitState>, Path(id): Path<String>) -> Response {
     let store = s.sessions.store();
     let rec = match store.session(&id) {

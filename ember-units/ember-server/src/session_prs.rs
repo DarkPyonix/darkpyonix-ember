@@ -1,4 +1,4 @@
-//! Pull requests a session made through the git relay (SPEC FR-L18.8).
+//! Pull requests a session made through the git relay (SPEC FR-L18.13).
 //!
 //! The relay's `pr/create` (FR-G12) called with `?session=<id>` records the pull request the
 //! node created, when the node answers success. The 결과물 card reads these rows when the server

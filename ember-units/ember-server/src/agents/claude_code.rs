@@ -1175,7 +1175,7 @@ fn tool_result_text(content: &Value) -> String {
 }
 
 impl LineParser {
-    /// FR-L18.7: the context of the turn's last model call (`usage.iterations`, last entry: its
+    /// FR-L18.12: the context of the turn's last model call (`usage.iterations`, last entry: its
     /// prompt and output tokens) against the main model's `modelUsage.<model>.contextWindow`.
     /// Nothing when the `init` line named no model or the result lacks either figure.
     fn context(&self, result: &Value) -> Option<AgentEvent> {
@@ -1279,7 +1279,7 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_7_claude_result_reports_context() {
+    fn fr_l18_12_claude_result_reports_context() {
         let out = parse_all(RECORDED);
         // write_then_bash.jsonl: the last iteration is 8 + 3902 + 23287 prompt and 63 output
         // tokens, and the init model's window is 200000.
@@ -1291,7 +1291,7 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_7_claude_result_without_a_window_reports_no_context() {
+    fn fr_l18_12_claude_result_without_a_window_reports_no_context() {
         let mut p = LineParser::default();
         p.parse(r#"{"type":"system","subtype":"init","session_id":"s","model":"m"}"#);
         let out = p.parse(r#"{"type":"result","subtype":"success","usage":{"input_tokens":1,"output_tokens":1,"iterations":[{"input_tokens":1,"output_tokens":1}]},"modelUsage":{"other":{"contextWindow":100}}}"#);

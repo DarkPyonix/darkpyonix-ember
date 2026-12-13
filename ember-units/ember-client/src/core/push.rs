@@ -13,9 +13,6 @@ use crate::core::wire::{Project, Push, Schedule, ScheduleRun, SessionRecord, Ses
 pub enum DecodeError {
     #[error("unknown push type {0:?}")]
     UnknownType(String),
-    /// A push type this client knows and deliberately does not use yet (see [`SKIPPED_TYPES`]).
-    #[error("push type {0:?} is not used by this client")]
-    Skipped(String),
     #[error("malformed push message: {0}")]
     Malformed(String),
 }
@@ -112,10 +109,6 @@ struct LaggedBody {
     missed: u64,
 }
 
-/// Push types the server sends that this client knows about and ignores for now. Skipped
-/// quietly, unlike an unknown type. Empty since the schedule pushes are decoded (PR-1, #1049).
-pub const SKIPPED_TYPES: &[&str] = &[];
-
 /// Decode one push text frame. 
 pub fn decode(text: &str) -> Result<Push, DecodeError> {
     let malformed = |e: serde_json::Error| DecodeError::Malformed(e.to_string());
@@ -186,7 +179,6 @@ pub fn decode(text: &str) -> Result<Push, DecodeError> {
             let b: LaggedBody = serde_json::from_value(value).map_err(malformed)?;
             Ok(Push::Lagged { missed: b.missed })
         }
-        other if SKIPPED_TYPES.contains(&other) => Err(DecodeError::Skipped(other.to_string())),
         other => Err(DecodeError::UnknownType(other.to_string())),
     }
 }
@@ -350,7 +342,6 @@ mod tests {
             r#"{"type":"schedule_run","run":{"id":"r1","schedule_id":"sch1","scheduled_at":5,"started_at":5,"status":"running"}}"#,
         );
         assert!(matches!(p, Ok(Push::ScheduleRun { ref run }) if run.id == "r1" && run.schedule_id == "sch1"), "{p:?}");
-        assert!(SKIPPED_TYPES.is_empty());
     }
 
     #[test]

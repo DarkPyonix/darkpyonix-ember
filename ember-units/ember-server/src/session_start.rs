@@ -1,4 +1,4 @@
-//! The commit a session's folder had checked out when the session started (SPEC FR-L18.9).
+//! The commit a session's folder had checked out when the session started (SPEC FR-L18.14).
 //!
 //! The 변경 사항 card compares the work tree with this commit, so the agent's own commits stay in
 //! the list. A row with no `sha` means the folder was a repository with no commit yet.

@@ -1,4 +1,4 @@
-//! FR-L18.7 to FR-L18.9: the single view's context, outputs and changes cards, served per
+//! FR-L18.12 to FR-L18.14: the single view's context, outputs and changes cards, served per
 //! session. The adapters' `context` parsers are tested on recorded runs in
 //! `src/agents/claude_code.rs` and `src/agents/codex.rs`.
 
@@ -29,7 +29,7 @@ fn app() -> (Arc<Store>, axum::Router) {
 }
 
 #[tokio::test]
-async fn fr_l18_7_context_route_answers_the_newest_report() {
+async fn fr_l18_12_context_route_answers_the_newest_report() {
     let (store, app) = app();
     let s = store.create_session("p", AgentKind::ClaudeCode, "/", None, "lead").unwrap();
     store.append(&s.id, &AgentEvent::Context { used_tokens: 10, window_tokens: 200_000, model: Some("m".into()) }).unwrap();
@@ -44,7 +44,7 @@ async fn fr_l18_7_context_route_answers_the_newest_report() {
 }
 
 #[tokio::test]
-async fn fr_l18_7_context_route_is_unsupported_without_a_report() {
+async fn fr_l18_12_context_route_is_unsupported_without_a_report() {
     let (store, app) = app();
     let codex = store.create_session("p", AgentKind::Codex, "/", None, "a").unwrap();
     let agy = store.create_session("p", AgentKind::Antigravity, "/", None, "b").unwrap();
@@ -55,7 +55,7 @@ async fn fr_l18_7_context_route_is_unsupported_without_a_report() {
 }
 
 #[tokio::test]
-async fn fr_l18_7_context_route_404s_for_an_unknown_session() {
+async fn fr_l18_12_context_route_404s_for_an_unknown_session() {
     let (_, app) = app();
     let (st, _) = get(&app, "/api/sessions/nope/context").await;
     assert_eq!(st, StatusCode::NOT_FOUND);

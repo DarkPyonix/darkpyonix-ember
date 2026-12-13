@@ -8,7 +8,8 @@ use self::ops::{
     git_commit, git_merge,
     git_stash::{self, GitStashIndexRequest, GitStashOperation, GitStashPushRequest},
 };
-use crate::api::{ApiError, Node};
+use crate::api::Node;
+use crate::policy::PolicyError;
 use crate::git::{self as ops, *};
 use crate::git_conflict::{self, GitConflictRequest, GitResolveRequest};
 
@@ -28,11 +29,33 @@ fn failure(code: GitFailureCode, message: impl Into<String>) -> GitFailure {
     }
 }
 
+/// A path the policy refused: outside the roots is `FORBIDDEN_PATH`, a missing path `NOT_FOUND`,
+/// a malformed one (relative, a NUL byte, a trailing slash after a file, too long, a loop) the
+/// caller's `BAD_REQUEST`, anything else `INTERNAL`.
+fn policy_failure(e: PolicyError) -> GitFailure {
+    use GitFailureCode as Code;
+    let code = match &e {
+        PolicyError::NotAbsolute(_) => Code::BadRequest,
+        PolicyError::Outside(_) => Code::ForbiddenPath,
+        PolicyError::Io(_, io) if io.kind() == std::io::ErrorKind::NotFound => Code::NotFound,
+        PolicyError::Io(_, io) if io.kind() == std::io::ErrorKind::InvalidInput => Code::BadRequest,
+        // Linux canonicalize answers ENOTDIR for a trailing slash after a file (macOS drops the
+        // slash); like ENAMETOOLONG and ELOOP it is the caller's path, not the node's fault.
+        PolicyError::Io(_, io)
+            if matches!(ember_platform::fs::io_errno(io), Some("ENOTDIR" | "EINVAL" | "ENAMETOOLONG" | "ELOOP")) =>
+        {
+            Code::BadRequest
+        }
+        PolicyError::Io(..) => Code::Internal,
+    };
+    failure(code, e.to_string())
+}
+
 impl From<GitError> for GitFailure {
     fn from(error: GitError) -> Self {
         use GitFailureCode as Code;
         match error {
-            GitError::Policy(e) => ApiError::from(e).git_policy_failure(),
+            GitError::Policy(e) => policy_failure(e),
             GitError::NotARepo(m) => failure(Code::NotARepo, m),
             GitError::NotFound(m) => failure(Code::NotFound, m),
             GitError::Bad(m) => failure(Code::BadRequest, m),

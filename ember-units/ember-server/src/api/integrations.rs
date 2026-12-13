@@ -62,17 +62,48 @@ struct State_ {
     ttl: Duration,
     fail_ttl: Duration,
     deadline: Duration,
-    /// The cached answer with its stored time and lifetime; locked only for a short read or write.
-    cache: Arc<std::sync::Mutex<Option<(Instant, Duration, Value)>>>,
+    /// The cached answer, shared with the Tools catalogue.
+    cache: GithubStatus,
     /// Held across a refresh, so concurrent callers wait and reuse the new value.
     refresh: Arc<tokio::sync::Mutex<()>>,
 }
 
-pub fn router(sessions: Arc<Sessions>, computers: Arc<Computers>) -> Router {
+/// The last answer with its stored time and lifetime; locked only for a short read or write.
+/// The Tools catalogue reads the state of the built-in GitHub entry from it (FR-S14c), so the
+/// catalogue never asks a node or GitHub itself.
+#[derive(Clone, Default)]
+pub struct GithubStatus(Arc<std::sync::Mutex<Option<(Instant, Duration, Value)>>>);
+
+impl GithubStatus {
+    /// Stores an answer for `life` (the refresh's write; tests store one directly).
+    pub fn put(&self, value: Value, life: Duration) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), life, value));
+    }
+
+    fn fresh(&self) -> Option<Value> {
+        let cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        cache.as_ref().filter(|(at, life, _)| at.elapsed() < *life).map(|(_, _, v)| v.clone())
+    }
+
+    /// The `state` of the last answer, whatever its age, since the GitHub card shows that answer
+    /// until it reloads; `None` before the first answer.
+    pub fn state(&self) -> Option<&'static str> {
+        let cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match cache.as_ref()?.2.get("state")?.as_str()? {
+            "on" => Some("on"),
+            "warn" => Some("warn"),
+            "off" => Some("off"),
+            _ => None,
+        }
+    }
+}
+
+/// The routes, storing each answer in `status` (shared with the Tools catalogue).
+pub fn router(sessions: Arc<Sessions>, computers: Arc<Computers>, status: GithubStatus) -> Router {
     let secs = std::env::var("EMBER_GITHUB_CACHE_SECS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(CACHE_SECS);
     let ms = std::env::var("EMBER_GITHUB_DEADLINE_MS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(DEADLINE_MS);
     let ttl = Duration::from_secs(secs);
-    router_with_limits(sessions, computers, ttl, ttl.min(Duration::from_secs(FAIL_CACHE_SECS)), Duration::from_millis(ms))
+    build(sessions, computers, ttl, ttl.min(Duration::from_secs(FAIL_CACHE_SECS)), Duration::from_millis(ms), status)
 }
 
 /// [`router`] with an explicit cache lifetime (tests).
@@ -82,13 +113,17 @@ pub fn router_with_ttl(sessions: Arc<Sessions>, computers: Arc<Computers>, ttl: 
 
 /// [`router`] with explicit cache lifetimes (all answers, all-failed answers) and refresh deadline (tests).
 pub fn router_with_limits(sessions: Arc<Sessions>, computers: Arc<Computers>, ttl: Duration, fail_ttl: Duration, deadline: Duration) -> Router {
+    build(sessions, computers, ttl, fail_ttl, deadline, GithubStatus::default())
+}
+
+fn build(sessions: Arc<Sessions>, computers: Arc<Computers>, ttl: Duration, fail_ttl: Duration, deadline: Duration, cache: GithubStatus) -> Router {
     Router::new().route("/api/integrations/github", get(github)).with_state(State_ {
         sessions,
         computers,
         ttl,
         fail_ttl,
         deadline,
-        cache: Arc::new(std::sync::Mutex::new(None)),
+        cache,
         refresh: Arc::new(tokio::sync::Mutex::new(())),
     })
 }
@@ -99,8 +134,7 @@ fn clean(text: &str) -> String {
 }
 
 fn fresh(s: &State_) -> Option<Value> {
-    let cache = s.cache.lock().unwrap_or_else(|e| e.into_inner());
-    cache.as_ref().filter(|(at, life, _)| at.elapsed() < *life).map(|(_, _, v)| v.clone())
+    s.cache.fresh()
 }
 
 fn error(code: StatusCode, msg: impl Into<String>) -> Response {
@@ -119,7 +153,7 @@ async fn github(State(s): State<State_>) -> Response {
     match refresh(&s).await {
         Ok((value, all_failed)) => {
             let life = if all_failed { s.fail_ttl } else { s.ttl };
-            *s.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), life, value.clone()));
+            s.cache.put(value.clone(), life);
             Json(value).into_response()
         }
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),

@@ -1,4 +1,4 @@
-//! A session's context use (SPEC FR-L18.7), from the newest `context` event its adapter stored.
+//! A session's context use (SPEC FR-L18.12), from the newest `context` event its adapter stored.
 //!
 //! Only an adapter whose harness reports both the tokens in the context and the model's window
 //! emits [`AgentEvent::Context`]: Claude Code (the `result` line's last `usage.iterations` entry
@@ -99,11 +99,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fr_l18_7_acp_and_antigravity_report_no_context() {
+    fn fr_l18_12_acp_and_antigravity_report_no_context() {
         assert!(reports_context(AgentKind::ClaudeCode));
         assert!(reports_context(AgentKind::Codex));
         assert!(!reports_context(AgentKind::Antigravity));
         assert!(!reports_context(AgentKind::Scripted));
-        assert!(!reports_context(AgentKind::from_stored("some-acp-agent").unwrap()));
+        assert!(!reports_context(AgentKind::from_stored("some-acp-agent")));
     }
 }

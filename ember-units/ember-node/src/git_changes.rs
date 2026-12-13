@@ -1,4 +1,4 @@
-//! A session folder's commit and its changes since a given commit (SPEC FR-L18.9).
+//! A session folder's commit and its changes since a given commit (SPEC FR-L18.14).
 //!
 //! `head` answers the commit checked out in the folder, which the server stores as the session's
 //! start commit. `numstat` lists the work tree's changes against that commit (staged, unstaged

@@ -54,7 +54,7 @@ fn snapshot() -> TermSnapshot {
 /// [`work_name`] until it has a sample here.
 fn works() -> Vec<work::Kind> {
     vec![
-        work::Kind::Describe(Describe {}),
+        work::Kind::Describe(Describe::default()),
         work::Kind::Exec(ExecStart {
             program: Some(exec_start::Program::Argv(Argv { args: vec!["cargo".into(), "test".into()] })),
             cwd: "/work/app".into(),
@@ -62,6 +62,22 @@ fn works() -> Vec<work::Kind> {
             env_clear: false,
             pty: size(),
             server_clis: Some(ServerClis { commands: vec!["gh".into()], project_root: "/work/app".into() }),
+            sandbox: Some(Sandbox {
+                read_all: true,
+                paths: vec![
+                    SandboxPath { target: Some(sandbox_path::Target::Path("/work/app".into())), access: SandboxAccess::Write as i32 },
+                    SandboxPath { target: Some(sandbox_path::Target::Special(SpecialPath::Tmpdir as i32)), access: SandboxAccess::Write as i32 },
+                ],
+                network: false,
+                deny_read_globs: vec!["**/.env".into()],
+            }),
+            env_policy: Some(EnvPolicy {
+                inherit: EnvInherit::Core as i32,
+                ignore_default_excludes: false,
+                exclude: vec!["AWS_*".into()],
+                include_only: Vec::new(),
+                set: HashMap::from([("CI".into(), "1".into())]),
+            }),
         }),
         work::Kind::TermCreate(TermCreate {
             program: Some(term_create::Program::Shell("make watch".into())),
@@ -94,6 +110,7 @@ fn works() -> Vec<work::Kind> {
         }),
         work::Kind::TermControl(TermControl { id: "t1".into(), client: 7, take: true }),
         work::Kind::TermKill(TermKill { id: "t1".into(), signal: 9 }),
+        work::Kind::TermRemove(TermRemove { id: "t1".into() }),
         work::Kind::FsStat(FsStat { path: "/work/app/main.rs".into() }),
         work::Kind::FsLstat(FsLstat { path: "/work/app/link".into() }),
         work::Kind::FsList(FsList { path: "/work/app".into() }),
@@ -196,6 +213,9 @@ fn outputs() -> Vec<output::Kind> {
             os: "macos".into(),
             arch: "aarch64".into(),
             encodings: ENCODINGS.iter().map(|e| *e as i32).collect(),
+            environment: None,
+            os_name: Some("macOS".into()),
+            os_version: Some("15.2".into()),
         }),
         exec(exec_event::Kind::Started(321)),
         exec(exec_event::Kind::Stdout(ExecOutput { offset: 0, data: b"ok\n".to_vec() })),
@@ -283,6 +303,7 @@ async fn fr_x9a_every_message_kind_round_trips() {
                 session: "s1".into(),
                 deadline_ms: Some(1_800_000_000_000),
                 resume_offset: Some(12),
+                scope: Some(Sandbox { read_all: false, paths: Vec::new(), network: false, deny_read_globs: Vec::new() }),
             }),
             encoding: Encoding::Zstd as i32,
         })
@@ -294,6 +315,38 @@ async fn fr_x9a_every_message_kind_round_trips() {
     for kind in outputs() {
         round_trip(Output { kind: Some(kind) }).await;
     }
+}
+
+#[tokio::test]
+async fn fr_x9n_environment_round_trips() {
+    round_trip(Work { kind: Some(work::Kind::Describe(Describe { environment: true })), ..Work::default() }).await;
+    let environment = NodeEnvironment {
+        os_version: Some("macOS 26.5".into()),
+        kernel: Some("25.5.0".into()),
+        hostname: "gpu-box".into(),
+        user: Some("dev".into()),
+        home: Some("/Users/dev".into()),
+        shell: Some("/bin/zsh".into()),
+        roots: vec!["/work".into(), "/data".into()],
+        toolchains: HashMap::from([
+            ("git".into(), Toolchain { path: "/usr/bin/git".into(), version: Some("git version 2.50.1".into()) }),
+            ("cargo".into(), Toolchain { path: "/opt/cargo/bin/cargo".into(), version: None }),
+        ]),
+    };
+    round_trip(Output {
+        kind: Some(output::Kind::Description(NodeDescription {
+            versions: vec![VERSION.into()],
+            kinds: vec![NodeKind::CommonAgent as i32],
+            node_version: "0.1.0".into(),
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            encodings: ENCODINGS.iter().map(|e| *e as i32).collect(),
+            environment: Some(environment),
+            os_name: None,
+            os_version: None,
+        })),
+    })
+    .await;
 }
 
 #[tokio::test]

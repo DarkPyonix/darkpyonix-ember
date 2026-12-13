@@ -31,7 +31,8 @@
 //! `environment/add {environmentId, execServerUrl}`, starts the thread with
 //! `environments: [{environmentId, cwd}]` and repeats `environments` on every `turn/start` (the
 //! field is sticky "for this turn and subsequent turns", and `thread/resume` has no such field).
-//! Codex then runs its tools through that exec-server. Field and method names are from
+//! Codex then runs its tools through that executor, which ember server serves itself and carries
+//! out as work on the node (`crate::computers::codex_exec`, FR-X9l). Field and method names are from
 //! `codex app-server generate-ts --experimental` (codex-cli 0.155.1); that a real turn's shell and
 //! `apply_patch` execute remotely is still unverified. The computer's environment block reaches
 //! Codex through [`StartRequest::instructions`] (`developerInstructions`), like every other
@@ -758,7 +759,7 @@ struct Mapper {
     /// Token usage summed over this turn's model calls.
     turn_usage: (u64, u64),
     last_total_tokens: Option<u64>,
-    /// FR-L18.7: the newest `(last.totalTokens, modelContextWindow)` this turn, reported with
+    /// FR-L18.12: the newest `(last.totalTokens, modelContextWindow)` this turn, reported with
     /// the turn's end.
     turn_context: Option<(u64, u64)>,
     /// An `Error` was already emitted for this turn.
@@ -1340,7 +1341,7 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_7_codex_token_usage_reports_context() {
+    fn fr_l18_12_codex_token_usage_reports_context() {
         let mut m = Mapper::default();
         let update = |last: u64, window: Value| {
             json!({"tokenUsage": {"total": {"totalTokens": last}, "last": {"totalTokens": last, "inputTokens": last, "outputTokens": 0}, "modelContextWindow": window}})

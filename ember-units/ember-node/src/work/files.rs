@@ -232,12 +232,14 @@ pub(super) async fn read(node: &Node, read: wire::FsRead) -> Result<(wire::FileR
     }
 }
 
-/// Takes the bytes of a write or pwrite from its `FileChunk` inputs: exactly the size it names,
-/// in order from its offset (0 for a write), at most [`wire::MAX_WRITE`].
+/// Takes the bytes of a write, pwrite or transfer write (`FR-X9d`) from its `FileChunk` inputs:
+/// exactly the size it names, in order from its offset (0 for a write), at most
+/// [`wire::MAX_WRITE`].
 pub(super) async fn receive(kind: &work::Kind, inputs: &mut Inputs) -> Result<Vec<u8>, wire::Output> {
     let (size, start) = match kind {
         work::Kind::FsWrite(w) => (w.size, 0),
         work::Kind::FsPwrite(p) => (p.size, p.offset),
+        work::Kind::TransferWrite(t) => (t.size, t.offset),
         other => {
             return Err(wire::refused(RefusalCode::Internal, format!("{} takes no file data", wire::work_name(other))))
         }

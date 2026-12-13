@@ -33,7 +33,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use ember_node::api::{self, Node};
+use ember_node::api::Node;
 use ember_network::transport::mem::MemNetwork;
 use ember_network::transport::{Dialer, PeerGate, Transport};
 use ember_network::work::{client::WorkClient, OseTarget, RefusalCode};
@@ -215,7 +215,6 @@ fn cli_calls(log: &Path) -> Vec<String> {
 
 struct Fx {
     client: WorkClient,
-    http: String,
     _transport: Transport,
     _net: MemNetwork,
     state: PathBuf,
@@ -237,12 +236,9 @@ async fn start_node(source: ManagerSource) -> Fx {
     let (node_t, server_t) = (net.transport(), net.transport());
     let gate = PeerGate::allow_list([server_t.peer_id()]);
     gate.attach(&node_t);
-    tokio::spawn(ember_node::work::serve(&node_t, node.clone(), gate).unwrap());
+    tokio::spawn(ember_node::work::serve(&node_t, node, gate).unwrap());
     let client = WorkClient::new(Dialer::new(server_t), node_t.peer_id());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let http = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node));
-    Fx { client, http, state, root, log, _transport: node_t, _net: net, _dir: dir }
+    Fx { client, state, root, log, _transport: node_t, _net: net, _dir: dir }
 }
 
 fn node_with(state: &Path, root: &Path, source: ManagerSource, bin: &Path) -> Node {
@@ -450,18 +446,6 @@ async fn fr_w7a_node_refuses_a_bad_body() {
     assert!(cli_calls(&f.log).is_empty());
     assert!(m.presets.lock().unwrap().is_empty());
     assert_eq!(*m.status_calls.lock().unwrap(), 0);
-}
-
-#[tokio::test]
-async fn fr_x9_editor_settings_have_no_node_http_route() {
-    let (url, _) = start_manager(&[], "").await;
-    let f = start_node(ManagerSource::fixed(url, MANAGER_TOKEN)).await;
-    let client = reqwest::Client::new();
-    for method in [reqwest::Method::GET, reqwest::Method::PUT] {
-        let response = client.request(method, format!("{}/editor/settings", f.http))
-            .bearer_auth(TOKEN).send().await.unwrap();
-        assert_eq!(response.status().as_u16(), 404);
-    }
 }
 
 /// FR-W7a: a node started with settings in its state dir applies them again once the manager

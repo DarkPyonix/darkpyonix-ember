@@ -174,3 +174,54 @@ fn nfr_l2_webview_crates_are_optional_and_off_by_default() {
     assert!(!default.contains("ide-webview"), "{default}");
     assert!(manifest.contains("required-features = [\"ide-webview\"]"), "the ember-ide-webview binary needs its feature");
 }
+
+/// Kotlin and Java names of a platform webview.
+const ANDROID_WEBVIEW: &[&str] = &["android.webkit", "android/webkit", "WebView"];
+
+fn android_webview_hits(dir: &Path) -> Vec<String> {
+    let mut hits = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else { return hits };
+    for e in entries.flatten() {
+        let path = e.path();
+        if path.is_dir() {
+            // The IDE screen's own Activity is the one place a webview may be named.
+            if path.file_name().is_some_and(|n| n == "ide") {
+                continue;
+            }
+            hits.extend(android_webview_hits(&path));
+        } else if path.extension().is_some_and(|x| x == "kt" || x == "java") {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            for (i, line) in text.lines().enumerate() {
+                if ANDROID_WEBVIEW.iter().any(|w| line.contains(w)) {
+                    hits.push(format!("{}:{}: {line}", path.display(), i + 1));
+                }
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn fr_w5i_android_launcher_sources_name_no_webview() {
+    let hits = android_webview_hits(&manifest_dir().join("android"));
+    assert!(hits.is_empty(), "the Android launcher names a webview (only android/ide/ may):\n{}", hits.join("\n"));
+}
+
+#[test]
+fn fr_w5i_the_android_check_catches_a_webview_in_main_activity() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fr-w5i-probe");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("ide")).unwrap();
+    std::fs::write(dir.join("MainActivity.kt"), "import android.webkit.WebView\n").unwrap();
+    std::fs::write(dir.join("ide/IdeActivity.kt"), "import android.webkit.WebView\n").unwrap();
+    let hits = android_webview_hits(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(hits[0].contains("MainActivity.kt"));
+}
+
+#[test]
+fn fr_w5i_the_ci_check_scans_the_android_sources() {
+    let script = std::fs::read_to_string(manifest_dir().join("../../.github/scripts/checks/check-no-webview.sh")).unwrap();
+    assert!(script.contains(r#"find "$crate/android""#) && script.contains("'*.kt'"));
+}

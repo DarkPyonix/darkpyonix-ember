@@ -165,6 +165,11 @@ impl ApiError {
         matches!(self, ApiError::Status { status: 403, code: Some(c), .. } if c == "owner_required")
     }
 
+    /// True for 400 `invalid_name` (`FR-S20`): the server refused the owner name.
+    pub fn is_invalid_name(&self) -> bool {
+        matches!(self, ApiError::Status { status: 400, code: Some(c), .. } if c == "invalid_name")
+    }
+
     /// True for 403 `scope_denied` (`FR-N8`, #366): over the transport, this device's scope
     /// does not allow the route. Retrying does not help; the owner changes the scope.
     pub fn is_scope_denied(&self) -> bool {
@@ -651,6 +656,29 @@ pub struct RecommendedSkill {
     pub id: String,
     #[serde(default)]
     pub name: String,
+}
+
+/// One use of an integration's agent tool set (`GET /api/tools/integrations/{id}/activity`,
+/// FR-S14c): `outcome` is `allowed`, `held`, `refused` or `failed`, `at` Unix milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct IntegrationUse {
+    #[serde(default)]
+    pub session_id: String,
+    pub tool: String,
+    pub outcome: String,
+    #[serde(default)]
+    pub at: i64,
+}
+
+#[derive(Deserialize)]
+struct IntegrationActivity {
+    #[serde(default)]
+    activity: Vec<IntegrationUse>,
+}
+
+/// The path of an integration's activity.
+pub fn integration_activity_path(id: &str) -> String {
+    format!("/tools/integrations/{}/activity", seg(id))
 }
 
 /// `POST /api/tools/clis` (FR-S18): register a CLI or a skill. A skill names its folder in
@@ -1386,6 +1414,17 @@ impl Api {
         self.get("/whoami").await
     }
 
+    /// `GET /api/owner/profile` (FR-S20): the name the server shows its owner by.
+    pub async fn owner_profile(&self) -> ApiResult<OwnerProfile> {
+        self.get("/owner/profile").await
+    }
+
+    /// `PUT /api/owner/profile {name}` (FR-S20, an owner route): the saved profile. A refused
+    /// name is [`ApiError::is_invalid_name`].
+    pub async fn set_owner_name(&self, name: &str) -> ApiResult<OwnerProfile> {
+        Self::decode(self.send(Method::PUT, "/owner/profile", Some(json!({ "name": name }))).await?)
+    }
+
     pub async fn agents(&self) -> ApiResult<Vec<DetectedAgent>> {
         self.get("/agents").await
     }
@@ -1466,6 +1505,12 @@ impl Api {
     /// project and per agent.
     pub async fn tools(&self) -> ApiResult<ToolsCatalog> {
         self.get("/tools").await
+    }
+
+    /// The latest uses of a registered integration's agent tool set, newest first (FR-S14c).
+    pub async fn integration_activity(&self, id: &str) -> ApiResult<Vec<IntegrationUse>> {
+        let a: IntegrationActivity = self.get(&integration_activity_path(id)).await?;
+        Ok(a.activity)
     }
 
     /// Change one scoped mode of a tool's access (owner only; another member gets 403
@@ -3053,6 +3098,17 @@ mod metrics_tests {
     }
 }
 
+/// Answer of `GET /api/owner/profile` (FR-S20): the owner's name and where it came from (`set`
+/// by a person, or `hub` for the linked hub account's GitHub login). Both absent while the
+/// server has no name.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct OwnerProfile {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
 /// Answer of `GET /api/whoami` (FR-N8). `door` is `local` or `transport`; `peer_id` is set only
 /// over the transport; `scope` is `full`, `read_only` or `chat_only`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4261,6 +4317,17 @@ mod device_scope_tests {
 #[cfg(test)]
 mod tools_tests {
     use super::*;
+
+    #[test]
+    fn fr_s14c_integration_activity_decodes_and_escapes_the_id() {
+        let a: IntegrationActivity = serde_json::from_value(json!({"activity": [
+            {"session_id": "s1", "tool": "create_issue_comment", "outcome": "refused", "at": 5, "later": 1}
+        ]}))
+        .unwrap();
+        assert_eq!(a.activity[0].tool, "create_issue_comment");
+        assert_eq!(a.activity[0].outcome, "refused");
+        assert_eq!(integration_activity_path("acme github"), "/tools/integrations/acme%20github/activity");
+    }
 
     #[test]
     fn fr_l38_tools_catalog_decodes_the_server_body_and_ignores_unknown_fields() {

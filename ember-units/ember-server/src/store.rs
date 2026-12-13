@@ -122,6 +122,10 @@ pub struct StoredEvent {
 
 pub struct Store {
     conn: Mutex<Connection>,
+    /// Bumped on every change that can change a tool's Tools access mode for a session (FR-S14):
+    /// a call held for approval, behind the MCP gateway or an integration tool set (FR-S14c),
+    /// reads its mode again.
+    tool_access: tokio::sync::watch::Sender<u64>,
 }
 
 /// Schema version 1: the original tables. Databases created before migrations existed are at
@@ -269,6 +273,7 @@ const MIGRATIONS: &[&str] = &[
     PROMPT_EVENTS_INDEX_MIGRATION,
     crate::projects::schema::LEADER_SESSION_MIGRATION,
     crate::editor_settings::MIGRATION,
+    crate::owner::profile::MIGRATION,
     SESSION_MODES_MIGRATION,
     crate::accounts::profiles::MIGRATION,
     crate::accounts::schema::USAGE_MIGRATION,
@@ -283,6 +288,7 @@ const MIGRATIONS: &[&str] = &[
     crate::api::integration_cards::MIGRATION,
     crate::mcp::schema::HTTP_MIGRATION,
     crate::timeline::EVENTS_AT_INDEX_MIGRATION,
+    crate::api::integration_cards::GITHUB_MIGRATION,
 ];
 
 /// The position of a registered migration (tests locate migrations by position, never by length).
@@ -400,13 +406,24 @@ impl Store {
         let mut conn = Connection::open(path)?;
         conn.execute_batch("PRAGMA journal_mode = WAL;")?;
         migrate(&mut conn)?;
-        Ok(Store { conn: Mutex::new(conn) })
+        Ok(Store { conn: Mutex::new(conn), tool_access: tokio::sync::watch::channel(0).0 })
     }
 
     pub fn open_in_memory() -> anyhow::Result<Store> {
         let mut conn = Connection::open_in_memory()?;
         migrate(&mut conn)?;
-        Ok(Store { conn: Mutex::new(conn) })
+        Ok(Store { conn: Mutex::new(conn), tool_access: tokio::sync::watch::channel(0).0 })
+    }
+
+    /// Something that can change a tool's access mode for a session changed (its Tools access,
+    /// or an MCP server's switch, scope or entry).
+    pub fn tool_access_changed(&self) {
+        self.tool_access.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Wakes on each [`Store::tool_access_changed`] after this call.
+    pub fn watch_tool_access(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.tool_access.subscribe()
     }
 
     /// The connection, for modules that own their own tables (accounts, …).

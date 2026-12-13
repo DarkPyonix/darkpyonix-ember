@@ -177,7 +177,7 @@ start_server() {
   local extra_env=()
   [ -n "${SMOKE_CLAUDE_BIN:-}" ] && extra_env+=("EMBER_CLAUDE_BIN=$SMOKE_CLAUDE_BIN")
   local from; from="$(log_lines "$LOGS/server.log")"
-  env -u EMBER_DEMO_DATA -u EMBER_GUEST_LISTEN -u EMBER_SERVER_TOKEN -u EMBER_TRANSPORT_LISTEN \
+  env -u EMBER_GUEST_LISTEN -u EMBER_SERVER_TOKEN -u EMBER_TRANSPORT_LISTEN \
     -u EMBER_ACP_AGENTS -u EMBER_ACP_AGENTS_FILE -u EMBER_HOSTED \
     "${extra_env[@]}" \
     EMBER_OWNER_PRESENCE=warn EMBER_TRANSPORT=1 EMBER_RELAY_URL=off \
@@ -236,9 +236,9 @@ printed_id() {
 
 start_app() {
   stop_pid "$RUN/app.pid" ember-app
-  # Real server mode: EMBER_SERVER_URL set, EMBER_DEMO_DATA unset. EMBER_DATA_DIR keeps the app's
+  # Real server mode: EMBER_SERVER_URL set, so the app is not on demo data (FR-L44.1). EMBER_DATA_DIR keeps the app's
   # cache, prefs and token copy here instead of ~/Library/Application Support/ember.
-  env -u EMBER_DEMO_DATA -u EMBER_DEMO_OSE -u EMBER_SERVER_TOKEN \
+  env -u EMBER_SERVER_TOKEN \
     EMBER_SERVER_URL="$BASE" EMBER_DATA_DIR="$AD" TMPDIR="$RUN/tmp" \
     nohup "$APP_BIN" >>"$LOGS/app.log" 2>&1 &
   echo $! >"$RUN/app.pid"

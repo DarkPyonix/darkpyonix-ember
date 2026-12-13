@@ -198,7 +198,7 @@ fn map_event(ev: &Event) -> Vec<Raw> {
 /// internal. Event paths are not canonicalized (a removed file has none); they are spelled below
 /// the canonical watched path, and the watcher does not follow symlinks.
 fn reportable(policy: &PathPolicy, path: &Path) -> bool {
-    policy.roots().iter().any(|r| path.starts_with(r)) && !policy.is_denied(path) && !git_ignored(path)
+    policy.in_roots(path) && !policy.is_denied(path) && !git_ignored(path)
 }
 
 struct WatchEntry {

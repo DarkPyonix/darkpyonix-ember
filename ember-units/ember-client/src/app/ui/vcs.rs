@@ -1628,6 +1628,9 @@ pub fn commit_files_shown(v: &CommitDetailView) -> (&[CommitFileView], Option<St
 /// Map common git failures before displaying a history operation error.
 fn history_error_reason(e: &ApiError) -> Option<&'static str> {
     let ApiError::Status { message, code, .. } = e else { return None };
+    // A sentence the node wrote in Korean already says what happened; its code alone ("conflict"
+    // is every 409, for example a repository with no GitHub remote) must not rename it (#1457).
+    if is_korean(message) { return None; }
     let raw = format!("{} {}", code.as_deref().unwrap_or(""), message).to_lowercase();
     if raw.contains("dirty") || raw.contains("local changes") || raw.contains("uncommitted") {
         Some("작업 중인 변경이 있습니다. 먼저 커밋하거나 스태시해야 합니다.")
@@ -5145,6 +5148,21 @@ rename to new.txt
         assert!(matches!(prs_from(Ok(one), 0), PrLoad::Ready(v) if v.len() == 1));
         let login = ApiError::Status { status: 409, message: "GitHub에 로그인되어 있지 않습니다.\ngh auth login".into(), code: None };
         assert_eq!(prs_from(Err(login), 0), PrLoad::Failed("GitHub에 로그인되어 있지 않습니다.\ngh auth login".into()));
+        // #1457: the node's 409 carries the code "conflict"; its own sentence is shown, not the
+        // merge-conflict text.
+        let no_remote = || ApiError::Status {
+            status: 409,
+            message: "이 저장소에는 GitHub 원격 저장소가 없습니다.\nno git remotes found".into(),
+            code: Some("conflict".into()),
+        };
+        assert_eq!(
+            prs_from(Err(no_remote()), 0),
+            PrLoad::Failed("이 저장소에는 GitHub 원격 저장소가 없습니다.\nno git remotes found".into())
+        );
+        assert!(commit_failure("커밋", &no_remote()).starts_with("이 저장소에는 GitHub 원격 저장소가 없습니다."));
+        // An English conflict from git keeps the conflict text.
+        let merge = ApiError::Status { status: 409, message: "CONFLICT (content): Merge conflict in a.rs".into(), code: Some("conflict".into()) };
+        assert!(failure_text("병합", &merge).starts_with("충돌이 발생하여"));
         let boom = ApiError::Status { status: 500, message: "boom".into(), code: None };
         assert_eq!(prs_from(Err(boom), 0), PrLoad::Failed("풀 리퀘스트 목록을 확인하지 못했습니다: boom".into()));
         let down = ApiError::Peer("refused".into());

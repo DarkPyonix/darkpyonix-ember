@@ -532,12 +532,14 @@ mod title_strip {
     }
 
     #[test]
-    fn fr_l31_editor_window_opens_full_size_on_macos() {
+    fn fr_l31_editor_window_opens_full_size_on_every_desktop() {
         use compose_rust::schema::{Chrome, Window};
-        // The chrome the editor window is given is the shell's: FullSize on macOS, untouched elsewhere.
+        // The chrome the editor window is given is the shell's (FR-L33): FullSize on macOS,
+        // Windows and Linux, untouched where a window has no chrome to ask for.
         let given = ember_client::app::ui::cr::shell::window_chrome(Window::new()).chrome;
         let plain = Window::new().chrome;
-        assert_eq!(given, if cfg!(target_os = "macos") { Chrome::FullSize } else { plain });
+        let desktop = cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux"));
+        assert_eq!(given, if desktop { Chrome::FullSize } else { plain });
     }
 
     // #320: the window asks for a size report on every dp change, so the title strip's safe area

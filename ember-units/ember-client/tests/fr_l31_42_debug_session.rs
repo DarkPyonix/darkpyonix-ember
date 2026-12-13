@@ -165,6 +165,8 @@ struct Rig {
     dap_all: Vec<Value>,
     ui: Vec<DebugUpdate>,
     responses: Vec<(u32, Result<Reply, Option<Value>>)>,
+    /// What each `EvaluatableExpressionProvider` answers, by handle; `null` when not set.
+    evaluatable: HashMap<i64, Result<Value, String>>,
 }
 
 impl Rig {
@@ -189,6 +191,7 @@ impl Rig {
             dap_all: Vec::new(),
             ui: Vec::new(),
             responses: Vec::new(),
+            evaluatable: HashMap::new(),
         }
     }
 
@@ -223,11 +226,15 @@ impl Rig {
     }
 
     fn request(&mut self, method: &str, args: Vec<Value>) -> Input {
+        self.request_on(PROXY, method, args)
+    }
+
+    fn request_on(&mut self, proxy: &'static str, method: &str, args: Vec<Value>) -> Input {
         self.next_req += 1;
         Input::ExtHostRequest(IncomingRequest {
             req: self.next_req,
-            rpc_id: ember_client::editor_conn::rpc_ids::id_of(PROXY).unwrap(),
-            proxy: Some(PROXY),
+            rpc_id: ember_client::editor_conn::rpc_ids::id_of(proxy).unwrap(),
+            proxy: Some(proxy),
             method: method.into(),
             args: args.into_iter().map(Arg::Json).collect(),
             cancellable: false,
@@ -291,6 +298,13 @@ impl Rig {
                                 let id = args[1]["id"].clone();
                                 let cached = self.request("$sessionCached", vec![id]);
                                 queue.push_back(cached);
+                            }
+                            "$provideEvaluatableExpression" => {
+                                if let Some(t) = token {
+                                    let handle = args[0].as_i64().unwrap();
+                                    let result = self.evaluatable.get(&handle).cloned().unwrap_or(Ok(Value::Null));
+                                    queue.push_back(Input::RpcReply { token: t, result });
+                                }
                             }
                             "$provideDebugConfigurations" => {
                                 if let Some(t) = token {
@@ -1723,8 +1737,116 @@ fn hover(rig: &mut Rig, id: u64, expression: &str) {
         uri: uri("/w/main.py"),
         line: 2,
         column: 5,
-        expression: expression.into(),
+        pointer_column: 5,
+        expression: Some(expression.into()),
     });
+}
+
+/// A language extension registers an `EvaluatableExpressionProvider` for every document.
+fn register_evaluatable(rig: &mut Rig, handle: i64) {
+    let input = rig.request_on(
+        "MainThreadLanguageFeatures",
+        "$registerEvaluatableExpressionProvider",
+        vec![json!(handle), json!([{"$serialized": true, "language": "*"}])],
+    );
+    rig.feed(input);
+}
+
+fn range(start: u32, end: u32) -> Value {
+    json!({"startLineNumber": 2, "startColumn": start, "endLineNumber": 2, "endColumn": end})
+}
+
+/// SPEC FR-L31.42, `getEvaluatableExpressionAtPosition`: with providers for the document they
+/// are asked at the pointer, every one of them, and the first answer in their order (newest
+/// first among equals) gives the expression the hover evaluates and its range; one without an
+/// expression gives the range's text on the hovered line (`MAIN_PY` line 2 is `y = x + 1`).
+#[test]
+fn fr_l31_42_debug_hover_asks_the_evaluatable_expression_provider_for_its_expression() {
+    let mut rig = Rig::fixture();
+    rig.adapter.caps = json!({"supportsEvaluateForHovers": true});
+    rig.toggle(2);
+    rig.start_python();
+    register_evaluatable(&mut rig, 31);
+    register_evaluatable(&mut rig, 32);
+    rig.evaluatable.insert(31, Ok(json!({"range": range(1, 2), "expression": "older"})));
+    rig.evaluatable.insert(32, Ok(json!({"range": range(5, 6)})));
+    let session = rig.session_id();
+    rig.debug(DebugRequest::Hover {
+        id: 51,
+        session,
+        frame_id: 10,
+        uri: uri("/w/main.py"),
+        line: 2,
+        column: 5,
+        pointer_column: 5,
+        expression: Some("x".into()),
+    });
+    let asked = rig.calls_of("$provideEvaluatableExpression");
+    assert_eq!(asked.len(), 2, "every matching provider is asked");
+    assert_eq!(asked[0][0], json!(32), "newest first");
+    assert_eq!(asked[0][2], json!({"lineNumber": 2, "column": 5}));
+    assert!(rig.ui.contains(&DebugUpdate::HoverExpression {
+        id: 51,
+        expression: "x".into(),
+        start_line: 2,
+        start_column: 5,
+        end_line: 2,
+        end_column: 6,
+    }));
+    assert_eq!(rig.dap_request("evaluate")["arguments"]["expression"], json!("x"));
+    assert_eq!(rig.dap_request("evaluate")["arguments"]["column"], json!(5));
+
+    // The newer one answers nothing, so the older one's expression is evaluated, at its range.
+    rig.evaluatable.insert(32, Err("provider failed".into()));
+    let session = rig.session_id();
+    rig.debug(DebugRequest::Hover {
+        id: 52,
+        session,
+        frame_id: 10,
+        uri: uri("/w/main.py"),
+        line: 2,
+        column: 5,
+        pointer_column: 5,
+        expression: Some("x".into()),
+    });
+    assert_eq!(rig.dap_request("evaluate")["arguments"]["expression"], json!("older"));
+    assert_eq!(rig.dap_request("evaluate")["arguments"]["column"], json!(1));
+    assert!(matches!(hover_answer(&rig, 52), Some(Ok(_))));
+}
+
+/// SPEC FR-L31.42: when the providers answer nothing there is no expression, even where the word
+/// rule would find one; without providers the word rule's expression is evaluated, and a rest
+/// where it finds none has nothing to show.
+#[test]
+fn fr_l31_42_debug_hover_asks_the_evaluatable_expression_provider_and_no_answer_means_no_value() {
+    let mut rig = Rig::fixture();
+    rig.adapter.caps = json!({"supportsEvaluateForHovers": true});
+    rig.toggle(2);
+    rig.start_python();
+    let session = rig.session_id();
+    let none = |id| DebugRequest::Hover {
+        id,
+        session: session.clone(),
+        frame_id: 10,
+        uri: uri("/w/main.py"),
+        line: 2,
+        column: 3,
+        pointer_column: 3,
+        expression: None,
+    };
+    rig.debug(none(60));
+    assert!(matches!(hover_answer(&rig, 60), Some(Err(_))), "no provider and no word");
+    assert!(rig.calls_of("$provideEvaluatableExpression").is_empty());
+
+    register_evaluatable(&mut rig, 33);
+    let before = rig.dap.len();
+    hover(&mut rig, 61, "x");
+    assert_eq!(rig.calls_of("$provideEvaluatableExpression").len(), 1);
+    assert!(matches!(hover_answer(&rig, 61), Some(Err(_))), "the provider answered nothing");
+    assert!(
+        !rig.dap[before..].iter().any(|m| m["command"] == "evaluate"),
+        "the word rule is not tried"
+    );
 }
 
 /// SPEC FR-L31.42, Code-OSS `DebugHoverComputer.evaluate`: an adapter with
@@ -2127,4 +2249,130 @@ fn fr_l31_42_an_automatic_restart_runs_no_tasks_and_passes_restart_on() {
     assert_eq!(rig.dap_request("launch")["arguments"]["__restart"], json!({"port": 5678}));
     let labels: Vec<String> = rig.task_runs().into_iter().map(|(l, _)| l).collect();
     assert_eq!(labels, ["build", "cleanup"], "only the ended adapter's postDebugTask");
+}
+
+// `${taskVar:<name>}` in a launch configuration reads what the window's tasks captured
+// (`terminalTaskSystem._registerCapturedVariables`); a name no task captured stays as written.
+#[test]
+fn fr_l31_42_a_launch_configuration_reads_a_captured_task_variable() {
+    let mut rig = Rig::fixture();
+    let variables = std::collections::BTreeMap::from([("port".to_owned(), "5678".to_owned())]);
+    rig.feed(Input::TaskVariables { variables });
+    rig.debug(DebugRequest::Start {
+        selector: ConfigSelector::Config(json!({
+            "name": "Attach",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "/w/main.py",
+            "args": ["--port=${taskVar:port}", "${taskVar:host}"],
+        })),
+        no_debug: false,
+    });
+    let started = rig.calls_of("$startDASession");
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0][1]["configuration"]["args"], json!(["--port=5678", "${taskVar:host}"]));
+}
+
+// `debugSession.ts` `onDidTerminateDebugee`: a restart the adapter asks for goes through
+// `restartSession`, which sends an adapter with `supportsRestartRequest` the `restart` request
+// with the configuration, runs no tasks, and keeps the session.
+#[test]
+fn fr_l31_42_an_automatic_restart_sends_the_restart_request_when_the_adapter_supports_it() {
+    let mut rig = Rig::fixture();
+    rig.adapter.caps = json!({"supportsRestartRequest": true});
+    start_with_restart_tasks(&mut rig);
+    let first = rig.session_id();
+    rig.adapter_says(1, event("terminated", json!({"restart": {"port": 5678}})));
+    let restart = rig.dap_request("restart");
+    assert_eq!(restart["arguments"]["arguments"]["program"], "/w/main.py");
+    assert!(!rig.dap_commands().contains(&"disconnect".to_owned()));
+    assert_eq!(rig.calls_of("$startDASession").len(), 1, "no second session");
+    assert_eq!(rig.session_id(), first, "the same session goes on");
+    let labels: Vec<String> = rig.task_runs().into_iter().map(|(l, _)| l).collect();
+    assert_eq!(labels, ["build"], "no restart tasks");
+}
+
+/// Start the Python configuration, then a child of it through `$startDebugging` with
+/// `lifecycleManagedByParent` as given; returns the parent's and the child's ids.
+fn start_child(rig: &mut Rig, managed: bool) -> (String, String) {
+    rig.start_python();
+    let parent = rig.session_id();
+    let config = json!({"name": "child", "type": "debugpy", "request": "launch", "program": "/w/child.py"});
+    let options = json!({"parentSessionID": parent, "lifecycleManagedByParent": managed});
+    rig.ext("$startDebugging", vec![Value::Null, config, options]);
+    let live = live_sessions(rig);
+    assert_eq!(live.len(), 2, "{live:?}");
+    let child = live.iter().find(|s| s.id != parent).expect("the child").id.clone();
+    (parent, child)
+}
+
+// `debugSession.restart`: a child whose lifecycle its parent manages restarts its parent, which
+// the parent's adapter is sent with the parent's configuration.
+#[test]
+fn fr_l31_42_a_child_managed_by_its_parent_restarts_through_the_parent() {
+    let mut rig = Rig::fixture();
+    rig.adapter.caps = json!({"supportsRestartRequest": true});
+    let (parent, child) = start_child(&mut rig, true);
+    rig.debug(DebugRequest::Restart { session: child.clone() });
+    let restart = rig.dap_request("restart");
+    assert_eq!(restart["arguments"]["arguments"]["name"], "Python: Current File");
+    assert_eq!(restart["arguments"]["arguments"]["__sessionId"], json!(parent));
+    assert_eq!(live_sessions(&rig).len(), 2, "both sessions go on");
+
+    // A child that manages its own lifecycle restarts itself.
+    let mut rig = Rig::fixture();
+    rig.adapter.caps = json!({"supportsRestartRequest": true});
+    let (_, child) = start_child(&mut rig, false);
+    rig.debug(DebugRequest::Restart { session: child.clone() });
+    let restart = rig.dap_request("restart");
+    assert_eq!(restart["arguments"]["arguments"]["__sessionId"], json!(child));
+}
+
+// `restartSession` without `supportsRestartRequest`: `terminate(true)` of the child ends its
+// parent, and the child's configuration starts again.
+#[test]
+fn fr_l31_42_a_child_managed_by_its_parent_without_the_restart_request_stops_the_parent_and_starts_again(
+) {
+    let mut rig = Rig::fixture();
+    let (parent, child) = start_child(&mut rig, true);
+    rig.debug(DebugRequest::Restart { session: child.clone() });
+    let first = rig
+        .dap
+        .iter()
+        .find(|m| m["command"] == "disconnect")
+        .cloned()
+        .expect("a disconnect");
+    assert_eq!(first["arguments"]["restart"], true);
+    let live = live_sessions(&rig);
+    assert!(live.iter().all(|s| s.id != parent && s.id != child), "{live:?}");
+    let started = rig.calls_of("$startDASession");
+    assert_eq!(started.len(), 3, "the child started again");
+    assert_eq!(started[2][1]["configuration"]["program"], "/w/child.py");
+    assert_eq!(started[2][1]["parent"], json!(parent));
+}
+
+// `debugSession.terminate`: stopping a child whose lifecycle its parent manages stops the parent,
+// and the child ends with it; a child that manages its own lifecycle stops alone.
+#[test]
+fn fr_l31_42_stopping_a_child_managed_by_its_parent_stops_the_parent() {
+    let mut rig = Rig::fixture();
+    let (_, child) = start_child(&mut rig, true);
+    rig.debug(DebugRequest::Stop { session: Some(child) });
+    assert_eq!(disconnects(&rig), 2);
+    assert!(live_sessions(&rig).is_empty(), "{:?}", rig.sessions());
+
+    // An extension's `$stopDebugging` of the child goes the same way, and is answered.
+    let mut rig = Rig::fixture();
+    let (_, child) = start_child(&mut rig, true);
+    let req = rig.ext("$stopDebugging", vec![json!(child)]);
+    assert!(live_sessions(&rig).is_empty(), "{:?}", rig.sessions());
+    assert!(rig.response(req).is_ok());
+
+    let mut rig = Rig::fixture();
+    let (parent, child) = start_child(&mut rig, false);
+    rig.debug(DebugRequest::Stop { session: Some(child) });
+    assert_eq!(disconnects(&rig), 1);
+    let live = live_sessions(&rig);
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].id, parent);
 }

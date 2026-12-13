@@ -1,8 +1,9 @@
 //! Where the app connects and where it keeps its files.
 //!
-//! - `EMBER_SERVER_URL`: the main server, default `http://127.0.0.1:8740`.
-//! - Or the main server over the transport (SPEC `FR-N9`): `EMBER_SERVER_PEER` for one run, or
-//!   the address saved in 설정 (`Prefs::server_peer`); see [`server_choice`] for the order.
+//! - The main server (SPEC `FR-L44.1`, [`main_server`]): `EMBER_SERVER_PEER` (over the transport,
+//!   `FR-N9`) or `EMBER_SERVER_URL` (plain HTTP) for one run, else the choice saved by 메인 서버
+//!   설정 (`Prefs::server_peer`, or this computer's server at `http://127.0.0.1:8740`), else none:
+//!   the app runs on its demo source.
 //! - Files live under the OS data directory (`dirs::data_dir()`), in `ember/`:
 //!   `client-cache.json` (the client's cold-start snapshot, FR-L1), `prefs.json` (per-device
 //!   choices: last-used combination, IDE target), `open-windows.json` (the IDE and editor windows
@@ -125,9 +126,10 @@ impl AppConfig {
 /// 1. `EMBER_SERVER_PEER` (`env_peer`): the server over the transport for this run. A value that
 ///    does not parse is an error, as a malformed `EMBER_SERVER_URL` is.
 /// 2. `EMBER_SERVER_URL` (`env_url_set`): plain HTTP, as before.
-/// 3. The address saved in 설정 (`saved_peer`, `saved_relay`). One that does not parse is
+/// 3. The address saved by 메인 서버 설정 (`saved_peer`, `saved_relay`). One that does not parse is
 ///    logged and ignored, because prefs never block start-up.
-/// 4. Nothing: plain HTTP to the default, as before.
+/// 4. Nothing: no transport. [`main_server`] then decides between this computer's server and
+///    demo.
 ///
 /// The relay: `EMBER_RELAY_URL` when set (`env_relay_set`; `TransportConfig::from_env` reads
 /// it), otherwise the saved relay, or the relay in a device line (`<address> relay <URL>`,
@@ -164,6 +166,43 @@ pub fn server_choice(
             Ok(None)
         }
     }
+}
+
+/// The main server the app uses for this run (FR-L44.1).
+#[derive(Debug, Clone, PartialEq)]
+pub enum MainServer {
+    /// A server over the transport (FR-N9).
+    Transport(PeerSetting),
+    /// Plain HTTP: `EMBER_SERVER_URL`, or this computer's server at [`DEFAULT_SERVER_URL`].
+    Http,
+    /// No main server is chosen: the app serves its demo source and contacts no server.
+    Demo,
+}
+
+/// Which main server the app uses at start (FR-L44.1): [`server_choice`] for the transport, then
+/// plain HTTP when `EMBER_SERVER_URL` is set or this computer's server is the saved choice
+/// (`saved_local`), and demo when nothing is chosen. A saved address that does not parse is
+/// ignored by [`server_choice`], so it reads as no choice unless `saved_local` is set.
+pub fn main_server(
+    env_peer: Option<&str>,
+    env_url_set: bool,
+    env_relay_set: bool,
+    saved_peer: Option<&str>,
+    saved_relay: Option<&str>,
+    saved_local: bool,
+) -> Result<MainServer, String> {
+    Ok(match server_choice(env_peer, env_url_set, env_relay_set, saved_peer, saved_relay)? {
+        Some(peer) => MainServer::Transport(peer),
+        None if env_url_set || saved_local => MainServer::Http,
+        None => MainServer::Demo,
+    })
+}
+
+/// Whether the environment names the server for this run (`EMBER_SERVER_PEER` or
+/// `EMBER_SERVER_URL`, an empty value counting as unset). The account sheets then change nothing,
+/// because the variable would win at the next start (FR-L44.4, L44.5).
+pub fn server_fixed_by_env(env_peer: Option<&str>, env_url: Option<&str>) -> bool {
+    [env_peer, env_url].iter().any(|v| v.is_some_and(|v| !v.trim().is_empty()))
 }
 
 /// A file name derived from free text (session titles), safe on every OS.
@@ -265,6 +304,36 @@ mod tests {
         let c = AppConfig::from_values(None, None, None).with_peer(s.clone());
         assert_eq!(c.server_url, format!("peer:{}", peer()));
         assert_eq!(c.server_peer, s);
+    }
+
+    #[test]
+    fn fr_l44_1_the_main_server_is_the_env_then_the_saved_choice_then_demo() {
+        let saved = ember_network::transport::SecretKey::from_bytes([4; 32]).peer_id().to_string();
+        // Nothing chosen: demo. Blank values count as nothing.
+        assert_eq!(main_server(None, false, false, None, None, false), Ok(MainServer::Demo));
+        assert_eq!(main_server(Some(" "), false, false, Some(""), Some(""), false), Ok(MainServer::Demo));
+        // EMBER_SERVER_PEER first, whatever is saved.
+        let m = main_server(Some(&peer()), true, false, Some(&saved), None, true).unwrap();
+        assert!(matches!(m, MainServer::Transport(s) if s.addr.peer.to_string() == peer()));
+        // EMBER_SERVER_URL next: plain HTTP, also over a saved address.
+        assert_eq!(main_server(None, true, false, Some(&saved), None, false), Ok(MainServer::Http));
+        assert_eq!(main_server(None, true, false, None, None, false), Ok(MainServer::Http));
+        // The saved choice: an address, or this computer's server.
+        let m = main_server(None, false, false, Some(&saved), None, false).unwrap();
+        assert!(matches!(m, MainServer::Transport(s) if s.addr.peer.to_string() == saved));
+        assert_eq!(main_server(None, false, false, None, None, true), Ok(MainServer::Http));
+        // A saved address that does not parse reads as no choice: the app starts on demo.
+        assert_eq!(main_server(None, false, false, Some("nope"), None, false), Ok(MainServer::Demo));
+        // A bad EMBER_SERVER_PEER still stops the start.
+        assert!(main_server(Some("nope"), false, false, None, None, false).is_err());
+    }
+
+    #[test]
+    fn fr_l44_4_either_server_variable_fixes_the_server_for_the_run() {
+        assert!(!server_fixed_by_env(None, None));
+        assert!(!server_fixed_by_env(Some(" "), Some("")));
+        assert!(server_fixed_by_env(Some("ab"), None));
+        assert!(server_fixed_by_env(None, Some("http://127.0.0.1:8740")));
     }
 
     #[test]

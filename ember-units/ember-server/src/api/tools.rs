@@ -16,6 +16,7 @@ use serde_json::json;
 use crate::mcp::{McpError, McpRegistry};
 use crate::store::Store;
 
+use super::integrations::GithubStatus;
 use super::integration_cards::{self, Integration, Metrics, Provisioning, RegisteredIntegration};
 
 pub(crate) mod access;
@@ -45,6 +46,7 @@ struct Tools {
     store: Arc<Store>,
     mcp: Arc<McpRegistry>,
     integrations: Arc<Provisioning>,
+    github: GithubStatus,
 }
 
 /// What a row of the CLI & Skill kind is (FR-S18): a command on the server or an agent skill.
@@ -127,24 +129,28 @@ pub fn router(store: Arc<Store>, mcp: Arc<McpRegistry>) -> Router {
         store,
         mcp,
         Provisioning::from_json("{}").expect("default provider configuration"),
+        GithubStatus::default(),
     )
 }
 
 pub fn router_with_integrations(
     store: Arc<Store>,
     mcp: Arc<McpRegistry>,
-    provisioning: Provisioning,
+    provisioning: impl Into<Arc<Provisioning>>,
+    github: GithubStatus,
 ) -> Router {
     Router::new()
         .route("/api/tools", get(catalogue))
         .route("/api/tools/clis", post(register_cli))
         .route("/api/tools/integrations", post(register_integration))
         .route("/api/tools/integrations/{id}/metrics", get(integration_metrics))
+        .route("/api/tools/integrations/{id}/activity", get(integration_activity))
         .route("/api/tools/{kind}/{id}/access", put(update_access))
         .with_state(Tools {
             store,
             mcp,
-            integrations: Arc::new(provisioning),
+            integrations: provisioning.into(),
+            github,
         })
 }
 
@@ -241,13 +247,20 @@ async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, ApiErr
     }
     let entries = integration_cards::list(&conn).map_err(storage_error)?;
     let mut integrations = Vec::with_capacity(entries.len() + 1);
-    for entry in std::iter::once(Integration::github())
-        .chain(entries.into_iter().map(RegisteredIntegration::into_public))
-    {
+    // A registered integration's card state is whether the server holds its connection, the
+    // check its metrics and an agent call make first (FR-S14c): no provider call, so the
+    // catalogue stays as fast as a table read. Re-authentication shows in its metrics. The
+    // built-in GitHub entry takes the state of the last `/api/integrations/github` answer, the one
+    // its card shows (none before the first), read from that route's cache without a call.
+    let registered_states = entries.into_iter().map(|row| {
+        let state = if tools.integrations.contains(&row.connection, row.provider) { "on" } else { "off" };
+        (row.into_public(), Some(state))
+    });
+    for (entry, state) in std::iter::once((Integration::github(), tools.github.state())).chain(registered_states) {
         integrations.push(WithAccess {
             access: with_access(ToolKind::Integration, &entry.id)?,
             entry,
-            state: None,
+            state,
             detail: None,
         });
     }
@@ -287,6 +300,20 @@ async fn integration_metrics(
         .map_err(storage_error)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
     Ok(Json(tools.integrations.metrics(entry).await))
+}
+
+/// `GET /api/tools/integrations/{id}/activity` (FR-S14c): the latest uses of the integration's
+/// agent tool set, newest first.
+async fn integration_activity(
+    State(tools): State<Tools>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let conn = tools.store.conn();
+    if integration_cards::get(&conn, &id).map_err(storage_error)?.is_none() {
+        return Err(error(StatusCode::NOT_FOUND, "not_found", "Integration not found"));
+    }
+    let activity = integration_cards::activity(&conn, &id).map_err(storage_error)?;
+    Ok(Json(json!({ "activity": activity })))
 }
 
 async fn update_access(
@@ -329,10 +356,9 @@ async fn update_access(
     let policy = access::update(&tools.store, kind, &id, change, &actor)
         .map_err(storage_error)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Session not found"))?;
-    if matches!(kind, ToolKind::Mcp | ToolKind::Cli) {
-        // A call held for approval resolves at once when its mode is no longer ask (FR-S14, FR-S18).
-        tools.mcp.access_changed();
-    }
+    // A call held for approval resolves at once when its mode is no longer ask (FR-S14, FR-S18,
+    // and an integration tool set's call, FR-S14c).
+    tools.mcp.access_changed();
     Ok(Json(policy))
 }
 

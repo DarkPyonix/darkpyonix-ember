@@ -684,8 +684,12 @@ impl State {
                     if let Some(st) = status {
                         rec.status = st;
                     }
-                    if let AgentEvent::NativeSession { native_id } = &ev.event {
-                        rec.native_id = Some(native_id.clone());
+                    match &ev.event {
+                        AgentEvent::NativeSession { native_id } => rec.native_id = Some(native_id.clone()),
+                        // FR-P8: resumed until the next user message.
+                        AgentEvent::Resumed {} => rec.resumed = true,
+                        AgentEvent::UserMessage { .. } => rec.resumed = false,
+                        _ => {}
                     }
                     ch.sessions.insert(id.clone());
                     ch.persist = true;
@@ -795,6 +799,7 @@ mod tests {
             pinned: false,
             archived: false,
             chat_mode: crate::core::wire::ChatMode::Agent,
+            resumed: false,
         }
     }
 
@@ -823,6 +828,18 @@ mod tests {
             event: StoredEvent { session_id: id.into(), seq, at: seq, event },
             activity: None,
         })
+    }
+
+    /// FR-P8: a pushed `Resumed` event marks the record resumed, the next user message clears it.
+    #[test]
+    fn fr_p8_a_pushed_resumed_event_marks_the_record_until_the_next_user_message() {
+        let mut s = State::new();
+        s.apply(Input::SessionsLoaded(vec![rec("a", "p", SessionStatus::Idle, 0)]));
+        assert!(!s.session("a").unwrap().record.resumed);
+        s.apply(push("a", 1, SessionStatus::Idle, AgentEvent::Resumed {}));
+        assert!(s.session("a").unwrap().record.resumed);
+        s.apply(push("a", 2, SessionStatus::Running, AgentEvent::UserMessage { text: "go".into() }));
+        assert!(!s.session("a").unwrap().record.resumed);
     }
 
     #[test]

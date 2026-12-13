@@ -79,7 +79,7 @@
 shasum -a 256 -c --ignore-missing SHA256SUMS
 tar -xzf ember-server-v0.1.0-macos-arm64.tar.gz</code></pre>
     </figure>
-    <p>Each archive holds the programs described below (<code>ember-server</code>, <code>ember-exec</code> and <code>ember-a2a</code>; <code>ember-node</code> and <code>ember-term</code>); keep each set in one directory. macOS binaries and apps are ad hoc signed only (no Apple account, no notarization), so Gatekeeper blocks the first launch. Clear the quarantine flag with <code>xattr -d com.apple.quarantine</code> on the extracted files. For the <code>.app</code>, run <code>xattr -dr com.apple.quarantine Ember.app</code>, or right-click and choose Open. The Windows <code>.msix</code> is unsigned: enable developer mode or re-sign it with a certificate you trust.</p>
+    <p>Each archive holds the programs described below (<code>ember-server</code>, <code>ember-exec</code> and <code>ember-a2a</code>; <code>ember-node</code>); keep each set in one directory. macOS binaries and apps are ad hoc signed only (no Apple account, no notarization), so Gatekeeper blocks the first launch. Clear the quarantine flag with <code>xattr -d com.apple.quarantine</code> on the extracted files. For the <code>.app</code>, run <code>xattr -dr com.apple.quarantine Ember.app</code>, or right-click and choose Open. The Windows <code>.msix</code> is unsigned: enable developer mode or re-sign it with a certificate you trust.</p>
     <p>The editor runs on DarkPyonix OSE, which has its own release (<code>ose-v</code> and the Code-OSS version). Each <code>ember-server</code> and <code>ember-node</code> archive names the matching one in <code>OSE_VERSION</code> and carries <code>install-ose.sh</code>: run <code>./install-ose.sh</code> in that folder. It downloads OSE for this machine, checks it against the release's <code>SHA256SUMS</code> and unpacks it into <code>~/.local/share</code>, where Ember looks. Without it the editor reports "OSE server binary is not installed" with this step. To use an OSE elsewhere, set <code>EMBER_OSE_SERVER</code> to its <code>bin/dpx-ose-server</code>.</p>
     <p>The client job in the release workflow packages macOS <code>.app</code> and <code>.dmg</code>, Windows <code>.zip</code> and <code>.msix</code>, and Linux <code>.AppImage</code> once enabled (<code>EMBER_CLIENT_RELEASE=true</code>); until the first tag is published, build the client from source as shown in <a href="#client">The client</a>.</p>
 
@@ -359,37 +359,44 @@ cargo build --release --locked
 ./target/release/ember-node</code></pre>
     </figure>
     <p>
-      The build produces <code>ember-node</code> and <code>ember-term</code> (the terminal client
-      described in <a href="terminals.html">Persistent terminals</a>). The node always runs the
+      The build produces <code>ember-node</code>. Its persistent terminals are terminal keepers of
+      the DarkPyonix package (<a href="terminals.html">Persistent terminals</a>), so a computer
+      that runs terminals needs the <code>darkpyonix</code> CLI on <code>PATH</code>, or
+      <code>DARKPYONIX_BIN</code> naming it. The node always runs the
       peer-to-peer transport and prints <code>ember node peer id: &hellip;</code> and
       <code>ember node peer addr: &hellip;</code> at start. It takes work only from the servers on
       its allow-list, identified by their peer ids, so it needs no token and no open HTTP port.
     </p>
     <p>
-      The node also listens on <code>http://127.0.0.1:8741</code>, reachable only from the same
-      machine, for <code>ember-term</code> and the VS Code companion. That listener checks a token
-      that never leaves the computer: the node makes one at start and writes it to
-      <code>local.json</code>. <a href="computers.html">Computers and the hub</a> shows how to
-      register the node with the main server by its peer id.
+      The node serves no HTTP and opens no other port (apart from the optional SOCKS5 listener of
+      <code>EMBER_NODE_SOCKS_LISTEN</code>). <a href="computers.html">Computers and the hub</a>
+      shows how to register the node with the main server by its peer id.
+    </p>
+    <p>
+      <strong>Linux nodes need bubblewrap.</strong> A node runs Codex's sandboxed commands under
+      <code>bwrap</code>. Run <code>./install-bwrap.sh</code> from the Linux node archive (or
+      <code>ember-units/ember-node/scripts/install-bwrap.sh</code> in a checkout): it installs the
+      distribution's <code>bubblewrap</code> package with sudo and checks that it can create a
+      sandbox. On Ubuntu 24.04 and later this also needs unprivileged user namespaces
+      (<code>sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0</code>, or an AppArmor
+      profile for <code>bwrap</code>). <code>EMBER_NODE_BWRAP</code> names another
+      <code>bwrap</code>. Without a working <code>bwrap</code> the node refuses sandboxed commands
+      with <code>SANDBOX_UNAVAILABLE</code> and the reason.
     </p>
     <div class="tablewrap">
       <table>
         <thead><tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">Meaning</th></tr></thead>
         <tbody>
-          <tr><td><code>EMBER_NODE_LISTEN</code></td><td><code>127.0.0.1:8741</code></td><td>The loopback listener for programs on this computer.</td></tr>
-          <tr><td><code>EMBER_NODE_TOKEN</code></td><td>made at start</td><td>The token of that loopback listener. Optional; nothing over the transport checks a token.</td></tr>
+          <tr><td><code>EMBER_NODE_TOKEN</code></td><td>made at start</td><td>The password of the optional SOCKS5 listener for clients not on loopback. Nothing over the transport checks a token.</td></tr>
           <tr><td><code>EMBER_NODE_ROOTS</code></td><td><code>$HOME</code></td><td>Colon-separated folders the node may touch. File operations and working directories outside them are refused.</td></tr>
-          <tr><td><code>EMBER_NODE_STATE_DIR</code></td><td><code>~/.ember/node</code></td><td>Terminal state, keys and the hub registration.</td></tr>
-          <tr><td><code>EMBER_NODE_TRANSPORT</code></td><td>both</td><td>The transport always runs; <code>only</code> drops the loopback listener.</td></tr>
+          <tr><td><code>EMBER_NODE_STATE_DIR</code></td><td><code>~/.ember/node</code></td><td>Editor settings, keys and the hub registration.</td></tr>
           <tr><td><code>EMBER_NODE_ALLOWED_PEERS</code></td><td>none</td><td>Peer ids of the servers allowed in over the transport (also read from <code>allowed-peers</code> in the state directory).</td></tr>
-          <tr><td><code>EMBER_NODE_CODEX_BIN</code></td><td><code>codex</code> on <code>PATH</code></td><td>Codex sessions on this computer run <code>codex exec-server</code> here, so Codex must be installed on the node too.</td></tr>
           <tr><td><code>EMBER_NODE_EGRESS</code></td><td>on</td><td><code>off</code> refuses remote-browser traffic through this computer.</td></tr>
         </tbody>
       </table>
     </div>
     <p>
-      The state directory holds <code>local.json</code> (how programs on this computer find the
-      node), <code>transport.key</code> (its peer identity), <code>allowed-peers</code> and, once
+      The state directory holds <code>transport.key</code> (the node's peer identity), <code>allowed-peers</code> and, once
       registered, <code>hub.json</code>. The full list of variables is the comment at the top of
       <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/ember-units/ember-node/src/main.rs"><code>ember-units/ember-node/src/main.rs</code></a>.
     </p>

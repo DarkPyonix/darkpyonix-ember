@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# SPEC FR-P6: the service units for ember-node must not kill the PTY keepers and shells with the
-# daemon. systemd needs KillMode=process; launchd needs AbandonProcessGroup true. Run from the
+# SPEC FR-P6, FR-P9: the service units for ember-node must not kill the terminal keepers the node
+# starts (core `darkpyonix term new`) with the daemon. systemd needs KillMode=process; launchd needs
+# AbandonProcessGroup true. Run from the
 # repository root. Shell only.
 set -euo pipefail
 fail=0

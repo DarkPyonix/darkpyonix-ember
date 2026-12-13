@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use axum::{Json, Router, routing::get};
 use futures::StreamExt;
 use reqwest::{Client, RequestBuilder, StatusCode};
 use serde_json::{Value, json};
@@ -119,24 +118,16 @@ async fn next_push(socket: &mut PushSocket, kind: &str) -> Value {
 }
 
 /// The probe-on-connect path in process (the server binary's transport cannot reach an
-/// in-memory node): the stand-in node answers `/health` over the in-memory transport and is
-/// registered by its peer id (FR-X9h).
+/// in-memory node): the stand-in node answers the probe's `Describe` (FR-X10a) over the
+/// in-memory transport and is registered by its peer id (FR-X9h).
 #[tokio::test]
 async fn pr_1_server_probes_registered_computers_when_a_push_client_connects() {
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
-    let node = Router::new().route(
-        "/health",
-        get(move || {
-            let counter = counter.clone();
-            async move {
-                counter.fetch_add(1, Ordering::SeqCst);
-                Json(json!({"ok":true,"version":"test"}))
-            }
-        }),
-    );
     let mem = MemNet::new();
-    let worker = mem.serve_router(node);
+    let worker = mem.serve_describe(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    });
     let store = Arc::new(Store::open_in_memory().unwrap());
     let sessions = Sessions::new(store.clone(), Vec::new());
     let computers = mem.computers(Registry::new(store));

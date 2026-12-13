@@ -91,7 +91,7 @@ class MainActivity : ComponentActivity() {
         // application cannot point a released Ember at a server of its choosing.
         val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         if (!debuggable) return
-        for (name in arrayOf("EMBER_DEMO_DATA", "EMBER_SERVER_URL", "EMBER_CR_SHELL", "EMBER_CR_ROUTE")) {
+        for (name in arrayOf("EMBER_SERVER_URL", "EMBER_CR_SHELL", "EMBER_CR_ROUTE")) {
             intent.getStringExtra(name)?.let { Os.setenv(name, it, true) }
         }
     }

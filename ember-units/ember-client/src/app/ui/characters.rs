@@ -534,7 +534,7 @@ fn eyes(t: &Traits, cx: f32, cy: f32, ink: &str, st: CharState, dot: bool) -> St
     }
 }
 
-/// The small mark each state adds at the upper right: a static stand-in for motion.
+/// The small mark each state adds at the upper right, drawn still; the mockup animates it.
 fn state_mark(st: CharState, dark: bool) -> String {
     let blue = if dark { "#6d9be8" } else { "#3f74d4" };
     let sky = if dark { "#7f9fc9" } else { "#9dbde9" };

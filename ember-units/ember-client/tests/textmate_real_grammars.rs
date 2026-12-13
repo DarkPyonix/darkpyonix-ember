@@ -1,9 +1,9 @@
-//! The loader against the grammars of a real Code-OSS build. Ignored by default and gated on
+//! The loader against the grammars of a real Code-OSS build. Built only with the `live-ose` feature and gated on
 //! `EMBER_OSE_EXTENSIONS`, the `extensions` folder of an unpacked OSE server:
 //!
 //! ```sh
 //! export EMBER_OSE_EXTENSIONS="$(dirname "$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)")/../extensions"
-//! cargo test -p ember_client::editor --test textmate_real_grammars -- --ignored --nocapture
+//! cargo test --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test textmate_real_grammars -- --nocapture
 //! ```
 
 use std::path::PathBuf;
@@ -12,7 +12,6 @@ use ember_client::editor::textmate::{read_grammar, GrammarCatalog};
 use serde_json::{json, Value};
 
 #[test]
-#[ignore = "needs a real OSE extensions folder: EMBER_OSE_EXTENSIONS=<unpacked build>/extensions"]
 fn fr_e6_every_grammar_the_real_extensions_contribute_loads_and_parses() {
     let Some(dir) = std::env::var_os("EMBER_OSE_EXTENSIONS").map(PathBuf::from) else {
         eprintln!("[textmate] EMBER_OSE_EXTENSIONS not set; skipping");

@@ -1,9 +1,9 @@
-//! `EditorSession` against a real OSE server. Ignored by default and gated on `EMBER_OSE_SERVER`
+//! `EditorSession` against a real OSE server. Built only with the `live-ose` feature and gated on `EMBER_OSE_SERVER`
 //! (the same server binary `ember-units/ember-client/tests/live_ose.rs` uses):
 //!
 //! ```sh
 //! export EMBER_OSE_SERVER="$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
-//! cargo test --manifest-path ember-units/ember-client/Cargo.toml --test live_session -- --ignored --nocapture
+//! cargo test --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test live_session -- --nocapture
 //! ```
 //!
 //! Flow: start the server on a free port (flags as `.github/scripts/ose/smoke.sh`), `EditorSession::connect_tcp` on
@@ -128,7 +128,6 @@ async fn wait_for<T>(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs a real OSE server: EMBER_OSE_SERVER=<unpacked build>/bin/dpx-ose-server"]
 async fn live_session_json_diagnostics_save_and_reload() {
     let Some(bin) = std::env::var_os("EMBER_OSE_SERVER").map(PathBuf::from) else {
         eprintln!("[live-session] EMBER_OSE_SERVER not set; skipping");
@@ -257,7 +256,6 @@ fn server_logs(root: &Path) -> String {
 /// below `/Volumes/<disk>` (unset: the temp dir, where the test only repeats the reload check).
 /// The server must not log that it refuses to watch a workspace path.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs a real OSE server: EMBER_OSE_SERVER=<unpacked build>/bin/dpx-ose-server"]
 async fn live_fr_l31_24_external_change_under_ws_root() {
     let Some(bin) = std::env::var_os("EMBER_OSE_SERVER").map(PathBuf::from) else {
         eprintln!("[live-session] EMBER_OSE_SERVER not set; skipping");
@@ -334,7 +332,6 @@ fn uuid_short() -> String {
 /// Explorer edits through the OSE file channel (D38, #438): create, rename and delete on disk, never
 /// overwriting, and refusing paths the explorer must not touch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs a real OSE server: EMBER_OSE_SERVER=<unpacked build>/bin/dpx-ose-server"]
 async fn live_session_explorer_create_rename_delete() {
     let Some(bin) = std::env::var_os("EMBER_OSE_SERVER").map(PathBuf::from) else {
         eprintln!("[live-session] EMBER_OSE_SERVER not set; skipping");
@@ -459,7 +456,6 @@ async fn live_session_explorer_create_rename_delete() {
 /// reach the session through the extension host and Ember's bridges. The probe extension
 /// (`.github/scripts/ose/regression/probe/`, packed by `pack.py`) answers each with a fixed marker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs a real OSE server: EMBER_OSE_SERVER=<unpacked build>/bin/dpx-ose-server, and python3"]
 async fn live_session_probe_hover_codelens_inline() {
     let Some(bin) = std::env::var_os("EMBER_OSE_SERVER").map(PathBuf::from) else {
         eprintln!("[live-session] EMBER_OSE_SERVER not set; skipping");
@@ -655,7 +651,6 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
 /// Live OSE test: `MainThreadStorage` persists `globalState` across sessions and workspaces,
 /// and persists `workspaceState` per workspace while isolating different workspaces.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs a real OSE server: EMBER_OSE_SERVER=<unpacked build>/bin/dpx-ose-server, and python3"]
 async fn live_session_main_thread_storage_persists_across_restarts() {
     let Some(bin) = std::env::var_os("EMBER_OSE_SERVER").map(PathBuf::from) else {
         eprintln!("[live-session] EMBER_OSE_SERVER not set; skipping");

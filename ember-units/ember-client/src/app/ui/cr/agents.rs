@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use compose_rust::drawing::DrawList;
 use compose_rust::runtime::{mutable_state_of, remember, MutableState};
 use compose_rust::ui::Modifier;
-use compose_rust::{Alignment, Color, IconRole, ShapeRole};
+use compose_rust::{Alignment, Color, ShapeRole};
 use crate::core::state::Reachability;
 use crate::core::wire::DetectedAgent;
 
@@ -569,9 +569,10 @@ fn ModelRadio(label: &str, selected: bool, on_click: impl FnMut() + 'static) {
     }
     let draw = list.build();
 
+    // The press tint and the focus ring are the radio's circle (FR-L34.2).
     NamedClickable(
         label,
-        Modifier::new().size(20.0, 20.0),
+        Modifier::new().size(20.0, 20.0).shape_role(ShapeRole::Full),
         Alignment::Center,
         on_click,
         move || {
@@ -1316,7 +1317,7 @@ fn HarnessCard(
                             }
                             AppButton(
                                 &label,
-                                Some(IconRole::Refresh),
+                                Some(crate::app::ui::cr::shell::ICON_REFRESH_SVG),
                                 ButtonKind::Default,
                                 true,
                                 can,
@@ -2079,7 +2080,7 @@ fn ProfilesSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact:
             Label("계정", Fs::Lg, Weight::Semibold, None, Some(1));
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
             let open_add = add;
-            AppButton("계정 추가", Some(IconRole::Add), ButtonKind::Default, true, true, false, move || {
+            AppButton("계정 추가", Some(crate::app::ui::cr::shell::ICON_PLUS_SVG), ButtonKind::Default, true, true, false, move || {
                 open_add.set(crate::app::ui::agents::AddAccount { open: true, ..crate::app::ui::agents::AddAccount::closed() });
             });
             AddAccountSheet(&add, live.sample || live.demo);
@@ -2137,7 +2138,7 @@ fn ProfilesSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact:
         let for_new = for_new.clone();
         AppButton(
             "새 프로필",
-            Some(IconRole::Add),
+            Some(crate::app::ui::cr::shell::ICON_PLUS_SVG),
             ButtonKind::Default,
             true,
             first.is_some(),
@@ -2224,7 +2225,7 @@ fn ProfileCard(
             let pid = head_id;
             let p_name = head_name.clone();
             let store = head_store;
-            AppButton("지우기", Some(IconRole::Close), ButtonKind::Default, true, can_delete, false, move || {
+            AppButton("지우기", Some(crate::app::ui::cr::shell::ICON_CLOSE_SVG), ButtonKind::Default, true, can_delete, false, move || {
                 edit_profiles(&store, |l| l.retain(|x| x.id != pid));
                 post_notice(&format!("{p_name} 프로필을 지웠습니다."));
             });
@@ -3454,6 +3455,8 @@ mod tests {
         assert!(box_node.props.iter().any(|p| p.starts_with("OnClick=")), "{:?}", box_node.props);
         assert!(box_node.mods.iter().any(|m| m.starts_with("Semantics") && m.contains("Button")), "{:?}", box_node.mods);
         assert_eq!(box_node.mods.iter().filter(|m| m.starts_with("PressFeedback")).count(), 1, "{:?}", box_node.mods);
+        // FR-L34.2 (#1444): the radio presses in its circle.
+        assert!(box_node.mods.iter().any(|m| m.starts_with("ShapeRole(Full")), "{:?}", box_node.mods);
         let production = include_str!("agents.rs").split("#[cfg(test)]").next().unwrap();
         assert!(!production.contains(&["Focus", "Overlay"].concat()), "no overlay function of its own");
         assert!(!production.contains(&["cu::", "Button("].concat()), "no direct toolkit button");
@@ -4388,7 +4391,7 @@ mod tests {
         let production = include_str!("agents.rs").split("#[cfg(test)]").next().unwrap();
         let button = production.split("let label = crate::app::ui::agents::rescan_label(&rstate);").nth(1).unwrap();
         let button = button.split("ButtonKind::Default").next().unwrap();
-        assert!(button.contains("Some(IconRole::Refresh)"), "{button}");
+        assert!(button.contains("Some(crate::app::ui::cr::shell::ICON_REFRESH_SVG)"), "{button}");
         assert!(!production.contains("IconRole::History"), "the 에이전트 screen has no clock icon");
     }
 

@@ -2515,6 +2515,7 @@ mod tests {
             pinned: false,
             archived: false,
             chat_mode: crate::store::ChatMode::Agent,
+            resumed: false,
         }
     }
 

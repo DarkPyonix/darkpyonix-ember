@@ -1,21 +1,20 @@
 //! The Project screen (FR-L1 to FR-L4, FR-L24, FR-L26; `docs/DESIGN.md` section 6.2).
 //!
 //! Top to bottom: the computer strip, then the project boxes in 3, 2 or 1 columns. A box is two
-//! levels: a header (status disc, name, repository, counts, buttons) over an inset of up to five
+//! levels: a header (team donut, name, repository, counts, buttons) over an inset of up to five
 //! member tiles and a "+N" deck. Tapping the header opens the full project view; the gear opens
 //! the settings sheet. A computer chip opens the monitor sheet (`monitor.rs`).
 //!
 //! The decisions (columns per size class, member order, the deck count, who wears the leader
 //! badge, settings validation, which settings the server can save) are plain functions at the top
-//! of this file, tested without a renderer. The components below draw them.
+//! of this file, tested without a renderer. `ui::cr::project` draws them.
 //!
-//! What the pinned toolkit cannot do yet, with the workaround used (`GAPS-WORKLIST.md`):
-//! - no clickable Row/Column/Card: a text Button is the hit target of a header or a tile;
-//! - no Heroicons set: the nearest `IconRole` glyph;
-//! - no continuous-curve corners, one shadow: from `components.rs`;
-//! - no animated characters: static poses per state (`ui/characters.rs`, `docs/DESIGN.md` section 7);
-//! - the status donut would need `Canvas` arcs, which are unverified here: a disc with the member
-//!   count, tinted by the most urgent status.
+//! The drawing uses the pinned compose-rust directly (`ui::cr::project`): a header, a tile and the
+//! deck are containers with `on_click` (compose-rust#372); button icons are Heroicons SVGs in the
+//! toolkit Button's content slot (`components::AppButton`); cards take the squircle
+//! (`Modifier::corner_curve`, compose-rust#294) and the layered shadow (`Modifier::shadows`); a
+//! running or waiting character moves through the graphics layer (`ui::cr::characters`); the
+//! team donut is a segmented ring per status (`home::ring_image`).
 
 
 use crate::core::state::Reachability;
@@ -183,6 +182,20 @@ pub fn order_members(members: &mut [Member]) {
 pub fn leader_badge(project_id: &str, is_team_leader: bool, already_has: bool) -> bool {
     !is_default_project(project_id) && is_team_leader && !already_has
 }
+
+/// The 재개됨 pill (FR-P8, mockup `rsm`): a sky pill on the session row and in its header while
+/// the server's relaunch of its agent after a restart is the last thing that happened, that is,
+/// until the next user message. `None` for any other session.
+pub fn resumed_pill(state: &State, session_id: &str) -> Option<(&'static str, PillTone)> {
+    state.session(session_id).filter(|v| v.record.resumed).map(|_| (RESUMED_LABEL, PillTone::Sky))
+}
+
+/// The label of the resumed pill.
+pub const RESUMED_LABEL: &str = "재개됨";
+
+/// Its tooltip (the mockup's `title`).
+pub const RESUMED_TIP: &str =
+    "재부팅 뒤 서버가 이 세션의 에이전트를 같은 세션으로 다시 시작했습니다. 다음 턴부터 사라집니다.";
 
 /// The pill for a status: label and colour family.
 pub fn status_pill(s: LauncherStatus) -> (&'static str, PillTone) {
@@ -1778,6 +1791,55 @@ mod tests {
         assert!(leader_choice_visible("ember"));
     }
 
+    /// FR-P8: the row and the header show the 재개됨 pill while the session is resumed, and not
+    /// after its next turn starts, nor on a session that was never relaunched.
+    #[test]
+    fn fr_p8_the_resumed_pill_shows_until_the_next_turn() {
+        use crate::core::state::Input;
+        use crate::core::wire::{AgentEvent, Push, SessionRecord, SessionStatus, StoredEvent};
+        let rec = |id: &str| -> SessionRecord {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "project": "ember", "agent": "codex", "cwd": "/", "status": "idle",
+                "title": "t", "created_at": 0, "updated_at": 0, "last_seq": 0, "chat_mode": "agent"
+            }))
+            .unwrap()
+        };
+        let push = |seq: i64, status: SessionStatus, event: AgentEvent| {
+            Input::Push(Push::Event {
+                status,
+                event: StoredEvent { session_id: "a".into(), seq, at: seq, event },
+                activity: None,
+            })
+        };
+        let mut state = State::default();
+        state.apply(Input::SessionsLoaded(vec![rec("a"), rec("b")]));
+        assert_eq!(resumed_pill(&state, "a"), None);
+
+        state.apply(push(1, SessionStatus::Idle, AgentEvent::Resumed {}));
+        assert_eq!(resumed_pill(&state, "a"), Some(("재개됨", PillTone::Sky)));
+        assert_eq!(resumed_pill(&state, "b"), None, "only the relaunched session");
+        assert_eq!(resumed_pill(&state, "ghost"), None);
+
+        state.apply(push(2, SessionStatus::Running, AgentEvent::UserMessage { text: "go".into() }));
+        assert_eq!(resumed_pill(&state, "a"), None, "gone from the next turn");
+    }
+
+    /// A list that already says `resumed` (a server that stored the event before this client
+    /// started) shows the pill at once.
+    #[test]
+    fn fr_p8_a_loaded_list_that_says_resumed_shows_the_pill() {
+        use crate::core::state::Input;
+        use crate::core::wire::SessionRecord;
+        let r: SessionRecord = serde_json::from_value(serde_json::json!({
+            "id": "a", "project": "ember", "agent": "codex", "cwd": "/", "status": "idle",
+            "title": "t", "created_at": 0, "updated_at": 0, "last_seq": 1, "chat_mode": "agent", "resumed": true
+        }))
+        .unwrap();
+        let mut state = State::default();
+        state.apply(Input::SessionsLoaded(vec![r]));
+        assert_eq!(resumed_pill(&state, "a"), Some(("재개됨", PillTone::Sky)));
+    }
+
     #[test]
     fn status_pills_cover_every_status() {
         assert_eq!(
@@ -1831,6 +1893,7 @@ mod tests {
         use crate::core::wire::{SessionRecord, SessionStatus};
         let rec = |id: &str| SessionRecord {
             chat_mode: crate::core::wire::ChatMode::Agent,
+            resumed: false,
             id: id.into(),
             project: "ember".into(),
             title: format!("task {id}"),
@@ -2489,6 +2552,7 @@ mod tests {
             pinned: false,
             archived: false,
             chat_mode: crate::core::wire::ChatMode::Agent,
+            resumed: false,
         };
         let mut state = State::default();
         state.apply(Input::SessionsLoaded(vec![

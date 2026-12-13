@@ -1,9 +1,13 @@
 //! Real Codex end to end (SPEC FR-A2 acceptance): a turn that reads a file, edits it and runs a
-//! command behind an approval, then a native resume by thread id after the process stopped.
-//!
-//! Uses the real `codex` CLI and the user's account, so it is ignored by default:
-//! `EMBER_E2E_CODEX=1 cargo test --test codex -- --ignored`
+//! command behind an approval, then a native resume by thread id after the process stopped; and
+//! the CLI's own model list (FR-L20e). Uses the real `codex` CLI and an OpenAI login, which CI
+//! does not have, so it is built only with the feature `live-cli`:
+//! `cargo test --locked --features live-cli --test live_codex -- --nocapture`
+//! Codex runs its tools through an executor over a node composed into the test (FR-L18.11), so
+//! the file is in `tests/composed/` and also needs the feature `local-node` (a default feature).
 //! (`EMBER_CODEX_BIN` picks the binary, `EMBER_E2E_CODEX_MODEL` the model; default `gpt-6-luna`).
+// SPEC FR-A2 wait: the OpenAI login for a CI runner (#1427); FR-L20e waits on the same login.
+#![cfg(feature = "live-cli")]
 
 use std::time::Duration;
 
@@ -52,12 +56,7 @@ fn last_message(events: &[AgentEvent]) -> String {
 }
 
 #[tokio::test]
-#[ignore = "runs the real codex CLI against the user's account; set EMBER_E2E_CODEX=1"]
 async fn codex_read_edit_run_with_approval_then_resume() {
-    if std::env::var("EMBER_E2E_CODEX").as_deref() != Ok("1") {
-        eprintln!("EMBER_E2E_CODEX!=1, skipping");
-        return;
-    }
     let adapter = CodexAdapter::from_env()
         // Ask before any command that is not known-safe, so the turn needs an approval.
         .with_approval_policy("untrusted")
@@ -162,21 +161,9 @@ async fn codex_read_edit_run_with_approval_then_resume() {
     run.shutdown().await.unwrap();
 }
 
-#[tokio::test]
-async fn missing_binary_is_reported_not_installed() {
-    let d = CodexAdapter::new("/nonexistent/codex-for-ember-test").detect().await;
-    assert!(!d.installed);
-    assert_eq!(d.version, None);
-}
-
 /// FR-L20e: the real CLI answers `model/list` and the adapter reads it (no model turn, no tokens).
 #[tokio::test]
-#[ignore = "runs the real codex CLI against the user's account; set EMBER_E2E_CODEX=1"]
 async fn fr_l20e_codex_model_list_live() {
-    if std::env::var("EMBER_E2E_CODEX").as_deref() != Ok("1") {
-        eprintln!("EMBER_E2E_CODEX!=1, skipping");
-        return;
-    }
     let adapter = CodexAdapter::from_env();
     let models = adapter.models().await.expect("codex model/list");
     eprintln!("codex models: {models:?}");

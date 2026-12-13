@@ -38,8 +38,9 @@
 #   windows-node-server  ember-node and ember-server binaries build on Windows (#200), the server
 #                        with its ProjFS project mount (`mount-projfs`, FR-X8, #1234), the owner
 #                        presence tests run against the named-pipe door (FR-S12, #815), the
-#                        ProjFS provider runs a real projection with ProjFS turned on, and the
-#                        Windows sandbox tests and its elevated setup run (FR-X9l, #1196)
+#                        ProjFS provider runs a real projection with ProjFS turned on, the
+#                        Windows sandbox tests and its elevated setup run (FR-X9l, #1196), and
+#                        the client's `ember-ide-webview` binary links on MSVC (#1165)
 #   android              build the release-profile arm64 Android APK (FR-L36, #770)
 name: Test
 
@@ -316,7 +317,8 @@ jobs:
     runs-on: windows-latest
     # 30 was enough for the two builds; the owner presence tests add the test profile of the
     # server and the client (#815).
-    timeout-minutes: 50
+    # The ide-webview binary build adds a client build with the feature (#1165).
+    timeout-minutes: 70
     env:
       CARGO_BUILD_JOBS: "2"
       CARGO_TERM_COLOR: always
@@ -402,6 +404,9 @@ jobs:
           ember-units/ember-node/target/debug/ember-node.exe sandbox setup --state-dir "$(cygpath -w "$dir")"
           test -f "$dir/sandbox/setup.json" || { echo "ember-node sandbox setup wrote no setup.json" >&2; exit 1; }
           test -f "$dir/sandbox/users.json" || { echo "ember-node sandbox setup wrote no users.json" >&2; exit 1; }
+      # The IDE window host links the WebView2 loader, which needs advapi32 on MSVC (#1165).
+      - name: cargo build (ide-webview binary, client)
+        run: cargo build --locked --manifest-path ember-units/ember-client/Cargo.toml --features ide-webview --bin ember-ide-webview
 
   rust:
     name: Cargo test (${{ matrix.crate }})

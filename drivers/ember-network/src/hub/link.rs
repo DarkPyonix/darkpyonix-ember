@@ -145,7 +145,7 @@ impl DeviceLink {
                 tracing::info!(name = %device.name, role = %device.role, "registered with the hub");
                 Ok(LinkPoll::Approved(Box::new(Registration {
                     hub_url: self.client.base_url().to_string(),
-                    device,
+                    device: *device,
                     device_token,
                     resolve_token,
                     registered_at: now_secs(),

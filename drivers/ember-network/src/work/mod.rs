@@ -15,7 +15,9 @@ use std::io::Write;
 use prost::Message;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// The generated schema, package `ember.work.v1`.
+/// The generated schema, package `ember.work.v1`. The two lints are about the shape prost
+/// generates from the schema (a oneof's variants, a field named `len`), which is not written here.
+#[allow(clippy::large_enum_variant, clippy::len_without_is_empty)]
 pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/ember.work.v1.rs"));
 }

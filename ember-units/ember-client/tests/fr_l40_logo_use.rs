@@ -3,8 +3,9 @@
 //! The app bar (the console's brand block, `src/app/ui/cr/shell.rs` `Brand`) draws the simplified mark
 //! `assets/brand/mark-simple.svg`. The full logo (`mark.svg`, `mark-sm.svg`) is drawn only at the
 //! Ember editor's top left, whose `icon:mark` image `src/app/ui/editor_icons.rs` resolves. The app icon
-//! (`app-icon.svg`, `favicon.svg`) goes only to the icon bundle the release workflow packs; no
-//! screen draws it. This scans the sources as text, so it needs no renderer.
+//! (`app-icon.svg`, `favicon.svg`) goes only to the icon bundle the release workflow packs and,
+//! as `app-icon.png`, to the icon of the running windows; no screen draws it. This
+//! scans the sources as text, so it needs no renderer.
 
 use std::path::{Path, PathBuf};
 
@@ -59,13 +60,20 @@ fn fr_l40_full_logo_only_in_the_editor_top_bar() {
 
 #[test]
 fn fr_l40_app_icon_only_in_the_icon_bundle() {
-    for asset in ["brand/app-icon.svg", "brand/app-icon.png", "brand/app-icon.ico", "brand/favicon.svg"] {
+    for asset in ["brand/app-icon.svg", "brand/app-icon.ico", "brand/favicon.svg"] {
         assert!(
             files_naming(asset).is_empty(),
             "a screen names the app icon {asset}: {:?} (FR-L40: it is the taskbar/dock icon only)",
             files_naming(asset)
         );
     }
+    // The PNG is also the icon of the running windows: one constant, read only where a window
+    // is described (`window_chrome_for`), never drawn by a screen.
+    assert_eq!(files_naming("brand/app-icon.png"), vec!["app/ui/cr/shell.rs".to_string()]);
+    let cr_shell = std::fs::read_to_string(app_dir().join("src/app/ui/cr/shell.rs")).unwrap();
+    let start = cr_shell.find("pub fn window_chrome_for(").expect("window_chrome_for");
+    let end = start + cr_shell[start..].find("\n}\n").expect("end of window_chrome_for");
+    assert!(cr_shell[start..end].contains(".with_icon(compose_rust::asset(compose_rust::schema::AssetKind::Png, APP_ICON_PNG))"));
     // The icon bundle is Dioxus.toml's [bundle] icon: app-icon.png and app-icon.ico, rendered from
     // app-icon.svg, which every packager reads; the release workflow passes the same PNG.
     let dioxus = std::fs::read_to_string(app_dir().join("Dioxus.toml")).expect("Dioxus.toml");

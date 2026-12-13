@@ -3021,6 +3021,9 @@ fn is_korean(text: &str) -> bool {
     text.chars().any(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c))
 }
 
+/// Said after `<what>하지 못했습니다.` when the computer refuses the folder (403 `forbidden_path`).
+pub const FORBIDDEN_FOLDER: &str = "이 컴퓨터에서 허용된 폴더 밖입니다";
+
 /// The notice for a failed call. A Korean message from the node is shown as it is (the node
 /// writes the whole sentence, detail after it); an English one (git's own, or a demo's) goes
 /// after "{what}하지 못했습니다:".
@@ -3028,6 +3031,8 @@ pub fn failure_text(what: &str, e: &ApiError) -> String {
     if let Some(reason) = history_error_reason(e) { return reason.to_string(); }
     match e {
         ApiError::Status { message, .. } if is_korean(message) => message.clone(),
+        // The computer's node refused the folder (SPEC FR-W4e): its own sentence, not the node's.
+        ApiError::Status { status: 403, code: Some(c), .. } if c == "forbidden_path" => format!("{what}하지 못했습니다. {FORBIDDEN_FOLDER}"),
         ApiError::Status { message, .. } => format!("{what}하지 못했습니다: {message}"),
         ApiError::Unauthorized(_) => format!("{what}하지 못했습니다. 서버 인증에 실패했습니다. 서버 토큰을 확인해 주세요"),
         other => format!("{what}하지 못했습니다. 서버에 닿지 않습니다: {other}"),
@@ -5162,6 +5167,24 @@ rename to new.txt
         assert_eq!(prs_from(Err(boom), 0), PrLoad::Failed("풀 리퀘스트 목록을 확인하지 못했습니다: boom".into()));
         let down = ApiError::Peer("refused".into());
         assert!(matches!(prs_from(Err(down), 0), PrLoad::Failed(t) if t.contains("서버에 닿지 않습니다")));
+    }
+
+    /// FR-W4e: a folder the computer refuses reads in Korean, without the node's English text
+    /// or the path.
+    #[test]
+    fn fr_w4e_a_forbidden_path_reads_in_korean() {
+        let refused = ApiError::Status {
+            status: 403,
+            code: Some("forbidden_path".into()),
+            message: "path is outside the allowed roots: /Volumes/x/work".into(),
+        };
+        let text = failure_text("풀 리퀘스트 목록을 확인", &refused);
+        assert_eq!(text, "풀 리퀘스트 목록을 확인하지 못했습니다. 이 컴퓨터에서 허용된 폴더 밖입니다");
+        assert!(!text.contains("allowed roots") && !text.contains("/Volumes"));
+        assert_eq!(prs_from(Err(refused), 0), PrLoad::Failed(text));
+        // Another 403 keeps its own text.
+        let other = ApiError::Status { status: 403, code: Some("scope_denied".into()), message: "no".into() };
+        assert_eq!(failure_text("상태를 확인", &other), "상태를 확인하지 못했습니다: no");
     }
 
     #[test]

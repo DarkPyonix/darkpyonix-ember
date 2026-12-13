@@ -185,7 +185,7 @@ impl ReceiveWriter {
 
         let mut files = Vec::with_capacity(declared.len());
         let mut total_written: u64 = 0;
-        for (idx, (decl, comps)) in declared.iter().zip(cleaned_paths.into_iter()).enumerate() {
+        for (idx, (decl, comps)) in declared.iter().zip(cleaned_paths).enumerate() {
             let part_path = partial_dir.join(format!("{idx}.part"));
             let written = match fs::metadata(&part_path) {
                 Ok(m) => m.len().min(decl.size),
@@ -278,7 +278,7 @@ impl ReceiveWriter {
             }
         }
 
-        let mut file = OpenOptions::new().create(true).write(true).open(&f.part_path)?;
+        let mut file = OpenOptions::new().create(true).truncate(false).write(true).open(&f.part_path)?;
         file.seek(SeekFrom::Start(offset))?;
         file.write_all(data)?;
         file.flush()?;

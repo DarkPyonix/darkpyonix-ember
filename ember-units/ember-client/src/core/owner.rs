@@ -76,14 +76,18 @@ pub const OWNER_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/mcp"),
     ("DELETE", "/api/mcp/{id}"),
     ("PATCH", "/api/mcp/{id}"),
+    ("DELETE", "/api/owner/profile"),
+    ("PUT", "/api/owner/profile"),
     ("DELETE", "/api/projects/{name}"),
     ("PATCH", "/api/projects/{name}"),
+    ("GET", "/api/projects/{name}/timeline"),
     ("POST", "/api/providers"),
     ("DELETE", "/api/providers/{id}"),
     ("POST", "/api/server-token/rotate"),
     ("POST", "/api/sessions/{id}/approvals/{approval_id}"),
     ("PUT", "/api/sessions/{id}/approve-all"),
     ("POST", "/api/tools/clis"),
+    ("POST", "/api/tools/integrations"),
     ("PUT", "/api/tools/{kind}/{id}/access"),
 ];
 

@@ -22,9 +22,9 @@ use compose_rust::{
 };
 
 pub use crate::app::ui::shell::{
-    active_menu, avatar_initial, badge_text, caption_reserved_width, nav_badge, nav_mode,
+    active_menu, badge_text, caption_reserved_width, nav_badge, nav_mode,
     screen_for, tab_badge, tab_for_menu, toggled_collapse, tinted_svg, BottomTab, NavBadge,
-    NavCounts, NavMenu, Screen, ShellMode, BOTTOM_TABS, DEMO_USER, ICON_GEAR_SVG, ICON_MOON_SVG,
+    NavCounts, NavMenu, Screen, ShellMode, BOTTOM_TABS, ICON_GEAR_SVG, ICON_MOON_SVG,
     ICON_MORE_SVG, ICON_SUN_SVG, MORE_MENUS, ORG_NAME, WINDOWS_CAPTION_HEIGHT_DP,
 };
 use super::components::{Clickable, EmberSheet, Label, NamedClickable};
@@ -33,6 +33,8 @@ pub const ICON_SEARCH_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" wid
 pub const ICON_MENU_SVG: &str = include_str!("../../../../assets/nav/menu.svg");
 pub const ICON_HASH_SVG: &str = include_str!("../../../../assets/nav/hash.svg");
 pub const ICON_USERS_SVG: &str = include_str!("../../../../assets/nav/users.svg");
+/// The person icon of the account button in demo (mockup `I("user")`, FR-L44.2).
+pub const ICON_USER_SVG: &str = include_str!("../../../../assets/nav/user.svg");
 pub const ICON_SMILE_SVG: &str = include_str!("../../../../assets/nav/smile.svg");
 pub const ICON_PLUS_SVG: &str = include_str!("../../../../assets/nav/plus.svg");
 pub const ICON_DATABASE_SVG: &str = include_str!("../../../../assets/nav/database.svg");
@@ -45,10 +47,18 @@ pub const ICON_NETWORK_SVG: &str = include_str!("../../../../assets/nav/network.
 pub const ICON_FAN_SVG: &str = include_str!("../../../../assets/nav/fan.svg");
 pub const ICON_GAUGE_SVG: &str = include_str!("../../../../assets/nav/gauge.svg");
 pub const ICON_CLOSE_SVG: &str = include_str!("../../../../assets/nav/close.svg");
+/// Heroicons pencil-square, the 새 세션 action.
+pub const ICON_EDIT_SVG: &str = include_str!("../../../../assets/nav/edit.svg");
 pub const ICON_INFO_SVG: &str = include_str!("../../../../assets/nav/info.svg");
 pub const ICON_CHEVRON_DOWN_SVG: &str = include_str!("../../../../assets/nav/chevron-down.svg");
 /// The mockup's `back` (Heroicons arrow-left, `icons.js`).
 pub const ICON_BACK_SVG: &str = include_str!("../../../../assets/nav/back.svg");
+/// Heroicons arrow-right, the forward action of a button (세션 열기, IDE 열기).
+pub const ICON_FORWARD_SVG: &str = include_str!("../../../../assets/nav/arrow-right.svg");
+/// Heroicons clock, the history action of a button (버전 관리).
+pub const ICON_CLOCK_SVG: &str = include_str!("../../../../assets/nav/clock.svg");
+/// Heroicons arrow-path, the refresh action of a button.
+pub const ICON_REFRESH_SVG: &str = include_str!("../../../../assets/nav/refresh.svg");
 
 use crate::app::model;
 use crate::app::ui::coexist::{shared_ui, SharedUi};
@@ -493,19 +503,44 @@ fn server_host() -> String {
     }
 }
 
-/// The user row at the foot of the sidebar: blue round avatar, name, and the server line (a dot
-/// and `<server> · 연결됨`). Collapsed only the avatar stays, at the same position
-/// (`.me div { opacity: 0 }`). `.me`: 8 padding, 12 gap; the two text lines at 1.25.
-pub fn UserRow(rail: bool) {
-    let p = ember_theme().palette;
-    let (name, _) = DEMO_USER;
-    let (line, lit) = match crate::app::services::try_services() {
+/// The footer's server line and whether it is lit, for the server this run uses (FR-L10.6).
+pub fn account_server_line() -> (String, bool) {
+    match crate::app::services::try_services() {
         Some(s) => {
             let (host, state) = (server_host(), s.client.read(|st| st.connection().clone()));
             server_line(&host, &state)
         }
         None => server_line("demo", &crate::core::state::ConnectionState::Offline),
+    }
+}
+
+/// The account button at the foot of the sidebar (FR-L44.2, FR-L10.6; mockup `meRow`). With a
+/// main server chosen: blue round avatar, name, and the server line (a dot and
+/// `<server> · 연결됨`). In demo: a dashed round avatar with the person icon, 계정 설정, and a
+/// grey dot with 데모로 실행 중. Collapsed only the avatar stays, at the same position
+/// (`.me div { opacity: 0 }`). `.me`: 8 padding, 12 gap; the two text lines at 1.25. Pressing it
+/// opens the account sheet (`super::account::AccountSheets`).
+pub fn UserRow(rail: bool) {
+    let p = ember_theme().palette;
+    let demo = crate::app::demo::is_active();
+    // The owner's name is the main server's (FR-L44.7); 이름 없음 while it is not known.
+    let owner = crate::app::ui::coexist::shared_ui().live.owner_name.get();
+    let (server, lit) = account_server_line();
+    let (name, line, lit) = if demo {
+        (crate::app::account::DEMO_NAME.to_string(), crate::app::account::DEMO_LINE.to_string(), false)
+    } else {
+        (crate::app::account::shown_name(owner.as_deref()).to_string(), server, lit)
     };
+    let letter = crate::app::account::avatar_letter(owner.as_deref());
+    let a11y = crate::app::account::button_name(demo, owner.as_deref(), &line);
+    let tip = a11y.clone();
+    NamedClickable(
+        &a11y,
+        Modifier::new().fill_max_width().squircle(CORNER_SM),
+        Alignment::CenterStart,
+        crate::app::open_account_sheet,
+        move || {
+        let body = move || {
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
             let centred = rail && auto_rail();
             if centred {
@@ -513,24 +548,32 @@ pub fn UserRow(rail: bool) {
             } else {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(ME_PAD)) };
             }
-            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
-                        .size(28.0, 28.0)
-                        .background(paint(p.blue.strong))
-                        .corner_radius(14.0), alignment = Alignment::Center, {
-                    Label(
-                        &avatar_initial(name),
-                        Fs::Sm,
-                        Weight::Semibold,
-                        Some(paint(compose_rust::Color::rgb(0xffffff))),
-                        None,
-                    );
-                }) };
+            if demo {
+                // `.av.me-demo`: no fill, a 1 px dashed `muted` ring, the 16 px person icon.
+                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
+                            .size(28.0, 28.0)
+                            .border_dashed(1.0, paint(p.muted), 3.0, 3.0)
+                            .corner_radius(14.0), alignment = Alignment::Center, {
+                        NavIcon(ICON_USER_SVG, p.muted.to_argb(), 16.0);
+                    }) };
+            } else {
+                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
+                            .size(28.0, 28.0)
+                            .background(paint(p.blue.strong))
+                            .corner_radius(14.0), alignment = Alignment::Center, {
+                        // The name's first letter, or the person glyph while there is no name.
+                        match &letter {
+                            Some(l) => Label(l, Fs::Sm, Weight::Semibold, Some(paint(compose_rust::Color::rgb(0xffffff))), None),
+                            None => NavIcon(ICON_USER_SVG, 0xffff_ffff, 16.0),
+                        }
+                    }) };
+            }
             if centred {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
             } else if !rail {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
                 { use ::compose_rust::ui::Column; Column!({
-                    Label(name, Fs::Sm, Weight::Semibold, None, Some(1));
+                    Label(&name, Fs::Sm, Weight::Semibold, None, Some(1));
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, {
                         let dot = if lit { p.green.strong } else { p.muted };
                         { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(6.0, 6.0).background(paint(dot)).corner_radius(3.0), {}) };
@@ -540,11 +583,20 @@ pub fn UserRow(rail: bool) {
                 }) };
             }
         }) };
+        };
+        // The rail shows the avatar alone, so its name is the tooltip, as for the rail's tools.
+        if rail {
+            { use ::compose_rust::ui::Tooltip; Tooltip!(tip, content = body) };
+        } else {
+            body();
+        }
+        },
+    );
 }
 
 /// Whether the demo-only sidebar/phone-menu rows (`플랫폼: 기타`, `데모 초기화`) are shown.
 pub fn show_demo_tools() -> bool {
-    crate::app::demo::active_from_env()
+    crate::app::demo::is_active()
 }
 
 /// The sidebar's width: [`SIDE_W`] expanded, [`COLLAPSED_W`] desktop-collapsed (1280 dp and
@@ -565,16 +617,16 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
     let pref = ui.theme_pref.get();
     let width = sidebar_width(rail, auto_rail());
     let theme_svg = if theme.scheme == Scheme::Dark { ICON_MOON_SVG } else { ICON_SUN_SVG };
-    // The automatic rail (below 1280 dp) keeps its old centred layout (FR-L10.6).
-    let legacy = rail && auto_rail();
-    let side = if legacy { 0.0 } else { SIDE_PAD };
+    // The automatic rail (below 1280 dp) keeps its centred layout (FR-L10.6).
+    let centred_rail = rail && auto_rail();
+    let side = if centred_rail { 0.0 } else { SIDE_PAD };
     // Spacers include the column's 2 px gap on either side.
-    let top = if legacy { 14.0 } else { SP[4] };
+    let top = if centred_rail { 14.0 } else { SP[4] };
     // macOS: the traffic lights float over the sidebar's top-left, so the first row starts below them.
     let top = top + crate::app::ui::safe_area::sidebar_top_inset(crate::app::ui::safe_area::safe_area());
-    let below_brand = if legacy { 10.0 } else { 20.0 };
+    let below_brand = if centred_rail { 10.0 } else { 20.0 };
     // `.side` bottom padding 8 dp (was 20); the column's 2 dp gap is part of it.
-    let bottom = if legacy { 26.0 } else { SP[1] - 2.0 };
+    let bottom = if centred_rail { 26.0 } else { SP[1] - 2.0 };
     let demo_tools = show_demo_tools();
     let plat_ios = remember(|| mutable_state_of(false));
     let plat_label = if plat_ios.get() { "플랫폼: iOS" } else { "플랫폼: 기타" };
@@ -582,7 +634,7 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(width - 1.0).fill_max_height().background(paint(p.bg)), {
                 { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(side)) };
-                    { use ::compose_rust::ui::Column; Column!(spacing = 2.0, alignment = if legacy { Alignment::TopCenter } else { Alignment::TopStart }, modifier = Modifier::new().weight(1.0).fill_max_height(), {
+                    { use ::compose_rust::ui::Column; Column!(spacing = 2.0, alignment = if centred_rail { Alignment::TopCenter } else { Alignment::TopStart }, modifier = Modifier::new().weight(1.0).fill_max_height(), {
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(top)) };
                             let ud = ui.clone();
                             Brand(rail, move || press_logo(&ud), on_collapse);
@@ -597,7 +649,7 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[1])) };
                             // In the rail the border spans the 44 px tool width only.
                             let divider = Modifier::new().height(1.0).background(paint(p.line));
-                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = if legacy { divider.width(44.0) } else { divider.fill_max_width() }) };
+                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = if centred_rail { divider.width(44.0) } else { divider.fill_max_width() }) };
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(4.0)) };
                             let u = ui.clone();
                             ToolRow(theme_svg, &format!("테마: {}", pref.label()), rail, move || {
@@ -619,9 +671,9 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
                                 });
                             }
                             // `.me`: 8 margin and 8 padding above the avatar.
-                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(if legacy { 16.0 } else { ME_PAD + ME_PAD })) };
+                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(if centred_rail { 16.0 } else { ME_PAD + ME_PAD })) };
                             UserRow(rail);
-                            if !legacy {
+                            if !centred_rail {
                                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(ME_PAD)) };
                             }
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(bottom)) };
@@ -632,6 +684,10 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(1.0).fill_max_height().background(paint(p.line))) };
     }) };
 }
+
+/// The corner of a tab in the bottom tab bar, in dp: the pill behind the chosen tab, and the
+/// shape every tab presses in.
+pub const TAB_PILL_R: f32 = 20.0;
 
 /// The floating bottom bar: five equal-width tabs, icon above an 11 px label, red badges. It
 /// floats [`TABBAR_BOTTOM_GAP`] above the window's bottom safe area (`.side{bottom:calc(
@@ -665,14 +721,15 @@ pub fn BottomBar(active: NavMenu, counts: NavCounts, on_choose: impl FnMut(Botto
                             let ink = if tab == marked { p.text } else { p.muted };
                             // The selected tab sits on a `--sel` pill, 52 px high.
                             let bg = if tab == marked { paint(p.sel) } else { transparent() };
+                            // The pill is the tab itself, so the press tint and the focus ring
+                            // take its 20 dp corner (FR-L34.2). It fills its cell
+                            // (`.nav.tab{flex:1 1 0;min-width:0}` at 560 and below): a fixed 70 dp
+                            // pill overflowed a 360 window (FR-L28.1).
                             Clickable(
-                                Modifier::new().weight(1.0).height(52.0),
+                                Modifier::new().weight(1.0).height(52.0).background(bg).corner_radius(TAB_PILL_R),
                                 Alignment::Center,
                                 move || choose_tab(tab),
                                 || {
-                                  // The pill fills its cell (`.nav.tab{flex:1 1 0;min-width:0}` at 560
-                                  // and below): a fixed 70 dp pill overflowed a 360 window (FR-L28.1).
-                                  { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(52.0).background(bg).corner_radius(20.0), alignment = Alignment::Center, {
                                     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height(), alignment = Alignment::Center, {
                                         { use ::compose_rust::ui::Column; Column!(alignment = Alignment::TopCenter, spacing = 2.0, {
                                             NavIcon(tab.svg(), ink.to_argb(), 18.0);
@@ -687,7 +744,6 @@ pub fn BottomBar(active: NavMenu, counts: NavCounts, on_choose: impl FnMut(Botto
                                                     }) };
                                                 }) };
                                         }
-                                    }) };
                                     }) };
                                 },
                             );
@@ -765,6 +821,12 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
                             .squircle(CORNER_MD)
                             .padding(4.0), {
                         { use ::compose_rust::ui::Column; Column!({
+                            // The account button of a phone (FR-L44.2; mockup `.pmenu-pop`).
+                            let o = open;
+                            menu_item(ICON_USER_SVG, &account_menu_label(), move || {
+                                o.set(false);
+                                crate::app::open_account_sheet();
+                            });
                             let (u, o) = (ui.clone(), open);
                             menu_item(theme_svg, "테마 전환", move || {
                                 u.set_theme_pref(u.theme_pref.get_untracked().next());
@@ -801,6 +863,13 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
         }) };
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
     }) };
+}
+
+/// The phone menu's account row: 계정 설정 (데모로 실행 중), or the user and the server
+/// (FR-L44.2).
+pub fn account_menu_label() -> String {
+    let owner = crate::app::ui::coexist::shared_ui().live.owner_name.get();
+    crate::app::account::menu_label(crate::app::demo::is_active(), owner.as_deref(), &server_host())
 }
 
 /// `.pmenu-pop button`: 38 px high, 10 px side padding, 8 px gap.
@@ -964,6 +1033,8 @@ pub fn shell() {
             super::new_session::NewSessionDialog();
             // The owner claim's code entry and requests (FR-S12, #842).
             super::owner_claim::OwnerClaimSheet();
+            // The account button's sheet: 메인 서버 설정 in demo, 계정 otherwise (FR-L44.2).
+            super::account::AccountSheets();
         }) };
 }
 
@@ -1082,6 +1153,18 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
             ui.open_characters("");
             shell
         }
+        // FR-L37 (#477): the editor window alone, on the demo's sample project, for captures
+        // beside `editor.html`. Debug builds with demo data only.
+        Some("editor") => {
+            if let Some(c) = preview_editor_connection(Some("editor"), cfg!(debug_assertions), preview_demo_session()) {
+                // Trust granted as the prompt's 신뢰 stores it, and the mockup's tabs (FR-L37 (a), (b)).
+                ui.update_prefs(|p| preview_trust(&mut p.workspace_trust, &c));
+                *PREVIEW.lock().unwrap() = Some(crate::app::demo::preview_editor(&c.folder));
+                ui.open_editor_connection(c);
+                EDITOR_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            shell
+        }
         Some("conversation") => {
             let sid = std::env::var("EMBER_CR_SESSION")
                 .ok()
@@ -1106,6 +1189,60 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
         builder
     };
     (builder, ShellRoot)
+}
+
+/// The demo session whose project folder the `editor` review route opens (FR-L37).
+const PREVIEW_EDITOR_SESSION: &str = "demo-s1";
+
+/// Set by the `editor` review route: the shell's window is not composed, so the editor's window
+/// is the process's only one and a capture by pid finds it (FR-L37).
+static EDITOR_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The editor the `EMBER_CR_ROUTE=editor` review route opens (FR-L37, #477): the connection the
+/// demo's Ember 에디터 button builds for `demo_session` (its project and folder). `None` in a
+/// release build, without demo data, or for any other route. Pure, for tests.
+pub fn preview_editor_connection(
+    route: Option<&str>,
+    debug: bool,
+    demo_session: Option<(String, String)>,
+) -> Option<crate::app::ide::EditorConnection> {
+    if !debug || route != Some("editor") {
+        return None;
+    }
+    let (project, folder) = demo_session?;
+    let launch = crate::app::demo::ide_launch(PREVIEW_EDITOR_SESSION, &project, &folder);
+    Some(crate::app::ide::editor_connection(Some(&Ok(launch))))
+}
+
+/// Grants trust to the preview editor's folder the way the trust prompt's 신뢰 stores it
+/// (`workspace_trust::remember`, FR-L31.18 (2)), so the window opens trusted (FR-L37 (a)). Pure.
+pub fn preview_trust(saved: &mut std::collections::BTreeMap<String, bool>, c: &crate::app::ide::EditorConnection) {
+    let computer = c.computer.as_deref().unwrap_or_default();
+    crate::app::ui::workspace_trust::remember(saved, computer, &c.folder, true);
+}
+
+/// What the `editor` review route opens once its window is drawn (FR-L37 (b), (d)); `None` for
+/// every other start.
+static PREVIEW: std::sync::Mutex<Option<crate::app::demo::PreviewEditor>> = std::sync::Mutex::new(None);
+
+/// Takes what the `editor` review route asked for; the second call gets nothing (FR-L37).
+pub fn take_preview() -> Option<crate::app::demo::PreviewEditor> {
+    PREVIEW.lock().unwrap().take()
+}
+
+/// The project and folder of the demo session the `editor` route opens; `None` without demo data.
+/// The preview project and its folder, prepared with the mockup's state (FR-L37 (d)).
+fn preview_demo_session() -> Option<(String, String)> {
+    let s = crate::app::services::try_services()?;
+    s.demo.as_ref()?;
+    let data_dir = s.config.data_dir.as_deref()?;
+    match crate::app::demo::prepare_preview(data_dir) {
+        Ok(folder) => Some((crate::app::demo::PREVIEW_PROJECT.to_string(), folder.to_string_lossy().into_owned())),
+        Err(error) => {
+            tracing::warn!(%error, "preparing the editor preview failed");
+            None
+        }
+    }
 }
 
 /// Whether the app runs several platform windows: every desktop. Android has the one window.
@@ -1136,7 +1273,12 @@ pub fn ShellRoot() {
 #[Composable]
 pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Element) {
     use compose_rust::ui::Window;
-    let shell_open = remember(|| mutable_state_of(true));
+    let shell_open = remember(|| mutable_state_of(!EDITOR_ONLY.load(std::sync::atomic::Ordering::Relaxed)));
+    // Starting again into a new main server (FR-L44.4): no window is composed, so the last one
+    // closes, the window loop ends and the exit path runs before the new process starts.
+    if shared_ui().restarting.get() {
+        return;
+    }
     let editors = shared_ui().editors.get();
     if shell_open.get() {
         let (w, h) = requested_size();
@@ -1255,6 +1397,79 @@ pub fn SingleWindowRoot(main_screen: fn(), editor_app: fn() -> dioxus_compose::E
 
 #[cfg(test)]
 mod tests {
+    /// FR-L37 (#477): `EMBER_CR_ROUTE=editor` opens the demo session's editor on its sample
+    /// folder, in a debug build with demo data only.
+    #[test]
+    fn fr_l37_editor_route_opens_the_demo_editor_in_debug_builds_only() {
+        let demo = || Some(("demo-project".to_string(), "/data/demo/demo-project".to_string()));
+        let c = super::preview_editor_connection(Some("editor"), true, demo()).expect("the demo editor");
+        assert_eq!(
+            (c.project.as_str(), c.folder.as_str(), c.session.as_str()),
+            ("demo-project", "/data/demo/demo-project", "demo-s1")
+        );
+        assert!(super::preview_editor_connection(Some("editor"), false, demo()).is_none(), "release builds ignore the hook");
+        assert!(super::preview_editor_connection(Some("editor"), true, None).is_none(), "only with demo data");
+        assert!(super::preview_editor_connection(Some("home"), true, demo()).is_none());
+        assert!(super::preview_editor_connection(None, true, demo()).is_none());
+    }
+
+    /// FR-L37 (#477): the route trusts the demo folder as the prompt's 신뢰 would, so the window
+    /// opens without the prompt and outside restricted mode.
+    #[test]
+    fn fr_l37_editor_route_trusts_the_demo_folder_as_a_user_grant() {
+        use crate::app::ui::workspace_trust::{decision, remember, TrustState};
+        let demo = Some(("demo-project".to_string(), "/data/demo/demo-project".to_string()));
+        let c = super::preview_editor_connection(Some("editor"), true, demo).unwrap();
+        let mut saved = std::collections::BTreeMap::new();
+        super::preview_trust(&mut saved, &c);
+        let mut by_user = std::collections::BTreeMap::new();
+        remember(&mut by_user, "", "/data/demo/demo-project", true);
+        assert_eq!(saved, by_user, "stored as a user grant");
+        let state = TrustState::at_open(decision(&saved, c.computer.as_deref().unwrap_or_default(), &c.folder));
+        assert!(state.trusted && !state.prompt && !state.banner_shown());
+        assert_eq!(decision(&saved, "", "/data/demo/other"), None, "other folders still ask");
+    }
+
+    /// FR-L37 (#477): the route opens the mockup's three tabs as full tabs, the first current.
+    #[test]
+    fn fr_l37_editor_route_opens_the_mockup_tabs() {
+        let paths = crate::app::demo::preview_tab_paths("/data/demo/demo-project/");
+        assert_eq!(
+            paths,
+            vec![
+                "/data/demo/demo-project/ember-units/ember-server/src/session_shim.rs",
+                "/data/demo/demo-project/ember-units/ember-server/src/session.rs",
+                "/data/demo/demo-project/ember-units/ember-server/Cargo.toml",
+            ]
+        );
+        let mut tabs = crate::app::ui::editor::EditorTabs::default();
+        crate::app::ui::editor_workbench::open_preview_tabs_in(&mut tabs, &paths);
+        assert_eq!(tabs.paths(), paths.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(tabs.current_path(), Some(paths[0].as_str()));
+        assert!(!tabs.is_preview(&paths[2]), "full tabs, not the preview tab");
+        let preview = crate::app::demo::preview_editor("/data/demo/demo-project/");
+        assert_eq!(preview.tabs, paths);
+        *super::PREVIEW.lock().unwrap() = Some(preview.clone());
+        assert_eq!(super::take_preview(), Some(preview));
+        assert!(super::take_preview().is_none());
+    }
+
+    /// FR-L37 (d): the explorer opens the mockup's folders and selects the current file; the caret
+    /// is at line 15, column 22.
+    #[test]
+    fn fr_l37_preview_explorer_and_caret_match_the_mockup() {
+        let p = crate::app::demo::preview_editor("/d/darkpyonix-ember");
+        assert_eq!(
+            p.expanded,
+            vec!["/d/darkpyonix-ember/docs", "/d/darkpyonix-ember/ember-units", "/d/darkpyonix-ember/ember-units/ember-server", "/d/darkpyonix-ember/ember-units/ember-server/src"]
+        );
+        assert_eq!(p.selected, "/d/darkpyonix-ember/ember-units/ember-server/src/session_shim.rs");
+        assert_eq!(p.selected, p.tabs[0], "the selected row is the current tab");
+        assert_eq!((p.caret.0 + 1, p.caret.1 + 1), (15, 22));
+        let line = crate::app::demo::MOCKUP_FILES.iter().find(|(n, _)| *n == crate::app::demo::PREVIEW_CURRENT).unwrap().1.lines().nth(14).unwrap();
+        assert!(line.len() >= 21, "column 22 is on line 15: {line}");
+    }
+
     /// FR-L10.6: collapsing changes only the width. Every icon (nav rows, tool rows, the
     /// avatar, the brand mark) starts at the same x collapsed and expanded, and the two share
     /// the one row layout: the rows have no rail-only branch for the icon.
@@ -1276,13 +1491,13 @@ mod tests {
         assert!(desk.contains("height(BRAND_ROW_H)") && desk.contains("width(6.0)") && desk.contains("FoldButton(true"), "{desk}");
         assert!(!desk.contains("LogoButton") && !desk.contains("Column!"), "the control takes the mark's place, no stack");
         let side = prod_src().split("pub fn Sidebar(").nth(1).unwrap().split("\n}\n").next().unwrap();
-        assert!(side.contains("let top = if legacy {") && side.contains("let below_brand = if legacy {"), "no vertical change on the desktop collapse");
+        assert!(side.contains("let top = if centred_rail {") && side.contains("let below_brand = if centred_rail {"), "no vertical change on the desktop collapse");
         let prod = include_str!("shell.rs").split("#[cfg(test)]").next().unwrap();
         let row = prod.split("pub fn NavRow(").nth(1).unwrap().split("\n}\n").next().unwrap();
-        let legacy_end = row.find("return;").unwrap();
+        let auto_rail_end = row.find("return;").unwrap();
         let icon = row.find("NavIcon(menu.svg()").unwrap();
-        assert!(row[..legacy_end].contains("rail && auto_rail()"), "only the automatic rail is the old layout");
-        assert!(row[legacy_end..icon].contains("ROW_PAD") && !row[legacy_end..icon].contains("if rail"), "the icon's x ignores `rail`");
+        assert!(row[..auto_rail_end].contains("rail && auto_rail()"), "only the automatic rail keeps the centred layout");
+        assert!(row[auto_rail_end..icon].contains("ROW_PAD") && !row[auto_rail_end..icon].contains("if rail"), "the icon's x ignores `rail`");
     }
 
     /// FR-L10.6: the footer is tight and the server line is real: green and `<server> · 연결됨`
@@ -1777,27 +1992,23 @@ mod tests {
     }
 
     #[test]
-    fn fr_l28_demo_sidebar_tools_are_hidden_outside_demo_mode_and_reset_works() {
+    fn fr_l28_demo_sidebar_tools_show_in_demo_and_reset_works() {
         use compose_rust::protocol::decode_batch;
         use compose_rust::{Host, Recomposer};
 
         let _guard = crate::app::services::test_guard();
-        // Outside demo mode (when EMBER_DEMO_DATA is not "1"), neither Sidebar nor PhoneMenu
-        // renders the demo-only rows ("플랫폼: 기타", "데모 초기화").
-        if std::env::var(crate::app::demo::DEMO_ENV).ok().as_deref() != Some("1") {
-            assert!(!show_demo_tools());
-            let mut host_s = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
-            let batch_s = decode_batch(host_s.rebuild().expect("rebuild")).expect("decode");
-            assert!(has_text(&batch_s, "설정"));
-            assert!(!has_text(&batch_s, "플랫폼: 기타"));
-            assert!(!has_text(&batch_s, "데모 초기화"));
+        // The test services run on the demo source (FR-L44.1), so the sidebar and the phone menu
+        // show the demo-only rows ("플랫폼: 기타", "데모 초기화") beside 설정.
+        assert!(show_demo_tools());
+        let mut host_s = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
+        let batch_s = decode_batch(host_s.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch_s, "설정"));
+        assert!(has_text(&batch_s, "데모 초기화"));
 
-            let mut host_p = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
-            let batch_p = decode_batch(host_p.rebuild().expect("rebuild")).expect("decode");
-            assert!(has_text(&batch_p, "설정"));
-            assert!(!has_text(&batch_p, "플랫폼: 기타"));
-            assert!(!has_text(&batch_p, "데모 초기화"));
-        }
+        let mut host_p = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
+        let batch_p = decode_batch(host_p.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch_p, "설정"));
+        assert!(has_text(&batch_p, "데모 초기화"));
 
         // Verify `services().reset_demo()` genuinely restores demo state after a mutation.
         let s = crate::app::services::services();
@@ -1808,6 +2019,144 @@ mod tests {
         assert!(len_after_send > initial);
         assert!(s.reset_demo());
         assert_eq!(d.events_for("demo-s1").len(), initial);
+    }
+
+    /// FR-L44.2: on demo data the account button reads 계정 설정 and 데모로 실행 중 in the
+    /// sidebar, keeps its accessible name in the rail (the avatar alone), and is the phone
+    /// menu's first row.
+    #[test]
+    fn fr_l44_2_the_account_button_shows_the_demo_state() {
+        use compose_rust::protocol::decode_batch;
+        use compose_rust::{Host, Recomposer};
+        use crate::app::account::{menu_label, DEMO_A11Y, DEMO_LINE, DEMO_NAME};
+
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch, DEMO_NAME) && has_text(&batch, DEMO_LINE));
+        assert!(!has_text(&batch, crate::app::account::NO_NAME), "no user row before the account is set up");
+        let all: String = batch.iter().map(|m| format!("{m:?}")).collect();
+        assert!(all.contains(DEMO_A11Y), "the button's accessible name: {all}");
+
+        let mut host = Host::new(|| Box::new(Recomposer::new(rail_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(!has_text(&batch, DEMO_NAME), "the rail keeps the avatar alone");
+        let all: String = batch.iter().map(|m| format!("{m:?}")).collect();
+        assert!(all.contains(DEMO_A11Y), "the rail's button keeps its name: {all}");
+
+        let mut host = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch, &menu_label(true, None, "")), "the phone menu's account row");
+        assert_eq!(account_menu_label(), "계정 설정 (데모로 실행 중)");
+    }
+
+    /// FR-L44.2, FR-L44.5: with a main server chosen the button shows the user, and the
+    /// demo-only rows (플랫폼, 데모 초기화) are gone from the sidebar and the phone menu.
+    #[test]
+    fn fr_l44_2_the_account_button_shows_the_user_with_a_server() {
+        use compose_rust::protocol::decode_batch;
+        use compose_rust::{Host, Recomposer};
+        use crate::app::account::{DEMO_LINE, DEMO_NAME};
+
+        let _guard = crate::app::services::test_guard();
+        let _server = crate::app::demo::test_state::with_server();
+        crate::app::ui::coexist::shared_ui().live.owner_name.set(Some("octocat".into()));
+        assert!(!show_demo_tools());
+        let mut host = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch, "octocat"), "the user's name");
+        assert!(!has_text(&batch, DEMO_NAME) && !has_text(&batch, DEMO_LINE));
+        assert!(has_text(&batch, "설정") && !has_text(&batch, "데모 초기화"));
+        let all: String = batch.iter().map(|m| format!("{m:?}")).collect();
+        assert!(all.contains("계정 octocat, 메인 서버 "), "the button's accessible name: {all}");
+
+        let mut host = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch, &account_menu_label()), "the phone menu's account row");
+        assert!(account_menu_label().starts_with("octocat \u{b7} "));
+        assert!(has_text(&batch, "설정") && !has_text(&batch, "데모 초기화"));
+    }
+
+    /// FR-L44.7: the account row, its avatar and the phone menu show the server's owner name.
+    #[test]
+    fn fr_l44_7_the_account_row_and_the_greeting_show_the_owner_name() {
+        use compose_rust::protocol::decode_batch;
+        use compose_rust::{Host, Recomposer};
+
+        let _guard = crate::app::services::test_guard();
+        let _server = crate::app::demo::test_state::with_server();
+        crate::app::ui::coexist::shared_ui().live.owner_name.set(Some("이름".into()));
+        let mut host = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch, "이름"), "the name");
+        assert!(has_text(&batch, "이"), "the avatar's letter");
+        assert!(!has_text(&batch, crate::app::account::NO_NAME));
+        assert_eq!(account_menu_label(), format!("이름 \u{b7} {}", server_host()));
+        // 홈 greets by the same state.
+        let home = include_str!("home.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(home.contains("crate::app::account::greeting(ui.live.owner_name.get().as_deref(), GREETING)"), "the greeting reads the owner name");
+    }
+
+    /// FR-L44.7: while the name is not known the row says so, the avatar has no letter, and
+    /// the greeting is the question alone.
+    #[test]
+    fn fr_l44_7_without_a_name_the_row_says_so_and_the_greeting_is_the_question() {
+        use compose_rust::protocol::decode_batch;
+        use compose_rust::{Host, Recomposer};
+        use crate::app::account::{greeting, NO_NAME};
+
+        let _guard = crate::app::services::test_guard();
+        let _server = crate::app::demo::test_state::with_server();
+        let mut host = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert!(has_text(&batch, NO_NAME), "the row says there is no name");
+        let all: String = batch.iter().map(|m| format!("{m:?}")).collect();
+        assert!(all.contains(&format!("계정 {NO_NAME}, 메인 서버 ")), "the button's accessible name: {all}");
+        assert_eq!(account_menu_label(), format!("{NO_NAME} \u{b7} {}", server_host()));
+        assert_eq!(greeting(None, crate::app::ui::home::GREETING), "무엇을 도와줄까요?");
+    }
+
+    /// FR-L44.7: no name is written into the shell.
+    #[test]
+    fn fr_l44_7_no_name_constant_in_the_shell() {
+        let needle = ["DEMO", "USER"].join("_");
+        for (file, src) in [
+            ("app/ui/shell.rs", include_str!("../shell.rs")),
+            ("app/ui/cr/shell.rs", include_str!("shell.rs")),
+            ("app/ui/cr/home.rs", include_str!("home.rs")),
+            ("app/ui/cr/account.rs", include_str!("account.rs")),
+        ] {
+            assert!(!src.contains(&needle), "{file} still has the name constant");
+        }
+    }
+
+    /// FR-L34.2 (#1444): a tab of the bottom bar carries its pill (fill and 20 dp corner) on the
+    /// node that takes the click, so the press tint and the focus ring are the pill, not a
+    /// square over it.
+    #[test]
+    fn fr_l34_2_a_bottom_tab_presses_in_its_pill() {
+        use compose_rust::protocol::{decode_batch, Mutation};
+        use compose_rust::{Host, Recomposer};
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| Box::new(Recomposer::new(|| BottomBar(NavMenu::Home, NavCounts::default(), |_| {}))));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let mut clicked: Vec<u32> = Vec::new();
+        let mut mods: std::collections::HashMap<u32, Vec<String>> = std::collections::HashMap::new();
+        for m in batch.iter() {
+            match m {
+                Mutation::SetProp { node_id, property, .. } if format!("{property:?}") == "OnClick" => clicked.push(*node_id),
+                Mutation::SetModifier { node_id, modifier, .. } => mods.entry(*node_id).or_default().push(format!("{modifier:?}")),
+                _ => {}
+            }
+        }
+        assert_eq!(clicked.len(), BOTTOM_TABS.len(), "one pressed node per tab");
+        let corner = format!("Shape {{ top_start: {TAB_PILL_R:?}");
+        for id in clicked {
+            let m = &mods[&id];
+            assert!(m.iter().any(|x| x.starts_with(&corner)), "the tab's corner is on the pressed node: {m:?}");
+            assert!(m.iter().any(|x| x.starts_with("Background")), "and so is its fill: {m:?}");
+            assert!(m.iter().any(|x| x.starts_with("PressFeedback")), "{m:?}");
+        }
     }
 
     /// Every `SetModifier` one composition sends, as debug text.
@@ -1953,13 +2302,15 @@ mod tests {
             (click_nodes, mods, widgets, parents, texts, names)
         };
 
-        // 1. Standard rail (`Sidebar(true, ...)`): the mark (opens the dashboard, FR-L39), the
-        // fold control, 8 nav items and 3 footer tools = 13 buttons.
+        // 1. The rail (`Sidebar(true, ...)`) on demo data, as the test services are: the mark
+        // (opens the dashboard, FR-L39), the fold control, the nav items, the three footer
+        // tools, the two demo tools and the account button (FR-L44.2).
         let (rail_clicks, rail_mods, rail_widgets, rail_parents, rail_texts, rail_names) = extract_buttons(rail_probe);
         let expected_standard: Vec<&str> = [a11y::DASH_OPEN, a11y::SIDEBAR_TOGGLE]
             .into_iter()
             .chain(NavMenu::ALL.iter().map(|m| m.label()))
-            .chain([a11y::THEME, a11y::SEARCH, a11y::SETTINGS])
+            .chain([a11y::THEME, a11y::SEARCH, a11y::SETTINGS, a11y::PLATFORM, a11y::DEMO_RESET])
+            .chain([crate::app::account::DEMO_A11Y])
             .collect();
         assert_eq!(rail_clicks.len(), expected_standard.len(), "standard rail button count");
 

@@ -76,7 +76,7 @@ async fn get_agent_settings(State(s): State<Arc<Sessions>>) -> ApiResult<impl In
     let mut settings = serde_json::Map::new();
     for h in harnesses {
         // Rows of a harness that is gone (or the `_defaults` row) are not reported.
-        let Some(kind) = AgentKind::parse(&h).filter(|k| *k != AgentKind::Scripted) else { continue };
+        let Some(kind) = AgentKind::parse(&h).filter(|k| !k.is_scripted()) else { continue };
         let stored = s.harness_settings(kind)?.stored_json();
         if !stored.is_empty() {
             settings.insert(h, Value::Object(stored));
@@ -99,7 +99,7 @@ async fn put_agent_settings(
     Json(body): Json<Value>,
 ) -> ApiResult<impl IntoResponse> {
     let kind = match AgentKind::parse(&agent) {
-        Some(k) if k != AgentKind::Scripted => k,
+        Some(k) if !k.is_scripted() => k,
         _ => return Err(ApiError(StatusCode::NOT_FOUND, format!("unknown agent {agent}"))),
     };
     let obj = body.as_object().ok_or_else(|| unprocessable("body must be an object"))?;
@@ -214,7 +214,7 @@ async fn put_agent_defaults(
             let parsed = opt_str(v, DEFAULT_AGENT_KEY)?;
             if let Some(ref a) = parsed {
                 match AgentKind::parse(a) {
-                    Some(k) if k != AgentKind::Scripted => {}
+                    Some(k) if !k.is_scripted() => {}
                     _ => return Err(bad(format!("unknown agent {a}"))),
                 }
             }

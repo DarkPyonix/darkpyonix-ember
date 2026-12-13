@@ -1,74 +1,63 @@
-//! Persistent terminal sessions (SPEC §P, FR-P1–FR-P6; design: `docs/design/TERMINALS.md`).
+//! Persistent terminal sessions (SPEC §P, FR-P1 to FR-P9; design: `docs/design/TERMINALS.md`).
 //!
 //! Unlike an exec (`crate::work`), whose PTY is killed once its work is cancelled or left
-//! detached past its grace period, a
-//! persistent session is owned by ember node: it is created by one request, any number of
-//! clients attach and detach over WebSockets, and the process keeps running when every client
-//! is gone. Clients are the VS Code window (through `ember-term`), the Ember editor, agents and
-//! people.
+//! detached past its grace period, a persistent session lives in a keeper process of the core
+//! darkpyonix package (FR-P9): `darkpyonix term new` starts it, and it outlives this node, the
+//! server and the manager. The node is one of the keeper's clients. It keeps what Ember adds on
+//! top: the screen model for redraw on attach, the output ring with offsets (`FR-X9e`), input
+//! order, control and the size policy (`FR-P4`), and its clients through terminal work
+//! (`FR-X9b`, `crate::work`): the Ember editor, agents and people. VS Code's terminals are keepers too, attached by `vscode-darkpyonix`
+//! directly, so they are in this list as well.
 //!
+//! - [`keeper`]: the `darkpyonix term` CLI and the keeper connection (core PROTOCOL §7).
+//! - [`model`]: the node's own requests and events of a session, which terminal work maps to.
 //! - [`screen`]: the terminal model (alacritty_terminal): snapshot on attach, 10,000 lines of
 //!   scrollback.
-//! - [`session`]: one session: PTY threads, clients, input order, control, size policy.
-//! - `ember_platform::pty` (the platform driver, SPEC FR-D3): PTY spawn and the keeper process
-//!   that lets a session outlive a node restart.
-//! - [`store`]: metadata on disk, so a restarted node re-adopts or reports what died.
+//! - [`session`]: one session: its keeper link, clients, input order, control, size policy.
 //!
-//! Lifetimes: a session survives client disconnects and ember server restarts (ember server is
-//! only a client). It survives an **ember node** restart only if its keeper is alive (the
-//! default when a state dir is configured; disabled with `EMBER_NODE_KEEP_PTY=0`), and then only
-//! best effort: scrollback carries over a graceful restart (SIGTERM/SIGINT), not a crash, and
-//! the exit status of a re-adopted process is unknown. Sessions whose PTY cannot be recovered
-//! are listed as `lost`.
+//! Lifetimes: a session survives client disconnects and ember server and ember node restarts,
+//! because its keeper does. When the node starts it lists the keepers and attaches to each; the
+//! keeper replays its output ring, which rebuilds the screen. The node writes no terminal records.
 
+pub mod keeper;
+pub mod model;
 pub mod screen;
 pub mod session;
-pub mod store;
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use ember_platform::pty;
 use ember_platform::types::PtySize;
 
-use crate::jobs::{now_ms, Jobs, Removal};
-use ember_network::node_proto::*;
+use crate::jobs::{now_ms, Jobs, NodeEventKind, Removal};
+use self::model::{TermCreateRequest, TermCreateResponse, TermInfo, TermListQuery, TermOrigin, TermState};
 
-#[cfg(unix)]
-use ember_platform::pty::Pty;
-use self::session::{Child, Session, TermRecord};
-use self::store::Store;
+use self::keeper::{Announce, Cli, NewKeeper};
+use self::session::{Session, TermRecord};
 
 /// Finished (exited or lost) sessions kept in the listing; older ones are forgotten.
 pub const MAX_FINISHED: usize = 100;
 /// Finished sessions whose screen is kept for re-attach (a task's output, FR-P5).
 pub const MAX_FINISHED_SCREENS: usize = 20;
 pub const DEFAULT_SIZE: PtySize = PtySize { rows: 24, cols: 80 };
+/// How often a listing looks for keepers made by others (VS Code, the CLI).
+const SCAN_EVERY: Duration = Duration::from_secs(5);
 
-/// What sessions share: persistence and the node event log.
+/// What sessions share: the node event log.
 pub struct Shared {
-    store: Option<Store>,
     events: Arc<Jobs>,
 }
 
 impl Shared {
-    fn save(&self, rec: &TermRecord) {
-        if let Some(store) = &self.store {
-            if let Err(e) = store.save(rec) {
-                tracing::warn!(term = %rec.id, "could not persist terminal record: {e}");
-            }
-        }
-    }
-
     fn emit(&self, kind: NodeEventKind) {
         self.events.emit(kind);
     }
 }
 
 /// [`Terms::create`] refused a new session because [`Terms::set_max_running`] sessions are
-/// already running (#474). The API answers 409 `conflict`.
+/// already running (#474). The work receiver refuses the create with `Conflict`.
 #[derive(Debug, thiserror::Error)]
 #[error("terminal limit reached: {0} sessions are running; close one first")]
 pub struct TermLimit(pub usize);
@@ -78,8 +67,10 @@ pub struct Terms {
     /// The most running sessions [`Terms::create`] allows; `usize::MAX` (the default) is no cap.
     max_running: std::sync::atomic::AtomicUsize,
     shared: Arc<Shared>,
-    /// The `ember-node` binary used to start PTY keepers; `None` disables them.
-    keeper_exe: Option<PathBuf>,
+    /// The DarkPyonix CLI that starts and lists keepers.
+    cli: Mutex<Cli>,
+    /// When the keepers were last listed.
+    scanned: Mutex<Option<Instant>>,
 }
 
 /// The default program: the user's shell, as a login shell on macOS (as VS Code does there).
@@ -100,33 +91,18 @@ pub fn default_argv() -> Vec<String> {
 }
 
 impl Terms {
-    /// Load the records of a previous run from `state_dir` (if any): running sessions whose
-    /// keeper still holds their PTY are re-adopted, the others are reported `lost`. Keeper
-    /// sockets go in `socket_dir`, else in the per-user socket directory (SPEC FR-D3a).
-    pub fn new(
-        state_dir: Option<&Path>,
-        keeper_exe: Option<PathBuf>,
-        socket_dir: Option<PathBuf>,
-        events: Arc<Jobs>,
-    ) -> Arc<Self> {
-        let store = state_dir.and_then(|d| match Store::open(d, socket_dir) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                tracing::warn!(dir = %d.display(), "terminal state dir unusable, sessions will not be persisted: {e}");
-                None
-            }
-        });
-        let keeper_exe = if store.is_some() { keeper_exe } else { None };
-        let shared = Arc::new(Shared { store, events });
+    /// The sessions of the keepers `cli` lists: running ones attach and come back with their
+    /// screen, finished ones keep their output and exit until their keeper ends. The keepers are
+    /// listed on the first lookup, not here, so a CLI set right after ([`Terms::set_cli`]) is
+    /// the one that lists them.
+    pub fn new(cli: Cli, events: Arc<Jobs>) -> Arc<Self> {
         let terms = Arc::new(Terms {
             sessions: Mutex::new(HashMap::new()),
             max_running: std::sync::atomic::AtomicUsize::new(usize::MAX),
-            shared,
-            keeper_exe,
+            shared: Arc::new(Shared { events }),
+            cli: Mutex::new(cli),
+            scanned: Mutex::new(None),
         });
-        terms.load();
-        terms.prune();
-
         let weak: Weak<Terms> = Arc::downgrade(&terms);
         let _ = std::thread::Builder::new().name("terms-housekeeping".into()).spawn(move || loop {
             std::thread::sleep(Duration::from_secs(5));
@@ -140,57 +116,55 @@ impl Terms {
         terms
     }
 
-    fn load(&self) {
-        let Some(store) = &self.shared.store else { return };
-        for mut rec in store.load_all() {
-            let session = if rec.state == TermState::Running {
-                self.readopt(&mut rec)
-            } else {
-                Session::inert(self.shared.clone(), rec.clone())
-            };
-            self.sessions.lock().unwrap().insert(rec.id.clone(), session);
+    /// Use `cli` as the DarkPyonix CLI from now on (tests, `Node::with_darkpyonix_bin`), before
+    /// the first lookup.
+    pub fn set_cli(&self, cli: Cli) {
+        *self.cli.lock().unwrap() = cli;
+        *self.scanned.lock().unwrap() = None;
+    }
+
+    fn cli(&self) -> Cli {
+        self.cli.lock().unwrap().clone()
+    }
+
+    /// Attach to every keeper not yet known here (FR-P9: one list with VS Code's and the CLI's).
+    fn scan(&self) {
+        *self.scanned.lock().unwrap() = Some(Instant::now());
+        let found = match self.cli().list() {
+            Ok(found) => found,
+            Err(e) => {
+                tracing::warn!("cannot list terminal keepers: {e:#}");
+                return;
+            }
+        };
+        for a in found {
+            if self.sessions.lock().unwrap().contains_key(&a.term_id) {
+                continue;
+            }
+            let rec = record_of(&a, true);
+            match Session::start(self.shared.clone(), rec, &a.control) {
+                Ok(s) => {
+                    let mut sessions = self.sessions.lock().unwrap();
+                    if sessions.contains_key(&a.term_id) {
+                        s.close(); // created here meanwhile
+                        continue;
+                    }
+                    tracing::info!(term = %a.term_id, state = %a.state, "attached to a terminal keeper");
+                    if s.is_running() {
+                        self.shared.emit(NodeEventKind::TermStarted { term: s.info() });
+                    }
+                    sessions.insert(a.term_id.clone(), s);
+                }
+                Err(e) => tracing::warn!(term = %a.term_id, "cannot attach to the terminal keeper: {e:#}"),
+            }
         }
     }
 
-    /// Recover a session from its keeper, or mark it lost.
-    fn readopt(&self, rec: &mut TermRecord) -> Arc<Session> {
-        #[cfg(unix)]
-        {
-            let store = self.shared.store.as_ref().expect("load only runs with a store");
-            let fd = match (rec.pid, &rec.keeper_socket) {
-                (Some(pid), Some(sock)) if pty::alive(pid) => match pty::fetch_from_keeper(sock) {
-                    Ok(fd) => Some(fd),
-                    Err(e) => {
-                        tracing::warn!(term = %rec.id, "keeper unreachable: {e}");
-                        None
-                    }
-                },
-                _ => None,
-            };
-            let restore = store.take_snapshot(&rec.id);
-            if let Some(fd) = fd {
-                rec.adopted = true;
-                match Session::start(self.shared.clone(), rec.clone(), Pty::from_fd(fd), Child::Adopted, restore) {
-                    Ok(s) => {
-                        tracing::info!(term = %rec.id, pid = ?rec.pid, "re-adopted terminal session");
-                        self.shared.emit(NodeEventKind::TermStarted { term: s.info() });
-                        return s;
-                    }
-                    Err(e) => tracing::warn!(term = %rec.id, "could not re-adopt: {e:#}"),
-                }
-            }
+    fn scan_if_due(&self) {
+        let due = self.scanned.lock().unwrap().is_none_or(|t| t.elapsed() >= SCAN_EVERY);
+        if due {
+            self.scan();
         }
-        if let Some(sock) = &rec.keeper_socket {
-            pty::stop_keeper(sock);
-        }
-        rec.state = TermState::Lost;
-        rec.pid = None;
-        rec.finished_ms = Some(now_ms());
-        self.shared.save(rec);
-        tracing::info!(term = %rec.id, "terminal session lost with the previous ember node");
-        let s = Session::inert(self.shared.clone(), rec.clone());
-        self.shared.emit(NodeEventKind::TermFinished { term: s.info() });
-        s
     }
 
     /// Forget the oldest finished sessions beyond [`MAX_FINISHED`] and drop screens beyond
@@ -207,9 +181,6 @@ impl Terms {
         for (i, (_, s)) in finished.iter().enumerate() {
             if i >= MAX_FINISHED {
                 self.sessions.lock().unwrap().remove(&s.id);
-                if let Some(store) = &self.shared.store {
-                    store.remove(&s.id);
-                }
             } else if i >= MAX_FINISHED_SCREENS {
                 s.drop_screen();
             }
@@ -225,6 +196,8 @@ impl Terms {
     /// Start a session (or return the running one with the same `key`). Fails with [`TermLimit`]
     /// when the cap is reached; returning a keyed running session is still allowed then.
     pub fn create(&self, req: &TermCreateRequest, cwd: PathBuf) -> anyhow::Result<TermCreateResponse> {
+        // A keyed session of before a node restart is found before a second one is made.
+        self.scan_if_due();
         let mut sessions = self.sessions.lock().unwrap();
         if let Some(key) = &req.key {
             if let Some(s) = sessions.values().find(|s| s.is_running() && s.key().as_deref() == Some(key.as_str())) {
@@ -235,60 +208,44 @@ impl Terms {
         if sessions.values().filter(|s| s.is_running()).count() >= max {
             return Err(TermLimit(max).into());
         }
+        if req.env_clear {
+            anyhow::bail!("a terminal cannot start from an empty environment: its keeper inherits the user's (FR-P9)");
+        }
         let argv = match &req.program {
             Some(p) => ember_platform::exec::argv(p)?,
             None => default_argv(),
         };
         let size = req.size.filter(|s| s.rows > 0 && s.cols > 0).unwrap_or(DEFAULT_SIZE);
-        let id = uuid::Uuid::new_v4().simple().to_string();
-        let (pty, pid) = pty::spawn(&argv, &cwd, &req.env, req.env_clear, size, &id)?;
-        let keeper = match (&self.keeper_exe, &self.shared.store) {
-            (Some(exe), Some(store)) => match store.socket_path(&id).and_then(|sock| pty::spawn_keeper(exe, &sock, &pty, pid)) {
-                Ok(k) => Some(k.socket),
-                Err(e) => {
-                    tracing::warn!(term = %id, "no PTY keeper; the session will not survive a node restart: {e}");
-                    None
-                }
-            },
-            _ => None,
-        };
-        let now = now_ms();
-        let rec = TermRecord {
-            id: id.clone(),
-            key: req.key.clone(),
-            title: req.title.clone(),
-            origin: req.origin,
-            project: req.project.clone(),
-            argv,
-            cwd,
-            tags: req.tags.clone(),
-            pid: Some(pid),
-            state: TermState::Running,
-            exit_code: None,
-            signal: None,
+        let tags = keeper_tags(req);
+        let announce = self.cli().create(&NewKeeper {
+            argv: &argv,
+            cwd: &cwd,
             size,
-            created_ms: now,
-            finished_ms: None,
-            last_activity_ms: now,
-            keeper_socket: keeper,
-            adopted: false,
-            session: req.session.clone(),
-        };
-        let session = Session::start(self.shared.clone(), rec, pty, Child::Ours, None)?;
+            project: req.project.as_deref(),
+            tags: &tags,
+            env: &req.env,
+        })?;
+        let rec = record_of(&announce, false);
+        let session = Session::start(self.shared.clone(), rec, &announce.control)?;
         let info = session.info();
-        sessions.insert(id.clone(), session);
+        sessions.insert(announce.term_id.clone(), session);
         drop(sessions);
-        tracing::info!(term = %id, pid, origin = info.origin.as_str(), "terminal session started");
+        tracing::info!(term = %announce.term_id, pid = ?info.pid, origin = info.origin.as_str(), "terminal session started");
         self.shared.emit(NodeEventKind::TermStarted { term: info.clone() });
         Ok(TermCreateResponse { created: true, term: info })
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<Session>> {
+        if let Some(s) = self.sessions.lock().unwrap().get(id).cloned() {
+            return Some(s);
+        }
+        self.scan_if_due();
         self.sessions.lock().unwrap().get(id).cloned()
     }
 
     /// Sessions matching `q`, oldest first.
     pub fn list(&self, q: &TermListQuery) -> Vec<TermInfo> {
+        self.scan_if_due();
         let all: Vec<_> = self.sessions.lock().unwrap().values().cloned().collect();
         let mut v: Vec<TermInfo> = all
             .iter()
@@ -320,27 +277,69 @@ impl Terms {
             Some(s) if s.is_running() => Removal::StillRunning,
             Some(_) => {
                 sessions.remove(id);
-                if let Some(store) = &self.shared.store {
-                    store.remove(id);
+                drop(sessions);
+                if let Err(e) = self.cli().remove(id) {
+                    // Already gone, or it ends on its own after its idle time (core FR-M11).
+                    tracing::debug!(term = %id, "terminal keeper not removed: {e:#}");
                 }
                 Removal::Removed
             }
             None => Removal::Unknown,
         }
     }
+}
 
-    /// Graceful node shutdown: write each running session's snapshot, so a re-adopting node
-    /// restores its scrollback and screen.
-    pub fn shutdown(&self) {
-        let Some(store) = &self.shared.store else { return };
-        let all: Vec<_> = self.sessions.lock().unwrap().values().cloned().collect();
-        for s in all {
-            if let Some(snap) = s.shutdown_snapshot() {
-                if let Err(e) = store.save_snapshot(&s.id, &snap) {
-                    tracing::warn!(term = %s.id, "could not save snapshot: {e}");
-                }
-                self.shared.save(&s.record());
-            }
-        }
+/// The node's metadata as keeper tags (FR-P9).
+fn keeper_tags(req: &TermCreateRequest) -> BTreeMap<String, String> {
+    let mut tags = BTreeMap::new();
+    tags.insert(keeper::TAG_ORIGIN.to_string(), req.origin.as_str().to_string());
+    if let Some(key) = &req.key {
+        tags.insert(keeper::TAG_KEY.to_string(), key.clone());
+    }
+    if let Some(title) = &req.title {
+        tags.insert(keeper::TAG_TITLE.to_string(), title.clone());
+    }
+    if let Some(session) = &req.session {
+        tags.insert(keeper::TAG_SESSION.to_string(), session.clone());
+    }
+    for (name, value) in &req.tags {
+        tags.insert(format!("{}{name}", keeper::TAG_PREFIX), value.clone());
+    }
+    tags
+}
+
+/// A session's record from its keeper's announce. A keeper with no `ember.origin` tag was made
+/// outside Ember: by VS Code (its profile tags `ember.origin`) or by hand.
+fn record_of(a: &Announce, adopted: bool) -> TermRecord {
+    let tag = |k: &str| a.tags.get(k).cloned();
+    let origin = tag(keeper::TAG_ORIGIN).and_then(|o| o.parse().ok()).unwrap_or(TermOrigin::User);
+    let tags = a
+        .tags
+        .iter()
+        .filter_map(|(k, v)| k.strip_prefix(keeper::TAG_PREFIX).map(|k| (k.to_string(), v.clone())))
+        .collect();
+    let now = now_ms();
+    let created = a.started_at.as_deref().and_then(keeper::parse_utc_ms).unwrap_or(now);
+    let exited = a.state == "exited";
+    let size = a.size.map(|s| PtySize { rows: s.rows, cols: s.cols }).filter(|s| s.rows > 0 && s.cols > 0);
+    TermRecord {
+        id: a.term_id.clone(),
+        key: tag(keeper::TAG_KEY),
+        title: tag(keeper::TAG_TITLE),
+        origin,
+        project: a.project.clone(),
+        argv: a.argv.clone(),
+        cwd: a.cwd.clone().unwrap_or_default(),
+        tags,
+        pid: if exited { None } else { a.child_pid },
+        state: if exited { TermState::Exited } else { TermState::Running },
+        exit_code: a.exit.and_then(|e| e.code),
+        signal: a.exit.and_then(|e| e.signal),
+        size: size.unwrap_or(DEFAULT_SIZE),
+        created_ms: created,
+        finished_ms: if exited { Some(now) } else { None },
+        last_activity_ms: now,
+        adopted,
+        session: tag(keeper::TAG_SESSION),
     }
 }

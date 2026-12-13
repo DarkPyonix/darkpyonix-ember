@@ -84,6 +84,10 @@ pub struct SessionConfig {
     /// [`EditorSession::decide_workspace_trust`] grants trust. Defaults to `true`; the editor
     /// window sets it from its per-device memory.
     pub workspace_trusted: bool,
+    /// Whether the window's colour scheme is dark (FR-L31.43): the extension host is told
+    /// `vs-dark` or `vs` right after `$initializeWorkspace`. Defaults to `true`, Code-OSS's default
+    /// theme; the editor window sets it from its resolved scheme.
+    pub color_theme_dark: bool,
     /// Extension ids the user disabled (FR-L31.14). They are scanned and listed, but left out of
     /// what the extension host is given, as the Code-OSS workbench does. Compared without regard
     /// to case.
@@ -118,6 +122,7 @@ impl SessionConfig {
             server_settings: false,
             core: CoreOptions::default(),
             workspace_trusted: true,
+            color_theme_dark: true,
             disabled_extensions: Vec::new(),
             secret_store: None,
             storage_dir: None,
@@ -481,7 +486,7 @@ impl EditorSession {
         let task = tokio::spawn(driver.run(rx, rpc_events, changes, ipc_lifecycle, storage_rx));
 
         let configuration = settings.configuration_data(&scope_table);
-        for call in exthost::bootstrap_calls(Some(&workspace), config.workspace_trusted, &configuration) {
+        for call in exthost::bootstrap_calls(Some(&workspace), config.workspace_trusted, &configuration, config.color_theme_dark) {
             call.start(&peer)?.wait().await?;
         }
 
@@ -868,6 +873,11 @@ impl EditorSession {
         self.send(Command::Input(Input::DecideWorkspaceTrust { trusted }))
     }
 
+    /// The window's colour scheme changed (FR-L31.43): the extension host is told the new kind.
+    pub fn set_color_theme(&self, dark: bool) -> Result<(), Error> {
+        self.send(Command::Input(Input::SetColorTheme { dark }))
+    }
+
     /// Ask for a language feature (FR-L31.13); answered with [`SessionUpdate::Language`].
     pub fn language(&self, request: crate::editor::language::LanguageRequest) -> Result<(), Error> {
         self.send(Command::Input(Input::Language(request)))
@@ -889,6 +899,12 @@ impl EditorSession {
     pub fn task_markers(&self, owner: String, entries: Vec<(String, Option<Vec<crate::editor_conn::exthost::MarkerData>>)>) -> Result<(), Error> {
         let entries = entries.into_iter().map(|(path, markers)| (self.document_uri(&path), markers)).collect();
         self.send(Command::Input(Input::TaskMarkers { owner, entries }))
+    }
+
+    /// The values of `${taskVar:<name>}` the window's tasks captured (FR-L31.42), for the launch
+    /// configurations that start from now on.
+    pub fn task_variables(&self, variables: std::collections::BTreeMap<String, String>) -> Result<(), Error> {
+        self.send(Command::Input(Input::TaskVariables { variables }))
     }
 
     /// The problem matchers Code-OSS ships and the running extensions contribute (FR-L31.42).

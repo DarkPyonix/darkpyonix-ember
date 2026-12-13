@@ -1,16 +1,13 @@
-//! The team runner of FR-T7 (#82, `docs/design/POST-1-0-REAL-TEAMS.md` 4.2 and 4.3), V1 skeleton.
+//! The team runner of FR-T7 (#82, `docs/design/POST-1-0-REAL-TEAMS.md` 4.2 and 4.3), tier T0.
 //!
 //! One run sets up a team, gives the teammate work whose result can be judged, judges the
 //! invariants and writes `evidence.json`. Evidence is built from typed fields only (an allow
 //! list by construction): no runtime token, account credential or transcript text goes in.
 //!
-//! - `fr_t7_team_runner_judges_a_scripted_team` (CI, tier T0): the scripted agent stands in for
-//!   both agents, and the test makes the teammate's calls itself with the teammate's own token,
-//!   so the setup, the judging and the evidence file are proven without accounts.
-//! - `fr_t7_live_team` (`#[ignore]`, `EMBER_E2E_TEAM=1`, `ember-units/ember-server/scripts/team-run.sh`):
-//!   tiers T1 and T2 with real Claude Code and Codex sessions. Not built (V2): it reads its
-//!   configuration and reports what it would run, then stops with "skipped". Logins are the
-//!   owner's (FR-U1), so a missing account is a skip, never a failure.
+//! `fr_t7_team_runner_judges_a_scripted_team` (CI, tier T0): the scripted agent stands in for
+//! both agents, and the test makes the teammate's calls itself with the teammate's own token, so
+//! the setup, the judging and the evidence file are proven without accounts. The real-agent tiers
+//! T1 and T2 are not built (V2, #82); SPEC FR-T7 records their CI wait (#1431).
 //!
 //! Invariants judged today: I1 (leader and teammate), I2 (accounts apart), I3 (the teammate
 //! reported the marker only its computer has), I4 (its written file is on that computer's disk),
@@ -86,41 +83,6 @@ fn write_evidence(dir: &Path, ev: &Evidence) -> PathBuf {
     let path = dir.join("evidence.json");
     std::fs::write(&path, serde_json::to_string_pretty(ev).unwrap() + "\n").unwrap();
     path
-}
-
-// ---- configuration ----------------------------------------------------------------------------
-
-/// What a live run needs (environment, `team-run.sh`). Logins happen before, by the owner.
-#[derive(Debug)]
-struct LiveConfig {
-    lead_account: String,
-    mate_account: String,
-    /// `None`: T1 (a second node on this machine); `Some`: T2/T3 on that computer.
-    computer: Option<String>,
-    /// A project path that exists on both computers.
-    dir: Option<PathBuf>,
-    out: PathBuf,
-}
-
-impl LiveConfig {
-    /// `Err` is the reason the run is skipped.
-    fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<LiveConfig, String> {
-        if get("EMBER_E2E_TEAM").as_deref() != Some("1") {
-            return Err("EMBER_E2E_TEAM is not 1".into());
-        }
-        let need = |k: &str| get(k).filter(|v| !v.trim().is_empty()).ok_or_else(|| format!("{k} is not set (log in first; Ember does not log in for you, FR-U1)"));
-        Ok(LiveConfig {
-            lead_account: need("EMBER_E2E_TEAM_LEAD_ACCOUNT")?,
-            mate_account: need("EMBER_E2E_TEAM_MATE_ACCOUNT")?,
-            computer: get("EMBER_E2E_TEAM_COMPUTER").filter(|v| !v.trim().is_empty()),
-            dir: get("EMBER_E2E_TEAM_DIR").filter(|v| !v.trim().is_empty()).map(PathBuf::from),
-            out: get("EMBER_E2E_TEAM_OUT").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("ember-team-run")),
-        })
-    }
-
-    fn tier(&self) -> &'static str {
-        if self.computer.is_some() { "T2" } else { "T1" }
-    }
 }
 
 // ---- an in-process server with the scripted agent (T0) ----------------------------------------
@@ -317,37 +279,4 @@ async fn fr_t7_team_runner_judges_a_scripted_team() {
     assert!(!text.contains(marker.trim()), "the marker value leaked into the evidence");
     assert!(!text.contains("Copy marker.txt"), "prompt text leaked into the evidence");
     std::fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-fn fr_t7_live_config_skips_without_logins_and_picks_the_tier() {
-    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let map: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        move |k: &str| map.get(k).cloned()
-    }
-    assert_eq!(LiveConfig::from_env(env(&[])).unwrap_err(), "EMBER_E2E_TEAM is not 1");
-    let e = LiveConfig::from_env(env(&[("EMBER_E2E_TEAM", "1"), ("EMBER_E2E_TEAM_LEAD_ACCOUNT", "a")])).unwrap_err();
-    assert!(e.contains("EMBER_E2E_TEAM_MATE_ACCOUNT") && e.contains("FR-U1"), "{e}");
-    let one = [("EMBER_E2E_TEAM", "1"), ("EMBER_E2E_TEAM_LEAD_ACCOUNT", "a"), ("EMBER_E2E_TEAM_MATE_ACCOUNT", "b")];
-    assert_eq!(LiveConfig::from_env(env(&one)).unwrap().tier(), "T1");
-    let two = [("EMBER_E2E_TEAM", "1"), ("EMBER_E2E_TEAM_LEAD_ACCOUNT", "a"), ("EMBER_E2E_TEAM_MATE_ACCOUNT", "b"), ("EMBER_E2E_TEAM_COMPUTER", "pi")];
-    assert_eq!(LiveConfig::from_env(env(&two)).unwrap().tier(), "T2");
-}
-
-/// Tiers T1 and T2 with real agents. Not built (V2, #82): it stops here with the reason.
-#[tokio::test]
-#[ignore = "real agents and logged-in accounts; run with ember-units/ember-server/scripts/team-run.sh"]
-async fn fr_t7_live_team() {
-    match LiveConfig::from_env(|k| std::env::var(k).ok()) {
-        Err(why) => println!("[team-run] skipped: {why}"),
-        Ok(c) => println!(
-            "[team-run] skipped: tier {} with accounts {} and {}{}{} is not built yet (V2, #82); evidence would go to {}",
-            c.tier(),
-            c.lead_account,
-            c.mate_account,
-            c.computer.as_deref().map(|x| format!(", computer {x}")).unwrap_or_default(),
-            c.dir.as_deref().map(|d| format!(", project {}", d.display())).unwrap_or_default(),
-            c.out.display()
-        ),
-    }
 }

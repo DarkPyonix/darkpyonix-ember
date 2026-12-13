@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, post};
 use axum::{Json, Router};
-use ember_node::api::{self, Node};
+use ember_node::api::Node;
 use ember_network::transport::mem::MemNetwork;
 use ember_network::transport::{Dialer, PeerGate, Transport};
 use ember_network::work::{ose_relay_event, OseTarget, RefusalCode};
@@ -161,14 +161,13 @@ struct Fx {
     client: WorkClient,
     node_transport: Transport,
     net: MemNetwork,
-    base: String,
     root: PathBuf,
     outside: PathBuf,
     editor: Arc<EditorRelays>,
     _dir: tempfile::TempDir,
 }
 
-/// A work receiver backed by `editor`, with HTTP for checking route removal.
+/// A work receiver backed by `editor`.
 async fn start(editor: EditorRelays) -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let base_dir = dir.path().canonicalize().unwrap();
@@ -178,16 +177,13 @@ async fn start(editor: EditorRelays) -> Fx {
     std::fs::create_dir_all(&outside).unwrap();
     let editor = Arc::new(editor);
     let node = Node::with_editor(NodeConfig::new(TOKEN, vec![root.clone()]), editor.clone()).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node.clone()));
     let net = MemNetwork::new();
     let (node_t, server_t) = (net.transport(), net.transport());
     let gate = PeerGate::allow_list([server_t.peer_id()]);
     gate.attach(&node_t);
     tokio::spawn(ember_node::work::serve(&node_t, node, gate).unwrap());
     let client = WorkClient::new(Dialer::new(server_t), node_t.peer_id());
-    Fx { client, node_transport: node_t, net, base, root, outside, editor, _dir: dir }
+    Fx { client, node_transport: node_t, net, root, outside, editor, _dir: dir }
 }
 
 async fn read_bytes(relay: &mut OseRelay, want: usize) -> Vec<u8> {
@@ -199,22 +195,6 @@ async fn read_bytes(relay: &mut OseRelay, want: usize) -> Vec<u8> {
         }
     }
     out
-}
-
-#[tokio::test]
-async fn fr_x9_ose_routes_are_removed_from_node_http() {
-    let f = start(EditorRelays::new(ManagerSource::none())).await;
-    let client = reqwest::Client::new();
-    for (method, path) in [
-        (reqwest::Method::POST, "/ide/ose"),
-        (reqwest::Method::GET, "/ide/ose/0123456789abcdef/relay"),
-        (reqwest::Method::POST, "/ide/extensions"),
-        (reqwest::Method::DELETE, "/ide/extensions/a.b"),
-    ] {
-        let reply = client.request(method, format!("{}{path}", f.base))
-            .bearer_auth(TOKEN).send().await.unwrap();
-        assert_eq!(reply.status().as_u16(), 404, "{path}");
-    }
 }
 
 #[tokio::test]

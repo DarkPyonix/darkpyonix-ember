@@ -7,7 +7,10 @@ use std::time::Instant;
 
 use ember_client::editor::engine::ReadPurpose;
 use ember_client::editor::languages::LanguageRegistry;
-use ember_client::editor::webview::host::{FakeHost, HostCall, HostEvent, PaneStatus, WebviewDriver, WebviewPanes, WAITING_TEXT};
+use ember_client::editor::webview::host::{HostEvent, PaneStatus, WebviewDriver, WebviewPanes, WAITING_TEXT};
+
+mod fake_webview_host;
+use fake_webview_host::{FakeHost, HostCall};
 use ember_client::editor::webview::resource::{self, Decision, ResourceResponse};
 use ember_client::editor::webview::theme::{self, Fonts, ThemeKind};
 use ember_client::editor::webview::{shim, Out, Pending, WebviewEvent, WebviewKind, WebviewUpdate, Webviews};
@@ -943,4 +946,13 @@ fn fr_e8_custom_editor_shared_document_dirty_and_close_confirmation() {
     let out = w.on_event(WebviewEvent::Closed { handle: h2 });
     assert!(rpcs(&out).iter().any(|c| c.method == "$disposeCustomDocument"));
     assert!(w.custom_document(&res, "cat.paw").is_none());
+}
+
+/// #1386: the fake webview host is a test double and lives with the tests, not in the product.
+#[test]
+fn fr_e8_the_fake_host_is_not_compiled_into_the_product() {
+    let host = include_str!("../src/editor/webview/host.rs");
+    for name in ["FakeHost", "FakePage", "HostCall"] {
+        assert!(!host.contains(name), "src/editor/webview/host.rs still defines {name}");
+    }
 }

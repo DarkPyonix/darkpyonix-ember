@@ -1510,9 +1510,7 @@ impl Sessions {
         self.approve_all.lock().unwrap().contains(id)
     }
 
-    /// Switch approve-everything mode for `id` (FR-A5). Switching it on also allows every approval
-    /// the running turn is waiting on; later requests are allowed as they arrive (see the event
-    /// pump). It works for every agent kind because it only answers through [`Sessions::answer_auto`].
+    /// Tell the session's screens that approve-everything mode changed, and record the notice.
     fn publish_approve_all(&self, id: &str, enabled: bool) -> anyhow::Result<()> {
         let _ = self.push.send(Push::ApproveAll { session_id: id.to_string(), enabled });
         let message = if enabled {
@@ -1523,6 +1521,9 @@ impl Sessions {
         self.record(id, &AgentEvent::Notice { message: message.into() })
     }
 
+    /// Switch approve-everything mode for `id` (FR-A5). Switching it on also allows every approval
+    /// the running turn is waiting on; later requests are allowed as they arrive (see the event
+    /// pump). It works for every agent kind because it only answers through [`Sessions::answer_auto`].
     pub async fn set_approve_all(self: &Arc<Self>, id: &str, enabled: bool) -> Result<(), SessionError> {
         self.store.session(id)?.ok_or_else(|| SessionError::NotFound(id.into()))?;
         let changed = {

@@ -340,7 +340,7 @@ mod at {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e),
             };
-            let r = if st.st_mode as u32 & libc::S_IFMT as u32 == libc::S_IFDIR as u32 {
+            let r = if super::mode::kind(&st) == super::mode::DIR {
                 remove_tree(&sub, &n)
             } else {
                 unlinkat(&sub, &n, 0)
@@ -354,6 +354,33 @@ mod at {
     }
 }
 
+/// The mode word of a raw `stat` as `u32`: the file type bits and the three types the node tells
+/// apart. The only place that casts `mode_t`, so the callers read the same on every target.
+// `mode_t` is u16 on macOS and u32 on Linux, so each cast here is needed on one target and a
+// no-op on the other.
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+mod mode {
+    pub const DIR: u32 = libc::S_IFDIR as u32;
+    pub const LNK: u32 = libc::S_IFLNK as u32;
+    pub const REG: u32 = libc::S_IFREG as u32;
+
+    /// The whole mode word: type bits and permission bits.
+    pub fn bits(st: &libc::stat) -> u32 {
+        st.st_mode as u32
+    }
+
+    /// The file type bits, to compare with [`DIR`], [`LNK`] or [`REG`].
+    pub fn kind(st: &libc::stat) -> u32 {
+        bits(st) & libc::S_IFMT as u32
+    }
+
+    /// The permission bits, set-id and sticky bits included.
+    pub fn permissions(st: &libc::stat) -> u32 {
+        bits(st) & 0o7777
+    }
+}
+
 /// [`Stat`] from a raw `stat` (an entry read with `fstatat`, Unix).
 // The `libc::stat` field types differ by target (`st_mode` is u16 on macOS and u32 on Linux,
 // `st_nlink` u16 on macOS, u32 on Linux arm64 and u64 on Linux x64, `st_size` and the time fields
@@ -361,16 +388,12 @@ mod at {
 #[allow(clippy::unnecessary_cast)]
 #[cfg(unix)]
 fn stat_raw(path: PathBuf, st: &libc::stat) -> Stat {
-    let mode = st.st_mode as u32;
-    let fmt = mode & libc::S_IFMT as u32;
-    let kind = if fmt == libc::S_IFLNK as u32 {
-        FileKind::Symlink
-    } else if fmt == libc::S_IFDIR as u32 {
-        FileKind::Dir
-    } else if fmt == libc::S_IFREG as u32 {
-        FileKind::File
-    } else {
-        FileKind::Other
+    let mode = mode::bits(st);
+    let kind = match mode::kind(st) {
+        mode::LNK => FileKind::Symlink,
+        mode::DIR => FileKind::Dir,
+        mode::REG => FileKind::File,
+        _ => FileKind::Other,
     };
     Stat {
         kind,
@@ -431,7 +454,7 @@ pub fn stat(policy: &PathPolicy, path: &Path) -> Result<Stat, FsError> {
         let st = at::lstat(&par.dir, &par.name)?;
         // `p` is canonical, so its final component was no link when it was resolved. A link
         // there now was swapped in: refuse it rather than follow it.
-        if st.st_mode as u32 & libc::S_IFMT as u32 == libc::S_IFLNK as u32 {
+        if mode::kind(&st) == mode::LNK {
             return Err(crate::policy::PolicyError::Outside(path.to_path_buf()).into());
         }
         return Ok(stat_raw(par.path, &st));
@@ -543,7 +566,7 @@ pub fn mkdir(policy: &PathPolicy, req: &MkdirRequest) -> Result<Stat, FsError> {
             Err(e) => return Err(e.into()),
         }
         let st = at::lstat(&par.dir, &par.name)?;
-        if st.st_mode as u32 & libc::S_IFMT as u32 != libc::S_IFDIR as u32 {
+        if mode::kind(&st) != mode::DIR {
             return Err(io_err(libc::EEXIST, format!("{} exists and is not a directory", par.path.display())));
         }
         last = Some(stat_raw(par.path, &st));
@@ -581,7 +604,7 @@ pub fn remove(policy: &PathPolicy, req: &RemoveRequest) -> Result<(), FsError> {
     {
         let par = open_parent(policy, p)?;
         let st = at::lstat(&par.dir, &par.name)?;
-        if st.st_mode as u32 & libc::S_IFMT as u32 == libc::S_IFDIR as u32 {
+        if mode::kind(&st) == mode::DIR {
             if req.recursive {
                 at::remove_tree(&par.dir, &par.name)?;
             } else {
@@ -818,15 +841,15 @@ pub fn write(policy: &PathPolicy, req: &WriteRequest) -> Result<WriteResponse, F
     let d = at::open_dir(dir)?;
     policy.check_opened(&d, dir)?;
 
-    let existing_mode = match at::lstat(&d, &name).map(|st| st.st_mode as u32) {
-        Ok(mode) => match mode & libc::S_IFMT as u32 {
-            m if m == libc::S_IFDIR as u32 => {
+    let existing_mode = match at::lstat(&d, &name) {
+        Ok(st) => match mode::kind(&st) {
+            mode::DIR => {
                 return Err(FsError::BadRequest(format!("{} is a directory", p.display())))
             }
-            m if m == libc::S_IFLNK as u32 => {
+            mode::LNK => {
                 return Err(io_err(libc::ELOOP, format!("{} became a symbolic link", p.display())))
             }
-            _ => Some(mode & 0o7777),
+            _ => Some(mode::permissions(&st)),
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),

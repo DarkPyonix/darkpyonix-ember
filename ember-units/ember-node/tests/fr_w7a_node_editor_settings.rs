@@ -543,7 +543,7 @@ async fn fr_w6_node_uploads_the_vsix_and_names_it() {
         let (s, sha) = with_theme_vsix(server, &bytes);
         let report = f.client.put_editor_settings(&s).await.unwrap();
         assert!(report.all_applied(), "{runtime}: {report:?}");
-        assert_eq!(*m.uploads.lock().unwrap(), [sha.clone()], "{runtime}");
+        assert_eq!(*m.uploads.lock().unwrap(), std::slice::from_ref(&sha), "{runtime}");
         assert_eq!(m.vsix.lock().unwrap().get(&sha), Some(&bytes));
         let sent = m.presets.lock().unwrap().clone();
         assert_eq!(sent.len(), 1, "{runtime}: {sent:?}");
@@ -607,7 +607,7 @@ async fn fr_w6_node_vsc_without_serve_web_is_pending_until_the_node_launches_it(
     assert!(m.launches.lock().unwrap().is_empty(), "the node started VS Code itself");
     assert!(cli_calls(&f.log).is_empty(), "the node ran the CLI: {:?}", cli_calls(&f.log));
     assert_eq!(m.presets.lock().unwrap().len(), 1);
-    assert_eq!(*m.uploads.lock().unwrap(), [sha.clone()], "the VSIX is stored before the presets");
+    assert_eq!(*m.uploads.lock().unwrap(), std::slice::from_ref(&sha), "the VSIX is stored before the presets");
 
     // The VS Code target launches the node's editor server, `vsc`; the pending settings follow.
     let launch = f.client.ide_ose_for(&f.root, OseTarget::Vscode).await.unwrap();
@@ -716,7 +716,7 @@ async fn fr_w6_node_restart_uploads_the_kept_vsix_from_disk() {
     tokio::time::timeout(WAIT, task).await.expect("the re-apply did not finish").unwrap();
     let report = second.editor_settings().state().applied.expect("a report after the re-apply");
     assert!(report.all_applied(), "{report:?}");
-    assert_eq!(*m.uploads.lock().unwrap(), [sha.clone()], "the VSIX was not uploaded from disk");
+    assert_eq!(*m.uploads.lock().unwrap(), std::slice::from_ref(&sha), "the VSIX was not uploaded from disk");
     assert_eq!(m.vsix.lock().unwrap().get(&sha), Some(&bytes));
     let sent = m.presets.lock().unwrap().clone();
     assert_eq!(sent.len(), 1, "{sent:?}");

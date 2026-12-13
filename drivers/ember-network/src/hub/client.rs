@@ -254,7 +254,7 @@ impl HubClient {
             StatusCode::ACCEPTED => Ok(ClaimOutcome::Pending),
             s if s.is_success() => {
                 let c: Claimed = resp.json().await.map_err(|e| HubError::Decode(e.to_string()))?;
-                Ok(ClaimOutcome::Approved { device: c.device, device_token: c.device_token, resolve_token: c.resolve_token })
+                Ok(ClaimOutcome::Approved { device: Box::new(c.device), device_token: c.device_token, resolve_token: c.resolve_token })
             }
             _ => Err(Self::error_for(resp).await),
         }

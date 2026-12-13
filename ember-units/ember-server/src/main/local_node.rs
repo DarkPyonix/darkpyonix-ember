@@ -99,12 +99,14 @@ impl LocalNodeOptions {
 pub struct LocalNode {
     /// The node's work, handed over in memory (SPEC FR-D1 process structure).
     work: WorkClient,
+    /// The node's path policy (a handle; the roots added through it are the node's, FR-W4e).
+    policy: ember_node::policy::PathPolicy,
 }
 
 impl LocalNode {
-    /// A node rooted at `$HOME`, refusing the server data dir and the OSE data root
-    /// ([`denied_paths`]), with the dirs of [`LocalNodeOptions`]; its shims call the server
-    /// through `calls`.
+    /// A node rooted at `$HOME` (the server adds each local session's folder, FR-W4e), refusing
+    /// the server data dir and the OSE data root ([`denied_paths`]), with the dirs of
+    /// [`LocalNodeOptions`]; its shims call the server through `calls`.
     pub fn start_with(opts: &LocalNodeOptions, calls: Option<LocalCalls>) -> anyhow::Result<LocalNode> {
         Self::start_node(opts, calls, Node::new)
     }
@@ -130,18 +132,23 @@ impl LocalNode {
             }
         }
         node.terms().set_max_running(MAX_LOCAL_TERMS);
+        let policy = node.policy().clone();
         let handler = match calls {
             Some(calls) => ember_node::work::handler_calling(node, calls),
             None => ember_node::work::handler(node),
         };
         let work = WorkClient::in_process(handler);
-        Ok(LocalNode { work })
+        Ok(LocalNode { work, policy })
     }
 }
 
 impl LocalComputer for LocalNode {
     fn work(&self) -> WorkClient {
         self.work.clone()
+    }
+
+    fn allow_folder(&self, folder: &std::path::Path) -> bool {
+        self.policy.add_root(folder)
     }
 }
 

@@ -87,7 +87,8 @@ pub enum ClaimOutcome {
     Pending,
     /// `201`: approved; the tokens are shown exactly once. `resolve_token` (`dpr_...`) is the
     /// read-only token for `GET /pkarr/{key}?token=` (NFR-H2); `None` from a hub older than it.
-    Approved { device: Device, device_token: String, resolve_token: Option<String> },
+    /// The device is boxed: it is far larger than `Pending`.
+    Approved { device: Box<Device>, device_token: String, resolve_token: Option<String> },
 }
 
 impl fmt::Debug for ClaimOutcome {

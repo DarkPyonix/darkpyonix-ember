@@ -34,6 +34,8 @@ pub const OPEN: &str = "포워딩 열기";
 pub const CLOSE: &str = "닫기";
 pub const OWNER_ONLY: &str = "포워딩은 서버 소유자만 열고 닫을 수 있습니다.";
 pub const DEMO_NOTE: &str = "데모에는 서버가 없어 포워딩을 열 수 없습니다.";
+pub const NOT_INSTALLED: &str = "이 컴퓨터에는 DarkPyonix 매니저가 설치되어 있지 않아 포워딩을 열 수 없습니다.";
+pub const UNREACHABLE: &str = "이 컴퓨터의 DarkPyonix 매니저가 응답하지 않아 포워딩을 열 수 없습니다.";
 
 // ---- pure parts -----------------------------------------------------------------------------
 
@@ -85,12 +87,33 @@ enum Load {
     Failed(String),
 }
 
+/// The sentence for a refusal the server names by code (FR-X12a): the node has no manager, or
+/// its manager does not answer. `None` for any other code.
+pub fn refusal_text(code: &str) -> Option<&'static str> {
+    match code {
+        "manager_not_installed" => Some(NOT_INSTALLED),
+        "manager_unreachable" => Some(UNREACHABLE),
+        _ => None,
+    }
+}
+
+/// The text of a failed call: the sentence of a named refusal, else the server's message.
+pub fn failure_text(e: &ApiError) -> String {
+    match e {
+        ApiError::Status { code: Some(code), .. } => match refusal_text(code) {
+            Some(text) => text.to_string(),
+            None => editor_error_text(e),
+        },
+        _ => editor_error_text(e),
+    }
+}
+
 /// The text for a failed call; an owner refusal also opens the claim again ([`notice::post`]).
 fn failure(e: &ApiError) -> String {
     if e.is_owner_required() {
         notice::post(e.to_string());
     }
-    editor_error_text(e)
+    failure_text(e)
 }
 
 fn load(id: String, state: MutableState<Load>) {
@@ -238,6 +261,23 @@ mod tests {
         assert_eq!(forward_action(&open_state(), false, false), None);
         assert_eq!(ForwardAction::Open.label(), OPEN);
         assert_eq!(ForwardAction::Close.label(), CLOSE);
+    }
+
+    /// SPEC FR-X12a: the two refusals the server names by code are said in the app's words, not
+    /// with the node's internal message; any other failure shows the server's message.
+    #[test]
+    fn fr_x12_a_named_refusal_is_said_in_the_apps_words() {
+        let status = |status: u16, code: Option<&str>, message: &str| ApiError::Status {
+            status,
+            code: code.map(str::to_string),
+            message: message.to_string(),
+        };
+        let node_text = "the computer has no DarkPyonix manager: refused (ManagerNotInstalled)";
+        assert_eq!(failure_text(&status(409, Some("manager_not_installed"), node_text)), NOT_INSTALLED);
+        assert_eq!(failure_text(&status(502, Some("manager_unreachable"), "connect refused")), UNREACHABLE);
+        assert_eq!(failure_text(&status(502, None, "the node did not answer")), "the node did not answer");
+        assert_eq!(failure_text(&status(409, Some("other"), "something else")), "something else");
+        assert_eq!(refusal_text("owner_required"), None);
     }
 
     /// SPEC FR-X12a: the URL is shown, and copied, only while the forward is open; the open line

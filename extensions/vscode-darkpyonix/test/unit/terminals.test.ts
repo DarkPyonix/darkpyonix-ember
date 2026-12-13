@@ -1,283 +1,216 @@
-// Persistent terminals, the vscode-free parts (FR-P5, FR-P6, #1184): the /__terms client, the
-// Pseudoterminal adapter against a fake attach socket, the auto-attach plan and the setup
-// command's settings. Ported from the former companion's node --test suite, same cases.
+// Persistent terminals, the vscode-free parts (FR-P5, FR-P6, FR-P9): the keeper frames, the
+// Pseudoterminal adapter against a fake keeper connection, the CLI arguments and environment,
+// the auto-attach plan and the setup command's settings.
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import {
-  DEFAULT_EMBER_TERM, EmberPty, TermApi, type EmberPtyOptions, bytesToBase64, deviceLabel, planAutoAttach, refusalText, setupSettings, wsUrl,
-  type FetchLike, type SocketCtor, type TermInfo,
+  FrameReader, HELLO, INPUT, KeeperPty, OUTPUT, RESIZE, SET_CLI_HOOK, cliEnv, deviceLabel, frame, jsonFrame,
+  newArgs, parseOutput, planAutoAttach, setupSettings, type KeeperInfo, type KeeperPtyOptions,
 } from "../../src/terminals/core";
+import { fakeCli, fakeConnect, keeper } from "./keeperFakes";
 
 const enc = new TextEncoder();
-const b64 = (s: string | Uint8Array) => bytesToBase64(typeof s === "string" ? enc.encode(s) : s);
 
-type Msg = any;
-
-class FakeSocket {
-  static all: FakeSocket[] = [];
-  readyState = 0;
-  sent: Msg[] = [];
-  onopen: ((ev?: unknown) => void) | null = null;
-  onmessage: ((m: { data: unknown }) => void) | null = null;
-  onclose: ((ev?: unknown) => void) | null = null;
-  onerror: ((ev?: unknown) => void) | null = null;
-  constructor(readonly url: string) {
-    FakeSocket.all.push(this);
-  }
-  send(s: string) {
-    this.sent.push(JSON.parse(s));
-  }
-  close() {
-    this.readyState = 3;
-    if (this.onclose) this.onclose({});
-  }
-  // test side
-  open() {
-    this.readyState = 1;
-    this.onopen!();
-  }
-  emit(ev: Msg) {
-    this.onmessage!({ data: JSON.stringify(ev) });
-  }
-}
-const Socket = FakeSocket as unknown as SocketCtor;
-
-interface Call {
-  url: string;
-  method: string;
-  body: Msg;
-  credentials: string;
-}
-
-function fakeFetch(routes: Record<string, [number, unknown]>, calls: Call[]): FetchLike {
-  return async (url, init) => {
-    calls.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : undefined, credentials: init.credentials });
-    const key = `${init.method} ${url.replace(/^https?:\/\/[^/]+/, "")}`;
-    const [status, body] = routes[key] || [404, { error: "no route " + key }];
-    return { ok: status < 300, status, text: async () => (body === undefined ? "" : JSON.stringify(body)) };
-  };
-}
-
-const info = (over: Partial<TermInfo> = {}): TermInfo =>
-  Object.assign(
-    {
-      id: "s1", title: "zsh", origin: "ide-vscode", project: "/p", state: "running", tags: {}, clients: [],
-      controller: null, has_screen: true, finished_ms: null,
-    },
-    over,
-  );
-
-function setup(opts: { routes?: Record<string, [number, unknown]>; pty?: Partial<EmberPtyOptions> } = {}) {
-  FakeSocket.all = [];
-  const calls: Call[] = [];
-  const api = new TermApi({
-    baseUrl: "https://proxy.example:8888/",
-    fetch: fakeFetch({ "POST /__terms": [201, { created: true, term: info() }], ...(opts.routes || {}) }, calls),
-    WebSocket: Socket,
-  });
-  const notices: string[] = [];
+function setup(opts: Partial<KeeperPtyOptions> = {}, made: Partial<KeeperInfo> = {}, error?: Error) {
+  const { cli, calls } = fakeCli(made, error);
+  const { connect, conns } = fakeConnect();
   const timers: { fn: () => void; ms: number }[] = [];
-  let now = 1000;
-  const pty = new EmberPty({
-    api,
-    device: "laptop",
-    notify: (m) => notices.push(m),
-    now: () => now,
-    setTimeout: (fn, ms) => timers.push({ fn, ms }),
-    ...opts.pty,
-  });
+  const pty = new KeeperPty({ cli, connect, setTimeout: (fn, ms) => timers.push({ fn, ms }), ...opts });
   const out: string[] = [];
   const names: string[] = [];
   const closes: (number | void)[] = [];
   pty.onDidWrite((s) => out.push(s));
   pty.onDidChangeName((n) => names.push(n));
   pty.onDidClose((c) => closes.push(c));
-  return { api, pty, calls, notices, timers, out, names, closes, tick: (ms: number) => (now += ms) };
+  return { pty, calls, conns, timers, out, names, closes };
 }
 
-describe("persistent terminals", () => {
-  it("api: urls, credentials, errors", async () => {
-    const calls: Call[] = [];
-    const api = new TermApi({
-      baseUrl: "http://h:1/",
-      fetch: fakeFetch({ "GET /__terms?project=%2Fp&running=true": [200, []], "GET /__terms/x": [404, { error: "no terminal session x" }] }, calls),
-      WebSocket: Socket,
-    });
-    assert.deepEqual(await api.list({ project: "/p", running: true, origin: undefined }), []);
-    assert.equal(calls[0].credentials, "include");
-    await assert.rejects(api.get("x"), (e: unknown) => (e as { status: number }).status === 404 && /no terminal session/.test((e as Error).message));
-    assert.equal((api.connect("a b") as unknown as FakeSocket).url, "ws://h:1/__terms/a%20b/attach");
-    assert.equal(wsUrl("https://h", "/x"), "wss://h/x");
+describe("persistent terminals on core keepers", () => {
+  it("fr_p9_frames_round_trip_whole_and_split", () => {
+    const a = jsonFrame(HELLO, { proto: 1 });
+    const b = frame(INPUT, enc.encode("ls\r"));
+    const both = new Uint8Array(a.length + b.length);
+    both.set(a);
+    both.set(b, a.length);
+    const r = new FrameReader();
+    // Split inside the length of the second frame.
+    const first = r.push(both.subarray(0, a.length + 2));
+    const second = r.push(both.subarray(a.length + 2));
+    assert.deepEqual(first.map((f) => f.kind), [HELLO]);
+    assert.deepEqual(second.map((f) => [f.kind, new TextDecoder().decode(f.body)]), [[INPUT, "ls\r"]]);
+    assert.throws(() => new FrameReader().push(new Uint8Array([0, 0, 0, 0, 1])), /bad keeper frame length 0/);
+    assert.throws(() => new FrameReader().push(new Uint8Array([0, 0x20, 0, 0, 1])), /bad keeper frame length/);
+    const o = new Uint8Array(8 + 2);
+    new DataView(o.buffer).setBigUint64(0, 5n);
+    o.set(enc.encode("hi"), 8);
+    const parsed = parseOutput(o);
+    assert.equal(parsed.offset, 5);
+    assert.equal(new TextDecoder().decode(parsed.data), "hi");
   });
 
-  it("creates a session on open, sends hello, writes snapshot and output, queues early input", async () => {
-    const t = setup({ pty: { create: { cwd: "/p", origin: "ide-vscode", key: "vscode:1" } } });
+  it("fr_p9_creates_a_keeper_on_open_attaches_and_shows_its_screen", async () => {
+    const t = setup({ create: { cwd: "/p", project: "/p", tags: { "vscode.profile": "1" } }, cliHook: "/run/vscode-ipc.sock" }, { term_id: "t_9", control: "/run/t_9.sock" });
+    t.pty.handleInput("early"); // before the keeper exists: queued, sent after HELLO
     await t.pty.open({ rows: 30, columns: 100 });
-    assert.deepEqual(t.calls[0].body, { cwd: "/p", origin: "ide-vscode", key: "vscode:1", size: { rows: 30, cols: 100 } });
-    const ws = FakeSocket.all[0];
-    assert.equal(ws.url, "wss://proxy.example:8888/__terms/s1/attach");
+    assert.deepEqual(t.calls[0], ["create", { cwd: "/p", project: "/p", tags: { "vscode.profile": "1" }, size: { rows: 30, cols: 100 } }]);
+    const c = t.conns[0];
+    assert.equal(c.control, "/run/t_9.sock");
+    assert.deepEqual(c.json(HELLO), [{ proto: 1 }]);
+    assert.deepEqual(c.json(SET_CLI_HOOK), [{ path: "/run/vscode-ipc.sock" }]);
+    assert.deepEqual(c.json(RESIZE), [{ rows: 30, cols: 100 }], "a tab the user opened takes its size");
+    assert.equal(t.pty.sessionId, "t_9");
 
-    t.pty.handleInput("ls\r"); // before the socket is ready: queued
-    ws.open();
-    assert.deepEqual(ws.sent[0], { device: "laptop", kind: "vscode-companion", size: { rows: 30, cols: 100 }, active: true, read_only: false, snapshot: true });
-    ws.emit({ type: "attached", client: 7, term: info() });
-    assert.deepEqual(ws.sent[1], { type: "input", data: b64("ls\r") });
+    t.pty.handleInput("ls\r");
+    assert.deepEqual(c.raw(INPUT), ["early", "ls\r"]);
+    c.attached(keeper({ term_id: "t_9", title: "zsh" }));
     assert.deepEqual(t.names, ["zsh"]);
-
-    ws.emit({ type: "snapshot", size: { rows: 30, cols: 100 }, data: b64("\x1bcold screen") });
-    // A UTF-8 character split across two output events is decoded whole.
-    const bytes = enc.encode("한");
-    ws.emit({ type: "output", data: bytesToBase64(bytes.subarray(0, 1)) });
-    ws.emit({ type: "output", data: bytesToBase64(bytes.subarray(1)) });
+    c.snapshot("old screen", 10);
+    // A UTF-8 character split across two output frames is decoded whole.
+    const han = enc.encode("한");
+    c.emit(outputFrame(10, han.subarray(0, 1)));
+    c.emit(outputFrame(11, han.subarray(1)));
     assert.equal(t.out.join(""), "\x1bcold screen한");
 
     t.pty.setDimensions({ rows: 20, columns: 70 });
-    assert.deepEqual(ws.sent.at(-1), { type: "resize", size: { rows: 20, cols: 70 } });
+    assert.deepEqual(c.json(RESIZE).at(-1), { rows: 20, cols: 70 });
   });
 
-  it("control changes the name; refusals notify, throttled", async () => {
-    const t = setup({ pty: { sessionId: "s1", passive: true } });
+  it("fr_p9_a_background_reshow_never_resizes_and_a_dropped_connection_resumes_from_its_offset", async () => {
+    const t = setup({ info: keeper(), passive: true });
     await t.pty.open({ rows: 24, columns: 80 });
-    const ws = FakeSocket.all[0];
-    ws.open();
-    assert.equal(ws.sent[0].active, false, "a background re-show is passive");
-    ws.emit({ type: "attached", client: 2, term: info() });
-    ws.emit({ type: "control", controller: { client: 9, device: "phone" } });
-    assert.equal(t.names.at(-1), "zsh (controlled by phone)");
+    let c = t.conns[0];
+    assert.deepEqual(c.json(RESIZE), [], "a background re-show is passive");
+    c.attached(keeper(), "e1");
+    c.snapshot("abc", 3);
     t.pty.handleInput("x");
-    ws.emit({ type: "refused", reason: "controlled", controller: { client: 9, device: "phone" } });
-    ws.emit({ type: "refused", reason: "controlled", controller: { client: 9, device: "phone" } });
-    assert.equal(t.notices.length, 1);
-    assert.match(t.notices[0], /controlled by phone/);
-    t.tick(5000);
-    ws.emit({ type: "refused", reason: "controlled", controller: { client: 9, device: "phone" } });
-    assert.equal(t.notices.length, 2);
-
-    t.pty.takeControl();
-    assert.deepEqual(ws.sent.at(-1), { type: "take_control" });
-    ws.emit({ type: "control", controller: { client: 2, device: "laptop" } });
-    assert.ok(t.pty.hasControl());
-    assert.equal(t.names.at(-1), "zsh (in control)");
-    t.pty.releaseControl();
-    assert.deepEqual(ws.sent.at(-1), { type: "release_control" });
-    ws.emit({ type: "control", controller: null });
-    assert.equal(t.names.at(-1), "zsh");
-  });
-
-  it("reconnects passively after a dropped socket and redraws from the snapshot", async () => {
-    const t = setup({ pty: { sessionId: "s1" } });
-    await t.pty.open({ rows: 24, columns: 80 });
-    let ws = FakeSocket.all[0];
-    ws.open();
-    ws.emit({ type: "attached", client: 1, term: info() });
-    ws.close(); // endpoint restart, network change...
+    c.drop();
+    t.pty.handleInput("y"); // while disconnected: queued
     assert.equal(t.timers.length, 1);
     t.timers[0].fn();
-    ws = FakeSocket.all[1];
-    ws.open();
-    assert.equal(ws.sent[0].active, false, "a reconnect does not take the PTY size");
-    ws.emit({ type: "attached", client: 3, term: info() });
-    ws.emit({ type: "snapshot", size: { rows: 24, cols: 80 }, data: b64("\x1bcredrawn") });
-    assert.ok(t.out.join("").endsWith("\x1bcredrawn"));
+    c = t.conns[1];
+    assert.deepEqual(c.json(HELLO), [{ proto: 1, from_offset: 3, epoch: "e1" }]);
+    assert.deepEqual(c.raw(INPUT), ["y"]);
+    assert.deepEqual(c.json(RESIZE), [], "a reconnect does not take the terminal size");
+    // The keeper replays from the offset; bytes already shown are not written twice.
+    c.attached(keeper(), "e1");
+    c.output(1, "bcdef");
+    assert.equal(t.out.join(""), "\x1bcabcdef");
   });
 
-  it("close detaches and never reconnects; fatal errors stop", async () => {
-    const t = setup({ pty: { sessionId: "s1" } });
+  it("fr_p9_close_detaches_and_never_reconnects_and_errors_stop", async () => {
+    const t = setup({ info: keeper() });
     await t.pty.open(undefined);
-    const ws = FakeSocket.all[0];
-    ws.open();
-    ws.emit({ type: "attached", client: 1, term: info() });
+    const c = t.conns[0];
     t.pty.close();
-    assert.deepEqual(ws.sent.at(-1), { type: "detach" });
+    assert.ok(c.ended);
+    c.drop();
     assert.equal(t.timers.length, 0);
 
-    const u = setup({ pty: { sessionId: "gone" } });
+    const u = setup({ info: keeper() });
     await u.pty.open(undefined);
-    const ws2 = FakeSocket.all[0];
-    ws2.open();
-    ws2.emit({ type: "error", message: "terminal session gone was lost when ember node restarted" });
-    ws2.close();
+    u.conns[0].emit(jsonFrame(0x86, { code: "unsupported_proto", message: "proto 1" }));
+    u.conns[0].drop();
     assert.equal(u.timers.length, 0);
-    assert.match(u.out.join(""), /lost when ember node restarted/);
+    assert.match(u.out.join(""), /proto 1/);
   });
 
-  it("exit: an interactive shell closes on code 0, a task stays open with its output", async () => {
-    const t = setup({ pty: { sessionId: "s1" } });
+  it("fr_p9_exit_closes_a_shell_on_code_0_and_keeps_a_task_open", async () => {
+    const t = setup({ info: keeper() });
     await t.pty.open(undefined);
-    let ws = FakeSocket.all[0];
-    ws.open();
-    ws.emit({ type: "attached", client: 1, term: info() });
-    ws.emit({ type: "exit", code: 0, signal: null });
+    t.conns[0].attached(keeper());
+    t.conns[0].exit(0);
     assert.deepEqual(t.closes, [0]);
 
-    const u = setup({ pty: { sessionId: "s2" } });
+    const u = setup({ info: keeper({ tags: { "vscode.mode": "task" } }) });
     await u.pty.open(undefined);
-    ws = FakeSocket.all[0];
-    ws.open();
-    ws.emit({ type: "attached", client: 1, term: info({ id: "s2", tags: { "ember-term.mode": "task" } }) });
-    ws.emit({ type: "exit", code: 0, signal: null });
+    const c = u.conns[0];
+    c.attached(keeper({ tags: { "vscode.mode": "task" } }));
+    c.exit(0);
+    c.exit(0); // the keeper repeats EXIT on every attach
     assert.deepEqual(u.closes, []);
-    assert.match(u.out.join(""), /process ended \(exit code 0\)/);
+    assert.equal(u.out.join("").match(/process ended \(exit code 0\)/g)!.length, 1);
     u.pty.handleInput("x");
-    assert.equal(ws.sent.filter((m: Msg) => m.type === "input").length, 0);
+    assert.deepEqual(c.raw(INPUT), []);
   });
 
-  it("create failure is reported and settles", async () => {
+  it("fr_p9_create_failure_is_reported_and_settles", async () => {
     let settled = 0;
-    const t = setup({
-      routes: { "POST /__terms": [403, { code: "forbidden_path", error: "outside the allowed roots" }] },
-      pty: { create: { cwd: "/" }, onCreateSettled: () => settled++ },
-    });
+    const t = setup({ create: { cwd: "/", tags: {} }, onCreateSettled: () => settled++ }, {}, new Error("darkpyonix term new: no such directory"));
     await t.pty.open({ rows: 24, columns: 80 });
     assert.equal(settled, 1);
-    assert.equal(FakeSocket.all.length, 0);
-    assert.match(t.out.join(""), /outside the allowed roots/);
+    assert.equal(t.conns.length, 0);
+    assert.match(t.out.join(""), /no such directory/);
   });
 
-  it("auto-attach plan", () => {
-    const now = 10_000_000;
-    const sessions = [
-      info({ id: "mine" }),
-      info({ id: "shown" }),
-      info({ id: "other-project", project: "/q" }),
-      info({ id: "agent", origin: "agent" }),
-      info({ id: "task-here", tags: { "ember-term.pid": "4242", "ember-term.mode": "task" } }),
-      info({ id: "task-elsewhere", tags: { "ember-term.pid": "1", "ember-term.mode": "task" }, clients: [{ kind: "ember-term", pid: 1 }] }),
-      info({ id: "attached-here", clients: [{ kind: "ember-term", pid: 4243 }] }),
-      info({ id: "done-task", state: "exited", tags: { "ember-term.mode": "task" }, finished_ms: now - 60_000 }),
-      info({ id: "old-task", state: "exited", tags: { "ember-term.mode": "task" }, finished_ms: now - 3_600_000 }),
-      info({ id: "done-shell", state: "exited", finished_ms: now - 1000 }),
-      info({ id: "lost", state: "lost", has_screen: false }),
-      info({ id: "dismissed" }),
+  it("fr_p9_a_keeper_that_cannot_be_reached_is_reported", async () => {
+    const { cli } = fakeCli();
+    const pty = new KeeperPty({ cli, info: keeper(), connect: () => { throw new Error("/run/t_1.sock belongs to another user"); } });
+    const out: string[] = [];
+    pty.onDidWrite((s) => out.push(s));
+    await pty.open(undefined);
+    assert.match(out.join(""), /another user/);
+  });
+
+  it("fr_p9_a_refused_connection_is_reported_and_not_retried", async () => {
+    const t = setup({ info: keeper() });
+    await t.pty.open(undefined);
+    t.conns[0].drop("the pipe is served by another account");
+    assert.equal(t.timers.length, 0);
+    assert.match(t.out.join(""), /served by another account/);
+  });
+
+  it("fr_p9_cli_arguments_and_environment", () => {
+    assert.deepEqual(
+      newArgs({ argv: ["/bin/sh", "-l"], cwd: "/p", project: "/p", size: { rows: 30, cols: 100 }, env: { A: "1=2" }, tags: { "vscode.profile": "1" } }),
+      ["term", "new", "--cwd", "/p", "--size", "30x100", "--project", "/p", "--tag", "vscode.profile=1", "--env", "A=1=2", "--", "/bin/sh", "-l"],
+    );
+    assert.deepEqual(newArgs({ tags: {} }), ["term", "new"]);
+    assert.deepEqual(
+      cliEnv({ PATH: "/bin", VSCODE_IPC_HOOK_CLI: "/x", ELECTRON_RUN_AS_NODE: "1", APPLICATION_INSIGHTS_NO_DIAGNOSTIC_CHANNEL: "1", HOME: "/h", U: undefined }, "/dpx"),
+      { PATH: "/bin", HOME: "/h", DARKPYONIX_HOME: "/dpx" },
+    );
+  });
+
+  it("fr_p9_auto_attach_plan", () => {
+    const now = Date.parse("2026-12-03T10:00:00Z");
+    const ago = (ms: number) => new Date(now - ms).toISOString();
+    const keepers = [
+      keeper({ term_id: "mine" }),
+      keeper({ term_id: "shown" }),
+      keeper({ term_id: "other-project", project: "/q", cwd: "/q" }),
+      keeper({ term_id: "not-ours", tags: {} }),
+      keeper({ term_id: "task-running-here", project: null, cwd: "/p/sub", tags: { "vscode.mode": "task" }, clients: 1 }),
+      keeper({ term_id: "task-orphaned", project: null, cwd: "/p/sub", tags: { "vscode.mode": "task" }, clients: 0 }),
+      keeper({ term_id: "task-cwd-elsewhere", project: null, cwd: "/pp", tags: { "vscode.mode": "task" }, clients: 0 }),
+      keeper({ term_id: "done-task", state: "exited", tags: { "vscode.mode": "task" }, exit: { code: 0, signal: null, at: ago(60_000) } }),
+      keeper({ term_id: "old-task", state: "exited", tags: { "vscode.mode": "task" }, exit: { code: 0, signal: null, at: ago(3_600_000) } }),
+      keeper({ term_id: "done-shell", state: "exited", exit: { code: 0, signal: null, at: ago(1000) } }),
+      keeper({ term_id: "debuggee", tags: { "vscode.debug.kind": "debugpy" }, clients: 2 }),
+      keeper({ term_id: "dismissed" }),
     ];
-    const plan = planAutoAttach(sessions, {
-      project: "/p",
-      shown: new Map([["shown", {}]]),
-      dismissed: new Set(["dismissed"]),
-      localPids: new Set([4242, 4243]),
-      now,
-    });
-    assert.deepEqual(plan.map((s) => s.id), ["mine", "task-elsewhere", "done-task"]);
+    const plan = planAutoAttach(keepers, { project: "/p", shown: new Map([["shown", {}]]), dismissed: new Set(["dismissed"]), now });
+    assert.deepEqual(plan.map((k) => k.term_id), ["mine", "task-orphaned", "done-task", "debuggee"]);
   });
 
-  it("device label and refusal text", () => {
-    assert.equal(deviceLabel("desk", "x", "abcdef123"), "desk");
-    assert.equal(deviceLabel("", "Mozilla/5.0 (Linux; Android 14)", "abcdef123"), "VS Code on Android (abcdef)");
-    assert.equal(deviceLabel("", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", ""), "VS Code on Mac");
-    assert.match(refusalText("controlled", { device: "phone" }), /controlled by phone/);
-    assert.match(refusalText("read_only"), /read-only/);
+  it("fr_p9_device_label", () => {
+    assert.equal(deviceLabel("desk", "abcdef123"), "desk");
+    assert.equal(deviceLabel("", "abcdef123"), "VS Code (abcdef)");
+    assert.equal(deviceLabel("", ""), "VS Code");
   });
 
-  // #26: the setup command writes the default profile and, with ember-term, the automation
-  // profile; the default is the bare name Ember puts on the OSE's PATH.
-  it("setupSettings writes the default and automation profiles", () => {
-    assert.equal(DEFAULT_EMBER_TERM, "ember-term");
-    const all = setupSettings("ember-term");
+  it("fr_p5_setup_writes_the_default_profile_and_term_run_for_tasks", () => {
+    const all = setupSettings("/opt/darkpyonix");
     assert.deepEqual(all.map(([k]) => k), [
-      "defaultProfile.osx", "defaultProfile.linux", "automationProfile.osx", "automationProfile.linux",
+      "defaultProfile.osx", "defaultProfile.linux", "defaultProfile.windows", "automationProfile.osx", "automationProfile.linux",
     ]);
-    assert.deepEqual(all[2][1], { path: "ember-term", args: [] });
-    assert.equal(all[0][1], "Ember (persistent)");
-    assert.deepEqual(setupSettings("").map(([k]) => k), ["defaultProfile.osx", "defaultProfile.linux"]);
+    assert.equal(all[0][1], "DarkPyonix (persistent)");
+    assert.deepEqual(all[3][1], { path: "/opt/darkpyonix", args: ["term", "run", "--tag", "vscode.mode=task"] });
   });
 });
+
+function outputFrame(offset: number, data: Uint8Array): Uint8Array {
+  const body = new Uint8Array(8 + data.length);
+  new DataView(body.buffer).setBigUint64(0, BigInt(offset));
+  body.set(data, 8);
+  return frame(OUTPUT, body);
+}

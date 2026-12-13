@@ -1,34 +1,34 @@
 //! Persistent terminal sessions of a computer, relayed through the server (FR-P3, FR-P6).
 //!
 //! The editor holds a server session and a computer entry, not a node credential. These routes
-//! forward the node's `/terms` routes to the registered computer over the server's transport
-//! (the node admits the server by its peer id, FR-X9h), and relay the attach WebSocket frame by
-//! frame. The server owns
-//! no terminal state: the sessions live on the node, so a server restart or a dropped client
-//! connection never ends one. **[provisional]**
+//! carry each request to the computer's node as terminal work (SPEC `FR-X9b`) through
+//! [`Computers::work`]: over the server's transport for a registered computer (the node admits
+//! the server by its peer id, FR-X9h), in memory for the local computer (FR-D1). The node has no
+//! terminal HTTP route. The server owns no terminal state: the sessions are the node's core
+//! keepers (FR-P9), so a server restart or a dropped client connection never ends one.
+//! **[provisional]**
 //!
-//! | Method | Path | Node route |
-//! | ------ | ---- | ---------- |
-//! | GET    | `/api/computers/{id}/terms?project=&origin=&running=` | `GET /terms` |
-//! | POST   | `/api/computers/{id}/terms` | `POST /terms` (201 created, 200 key matched) |
-//! | GET    | `/api/computers/{id}/terms/{tid}` | `GET /terms/{tid}` |
-//! | GET    | `/api/computers/{id}/terms/{tid}/snapshot` | `GET /terms/{tid}/snapshot` |
-//! | POST   | `/api/computers/{id}/terms/{tid}/control` | `POST /terms/{tid}/control` |
-//! | POST   | `/api/computers/{id}/terms/{tid}/kill` | `POST /terms/{tid}/kill` |
-//! | DELETE | `/api/computers/{id}/terms/{tid}` | `DELETE /terms/{tid}` |
-//! | GET (WS) | `/api/computers/{id}/terms/{tid}/attach` | `GET /terms/{tid}/attach` |
+//! | Method | Path | Work |
+//! | ------ | ---- | ---- |
+//! | GET    | `/api/computers/{id}/terms?project=&origin=&running=&session=` | `TermList` |
+//! | POST   | `/api/computers/{id}/terms` | `TermCreate` (201 created, 200 key matched) |
+//! | GET    | `/api/computers/{id}/terms/{tid}` | `TermGet` |
+//! | GET    | `/api/computers/{id}/terms/{tid}/snapshot` | `TermSnapshotGet` |
+//! | POST   | `/api/computers/{id}/terms/{tid}/control` | `TermControl` (204) |
+//! | POST   | `/api/computers/{id}/terms/{tid}/kill` | `TermKill` (204) |
+//! | DELETE | `/api/computers/{id}/terms/{tid}` | `TermRemove` (204) |
+//! | GET (WS) | `/api/computers/{id}/terms/{tid}/attach` | `TermAttach` |
 //!
-//! Bodies and events are the node's (`ember_network::node_proto`), unchanged. A node error keeps its
-//! status and body; an unreachable node is 502; an unknown computer is 404. The local
-//! computer (this server) is served by an in-process node on a loopback listener with a random
-//! in-memory token, started on first use ([`Computers::local_node_client`], FR-W4, #455), so
-//! its terminal routes behave like any node's.
+//! Bodies and events are [`body`]'s JSON. A refusal keeps its meaning as a status with an
+//! [`ErrorBody`]: `not_found` 404, `conflict` 409 (a create at the running-session cap, the
+//! removal of a running session, a refused control), `bad_request` 400, `forbidden_path` 403.
+//! An unreachable node is 502; an unknown computer is 404.
 //!
 //! Attach: the client sends a `TermHello` as its first text frame, then `TermInput`s. The
-//! server opens the node attachment with that hello and answers with the node's `TermEvent`s
-//! (first an `attached` event, rebuilt from the node's attach result). If the node refuses or
-//! is unreachable, the client gets one `error` event and the socket closes. When either side
-//! ends, the other is detached; the session keeps running.
+//! server sends the attach work with that hello and answers with the node's events as
+//! `TermEvent`s, the first one `attached`. If the node does not attach or is unreachable, the
+//! client gets one `error` event and the socket closes. When either side ends, the other is
+//! detached; the session keeps running.
 
 use std::sync::Arc;
 
@@ -38,11 +38,15 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ember_network::node_proto::client::{ClientError, NodeClient};
-use ember_network::node_proto::wire::*;
+use ember_network::node_proto::{ErrorBody, ErrorCode};
+use ember_network::work::client::{WorkClient, WorkError};
+use ember_network::work::RefusalCode;
 use futures::{SinkExt, StreamExt};
 use serde_json::json;
 
+pub mod body;
+
+use self::body::*;
 use super::{ComputerError, Computers};
 
 pub fn router(computers: Arc<Computers>) -> Router {
@@ -58,7 +62,7 @@ pub fn router(computers: Arc<Computers>) -> Router {
 
 type S = State<Arc<Computers>>;
 
-/// An error answered as `{ "error": .. }` (or the node's own body).
+/// An error answered as `{ "error": .. }`, or as the [`ErrorBody`] of a refusal.
 struct Failure(Response);
 
 impl IntoResponse for Failure {
@@ -83,47 +87,53 @@ impl From<ComputerError> for Failure {
     }
 }
 
-impl From<ClientError> for Failure {
-    fn from(e: ClientError) -> Self {
-        match e {
-            ClientError::Api { status, body } => {
-                Failure((StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), Json(body)).into_response())
+impl From<WorkError> for Failure {
+    fn from(e: WorkError) -> Self {
+        let WorkError::Refused { code, message, .. } = e else {
+            return plain(StatusCode::BAD_GATEWAY, format!("node unreachable: {e}"));
+        };
+        let (status, code) = match code {
+            RefusalCode::NotFound => (StatusCode::NOT_FOUND, ErrorCode::NotFound),
+            RefusalCode::Conflict => (StatusCode::CONFLICT, ErrorCode::Conflict),
+            RefusalCode::ForbiddenPath => (StatusCode::FORBIDDEN, ErrorCode::ForbiddenPath),
+            RefusalCode::BadRequest | RefusalCode::WrongInput | RefusalCode::BadFrame => {
+                (StatusCode::BAD_REQUEST, ErrorCode::BadRequest)
             }
-            other => plain(StatusCode::BAD_GATEWAY, format!("node unreachable: {other}")),
-        }
+            RefusalCode::Timeout => (StatusCode::GATEWAY_TIMEOUT, ErrorCode::Timeout),
+            _ => (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal),
+        };
+        Failure((status, Json(ErrorBody { code, error: message, actual_sha256: None, errno: None })).into_response())
     }
 }
 
 type R<T> = Result<T, Failure>;
 
 #[expect(clippy::result_large_err, reason = "return the Axum error response directly without boxing it")]
-fn node(c: &Computers, id: &str) -> R<NodeClient> {
-    if id == super::LOCAL {
-        return Ok(c.local_node_client()?);
-    }
-    Ok(c.client(id)?)
+fn node(c: &Computers, id: &str) -> R<WorkClient> {
+    Ok(c.work(id)?)
 }
 
 #[expect(clippy::result_large_err, reason = "return the Axum error response directly without boxing it")]
 async fn list(State(c): S, Path(id): Path<String>, Query(q): Query<TermListQuery>) -> R<Json<Vec<TermInfo>>> {
-    Ok(Json(node(&c, &id)?.terms(&q).await?))
+    let terms = node(&c, &id)?.term_list(q.into()).await?;
+    Ok(Json(terms.into_iter().map(TermInfo::from).collect()))
 }
 
 #[expect(clippy::result_large_err, reason = "return the Axum error response directly without boxing it")]
 async fn create(State(c): S, Path(id): Path<String>, Json(r): Json<TermCreateRequest>) -> R<Response> {
-    let res = node(&c, &id)?.term_create(&r).await?;
+    let res = TermCreateResponse::from(node(&c, &id)?.term_create(r.into()).await?);
     let status = if res.created { StatusCode::CREATED } else { StatusCode::OK };
     Ok((status, Json(res)).into_response())
 }
 
 #[expect(clippy::result_large_err, reason = "return the Axum error response directly without boxing it")]
 async fn one(State(c): S, Path((id, tid)): Path<(String, String)>) -> R<Json<TermInfo>> {
-    Ok(Json(node(&c, &id)?.term(&tid).await?))
+    Ok(Json(node(&c, &id)?.term_get(tid).await?.into()))
 }
 
 #[expect(clippy::result_large_err, reason = "return the Axum error response directly without boxing it")]
 async fn snapshot(State(c): S, Path((id, tid)): Path<(String, String)>) -> R<Json<TermSnapshot>> {
-    Ok(Json(node(&c, &id)?.term_snapshot(&tid).await?))
+    Ok(Json(node(&c, &id)?.term_snapshot(tid).await?.into()))
 }
 
 #[expect(clippy::result_large_err, reason = "return the Axum error response directly without boxing it")]
@@ -132,7 +142,7 @@ async fn control(
     Path((id, tid)): Path<(String, String)>,
     Json(r): Json<TermControlRequest>,
 ) -> R<StatusCode> {
-    node(&c, &id)?.term_control(&tid, r.client, r.take).await?;
+    node(&c, &id)?.term_control(tid, r.client, r.take).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -140,15 +150,15 @@ async fn control(
 async fn kill(
     State(c): S,
     Path((id, tid)): Path<(String, String)>,
-    body: Option<Json<KillRequest>>,
+    body: Option<Json<TermKillRequest>>,
 ) -> R<StatusCode> {
-    node(&c, &id)?.term_kill(&tid, body.and_then(|b| b.0.signal)).await?;
+    node(&c, &id)?.term_kill(tid, body.and_then(|b| b.0.signal)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 #[expect(clippy::result_large_err, reason = "return the Axum error response directly without boxing it")]
 async fn remove(State(c): S, Path((id, tid)): Path<(String, String)>) -> R<StatusCode> {
-    node(&c, &id)?.term_remove(&tid).await?;
+    node(&c, &id)?.term_remove(tid).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -170,7 +180,7 @@ fn event(ev: &TermEvent) -> Message {
     Message::Text(serde_json::to_string(ev).expect("serialisable").into())
 }
 
-async fn relay(socket: WebSocket, node: NodeClient, tid: String) {
+async fn relay(socket: WebSocket, node: WorkClient, tid: String) {
     let (mut out, mut inp) = socket.split();
     // The client's first frame is its hello.
     let hello = loop {
@@ -186,11 +196,11 @@ async fn relay(socket: WebSocket, node: NodeClient, tid: String) {
             _ => return,
         }
     };
-    let att = match node.term_attach(&tid, &hello).await {
-        Ok(a) => a,
+    let attachment = match node.term_attach(hello.work(tid)).await {
+        Ok(attachment) => attachment,
         Err(e) => {
-            let message = match &e {
-                ClientError::Api { body, .. } => body.error.clone(),
+            let message = match e {
+                WorkError::NotStarted(message) | WorkError::Refused { message, .. } => message,
                 other => format!("node unreachable: {other}"),
             };
             let _ = out.send(event(&TermEvent::Error { message })).await;
@@ -198,20 +208,22 @@ async fn relay(socket: WebSocket, node: NodeClient, tid: String) {
             return;
         }
     };
-    if out.send(event(&TermEvent::Attached { client: att.client, term: att.term.clone() })).await.is_err() {
+    let (attached, sender, mut events) = attachment.into_split();
+    if out.send(event(&TermEvent::from(attached))).await.is_err() {
+        let _ = sender.detach().await;
         return;
     }
-    let (mut node_tx, mut node_rx) = att.into_split();
     let up = async {
         while let Some(Ok(msg)) = inp.next().await {
             match msg {
-                Message::Text(t) => match serde_json::from_str::<TermInput>(t.as_str()) {
-                    Ok(TermInput::Detach) => break,
-                    Ok(i) => {
-                        if node_tx.send(i).await.is_err() {
+                Message::Text(t) => match serde_json::from_str::<TermInput>(t.as_str()).map(TermInput::work) {
+                    Ok(Some(input)) => {
+                        if sender.send(input).await.is_err() {
                             return;
                         }
                     }
+                    // Detach.
+                    Ok(None) => break,
                     // Unparseable input is dropped, as the node would.
                     Err(_) => {}
                 },
@@ -219,12 +231,13 @@ async fn relay(socket: WebSocket, node: NodeClient, tid: String) {
                 _ => {}
             }
         }
-        let _ = node_tx.detach().await;
+        let _ = sender.detach().await;
     };
     let down = async {
         loop {
-            match node_rx.recv().await {
-                Ok(Some(ev)) => {
+            match events.recv().await {
+                Ok(Some(kind)) => {
+                    let ev = TermEvent::from(kind);
                     let last = matches!(ev, TermEvent::Exit { .. } | TermEvent::Error { .. });
                     if out.send(event(&ev)).await.is_err() || last {
                         break;

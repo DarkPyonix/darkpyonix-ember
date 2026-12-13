@@ -110,6 +110,8 @@ pub enum HostCommand {
     SetIndentation { path: String, action: crate::editor::IndentationAction },
     /// The answer to the workspace trust prompt (FR-L31.18); the window has saved it already.
     DecideTrust(bool),
+    /// The window's resolved colour scheme changed: `true` is dark (FR-L31.43).
+    ColorTheme(bool),
     /// Answer extension message `id` with the chosen button's handle, or `undefined` (FR-L31.16).
     AnswerMessage { id: u64, handle: Option<i64> },
     /// The output channel the window shows (FR-L31.16).
@@ -119,6 +121,9 @@ pub enum HostCommand {
     /// What a task's problem matchers found (FR-L31.42): the markers of `owner` per path, `None`
     /// removing them, for the problems and the squiggles.
     TaskMarkers { owner: String, entries: Vec<(String, Option<Vec<crate::editor_conn::exthost::MarkerData>>)> },
+    /// The values of `${taskVar:<name>}` the window's tasks captured (FR-L31.42), for launch
+    /// configurations.
+    TaskVariables { variables: std::collections::BTreeMap<String, String> },
     /// Read the extension scan again on the management connection (FR-L31.14): after an install,
     /// an uninstall, or on the panel's refresh.
     RescanExtensions,
@@ -140,6 +145,9 @@ pub struct HostState {
     pub lost: Option<String>,
     /// A reconnect is running.
     pub reconnecting: bool,
+    /// The first connection failed and 다시 시도 can start another (FR-L31.6 (7)); false for an
+    /// empty endpoint, which has nothing to retry.
+    pub can_retry: bool,
     /// How many reconnects succeeded; the window puts its tabs back each time it grows.
     pub reconnects: u64,
     /// The disk version read for the compare view: (path, text or the error).
@@ -185,6 +193,9 @@ pub struct HostState {
     pub updates: Vec<SessionUpdate>,
     /// Workspace trust of the folder: the prompt and the restricted-mode banner (FR-L31.18).
     pub trust: crate::app::ui::workspace_trust::TrustState,
+    /// The window's resolved colour scheme, `true` dark, once the page has drawn (FR-L31.43); a
+    /// connection starts the extension host with it.
+    pub color_theme_dark: Option<bool>,
     /// The server is a Code-OSS commit this editor does not support (or one it cannot read), so the
     /// window does not connect and offers VS Code instead (SPEC FR-E10, #32). Never set for a
     /// network or auth error, which stay [`HostState::error`].
@@ -199,6 +210,19 @@ impl HostState {
         Self { error: Some(CONNECT_ERROR.into()), ..Self::default() }
     }
 
+    /// The no-connection block's two lines (FR-L31.6 (7)): the headline and the reason under
+    /// it. An error that is not a connection failure is its own headline.
+    pub fn error_lines(error: &str) -> (&str, Option<&str>) {
+        match error.strip_prefix(CONNECT_ERROR) {
+            Some("") => (CONNECT_ERROR, None),
+            Some(rest) => match rest.strip_prefix(": ") {
+                Some(reason) => (CONNECT_ERROR, Some(reason)),
+                None => (error, None),
+            },
+            None => (error, None),
+        }
+    }
+
     /// The server is not a supported Code-OSS commit: the window shows the fallback instead of
     /// the editor (SPEC FR-E10). It does not retry: another attempt meets the same server.
     pub fn fall_back(&mut self, target: crate::editor::fallback::FallbackTarget) {
@@ -211,6 +235,16 @@ impl HostState {
     /// The initial connection failed.
     pub fn connect_failed(&mut self, error: impl std::fmt::Display) {
         self.error = Some(format!("{CONNECT_ERROR}: {error}"));
+        self.can_retry = true;
+        self.reconnecting = false;
+    }
+
+    /// The first connection succeeded, at once or after 다시 시도 (FR-L31.6 (7)).
+    pub fn first_connected(&mut self) {
+        self.connected = true;
+        self.reconnecting = false;
+        self.error = None;
+        self.can_retry = false;
     }
 
     /// The connection is lost: the host is no longer connected, and the window shows the banner while
@@ -454,13 +488,19 @@ impl EditorHost {
             let root = target.folder.clone();
             // A lost connection ends the session (`EditorSession` does not resume its sockets); 다시 연결
             // starts a new one and the window puts its tabs and buffers back (FR-L31.6).
-            let mut attempt = 0u32;
+            // Until the first session connects, a failure is the window's no-connection state and
+            // 다시 시도 tries again as a first connection (FR-L31.6 (7)); after it, a failure is a lost
+            // connection (FR-L31.6 (4)).
+            let mut ever_connected = false;
             loop {
-                attempt += 1;
                 let mut config = session_config_for(&target, storage_hubs());
                 config.app_language = "ko".into();
                 // The answer given since the window opened holds across a reconnect (FR-L31.18, FR-L31.6).
                 config.workspace_trusted = shared.lock().unwrap().trust.trusted;
+                // The scheme the page drew last holds across a reconnect (FR-L31.43).
+                if let Some(dark) = shared.lock().unwrap().color_theme_dark {
+                    config.color_theme_dark = dark;
+                }
                 config.disabled_extensions = disabled_extensions.clone();
                 // Settings (FR-L31.17): the user's files are on this machine, the workspace's and the
                 // server's own are read by the session while it connects.
@@ -492,22 +532,23 @@ impl EditorHost {
                         return;
                     }
                     Err(error) => {
-                        if attempt == 1 {
+                        if ever_connected {
+                            shared.lock().unwrap().reconnect_failed(error);
+                        } else {
                             shared.lock().unwrap().connect_failed(error);
-                            redraw(revision);
-                            return;
                         }
-                        shared.lock().unwrap().reconnect_failed(error);
                         redraw(revision);
                         if wait_for_reconnect(&mut rx, &shared, revision).await { continue } else { return }
                     }
                 };
                 let session = Arc::new(session);
+                let first = !ever_connected;
+                ever_connected = true;
                 {
                     let entries = session.read_dir(&session.workspace_uri()).await;
                     let mut state = shared.lock().unwrap();
-                    if attempt == 1 {
-                        state.connected = true;
+                    if first {
+                        state.first_connected();
                         state.set_dir_listing(&root, entries);
                     } else {
                         state.reconnected();
@@ -520,7 +561,7 @@ impl EditorHost {
                     state.extensions.connected(session.installed_extensions().to_vec(), session.running_extensions());
                     state.debuggers = session.debuggers().to_vec();
                     state.problem_matchers = Some(session.problem_matchers().clone());
-                    if attempt == 1 && crate::app::ui::editor_extensions::capture_hook().is_some_and(|c| c.adds_samples()) {
+                    if first && crate::app::ui::editor_extensions::capture_hook().is_some_and(|c| c.adds_samples()) {
                         state.extensions.add_capture_samples();
                     }
                 }
@@ -708,6 +749,7 @@ impl EditorHost {
                             Some(HostCommand::Language(request)) => { let _ = session.language(request); }
                             Some(HostCommand::Debug(request)) => { let _ = session.debug(request); }
                             Some(HostCommand::TaskMarkers { owner, entries }) => { let _ = session.task_markers(owner, entries); }
+                            Some(HostCommand::TaskVariables { variables }) => { let _ = session.task_variables(variables); }
                             Some(HostCommand::OpenLaunchJson { text }) => {
                                 match ensure_launch_json(&session, &root, &text).await {
                                     Ok(path) => {
@@ -759,6 +801,7 @@ impl EditorHost {
                                 shared.lock().unwrap().trust.answer(trusted);
                                 let _ = session.decide_workspace_trust(trusted);
                             }
+                            Some(HostCommand::ColorTheme(dark)) => { let _ = session.set_color_theme(dark); }
                             Some(HostCommand::SetEol { path, eol }) => { let _ = session.set_eol(session.document_uri(&path), eol); }
                             Some(HostCommand::SetEncoding { path, encoding, mode }) => { let _ = session.set_encoding(session.document_uri(&path), encoding, mode); }
                             Some(HostCommand::SetLanguage { path, language_id }) => { let _ = session.set_language(session.document_uri(&path), language_id); }
@@ -827,6 +870,22 @@ impl EditorHost {
     }
 
     pub fn send(&self, command: HostCommand) -> bool { self.tx.send(command).is_ok() }
+
+    /// The page drew the window in `dark` or light (FR-L31.43). A change is remembered for the
+    /// next connection and sent to the extension host; the same scheme again sends nothing.
+    pub fn set_color_theme(&self, dark: bool) {
+        let changed = crate::app::editor_host::note_color_theme(&mut self.state.lock().unwrap().color_theme_dark, dark);
+        if changed {
+            self.send(HostCommand::ColorTheme(dark));
+        }
+    }
+}
+
+/// Records the window's scheme; `true` when it differs from the one recorded (FR-L31.43). Pure.
+pub fn note_color_theme(recorded: &mut Option<bool>, dark: bool) -> bool {
+    let changed = *recorded != Some(dark);
+    *recorded = Some(dark);
+    changed
 }
 
 #[cfg(test)]
@@ -943,6 +1002,31 @@ mod tests {
         let state = HostState::missing_endpoint();
         assert_eq!(state.error.as_deref(), Some("서버에 연결할 수 없습니다"));
         assert!(!state.connected);
+    }
+
+    /// FR-L31.6 (7): a failed first connection offers 다시 시도; a retry shows as running and a
+    /// success clears the state. An empty endpoint has nothing to retry.
+    #[test]
+    fn fr_l31_6_a_failed_first_connection_can_be_retried() {
+        assert!(!HostState::missing_endpoint().can_retry);
+        let mut state = HostState::default();
+        state.connect_failed("refused");
+        assert!(state.can_retry);
+        assert!(!state.reconnecting);
+        state.reconnecting = true;
+        state.connect_failed("again");
+        assert!(!state.reconnecting, "a failed retry stops running");
+        assert_eq!(state.error.as_deref(), Some("서버에 연결할 수 없습니다: again"));
+        state.first_connected();
+        assert!(state.connected && state.error.is_none() && !state.can_retry && !state.reconnecting);
+        assert!(state.lost.is_none(), "a retry that connects is not a reconnect");
+    }
+
+    #[test]
+    fn fr_l31_6_the_no_connection_block_puts_the_reason_under_the_headline() {
+        assert_eq!(HostState::error_lines("서버에 연결할 수 없습니다: refused"), ("서버에 연결할 수 없습니다", Some("refused")));
+        assert_eq!(HostState::error_lines("서버에 연결할 수 없습니다"), ("서버에 연결할 수 없습니다", None));
+        assert_eq!(HostState::error_lines("permission denied"), ("permission denied", None));
     }
 
     #[test]

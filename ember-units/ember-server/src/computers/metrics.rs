@@ -1,14 +1,15 @@
-//! Computer metrics of a computer, relayed from its node (FR-X7, FR-L21).
+//! Computer metrics of a computer, asked of its node as metrics work (FR-X7, FR-L21). The node
+//! serves no metrics route (INTENT D58).
 //!
-//! | Method | Path | Node route |
-//! | ------ | ---- | ---------- |
-//! | GET    | `/api/computers/{id}/metrics?top=` | `GET /metrics` |
-//! | GET    | `/api/computers/load` | `GET /metrics?top=0` on every computer (FR-X7a) |
+//! | Method | Path | Node work |
+//! | ------ | ---- | --------- |
+//! | GET    | `/api/computers/{id}/metrics?top=` | `MetricsGet { top }` |
+//! | GET    | `/api/computers/load` | `MetricsGet { top: 0 }` on every computer (FR-X7a) |
 //!
-//! The body is the node's `MetricsSample` (`ember_network::node_proto`), unchanged. A node error keeps
-//! its status and body; an unreachable node is 502; an unknown computer is 404. The local
-//! computer (this server) is answered by the server's in-process node
-//! ([`Computers::relay_client`], #981), and its sample carries the pids of the agents this server
+//! The body is the node's sample as `MetricsSample` (`ember_network::node_proto`). A node that
+//! refuses or cannot be reached is 502; an unknown computer is 404. The local computer (this
+//! server) is answered by the server's in-process node ([`Computers::work`], #981), and its
+//! sample carries the pids of the agents this server
 //! started (`sessions`, [`crate::agents::proc::agent_pids`], #389): every agent process runs on
 //! this machine, so a registered computer's sample has none. The server keeps no samples: the
 //! monitor sheet polls about once a second while it is open. **[provisional]**
@@ -25,9 +26,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use ember_network::node_proto::client::ClientError;
-use ember_network::node_proto::{MetricsQuery, MetricsSample, SessionProcess};
-use serde::Serialize;
+use ember_network::node_proto::{MetricsSample, SessionProcess};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{ComputerError, Computers};
@@ -37,6 +37,12 @@ pub fn router(computers: Arc<Computers>) -> Router {
         .route("/api/computers/{id}/metrics", get(metrics))
         .route("/api/computers/load", get(load))
         .with_state(computers)
+}
+
+/// `?top=<n>`: how many processes to list (the node's default without it, at most 200).
+#[derive(Debug, Clone, Default, Deserialize)]
+struct MetricsQuery {
+    top: Option<u32>,
 }
 
 /// One computer's load (FR-X7a). A value the node does not report is `None`; a computer that
@@ -82,7 +88,7 @@ impl ComputerLoad {
 
 /// One computer's load, within the probe timeout.
 async fn load_one(c: &Computers, id: &str) -> ComputerLoad {
-    let node = match c.relay_client(id) {
+    let node = match c.work(id) {
         Ok(n) => n,
         Err(e) => return ComputerLoad::unreachable(id, format!("{e:#}")),
     };
@@ -113,7 +119,7 @@ async fn metrics(
     Query(q): Query<MetricsQuery>,
 ) -> Result<Json<MetricsSample>, Response> {
     let local = id == super::LOCAL;
-    let node = c.relay_client(&id).map_err(|e| {
+    let node = c.work(&id).map_err(|e| {
         let code = match &e {
             ComputerError::NotFound(_) | ComputerError::SessionNotFound(_) => StatusCode::NOT_FOUND,
             ComputerError::BadRequest(_) => StatusCode::BAD_REQUEST,
@@ -132,9 +138,7 @@ async fn metrics(
             }
             Ok(Json(s))
         }
-        Err(ClientError::Api { status, body }) => {
-            Err((StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), Json(body)).into_response())
-        }
-        Err(other) => Err(plain(StatusCode::BAD_GATEWAY, format!("node unreachable: {other}"))),
+        Err(e) if e.is_transport() => Err(plain(StatusCode::BAD_GATEWAY, format!("node unreachable: {e}"))),
+        Err(e) => Err(plain(StatusCode::BAD_GATEWAY, format!("node error: {e}"))),
     }
 }

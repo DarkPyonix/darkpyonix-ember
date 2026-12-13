@@ -1,13 +1,22 @@
 //! `NFR-N1` measurement on loopback for the letify-link backend: bulk throughput against a raw
 //! TCP transfer, and the latency of small messages while a bulk transfer runs on the same
-//! connection. Not run by default (it moves hundreds of MiB). Run with
+//! connection. A measurement target, built only with the feature `measure` (SPEC FR-D6): it moves
+//! hundreds of MiB, so the normal `cargo test` does not build it. The Network measurements step of
+//! `test.yml` runs it as a gate in a release build, as SPEC NFR-N1 measured it:
 //!
 //! ```text
-//! cargo test --release --features letify --test letify_perf -- --ignored --nocapture letify
+//! cargo test --locked --release --features measure --test letify_perf -- --nocapture
 //! ```
 //!
 //! `LETIFY_PERF_MIB` sets the bulk size (default 256). The numbers are printed on stderr as
 //! `perf <name> <value> <unit>` lines to paste into the pull request and the SPEC.
+//!
+//! The NFR-N1 direct-path overhead line it asserts: a small message's round trip is at most the
+//! raw path's plus 5 ms (p50) and plus 15 ms (p95), on an idle connection and while a bulk-class
+//! transfer runs on it. On loopback the raw path's round trip is taken as zero, which only makes
+//! the bound stricter. The throughput line (at least 80% of raw TCP over the same path) is not
+//! asserted here: NFR-N1 holds it on the network matrix, and a raw TCP transfer on loopback runs
+//! at memory speed, far above any network path (SPEC NFR-N1 records both figures).
 #![cfg(feature = "letify")]
 
 mod common;
@@ -132,13 +141,23 @@ fn percentile(sorted: &[Duration], p: f64) -> Duration {
     sorted[((sorted.len() - 1) as f64 * p).round() as usize]
 }
 
-fn report(name: &str, mut samples: Vec<Duration>) {
+/// Prints p50, p95, p99 and max, and returns `(p50, p95)`.
+fn report(name: &str, mut samples: Vec<Duration>) -> (Duration, Duration) {
     samples.sort();
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
-    eprintln!("perf {name} p50 {:.3} ms", ms(percentile(&samples, 0.50)));
-    eprintln!("perf {name} p95 {:.3} ms", ms(percentile(&samples, 0.95)));
+    let (p50, p95) = (percentile(&samples, 0.50), percentile(&samples, 0.95));
+    eprintln!("perf {name} p50 {:.3} ms", ms(p50));
+    eprintln!("perf {name} p95 {:.3} ms", ms(p95));
     eprintln!("perf {name} p99 {:.3} ms", ms(percentile(&samples, 0.99)));
     eprintln!("perf {name} max {:.3} ms", ms(*samples.last().unwrap()));
+    (p50, p95)
+}
+
+/// NFR-N1 direct-path overhead: round trip at most raw path + 5 ms (p50) and + 15 ms (p95), the
+/// raw loopback round trip taken as zero.
+fn assert_rtt_bound(name: &str, (p50, p95): (Duration, Duration)) {
+    assert!(p50 <= Duration::from_millis(5), "NFR-N1: {name} p50 {p50:?} exceeds 5 ms");
+    assert!(p95 <= Duration::from_millis(15), "NFR-N1: {name} p95 {p95:?} exceeds 15 ms");
 }
 
 /// The same measurements on any backend; `backend` prefixes every line.
@@ -164,7 +183,8 @@ async fn measure(backend: &str, a: ember_network::transport::Transport, b: ember
     eprintln!("perf {backend} four_streams_throughput {total:.1} MiB/s (per stream {many:.1?})");
 
     // Small messages on an idle connection.
-    report(&format!("{backend} small_message_rtt_idle"), pings(&conn, 1000).await);
+    let idle = report(&format!("{backend} small_message_rtt_idle"), pings(&conn, 1000).await);
+    assert_rtt_bound("small_message_rtt_idle", idle);
 
     // Small messages while a bulk transfer runs on the same connection: the transfer on a
     // bulk-class stream, then on an interactive one for comparison.
@@ -173,7 +193,12 @@ async fn measure(backend: &str, a: ember_network::transport::Transport, b: ember
         let transfer = tokio::spawn(async move { bulk(&c, bytes, bulk_class).await });
         tokio::time::sleep(Duration::from_millis(300)).await;
         let samples = pings(&conn, 500).await;
-        report(&format!("{backend} small_message_rtt_under_{class}_bulk"), samples);
+        let under = report(&format!("{backend} small_message_rtt_under_{class}_bulk"), samples);
+        if bulk_class {
+            // The NFR-N1 line holds for bulk transfers on bulk-class streams (`open_bi_bulk`);
+            // the interactive-class transfer is printed for comparison only.
+            assert_rtt_bound(&format!("small_message_rtt_under_{class}_bulk"), under);
+        }
         let rate = transfer.await.unwrap();
         eprintln!("perf {backend} bulk_throughput_while_pinging_{class} {rate:.1} MiB/s");
     }
@@ -181,7 +206,6 @@ async fn measure(backend: &str, a: ember_network::transport::Transport, b: ember
 
 #[cfg(feature = "letify")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "measurement: see the module documentation"]
 async fn nfr_n1_letify_loopback_throughput_and_small_message_latency_under_bulk() {
     let (a, b, _dir) = letify_pair().await;
     measure("letify", a, b).await;

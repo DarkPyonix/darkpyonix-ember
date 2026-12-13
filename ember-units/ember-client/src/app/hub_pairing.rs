@@ -26,7 +26,6 @@ use ember_network::hub::{
 };
 use ember_network::transport::{PeerId, SecretKey};
 
-use crate::app::prefs::Prefs;
 
 /// The name this device registers under on the hub (1 to 64 characters).
 pub const DEVICE_NAME: &str = "Ember app";
@@ -150,11 +149,10 @@ pub struct Pairing {
 }
 
 impl Pairing {
-    /// Saves the pairing as the server address and relay (`Prefs::server_peer`,
-    /// `Prefs::server_relay`), read at the next start like a typed address.
-    pub fn apply(&self, prefs: &mut Prefs) {
-        prefs.server_peer = Some(self.peer.clone());
-        prefs.server_relay = Some(self.relay.clone());
+    /// The pairing as a main server choice (FR-L44.3): the server address and its relay, read
+    /// at the next start like a typed address.
+    pub fn choice(&self) -> crate::app::account::Choice {
+        crate::app::account::Choice::Peer { peer: self.peer.clone(), relay: Some(self.relay.clone()) }
     }
 }
 
@@ -239,8 +237,8 @@ mod tests {
     fn fr_n9_a_pairing_is_saved_as_the_server_address_and_relay() {
         let peer = SecretKey::from_bytes([4; 32]).peer_id().to_string();
         let relay = format!("letify://{peer}@203.0.113.9:7443");
-        let mut prefs = Prefs::default();
-        Pairing { peer: peer.clone(), relay: relay.clone() }.apply(&mut prefs);
+        let mut prefs = crate::app::prefs::Prefs::default();
+        Pairing { peer: peer.clone(), relay: relay.clone() }.choice().apply(&mut prefs);
         assert_eq!((prefs.server_peer.as_deref(), prefs.server_relay.as_deref()), (Some(peer.as_str()), Some(relay.as_str())));
         // The saved values parse as the typed ones do.
         let setting = crate::app::device_link::PeerSetting::parse(&peer, Some(&relay)).unwrap();

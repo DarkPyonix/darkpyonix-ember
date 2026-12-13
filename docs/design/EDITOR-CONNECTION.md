@@ -474,7 +474,7 @@ runtime turns "protocol stability" from a research risk into a release-engineeri
      calls, the RPC codec and peer, the pinned proxy table and its generator script, init data,
      the typed subset with default replies, and the document bridge.
    - Unit tests against hand-built frames, plus a fake-server handshake over `tokio::io::duplex`.
-2. **Compile, test, and run against a live OSE server.** Done in #40; the harness: `ember-units/ember-client/tests/live_ose.rs`, `#[ignore]` and gated on `EMBER_OSE_SERVER` (the
+2. **Compile, test, and run against a live OSE server.** Done in #40; the harness: `ember-units/ember-client/tests/live_ose.rs`, built with the `live-ose` feature and gated on `EMBER_OSE_SERVER` (the
    `bin/dpx-ose-server` of an unpacked OSE build; `ember-units/ember-client/scripts/fetch-ose-artifact.sh`
    downloads the newest `ose` workflow artifact for the current platform and prints that path).
    It starts the server on a free port with `--without-connection-token` and a temp
@@ -485,7 +485,7 @@ runtime turns "protocol stability" from a research risk into a release-engineeri
    `$initialize*` calls, `DocumentBridge::open_in_editor` on a JSON file, an edit that breaks it,
    and `MainThreadDiagnostics.$changeMany` from the JSON language server; then a clean shutdown.
    Each step prints its time. Run:
-   `cargo test --manifest-path ember-units/ember-client/Cargo.toml --test live_ose -- --ignored --nocapture`
+   `cargo test --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test live_ose -- --nocapture`
    (`EMBER_OSE_VERBOSE=1` lists every extension-host call). Still to do: capture real frames
    into `ember-units/ember-server/vectors/editor-conn/` and replay them in unit tests.
 3. **Session object.** Add an `EditorSession` that owns both connections, the reconnect policy,

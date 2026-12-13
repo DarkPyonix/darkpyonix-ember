@@ -2146,6 +2146,8 @@ impl Host {
                     env_clear: false,
                     pty: None,
                     server_clis: None,
+                    sandbox: None,
+                    env_policy: None,
                 };
                 let exec = work.exec(start).await.map_err(|e| RpcError::internal(format!("terminal/create: {e}")))?;
                 tokio::spawn(drive_node_terminal(term.clone(), exec));

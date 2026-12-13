@@ -1,7 +1,6 @@
 //! compose-rust settings sheet (#220 phase 8): theme preference (FR-L28), editor keymap and
 //! shortcut reference (FR-L30), archived-session visibility (FR-L9), starting at login (FR-P8
-//! (4b)), this device on the
-//! transport (FR-N9), the editor server settings for the owner (FR-W7), updates (NFR-R2), and
+//! (4b)), the editor server settings for the owner (FR-W7), updates (NFR-R2), and
 //! server/data paths.
 
 #![allow(non_snake_case)]
@@ -19,6 +18,8 @@ use crate::app::services::try_services;
 use crate::app::ui::coexist::shared_ui;
 use crate::app::ui::keymap::{Action, Keymap, Os};
 
+/// What 연결 및 저장소 shows for the main server while the app runs on demo data (FR-L44.1).
+pub const NO_SERVER: &str = "없음 (데모 데이터로 실행 중)";
 /// The section of starting at login (FR-P8 (4b)).
 pub const START_TITLE: &str = "시작";
 pub const START_SUBTITLE: &str = "로그인하면 Ember를 열고, 지난번에 열려 있던 에디터와 IDE 창을 다시 엽니다.";
@@ -84,7 +85,8 @@ pub fn SettingsContent() {
 
     let (server_url, data_dir) = match try_services() {
         Some(s) => (
-            s.config.server_url.clone(),
+            // On demo data no server is chosen (FR-L44.1).
+            if s.demo.is_some() { NO_SERVER.to_string() } else { s.config.server_url.clone() },
             s.config
                 .data_dir
                 .as_ref()
@@ -170,15 +172,6 @@ pub fn SettingsContent() {
                     });
                 });
             }
-
-            { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
-
-            // 4. This device on the transport (FR-N9, #856)
-            SectionBlock(
-                super::this_device::TITLE,
-                super::this_device::SUBTITLE,
-                super::this_device::ThisDeviceSection,
-            );
 
             { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
 
@@ -363,18 +356,13 @@ mod tests {
             "보관된 세션 표시",
             "꺼짐",
             "메인 서버",
-            "이 기기",
-            "이 기기의 peer id",
-            // FR-N9, FR-N2 (#1044): the hub path beside the hand-typed one.
-            crate::app::ui::cr::hub_pairing::TITLE,
-            crate::app::ui::cr::hub_pairing::REGISTER_LABEL,
-            crate::app::ui::cr::hub_pairing::MANUAL_LABEL,
-            "서버 주소",
-            "릴레이 (선택)",
-            "저장",
             "닫기",
         ] {
             assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
+        }
+        // FR-L44.3: the server is set in 메인 서버 설정 only; 설정 has no 이 기기 section.
+        for gone in ["이 기기", crate::app::ui::cr::this_device::PEER_ID_LABEL, crate::app::ui::cr::this_device::ADDR_LABEL] {
+            assert!(!all.iter().any(|t| t == gone), "{gone} is in 메인 서버 설정 now: {all:?}");
         }
         // FR-W7: the demo is the owner, so the sheet has the editor server section's form.
         for want in [crate::app::ui::cr::editor_settings::TITLE, "Code OSE", "직접 스크립트", crate::app::ui::cr::editor_settings::LICENSE_URL, "IDE 기본값"] {

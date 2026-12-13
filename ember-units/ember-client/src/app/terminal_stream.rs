@@ -3,8 +3,9 @@
 //! The relay lives on the server: `POST /api/computers/{computer}/terms` creates (or re-adopts,
 //! by key) a persistent session on a computer's node, and
 //! `GET /api/computers/{computer}/terms/{id}/attach` is a WebSocket that carries the node's
-//! terminal events down and the client's input frames up. The wire types below mirror the
-//! node's JSON shapes locally, so this crate does not depend on the node crate.
+//! terminal events down and the client's input frames up. The server carries them to the node
+//! as terminal work (FR-X9b); the wire types below mirror the relay's JSON shapes
+//! (ember-server's `computers::terms::body`) locally, so this crate depends on no unit.
 
 #[path = "terminal_screen.rs"]
 mod screen;
@@ -129,7 +130,7 @@ pub fn session_key(project: &str, folder: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Wire types (mirror of the node's JSON; unknown fields are ignored)
+// Wire types (mirror of the server relay's JSON; unknown fields are ignored)
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PtySize {

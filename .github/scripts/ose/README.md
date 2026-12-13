@@ -28,13 +28,13 @@ checks the result, so it is safe anywhere.
 
 ## Targets and releases
 
-| Target | Runner | Notes |
-| ------ | ------ | ----- |
-| `linux-x64` | `ubuntu-22.04` | glibc 2.35 build, runs on glibc ≥ 2.35 hosts |
-| `linux-arm64` | `ubuntu-22.04-arm` | Raspberry Pi 4/5 on a **64-bit** OS (Raspberry Pi OS Bookworm, glibc 2.36) |
-| `darwin-arm64` | `macos-15` | Apple silicon |
-| `darwin-x64` | `macos-15-intel` | Intel Mac |
-| `windows-x64` | `windows-2022` | Windows 10 and later, x64; launcher `bin/dpx-ose-server.cmd` (#83; built and smoke-tested in CI runs 43692860054 and 45000437147) |
+| Target | Build runner | Run runner | Notes |
+| ------ | ------------ | ---------- | ----- |
+| `linux-x64` | `ubuntu-22.04` | `ubuntu-22.04` | glibc 2.35 build, runs on glibc ≥ 2.35 hosts |
+| `linux-arm64` | `ubuntu-22.04-arm` | `ubuntu-22.04-arm` | Raspberry Pi 4/5 on a **64-bit** OS (Raspberry Pi OS Bookworm, glibc 2.36) |
+| `darwin-arm64` | `macos-15-intel` | `macos-15` | Apple silicon; cross-built (#1300) |
+| `darwin-x64` | `macos-15-intel` | `macos-15-intel` | Intel Mac |
+| `windows-x64` | `windows-2022` | `windows-2022` | Windows 10 and later, x64; launcher `bin/dpx-ose-server.cmd` (#83; built and smoke-tested in CI runs 43692860054 and 45000437147) |
 
 Each build produces `dpx-ose-<tag>-<target>.tar.gz` and its `.sha256`. The archive is
 self-contained: it bundles the Node runtime pinned in upstream `remote/.npmrc`, so the host does
@@ -50,7 +50,7 @@ the matching tag (`ose-v<the tag in VERSION>`); running `./install-ose.sh` besid
 the archive for the machine with curl, checks it against the release's `SHA256SUMS`, unpacks it into
 `~/.local/share` and prints the launcher path. The OSE manager finds it there without
 `EMBER_OSE_SERVER`. When no OSE is found, the IDE target's reason and the extension routes say so and
-name this step. In a checkout, `ember/server/scripts/install-ose.sh` reads `.github/scripts/ose/VERSION`.
+name this step. In a checkout, `ember-units/ember-server/scripts/install-ose.sh` reads `.github/scripts/ose/VERSION`.
 
 Old "OSE build" runs with no jobs (2026-11-06 to 11-14, all `pull_request` on `release`): the
 release-sync pull requests (#964 and earlier) were opened by `github-actions[bot]`, and the
@@ -58,11 +58,20 @@ workflow then still had a `pull_request` trigger. GitHub held those runs for app
 (`action_required`) and later recorded them as failed with no jobs. No build failed. The trigger is
 gone since development CI became dispatch-only (`ci.yml` calls this workflow), so they do not recur.
 
-After the build, the **Live checks** job runs once per target on the same runner type
+Compile-only work runs on `macos-15-intel`, so `darwin-arm64` is cross-built there with
+`npm_config_arch=arm64` (as upstream's darwin pipeline does), and `build.sh` checks that the bundled
+`node` and every compiled `build/Release/*.node` contain arm64. Only jobs that run arm64 code use
+`macos-15`, because GitHub cancelled hosted macOS arm64 build jobs unacquired (#1300). A
+cross-built archive cannot run on its build runner, so `build.sh` refuses `--smoke` for it, and
+`smoke.sh` runs first in that target's Live checks instead.
+
+After the build, the **Live checks** job runs once per target on its run runner
 (`docs/SPEC.md`, FR-W4 acceptance step 4). It downloads the archive the run built, verifies the
 checksum, unpacks it, and runs the Ember editor session's live tests against it
-(`ember/editor-conn/tests/live_ose.rs`, `ember/editor/tests/live_session.rs`,
-`ember/editor/tests/fr_l31_14_live_extensions.rs`), then the extension regression. A failing live
+(`ember-units/ember-client/tests/live_ose.rs`, `ember-units/ember-client/tests/live_session.rs`,
+`ember-units/ember-client/tests/fr_l31_14_live_extensions.rs`), then the extension regression. These tests are
+test targets of ember-client's `live-ose` feature (no code effect), so the normal `cargo test`
+neither builds nor ignores them; the job runs each with `--features live-ose`. A failing live
 test fails the run, so `publish-ose.yml` publishes nothing from it. In CI run 45000437147
 (2026-11-22, `ci/em-train-6`), all five build targets, all four Unix Live checks and NFR-W1
 regression legs (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`), and **Smoke
@@ -120,12 +129,12 @@ into this OSE build and activate in its extension host without an error (NFR-W1,
   is copied for each run and never built.
 
 The extension host starts only when a client connects, so the run needs one. The client is
-Ember's own editor session, `ember/editor/tests/nfr_w1_extension_regression.rs`: it connects, opens
+Ember's own editor session, `ember-units/ember-client/tests/nfr_w1_extension_regression.rs`: it connects, opens
 every `open` file and stays connected for `OSE_REGRESS_SETTLE` seconds (default 30).
 
 ```sh
-export EMBER_OSE_SERVER="$(ember/editor-conn/scripts/fetch-ose-artifact.sh)"
-export OSE_REGRESS_CLIENT='cargo test --locked --manifest-path ember/editor/Cargo.toml --test nfr_w1_extension_regression -- --ignored --nocapture'
+export EMBER_OSE_SERVER="$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)"
+export OSE_REGRESS_CLIENT='cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test nfr_w1_extension_regression -- --nocapture'
 OSE_REGRESS_OUT=.scratch/regress .github/scripts/ose/regress.sh "$(dirname "$(dirname "$EMBER_OSE_SERVER")")"
 ```
 
@@ -179,28 +188,12 @@ OSE_REGRESS_MODE=deep OSE_REGRESS_OUT=.scratch/regress-deep .github/scripts/ose/
   reports the page shown (`$onDidChangeWebviewPanelViewStates`) and ready, sends
   `{"command":"loadRepos","check":false}` with `$onMessage` and waits for a `$postMessage` whose
   `command` is `loadRepos` (Git Graph's `respondLoadRepos`, `src/gitGraphView.ts`).
-- **Debug** (`ms-python.debugpy`, not built): reports `not-run`, or `not-run: no python3` when the
-  machine has no `python3` (the check needs one for debugpy's adapter and the program). The
-  editor client answers every `MainThreadDebugService` call with a default reply and never calls
-  `ExtHostDebugService` (#445). What one session of `sample.py` with a breakpoint on line 2 needs,
-  as the workbench does it at 1.139.1:
-  1. Record what the extension host registers: `$registerDebugTypes(types)`,
-     `$registerDebugConfigurationProvider(type, triggerKind, hasProvide, hasResolve, hasResolve2, handle)`,
-     `$registerDebugAdapterDescriptorFactory(type, handle)` (and their `$unregister*`).
-  2. Resolve the configuration `{type: "debugpy", request: "launch", program, console: "internalConsole", stopOnEntry: false}`
-     through the provider's handle: `$resolveDebugConfiguration(handle, folder, config, token)`,
-     `$substituteVariables(folder, config)`, then
-     `$resolveDebugConfigurationWithSubstitutedVariables(handle, folder, config, token)`.
-  3. Start the adapter: `$startDASession(adapterHandle, IDebugSessionFullDto {id, type, name, parent, folderUri, configuration})`
-     (the extension host asks the descriptor factory itself), then `$acceptDebugSessionStarted(session)`.
-  4. Speak DAP through `$sendDAMessage(adapterHandle, message)` and receive `$acceptDAMessage(adapterHandle, message)`
-     (and `$acceptDAError`, `$acceptDAExit`): `initialize`, `launch`, wait for the `initialized`
-     event, `setBreakpoints` (source `sample.py`, line 2), `configurationDone`, wait for the
-     `stopped` event, `threads`, `stackTrace` (the top frame is `answer` at line 2), `disconnect`,
-     then `$stopDASession(adapterHandle)` and `$acceptDebugSessionTerminated(session)`.
-     A `runInTerminal` reverse request would need `$runInTerminal`; `internalConsole` avoids it.
-     Unverified: whether debugpy's resolver finds an interpreter through `ms-python.python` with
-     no workbench UI, or needs `"python": "<path of python3>"` in the configuration.
+- **Debug** (`ms-python.debugpy`, FR-L31.42, #445): the client opens `sample.py`, sets a
+  breakpoint on line 2, starts `{type: "debugpy", request: "launch", program, console:
+  "internalConsole", stopOnEntry: false}` through the session's debug service (started again
+  while the extension host has not registered `debugpy` yet), and passes when the session stops
+  for the breakpoint with its top frame on line 2, then stops it. It reports `not-run: no python3` when the machine has no
+  `python3` (the check needs one for debugpy's adapter and the program). Not yet run in CI.
 
   Shapes: [`extHost.protocol.ts`](https://github.com/microsoft/vscode/blob/1.139.1/src/vs/workbench/api/common/extHost.protocol.ts)
   (`MainThreadDebugServiceShape` L2271, `ExtHostDebugServiceShape` L3320, the breakpoint and
@@ -208,7 +201,7 @@ OSE_REGRESS_MODE=deep OSE_REGRESS_OUT=.scratch/regress-deep .github/scripts/ose/
   (`$startDASession` L597, `$sendDAMessage` L697) and
   [`mainThreadDebugService.ts`](https://github.com/microsoft/vscode/blob/1.139.1/src/vs/workbench/api/browser/mainThreadDebugService.ts)
   (the resolve calls L197-295, the adapter L508-517). Actor ids: `MainThreadDebugService` 14,
-  `ExtHostDebugService` 92 (`ember/editor-conn/src/rpc_ids.rs`).
+  `ExtHostDebugService` 92 (`ember-units/ember-client/src/editor_conn/rpc_ids.rs`).
 
 What the run does not show: behaviour after activation (a language server answering, a formatter
 formatting), an activation that starts and never finishes, and a comparison with the same
@@ -225,14 +218,15 @@ tag=ose-v1.139.1    # the release to check
 
 # 1. Download the published archive for this machine, check it against the release's SHA256SUMS,
 #    unpack it into .scratch/ose. Prints the launcher path.
-server="$(OSE_RELEASE=$tag ember/editor-conn/scripts/fetch-ose-artifact.sh)"
+server="$(OSE_RELEASE=$tag ember-units/ember-client/scripts/fetch-ose-artifact.sh)"
 
 # 2. The automated part: product.json, start, Open VSX search, install.
 .github/scripts/ose/smoke.sh "$(dirname "$(dirname "$server")")"
 
-# 3. The part that needs a person. Open the printed URL in a browser.
-export DPX_OSE_SERVER="$server"
-cd ember/proxy && python -m dpx.serve --root ~/work
+# 3. The part that needs a person. Start the server alone (see "Running it") and open
+#    http://127.0.0.1:8080/?folder=$HOME/work in a browser.
+"$server" --host 127.0.0.1 --port 8080 --without-connection-token \
+  --accept-server-license-terms --server-data-dir .scratch/ose-data --telemetry-level off
 ```
 
 In the IDE window, check three things:
@@ -292,26 +286,22 @@ Microsoft-internal resources. The upstream tree stays unpatched in every case.
 - `GITHUB_TOKEN` (the workflow's read-only token) is passed to the build to avoid GitHub API rate
   limits when built-in extensions and packages are fetched.
 
-## Running it with `ember/proxy/dpx`
+## Running it
+
+In Ember the DarkPyonix manager runs the OSE server of each computer on a 0700 Unix socket and the
+Ember server relays the IDE window to it (INTENT D55); Ember starts no OSE itself. The node's
+`ember-units/ember-node/src/ose.rs` runs the OSE binary only for extension installs and uninstalls,
+with `--server-data-dir <data dir>` and `--accept-server-license-terms`. Default extensions (FR-W6)
+are installed with `dpx-ose-server --install-extension <id> --extensions-dir <data_dir>/extensions`,
+from Open VSX.
+
+Running the server alone on loopback, for a quick look (no connection token, so loopback only):
 
 ```sh
 tar -xzf dpx-ose-1.139.1-linux-arm64.tar.gz -C ~/.local/share
-export DPX_OSE_SERVER=~/.local/share/dpx-ose-1.139.1-linux-arm64/bin/dpx-ose-server
-# optional; this is the launcher's default (ember/proxy/dpx/vscode/runtime.py DEFAULT_OSE_ARGS) plus telemetry off
-export DPX_OSE_ARGS='--host {host} --port {port} --without-connection-token --accept-server-license-terms --server-data-dir {data_dir} --telemetry-level off'
-cd ember/proxy && python -m dpx.serve --root ~/work
-```
-
-`dpx.serve` starts the OSE server on a free loopback port and fronts it with the proxy; the server
-is never exposed directly, and the proxy's login replaces the connection token (hence
-`--without-connection-token`). Default extensions (FR-W6) are installed with
-`dpx-ose-server --install-extension <id> --extensions-dir <data_dir>/extensions`, from Open VSX.
-
-Running the server alone, for a quick look:
-
-```sh
+DPX_OSE_SERVER=~/.local/share/dpx-ose-1.139.1-linux-arm64/bin/dpx-ose-server
 "$DPX_OSE_SERVER" --host 127.0.0.1 --port 8080 --without-connection-token \
-  --accept-server-license-terms --server-data-dir /tmp/ose-data --telemetry-level off
+  --accept-server-license-terms --server-data-dir .scratch/ose-data --telemetry-level off
 ```
 
 Server flags used here (from upstream `src/vs/server/node/serverEnvironmentService.ts`): `--host`,
@@ -322,7 +312,7 @@ Server flags used here (from upstream `src/vs/server/node/serverEnvironmentServi
 
 ## Known limits when `ember-server` or `ember-node` runs it
 
-The OSE manager (`ember/node/src/ose.rs`, SPEC FR-W4a) starts one `dpx-ose-server` per project
+The OSE manager (`ember-units/ember-node/src/ose.rs`, SPEC FR-W4a) starts one `dpx-ose-server` per project
 folder. Two limits are known and not fixed (#896):
 
 - **OSE children are killed only on a graceful stop.** The manager kills them when it is dropped.
@@ -367,7 +357,7 @@ folder. Two limits are known and not fixed (#896):
   only allows `'self'` and `*.vscode-cdn.net` as frame sources. This is not the marketplace and
   carries no telemetry, but it does mean webviews (Markdown preview, notebooks, extension webviews)
   need internet access to Microsoft's CDN. Self-hosting it needs a separate origin per webview plus
-  a CSP change in `ember/proxy/`; tracked as an open item.
+  a CSP change in front of the server (the manager's relay); tracked as an open item.
 - `defaultChatAgent.*` links (aka.ms docs, `api.github.com/copilot_internal`): the MIT-licensed
   built-in Copilot Chat extension (`extensions/copilot`) and its setup UI. It contacts GitHub only
   when a user signs in to Copilot.

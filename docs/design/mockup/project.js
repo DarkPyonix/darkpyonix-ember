@@ -36,6 +36,9 @@ function memberList(pid,q){
  var l=projSessions(pid).filter(function(s){return (memFilter==="all"||s.status===memFilter)&&(!q||(s.title+s.agent+s.computer).toLowerCase().indexOf(q)>=0)});
  if(!l.length) return '<div class="empty">일치하는 멤버가 없습니다</div>';
  return ["wait","run","unread","fail","done"].map(function(st){var g=l.filter(function(s){return s.status===st}); return g.length?'<div class="grp">'+ST[st][0]+' · '+g.length+'</div>'+g.map(member).join(""):""}).join("")}
+/* 지식 (INTENT D59, owner review 2026-11-30): this project's 지식 conversations. They are not in the session list; opening one opens the conversation. */
+function knowCard(p){var k=projKnowledge(p.id), last=function(s){var m=s.msgs.slice().reverse().filter(function(x){return x.k==="agent"||x.k==="user"})[0]; return m?m.text:""};
+ return card("circle-stack","지식",(k.length?k.map(function(s){return '<div class="list-row know-row" data-href="conversation.html#'+s.id+'"><div class="tile">'+I("circle-stack")+'</div><div class="spacer col"><span class="t ellipsis">'+esc(s.title)+'</span><span class="s ellipsis">'+esc(last(s))+'</span></div></div>'}).join(""):'<div class="empty">아직 지식 대화가 없습니다. 홈에서 지식으로 시작하면 여기에 쌓입니다.</div>'),'<span class="pill">'+k.length+'</span>')}
 function projectFull(p){
  var l=projSessions(p.id), rts=(D.routines||[]).filter(function(r){return r.project===p.id}), rooms=D.rooms.filter(function(r){return r.project===p.id}), comps=D.computers.filter(function(c){return p.computers.indexOf(c.id)>=0});
  var cnt=function(st){return l.filter(function(s){return s.status===st}).length};
@@ -48,13 +51,18 @@ function projectFull(p){
  '<div class="grid g21 collapse">'+
  card("user","멤버",'<div class="card-b col" style="gap:var(--sp3);padding-bottom:var(--sp2)"><label class="searchbox" style="width:100%">'+I("search")+'<input id="mq" placeholder="멤버 검색" aria-label="멤버 검색"></label>'+seg+'</div><div id="mlist">'+memberList(p.id,"")+'</div>','<span class="pill">'+l.length+'명</span>')+
  '<div class="col" style="gap:var(--sp5)">'+
+ knowCard(p)+
  card("repeat","루틴",(rts.length?rts.map(function(r){var x=r.runs[0];return '<div class="list-row" data-href="routines.html#'+r.id+'"><div class="tile">'+I(r.trigger==="time"?"clock":"zap")+'</div><div class="spacer col"><span class="t ellipsis">'+esc(r.name)+'</span><span class="s ellipsis">'+esc(r.schedule)+'</span></div><div class="right">'+(r.enabled?(x?pill(x.status):""):'<span class="pill">꺼짐</span>')+'</div></div>'}).join(""):'<div class="empty">루틴이 없습니다</div>'),'<a class="btn sm" href="routines.html#p:'+p.id+'">모두 보기</a>')+
  card("hash","채널",(rooms.length?rooms.map(function(r){var lm=lastMsg(r);return '<div class="list-row" data-href="channels.html#'+r.id+'">'+stackAv(r)+'<div class="spacer col"><span class="t ellipsis">'+esc(r.name)+'</span><span class="s ellipsis">'+esc(lm.text)+'</span></div>'+(r.unread?'<span class="redbadge">'+r.unread+'</span>':"")+'</div>'}).join(""):'<div class="empty">채널이 없습니다</div>'))+
  '</div></div></main>';
  render(shell("project",main));
  $("#mq").addEventListener("input",function(){$("#mlist").innerHTML=memberList(p.id,this.value.toLowerCase())});
 }
-function project(){var p=proj(location.hash.slice(1)); if(p) projectFull(p); else projectGrid(); window.scrollTo(0,0); var m=$(".main"); if(m) m.scrollTop=0}
+/* hash: #<projectId> opens a project; #<projectId>/tools (or #tools for the first project) also opens its settings at 도구 접근 */
+function project(){var h=location.hash.slice(1), tm=/^(?:([\w-]+)\/)?tools$/.exec(h), p=proj(tm?(tm[1]||""):h);
+ if(p) projectFull(p); else projectGrid(); window.scrollTo(0,0); var m=$(".main"); if(m) m.scrollTop=0;
+ if(tm){var pid=tm[1]&&proj(tm[1])?tm[1]:D.projects[0].id; projSettings(pid); var sec=$(".psmodal .ps-tools"), sh=$(".psmodal .sheet"), top=$(".psmodal .sheet-h");
+  if(sec&&sh) sh.scrollTop+=sec.getBoundingClientRect().top-sh.getBoundingClientRect().top-(top?top.offsetHeight:0)}}
 
 
 /* ---------- project settings sheet ---------- */
@@ -75,10 +83,15 @@ function projSettings(pid){var p=proj(pid); if(!p) return; var l=projSessions(pi
   return fx(h,'<select class="field" data-povr="'+esc(h)+'"><option value="">기본 ('+esc(base?base.name:"프로필 없음")+')</option>'+Ember.profileList(h).filter(function(x){return !base||x.id!==base.id}).map(function(x){return '<option value="'+esc(x.id)+'"'+(x.id===cur?" selected":"")+'>'+esc(x.name)+'</option>'}).join("")+'</select>')}).join("")+'</div>')+
  psSection("팀 캐릭터","고르면 이 프로젝트의 모든 팀원이 모든 화면에서 이 모양으로 보입니다",Ember.charStylePicker("charStyle",p.characterStyle||"mongle",lead||l[0]))+
  (pid==="unsorted"?psSection("리더 (오케스트레이터)","기본 프로젝트는 리더를 두지 않습니다",'<p class="ps-note">리더가 필요하면 프로젝트를 새로 만들어 옮기세요.</p>'):psSection("리더 (오케스트레이터)","다른 팀원에게 일을 나누고 모으는 팀원 한 명",(l.length?'<div class="ps-leads">'+l.map(function(s){return '<label class="ps-lead"><input type="radio" name="lead" value="'+s.id+'"'+(lead&&lead.id===s.id?" checked":"")+'>'+bot(s,30)+'<span class="col"><b>'+esc(mname(s))+'</b><span class="small muted">'+esc(s.title)+'</span></span></label>'}).join("")+'</div>':'<div class="empty">팀원이 없습니다</div>')))+
+ psSection("도구 접근","이 프로젝트의 세션이 쓰는 연동, MCP 서버, CLI & Skill. 에이전트와 세션 설정 가운데 가장 엄격한 값이 함께 적용됩니다",psToolsBody(pid),"ps-tools")+
  psSection("연결","이 프로젝트에 묶인 채널, 루틴, 버전 관리",'<div class="ps-chips">'+rooms.map(function(r){return '<a class="chip outline" href="channels.html#'+r.id+'">'+I("hash")+esc(r.name)+'</a>'}).join("")+rts.map(function(r){return '<a class="chip outline" href="routines.html#'+r.id+'">'+I("repeat")+esc(r.name)+'</a>'}).join("")+'<a class="chip outline" href="vcs.html#'+pid+'">'+I("git")+'버전 관리</a></div>')+
  psSection("위험 영역","되돌리기 어려운 작업",'<div class="ps-danger"><div class="col" style="min-width:0"><b>프로젝트 보관</b><span class="small muted">세션과 기록은 남고 목록에서 숨겨집니다.</span></div><button class="btn sm danger" data-act="psarchive" data-pid="'+pid+'"'+(pid==="unsorted"?" disabled":"")+'>보관</button></div>'+
   '<div class="ps-danger"><div class="col" style="min-width:0"><b>프로젝트 삭제</b><span class="small muted">'+(pid==="unsorted"?"기본 프로젝트는 지울 수 없습니다.":"팀원 "+l.length+"명의 대화와 루틴 "+rts.length+"개가 함께 지워집니다.")+'</span></div><button class="btn sm primary danger" data-act="psdelete" data-pid="'+pid+'"'+(pid==="unsorted"?" disabled":"")+'>삭제</button></div>',"danger")+
  '</form>',"psmodal")}
+/* 도구 접근 (owner 2026-11-29): this project's level of the shared model in toolacc.js; a change applies at once */
+function psToolsBody(pid){return '<p class="ta-intro">누르면 바로 적용됩니다. 같은 값을 다시 누르면 설정을 지우고 기본값을 따릅니다. 에이전트와 세션별 설정은 도구 화면에서 봅니다.</p><div id="ps-tools">'+tlScopeList("project",pid)+'</div>'}
+function psToolsSet(a){if(a.disabled) return; var v=a.dataset.taset.split("|"); tlSetLevel(v[2],v[0],v[1],a.dataset.v);
+ var el=$("#ps-tools"); if(el) el.innerHTML=tlScopeList("project",v[1]); var t=tlTool(v[2]), m=tlLevel(v[2],"project",v[1]); toast(t.name+": "+(m?TL_ST[m][0]:"설정 해제, 기본값 따름"))}
 function psSave(pid){var p=proj(pid), f=$("#psf"); if(!p||!f) return; var E=function(k){return f.elements.namedItem(k)};
  if(pid!=="unsorted"&&E("name").value.trim()) p.name=E("name").value.trim();
  p.repo=E("repo").value.trim(); p.branch=E("branch").value.trim();
@@ -104,6 +117,7 @@ function projCreate(){var f=$("#pnf"); if(!f) return; var E=function(k){return f
 
 Ember.screens.project={render:project,onHash:project,click:function(e,t){var a;
  if((a=t.closest("[data-comp]"))){if(Ember.monitor&&Ember.monitor.open) Ember.monitor.open(a.dataset.comp); else compModal(a.dataset.comp); return true}
+ if((a=t.closest("[data-taset]"))){psToolsSet(a); return true}
  if((a=t.closest("[data-psettings]"))){projSettings(a.dataset.psettings); return true}
  if((a=t.closest("[data-act=pssave]"))){psSave(a.dataset.pid); return true}
  if((a=t.closest("[data-act=pnew]"))){projNew(); return true}

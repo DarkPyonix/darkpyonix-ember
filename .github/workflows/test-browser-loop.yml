@@ -1,4 +1,4 @@
-# Browser loop (#344): runs ember/server tests/browser.rs across a 5-shard matrix (10 runs per
+# Browser loop (#344): runs ember-units/ember-server tests/browser.rs across a 5-shard matrix (10 runs per
 # shard by default, 50 total in one run) on the CI runner, where those tests used to fail now and
 # then. Dispatch only (or called via ci.yml): it runs no check on push or pull request and is not a
 # required check. Its own concurrency group, so it never replaces a queued CI run.
@@ -47,12 +47,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ember/server
+          workspaces: ember-units/ember-server
       - name: Build tests/browser.rs once
-        working-directory: ember/server
+        working-directory: ember-units/ember-server
         run: cargo test --locked --test browser --no-run
       - name: Run tests/browser.rs in a loop
-        working-directory: ember/server
+        working-directory: ember-units/ember-server
         run: |
           set -u
           case "$RUNS_PER_SHARD" in

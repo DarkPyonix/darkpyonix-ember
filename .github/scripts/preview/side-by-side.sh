@@ -13,7 +13,7 @@
 #   MOCKUP_DIR     the mockup folder (home.html, vcs.html, ...): docs/design/mockup in this
 #                  repository, as the CI job "Screen previews" passes it (#222). Without it the
 #                  run writes the app captures only (no mockup renders, no pairs).
-#   EMBER_APP_BIN  the client binary (default: ember/app/target/debug/ember-app). A debug build,
+#   EMBER_APP_BIN  the client binary (default: ember-units/ember-client/target/debug/ember-app). A debug build,
 #                  because the EMBER_CR_* review hooks exist in debug builds only.
 #   OUT_DIR        output folder (default: .scratch/preview).
 #   CHROME_BIN     Chrome or Chromium for the mockup (default: Playwright's cached Chromium,
@@ -108,7 +108,7 @@ else
     [[ -d "$MOCKUP_DIR" ]] || die "MOCKUP_DIR is not a folder: $MOCKUP_DIR"
     MOCKUP_DIR="$(cd "$MOCKUP_DIR" && pwd)"
 fi
-APP_BIN="${EMBER_APP_BIN:-$ROOT/ember/app/target/debug/ember-app}"
+APP_BIN="${EMBER_APP_BIN:-$ROOT/ember-units/ember-client/target/debug/ember-app}"
 [[ -x "$APP_BIN" ]] || die "app binary not found or not executable: $APP_BIN (set EMBER_APP_BIN)"
 tools="osascript screencapture sips"
 [[ $APP_ONLY -eq 1 ]] || tools="$tools uv"
@@ -217,7 +217,8 @@ capture() {
     [[ "$envs" == "-" ]] && envs=""
     # $envs is split on purpose: it holds NAME=value words from the table.
     # shellcheck disable=SC2086
-    env EMBER_DEMO_DATA=1 EMBER_DATA_DIR="$data" EMBER_CR_SHELL="$theme" EMBER_CR_SIZE="$size" \
+    # A fresh data folder and no server variable: the app starts on demo data (FR-L44.1).
+    env -u EMBER_SERVER_URL -u EMBER_SERVER_PEER EMBER_DATA_DIR="$data" EMBER_CR_SHELL="$theme" EMBER_CR_SIZE="$size" \
         EMBER_CR_ROUTE="$route" $envs "$APP_BIN" > "$log" 2>&1 < /dev/null &
     APP_PID=$!
     tries=$(( WINDOW_TIMEOUT * 5 ))

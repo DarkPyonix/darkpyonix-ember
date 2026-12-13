@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Tests ember/server/scripts/install-ose.sh (SPEC FR-W4 acceptance step 6, #83) offline: the
+# Tests ember-units/ember-server/scripts/install-ose.sh (SPEC FR-W4 acceptance step 6, #83) offline: the
 # release is a local folder reached through a file:// OSE_BASE_URL, and the archive holds a
 # placeholder launcher that is never run.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-script="$root/ember/server/scripts/install-ose.sh"
+script="$root/ember-units/ember-server/scripts/install-ose.sh"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 

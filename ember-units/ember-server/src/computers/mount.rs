@@ -48,6 +48,7 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use ember_network::transport::Dialer;
 
+use super::node_path::{NodePath, NodePathError};
 use super::Computer;
 
 pub mod cmd;
@@ -441,12 +442,19 @@ pub fn default_node_fs() -> NodeFsConnector {
     node_fs(None)
 }
 
+/// A project path as its node writes it (FR-X2a). Not UTF-8 means not a path a node sent.
+fn node_path(p: &Path) -> Result<NodePath, NodePathError> {
+    NodePath::parse(p.to_str().ok_or(NodePathError::Unsupported)?)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum MountError {
     #[error("project mount: {0} is not an absolute path")]
     NotAbsolute(PathBuf),
     #[error("project mount: {path} is already mounted from another computer ({other}); sessions on different computers cannot share a path")]
     Conflict { path: PathBuf, other: String },
+    #[error("project mount: {path} cannot be used as a project path: {error}")]
+    Unusable { path: PathBuf, error: NodePathError },
     #[error("project mount: {path} would contain or be inside the mount of {other}; nested project directories are not supported")]
     Nested { path: PathBuf, other: PathBuf },
     #[error("project mount: computer \"{computer}\" is unreachable: {error}")]
@@ -564,17 +572,18 @@ impl ProjectMounts {
     /// return where: the same path, or the directory the mounter placed it in
     /// ([`Mounter::place`]). Shares an existing mount that covers it.
     pub async fn acquire(&self, session_id: &str, computer: &Computer, root: &Path) -> Result<PathBuf, MountError> {
-        // A node path is absolute on the node: `/...` from a Unix node, `C:\...` from Windows
-        // (`has_root`, since `/...` is not absolute to a Windows server).
-        if !root.has_root() {
-            return Err(MountError::NotAbsolute(root.into()));
-        }
+        // The node's path, read by the node's rules (FR-X2a): `/...` from a Unix node, `C:\...`
+        // or `\\server\share\...` from Windows, whatever this server's own OS is.
+        let node_root = node_path(root).map_err(|error| match error {
+            NodePathError::NotAbsolute => MountError::NotAbsolute(root.into()),
+            error => MountError::Unusable { path: root.into(), error },
+        })?;
         let mut entries = self.entries.lock().await;
 
         // Already served?
         let covering = entries
             .iter()
-            .find(|(p, _)| root.starts_with(p))
+            .find(|(p, _)| node_path(p).is_ok_and(|k| node_root.starts_with(&k)))
             .map(|(p, e)| (p.clone(), e.at.clone(), e.computer_id.clone(), e.computer_name.clone()));
         if let Some((path, at, computer_id, computer_name)) = covering {
             if computer_id != computer.id {
@@ -586,10 +595,10 @@ impl ProjectMounts {
             }
             // A session uses one mount at a time.
             self.leave_others(&mut entries, session_id, &path).await;
-            let below = root.strip_prefix(&path).unwrap_or(Path::new(""));
-            return Ok(below.components().fold(at, |p, c| p.join(c)));
+            let below = node_path(&path).ok().and_then(|k| node_root.strip_prefix(&k)).unwrap_or_default();
+            return Ok(below.iter().fold(at, |p, name| p.join(name)));
         }
-        if let Some(inner) = entries.keys().find(|p| p.starts_with(root)) {
+        if let Some(inner) = entries.keys().find(|p| node_path(p).is_ok_and(|k| k.starts_with(&node_root))) {
             return Err(MountError::Nested { path: root.into(), other: inner.clone() });
         }
         self.leave_others(&mut entries, session_id, root).await;
@@ -1025,6 +1034,9 @@ pub(crate) mod tests {
         assert!(matches!(e, MountError::Nested { .. }), "{e}");
         let e = f.mounts.acquire("s4", &computer("pi"), Path::new("rel")).await.unwrap_err();
         assert!(matches!(e, MountError::NotAbsolute(_)));
+        // FR-X2a: a `..` is refused, not resolved, so it cannot step out of a mount it names.
+        let e = f.mounts.acquire("s5", &computer("pi"), &proj.join("..").join("proj")).await.unwrap_err();
+        assert!(matches!(e, MountError::Unusable { error: NodePathError::Dotdot, .. }), "{e}");
     }
 
     #[tokio::test]

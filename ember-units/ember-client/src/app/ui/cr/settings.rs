@@ -1,6 +1,6 @@
 //! compose-rust settings sheet (#220 phase 8): theme preference (FR-L28), editor keymap and
-//! shortcut reference (FR-L30), archived-session visibility (FR-L9), this device on the
-//! transport (FR-N9), the editor server settings for the owner (FR-W7), updates (NFR-R2), and
+//! shortcut reference (FR-L30), archived-session visibility (FR-L9), starting at login (FR-P8
+//! (4b)), the editor server settings for the owner (FR-W7), updates (NFR-R2), and
 //! server/data paths.
 
 #![allow(non_snake_case)]
@@ -17,6 +17,14 @@ use super::theme::*;
 use crate::app::services::try_services;
 use crate::app::ui::coexist::shared_ui;
 use crate::app::ui::keymap::{Action, Keymap, Os};
+
+/// What 연결 및 저장소 shows for the main server while the app runs on demo data (FR-L44.1).
+pub const NO_SERVER: &str = "없음 (데모 데이터로 실행 중)";
+/// The section of starting at login (FR-P8 (4b)).
+pub const START_TITLE: &str = "시작";
+pub const START_SUBTITLE: &str = "로그인하면 Ember를 열고, 지난번에 열려 있던 에디터와 IDE 창을 다시 엽니다.";
+/// The switch of starting at login.
+pub const START_AT_LOGIN: &str = "로그인할 때 Ember 시작";
 
 /// One row of the shortcut reference table (`Action::ALL`) for `keymap` on `os`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,11 +79,14 @@ pub fn SettingsContent() {
     let prefs = ui.prefs.get();
     let current_keymap = prefs.keymap;
     let show_archived = ui.show_archived.get();
+    let start_at_login = prefs.start_at_login;
+    let desktop = try_services().is_none_or(|s| s.config.platform == crate::app::config::AppPlatform::Desktop);
     let shortcuts_open = remember(|| mutable_state_of(false));
 
     let (server_url, data_dir) = match try_services() {
         Some(s) => (
-            s.config.server_url.clone(),
+            // On demo data no server is chosen (FR-L44.1).
+            if s.demo.is_some() { NO_SERVER.to_string() } else { s.config.server_url.clone() },
             s.config
                 .data_dir
                 .as_ref()
@@ -145,45 +156,22 @@ pub fn SettingsContent() {
                 "보관 처리된 이전 세션을 목록에 함께 표시합니다.",
                 || {
                     let u = ui.clone();
-                    Clickable(
-                        Modifier::new()
-                            .fill_max_width()
-                            .height(H_BTN)
-                            .background(paint(p.surface_2))
-                            .squircle(CORNER_MD),
-                        Alignment::CenterStart,
-                        move || u.set_show_archived(!show_archived),
-                        || {
-                            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
-                                    Label(
-                                        "보관된 세션 표시",
-                                        Fs::Sm,
-                                        Weight::Medium,
-                                        Some(paint(p.text)),
-                                        Some(1),
-                                    );
-                                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                    Pill(
-                                        if show_archived { "켜짐" } else { "꺼짐" },
-                                        if show_archived { PillTone::Green } else { PillTone::Grey },
-                                        true,
-                                    );
-                                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
-                                }) };
-                        },
-                    );
+                    SwitchRow("보관된 세션 표시", show_archived, move || u.set_show_archived(!show_archived));
                 },
             );
 
-            { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
-
-            // 4. This device on the transport (FR-N9, #856)
-            SectionBlock(
-                super::this_device::TITLE,
-                super::this_device::SUBTITLE,
-                super::this_device::ThisDeviceSection,
-            );
+            // Starting at login (FR-P8 (4b)): the desktop app only; a phone has no login item.
+            if desktop {
+                { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
+                SectionBlock(START_TITLE, START_SUBTITLE, || {
+                    let u = ui.clone();
+                    SwitchRow(START_AT_LOGIN, start_at_login, move || {
+                        let on = !start_at_login;
+                        u.update_prefs(|pr| pr.start_at_login = on);
+                        crate::app::login_start::apply(on);
+                    });
+                });
+            }
 
             { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
 
@@ -234,6 +222,41 @@ fn SectionBlock(title: &str, subtitle: &str, content: impl FnOnce()) {
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(2.0)) };
         content();
     }) };
+}
+
+/// A row that turns a setting on and off: its label, and 켜짐 or 꺼짐 at the end. The whole row
+/// is the switch.
+fn SwitchRow(label: &str, on: bool, toggle: impl FnMut() + 'static) {
+    let p = ember_theme().palette;
+    let label = label.to_owned();
+    Clickable(
+        Modifier::new()
+            .fill_max_width()
+            .height(H_BTN)
+            .background(paint(p.surface_2))
+            .squircle(CORNER_MD),
+        Alignment::CenterStart,
+        toggle,
+        move || {
+            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
+                    Label(
+                        &label,
+                        Fs::Sm,
+                        Weight::Medium,
+                        Some(paint(p.text)),
+                        Some(1),
+                    );
+                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                    Pill(
+                        if on { "켜짐" } else { "꺼짐" },
+                        if on { PillTone::Green } else { PillTone::Grey },
+                        true,
+                    );
+                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
+                }) };
+        },
+    );
 }
 
 fn InfoRow(label: &str, value: &str) {
@@ -333,18 +356,13 @@ mod tests {
             "보관된 세션 표시",
             "꺼짐",
             "메인 서버",
-            "이 기기",
-            "이 기기의 peer id",
-            // FR-N9, FR-N2 (#1044): the hub path beside the hand-typed one.
-            crate::app::ui::cr::hub_pairing::TITLE,
-            crate::app::ui::cr::hub_pairing::REGISTER_LABEL,
-            crate::app::ui::cr::hub_pairing::MANUAL_LABEL,
-            "서버 주소",
-            "릴레이 (선택)",
-            "저장",
             "닫기",
         ] {
             assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
+        }
+        // FR-L44.3: the server is set in 메인 서버 설정 only; 설정 has no 이 기기 section.
+        for gone in ["이 기기", crate::app::ui::cr::this_device::PEER_ID_LABEL, crate::app::ui::cr::this_device::ADDR_LABEL] {
+            assert!(!all.iter().any(|t| t == gone), "{gone} is in 메인 서버 설정 now: {all:?}");
         }
         // FR-W7: the demo is the owner, so the sheet has the editor server section's form.
         for want in [crate::app::ui::cr::editor_settings::TITLE, "Code OSE", "직접 스크립트", crate::app::ui::cr::editor_settings::LICENSE_URL, "IDE 기본값"] {
@@ -503,5 +521,42 @@ mod tests {
         ui.update_prefs(|p| {
             p.keymap = Keymap::VsCode;
         });
+    }
+
+    /// SPEC FR-P8 (4b): the 시작 section has the switch 로그인할 때 Ember 시작, on by default; the
+    /// row turns `Prefs::start_at_login` off and on (a test build never touches the OS entry:
+    /// `login_start::login_action`).
+    #[test]
+    fn fr_p8_login_settings_switch_turns_start_at_login_off_and_on() {
+        let _guard = crate::app::services::test_guard();
+        let ui = shared_ui();
+        ui.update_prefs(|p| p.start_at_login = true);
+        // The archived row reads 켜짐 too, so the start row is the only 꺼짐 once it is off.
+        ui.set_show_archived(true);
+
+        let mut host = Host::new(|| {
+            Box::new(Recomposer::new(|| {
+                SettingsSheet(true, || {});
+            }))
+        });
+        let raw = host.rebuild().expect("rebuild").to_vec();
+        let batch = decode_batch(&raw).expect("decode");
+        let all = texts(&batch);
+        for want in [START_TITLE, START_SUBTITLE, START_AT_LOGIN] {
+            assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
+        }
+        assert!(!all.iter().any(|t| t == "꺼짐"), "both switches are on: {all:?}");
+
+        let (node, handler) = clickable_for_label(&batch, START_AT_LOGIN);
+        // The click's own batch carries the recomposition; a frame after it has the rest.
+        let (clicked, _) = host.dispatch(pointer_up_event(node, handler)).expect("click the switch");
+        let mut next = texts(&decode_batch(clicked).expect("decode"));
+        assert!(!ui.prefs.get_untracked().start_at_login);
+        next.extend(texts(&decode_batch(host.render_frame(16_000_000).expect("render")).expect("decode")));
+        assert!(next.iter().any(|t| t == "꺼짐"), "the switch reads 꺼짐: {next:?}");
+
+        ui.update_prefs(|p| p.start_at_login = true);
+        assert!(ui.prefs.get_untracked().start_at_login);
+        ui.set_show_archived(false);
     }
 }

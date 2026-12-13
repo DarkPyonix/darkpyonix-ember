@@ -86,6 +86,46 @@ async fn fr_s14_lists_existing_tools_by_kind_without_secrets_and_reopens_registe
 }
 
 #[tokio::test]
+async fn fr_s14b_catalogue_shows_the_registered_http_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ember.db");
+    let app = || {
+        let store = Arc::new(Store::open(&db).unwrap());
+        let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
+        tools::router(store, mcp.clone()).merge(ember_server::mcp::api::router(mcp))
+    };
+    let before_restart = app();
+    let url = "https://mcp.example.com/mcp";
+    let (status, registered) = request(
+        &before_restart,
+        Method::POST,
+        "/api/mcp",
+        json!({"name": "remote-tool", "transport": "http", "url": url}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = registered["id"].as_str().unwrap();
+    let updated_url = "https://mcp.example.com/tools";
+    let (status, _) = request(
+        &before_restart,
+        Method::PATCH,
+        &format!("/api/mcp/{id}"),
+        json!({"url": updated_url}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    drop(before_restart);
+
+    let (status, catalogue) = request(&app(), Method::GET, "/api/tools", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let entry = &catalogue["mcp_servers"][0];
+    assert_eq!(entry["id"], registered["id"]);
+    assert_eq!(entry["transport"], "http");
+    assert_eq!(entry["command"], updated_url);
+    assert!(entry.get("credential").is_none());
+}
+
+#[tokio::test]
 async fn fr_s14_cli_registration_requires_unique_names_and_a_server_install() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open_in_memory().unwrap());
@@ -547,6 +587,39 @@ async fn fr_s18a_catalogue_keeps_cli_recommendations_and_skill_access_after_reop
     assert_eq!(skill["recommended_skills"], json!([]));
     assert_eq!(skill["access"]["sessions"][session.as_str()], "allow");
     assert_eq!(rows.len(), 2, "a recommendation must not register a skill");
+}
+
+#[tokio::test]
+async fn fr_s18b_recommendation_grants_no_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
+    let app = tools::router(store, mcp).layer(axum::Extension(ember_server::owner::OwnerCaller {
+        name: "Tools operator".into(),
+    }));
+    let register = "/api/tools/clis";
+    let cli = json!({"id": "gh", "name": "GitHub CLI", "command": "gh",
+        "recommended_skills": [{"id": "pr-review", "name": "PR review"}]});
+    assert_eq!(request(&app, Method::POST, register, cli).await.0, StatusCode::CREATED);
+    let access_of = |listing: &Value, id: &str| {
+        listing["clis"].as_array().unwrap().iter().find(|row| row["id"] == id).map(|row| row["access"].clone())
+    };
+    let unset = |default: &str| json!({"default": default, "projects": {}, "agents": {}, "sessions": {}});
+
+    // The recommendation registers nothing and sets no mode anywhere.
+    let (_, listing) = request(&app, Method::GET, "/api/tools", Value::Null).await;
+    assert_eq!(listing["clis"].as_array().unwrap().len(), 1, "{listing}");
+    assert_eq!(access_of(&listing, "gh"), Some(unset("ask")));
+    assert_eq!(access_of(&listing, "pr-review"), None);
+
+    // Registered as the client's 스킬 등록 sends it (the recommendation's id as id and command),
+    // the skill starts from its own default, and the CLI's access is unchanged.
+    let skill = json!({"id": "pr-review", "name": "PR review", "command": "pr-review", "kind_detail": "skill",
+        "server_path": dir.path().to_str().unwrap()});
+    assert_eq!(request(&app, Method::POST, register, skill).await.0, StatusCode::CREATED);
+    let (_, listing) = request(&app, Method::GET, "/api/tools", Value::Null).await;
+    assert_eq!(access_of(&listing, "pr-review"), Some(unset("ask")));
+    assert_eq!(access_of(&listing, "gh"), Some(unset("ask")));
 }
 
 #[tokio::test]

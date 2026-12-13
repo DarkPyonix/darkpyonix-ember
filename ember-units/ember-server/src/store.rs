@@ -53,6 +53,9 @@ pub struct SessionRecord {
     pub id: String,
     pub project: String,
     pub agent: AgentKind,
+    /// The stored agent kind is one this build does not know (FR-D1): shown as an unknown agent
+    /// with the stored name in `agent`, and the session cannot be started.
+    pub agent_unknown: bool,
     pub cwd: String,
     pub model: Option<String>,
     pub native_id: Option<String>,
@@ -73,6 +76,9 @@ pub struct SessionRecord {
     pub archived: bool,
     /// 지식 or 에이전트, fixed at creation (FR-S19).
     pub chat_mode: ChatMode,
+    /// The server relaunched the agent after a restart and no user message has come since
+    /// (FR-P8). Derived from the stored events, never written.
+    pub resumed: bool,
 }
 
 /// A change to a session's user-editable metadata (FR-L9); `None` leaves a field alone.
@@ -116,6 +122,10 @@ pub struct StoredEvent {
 
 pub struct Store {
     conn: Mutex<Connection>,
+    /// Bumped on every change that can change a tool's Tools access mode for a session (FR-S14):
+    /// a call held for approval, behind the MCP gateway or an integration tool set (FR-S14c),
+    /// reads its mode again.
+    tool_access: tokio::sync::watch::Sender<u64>,
 }
 
 /// Schema version 1: the original tables. Databases created before migrations existed are at
@@ -263,6 +273,7 @@ const MIGRATIONS: &[&str] = &[
     PROMPT_EVENTS_INDEX_MIGRATION,
     crate::projects::schema::LEADER_SESSION_MIGRATION,
     crate::editor_settings::MIGRATION,
+    crate::owner::profile::MIGRATION,
     SESSION_MODES_MIGRATION,
     crate::accounts::profiles::MIGRATION,
     crate::accounts::schema::USAGE_MIGRATION,
@@ -274,6 +285,10 @@ const MIGRATIONS: &[&str] = &[
     CHAT_MODE_MIGRATION,
     crate::knowledge_agents::MIGRATION,
     crate::api::tools::CLI_SKILL_RECOMMENDATIONS_MIGRATION,
+    crate::api::integration_cards::MIGRATION,
+    crate::mcp::schema::HTTP_MIGRATION,
+    crate::timeline::EVENTS_AT_INDEX_MIGRATION,
+    crate::api::integration_cards::GITHUB_MIGRATION,
 ];
 
 /// The position of a registered migration (tests locate migrations by position, never by length).
@@ -317,7 +332,10 @@ fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-const SESSION_COLUMNS: &str = "id, project, agent, cwd, model, native_id, status, title, created_at, updated_at, last_seq, account_id, account_reason, pinned, archived, chat_mode";
+const SESSION_COLUMNS: &str = "id, project, agent, cwd, model, native_id, status, title, created_at, updated_at, last_seq, account_id, account_reason, pinned, archived, chat_mode, \
+    EXISTS (SELECT 1 FROM events r WHERE r.session_id = sessions.id AND json_extract(r.event, '$.kind') = 'resumed' \
+            AND r.seq > COALESCE((SELECT MAX(u.seq) FROM events u WHERE u.session_id = sessions.id \
+                                  AND json_extract(u.event, '$.kind') = 'user_message'), 0))";
 
 /// Current Unix time in milliseconds.
 pub fn now_ms() -> i64 {
@@ -388,13 +406,24 @@ impl Store {
         let mut conn = Connection::open(path)?;
         conn.execute_batch("PRAGMA journal_mode = WAL;")?;
         migrate(&mut conn)?;
-        Ok(Store { conn: Mutex::new(conn) })
+        Ok(Store { conn: Mutex::new(conn), tool_access: tokio::sync::watch::channel(0).0 })
     }
 
     pub fn open_in_memory() -> anyhow::Result<Store> {
         let mut conn = Connection::open_in_memory()?;
         migrate(&mut conn)?;
-        Ok(Store { conn: Mutex::new(conn) })
+        Ok(Store { conn: Mutex::new(conn), tool_access: tokio::sync::watch::channel(0).0 })
+    }
+
+    /// Something that can change a tool's access mode for a session changed (its Tools access,
+    /// or an MCP server's switch, scope or entry).
+    pub fn tool_access_changed(&self) {
+        self.tool_access.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Wakes on each [`Store::tool_access_changed`] after this call.
+    pub fn watch_tool_access(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.tool_access.subscribe()
     }
 
     /// The connection, for modules that own their own tables (accounts, …).
@@ -810,7 +839,8 @@ fn row_to_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
     Ok(SessionRecord {
         id: r.get(0)?,
         project: r.get(1)?,
-        agent: AgentKind::from_stored(&agent).unwrap_or(AgentKind::Scripted),
+        agent: AgentKind::from_stored(&agent),
+        agent_unknown: AgentKind::from_stored(&agent).is_unknown(),
         cwd: r.get(3)?,
         model: r.get(4)?,
         native_id: r.get(5)?,
@@ -833,6 +863,7 @@ fn row_to_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
                 )
             })?
         },
+        resumed: r.get(16)?,
     })
 }
 
@@ -1372,7 +1403,7 @@ mod tests {
         let (_, st) = store
             .append(
                 &id,
-                &AgentEvent::ApprovalResolved { approval_id: "a1".into(), decision: ApprovalDecision::AllowOnce },
+                &AgentEvent::ApprovalResolved { approval_id: "a1".into(), decision: ApprovalDecision::AllowOnce, by_person: true },
             )
             .unwrap();
         assert_eq!(st, SessionStatus::Running, "all prompts in turn 51 resolved");
@@ -1506,6 +1537,7 @@ mod tests {
                 &AgentEvent::ApprovalResolved {
                     approval_id: "a-valid".into(),
                     decision: ApprovalDecision::AllowOnce,
+                    by_person: true,
                 },
             )
             .unwrap();

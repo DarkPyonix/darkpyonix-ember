@@ -212,6 +212,40 @@ async fn fr_n9_a_device_keeps_the_server_on_a_fixed_port_after_a_restart() {
     again.dialer.transport().close().await;
 }
 
+/// SPEC FR-N9.2 (#1260): after the server is killed without closing its sessions (a crash, a
+/// SIGKILL, a power loss) and starts again on the same key and port, the device's live link
+/// reaches it within 3 s: the restarted server refuses a rejoin of a session it never had with a
+/// signed reply (the transport's refusal of FR-N9.2), the device ends that session and dials a new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn fr_n9_a_live_device_link_reaches_the_server_within_3_s_after_a_hard_kill() {
+    let opts = server_bin::transport_options();
+    let Some(mut srv) = server_bin::start(opts.clone()).await else { return };
+    let info = srv.transport_info().await;
+    let data = scratch();
+    let key = device_link::load_key(data.path()).unwrap();
+    srv.add_device(&key.peer_id(), "phone").await;
+    let line = info.device_line.expect("a device line with a fixed port");
+    let setting = PeerSetting::parse(&line, Some("none")).unwrap();
+    let link = letify_device(key, &setting).await;
+    let api = link.api();
+    assert_eq!(tokio::time::timeout(WAIT, device_link::check(&api)).await.unwrap(), Ok(()));
+
+    srv.kill_restart(&opts).await;
+    let start = std::time::Instant::now();
+    let mut live = Err(UNREACHABLE);
+    while start.elapsed() < Duration::from_secs(3) {
+        if let Ok(r) = tokio::time::timeout(Duration::from_secs(3), device_link::check(&api)).await {
+            live = r;
+        }
+        if live.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(live, Ok(()), "the live link reaches the hard-killed and restarted server within 3 s");
+    link.dialer.transport().close().await;
+}
+
 /// The binary as the main server with its relay role on `relay_port` (`EMBER_SERVER_RELAY_PORT`;
 /// the address observer on a free loopback UDP port, so it does not need the relay's port free on
 /// UDP too) and no fixed transport port, so its direct port is random. It advertises loopback

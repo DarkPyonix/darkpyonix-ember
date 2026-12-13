@@ -1,9 +1,9 @@
 [package]
 name = "ember-client"
 version = "0.1.1"
-# dioxus-compose is edition 2024 / Rust 1.88 (94ade333); this crate follows it.
+# dioxus-compose is edition 2024 / Rust 1.88 (94ade333); this crate needs 1.89 for std File::lock (the window record lock, FR-P8).
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Ember's client unit in one crate (INTENT D58): the client core below the UI, the launcher and conversation UI on dioxus-compose with no webview (SPEC §L, E1), the editor core, the Code-OSS client, the OSE gateway and the IDE window bridge"
 license = "Apache-2.0"
 publish = false
@@ -49,6 +49,47 @@ name = "ember-ide-webview"
 path = "src/bin/ember-ide-webview.rs"
 required-features = ["ide-webview"]
 
+# The window tests that must end a process the way the app ends it (FR-L31.1, FR-P8 (3)). Its own
+# `main` runs each case's child half in a fresh process of this binary, so no lib test is an
+# ignored body re-run by its parent.
+[[test]]
+name = "fr_window_exit"
+path = "tests/fr_window_exit.rs"
+harness = false
+
+# The tests that need a real OSE build (`EMBER_OSE_SERVER` or `EMBER_OSE_EXTENSIONS`). They are
+# built only with the `live-ose` feature, so the normal `cargo test` neither builds nor ignores
+# them; the Live checks job of `.github/workflows/test-ose.yml` runs them with `--features live-ose`.
+[[test]]
+name = "live_ose"
+path = "tests/live_ose.rs"
+required-features = ["live-ose"]
+
+[[test]]
+name = "live_session"
+path = "tests/live_session.rs"
+required-features = ["live-ose"]
+
+[[test]]
+name = "live_window_flow"
+path = "tests/live_window_flow.rs"
+required-features = ["live-ose"]
+
+[[test]]
+name = "fr_l31_14_live_extensions"
+path = "tests/fr_l31_14_live_extensions.rs"
+required-features = ["live-ose"]
+
+[[test]]
+name = "fr_l31_42_live_debug"
+path = "tests/fr_l31_42_live_debug.rs"
+required-features = ["live-ose"]
+
+[[test]]
+name = "textmate_real_grammars"
+path = "tests/textmate_real_grammars.rs"
+required-features = ["live-ose"]
+
 [features]
 default = ["tls"]
 # `tls` (FR-S11, #1048): the core's wss sockets to an `https` server (rustls with ring, webpki
@@ -61,6 +102,10 @@ tls = ["dep:tokio-rustls", "dep:webpki-roots"]
 # `tests/no_webview.rs` check the default features). The three `tracing-subscriber` features are
 # that crate's defaults, which the host's logger had as its own crate.
 ide-webview = ["dep:wry", "dep:tao", "ember-platform/webview", "tracing-subscriber/smallvec", "tracing-subscriber/tracing-log", "tracing-subscriber/std"]
+# `live-ose`: no code effect in the library. It selects the test targets above that need a real OSE
+# build and the two NFR-W1 clients of `.github/scripts/ose/regress.sh` in
+# `tests/nfr_w1_extension_regression.rs`, so that no test is `#[ignore]`d.
+live-ose = []
 
 [dependencies]
 # Random bytes for the gateway's tokens.
@@ -88,16 +133,19 @@ dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "
 # pairs with a main server of the account (SPEC FR-N9, FR-N2, #1044).
 ember-network = { path = "../../drivers/ember-network", default-features = false, features = ["http", "letify", "hub"] }
 # The platform driver (SPEC FR-D3): the OS value the UI branches on, the URL handler, the
-# non-blocking token open, the OS keychain (`keychain`) and Velopack's installer
-# (`self-update`, NFR-R2). Not its `host` feature: the client does not link the PTY and process
+# non-blocking token open, the OS keychain (`keychain`), starting at login (`login-item`, FR-P8)
+# and Velopack's installer (`self-update`, NFR-R2). Not its `host` feature: the client does not link the PTY and process
 # crates. `ide-webview` adds its `webview` feature.
-ember-platform = { path = "../../drivers/ember-platform", default-features = false, features = ["keychain", "self-update"] }
+ember-platform = { path = "../../drivers/ember-platform", default-features = false, features = ["keychain", "login-item", "self-update"] }
 alacritty_terminal = { version = "0.26", default-features = false }
 base64 = "0.22"
 # The routine form validates and previews cron in the scheduler's IANA time zones. `clock`: the
 # device's own zone (`chrono::Local`), which the rooms' times and day dividers are shown in.
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 chrono-tz = "0.10"
+# The device's IANA zone name (FR-L23.2: the Home efficiency window is counted in it). Already in
+# Cargo.lock through chrono's `clock` feature; chrono's `Local` gives only an offset, not a name.
+iana-time-zone = "0.1"
 croner = "2"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # TLS for the terminal relay (FR-L31.19, #333): wss verified against the webpki roots, the same

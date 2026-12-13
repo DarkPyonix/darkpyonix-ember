@@ -1,11 +1,11 @@
 //! FR-L31.14 (#446) against a real OSE server: the installed list comes from the management
 //! channel `remoteExtensionsScanner`, at connect and again on request, and a disabled id is
-//! listed but not handed to the extension host. Ignored by default and gated on
+//! listed but not handed to the extension host. Built only with the `live-ose` feature and gated on
 //! `EMBER_OSE_SERVER`, like `live_session.rs`:
 //!
 //! ```sh
 //! export EMBER_OSE_SERVER="$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
-//! cargo test --manifest-path ember-units/ember-client/Cargo.toml --test fr_l31_14_live_extensions -- --ignored --nocapture
+//! cargo test --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test fr_l31_14_live_extensions -- --nocapture
 //! ```
 //!
 //! Not covered here: an install or an uninstall through the server CLI while this OSE runs
@@ -80,7 +80,6 @@ async fn connect(addr: &str, ws: &Path, disabled: &[&str]) -> EditorSession {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs a real OSE server: EMBER_OSE_SERVER=<unpacked build>/bin/dpx-ose-server"]
 async fn fr_l31_14_live_scan_lists_extensions_and_a_disabled_one_is_not_run() {
     let Some(bin) = std::env::var_os("EMBER_OSE_SERVER").map(PathBuf::from) else {
         eprintln!("[live-extensions] EMBER_OSE_SERVER not set; skipping");

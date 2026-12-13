@@ -60,6 +60,17 @@ through the last request chunk before starting Git. It keeps the complete result
 and frames it for each reply. Application failures carry a Git failure code and message. The server
 translates those to the public project API's JSON and status.
 
+### Job and event work (FR-X9m)
+
+Replaces `/jobs`, `/jobs/{id}`, `/jobs/{id}/kill` and the `/events` WebSocket. `JobStart`,
+`JobList`, `JobGet`, `JobKill` and `JobRemove` are unary and kept by work id like other unary
+work, so a `JobStart` sent again starts one job. A job belongs to the node: the stream that
+started it may end at once. `NodeEvents { after }` streams the node's event log: the events
+after `after` it still holds, then each new one (`job_started`, `job_finished` with the output
+tail, `term_started`, `term_finished`). It takes only `Cancel`, is not kept by work id, and a
+subscriber that falls behind the history has its stream ended, so it subscribes again from the
+last `seq` it received.
+
 ## Framing policy and stability (FR-X9c to FR-X9g)
 
 *[user, 2026-11-29, INTENT D58]* The wire is chosen by transfer efficiency and link stability
@@ -165,6 +176,12 @@ the node kinds of FR-X10 (`COMMON_AGENT`, `COMPUTER_USE`, `MOBILE_USE`, `BROWSER
 server sends `Describe` on the first stream of each connection and sends a kind of work only to
 a node that announced it, which is FR-X10 criterion 1.
 
+`Describe { environment: true }` also fills `NodeDescription.environment` (`NodeEnvironment`: OS
+release, kernel, host name, user, home, shell, roots and the toolchains on the node's `PATH`),
+the description of the computer the server gives the agent (FR-X3, FR-S7, FR-X9n). It replaces
+`GET /env`. The negotiating `Describe` leaves it unset, because probing the toolchains takes
+time; the server asks for it on each computer probe and switch and never keeps it.
+
 ### Exec (first group)
 
 Replaces `GET /exec` (WebSocket). The messages carry what `ExecRequest`, `ExecInput` and
@@ -194,12 +211,13 @@ message ExecEvent {
 
 ### Terminals (first group)
 
-Replaces `/terms`, `/terms/{id}` and `/terms/{id}/{snapshot,attach,control,kill}`. `TermCreate`,
-`TermList`, `TermGet`, `TermSnapshotGet`, `TermControl` and `TermKill` are unary. `TermAttach`
+Replaced `/terms`, `/terms/{id}` and `/terms/{id}/{snapshot,attach,control,kill}`, which are gone
+(`FR-X9b`). `TermCreate`, `TermList`, `TermGet`, `TermSnapshotGet`, `TermControl`, `TermKill` and
+`TermRemove` are unary; `TermRemove` answers `Done`, or `CONFLICT` while the session runs. `TermAttach`
 streams: it carries what `TermHello` carries, its inputs are `TermInput` (input, resize, take
 or release control, kill, detach) and its events are `TermEvent` (attached, snapshot, output,
-resized, control, refused, clients, title, exit, error). The fields are the ones in
-`ember/node/src/proto.rs`; `TermOrigin` and `TermState` become enums.
+resized, control, refused, clients, title, exit, error). The messages are in
+`drivers/ember-network/proto/work.proto`; `TermOrigin` and `TermState` are enums.
 
 ### Files (FR-X9j)
 
@@ -260,16 +278,23 @@ exec and terminal and serves the local socket.
 The node serves both the HTTP router and `ember-work` while callers move, one group per pull
 request. Each group's HTTP routes are removed in the pull request that moves its last caller.
 
-1. Exec and terminals: `computers/terms.rs`, the `ember-exec` shim and its loopback bridge, the
-   ACP adapter's terminal calls.
-2. The Codex `exec-server` relay (a byte stream of JSON-RPC lines inside an exec-like stream).
+1. Exec and terminals: `computers/terms.rs` (moved, the node's `/terms` routes are removed), the
+   `ember-exec` shim and its loopback bridge, the ACP adapter's terminal calls.
+2. The server-owned Codex executor endpoint translates process and filesystem requests into exec and file work. The node does not run Codex (#1196).
 3. Files and file watching (`FR-X9j`: the `Fs*` kinds, `FileChunk` data on bulk streams, `FsWatch`).
 4. Git, including the `gh` routes.
-5. Transfers, metrics, ports, jobs, egress, the editor and OSE routes, health and environment.
+5. Transfers, metrics (done: `MetricsGet`, FR-X7), ports, jobs and node events (done: `FR-X9m`), egress, the editor and OSE
+   routes, health and environment (environment done: `Describe { environment: true }`, FR-X9n;
+   health done: the server's probe is a fresh `Describe`, whose `NodeDescription` carries
+   `os_name` and `os_version`, FR-X10a).
 6. The router, the TCP listener, `local.json` and the axum and hyper dependencies leave
-   ember-node. The repository check of FR-X9 criterion 1 is added.
+   ember-node (done, 2026-12-04: with them go the `ember-node` transport service, the node
+   client and its token, and the local node's loopback listener in ember-server; FR-X9h,
+   FR-W4). The repository check of FR-X9 criterion 1 is added
+   (`fr_x9_node_depends_on_no_http_server_framework`).
 
-`ember-term` (a local user's terminal client) and `ember/proxy` call the node's HTTP today. How
-a local client reaches terminals without a node HTTP listener is open; the candidates are
-going through ember-server like every other client (FR-D1), or a work stream over a local
-socket that only the node's user can open.
+Local terminal clients do not need the node's HTTP: a local user's terminals are core terminal
+keepers, which `darkpyonix term` and the VS Code extension reach directly (`FR-P9`). How other
+local programs reach the node without a node HTTP listener is open; the candidates are going
+through ember-server like every other client (FR-D1), or a work stream over a local socket that
+only the node's user can open.

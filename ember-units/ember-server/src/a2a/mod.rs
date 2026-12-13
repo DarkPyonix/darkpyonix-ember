@@ -1879,7 +1879,7 @@ impl A2a {
                 tracing::debug!(target_session = %target, "the running turn did not take the A2A batch; kept for the turn end");
             }
             this.steering.lock().unwrap().remove(&target);
-            this.flush_logged(&target).await;
+            this.flush_again(target).await;
         });
         Ok(())
     }
@@ -1911,6 +1911,13 @@ impl A2a {
         if let Err(e) = self.flush(target).await {
             tracing::warn!(target_session = %target, "A2A delivery failed, kept queued: {e:#}");
         }
+    }
+
+    /// [`Self::flush_logged`] as a boxed future. `steer` runs inside `flush` and spawns the next
+    /// flush, so the future's type is named here: left inferred, its `Send` check would need the
+    /// type of the `steer` future while that function is still being checked.
+    fn flush_again(self: Arc<Self>, target: String) -> BoxFuture<'static, ()> {
+        Box::pin(async move { self.flush_logged(&target).await })
     }
 
     /// Stores `text` as the report of job `job` on `computer` to the session that started it, once,

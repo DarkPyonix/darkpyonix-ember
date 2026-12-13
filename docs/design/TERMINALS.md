@@ -117,7 +117,7 @@ with the node's own PTY, before `FR-P9`: 50 idle sessions after `Screen::compact
 of RSS total, or **46,530 B (45.4 KiB) per session** (limit 2 MiB); attach-to-snapshot over the node's
 former loopback attach route was **662.25 µs** worst of 10 (limit 500 ms). The test is now
 `attach_to_snapshot_is_under_500_ms_on_the_in_memory_transport` (the `TermAttach` work kind) and
-its figure is not measured yet; not measured again with keepers; two-machine LAN attach latency is
+its figure is not recorded here yet; both tests assert their bound and run in CI as a gate (ember-node feature `measure`, release build, SPEC FR-D6), with keepers; two-machine LAN attach latency is
 not measured yet.
 
 ## 2. Attach API (for the Ember editor and any other client)

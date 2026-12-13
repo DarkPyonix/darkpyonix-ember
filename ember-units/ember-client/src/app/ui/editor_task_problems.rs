@@ -12,6 +12,11 @@
 //! began makes the task active (`TaskEventKind.Active`) and one that ended makes it ready
 //! (`TaskEventKind.Inactive`).
 //!
+//! The named groups of an `endsPattern` that ends a pass are kept for the window as the values of
+//! `${taskVar:<name>}` ([`task_variables`]), the latest value of a name winning, and handed to the
+//! session for launch configurations ([`HostCommand::TaskVariables`]), as
+//! `terminalTaskSystem._registerCapturedVariables` contributes them to the configuration resolver.
+//!
 //! A matcher with `fileLocation` `search` looks a file name up in the workspace's files. The list
 //! is the quick open index ([`HostCommand::IndexFiles`]), which a run with such a matcher starts
 //! when there is none yet, and which reaches the collector as it grows. It skips the folders quick
@@ -65,8 +70,13 @@ pub(crate) fn matchers_for(registry: &Registry, task: &TaskDef, ctx: &VarContext
 }
 
 /// The collector's events as marker changes for the session, with `known` (where each owner has
-/// task problems) and the run's `status` kept up to date.
-pub(crate) fn apply_events(events: Vec<CollectorEvent>, known: &mut BTreeMap<String, BTreeSet<String>>, status: &mut TrackStatus) -> Vec<MarkerChange> {
+/// task problems), the run's `status` and the captured task `variables` kept up to date.
+pub(crate) fn apply_events(
+    events: Vec<CollectorEvent>,
+    known: &mut BTreeMap<String, BTreeSet<String>>,
+    status: &mut TrackStatus,
+    variables: &mut BTreeMap<String, String>,
+) -> Vec<MarkerChange> {
     let mut out: Vec<MarkerChange> = Vec::new();
     for e in events {
         match e {
@@ -86,6 +96,7 @@ pub(crate) fn apply_events(events: Vec<CollectorEvent>, known: &mut BTreeMap<Str
             }
             CollectorEvent::Begins => status.began = true,
             CollectorEvent::Ends => status.ready = true,
+            CollectorEvent::Captured { variables: captured } => variables.extend(captured),
         }
     }
     out
@@ -100,7 +111,7 @@ fn push_change(out: &mut Vec<MarkerChange>, owner: String, entry: (String, Optio
 }
 
 /// Feed one run: the new `lines`, then `done` when its process has `exited`. Returns the marker
-/// changes, and updates `status`.
+/// changes, and updates `status` and the captured task `variables`.
 pub(crate) fn feed(
     collector: &mut ProblemCollector,
     lines: Vec<String>,
@@ -108,6 +119,7 @@ pub(crate) fn feed(
     open: Vec<String>,
     known: &mut BTreeMap<String, BTreeSet<String>>,
     status: &mut TrackStatus,
+    variables: &mut BTreeMap<String, String>,
 ) -> Vec<MarkerChange> {
     collector.set_open_documents(open);
     let any = !lines.is_empty();
@@ -120,7 +132,7 @@ pub(crate) fn feed(
     if exited {
         collector.done();
     }
-    apply_events(collector.take_events(), known, status)
+    apply_events(collector.take_events(), known, status, variables)
 }
 
 struct Tracked {
@@ -159,6 +171,23 @@ static TRACKED: crate::app::open_editors::PerWindow<RefCell<Vec<Tracked>>> = cra
 /// Where each owner has problems from tasks, across runs: what Code-OSS's collectors read
 /// back from the marker service to clean.
 static KNOWN: crate::app::open_editors::PerWindow<RefCell<BTreeMap<String, BTreeSet<String>>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(BTreeMap::new()));
+/// The values of `${taskVar:<name>}` the window's tasks captured, by name.
+static VARIABLES: crate::app::open_editors::PerWindow<RefCell<BTreeMap<String, String>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(BTreeMap::new()));
+
+/// The values of `${taskVar:<name>}` the window's tasks captured so far.
+pub(crate) fn task_variables() -> BTreeMap<String, String> {
+    VARIABLES.with_borrow(Clone::clone)
+}
+
+/// Keep `variables` as the window's captured task variables; when they changed, the session
+/// gets them too.
+fn keep_variables(s: &Shared, variables: BTreeMap<String, String>) {
+    if variables == task_variables() {
+        return;
+    }
+    VARIABLES.with_borrow_mut(|v| *v = variables.clone());
+    s.host.send(HostCommand::TaskVariables { variables });
+}
 
 fn send(s: &Shared, changes: Vec<MarkerChange>) {
     for (owner, entries) in changes {
@@ -174,7 +203,7 @@ fn open_documents(s: &Shared) -> Vec<String> {
 /// gives matchers.
 pub(crate) fn track(s: &Shared, task: &TaskDef, handle: &TerminalHandle, cwd: &str) {
     let registry = s.host.state.lock().unwrap().problem_matchers.clone().unwrap_or_else(|| std::sync::Arc::new(Registry::builtin()));
-    let ctx = VarContext { folder: s.folder.clone(), file: s.tabs.read().current_path().map(str::to_owned) };
+    let ctx = VarContext { folder: s.folder.clone(), file: s.tabs.read().current_path().map(str::to_owned), task_variables: task_variables() };
     let (matchers, errors) = matchers_for(&registry, task, &ctx, cwd);
     for e in errors {
         crate::app::ui::cr::notice::post(format!("{}: {}", task.label, e.trim_end()));
@@ -203,7 +232,9 @@ pub(crate) fn track(s: &Shared, task: &TaskDef, handle: &TerminalHandle, cwd: &s
     }
     collector.about_to_start();
     let mut status = TrackStatus::default();
-    let changes = KNOWN.with_borrow_mut(|known| apply_events(collector.take_events(), known, &mut status));
+    let mut variables = task_variables();
+    let changes = KNOWN.with_borrow_mut(|known| apply_events(collector.take_events(), known, &mut status, &mut variables));
+    keep_variables(s, variables);
     send(s, changes);
     TRACKED.with_borrow_mut(|t| t.push(Tracked { handle: handle.clone(), collector, status, index }));
 }
@@ -214,6 +245,7 @@ pub(crate) fn track(s: &Shared, task: &TaskDef, handle: &TerminalHandle, cwd: &s
 pub(crate) fn step(s: &Shared, handle: &TerminalHandle, state: &TerminalState) -> TrackStatus {
     let open = open_documents(s);
     let items = s.host.state.lock().unwrap().file_items.clone();
+    let mut variables = task_variables();
     let (changes, status) = TRACKED.with_borrow_mut(|tracked| {
         let Some(i) = tracked.iter().position(|t| t.handle.same(handle)) else {
             return (Vec::new(), TrackStatus::default());
@@ -224,13 +256,14 @@ pub(crate) fn step(s: &Shared, handle: &TerminalHandle, state: &TerminalState) -
             t.index = refresh_search_files(&mut t.collector, items, t.index.take());
         }
         let lines = t.handle.take_output_lines();
-        let changes = KNOWN.with_borrow_mut(|known| feed(&mut t.collector, lines, exited, open, known, &mut t.status));
+        let changes = KNOWN.with_borrow_mut(|known| feed(&mut t.collector, lines, exited, open, known, &mut t.status, &mut variables));
         let status = t.status;
         if exited {
             tracked.remove(i);
         }
         (changes, status)
     });
+    keep_variables(s, variables);
     send(s, changes);
     status
 }

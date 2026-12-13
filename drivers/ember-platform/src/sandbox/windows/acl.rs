@@ -16,10 +16,10 @@ use std::path::Path;
 use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS, HLOCAL};
 use windows_sys::Win32::Security::Authorization::{
     GetSecurityInfo, SetEntriesInAclW, SetSecurityInfo, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE,
-    REVOKE_ACCESS, SET_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    SET_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    AclSizeInformation, EqualSid, GetAce, GetAclInformation, MapGenericMask, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+    AclSizeInformation, DeleteAce, EqualSid, GetAce, GetAclInformation, MapGenericMask, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
     ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, GENERIC_MAPPING, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -199,7 +199,17 @@ fn write_entry(file: &std::fs::File, path: &Path, old: *mut ACL, entry: &EXPLICI
     // SAFETY: one explicit entry, an existing ACL (or null) and an out pointer.
     let code = unsafe { SetEntriesInAclW(1, entry, old, &mut new) };
     win32(code, "build the ACL of", path)?;
-    // SAFETY: a handle with WRITE_DAC and the ACL just built.
+    let set = set_dacl(file, path, new);
+    if !new.is_null() {
+        // SAFETY: allocated by SetEntriesInAclW.
+        unsafe { LocalFree(new as HLOCAL) };
+    }
+    set
+}
+
+/// Writes `acl` as the DACL of the open `file`.
+fn set_dacl(file: &std::fs::File, path: &Path, acl: *mut ACL) -> io::Result<()> {
+    // SAFETY: a handle with WRITE_DAC and a valid ACL.
     let code = unsafe {
         SetSecurityInfo(
             file.as_raw_handle() as _,
@@ -207,14 +217,10 @@ fn write_entry(file: &std::fs::File, path: &Path, old: *mut ACL, entry: &EXPLICI
             DACL_SECURITY_INFORMATION,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            new,
+            acl,
             std::ptr::null(),
         )
     };
-    if !new.is_null() {
-        // SAFETY: allocated by SetEntriesInAclW.
-        unsafe { LocalFree(new as HLOCAL) };
-    }
     win32(code, "set the ACL of", path)
 }
 
@@ -269,12 +275,25 @@ pub fn revoke(path: &Path, sid: *mut c_void) -> io::Result<()> {
         Err(e) => return Err(e),
     };
     let dacl = read_dacl(&file, path)?;
+    // SetEntriesInAclW's REVOKE_ACCESS drops only allow entries, so a deny entry is deleted here
+    // by index, last first so the earlier indices stay valid.
     // SAFETY: the ACL lives as long as `dacl`.
-    let present = unsafe { aces(dacl.acl) }.iter().any(|(h, _, s)| h.AceFlags & INHERITED_ACE == 0 && unsafe { EqualSid(*s, sid) } != 0);
-    if !present {
+    let own: Vec<u32> = unsafe { aces(dacl.acl) }
+        .iter()
+        .enumerate()
+        .filter(|(_, (h, _, s))| h.AceFlags & INHERITED_ACE == 0 && unsafe { EqualSid(*s, sid) } != 0)
+        .map(|(i, _)| i as u32)
+        .collect();
+    if own.is_empty() {
         return Ok(());
     }
-    write_entry(&file, path, dacl.acl, &explicit(sid, 0, REVOKE_ACCESS))
+    for index in own.into_iter().rev() {
+        // SAFETY: `index` names an ACE of this ACL, which the descriptor in `dacl` owns.
+        if unsafe { DeleteAce(dacl.acl, index) } == 0 {
+            return Err(io::Error::other(format!("could not remove an entry from the ACL of {}: {}", path.display(), io::Error::last_os_error())));
+        }
+    }
+    set_dacl(&file, path, dacl.acl)
 }
 
 /// Denies `sid` every write to `path` and everything below it (codex-rs `add_deny_write_ace`);

@@ -52,9 +52,12 @@ pub struct AgentModels {
 /// only Claude Code has. The test agent takes every mode.
 pub fn modes(kind: AgentKind) -> &'static [&'static str] {
     match kind {
-        AgentKind::ClaudeCode | AgentKind::Scripted => &["ask", "edits", "plan", "bypass"],
+        AgentKind::ClaudeCode => &["ask", "edits", "plan", "bypass"],
+        #[cfg(any(test, feature = "scripted-agent"))]
+        AgentKind::Scripted => &["ask", "edits", "plan", "bypass"],
         AgentKind::Codex | AgentKind::Acp(_) => &["ask", "edits", "bypass"],
         AgentKind::Antigravity => &["ask", "bypass"],
+        AgentKind::Unknown(_) => &[],
     }
 }
 
@@ -62,7 +65,7 @@ pub fn modes(kind: AgentKind) -> &'static [&'static str] {
 /// `--help`), Codex `turn/start` `effort` (`TurnStartParams`, codex-cli 0.167.0). Antigravity and
 /// ACP agents have none. The test agent takes one.
 pub fn takes_effort(kind: AgentKind) -> bool {
-    matches!(kind, AgentKind::ClaudeCode | AgentKind::Codex | AgentKind::Scripted)
+    matches!(kind, AgentKind::ClaudeCode | AgentKind::Codex) || kind.is_scripted()
 }
 
 /// Whether `mode` is one `kind` supports.
@@ -76,12 +79,12 @@ pub fn supports_mode(kind: AgentKind, mode: &str) -> bool {
 /// not classified, so it has no `edits` mode.
 pub fn is_file_edit(kind: AgentKind, tool: &str, input: &Value) -> bool {
     match kind {
-        AgentKind::ClaudeCode | AgentKind::Scripted => {
-            matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit")
-        }
+        AgentKind::ClaudeCode => matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit"),
+        #[cfg(any(test, feature = "scripted-agent"))]
+        AgentKind::Scripted => matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit"),
         AgentKind::Codex => tool == "file_change",
         AgentKind::Acp(_) => input.get("kind").and_then(Value::as_str) == Some("edit"),
-        AgentKind::Antigravity => false,
+        AgentKind::Antigravity | AgentKind::Unknown(_) => false,
     }
 }
 

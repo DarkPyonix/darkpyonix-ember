@@ -20,6 +20,10 @@ default = ["letify", "http"]
 letify = ["dep:letify-link", "dep:reqwest", "dep:serde_json"]
 # Serve / dial HTTP (axum, hyper) over transport streams.
 http = ["dep:axum", "dep:hyper", "dep:hyper-util"]
+# The NFR-N1 loopback measurement `tests/letify_perf.rs` (SPEC FR-D6): no code effect. It moves
+# hundreds of MiB, so the normal `cargo test` does not build it; the Network measurements step
+# of `test.yml` runs it as a gate with `cargo test --release --features measure`.
+measure = []
 # The NFR-N1 measurement binary.
 bench = ["dep:serde_json"]
 # The darkpyonix.dev hub client: device registration (GitHub account), device list, address
@@ -124,3 +128,9 @@ tokio-tungstenite = "0.29"
 name = "ember-transport-bench"
 path = "src/bin/bench.rs"
 required-features = ["bench"]
+
+# NFR-N1 loopback measurement, built only with the feature `measure` (SPEC FR-D6).
+[[test]]
+name = "letify_perf"
+path = "tests/letify_perf.rs"
+required-features = ["letify", "measure"]

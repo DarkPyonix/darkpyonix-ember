@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS a2a_messages (
 );
 CREATE INDEX IF NOT EXISTS a2a_messages_pending ON a2a_messages (to_session, delivered_at);
 CREATE INDEX IF NOT EXISTS a2a_messages_from ON a2a_messages (from_session, created_at);
+CREATE INDEX IF NOT EXISTS a2a_messages_created ON a2a_messages (created_at);
 CREATE TABLE IF NOT EXISTS a2a_terminal_grants (
     reader      TEXT NOT NULL,
     target      TEXT NOT NULL,
@@ -632,6 +633,18 @@ impl A2aStore {
                 row_to_message,
             )
             .optional()?)
+    }
+
+    /// Messages between sessions stored at or after `from`, oldest first (the hand-offs of the
+    /// timeline, FR-L18.5). A message a person typed in a channel is left out.
+    pub fn messages_since(&self, from: i64) -> anyhow::Result<Vec<A2aMessage>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM a2a_messages WHERE created_at >= ?1 AND origin_channel IS NULL
+             ORDER BY created_at, rowid"
+        ))?;
+        let rows = stmt.query_map(params![from], row_to_message)?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Undelivered messages to `to`, oldest first.

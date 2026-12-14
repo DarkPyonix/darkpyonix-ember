@@ -112,7 +112,8 @@ and CI scripts and repository checks in `.github/scripts/`.
 - **Merge gate:** wait for every check to finish and merge only if none failed. Merge with
   `gh pr merge --delete-branch`, then remove the local branch and its worktree. Delete a branch
   only after `gh pr view --json state` says `MERGED`.
-- Remove merged branches regularly, without archive tags (user, 2026-10-03: "머지된거 전부
+- A branch is deleted the moment it is done (owner, 2026-12-14, after finding 148 branches in the Ember repository: "합쳐지면 바로 바로 지우라고 했지?"). A closed (unmerged) PR's branch, a CI, train or probe branch whose run has ended, and a branch pushed to a fork only to run CI are deleted the same day. Nothing waits for a periodic cleanup; the leader's hourly check counts the remote branches.
+- Merged branches get no archive tags (user, 2026-10-03: "머지된거 전부
   정리하고, 아카이브는 왜 남겨?"). The one exception is `archive/pre-restructure`, which marks
   the tree before the root regrouping (#60).
 - Doc-only changes may be committed on `develop` and pushed directly.

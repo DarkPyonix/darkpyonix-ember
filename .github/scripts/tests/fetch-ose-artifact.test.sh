@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Tests the release mode of ember/editor-conn/scripts/fetch-ose-artifact.sh (SPEC FR-W4 acceptance
+# Tests the release mode of ember-units/ember-client/scripts/fetch-ose-artifact.sh (SPEC FR-W4 acceptance
 # step 5, #83): OSE_RELEASE=<tag> downloads the published archive for the target, checks it
 # against the release's SHA256SUMS and unpacks it. Offline: `gh` is a fake on PATH that copies
 # files from a local directory, and the archive holds a placeholder launcher that is never run.
 set -euo pipefail
 
-script="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/ember/editor-conn/scripts/fetch-ose-artifact.sh"
+script="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/ember-units/ember-client/scripts/fetch-ose-artifact.sh"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 

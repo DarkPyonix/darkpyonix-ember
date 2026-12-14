@@ -1308,6 +1308,19 @@ The owner decided both open questions of #84 on 2026-12-04:
 - Q-E84a, "안 함": the extension regression is not run against Microsoft's VS Code build for a side-by-side comparison. A run compares with `expected.json`, recorded from Ember's own green OSE runs.
 - Q-E84b, "이 5개로 확정, 릴리스 차단": the pinned list stays `ms-python.python`, `ms-python.debugpy`, `dbaeumer.vscode-eslint`, `redhat.vscode-yaml` and `mhutchie.git-graph`, and both NFR-W1 steps (activation and deep checks) of `test-ose.yml` block the OSE build, so a regression blocks a release (`publish-ose.yml` runs only after a green OSE build).
 
+### D66: Another machine reaches a node's DarkPyonix manager only through Ember *[user, 2026-12-05]*
+
+The owner decided core issue DarkPyonix/darkpyonix#131 (core PROJECT Q20) on 2026-12-05: a CLI, IDE or agent on another machine reaches a dedicated DarkPyonix manager only through Ember. The Ember node exposes the manager's port over Ember's own transport (`drivers/ember-network`, the node work wire); core has no letify dependency.
+
+So the node carries the manager's bytes as work. *[provisional, leader]*
+
+- A work kind `ManagerOpen` opens one byte tunnel from an admitted peer to the manager this node already uses for its editor work (`manager.json`, else `DARKPYONIX_MANAGER_URL`, FR-W4b). The tunnel uses the pipe frames of the egress work (FR-X6), with independent half-closes.
+- The node adds nothing to the bytes: the caller authenticates to the manager with the manager's own token, unchanged. The node never sends its copy of the token on a tunnel.
+- The node serves no new HTTP (D58). On the calling machine a loopback TCP port forwards each connection over one tunnel, so a CLI or IDE there talks to `http://127.0.0.1:<port>` as it would to a local manager.
+- Only peers the node's work gate admits (the server peer allow-list, FR-X9b) open a tunnel.
+
+Rejected: a letify or other transport dependency in core (the owner's decision); a manager route on the node's own HTTP (the node serves none); the node injecting the manager token (a tunnel would then grant the manager's full rights to anyone the node admits, beyond what the caller holds).
+
 ### D67: The Windows sandbox token restricts with Everyone again, as codex-rs does *[leader, 2026-12-09, #1196]*
 
 The leader, 2026-12-09: Everyone goes back among the restricting SIDs of the Windows sandbox's `WRITE_RESTRICTED` token, as in codex-rs, still without Users, Authenticated Users and the logon SID (`FR-X9l`). This replaces the leader's 2026-12-03 choice, which left Everyone out so that an Everyone-writable folder would stay read-only to the command.

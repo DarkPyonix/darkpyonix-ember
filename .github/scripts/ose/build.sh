@@ -62,6 +62,8 @@ done
 
 log() { printf '\n==> %s\n' "$*"; }
 die() { echo "error: $*" >&2; exit 1; }
+# retry_net: the retry rule for the steps that reach the network.
+. "$here/retry.sh"
 
 # Merge the overrides into a product.json in place, then verify it. Drops keys that point at
 # Microsoft-only services:
@@ -168,9 +170,13 @@ else
   # Keep download caches (.build/node, .build/builtInExtensions) a CI cache may have restored.
   rm -rf "$WORK/.build-cache"
   [ -d "$SRC/.build" ] && mv "$SRC/.build" "$WORK/.build-cache"
-  rm -rf "$SRC"
+  # A clone that was cut off leaves a partial folder, so each attempt starts from none.
   # core.longpaths: the tree has paths beyond Windows' 260 characters (harmless elsewhere).
-  git -c core.longpaths=true clone --depth 1 --branch "$TAG" https://github.com/microsoft/vscode.git "$SRC"
+  clone_source() {
+    rm -rf "$SRC" &&
+      git -c core.longpaths=true clone --depth 1 --branch "$TAG" https://github.com/microsoft/vscode.git "$SRC"
+  }
+  retry_net "the microsoft/vscode clone" clone_source || die "could not fetch microsoft/vscode @ $TAG"
   git -C "$SRC" config core.longpaths true
   if [ -d "$WORK/.build-cache" ]; then mv "$WORK/.build-cache" "$SRC/.build"; fi
 fi
@@ -213,11 +219,9 @@ if [ "$SKIP_INSTALL" = 0 ]; then
     (cd "$SRC" && node build/npm/preinstall.ts)
   fi
   log "npm ci"
-  for attempt in 1 2 3; do
-    (cd "$SRC" && npm ci) && break
-    [ "$attempt" = 3 ] && die "npm ci failed 3 times"
-    echo "npm ci failed (attempt $attempt), retrying in 30s"; sleep 30
-  done
+  # npm ci downloads packages, prebuilt binaries and node-gyp's headers; it starts over cleanly.
+  install_modules() { (cd "$SRC" && npm ci); }
+  retry_net "npm ci" install_modules || die "npm ci did not finish"
 fi
 
 # --- 4. build ----------------------------------------------------------------------------------

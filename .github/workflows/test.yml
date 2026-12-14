@@ -5,8 +5,8 @@
 #
 #   repository     every quick script check, one step each: No em-dash, transport isolation
 #                  (FR-N5, FR-D2), unit isolation (FR-A12, FR-D1, FR-D3, FR-D6), release sync
-#                  script, OSE release fetch script (FR-W4, #83, #1300), node service units
-#                  (FR-P6), tab detach script (FR-B1, FR-B2), bench matrix summarizer (NFR-N1),
+#                  script, OSE release fetch and build retry scripts (FR-W4, #83, #1300, #1463),
+#                  node service units (FR-P6), tab detach script (FR-B1, FR-B2), bench matrix summarizer (NFR-N1),
 #                  release workflow rules (NFR-R1, #880), vendored Code-OSS CSS (D23, #143), no
 #                  webview in the launcher (NFR-L2), and the editor-conn pin: rpc_ids.rs and
 #                  PINNED_VERSION/PINNED_COMMIT match the Code-OSS tag in .github/scripts/ose/VERSION,
@@ -99,6 +99,9 @@ jobs:
       - name: OSE build and run runners (#1300)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/ose-runner-matrix.test.sh
+      - name: OSE build retries its source clone and npm ci (#1463)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/ose-build-retry.test.sh
 
       - name: Node service units keep PTY keepers, script test (FR-P6)
         if: ${{ !cancelled() }}

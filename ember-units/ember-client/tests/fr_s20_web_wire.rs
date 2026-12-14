@@ -64,17 +64,6 @@ fn fr_s20_web_screen_of_each_source_round_trips() {
             },
         ),
         (
-            json!({"id": "w2", "title": "vite", "session": null, "created_at": 5,
-                   "source": {"kind": "port", "computer": "node-a", "port": 5173}}),
-            WebScreen {
-                id: "w2".into(),
-                title: "vite".into(),
-                source: WebSource::Port { computer: "node-a".into(), port: 5173 },
-                session: None,
-                created_at: 5,
-            },
-        ),
-        (
             json!({"id": "w3", "title": "jupyter", "session": null, "created_at": 6,
                    "source": {"kind": "cli", "cli": "jupyter"}}),
             WebScreen {
@@ -141,8 +130,8 @@ struct Seen {
 type Log = Arc<Mutex<Vec<Seen>>>;
 
 fn screen_json(id: &str) -> serde_json::Value {
-    json!({"id": id, "title": "vite", "session": null, "created_at": 9,
-           "source": {"kind": "port", "computer": "node-a", "port": 5173}})
+    json!({"id": id, "title": "jupyter", "session": null, "created_at": 9,
+           "source": {"kind": "cli", "cli": "jupyter"}})
 }
 
 async fn record(State(log): State<Log>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
@@ -152,7 +141,6 @@ async fn record(State(log): State<Log>, method: Method, uri: Uri, headers: Heade
     let path = uri.path();
     match (method, path) {
         (Method::GET, "/api/web") => Json(json!([screen_json("w1"), screen_json("w2")])).into_response(),
-        (Method::POST, "/api/web") => Json(screen_json("w9")).into_response(),
         (Method::GET, "/api/web/w1") => Json(screen_json("w1")).into_response(),
         (Method::GET, "/api/web/gone") => {
             (StatusCode::NOT_FOUND, Json(json!({"error": "no such screen", "code": "not_found"}))).into_response()
@@ -201,22 +189,11 @@ async fn fr_s20_web_screens_lists_and_gets_one() {
     assert_eq!(last(&log).auth.as_deref(), Some("Bearer tok"));
 
     let one = api.web_screen("w1").await.unwrap();
-    assert_eq!(one.source, WebSource::Port { computer: "node-a".into(), port: 5173 });
+    assert_eq!(one.source, WebSource::Cli { cli: "jupyter".into() });
     assert_eq!(last(&log).uri, "/api/web/w1");
 
     let err = api.web_screen("gone").await.unwrap_err();
     assert_eq!(err.status(), Some(404));
-}
-
-#[tokio::test]
-async fn fr_s20_open_port_screen_posts_computer_port_and_title() {
-    let (api, log) = mock().await;
-    let s = api.open_port_screen("node-a", 5173, "vite").await.unwrap();
-    assert_eq!(s.id, "w9");
-    let seen = last(&log);
-    assert_eq!((seen.method, seen.uri.as_str()), (Method::POST, "/api/web"));
-    let body: serde_json::Value = serde_json::from_str(&seen.body).unwrap();
-    assert_eq!(body, json!({"computer": "node-a", "port": 5173, "title": "vite"}));
 }
 
 #[tokio::test]

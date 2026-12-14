@@ -133,8 +133,7 @@ and CI scripts and repository checks in `.github/scripts/`.
   deleted when the combined pull request opens. A branch older than a day with no pull request
   is a finding the leader's hourly check fixes: landed, given its pull request, or deleted.
 - Merged branches get no archive tags (user, 2026-10-03: "머지된거 전부
-  정리하고, 아카이브는 왜 남겨?"). The one exception is `archive/pre-restructure`, which marks
-  the tree before the root regrouping (#60).
+  정리하고, 아카이브는 왜 남겨?").
 - Doc-only changes may be committed on `develop` and pushed directly.
 - Subject format `<Type>: <imperative summary>` with `Feat`, `Fix`, `Refactor`, `Docs`, `Test`,
   `Chore`. Reference SPEC IDs when relevant.

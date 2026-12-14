@@ -119,7 +119,7 @@ if [ "$TARGET" != "$HOST" ]; then
 fi
 # The smoke test runs the built server, so it must never be skipped quietly on a cross build.
 if [ "$SMOKE" = 1 ] && [ "$CROSS" = 1 ]; then
-  die "--smoke runs the built server, and a $TARGET build on a $HOST host cannot run it; build without --smoke and run .github/scripts/ose/smoke.sh <dir> on a $TARGET machine (test-ose.yml does that at the start of the Live checks)"
+  die "--smoke runs the built server, and a $TARGET build on a $HOST host cannot run it; build without --smoke and run .github/scripts/ose/smoke.sh <dir> on a $TARGET machine (test-ose.yml does that at the start of the cross-built target's live checks)"
 fi
 if [ "$PLAN" = 1 ]; then
   printf 'target=%s\nhost=%s\ncross=%s\nsmoke=%s\n' "$TARGET" "$HOST" "$CROSS" "$SMOKE"

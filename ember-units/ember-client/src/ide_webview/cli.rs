@@ -14,6 +14,11 @@ pub const DATA_DIR_ENV: &str = "EMBER_IDE_WEBVIEW_DATA_DIR";
 /// the machine (`ps`). Read once at start and removed from this process's environment
 /// ([`take_url_env`]), so nothing this window starts inherits it.
 pub const URL_ENV: &str = "EMBER_IDE_WEBVIEW_URL";
+/// Set to `1` or `true` to print one `NFR-B1 window=<id> ready_ms=<n>` line on stdout when a
+/// window's VS Code workbench is usable (the `workbench_ready` bridge message), measured from
+/// the start of window creation (SPEC NFR-B1,
+/// `.github/scripts/measure/nfr-b1.sh`).
+pub const TIMING_ENV: &str = "EMBER_IDE_WEBVIEW_TIMING";
 const DEFAULT_SMOKE_EXIT_MS: u64 = 500;
 
 /// Default desktop window dimensions in logical pixels.
@@ -76,6 +81,12 @@ pub struct Config {
 /// The flag that turns on [`Config::exit_on_stdin_eof`] (repeated in `ember-app`'s
 /// `ide::WEBVIEW_EXIT_WITH_PARENT_FLAG`).
 pub const EXIT_ON_STDIN_EOF_FLAG: &str = "--exit-on-stdin-eof";
+
+/// The exit code when the user closed the last window (SPEC FR-P8 (3), #1259), apart from a quit,
+/// the end of the parent (stdin end of file) or a smoke run, which exit with 0. The helper passes
+/// it on, so the app forgets the window only when the user closed it (repeated in `ember-app`'s
+/// `ide::WEBVIEW_USER_CLOSED_EXIT_CODE`). 1 and 2 are a failure and a usage error.
+pub const USER_CLOSED_EXIT_CODE: i32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliAction {
@@ -163,12 +174,13 @@ fn percent_decode(input: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
-                out.push((hi << 4) | lo);
-                i += 3;
-                continue;
-            }
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
         }
         if bytes[i] == b'+' {
             out.push(b' ');
@@ -222,7 +234,14 @@ pub fn derive_window_title(explicit: Option<&str>, url: &str) -> String {
     }
 }
 
-/// The window title after the page at `page_url` has loaded: `<folder> - Ember IDE` for the
+/// The NFR-B1 timing line for a window whose workbench is ready, `Some` only when `env` (the value of
+/// [`TIMING_ENV`]) is `1` or `true`. Never carries the page URL, which holds a ticket.
+pub fn timing_line(env: Option<&str>, window_id: &str, elapsed: std::time::Duration) -> Option<String> {
+    let on = env.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    on.then(|| format!("NFR-B1 window={window_id} ready_ms={:.1}", elapsed.as_secs_f64() * 1000.0))
+}
+
+/// The window title after the page at `page_url` has loaded:`<folder> - Ember IDE` for the
 /// page's workspace folder, else `fallback` (the title the window opened with). The page's own
 /// `document.title` (Code-OSS sets `<editor>, <folder>, <product>`) never becomes the window title,
 /// so every IDE window is named the same way whichever runtime serves it.
@@ -439,6 +458,16 @@ mod tests {
     use super::*;
     use crate::bridge::{Position, Workspace};
 
+    #[test]
+    fn nfr_b1_timing_line_is_off_unless_the_env_asks_and_never_has_a_url() {
+        let d = std::time::Duration::from_micros(1_234_500);
+        assert_eq!(TIMING_ENV, "EMBER_IDE_WEBVIEW_TIMING");
+        assert_eq!(timing_line(None, "w1", d), None);
+        assert_eq!(timing_line(Some("0"), "w1", d), None);
+        assert_eq!(timing_line(Some("1"), "w1", d).as_deref(), Some("NFR-B1 window=w1 ready_ms=1234.5"));
+        assert!(timing_line(Some("TRUE"), "w1", d).is_some());
+    }
+
     /// Parse `args` (after the program name) with the page URL `env_url` from the environment.
     fn parse_env(
         args: &[&str],
@@ -612,6 +641,18 @@ mod tests {
         let window = include_str!("window.rs");
         assert!(window.contains("if config.exit_on_stdin_eof {") && window.contains("parent::spawn_stdin_watcher("));
         assert!(window.contains("Event::UserEvent(UserEvent::ParentGone) => {"));
+    }
+
+    /// SPEC FR-P8 (3): the user closing the last window exits with its own code; the parent's end
+    /// and the smoke timer exit with 0.
+    #[test]
+    fn fr_p8_windows_a_user_close_exits_with_its_own_code() {
+        assert_eq!(USER_CLOSED_EXIT_CODE, 3);
+        let window = include_str!("window.rs");
+        let close = window.split("event: WindowEvent::CloseRequested,").nth(1).unwrap();
+        assert!(close.contains("*control_flow = ControlFlow::ExitWithCode(USER_CLOSED_EXIT_CODE);"), "{close}");
+        let parent = window.split("Event::UserEvent(UserEvent::ParentGone) => {").nth(1).unwrap();
+        assert!(parent.split('}').next().unwrap().contains("ControlFlow::Exit;"));
     }
 
     #[test]

@@ -31,8 +31,13 @@ pub enum Check {
 /// Velopack's startup hook (NFR-R2 (1)): the first thing a desktop `main` runs. On an
 /// install, update or uninstall hook it exits the process; otherwise it returns at once, also
 /// for a build Velopack did not install. Nothing on Android and iOS.
-pub fn startup() {
-    backend::startup();
+///
+/// `before_uninstall` runs when Velopack's uninstaller starts the app with its uninstall hook
+/// (`--veloapp-uninstall`), before the process exits; it must not need a window, the server or
+/// the network, and Velopack stops it after 30 seconds. Velopack has that hook on Windows only:
+/// a macOS or Linux app is removed by deleting it, and nothing runs (FR-P8 (4b)).
+pub fn startup(before_uninstall: fn()) {
+    backend::startup(before_uninstall);
 }
 
 /// The installed app's updater. It remembers what the last [`Installer::check`] found for
@@ -72,8 +77,14 @@ mod backend {
 
     use super::{Check, Source};
 
-    pub fn startup() {
-        velopack::VelopackApp::build().set_auto_apply_on_startup(false).run();
+    pub fn startup(before_uninstall: fn()) {
+        let app = velopack::VelopackApp::build().set_auto_apply_on_startup(false);
+        #[cfg(windows)]
+        let app = app.on_before_uninstall_fast_callback(move |_version| before_uninstall());
+        #[cfg(not(windows))]
+        let _ = before_uninstall;
+        let mut app = app;
+        app.run();
     }
 
     pub struct Inner {
@@ -140,7 +151,7 @@ mod backend {
 mod backend {
     use super::{Check, Source, NOT_ON_THIS_PLATFORM};
 
-    pub fn startup() {}
+    pub fn startup(_before_uninstall: fn()) {}
 
     pub enum Inner {}
 

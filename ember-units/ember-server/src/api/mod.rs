@@ -29,7 +29,8 @@
 //!
 //! | Method | Path | Response |
 //! | ------ | ---- | -------- |
-//! | GET    | `/api/usage/summary?days=7&project=` or `?day=YYYY-MM-DD` | `{from, to, days:[{day, input_tokens, output_tokens, total_tokens, turns, cost_usd, sessions, by_agent:[{agent, ...}]}], input_tokens, output_tokens, total_tokens, turns, cost_usd, by_agent, cost_note}` |
+//! | GET    | `/api/usage/summary?days=7&project=` or `?day=YYYY-MM-DD` | `{from, to, days:[{day, input_tokens, output_tokens, total_tokens, turns, cost_usd, sessions, by_agent:[{agent, ...}], by_session:[{session_id, agent, ...}]}], input_tokens, output_tokens, total_tokens, turns, cost_usd, by_agent, cost_note}` |
+//! | GET    | `/api/usage/members?days=7&tz=<IANA zone>` | `{from, to, members:[{session_id, agent, completed, failed, interrupted, total_tokens, reported}]}`: the last `days` local days ending now, every unarchived session that ended a turn there, most completed turns first (FR-L23.2); 400 `{error, code}` with `missing_time_zone` or `unknown_time_zone` |
 //! | GET    | `/api/sessions/activity?project=` | `[{session_id, kind, text, at}]` (FR-S17) |
 //! | GET    | `/api/sessions/{id}/subagents` | `{session_id, supported, threads:[{task_id, call_id, agent_type, description, status, started_at, updated_at}]}` (FR-S16) |
 //! | GET    | `/api/sessions/{id}/usage` | `{session_id, input_tokens, output_tokens, total_tokens, turns, cost_usd, reported, cost_note}`; also `usage` in `GET /sessions/{id}` |
@@ -48,6 +49,7 @@ pub mod git;
 pub mod harnesses;
 pub mod ide;
 pub mod ide_extensions;
+pub mod integration_cards;
 pub mod integrations;
 pub mod origin;
 pub mod tools;
@@ -88,6 +90,7 @@ pub fn router(sessions: Arc<Sessions>) -> Router {
         .route("/api/sessions/{id}/fork", post(fork_session))
         .route("/api/search", get(search))
         .route("/api/usage/summary", get(usage_summary))
+        .route("/api/usage/members", get(usage_members))
         .route("/api/sessions/{id}/subagents", get(subagents))
         .route("/api/sessions/activity", get(activities))
         .route("/api/sessions/{id}/usage", get(session_usage))
@@ -118,7 +121,7 @@ impl From<SessionError> for ApiError {
         let code = match &e {
             SessionError::NotFound(_) => StatusCode::NOT_FOUND,
             SessionError::AgentUnavailable(_) => StatusCode::BAD_REQUEST,
-            SessionError::Account(_) | SessionError::Busy(_) => StatusCode::CONFLICT,
+            SessionError::UnknownAgent(_) | SessionError::Account(_) | SessionError::Busy(_) => StatusCode::CONFLICT,
             SessionError::Other(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         ApiError(code, format!("{e:#}"))
@@ -343,6 +346,29 @@ async fn usage_summary(
         None => (now_ms(), q.days.unwrap_or(7)),
     };
     Ok(Json(s.store().usage_summary(now, days, q.project.as_deref())?))
+}
+
+#[derive(Deserialize)]
+struct MembersQuery {
+    /// Local days in the window, today included (default 7, 1..=366).
+    days: Option<i64>,
+    /// The user's IANA time zone, such as `Asia/Seoul`.
+    tz: Option<String>,
+}
+
+/// FR-L23.2: each member's ended turns and reported tokens over the last days in the user's zone.
+async fn usage_members(State(s): State<Arc<Sessions>>, Query(q): Query<MembersQuery>) -> Response {
+    let Some(tz) = q.tz.as_deref() else {
+        return coded(StatusCode::BAD_REQUEST, "missing_time_zone", "tz must name an IANA time zone, such as Asia/Seoul");
+    };
+    let window = match crate::usage::local_window(now_ms(), q.days.unwrap_or(7), tz) {
+        Ok(w) => w,
+        Err(e) => return coded(StatusCode::BAD_REQUEST, "unknown_time_zone", e),
+    };
+    match s.store().member_usage(&window) {
+        Ok(m) => Json(m).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
 }
 
 #[derive(Deserialize)]

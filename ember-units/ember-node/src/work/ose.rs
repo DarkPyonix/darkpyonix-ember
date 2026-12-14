@@ -17,15 +17,18 @@ fn manager_error(error: ManagerError) -> wire::Output {
             RefusalCode::ManagerError,
             format!("the manager answered {status}: {error}"),
         ),
+        ManagerError::VsixMissing(error) | ManagerError::EditorServerMissing(error) => {
+            (RefusalCode::ManagerError, error)
+        }
         ManagerError::Unreachable(message) => (RefusalCode::ManagerUnreachable, message),
     };
     wire::refused(code, message)
 }
 
 pub(super) async fn launch(node: &Node, request: wire::OseLaunch) -> wire::Output {
-    if wire::OseTarget::try_from(request.target).is_err() {
+    let Ok(target) = wire::OseTarget::try_from(request.target) else {
         return wire::refused(RefusalCode::BadRequest, "unknown OSE target");
-    }
+    };
     let folder = match node.policy().resolve_existing(Path::new(&request.folder)) {
         Ok(folder) => folder,
         Err(error) => return policy_refusal(&error),
@@ -36,14 +39,25 @@ pub(super) async fn launch(node: &Node, request: wire::OseLaunch) -> wire::Outpu
             format!("not a directory: {}", request.folder),
         );
     }
-    // Both targets use the OSE runtime. The first browser request chooses the folder.
-    match node.editor().launch(OSE_RUNTIME).await {
-        Ok(launched) => out(output::Kind::OseLaunched(wire::OseLaunched {
-            launch_id: launched.launch_id,
-            path: launched.launch.path,
-            ticket: launched.launch.ticket,
-            ose_commit: launched.launch.commit,
-        })),
+    // The Ember target uses the OSE runtime; the VS Code target the runtime of this node's
+    // editor server (FR-W7a: `vsc` for `vscode`), OSE when no settings were sent. The first
+    // browser request chooses the folder.
+    let runtime = match target {
+        wire::OseTarget::Ember => OSE_RUNTIME,
+        wire::OseTarget::Vscode => node.editor_settings().runtime().unwrap_or(OSE_RUNTIME),
+    };
+    match node.editor().launch(runtime).await {
+        Ok(launched) => {
+            // Settings that waited for this editor server are applied now that it runs
+            // (FR-W6 (4)); the launch answer does not wait for them.
+            let _ = crate::editor_settings::spawn_apply_pending(node, runtime);
+            out(output::Kind::OseLaunched(wire::OseLaunched {
+                launch_id: launched.launch_id,
+                path: launched.launch.path,
+                ticket: launched.launch.ticket,
+                ose_commit: launched.launch.commit,
+            }))
+        }
         Err(error) => manager_error(error),
     }
 }
@@ -183,5 +197,37 @@ pub(super) async fn relay(
         _ = upstream => {}
         _ = downstream => {}
         _ = idle => {}
+    }
+}
+
+/// A byte tunnel to this computer's DarkPyonix manager (`FR-X12`, D66). The node adds no bytes:
+/// the caller authenticates to the manager with the manager's own token.
+pub(super) async fn tunnel(node: &Node, inputs: &mut Inputs, output: &mut Outputs) {
+    let endpoint = match node.editor().source().resolve() {
+        Ok(endpoint) => endpoint,
+        Err(error) => {
+            let _ = output.send(&manager_error(error)).await;
+            return;
+        }
+    };
+    let stream = match tokio::time::timeout(CONNECT_TIMEOUT, connect_endpoint(&endpoint)).await {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(error)) => {
+            let message = format!("the manager does not accept connections: {error}");
+            let _ = output.send(&wire::refused(RefusalCode::ManagerUnreachable, message)).await;
+            return;
+        }
+        Err(_) => {
+            let message = "the manager did not accept the connection in time";
+            let _ = output.send(&wire::refused(RefusalCode::ManagerUnreachable, message)).await;
+            return;
+        }
+    };
+    if output.send(&out(output::Kind::PipeReady(wire::PipeReady {}))).await.is_err() {
+        return;
+    }
+    let (mut read, mut write) = tokio::io::split(stream);
+    if let Err(error) = super::bridge_pipe(&mut read, &mut write, inputs, output).await {
+        tracing::debug!("manager tunnel: {error}");
     }
 }

@@ -5,10 +5,11 @@
 use std::path::{Path, PathBuf};
 
 use ember_client::app::editor_backup::{
-    backup_dir, backup_file_name, collect_for_key, decode, live_marker_name, marker_is_live, merge_backups, touch_marker, window_file_name, encode, expired, load, prune_dir, restore_failed_notice, unreadable_notice, write_atomic,
+    backup_dir, backup_file_name, collect_for_key, decode, live_marker_name, marker_is_live, merge_backups, touch_marker, window_file_name, encode, expired, load, prune_dir, restore_failed_notice, unreadable_notice,
     BackupEntry, BackupError, BackupFile, BackupKey, BaseMark, DocView, Flush, Loaded, Tracker, WriteSchedule, BACKUP_DEBOUNCE_MS, BACKUP_QUIET_MS, BACKUP_VERSION,
     DEFAULT_BACKUP_DAYS,
 };
+use ember_client::app::atomic_file::write_atomic;
 use ember_client::app::prefs::{self, Prefs};
 use ember_client::app::ui::editor_states::Reopen;
 

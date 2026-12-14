@@ -523,6 +523,10 @@ pub struct EditorExtension {
 /// The theme a fresh server sets as `workbench.colorTheme` (FR-W6).
 pub const DEFAULT_EDITOR_THEME: &str = "DarkPyonix Dark";
 
+/// The DarkPyonix theme extension, always in the extension set (FR-W6; the server puts it back
+/// when a record, a save or an override leaves it out, as `ember-network`'s `THEME_EXTENSION`).
+pub const THEME_EXTENSION: &str = "DarkPyonix.vscode-darkpyonix-theme";
+
 /// The server's editor settings record (`GET`/`PUT /api/editor/settings`, FR-W7). The server
 /// sends every field, so each is required here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -556,7 +560,7 @@ impl Default for EditorSettings {
             vscode_license_accepted: false,
             vscode_license_accepted_by: None,
             vscode_license_accepted_at: None,
-            extensions: Vec::new(),
+            extensions: vec![EditorExtension { id: THEME_EXTENSION.to_string(), version: None }],
             theme: DEFAULT_EDITOR_THEME.to_string(),
             default_ide: EditorDefaultIde::default(),
             settings: serde_json::Map::new(),
@@ -587,12 +591,15 @@ pub struct EditorOverrides {
 }
 
 /// One field of an [`ApplyReport`]: applied, or why not (the node leaves `reason` out when the
-/// field was applied).
+/// field was applied). `pending` marks a field kept for later, as when VS Code was never started
+/// on the computer and the settings wait for its next start (FR-W6); an older node leaves it out.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct FieldApply {
     pub applied: bool,
     #[serde(default)]
     pub reason: Option<String>,
+    #[serde(default)]
+    pub pending: bool,
 }
 
 /// What the node reported after applying its effective settings through its manager
@@ -626,6 +633,20 @@ pub fn editor_error_text(e: &ApiError) -> String {
         ApiError::Status { message, .. } => message.clone(),
         other => other.to_string(),
     }
+}
+
+/// `GET`/`POST /api/computers/{id}/manager-forward` (FR-X12a): a loopback port on the main
+/// server's machine that reaches the computer's DarkPyonix manager. `port` and `url` are `null`
+/// while no forward is open; the server always sends every field.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ManagerForwardState {
+    pub computer_id: String,
+    pub open: bool,
+    #[serde(deserialize_with = "present")]
+    pub port: Option<u16>,
+    /// `http://127.0.0.1:<port>`, an address on the main server's machine.
+    #[serde(deserialize_with = "present")]
+    pub url: Option<String>,
 }
 
 // --- the calls ------------------------------------------------------------------------------------
@@ -810,6 +831,25 @@ impl Api {
     ) -> ApiResult<ComputerEditorSettings> {
         self.call_json(Method::PUT, &computer_editor_settings_path(id), Some(Self::to_body(overrides)?)).await
     }
+
+    /// `GET /api/computers/{id}/manager-forward` (FR-X12a): whether a forward is open, and where.
+    pub async fn manager_forward(&self, id: &str) -> ApiResult<ManagerForwardState> {
+        self.call_json(Method::GET, &manager_forward_path(id), None).await
+    }
+
+    /// `POST /api/computers/{id}/manager-forward` (an owner route): opens the forward, or answers
+    /// the one already open. A node without a manager is 409 `manager_not_installed`, one whose
+    /// manager does not answer 502 `manager_unreachable`.
+    pub async fn open_manager_forward(&self, id: &str) -> ApiResult<ManagerForwardState> {
+        self.call_json(Method::POST, &manager_forward_path(id), None).await
+    }
+
+    /// `DELETE /api/computers/{id}/manager-forward` (an owner route): closes the forward; 204
+    /// whether or not one was open.
+    pub async fn close_manager_forward(&self, id: &str) -> ApiResult<()> {
+        Self::check(self.send(Method::DELETE, &manager_forward_path(id), None).await?)?;
+        Ok(())
+    }
 }
 
 /// The `output` of an install or uninstall answer; a failure keeps the command's output in its
@@ -877,6 +917,10 @@ const EDITOR_SETTINGS_PATH: &str = "/editor/settings";
 
 fn computer_editor_settings_path(id: &str) -> String {
     format!("/computers/{}/editor/settings", seg(id))
+}
+
+fn manager_forward_path(id: &str) -> String {
+    format!("/computers/{}/manager-forward", seg(id))
 }
 
 fn default_path(id: &str) -> String {
@@ -1030,7 +1074,8 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&fresh).unwrap(),
             json!({ "editor_server": "code_ose", "script": null, "vscode_license_accepted": false,
-                "extensions": [], "theme": "DarkPyonix Dark", "default_ide": "ember", "settings": {} })
+                "extensions": [{ "id": "DarkPyonix.vscode-darkpyonix-theme" }], "theme": "DarkPyonix Dark",
+                "default_ide": "ember", "settings": {} })
         );
         assert!(serde_json::from_value::<EditorSettings>(json!({})).is_err(), "an answer with no fields");
 
@@ -1070,6 +1115,19 @@ mod tests {
         }
     }
 
+    /// SPEC FR-W6 ([leader, 2026-12-03, #1235]): a fresh record holds the DarkPyonix theme
+    /// extension, and a report field may be pending (kept until VS Code next starts); an older
+    /// node's field without `pending` is not pending.
+    #[test]
+    fn fr_w6_theme_in_the_fresh_set_and_pending_fields() {
+        assert_eq!(THEME_EXTENSION, "DarkPyonix.vscode-darkpyonix-theme");
+        assert_eq!(EditorSettings::default().extensions, vec![EditorExtension { id: THEME_EXTENSION.into(), version: None }]);
+        let f: FieldApply = serde_json::from_value(json!({ "applied": false, "pending": true, "reason": "r" })).unwrap();
+        assert_eq!(f, FieldApply { applied: false, reason: Some("r".into()), pending: true });
+        let older: FieldApply = serde_json::from_value(json!({ "applied": true })).unwrap();
+        assert_eq!(older, FieldApply { applied: true, reason: None, pending: false });
+    }
+
     /// SPEC FR-W7: the two PUTs carry the owner key and the GETs do not (FR-S12); a refusal shows
     /// the server's message.
     #[test]
@@ -1107,7 +1165,8 @@ mod tests {
             "effective": effective,
             "applied": { "applied_at": 1795559536184_i64, "fields": {
                 "editor_server": { "applied": true },
-                "extensions": { "applied": false, "reason": "VS Code의 확장은 사용자가 직접 설치합니다" } } },
+                "extensions": { "applied": false, "reason": "확장을 설치하지 못했습니다: fail.ext was not installed" },
+                "theme": { "applied": false, "pending": true, "reason": "VS Code를 다음에 시작할 때 적용합니다" } } },
             "reachable": false
         });
         let c: ComputerEditorSettings = serde_json::from_value(answer.clone()).unwrap();
@@ -1117,7 +1176,9 @@ mod tests {
         let r = c.applied.as_ref().unwrap();
         assert_eq!(r.applied_at, 1795559536184);
         assert!(r.fields["editor_server"].applied);
-        assert_eq!(r.fields["extensions"].reason.as_deref(), Some("VS Code의 확장은 사용자가 직접 설치합니다"));
+        assert_eq!(r.fields["extensions"].reason.as_deref(), Some("확장을 설치하지 못했습니다: fail.ext was not installed"));
+        assert!(!r.fields["editor_server"].pending && !r.fields["extensions"].pending, "pending defaults to false");
+        assert!(r.fields["theme"].pending && !r.fields["theme"].applied);
         assert!(!c.reachable);
         let mut never = answer.clone();
         never["applied"] = json!(null);
@@ -1130,6 +1191,46 @@ mod tests {
         let mut no_time = answer;
         no_time["applied"].as_object_mut().unwrap().remove("applied_at");
         assert!(serde_json::from_value::<ComputerEditorSettings>(no_time).is_err(), "applied_at");
+    }
+
+    /// SPEC FR-X12a: the forward's path, the owner key on `POST` and `DELETE` only (FR-S12), and
+    /// both bodies; the server always sends `port` and `url`, `null` while closed.
+    #[test]
+    fn fr_x12_manager_forward_path_owner_key_and_bodies() {
+        use crate::core::owner::OwnerKey;
+        assert_eq!(manager_forward_path("local"), "/computers/local/manager-forward");
+        assert_eq!(manager_forward_path("a/b"), "/computers/a%2Fb/manager-forward");
+        let api = Api::with_token("http://127.0.0.1:1", None).unwrap();
+        assert!(api.set_owner_key(Some(&OwnerKey::new("eok_app_key"))));
+        assert!(api.owner_header(&Method::POST, &manager_forward_path("c1")).is_some());
+        assert!(api.owner_header(&Method::DELETE, &manager_forward_path("c1")).is_some());
+        assert!(api.owner_header(&Method::GET, &manager_forward_path("c1")).is_none());
+
+        let open: ManagerForwardState = serde_json::from_value(json!({
+            "computer_id": "c1", "open": true, "port": 40123, "url": "http://127.0.0.1:40123"
+        }))
+        .unwrap();
+        assert_eq!(
+            open,
+            ManagerForwardState {
+                computer_id: "c1".into(),
+                open: true,
+                port: Some(40123),
+                url: Some("http://127.0.0.1:40123".into()),
+            }
+        );
+        let closed = json!({ "computer_id": "c1", "open": false, "port": null, "url": null });
+        let c: ManagerForwardState = serde_json::from_value(closed.clone()).unwrap();
+        assert!(!c.open && c.port.is_none() && c.url.is_none());
+        for field in ["computer_id", "open", "port", "url"] {
+            let mut v = closed.clone();
+            v.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<ManagerForwardState>(v).is_err(), "{field}");
+        }
+        let e = Api::check(raw(409, r#"{"code":"manager_not_installed","error":"the computer has no DarkPyonix manager"}"#))
+            .unwrap_err();
+        assert!(matches!(&e, ApiError::Status { status: 409, code: Some(c), .. } if c == "manager_not_installed"));
+        assert_eq!(editor_error_text(&e), "the computer has no DarkPyonix manager");
     }
 
     /// SPEC FR-W7b: the IDE listing carries the computer's `default_ide`; the server always

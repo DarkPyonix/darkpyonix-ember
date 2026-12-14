@@ -9,7 +9,7 @@ license = "Apache-2.0"
 #   src/transport/  the transport, always built (formerly the ember-transport crate)
 #   src/hub/        feature `hub` (formerly the ember-hub crate)
 #   src/transfer/   feature `transfer` (formerly the ember-transfer crate)
-#   src/node_proto/ feature `node-proto` (the node protocol, #1182), its client feature `node-client`
+#   src/node_proto/ feature `node-proto` (the node protocol, #1182)
 #   src/work/       feature `work` (the node work wire, protobuf, SPEC FR-X9a..FR-X9g)
 # A unit turns on only the layers it needs.
 [features]
@@ -20,6 +20,10 @@ default = ["letify", "http"]
 letify = ["dep:letify-link", "dep:reqwest", "dep:serde_json"]
 # Serve / dial HTTP (axum, hyper) over transport streams.
 http = ["dep:axum", "dep:hyper", "dep:hyper-util"]
+# The NFR-N1 loopback measurement `tests/letify_perf.rs` (SPEC FR-D6): no code effect. It moves
+# hundreds of MiB, so the normal `cargo test` does not build it; the Network measurements step
+# of `test.yml` runs it as a gate with `cargo test --release --features measure`.
+measure = []
 # The NFR-N1 measurement binary.
 bench = ["dep:serde_json"]
 # The darkpyonix.dev hub client: device registration (GitHub account), device list, address
@@ -45,22 +49,10 @@ node-proto = [
     "dep:x25519-dalek",
     "dep:zeroize",
 ]
-# The one typed client of the node API (SPEC FR-D1, #1182), over HTTP or the transport: ember-server
-# and ember-node's `ember-term` use it. A feature of its own, because it brings the HTTP and
-# WebSocket clients.
-node-client = [
-    "node-proto",
-    "http",
-    "dep:http",
-    "dep:http-body-util",
-    "dep:reqwest",
-    "dep:serde_urlencoded",
-    "dep:tokio-tungstenite",
-]
 # The node work wire: the protobuf schema in proto/work.proto and its framing (SPEC FR-X9a..FR-X9g).
 # The schema is compiled with no protoc binary: protox parses it in Rust and prost-build generates
 # the types from the descriptors it returns.
-work = ["dep:anyhow", "dep:serde_json", "dep:prost", "dep:zstd", "dep:prost-build", "dep:protox"]
+work = ["dep:anyhow", "dep:serde_json", "dep:sha2", "dep:prost", "dep:zstd", "dep:prost-build", "dep:protox"]
 
 [dependencies]
 async-trait = "0.1"
@@ -78,7 +70,7 @@ tracing = "0.1"
 # dial-back, the public punch driver (letify_link::driver) that runs every punch, and with the
 # `signal` feature the client of letify's signalling Worker (letify_link::signal), an auxiliary
 # punch rendezvous (owner, 2026-11-23).
-letify-link = { version = "=3.0.7", optional = true, features = ["relay", "signal"] }
+letify-link = { version = "=3.1.0", optional = true, features = ["relay", "signal"] }
 # The hub's pkarr directory over HTTP (`letify`) and the hub client (`hub`), one client
 # setting for both. `json` is what the hub client adds.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
@@ -91,7 +83,8 @@ serde_json = { version = "1", optional = true }
 
 # The hub client (`hub`).
 base64 = { version = "0.22", optional = true }
-# File transfer (`transfer`) and the enrol seal's HKDF-SHA256 (`node-proto`).
+# File transfer (`transfer`), the enrol seal's HKDF-SHA256 (`node-proto`) and the hash of a VSIX
+# sent with the editor settings (`editor_config`, SPEC FR-W6).
 sha2 = { version = "0.10", optional = true }
 # The node work wire (`work`); zstd compresses its frames (SPEC FR-X9f).
 prost = { version = "0.14", optional = true }
@@ -116,12 +109,6 @@ keyring = { version = "3", optional = true, features = ["apple-native", "windows
 x25519-dalek = { version = "2", optional = true, features = ["static_secrets"] }
 zeroize = { version = "1", optional = true }
 
-# The node client (`node-client`). Versions follow ember-units/ember-server/Cargo.toml.
-http = { version = "1", optional = true }
-http-body-util = { version = "0.1", optional = true }
-# The query string of the terminal list.
-serde_urlencoded = { version = "0.7", optional = true }
-tokio-tungstenite = { version = "0.29", optional = true }
 
 [build-dependencies]
 prost-build = { version = "0.14", optional = true }
@@ -130,7 +117,7 @@ protox = { version = "0.9", optional = true }
 [dev-dependencies]
 # The tests of every layer run in one `cargo test`: the hub tests need the in-process hub
 # (`fake`), the transfer tests the `transfer` module, the keystore and seal tests `node-proto`, the work wire tests `work`.
-ember-network = { path = ".", features = ["hub", "transfer", "fake", "node-client", "work"] }
+ember-network = { path = ".", features = ["hub", "transfer", "fake", "node-proto", "work"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 serde_json = "1"
 tempfile = "3"
@@ -141,3 +128,9 @@ tokio-tungstenite = "0.29"
 name = "ember-transport-bench"
 path = "src/bin/bench.rs"
 required-features = ["bench"]
+
+# NFR-N1 loopback measurement, built only with the feature `measure` (SPEC FR-D6).
+[[test]]
+name = "letify_perf"
+path = "tests/letify_perf.rs"
+required-features = ["letify", "measure"]

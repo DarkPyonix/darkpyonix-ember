@@ -1,8 +1,9 @@
 # Bundle metadata for the Ember client app. compose-rust's packagers read it: [application] and
 # [bundle] for the name, identifier and descriptions, [macos] for the .app name. The version
 # comes from Cargo.toml. The icon is the brand's (assets/brand/app-icon.svg) rendered at
-# 1024 px as a PNG, which the macOS packager turns into the .icns and the Linux packagers take,
-# and as an .ico (16 to 256 px), the only format vpk takes for Windows.
+# 1024 px as a PNG, which the macOS packager turns into the .icns, and as an .ico (16 to 256 px),
+# the only format vpk takes for Windows. The Linux packagers take assets/brand/app-icon-512.png
+# (passed as --icon): the hicolor icon theme has no directory above 512 px.
 
 [application]
 name = "Ember"

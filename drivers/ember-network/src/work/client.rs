@@ -21,6 +21,18 @@
 //! [`WorkClient::fs_write`] and the rest. A read collects the chunks that follow its head; a write
 //! sends its bytes as chunk inputs. The data kinds open bulk streams (`FR-X9g`).
 //!
+//! Terminal work (`FR-X9b`) is one call per kind ([`WorkClient::term_create`],
+//! [`WorkClient::term_list`] and the rest); an attach ([`WorkClient::term_attach`]) is a live
+//! handle like an exec's.
+//!
+//! Jobs (`FR-X9m`) are one call per operation: [`WorkClient::job_start`], [`WorkClient::jobs`],
+//! [`WorkClient::job`], [`WorkClient::job_kill`] and [`WorkClient::job_remove`];
+//! [`WorkClient::node_events`] follows the node's event log.
+//!
+//! File transfers to a node's receiver (`FR-X9d`) are one call per kind as well:
+//! [`WorkClient::transfer_offer`], [`WorkClient::transfer_write`] (its bytes as chunk inputs on a
+//! bulk stream), [`WorkClient::transfer_complete`] and the rest.
+//!
 //! An exec ([`WorkClient::exec`]) is a live handle: its events come from [`ExecEvents`], and
 //! stdin, resize, signals and `Cancel` go through [`ExecSender`]. Both halves hold the stream's
 //! connection, because dropping a connection closes its streams. Only [`ExecSender::cancel`]
@@ -37,8 +49,17 @@ use crate::editor_config::{ApplyReport, EditorSettingsState, NodeEditorSettings}
 
 use crate::transport::{CloseReason, Connection, Dialer, PeerAddr, RecvHalf, SendHalf, TransportError};
 
+mod jobs;
+mod manager;
+pub use manager::ManagerForward;
+#[cfg(feature = "node-proto")]
+mod metrics;
 mod ose;
+mod term;
+pub use jobs::NodeEventStream;
 pub use ose::{OseRelay, OseRelayEvents, OseRelaySender};
+mod transfer;
+pub use term::{TermAttachment, TermEvents, TermSender};
 
 use super::handler::{self, WorkHandler, DEPTH};
 use super::{
@@ -46,7 +67,7 @@ use super::{
     Compression, Describe, DirListing, Empty, Encoding, ExecInput, ExecStart, FileChunk, FileReadHead, FileStat,
     FileWritten, FrameError, FrameReader, FrameWriter, FsGlob, FsGrep, FsList, FsLstat, FsMkdir, FsPwrite, FsRead,
     FsReadlink, FsRemove, FsRename, FsSetattr, FsStat, FsSymlink, FsWatch, FsWrite, GlobMatches, GrepMatches, Input,
-    LinkTarget, NodeDescription, Output, PtySize, RefusalCode, Work, WorkContext, ENCODINGS, MAX_WRITE,
+    LinkTarget, NodeDescription, Output, PtySize, RefusalCode, Sandbox, Work, WorkContext, ENCODINGS, MAX_WRITE,
     SERVICE,
 };
 
@@ -65,7 +86,8 @@ pub enum WorkError {
     /// The node refused the work.
     #[error("refused ({code:?}): {message}")]
     Refused { code: RefusalCode, message: String, errno: String, actual_sha256: Option<String> },
-    /// The command did not start (an exec's first event was its error).
+    /// The command did not start, or the terminal did not attach (the first event of the exec
+    /// or the attach was its error).
     #[error("the command did not start: {0}")]
     NotStarted(String),
     /// The node answered something the schema does not allow here.
@@ -167,6 +189,8 @@ pub struct WorkClient {
     reach: Reach,
     agent: String,
     session: String,
+    /// The sandbox every unit of work this client sends stays in (`FR-X9l`).
+    scope: Option<Sandbox>,
     description: Arc<Mutex<Option<NodeDescription>>>,
 }
 
@@ -198,7 +222,7 @@ impl WorkClient {
     }
 
     fn with_reach(reach: Reach) -> Self {
-        Self { reach, agent: String::new(), session: String::new(), description: Arc::default() }
+        Self { reach, agent: String::new(), session: String::new(), scope: None, description: Arc::default() }
     }
 
     /// The agent and the session the work serves, sent in each work's context for the node's log.
@@ -206,6 +230,12 @@ impl WorkClient {
         self.agent = agent.into();
         self.session = session.into();
         self
+    }
+
+    /// A client sending the same work, each unit in `scope`'s file scope: the node refuses file
+    /// work that reads or changes a path the sandbox does not allow (`FR-X9l`).
+    pub fn scoped(&self, scope: Option<Sandbox>) -> Self {
+        Self { scope, ..self.clone() }
     }
 
     /// The node's transport address, when the client dials the node itself.
@@ -235,7 +265,13 @@ impl WorkClient {
         if let Some(description) = kept {
             return Ok(description);
         }
-        let work = Work { kind: Some(work::Kind::Describe(Describe {})), ..Default::default() };
+        self.describe_now().await
+    }
+
+    /// The node's description asked anew (`Describe`), which reaches the node on every call: the
+    /// server's health probe (SPEC `FR-X10a`). It replaces the kept description.
+    pub async fn describe_now(&self) -> Result<NodeDescription> {
+        let work = Work { kind: Some(work::Kind::Describe(Describe::default())), ..Default::default() };
         let mut stream = self.open(work, Compression::None).await?;
         let description = match stream.read().await? {
             output::Kind::Description(description) => description,
@@ -243,6 +279,17 @@ impl WorkClient {
         };
         *self.description.lock().unwrap() = Some(description.clone());
         Ok(description)
+    }
+
+    /// The node's description with its environment (`Describe { environment: true }`, SPEC
+    /// `FR-X9n`), asked anew on every call and never kept: the node probes its toolchains for it.
+    pub async fn environment(&self) -> Result<NodeDescription> {
+        let work = Work { kind: Some(work::Kind::Describe(Describe { environment: true })), ..Default::default() };
+        let mut stream = self.open(work, Compression::None).await?;
+        match stream.read().await? {
+            output::Kind::Description(description) if description.environment.is_some() => Ok(description),
+            other => Err(WorkError::Protocol(format!("expected a description with the environment, got {other:?}"))),
+        }
     }
 
     /// The encoding for the frames after a `Work`: zstd when both sides speak it.
@@ -264,6 +311,7 @@ impl WorkClient {
             work_id,
             agent: self.agent.clone(),
             session: self.session.clone(),
+            scope: self.scope.clone(),
             ..Default::default()
         }
     }
@@ -320,6 +368,15 @@ impl WorkClient {
     /// Opens one SOCKS5 byte tunnel to the selected computer.
     pub async fn open_egress(&self) -> Result<Pipe> {
         let mut stream = self.start(work::Kind::Egress(super::EgressOpen {})).await?;
+        match stream.read().await? {
+            output::Kind::PipeReady(_) => Ok(Pipe(stream)),
+            other => Err(WorkError::Protocol(format!("expected the tunnel to be ready, got {other:?}"))),
+        }
+    }
+
+    /// Opens one byte tunnel to the selected computer's DarkPyonix manager (SPEC `FR-X12`).
+    pub async fn open_manager(&self) -> Result<Pipe> {
+        let mut stream = self.start(work::Kind::ManagerOpen(super::ManagerOpen {})).await?;
         match stream.read().await? {
             output::Kind::PipeReady(_) => Ok(Pipe(stream)),
             other => Err(WorkError::Protocol(format!("expected the tunnel to be ready, got {other:?}"))),
@@ -596,7 +653,7 @@ fn data_size(data: &[u8]) -> Result<u64> {
 }
 
 /// An [`Output`] that is a refusal, as an error.
-fn refusal_error(output: Output) -> WorkError {
+fn refusal_error(output: Box<Output>) -> WorkError {
     match output.kind {
         Some(output::Kind::Refused(refused)) => WorkError::refused(refused),
         other => WorkError::Protocol(format!("expected a refusal, got {other:?}")),

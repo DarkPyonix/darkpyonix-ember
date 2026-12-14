@@ -1,4 +1,4 @@
-//! Web screens: the pages the PWA window opens (SPEC `FR-S20`, for `FR-L41`; #1243).
+//! Web screens: the pages the PWA window opens (SPEC `FR-S21`, for `FR-L41`; #1243).
 //!
 //! A screen is a row of `web_screens` in the server's store, `{id, title, source, session,
 //! created_at}`, with one of two sources ([`Source`]):
@@ -150,7 +150,7 @@ fn delete_screen(store: &Store, id: &str) -> rusqlite::Result<bool> {
     Ok(store.conn().execute("DELETE FROM web_screens WHERE id = ?1", [id])? > 0)
 }
 
-/// Keep the screen of CLI `cli` (FR-S20 (2)), titled after the CLI; called by `GET /api/tools`
+/// Keep the screen of CLI `cli` (FR-S21 (2)), titled after the CLI; called by `GET /api/tools`
 /// while the CLI's port listens. An existing row keeps its id and creation time.
 pub(crate) fn upsert_cli_screen(conn: &Connection, cli: &str, title: &str) -> rusqlite::Result<()> {
     let source = serde_json::to_string(&Source::Cli { cli: cli.to_string() })

@@ -5,8 +5,9 @@
 //! The nodes are real in-process `ember-node`s on the in-memory transport, registered by peer id
 //! (FR-X9h). Each has its own fake manager:
 //! an axum server with `GET /api/editor` (the `ose` runtime installed and the default, so the CLI
-//! is never run) and `PUT /api/editor/{runtime}/presets`, which records the body and answers 422
-//! `extension_failed` for the extension `fail.ext`. The routes run behind the owner layer
+//! is never run), `PUT /api/editor/vsix/{sha256}`, which stores the bytes after checking their
+//! hash (core FR-M10), and `PUT /api/editor/{runtime}/presets`, which records the body and answers
+//! 422 `extension_failed` for the extension `fail.ext`. The routes run behind the owner layer
 //! (`owner::require`, enforce mode) with a live key, as on the local listener. Not covered: a real
 //! manager, the CLI install (the node tests cover it with a fake CLI), and the app.
 
@@ -29,6 +30,7 @@ use ember_node::editor_settings::NO_MANAGER;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind};
 use ember_server::api::ide::{self, IdeConfig};
+use ember_network::editor_config::THEME_EXTENSION;
 use ember_network::transport::PeerAddr;
 use ember_server::computers::{Computers, Registry};
 use mem_node::{nobody, MemNet};
@@ -49,6 +51,8 @@ const WAIT: Duration = Duration::from_secs(20);
 struct FakeManager {
     /// `(runtime, body)` of every presets request.
     presets: Arc<Mutex<Vec<(String, Value)>>>,
+    /// The VSIX files stored, by SHA-256.
+    vsix: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
 }
 
 impl FakeManager {
@@ -80,6 +84,23 @@ async fn start_fake_manager() -> (String, FakeManager) {
                 axum::Json(json!({ "runtimes": [{ "runtime": "ose", "version": "1.139.1", "commit": "abc", "state": "running", "path": "/ide/ose/" }],
                     "default_runtime": "ose", "autostart": true }))
                 .into_response()
+            }),
+        )
+        .route(
+            "/api/editor/vsix/{sha256}",
+            put(|State(m): State<FakeManager>, AxPath(sha): AxPath<String>, h: HeaderMap, body: axum::body::Bytes| async move {
+                use sha2::{Digest, Sha256};
+                if !bearer_ok(&h) {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
+                let actual: String = Sha256::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
+                if actual != sha {
+                    return (StatusCode::BAD_REQUEST, axum::Json(json!({ "error": { "code": "vsix_hash_mismatch", "message": "hash mismatch" } })))
+                        .into_response();
+                }
+                let new = m.vsix.lock().unwrap().insert(sha, body.to_vec()).is_none();
+                let status = if new { StatusCode::CREATED } else { StatusCode::NO_CONTENT };
+                status.into_response()
             }),
         )
         .route(
@@ -206,8 +227,21 @@ fn defaults() -> Value {
     json!({
         "editor_server": "code_ose", "script": null, "vscode_license_accepted": false,
         "vscode_license_accepted_by": null, "vscode_license_accepted_at": null,
-        "extensions": [], "theme": "DarkPyonix Dark", "default_ide": "ember", "settings": {}
+        "extensions": [{ "id": THEME_EXTENSION }], "theme": "DarkPyonix Dark", "default_ide": "ember", "settings": {}
     })
+}
+
+/// The extensions of a presets body other than the DarkPyonix theme, which every set has (FR-W6).
+fn without_theme(extensions: &Value) -> Value {
+    Value::Array(
+        extensions
+            .as_array()
+            .unwrap_or_else(|| panic!("no extensions: {extensions}"))
+            .iter()
+            .filter(|e| !e["id"].as_str().is_some_and(|id| id.eq_ignore_ascii_case(THEME_EXTENSION)))
+            .cloned()
+            .collect(),
+    )
 }
 
 /// FR-W7: a fresh server has the defaults of the row, and the local computer has no overrides.
@@ -234,7 +268,11 @@ async fn fr_w7_record_round_trips() {
         "vscode_license_accepted": false,
         "vscode_license_accepted_by": null,
         "vscode_license_accepted_at": null,
-        "extensions": [{ "id": "redhat.vscode-yaml", "version": "1.2.3" }, { "id": "ms-python.python" }],
+        "extensions": [
+            { "id": THEME_EXTENSION },
+            { "id": "redhat.vscode-yaml", "version": "1.2.3" },
+            { "id": "ms-python.python" }
+        ],
         "theme": "Solarized Light",
         "default_ide": "gateway",
         "settings": { "editor.fontSize": 15, "files.autoSave": "afterDelay" }
@@ -412,7 +450,7 @@ async fn fr_w7a_server_change_reaches_inheriting_nodes_only() {
     wait_for("both applied the extensions", || ma.themes().len() == 1 && mb.themes().len() == 1).await;
     assert_eq!(mb.themes(), ["B Theme"]);
     let sent = mb.presets.lock().unwrap()[0].1.clone();
-    assert_eq!(sent["extensions"], json!([{ "id": "redhat.vscode-yaml" }]));
+    assert_eq!(without_theme(&sent["extensions"]), json!([{ "id": "redhat.vscode-yaml" }]));
 
     // Only the default IDE changes: it is Ember's alone, so no node is applied.
     ma.clear();
@@ -583,7 +621,7 @@ async fn fr_w7a_an_enrolled_node_gets_the_effective_settings() {
     let a_addr = s.serve(&a);
     let c = s.computers.register("fresh", &a_addr).unwrap();
     wait_for("the enrolled node applied its settings", || ma.themes() == ["Enrol Theme"]).await;
-    assert_eq!(ma.presets.lock().unwrap()[0].1["extensions"], json!([{ "id": "redhat.vscode-yaml" }]));
+    assert_eq!(without_theme(&ma.presets.lock().unwrap()[0].1["extensions"]), json!([{ "id": "redhat.vscode-yaml" }]));
 
     // Asked straight over the transport, not through the server's routes.
     let node = ember_network::work::client::WorkClient::new(s.mem.dialer(), a_addr);
@@ -607,4 +645,83 @@ async fn fr_w7a_an_enrolled_node_gets_the_effective_settings() {
     assert_eq!(v["effective"]["theme"], "Enrol Theme");
     assert_eq!(v["applied"]["fields"]["extensions"]["applied"], true, "{v}");
     assert_eq!(v["reachable"], true);
+}
+
+/// FR-W6 (1) (#1235): the DarkPyonix theme cannot leave the set. A save through the API or the
+/// store without it gets it back first, and a computer whose override leaves it out has it in its
+/// override, its effective record and what it is sent.
+#[tokio::test]
+async fn fr_w6_the_theme_extension_stays_in_the_set() {
+    let s = server();
+    let theme = json!({ "id": THEME_EXTENSION });
+    let mut r = defaults();
+    r["extensions"] = json!([{ "id": "redhat.vscode-yaml" }]);
+    let (status, saved) = s.put("/api/editor/settings", &r).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["extensions"], json!([theme, { "id": "redhat.vscode-yaml" }]));
+    assert_eq!(s.get("/api/editor/settings").await.1["extensions"], saved["extensions"]);
+
+    // A save straight to the store without it keeps it too (a record stored before FR-W6's set
+    // reads with it: the unit test fr_w6_the_store_keeps_the_theme).
+    let mut old = es::EditorSettings::default();
+    old.extensions.clear();
+    es::save(&s.store, &old).unwrap();
+    assert_eq!(s.get("/api/editor/settings").await.1["extensions"], json!([theme]));
+
+    // An override without it, through the API.
+    let id = s.register_gone("box");
+    let (status, v) = s.put(&format!("/api/computers/{id}/editor/settings"), &json!({ "extensions": [] })).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["overrides"]["extensions"], json!([theme]));
+    assert_eq!(v["effective"]["extensions"], json!([theme]));
+    let sent = es::node_body(&es::effective_for(&s.store, &id).unwrap());
+    let sha = es::theme_vsix().sha256;
+    assert_eq!(serde_json::to_value(&sent.extensions).unwrap(), json!([{ "id": THEME_EXTENSION, "vsix": sha }]));
+}
+
+/// FR-W6 (2): a record or overrides from the API carry no VSIX, in an extension or at the top:
+/// 400, and nothing is saved.
+#[tokio::test]
+async fn fr_w6_a_record_with_a_vsix_is_refused() {
+    let s = server();
+    let sha = es::theme_vsix().sha256;
+    let mut in_ext = defaults();
+    in_ext["extensions"] = json!([{ "id": THEME_EXTENSION, "vsix": sha }]);
+    let mut other_ext = defaults();
+    other_ext["extensions"] = json!([{ "id": "redhat.vscode-yaml", "vsix": sha }]);
+    let mut top = defaults();
+    top["vsix"] = json!([{ "id": THEME_EXTENSION, "sha256": sha, "data": "UEs=" }]);
+    for bad in [in_ext, other_ext, top] {
+        let (status, v) = s.put("/api/editor/settings", &bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {v}");
+        assert!(v["error"].as_str().unwrap().contains("vsix"), "{v}");
+    }
+    assert_eq!(s.get("/api/editor/settings").await.1, defaults());
+
+    let id = s.register_gone("box");
+    for bad in [json!({ "extensions": [{ "id": THEME_EXTENSION, "vsix": sha }] }), json!({ "vsix": [] })] {
+        let (status, v) = s.put(&format!("/api/computers/{id}/editor/settings"), &bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {v}");
+    }
+    assert_eq!(es::overrides(&s.store, &id).unwrap(), es::EditorOverrides::default());
+}
+
+/// FR-W6 (2), (3): an enrolled node is sent the embedded theme VSIX with its settings: its
+/// manager stores exactly those bytes under their SHA-256, the presets name the theme by that
+/// hash, and the apply succeeds.
+#[tokio::test]
+async fn fr_w6_a_node_is_sent_the_theme_vsix() {
+    let (a, ma) = node_with_manager().await;
+    let s = server();
+    let a_addr = s.serve(&a);
+    let c = s.computers.register("fresh", &a_addr).unwrap();
+    let v = es::theme_vsix();
+    wait_for("the node applied its settings", || !ma.presets.lock().unwrap().is_empty()).await;
+    assert_eq!(ma.vsix.lock().unwrap().get(&v.sha256), Some(&v.data), "the manager did not get the theme VSIX");
+    let presets = ma.presets.lock().unwrap()[0].1.clone();
+    let named = presets["extensions"].as_array().unwrap().iter().any(|e| e["id"] == THEME_EXTENSION && e["vsix"] == v.sha256.as_str());
+    assert!(named, "the presets do not name the theme VSIX: {presets}");
+    wait_for("the server kept the report", || es::applied(&s.store, &c.id).unwrap().is_some()).await;
+    let report = es::applied(&s.store, &c.id).unwrap().unwrap();
+    assert!(report.all_applied(), "{report:?}");
 }

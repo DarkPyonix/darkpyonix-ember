@@ -21,7 +21,10 @@ use crate::events::{
 };
 use crate::projects::Project;
 use crate::schedules::{Schedule, ScheduleRun};
-use crate::store::{SessionPatch, SessionRecord, Store, StoredEvent};
+use crate::store::{
+    SessionPatch, SessionPermissions, SessionPlacement, SessionRecord, SessionSetup, Store,
+    StoredEvent,
+};
 
 /// What the server pushes to every attached client (PR-1).
 ///
@@ -74,6 +77,9 @@ pub enum SessionError {
     NotFound(String),
     #[error("agent {0} is not available on this server")]
     AgentUnavailable(&'static str),
+    /// The session's stored agent kind is not one this build knows (FR-D1): it cannot start.
+    #[error("unknown agent {0}: this session cannot be started")]
+    UnknownAgent(&'static str),
     /// The requested account cannot be used, or the router found none available (FR-U2/U3).
     #[error("{0}")]
     Account(String),
@@ -521,7 +527,7 @@ impl Sessions {
             .store
             .harness_setting(DEFAULTS_HARNESS_ID, DEFAULT_AGENT_KEY)?
             .and_then(|a| match AgentKind::parse(&a) {
-                Some(k) if k != AgentKind::Scripted => Some(k.as_str().to_string()),
+                Some(k) if !k.is_scripted() => Some(k.as_str().to_string()),
                 _ => None,
             });
         let model = self
@@ -580,7 +586,7 @@ impl Sessions {
     /// The agents a session can be created for, in agent order, `scripted` left out.
     pub fn offered_agents(&self) -> Vec<AgentKind> {
         let mut kinds: Vec<AgentKind> =
-            self.adapters.keys().copied().filter(|k| *k != AgentKind::Scripted).collect();
+            self.adapters.keys().copied().filter(|k| !k.is_scripted()).collect();
         kinds.sort_by_key(|k| k.as_str());
         kinds
     }
@@ -743,7 +749,7 @@ impl Sessions {
     pub async fn detect_agents(&self) -> Vec<Detected> {
         let mut out = Vec::new();
         for adapter in self.adapters.values() {
-            if adapter.kind() != AgentKind::Scripted {
+            if !adapter.kind().is_scripted() {
                 out.push(adapter.detect().await);
             }
         }
@@ -756,7 +762,7 @@ impl Sessions {
     pub async fn probe_agents(&self) -> Vec<Probe> {
         let mut out = Vec::new();
         for adapter in self.adapters.values() {
-            if adapter.kind() == AgentKind::Scripted {
+            if adapter.kind().is_scripted() {
                 continue;
             }
             let d = adapter.detect().await;
@@ -801,14 +807,25 @@ impl Sessions {
         if new.model.is_none() {
             new.model = settings.model;
         }
-        let rec = self.create_with_account(new, account)?;
-        self.store.set_session_mode(&rec.id, &mode, effort.as_deref())?;
+        let rec = self.persist_session(
+            new,
+            account,
+            Some(SessionPermissions { mode: &mode, effort: effort.as_deref() }),
+        )?;
         match mode.as_str() {
-            "bypass" => self.set_approve_all(&rec.id, true).await?,
+            "bypass" => {
+                self.approve_all.lock().unwrap().insert(rec.id.clone());
+            }
             "edits" => {
                 self.approve_edits.lock().unwrap().insert(rec.id.clone());
             }
             _ => {}
+        }
+        self.publish_session_created(&rec);
+        if mode == "bypass" {
+            if let Err(err) = self.publish_approve_all(&rec.id, true) {
+                tracing::warn!(session = %rec.id, %err, "could not record initial approval mode notice");
+            }
         }
         Ok((rec, mode, effort))
     }
@@ -820,6 +837,20 @@ impl Sessions {
         new: NewSession,
         account: Option<&str>,
     ) -> Result<SessionRecord, SessionError> {
+        let rec = self.persist_session(new, account, None)?;
+        self.publish_session_created(&rec);
+        Ok(rec)
+    }
+
+    fn persist_session(
+        &self,
+        new: NewSession,
+        account: Option<&str>,
+        permissions: Option<SessionPermissions<'_>>,
+    ) -> Result<SessionRecord, SessionError> {
+        if new.agent.is_unknown() {
+            return Err(SessionError::UnknownAgent(new.agent.as_str()));
+        }
         if !self.adapters.contains_key(&new.agent) {
             return Err(SessionError::AgentUnavailable(new.agent.as_str()));
         }
@@ -831,23 +862,28 @@ impl Sessions {
             }
             (None, None) => None,
         };
-        let rec = self.store.create_session_with_account(
+        Ok(self.store.create_session_with_setup(
             &new.project,
             new.agent,
             &new.cwd.to_string_lossy(),
             new.model.as_deref(),
             &new.title,
-            crate::store::SessionPlacement {
-                account: choice.as_ref().map(|(id, why)| (id.as_str(), why.as_str())),
-                chat_mode: new.chat_mode,
+            SessionSetup {
+                placement: SessionPlacement {
+                    account: choice.as_ref().map(|(id, why)| (id.as_str(), why.as_str())),
+                    chat_mode: new.chat_mode,
+                },
+                permissions,
             },
-        )?;
+        )?)
+    }
+
+    fn publish_session_created(&self, rec: &SessionRecord) {
         let _ = self.push.send(Push::SessionCreated { session: rec.clone() });
         // The session may have created its project (FR-L1); clients listing projects learn it.
         if let Ok(Some(project)) = self.store.project(&rec.project) {
             let _ = self.push.send(Push::ProjectUpdated { project });
         }
-        Ok(rec)
     }
 
     /// Record and push an event that did not come from the agent (e.g. an A2A notice).
@@ -902,6 +938,9 @@ impl Sessions {
             return Ok(run.clone());
         }
         let rec = self.store.session(id)?.ok_or_else(|| SessionError::NotFound(id.into()))?;
+        if rec.agent.is_unknown() {
+            return Err(SessionError::UnknownAgent(rec.agent.as_str()));
+        }
         let adapter = self
             .adapters
             .get(&rec.agent)
@@ -1050,7 +1089,7 @@ impl Sessions {
                     {
                         let (this, sid, approval_id) = (this.clone(), sid.clone(), approval_id.clone());
                         tokio::spawn(async move {
-                            if let Err(e) = this.answer(&sid, &approval_id, ApprovalDecision::AllowOnce).await {
+                            if let Err(e) = this.answer_auto(&sid, &approval_id, ApprovalDecision::AllowOnce).await {
                                 tracing::warn!(session = %sid, "auto-approve of an edit failed: {e}");
                             }
                         });
@@ -1066,7 +1105,7 @@ impl Sessions {
                             }
                             let (this, sid, approval_id) = (this.clone(), sid.clone(), approval_id.clone());
                             tokio::spawn(async move {
-                                if let Err(e) = this.answer(&sid, &approval_id, ApprovalDecision::AllowOnce).await {
+                                if let Err(e) = this.answer_auto(&sid, &approval_id, ApprovalDecision::AllowOnce).await {
                                     tracing::warn!(session = %sid, "auto-approve failed: {e}");
                                 }
                             });
@@ -1220,6 +1259,21 @@ impl Sessions {
         Ok(())
     }
 
+    /// Hand `text` to the turn `id` is running now (FR-T3 mid-turn delivery, #997), through
+    /// [`AgentRun::steer`](crate::agents::AgentRun::steer). `Ok(None)` when the session has no
+    /// running agent or its harness takes no input mid-turn. Nothing is recorded here: the
+    /// harness emits the message as a `UserMessage` when it takes it in.
+    pub async fn steer(
+        &self,
+        id: &str,
+        text: &str,
+    ) -> Result<Option<tokio::sync::oneshot::Receiver<bool>>, SessionError> {
+        let live = self.live.lock().await.get(id).cloned();
+        let Some(live) = live else { return Ok(None) };
+        let rx = live.run.lock().await.steer(text).await?;
+        Ok(rx)
+    }
+
     /// A message the user typed: [`Sessions::send`], then the user-message hooks (mentions,
     /// FR-T6). The HTTP API's `POST /sessions/{id}/messages` comes here.
     pub async fn send_from_user(self: &Arc<Self>, id: &str, text: &str) -> Result<(), SessionError> {
@@ -1231,20 +1285,42 @@ impl Sessions {
         Ok(())
     }
 
+    /// A person's answer to an approval (the approvals API or a channel): recorded with
+    /// `by_person`, so it counts toward the approval wait (FR-U7a).
     pub async fn answer(
         self: &Arc<Self>,
         id: &str,
         approval_id: &str,
         decision: ApprovalDecision,
     ) -> Result<(), SessionError> {
+        self.answer_as(id, approval_id, decision, true).await
+    }
+
+    /// Ember's own answer (approve-all, `edits` mode): recorded without `by_person` (FR-U7a).
+    async fn answer_auto(
+        self: &Arc<Self>,
+        id: &str,
+        approval_id: &str,
+        decision: ApprovalDecision,
+    ) -> Result<(), SessionError> {
+        self.answer_as(id, approval_id, decision, false).await
+    }
+
+    async fn answer_as(
+        self: &Arc<Self>,
+        id: &str,
+        approval_id: &str,
+        decision: ApprovalDecision,
+        by_person: bool,
+    ) -> Result<(), SessionError> {
         if approval_id.starts_with(HELD_APPROVAL_PREFIX) {
-            return self.answer_held(id, approval_id, decision);
+            return self.answer_held(id, approval_id, decision, by_person);
         }
         let live = self.live.lock().await.get(id).cloned().ok_or_else(|| {
             SessionError::Other(anyhow::anyhow!("session {id} has no running agent"))
         })?;
         live.events
-            .send(AgentEvent::ApprovalResolved { approval_id: approval_id.to_string(), decision })
+            .send(AgentEvent::ApprovalResolved { approval_id: approval_id.to_string(), decision, by_person })
             .await
             .map_err(|_| anyhow::anyhow!("agent for session {id} has exited"))?;
         live.run.lock().await.answer(approval_id, decision).await?;
@@ -1305,7 +1381,13 @@ impl Sessions {
 
     /// [`Sessions::answer`] for a held approval. One that is no longer held (its waiter went with a
     /// server restart) is withdrawn from the session and refused.
-    fn answer_held(&self, id: &str, approval_id: &str, decision: ApprovalDecision) -> Result<(), SessionError> {
+    fn answer_held(
+        &self,
+        id: &str,
+        approval_id: &str,
+        decision: ApprovalDecision,
+        by_person: bool,
+    ) -> Result<(), SessionError> {
         let held = {
             let mut held = self.held.lock().unwrap();
             match held.get(approval_id) {
@@ -1323,7 +1405,7 @@ impl Sessions {
             ApprovalDecision::AllowAlways => ApprovalDecision::AllowOnce,
             other => other,
         };
-        self.record(id, &AgentEvent::ApprovalResolved { approval_id: approval_id.to_string(), decision })?;
+        self.record(id, &AgentEvent::ApprovalResolved { approval_id: approval_id.to_string(), decision, by_person })?;
         // The waiter may have gone just now; its drop finds nothing held and records nothing.
         let _ = held.answer.send(decision);
         Ok(())
@@ -1443,9 +1525,20 @@ impl Sessions {
         self.approve_all.lock().unwrap().contains(id)
     }
 
+    /// Tell the session's screens that approve-everything mode changed, and record the notice.
+    fn publish_approve_all(&self, id: &str, enabled: bool) -> anyhow::Result<()> {
+        let _ = self.push.send(Push::ApproveAll { session_id: id.to_string(), enabled });
+        let message = if enabled {
+            "Approve everything is on: tool requests in this session are allowed without asking."
+        } else {
+            "Approve everything is off: tool requests ask again."
+        };
+        self.record(id, &AgentEvent::Notice { message: message.into() })
+    }
+
     /// Switch approve-everything mode for `id` (FR-A5). Switching it on also allows every approval
     /// the running turn is waiting on; later requests are allowed as they arrive (see the event
-    /// pump). It works for every agent kind because it only answers through [`Sessions::answer`].
+    /// pump). It works for every agent kind because it only answers through [`Sessions::answer_auto`].
     pub async fn set_approve_all(self: &Arc<Self>, id: &str, enabled: bool) -> Result<(), SessionError> {
         self.store.session(id)?.ok_or_else(|| SessionError::NotFound(id.into()))?;
         let changed = {
@@ -1455,13 +1548,7 @@ impl Sessions {
         if !changed {
             return Ok(());
         }
-        let _ = self.push.send(Push::ApproveAll { session_id: id.to_string(), enabled });
-        let message = if enabled {
-            "Approve everything is on: tool requests in this session are allowed without asking."
-        } else {
-            "Approve everything is off: tool requests ask again."
-        };
-        self.record(id, &AgentEvent::Notice { message: message.into() })?;
+        self.publish_approve_all(id, enabled)?;
         if enabled {
             let mut pending: Vec<(String, Option<&'static str>)> = Vec::new();
             for event in self.store.current_turn_prompt_events(id)? {
@@ -1485,7 +1572,7 @@ impl Sessions {
                 if let Some(message) = notice {
                     self.record(id, &AgentEvent::Notice { message: message.into() })?;
                 }
-                if let Err(e) = self.answer(id, &approval_id, ApprovalDecision::AllowOnce).await {
+                if let Err(e) = self.answer_auto(id, &approval_id, ApprovalDecision::AllowOnce).await {
                     tracing::warn!(session = %id, "approve-all of pending {approval_id} failed: {e}");
                 }
             }
@@ -1813,7 +1900,7 @@ mod pending_tests {
         let pending = pending_approvals_of(vec![
             asked("a1", "SomeNewTool", true),
             asked("a2", "Bash", false),
-            AgentEvent::ApprovalResolved { approval_id: "a2".into(), decision: ApprovalDecision::AllowOnce },
+            AgentEvent::ApprovalResolved { approval_id: "a2".into(), decision: ApprovalDecision::AllowOnce, by_person: true },
         ]);
         assert_eq!(pending.len(), 1);
         assert_eq!((pending[0].0.as_str(), pending[0].1.as_str(), pending[0].3), ("a1", "SomeNewTool", true));
@@ -1839,6 +1926,29 @@ mod pending_tests {
         let p = pending_approvals_of(vec![old]);
         assert_eq!(p.len(), 1);
         assert!(!p[0].3);
+    }
+
+    /// FR-D1 (#1386): a session whose stored agent kind is unknown loads with that name and
+    /// cannot be started: sending fails with `UnknownAgent` and no run is made.
+    #[tokio::test]
+    async fn fr_d1_session_with_unknown_agent_loads_and_cannot_start() {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let rec = store.create_session("p", AgentKind::Scripted, "/tmp", None, "t").unwrap();
+        store
+            .conn()
+            .execute("UPDATE sessions SET agent = 'no such/agent' WHERE id = ?1", [&rec.id])
+            .unwrap();
+        let loaded = store.session(&rec.id).unwrap().unwrap();
+        assert!(loaded.agent.is_unknown());
+        assert_eq!(loaded.agent.as_str(), "no such/agent");
+        let json = serde_json::to_value(&loaded).unwrap();
+        assert_eq!(json["agent"], "no such/agent");
+        assert_eq!(json["agent_unknown"], true);
+
+        let s = Sessions::new(store, vec![Arc::new(crate::agents::scripted::ScriptedAdapter) as Arc<dyn AgentAdapter>]);
+        let err = s.send(&rec.id, "hi").await.unwrap_err();
+        assert!(matches!(err, SessionError::UnknownAgent(name) if name == "no such/agent"), "{err:?}");
+        assert!(s.live.lock().await.get(&rec.id).is_none());
     }
 
     /// FR-A5 (#683): a failed `store.append` in `Sessions::record` still releases the question's

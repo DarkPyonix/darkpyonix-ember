@@ -1,4 +1,4 @@
-//! Web screens (FR-S20, #1243): the pages the PWA window (FR-L41) opens, on [`Api`]. Shapes
+//! Web screens (FR-S21, #1243): the pages the PWA window (FR-L41) opens, on [`Api`]. Shapes
 //! mirror the server's `GET /api/web` records. The window itself waits on the toolkit WebView;
 //! [`Api::web_resource`] is the call its `ember-web://` scheme handler makes, so the page never
 //! holds a server credential.
@@ -17,7 +17,7 @@ pub enum WebSource {
     /// A page an agent showed from a conversation: `entry` below the folder `root` on
     /// `computer`.
     Files { computer: String, root: String, entry: String },
-    /// The page a registered CLI serves (FR-S20 (2)).
+    /// The page a registered CLI serves (FR-S21 (2)).
     Cli { cli: String },
     /// A source kind from a newer server: the screen still lists, and one unknown screen does
     /// not fail the whole list.
@@ -38,7 +38,7 @@ pub struct WebScreen {
     pub created_at: i64,
 }
 
-/// The `web` of a registered CLI in `GET /api/tools` (FR-S20 (2)): the loopback port and path
+/// The `web` of a registered CLI in `GET /api/tools` (FR-S21 (2)): the loopback port and path
 /// where the CLI serves its page, and the screen to open, present only while the port listens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliWeb {

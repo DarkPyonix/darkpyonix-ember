@@ -75,7 +75,8 @@ fn fr_l40_app_icon_only_in_the_icon_bundle() {
     let end = start + cr_shell[start..].find("\n}\n").expect("end of window_chrome_for");
     assert!(cr_shell[start..end].contains(".with_icon(compose_rust::asset(compose_rust::schema::AssetKind::Png, APP_ICON_PNG))"));
     // The icon bundle is Dioxus.toml's [bundle] icon: app-icon.png and app-icon.ico, rendered from
-    // app-icon.svg, which every packager reads; the release workflow passes the same PNG.
+    // app-icon.svg, which every packager reads. The Linux packagers take only hicolor sizes (16 to
+    // 512 px), so the release workflow passes them app-icon-512.png, the same icon at 512 px.
     let dioxus = std::fs::read_to_string(app_dir().join("Dioxus.toml")).expect("Dioxus.toml");
     assert!(
         dioxus.contains("icon = [\"assets/brand/app-icon.png\", \"assets/brand/app-icon.ico\"]"),
@@ -84,9 +85,14 @@ fn fr_l40_app_icon_only_in_the_icon_bundle() {
     let workflow = app_dir().join("../../.github/workflows/publish-release.yml");
     let workflow = std::fs::read_to_string(workflow).expect("publish-release.yml");
     assert!(
-        workflow.contains("ember-units/ember-client/assets/brand/app-icon.png"),
-        "the release workflow no longer packs app-icon.png"
+        workflow.contains("--icon ember-units/ember-client/assets/brand/app-icon-512.png"),
+        "the release workflow no longer gives the Linux packagers app-icon-512.png"
     );
+    assert!(
+        !workflow.contains("--icon ember-units/ember-client/assets/brand/app-icon.png"),
+        "a Linux packager is given the 1024 px app-icon.png, which packager-linux refuses"
+    );
+    assert!(app_dir().join("assets/brand/app-icon-512.png").is_file(), "app-icon-512.png missing");
 }
 
 #[test]

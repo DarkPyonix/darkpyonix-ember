@@ -9,7 +9,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use ember_node::proto::{EnvInfo, Health};
+use ember_network::node_proto::Health;
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{Dialer, PeerAddr, SecretKey};
+use ember_platform::types::EnvInfo;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind, AgentRun, Detected, StartRequest};
 use ember_server::computers::{Computer, Computers, Connector, NodeApi, Registry};
@@ -39,7 +42,7 @@ struct UpNode(EnvInfo);
 #[async_trait]
 impl NodeApi for UpNode {
     async fn health(&self) -> anyhow::Result<Health> {
-        Ok(Health { ok: true, version: "test".into() })
+        Ok(Health { ok: true, version: "test".into(), ..Default::default() })
     }
 
     async fn env(&self) -> anyhow::Result<EnvInfo> {
@@ -81,7 +84,12 @@ async fn fr_x1_without_a_mount_claude_code_on_another_computer_never_starts() {
     let store = Arc::new(Store::open_in_memory().unwrap());
     let sessions = Sessions::new(store.clone(), adapters);
     // No `enable_mounts`: what `main` does when the build or `EMBER_MOUNT` has no mechanism.
-    let computers = Computers::with_shim(Registry::new(store), connector(), Some("/opt/ember/bin/ember-exec".into()));
+    let computers = Computers::with_transport(
+        Registry::new(store),
+        connector(),
+        Some("/opt/ember/bin/ember-exec".into()),
+        Some(Dialer::new(MemNetwork::new().transport())),
+    );
     computers.install(&sessions);
     assert!(computers.mounts().is_none());
 
@@ -96,10 +104,11 @@ async fn fr_x1_without_a_mount_claude_code_on_another_computer_never_starts() {
             cwd: cwd.clone(),
             model: None,
             title: "t".into(),
+            chat_mode: ember_server::store::ChatMode::Agent,
         })
         .unwrap()
         .id;
-    let pi = computers.register("pi", "http://pi:8741", "tok").unwrap();
+    let pi = computers.register("pi", &PeerAddr::new(SecretKey::generate().peer_id())).unwrap();
     computers.registry().set_session_computer(&id, &pi.id, Some(&env_for("pi")), None).unwrap();
 
     let err = sessions.send(&id, "edit main.rs").await.unwrap_err();

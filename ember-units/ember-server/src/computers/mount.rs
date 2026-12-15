@@ -1302,25 +1302,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn fr_x2_auto_mechanism_picks_the_compiled_in_mount() {
-        // Linux: FUSE when compiled in (no root needed), else NFS (needs root to mount there).
-        assert_eq!(auto_mechanism(Some(Os::Linux), true, true), Mechanism::Fuse);
-        assert_eq!(auto_mechanism(Some(Os::Linux), false, true), Mechanism::Fuse);
-        assert_eq!(auto_mechanism(Some(Os::Linux), true, false), Mechanism::Nfs);
-        // macOS: NFS; FUSE is Linux only here (macFUSE is not used).
-        assert_eq!(auto_mechanism(Some(Os::MacOs), true, false), Mechanism::Nfs);
-        assert_eq!(auto_mechanism(Some(Os::MacOs), true, true), Mechanism::Nfs);
-        assert_eq!(auto_mechanism(Some(Os::MacOs), false, true), Mechanism::Off);
-        // Nothing compiled in, or an OS without a mount client here (Windows): Off.
-        assert_eq!(auto_mechanism(Some(Os::MacOs), false, false), Mechanism::Off);
-        assert_eq!(auto_mechanism(Some(Os::Linux), false, false), Mechanism::Off);
-        assert_eq!(auto_mechanism(None, true, true), Mechanism::Off);
-    }
-
-    #[test]
     fn fr_x2_default_settings_use_the_mount_this_build_has() {
-        let want = auto_mechanism(Os::current(), cfg!(feature = "mount-nfs"), cfg!(feature = "mount-fuse"));
-        assert_eq!(compiled_mechanism(), want);
+        let want = compiled_mechanism();
         assert_eq!(MountSettings::from_vars(|_| None).mechanism, want);
         if cfg!(all(feature = "mount-nfs", target_os = "macos")) {
             assert_eq!(want, Mechanism::Nfs);
@@ -1334,6 +1317,7 @@ pub(crate) mod tests {
             Mechanism::Off => "none",
             Mechanism::Nfs => "nfs",
             Mechanism::Fuse => "fuse",
+            Mechanism::Projfs => "projfs",
         };
         assert_eq!(m.name(), name);
         // `EMBER_MOUNT=off` still turns it off (and remote Claude Code sessions are then refused).

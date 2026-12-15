@@ -2691,9 +2691,10 @@ mod tests {
         // The same path exists on this server: without the refusal the agent would edit it here.
         let proj = dir.path().join("proj");
         std::fs::create_dir(&proj).unwrap();
-        let c = Computers::with_shim(Registry::open_in_memory().unwrap(), default_connector(), Some("/x/ember-exec".into()));
+        let dialer = Dialer::new(ember_network::transport::mem::MemNetwork::new().transport());
+        let c = Computers::with_transport(Registry::open_in_memory().unwrap(), default_connector(), Some("/x/ember-exec".into()), Some(dialer));
         assert!(c.mounts().is_none());
-        let pi = c.register("pi", "http://pi:8741", "tok").unwrap();
+        let pi = c.register("pi", &PeerAddr::new(ember_network::transport::SecretKey::generate().peer_id())).unwrap();
         let acp = AgentKind::Acp(crate::agents::AcpName::register("fr-x1-acp").unwrap());
         for (id, agent) in [("claude", AgentKind::ClaudeCode), ("acp", acp)] {
             c.registry().set_session_computer(id, &pi.id, Some(&sample_env()), None).unwrap();

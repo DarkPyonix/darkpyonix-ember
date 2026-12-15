@@ -515,6 +515,15 @@ fn fr_l31_42_run_and_debug_window_selects_frames_and_edits_breakpoints() {
 }
 
 #[test]
+fn fr_l31_42_the_breakpoints_view_offers_an_explicit_edit_action() {
+    let mut dom = HtmlDom::new(window);
+    dom.layout(1000.0, 800.0, 1.0);
+    assert!(dom.element_by_id("debug-bp-edit-b1").is_some());
+    click(&mut dom, "debug-bp-edit-b1");
+    assert_eq!(actions(), [ViewAction::EditSourceBreakpoint("b1".into())]);
+}
+
+#[test]
 fn fr_l31_42_run_and_debug_window_adds_watches_and_function_breakpoints() {
     let mut dom = HtmlDom::new(window);
     click(&mut dom, "debug-watch-add");

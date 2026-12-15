@@ -18,8 +18,9 @@
 //! `DebugStorage`), and put back when the session connects. The debug hover is
 //! [`super::editor_debug_hover`].
 
-use compose_rust::code::{Decoration, Decorations, GutterDecoration, GutterDecorations};
-use compose_rust::schema::ColorRole;
+use compose_rust::code::{CodePointer, CodeRect, Decoration, Decorations, GutterDecoration, GutterDecorations, Position, ViewZone, ViewZones, VisibleRange};
+use compose_rust::schema::{ColorRole, PointerKind};
+use dioxus_compose::CodeEditorHandle;
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::prelude::{Props, component};
 use dioxus_core::{EventHandler, use_hook};
@@ -46,7 +47,9 @@ pub(crate) struct DebugControls {
     configuration_error: Option<String>,
     /// The bridge's view as of the last debug update, here so the page renders when it changes.
     view: DebugView,
-    last_gutter_click: Option<(UriComponents, u32)>,
+    breakpoint_menu: Option<(String, CodeRect)>,
+    breakpoint_edit: Option<(String, Option<CodeRect>)>,
+    breakpoint_menu_request: u64,
     /// The question of a failed `preLaunchTask`, while it is open.
     pub(crate) task_prompt: Option<super::editor_debug_tasks::TaskPrompt>,
 }
@@ -71,6 +74,12 @@ impl DebugControls {
             }
         }
         self.view.clone_from(view);
+        if self.breakpoint_edit.as_ref().is_some_and(|(id, _)| self.breakpoint(id).is_none()) {
+            self.breakpoint_edit = None;
+        }
+        if self.breakpoint_menu.as_ref().is_some_and(|(id, _)| self.breakpoint(id).is_none()) {
+            self.breakpoint_menu = None;
+        }
     }
 
     fn active(&self) -> Option<&SessionInfo> {
@@ -123,15 +132,13 @@ impl DebugControls {
         })
     }
 
-    fn editing_target<'a>(&'a self, uri: &'a UriComponents, caret_line: u32) -> Option<&'a SourceBreakpoint> {
-        if let Some(bp) = self.view.breakpoints_in(uri).find(|bp| bp.line == caret_line) {
-            return Some(bp);
-        }
-        let (clicked_uri, line) = self.last_gutter_click.as_ref()?;
-        if clicked_uri != uri {
-            return None;
-        }
-        self.view.breakpoints_in(uri).find(|bp| bp.line == *line)
+    fn breakpoint(&self, id: &str) -> Option<&SourceBreakpoint> {
+        self.view.breakpoints.iter().find(|bp| bp.id == id)
+    }
+
+    fn editing_target(&self, uri: &UriComponents) -> Option<&SourceBreakpoint> {
+        let (id, _) = self.breakpoint_edit.as_ref()?;
+        self.view.breakpoints_in(uri).find(|bp| bp.id == *id)
     }
 }
 
@@ -387,13 +394,11 @@ pub(crate) fn gutter(
 }
 
 pub(crate) fn activate_gutter(s: &Shared, uri: &UriComponents, id: u64) -> bool {
-    let Some(request @ DebugRequest::ToggleBreakpoint { line, .. }) = toggle_from_gutter(uri, id)
+    let Some(request) = toggle_from_gutter(uri, id)
     else {
         return false;
     };
     if s.host.state.lock().unwrap().connected {
-        let mut debug = s.debug;
-        debug.write().last_gutter_click = Some((uri.clone(), line));
         s.host.send(HostCommand::Debug(request));
     }
     true
@@ -536,51 +541,45 @@ fn RunPicker(
 }
 
 #[component]
-fn BreakpointEditor(breakpoint: SourceBreakpoint, send: EventHandler<DebugRequest>) -> Element {
-    let mut open = use_hook(|| Signal::new(false));
-    let mut condition = use_hook(|| Signal::new(String::new()));
-    let mut log = use_hook(|| Signal::new(String::new()));
-    let expanded = *open.read();
-    let line = breakpoint.line;
+fn BreakpointEditor(
+    breakpoint: SourceBreakpoint,
+    send: EventHandler<DebugRequest>,
+    close: EventHandler<()>,
+) -> Element {
+    let mut condition = use_hook(|| Signal::new(breakpoint.condition.clone().unwrap_or_default()));
+    let mut hit = use_hook(|| Signal::new(breakpoint.hit_condition.clone().unwrap_or_default()));
+    let mut log = use_hook(|| Signal::new(breakpoint.log_message.clone().unwrap_or_default()));
     rsx! {
-        div { class: "ed-debug-breakpoint",
-            button { id: "debug-edit-breakpoint", class: "ed-pj",
-                "aria-expanded": expanded,
-                onclick: {
-                    let initial_condition = breakpoint.condition.clone();
-                    let initial_log = breakpoint.log_message.clone();
-                    move |_| {
-                        if !expanded {
-                            condition.set(initial_condition.clone().unwrap_or_default());
-                            log.set(initial_log.clone().unwrap_or_default());
-                        }
-                        open.set(!expanded);
-                    }
-                },
-                "{line}행 중단점 편집"
-            }
-            if expanded {
-                form { class: "ed-debug-popup",
-                    onsubmit: move |event| {
-                        event.prevent_default();
-                        let condition = condition.read().clone();
-                        let log = log.read().clone();
-                        send.call(DebugRequest::EditBreakpoint {
-                            id: breakpoint.id.clone(),
-                            condition: (!condition.trim().is_empty()).then_some(condition),
-                            hit_condition: breakpoint.hit_condition.clone(),
-                            log_message: (!log.trim().is_empty()).then_some(log),
-                            enabled: breakpoint.enabled,
-                        });
-                        open.set(false);
-                    },
-                    label { "for": "debug-breakpoint-condition", "조건" }
-                    input { id: "debug-breakpoint-condition", value: "{condition}", oninput: move |e| condition.set(e.value()) }
-                    label { "for": "debug-breakpoint-log", "로그 메시지" }
-                    input { id: "debug-breakpoint-log", value: "{log}", oninput: move |e| log.set(e.value()) }
-                    button { id: "debug-save-breakpoint", r#type: "submit", class: "ed-pj", "저장" }
-                    button { r#type: "button", class: "ed-pj", onclick: move |_| open.set(false), "취소" }
+        form { class: "ed-breakpoint-form", "aria-label": "중단점 편집",
+            onkeydown: move |event| {
+                if event.key() == dioxus_elements::Key::Escape {
+                    event.stop_propagation();
+                    close.call(());
                 }
+            },
+            onsubmit: move |event| {
+                event.prevent_default();
+                let condition = condition.read().clone();
+                let hit = hit.read().clone();
+                let log = log.read().clone();
+                send.call(DebugRequest::EditBreakpoint {
+                    id: breakpoint.id.clone(),
+                    condition: (!condition.trim().is_empty()).then_some(condition),
+                    hit_condition: (!hit.trim().is_empty()).then_some(hit),
+                    log_message: (!log.trim().is_empty()).then_some(log),
+                    enabled: breakpoint.enabled,
+                });
+                close.call(());
+            },
+            label { "for": "debug-breakpoint-condition", "조건" }
+            input { id: "debug-breakpoint-condition", autofocus: true, value: "{condition}", oninput: move |e| condition.set(e.value()) }
+            label { "for": "debug-breakpoint-hit", "적중 횟수" }
+            input { id: "debug-breakpoint-hit", value: "{hit}", oninput: move |e| hit.set(e.value()) }
+            label { "for": "debug-breakpoint-log", "로그 메시지" }
+            input { id: "debug-breakpoint-log", value: "{log}", oninput: move |e| log.set(e.value()) }
+            div { class: "ed-breakpoint-actions",
+                button { id: "debug-save-breakpoint", r#type: "submit", class: "ed-pj", "저장" }
+                button { r#type: "button", class: "ed-pj", onclick: move |_| close.call(()), "취소" }
             }
         }
     }
@@ -683,14 +682,122 @@ pub(crate) fn stop(s: &Shared) {
     }
 }
 
-pub(crate) fn breakpoint_editor(s: &Shared, path: &str) -> Element {
+/// The native CodeEditor leaves CodePointer.position unset over the gutter. Use the
+/// renderer's rectangle for the first text row to account for scroll, wrapping and folds.
+fn gutter_hit(x: f32, y: f32, rect: CodeRect) -> bool {
+    (0.0..rect.height).contains(&x) && (rect.y..rect.bottom()).contains(&y)
+}
+
+pub(crate) fn gutter_context(
+    s: &Shared,
+    uri: &UriComponents,
+    handle: CodeEditorHandle,
+    visible: Option<VisibleRange>,
+    pointer: &CodePointer,
+) {
+    let event = &pointer.event;
+    if event.kind() != PointerKind::ContextMenu || pointer.position.is_some()
+        || event.button() == 0 || !(0.0..crate::ui::fonts::CODE_LINE_HEIGHT).contains(&event.x())
+        || !s.host.state.lock().unwrap().connected
+    {
+        return;
+    }
+    let (Some(visible), Some(pane)) = (visible, super::editor_language::view::pane_box()) else { return };
+    let mut debug = s.debug;
+    let candidates: Vec<_> = debug.peek().view.breakpoints_in(uri)
+        .filter_map(|bp| {
+            let line = bp.line.checked_sub(1)?;
+            (visible.first_line..=visible.last_line).contains(&line).then(|| (bp.id.clone(), line))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+    event.consume();
+    dismiss_breakpoint_menu(debug);
+    let request = debug.peek().breakpoint_menu_request;
+    let (x, y) = (event.x(), pane.y + event.y());
+    for (id, line) in candidates {
+        handle.query_position_rect(Position::new(line, 0), move |rect| {
+            let Some(rect) = rect.filter(|rect| gutter_hit(x, y, *rect)) else { return };
+            if debug.peek().breakpoint_menu_request == request {
+                debug.write().breakpoint_menu = Some((id, rect));
+            }
+        });
+    }
+}
+
+pub(crate) fn dismiss_breakpoint_menu(mut debug: Signal<DebugControls>) {
+    let mut state = debug.write();
+    state.breakpoint_menu = None;
+    state.breakpoint_menu_request = state.breakpoint_menu_request.wrapping_add(1);
+}
+
+pub(crate) fn edit_source_breakpoint(s: &Shared, id: String) {
+    let mut debug = s.debug;
+    let Some(bp) = debug.peek().breakpoint(&id).cloned() else { return };
+    dismiss_breakpoint_menu(debug);
+    debug.write().breakpoint_edit = Some((id, None));
+    super::editor_debug_view::reveal(s, &bp.uri, bp.line, 1);
+}
+
+pub(crate) fn breakpoint_zone(s: &Shared, uri: &UriComponents) -> ViewZones {
+    let state = s.debug.read();
+    ViewZones::new(state.editing_target(uri)
+        .and_then(|bp| bp.line.checked_sub(1))
+        .map(|line| ViewZone::new(line, 6.0)))
+}
+
+pub(crate) fn position_breakpoint_editor(s: &Shared, uri: &UriComponents, caret: compose_rust::code::CaretRect) {
+    let mut debug = s.debug;
+    let state = debug.peek();
+    let matches_line = state.editing_target(uri).is_some_and(|bp| bp.line == caret.position.line + 1);
+    let needs_rect = state.breakpoint_edit.as_ref().is_some_and(|(_, rect)| *rect != Some(caret.rect));
+    drop(state);
+    if matches_line && needs_rect {
+        if let Some((_, rect)) = debug.write().breakpoint_edit.as_mut() {
+            *rect = Some(caret.rect);
+        }
+    }
+}
+
+#[component]
+fn BreakpointMenu(edit: EventHandler<()>) -> Element {
+    rsx! {
+        button { id: "debug-edit-breakpoint", class: "ed-pj", role: "menuitem",
+            onclick: move |_| edit.call(()), "중단점 편집" }
+    }
+}
+
+pub(crate) fn breakpoint_overlay(s: &Shared, path: &str) -> Element {
+    let mut debug = s.debug;
+    let state = debug.read();
     let Some(uri) = s.uris.borrow().get(path).cloned() else { return rsx! {} };
-    let Some(line) = u32::try_from(s.position.read().0).ok() else { return rsx! {} };
-    let Some(breakpoint) = s.debug.read().editing_target(&uri, line).cloned() else { return rsx! {} };
+    if let Some((id, rect)) = &state.breakpoint_menu {
+        if let Some(bp) = state.breakpoint(id).filter(|bp| bp.uri == uri) {
+            let id = bp.id.clone();
+            let rect = *rect;
+            let shared = s.clone();
+            let style = format!("left:{}px;top:{}px;", rect.x, rect.bottom());
+            return rsx! {
+                div { class: "ed-scrim", onclick: move |_| dismiss_breakpoint_menu(debug),
+                    oncontextmenu: move |event| { event.prevent_default(); dismiss_breakpoint_menu(debug); } }
+                div { class: "ed-breakpoint-layer", role: "menu", style: "{style}",
+                    BreakpointMenu { edit: move |_| edit_source_breakpoint(&shared, id.clone()) } }
+            };
+        }
+    }
+    let Some(breakpoint) = state.editing_target(&uri).cloned() else { return rsx! {} };
+    let Some((_, Some(rect))) = state.breakpoint_edit else { return rsx! {} };
     let id = breakpoint.id.clone();
     let host = s.host.clone();
+    let style = format!("left:{}px;top:{}px;", rect.x, rect.bottom());
     rsx! {
-        BreakpointEditor { key: "{id}", breakpoint, send: move |request| { host.send(HostCommand::Debug(request)); } }
+        div { class: "ed-breakpoint-layer", style: "{style}",
+            BreakpointEditor { key: "{id}", breakpoint,
+                send: move |request| { host.send(HostCommand::Debug(request)); },
+                close: move |_| debug.write().breakpoint_edit = None }
+        }
     }
 }
 

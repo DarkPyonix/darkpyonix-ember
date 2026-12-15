@@ -441,6 +441,15 @@ fn fr_l31_42_run_button_starts_the_selected_configuration() {
     );
 }
 
+#[test]
+fn fr_l31_42_the_breakpoint_editor_does_not_follow_the_caret() {
+    let controls = DebugControls {
+        view: DebugView { breakpoints: vec![breakpoint()], ..Default::default() },
+        ..Default::default()
+    };
+    assert!(controls.editing_target(&uri(), 2).is_none());
+}
+
 fn breakpoint_editor() -> Element {
     rsx! { BreakpointEditor { breakpoint: breakpoint(), send: record } }
 }

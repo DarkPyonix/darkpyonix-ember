@@ -517,6 +517,7 @@ async fn fr_s8_codex_mid_turn_output_drained_and_persisted_after_server_crash() 
         run_server1(async move {
             let sessions =
                 Sessions::new(store.clone(), vec![Arc::new(CodexAdapter::new(bin)) as Arc<dyn AgentAdapter>]);
+            with_codex_executor(&sessions);
             sessions.send(&id, "go").await.unwrap();
             wait_for("two deltas", || {
                 events_of(&store, &id)
@@ -536,6 +537,7 @@ async fn fr_s8_codex_mid_turn_output_drained_and_persisted_after_server_crash() 
 
     let sessions =
         Sessions::new(store.clone(), vec![Arc::new(CodexAdapter::new(bin)) as Arc<dyn AgentAdapter>]);
+    with_codex_executor(&sessions);
     let rejoined = sessions.rejoin_shims(&runtime(shims.path(), sockets.path(), &store)).await;
     assert!(rejoined.is_empty(), "Codex is drained, not rejoined");
     let events = events_of(&store, &id);
@@ -1179,4 +1181,16 @@ async fn fr_s8_shutdown_after_the_reader_was_dropped_lets_the_shim_exit() {
     proc.handle.shutdown(Duration::from_millis(200)).await.unwrap();
     shim_guard::wait_ended(shim, "the shim after shutdown").await;
     clear_runtime();
+}
+
+/// Codex always runs its tools through an executor (FR-L18.11). The fake app-server answers
+/// `environment/add` without dialing it, so the address only has to be well formed.
+fn with_codex_executor(sessions: &Sessions) {
+    sessions.add_start_config_hook(Arc::new(|_: &ember_server::store::SessionRecord, req: &mut StartRequest| {
+        req.remote = Some(ember_server::agents::RemoteExec {
+            environment_id: "ember-local".into(),
+            exec_server_url: "ws://127.0.0.1:9/fake".into(),
+        });
+        Ok(())
+    }));
 }

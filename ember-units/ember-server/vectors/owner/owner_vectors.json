@@ -5,6 +5,16 @@
   "pipe_prefix": "\\\\.\\pipe\\ember-owner-",
   "routes": [
     {
+      "method": "POST",
+      "template": "/api/a2a/integrations/calls",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/a2a/integrations/{id}/tools",
+      "class": "exempt"
+    },
+    {
       "method": "GET",
       "template": "/api/a2a/jobs",
       "class": "exempt"
@@ -825,6 +835,21 @@
       "class": "owner"
     },
     {
+      "method": "DELETE",
+      "template": "/api/owner/profile",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/owner/profile",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/owner/profile",
+      "class": "owner"
+    },
+    {
       "method": "GET",
       "template": "/api/projects",
       "class": "token"
@@ -863,6 +888,11 @@
       "method": "POST",
       "template": "/api/projects/{name}/git/{*op}",
       "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/projects/{name}/timeline",
+      "class": "owner"
     },
     {
       "method": "GET",
@@ -1061,6 +1091,16 @@
     },
     {
       "method": "GET",
+      "template": "/api/sessions/{id}/runs",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/runs/{run}/attach",
+      "class": "token"
+    },
+    {
+      "method": "GET",
       "template": "/api/sessions/{id}/subagents",
       "class": "token"
     },
@@ -1128,6 +1168,11 @@
       "method": "POST",
       "template": "/api/tools/integrations",
       "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/tools/integrations/{id}/activity",
+      "class": "token"
     },
     {
       "method": "GET",
@@ -1212,6 +1257,11 @@
     {
       "method": "GET",
       "template": "/api/usage",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/usage/members",
       "class": "token"
     },
     {

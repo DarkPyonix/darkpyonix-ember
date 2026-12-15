@@ -1,8 +1,8 @@
 # Multi-computer and multi-account team run (FR-T7, #82)
 
 Status: **server wiring and scripted tests are in place (`ember-units/ember-server/src/a2a/team.rs`,
-`ember-units/ember-server/tests/a2a_team.rs`, `ember-units/ember-server/tests/accounts_flow.rs`), and so is the runner
-skeleton (`ember-units/ember-server/tests/live_team.rs`, tier T0 in CI). The runner's real-agent tiers are not
+`ember-units/ember-server/tests/a2a_team.rs`, `ember-units/ember-server/tests/accounts_flow.rs`), and so is the scripted
+tier T0 of the runner (`ember-units/ember-server/tests/live_team.rs`, in CI). The runner's real-agent tiers are not
 built yet (V2 of `docs/design/POST-1-0-REAL-TEAMS.md`), so the real two-computer, two-account run
 still follows the manual steps in section 3. It is not yet verified and requires the owner.**
 
@@ -13,15 +13,11 @@ tool calls run on its assigned computer and under its assigned account.
 
 ---
 
-## 0. The runner (`ember-units/ember-server/scripts/team-run.sh`)
+## 0. The runner
 
-The manual steps below are to become one command (`docs/design/POST-1-0-REAL-TEAMS.md` 4.2):
-
-```sh
-EMBER_E2E_TEAM_LEAD_ACCOUNT=<claude account id> EMBER_E2E_TEAM_MATE_ACCOUNT=<codex account id> \
-  EMBER_E2E_TEAM_COMPUTER=<computer B id> EMBER_E2E_TEAM_DIR=<path on both computers> \
-  ember-units/ember-server/scripts/team-run.sh
-```
+The manual steps below are to become one command (`docs/design/POST-1-0-REAL-TEAMS.md` 4.2).
+That real-agent runner (tiers T1 and T2) is not built: it is V2 (#82), and its CI wait is
+recorded under SPEC FR-T7 (#1431).
 
 What exists today:
 
@@ -29,8 +25,6 @@ What exists today:
   the leader and closes its task. The runner judges invariants I1 to I5 and writes
   `evidence.json` from an allow list, with no token, account credential, marker value or prompt
   text in it (`fr_t7_team_runner_judges_a_scripted_team`).
-- `team-run.sh` reads the configuration and reports `skipped`. Logins are the owner's, so a missing
-  account is a skip, not a failure (FR-U1). The real-agent tiers T1 and T2 are not built (V2).
 - I6 (the leader learns of the result without polling) can now be judged, because FR-T8 reports
   reach the leader. Each report names the teammate's computer and account label (#995, #82 P3).
 

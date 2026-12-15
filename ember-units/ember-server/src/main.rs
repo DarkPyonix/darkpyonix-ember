@@ -6,7 +6,6 @@ use ember_server::accounts::Accounts;
 use ember_server::agents::antigravity::{self, AntigravityAdapter, HookBroker};
 use ember_server::agents::claude_code::ClaudeCodeAdapter;
 use ember_server::agents::codex::CodexAdapter;
-use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::acp::{self, AcpAdapter};
 use ember_server::a2a::{A2a, A2aConfig, A2aStore};
 use ember_server::agents::AgentAdapter;
@@ -41,8 +40,6 @@ use ember_server::store::Store;
 ///   read-only (INTENT D14); `EMBER_AGY_SANDBOX=1` adds agy's `--sandbox` (off by default)
 /// - `EMBER_AGENT_SANDBOX=off`: start agents without the OS sandbox that hides the data dir
 ///   (FR-A11; macOS `sandbox-exec`, Linux `bwrap`, used when found and working)
-/// - `EMBER_SCRIPTED_AGENT=1`: also offer the test agent (development only)
-/// - `EMBER_DEMO_DATA=1`: add a demo ChatGPT plan account with 14 days of usage (screenshots only)
 /// - `EMBER_ACP_AGENTS`: Agent Client Protocol agents to offer, as JSON: a list of preset names
 ///   (`["omp"]`) and/or objects `{"name", "command", "args", "model_args", "instructions_args",
 ///   "version_args", "env"}`; `EMBER_ACP_AGENTS_FILE` reads the same JSON from a file. Presets:
@@ -148,6 +145,8 @@ async fn serve_main() -> anyhow::Result<()> {
         return ember_server::owner::cli::run(&args, &data_dir).await;
     }
     let store = Arc::new(Store::open(&data_dir.join("ember.db"))?);
+    // An agent's runs (FR-L18.11): runs left running by the last server are marked interrupted.
+    let runs = ember_server::runs::Runs::open(&data_dir.join("runs.db"))?;
     // Agents never see the data dir or the OSE data root (FR-A11): OS sandbox where available,
     // Ember's own file handlers and Claude Code's deny rules otherwise.
     {
@@ -185,8 +184,6 @@ async fn serve_main() -> anyhow::Result<()> {
             None
         }
     };
-    // Demo only (#193): off unless EMBER_DEMO_DATA=1.
-    ember_server::chatgpt::demo::seed(&store, std::env::var(ember_server::chatgpt::demo::ENV).ok().as_deref())?;
     // The statuses of sessions that were mid-turn are settled further down, by
     // `Sessions::recover_after_restart`, once the session manager and its hooks exist (FR-S8).
     // Repair the per-channel JSONL files against the store before any router serves (FR-T16).
@@ -202,9 +199,9 @@ async fn serve_main() -> anyhow::Result<()> {
         Arc::new(CodexAdapter::from_env()),
         Arc::new(AntigravityAdapter::from_env(&data_dir, agy_hooks.clone())),
     ];
-    if std::env::var("EMBER_SCRIPTED_AGENT").as_deref() == Ok("1") {
-        adapters.push(Arc::new(ScriptedAdapter));
-    }
+    // The scripted test agent, in test builds only (SPEC FR-D1, #1386).
+    #[cfg(feature = "scripted-agent")]
+    adapters.push(Arc::new(ember_server::agents::scripted::ScriptedAdapter));
     // Configured ACP agents (FR-A2); registering them makes their names valid agent kinds.
     for config in acp::configs_from_env()? {
         tracing::info!(agent = %config.name, command = %config.command.display(), "ACP agent configured");
@@ -312,6 +309,7 @@ async fn serve_main() -> anyhow::Result<()> {
     let store_for_channels = store.clone();
     let store_for_guest = store.clone();
     let store_for_editor = store.clone();
+    let store_for_owner_profile = store.clone();
     // One `Enrol` for the whole process: the owner's routes (mint, confirm, deny) and the enrol door
     // (redeem, poll, from step C3a) share its failure windows and its pending-token map, which live per instance.
     let enrol = computers::enrol::Enrol::with_server_key(store.clone(), server_key, transport_on);
@@ -334,6 +332,7 @@ async fn serve_main() -> anyhow::Result<()> {
     );
     // The ember-exec shim's bridge socket lives in the runtime dir (FR-X9i, FR-A11).
     computers.set_runtime_dir(ember_server::runtime_dir::runtime_dir(&data_dir));
+    computers.set_runs(runs.clone());
     // The CLIs registered in the Tools section run here when a node's terminal or command calls
     // them: every process the server starts on a computer is offered them, and the calls
     // come back on the work connections, or in this process from the local node.
@@ -516,6 +515,11 @@ async fn serve_main() -> anyhow::Result<()> {
     // The central MCP registry (FR-A7): after the browser hook, so its server keeps its name.
     let mcp = McpRegistry::open(store_for_mcp.clone(), &data_dir)?;
     mcp.install(&sessions);
+    // The integrations' agent tool sets (FR-S14c): after the registry, with the connections the
+    // server holds (read once here, shared with the Tools catalogue's cards).
+    let provisioning = std::sync::Arc::new(ember_server::api::integration_cards::Provisioning::from_data_dir(&data_dir)?);
+    let integrations = ember_server::integrations::AgentIntegrations::new(store_for_mcp.clone(), provisioning.clone());
+    integrations.install(&sessions);
     // Registered skills the session's access allows (FR-S18).
     ember_server::skills::install(store_for_mcp.clone(), &sessions, ember_server::runtime_dir::runtime_dir(&data_dir));
 
@@ -667,26 +671,31 @@ async fn serve_main() -> anyhow::Result<()> {
     let enrol_app = enrol_door.as_ref().filter(|d| !d.auto_close).map(|d| d.app(enrol.clone()));
     // The MCP gateway's call route (FR-S14): agents run here, so it is served locally only.
     let mcp_calls = ember_server::mcp::calls::router(a2a.clone(), sessions.clone(), mcp.clone());
+    let integration_calls = ember_server::integrations::calls::router(a2a.clone(), sessions.clone(), integrations);
     let skill_calls = ember_server::skills::calls_router(a2a.clone(), sessions.clone(), mcp.clone());
+    let github_status = ember_server::api::integrations::GithubStatus::default();
     let app = ember_server::api::router(sessions.clone())
         .merge(computers::api::router(computers.clone(), sessions.clone()))
         .merge(computers::terms::router(computers.clone()))
+        .merge(ember_server::runs::router(runs.clone(), sessions.clone()))
         .merge(computers::metrics::router(computers.clone()))
         .merge(computers::fs::router(computers.clone()))
         .merge(computers::transfers::router(computers.clone()))
         .merge(computers::ports::router(computers.clone()))
         .merge(ember_server::api::harnesses::router(sessions.clone(), computers.clone()))
         .merge(ember_server::api::git::router(sessions.clone(), computers.clone()))
-        .merge(ember_server::api::integrations::router(sessions.clone(), computers.clone()))
+        .merge(ember_server::api::integrations::router(sessions.clone(), computers.clone(), github_status.clone()))
         .merge(ember_server::api::ide::router_with_computers(sessions.clone(), ide, computers.clone()))
         .merge(ember_server::api::ide_extensions::router(computers.clone()))
         .merge(ember_server::editor_settings::router(editor_settings))
+        .merge(ember_server::owner::profile::router(store_for_owner_profile))
         .merge(ember_server::schedules::api::agent_router(scheduler.clone(), a2a.clone()))
         .merge(ember_server::schedules::api::router(scheduler))
         .merge(ember_server::api::tools::router_with_integrations(
             store_for_tools,
             mcp.clone(),
-            ember_server::api::integration_cards::Provisioning::from_data_dir(&data_dir)?,
+            provisioning,
+            github_status,
         ))
         .merge(ember_server::mcp::api::router(mcp))
         .merge(ember_server::channels::api::router_with_a2a_door(store_for_channels, sessions.clone(), &data_dir, a2a.clone(), guest_door.clone()))
@@ -732,6 +741,7 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(devices::api::router(devices.clone()))
         .merge(antigravity::router(agy_hooks))
         .merge(mcp_calls)
+        .merge(integration_calls)
         .merge(skill_calls)
         .merge(ember_server::hub::api::admin_router(hub.clone(), computers.clone()))
         // FR-C1: minting an enrol code is an admin act, local and token-protected only. There is

@@ -262,7 +262,7 @@ impl Origin {
         };
         // The origin is the work of the socket the call came in on, whatever the shim said.
         call.origin = origin.clone();
-        let Some(project_cwd) = relative_to(&project_root, Path::new(&call.node_cwd)) else {
+        let Some(project_cwd) = relative_to(project_root, Path::new(&call.node_cwd)) else {
             let refusal = wire::refused(
                 RefusalCode::ForbiddenPath,
                 format!("{} runs on the server in the project folder {}; this directory is outside it", call.command, project_root.display()),

@@ -99,7 +99,7 @@ pub fn install(accounts: &[&str]) -> io::Result<usize> {
                 Anonymous: FWP_CONDITION_VALUE0_0 { sd: &users.blob as *const FWP_BYTE_BLOB as *mut FWP_BYTE_BLOB },
             },
         };
-        let mut filter = FWPM_FILTER0 {
+        let filter = FWPM_FILTER0 {
             filterKey: spec.key,
             displayData: FWPM_DISPLAY_DATA0 { name: filter_name.as_ptr() as *mut _, description: null_mut() },
             flags: FWPM_FILTER_FLAG_PERSISTENT,
@@ -113,7 +113,7 @@ pub fn install(accounts: &[&str]) -> io::Result<usize> {
         };
         let mut id = 0u64;
         // SAFETY: an open engine and a filter whose pointers outlive the call.
-        check(unsafe { FwpmFilterAdd0(engine.0, &mut filter, null_mut(), &mut id) }, spec.name, &[])?;
+        check(unsafe { FwpmFilterAdd0(engine.0, &filter, null_mut(), &mut id) }, spec.name, &[])?;
     }
     transaction.commit()?;
     Ok(FILTERS.len())

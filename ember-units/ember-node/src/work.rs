@@ -249,7 +249,7 @@ async fn handle(node: Node, works: Arc<Works>, calls: Option<OpenCall>, first: w
         write @ (work::Kind::FsWrite(_) | work::Kind::FsPwrite(_)) => {
             let answer = match files::receive(&write, &mut inputs).await {
                 Ok(data) => once(&works, id, files::write(&node, write, data)).await,
-                Err(refusal) => refusal,
+                Err(refusal) => *refusal,
             };
             let _ = out.send(&answer).await;
         }
@@ -257,7 +257,7 @@ async fn handle(node: Node, works: Arc<Works>, calls: Option<OpenCall>, first: w
         work::Kind::TransferWrite(write) => {
             let answer = match files::receive(&work::Kind::TransferWrite(write.clone()), &mut inputs).await {
                 Ok(data) => once(&works, id, transfers::write(&node, write, data)).await,
-                Err(refusal) => refusal,
+                Err(refusal) => *refusal,
             };
             let _ = out.send(&answer).await;
         }
@@ -337,7 +337,7 @@ async fn once(works: &Works, id: Option<Vec<u8>>, run: impl Future<Output = wire
             running.finish(answer.clone());
             answer
         }
-        Unary::Done(answer) => answer,
+        Unary::Done(answer) => *answer,
         // The same work is running for another stream: its result is this one's.
         Unary::Wait(mut result) => match result.wait_for(Option::is_some).await {
             Ok(answer) => answer.clone().expect("waited for a result"),
@@ -428,7 +428,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
                 arch: std::env::consts::ARCH.into(),
                 encodings: wire::ENCODINGS.iter().map(|encoding| *encoding as i32).collect(),
                 environment: if describe.environment {
-                    let env = ember_platform::envinfo::describe(node.policy().roots().to_vec()).await;
+                    let env = ember_platform::envinfo::describe(node.policy().roots()).await;
                     Some(wire::environment::encode(&env))
                 } else {
                     None
@@ -571,7 +571,7 @@ async fn term_create(node: &Node, calls: Option<&OpenCall>, id: Option<&[u8]>, c
             Some(shims)
         }
         Ok(None) => None,
-        Err(refusal) => return refusal,
+        Err(error) => return CliShims::refusal(&error),
     };
     let terms = node.terms().clone();
     // Spawning forks and may start a keeper: keep it off the async workers.
@@ -607,14 +607,17 @@ impl CliShims {
         id: Option<&[u8]>,
         clis: Option<&wire::ServerClis>,
         path: Option<std::ffi::OsString>,
-    ) -> Result<Option<(CliShims, BTreeMap<String, String>)>, wire::Output> {
+    ) -> io::Result<Option<(CliShims, BTreeMap<String, String>)>> {
         let (Some(shims), Some(calls), Some(id), Some(clis)) = (node.server_cli_shims(), calls, id, clis) else {
             return Ok(None);
         };
-        let env = shims
-            .prepare(id, clis, path, calls.clone())
-            .map_err(|error| wire::refused(RefusalCode::Internal, format!("the server CLI shims could not be made: {error}")))?;
+        let env = shims.prepare(id, clis, path, calls.clone())?;
         Ok(Some((CliShims { shims: shims.clone(), work_id: id.to_vec() }, env)))
+    }
+
+    /// The refusal for shims that could not be made.
+    fn refusal(error: &io::Error) -> wire::Output {
+        wire::refused(RefusalCode::Internal, format!("the server CLI shims could not be made: {error}"))
     }
 
     /// Keeps the shims until the node's terminal `term` is no longer running.
@@ -676,7 +679,8 @@ enum Entry {
     Exec(Arc<ExecJob>),
     /// Unary work being carried out; its result arrives on the channel.
     Running(watch::Receiver<Option<wire::Output>>),
-    Answer { output: wire::Output, at: Instant },
+    /// Boxed: an answer is far larger than the other variants.
+    Answer { output: Box<wire::Output>, at: Instant },
 }
 
 /// What to do with unary work that carries an id.
@@ -684,7 +688,7 @@ enum Unary<'a> {
     /// Carry it out and finish it with the result.
     Run(RunningUnary<'a>),
     /// It finished before: this is its result.
-    Done(wire::Output),
+    Done(Box<wire::Output>),
     /// It is running for another stream: wait for its result.
     Wait(watch::Receiver<Option<wire::Output>>),
     /// The id names an exec.
@@ -702,7 +706,7 @@ struct RunningUnary<'a> {
 impl RunningUnary<'_> {
     fn finish(mut self, output: wire::Output) {
         let mut entries = self.works.entries.lock().unwrap();
-        entries.insert(self.id.clone(), Entry::Answer { output: output.clone(), at: Instant::now() });
+        entries.insert(self.id.clone(), Entry::Answer { output: Box::new(output.clone()), at: Instant::now() });
         if let Some(result) = self.result.take() {
             result.send_replace(Some(output));
         }
@@ -723,7 +727,7 @@ impl Drop for RunningUnary<'_> {
 /// What a work id names.
 enum Found {
     Exec(Arc<ExecJob>),
-    Answer(wire::Output),
+    Answer(Box<wire::Output>),
 }
 
 impl Works {
@@ -756,7 +760,7 @@ impl Works {
             Some(Entry::Exec(job)) => return Found::Exec(job.clone()),
             Some(Entry::Answer { output, .. }) => return Found::Answer(output.clone()),
             Some(Entry::Running(_)) => {
-                return Found::Answer(wire::refused(RefusalCode::Conflict, "this work id belongs to other running work"))
+                return Found::Answer(Box::new(wire::refused(RefusalCode::Conflict, "this work id belongs to other running work")))
             }
             None => {}
         }
@@ -846,7 +850,7 @@ impl ExecJob {
     /// Starts the command, or the error event to answer with when it does not start. A start
     /// with a sandbox runs under this OS's enforcer or is refused (FR-X9l). A start of work `id`
     /// that names `server_clis` gets their shims, released when the command ends.
-    fn start(node: &Node, calls: Option<&OpenCall>, id: Option<&[u8]>, mut start: wire::ExecStart) -> Result<Arc<Self>, wire::Output> {
+    fn start(node: &Node, calls: Option<&OpenCall>, id: Option<&[u8]>, mut start: wire::ExecStart) -> Result<Arc<Self>, Box<wire::Output>> {
         let (confine, env_policy, clis) = (start.sandbox.take(), start.env_policy.take(), start.server_clis.take());
         let mut request = exec_request(start);
         let path = match request.command.env.get("PATH") {
@@ -854,7 +858,7 @@ impl ExecJob {
             None if request.command.env_clear => None,
             None => std::env::var_os("PATH"),
         };
-        let shims = match CliShims::prepare(node, calls, id, clis.as_ref(), path)? {
+        let shims = match CliShims::prepare(node, calls, id, clis.as_ref(), path).map_err(|error| Box::new(CliShims::refusal(&error)))? {
             Some((shims, env)) => {
                 request.command.env.extend(env);
                 Some(shims)
@@ -871,7 +875,7 @@ impl ExecJob {
                 Some(size) => exec::spawn_pty(&request.command, &cwd, size),
                 None => exec::spawn_pipes(&request.command, &cwd, true),
             });
-        let running = started.map_err(|error| exec_event(proto::ExecEvent::Error { message: format!("{error:#}") }))?;
+        let running = started.map_err(|error| Box::new(exec_event(proto::ExecEvent::Error { message: format!("{error:#}") })))?;
         let pid = running.pid;
         let job = Arc::new(ExecJob {
             pid,

@@ -223,6 +223,16 @@ mod tests {
         assert!(!r.allows(&Method::GET, "/auth/callback"));
     }
 
+    /// FR-L18.5: the timeline is an owner route, so a narrow device scope never reads it.
+    #[test]
+    fn fr_l18_5_the_timeline_is_an_owner_route() {
+        let path = "/api/projects/acme/timeline";
+        assert!(crate::owner::owner_route(&Method::GET, path));
+        assert!(Scope::Full.allows(&Method::GET, path), "owner allowed");
+        assert!(!Scope::ReadOnly.allows(&Method::GET, path), "read_only refused");
+        assert!(!Scope::ChatOnly.allows(&Method::GET, path), "chat_only refused");
+    }
+
     /// FR-S12: `read_only` may read the `computers` family, but an enrol code's status is an
     /// owner route.
     #[test]
@@ -270,6 +280,16 @@ mod tests {
     /// FR-L18 (#519): a computer's `address` is on the computer list and on a session's
     /// computer. A `chat_only` device reaches neither; `read_only` reads both (it already read
     /// `url`) and can change neither.
+    #[test]
+    fn fr_l18_11_runs_are_read_by_full_and_read_only_never_by_chat_only() {
+        for path in ["/api/sessions/s1/runs", "/api/sessions/s1/runs/r1/attach"] {
+            assert!(Scope::Full.allows(&Method::GET, path), "{path}");
+            assert!(Scope::ReadOnly.allows(&Method::GET, path), "{path}");
+            assert!(!Scope::ChatOnly.allows(&Method::GET, path), "{path}");
+            assert!(!Scope::ReadOnly.allows(&Method::POST, path), "{path}");
+        }
+    }
+
     #[test]
     fn fr_l18_computer_address_routes_are_closed_to_chat_only() {
         for path in ["/api/computers", "/api/computers/c1", "/api/sessions/s1/computer"] {

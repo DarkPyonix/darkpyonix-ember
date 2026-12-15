@@ -18,6 +18,7 @@ use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_node::server_cli::ServerCliShims;
 use ember_node::work as node_work;
+use ember_platform::test_support::ScratchSocketDir;
 
 const TOOL: &str = "ember-wired-tool";
 
@@ -32,6 +33,7 @@ struct Fixture {
     calls: Calls,
     _net: MemNetwork,
     _dir: tempfile::TempDir,
+    _sockets: ScratchSocketDir,
 }
 
 fn out(kind: exec_event::Kind) -> Output {
@@ -43,7 +45,10 @@ async fn start() -> Fixture {
     let base = dir.path().canonicalize().unwrap();
     let root = base.join("root");
     std::fs::create_dir_all(&root).unwrap();
-    let shims_dir = base.join("shims");
+    // Each work's socket is bound in `<shims dir>/<32 hex>/`: a short directory in the
+    // repository keeps it within `sun_path` under a deep `TMPDIR` (FR-D3a).
+    let sockets = ScratchSocketDir::new();
+    let shims_dir = sockets.path().to_path_buf();
     let shims = ServerCliShims::new(shims_dir.clone(), PathBuf::from(env!("CARGO_BIN_EXE_ember-server-cli")));
     let node = Node::new(NodeConfig::new("test-token", vec![root.clone()])).unwrap().with_server_cli_shims(shims);
     let net = MemNetwork::new();
@@ -78,14 +83,7 @@ async fn start() -> Fixture {
         }),
     );
     let client = WorkClient::new(dialer, node_t.peer_id());
-    // Wait for the shims' socket.
-    for _ in 0..100 {
-        if base.join("s").exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    Fixture { client, root, shims_dir, node_peer: node_t.peer_id(), calls, _net: net, _dir: dir }
+    Fixture { client, root, shims_dir, node_peer: node_t.peer_id(), calls, _net: net, _dir: dir, _sockets: sockets }
 }
 
 fn shell(root: &Path, script: &str, clis: Option<ServerClis>) -> ExecStart {

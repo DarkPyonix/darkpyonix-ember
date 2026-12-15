@@ -592,7 +592,7 @@ jobs:
       - name: Use Google's Maven Central mirror
         run: |
           mkdir -p ~/.gradle/init.d
-          cp .github/scripts/android/maven-mirror.init.gradle.kts ~/.gradle/init.d/
+          cp .github/scripts/gradle/maven-mirror.init.gradle.kts ~/.gradle/init.d/
       # GitHub reads a cache only from the run's own ref and the default branch (main). Trains run
       # on a fresh ci/em-train-NN branch and main never runs this job, so a train's first run
       # always starts cold: the mirror above is what keeps that cold build working. The cache

@@ -663,6 +663,7 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(computers::fs::router(computers.clone()))
         .merge(computers::transfers::router(computers.clone()))
         .merge(computers::ports::router(computers.clone()))
+        .merge(computers::manager_forward::router(computers.clone()))
         .merge(ember_server::api::harnesses::router(sessions.clone(), computers.clone()))
         .merge(ember_server::api::git::router(sessions.clone(), computers.clone()))
         .merge(ember_server::api::integrations::router(sessions.clone(), computers.clone(), github_status.clone()))
@@ -678,6 +679,8 @@ async fn serve_main() -> anyhow::Result<()> {
             provisioning,
             github_status,
         ))
+        // FR-S21: web screens; the agent route checks the runtime token itself.
+        .merge(ember_server::api::web::router(sessions.clone(), computers.clone(), a2a.clone()))
         .merge(ember_server::mcp::api::router(mcp))
         .merge(ember_server::channels::api::router_with_a2a_door(store_for_channels, sessions.clone(), &data_dir, a2a.clone(), guest_door.clone()))
         .merge(ember_server::jobs::api::router(session_jobs, a2a.clone()))

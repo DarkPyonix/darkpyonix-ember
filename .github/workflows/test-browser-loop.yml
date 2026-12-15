@@ -29,7 +29,7 @@ permissions:
 
 jobs:
   browser-loop:
-    name: Browser tests repeat (shard ${{ matrix.shard }})
+    name: Repeat the browser tests (shard ${{ matrix.shard }}, ubuntu-latest)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:

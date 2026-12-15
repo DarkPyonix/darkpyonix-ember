@@ -7,7 +7,8 @@
 //! last values dimmed (the cards at 55 percent opacity). The temperature meter runs on a fixed
 //! 0 to 100 degree Celsius scale (hottest sensor). Demo mode takes its samples from `demo::metrics_sample`.
 //! Under the metrics, the computer's editor settings (FR-W7a, `editor_settings`): each field
-//! inherited or overridden, and the node's last apply report.
+//! inherited or overridden, and the node's last apply report; then its DarkPyonix manager
+//! forward (FR-X12a, `manager_forward`).
 
 #![allow(non_snake_case)]
 
@@ -185,6 +186,9 @@ pub fn MonitorSheet(chip: Option<&ComputerChip>, boxes: &[ProjectBox], on_close:
                     // The computer's editor settings (FR-W7a): not dimmed with the metrics, since
                     // the last apply report is what an unreachable computer still has.
                     super::editor_settings::ComputerEditorSection(&c.id);
+                    // The computer's DarkPyonix manager through a forward on the server's
+                    // machine (FR-X12a).
+                    super::manager_forward::ComputerManagerSection(&c.id);
                 }) };
             }) };
     });

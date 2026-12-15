@@ -224,7 +224,7 @@ jobs:
           compose-rust/scripts/packager-linux/appimage.sh \
             --dioxus-toml ember-units/ember-client/Dioxus.toml --exec ember-app \
             --payload stage/linux-payload \
-            --icon ember-units/ember-client/assets/brand/app-icon.png \
+            --icon ember-units/ember-client/assets/brand/app-icon-512.png \
             --version "${TAG#v}" --out-dir dist
       - name: Package the client (Linux .deb and .rpm)
         if: runner.os == 'Linux'
@@ -238,7 +238,7 @@ jobs:
           cargo build --release --locked --manifest-path compose-rust/Cargo.toml -p packager-linux
           packager="$PWD/compose-rust/target/release/packager-linux"
           common=(--dioxus-toml ember-units/ember-client/Dioxus.toml --exec ember-app
-                  --icon ember-units/ember-client/assets/brand/app-icon.png
+                  --icon ember-units/ember-client/assets/brand/app-icon-512.png
                   --version "${TAG#v}" --payload stage/linux-payload)
           "$packager" deb "${common[@]}" --out stage/deb
           # xz, not zstd: older dpkg and the package checks read it.
@@ -280,7 +280,7 @@ jobs:
           # until one is started.
           dbus-run-session -- compose-rust/scripts/packager-linux/flatpak.sh \
             --dioxus-toml ember-units/ember-client/Dioxus.toml --exec ember-app \
-            --icon ember-units/ember-client/assets/brand/app-icon.png \
+            --icon ember-units/ember-client/assets/brand/app-icon-512.png \
             --version "${TAG#v}" --prebuilt-path ember-app-flatpak.tar.gz \
             --out "$out" --build "$repo"
           flatpak build-bundle "$repo" "dist/ember-app-$TAG-$TARGET.flatpak" "$id"

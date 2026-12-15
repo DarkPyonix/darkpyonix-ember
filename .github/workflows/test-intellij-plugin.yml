@@ -5,7 +5,7 @@ on:
 
 jobs:
   build:
-    name: Build and test
+    name: Build and test the IntelliJ plugin (ubuntu-latest)
     runs-on: ubuntu-latest
     # Gradle retries each refused download itself (6 tries, from a 5 s backoff, doubling) in
     # every Gradle step of the job, as the Android job does (#1461).

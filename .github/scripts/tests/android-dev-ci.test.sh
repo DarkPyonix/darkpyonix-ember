@@ -26,7 +26,7 @@ command = './scripts/build-android.sh --release --cargo-args=--locked'
   step = job.fetch('steps').find { |s| s['name'] == 'Build the APK' }
   check(step && step.fetch('run').include?(command), 'both jobs must use the release APK command')
 end
-mirror = '.github/scripts/android/maven-mirror.init.gradle.kts'
+mirror = '.github/scripts/gradle/maven-mirror.init.gradle.kts'
 init = File.read(mirror)
 check(init.include?('https://maven-central.storage-download.googleapis.com/maven2/') &&
       init.include?('repo.maven.apache.org') &&

@@ -630,7 +630,7 @@ pub mod page {
                 include_str!("../../../assets/editor/editor.css").to_string(),
                 include_str!("../../../assets/editor/page.css").to_string(),
             ],
-            images: Some(Box::new(crate::app::ui::editor_icons::IconResolver::default())),
+            resources: Some(Box::new(crate::app::ui::editor_icons::IconResolver::default())),
             ..HtmlConfig::default()
         }
     }

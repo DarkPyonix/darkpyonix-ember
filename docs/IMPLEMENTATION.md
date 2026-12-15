@@ -8,11 +8,13 @@
 > `INTENT.md` D-numbers cited below refer to the 09-22 version (in git history); their substance is
 > summarised in the current `INTENT.md` D11.
 >
-> **Status (2026-11-22).** M8 is 1.0 work [user, 2026-11-22] (#32): the Code-OSS connection
-> layer (`ember-units/ember-client/src/editor_conn`), the editor session layer (`ember-units/ember-client/src/editor`) and the Ember 에디터
-> window exist and their tests run in CI. Of Category 2, diagnostics and the Problems list are
-> wired into the window (not yet checked on screen); the hover popup is not drawn yet, and hover, CodeLens and inline
-> completion have no live case (`SPEC.md` §E Status). Category 4 is still unsized (§6).
+> **Status (2026-12-11).** M8 is 1.0 work [user, 2026-11-22] (#32): the Code-OSS connection
+> layer (`ember-units/ember-client/src/editor_conn`), the editor session layer
+> (`ember-units/ember-client/src/editor`) and the Ember 에디터 window exist and their tests run in
+> CI. Of Category 2, diagnostics and the Problems list are wired into the window; the hover card,
+> the live hover, CodeLens and inline completion cases and the window-flow test are written but
+> have no green run yet, and nothing of Category 2 has been checked on screen (§7, `SPEC.md` §E
+> Status). Category 4 is still unsized (§6).
 
 ## How much of VS Code can Ember not reimplement, and what happens if it does anyway
 
@@ -223,3 +225,48 @@ yet known:
 - **§2's split-the-static-serving question is unverified against actual `--serve-web` source.**
   Everything in §2 is reasoning from the *shape* of the problem, not from having read the code
   yet. This is explicitly called out in `PROJECT.md` Q1 as needing a source-level pass before M2.
+
+---
+
+## §7. Phase A of #32: the steps that close the issue
+
+Phase A is the gate that closes #32: each of the issue's four completion criteria gets automatic
+evidence, plus one recorded check by a person [leader, 2026-11-20, Q-E1]. Everything after it
+(the protocol generator's DTOs, the empty actors, reconnection, latency, the upstream canary) is
+phase B and is tracked by `FR-E9`, `FR-E11`, `NFR-E1`, `EDITOR-PARITY.md` and narrower issues, not
+by #32. The plan was first drafted in PR #980 (`docs/design/POST-1-0-EDITOR-CORE.md`, never
+merged); that draft names the paths before the D58 restructure (`ember/editor-conn`, `ember/app`)
+and lists gaps that are since built, so this section replaces it as the plan of record.
+
+State read from `develop` `20345edab` on 2026-12-11. Nothing in this section was compiled or run
+by its author; "written" means the code and test are on `develop` with no green run recorded.
+
+| # | Step | SPEC | Tests that prove it | State |
+| - | ---- | ---- | ------------------- | ----- |
+| 1 | §E rows with an acceptance column, the SPEC IDs `FR-E9` to `FR-E12` and `NFR-E1`, this plan | §E | `check-no-em-dash.sh` | Done (§E on `develop`; this section) |
+| 2 | Probe extension and the live hover, CodeLens and inline completion cases | `FR-E3`, `FR-E4`, `FR-E12` | `live_session_probe_hover_codelens_inline` (`ember-units/ember-client/tests/live_session.rs`, `#[ignore]`, Live checks job of `test-ose.yml`) | Written, no green run |
+| 3 | Window-flow test: open, type a YAML error, `redhat.vscode-yaml` diagnostics, save | `FR-E1`, `FR-E2`, `FR-E12` | `live_window_flow_type_save_linter` (`ember-units/ember-client/tests/live_window_flow.rs`, same job) | Written, no green run |
+| 4 | The manager, node and server report `ose_commit` with the Ember target | `FR-E10` | `fr_w4b_launch_asks_the_manager_and_answers_path_and_ticket`; the core manager's `FR-M8`/`FR-M9` tests | Written, not run in CI |
+| 5 | `editor_host.rs` connects with `connect_or_fallback`; an unsupported commit is `HostState::fallback` | `FR-E10` | `connect_and_fallback.rs`, `fr_e10_host_state_carries_fallback` | Written, not run in CI |
+| 6 | The fallback sentence and `VS Code에서 열기` inside the chrome; the IDE chooser's advance note | `FR-E10` | `fr_e10_fallback_sentence_names_the_commit_and_the_way_out`, `fr_e10_fallback_asks_for_the_sessions_launch`, `fr_e10_chooser_notes_an_unsupported_ose_commit_in_advance`; the window-state screenshot (not built) | Written; screenshot missing |
+| 7 | The hover card drawn in the window | `FR-E3` | `fr_e3_hover_card_text_anchor_and_placement`, `fr_e3_a_hover_draws_the_card_where_the_editor_says_the_word_is` | Written, no green run; Markdown shown as plain text |
+| 8 | One check by a person on a display: Korean IME typing, save, the linter's squiggle, a CodeLens, ghost text; the result goes into the SPEC Status row `FR-E1–E5` | `FR-E1` to `FR-E4` | The Status row | Not done: needs a person and a screen |
+| 9 | Close #32 with the green run ids of steps 2 to 7 and the record of step 8 | | The evidence of steps 2 to 8 | Waits for 2 to 8 |
+
+**What is left, in order.**
+
+1. One leader-dispatched `ci.yml` run, and one run of `test-ose.yml`'s Live checks job, that
+   compile and run steps 2 to 7. A failure there is fixed in the step's own code, with a PR that
+   `Refs #32`.
+2. Turn the Live checks step for steps 2 and 3 into a failing step once it has one green run
+   (`FR-E12`: it is non-failing only until that run).
+3. The window-state screenshot of step 6 (`FR-E10` acceptance), taken by the builder on a display.
+4. Step 8, by the owner or the leader.
+5. Step 9: the leader closes #32 with the evidence.
+
+**Found while reading, to fix outside the steps.** `IdeAction::EmberPlaceholder`
+(`ember-units/ember-client/src/app/ide.rs`) names and documents the Ember target as a placeholder
+whose "code area waits for the editor core, M8", although the action opens the real editor
+window. It is a stale name, not a stand-in, and is renamed (for example `OpenEmberEditor`) with
+its doc comment in a client PR that `Refs #32`.
+

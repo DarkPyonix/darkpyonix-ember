@@ -1099,7 +1099,7 @@ What trust does not protect. Under D37 agents and terminals run with the full au
 
 ### D50: The editor core supports a set of Code-OSS commits, proven equal by generation
 
-**Decision.** *[provisional, leader 2026-11-20, Q-E3; `docs/design/POST-1-0-EDITOR-CORE.md`]* The Ember 에디터 connects to a Code-OSS server whose commit is in a supported set. A commit joins the set only when the generator shows the same actor order and the same signatures for every bridged method as the pinned one. Until the generator exists (#32 phase B) the set is the one pin. On any other commit the window offers `VS Code에서 열기` (`SPEC.md` FR-E10).
+**Decision.** *[provisional, leader 2026-11-20, Q-E3; drafted in PR #980, plan of record `IMPLEMENTATION.md` §7]* The Ember 에디터 connects to a Code-OSS server whose commit is in a supported set. A commit joins the set only when the generator shows the same actor order and the same signatures for every bridged method as the pinned one. Until the generator exists (#32 phase B) the set is the one pin. On any other commit the window offers `VS Code에서 열기` (`SPEC.md` FR-E10).
 
 **Why.** A client that updates itself meets an older or newer OSE; a set proven equal by generation accepts those without branches in code, and an unknown commit could shift a proxy id and deliver calls to the wrong actor.
 

@@ -53,6 +53,7 @@ pub mod integration_cards;
 pub mod integrations;
 pub mod origin;
 pub mod tools;
+pub mod web;
 
 use std::path::PathBuf;
 use std::sync::Arc;

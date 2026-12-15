@@ -1285,11 +1285,6 @@
       "class": "token"
     },
     {
-      "method": "POST",
-      "template": "/api/web",
-      "class": "token"
-    },
-    {
       "method": "GET",
       "template": "/api/web-snapshots/{screen}",
       "class": "token"

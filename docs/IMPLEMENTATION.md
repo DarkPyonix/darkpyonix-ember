@@ -9,7 +9,7 @@
 > summarised in the current `INTENT.md` D11.
 >
 > **Status (2026-11-22).** M8 is 1.0 work [user, 2026-11-22] (#32): the Code-OSS connection
-> layer (`ember/editor-conn`), the editor session layer (`ember/editor`) and the Ember 에디터
+> layer (`ember-units/ember-client/src/editor_conn`), the editor session layer (`ember-units/ember-client/src/editor`) and the Ember 에디터
 > window exist and their tests run in CI. Of Category 2, diagnostics and the Problems list are
 > wired into the window (not yet checked on screen); the hover popup is not drawn yet, and hover, CodeLens and inline
 > completion have no live case (`SPEC.md` §E Status). Category 4 is still unsized (§6).

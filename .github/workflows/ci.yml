@@ -1,8 +1,64 @@
+# Runs the development tests in one run: the basic checks (test.yml) and each target's test
+# (test-<target>.yml), each as a job that calls that workflow, the shape of the Checks workflow of
+# thisisthepy/desktop-subsystem-for-android. The file keeps the name ci.yml because AGENTS.md
+# ("CI names") names it as the one development run the leader dispatches. The inputs choose which
+# tests to include; by default every one runs.
+#
+# It runs only by hand, one run at a time (owner, 2026-11-14):
+#
+#   gh workflow run ci.yml --ref develop
+#   gh workflow run ci.yml --ref develop -f previews=false -f intellij=false
+#   gh workflow run ci.yml --ref develop -f browser_loop=true
+#
+# browser_loop runs only the 50-repeat tests/browser.rs matrix (#344) and none of the others.
 name: CI
 
 on:
   workflow_dispatch:
+    inputs:
+      test:
+        description: "The basic checks (Test): repository rules, Rust crates, macOS, Windows, Android APK"
+        type: boolean
+        required: false
+        default: true
+      ose:
+        description: "OSE build: product.json, then build and live-check every OSE target"
+        type: boolean
+        required: false
+        default: true
+      windows_preview:
+        description: "Windows preview: build the Windows preview zip"
+        type: boolean
+        required: false
+        default: true
+      vscode:
+        description: "VS Code extension: test and package the notebook extension and the theme"
+        type: boolean
+        required: false
+        default: true
+      intellij:
+        description: "IntelliJ plugin: build and test the plugin"
+        type: boolean
+        required: false
+        default: true
+      previews:
+        description: "Screen previews: capture every screen of the client"
+        type: boolean
+        required: false
+        default: true
+      browser_loop:
+        description: "Run only the 50-repeat tests/browser.rs matrix (#344)"
+        type: boolean
+        required: false
+        default: false
+      browser_runs_per_shard:
+        description: "Runs per shard when browser_loop is true (5 shards x 10 = 50)"
+        type: string
+        required: false
+        default: "10"
 
+# A run in progress always finishes, and only the newest waiting run stays: GitHub keeps one
+# pending run per group, so a newer dispatch replaces the one still waiting.
 concurrency:
   group: dev-ci
   cancel-in-progress: false
@@ -12,23 +68,60 @@ permissions:
 
 jobs:
   test:
+    name: Run the basic checks
+    if: ${{ !inputs.browser_loop && inputs.test }}
     uses: ./.github/workflows/test.yml
     secrets: inherit
+
   test_ose:
+    name: Run the OSE test
+    if: ${{ !inputs.browser_loop && inputs.ose }}
     uses: ./.github/workflows/test-ose.yml
     secrets: inherit
+
   test_windows_preview:
+    name: Run the Windows preview test
+    if: ${{ !inputs.browser_loop && inputs.windows_preview }}
     uses: ./.github/workflows/test-windows-preview.yml
     secrets: inherit
+
   test_vscode_extension:
+    name: Run the VS Code extension test
+    if: ${{ !inputs.browser_loop && inputs.vscode }}
     uses: ./.github/workflows/test-vscode-extension.yml
     secrets: inherit
+
   test_intellij_plugin:
+    name: Run the IntelliJ plugin test
+    if: ${{ !inputs.browser_loop && inputs.intellij }}
     uses: ./.github/workflows/test-intellij-plugin.yml
     secrets: inherit
+
   test_previews:
+    name: Run the screen previews test
+    if: ${{ !inputs.browser_loop && inputs.previews }}
     uses: ./.github/workflows/test-previews.yml
     secrets: inherit
-  test_android:
-    uses: ./.github/workflows/test-android.yml
+
+  test_browser_loop:
+    name: Run the browser loop test
+    if: ${{ inputs.browser_loop }}
+    uses: ./.github/workflows/test-browser-loop.yml
+    with:
+      runs_per_shard: ${{ inputs.browser_runs_per_shard }}
     secrets: inherit
+
+  # One check that always reports: it fails when any test that ran failed or was cancelled.
+  result:
+    name: Report the checks result
+    if: always()
+    needs: [test, test_ose, test_windows_preview, test_vscode_extension, test_intellij_plugin, test_previews, test_browser_loop]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail when a test failed
+        run: |
+          if [[ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
+            echo "::error::a test failed or was cancelled"
+            exit 1
+          fi

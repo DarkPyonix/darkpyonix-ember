@@ -1140,9 +1140,9 @@ impl Computers {
     ///
     /// Returns the directory the agent runs in when it is not the record's cwd: where the mounter
     /// placed the project (ProjFS on a Windows server, FR-X8), `None` for a mount at the node's
-    /// path or none at all.
+    /// path or none at all. Without a project mount such a session on a node is refused (FR-X1):
+    /// its file tools would otherwise act on this server's disk.
     pub async fn prepare_start(&self, rec: &SessionRecord) -> anyhow::Result<Option<std::path::PathBuf>> {
-        let Some(mounts) = self.mounts() else { return Ok(None) };
         // Claude Code's own file tools need the project here. An ACP agent's file and shell tools
         // go through the ACP client methods (served on the computer), but its other built-in
         // tools (search, LSP, …) read the cwd directly, so it gets the same mount.
@@ -1153,15 +1153,21 @@ impl Computers {
             Some(sc) => self.resolve(&sc.computer_id)?,
             None => None,
         };
-        match computer {
-            Some(c) => {
+        match (computer, self.mounts()) {
+            (Some(c), Some(mounts)) => {
                 let at = mounts.acquire(&rec.id, &c, std::path::Path::new(&rec.cwd)).await?;
                 Ok(Some(at).filter(|at| at != std::path::Path::new(&rec.cwd)))
             }
-            None => {
+            // Fail safe: never run the agent with local file tools for another computer.
+            (Some(c), None) => {
+                tracing::warn!(session = %rec.id, computer = %c.name, "refusing a start on another computer: no project mount");
+                Err(mount::MountError::Unavailable { computer: c.name.clone(), reason: mount::unavailable_reason() }.into())
+            }
+            (None, Some(mounts)) => {
                 mounts.release(&rec.id).await;
                 Ok(None)
             }
+            (None, None) => Ok(None),
         }
     }
 
@@ -2677,6 +2683,36 @@ mod tests {
         let e = c.prepare_start(&record("claude", AgentKind::ClaudeCode, &f.base.join("gone"))).await.unwrap_err();
         assert!(e.to_string().contains("does not exist on computer"), "{e:#}");
         c.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn fr_x1_without_a_mount_claude_code_on_a_node_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        // The same path exists on this server: without the refusal the agent would edit it here.
+        let proj = dir.path().join("proj");
+        std::fs::create_dir(&proj).unwrap();
+        let c = Computers::with_shim(Registry::open_in_memory().unwrap(), default_connector(), Some("/x/ember-exec".into()));
+        assert!(c.mounts().is_none());
+        let pi = c.register("pi", "http://pi:8741", "tok").unwrap();
+        let acp = AgentKind::Acp(crate::agents::AcpName::register("fr-x1-acp").unwrap());
+        for (id, agent) in [("claude", AgentKind::ClaudeCode), ("acp", acp)] {
+            c.registry().set_session_computer(id, &pi.id, Some(&sample_env()), None).unwrap();
+            let e = c.prepare_start(&record(id, agent, &proj)).await.unwrap_err();
+            let msg = format!("{e:#}");
+            assert!(msg.contains("\"pi\"") && msg.contains("project mount"), "{msg}");
+            assert!(
+                matches!(e.downcast_ref::<mount::MountError>(), Some(mount::MountError::Unavailable { .. })),
+                "{msg}"
+            );
+        }
+
+        // Codex runs its tools on the node through the exec-server: no mount needed.
+        c.registry().set_session_computer("codex", &pi.id, Some(&sample_env()), None).unwrap();
+        c.prepare_start(&record("codex", AgentKind::Codex, &proj)).await.unwrap();
+        // On the main server itself Claude Code needs no mount.
+        c.prepare_start(&record("never-switched", AgentKind::ClaudeCode, &proj)).await.unwrap();
+        c.registry().set_session_computer("claude", LOCAL, None, None).unwrap();
+        c.prepare_start(&record("claude", AgentKind::ClaudeCode, &proj)).await.unwrap();
     }
 
     #[test]

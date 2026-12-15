@@ -76,7 +76,7 @@
     <figure class="codeblock" data-copy="Copy" data-copied="Copied">
       <figcaption>shell</figcaption>
 <pre><code>RUST_LOG=info ./target/release/ember-server 2&gt;&amp;1 | tee -a ember-server.log
-curl http://127.0.0.1:8740/api/health   <span class="c"># {"ok":true}</span></code></pre>
+./target/release/ember-server owner call GET /api/health   <span class="c"># {"ok": true}, from another terminal</span></code></pre>
     </figure>
     <p>
       Warnings at start are worth reading: the server says there which optional pieces it could not
@@ -93,9 +93,11 @@ curl http://127.0.0.1:8740/api/health   <span class="c"># {"ok":true}</span></co
     <h3>It shows old data and nothing updates</h3>
     <p>
       The client draws its cached projects and sessions before the server answers, so a window
-      with content does not prove the server is reachable. Check the health route above from the
-      machine running the client. If the server runs elsewhere, remember it listens on loopback by
-      default (see the SSH forward in <a href="install.html#server">Install</a>).
+      with content does not prove the server is reachable. The foot of the sidebar says whether it
+      is: the server and <code>연결됨</code> (connected), or <code>연결 안 됨</code>,
+      <code>연결 중</code>, <code>다시 연결 중</code> or <code>인증 필요</code> (the token was
+      refused). If the server runs elsewhere, remember it listens on loopback by default (see the
+      SSH forward in <a href="install.html#server">Install</a>).
     </p>
     <h3>The build stops in dioxus-compose</h3>
     <p>

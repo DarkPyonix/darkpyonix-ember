@@ -17,6 +17,7 @@ import os
 import pathlib
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -222,6 +223,16 @@ def keep(by_id, entry):
         by_id[key] = entry
 
 
+def rate_wait(headers, now):
+    """Seconds to wait before the next call when GitHub says the budget is spent, else None."""
+    h = {k.lower(): v for k, v in headers.items()}
+    if "retry-after" in h:
+        return min(int(h["retry-after"]), 3660)
+    if h.get("x-ratelimit-remaining") == "0" and "x-ratelimit-reset" in h:
+        return max(0, min(int(h["x-ratelimit-reset"]) - int(now) + 1, 3660))
+    return None
+
+
 # --- the network ------------------------------------------------------------------------------
 
 
@@ -229,19 +240,32 @@ class Net:
     def __init__(self, token=None):
         self.token = token
 
+    def _open(self, req, limit=None):
+        """The body of `req`; waits out a spent rate-limit budget (up to three times)."""
+        for _ in range(4):
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    data = r.read(limit + 1) if limit else r.read()
+                    wait = rate_wait(dict(r.headers), time.time()) if b'"RATE_LIMITED"' in data[:2000] else None
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    raise Gone(req.full_url) from e
+                wait = rate_wait(dict(e.headers), time.time()) if e.code in (403, 429) else None
+                if wait is None:
+                    raise SourceError(f"{req.full_url}: HTTP {e.code}") from e
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
+                raise SourceError(f"{req.full_url}: {e}") from e
+            if wait is None:
+                return data
+            log(f"rate limit: waiting {wait} s")
+            time.sleep(wait)
+        raise SourceError(f"{req.full_url}: still rate limited")
+
     def _get(self, url, accept="application/vnd.github+json", limit=None):
         req = urllib.request.Request(url, headers={"User-Agent": "ember-extension-index", "Accept": accept})
         if self.token and url.startswith("https://api.github.com/"):
             req.add_header("Authorization", f"Bearer {self.token}")
-        try:
-            with urllib.request.urlopen(req, timeout=120) as r:
-                data = r.read(limit + 1) if limit else r.read()
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                raise Gone(url) from e
-            raise SourceError(f"{url}: HTTP {e.code}") from e
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise SourceError(f"{url}: {e}") from e
+        data = self._open(req, limit)
         if limit and len(data) > limit:
             raise SourceError(f"{url}: over {limit} bytes")
         return data
@@ -297,9 +321,8 @@ class Net:
             headers={"User-Agent": "ember-extension-index", "Authorization": f"Bearer {self.token}", "Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=120) as r:
-                data = json.loads(r.read()).get("data") or {}
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+            data = json.loads(self._open(req)).get("data") or {}
+        except (Gone, ValueError) as e:
             raise SourceError(f"GraphQL batch: {e}") from e
         out = {}
         for n, repo in enumerate(repos):

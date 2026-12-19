@@ -270,6 +270,7 @@ pub fn carries_chunks(kind: &work::Kind) -> bool {
         | work::Kind::OseExtensionRemove(_)
         | work::Kind::EditorSettingsGet(_)
         | work::Kind::EditorSettingsPut(_)
+        | work::Kind::VscodeExtensionsRead(_)
         | work::Kind::FsStat(_)
         | work::Kind::FsLstat(_)
         | work::Kind::FsList(_)
@@ -525,6 +526,7 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::Git(_) => "git",
         work::Kind::EditorSettingsGet(_) => "editor_settings_get",
         work::Kind::EditorSettingsPut(_) => "editor_settings_put",
+        work::Kind::VscodeExtensionsRead(_) => "vscode_extensions_read",
         work::Kind::OseLaunch(_) => "ose_launch",
         work::Kind::OseRelay(_) => "ose_relay",
         work::Kind::OseExtensionInstall(_) => "ose_extension_install",

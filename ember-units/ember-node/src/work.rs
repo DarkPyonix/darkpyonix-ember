@@ -442,6 +442,12 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
             let report = node.editor_settings().apply(node.editor().source(), settings).await;
             out(output::Kind::EditorApplyResult(wire::editor_settings::encode_report(&report)))
         }
+        work::Kind::VscodeExtensionsRead(_) => match read_vscode_extensions(vscode_extensions_json().as_deref()) {
+            Ok(list) => out(output::Kind::VscodeExtensions(wire::VscodeExtensionList {
+                extensions: list.into_iter().map(|e| wire::VscodeExtension { id: e.id, version: e.version }).collect(),
+            })),
+            Err(error) => wire::refused(RefusalCode::Internal, error),
+        },
         work::Kind::OseLaunch(request) => ose::launch(node, request).await,
         work::Kind::OseExtensionInstall(request) => ose::install(node, request).await,
         work::Kind::OseExtensionRemove(request) => ose::remove(node, &request.id).await,
@@ -1685,5 +1691,45 @@ mod kept_work_tests {
         assert_eq!(held, table.bytes);
         assert!(table.bytes <= KEPT_BYTES, "kept {} bytes", table.bytes);
         assert!(table.map.len() < 1024);
+    }
+}
+
+/// VS Code's list of installed extensions in the user's home (SPEC FR-L31.14b (3)).
+fn vscode_extensions_json() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join(".vscode").join("extensions").join("extensions.json"))
+}
+
+/// The ids and versions in `path`; no file (VS Code not installed, or no home) is an empty list.
+fn read_vscode_extensions(path: Option<&std::path::Path>) -> Result<Vec<ember_network::editor_config::InstalledExtension>, String> {
+    let Some(path) = path else { return Ok(vec![]) };
+    match std::fs::read_to_string(path) {
+        Ok(text) => ember_network::editor_config::parse_extensions_json(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+#[cfg(test)]
+mod vscode_extensions_tests {
+    use super::*;
+
+    #[test]
+    fn fr_l31_14b_a_node_without_vs_code_reports_an_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_vscode_extensions(Some(&dir.path().join("extensions.json"))).unwrap().is_empty());
+        assert!(read_vscode_extensions(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn fr_l31_14b_a_node_reads_only_ids_and_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("extensions.json");
+        std::fs::write(&p, r#"[{"identifier":{"id":"a.b"},"version":"1.0.0","location":{"path":"/secret"}}]"#).unwrap();
+        let list = read_vscode_extensions(Some(&p)).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].id.as_str(), list[0].version.as_str()), ("a.b", "1.0.0"));
     }
 }

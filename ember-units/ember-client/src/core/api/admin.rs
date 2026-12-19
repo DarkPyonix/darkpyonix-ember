@@ -450,6 +450,40 @@ pub struct GalleryExtension {
     pub deprecated: bool,
 }
 
+/// The built-in market's id (FR-L31.14a).
+pub const OPEN_VSX_MARKET: &str = "openvsx";
+
+/// One market of the extensions panel (`GET /api/ide/markets`, FR-L31.14a).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct IdeMarket {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub removable: bool,
+}
+
+/// `GET /api/ide/markets`: Open VSX first.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct IdeMarkets {
+    #[serde(default)]
+    pub markets: Vec<IdeMarket>,
+}
+
+/// The search path for `market` (no parameter for Open VSX).
+pub fn extension_search_path(q: &str, offset: u64, market: &str) -> String {
+    let mut path = format!("/ide/extensions/search?q={}&offset={offset}", seg(q));
+    if market != OPEN_VSX_MARKET {
+        path.push_str(&format!("&market={}", seg(market)));
+    }
+    path
+}
+
+/// `/ide/markets/{id}`.
+pub fn market_path(id: &str) -> String {
+    format!("/ide/markets/{}", seg(id))
+}
+
 /// One page of `GET /api/ide/extensions/search`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 pub struct GallerySearch {
@@ -788,9 +822,24 @@ impl Api {
 
     /// `GET /api/ide/extensions/search`: the server asks Open VSX; the client never does
     /// (FR-L31.14, `ember-units/ember-server/src/api/ide_extensions.rs`).
-    pub async fn ide_extension_search(&self, q: &str, offset: u64) -> ApiResult<GallerySearch> {
-        let path = format!("/ide/extensions/search?q={}&offset={offset}", seg(q));
-        self.call_json(Method::GET, &path, None).await
+    pub async fn ide_extension_search(&self, q: &str, offset: u64, market: &str) -> ApiResult<GallerySearch> {
+        self.call_json(Method::GET, &extension_search_path(q, offset, market), None).await
+    }
+
+    /// `GET /api/ide/markets` (FR-L31.14a).
+    pub async fn ide_markets(&self) -> ApiResult<IdeMarkets> {
+        self.call_json(Method::GET, "/ide/markets", None).await
+    }
+
+    /// `POST /api/ide/markets` (owner). A refusal is a 400 whose message names the reason.
+    pub async fn add_ide_market(&self, name: &str, url: &str) -> ApiResult<IdeMarket> {
+        self.call_json(Method::POST, "/ide/markets", Some(json!({ "name": name, "url": url }))).await
+    }
+
+    /// `DELETE /api/ide/markets/{id}` (owner).
+    pub async fn remove_ide_market(&self, id: &str) -> ApiResult<()> {
+        Self::check(self.send(Method::DELETE, &market_path(id), None).await?)?;
+        Ok(())
     }
 
     /// `POST /api/computers/{id}/ide/extensions` with the id only: the OSE picks the newest

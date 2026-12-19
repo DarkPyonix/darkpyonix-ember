@@ -234,6 +234,12 @@ pub struct ExtState {
     pub op_error: Option<String>,
     /// An install or uninstall succeeded in this window.
     pub touched: bool,
+    /// The markets the server lists, Open VSX first (FR-L31.14a).
+    pub markets: Vec<crate::core::api::IdeMarket>,
+    /// The chosen market's id; empty means Open VSX.
+    chosen_market: String,
+    /// The market list was asked for (once per window).
+    markets_asked: bool,
     seq: u64,
 }
 
@@ -252,6 +258,33 @@ impl ExtState {
         }
         self.load = SearchLoad::Loading;
         Some(self.seq)
+    }
+
+    /// The chosen market's id (Open VSX until another is chosen).
+    pub fn market(&self) -> &str {
+        if self.chosen_market.is_empty() { crate::core::api::OPEN_VSX_MARKET } else { &self.chosen_market }
+    }
+
+    /// Takes the server's market list; a chosen market that left it falls back to Open VSX.
+    pub fn set_markets(&mut self, markets: Vec<crate::core::api::IdeMarket>) {
+        if !markets.iter().any(|m| m.id == self.market()) {
+            self.chosen_market.clear();
+        }
+        self.markets = markets;
+    }
+
+    /// Chooses market `id`. With a query in the field the search starts again in that market:
+    /// returns the number it must carry. `None` when nothing is to be asked.
+    pub fn choose_market(&mut self, id: &str) -> Option<u64> {
+        if id == self.market() {
+            return None;
+        }
+        self.chosen_market = if id == crate::core::api::OPEN_VSX_MARKET { String::new() } else { id.to_string() };
+        // The results shown are the other market's: they go now, not when the answer comes.
+        self.results.clear();
+        self.total = 0;
+        let query = self.query.clone();
+        self.begin_search(&query)
     }
 
     /// Whether `seq` is still the newest search (a debounced one that is not is never sent).
@@ -284,13 +317,13 @@ impl ExtState {
         self.load == SearchLoad::Ready && !self.results.is_empty() && (self.results.len() as u64) < self.total
     }
 
-    /// Starts reading the next page: (number, query, offset). `None` when there is none or one is on the way.
-    pub fn begin_more(&mut self) -> Option<(u64, String, u64)> {
+    /// Starts reading the next page: (number, query, offset, market). `None` when there is none or one is on the way.
+    pub fn begin_more(&mut self) -> Option<(u64, String, u64, String)> {
         if !self.has_more() || self.loading_more {
             return None;
         }
         self.loading_more = true;
-        Some((self.seq, self.query.trim().to_string(), self.results.len() as u64))
+        Some((self.seq, self.query.trim().to_string(), self.results.len() as u64, self.market().to_string()))
     }
 
     /// Takes the next page unless the field changed meanwhile. An id already listed is not added
@@ -558,6 +591,7 @@ impl Extensions {
         let seq = self.with(|s| s.begin_search(query));
         Self::redraw(self.revision);
         let Some(seq) = seq else { return };
+        let market = self.with(|s| s.market().to_string());
         let (state, revision, q) = (self.state.clone(), self.revision, query.trim().to_string());
         let wait_state = state.clone();
         crate::app::services::run_shared(
@@ -568,7 +602,7 @@ impl Extensions {
                         return None;
                     }
                 }
-                Some(crate::app::services::services().client.api().ide_extension_search(&q, 0).await.map_err(|e| search_failure_text(&e)))
+                Some(crate::app::services::services().client.api().ide_extension_search(&q, 0, &market).await.map_err(|e| search_failure_text(&e)))
             },
             move |result| {
                 let Some(result) = result else { return };
@@ -579,13 +613,41 @@ impl Extensions {
         );
     }
 
+    /// Reads the server's market list (FR-L31.14a). A failure keeps the list it had (Open VSX
+    /// alone at first), so search still works.
+    pub fn load_markets(&self) {
+        if crate::app::services::try_services().is_none() || self.with(|s| std::mem::replace(&mut s.markets_asked, true)) {
+            return;
+        }
+        let (state, revision) = (self.state.clone(), self.revision);
+        crate::app::services::run_shared(
+            async move { crate::app::services::services().client.api().ide_markets().await },
+            move |result| {
+                if let Ok(list) = result {
+                    state.lock().unwrap_or_else(|e| e.into_inner()).set_markets(list.markets);
+                    Self::redraw(revision);
+                }
+            },
+        );
+    }
+
+    /// Chooses market `id`; a query in the field is searched again there.
+    pub fn choose_market(&self, id: &str) {
+        let again = self.with(|s| s.choose_market(id));
+        Self::redraw(self.revision);
+        if again.is_some() {
+            let q = self.with(|s| s.query.clone());
+            self.search(&q, false);
+        }
+    }
+
     /// Read the next page of the results.
     pub fn more(&self) {
-        let Some((seq, q, offset)) = self.with(ExtState::begin_more) else { return };
+        let Some((seq, q, offset, market)) = self.with(ExtState::begin_more) else { return };
         Self::redraw(self.revision);
         let (state, revision) = (self.state.clone(), self.revision);
         crate::app::services::run_shared(
-            async move { crate::app::services::services().client.api().ide_extension_search(&q, offset).await.map_err(|e| search_failure_text(&e)) },
+            async move { crate::app::services::services().client.api().ide_extension_search(&q, offset, &market).await.map_err(|e| search_failure_text(&e)) },
             move |result| {
                 if state.lock().unwrap_or_else(|e| e.into_inner()).finish_more(seq, result) {
                     Self::redraw(revision);
@@ -781,6 +843,15 @@ pub mod view {
         let has_more = st.has_more();
         let loading_more = st.loading_more;
         let query = st.query.clone();
+        ext.load_markets();
+        let chosen = st.market().to_string();
+        let markets = if st.markets.is_empty() {
+            vec![crate::core::api::IdeMarket { id: crate::core::api::OPEN_VSX_MARKET.into(), name: "Open VSX".into(), url: String::new(), removable: false }]
+        } else {
+            st.markets.clone()
+        };
+        let chosen_name = markets.iter().find(|m| m.id == chosen).map(|m| m.name.clone()).unwrap_or_else(|| "Open VSX".into());
+        let search_label = format!("{chosen_name}에서 확장 검색");
         let (input_s, key_s, clear_s, more_s, refresh_host) = (ext.clone(), ext.clone(), ext.clone(), ext.clone(), s.host.clone());
         let enter_query = query.clone();
         let list_note = if !connected && !scan.loaded {
@@ -800,9 +871,23 @@ pub mod view {
                     button { class: "ed-ib", title: "숨기기", "aria-label": "확장 창 숨기기", onclick: move |_| stripes.write().hide(crate::app::ui::editor::Side::Left), {icon("close")} }
                 }
                 div { role: "search", "aria-label": "확장 검색", style: "display:flex; flex-direction:column; gap:var(--sp1); padding:var(--sp2) var(--sp2) var(--sp1); flex:none;",
+                    if markets.len() > 1 {
+                        div { role: "radiogroup", "aria-label": "마켓", style: "display:flex; flex-wrap:wrap; gap:var(--sp1);",
+                            for m in markets.iter().cloned() {
+                                {
+                                    let pick = ext.clone();
+                                    let on = m.id == chosen;
+                                    rsx! {
+                                        button { key: "{m.id}", class: if on { "ed-pj on" } else { "ed-pj" }, role: "radio", "aria-checked": "{on}", title: "{m.url}",
+                                            onclick: move |_| pick.choose_market(&m.id), "{m.name}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     div { class: "ed-find", style: "{BOX}",
                         {icon_tone("search", 16, "muted")}
-                        input { style: "{FIELD}", "aria-label": "Open VSX에서 확장 검색", placeholder: "Open VSX에서 확장 검색", value: "{query}", autofocus: true,
+                        input { style: "{FIELD}", "aria-label": "{search_label}", placeholder: "{search_label}", value: "{query}", autofocus: true,
                             oninput: move |event| input_s.search(&event.value(), true),
                             onkeydown: move |event| {
                                 match event.key() {
@@ -1100,21 +1185,21 @@ mod tests {
         let seq = st.begin_search("a").unwrap();
         st.finish_search(seq, Ok(page(&["a.one", "a.two"], 5)));
         assert!(st.has_more());
-        let (more_seq, q, offset) = st.begin_more().unwrap();
+        let (more_seq, q, offset, _) = st.begin_more().unwrap();
         assert_eq!((more_seq, q.as_str(), offset), (seq, "a", 2));
         assert_eq!(st.begin_more(), None, "one page at a time");
         assert!(st.finish_more(more_seq, Ok(page(&["A.TWO", "a.three"], 5))));
         let ids: Vec<&str> = st.results.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["a.one", "a.two", "a.three"]);
         assert!(st.has_more());
-        let (more_seq, _, offset) = st.begin_more().unwrap();
+        let (more_seq, _, offset, _) = st.begin_more().unwrap();
         assert_eq!(offset, 3);
         assert!(st.finish_more(more_seq, Ok(page(&["a.one"], 5))));
         assert!(!st.has_more(), "a page with nothing new ends the list");
         // A page for an older search is dropped.
         let seq = st.begin_search("b").unwrap();
         st.finish_search(seq, Ok(page(&["b.one"], 9)));
-        let (old, _, _) = st.begin_more().unwrap();
+        let (old, _, _, _) = st.begin_more().unwrap();
         st.begin_search("c");
         assert!(!st.finish_more(old, Ok(page(&["b.two"], 9))));
     }

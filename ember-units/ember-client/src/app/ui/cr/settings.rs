@@ -559,4 +559,18 @@ mod tests {
         assert!(ui.prefs.get_untracked().start_at_login);
         ui.set_show_archived(false);
     }
+
+    /// FR-L32 (#1484): the 설정 sheet's body is a scroll column no taller than the sheet's room
+    /// after its header and footer, and 닫기 sits outside it, so the 에디터 서버 section and the
+    /// footer are reachable in a window shorter than the content.
+    #[test]
+    fn fr_l32_the_settings_sheet_body_scrolls_between_its_header_and_footer() {
+        let source = include_str!("settings.rs");
+        let production = &source[..source.find("#[cfg(test)]").unwrap()];
+        let sheet = &production[production.find("pub fn SettingsSheet(").unwrap()..production.find("pub fn SettingsContent(").unwrap()];
+        assert!(sheet.contains("sheet_body_max_height(w.width_dp, w.height_dp, false, SHEET_HEADER_CHROME_H + SHEET_FOOTER_H)"));
+        let scroll = sheet.find("ScrollColumn!(scroll_state = &body_scroll, modifier = Modifier::new().fill_max_width().max_height(body_h), content = SettingsContent)").expect("the body scrolls");
+        let footer = sheet.find("SheetFooter(").expect("the footer");
+        assert!(scroll < footer, "닫기 follows the scroll column, outside it");
+    }
 }

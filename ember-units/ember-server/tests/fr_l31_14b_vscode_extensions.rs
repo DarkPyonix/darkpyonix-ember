@@ -186,3 +186,33 @@ fn fr_l31_14b_extensions_json_gives_only_ids_and_versions() {
     let list = ember_network::editor_config::parse_extensions_json(json).unwrap();
     assert_eq!(list, vec![installed(RUST, "0.3.2400")]);
 }
+
+/// Leader decision 2026-12-19: an extension the owner removes from the server record stays out
+/// at every later read, until the owner lifts the exclusion.
+#[tokio::test]
+async fn fr_l31_14b_a_removed_extension_stays_out_until_the_exclusion_is_lifted() {
+    use ember_network::editor_config::EditorExtension;
+    let (vx, _nodes, _web) = setup(vec![installed(RUST, "0.3.2400"), installed(PYLANCE, "2025.1.1")]);
+    vx.refresh().await.unwrap();
+    let before = vx.extensions().await.unwrap();
+    // The owner saves the record without rust-analyzer.
+    let after: Vec<EditorExtension> = before.iter().filter(|e| e.id != RUST).cloned().collect();
+    vx.record_removals(&before, &after, "owner").await.unwrap();
+
+    let st = vx.refresh().await.unwrap();
+    let ex = st.excluded.iter().find(|x| x.id == RUST).expect("kept on the exclusion list");
+    assert_eq!(ex.removed_by, "owner");
+    let ids: Vec<String> = vx.extensions().await.unwrap().into_iter().map(|e| e.id).collect();
+    assert!(!ids.contains(&RUST.to_string()), "a read does not bring it back: {ids:?}");
+    assert!(ids.contains(&BASEDPYRIGHT.to_string()));
+
+    // An extension the resolution never added is not put on the list.
+    vx.record_removals(&[EditorExtension { id: "x.mine".into(), version: None, vsix: None }], &[], "owner").await.unwrap();
+    assert!(!vx.state().await.unwrap().excluded.iter().any(|x| x.id == "x.mine"));
+
+    // Lifting the exclusion brings it back.
+    vx.unexclude(RUST).await.unwrap();
+    let ids: Vec<String> = vx.extensions().await.unwrap().into_iter().map(|e| e.id).collect();
+    assert!(ids.contains(&RUST.to_string()));
+    assert!(vx.state().await.unwrap().excluded.is_empty());
+}

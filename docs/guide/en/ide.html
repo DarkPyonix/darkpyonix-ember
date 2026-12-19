@@ -46,6 +46,7 @@
         <li><a href="#button">What the button does</a></li>
         <li><a href="#computer">Which computer opens</a></li>
         <li><a href="#vscode">VS Code Web</a></li>
+        <li><a href="#vscode-extensions">Extensions from your VS Code</a></li>
         <li><a href="#gateway">JetBrains Gateway</a></li>
         <li><a href="#ember">Ember's own editor</a></li>
         <li><a href="#detach">Tab detach</a></li>
@@ -203,6 +204,27 @@
     <p>
       Ember's IDE window opens OSE. Whether and how it opens a VSC runtime is an open question
       with the owner (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1184">#1184</a>).
+    </p>
+
+    <h2 id="vscode-extensions">Extensions from your VS Code <span class="pill planned">Planned</span></h2>
+    <p>
+      Ember can bring the extensions you use in VS Code to every computer's editor server. In the
+      settings sheet's 에디터 서버 section, under VS Code 확장 가져오기, the owner picks the computer
+      whose VS Code is read (by default the main server's own machine). That computer sends the
+      main server only the ids and versions of its extensions, never their code or your settings.
+    </p>
+    <p>
+      The main server looks each one up once. An extension on Open VSX is added to the extensions
+      every computer installs. One published only as a <code>.vsix</code> on its GitHub releases
+      (and open source) is added after the owner presses 사용 확인 once; the main server keeps the
+      file and sends it to the computers, so they need no access to GitHub. One that only works in
+      Microsoft's VS Code, such as Pylance, shows its alternative (for Pylance, basedpyright) or
+      VS Code 전용. Ember never calls the Microsoft Marketplace.
+    </p>
+    <p>
+      An extension you remove from the list stays removed when the list is read again; 제외 해제
+      brings it back. This is being built in
+      <a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1484">#1484</a>.
     </p>
 
     <h2 id="gateway">JetBrains Gateway <span class="pill partial">Partial</span></h2>

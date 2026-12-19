@@ -240,7 +240,21 @@ pub struct ExtState {
     chosen_market: String,
     /// The market list was asked for (once per window).
     markets_asked: bool,
+    /// The owner's 마켓 추가 form.
+    pub market_form: MarketForm,
     seq: u64,
+}
+
+/// The owner's 마켓 추가 form (FR-L31.14a): what is typed, whether a request is on the way, and the
+/// last refusal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MarketForm {
+    /// The form is shown.
+    pub open: bool,
+    pub name: String,
+    pub url: String,
+    pub busy: bool,
+    pub error: Option<String>,
 }
 
 impl ExtState {
@@ -285,6 +299,43 @@ impl ExtState {
         self.total = 0;
         let query = self.query.clone();
         self.begin_search(&query)
+    }
+
+    /// Starts adding the typed market: (name, address), trimmed. `None` when a field is empty or
+    /// one is on the way.
+    pub fn begin_add_market(&mut self) -> Option<(String, String)> {
+        let (name, url) = (self.market_form.name.trim().to_string(), self.market_form.url.trim().to_string());
+        if self.market_form.busy || name.is_empty() || url.is_empty() {
+            return None;
+        }
+        self.market_form.busy = true;
+        Some((name, url))
+    }
+
+    /// The server's answer to 마켓 추가: the market joins the list and the form empties, or the
+    /// reason shows under the field and what was typed stays.
+    pub fn finish_add_market(&mut self, result: Result<crate::core::api::IdeMarket, String>) {
+        match result {
+            Ok(market) => {
+                self.markets.push(market);
+                self.market_form = MarketForm::default();
+            }
+            Err(reason) => {
+                self.market_form.busy = false;
+                self.market_form.error = Some(reason);
+            }
+        }
+    }
+
+    /// The server's answer to removing market `id`.
+    pub fn finish_remove_market(&mut self, id: &str, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                let rest: Vec<_> = self.markets.iter().filter(|m| m.id != id).cloned().collect();
+                self.set_markets(rest);
+            }
+            Err(reason) => self.market_form.error = Some(reason),
+        }
     }
 
     /// Whether `seq` is still the newest search (a debounced one that is not is never sent).
@@ -390,6 +441,15 @@ pub fn search_failure_text(error: &ApiError) -> String {
     match error {
         ApiError::Status { status: 502, message, .. } => format!("확장 갤러리(Open VSX)에서 결과를 받지 못했습니다: {message}"),
         ApiError::Status { status: 400, message, .. } => format!("검색어를 보낼 수 없습니다: {message}"),
+        other => common_failure_text(other),
+    }
+}
+
+/// The reason a market could not be added or removed: the server's own text for a refusal.
+pub fn market_failure_text(error: &ApiError) -> String {
+    match error {
+        ApiError::Status { status: 400, message, .. } => message.clone(),
+        ApiError::Status { status: 403, .. } => "서버 소유자만 마켓을 바꿀 수 있습니다.".into(),
         other => common_failure_text(other),
     }
 }
@@ -631,6 +691,47 @@ impl Extensions {
         );
     }
 
+    /// Sends the typed market to the server (owner).
+    pub fn add_market(&self) {
+        let Some((name, url)) = self.with(ExtState::begin_add_market) else { return };
+        Self::redraw(self.revision);
+        let (state, revision) = (self.state.clone(), self.revision);
+        crate::app::services::run_shared(
+            async move { crate::app::services::services().client.api().add_ide_market(&name, &url).await.map_err(|e| market_failure_text(&e)) },
+            move |result| {
+                state.lock().unwrap_or_else(|e| e.into_inner()).finish_add_market(result);
+                Self::redraw(revision);
+            },
+        );
+    }
+
+    /// Removes market `id` (owner).
+    pub fn remove_market(&self, id: &str) {
+        let (state, revision, id) = (self.state.clone(), self.revision, id.to_string());
+        crate::app::services::run_shared(
+            {
+                let id = id.clone();
+                async move { crate::app::services::services().client.api().remove_ide_market(&id).await.map_err(|e| market_failure_text(&e)) }
+            },
+            move |result| {
+                state.lock().unwrap_or_else(|e| e.into_inner()).finish_remove_market(&id, result);
+                Self::redraw(revision);
+            },
+        );
+    }
+
+    /// Edits a field of the 마켓 추가 form.
+    pub fn edit_market_form(&self, edit: impl FnOnce(&mut MarketForm)) {
+        self.with(|s| edit(&mut s.market_form));
+        Self::redraw(self.revision);
+    }
+
+    /// Whether this device may change the market list: it holds the owner key (FR-S12).
+    pub fn owns_server() -> bool {
+        let claim = crate::app::ui::coexist::shared_ui().owner_claim.get_untracked().state;
+        crate::app::ui::cr::editor_settings::can_edit(false, &claim, None)
+    }
+
     /// Chooses market `id`; a query in the field is searched again there.
     pub fn choose_market(&self, id: &str) {
         let again = self.with(|s| s.choose_market(id));
@@ -852,6 +953,9 @@ pub mod view {
         };
         let chosen_name = markets.iter().find(|m| m.id == chosen).map(|m| m.name.clone()).unwrap_or_else(|| "Open VSX".into());
         let search_label = format!("{chosen_name}에서 확장 검색");
+        let owner = crate::app::ui::editor_extensions::Extensions::owns_server();
+        let form = st.market_form.clone();
+        let (toggle_s, name_s, url_s, add_s) = (ext.clone(), ext.clone(), ext.clone(), ext.clone());
         let (input_s, key_s, clear_s, more_s, refresh_host) = (ext.clone(), ext.clone(), ext.clone(), ext.clone(), s.host.clone());
         let enter_query = query.clone();
         let list_note = if !connected && !scan.loaded {
@@ -871,19 +975,47 @@ pub mod view {
                     button { class: "ed-ib", title: "숨기기", "aria-label": "확장 창 숨기기", onclick: move |_| stripes.write().hide(crate::app::ui::editor::Side::Left), {icon("close")} }
                 }
                 div { role: "search", "aria-label": "확장 검색", style: "display:flex; flex-direction:column; gap:var(--sp1); padding:var(--sp2) var(--sp2) var(--sp1); flex:none;",
-                    if markets.len() > 1 {
-                        div { role: "radiogroup", "aria-label": "마켓", style: "display:flex; flex-wrap:wrap; gap:var(--sp1);",
+                    if markets.len() > 1 || owner {
+                        div { role: "radiogroup", "aria-label": "마켓", style: "display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp1);",
                             for m in markets.iter().cloned() {
                                 {
-                                    let pick = ext.clone();
+                                    let (pick, drop) = (ext.clone(), ext.clone());
                                     let on = m.id == chosen;
+                                    let drop_id = m.id.clone();
+                                    let drop_label = format!("{} 마켓 지우기", m.name);
                                     rsx! {
-                                        button { key: "{m.id}", class: if on { "ed-pj on" } else { "ed-pj" }, role: "radio", "aria-checked": "{on}", title: "{m.url}",
-                                            onclick: move |_| pick.choose_market(&m.id), "{m.name}" }
+                                        span { key: "{m.id}", style: "display:inline-flex; align-items:center;",
+                                            button { class: if on { "ed-pj on" } else { "ed-pj" }, role: "radio", "aria-checked": "{on}", title: "{m.url}",
+                                                onclick: move |_| pick.choose_market(&m.id), "{m.name}" }
+                                            if owner && m.removable {
+                                                button { class: "ed-ib", style: "width:18px; height:18px;", title: "{drop_label}", "aria-label": "{drop_label}",
+                                                    onclick: move |_| drop.remove_market(&drop_id), {icon_px("close", 10)} }
+                                            }
+                                        }
                                     }
                                 }
                             }
+                            if owner {
+                                button { class: "ed-ib", title: "마켓 추가", "aria-label": "마켓 추가", "aria-expanded": "{form.open}",
+                                    onclick: move |_| toggle_s.edit_market_form(|f| f.open = !f.open), {icon_px("plus", 12)} }
+                            }
                         }
+                    }
+                    if owner && form.open {
+                        div { role: "group", "aria-label": "마켓 추가", style: "display:flex; flex-direction:column; gap:var(--sp1);",
+                            input { style: "{FIELD}", "aria-label": "마켓 이름", placeholder: "이름", value: "{form.name}",
+                                oninput: move |event| { let v = event.value(); name_s.edit_market_form(|f| f.name = v) } }
+                            input { style: "{FIELD}", "aria-label": "마켓 주소", placeholder: "https://갤러리 주소", value: "{form.url}",
+                                oninput: move |event| { let v = event.value(); url_s.edit_market_form(|f| f.url = v) } }
+                            div { style: "display:flex;",
+                                div { class: "spacer" }
+                                button { class: "ed-pj", disabled: form.busy || form.name.trim().is_empty() || form.url.trim().is_empty(),
+                                    onclick: move |_| add_s.add_market(), if form.busy { "확인 중" } else { "추가" } }
+                            }
+                        }
+                    }
+                    if let Some(reason) = form.error.clone() {
+                        div { role: "alert", style: "{NOTE}", "{reason}" }
                     }
                     div { class: "ed-find", style: "{BOX}",
                         {icon_tone("search", 16, "muted")}

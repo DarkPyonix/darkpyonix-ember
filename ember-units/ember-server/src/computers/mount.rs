@@ -1305,10 +1305,10 @@ pub(crate) mod tests {
     fn fr_x2_default_settings_use_the_mount_this_build_has() {
         let want = compiled_mechanism();
         assert_eq!(MountSettings::from_vars(|_| None).mechanism, want);
-        if cfg!(all(feature = "mount-nfs", target_os = "macos")) {
+        if cfg!(feature = "mount-nfs") && ember_platform::os::current().is_macos() {
             assert_eq!(want, Mechanism::Nfs);
         }
-        if cfg!(all(feature = "mount-fuse", target_os = "linux")) {
+        if FUSE && ember_platform::os::current().is_linux() {
             assert_eq!(want, Mechanism::Fuse);
         }
         // The chosen mechanism has a real mounter, not the one that always fails.

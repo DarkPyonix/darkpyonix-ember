@@ -315,3 +315,23 @@ async fn fr_l31_14_uninstall_on_an_unreachable_computer_is_502_and_an_unknown_on
     assert_eq!(st, StatusCode::BAD_GATEWAY, "{body}");
     assert!(body["error"].as_str().unwrap().starts_with("node unreachable"), "{body}");
 }
+
+// ---- markets (FR-L31.14a, #1483) ----
+
+#[tokio::test]
+async fn fr_l31_14a_a_search_names_a_market_by_id_never_by_host() {
+    let f = fx().await;
+    // A host or URL is not a parameter the route takes.
+    for q in ["q=rust&host=marketplace.visualstudio.com", "q=rust&url=https%3A%2F%2Fevil.example"] {
+        let (status, _) = search(&f, q).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{q}");
+    }
+    // Open VSX by name is the default market.
+    let (status, _) = search(&f, "q=rust&market=openvsx").await;
+    assert_eq!(status, StatusCode::OK);
+    // A market the server does not have is 404, and the gallery is not asked.
+    let before = f.upstream.seen.lock().unwrap().len();
+    let (status, body) = search(&f, "q=rust&market=nope").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(f.upstream.seen.lock().unwrap().len(), before);
+}

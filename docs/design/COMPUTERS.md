@@ -76,8 +76,9 @@ one, and its next launch, a switch of its computer, or the removal of the comput
 server does not see each shim call end, so the launch is the unit and the number of live secrets
 is bounded by the number of sessions). Read / Edit / Write / Glob / Grep operate on the server's disk, where
 the session's cwd is mounted from the node (§ Project mount); with the mount off (`EMBER_MOUNT=off`
-or a build without the features) the project path must exist on the server as before (the
-adapter refuses to start otherwise). Hooks and stdio MCP launches, which
+or a build without the features) a Claude Code or ACP session on a node is refused at start
+(`MountError::Unavailable`, FR-X1), because its file tools would otherwise edit the server's own
+copy of the path. The release build has the mount on (NFS on macOS, FUSE on Linux). Hooks and stdio MCP launches, which
 the prefix also wraps, run locally by default (`EMBER_EXEC_NON_TOOL=remote` sends them too).
 
 ## Project mount
@@ -179,7 +180,7 @@ whose node is unreachable fails with "computer … is unreachable".
   costs one deadline per request until the transport's own idle timeout closes it and the next
   request re-dials (forgetting the connection on timeout would also cut healthy concurrent
   requests). WebSockets (exec, terminal attach) still have no deadline on either reach.
-- **Project mount not built in CI or run** (features off by default). Written against `nfsserve` 0.11.0 and `fuser` 0.18.0
+- **Project mount not built in CI or run** (features off by default; the release build turns them on, so a release is its first compile). Written against `nfsserve` 0.11.0 and `fuser` 0.18.0
   read from their published sources. To verify on the Mac mini and the Pi: non-root
   `mount_nfs` on a user-owned directory, the exact `mount_nfs` option names (`deadtimeout`,
   `nonegnamecache`, `actimeo`, `retrycnt`), macOS NFS client behaviour with nfsserve

@@ -624,6 +624,10 @@ async fn put_server(State(s): State<Arc<EditorSettingsService>>, req: Request) -
     if let Err(e) = save(&s.store, &new) {
         return internal(e);
     }
+    // An extension the VS Code resolution added and the owner removed stays out (FR-L31.14b (3)).
+    if let Err(e) = crate::vscode_extensions::record_removals(&s.store, &prev.extensions, &new.extensions, &caller_name(&ext)) {
+        tracing::warn!("VS Code extension removals not recorded: {e:#}");
+    }
     for (id, o) in before {
         if node_settings(&effective(&prev, &o)) != node_settings(&effective(&new, &o)) {
             s.apply_in_background(&id);

@@ -119,11 +119,29 @@ pub struct State {
     /// Repositories the owner confirmed; a newer release of one is followed with no question.
     #[serde(default)]
     pub confirmed_repos: Vec<String>,
+    /// Extensions the owner removed from the server record; a read never adds them back.
+    #[serde(default)]
+    pub excluded: Vec<Excluded>,
+}
+
+/// One extension the owner removed (leader decision 2026-12-19).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Excluded {
+    pub id: String,
+    pub removed_by: String,
+    pub removed_at: i64,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { source_computer: LOCAL.into(), read_at: None, read_error: None, entries: vec![], confirmed_repos: vec![] }
+        State {
+            source_computer: LOCAL.into(),
+            read_at: None,
+            read_error: None,
+            entries: vec![],
+            confirmed_repos: vec![],
+            excluded: vec![],
+        }
     }
 }
 
@@ -269,27 +287,24 @@ impl VscodeExtensions {
     }
 
     /// What joins the server record's extensions: Open VSX entries, confirmed GitHub entries
-    /// (with their SHA-256) and the ids alternatives name.
+    /// (with their SHA-256) and the ids alternatives name, without the excluded ones.
     pub async fn extensions(&self) -> anyhow::Result<Vec<EditorExtension>> {
-        let st = load(&self.store)?;
-        let mut out: Vec<EditorExtension> = Vec::new();
-        for e in &st.entries {
-            let ext = match e.source {
-                Source::OpenVsx => EditorExtension { id: e.id.clone(), version: e.version.clone(), vsix: None },
-                Source::Github if e.confirmed_by.is_some() && e.sha256.is_some() => {
-                    EditorExtension { id: e.id.clone(), version: e.version.clone(), vsix: e.sha256.clone() }
-                }
-                Source::Alternative => match &e.alternative {
-                    Some(alt) => EditorExtension { id: alt.clone(), version: None, vsix: None },
-                    None => continue,
-                },
-                _ => continue,
-            };
-            if !out.iter().any(|o| o.id.eq_ignore_ascii_case(&ext.id)) {
-                out.push(ext);
-            }
-        }
-        Ok(out)
+        Ok(resolved(&load(&self.store)?))
+    }
+
+    /// See [`record_removals`].
+    pub async fn record_removals(&self, prev: &[EditorExtension], new: &[EditorExtension], by: &str) -> anyhow::Result<()> {
+        let _g = self.lock.lock().await;
+        record_removals(&self.store, prev, new, by)
+    }
+
+    /// Lifts the exclusion of `id` (the settings screen's 제외 해제); the next publish adds it again.
+    pub async fn unexclude(&self, id: &str) -> anyhow::Result<State> {
+        let _g = self.lock.lock().await;
+        let mut st = load(&self.store)?;
+        st.excluded.retain(|x| !x.id.eq_ignore_ascii_case(id));
+        save(&self.store, &st)?;
+        Ok(st)
     }
 
     /// A kept `.vsix` by its SHA-256, for a node.
@@ -303,6 +318,52 @@ impl VscodeExtensions {
             .optional()?;
         Ok(row.map(|(id, data)| BundledVsix { id, sha256: sha256.into(), data }))
     }
+}
+
+/// [`VscodeExtensions::extensions`] of a state.
+fn resolved(st: &State) -> Vec<EditorExtension> {
+    let mut out: Vec<EditorExtension> = Vec::new();
+    for e in &st.entries {
+        let ext = match e.source {
+            Source::OpenVsx => EditorExtension { id: e.id.clone(), version: e.version.clone(), vsix: None },
+            Source::Github if e.confirmed_by.is_some() && e.sha256.is_some() => {
+                EditorExtension { id: e.id.clone(), version: e.version.clone(), vsix: e.sha256.clone() }
+            }
+            Source::Alternative => match &e.alternative {
+                Some(alt) => EditorExtension { id: alt.clone(), version: None, vsix: None },
+                None => continue,
+            },
+            _ => continue,
+        };
+        let excluded = st.excluded.iter().any(|x| x.id.eq_ignore_ascii_case(&ext.id));
+        if !excluded && !out.iter().any(|o| o.id.eq_ignore_ascii_case(&ext.id)) {
+            out.push(ext);
+        }
+    }
+    out
+}
+
+/// The owner saved the server record from `prev` to `new`: each id this resolution adds that
+/// the save dropped goes on the exclusion list (leader decision 2026-12-19), so a later read
+/// does not add it back. Ids the resolution never added are not listed.
+pub fn record_removals(store: &Store, prev: &[EditorExtension], new: &[EditorExtension], by: &str) -> anyhow::Result<()> {
+    let mut st = load(store)?;
+    let ours = resolved(&State { excluded: vec![], ..st.clone() });
+    let now = now_ms();
+    let mut changed = false;
+    for p in prev {
+        let dropped = !new.iter().any(|n| n.id.eq_ignore_ascii_case(&p.id));
+        let from_us = ours.iter().any(|o| o.id.eq_ignore_ascii_case(&p.id));
+        let listed = st.excluded.iter().any(|x| x.id.eq_ignore_ascii_case(&p.id));
+        if dropped && from_us && !listed {
+            st.excluded.push(Excluded { id: p.id.clone(), removed_by: by.into(), removed_at: now });
+            changed = true;
+        }
+    }
+    if changed {
+        save(store, &st)?;
+    }
+    Ok(())
 }
 
 fn alternative(index: &ExtensionIndex, id: &str) -> Option<String> {
@@ -422,6 +483,7 @@ impl Lookup for Web {
 /// | PUT | `/api/editor/vscode-extensions/source` (owner) | `{computer}` | [`State`] after a read |
 /// | POST | `/api/editor/vscode-extensions/refresh` (owner) | none | [`State`] after a read |
 /// | POST | `/api/editor/vscode-extensions/{id}/confirm` (owner) | none | [`State`]; 404 for an id that is not a GitHub entry |
+/// | DELETE | `/api/editor/vscode-extensions/excluded/{id}` (owner) | none | [`State`]; the id is added again |
 pub fn router(vx: Arc<VscodeExtensions>, editor: Arc<crate::editor_settings::EditorSettingsService>) -> axum::Router {
     use axum::routing::{get, post, put};
     axum::Router::new()
@@ -429,6 +491,7 @@ pub fn router(vx: Arc<VscodeExtensions>, editor: Arc<crate::editor_settings::Edi
         .route("/api/editor/vscode-extensions/source", put(put_source))
         .route("/api/editor/vscode-extensions/refresh", post(post_refresh))
         .route("/api/editor/vscode-extensions/{id}/confirm", post(post_confirm))
+        .route("/api/editor/vscode-extensions/excluded/{id}", axum::routing::delete(delete_excluded))
         .with_state(Api { vx, editor })
 }
 
@@ -485,5 +548,13 @@ async fn post_confirm(
         return Err(fail(axum::http::StatusCode::NOT_FOUND, format!("{id} is not a GitHub release extension of the current list")));
     }
     let st = api.vx.confirm(&id, &by).await.map_err(|e| fail(axum::http::StatusCode::BAD_GATEWAY, e))?;
+    publish(&api, st).await
+}
+
+async fn delete_excluded(
+    axum::extract::State(api): axum::extract::State<Api>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Answer {
+    let st = api.vx.unexclude(&id).await.map_err(|e| fail(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
     publish(&api, st).await
 }

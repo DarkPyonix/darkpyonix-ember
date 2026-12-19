@@ -69,6 +69,7 @@ pub const OWNER_ROUTES: &[(&str, &str)] = &[
     ("PUT", "/api/editor/vscode-extensions/source"),
     ("POST", "/api/editor/vscode-extensions/refresh"),
     ("POST", "/api/editor/vscode-extensions/{id}/confirm"),
+    ("DELETE", "/api/editor/vscode-extensions/excluded/{id}"),
     ("POST", "/api/hub/check"),
     ("DELETE", "/api/hub/devices/{id}"),
     ("POST", "/api/hub/devices/{id}/computer"),

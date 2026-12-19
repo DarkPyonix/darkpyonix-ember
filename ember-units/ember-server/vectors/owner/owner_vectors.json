@@ -745,6 +745,11 @@
       "class": "owner"
     },
     {
+      "method": "DELETE",
+      "template": "/api/editor/vscode-extensions/excluded/{id}",
+      "class": "owner"
+    },
+    {
       "method": "GET",
       "template": "/api/guest-door",
       "class": "token"

@@ -178,6 +178,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("PUT", "/api/editor/vscode-extensions/source", Owner),
     ("POST", "/api/editor/vscode-extensions/refresh", Owner),
     ("POST", "/api/editor/vscode-extensions/{id}/confirm", Owner),
+    ("DELETE", "/api/editor/vscode-extensions/excluded/{id}", Owner),
     ("GET", "/api/guest-door", Token),
     ("POST", "/api/guest/accept", OtherDoor),
     ("GET", "/api/guest/channels/{id}", OtherDoor),

@@ -125,58 +125,6 @@ pub fn demo_state() -> VscodeExtensions {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn rows() -> Vec<Row> {
-        demo_state().entries.iter().map(entry_row).collect()
-    }
-
-    #[test]
-    fn fr_l31_14b_each_source_has_its_pill() {
-        let r = rows();
-        assert_eq!((r[0].pill.as_str(), r[0].tone), (OPEN_VSX, PillTone::Green));
-        assert!(r[0].detail.contains("설치 0.3.2500"), "{}", r[0].detail);
-        assert_eq!(r[1].tone, PillTone::Orange);
-        assert!(r[1].pill.starts_with(GITHUB) && r[1].detail.contains("acme/release-only"));
-        assert_eq!(r[2].pill, "대체: detachhead.basedpyright");
-        assert_eq!((r[3].pill.as_str(), r[3].tone), (VSCODE_ONLY, PillTone::Grey));
-    }
-
-    #[test]
-    fn fr_l31_14b_only_an_unconfirmed_github_release_asks_for_confirmation() {
-        let r = rows();
-        let actions: Vec<_> = r.iter().filter_map(|r| r.action.clone()).collect();
-        assert_eq!(actions, vec![RowAction::Confirm("acme.release-only".into())]);
-        let mut st = demo_state();
-        st.entries[1].confirmed_by = Some("owner".into());
-        let confirmed = entry_row(&st.entries[1]);
-        assert_eq!((confirmed.pill.as_str(), confirmed.action), (GITHUB, None));
-    }
-
-    #[test]
-    fn fr_l31_14b_an_excluded_extension_offers_unexclude() {
-        let x = excluded_row(&demo_state().excluded[0]);
-        assert_eq!(x.action, Some(RowAction::Unexclude("eamodio.gitlens".into())));
-        assert!(x.detail.starts_with("owner님이"), "{}", x.detail);
-    }
-
-    #[test]
-    fn fr_l31_14b_someone_who_cannot_edit_sees_no_buttons() {
-        assert!(without_actions(rows()).iter().all(|r| r.action.is_none()));
-    }
-
-    #[test]
-    fn fr_l31_14b_the_read_line_shows_the_error_first() {
-        let mut st = demo_state();
-        assert!(read_line(&st).starts_with("마지막으로 읽음: "));
-        st.read_error = Some("laptop is unreachable".into());
-        assert_eq!(read_line(&st), "읽지 못했습니다: laptop is unreachable");
-        assert_eq!(read_line(&VscodeExtensions::default()), NEVER_READ);
-    }
-}
-
 // ---- the composable -------------------------------------------------------------------------
 
 use compose_rust::runtime::{launched_effect, mutable_state_of, remember, MutableState};
@@ -342,4 +290,56 @@ fn RowView(
             None => {}
         }
     }) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows() -> Vec<Row> {
+        demo_state().entries.iter().map(entry_row).collect()
+    }
+
+    #[test]
+    fn fr_l31_14b_each_source_has_its_pill() {
+        let r = rows();
+        assert_eq!((r[0].pill.as_str(), r[0].tone), (OPEN_VSX, PillTone::Green));
+        assert!(r[0].detail.contains("설치 0.3.2500"), "{}", r[0].detail);
+        assert_eq!(r[1].tone, PillTone::Orange);
+        assert!(r[1].pill.starts_with(GITHUB) && r[1].detail.contains("acme/release-only"));
+        assert_eq!(r[2].pill, "대체: detachhead.basedpyright");
+        assert_eq!((r[3].pill.as_str(), r[3].tone), (VSCODE_ONLY, PillTone::Grey));
+    }
+
+    #[test]
+    fn fr_l31_14b_only_an_unconfirmed_github_release_asks_for_confirmation() {
+        let r = rows();
+        let actions: Vec<_> = r.iter().filter_map(|r| r.action.clone()).collect();
+        assert_eq!(actions, vec![RowAction::Confirm("acme.release-only".into())]);
+        let mut st = demo_state();
+        st.entries[1].confirmed_by = Some("owner".into());
+        let confirmed = entry_row(&st.entries[1]);
+        assert_eq!((confirmed.pill.as_str(), confirmed.action), (GITHUB, None));
+    }
+
+    #[test]
+    fn fr_l31_14b_an_excluded_extension_offers_unexclude() {
+        let x = excluded_row(&demo_state().excluded[0]);
+        assert_eq!(x.action, Some(RowAction::Unexclude("eamodio.gitlens".into())));
+        assert!(x.detail.starts_with("owner님이"), "{}", x.detail);
+    }
+
+    #[test]
+    fn fr_l31_14b_someone_who_cannot_edit_sees_no_buttons() {
+        assert!(without_actions(rows()).iter().all(|r| r.action.is_none()));
+    }
+
+    #[test]
+    fn fr_l31_14b_the_read_line_shows_the_error_first() {
+        let mut st = demo_state();
+        assert!(read_line(&st).starts_with("마지막으로 읽음: "));
+        st.read_error = Some("laptop is unreachable".into());
+        assert_eq!(read_line(&st), "읽지 못했습니다: laptop is unreachable");
+        assert_eq!(read_line(&VscodeExtensions::default()), NEVER_READ);
+    }
 }

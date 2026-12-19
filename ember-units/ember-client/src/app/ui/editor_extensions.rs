@@ -1156,4 +1156,37 @@ mod tests {
         assert_eq!(Op::Install.done_text("Go"), "Go 확장을 설치했습니다.");
         assert_eq!(Op::Uninstall.doing(), "제거 중…");
     }
+
+    fn market(id: &str) -> crate::core::api::IdeMarket {
+        crate::core::api::IdeMarket { id: id.into(), name: id.into(), url: format!("https://{id}.example"), removable: id != "openvsx" }
+    }
+
+    /// FR-L31.14a (#1483): Open VSX is chosen until the user picks another market; a market that
+    /// left the list falls back to Open VSX; choosing another market searches again from the start.
+    #[test]
+    fn fr_l31_14a_choosing_a_market_searches_it_from_the_start() {
+        let mut st = ExtState::default();
+        assert_eq!(st.market(), "openvsx");
+        st.set_markets(vec![market("openvsx"), market("m1")]);
+        assert_eq!(st.markets.len(), 2);
+        // No query: the choice is kept and nothing is asked.
+        assert_eq!(st.choose_market("m1"), None);
+        assert_eq!(st.market(), "m1");
+        // A query: the old results go and a new search starts.
+        let seq = st.begin_search("rust").unwrap();
+        assert!(st.finish_search(seq, Ok(page(&["a.b"], 3))));
+        let again = st.choose_market("openvsx").expect("a new search");
+        assert!(st.results.is_empty() && st.load == SearchLoad::Loading);
+        assert!(!st.finish_search(seq, Ok(page(&["late.answer"], 1))), "the old market's answer is dropped");
+        assert!(st.is_current(again));
+        // Choosing the market already chosen asks nothing.
+        assert_eq!(st.choose_market("openvsx"), None);
+        // A page of more results asks the chosen market.
+        assert!(st.finish_search(again, Ok(page(&["a.b"], 3))));
+        assert_eq!(st.begin_more().map(|(_, q, off, m)| (q, off, m)), Some(("rust".into(), 1, "openvsx".into())));
+        // The chosen market is removed elsewhere: back to Open VSX.
+        st.choose_market("m1");
+        st.set_markets(vec![market("openvsx")]);
+        assert_eq!(st.market(), "openvsx");
+    }
 }

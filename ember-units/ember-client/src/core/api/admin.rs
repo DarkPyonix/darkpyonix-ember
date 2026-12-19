@@ -949,6 +949,22 @@ mod tests {
     use http::StatusCode;
     use hyper::body::Bytes;
 
+    /// FR-L31.14a (#1483): the market list as the server sends it, and a search names its market
+    /// by id (none for Open VSX, the default).
+    #[test]
+    fn fr_l31_14a_markets_decode_and_a_search_names_its_market() {
+        let list: IdeMarkets = serde_json::from_value(json!({ "markets": [
+            { "id": "openvsx", "name": "Open VSX", "url": "https://open-vsx.org", "removable": false },
+            { "id": "m1", "name": "Team", "url": "https://gallery.example.com", "removable": true }
+        ] }))
+        .unwrap();
+        assert_eq!(list.markets[0], IdeMarket { id: OPEN_VSX_MARKET.into(), name: "Open VSX".into(), url: "https://open-vsx.org".into(), removable: false });
+        assert!(list.markets[1].removable);
+        assert_eq!(extension_search_path("rust analyzer", 0, OPEN_VSX_MARKET), "/ide/extensions/search?q=rust%20analyzer&offset=0");
+        assert_eq!(extension_search_path("x", 30, "m 1"), "/ide/extensions/search?q=x&offset=30&market=m%201");
+        assert_eq!(market_path("m/1"), "/ide/markets/m%2F1");
+    }
+
     #[test]
     fn fr_s19_agent_paths_and_wire_shapes() {
         assert_eq!(conversation_agents_path("a b"), "/sessions/a%20b/agents");

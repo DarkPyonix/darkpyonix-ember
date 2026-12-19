@@ -5,7 +5,7 @@
 //! | ------ | ---- | ---- | ------ |
 //! | POST | `/api/computers/{id}/ide/extensions` | `{"id":"publisher.name","version":"1.2.3"}` | 200 `{installed,id,output}` |
 //! | DELETE | `/api/computers/{id}/ide/extensions/{publisher.name}` | none | 200 `{uninstalled,id,output}` |
-//! | GET | `/api/ide/extensions/search?q=<text>&offset=<n>` | none | 200 `{offset,total,extensions}` |
+//! | GET | `/api/ide/extensions/search?q=<text>&offset=<n>&market=<id>` | none | 200 `{offset,total,extensions}` |
 //!
 //! Every computer's OSE runs on its node, the local computer's on the node the composing binary
 //! hands this server (SPEC FR-D1): install and uninstall use the node work protocol, and the
@@ -217,20 +217,28 @@ impl Gallery {
 #[derive(Clone)]
 struct St {
     computers: Arc<Computers>,
+    /// The Open VSX gallery (a loopback fake in tests).
     gallery: Gallery,
+    /// The user's markets (FR-L31.14a); none in the tests that name only Open VSX.
+    markets: Option<Arc<super::ide_markets::Markets>>,
 }
 
-pub fn router(computers: Arc<Computers>) -> Router {
-    router_with_gallery(computers, Gallery::open_vsx())
+pub fn router(computers: Arc<Computers>, markets: Arc<super::ide_markets::Markets>) -> Router {
+    routes(St { computers, gallery: Gallery::open_vsx(), markets: Some(markets) })
 }
 
-/// Like [`router`] with the gallery given (tests name a loopback fake).
+/// Like [`router`] with the Open VSX gallery given and no user markets (tests name a loopback
+/// fake).
 pub fn router_with_gallery(computers: Arc<Computers>, gallery: Gallery) -> Router {
+    routes(St { computers, gallery, markets: None })
+}
+
+fn routes(st: St) -> Router {
     Router::new()
         .route("/api/computers/{id}/ide/extensions", post(install))
         .route("/api/computers/{id}/ide/extensions/{extension}", delete(uninstall))
         .route("/api/ide/extensions/search", get(search))
-        .with_state(St { computers, gallery })
+        .with_state(st)
 }
 
 #[derive(Deserialize)]
@@ -246,6 +254,9 @@ struct SearchParams {
     q: String,
     #[serde(default)]
     offset: u64,
+    /// A market id (FR-L31.14a); Open VSX when absent. Never a host.
+    #[serde(default)]
+    market: Option<String>,
 }
 
 fn error(code: StatusCode, msg: impl Into<String>) -> Response {
@@ -358,7 +369,27 @@ async fn search(State(st): State<St>, params: Result<Query<SearchParams>, QueryR
     if params.offset > SEARCH_OFFSET_MAX {
         return error(StatusCode::BAD_REQUEST, format!("offset must be at most {SEARCH_OFFSET_MAX}"));
     }
-    match st.gallery.search(&q, params.offset).await {
+    let market = params.market.as_deref().unwrap_or(super::ide_markets::OPEN_VSX_ID);
+    let other;
+    let gallery = if market == super::ide_markets::OPEN_VSX_ID {
+        &st.gallery
+    } else {
+        use super::ide_markets::Resolve;
+        let resolved = match &st.markets {
+            Some(m) => m.resolve(market),
+            None => Ok(Resolve::Unknown),
+        };
+        match resolved {
+            Ok(Resolve::Url(url)) => {
+                other = Gallery::with_base(&url);
+                &other
+            }
+            Ok(Resolve::Unknown) => return error(StatusCode::NOT_FOUND, format!("no market {market:?}")),
+            Ok(Resolve::Refused(r)) => return error(StatusCode::FORBIDDEN, r.to_string()),
+            Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    };
+    match gallery.search(&q, params.offset).await {
         Ok(page) => Json(page).into_response(),
         Err(m) => error(StatusCode::BAD_GATEWAY, m),
     }

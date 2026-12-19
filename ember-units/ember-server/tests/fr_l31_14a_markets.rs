@@ -128,9 +128,13 @@ async fn fr_l31_14a_adding_refuses_the_marketplace_a_redirect_to_it_and_a_non_ga
 
 #[tokio::test]
 async fn fr_l31_14a_a_marketplace_entry_written_into_the_store_is_refused_when_used() {
-    let (store, m) = markets(FakeProbe::gallery());
-    store
-        .conn()
+    // Written by other means: straight into the database file, beside the server's own handle.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ember.db");
+    let store = Arc::new(Store::open(&path).unwrap());
+    let m = Markets::new(store, FakeProbe::gallery());
+    rusqlite::Connection::open(&path)
+        .unwrap()
         .execute(
             "INSERT INTO ide_markets (id, name, url, added_by, added_at) VALUES ('m1', 'Planted', 'https://marketplace.visualstudio.com', 'x', 0)",
             [],

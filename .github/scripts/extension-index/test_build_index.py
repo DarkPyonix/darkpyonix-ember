@@ -224,6 +224,15 @@ class Build(unittest.TestCase):
         self.assertEqual(set(net.pushed_since), {dt.date(2026, 12, 18)})
 
 
+class RateLimit(unittest.TestCase):
+    def test_waits_until_the_reset_when_the_budget_is_spent(self):
+        self.assertEqual(bi.rate_wait({"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1100"}, now=1000), 101)
+        self.assertEqual(bi.rate_wait({"retry-after": "30"}, now=1000), 30)
+        self.assertIsNone(bi.rate_wait({"x-ratelimit-remaining": "12"}, now=1000))
+        # Never longer than an hour and a minute, the length of one budget window.
+        self.assertEqual(bi.rate_wait({"x-ratelimit-remaining": "0", "x-ratelimit-reset": "999999"}, now=0), 3660)
+
+
 class Guard(unittest.TestCase):
     def test_refuses_an_index_under_half_the_last(self):
         prev = {"extensions": [{"id": str(i)} for i in range(10)]}

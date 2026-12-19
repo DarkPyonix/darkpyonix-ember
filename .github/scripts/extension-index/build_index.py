@@ -361,7 +361,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--previous", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--backfill-days", type=int, default=30)
+    ap.add_argument("--backfill-days", type=int, default=7)
     ap.add_argument("--today", help="UTC date to build for, default today")
     args = ap.parse_args(argv)
     prev = read_previous(args.previous)

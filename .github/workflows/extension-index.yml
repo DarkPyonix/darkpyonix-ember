@@ -11,7 +11,7 @@ on:
     inputs:
       backfill_days:
         description: Days of GH Archive to read when there is no previous index
-        default: "30"
+        default: "7"
 
 permissions:
   contents: read
@@ -50,7 +50,7 @@ jobs:
           python3 .github/scripts/extension-index/build_index.py \
             --previous https://darkpyonix.dev/darkpyonix-ember/extension-index.json \
             --out _site/extension-index.json \
-            --backfill-days "${{ inputs.backfill_days || '30' }}"
+            --backfill-days "${{ inputs.backfill_days || '7' }}"
 
       - uses: actions/configure-pages@v5
 

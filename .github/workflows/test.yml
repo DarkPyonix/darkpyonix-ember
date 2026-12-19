@@ -7,6 +7,7 @@
 #                  (FR-N5, FR-D2), unit isolation (FR-A12, FR-D1, FR-D3, FR-D6), release sync
 #                  script, OSE release fetch and build retry scripts (FR-W4, #83, #1300, #1463),
 #                  node service units (FR-P6), tab detach script (FR-B1, FR-B2), bench matrix summarizer (NFR-N1),
+#                  extension index builder (FR-L31.14b (4), #1484),
 #                  release workflow rules (NFR-R1, #880), vendored Code-OSS CSS (D23, #143), no
 #                  webview in the launcher (NFR-L2), and the editor-conn pin: rpc_ids.rs and
 #                  PINNED_VERSION/PINNED_COMMIT match the Code-OSS tag in .github/scripts/ose/VERSION,
@@ -193,6 +194,9 @@ jobs:
             echo "== $commit"
             bash ember-units/ember-client/scripts/gen-actors/compare.sh "$commit"
           done
+      - name: Extension index builder (FR-L31.14b (4), #1484)
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s .github/scripts/extension-index -v
 
   client:
     name: Test the client crate (ubuntu-latest)

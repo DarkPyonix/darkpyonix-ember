@@ -32,6 +32,8 @@ use crate::core::wire::{NewSchedule, Schedule, SchedulePatch, ScheduleRun};
 mod admin;
 pub use admin::*;
 mod web;
+mod vscode_extensions;
+pub use vscode_extensions::*;
 pub use web::*;
 
 /// Transport service name of the server API (matches `ember_server::transport::SERVER_SERVICE`).

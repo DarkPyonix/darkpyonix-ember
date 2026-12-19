@@ -726,6 +726,26 @@
     },
     {
       "method": "GET",
+      "template": "/api/editor/vscode-extensions",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/editor/vscode-extensions/source",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/editor/vscode-extensions/refresh",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/editor/vscode-extensions/{id}/confirm",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
       "template": "/api/guest-door",
       "class": "token"
     },

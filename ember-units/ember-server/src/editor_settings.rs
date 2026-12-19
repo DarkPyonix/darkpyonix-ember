@@ -403,7 +403,13 @@ impl EditorSettingsService {
         let lock = self.lock_of(id);
         let _one = lock.lock().await;
         let body = match effective_for(&self.store, id) {
-            Ok(e) => node_body(&e),
+            Ok(e) => {
+                let mut body = node_body(&e);
+                if let Err(err) = crate::vscode_extensions::attach_vsix(&self.store, &mut body) {
+                    tracing::warn!(computer = id, "VS Code extension files not attached: {err:#}");
+                }
+                body
+            }
             Err(e) => return ApplyReport::all_failed(format!("에디터 설정을 읽을 수 없습니다: {e:#}")),
         };
         let report = {
@@ -447,6 +453,35 @@ impl EditorSettingsService {
                 tracing::warn!(computer = id, "registered outside a runtime: editor settings not applied");
             }
         }));
+    }
+
+    /// Adds the extensions resolved from the user's VS Code (SPEC FR-L31.14b (3)) that the server
+    /// record does not have yet, by id, and applies to every computer whose record changed. It only
+    /// adds: an extension the owner removed comes back at the next read of the VS Code list.
+    pub fn add_extensions(self: &Arc<Self>, list: &[EditorExtension]) -> anyhow::Result<()> {
+        let prev = load(&self.store)?;
+        let mut new = prev.clone();
+        for x in list {
+            if !new.extensions.iter().any(|e| e.id.eq_ignore_ascii_case(&x.id)) {
+                new.extensions.push(EditorExtension { id: x.id.clone(), version: x.version.clone(), vsix: None });
+            }
+        }
+        if new.extensions == prev.extensions {
+            return Ok(());
+        }
+        validate(&new).map_err(anyhow::Error::msg)?;
+        let mut before = Vec::new();
+        for id in self.all_ids()? {
+            let o = if id == LOCAL { EditorOverrides::default() } else { overrides(&self.store, &id)? };
+            before.push((id, o));
+        }
+        save(&self.store, &new)?;
+        for (id, o) in before {
+            if node_settings(&effective(&prev, &o)) != node_settings(&effective(&new, &o)) {
+                self.apply_in_background(&id);
+            }
+        }
+        Ok(())
     }
 
     /// [`Self::apply_to`] in the background.

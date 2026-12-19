@@ -327,3 +327,163 @@ fn save(store: &Store, st: &State) -> anyhow::Result<()> {
     )?;
     Ok(())
 }
+
+/// Adds to what a node is sent (`EditorSettingsPut`) the kept `.vsix` of each confirmed GitHub
+/// extension it lists at the resolved version, as the theme's is sent (SPEC FR-W6 (3)), so the
+/// node installs it with no route to GitHub.
+pub fn attach_vsix(store: &Store, body: &mut ember_network::editor_config::NodeEditorSettings) -> anyhow::Result<()> {
+    let st = load(store)?;
+    for x in body.extensions.iter_mut().filter(|x| x.vsix.is_none()) {
+        let Some(e) = st.entries.iter().find(|e| {
+            e.source == Source::Github
+                && e.confirmed_by.is_some()
+                && e.id.eq_ignore_ascii_case(&x.id)
+                && (x.version.is_none() || x.version == e.version)
+        }) else {
+            continue;
+        };
+        let Some(sha) = e.sha256.clone() else { continue };
+        let row: Option<(String, Vec<u8>)> = store
+            .conn()
+            .query_row("SELECT ext_id, data FROM vscode_extension_vsix WHERE sha256 = ?1", params![sha], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        let Some((id, data)) = row else { continue };
+        x.version.clone_from(&e.version);
+        x.vsix = Some(sha.clone());
+        if !body.vsix.iter().any(|v| v.sha256 == sha) {
+            body.vsix.push(BundledVsix { id, sha256: sha, data });
+        }
+    }
+    Ok(())
+}
+
+/// Reads a computer's list through its node's work client.
+pub struct NodeLists(pub Arc<crate::computers::Computers>);
+
+#[async_trait]
+impl ListSource for NodeLists {
+    async fn read(&self, computer: &str) -> anyhow::Result<Vec<InstalledExtension>> {
+        let node = self.0.work(computer)?;
+        Ok(tokio::time::timeout(NODE_READ_TIMEOUT, node.vscode_extensions()).await??)
+    }
+}
+
+/// How long a node has to answer with its list.
+pub const NODE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Open VSX, the CI index at [`INDEX_URL`] and `.vsix` downloads over HTTPS. The Microsoft
+/// Marketplace is never called.
+pub struct Web {
+    http: reqwest::Client,
+}
+
+impl Web {
+    pub fn new() -> anyhow::Result<Self> {
+        let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(60)).build()?;
+        Ok(Web { http })
+    }
+}
+
+/// The largest `.vsix` downloaded (Open VSX's own upload limit is lower).
+pub const MAX_VSIX_BYTES: usize = 256 * 1024 * 1024;
+
+#[async_trait]
+impl Lookup for Web {
+    async fn open_vsx(&self, id: &str) -> anyhow::Result<Option<String>> {
+        let Some((ns, name)) = id.split_once('.') else { return Ok(None) };
+        let r = self.http.get(format!("https://open-vsx.org/api/{ns}/{name}")).send().await?;
+        if r.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let v: serde_json::Value = r.error_for_status()?.json().await?;
+        Ok(v.get("version").and_then(|v| v.as_str()).map(String::from))
+    }
+
+    async fn index(&self) -> anyhow::Result<ExtensionIndex> {
+        Ok(self.http.get(INDEX_URL).send().await?.error_for_status()?.json().await?)
+    }
+
+    async fn download(&self, url: &str) -> anyhow::Result<Vec<u8>> {
+        anyhow::ensure!(url.starts_with("https://github.com/"), "a .vsix is downloaded only from GitHub releases: {url}");
+        let bytes = self.http.get(url).send().await?.error_for_status()?.bytes().await?;
+        anyhow::ensure!(bytes.len() <= MAX_VSIX_BYTES, "{url} is larger than {MAX_VSIX_BYTES} bytes");
+        Ok(bytes.to_vec())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// API
+
+/// | Method | Path | Body | Answer |
+/// | ------ | ---- | ---- | ------ |
+/// | GET | `/api/editor/vscode-extensions` | none | [`State`] |
+/// | PUT | `/api/editor/vscode-extensions/source` (owner) | `{computer}` | [`State`] after a read |
+/// | POST | `/api/editor/vscode-extensions/refresh` (owner) | none | [`State`] after a read |
+/// | POST | `/api/editor/vscode-extensions/{id}/confirm` (owner) | none | [`State`]; 404 for an id that is not a GitHub entry |
+pub fn router(vx: Arc<VscodeExtensions>, editor: Arc<crate::editor_settings::EditorSettingsService>) -> axum::Router {
+    use axum::routing::{get, post, put};
+    axum::Router::new()
+        .route("/api/editor/vscode-extensions", get(get_state))
+        .route("/api/editor/vscode-extensions/source", put(put_source))
+        .route("/api/editor/vscode-extensions/refresh", post(post_refresh))
+        .route("/api/editor/vscode-extensions/{id}/confirm", post(post_confirm))
+        .with_state(Api { vx, editor })
+}
+
+#[derive(Clone)]
+struct Api {
+    vx: Arc<VscodeExtensions>,
+    editor: Arc<crate::editor_settings::EditorSettingsService>,
+}
+
+#[derive(Deserialize)]
+struct SourceBody {
+    computer: String,
+}
+
+type Answer = Result<axum::Json<State>, (axum::http::StatusCode, axum::Json<serde_json::Value>)>;
+
+fn fail(status: axum::http::StatusCode, e: impl std::fmt::Display) -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
+    (status, axum::Json(serde_json::json!({ "error": format!("{e:#}") })))
+}
+
+/// Puts what resolved into the server record (FR-W7) after a read or a confirmation.
+async fn publish(api: &Api, st: State) -> Answer {
+    let list = api.vx.extensions().await.map_err(|e| fail(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    api.editor.add_extensions(&list).map_err(|e| fail(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(axum::Json(st))
+}
+
+async fn get_state(axum::extract::State(api): axum::extract::State<Api>) -> Answer {
+    api.vx.state().await.map(axum::Json).map_err(|e| fail(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+async fn put_source(axum::extract::State(api): axum::extract::State<Api>, axum::Json(body): axum::Json<SourceBody>) -> Answer {
+    let computer = body.computer.trim();
+    if computer.is_empty() {
+        return Err(fail(axum::http::StatusCode::BAD_REQUEST, "computer is required"));
+    }
+    let st = api.vx.set_source(computer).await.map_err(|e| fail(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    publish(&api, st).await
+}
+
+async fn post_refresh(axum::extract::State(api): axum::extract::State<Api>) -> Answer {
+    let st = api.vx.refresh().await.map_err(|e| fail(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    publish(&api, st).await
+}
+
+async fn post_confirm(
+    axum::extract::State(api): axum::extract::State<Api>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: axum::extract::Request,
+) -> Answer {
+    let by = crate::editor_settings::caller_name(req.extensions());
+    let current = api.vx.state().await.map_err(|e| fail(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if !current.entries.iter().any(|e| e.id.eq_ignore_ascii_case(&id) && e.source == Source::Github) {
+        return Err(fail(axum::http::StatusCode::NOT_FOUND, format!("{id} is not a GitHub release extension of the current list")));
+    }
+    let st = api.vx.confirm(&id, &by).await.map_err(|e| fail(axum::http::StatusCode::BAD_GATEWAY, e))?;
+    publish(&api, st).await
+}

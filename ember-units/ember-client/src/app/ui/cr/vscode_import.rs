@@ -1,7 +1,7 @@
 //! 'VS Code 확장 가져오기' in the settings sheet's 에디터 서버 section (SPEC FR-L31.14b (3)
 //! *Screen*, #1484): the extensions of the user's VS Code as the main server resolved them, the
 //! computer they are read from, and the owner's actions (다시 읽기, 사용 확인, 제외 해제).
-//! The pure parts (each row's pill and action, the read line, the demo list) are here and tested
+//! The pure parts (each row's pill and action, the read line) are here and tested
 //! without a server.
 
 #![allow(non_snake_case)]
@@ -95,36 +95,6 @@ pub fn without_actions(rows: Vec<Row>) -> Vec<Row> {
     rows.into_iter().map(|r| Row { action: None, ..r }).collect()
 }
 
-/// The demo's list: one of each kind and one excluded extension.
-pub fn demo_state() -> VscodeExtensions {
-    let entry = |id: &str, installed: &str, source, version: Option<&str>| VscodeEntry {
-        id: id.into(),
-        installed: installed.into(),
-        source,
-        version: version.map(String::from),
-        repo: None,
-        alternative: None,
-        confirmed_by: None,
-        confirmed_at: None,
-    };
-    let mut gh = entry("acme.release-only", "2.0.0", VscodeSource::Github, Some("2.1.0"));
-    gh.repo = Some("acme/release-only".into());
-    let mut alt = entry("ms-python.vscode-pylance", "2025.1.1", VscodeSource::Alternative, None);
-    alt.alternative = Some("detachhead.basedpyright".into());
-    VscodeExtensions {
-        source_computer: "local".into(),
-        read_at: Some(crate::app::demo::now_ms()),
-        read_error: None,
-        entries: vec![
-            entry("rust-lang.rust-analyzer", "0.3.2400", VscodeSource::OpenVsx, Some("0.3.2500")),
-            gh,
-            alt,
-            entry("ms-vscode.cpptools", "1.22.0", VscodeSource::VscodeOnly, None),
-        ],
-        excluded: vec![VscodeExcluded { id: "eamodio.gitlens".into(), removed_by: "owner".into(), removed_at: crate::app::demo::now_ms() }],
-    }
-}
-
 // ---- the composable -------------------------------------------------------------------------
 
 use compose_rust::runtime::{launched_effect, mutable_state_of, remember, MutableState};
@@ -136,16 +106,8 @@ use super::theme::*;
 use crate::app::services::run_shared;
 use crate::core::api::{editor_error_text, ApiResult};
 
-fn is_demo() -> bool {
-    super::editor_settings::is_demo()
-}
-
-/// The computers to read from: (id, name); the demo has this server only.
+/// The computers to read from: (id, name).
 fn load_computers(list: MutableState<Vec<(String, String)>>) {
-    if is_demo() {
-        list.set(vec![("local".into(), "이 서버".into())]);
-        return;
-    }
     run_shared(async move { crate::app::services::services().client.api().computers(false).await }, move |r| {
         if let Ok(cs) = r {
             list.set(cs.into_iter().map(|c| (c.id, c.name)).collect());
@@ -154,10 +116,6 @@ fn load_computers(list: MutableState<Vec<(String, String)>>) {
 }
 
 fn load(state: MutableState<Option<VscodeExtensions>>, error: MutableState<Option<String>>) {
-    if is_demo() {
-        state.set(Some(demo_state()));
-        return;
-    }
     run_shared(async move { crate::app::services::services().client.api().vscode_extensions().await }, move |r| match r {
         Ok(v) => state.set(Some(v)),
         Err(e) => error.set(Some(editor_error_text(&e))),
@@ -181,8 +139,11 @@ where
 }
 
 /// The subsection. `owner` decides whether the buttons show; `changed` reloads the section's
-/// record after an action.
+/// record after an action. The demo has no server and no sample list, so nothing is drawn there.
 pub fn VscodeImport(owner: bool, changed: impl Fn() + Clone + Send + 'static) {
+    if super::editor_settings::is_demo() {
+        return;
+    }
     let p = ember_theme().palette;
     let state = remember(|| mutable_state_of(None::<VscodeExtensions>));
     let computers = remember(|| mutable_state_of(Vec::<(String, String)>::new()));
@@ -200,7 +161,6 @@ pub fn VscodeImport(owner: bool, changed: impl Fn() + Clone + Send + 'static) {
         }
         return;
     };
-    let demo = is_demo();
 
     Label(SOURCE_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
     ChoiceRow(|| {
@@ -208,9 +168,6 @@ pub fn VscodeImport(owner: bool, changed: impl Fn() + Clone + Send + 'static) {
             let on = st.source_computer == id;
             let changed = changed.clone();
             ChoiceButton(&name, Choice::Radio, on, true, owner && !on, move || {
-                if demo {
-                    return;
-                }
                 let id = id.clone();
                 act(state, error, changed.clone(), async move {
                     crate::app::services::services().client.api().set_vscode_source(&id).await
@@ -225,7 +182,7 @@ pub fn VscodeImport(owner: bool, changed: impl Fn() + Clone + Send + 'static) {
         }) };
         if owner {
             let changed = changed.clone();
-            AppButton(REFRESH, None, ButtonKind::Default, true, !demo, false, move || {
+            AppButton(REFRESH, None, ButtonKind::Default, true, true, false, move || {
                 act(state, error, changed.clone(), async move {
                     crate::app::services::services().client.api().refresh_vscode_extensions().await
                 });
@@ -243,12 +200,12 @@ pub fn VscodeImport(owner: bool, changed: impl Fn() + Clone + Send + 'static) {
         Label(EMPTY, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
     }
     for r in rows {
-        RowView(r, state, error, changed.clone(), demo);
+        RowView(r, state, error, changed.clone());
     }
     if !excluded.is_empty() {
         Label(EXCLUDED_TITLE, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
         for r in excluded {
-            RowView(r, state, error, changed.clone(), demo);
+            RowView(r, state, error, changed.clone());
         }
     }
     if let Some(t) = error.get() {
@@ -261,7 +218,6 @@ fn RowView(
     state: MutableState<Option<VscodeExtensions>>,
     error: MutableState<Option<String>>,
     changed: impl Fn() + Clone + Send + 'static,
-    demo: bool,
 ) {
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
@@ -272,7 +228,7 @@ fn RowView(
         Pill(&r.pill, r.tone, true);
         match r.action.clone() {
             Some(RowAction::Confirm(id)) => {
-                AppButton(CONFIRM, None, ButtonKind::Default, true, !demo, false, move || {
+                AppButton(CONFIRM, None, ButtonKind::Default, true, true, false, move || {
                     let id = id.clone();
                     act(state, error, changed.clone(), async move {
                         crate::app::services::services().client.api().confirm_vscode_extension(&id).await
@@ -280,7 +236,7 @@ fn RowView(
                 });
             }
             Some(RowAction::Unexclude(id)) => {
-                AppButton(UNEXCLUDE, None, ButtonKind::Default, true, !demo, false, move || {
+                AppButton(UNEXCLUDE, None, ButtonKind::Default, true, true, false, move || {
                     let id = id.clone();
                     act(state, error, changed.clone(), async move {
                         crate::app::services::services().client.api().unexclude_vscode_extension(&id).await
@@ -296,8 +252,38 @@ fn RowView(
 mod tests {
     use super::*;
 
+    /// One entry of each kind and one excluded extension.
+    fn sample() -> VscodeExtensions {
+        let entry = |id: &str, installed: &str, source, version: Option<&str>| VscodeEntry {
+            id: id.into(),
+            installed: installed.into(),
+            source,
+            version: version.map(String::from),
+            repo: None,
+            alternative: None,
+            confirmed_by: None,
+            confirmed_at: None,
+        };
+        let mut gh = entry("acme.release-only", "2.0.0", VscodeSource::Github, Some("2.1.0"));
+        gh.repo = Some("acme/release-only".into());
+        let mut alt = entry("ms-python.vscode-pylance", "2025.1.1", VscodeSource::Alternative, None);
+        alt.alternative = Some("detachhead.basedpyright".into());
+        VscodeExtensions {
+            source_computer: "local".into(),
+            read_at: Some(crate::app::demo::now_ms()),
+            read_error: None,
+            entries: vec![
+                entry("rust-lang.rust-analyzer", "0.3.2400", VscodeSource::OpenVsx, Some("0.3.2500")),
+                gh,
+                alt,
+                entry("ms-vscode.cpptools", "1.22.0", VscodeSource::VscodeOnly, None),
+            ],
+            excluded: vec![VscodeExcluded { id: "eamodio.gitlens".into(), removed_by: "owner".into(), removed_at: crate::app::demo::now_ms() }],
+        }
+    }
+
     fn rows() -> Vec<Row> {
-        demo_state().entries.iter().map(entry_row).collect()
+        sample().entries.iter().map(entry_row).collect()
     }
 
     #[test]
@@ -316,7 +302,7 @@ mod tests {
         let r = rows();
         let actions: Vec<_> = r.iter().filter_map(|r| r.action.clone()).collect();
         assert_eq!(actions, vec![RowAction::Confirm("acme.release-only".into())]);
-        let mut st = demo_state();
+        let mut st = sample();
         st.entries[1].confirmed_by = Some("owner".into());
         let confirmed = entry_row(&st.entries[1]);
         assert_eq!((confirmed.pill.as_str(), confirmed.action), (GITHUB, None));
@@ -324,7 +310,7 @@ mod tests {
 
     #[test]
     fn fr_l31_14b_an_excluded_extension_offers_unexclude() {
-        let x = excluded_row(&demo_state().excluded[0]);
+        let x = excluded_row(&sample().excluded[0]);
         assert_eq!(x.action, Some(RowAction::Unexclude("eamodio.gitlens".into())));
         assert!(x.detail.starts_with("owner님이"), "{}", x.detail);
     }
@@ -336,7 +322,7 @@ mod tests {
 
     #[test]
     fn fr_l31_14b_the_read_line_shows_the_error_first() {
-        let mut st = demo_state();
+        let mut st = sample();
         assert!(read_line(&st).starts_with("마지막으로 읽음: "));
         st.read_error = Some("laptop is unreachable".into());
         assert_eq!(read_line(&st), "읽지 못했습니다: laptop is unreachable");

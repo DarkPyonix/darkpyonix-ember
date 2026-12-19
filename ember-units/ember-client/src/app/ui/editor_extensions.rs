@@ -1274,4 +1274,45 @@ mod tests {
         st.set_markets(vec![market("openvsx")]);
         assert_eq!(st.market(), "openvsx");
     }
+
+    /// FR-L31.14a (#1483): the owner's 마켓 추가 form sends only a filled name and address, keeps
+    /// what was typed and shows the server's reason when refused, and empties itself on success.
+    #[test]
+    fn fr_l31_14a_the_add_form_sends_filled_fields_and_shows_the_refusal() {
+        let mut st = ExtState::default();
+        st.set_markets(vec![market("openvsx")]);
+        st.market_form.name = "Team".into();
+        assert_eq!(st.begin_add_market(), None, "no address yet");
+        st.market_form.url = " https://marketplace.visualstudio.com ".into();
+        assert_eq!(st.begin_add_market(), Some(("Team".into(), "https://marketplace.visualstudio.com".into())));
+        assert_eq!(st.begin_add_market(), None, "one at a time");
+        let refusal = "Microsoft Marketplace는 추가할 수 없습니다. 약관상 Microsoft 제품에서만 쓸 수 있습니다.";
+        st.finish_add_market(Err(refusal.into()));
+        assert_eq!(st.market_form.error.as_deref(), Some(refusal));
+        assert_eq!(st.market_form.url, " https://marketplace.visualstudio.com ", "what was typed stays");
+        st.market_form.url = "https://gallery.example.com".into();
+        assert!(st.begin_add_market().is_some());
+        st.finish_add_market(Ok(market("m1")));
+        assert_eq!(st.markets.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["openvsx", "m1"]);
+        assert!(st.market_form.name.is_empty() && st.market_form.url.is_empty() && st.market_form.error.is_none() && !st.market_form.busy);
+    }
+
+    #[test]
+    fn fr_l31_14a_removing_the_chosen_market_falls_back_to_open_vsx() {
+        let mut st = ExtState::default();
+        st.set_markets(vec![market("openvsx"), market("m1")]);
+        st.choose_market("m1");
+        st.finish_remove_market("m1", Ok(()));
+        assert_eq!(st.market(), "openvsx");
+        assert_eq!(st.markets.len(), 1);
+        st.finish_remove_market("m2", Err("없음".into()));
+        assert_eq!(st.market_form.error.as_deref(), Some("없음"));
+    }
+
+    #[test]
+    fn fr_l31_14a_market_failures_read_as_the_reason() {
+        let status = |status: u16, message: &str| ApiError::Status { status, message: message.into(), code: None };
+        assert_eq!(market_failure_text(&status(400, "Open VSX 호환 갤러리가 아닙니다.")), "Open VSX 호환 갤러리가 아닙니다.");
+        assert_eq!(market_failure_text(&status(403, "owner_required")), "서버 소유자만 마켓을 바꿀 수 있습니다.");
+    }
 }

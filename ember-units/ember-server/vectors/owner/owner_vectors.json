@@ -150,6 +150,11 @@
       "class": "exempt"
     },
     {
+      "method": "POST",
+      "template": "/api/a2a/web-screens",
+      "class": "exempt"
+    },
+    {
       "method": "GET",
       "template": "/api/accounts",
       "class": "token"
@@ -721,6 +726,31 @@
     },
     {
       "method": "GET",
+      "template": "/api/editor/vscode-extensions",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/editor/vscode-extensions/source",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/editor/vscode-extensions/refresh",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/editor/vscode-extensions/{id}/confirm",
+      "class": "owner"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/editor/vscode-extensions/excluded/{id}",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
       "template": "/api/guest-door",
       "class": "token"
     },
@@ -1272,6 +1302,76 @@
     {
       "method": "GET",
       "template": "/api/usage/summary",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/web",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/web-snapshots/{screen}",
+      "class": "token"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/web/{screen}",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/web/{screen}",
+      "class": "token"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/web/{screen}/",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/web/{screen}/",
+      "class": "token"
+    },
+    {
+      "method": "PATCH",
+      "template": "/api/web/{screen}/",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/web/{screen}/",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/web/{screen}/",
+      "class": "token"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/web/{screen}/{*path}",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/web/{screen}/{*path}",
+      "class": "token"
+    },
+    {
+      "method": "PATCH",
+      "template": "/api/web/{screen}/{*path}",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/web/{screen}/{*path}",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/web/{screen}/{*path}",
       "class": "token"
     },
     {

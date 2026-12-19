@@ -20,12 +20,12 @@ def vsix(publisher="acme", name="tool", version="1.2.0", engines=True):
     return buf.getvalue()
 
 
-def release(tag, assets, draft=False, prerelease=False):
+def release(tag, assets, draft=False, prerelease=False, repo="x"):
     return {
         "tag_name": tag,
         "draft": draft,
         "prerelease": prerelease,
-        "assets": [{"name": n, "browser_download_url": f"https://github.com/x/releases/download/{tag}/{n}", "size": 10} for n in assets],
+        "assets": [{"name": n, "browser_download_url": f"https://github.com/{repo}/releases/download/{tag}/{n}", "size": 10} for n in assets],
     }
 
 
@@ -77,7 +77,7 @@ TODAY = dt.date(2026, 12, 20)
 def add_repo(net, repo, licence="MIT", tag="v1.2.0", manifest=None, created=dt.date(2025, 1, 1)):
     net.topic[repo] = created
     net.licences[repo] = licence
-    rel = release(tag, ["tool.vsix"])
+    rel = release(tag, ["tool.vsix"], repo=repo)
     net.releases[repo] = [rel]
     net.files[rel["assets"][0]["browser_download_url"]] = manifest if manifest is not None else vsix()
 
@@ -139,7 +139,7 @@ class Build(unittest.TestCase):
         out = self.build(net)
         self.assertEqual(
             out["extensions"],
-            [{"id": "acme.tool", "repo": "acme/tool", "version": "1.2.0", "vsix_url": "https://github.com/x/releases/download/v1.2.0/tool.vsix", "license": "MIT"}],
+            [{"id": "acme.tool", "repo": "acme/tool", "version": "1.2.0", "vsix_url": "https://github.com/acme/tool/releases/download/v1.2.0/tool.vsix", "license": "MIT"}],
         )
         self.assertEqual(out["alternatives"], {"ms-python.vscode-pylance": "detachhead.basedpyright"})
         self.assertEqual(out["archive_through"], "2026-12-19")

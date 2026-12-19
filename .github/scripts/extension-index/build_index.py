@@ -24,6 +24,9 @@ import zipfile
 HERE = pathlib.Path(__file__).parent
 SEARCH_LIMIT = 1000
 VSIX_LIMIT = 256 * 1024 * 1024
+# Repositories per GraphQL query: licence and recent releases of each (keeps the run inside the
+# Actions token's hourly budget, where one REST call per repository would not).
+BATCH = 50
 TOPIC_START = dt.date(2015, 11, 1)
 
 
@@ -133,12 +136,14 @@ def load_licences(path):
 def candidates(prev, net, today, backfill_days):
     repos = {e["repo"] for e in prev.get("extensions") or []}
     yesterday = today - dt.timedelta(days=1)
+    through = prev.get("archive_through")
+    # After the first build only repositories pushed since the last one can have a new release.
+    pushed = dt.date.fromisoformat(through) if through else None
     try:
-        for a, b in date_splits(net.search_count, TOPIC_START, yesterday):
-            repos.update(net.search_repos(a, b))
+        for a, b in date_splits(lambda a, b: net.search_count(a, b, pushed), TOPIC_START, yesterday):
+            repos.update(net.search_repos(a, b, pushed))
     except SourceError as e:
         log(f"topic search skipped: {e}")
-    through = prev.get("archive_through")
     day = dt.date.fromisoformat(through) + dt.timedelta(days=1) if through else today - dt.timedelta(days=backfill_days)
     while day <= yesterday:
         for hour in range(24):
@@ -150,25 +155,22 @@ def candidates(prev, net, today, backfill_days):
     return repos, yesterday
 
 
-def check_repo(net, repo, licences):
-    try:
-        return _check_repo(net, repo, licences)
-    except Gone:
-        return None
-
-
-def _check_repo(net, repo, licences):
-    spdx = net.licence(repo)
+def check_repo(net, repo, info, licences):
+    """The index entry of `repo` from its `info` ({licence, releases}), or None."""
+    spdx = info.get("licence")
     if spdx not in licences:
         return None
-    found = latest_vsix_release(net.repo_releases(repo))
+    found = latest_vsix_release(info.get("releases") or [])
     if not found:
         return None
     _, asset = found
     if asset.get("size", 0) > VSIX_LIMIT:
         return None
     url = asset["browser_download_url"]
-    m = vsix_manifest(net.download(url, VSIX_LIMIT))
+    try:
+        m = vsix_manifest(net.download(url, VSIX_LIMIT))
+    except Gone:
+        return None
     if not m:
         return None
     ext_id, version = m
@@ -178,23 +180,46 @@ def _check_repo(net, repo, licences):
 def build(prev, net, today, backfill_days, licences, alternatives):
     repos, through = candidates(prev, net, today, backfill_days)
     by_id = {}
-    for repo in sorted(repos):
+    last = {}
+    for x in prev.get("extensions") or []:
+        last.setdefault(x["repo"], []).append(x)
+    ordered = sorted(repos)
+    for i in range(0, len(ordered), BATCH):
+        batch = ordered[i : i + BATCH]
         try:
-            entry = check_repo(net, repo, licences)
+            infos = net.repo_infos(batch)
         except SourceError as e:
-            log(f"{repo} skipped: {e}")
-            entry = next((x for x in prev.get("extensions") or [] if x["repo"] == repo), None)
-        if not entry:
+            # Keep what the last index had for these repositories; one bad call empties nothing.
+            log(f"batch from {batch[0]} skipped: {e}")
+            for repo in batch:
+                for entry in last.get(repo, []):
+                    keep(by_id, entry)
             continue
-        key = entry["id"].lower()
-        old = by_id.get(key)
-        if old is None or version_key(entry["version"]) > version_key(old["version"]):
-            by_id[key] = entry
+        for repo in batch:
+            if repo not in infos:
+                continue  # gone
+            try:
+                entry = check_repo(net, repo, infos[repo], licences)
+            except SourceError as e:
+                log(f"{repo} skipped: {e}")
+                for entry in last.get(repo, []):
+                    keep(by_id, entry)
+                continue
+            if entry:
+                keep(by_id, entry)
     return {
         "extensions": [by_id[k] for k in sorted(by_id)],
         "alternatives": dict(sorted(alternatives.items())),
         "archive_through": through.isoformat(),
     }
+
+
+def keep(by_id, entry):
+    """Adds `entry`, keeping the newest version of each id."""
+    key = entry["id"].lower()
+    old = by_id.get(key)
+    if old is None or version_key(entry["version"]) > version_key(old["version"]):
+        by_id[key] = entry
 
 
 # --- the network ------------------------------------------------------------------------------
@@ -224,20 +249,21 @@ class Net:
     def _api(self, path):
         return json.loads(self._get("https://api.github.com" + path))
 
-    def _query(self, a, b):
-        return f"topic:vscode-extension+created:{a.isoformat()}..{b.isoformat()}"
+    def _query(self, a, b, pushed):
+        q = f"topic:vscode-extension+created:{a.isoformat()}..{b.isoformat()}"
+        return q + (f"+pushed:>={pushed.isoformat()}" if pushed else "")
 
-    def search_count(self, a, b):
+    def search_count(self, a, b, pushed):
         try:
-            return self._api(f"/search/repositories?q={self._query(a, b)}&per_page=1")["total_count"]
+            return self._api(f"/search/repositories?q={self._query(a, b, pushed)}&per_page=1")["total_count"]
         except Gone as e:
             raise SourceError(str(e)) from e
 
-    def search_repos(self, a, b):
+    def search_repos(self, a, b, pushed):
         out = []
         for page in range(1, 11):
             try:
-                items = self._api(f"/search/repositories?q={self._query(a, b)}&per_page=100&page={page}")["items"]
+                items = self._api(f"/search/repositories?q={self._query(a, b, pushed)}&per_page=100&page={page}")["items"]
             except Gone as e:
                 raise SourceError(str(e)) from e
             out += [i["full_name"] for i in items]
@@ -252,12 +278,45 @@ class Net:
             raise SourceError(str(e)) from e
         return gzip.decompress(raw).decode("utf-8", "replace").splitlines()
 
-    def licence(self, repo):
-        lic = self._api(f"/repos/{repo}").get("license") or {}
-        return lic.get("spdx_id")
-
-    def repo_releases(self, repo):
-        return self._api(f"/repos/{repo}/releases?per_page=30")
+    def repo_infos(self, repos):
+        """{repo: {licence, releases}} for the repositories that exist, in one GraphQL query.
+        Releases come newest first in the REST shape `latest_vsix_release` reads."""
+        parts = []
+        for n, repo in enumerate(repos):
+            owner, name = repo.split("/", 1)
+            parts.append(
+                f"r{n}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{"
+                " licenseInfo { spdxId }"
+                " releases(first: 10, orderBy: {field: CREATED_AT, direction: DESC}) { nodes {"
+                " tagName isDraft isPrerelease releaseAssets(first: 20) { nodes { name downloadUrl size } } } } }"
+            )
+        body = json.dumps({"query": "query {" + " ".join(parts) + "}"}).encode()
+        req = urllib.request.Request(
+            "https://api.github.com/graphql",
+            data=body,
+            headers={"User-Agent": "ember-extension-index", "Authorization": f"Bearer {self.token}", "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                data = json.loads(r.read()).get("data") or {}
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+            raise SourceError(f"GraphQL batch: {e}") from e
+        out = {}
+        for n, repo in enumerate(repos):
+            node = data.get(f"r{n}")
+            if not node:
+                continue  # not found or not readable: gone
+            releases = [
+                {
+                    "tag_name": rel["tagName"],
+                    "draft": rel["isDraft"],
+                    "prerelease": rel["isPrerelease"],
+                    "assets": [{"name": a["name"], "browser_download_url": a["downloadUrl"], "size": a["size"]} for a in rel["releaseAssets"]["nodes"]],
+                }
+                for rel in node["releases"]["nodes"]
+            ]
+            out[repo] = {"licence": (node.get("licenseInfo") or {}).get("spdxId"), "releases": releases}
+        return out
 
     def download(self, url, limit):
         return self._get(url, accept="application/octet-stream", limit=limit)

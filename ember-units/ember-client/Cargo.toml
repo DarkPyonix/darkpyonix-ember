@@ -122,8 +122,8 @@ getrandom = "0.3"
 # dioxus-compose develop 7dd132cd (2026-12-19, dioxus-compose#359); the compose-rust rev is the
 # one that dioxus-compose rev pins (e6ca819b, with the button row fix compose-rust#1258), so the
 # lock has one compose-rust.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "e6ca819b779908dec969ef5d4396ed4630d5df6b", default-features = false }
-dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "7dd132cd46cca28dba18ca932a52e5777c814fe7" }
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "63e7a42e9ee28071eea68b74408547f8bbec4773", default-features = false }
+dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "ae7138af7210c37db1addf3eac2fbb29bc4d4171" }
 
 # The network driver, one crate (INTENT D58). Its transport, so the app can join a server as a
 # device (SPEC FR-N9, #856): its device key, the bind, and the dialer `Api::over_transport`

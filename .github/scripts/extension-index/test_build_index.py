@@ -44,12 +44,16 @@ class FakeNet:
         self.downloads = []
         self.search_fails = False
 
-    def search_count(self, created_from, created_to):
+        self.pushed_since = []
+        self.batches = []
+
+    def search_count(self, created_from, created_to, pushed_since):
         if self.search_fails:
             raise bi.SourceError("rate limited")
+        self.pushed_since.append(pushed_since)
         return sum(1 for d in self.topic.values() if created_from <= d <= created_to)
 
-    def search_repos(self, created_from, created_to):
+    def search_repos(self, created_from, created_to, pushed_since):
         return sorted(r for r, d in self.topic.items() if created_from <= d <= created_to)
 
     def archive_hour(self, day, hour):
@@ -57,13 +61,9 @@ class FakeNet:
             raise bi.SourceError("missing hour")
         return self.archive.get((day, hour), [])
 
-    def licence(self, repo):
-        if repo not in self.licences:
-            raise bi.Gone(repo)
-        return self.licences[repo]
-
-    def repo_releases(self, repo):
-        return self.releases.get(repo, [])
+    def repo_infos(self, repos):
+        self.batches.append(list(repos))
+        return {r: {"licence": self.licences[r], "releases": self.releases.get(r, [])} for r in repos if r in self.licences}
 
     def download(self, url, limit):
         self.downloads.append(url)
@@ -205,6 +205,23 @@ class Build(unittest.TestCase):
         out = self.build(net)
         self.assertEqual([e["id"] for e in out["extensions"]], ["a.aa", "z.zed"])
         self.assertEqual(bi.dumps(out), bi.dumps(json.loads(bi.dumps(out))))
+
+
+    def test_repos_are_read_in_batches(self):
+        net = FakeNet()
+        for i in range(bi.BATCH + 1):
+            add_repo(net, f"r/r{i}", manifest=vsix(name=f"r{i}"))
+        self.build(net)
+        self.assertEqual([len(b) for b in net.batches], [bi.BATCH, 1])
+
+    def test_daily_topic_search_reads_repos_pushed_since_the_last_build(self):
+        net = FakeNet()
+        add_repo(net, "acme/tool")
+        self.build(net)
+        self.assertEqual(set(net.pushed_since), {None})
+        net.pushed_since.clear()
+        self.build(net, prev={"extensions": [], "archive_through": "2026-12-18"})
+        self.assertEqual(set(net.pushed_since), {dt.date(2026, 12, 18)})
 
 
 class Guard(unittest.TestCase):

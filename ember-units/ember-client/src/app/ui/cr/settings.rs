@@ -57,8 +57,12 @@ pub fn shortcut_rows(keymap: Keymap, os: Os) -> Vec<ShortcutRow> {
 /// The settings modal (`EmberSheet`), composed with `open` and `on_dismiss`.
 pub fn SettingsSheet(open: bool, on_dismiss: impl FnMut() + Clone + 'static) {
     let close_footer = on_dismiss.clone();
+    // FR-L32: the body scrolls between the fixed title row and 닫기 (#1484).
+    let w = crate::app::ui::window_size::current_window_size();
+    let body_h = super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, super::components::SHEET_HEADER_CHROME_H + super::components::SHEET_FOOTER_H);
+    let body_scroll = compose_rust::ui::remember_scroll_state();
     EmberSheet("설정", open, on_dismiss, None, move || {
-        SettingsContent();
+        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &body_scroll, modifier = Modifier::new().fill_max_width().max_height(body_h), content = SettingsContent) };
         SheetFooter(move || {
             let dismiss = close_footer.clone();
             AppButton("닫기", None, ButtonKind::Default, true, true, false, dismiss);
@@ -568,7 +572,7 @@ mod tests {
         let source = include_str!("settings.rs");
         let production = &source[..source.find("#[cfg(test)]").unwrap()];
         let sheet = &production[production.find("pub fn SettingsSheet(").unwrap()..production.find("pub fn SettingsContent(").unwrap()];
-        assert!(sheet.contains("sheet_body_max_height(w.width_dp, w.height_dp, false, SHEET_HEADER_CHROME_H + SHEET_FOOTER_H)"));
+        assert!(sheet.contains("sheet_body_max_height(w.width_dp, w.height_dp, false, super::components::SHEET_HEADER_CHROME_H + super::components::SHEET_FOOTER_H)"));
         let scroll = sheet.find("ScrollColumn!(scroll_state = &body_scroll, modifier = Modifier::new().fill_max_width().max_height(body_h), content = SettingsContent)").expect("the body scrolls");
         let footer = sheet.find("SheetFooter(").expect("the footer");
         assert!(scroll < footer, "닫기 follows the scroll column, outside it");

@@ -1765,32 +1765,40 @@ pub(super) fn SettingsSheet(
                                 ..Default::default()
                             });
                         });
-                        { use ::compose_rust::ui::Row; Row!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
-                            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
-                                FieldRow("저장소", || {
-                                    EmberField(FieldOptions {
-                                        fill_max_width: true,
-                                        text: Some(d.repo.clone()),
-                                        placeholder: "github.com/...".to_string(),
-                                        enabled: Some(part_supported(SettingsPart::Repository)),
-                                        on_value_change: Some(Box::new(move |v| d2.update(|s| s.repo = v))),
-                                        ..Default::default()
-                                    });
+                        let repo_field = || {
+                            FieldRow("저장소", || {
+                                EmberField(FieldOptions {
+                                    fill_max_width: true,
+                                    text: Some(d.repo.clone()),
+                                    placeholder: "github.com/...".to_string(),
+                                    enabled: Some(part_supported(SettingsPart::Repository)),
+                                    on_value_change: Some(Box::new(move |v| d2.update(|s| s.repo = v))),
+                                    ..Default::default()
                                 });
-                            }) };
-                            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
-                                FieldRow("기본 브랜치", || {
-                                    EmberField(FieldOptions {
-                                        fill_max_width: true,
-                                        text: Some(d.branch.clone()),
-                                        placeholder: "develop".to_string(),
-                                        enabled: Some(part_supported(SettingsPart::Repository)),
-                                        on_value_change: Some(Box::new(move |v| d3.update(|s| s.branch = v))),
-                                        ..Default::default()
-                                    });
+                            });
+                        };
+                        let branch_field = || {
+                            FieldRow("기본 브랜치", || {
+                                EmberField(FieldOptions {
+                                    fill_max_width: true,
+                                    text: Some(d.branch.clone()),
+                                    placeholder: "develop".to_string(),
+                                    enabled: Some(part_supported(SettingsPart::Repository)),
+                                    on_value_change: Some(Box::new(move |v| d3.update(|s| s.branch = v))),
+                                    ..Default::default()
                                 });
+                            });
+                        };
+                        // `.ps-grid`: two columns, one at 560 px and below.
+                        if new_project_fields_stacked(window.width_dp) {
+                            repo_field();
+                            branch_field();
+                        } else {
+                            { use ::compose_rust::ui::Row; Row!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+                                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = repo_field) };
+                                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = branch_field) };
                             }) };
-                        }) };
+                        }
                         for e in errors.iter() {
                             Label(e.message(), Fs::Xs, Weight::Regular, Some(paint(p.red.strong)), None);
                         }
@@ -1844,10 +1852,11 @@ pub(super) fn SettingsSheet(
                         .collect();
                     let model_is_open = model_open.get();
                     let mode_is_open = mode_open.get();
-                    // `.ps-grid` of two `.ps-field.full` rows: 하네스 · 모델 · 추론 강도 with its
-                    // account note under the chip, then 권한 모드, each label above its chip.
+                    // `.ps-grid` of two `.ps-field.full` rows: 하네스 · 모델 with its account note
+                    // under the chip, then 권한 모드, each label above its chip. The mockup's label
+                    // adds 추론 강도; the saved default has no effort, so this one does not name it.
                     { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
-                        FieldRow("하네스 \u{00b7} 모델 \u{00b7} 추론 강도", || {
+                        FieldRow("하네스 \u{00b7} 모델", || {
                             let close_model = {
                                 let o = model_open;
                                 move || o.set(false)
@@ -2113,7 +2122,7 @@ fn ComputerCheck(c: &ComputerChip, on: bool, project: String) {
     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().height(H_CTL).background(paint(bg)).border(1.0, paint(edge)).squircle(CORNER_SM), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
             let id = c.id.clone();
-            { use ::compose_rust::ui::Checkbox; Checkbox!(on, move |v| set_assignment(project.clone(), id.clone(), v), modifier = Modifier::new().size(16.0, 16.0).corner_radius(CORNER_2XS)) };
+            { use ::compose_rust::ui::Checkbox; Checkbox!(on, move |v| set_assignment(project.clone(), id.clone(), v), modifier = Modifier::new().size(16.0, 16.0).squircle(CORNER_2XS)) };
             let icon = match crate::app::ui::project::computer_icon(c) {
                 crate::app::ui::project::ComputerIcon::Server => ICON_SERVER_SVG,
                 crate::app::ui::project::ComputerIcon::Pc => ICON_PC_SVG,
@@ -3026,6 +3035,118 @@ mod tests {
         }
     }
 
+    /// The settings sheet of a project with no members, as a tree, at a window size.
+    fn settings_tree(size: (f32, f32)) -> SheetTree {
+        crate::app::ui::window_size::set_opened_for_test(Some(size));
+        let mut host = Host::new(|| {
+            Box::new(Recomposer::new(|| {
+                let b = ProjectBox {
+                    id: "ember".into(),
+                    name: "ember".into(),
+                    members: vec![],
+                    running: 0,
+                    waiting: 0,
+                    computers: vec![],
+                    top: None,
+                    repo: None,
+                    branch: None,
+                };
+                let closed = remember(|| mutable_state_of(Some("ember".to_string())));
+                let full = remember(|| mutable_state_of(None::<String>));
+                SettingsSheet(&b, &[], closed, full, || {});
+            }))
+        });
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        crate::app::ui::window_size::set_opened_for_test(None);
+        let mut nodes = std::collections::HashMap::new();
+        let mut texts = Vec::new();
+        for m in batch.iter() {
+            match m {
+                Mutation::Create { node_id, widget } => {
+                    nodes.insert(*node_id, (format!("{widget:?}"), None));
+                }
+                Mutation::Insert { parent_id, node_id, .. } => {
+                    if let Some(n) = nodes.get_mut(node_id) {
+                        n.1 = Some(*parent_id);
+                    }
+                }
+                Mutation::SetProp { node_id, value: PropertyValue::String(t), .. } => texts.push((t.to_string(), *node_id)),
+                _ => {}
+            }
+        }
+        (nodes, texts)
+    }
+
+    #[test]
+    fn fr_l26_profile_overrides_are_two_a_row_and_stack_on_a_phone() {
+        // `.ps-grid`: two columns, one at 560 px and below.
+        let _guard = crate::app::services::test_guard();
+        let names = override_harnesses().map(|(_, name)| name);
+        let (nodes, texts) = settings_tree((1440.0, 900.0));
+        assert_eq!(nearest_shared(&nodes, &texts, names[0], names[1]), "Row", "side by side at 1440");
+        assert_eq!(nearest_shared(&nodes, &texts, names[0], names[2]), "Column", "the third is on the next row");
+        let (nodes, texts) = settings_tree((390.0, 844.0));
+        assert_eq!(nearest_shared(&nodes, &texts, names[0], names[1]), "Column", "stacked at 390");
+    }
+
+    #[test]
+    fn fr_l26_the_settings_repository_fields_stack_on_a_phone() {
+        let _guard = crate::app::services::test_guard();
+        let (nodes, texts) = settings_tree((1440.0, 900.0));
+        assert_eq!(nearest_shared(&nodes, &texts, "저장소", "기본 브랜치"), "Row", "side by side at 1440");
+        let (nodes, texts) = settings_tree((390.0, 844.0));
+        assert_eq!(nearest_shared(&nodes, &texts, "저장소", "기본 브랜치"), "Column", "stacked at 390");
+    }
+
+    #[test]
+    fn fr_l26_member_defaults_have_a_label_above_each_picker() {
+        // `.ps-field.full` twice: 하네스 · 모델 and its account note, then 권한 모드.
+        let _guard = crate::app::services::test_guard();
+        let (nodes, texts) = settings_tree((1440.0, 900.0));
+        let at = |want: &str| texts.iter().position(|(t, _)| t == want).unwrap_or_else(|| panic!("no {want}: {texts:?}"));
+        let (model, note, mode) = (at("하네스 \u{00b7} 모델"), at("계정은 하네스의 프로필을 따릅니다."), at("권한 모드"));
+        assert!(at("새 팀원 기본값") < model && model < note && note < mode, "{texts:?}");
+        assert_eq!(nearest_shared(&nodes, &texts, "하네스 \u{00b7} 모델", "권한 모드"), "Column", "one under the other");
+        // The saved default has a harness and a model and no effort, so no label promises one.
+        assert!(!texts.iter().any(|(t, _)| t.contains("추론 강도")), "{texts:?}");
+    }
+
+    #[test]
+    fn fr_l4_the_computer_checkbox_is_square_as_in_the_mockup() {
+        let _guard = crate::app::services::test_guard();
+        let chip = ComputerChip { id: "mac-mini".into(), name: "mac-mini".into(), ..Default::default() };
+        let mut host = Host::new(move || {
+            let chip = chip.clone();
+            Box::new(Recomposer::new(move || ComputerCheck(&chip, true, "ember".into())))
+        });
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let check = batch
+            .iter()
+            .find_map(|m| match m {
+                Mutation::Create { node_id, widget: compose_rust::WidgetKind::Checkbox } => Some(*node_id),
+                _ => None,
+            })
+            .expect("a checkbox");
+        let shapes: Vec<String> = batch
+            .iter()
+            .filter_map(|m| match m {
+                Mutation::SetModifier { node_id, modifier, .. } if *node_id == check => Some(format!("{modifier:?}")),
+                _ => None,
+            })
+            .collect();
+        assert!(shapes.iter().any(|m| m.starts_with("Shape") && m.contains(&format!("{CORNER_2XS:?}"))), "{shapes:?}");
+    }
+
+    #[test]
+    fn fr_l26_1_the_new_project_sheet_opens_with_the_caret_in_its_name() {
+        // The mockup's `projNew` ends with `n.focus()` on the name field.
+        let src = include_str!("project.rs").split("#[cfg(test)]").next().unwrap();
+        let sheet = src.split("NEW_SEC_BASIC.0").next().unwrap().rsplit("let submit = {").next().unwrap();
+        assert!(sheet.contains("launched_effect((), move || async move { take.request() })"));
+        let name = src.split("FieldRow(\"이름\", || {").nth(1).unwrap().split("FieldRow(").next().unwrap();
+        assert!(name.contains("placeholder: NEW_NAME_HINT.to_string()") && name.contains("focus: Some(name_focus.clone())"));
+    }
+
     #[test]
     fn fr_l32_1_add_computer_caps_its_body_at_the_room() {
         // #876, compose-rust#778 (v0.0.11): the body takes Modifier::max_height(body_h) at every
@@ -3286,7 +3407,6 @@ mod tests {
             .split("\"프로필 덮어쓰기\"")
             .next()
             .expect("before profile section");
-        assert!(defaults_sec.contains("FlowRow!("), "compact chips wrap in a FlowRow");
         assert!(defaults_sec.contains("PopoverMenu(") && defaults_sec.contains("PopKind::Mode"));
         assert!(defaults_sec.contains("DefaultPickerChip("));
         assert!(defaults_sec.contains("member_default_model_choices()"));

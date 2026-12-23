@@ -19,7 +19,7 @@
 #   MainThreadWindow $getInitialState: focused and active.
 # `fr_e9_ledger_covers_generated_protocol` fails when the generated protocol has an actor or method
 # this file lacks, or this file names one the protocol does not have. A pin bump adds new methods
-# here as `todo` or `out` (docs/design/POST-1-0-EDITOR-CORE.md 4.4).
+# here as `todo` or `out`.
 
 [MainThreadAuthentication]
 "$registerAuthenticationProvider" = "todo"

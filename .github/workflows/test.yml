@@ -26,7 +26,8 @@
 #   windows        Oniguruma links on Windows; ember-node and ember-server build (#200), the server
 #                  with its ProjFS project mount (`mount-projfs`, FR-X8, #1234); the owner presence
 #                  tests run against the named-pipe door (FR-S12, #815); the ProjFS provider runs a
-#                  real projection; the Windows sandbox tests and its elevated setup run (FR-X9l, #1196)
+#                  real projection; the Windows sandbox tests and its elevated setup run (FR-X9l, #1196);
+#                  the client's `ember-ide-webview` binary links on MSVC (#1165)
 #   android        build the release-profile arm64 Android APK (FR-L36, #770)
 name: Test
 
@@ -104,6 +105,7 @@ jobs:
       - name: Every Mach-O file of a cross build has the target arch (#1300)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/check-arch.test.sh
+
       - name: OSE build retries its source clone and npm ci (#1463)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/ose-build-retry.test.sh
@@ -473,7 +475,8 @@ jobs:
     runs-on: windows-latest
     # 50 was enough for the node, server and owner presence work; the Oniguruma link test reuses
     # the client build the owner presence test makes.
-    timeout-minutes: 75
+    # The ide-webview binary adds a client build with the feature (#1165).
+    timeout-minutes: 90
     env:
       CARGO_BUILD_JOBS: "2"
       CARGO_TERM_COLOR: always
@@ -534,6 +537,9 @@ jobs:
       # onig_sys compiles the C library with `cc`: a C compiler and the library build on Windows.
       - name: cargo test (Oniguruma link test)
         run: cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test onig_link
+      # The IDE window host links the WebView2 loader, which needs advapi32 on MSVC (#1165).
+      - name: cargo build (ide-webview binary, client)
+        run: cargo build --locked --manifest-path ember-units/ember-client/Cargo.toml --features ide-webview --bin ember-ide-webview
       # FR-X9l on Windows: the restricted-token sandbox's planning, the setup detection and the
       # runs (a denied write fails, an allowed one lands, broad write grants do not reach the
       # command, missing read-only paths get placeholders, network-off and deny-read are refused

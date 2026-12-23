@@ -1,30 +1,18 @@
-//! Ember file transfer between the user's devices (SPEC `FR-F1`..`FR-F10`, `INTENT.md` D24).
+//! What protects a received file (SPEC `FR-F1` to `FR-F16`, `FR-D2`, `INTENT.md` D24, D58).
 //!
-//! A device-side library. Peers talk only through transport streams ([`crate::transport`]) (`FR-F6`); the Ember
-//! server is not in the path and stores no offer metadata.
-//!
-//! **First unit (status: written, not compiled).** It covers the offer handshake only:
+//! ember-server and ember-node both receive files, and these rules exist once, here:
 //!
 //! - [`names`]: file and folder name cleaning, never overwriting (`FR-F9`, `FR-F8`).
-//! - [`limits`]: the per-offer size limit (`FR-F10`).
-//! - [`mode`]: the receive mode and its decision (`FR-F9`).
-//! - [`state`]: the transfer state machine with an injected clock (`FR-F3`, `FR-F4`).
-//! - [`wire`]: the versioned, length-prefixed messages Offer, Accept, Decline and Cancel.
-//! - [`session`]: sending an offer and answering one over a transport stream.
+//! - [`limits`]: the size limit of an offer and how long it waits for an answer (`FR-F10`, `FR-F3`).
+//! - [`mode`]: the receive mode (`FR-F9`).
+//! - [`received_dir`]: which folder may hold received files (`FR-F12`).
+//! - [`store`]: writing chunks, resuming, hash checks and the history (`FR-F5`, `FR-F8`, `FR-F11`).
 //!
-//! **No file bytes move in this unit.** Chunk streaming, resume, hashing and progress are the next
-//! unit. The app's `TransferService` trait can be implemented on top of [`session`] later.
+//! Each unit chooses its folder and decides who may accept. File bytes reach a node as transfer
+//! work ([`crate::work`], `FR-X9d`), so this module opens no stream of its own.
 
 pub mod limits;
 pub mod mode;
 pub mod names;
 pub mod received_dir;
-pub mod session;
-pub mod state;
 pub mod store;
-pub mod wire;
-
-/// The transport service name a device listens on for transfer offers.
-pub const SERVICE: &str = "ember-transfer/1";
-
-pub use crate::transport::PeerId;

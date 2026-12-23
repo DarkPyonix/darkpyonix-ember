@@ -74,6 +74,8 @@ message Work {
     // A byte tunnel to this computer's DarkPyonix manager (SPEC FR-X12). Answers PipeReady, then
     // PipeFrame both ways, as EgressOpen.
     ManagerOpen manager_open = 97;
+    // The ids and versions of the user's VS Code extensions on this node (SPEC FR-L31.14b (3)).
+    Empty vscode_extensions_read = 98;
   }
   // Who asked for the work and how to recognise it when it is sent again.
   WorkContext context = 2;
@@ -182,6 +184,7 @@ message Output {
     TransferRecord transfer_record = 93;
     TransferOffset transfer_offset = 94;
     TransferStoredList transfer_stored = 95;
+    VscodeExtensionList vscode_extensions = 96;
   }
 }
 
@@ -190,6 +193,16 @@ message Done {}
 message Cancel {}
 
 message Empty {}
+
+// Only ids and versions, never code, settings or paths (SPEC FR-L31.14b (3)).
+message VscodeExtensionList {
+  repeated VscodeExtension extensions = 1;
+}
+
+message VscodeExtension {
+  string id = 1;
+  string version = 2;
+}
 
 // The work was not carried out. Always the last frame of its stream.
 message Refused {

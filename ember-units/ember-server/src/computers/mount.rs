@@ -18,8 +18,12 @@
 //! it (SPEC `FR-X8`): the server CLI's working directory, and the cwd of a Claude Code or ACP
 //! session's agent ([`super::Computers::prepare_start`] hands it to the start request).
 //!
-//! Without any of these features, or with `EMBER_MOUNT=off`, nothing is mounted and the file
-//! tools stay local (the behaviour before this module).
+//! The release build turns on `mount-nfs` for macOS and `mount-fuse` for Linux
+//! (`.github/workflows/publish-release.yml`). Without a mechanism (a build without any of these
+//! features, or `EMBER_MOUNT=off`), nothing is mounted and a Claude Code or ACP session on another
+//! computer is **refused** at start ([`MountError::Unavailable`], `Computers::prepare_start`): its
+//! file tools would otherwise act on this server's disk instead of the node's (FR-X1, FR-X2).
+//! Sessions on this server need no mount and are unaffected.
 //!
 //! # Lifecycle
 //!
@@ -117,15 +121,7 @@ impl MountSettings {
     }
 
     pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> MountSettings {
-        let auto = if FUSE {
-            Mechanism::Fuse
-        } else if PROJFS {
-            Mechanism::Projfs
-        } else if cfg!(feature = "mount-nfs") {
-            Mechanism::Nfs
-        } else {
-            Mechanism::Off
-        };
+        let auto = compiled_mechanism();
         let mechanism = match get(ENV_MOUNT).as_deref() {
             Some("off" | "0" | "false") => Mechanism::Off,
             Some("nfs") => Mechanism::Nfs,
@@ -144,6 +140,20 @@ impl MountSettings {
             idle_grace: Duration::from_secs(120),
             mount_dir: get(ENV_MOUNT_DIR).map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("ember-mounts")),
         }
+    }
+}
+
+/// The mechanism `auto` picks for this build and platform: FUSE on Linux (no root needed),
+/// ProjFS on Windows, else NFS, else none.
+pub fn compiled_mechanism() -> Mechanism {
+    if FUSE {
+        Mechanism::Fuse
+    } else if PROJFS {
+        Mechanism::Projfs
+    } else if cfg!(feature = "mount-nfs") {
+        Mechanism::Nfs
+    } else {
+        Mechanism::Off
     }
 }
 
@@ -499,6 +509,25 @@ pub enum MountError {
     MountPoint(#[from] cmd::MountPointError),
     #[error("project mount: mounting {path} failed: {error:#}")]
     Mount { path: PathBuf, error: anyhow::Error },
+    /// No mount mechanism on this server, so the session's file tools would act on this
+    /// server's disk instead of the computer's (FR-X1); the start is refused.
+    #[error("cannot start this session on computer \"{computer}\": its file tools need a project mount, and this ember server has none ({reason}). Without it they would read and edit this server's disk instead of \"{computer}\"'s. Switch the session to the main server, or run an ember server built with the project mount (mount-nfs on macOS, mount-fuse on Linux, mount-projfs on Windows) without EMBER_MOUNT=off.")]
+    Unavailable { computer: String, reason: String },
+}
+
+/// Why this server has no project mount, for [`MountError::Unavailable`].
+pub fn unavailable_reason() -> String {
+    let env = std::env::var(ENV_MOUNT).ok();
+    if matches!(env.as_deref(), Some("off" | "0" | "false")) {
+        return format!("{ENV_MOUNT}={} turns it off", env.unwrap_or_default());
+    }
+    match Os::current() {
+        None => "this server's operating system has no supported mount client".into(),
+        Some(_) if compiled_mechanism() == Mechanism::Off => {
+            "it was built without the mount-nfs, mount-fuse or mount-projfs feature".into()
+        }
+        Some(_) => "the project mount could not be enabled at startup; see the server log".into(),
+    }
 }
 
 struct Entry {
@@ -1270,5 +1299,28 @@ pub(crate) mod tests {
         assert!(s.allow_shadow);
         assert!(s.cache.op_timeout < cmd::NfsOptions::new(1).worst_case_wait());
         assert_eq!(MountSettings::from_vars(|k| (k == ENV_MOUNT).then(|| "nfs".into())).mechanism, Mechanism::Nfs);
+    }
+
+    #[test]
+    fn fr_x2_default_settings_use_the_mount_this_build_has() {
+        let want = compiled_mechanism();
+        assert_eq!(MountSettings::from_vars(|_| None).mechanism, want);
+        if cfg!(feature = "mount-nfs") && ember_platform::os::current().is_macos() {
+            assert_eq!(want, Mechanism::Nfs);
+        }
+        if FUSE && ember_platform::os::current().is_linux() {
+            assert_eq!(want, Mechanism::Fuse);
+        }
+        // The chosen mechanism has a real mounter, not the one that always fails.
+        let m = mounter_for(&MountSettings::from_vars(|_| None));
+        let name = match want {
+            Mechanism::Off => "none",
+            Mechanism::Nfs => "nfs",
+            Mechanism::Fuse => "fuse",
+            Mechanism::Projfs => "projfs",
+        };
+        assert_eq!(m.name(), name);
+        // `EMBER_MOUNT=off` still turns it off (and remote Claude Code sessions are then refused).
+        assert_eq!(MountSettings::from_vars(|k| (k == ENV_MOUNT).then(|| "off".into())).mechanism, Mechanism::Off);
     }
 }

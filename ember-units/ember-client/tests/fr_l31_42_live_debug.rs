@@ -113,11 +113,16 @@ impl Drop for Server {
     }
 }
 
+/// How long a start may take to reach the breakpoint. The debugpy extension launches its adapter
+/// only when the Python extension has finished looking for interpreters, and that runs
+/// `conda info --json` when conda is installed: 18.7 s on GitHub's linux-x64 runner, which ships
+/// Miniconda, for a stop after 22.4 s (#1442). Without conda the stop takes 3 to 10 s.
+const STOP_WINDOW: Duration = Duration::from_secs(120);
+
 /// What the debug updates said so far.
 #[derive(Default)]
 struct Seen {
-    /// Every update with its time since the first start, for the failure report (#445: on
-    /// linux-x64 the first start neither stops nor fails, and the step log alone cannot say why).
+    /// Every update with its time since the first start, for the failure report.
     trace: Vec<String>,
     t0: Option<Instant>,
     sessions: Vec<SessionInfo>,
@@ -350,7 +355,7 @@ async fn fr_l31_42_live_python_stops_at_a_breakpoint_reads_a_variable_and_runs_o
         session
             .start_debugging(ConfigSelector::Name(CONFIG_NAME.into()))
             .unwrap();
-        let outcome = pump(&mut rx, &mut seen, Duration::from_secs(20), |s| {
+        let outcome = pump(&mut rx, &mut seen, STOP_WINDOW, |s| {
             s.failed.is_some() || s.stopped()
         })
         .await;
@@ -368,23 +373,6 @@ async fn fr_l31_42_live_python_stops_at_a_breakpoint_reads_a_variable_and_runs_o
         }
     }
     if !started {
-        // Diagnostics for #445, not a retry: the test fails either way. Keep reading for another
-        // 90 s to tell a late stop (a slow start) from a start that never goes anywhere.
-        let _ = pump(&mut rx, &mut seen, Duration::from_secs(90), |s| {
-            s.failed.is_some() || s.stopped()
-        })
-        .await;
-        eprintln!(
-            "[live-debug] after the 20 s window: {} at {:.1} s",
-            if seen.stopped() {
-                "stopped"
-            } else if seen.failed.is_some() {
-                "failed"
-            } else {
-                "still no stop"
-            },
-            t.elapsed().as_secs_f64()
-        );
         report(&seen, &root);
     }
     assert!(

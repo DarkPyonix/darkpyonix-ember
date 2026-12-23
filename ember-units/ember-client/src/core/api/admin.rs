@@ -1011,6 +1011,9 @@ mod tests {
         assert!(list.markets[1].removable);
         assert_eq!(extension_search_path("rust analyzer", 0, OPEN_VSX_MARKET), "/ide/extensions/search?q=rust%20analyzer&offset=0");
         assert_eq!(extension_search_path("x", 30, "m 1"), "/ide/extensions/search?q=x&offset=30&market=m%201");
+        // An install names the market its result came from the same way.
+        assert_eq!(extension_install_body("a.b", OPEN_VSX_MARKET), json!({ "id": "a.b" }));
+        assert_eq!(extension_install_body("a.b", "m1"), json!({ "id": "a.b", "market": "m1" }));
         assert_eq!(market_path("m/1"), "/ide/markets/m%2F1");
     }
 

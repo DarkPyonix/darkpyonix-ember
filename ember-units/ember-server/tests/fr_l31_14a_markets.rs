@@ -30,6 +30,10 @@ impl Probe for FakeProbe {
         self.asked.lock().unwrap().push(search_url.to_string());
         Ok(self.answer.clone())
     }
+
+    async fn download(&self, url: &str) -> anyhow::Result<(u16, Option<String>, Vec<u8>)> {
+        panic!("adding a market downloads nothing: {url}");
+    }
 }
 
 fn markets(probe: Arc<FakeProbe>) -> (Arc<Store>, Markets) {

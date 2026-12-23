@@ -306,6 +306,7 @@ async fn serve_main() -> anyhow::Result<()> {
     let store_for_channels = store.clone();
     let store_for_guest = store.clone();
     let store_for_editor = store.clone();
+    let store_for_vscode_extensions = store.clone();
     let store_for_owner_profile = store.clone();
     // One `Enrol` for the whole process: the owner's routes (mint, confirm, deny) and the enrol door
     // (redeem, poll, from step C3a) share its failure windows and its pending-token map, which live per instance.
@@ -341,7 +342,10 @@ async fn serve_main() -> anyhow::Result<()> {
             tracing::warn!("project mount disabled: {e:#}");
         }
     } else {
-        tracing::info!("project mount off; Claude Code file tools stay on this server");
+        tracing::warn!(
+            "project mount off ({}); Claude Code and ACP sessions on other computers are refused at start",
+            computers::mount::unavailable_reason()
+        );
     }
     computers.install(&sessions);
     // The agent CLI's own API traffic leaves through the session's current computer (FR-X6).
@@ -663,11 +667,20 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(computers::fs::router(computers.clone()))
         .merge(computers::transfers::router(computers.clone()))
         .merge(computers::ports::router(computers.clone()))
+        .merge(computers::manager_forward::router(computers.clone()))
         .merge(ember_server::api::harnesses::router(sessions.clone(), computers.clone()))
         .merge(ember_server::api::git::router(sessions.clone(), computers.clone()))
         .merge(ember_server::api::integrations::router(sessions.clone(), computers.clone(), github_status.clone()))
         .merge(ember_server::api::ide::router_with_computers(sessions.clone(), ide, computers.clone()))
         .merge(ember_server::api::ide_extensions::router(computers.clone()))
+        .merge(ember_server::vscode_extensions::router(
+            Arc::new(ember_server::vscode_extensions::VscodeExtensions::new(
+                store_for_vscode_extensions,
+                Arc::new(ember_server::vscode_extensions::NodeLists(computers.clone())),
+                Arc::new(ember_server::vscode_extensions::Web::new()?),
+            )),
+            editor_settings.clone(),
+        ))
         .merge(ember_server::editor_settings::router(editor_settings))
         .merge(ember_server::owner::profile::router(store_for_owner_profile))
         .merge(ember_server::schedules::api::agent_router(scheduler.clone(), a2a.clone()))
@@ -678,6 +691,8 @@ async fn serve_main() -> anyhow::Result<()> {
             provisioning,
             github_status,
         ))
+        // FR-S21: web screens; the agent route checks the runtime token itself.
+        .merge(ember_server::api::web::router(sessions.clone(), computers.clone(), a2a.clone()))
         .merge(ember_server::mcp::api::router(mcp))
         .merge(ember_server::channels::api::router_with_a2a_door(store_for_channels, sessions.clone(), &data_dir, a2a.clone(), guest_door.clone()))
         .merge(ember_server::jobs::api::router(session_jobs, a2a.clone()))

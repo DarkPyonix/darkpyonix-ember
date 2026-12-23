@@ -16,6 +16,7 @@
 | HTTP API | `ember-units/ember-server/src/computers/api.rs` | `GET/POST /api/computers`, `GET/DELETE /api/computers/{id}`, `GET/PUT /api/sessions/{id}/computer`. `POST /api/computers {name, peer, addrs?, token}` registers by peer id; `addrs` are `host:port` of the node's letify listener (UDP), dialed as `PeerAddr::direct` on a LAN or without a hub. A body without `peer` is 400 `peer_id_missing`; a `url` field is refused. |
 | Codex executor | `ember-units/ember-server/src/computers/codex_exec.rs` | Loopback WebSocket (`ws://127.0.0.1:<port>/<secret>`) that codex app-server connects to. It serves Codex's exec-server protocol itself and carries out each process and file request as work on the node (`ExecStart`, the `Fs*` kinds; FR-X9l). No codex binary runs on the node (FR-A12, #1196). |
 | Browser egress | `ember-units/ember-server/src/computers/egress.rs`, `ember-units/ember-node/src/egress.rs` | Per computer, a loopback SOCKS5 listener (`socks5://127.0.0.1:<port>`) that a project's browser uses as `--proxy-server`; each connection becomes one node `/egress` stream where the node runs SOCKS5 (FR-R1, see `REMOTE-BROWSER.md`). A computer that is some project's browser egress cannot be removed (409). |
+| Manager forward | `ember-units/ember-server/src/computers/manager_forward.rs`, `drivers/ember-network/src/work/client/manager.rs` | Per computer, on the owner's request, a loopback port (`http://127.0.0.1:<port>`) on the server's machine that carries each connection over one `ManagerOpen` work tunnel to the DarkPyonix manager that node uses (FR-X12, FR-X12a). `POST`/`DELETE /api/computers/{id}/manager-forward` are owner routes, `GET` reads the state. The server is the only peer a node admits, so the forward lives on the server's machine. Kept in memory until closed, the computer is removed, or the server stops. |
 | Claude shim | `ember-units/ember-server/src/computers/shim.rs`, `ember-units/ember-server/src/bin/ember-exec.rs` | `CLAUDE_CODE_SHELL_PREFIX` target; runs Bash-tool commands on the node as work frames (FR-X9b) through the server's exec bridge and carries the cwd back. |
 | Exec bridge | `ember-units/ember-server/src/computers/bridge.rs` | The shim's only channel to nodes (FR-X9i): a Unix domain socket with mode 0600 in a 0700 folder of the runtime dir, or a named pipe with an owner-only security descriptor on Windows. Each connection sends a per-launch secret first; a wrong secret is closed before any frame is read; a matching one becomes one stream to the node's `ember-work` service over the server's transport. |
 | Mount | `ember-units/ember-server/src/computers/mount.rs` (+ `mount/`) | Mounts a Claude Code session's cwd from its node at the same path: `remote_fs.rs` (node-backed filesystem with caches), `nfs.rs` (loopback NFSv3, feature `mount-nfs`), `served.rs` (`RemoteFs` as the platform driver's `ember_platform::vfs::Filesystem`, which the driver serves through FUSE on Linux, feature `mount-fuse`, and projects with ProjFS on a Windows server, feature `mount-projfs`, in a new directory under `EMBER_MOUNT_DIR` rather than at the node's path; SPEC `FR-X8`, #1234), `cmd.rs` (mount commands, mount point checks). **Written, not compiled or run**; see § Project mount. |
@@ -75,8 +76,9 @@ one, and its next launch, a switch of its computer, or the removal of the comput
 server does not see each shim call end, so the launch is the unit and the number of live secrets
 is bounded by the number of sessions). Read / Edit / Write / Glob / Grep operate on the server's disk, where
 the session's cwd is mounted from the node (§ Project mount); with the mount off (`EMBER_MOUNT=off`
-or a build without the features) the project path must exist on the server as before (the
-adapter refuses to start otherwise). Hooks and stdio MCP launches, which
+or a build without the features) a Claude Code or ACP session on a node is refused at start
+(`MountError::Unavailable`, FR-X1), because its file tools would otherwise edit the server's own
+copy of the path. The release build has the mount on (NFS on macOS, FUSE on Linux). Hooks and stdio MCP launches, which
 the prefix also wraps, run locally by default (`EMBER_EXEC_NON_TOOL=remote` sends them too).
 
 ## Project mount
@@ -178,7 +180,7 @@ whose node is unreachable fails with "computer … is unreachable".
   costs one deadline per request until the transport's own idle timeout closes it and the next
   request re-dials (forgetting the connection on timeout would also cut healthy concurrent
   requests). WebSockets (exec, terminal attach) still have no deadline on either reach.
-- **Project mount not built in CI or run** (features off by default). Written against `nfsserve` 0.11.0 and `fuser` 0.18.0
+- **Project mount not built in CI or run** (features off by default; the release build turns them on, so a release is its first compile). Written against `nfsserve` 0.11.0 and `fuser` 0.18.0
   read from their published sources. To verify on the Mac mini and the Pi: non-root
   `mount_nfs` on a user-owned directory, the exact `mount_nfs` option names (`deadtimeout`,
   `nonegnamecache`, `actimeo`, `retrycnt`), macOS NFS client behaviour with nfsserve

@@ -71,6 +71,11 @@ message Work {
     TransferResumeOffset transfer_resume_offset = 94;
     TransferControl transfer_control = 95;
     Empty transfer_history_clear = 96;
+    // A byte tunnel to this computer's DarkPyonix manager (SPEC FR-X12). Answers PipeReady, then
+    // PipeFrame both ways, as EgressOpen.
+    ManagerOpen manager_open = 97;
+    // The ids and versions of the user's VS Code extensions on this node (SPEC FR-L31.14b (3)).
+    Empty vscode_extensions_read = 98;
   }
   // Who asked for the work and how to recognise it when it is sent again.
   WorkContext context = 2;
@@ -179,6 +184,7 @@ message Output {
     TransferRecord transfer_record = 93;
     TransferOffset transfer_offset = 94;
     TransferStoredList transfer_stored = 95;
+    VscodeExtensionList vscode_extensions = 96;
   }
 }
 
@@ -187,6 +193,16 @@ message Done {}
 message Cancel {}
 
 message Empty {}
+
+// Only ids and versions, never code, settings or paths (SPEC FR-L31.14b (3)).
+message VscodeExtensionList {
+  repeated VscodeExtension extensions = 1;
+}
+
+message VscodeExtension {
+  string id = 1;
+  string version = 2;
+}
 
 // The work was not carried out. Always the last frame of its stream.
 message Refused {
@@ -308,6 +324,10 @@ enum NodeKind {
 // ------------------------------------------------------------------------------------------
 // Bidirectional stream to the node's SOCKS5 exit. The admitted server runs the SOCKS client.
 message EgressOpen {}
+
+// Bidirectional stream to this computer's DarkPyonix manager (SPEC FR-X12). The node adds no
+// bytes: the caller authenticates to the manager with the manager's own token.
+message ManagerOpen {}
 
 message PipeReady {}
 

@@ -289,3 +289,22 @@ test('transport: a throwing host reports failure instead of falling back', () =>
   assert.equal(r.ok, false);
   assert.equal(r.transport, 'webview2');
 });
+
+// ---------------------------------------------------------------- NFR-B1 workbench ready
+function fakeWin(marks) {
+  return { performance: { getEntriesByName: (name, type) => (type === 'mark' ? marks.filter((m) => m === name) : []) } };
+}
+
+test('workbench ready is VS Code\'s code/didStartWorkbench performance mark', () => {
+  assert.equal(d.isWorkbenchReady(fakeWin([])), false);
+  assert.equal(d.isWorkbenchReady(fakeWin(['code/didLoadWorkbenchMain'])), false);
+  assert.equal(d.isWorkbenchReady(fakeWin(['code/didLoadWorkbenchMain', 'code/didStartWorkbench'])), true);
+  assert.equal(d.isWorkbenchReady({}), false);
+  assert.equal(d.isWorkbenchReady({ performance: { getEntriesByName() { throw new Error('x'); } } }), false);
+});
+
+test('the workbench_ready message is a known kind with the window id only', () => {
+  const m = d.buildWorkbenchReadyMessage('w-1');
+  assert.deepEqual(m, { kind: 'workbench_ready', sourceWindowId: 'w-1' });
+  assert.equal(d.KINDS.workbench_ready, true);
+});

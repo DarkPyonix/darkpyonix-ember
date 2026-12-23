@@ -52,21 +52,22 @@ hands it to the unit. A unit's library code never builds one.
 pub struct Network { /* transport, dialer, gate, hub enrolment */ }
 
 pub struct NetworkConfig {
-    pub key: KeySource,                  // key store with a file fallback, or a given key
+    pub key: SecretKey,                  // loaded by the binary through the driver's key store
     pub listen: Option<SocketAddr>,
-    pub relay: RelayChoice,              // the relay order and the main server's relay role
-    pub hub: Option<HubEnrolment>,       // hub address and registration store
+    pub relay: Option<RelayConfig>,      // the configured relay; it wins over the hub's
+    pub letify: LetifyConfig,            // the backend's settings, the relay role included
+    pub hub: Option<HubEnrolment>,       // hub address, registration file, the main server's id
 }
 
 impl Network {
-    /// Production: loads the key, asks the hub, binds.
+    /// Production: asks the hub, binds. Only a binary's entry calls it.
     pub async fn start(config: NetworkConfig) -> Result<Network, NetworkError>;
     /// Tests: a peer of an in-memory network.
     pub fn in_memory(net: &MemNetwork) -> Network;
 
     pub fn peer_id(&self) -> PeerId;
     pub fn gate(&self) -> &PeerGate;     // allow, revoke; fed by the unit
-    pub fn listen(&self, service: &str) -> Result<Listener, NetworkError>; // admitted peers only
+    pub fn listen(&self, service: &str) -> Result<AdmittedListener, NetworkError>;
     pub async fn open(&self, peer: &PeerAddr, service: &str) -> Result<BiStream, NetworkError>;
     pub fn status(&self) -> watch::Receiver<NetworkStatus>; // online, relayed or direct, revoked
 }

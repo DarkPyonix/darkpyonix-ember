@@ -307,6 +307,7 @@ async fn serve_main() -> anyhow::Result<()> {
     let store_for_guest = store.clone();
     let store_for_editor = store.clone();
     let store_for_vscode_extensions = store.clone();
+    let store_for_markets = store.clone();
     let store_for_owner_profile = store.clone();
     // One `Enrol` for the whole process: the owner's routes (mint, confirm, deny) and the enrol door
     // (redeem, poll, from step C3a) share its failure windows and its pending-token map, which live per instance.
@@ -672,7 +673,14 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(ember_server::api::git::router(sessions.clone(), computers.clone()))
         .merge(ember_server::api::integrations::router(sessions.clone(), computers.clone(), github_status.clone()))
         .merge(ember_server::api::ide::router_with_computers(sessions.clone(), ide, computers.clone()))
-        .merge(ember_server::api::ide_extensions::router(computers.clone()))
+        .merge({
+            let markets = std::sync::Arc::new(ember_server::api::ide_markets::Markets::new(
+                store_for_markets,
+                std::sync::Arc::new(ember_server::api::ide_markets::HttpProbe::new()),
+            ));
+            ember_server::api::ide_extensions::router(computers.clone(), markets.clone())
+                .merge(ember_server::api::ide_markets::router(markets))
+        })
         .merge(ember_server::vscode_extensions::router(
             Arc::new(ember_server::vscode_extensions::VscodeExtensions::new(
                 store_for_vscode_extensions,

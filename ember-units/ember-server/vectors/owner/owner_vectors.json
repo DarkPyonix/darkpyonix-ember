@@ -846,6 +846,21 @@
     },
     {
       "method": "GET",
+      "template": "/api/ide/markets",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/ide/markets",
+      "class": "owner"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/ide/markets/{id}",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
       "template": "/api/integrations/github",
       "class": "token"
     },

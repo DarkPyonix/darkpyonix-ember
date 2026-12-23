@@ -38,6 +38,9 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+url = "2"
+# An extension's engine range (SPEC FR-L31.14a (4)); already in Cargo.lock.
+semver = "1"
 tokio = { version = "1", features = ["full"] }
 # In-process node for the local computer (git relay, FR-G4).
 tower = { version = "0.5", features = ["util"] }
@@ -53,6 +56,8 @@ hyper-util = { version = "0.1", features = ["server", "server-graceful", "tokio"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 sha2 = "0.10"
+# Reads package.json of a VSIX a user market sent (SPEC FR-L31.14a (4)).
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1"
 # Project mount, macOS server: loopback NFSv3 server (BSD-3-Clause). See src/computers/mount.rs.

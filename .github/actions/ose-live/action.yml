@@ -83,9 +83,7 @@ runs:
 
     - name: Live debugging with ms-python.debugpy (FR-L31.42)
       # #445: a Python file stops at a breakpoint through the unmodified debugpy extension from
-      # Open VSX, a variable is read and the run continues. Not a gate until its first green run
-      # (gates change in their own PR); the leader flips it after that run.
-      continue-on-error: true
+      # Open VSX, a variable is read and the run continues. A gate: a failure fails the run.
       shell: bash
       run: cargo test --locked $OSE_LIVE_CARGO_ARGS --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test fr_l31_42_live_debug -- --nocapture
 

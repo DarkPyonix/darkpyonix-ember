@@ -115,7 +115,7 @@ pub struct IconResolver {
     ids: std::collections::HashMap<String, dioxus_compose::html::prelude::AssetId>,
 }
 
-impl dioxus_compose::html::prelude::ImageResolver for IconResolver {
+impl dioxus_compose::html::prelude::ResourceResolver for IconResolver {
     fn resolve(&mut self, url: &str) -> Option<dioxus_compose::html::prelude::AssetId> {
         let name = url.strip_prefix("icon:")?;
         if let Some(id) = self.ids.get(name) {

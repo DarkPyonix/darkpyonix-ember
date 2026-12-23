@@ -10,8 +10,9 @@ use super::{
     EditorSettingsRecord, EditorSettingsSnapshot, MAX_FRAME,
 };
 
-/// The record for `settings`, which name each VSIX by hash only (SPEC FR-W6 (3)). A record whose encoding is
-/// over [`MAX_FRAME`] is refused here, with its size, rather than when the frame is written.
+/// The record for `settings`, which name each VSIX by hash only (SPEC FR-W6 (3)). A record whose
+/// encoding is over [`MAX_FRAME`] is refused here, with its size, rather than when the frame is
+/// written.
 pub(crate) fn encode_settings(
     settings: &NodeEditorSettings,
 ) -> Result<EditorSettingsRecord, String> {

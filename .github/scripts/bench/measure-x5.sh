@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# FR-X5 / NFR-X1 (#81): runs ember-node's ignored test `record_per_session_cost`
+# FR-X5 / NFR-X1 (#81): runs ember-node's test `record_per_session_cost`, built with the feature `measure`
 # (ember-units/ember-node/tests/memory.rs) in a release build and prints a SPEC-ready line with
 # the environment (OS, CPU, memory, rustc, git commit).
 #
@@ -57,8 +57,8 @@ else
     set +e
     (
         cd "$repo/ember-units/ember-node"
-        CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" cargo test --release --locked --test memory \
-            -- --ignored --nocapture --exact record_per_session_cost
+        CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" cargo test --release --locked --features measure \
+            --test memory -- --nocapture --exact record_per_session_cost
     ) 2>&1 | tee "$raw"
     status=${PIPESTATUS[0]}
     set -e

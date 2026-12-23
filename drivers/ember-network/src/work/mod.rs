@@ -250,7 +250,7 @@ pub fn compression(work: &Work, kind: &work::Kind) -> Result<Compression, Box<Ou
 /// messages. These kinds also open bulk streams (SPEC `FR-X9g`). A new kind has to answer here.
 pub fn carries_chunks(kind: &work::Kind) -> bool {
     match kind {
-        work::Kind::Egress(_) | work::Kind::OseRelay(_) => true,
+        work::Kind::Egress(_) | work::Kind::ManagerOpen(_) | work::Kind::OseRelay(_) => true,
         work::Kind::Git(_) => true,
         work::Kind::FsRead(_) | work::Kind::FsWrite(_) | work::Kind::FsPwrite(_) => true,
         work::Kind::TransferWrite(_) => true,
@@ -270,6 +270,7 @@ pub fn carries_chunks(kind: &work::Kind) -> bool {
         | work::Kind::OseExtensionRemove(_)
         | work::Kind::EditorSettingsGet(_)
         | work::Kind::EditorSettingsPut(_)
+        | work::Kind::VscodeExtensionsRead(_)
         | work::Kind::FsStat(_)
         | work::Kind::FsLstat(_)
         | work::Kind::FsList(_)
@@ -429,6 +430,12 @@ impl FrameReader {
     }
 }
 
+/// The bytes `output` takes encoded: what a node counts against the bound on the answers it keeps
+/// by work id (SPEC FR-X9c).
+pub fn encoded_len(output: &Output) -> usize {
+    output.encoded_len()
+}
+
 /// An [`Output`] refusing the work.
 pub fn refused(code: RefusalCode, message: impl Into<String>) -> Output {
     Output {
@@ -474,7 +481,7 @@ pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::K
         (work::Kind::Exec(_) | work::Kind::ServerCli(_), kind @ input::Kind::Exec(_)) => Ok(kind),
         (work::Kind::ServerCli(_), kind @ input::Kind::ServerCliAnswer(_)) => Ok(kind),
         (work::Kind::TermAttach(_), kind @ input::Kind::Term(_)) => Ok(kind),
-        (work::Kind::Egress(_), kind @ input::Kind::Pipe(_)) => Ok(kind),
+        (work::Kind::Egress(_) | work::Kind::ManagerOpen(_), kind @ input::Kind::Pipe(_)) => Ok(kind),
         (work::Kind::Git(_), kind @ input::Kind::Git(_)) => Ok(kind),
         (
             work::Kind::FsWrite(_) | work::Kind::FsPwrite(_) | work::Kind::TransferWrite(_),
@@ -491,6 +498,7 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::Describe(_) => "describe",
         work::Kind::ListPorts(_) => "list_ports",
         work::Kind::Egress(_) => "egress",
+        work::Kind::ManagerOpen(_) => "manager_open",
         work::Kind::Exec(_) => "exec",
         work::Kind::TermCreate(_) => "term_create",
         work::Kind::TermList(_) => "term_list",
@@ -518,6 +526,7 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::Git(_) => "git",
         work::Kind::EditorSettingsGet(_) => "editor_settings_get",
         work::Kind::EditorSettingsPut(_) => "editor_settings_put",
+        work::Kind::VscodeExtensionsRead(_) => "vscode_extensions_read",
         work::Kind::OseLaunch(_) => "ose_launch",
         work::Kind::OseRelay(_) => "ose_relay",
         work::Kind::OseExtensionInstall(_) => "ose_extension_install",

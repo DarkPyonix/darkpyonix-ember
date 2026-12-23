@@ -62,7 +62,9 @@ pub mod egress;
 pub mod enrol;
 pub mod fs;
 pub mod fs_watch;
+pub mod manager_forward;
 pub mod metrics;
+pub mod node_path;
 pub mod mount;
 pub mod observations;
 pub mod ports;
@@ -334,6 +336,27 @@ impl From<rusqlite::Error> for ComputerError {
 /// other computer).
 pub const DUPLICATE_PEER: &str = "a computer with this peer id is already registered";
 
+/// The start of the refusal text when this server has no transport to reach a computer with.
+pub const NO_TRANSPORT: &str = "this server has no transport";
+
+/// The start and end of the refusal text for a name another computer has.
+const NAME_TAKEN_START: &str = "a computer named ";
+const NAME_TAKEN_END: &str = " already exists";
+
+/// The typed `code` of a registration refusal, so that a client tells them apart without reading
+/// the text: `peer_id_missing` (no peer id given), `peer_already_registered` (another computer
+/// has this peer id), `name_taken` (another computer has this name) and `transport_off` (this
+/// server has no transport). `None` for any other error.
+pub fn register_refusal_code(e: &ComputerError) -> Option<&'static str> {
+    match e {
+        ComputerError::MissingPeerId => Some("peer_id_missing"),
+        ComputerError::BadRequest(m) if m == DUPLICATE_PEER => Some("peer_already_registered"),
+        ComputerError::BadRequest(m) if m.starts_with(NAME_TAKEN_START) && m.ends_with(NAME_TAKEN_END) => Some("name_taken"),
+        ComputerError::BadRequest(m) if m.starts_with(NO_TRANSPORT) => Some("transport_off"),
+        _ => None,
+    }
+}
+
 /// Backfill `computers.peer_id` from `peer_json` during [`schema::PEER_ID_UNIQUE_MIGRATION`]
 /// (#640). Rows whose `peer_json` does not parse as a canonical `PeerAddr` (`FR-N6`) are skipped,
 /// and any pre-existing duplicate `peer_id` (possible on databases created before #637) is
@@ -473,7 +496,7 @@ impl Registry {
                         return Err(ComputerError::BadRequest(DUPLICATE_PEER.into()));
                     }
                 }
-                Err(ComputerError::BadRequest(format!("a computer named {name:?} already exists")))
+                Err(ComputerError::BadRequest(format!("{NAME_TAKEN_START}{name:?}{NAME_TAKEN_END}")))
             }
             Err(e) => Err(e.into()),
         }
@@ -991,6 +1014,9 @@ pub struct Computers {
     runtime_dir: Mutex<Option<PathBuf>>,
     /// Browser egress listeners (loopback SOCKS5 → node work), by computer id.
     egress: Mutex<HashMap<String, egress::EgressListener>>,
+    /// Manager forwards the owner opened (loopback port to a node's DarkPyonix manager, FR-X12a),
+    /// by computer id.
+    manager_forwards: Mutex<HashMap<String, ember_network::work::client::ManagerForward>>,
     /// Consecutive probes that must disagree with a session's computer before it moves (FR-X3).
     debounce: std::sync::atomic::AtomicU32,
     /// Seconds between probes of designated computers (FR-X3).
@@ -1077,6 +1103,7 @@ impl Computers {
             bridge: Mutex::new(None),
             runtime_dir: Mutex::new(None),
             egress: Mutex::new(HashMap::new()),
+            manager_forwards: Mutex::new(HashMap::new()),
             debounce: std::sync::atomic::AtomicU32::new(fallback_env().0),
             watch_secs: std::sync::atomic::AtomicU64::new(fallback_env().1),
             flap: Mutex::new(HashMap::new()),
@@ -1110,24 +1137,37 @@ impl Computers {
 
     /// Mount (or release) the session's project directory for its next agent start: a Claude
     /// Code or ACP session on a node gets its cwd mounted here; on this server it needs none.
-    pub async fn prepare_start(&self, rec: &SessionRecord) -> anyhow::Result<()> {
-        let Some(mounts) = self.mounts() else { return Ok(()) };
+    ///
+    /// Returns the directory the agent runs in when it is not the record's cwd: where the mounter
+    /// placed the project (ProjFS on a Windows server, FR-X8), `None` for a mount at the node's
+    /// path or none at all. Without a project mount such a session on a node is refused (FR-X1):
+    /// its file tools would otherwise act on this server's disk.
+    pub async fn prepare_start(&self, rec: &SessionRecord) -> anyhow::Result<Option<std::path::PathBuf>> {
         // Claude Code's own file tools need the project here. An ACP agent's file and shell tools
         // go through the ACP client methods (served on the computer), but its other built-in
         // tools (search, LSP, …) read the cwd directly, so it gets the same mount.
         if !matches!(rec.agent, AgentKind::ClaudeCode | AgentKind::Acp(_)) {
-            return Ok(());
+            return Ok(None);
         }
         let computer = match self.registry.session_computer(&rec.id)? {
             Some(sc) => self.resolve(&sc.computer_id)?,
             None => None,
         };
-        match computer {
-            Some(c) => Ok(mounts.acquire(&rec.id, &c, std::path::Path::new(&rec.cwd)).await.map(drop)?),
-            None => {
-                mounts.release(&rec.id).await;
-                Ok(())
+        match (computer, self.mounts()) {
+            (Some(c), Some(mounts)) => {
+                let at = mounts.acquire(&rec.id, &c, std::path::Path::new(&rec.cwd)).await?;
+                Ok(Some(at).filter(|at| at != std::path::Path::new(&rec.cwd)))
             }
+            // Fail safe: never run the agent with local file tools for another computer.
+            (Some(c), None) => {
+                tracing::warn!(session = %rec.id, computer = %c.name, "refusing a start on another computer: no project mount");
+                Err(mount::MountError::Unavailable { computer: c.name.clone(), reason: mount::unavailable_reason() }.into())
+            }
+            (None, Some(mounts)) => {
+                mounts.release(&rec.id).await;
+                Ok(None)
+            }
+            (None, None) => Ok(None),
         }
     }
 
@@ -1289,7 +1329,7 @@ impl Computers {
         }
         let Some(dialer) = &self.dialer else {
             return Err(ComputerError::BadRequest(format!(
-                "this server has no transport; set {}=1 to register computers",
+                "{NO_TRANSPORT}; set {}=1 to register computers",
                 crate::transport::ENABLE_ENV
             )));
         };
@@ -1323,6 +1363,7 @@ impl Computers {
             b.revoke_peer(&c);
         }
         self.egress.lock().unwrap().remove(id);
+        self.manager_forwards.lock().unwrap().remove(id);
         Ok(())
     }
 
@@ -1759,6 +1800,14 @@ impl Computers {
                 req.env.extend(self.claude_env(&rec.id, &c, sc.env.as_ref())?);
                 if let Some((_, Some(ctl))) = self.mounts.get() {
                     req.env.push((mount::ENV_CTL.into(), ctl.path.to_string_lossy().into_owned()));
+                }
+                // A mount placed in a directory of its own (ProjFS): the shim sends the node's
+                // path, not the placed one, as the command's directory (FR-X8).
+                if let Some(m) = self.mounts() {
+                    let placed = m.placed_roots(&rec.id);
+                    if !placed.is_empty() {
+                        req.env.push((shim::ENV_MOUNT_ROOTS.into(), shim::encode_mount_roots(&placed)?));
+                    }
                 }
             }
             AgentKind::Codex => {
@@ -2546,6 +2595,44 @@ mod tests {
         }
     }
 
+    /// FR-X8, D63: where the mounter places the project (ProjFS on a Windows server), the start
+    /// is told that directory, for Claude Code and ACP sessions alike.
+    #[tokio::test]
+    async fn prepare_start_returns_the_directory_the_mounter_placed() {
+        let f = mount::tests::fx_with(false, true);
+        let proj = f.base.join("proj");
+        let net = ember_network::transport::mem::MemNetwork::new();
+        let st = crate::transport::ServerTransport::new(net.transport());
+        let c = Computers::with_transport(
+            Registry::open_in_memory().unwrap(),
+            default_connector(),
+            Some("/x/ember-exec".into()),
+            Some(st.dialer.clone()),
+        );
+        let sockets = ember_platform::test_support::ScratchSocketDir::new();
+        c.set_runtime_dir(sockets.path().to_path_buf());
+        c.enable_mounts(f.mounts.clone(), Some(sockets.path())).unwrap();
+        let node = PeerAddr::new(ember_network::transport::SecretKey::generate().peer_id());
+        let pi = c.register("pi", &node).unwrap();
+        for s in ["claude", "acp"] {
+            c.registry().set_session_computer(s, &pi.id, Some(&sample_env()), None).unwrap();
+        }
+        let placed = f.base.join("mounts").join("proj");
+        let claude_rec = record("claude", AgentKind::ClaudeCode, &proj);
+        let claude = c.prepare_start(&claude_rec).await.unwrap();
+        assert_eq!(claude, Some(placed.clone()));
+        // The shim learns the placed root and the node's root, to send the node's path (FR-X8).
+        let mut req = StartRequest { cwd: placed.clone(), ..Default::default() };
+        c.configure_start(&claude_rec, &mut req).unwrap();
+        let roots = req.env.iter().find(|(k, _)| k == shim::ENV_MOUNT_ROOTS).map(|(_, v)| v.clone());
+        assert_eq!(roots, Some(format!("{}\t{}", placed.display(), proj.display())));
+        // A second session on the same project shares the mount and gets the same directory.
+        let acp_kind = AgentKind::Acp(crate::agents::AcpName::register("acp-x8-placed").unwrap());
+        let acp = c.prepare_start(&record("acp", acp_kind, &proj)).await.unwrap();
+        assert_eq!(acp, Some(placed));
+        c.shutdown().await;
+    }
+
     #[tokio::test]
     async fn claude_sessions_on_a_node_get_their_cwd_mounted() {
         let f = mount::tests::fx(false);
@@ -2596,6 +2683,37 @@ mod tests {
         let e = c.prepare_start(&record("claude", AgentKind::ClaudeCode, &f.base.join("gone"))).await.unwrap_err();
         assert!(e.to_string().contains("does not exist on computer"), "{e:#}");
         c.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn fr_x1_without_a_mount_claude_code_on_a_node_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        // The same path exists on this server: without the refusal the agent would edit it here.
+        let proj = dir.path().join("proj");
+        std::fs::create_dir(&proj).unwrap();
+        let dialer = Dialer::new(ember_network::transport::mem::MemNetwork::new().transport());
+        let c = Computers::with_transport(Registry::open_in_memory().unwrap(), default_connector(), Some("/x/ember-exec".into()), Some(dialer));
+        assert!(c.mounts().is_none());
+        let pi = c.register("pi", &PeerAddr::new(ember_network::transport::SecretKey::generate().peer_id())).unwrap();
+        let acp = AgentKind::Acp(crate::agents::AcpName::register("fr-x1-acp").unwrap());
+        for (id, agent) in [("claude", AgentKind::ClaudeCode), ("acp", acp)] {
+            c.registry().set_session_computer(id, &pi.id, Some(&sample_env()), None).unwrap();
+            let e = c.prepare_start(&record(id, agent, &proj)).await.unwrap_err();
+            let msg = format!("{e:#}");
+            assert!(msg.contains("\"pi\"") && msg.contains("project mount"), "{msg}");
+            assert!(
+                matches!(e.downcast_ref::<mount::MountError>(), Some(mount::MountError::Unavailable { .. })),
+                "{msg}"
+            );
+        }
+
+        // Codex runs its tools on the node through the exec-server: no mount needed.
+        c.registry().set_session_computer("codex", &pi.id, Some(&sample_env()), None).unwrap();
+        c.prepare_start(&record("codex", AgentKind::Codex, &proj)).await.unwrap();
+        // On the main server itself Claude Code needs no mount.
+        c.prepare_start(&record("never-switched", AgentKind::ClaudeCode, &proj)).await.unwrap();
+        c.registry().set_session_computer("claude", LOCAL, None, None).unwrap();
+        c.prepare_start(&record("claude", AgentKind::ClaudeCode, &proj)).await.unwrap();
     }
 
     #[test]

@@ -160,6 +160,7 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
         // An attach is never deduplicated: re-attaching resumes by output offset instead.
         work::Kind::TermAttach(attach) => attach_work(&node, attach, &mut inputs, &mut out).await,
         work::Kind::OseRelay(request) => ose::relay(&node, &request.launch_id, &mut inputs, &mut out).await,
+        work::Kind::ManagerOpen(_) => ose::tunnel(&node, &mut inputs, &mut out).await,
         work::Kind::Egress(_) => {
             let policy = node.egress_policy().clone();
             if !policy.enabled {
@@ -258,36 +259,9 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
 
 /// Bridges the tunnel's pipe frames to a SOCKS5 service on this node (`FR-X6`).
 async fn run_egress(policy: Arc<crate::egress::EgressPolicy>, inputs: &mut Inputs, out: &mut Outputs) {
-    use tokio::io::AsyncReadExt;
-
     let (near, socks) = tokio::io::duplex(2 * wire::MAX_CHUNK);
     let (mut read, mut write) = tokio::io::split(near);
-    let bridge = async {
-        let receive = async {
-            loop {
-                let frame = match inputs.recv().await {
-                    Some(Ok(wire::Input { kind: Some(input::Kind::Pipe(frame)) })) => Some(frame),
-                    Some(Ok(_)) => return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected node work tunnel frame")),
-                    Some(Err(error)) => return Err(io::Error::other(error)),
-                    None => None,
-                };
-                if wire::pipe::deliver(&mut write, frame).await? {
-                    return Ok(());
-                }
-            }
-        };
-        let send = async {
-            let mut buf = vec![0; wire::MAX_CHUNK];
-            loop {
-                let n = read.read(&mut buf).await?;
-                out.send(&self::out(output::Kind::Pipe(wire::pipe::frame(&buf[..n])))).await.map_err(io::Error::other)?;
-                if n == 0 {
-                    return Ok::<_, io::Error>(());
-                }
-            }
-        };
-        tokio::try_join!(receive, send)
-    };
+    let bridge = bridge_pipe(&mut read, &mut write, inputs, out);
     let service = async move { crate::egress::serve_socks5(socks, crate::egress::SocksAuth::None, policy).await };
     tokio::pin!(bridge, service);
     tokio::select! {
@@ -300,6 +274,43 @@ async fn run_egress(policy: Arc<crate::egress::EgressPolicy>, inputs: &mut Input
             let _ = bridge.await;
         }
     }
+}
+
+/// Joins a tunnel's pipe frames to a local byte stream until both directions ended (`FR-X6`,
+/// `FR-X12`): each side's EOF is a typed half-close, the other direction stays open.
+async fn bridge_pipe(
+    read: &mut (impl tokio::io::AsyncRead + Unpin),
+    write: &mut (impl tokio::io::AsyncWrite + Unpin),
+    inputs: &mut Inputs,
+    out: &mut Outputs,
+) -> io::Result<()> {
+    use tokio::io::AsyncReadExt;
+
+    let receive = async {
+        loop {
+            let frame = match inputs.recv().await {
+                Some(Ok(wire::Input { kind: Some(input::Kind::Pipe(frame)) })) => Some(frame),
+                Some(Ok(_)) => return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected node work tunnel frame")),
+                Some(Err(error)) => return Err(io::Error::other(error)),
+                None => None,
+            };
+            if wire::pipe::deliver(&mut *write, frame).await? {
+                return Ok(());
+            }
+        }
+    };
+    let send = async {
+        let mut buf = vec![0; wire::MAX_CHUNK];
+        loop {
+            let n = read.read(&mut buf).await?;
+            out.send(&self::out(output::Kind::Pipe(wire::pipe::frame(&buf[..n])))).await.map_err(io::Error::other)?;
+            if n == 0 {
+                return Ok::<_, io::Error>(());
+            }
+        }
+    };
+    tokio::try_join!(receive, send)?;
+    Ok(())
 }
 
 /// The answer of work that gets one: carried out once per work id (`FR-X9c`). With an id the node
@@ -431,6 +442,12 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
             let report = node.editor_settings().apply(node.editor().source(), settings).await;
             out(output::Kind::EditorApplyResult(wire::editor_settings::encode_report(&report)))
         }
+        work::Kind::VscodeExtensionsRead(_) => match read_vscode_extensions(vscode_extensions_json().as_deref()) {
+            Ok(list) => out(output::Kind::VscodeExtensions(wire::VscodeExtensionList {
+                extensions: list.into_iter().map(|e| wire::VscodeExtension { id: e.id, version: e.version }).collect(),
+            })),
+            Err(error) => wire::refused(RefusalCode::Internal, error),
+        },
         work::Kind::OseLaunch(request) => ose::launch(node, request).await,
         work::Kind::OseExtensionInstall(request) => ose::install(node, request).await,
         work::Kind::OseExtensionRemove(request) => ose::remove(node, &request.id).await,
@@ -533,6 +550,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
         | work::Kind::TermAttach(_)
         | work::Kind::Git(_)
         | work::Kind::Egress(_)
+        | work::Kind::ManagerOpen(_)
         | work::Kind::OseRelay(_)
         | work::Kind::FsRead(_)
         | work::Kind::FsWrite(_)
@@ -554,10 +572,33 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
 /// dropped first. Its start and its exit are always kept.
 const EXEC_BUFFER: usize = 4 << 20;
 
+/// The most finished unary results the node keeps by work id (SPEC FR-X9c, owner 2026-12-04):
+/// past it the oldest is dropped first.
+const KEPT_ANSWERS: usize = 4096;
+
+/// The most bytes (encoded) the kept results of finished unary work take together; past it the
+/// oldest is dropped first.
+const KEPT_BYTES: usize = 32 << 20;
+
+/// A result larger than this keeps only its id (FR-X9c): the work runs again on a repeat.
+const LARGE_ANSWER: usize = 64 << 10;
+
 /// The work this node holds by work id: running execs and the results of finished work.
 struct Works {
     times: WorkTimes,
-    entries: Mutex<HashMap<Vec<u8>, Entry>>,
+    entries: Mutex<Table>,
+}
+
+/// The entries by work id, with the finished unary ones in the order they finished, so the oldest
+/// goes first when a bound is passed.
+#[derive(Default)]
+struct Table {
+    map: HashMap<Vec<u8>, Entry>,
+    /// Finished unary work by id and finish time, oldest first. An item whose entry has gone or
+    /// was replaced (its time differs) is skipped.
+    order: VecDeque<(Vec<u8>, Instant)>,
+    /// The encoded bytes of the kept answers.
+    bytes: usize,
 }
 
 enum Entry {
@@ -565,7 +606,73 @@ enum Entry {
     /// Unary work being carried out; its result arrives on the channel.
     Running(watch::Receiver<Option<wire::Output>>),
     /// Boxed: an answer is far larger than the other variants.
-    Answer { output: Box<wire::Output>, at: Instant },
+    Answer { output: Box<wire::Output>, at: Instant, bytes: usize },
+    /// Finished unary work whose result was large or reads state (a listing, Git): only its id
+    /// is kept, and the same work sent again runs again.
+    Forgotten { at: Instant },
+}
+
+/// Whether a result keeps only its id: kinds that read state (listings, matches, Git, snapshots),
+/// which a repeat may read again, and any result over [`LARGE_ANSWER`]. Changes (writes, control,
+/// kill) and refusals stay kept, so they are not carried out twice.
+fn keeps_only_id(output: &wire::Output, bytes: usize) -> bool {
+    bytes > LARGE_ANSWER
+        || matches!(
+            output.kind,
+            Some(
+                output::Kind::Git(_)
+                    | output::Kind::DirListing(_)
+                    | output::Kind::GlobMatches(_)
+                    | output::Kind::GrepMatches(_)
+                    | output::Kind::PortList(_)
+                    | output::Kind::TermList(_)
+                    | output::Kind::TermSnapshot(_)
+                    | output::Kind::Description(_)
+            )
+        )
+}
+
+impl Table {
+    /// Keeps the result of finished unary work `id`, then drops the oldest kept results while
+    /// more than [`KEPT_ANSWERS`] or [`KEPT_BYTES`] are kept.
+    fn finish(&mut self, id: Vec<u8>, output: wire::Output) {
+        let at = Instant::now();
+        let bytes = wire::encoded_len(&output);
+        let entry = if keeps_only_id(&output, bytes) {
+            Entry::Forgotten { at }
+        } else {
+            self.bytes += bytes;
+            Entry::Answer { output: Box::new(output), at, bytes }
+        };
+        self.order.push_back((id.clone(), at));
+        if let Some(old) = self.map.insert(id, entry) {
+            self.forget(&old);
+        }
+        while self.order.len() > KEPT_ANSWERS || self.bytes > KEPT_BYTES {
+            let Some((id, at)) = self.order.pop_front() else { break };
+            self.remove_finished(&id, at);
+        }
+    }
+
+    /// Removes the finished entry `id` if it is the one that finished at `at`.
+    fn remove_finished(&mut self, id: &[u8], at: Instant) {
+        let current = match self.map.get(id) {
+            Some(Entry::Answer { at: kept, .. } | Entry::Forgotten { at: kept }) => *kept == at,
+            _ => false,
+        };
+        if current {
+            if let Some(old) = self.map.remove(id) {
+                self.forget(&old);
+            }
+        }
+    }
+
+    /// Takes a removed entry's bytes off the count.
+    fn forget(&mut self, entry: &Entry) {
+        if let Entry::Answer { bytes, .. } = entry {
+            self.bytes -= bytes;
+        }
+    }
 }
 
 /// What to do with unary work that carries an id.
@@ -590,8 +697,7 @@ struct RunningUnary<'a> {
 
 impl RunningUnary<'_> {
     fn finish(mut self, output: wire::Output) {
-        let mut entries = self.works.entries.lock().unwrap();
-        entries.insert(self.id.clone(), Entry::Answer { output: Box::new(output.clone()), at: Instant::now() });
+        self.works.entries.lock().unwrap().finish(self.id.clone(), output.clone());
         if let Some(result) = self.result.take() {
             result.send_replace(Some(output));
         }
@@ -602,8 +708,8 @@ impl Drop for RunningUnary<'_> {
     fn drop(&mut self) {
         if self.result.is_some() {
             let mut entries = self.works.entries.lock().unwrap();
-            if matches!(entries.get(&self.id), Some(Entry::Running(_))) {
-                entries.remove(&self.id);
+            if matches!(entries.map.get(&self.id), Some(Entry::Running(_))) {
+                entries.map.remove(&self.id);
             }
         }
     }
@@ -617,17 +723,28 @@ enum Found {
 
 impl Works {
     fn new(times: WorkTimes) -> Self {
-        Self { times, entries: Mutex::new(HashMap::new()) }
+        Self { times, entries: Mutex::new(Table::default()) }
     }
 
     /// Forgets finished work kept longer than [`WorkTimes::keep_finished`].
-    fn purge(&self, entries: &mut HashMap<Vec<u8>, Entry>) {
+    fn purge(&self, entries: &mut Table) {
         let keep = self.times.keep_finished;
-        entries.retain(|_, entry| match entry {
+        entries.map.retain(|_, entry| match entry {
             Entry::Exec(job) => job.finished_at().is_none_or(|at| at.elapsed() < keep),
             Entry::Running(_) => true,
-            Entry::Answer { at, .. } => at.elapsed() < keep,
+            Entry::Answer { at, .. } | Entry::Forgotten { at } => at.elapsed() < keep,
         });
+        entries.bytes = entries
+            .map
+            .values()
+            .map(|entry| match entry {
+                Entry::Answer { bytes, .. } => *bytes,
+                _ => 0,
+            })
+            .sum();
+        while entries.order.front().is_some_and(|(_, at)| at.elapsed() >= keep) {
+            entries.order.pop_front();
+        }
     }
 
     /// The exec `id` names, or a new one started from `start`. With no id the exec is never
@@ -641,22 +758,23 @@ impl Works {
         };
         let mut entries = self.entries.lock().unwrap();
         self.purge(&mut entries);
-        match entries.get(id) {
+        match entries.map.get(id) {
             Some(Entry::Exec(job)) => return Found::Exec(job.clone()),
             Some(Entry::Answer { output, .. }) => return Found::Answer(output.clone()),
             Some(Entry::Running(_)) => {
                 return Found::Answer(Box::new(wire::refused(RefusalCode::Conflict, "this work id belongs to other running work")))
             }
-            None => {}
+            // A start error kept by id only starts again.
+            Some(Entry::Forgotten { .. }) | None => {}
         }
         // Started under the lock, so the same Work sent twice at once starts one process.
         match ExecJob::start(node, start) {
             Ok(job) => {
-                entries.insert(id.to_vec(), Entry::Exec(job.clone()));
+                entries.map.insert(id.to_vec(), Entry::Exec(job.clone()));
                 Found::Exec(job)
             }
             Err(answer) => {
-                entries.insert(id.to_vec(), Entry::Answer { output: answer.clone(), at: Instant::now() });
+                entries.finish(id.to_vec(), (*answer).clone());
                 Found::Answer(answer)
             }
         }
@@ -667,13 +785,14 @@ impl Works {
     fn begin(&self, id: Vec<u8>) -> Unary<'_> {
         let mut entries = self.entries.lock().unwrap();
         self.purge(&mut entries);
-        match entries.get(&id) {
+        match entries.map.get(&id) {
             Some(Entry::Exec(_)) => Unary::Exec,
             Some(Entry::Running(result)) => Unary::Wait(result.clone()),
             Some(Entry::Answer { output, .. }) => Unary::Done(output.clone()),
-            None => {
+            // Only the id was kept: the work runs again.
+            Some(Entry::Forgotten { .. }) | None => {
                 let (result, receiver) = watch::channel(None);
-                entries.insert(id.clone(), Entry::Running(receiver));
+                entries.map.insert(id.clone(), Entry::Running(receiver));
                 Unary::Run(RunningUnary { works: self, id, result: Some(result) })
             }
         }
@@ -1422,4 +1541,195 @@ fn term_event_in(event: proto::TermEvent, epoch: u64) -> wire::Output {
         proto::TermEvent::Error { message } => Kind::Error(message),
     };
     out(output::Kind::TermEvent(wire::TermEvent { kind: Some(kind) }))
+}
+
+#[cfg(test)]
+mod kept_work_tests {
+    //! FR-X5 against FR-X9c: the results the node keeps by work id must not grow with the number
+    //! of sessions. Every `WorkClient` request carries a fresh random work id, and `once` keeps
+    //! each unary answer (write, stat, list, Git) for `keep_finished` (10 minutes), with no bound
+    //! on count or bytes, so the FR-X5 recorder grows by the kept answers of every session (#81).
+    //! These tests count the kept entries directly, so they need no RSS measurement.
+
+    use super::*;
+
+    /// A plausible answer of one `fs_list` over the recorder's root: eight files.
+    fn listing() -> wire::Output {
+        let entries = (0..8)
+            .map(|n| wire::DirEntry { name: format!("s{n}.txt"), size: 64 * 1024, ..Default::default() })
+            .collect();
+        out(output::Kind::DirListing(wire::DirListing { path: "/root".into(), entries }))
+    }
+
+    fn work_id(n: usize) -> Vec<u8> {
+        let mut id = vec![0u8; 16];
+        id[..8].copy_from_slice(&(n as u64).to_le_bytes());
+        id
+    }
+
+    fn kept(works: &Works) -> usize {
+        works.entries.lock().unwrap().map.len()
+    }
+
+    fn kept_bytes(works: &Works) -> usize {
+        works
+            .entries
+            .lock()
+            .unwrap()
+            .map
+            .values()
+            .map(|entry| match entry {
+                Entry::Answer { output, .. } => match &output.kind {
+                    Some(output::Kind::Git(chunk)) => chunk.data.len(),
+                    _ => 0,
+                },
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// 10,000 requests of unary work, each with a fresh id as `WorkClient::context` sends, inside
+    /// the 10-minute window. The kept answers must stay under a fixed count, not one per request.
+    #[tokio::test]
+    async fn kept_answers_do_not_grow_with_sessions() {
+        let works = Works::new(WorkTimes::default());
+        for n in 0..10_000 {
+            let answer = once(&works, Some(work_id(n)), async { listing() }).await;
+            assert!(matches!(answer.kind, Some(output::Kind::DirListing(_))));
+        }
+        let kept = kept(&works);
+        assert!(kept <= 4096, "the node keeps {kept} answers after 10,000 requests; FR-X5 needs a bound");
+    }
+
+    /// Git answers are kept whole, up to `MAX_REPLY` (64 MiB) each. 64 answers of 1 MiB must not
+    /// all stay resident.
+    #[tokio::test]
+    async fn kept_answer_bytes_are_bounded() {
+        let works = Works::new(WorkTimes::default());
+        for n in 0..64 {
+            let data = vec![b'g'; 1 << 20];
+            once(&works, Some(work_id(n)), async move { out(output::Kind::Git(wire::GitChunk { data, last: true })) })
+                .await;
+        }
+        let bytes = kept_bytes(&works);
+        assert!(bytes <= 32 << 20, "the node keeps {bytes} bytes of Git answers; FR-X5 needs a bound");
+    }
+
+    /// A write's answer, small and a change: kept so a repeat does not write again.
+    fn written(n: usize) -> wire::Output {
+        out(output::Kind::FileWritten(wire::FileWritten { size: n as u64, ..Default::default() }))
+    }
+
+    /// A bound must not break FR-X9c (5): a write's result sent again with its id soon after is
+    /// the kept one, and the write does not run again.
+    #[tokio::test]
+    async fn recent_answer_is_still_returned_by_id() {
+        let works = Works::new(WorkTimes::default());
+        for n in 0..100 {
+            once(&works, Some(work_id(n)), async move { written(n) }).await;
+        }
+        let again = once(&works, Some(work_id(99)), async {
+            if true {
+                panic!("ran twice");
+            }
+            written(0)
+        })
+        .await;
+        assert_eq!(again, written(99));
+    }
+
+    /// Owner, 2026-12-04: a listing or Git answer keeps only its id; the same id sent again runs
+    /// the work again.
+    #[tokio::test]
+    async fn large_kinds_keep_only_the_id_and_run_again() {
+        let works = Works::new(WorkTimes::default());
+        once(&works, Some(work_id(1)), async { listing() }).await;
+        let runs = std::sync::atomic::AtomicUsize::new(0);
+        let again = once(&works, Some(work_id(1)), async {
+            runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            listing()
+        })
+        .await;
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(matches!(again.kind, Some(output::Kind::DirListing(_))));
+        assert!(matches!(works.entries.lock().unwrap().map.get(&work_id(1)), Some(Entry::Forgotten { .. })));
+    }
+
+    /// Small answers past the count bound: the oldest go first, the newest stay.
+    #[tokio::test]
+    async fn the_oldest_answers_go_first() {
+        let works = Works::new(WorkTimes::default());
+        for n in 0..KEPT_ANSWERS + 10 {
+            once(&works, Some(work_id(n)), async move { written(n) }).await;
+        }
+        let table = works.entries.lock().unwrap();
+        assert_eq!(table.map.len(), KEPT_ANSWERS);
+        assert!(!table.map.contains_key(&work_id(9)));
+        assert!(table.map.contains_key(&work_id(10)));
+        assert!(table.map.contains_key(&work_id(KEPT_ANSWERS + 9)));
+    }
+
+    /// Answers just under the large size fill the byte bound; the kept bytes stay under it and
+    /// match what the entries hold.
+    #[tokio::test]
+    async fn kept_bytes_stay_under_the_byte_bound() {
+        let works = Works::new(WorkTimes::default());
+        let message = "x".repeat(LARGE_ANSWER - 64);
+        for n in 0..1024 {
+            let message = message.clone();
+            once(&works, Some(work_id(n)), async move { wire::refused(RefusalCode::Internal, message) }).await;
+        }
+        let table = works.entries.lock().unwrap();
+        let held: usize = table
+            .map
+            .values()
+            .map(|entry| match entry {
+                Entry::Answer { output, .. } => wire::encoded_len(output),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(held, table.bytes);
+        assert!(table.bytes <= KEPT_BYTES, "kept {} bytes", table.bytes);
+        assert!(table.map.len() < 1024);
+    }
+}
+
+/// VS Code's list of installed extensions in the user's home (SPEC FR-L31.14b (3)).
+fn vscode_extensions_json() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join(".vscode").join("extensions").join("extensions.json"))
+}
+
+/// The ids and versions in `path`; no file (VS Code not installed, or no home) is an empty list.
+fn read_vscode_extensions(path: Option<&std::path::Path>) -> Result<Vec<ember_network::editor_config::InstalledExtension>, String> {
+    let Some(path) = path else { return Ok(vec![]) };
+    match std::fs::read_to_string(path) {
+        Ok(text) => ember_network::editor_config::parse_extensions_json(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+#[cfg(test)]
+mod vscode_extensions_tests {
+    use super::*;
+
+    #[test]
+    fn fr_l31_14b_a_node_without_vs_code_reports_an_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_vscode_extensions(Some(&dir.path().join("extensions.json"))).unwrap().is_empty());
+        assert!(read_vscode_extensions(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn fr_l31_14b_a_node_reads_only_ids_and_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("extensions.json");
+        std::fs::write(&p, r#"[{"identifier":{"id":"a.b"},"version":"1.0.0","location":{"path":"/secret"}}]"#).unwrap();
+        let list = read_vscode_extensions(Some(&p)).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].id.as_str(), list[0].version.as_str()), ("a.b", "1.0.0"));
+    }
 }

@@ -50,6 +50,8 @@ use crate::editor_config::{ApplyReport, EditorSettingsState, NodeEditorSettings}
 use crate::transport::{CloseReason, Connection, Dialer, PeerAddr, RecvHalf, SendHalf, TransportError};
 
 mod jobs;
+mod manager;
+pub use manager::ManagerForward;
 #[cfg(feature = "node-proto")]
 mod metrics;
 mod ose;
@@ -363,9 +365,30 @@ impl WorkClient {
         }
     }
 
+    /// The ids and versions of the user's VS Code extensions on the node (SPEC FR-L31.14b (3)).
+    pub async fn vscode_extensions(&self) -> Result<Vec<crate::editor_config::InstalledExtension>> {
+        match self.start(work::Kind::VscodeExtensionsRead(Empty {})).await?.read().await? {
+            output::Kind::VscodeExtensions(list) => Ok(list
+                .extensions
+                .into_iter()
+                .map(|e| crate::editor_config::InstalledExtension { id: e.id, version: e.version })
+                .collect()),
+            _ => Err(WorkError::Protocol("expected a VS Code extension list".into())),
+        }
+    }
+
     /// Opens one SOCKS5 byte tunnel to the selected computer.
     pub async fn open_egress(&self) -> Result<Pipe> {
         let mut stream = self.start(work::Kind::Egress(super::EgressOpen {})).await?;
+        match stream.read().await? {
+            output::Kind::PipeReady(_) => Ok(Pipe(stream)),
+            other => Err(WorkError::Protocol(format!("expected the tunnel to be ready, got {other:?}"))),
+        }
+    }
+
+    /// Opens one byte tunnel to the selected computer's DarkPyonix manager (SPEC `FR-X12`).
+    pub async fn open_manager(&self) -> Result<Pipe> {
+        let mut stream = self.start(work::Kind::ManagerOpen(super::ManagerOpen {})).await?;
         match stream.read().await? {
             output::Kind::PipeReady(_) => Ok(Pipe(stream)),
             other => Err(WorkError::Protocol(format!("expected the tunnel to be ready, got {other:?}"))),

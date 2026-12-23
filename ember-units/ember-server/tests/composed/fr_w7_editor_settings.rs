@@ -101,7 +101,8 @@ async fn start_fake_manager() -> (String, FakeManager) {
                 let new = m.vsix.lock().unwrap().insert(sha, body.to_vec()).is_none();
                 let status = if new { StatusCode::CREATED } else { StatusCode::NO_CONTENT };
                 status.into_response()
-            }),
+            })
+            .layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route(
             "/api/editor/{runtime}/presets",
@@ -724,4 +725,63 @@ async fn fr_w6_a_node_is_sent_the_theme_vsix() {
     wait_for("the server kept the report", || es::applied(&s.store, &c.id).unwrap().is_some()).await;
     let report = es::applied(&s.store, &c.id).unwrap().unwrap();
     assert!(report.all_applied(), "{report:?}");
+}
+
+/// Keeps `data` as the owner's confirmed GitHub `.vsix` of `id` at `version` (FR-L31.14b (3)) and
+/// adds the extension to the server record; its SHA-256.
+fn confirm_github(store: &Store, id: &str, version: &str, data: &[u8]) -> String {
+    use ember_server::vscode_extensions as vx;
+    let sha = ember_network::editor_config::BundledVsix::from_bytes(id, data.to_vec()).sha256;
+    store
+        .conn()
+        .execute(
+            "INSERT INTO vscode_extension_vsix (sha256, ext_id, data) VALUES (?1, ?2, ?3)",
+            rusqlite::params![sha, id, data],
+        )
+        .unwrap();
+    let state = vx::State {
+        entries: vec![vx::Entry {
+            id: id.into(),
+            installed: version.into(),
+            source: vx::Source::Github,
+            version: Some(version.into()),
+            repo: Some("acme/tool".into()),
+            vsix_url: None,
+            sha256: Some(sha.clone()),
+            alternative: None,
+            confirmed_by: Some("owner".into()),
+            confirmed_at: Some(1),
+        }],
+        ..Default::default()
+    };
+    store
+        .conn()
+        .execute("INSERT INTO vscode_extensions (id, json) VALUES (1, ?1)", [serde_json::to_string(&state).unwrap()])
+        .unwrap();
+    let mut record = es::load(store).unwrap();
+    record.extensions.push(ember_network::editor_config::EditorExtension { id: id.into(), version: Some(version.into()), vsix: None });
+    es::save(store, &record).unwrap();
+    sha
+}
+
+/// FR-W6 (3), FR-L31.14b (3) (#1489): most extensions are larger than one work frame (1 MiB). A
+/// confirmed one of 3 MiB reaches the node's manager byte for byte, the presets name it by its
+/// hash, and the theme and the settings apply with it.
+#[tokio::test]
+async fn fr_w6_a_confirmed_extension_over_one_frame_reaches_the_node() {
+    let (a, ma) = node_with_manager().await;
+    let s = server();
+    let data: Vec<u8> = (0..3 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
+    let sha = confirm_github(&s.store, "acme.tool", "1.2.0", &data);
+    let a_addr = s.serve(&a);
+    let c = s.computers.register("fresh", &a_addr).unwrap();
+    wait_for("the server kept the report", || es::applied(&s.store, &c.id).unwrap().is_some()).await;
+    let report = es::applied(&s.store, &c.id).unwrap().unwrap();
+    assert!(report.all_applied(), "{report:?}");
+    assert!(ma.vsix.lock().unwrap().get(&sha) == Some(&data), "the manager did not get the extension's bytes");
+    let presets = ma.presets.lock().unwrap().last().unwrap().1.clone();
+    let tool = presets["extensions"].as_array().unwrap().iter().find(|e| e["id"] == "acme.tool").cloned();
+    assert_eq!(tool, Some(json!({ "id": "acme.tool", "version": "1.2.0", "vsix": sha })));
+    let theme = es::theme_vsix();
+    assert_eq!(ma.vsix.lock().unwrap().get(&theme.sha256), Some(&theme.data));
 }

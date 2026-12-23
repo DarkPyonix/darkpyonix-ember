@@ -327,14 +327,20 @@ impl ExtState {
         }
     }
 
-    /// The server's answer to removing market `id`.
-    pub fn finish_remove_market(&mut self, id: &str, result: Result<(), String>) {
+    /// The server's answer to removing market `id`. When it was the chosen one, Open VSX is chosen
+    /// as [`ExtState::choose_market`] does: the number of the search to send, if any.
+    pub fn finish_remove_market(&mut self, id: &str, result: Result<(), String>) -> Option<u64> {
         match result {
             Ok(()) => {
+                let again = if id == self.market() { self.choose_market(crate::core::api::OPEN_VSX_MARKET) } else { None };
                 let rest: Vec<_> = self.markets.iter().filter(|m| m.id != id).cloned().collect();
                 self.set_markets(rest);
+                again
             }
-            Err(reason) => self.market_form.error = Some(reason),
+            Err(reason) => {
+                self.market_form.error = Some(reason);
+                None
+            }
         }
     }
 
@@ -707,15 +713,16 @@ impl Extensions {
 
     /// Removes market `id` (owner).
     pub fn remove_market(&self, id: &str) {
-        let (state, revision, id) = (self.state.clone(), self.revision, id.to_string());
+        let (this, id) = (self.clone(), id.to_string());
         crate::app::services::run_shared(
             {
                 let id = id.clone();
                 async move { crate::app::services::services().client.api().remove_ide_market(&id).await.map_err(|e| market_failure_text(&e)) }
             },
             move |result| {
-                state.lock().unwrap_or_else(|e| e.into_inner()).finish_remove_market(&id, result);
-                Self::redraw(revision);
+                let again = this.with(|s| s.finish_remove_market(&id, result));
+                Self::redraw(this.revision);
+                this.search_again(again);
             },
         );
     }
@@ -736,6 +743,11 @@ impl Extensions {
     pub fn choose_market(&self, id: &str) {
         let again = self.with(|s| s.choose_market(id));
         Self::redraw(self.revision);
+        self.search_again(again);
+    }
+
+    /// Searches the query again after the chosen market changed.
+    fn search_again(&self, again: Option<u64>) {
         if again.is_some() {
             let q = self.with(|s| s.query.clone());
             self.search(&q, false);
@@ -836,6 +848,9 @@ pub mod view {
 
     const FIELD: &str = "flex:1; min-width:0; border:0; background:none; outline:none; color:var(--text); font:inherit;";
     const BOX: &str = "width:auto; height:30px; cursor:text;";
+    // A market in the row; the chosen one is filled, as a chosen option in the editor's settings.
+    const CHIP: &str = "height:26px; padding:0 var(--sp3); border:1px solid var(--line); font-size:var(--fs-xs);";
+    const CHIP_ON: &str = "height:26px; padding:0 var(--sp3); border:1px solid var(--line); font-size:var(--fs-xs); background:var(--sel); color:var(--text);";
     // #798: a row never grows past the panel. The name and meta lines end in an ellipsis, the
     // description wraps, the version and the buttons keep their size, so 제거 and 설치 stay visible at any width.
     const ROW: &str = "display:flex; flex-direction:column; gap:2px; padding:var(--sp2) var(--sp2) var(--sp2) var(--sp3); width:100%; min-width:0; max-width:100%; overflow:hidden; box-sizing:border-box;";
@@ -987,7 +1002,7 @@ pub mod view {
                                     let drop_label = format!("{} 마켓 지우기", m.name);
                                     rsx! {
                                         span { key: "{m.id}", style: "display:inline-flex; align-items:center;",
-                                            button { class: if on { "ed-pj on" } else { "ed-pj" }, role: "radio", "aria-checked": "{on}", title: "{m.url}",
+                                            button { class: if on { "ed-pj on" } else { "ed-pj" }, style: if on { CHIP_ON } else { CHIP }, role: "radio", "aria-checked": "{on}", title: "{m.url}",
                                                 onclick: move |_| pick.choose_market(&m.id), "{m.name}" }
                                             if owner && m.removable {
                                                 button { class: "ed-ib", style: "width:18px; height:18px;", title: "{drop_label}", "aria-label": "{drop_label}",
@@ -1005,10 +1020,14 @@ pub mod view {
                     }
                     if owner && form.open {
                         div { role: "group", "aria-label": "마켓 추가", style: "display:flex; flex-direction:column; gap:var(--sp1);",
-                            input { style: "{FIELD}", "aria-label": "마켓 이름", placeholder: "이름", value: "{form.name}",
-                                oninput: move |event| { let v = event.value(); name_s.edit_market_form(|f| f.name = v) } }
-                            input { style: "{FIELD}", "aria-label": "마켓 주소", placeholder: "https://갤러리 주소", value: "{form.url}",
-                                oninput: move |event| { let v = event.value(); url_s.edit_market_form(|f| f.url = v) } }
+                            div { class: "ed-find", style: "{BOX}",
+                                input { style: "{FIELD}", "aria-label": "마켓 이름", placeholder: "이름", value: "{form.name}",
+                                    oninput: move |event| { let v = event.value(); name_s.edit_market_form(|f| f.name = v) } }
+                            }
+                            div { class: "ed-find", style: "{BOX}",
+                                input { style: "{FIELD}", "aria-label": "마켓 주소", placeholder: "https://갤러리 주소", value: "{form.url}",
+                                    oninput: move |event| { let v = event.value(); url_s.edit_market_form(|f| f.url = v) } }
+                            }
                             div { style: "display:flex;",
                                 div { class: "spacer" }
                                 button { class: "ed-pj", disabled: form.busy || form.name.trim().is_empty() || form.url.trim().is_empty(),

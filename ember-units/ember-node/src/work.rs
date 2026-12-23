@@ -451,6 +451,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
             let report = node.editor_settings().apply(node.editor().source(), settings).await;
             out(output::Kind::EditorApplyResult(wire::editor_settings::encode_report(&report)))
         }
+        work::Kind::EditorVsixMissing(asked) => ose::missing_vsix(node, asked).await,
         work::Kind::VscodeExtensionsRead(_) => match read_vscode_extensions(vscode_extensions_json().as_deref()) {
             Ok(list) => out(output::Kind::VscodeExtensions(wire::VscodeExtensionList {
                 extensions: list.into_iter().map(|e| wire::VscodeExtension { id: e.id, version: e.version }).collect(),

@@ -90,8 +90,9 @@ pub(super) async fn version(node: &Node) -> Option<String> {
     (!ose.version.is_empty()).then_some(ose.version)
 }
 
-/// Stores a VSIX the server sent in the manager, after checking it against its hash
-/// (`FR-L31.14a` (4)).
+/// Stores a VSIX the server sent, after checking it against its hash: in the manager
+/// (`FR-L31.14a` (4)), or, marked `keep`, in the state folder for the editor settings that will
+/// name it (`FR-W6` (3)).
 pub(super) async fn put_vsix(node: &Node, put: wire::OseVsixPut, data: Vec<u8>) -> wire::Output {
     let vsix = BundledVsix { id: "the server's file".into(), sha256: put.sha256, data };
     let vsix = match tokio::task::spawn_blocking(move || vsix.verify().map(|()| vsix)).await {
@@ -99,6 +100,14 @@ pub(super) async fn put_vsix(node: &Node, put: wire::OseVsixPut, data: Vec<u8>) 
         Ok(Err(error)) => return wire::refused(RefusalCode::BadRequest, error),
         Err(error) => return wire::refused(RefusalCode::Internal, error.to_string()),
     };
+    if put.keep {
+        let node = node.clone();
+        return match tokio::task::spawn_blocking(move || node.editor_settings().keep(&vsix)).await {
+            Ok(Ok(())) => out(output::Kind::Done(wire::Done {})),
+            Ok(Err(error)) => wire::refused(RefusalCode::Internal, error),
+            Err(error) => wire::refused(RefusalCode::Internal, error.to_string()),
+        };
+    }
     let client = match node.editor().source().client() {
         Ok(client) => client,
         Err(error) => return manager_error(error),
@@ -106,6 +115,15 @@ pub(super) async fn put_vsix(node: &Node, put: wire::OseVsixPut, data: Vec<u8>) 
     match client.put_vsix(&vsix.sha256, vsix.data).await {
         Ok(()) => out(output::Kind::Done(wire::Done {})),
         Err(error) => manager_error(error),
+    }
+}
+
+/// Which files of the next editor settings this node lacks (`FR-W6` (3)).
+pub(super) async fn missing_vsix(node: &Node, asked: wire::EditorVsixMissing) -> wire::Output {
+    let node = node.clone();
+    match tokio::task::spawn_blocking(move || node.editor_settings().missing(asked.sha256s)).await {
+        Ok(sha256s) => out(output::Kind::EditorVsixMissing(wire::EditorVsixMissing { sha256s })),
+        Err(error) => wire::refused(RefusalCode::Internal, error.to_string()),
     }
 }
 

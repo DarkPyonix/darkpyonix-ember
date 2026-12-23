@@ -57,17 +57,6 @@ impl std::fmt::Debug for TermCreate {
     }
 }
 
-/// The bytes are left out: a VSIX is large and says nothing in a log.
-impl std::fmt::Debug for EditorVsix {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EditorVsix")
-            .field("id", &self.id)
-            .field("sha256", &self.sha256)
-            .field("data_len", &self.data.len())
-            .finish()
-    }
-}
-
 /// `skip_debug` on `TermCreate` reaches its `program` oneof too; the program is not secret.
 impl std::fmt::Debug for term_create::Program {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -271,6 +260,7 @@ pub fn carries_chunks(kind: &work::Kind) -> bool {
         | work::Kind::EditorSettingsGet(_)
         | work::Kind::EditorSettingsPut(_)
         | work::Kind::VscodeExtensionsRead(_)
+        | work::Kind::EditorVsixMissing(_)
         | work::Kind::FsStat(_)
         | work::Kind::FsLstat(_)
         | work::Kind::FsList(_)
@@ -532,6 +522,7 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::OseExtensionInstall(_) => "ose_extension_install",
         work::Kind::OseExtensionRemove(_) => "ose_extension_remove",
         work::Kind::OseVsixPut(_) => "ose_vsix_put",
+        work::Kind::EditorVsixMissing(_) => "editor_vsix_missing",
         work::Kind::ServerCli(_) => "server_cli",
         work::Kind::JobStart(_) => "job_start",
         work::Kind::JobList(_) => "job_list",

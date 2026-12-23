@@ -1297,6 +1297,13 @@ pub(super) fn Sheets(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: 
                         }
                     };
                     let (s1, s2, s3) = (submit.clone(), submit.clone(), submit);
+                    // The mockup's `projNew` focuses 이름 as the sheet opens, so typing starts
+                    // there and the field shows its focus border.
+                    let name_focus = cu::use_focus_handle();
+                    {
+                        let take = name_focus.clone();
+                        launched_effect((), move || async move { take.request() });
+                    }
                     Section(NEW_SEC_BASIC.0, NEW_SEC_BASIC.1, true, None, || {
                         // `.ps-grid`: 이름 across both columns, then 저장소 and 기본 브랜치 side by
                         // side 16 apart; one column at 560 px and below. Rows are 12 apart.
@@ -1311,6 +1318,7 @@ pub(super) fn Sheets(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: 
                                         d1.update(|s| s.name = v)
                                     })),
                                     on_submit: Some(Box::new(s1)),
+                                    focus: Some(name_focus.clone()),
                                     ..Default::default()
                                 });
                             });
@@ -1836,8 +1844,10 @@ pub(super) fn SettingsSheet(
                         .collect();
                     let model_is_open = model_open.get();
                     let mode_is_open = mode_open.get();
-                    { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
-                        { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[1], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+                    // `.ps-grid` of two `.ps-field.full` rows: 하네스 · 모델 · 추론 강도 with its
+                    // account note under the chip, then 권한 모드, each label above its chip.
+                    { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
+                        FieldRow("하네스 \u{00b7} 모델 \u{00b7} 추론 강도", || {
                             let close_model = {
                                 let o = model_open;
                                 move || o.set(false)
@@ -1873,6 +1883,9 @@ pub(super) fn SettingsSheet(
                                 },
                                 None,
                             );
+                            Label("계정은 하네스의 프로필을 따릅니다.", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
+                        });
+                        FieldRow("권한 모드", || {
                             let close_mode = {
                                 let o = mode_open;
                                 move || o.set(false)
@@ -1906,8 +1919,7 @@ pub(super) fn SettingsSheet(
                                 },
                                 None,
                             );
-                        }) };
-                        Label("계정은 하네스의 프로필을 따릅니다.", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
+                        });
                     }) };
                 });
                 Section("프로필 덮어쓰기", "이 프로젝트에서만 하네스에 고정할 계정입니다. 팀원 정의에 고정 계정이 없을 때 새 세션에 쓰입니다", false, None, || {
@@ -1915,19 +1927,32 @@ pub(super) fn SettingsSheet(
                         let accounts: Vec<(String, String, String)> = crate::app::services::try_services()
                             .map(|s| s.ui.live.accounts.get().iter().map(|a| (a.id.clone(), a.agent.clone(), a.label.clone())).collect())
                             .unwrap_or_default();
-                        for (kind, name) in override_harnesses() {
-                            let opts = override_options(kind, &accounts);
-                            let labels: Vec<String> = opts.iter().map(|(_, l)| l.clone()).collect();
-                            let at = d.overrides.get(kind).and_then(|id| opts.iter().position(|(i, _)| i == id)).unwrap_or(0);
-                            let shown = override_label(&server, &d, kind, &accounts, AccountsState::of(&accounts));
-                            FieldRow(name, || {
-                                let (dr, opts, sv) = (draft, opts.clone(), server.clone());
-                                Select(&shown, &labels, at, 260.0, move |i| {
-                                    if let Some((id, _)) = opts.get(i) {
-                                        dr.update(|s| pick_override(&sv, s, kind, id));
-                                    }
-                                });
-                            });
+                        // `.ps-grid`: two harnesses a row, 16 apart; one column where the sheet's
+                        // fields stack (560 px and below).
+                        let harnesses = override_harnesses();
+                        let cols = if new_project_fields_stacked(window.width_dp) { 1 } else { 2 };
+                        for row in harnesses.chunks(cols) {
+                            { use ::compose_rust::ui::Row; Row!(spacing = SP[3], modifier = Modifier::new().fill_max_width(), {
+                                for &(kind, name) in row {
+                                    let opts = override_options(kind, &accounts);
+                                    let labels: Vec<String> = opts.iter().map(|(_, l)| l.clone()).collect();
+                                    let at = d.overrides.get(kind).and_then(|id| opts.iter().position(|(i, _)| i == id)).unwrap_or(0);
+                                    let shown = override_label(&server, &d, kind, &accounts, AccountsState::of(&accounts));
+                                    { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
+                                        FieldRow(name, || {
+                                            let (dr, opts, sv) = (draft, opts.clone(), server.clone());
+                                            Select(&shown, &labels, at, 260.0, move |i| {
+                                                if let Some((id, _)) = opts.get(i) {
+                                                    dr.update(|s| pick_override(&sv, s, kind, id));
+                                                }
+                                            });
+                                        });
+                                    }) };
+                                }
+                                for _ in row.len()..cols {
+                                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                                }
+                            }) };
                         }
                     }) };
                 });
@@ -2088,7 +2113,7 @@ fn ComputerCheck(c: &ComputerChip, on: bool, project: String) {
     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().height(H_CTL).background(paint(bg)).border(1.0, paint(edge)).squircle(CORNER_SM), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
             let id = c.id.clone();
-            { use ::compose_rust::ui::Checkbox; Checkbox!(on, move |v| set_assignment(project.clone(), id.clone(), v), modifier = Modifier::new().size(16.0, 16.0)) };
+            { use ::compose_rust::ui::Checkbox; Checkbox!(on, move |v| set_assignment(project.clone(), id.clone(), v), modifier = Modifier::new().size(16.0, 16.0).corner_radius(CORNER_2XS)) };
             let icon = match crate::app::ui::project::computer_icon(c) {
                 crate::app::ui::project::ComputerIcon::Server => ICON_SERVER_SVG,
                 crate::app::ui::project::ComputerIcon::Pc => ICON_PC_SVG,

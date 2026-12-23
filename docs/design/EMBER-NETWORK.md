@@ -37,7 +37,7 @@ Three things follow:
 - The same rule is written more than once. "Use the hub when registered or when named explicitly"
   is in the server's `main.rs`, its `config_with_hub` and the node's `hub_in_use`.
 - They drift apart. `FR-S13` puts device keys in the OS key store too. The server and the node do
-  that (`keystore::load_transport_key`); the client's `load_key` reads a file only.
+  that (`keystore::load_transport_key`); the client's `load_key` reads a file only (#1496).
 - A unit's start-up cannot run on the in-memory network, because it binds letify itself. Tests
   build the parts around it instead, so the start-up path is the untested one.
 
@@ -141,15 +141,13 @@ Each step is one PR that deletes the code it replaces (AGENTS.md "No legacy or i
 | 1 | SPEC: `FR-D2` names `Network`, the gate rule and the checks of section 5 | document checks |
 | 2 | `Network` in the driver, with the hub and relay rules moved out of the units, and ember-node on it. `ember-node/src/transport.rs` keeps the allow-list; `hub.rs` keeps its commands | the node's start-up test in memory; the existing `fr_n*` and `fr_x9*` tests |
 | 3 | ember-server on it. The network block of `main.rs`, `config_with_hub`, `bind` and `ServerTransport` go | the server's start-up test; `fr_n7_*`, `fr_n9_*` |
-| 4 | ember-client on it. `DeviceLink::bind` goes; the device key moves into the key store by the migration `FR-S13` already defines | `fr_n9_*`; `fr_s13_*` for the client |
+| 4 | ember-client on it. `DeviceLink::bind` goes. The device key's move into the key store is its own issue (#1496) | `fr_n9_*` |
 | 5 | The widened check | its `--self-test` |
 | 6 | File transfer, after the owner's answer | the `fr_f*` tests |
 
-Steps 2 to 4 change no wire. Step 4 changes where a device's key rests, so a failed migration
-would make the server see a new device. Its test covers a present, a missing and an unreadable
-file, and a refused key store.
+Steps 2 to 4 change no wire and no stored key.
 
-## 8. Question for review
+## 8. Decided
 
-Does the leader agree that the modules stay as they are (section 4), with D58's layers read as
-responsibilities rather than folders?
+The modules stay as they are (section 4), and D58's layers are responsibilities, not folders
+[leader, 2026-12-23].

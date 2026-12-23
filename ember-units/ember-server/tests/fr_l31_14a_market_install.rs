@@ -31,6 +31,8 @@ const FILE: &str = "https://gallery.example.com/api/acme/tool/1.2.0/file/acme.to
 const ARM: &str = "https://gallery.example.com/api/acme/tool/darwin-arm64/1.2.0/file/acme.tool-1.2.0@darwin-arm64.vsix";
 const CDN: &str = "https://cdn.example.net/acme.tool-1.2.0.vsix";
 
+const QUERY: &str = "https://gallery.example.com/vscode/gallery/extensionquery";
+
 type Answer = (u16, Option<String>, Vec<u8>);
 
 /// A market that answers by address; an address it does not know is 404.
@@ -38,6 +40,8 @@ type Answer = (u16, Option<String>, Vec<u8>);
 struct FakeMarket {
     answers: Mutex<HashMap<String, Answer>>,
     downloads: Mutex<Vec<String>>,
+    /// The body of each gallery query.
+    queries: Mutex<Vec<Value>>,
 }
 
 impl FakeMarket {
@@ -58,6 +62,11 @@ impl Probe for FakeMarket {
 
     async fn download(&self, url: &str) -> anyhow::Result<Answer> {
         self.downloads.lock().unwrap().push(url.into());
+        Ok(self.answer(url))
+    }
+
+    async fn query(&self, url: &str, body: Value) -> anyhow::Result<Answer> {
+        self.queries.lock().unwrap().push(body);
         Ok(self.answer(url))
     }
 }
@@ -88,6 +97,7 @@ impl WorkHandler for FakeNode {
                     versions: vec!["ember.work.v1".into()],
                     os: node.os.into(),
                     arch: node.arch.into(),
+                    ose_version: Some("1.139.1".into()),
                     ..Default::default()
                 })),
                 Some(work::Kind::OseVsixPut(put)) if !node.old => {
@@ -174,6 +184,38 @@ impl Fx {
             "files": { "download": FILE }, "downloads": downloads });
         self.market.set(&format!("{BASE}/api/acme/tool"), 200, None, v.to_string().into_bytes());
         self.market.set(&format!("{BASE}/api/acme/tool/1.2.0"), 200, None, v.to_string().into_bytes());
+    }
+
+    /// The record of `acme.tool` at `version`, and as the market's newest when `newest`.
+    fn version(&self, version: &str, engine: &str, pre: bool, newest: bool) {
+        let file = format!("{BASE}/file/{version}.vsix");
+        let v = json!({ "namespace": "acme", "name": "tool", "version": version, "engines": { "vscode": engine },
+            "preRelease": pre, "downloads": { "universal": file } });
+        self.market.set(&format!("{BASE}/api/acme/tool/{version}"), 200, None, v.to_string().into_bytes());
+        if newest {
+            self.market.set(&format!("{BASE}/api/acme/tool"), 200, None, v.to_string().into_bytes());
+        }
+        self.market.set(&file, 200, None, vsix("acme", "tool", version, 10));
+    }
+
+    /// The gallery's versions of `acme.tool`: (version, platform, engine, pre-release).
+    fn gallery(&self, versions: &[(&str, &str, &str, bool)]) {
+        let versions: Vec<Value> = versions
+            .iter()
+            .map(|(version, platform, engine, pre)| {
+                let mut properties = vec![json!({ "key": "Microsoft.VisualStudio.Code.Engine", "value": engine })];
+                if *pre {
+                    properties.push(json!({ "key": "Microsoft.VisualStudio.Code.PreRelease", "value": "true" }));
+                }
+                json!({ "version": version, "targetPlatform": platform, "properties": properties })
+            })
+            .collect();
+        let body = json!({ "results": [{ "extensions": [{ "extensionName": "tool", "versions": versions }] }] });
+        self.market.set(QUERY, 200, None, body.to_string().into_bytes());
+    }
+
+    fn installed(&self) -> Vec<String> {
+        self.seen.lock().unwrap().installs.iter().map(|i| i.version.clone().unwrap_or_default()).collect()
     }
 
     /// Asserts that the node was sent nothing at all.
@@ -366,4 +408,90 @@ async fn fr_l31_14a_an_install_names_a_market_by_id_and_open_vsx_stays_as_it_was
     assert_eq!(seen.installs.len(), 2);
     assert!(seen.vsix.is_empty() && seen.installs.iter().all(|i| i.vsix.is_none()));
     assert!(f.market.downloads.lock().unwrap().is_empty());
+}
+
+/// Open VSX's newest version may be a pre-release for a newer editor (rust-analyzer, 2026-12-23):
+/// the server installs the version the OSE would have chosen.
+#[tokio::test]
+async fn fr_l31_14a_the_newest_stable_version_the_editor_can_run_is_installed() {
+    let f = fx(|_| {}).await;
+    f.version("0.4.9", "^1.144.0", true, true);
+    f.version("0.3.7", "^1.93.0", false, false);
+    f.gallery(&[
+        ("0.4.9", "universal", "^1.144.0", true),
+        ("0.4.8", "universal", "^1.93.0", true),
+        ("0.3.9", "darwin-arm64", "^1.144.0", false),
+        ("0.3.8", "linux-x64", "^1.93.0", false),
+        ("0.3.7", "darwin-arm64", "^1.93.0", false),
+        ("0.3.6", "darwin-arm64", "^1.93.0", false),
+    ]);
+    let (status, body) = f.install(json!({ "id": "acme.tool", "market": f.id })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(f.installed(), ["0.3.7"]);
+    let queries = f.market.queries.lock().unwrap().clone();
+    assert_eq!(queries.len(), 1);
+    assert!(queries[0].to_string().contains("acme.tool"), "{}", queries[0]);
+
+    // A stable version that needs a newer editor is passed over too.
+    let f = fx(|_| {}).await;
+    f.version("2.0.0", "^1.144.0", false, true);
+    f.version("1.9.0", "^1.139.0", false, false);
+    f.gallery(&[("2.0.0", "universal", "^1.144.0", false), ("1.9.0", "universal", "^1.139.0", false)]);
+    f.install(json!({ "id": "acme.tool", "market": f.id })).await;
+    assert_eq!(f.installed(), ["1.9.0"]);
+
+    // A newest version that fits needs no gallery query.
+    let f = fx(|_| {}).await;
+    f.version("2.0.0", "^1.139.0", false, true);
+    f.install(json!({ "id": "acme.tool", "market": f.id })).await;
+    assert_eq!(f.installed(), ["2.0.0"]);
+    assert!(f.market.queries.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn fr_l31_14a_with_no_stable_version_that_fits_a_fitting_pre_release_or_a_reason() {
+    let f = fx(|_| {}).await;
+    f.version("0.2.0", "^1.144.0", true, true);
+    f.version("0.1.0", "^1.93.0", true, false);
+    f.gallery(&[("0.2.0", "universal", "^1.144.0", true), ("0.1.0", "universal", "^1.93.0", true)]);
+    f.install(json!({ "id": "acme.tool", "market": f.id })).await;
+    assert_eq!(f.installed(), ["0.1.0"]);
+
+    let f = fx(|_| {}).await;
+    f.version("0.2.0", "^1.144.0", false, true);
+    f.gallery(&[("0.2.0", "universal", "^1.144.0", false)]);
+    let (status, body) = f.install(json!({ "id": "acme.tool", "market": f.id })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("1.139.1"), "{body}");
+    f.nothing_sent();
+
+    // A market whose gallery does not answer is a market failure, not a guess.
+    let f = fx(|_| {}).await;
+    f.version("0.2.0", "^1.144.0", false, true);
+    let (status, body) = f.install(json!({ "id": "acme.tool", "market": f.id })).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    f.nothing_sent();
+}
+
+#[test]
+fn fr_l31_14a_an_engine_range_is_read_as_vs_code_reads_it() {
+    use ember_server::api::market_vsix::engine_fits;
+    for (range, fits) in [
+        ("*", true),
+        ("^1.93.0", true),
+        ("^1.139.0", true),
+        ("^1.139.1", true),
+        ("^1.139.2", false),
+        ("^1.144.0", false),
+        ("^1.139.0-20260101", true),
+        (">=1.100.0", true),
+        ("1.139.x", true),
+        ("1.139.1", true),
+        ("1.93.0", false),
+        ("^0.10.0", false),
+        ("not a range", false),
+        ("", false),
+    ] {
+        assert_eq!(engine_fits(range, "1.139.1"), fits, "{range:?}");
+    }
 }

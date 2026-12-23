@@ -34,6 +34,10 @@ impl Probe for FakeProbe {
     async fn download(&self, url: &str) -> anyhow::Result<(u16, Option<String>, Vec<u8>)> {
         panic!("adding a market downloads nothing: {url}");
     }
+
+    async fn query(&self, url: &str, _body: Value) -> anyhow::Result<(u16, Option<String>, Vec<u8>)> {
+        panic!("adding a market asks for no versions: {url}");
+    }
 }
 
 fn markets(probe: Arc<FakeProbe>) -> (Arc<Store>, Markets) {

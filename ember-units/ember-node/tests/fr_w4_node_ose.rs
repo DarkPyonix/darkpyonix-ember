@@ -109,6 +109,17 @@ async fn fake_uninstall(
     (StatusCode::from_u16(status).unwrap(), Json(body)).into_response()
 }
 
+async fn fake_status(headers: HeaderMap) -> Response {
+    if !bearer_ok(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "code": "unauthorized", "error": "bad token" }))).into_response();
+    }
+    Json(json!({ "runtimes": [
+        { "runtime": "vsc", "version": "1.150.0" },
+        { "runtime": "ose", "version": "1.139.1" },
+    ] }))
+    .into_response()
+}
+
 async fn fake_put_vsix(
     State(m): State<FakeManager>,
     AxPath(sha256): AxPath<String>,
@@ -126,6 +137,7 @@ async fn fake_put_vsix(
 async fn start_manager() -> (String, FakeManager) {
     let m = FakeManager::new();
     let app = Router::new()
+        .route("/api/editor", axum::routing::get(fake_status))
         .route("/api/editor/{runtime}/launch", post(fake_launch))
         .route("/api/editor/{runtime}/extensions", post(fake_extensions))
         .route("/api/editor/{runtime}/extensions/{extension}", delete(fake_uninstall))
@@ -426,6 +438,19 @@ async fn fr_w4c_uninstall_forwards_to_the_manager() {
     let none = start(EditorRelays::new(ManagerSource::none())).await;
     let error = del(none.client.clone(), "a.b").await.unwrap_err();
     assert_eq!(error.code(), Some(RefusalCode::ManagerNotInstalled));
+}
+
+/// FR-L31.14a (4): the node tells the version of its OSE, by which the server chooses an
+/// extension's version. A node whose manager does not answer tells none.
+#[tokio::test]
+async fn fr_l31_14a_the_node_tells_its_ose_version_when_asked() {
+    let (url, _m) = start_manager().await;
+    let f = start(EditorRelays::new(ManagerSource::fixed(url, MANAGER_TOKEN))).await;
+    assert_eq!(f.client.with_editor().await.unwrap().ose_version.as_deref(), Some("1.139.1"));
+    assert_eq!(f.client.describe_now().await.unwrap().ose_version, None, "only when asked");
+
+    let f = start(EditorRelays::new(ManagerSource::fixed("http://127.0.0.1:1", MANAGER_TOKEN))).await;
+    assert_eq!(f.client.with_editor().await.unwrap().ose_version, None);
 }
 
 /// FR-L31.14a (4) (#1483): a VSIX larger than one work frame reaches the manager's store in

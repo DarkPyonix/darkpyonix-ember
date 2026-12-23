@@ -217,6 +217,7 @@ fn outputs() -> Vec<output::Kind> {
             environment: None,
             os_name: Some("macOS".into()),
             os_version: Some("15.2".into()),
+            ose_version: Some("1.139.1".into()),
         }),
         exec(exec_event::Kind::Started(321)),
         exec(exec_event::Kind::Stdout(ExecOutput { offset: 0, data: b"ok\n".to_vec() })),
@@ -320,7 +321,7 @@ async fn fr_x9a_every_message_kind_round_trips() {
 
 #[tokio::test]
 async fn fr_x9n_environment_round_trips() {
-    round_trip(Work { kind: Some(work::Kind::Describe(Describe { environment: true })), ..Work::default() }).await;
+    round_trip(Work { kind: Some(work::Kind::Describe(Describe { environment: true, editor: true })), ..Work::default() }).await;
     let environment = NodeEnvironment {
         os_version: Some("macOS 26.5".into()),
         kernel: Some("25.5.0".into()),
@@ -345,6 +346,7 @@ async fn fr_x9n_environment_round_trips() {
             environment: Some(environment),
             os_name: None,
             os_version: None,
+            ose_version: None,
         })),
     })
     .await;

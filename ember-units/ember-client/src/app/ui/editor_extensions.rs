@@ -1436,10 +1436,20 @@ mod tests {
         let mut st = ExtState::default();
         st.set_markets(vec![market("openvsx"), market("m1")]);
         st.choose_market("m1");
-        st.finish_remove_market("m1", Ok(()));
+        // Its results go with it, or 설치 on one of them would ask Open VSX for the same id, which
+        // may be another publisher's extension; the query is searched again in Open VSX.
+        let seq = st.begin_search("rust").unwrap();
+        assert!(st.finish_search(seq, Ok(page(&["a.b"], 3))));
+        let again = st.finish_remove_market("m1", Ok(())).expect("a new search");
+        assert!(st.results.is_empty() && st.is_current(again));
         assert_eq!(st.market(), "openvsx");
         assert_eq!(st.markets.len(), 1);
-        st.finish_remove_market("m2", Err("없음".into()));
+        // Removing a market that is not the chosen one leaves the results alone.
+        st.set_markets(vec![market("openvsx"), market("m3")]);
+        assert!(st.finish_search(again, Ok(page(&["a.b"], 3))));
+        assert_eq!(st.finish_remove_market("m3", Ok(())), None);
+        assert_eq!(st.results.len(), 1);
+        assert_eq!(st.finish_remove_market("m2", Err("없음".into())), None);
         assert_eq!(st.market_form.error.as_deref(), Some("없음"));
     }
 

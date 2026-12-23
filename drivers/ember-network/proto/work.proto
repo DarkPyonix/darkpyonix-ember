@@ -272,6 +272,9 @@ message Describe {
   // NodeDescription.environment. Probing the toolchains takes time, so a plain Describe, which
   // only negotiates, does not ask for it.
   bool environment = 1;
+  // Also ask the node's manager for its OSE's version (SPEC FR-L31.14a (4)):
+  // NodeDescription.ose_version.
+  bool editor = 2;
 }
 
 message NodeDescription {
@@ -290,6 +293,8 @@ message NodeDescription {
   // metrics sample reads them (SPEC FR-X10a); absent where the node cannot read them.
   optional string os_name = 8;
   optional string os_version = 9;
+  // Set only when the Describe asked for it and the manager has an OSE.
+  optional string ose_version = 10;
 }
 
 // The node's computer, for the agent's environment block (SPEC FR-X3, FR-S7, FR-X9n).

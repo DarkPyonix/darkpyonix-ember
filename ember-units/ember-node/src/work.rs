@@ -429,6 +429,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
                 },
                 os_name,
                 os_version,
+                ose_version: if describe.editor { ose::version(node).await } else { None },
             }))
         }
         work::Kind::ListPorts(_) => out(output::Kind::PortList(list_ports(node).await)),

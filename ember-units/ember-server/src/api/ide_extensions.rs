@@ -366,7 +366,7 @@ async fn install_on_node(st: &St, computer: &str, body: &[u8]) -> Response {
         return match installed {
             Ok(answer) => node_response(computer, Ok(Ok(answer))),
             Err(MarketError::Node(e)) => node_response(computer, Ok(Err(e))),
-            Err(e @ MarketError::NoFile(_)) => error(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()),
+            Err(e @ (MarketError::NoFile(_) | MarketError::NoVersion(_))) => error(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()),
             Err(e) => error(StatusCode::BAD_GATEWAY, e.to_string()),
         };
     }

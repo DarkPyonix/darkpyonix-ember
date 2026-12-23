@@ -33,6 +33,9 @@ pub const OPEN_VSX_URL: &str = super::ide_extensions::OPEN_VSX;
 const NAME_MAX: usize = 60;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_BODY_CAP: usize = 1024 * 1024;
+const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
+/// rust-analyzer's answer, with some 2,000 version and platform entries, was 4.1 MB (2026-12-23).
+const QUERY_BODY_CAP: usize = 16 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub const MIGRATION: &str = "
@@ -145,12 +148,15 @@ pub trait Probe: Send + Sync {
     /// A small answer: the add-time test request, or an extension's record.
     async fn probe(&self, url: &str) -> anyhow::Result<(u16, Option<String>, Vec<u8>)>;
 
+    /// A `POST` to the market's VS Code gallery: every version of an extension (`market_vsix`).
+    async fn query(&self, url: &str, body: Value) -> anyhow::Result<(u16, Option<String>, Vec<u8>)>;
+
     /// An extension's file (`market_vsix`).
     async fn download(&self, url: &str) -> anyhow::Result<(u16, Option<String>, Vec<u8>)>;
 }
 
 /// The real requests: no Ember credential, no redirect; an answer within [`PROBE_TIMEOUT`] and
-/// [`PROBE_BODY_CAP`] bytes, a file within [`DOWNLOAD_TIMEOUT`] and the manager's limit.
+/// [`PROBE_BODY_CAP`] bytes, a version list within [`QUERY_TIMEOUT`] and [`QUERY_BODY_CAP`], a file within [`DOWNLOAD_TIMEOUT`] and the manager's limit.
 pub struct HttpProbe {
     http: reqwest::Client,
 }
@@ -164,8 +170,8 @@ impl HttpProbe {
         HttpProbe { http }
     }
 
-    async fn get(&self, url: &str, timeout: Duration, cap: usize) -> anyhow::Result<(u16, Option<String>, Vec<u8>)> {
-        let mut res = self.http.get(url).timeout(timeout).send().await?;
+    async fn send(request: reqwest::RequestBuilder, timeout: Duration, cap: usize) -> anyhow::Result<(u16, Option<String>, Vec<u8>)> {
+        let mut res = request.timeout(timeout).send().await?;
         let status = res.status().as_u16();
         let location = res.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).map(str::to_string);
         let mut body = Vec::new();
@@ -188,11 +194,16 @@ impl Default for HttpProbe {
 #[async_trait::async_trait]
 impl Probe for HttpProbe {
     async fn probe(&self, url: &str) -> anyhow::Result<(u16, Option<String>, Vec<u8>)> {
-        self.get(url, PROBE_TIMEOUT, PROBE_BODY_CAP).await
+        Self::send(self.http.get(url), PROBE_TIMEOUT, PROBE_BODY_CAP).await
+    }
+
+    async fn query(&self, url: &str, body: Value) -> anyhow::Result<(u16, Option<String>, Vec<u8>)> {
+        let request = self.http.post(url).header("Accept", "application/json;api-version=3.0-preview.1").json(&body);
+        Self::send(request, QUERY_TIMEOUT, QUERY_BODY_CAP).await
     }
 
     async fn download(&self, url: &str) -> anyhow::Result<(u16, Option<String>, Vec<u8>)> {
-        self.get(url, DOWNLOAD_TIMEOUT, super::market_vsix::VSIX_MAX).await
+        Self::send(self.http.get(url), DOWNLOAD_TIMEOUT, super::market_vsix::VSIX_MAX).await
     }
 }
 

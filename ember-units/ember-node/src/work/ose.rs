@@ -83,6 +83,13 @@ pub(super) async fn install(node: &Node, request: wire::OseExtensionInstall) -> 
     )
 }
 
+/// The version of the OSE the manager has, if it answers and has one (`FR-L31.14a` (4)).
+pub(super) async fn version(node: &Node) -> Option<String> {
+    let status = node.editor().source().client().ok()?.status().await.ok()?;
+    let ose = status.runtimes.into_iter().find(|r| r.runtime == OSE_RUNTIME)?;
+    (!ose.version.is_empty()).then_some(ose.version)
+}
+
 /// Stores a VSIX the server sent in the manager, after checking it against its hash
 /// (`FR-L31.14a` (4)).
 pub(super) async fn put_vsix(node: &Node, put: wire::OseVsixPut, data: Vec<u8>) -> wire::Output {

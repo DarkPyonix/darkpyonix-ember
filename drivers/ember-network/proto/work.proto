@@ -76,6 +76,8 @@ message Work {
     ManagerOpen manager_open = 97;
     // The ids and versions of the user's VS Code extensions on this node (SPEC FR-L31.14b (3)).
     Empty vscode_extensions_read = 98;
+    // Stores a VSIX the server downloaded in this computer's manager (SPEC FR-L31.14a (4)).
+    OseVsixPut ose_vsix_put = 99;
   }
   // Who asked for the work and how to recognise it when it is sent again.
   WorkContext context = 2;
@@ -1187,6 +1189,18 @@ message OseRelayEvent {
 message OseExtensionInstall {
   string id = 1;
   optional string version = 2;
+  // Installs the file OseVsixPut stored under this SHA-256 instead of asking Open VSX. Sent only
+  // after the node answered OseVsixPut, so a node that does not know this field never gets it.
+  optional string vsix = 3;
+}
+
+// A VSIX for the manager's store; its size bytes follow as FileChunk inputs, because most
+// extensions are larger than one frame. Answers Done.
+message OseVsixPut {
+  // Lower-case hex; the node checks the bytes against it.
+  string sha256 = 1;
+  // The number of bytes the inputs carry, at most MAX_WRITE.
+  uint64 size = 2;
 }
 
 message OseExtensionRemove {

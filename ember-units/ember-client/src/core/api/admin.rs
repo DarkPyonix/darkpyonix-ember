@@ -10,7 +10,7 @@
 
 use http::Method;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::{seg, Api, ApiError, ApiResult, Raw};
 
@@ -484,6 +484,16 @@ pub fn market_path(id: &str) -> String {
     format!("/ide/markets/{}", seg(id))
 }
 
+/// The body of an install: the id, and the market it was found in unless that is Open VSX, which
+/// the OSE asks itself (FR-L31.14a (4)).
+pub fn extension_install_body(id: &str, market: &str) -> Value {
+    if market == OPEN_VSX_MARKET {
+        json!({ "id": id })
+    } else {
+        json!({ "id": id, "market": market })
+    }
+}
+
 /// One page of `GET /api/ide/extensions/search`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 pub struct GallerySearch {
@@ -842,10 +852,10 @@ impl Api {
         Ok(())
     }
 
-    /// `POST /api/computers/{id}/ide/extensions` with the id only: the OSE picks the newest
-    /// compatible version. Answers what the command printed.
-    pub async fn ide_extension_install(&self, computer: &str, id: &str) -> ApiResult<String> {
-        let raw = self.send(Method::POST, &extensions_path(computer), Some(json!({ "id": id }))).await?;
+    /// `POST /api/computers/{id}/ide/extensions` with the id and its market, no version: the
+    /// newest one is installed. Answers what the command printed.
+    pub async fn ide_extension_install(&self, computer: &str, id: &str, market: &str) -> ApiResult<String> {
+        let raw = self.send(Method::POST, &extensions_path(computer), Some(extension_install_body(id, market))).await?;
         extension_output(raw)
     }
 

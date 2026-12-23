@@ -770,13 +770,15 @@ impl Extensions {
         Self::redraw(self.revision);
         let (state, revision, host) = (self.state.clone(), self.revision, host.clone());
         let (computer, id, name) = (self.computer.clone(), id.to_string(), name.to_string());
+        // The market the shown result came from: choosing another one clears the results.
+        let market = self.with(|s| s.market().to_string());
         // The answer comes back on a worker, which is in no window: its notice goes to this one.
         let window = crate::app::open_editors::current();
         crate::app::services::run_shared(
             async move {
                 let server = crate::app::services::services().client.api();
                 match op {
-                    Op::Install => server.ide_extension_install(&computer, &id).await,
+                    Op::Install => server.ide_extension_install(&computer, &id, &market).await,
                     Op::Uninstall => server.ide_extension_uninstall(&computer, &id).await,
                 }
             },

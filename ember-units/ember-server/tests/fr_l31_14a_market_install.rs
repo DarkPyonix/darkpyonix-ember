@@ -255,6 +255,13 @@ async fn fr_l31_14a_a_computer_with_no_file_of_its_own_gets_the_universal_one_or
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(f.market.downloads.lock().unwrap().as_slice(), [FILE]);
 
+    // A gallery that lists no files by platform names one file.
+    let f = fx(|_| {}).await;
+    f.record(Value::Null);
+    f.market.set(FILE, 200, None, vsix("acme", "tool", "1.2.0", 10));
+    let (status, body) = f.install(json!({ "id": "acme.tool", "market": f.id })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
     let f = fx(|n| (n.os, n.arch) = ("linux", "x86_64")).await;
     f.record(json!({ "darwin-arm64": ARM }));
     let (status, body) = f.install(json!({ "id": "acme.tool", "market": f.id })).await;

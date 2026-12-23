@@ -246,6 +246,14 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
             };
             let _ = out.send(&answer).await;
         }
+        // A VSIX takes its bytes first, then is stored once per work id (FR-L31.14a (4)).
+        work::Kind::OseVsixPut(put) => {
+            let answer = match files::receive(&work::Kind::OseVsixPut(put.clone()), &mut inputs).await {
+                Ok(data) => once(&works, id, ose::put_vsix(&node, put, data)).await,
+                Err(refusal) => *refusal,
+            };
+            let _ = out.send(&answer).await;
+        }
         unary => {
             let answer = once(&works, id, unary_work(&node, unary)).await;
             let answer = match &scope {
@@ -557,6 +565,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
         | work::Kind::FsPwrite(_)
         | work::Kind::FsWatch(_)
         | work::Kind::NodeEvents(_)
+        | work::Kind::OseVsixPut(_)
         | work::Kind::TransferWrite(_) => unreachable!("streaming kinds are handled apart"),
         // A server CLI call goes from the node to the server (FR-X8), never the other way.
         work::Kind::ServerCli(_) => {

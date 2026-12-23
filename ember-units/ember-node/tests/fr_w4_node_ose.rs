@@ -27,6 +27,9 @@ const TICKET: &str = "ticket-abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdef";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const WAIT: Duration = Duration::from_secs(20);
 
+/// A VSIX the manager stored: the hash in the path and the bytes.
+type StoredVsix = (String, Vec<u8>);
+
 /// What the fake manager answers to a launch, and what it saw.
 #[derive(Clone)]
 struct FakeManager {
@@ -38,7 +41,7 @@ struct FakeManager {
     /// `(runtime, path, body)` of every control request.
     seen: Arc<Mutex<Vec<(String, String, Value)>>>,
     /// The VSIX files stored, by the hash in the path.
-    stored: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+    stored: Arc<Mutex<Vec<StoredVsix>>>,
 }
 
 impl FakeManager {

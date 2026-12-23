@@ -42,7 +42,26 @@ impl WorkClient {
         }
     }
 
-    /// Installs an extension through the node's manager.
+    /// Stores the VSIX `data` in the node's manager under its SHA-256 (SPEC `FR-L31.14a` (4)). A
+    /// node from before this kind refuses it with [`wire::RefusalCode::UnknownKind`].
+    pub async fn put_ose_vsix(&self, sha256: &str, data: &[u8]) -> Result<()> {
+        let put = wire::OseVsixPut { sha256: sha256.into(), size: super::data_size(data)? };
+        let mut stream = self.start(work::Kind::OseVsixPut(put)).await?;
+        let sent = stream.send_chunks(0, data).await;
+        super::done(stream.answer_after(sent).await?)
+    }
+
+    /// Installs the VSIX [`WorkClient::put_ose_vsix`] stored under `sha256`.
+    pub async fn install_ose_vsix(&self, id: &str, version: &str, sha256: &str) -> Result<(u16, Vec<u8>)> {
+        self.ose_extension(work::Kind::OseExtensionInstall(wire::OseExtensionInstall {
+            id: id.into(),
+            version: Some(version.into()),
+            vsix: Some(sha256.into()),
+        }))
+        .await
+    }
+
+    /// Installs an extension from Open VSX through the node's manager.
     pub async fn install_ose_extension(
         &self,
         id: &str,
@@ -51,6 +70,7 @@ impl WorkClient {
         self.ose_extension(work::Kind::OseExtensionInstall(wire::OseExtensionInstall {
             id: id.into(),
             version: version.map(str::to_owned),
+            vsix: None,
         }))
         .await
     }

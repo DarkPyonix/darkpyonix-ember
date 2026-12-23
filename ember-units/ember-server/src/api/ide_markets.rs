@@ -33,6 +33,7 @@ pub const OPEN_VSX_URL: &str = super::ide_extensions::OPEN_VSX;
 const NAME_MAX: usize = 60;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_BODY_CAP: usize = 1024 * 1024;
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub const MIGRATION: &str = "
 CREATE TABLE IF NOT EXISTS ide_markets (
@@ -138,14 +139,18 @@ pub enum Resolve {
     Refused(Refusal),
 }
 
-/// The add-time test request: status, `Location` and body, with no redirect followed.
+/// The requests to a market: status, `Location` and body, with no redirect followed.
 #[async_trait::async_trait]
 pub trait Probe: Send + Sync {
-    async fn probe(&self, search_url: &str) -> anyhow::Result<(u16, Option<String>, Vec<u8>)>;
+    /// A small answer: the add-time test request, or an extension's record.
+    async fn probe(&self, url: &str) -> anyhow::Result<(u16, Option<String>, Vec<u8>)>;
+
+    /// An extension's file (`market_vsix`).
+    async fn download(&self, url: &str) -> anyhow::Result<(u16, Option<String>, Vec<u8>)>;
 }
 
-/// The real test request: no Ember credential, no redirect, [`PROBE_TIMEOUT`], at most
-/// [`PROBE_BODY_CAP`] bytes.
+/// The real requests: no Ember credential, no redirect; an answer within [`PROBE_TIMEOUT`] and
+/// [`PROBE_BODY_CAP`] bytes, a file within [`DOWNLOAD_TIMEOUT`] and the manager's limit.
 pub struct HttpProbe {
     http: reqwest::Client,
 }
@@ -154,10 +159,23 @@ impl HttpProbe {
     pub fn new() -> HttpProbe {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(PROBE_TIMEOUT)
             .build()
             .expect("an HTTP client");
         HttpProbe { http }
+    }
+
+    async fn get(&self, url: &str, timeout: Duration, cap: usize) -> anyhow::Result<(u16, Option<String>, Vec<u8>)> {
+        let mut res = self.http.get(url).timeout(timeout).send().await?;
+        let status = res.status().as_u16();
+        let location = res.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let mut body = Vec::new();
+        while let Some(chunk) = res.chunk().await? {
+            body.extend_from_slice(&chunk);
+            if body.len() > cap {
+                anyhow::bail!("the answer is over {cap} bytes");
+            }
+        }
+        Ok((status, location, body))
     }
 }
 
@@ -169,18 +187,12 @@ impl Default for HttpProbe {
 
 #[async_trait::async_trait]
 impl Probe for HttpProbe {
-    async fn probe(&self, search_url: &str) -> anyhow::Result<(u16, Option<String>, Vec<u8>)> {
-        let mut res = self.http.get(search_url).send().await?;
-        let status = res.status().as_u16();
-        let location = res.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).map(str::to_string);
-        let mut body = Vec::new();
-        while let Some(chunk) = res.chunk().await? {
-            body.extend_from_slice(&chunk);
-            if body.len() > PROBE_BODY_CAP {
-                anyhow::bail!("the answer is over {PROBE_BODY_CAP} bytes");
-            }
-        }
-        Ok((status, location, body))
+    async fn probe(&self, url: &str) -> anyhow::Result<(u16, Option<String>, Vec<u8>)> {
+        self.get(url, PROBE_TIMEOUT, PROBE_BODY_CAP).await
+    }
+
+    async fn download(&self, url: &str) -> anyhow::Result<(u16, Option<String>, Vec<u8>)> {
+        self.get(url, DOWNLOAD_TIMEOUT, super::market_vsix::VSIX_MAX).await
     }
 }
 
@@ -193,6 +205,11 @@ pub struct Markets {
 impl Markets {
     pub fn new(store: Arc<Store>, probe: Arc<dyn Probe>) -> Markets {
         Markets { store, probe }
+    }
+
+    /// How the server asks a market.
+    pub fn probe(&self) -> &dyn Probe {
+        self.probe.as_ref()
     }
 
     fn open_vsx() -> Market {

@@ -2,11 +2,11 @@ use std::path::Path;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use ember_network::editor_config::extension_spec;
+use ember_network::editor_config::{extension_spec, BundledVsix};
 
 use super::{input, out, output, policy_refusal, wire, Inputs, Node, Outputs, RefusalCode};
 use crate::editor_manager::{
-    connect_endpoint, ManagerError, RelayLookupError, CONNECT_TIMEOUT, OSE_RUNTIME,
+    connect_endpoint, valid_sha256, ManagerError, RelayLookupError, CONNECT_TIMEOUT, OSE_RUNTIME,
 };
 
 fn manager_error(error: ManagerError) -> wire::Output {
@@ -66,15 +66,40 @@ pub(super) async fn install(node: &Node, request: wire::OseExtensionInstall) -> 
     if let Err(error) = extension_spec(&request.id, request.version.as_deref()) {
         return wire::refused(RefusalCode::BadRequest, error);
     }
-    let body = match request.version {
-        Some(version) => serde_json::json!({ "id": request.id, "version": version }),
-        None => serde_json::json!({ "id": request.id }),
-    };
+    let mut body = serde_json::json!({ "id": request.id });
+    if let Some(version) = request.version {
+        body["version"] = version.into();
+    }
+    if let Some(sha256) = request.vsix {
+        if !valid_sha256(&sha256) {
+            return wire::refused(RefusalCode::BadRequest, format!("invalid VSIX hash: {sha256:?}"));
+        }
+        body["vsix"] = sha256.into();
+    }
     extension_answer(
         node.editor()
             .install_extension(OSE_RUNTIME, body.to_string().into_bytes())
             .await,
     )
+}
+
+/// Stores a VSIX the server sent in the manager, after checking it against its hash
+/// (`FR-L31.14a` (4)).
+pub(super) async fn put_vsix(node: &Node, put: wire::OseVsixPut, data: Vec<u8>) -> wire::Output {
+    let vsix = BundledVsix { id: "the server's file".into(), sha256: put.sha256, data };
+    let vsix = match tokio::task::spawn_blocking(move || vsix.verify().map(|()| vsix)).await {
+        Ok(Ok(vsix)) => vsix,
+        Ok(Err(error)) => return wire::refused(RefusalCode::BadRequest, error),
+        Err(error) => return wire::refused(RefusalCode::Internal, error.to_string()),
+    };
+    let client = match node.editor().source().client() {
+        Ok(client) => client,
+        Err(error) => return manager_error(error),
+    };
+    match client.put_vsix(&vsix.sha256, vsix.data).await {
+        Ok(()) => out(output::Kind::Done(wire::Done {})),
+        Err(error) => manager_error(error),
+    }
 }
 
 pub(super) async fn remove(node: &Node, id: &str) -> wire::Output {

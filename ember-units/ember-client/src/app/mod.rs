@@ -6,6 +6,7 @@
 //!
 //! - [`config`]: server URL and data paths.
 //! - [`device_link`]: the app as a device of a server over the transport (FR-N9, #856).
+//! - [`key_problem`]: why the app cannot get its device key at start (FR-S13).
 //! - [`demo`]: the data served inside the app until a main server is chosen (FR-L44.1).
 //! - [`services`]: tokio runtime, `crate::core::Client`, outbox.
 //! - [`bridge`]: client changes → UI signals.
@@ -34,6 +35,7 @@ pub mod login_start;
 pub mod editor_host;
 pub mod editor_reach;
 pub mod ide;
+pub mod key_problem;
 pub mod mobile_ide;
 pub mod model;
 pub mod open_editors;
@@ -53,6 +55,7 @@ use std::sync::{Arc, Mutex};
 use crate::core::Client;
 
 use crate::app::config::AppConfig;
+use crate::app::key_problem::KeyProblem;
 use crate::app::model::Outbox;
 use crate::app::services::{Services, install, services};
 
@@ -65,7 +68,9 @@ pub fn launch() {
             eprintln!("ember-app: {e}");
             std::process::exit(2);
         });
-        prepare(config::AppPlatform::Desktop);
+        if let Err(problem) = prepare(config::AppPlatform::Desktop) {
+            show_key_problem(problem, true);
+        }
         // A user close of the window forgets it here, in the helper, which can outlive the
         // shell, and is passed on as its own code (FR-P8 (3)).
         let code = match ide::run_vscode_window(&args) {
@@ -81,15 +86,36 @@ pub fn launch() {
         };
         std::process::exit(code);
     }
-    prepare(config::AppPlatform::Desktop);
+    if let Err(problem) = prepare(config::AppPlatform::Desktop) {
+        show_key_problem(problem, false);
+    }
     open_window();
     shutdown();
+}
+
+/// Shows why there is no device key (FR-S13) and ends the process with that window. 다시 시도
+/// starts the app again, so the keystore is asked again. The VS Code window's helper (`stand_in`)
+/// waits for the new process and ends as it did, because the shell watches the helper.
+fn show_key_problem(problem: KeyProblem, stand_in: bool) -> ! {
+    tracing::error!("device key: {}", problem.detail);
+    if !ui::cr::key_problem::launch(problem) {
+        std::process::exit(2);
+    }
+    let again = std::env::current_exe().and_then(|exe| {
+        let mut command = restart_command(exe, std::env::args_os().skip(1));
+        if stand_in { command.status().map(|s| s.code().unwrap_or(1)) } else { command.spawn().map(|_| 0) }
+    });
+    std::process::exit(again.unwrap_or_else(|e| {
+        tracing::error!("could not start the app again: {e}");
+        1
+    }))
 }
 
 /// Everything before a window: logging, configuration, the runtime, the client (cache, demo
 /// data or the server connection), prefs and the installed services. Every entry point runs
 /// it once: the desktop `main` through [`launch`], and the Android entry (`android`, FR-L36).
-pub(crate) fn prepare(platform: config::AppPlatform) {
+/// Without this device's key nothing is installed, and the entry point shows the reason (FR-S13).
+pub(crate) fn prepare(platform: config::AppPlatform) -> Result<(), KeyProblem> {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("EMBER_LOG").unwrap_or_else(|_| {
@@ -99,10 +125,8 @@ pub(crate) fn prepare(platform: config::AppPlatform) {
         .try_init();
 
     // This device's key is kept in the OS keystore where one answers (FR-S13).
-    if let Err(e) = ember_network::keystore::install_from_env() {
-        eprintln!("ember-app: {e:#}");
-        std::process::exit(2);
-    }
+    ember_network::keystore::install_from_env()
+        .map_err(|e| KeyProblem::installing(format!("{e:#}"), ember_network::keystore::Mode::from_env().ok()))?;
 
     let config = AppConfig::from_env().with_platform(platform);
     // The app's own data folder is the last place the server token is looked for (FR-S11, #982):
@@ -136,29 +160,24 @@ pub(crate) fn prepare(platform: config::AppPlatform) {
 
     // Over the transport (FR-N9): bind with this device's key; the client and the app's own
     // calls both go through the one `Api` (it keeps the transport alive).
-    let link = config.server_peer.as_ref().map(|setting| {
+    let bind = |setting: &device_link::PeerSetting| -> Result<device_link::DeviceLink, KeyProblem> {
         let Some(dir) = config.data_dir.as_deref() else {
             eprintln!("ember-app: no data directory for the device key; set EMBER_DATA_DIR");
             std::process::exit(2);
         };
-        let key = match device_link::load_key(dir) {
-            Ok(k) => k,
-            Err(e) => {
-                eprintln!("ember-app: device key: {e}");
-                std::process::exit(2);
-            }
-        };
+        let key = device_link::load_key(dir)?;
         match rt.block_on(device_link::DeviceLink::bind(key, setting)) {
             Ok(l) => {
                 tracing::info!(device = %l.peer_id(), server = %setting.addr.peer, "reaching the server over the transport");
-                l
+                Ok(l)
             }
             Err(e) => {
                 eprintln!("ember-app: cannot bind the transport: {e}");
                 std::process::exit(2);
             }
         }
-    });
+    };
+    let link = config.server_peer.as_ref().map(bind).transpose()?;
 
     // Loads the cached snapshot (FR-L1): the first frame shows cached projects and sessions
     // before any network answer.
@@ -227,6 +246,7 @@ pub(crate) fn prepare(platform: config::AppPlatform) {
             }
         });
     }
+    Ok(())
 }
 
 /// The client's configuration for this run. On demo data the client has no cache file

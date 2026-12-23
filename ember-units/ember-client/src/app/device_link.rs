@@ -24,6 +24,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::app::key_problem::{self, KeyProblem};
 use crate::core::api::{Api, ApiError};
 use ember_network::keystore::{self, KeyStore};
 use ember_network::transport::{Dialer, PeerAddr, PeerId, RelayConfig, SecretKey, Transport, TransportConfig, TransportError};
@@ -225,13 +226,14 @@ pub fn key_path(data_dir: &Path) -> PathBuf {
 /// Loads the device key of `data_dir`, or makes it on first use: in the OS keystore the app
 /// installed at start, else in the file (`FR-S13`). An error says why there is no key; it never
 /// makes a second one for a device that has one.
-pub fn load_key(data_dir: &Path) -> Result<SecretKey, String> {
+pub fn load_key(data_dir: &Path) -> Result<SecretKey, KeyProblem> {
     load_key_with(keystore::installed().as_deref(), data_dir)
 }
 
 /// [`load_key`] against an explicit store (tests).
-pub fn load_key_with(store: Option<&dyn KeyStore>, data_dir: &Path) -> Result<SecretKey, String> {
-    keystore::load_transport_key_with(store, &key_path(data_dir)).map_err(|e| format!("{e:#}"))
+pub fn load_key_with(store: Option<&dyn KeyStore>, data_dir: &Path) -> Result<SecretKey, KeyProblem> {
+    keystore::load_transport_key_with(store, &key_path(data_dir))
+        .map_err(|e| KeyProblem::loading(format!("{e:#}"), e.downcast_ref(), keystore::Mode::from_env().ok()))
 }
 
 /// This device's peer id for the app's own data directory, read once per run (the directory
@@ -243,8 +245,8 @@ pub fn this_device(data_dir: Option<&Path>) -> Result<PeerId, String> {
     };
     ID.get_or_init(|| {
         load_key(d).map(|k| k.peer_id()).map_err(|e| {
-            tracing::warn!("device key in {}: {e}", d.display());
-            "기기 키를 읽거나 만들지 못했습니다".to_string()
+            tracing::warn!("device key in {}: {}", d.display(), e.detail);
+            format!("{}. {}", key_problem::TITLE, e.reason())
         })
     })
     .clone()

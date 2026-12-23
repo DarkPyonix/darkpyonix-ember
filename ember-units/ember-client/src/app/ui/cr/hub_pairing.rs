@@ -32,7 +32,6 @@ pub const NO_SERVERS: &str = "계정에 메인 서버가 없습니다.";
 pub const PAIR_LABEL: &str = "이 서버와 연결";
 pub const NO_RELAY_TAG: &str = "릴레이 없음";
 pub const ONLINE_TAG: &str = "온라인";
-const KEY_FAILED: &str = "기기 키를 읽거나 만들지 못했습니다";
 const NO_DATA_DIR: &str = "이 기기에는 허브 등록 정보를 둘 폴더가 없습니다";
 
 /// Where the hub part is.
@@ -178,7 +177,7 @@ pub fn HubPairingSection(enabled: bool) {
 /// while it waits, and keeps the registration in `<data dir>/hub.json`.
 async fn register(dir: PathBuf, shown: MutableState<Step>) -> Result<Registration, &'static str> {
     let hub = hub_pairing::hub_from_env().ok_or(HUB_OFF)?;
-    let key = device_link::load_key(&dir).map_err(|_| KEY_FAILED)?;
+    let key = device_link::load_key(&dir).map_err(|e| e.reason())?;
     let link = hub_pairing::start(&hub, &key, DEVICE_NAME).await.map_err(|e| e.text_ko())?;
     shown.set(Step::Waiting(Approval::of(&link)));
     hub_pairing::finish(&link, &hub_pairing::registration_file(&dir)).await.map_err(|e| e.text_ko())

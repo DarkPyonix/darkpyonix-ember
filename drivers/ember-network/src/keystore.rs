@@ -128,18 +128,52 @@ fn write_marker(path: &Path, account: &str) -> anyhow::Result<()> {
     std::fs::write(&marker, note).with_context(|| format!("writing {}", marker.display()))
 }
 
+/// Why the keystore does not give a key it held.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    /// This run uses no keystore: none answered the probe, or `EMBER_KEYSTORE=file`.
+    NotInUse,
+    /// Reading failed, with the store's own words: locked, or access refused.
+    NoAnswer(String),
+    /// The store answers and has no such key.
+    Gone,
+}
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotInUse => f.write_str("is not in use"),
+            Self::NoAnswer(why) => write!(f, "does not answer ({why})"),
+            Self::Gone => f.write_str("no longer has it"),
+        }
+    }
+}
+
+/// The keystore held the key and does not give it now. [`resolve`] returns it (inside the
+/// `anyhow::Error`) instead of making a second key.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error(
+    "the key {} is in the OS keystore, which {why}. Unlock the keystore, allow this program to read it, \
+     or set EMBER_KEYSTORE back to auto. To give the key up and start with a new one, delete {}",
+    .path.display(),
+    .marker.display()
+)]
+pub struct KeyUnavailable {
+    /// The key file's path, which names the key.
+    pub path: PathBuf,
+    /// Deleting this file gives the key up.
+    pub marker: PathBuf,
+    pub why: Unavailable,
+}
+
 /// Fails when the keystore held the key for `path` and no file does: the caller must not make
 /// a new one.
-fn refuse_a_second_key(path: &Path, why: &str) -> anyhow::Result<()> {
+fn refuse_a_second_key(path: &Path, why: Unavailable) -> anyhow::Result<()> {
     let marker = migrated_marker(path);
-    anyhow::ensure!(
-        path.exists() || !marker.exists(),
-        "the key {} is in the OS keystore, which {why}. Unlock the keystore, allow this program to read \
-         it, or set EMBER_KEYSTORE back to auto. To give the key up and start with a new one, delete {}",
-        path.display(),
-        marker.display()
-    );
-    Ok(())
+    if path.exists() || !marker.exists() {
+        return Ok(());
+    }
+    Err(KeyUnavailable { path: path.to_path_buf(), marker, why }.into())
 }
 
 /// Resolve the key for the file `path` against `store`.
@@ -155,7 +189,7 @@ pub fn resolve(
     generate: impl FnOnce() -> Vec<u8>,
 ) -> anyhow::Result<Resolved> {
     let Some(store) = store else {
-        refuse_a_second_key(path, "is not in use")?;
+        refuse_a_second_key(path, Unavailable::NotInUse)?;
         return Ok(Resolved::File);
     };
     // The account names the canonical directory, so the directory has to exist first.
@@ -166,7 +200,7 @@ pub fn resolve(
     let in_store = match store.get(&account) {
         Ok(v) => v,
         Err(e) => {
-            refuse_a_second_key(path, &format!("does not answer ({e:#})"))?;
+            refuse_a_second_key(path, Unavailable::NoAnswer(format!("{e:#}")))?;
             tracing::warn!("keystore read of {account} failed, using the file: {e:#}");
             return Ok(Resolved::File);
         }
@@ -184,7 +218,7 @@ pub fn resolve(
         }
         return Ok(Resolved::Keystore(key));
     }
-    refuse_a_second_key(path, "no longer has it")?;
+    refuse_a_second_key(path, Unavailable::Gone)?;
     let (key, from_file) = if path.exists() {
         (read_file(path).with_context(|| format!("reading {}", path.display()))?, true)
     } else {

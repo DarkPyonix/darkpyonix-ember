@@ -63,7 +63,7 @@ The `darkpyonix-ember` repository covers these deliverables. [user]
 
 | Component | What it is |
 | --------- | ---------- |
-| **ember** | The multiplatform client: everything described in this document. Its IDE window reaches files mainly through VS Code's own `serve-web`. On Android and iOS agents run on the device as on a desktop computer, with Mobile-use in place of Computer-use (corrected 2026-11-27, see "Mobile runs agents"). Hosted for outside access through a dedicated manager. |
+| **ember** | The multiplatform client: everything described in this document. Its IDE window reaches files mainly through VS Code's own `serve-web`. Phones and tablets are computers agents work on, like desktops, with Mobile-use in place of Computer-use; the agent CLI processes run on ember-server (2026-11-27, see "Agents work on phones too"). Hosted for outside access through a dedicated manager. |
 | **vscode-darkpyonix** | VS Code extension rendering DarkPyonix notebook files (`.py`, `.pynb`). Installed by default. |
 | **vscode-darkpyonix-theme** | VS Code theme extension in the DarkPyonix Ember (phoenix) design language. Installed by default. |
 | **intellij-darkpyonix** | IntelliJ / PyCharm plugin rendering DarkPyonix notebook files (`.py`, `.pynb`). Installed by default. |
@@ -277,7 +277,7 @@ So:
 - Ember never downloads, bundles or installs Microsoft's server.
 - OSE uses Open VSX only; the Microsoft Marketplace's terms are for Microsoft products.
 
-**Mobile runs agents.** *[user, 2026-11-27: "INTENT에도 안드로이드·iOS에서 Node 없이 IDE 창이 동작해야 한다 >> 이건 잘못된 기록이야. 안드로이드랑 iOS도 에이전트가 그 안에서 돌 수 있어야지. Computer-use와 Mobile-use로 구분될 뿐인거잖아."]* Android and iOS devices run agents inside them, the same as desktop computers. The only difference is the kind of device use an agent has there: Computer-use on a desktop computer, Mobile-use on a phone or tablet. The earlier entry here, "On Android and iOS the IDE window must work without Node, through a `serve-web`-compatible Rust backend or by direct local access through web APIs", was a wrong record and is withdrawn. What follows from it (the node on the device, how the agent CLIs run there, Mobile-use, and what the IDE window uses on a phone) is to be written into SPEC as its own change.
+**Agents work on phones too.** *[user, 2026-11-27: "INTENT에도 안드로이드·iOS에서 Node 없이 IDE 창이 동작해야 한다 >> 이건 잘못된 기록이야. 안드로이드랑 iOS도 에이전트가 그 안에서 돌 수 있어야지. Computer-use와 Mobile-use로 구분될 뿐인거잖아."]* A phone or a tablet is a computer agents work on, the same as a desktop computer. The only difference is the kind of device use an agent has there: Computer-use on a desktop computer, Mobile-use on a phone or tablet. This is about where an agent's work happens. The agent CLI process runs on ember-server for every kind of computer *[user, 2026-11-27, relayed by the leader: "cli는 전부 ember-server에서 도는거지"]* (D58): the server sends the work, and the phone carries it out as a node, as a desktop does. A phone is not a view-only client. The earlier entry here, "On Android and iOS the IDE window must work without Node, through a `serve-web`-compatible Rust backend or by direct local access through web APIs", was a wrong record and is withdrawn. SPEC has what follows from it: `FR-A12` (agent CLIs on the server), `FR-X10` (Mobile Use work), `FR-X11` (no phone shell in 1.0) and `FR-W5` to `FR-W5j` (the IDE on a phone).
 
 *[Note, 2026-11-22]* #80 is 1.0 work by the owner's decision of 2026-11-22 (relayed by the leader):
 the mobile client without Node, plus the phone webview part of #10. iOS waits on the owner's answer
@@ -1139,7 +1139,7 @@ What trust does not protect. Under D37 agents and terminals run with the full au
 
 ### D53: The phone reaches the IDE through the per-node OSE relay
 
-**Decision.** [provisional, `docs/design/POST-1-0-MOBILE-NO-NODE.md` section 7, Q-M1, Q-M4..Q-M8, Q-M10, Q-M11 decided by the leader 2026-11-20; 1.0 work by the owner's decision of 2026-11-22, #80] The phone's two online IDE modes ("Open IDE → VS Code" and "Open IDE → Ember 에디터") use D42's per-node OSE relay and D37's device key. A small Rust gateway in the app process joins loopback connections to relay streams, so the phone reaches the computer's real OSE and Node runs only on the computer. This fills the D10 mobile-without-Node decision [user] for the online case; it does not change it.
+**Decision.** [provisional, `docs/design/POST-1-0-MOBILE-NO-NODE.md` section 2, Q-M1, Q-M4..Q-M8, Q-M10, Q-M11 decided by the leader 2026-11-20; 1.0 work by the owner's decision of 2026-11-22, #80] The phone's two online IDE modes ("Open IDE → VS Code" and "Open IDE → Ember 에디터") use D42's per-node OSE relay and D37's device key. A small Rust gateway in the app process joins loopback connections to relay streams, so the phone reaches the computer's real OSE and Node runs only on the computer. This fills the D10 mobile-without-Node decision [user] for the online case; it does not change it.
 
 **Rejected** *[provisional]*. A `serve-web` protocol server on the phone (an internal protocol that changes with each commit, and an extension-host connection that E4 forbids us to answer). Reaching `ide_url` from a phone (that URL has no transport relay, and the proxy's own login would overlap the device key of D37). Node file operations as the editor's file path (a second path unlike the desktop editor's, with no language features, short of D38). Language servers run by the node for the editor core (the editor talks to OSE's extension host directly, D9a and D42, so language features come from extensions).
 
@@ -1213,7 +1213,7 @@ The owner reviewed the Ember tree on 2026-11-27 and found it built against the i
 - **ember-server**: the main server. It runs every agent CLI. It has a **Tools** section: integrations (GitHub, calendar and others), MCP servers, and CLIs registered on the server. Access to each tool is set per project and per agent.
 - **ember-node**: receives work from the server and carries it out. *[user]* "지금 구현은 Intent와 반대로 구현됨 >> 지금은 노드의 자원을 http로 공개하여 ember-server가 쓰도록 하는데 그건 보안상 미친 구현이고, 내가 의도한건 작업을 노드로 보내는 것." The node does not expose its resources over HTTP; the wire is a schema-defined binary protocol (protobuf or the like), not HTTP. Kinds: Common Agent, Computer Use Agent, Mobile Use Agent, Browser Use Agent. A tool CLI registered on the server is found on the node through the terminal abstraction (environment first). Open question for Mobile Use: terminal emulation, OSE on Node, Python only (the DarkPyonix kernel on python-multiplatform), or accessibility only (adb and the like).
 
-Agent CLIs never run on a phone; they run on ember-server. *[user, 2026-11-27, correcting the leader]*
+Agent CLI processes all run on ember-server, never on a node, a phone included. *[user, 2026-11-27, correcting the leader: "cli는 전부 ember-server에서 도는거지"]* Agents still work on phones and tablets as they do on desktops: a phone is a node that receives Mobile Use work, where a desktop receives Computer Use work (see "Agents work on phones too", D10).
 
 **Drivers** (`drivers/`, each with its own design pattern):
 

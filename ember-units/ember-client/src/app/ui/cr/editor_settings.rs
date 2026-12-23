@@ -481,6 +481,7 @@ pub fn EditorServerSectionAs(owner: bool) {
 
     if !owner {
         Label(OWNER_ONLY, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(2));
+        super::vscode_import::VscodeImport(false, || {});
         return;
     }
     match rec.get() {
@@ -501,6 +502,8 @@ pub fn EditorServerSectionAs(owner: bool) {
             if saved.get() {
                 Label(SAVED, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(2));
             }
+            // FR-L31.14b (3): an action there changes the record's extensions, so it reloads here.
+            super::vscode_import::VscodeImport(true, move || load_server(rec, draft));
         }
     }
 }

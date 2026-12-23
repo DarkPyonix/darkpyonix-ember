@@ -12,7 +12,8 @@ pub(crate) fn item_key(item: &TranscriptItem) -> String {
         | TranscriptItem::Question { seq, .. }
         | TranscriptItem::TurnEnded { seq, .. }
         | TranscriptItem::Error { seq, .. }
-        | TranscriptItem::Notice { seq, .. } => *seq,
+        | TranscriptItem::Notice { seq, .. }
+        | TranscriptItem::WebScreen { seq, .. } => *seq,
     };
     seq.to_string()
 }

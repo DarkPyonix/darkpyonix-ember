@@ -1,0 +1,14 @@
+{
+  "ms-python.vscode-pylance": {
+    "id": "detachhead.basedpyright",
+    "reason": "Pylance is licensed for Microsoft's VS Code only; basedpyright is the open-source Pyright fork with Pylance's features, on Open VSX."
+  },
+  "ms-vscode.cpptools": {
+    "id": "llvm-vs-code-extensions.vscode-clangd",
+    "reason": "C/C++ (cpptools) refuses to run outside Microsoft's VS Code; clangd gives completion, navigation and diagnostics, on Open VSX."
+  },
+  "ms-dotnettools.csharp": {
+    "id": "muhammad-sammy.csharp",
+    "reason": "Microsoft's C# extension uses a debugger licensed for Microsoft's VS Code only; this open-source build ships the free netcoredbg, on Open VSX."
+  }
+}

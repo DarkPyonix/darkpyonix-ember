@@ -666,7 +666,7 @@ fn fr_l31_26_the_status_bar_is_32_high_and_flush_with_the_page_bottom() {
         .filter_map(|id| {
             let node = doc.get_node(id)?;
             let name = node.element_data().map(|e| format!("{}{}.{}", if node.is_anonymous() { "anonymous " } else { "" }, e.name.local, page.attr(id, "class").unwrap_or_default()));
-            let l = node.final_layout;
+            let l = node.final_layout();
             Some(format!("{} at {},{} {}x{}", name.unwrap_or_else(|| "text".into()), l.location.x, l.location.y, l.size.width, l.size.height))
         })
         .collect();
@@ -692,12 +692,12 @@ fn fr_l31_26_the_status_bar_is_32_high_and_flush_with_the_page_bottom() {
 fn page_box(page: &Page, node: NodeId) -> (f32, f32, f32, f32) {
     let doc = page.dom.document();
     let n = doc.get_node(node).expect("the node");
-    let size = n.final_layout.size;
+    let size = n.final_layout().size;
     let (mut x, mut y, mut at) = (0.0, 0.0, Some(node));
     while let Some(id) = at {
         let Some(node) = doc.get_node(id) else { break };
-        x += node.final_layout.location.x;
-        y += node.final_layout.location.y;
+        x += node.final_layout().location.x;
+        y += node.final_layout().location.y;
         at = node.parent;
     }
     (x, y, size.width, size.height)
@@ -2140,7 +2140,7 @@ fn fr_l31_editor_chrome_is_evenly_spaced() {
         let t = page_box(&page, top);
         assert!(close(t.3, 36.0), "the top bar is 36 high at {width}x{height}: {t:?}");
         let doc = page.dom.document();
-        let kids: Vec<NodeId> = doc.get_node(top).expect("top").children.clone();
+        let kids: Vec<NodeId> = doc.get_node(top).expect("top").children.to_vec();
         let mut centred = 0;
         for k in kids {
             let b = page_box(&page, k);
@@ -2154,7 +2154,7 @@ fn fr_l31_editor_chrome_is_evenly_spaced() {
     }
     let tab = page.find_where("the bottom tab pill", |id| page.attr(id, "role").as_deref() == Some("tab") && page.attr(id, "aria-selected").as_deref() == Some("true") && doc_parent_has(&page, id, "ed-btabs")).expect("the selected bottom tab");
     let doc = page.dom.document();
-    let l = &doc.get_node(tab).expect("tab").final_layout;
+    let l = &doc.get_node(tab).expect("tab").final_layout();
     assert!(close(l.padding.left, l.padding.right), "equal side padding: {:?}", l.padding);
     assert!(close(l.padding.left, (l.size.height / 3.0).round()), "side padding {} is a third of the height {}", l.padding.left, l.size.height);
 }

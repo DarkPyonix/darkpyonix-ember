@@ -98,6 +98,12 @@ pub(crate) fn prepare(platform: config::AppPlatform) {
         )
         .try_init();
 
+    // This device's key is kept in the OS keystore where one answers (FR-S13).
+    if let Err(e) = ember_network::keystore::install_from_env() {
+        eprintln!("ember-app: {e:#}");
+        std::process::exit(2);
+    }
+
     let config = AppConfig::from_env().with_platform(platform);
     // The app's own data folder is the last place the server token is looked for (FR-S11, #982):
     // on Windows a program started from the Start menu has no HOME, and a server in WSL writes

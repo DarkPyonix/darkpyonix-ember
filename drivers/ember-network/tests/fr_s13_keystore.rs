@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use ember_network::node_proto::keystore::{
+use ember_network::keystore::{
     account_for, choose, load_transport_key_with, migrated_marker, KeyStore, MemoryKeyStore, Mode,
 };
 
@@ -63,6 +63,7 @@ fn fr_s13_read_back_mismatch_keeps_the_file() {
     assert_eq!(key.to_bytes(), original.to_bytes());
     assert!(path.is_file(), "the file is never deleted without a matching read-back");
     assert!(!migrated_marker(&path).exists());
+    assert!(store.get(&account_for(&path)).unwrap().is_none(), "the next start must not take a wrong entry over the file");
 }
 
 #[test]
@@ -92,4 +93,53 @@ fn fr_s13_two_data_dirs_get_two_accounts() {
     let a = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();
     assert_ne!(account_for(&a.path().join("transport.key")), account_for(&b.path().join("transport.key")));
+}
+
+#[test]
+fn fr_s13_a_key_the_store_holds_is_never_replaced_by_a_new_one() {
+    for from_file in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transport.key");
+        if from_file {
+            load_transport_key_with(None, &path).unwrap();
+        }
+        let mut store = MemoryKeyStore::default();
+        let key = load_transport_key_with(Some(&store), &path).unwrap();
+        assert!(migrated_marker(&path).is_file(), "from_file {from_file}");
+
+        // The store is locked, turned off, or emptied: an error, and no key file appears.
+        store.unavailable = true;
+        let locked = load_transport_key_with(Some(&store), &path).err().expect("locked").to_string();
+        assert!(locked.contains("transport.key.migrated"), "{locked}");
+        assert!(load_transport_key_with(None, &path).is_err(), "off");
+        assert!(load_transport_key_with(Some(&MemoryKeyStore::default()), &path).is_err(), "emptied");
+        assert!(!path.exists());
+
+        store.unavailable = false;
+        assert_eq!(load_transport_key_with(Some(&store), &path).unwrap().to_bytes(), key.to_bytes());
+
+        // Deleting the marker is how the user starts over.
+        std::fs::remove_file(migrated_marker(&path)).unwrap();
+        let fresh = load_transport_key_with(None, &path).unwrap();
+        assert_ne!(fresh.to_bytes(), key.to_bytes());
+    }
+}
+
+#[test]
+fn fr_s13_an_entry_without_a_marker_gets_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transport.key");
+    let store = MemoryKeyStore::default();
+    store.set(&account_for(&path), &[7; 32]).unwrap();
+    assert_eq!(load_transport_key_with(Some(&store), &path).unwrap().to_bytes(), [7; 32]);
+    assert!(migrated_marker(&path).is_file());
+}
+
+#[test]
+fn fr_s13_the_first_key_is_found_again_when_the_folder_did_not_exist() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a").join("..").join("new").join("transport.key");
+    let store = MemoryKeyStore::default();
+    let first = load_transport_key_with(Some(&store), &path).unwrap();
+    assert_eq!(load_transport_key_with(Some(&store), &path).unwrap().to_bytes(), first.to_bytes());
 }

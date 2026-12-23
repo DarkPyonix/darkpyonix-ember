@@ -1,9 +1,9 @@
 //! The app as a device of a main server over the peer-to-peer transport (SPEC `FR-N9`, #856).
 //!
-//! - **Device key**: `<data dir>/device.key`, made once by `SecretKey::load_or_generate` (64 hex
-//!   characters, mode 0600) and reused. Its peer id is what the owner allows on the server with
-//!   `ember-server owner devices add <peer id> <name>` (`FR-N7`). The OS keystore comes later
-//!   (`FR-S13`).
+//! - **Device key**: made once and reused, in the OS keystore where one answers, else in
+//!   `<data dir>/device.key` (64 hex characters, mode 0600) (`FR-S13`,
+//!   [`ember_network::keystore`]). Its peer id is what the owner allows on the server with
+//!   `ember-server owner devices add <peer id> <name>` (`FR-N7`).
 //! - **Server address**: the bare peer id, `<peer id>@<ip>:<port>[,<ip>:<port>...]`, or the
 //!   `PeerAddr` JSON the server prints at start (`ember server peer addr: {...}`), parsed by
 //!   [`parse_server_addr`]. With a fixed transport port (`EMBER_TRANSPORT_LISTEN`, #863) the
@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use crate::core::api::{Api, ApiError};
+use ember_network::keystore::{self, KeyStore};
 use ember_network::transport::{Dialer, PeerAddr, PeerId, RelayConfig, SecretKey, Transport, TransportConfig, TransportError};
 
 /// The device key's file name in the app's data directory.
@@ -221,9 +222,16 @@ pub fn key_path(data_dir: &Path) -> PathBuf {
     data_dir.join(KEY_FILE)
 }
 
-/// Loads the device key from `data_dir`, or makes it there (mode 0600) on first use.
-pub fn load_key(data_dir: &Path) -> Result<SecretKey, TransportError> {
-    SecretKey::load_or_generate(key_path(data_dir))
+/// Loads the device key of `data_dir`, or makes it on first use: in the OS keystore the app
+/// installed at start, else in the file (`FR-S13`). An error says why there is no key; it never
+/// makes a second one for a device that has one.
+pub fn load_key(data_dir: &Path) -> Result<SecretKey, String> {
+    load_key_with(keystore::installed().as_deref(), data_dir)
+}
+
+/// [`load_key`] against an explicit store (tests).
+pub fn load_key_with(store: Option<&dyn KeyStore>, data_dir: &Path) -> Result<SecretKey, String> {
+    keystore::load_transport_key_with(store, &key_path(data_dir)).map_err(|e| format!("{e:#}"))
 }
 
 /// This device's peer id for the app's own data directory, read once per run (the directory
@@ -543,6 +551,23 @@ mod tests {
         let again = load_key(&data).unwrap();
         assert_eq!(first.peer_id(), again.peer_id(), "reused, not replaced");
         assert_eq!(std::fs::read_to_string(key_path(&data)).unwrap(), text);
+    }
+
+    #[test]
+    fn fr_s13_the_device_key_moves_to_the_keystore_and_stays_the_same_device() {
+        let dir = scratch();
+        let data = dir.path().join("ember");
+        let before = load_key_with(None, &data).unwrap();
+        let mut store = keystore::MemoryKeyStore::default();
+        let moved = load_key_with(Some(&store), &data).unwrap();
+        assert_eq!(moved.peer_id(), before.peer_id(), "the server still knows this device");
+        assert!(!key_path(&data).exists(), "no copy is left in a file");
+
+        store.unavailable = true;
+        assert!(load_key_with(Some(&store), &data).is_err(), "a locked keystore is an error, not a new device");
+        assert!(!key_path(&data).exists());
+        store.unavailable = false;
+        assert_eq!(load_key_with(Some(&store), &data).unwrap().peer_id(), before.peer_id());
     }
 
     #[test]

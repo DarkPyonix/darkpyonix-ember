@@ -2,6 +2,8 @@
 //!
 //! - [`transport`]: the one interface through which all Ember code reaches the network (SPEC
 //!   `FR-N5`), with its backend (feature `letify`) and an in-memory fake. Always built.
+//! - [`Network`]: what a unit is given to reach the network (SPEC `FR-D2`): the transport, its
+//!   admission gate and the hub behind one type. Always built.
 //! - [`hub`] (feature `hub`): the darkpyonix.dev hub client (SPEC `FR-N2`).
 //! - [`transfer`] (feature `transfer`): file transfer between the user's devices (SPEC
 //!   `FR-F1`..`FR-F10`).
@@ -14,7 +16,14 @@
 //! A transport library is named only under `src/transport/`
 //! (`.github/scripts/checks/check-transport-isolation.sh`).
 
+mod network;
 pub mod transport;
+
+pub use network::{AdmittedListener, Network};
+#[cfg(feature = "hub")]
+pub use network::HubEnrolment;
+#[cfg(feature = "letify")]
+pub use network::NetworkConfig;
 
 #[cfg(feature = "hub")]
 pub mod hub;

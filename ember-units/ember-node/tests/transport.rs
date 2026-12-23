@@ -5,17 +5,17 @@
 use std::time::Duration;
 
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerAddr, PeerGate, Transport};
+use ember_network::transport::{Dialer, PeerAddr, Transport};
 use ember_network::work::client::WorkClient;
 use ember_network::work::NodeDescription;
+use ember_network::Network;
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 
 struct Fixture {
     net: MemNetwork,
-    node_t: Transport,
+    node_t: Network,
     server_t: Transport,
-    gate: PeerGate,
     client: WorkClient,
     _dir: tempfile::TempDir,
 }
@@ -26,12 +26,12 @@ async fn start() -> Fixture {
     std::fs::create_dir_all(&root).unwrap();
     let node = Node::new(NodeConfig::new("test-token", vec![root])).unwrap();
     let net = MemNetwork::new();
-    let (node_t, server_t) = (net.transport(), net.transport());
+    let (node_t, server_t) = (Network::in_memory(&net), net.transport());
     // The node admits only the server.
-    let gate = PeerGate::allow_list([server_t.peer_id()]);
-    tokio::spawn(ember_node::work::serve(&node_t, node, gate.clone()).unwrap());
+    node_t.gate().allow(server_t.peer_id());
+    tokio::spawn(ember_node::work::serve(&node_t, node).unwrap());
     let client = WorkClient::new(Dialer::new(server_t.clone()), node_t.peer_id());
-    Fixture { net, node_t, server_t, gate, client, _dir: dir }
+    Fixture { net, node_t, server_t, client, _dir: dir }
 }
 
 async fn within<T>(fut: impl std::future::Future<Output = T>) -> T {
@@ -72,10 +72,10 @@ async fn fr_n3_unknown_peers_are_refused_and_revocation_disconnects() {
     let stranger = WorkClient::new(Dialer::new(f.net.transport()), f.node_t.peer_id());
     assert!(within(stranger.describe_now()).await.is_err());
 
-    assert_eq!(f.gate.revoke(&f.server_t.peer_id()), 1);
+    assert_eq!(f.node_t.gate().revoke(&f.server_t.peer_id()), 1);
     assert!(within(f.client.describe_now()).await.is_err());
 
-    f.gate.allow(f.server_t.peer_id());
+    f.node_t.gate().allow(f.server_t.peer_id());
     within(wait_up(&f.client)).await;
 }
 

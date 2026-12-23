@@ -20,8 +20,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ember_network::transport::{PeerGate, Transport};
 use ember_network::work as wire;
+use ember_network::Network;
 use ember_network::work::{input, output, work, RefusalCode};
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -62,32 +62,22 @@ impl Default for WorkTimes {
     }
 }
 
-/// Starts listening on [`ember_network::work::SERVICE`] now and returns the future that takes work from
-/// peers `gate` admits, until it is dropped or the transport closes. `transport` is unused
-/// beyond the listen.
-pub fn serve(
-    transport: &Transport,
-    node: Node,
-    gate: PeerGate,
-) -> io::Result<impl Future<Output = ()> + Send + 'static> {
-    serve_with(transport, node, gate, WorkTimes::default())
+/// Starts listening on [`ember_network::work::SERVICE`] now and returns the future that takes work
+/// from the peers the network's gate admits, until it is dropped or the network closes.
+pub fn serve(network: &Network, node: Node) -> io::Result<impl Future<Output = ()> + Send + 'static> {
+    serve_with(network, node, WorkTimes::default())
 }
 
 /// As [`serve`], with the times work outlives its stream (tests shorten them).
 pub fn serve_with(
-    transport: &Transport,
+    network: &Network,
     node: Node,
-    gate: PeerGate,
     times: WorkTimes,
 ) -> io::Result<impl Future<Output = ()> + Send + 'static> {
-    let mut listener = transport.listen(wire::SERVICE).map_err(io::Error::other)?;
+    let mut listener = network.listen(wire::SERVICE).map_err(io::Error::other)?;
     let handler = handler_with(node, times);
-    // A backend that enforces admission below the gate is told about every allow and revoke.
-    gate.attach(transport);
     Ok(async move {
         while let Some(conn) = listener.accept().await {
-            // A peer that is not on the allow-list is closed here, before any frame is read.
-            let Some(conn) = gate.admit(conn) else { continue };
             let handler = handler.clone();
             tokio::spawn(async move {
                 while let Ok(stream) = conn.accept_bi().await {
@@ -100,7 +90,7 @@ pub fn serve_with(
 
 /// This node as a [`wire::WorkHandler`]: what a binary that composes the server and the node in
 /// one process hands the server (SPEC `FR-D1` process structure), and what [`serve`] carries
-/// over the transport.
+/// over the network.
 pub fn handler(node: Node) -> Arc<dyn wire::WorkHandler> {
     handler_with(node, WorkTimes::default())
 }

@@ -38,7 +38,7 @@
 //! Not done yet (TODO in the SPEC): NAT classification (letify's driver classifies only with
 //! three STUN servers; Ember offers its one QAD-observed IP), IPv6 punching (the driver binds
 //! IPv4 sockets) and the real-network acceptance run of the punch. The main server's relay
-//! address comes from its record on the hub (`HubConfig::relay_config_for`, FR-N2), with
+//! address comes from its record on the hub (`HubConfig::advertised_relay`, FR-N2), with
 //! `EMBER_RELAY_URL` as the explicit override.
 
 mod link;

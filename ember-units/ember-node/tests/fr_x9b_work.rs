@@ -11,12 +11,13 @@ use ember_node::config::NodeConfig;
 use ember_node::term::model::TermListQuery;
 use ember_node::work as node_work;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Connection, PeerGate, RecvHalf, SendHalf, Transport};
+use ember_network::transport::{Connection, RecvHalf, SendHalf, Transport};
 use ember_network::work::*;
+use ember_network::Network;
 
 struct Fixture {
     node: Node,
-    node_t: Transport,
+    node_t: Network,
     server_t: Transport,
     net: MemNetwork,
     root: PathBuf,
@@ -46,10 +47,9 @@ async fn start_with(times: node_work::WorkTimes) -> Fixture {
     let keepers = CoreKeepers::new();
     let node = Node::new(NodeConfig::new("test-token", vec![root.clone()])).unwrap().with_darkpyonix_bin(keepers.bin());
     let net = MemNetwork::new();
-    let (node_t, server_t) = (net.transport(), net.transport());
-    let gate = PeerGate::allow_list([server_t.peer_id()]);
-    gate.attach(&node_t);
-    tokio::spawn(node_work::serve_with(&node_t, node.clone(), gate, times).unwrap());
+    let (node_t, server_t) = (Network::in_memory(&net), net.transport());
+    node_t.gate().allow(server_t.peer_id());
+    tokio::spawn(node_work::serve_with(&node_t, node.clone(), times).unwrap());
     Fixture { node, node_t, server_t, net, root, _dir: dir, _keepers: keepers }
 }
 
@@ -80,17 +80,17 @@ impl Stream {
 }
 
 /// One unit of work: a stream from `from` to the node, with its first frame sent.
-async fn open(from: &Transport, node: &Transport, kind: work::Kind) -> Stream {
+async fn open(from: &Transport, node: &Network, kind: work::Kind) -> Stream {
     open_work(from, node, Work { kind: Some(kind), ..Default::default() }).await
 }
 
 /// As [`open`], with the whole `Work` frame given.
-async fn open_work(from: &Transport, node: &Transport, work: Work) -> Stream {
+async fn open_work(from: &Transport, node: &Network, work: Work) -> Stream {
     within(open_untimed(from, node, work)).await
 }
 
 /// As [`open_work`], with no timeout: a test on a paused clock must not have a timer pending.
-async fn open_untimed(from: &Transport, node: &Transport, work: Work) -> Stream {
+async fn open_untimed(from: &Transport, node: &Network, work: Work) -> Stream {
     let conn = from.connect(node.peer_id(), SERVICE).await.unwrap();
     let (mut send, recv) = conn.open_bi().await.unwrap().into_split();
     write_frame(&mut send, &work).await.unwrap();

@@ -247,7 +247,13 @@ pub fn ProjectScreen() {
         let chips = computer_chips(s, &boxes);
         (boxes, chips)
     });
-    let st = remember(|| Ui::new(&boxes, &chips));
+    // The open full view lives in the shared state, so the shell's back can return to the list.
+    // A fresh screen starts from the debug hook's choice, as it did when the state was local.
+    let st = remember(|| {
+        let st = Ui::new(&boxes, &chips);
+        ui.project_full.set(st.full.get_untracked());
+        Ui { full: ui.project_full, ..st }
+    });
     let window = crate::app::ui::window_size::current_window_size();
     let w = window.width_dp;
     let compact = w <= 560.0;

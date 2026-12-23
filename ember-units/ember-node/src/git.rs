@@ -50,7 +50,7 @@ pub struct GitRepoRequest {
 
 pub type GitStatusRequest = GitRepoRequest;
 
-/// Where the repository of a directory is (`/git/toplevel`, FR-L31.9): `toplevel` is the work
+/// Where the repository of a directory is (Git `toplevel` work, FR-L31.9): `toplevel` is the work
 /// tree root as git prints it (`git rev-parse --show-toplevel`, `/` separated on every OS) and
 /// `prefix` the directory's own path below it (`--show-prefix` without the trailing `/`, empty
 /// at the root). Paths of `status`, `diff`, `stage`, `unstage` and `apply` are relative to

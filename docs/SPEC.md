@@ -879,6 +879,9 @@ webview for `FR-W5a`, `FR-W5f`, `FR-W5j` and extension webviews. It lives in one
 - **Q3.** The Ember 에디터 (`FR-W5c`) is the phone's default IDE target.
 - **Q4.** The rows cite `docs/design/MOBILE-NO-NODE.md` only.
 - **Q5.** iOS starts inside the iOS client of #1333, after Android `FR-W5a` and `FR-W5c` pass on the Flip 4.
+- **Q-M8** *[leader, 2026-12-23, replacing the leader's answer of 2026-11-20]*. A phone hides the IDE targets it
+  cannot open, VS Code and JetBrains Gateway, instead of showing Gateway disabled (built in #1348). VS Code
+  appears when its phone screen exists (`FR-W5a`).
 
 ### FR-W4 extension install and data dir (#459, provisional, not yet compiled or run)
 

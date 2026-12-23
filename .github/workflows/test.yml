@@ -100,6 +100,10 @@ jobs:
       - name: OSE build and run runners (#1300)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/ose-runner-matrix.test.sh
+
+      - name: Every Mach-O file of a cross build has the target arch (#1300)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/check-arch.test.sh
       - name: OSE build retries its source clone and npm ci (#1463)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/ose-build-retry.test.sh

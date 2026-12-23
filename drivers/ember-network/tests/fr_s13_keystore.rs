@@ -109,7 +109,7 @@ fn fr_s13_a_key_the_store_holds_is_never_replaced_by_a_new_one() {
 
         // The store is locked, turned off, or emptied: an error, and no key file appears.
         store.unavailable = true;
-        let locked = load_transport_key_with(Some(&store), &path).err().expect("locked").to_string();
+        let locked = load_transport_key_with(Some(&store), &path).expect_err("locked").to_string();
         assert!(locked.contains("transport.key.migrated"), "{locked}");
         assert!(load_transport_key_with(None, &path).is_err(), "off");
         assert!(load_transport_key_with(Some(&MemoryKeyStore::default()), &path).is_err(), "emptied");

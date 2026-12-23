@@ -73,6 +73,7 @@ fn describe(command: &HostCommand) -> String {
         HostCommand::SetIndentation { path, action } => format!("set indentation {path} {action:?}"),
         HostCommand::CreateFile { parent, name } => format!("create file {parent} {name}"),
         HostCommand::Rename { path, new_name } => format!("rename {path} {new_name}"),
+        HostCommand::CopyPaths { sources, dest_dir } => format!("copy {} -> {dest_dir}", sources.join(",")),
         HostCommand::MovePaths { sources, dest_dir } => format!("move {} -> {dest_dir}", sources.join(",")),
         HostCommand::Webview(event) => match event {
             crate::editor::webview::WebviewEvent::Ready { handle } => format!("webview ready {handle}"),
@@ -2260,4 +2261,48 @@ fn fr_e10_fallback_keeps_the_chrome_and_the_theme() {
         assert!(page.find("aria-label", "에디터 닫기").is_some());
     }
     crate::app::ui::coexist::shared_ui().theme_pref.set(before);
+}
+
+// FR-L31.4 (#1490): with the project tree focused, ⇧⌘X opens 확장 as anywhere else in the window: the
+// tree takes C, X and V only without Shift and Alt, and leaves the files and its clipboard alone.
+#[test]
+fn fr_l31_4_the_tree_leaves_shift_and_alt_chords_to_the_window() {
+    use crate::app::ui::editor::{Side, ToolWindow};
+    use crate::app::ui::keymap::Keymap;
+    use dioxus_compose::html::prelude::dioxus_signals::WritableExt;
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open();
+    page.click_row();
+    let mut keymap = super::shared().keymap;
+    keymap.set(Keymap::VsCode);
+    page.redraw();
+    let _ = page.sent();
+
+    let (key, modifiers) = chord_event(&Keymap::VsCode.chord(Action::Extensions, Os::current()).expect("확장 has a chord"));
+    let tree = page.find("role", "tree").expect("project tree");
+    page.dom.key_down(tree, key, Code::KeyX, modifiers);
+    page.dom.render();
+    assert_eq!(super::shared().stripes.read().selected(Side::Left), Some(ToolWindow::Extensions), "확장 opened");
+    assert!(super::shared().tree_clipboard.read().is_none(), "the tree cut the selected file");
+
+    let mut page = Page::open();
+    page.click_row();
+    let tree = page.find("role", "tree").expect("project tree");
+    let main = if Os::current() == Os::Mac { Modifiers::META } else { Modifiers::CONTROL };
+    for extra in [Modifiers::SHIFT, Modifiers::ALT] {
+        for (c, code) in [("c", Code::KeyC), ("x", Code::KeyX)] {
+            page.dom.key_down(tree, Key::Character(c.into()), code, main | extra);
+            assert!(super::shared().tree_clipboard.read().is_none(), "{c} with {extra:?}");
+        }
+    }
+    page.dom.key_down(tree, Key::Character("c".into()), Code::KeyC, main);
+    assert!(super::shared().tree_clipboard.read().is_some(), "copy still works");
+    let _ = page.sent();
+    page.dom.key_down(tree, Key::Character("v".into()), Code::KeyV, main);
+    assert!(page.sent().iter().any(|c| c.starts_with("copy ")), "paste still works");
+    for extra in [Modifiers::SHIFT, Modifiers::ALT] {
+        page.dom.key_down(tree, Key::Character("v".into()), Code::KeyV, main | extra);
+        let sent = page.sent();
+        assert!(!sent.iter().any(|c| c.starts_with("copy ") || c.starts_with("move ")), "{extra:?}: {sent:?}");
+    }
 }

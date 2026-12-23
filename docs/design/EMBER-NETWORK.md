@@ -3,7 +3,7 @@
 Status: **design, for review; no code** (#1172). Basis: INTENT D58, SPEC `FR-D1`, `FR-D2`,
 `FR-X9`, `FR-N1` to `FR-N9`. Read against develop on 2026-12-23; nothing was built or run. The
 crate, its modules and the node's work wire exist. What is missing is the injection: each unit
-still starts its own network. Where file transfer sits is the owner's decision (section 6).
+still starts its own network. File transfer stays in this driver (section 6).
 
 ## 1. What exists
 
@@ -110,27 +110,19 @@ What each unit does with it:
    of work, and a client makes one API call. A peer the gate does not admit is refused in both.
 3. `--self-test` plants one violation of each kind, as the check does today.
 
-## 6. Open: where file transfer sits (`FR-D2` (3))
+## 6. File transfer (`FR-D2` (3))
 
-The owner decides this, and the answer goes into INTENT before any transfer code moves.
+**Decided: it stays in the network driver** [user, 2026-12-23, INTENT D58]. The driver holds the
+rules that protect files: safe names, limits, receive modes, and the store that resumes and checks
+hashes (`src/transfer/`). Each receiving unit keeps its own manager on top
+(`ember-server/src/transfers.rs`, `ember-node/src/transfers.rs`): the folder, who may accept, the
+pending list and the history. No transfer code has to move.
 
-**Today.** The shared rules are already in the driver: safe names, limits, receive modes, the
-writer that resumes and checks hashes (`src/transfer/`). Each receiving unit has its own manager
-on top (`ember-server/src/transfers.rs`, `ember-node/src/transfers.rs`): the pending list, who
-may accept, the folder and the history. A file for a computer goes from the client to the server,
-and the server forwards it as transfer work (`FR-X9d`, `FR-F14`). The driver also holds an offer
-protocol of its own (`transfer::session`, service `ember-transfer/1`) that no unit uses.
-
-| Option | For | Against |
-|---|---|---|
-| **A.** In the network driver; each unit supplies the folder and decides who may accept | One implementation of the rules that protect files; closest to today | The network driver also knows about files |
-| **B.** In the units; the driver only carries bytes | The driver is purely a network | Server and node each carry a copy of the same safety rules, because units share no code (`FR-D1`) |
-| **C.** A third driver for transfer | Network and files are cleanly apart | D58 names two drivers, so the structure changes; one more crate |
-
-**Recommendation: A.** The safety rules must not exist twice, and A needs the smallest change.
-
-Whichever is chosen, `transfer::session` and `ember-transfer/1` need an answer: either the
-direct device-to-device path of `FR-F6` is built on them, or they are deleted as unused code.
+A file for a computer goes from the client to the server, and the server forwards it as transfer
+work (`FR-F6`, `FR-F14`, `FR-X9d`). The driver also holds a direct device-to-device protocol
+(`transfer::session`, service `ember-transfer/1`). No unit uses it and no `FR-F` row needs it:
+`FR-F6` sends through the server, and INTENT D24 rejected a node that receives directly from the
+sending device. Its removal is proposed in its own PR.
 
 ## 7. Steps
 
@@ -143,7 +135,7 @@ Each step is one PR that deletes the code it replaces (AGENTS.md "No legacy or i
 | 3 | ember-server on it. The network block of `main.rs`, `config_with_hub`, `bind` and `ServerTransport` go | the server's start-up test; `fr_n7_*`, `fr_n9_*` |
 | 4 | ember-client on it. `DeviceLink::bind` goes. The device key's move into the key store is its own issue (#1496) | `fr_n9_*` |
 | 5 | The widened check | its `--self-test` |
-| 6 | File transfer, after the owner's answer | the `fr_f*` tests |
+| 6 | Remove the unused direct transfer protocol (any time; no other step waits for it) | the `fr_f*` tests |
 
 Steps 2 to 4 change no wire and no stored key.
 

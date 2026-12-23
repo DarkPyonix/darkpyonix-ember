@@ -208,6 +208,10 @@ pub struct A2a {
     /// Targets we delivered to whose turn has not ended yet, with their last event seq before
     /// the delivery. Guards against delivering twice before the store shows the turn running.
     awaiting: StdMutex<HashMap<String, i64>>,
+    /// Targets whose running turn was handed a batch (FR-T3 mid-turn delivery, #997), with the
+    /// ids of that batch, until the harness says whether it took it in. One batch at a time per
+    /// target: what queues meanwhile goes in the next one.
+    steering: StdMutex<HashMap<String, Vec<String>>>,
     /// Last loop-protection notice per (from, to), so a retrying agent does not flood both
     /// transcripts.
     last_notice: StdMutex<HashMap<(String, String), Instant>>,
@@ -450,14 +454,16 @@ enum ToolHarness {
 }
 
 impl ToolHarness {
-    /// `None` for the scripted test agent, which has no MCP client.
+    /// `None` for the scripted test agent, which has no MCP client, and for an unknown agent.
     fn of(agent: AgentKind) -> Option<ToolHarness> {
         match agent {
             AgentKind::ClaudeCode => Some(ToolHarness::Claude),
             AgentKind::Codex => Some(ToolHarness::Codex),
             AgentKind::Antigravity => Some(ToolHarness::Antigravity),
             AgentKind::Acp(_) => Some(ToolHarness::Acp),
+            #[cfg(any(test, feature = "scripted-agent"))]
             AgentKind::Scripted => None,
+            AgentKind::Unknown(_) => None,
         }
     }
 
@@ -822,6 +828,7 @@ impl A2a {
             send_lock: tokio::sync::Mutex::new(()),
             flush_locks: StdMutex::new(HashMap::new()),
             awaiting: StdMutex::new(HashMap::new()),
+            steering: StdMutex::new(HashMap::new()),
             last_notice: StdMutex::new(HashMap::new()),
             computer_setter: StdMutex::new(None),
             report_state: StdMutex::new(report::ReportState::default()),
@@ -1372,7 +1379,7 @@ impl A2a {
             "- `{CLI_NAME} list` shows the sessions you can message (id, agent, status, project, \
              title).\n\
              - `{CLI_NAME} send <session-id> \"message\"` sends a message. It reaches that \
-             session as a user message; a busy session gets it when its current turn ends, a \
+             session as a user message; a busy session gets it at its next tool step or when its current turn ends, a \
              sleeping one is woken up.\n\
              - `{CLI_NAME} send <session-id> --reply-to <message-id> \"reply\"` answers a \
              message you received."
@@ -1402,7 +1409,7 @@ impl A2a {
              - {list} shows the sessions you can message (id, agent, status, project, title).\n\
              - {send} with `to` set to a session id and `message` set to your text sends a \
              message; add `reply_to` with a message id to answer a message you received. It \
-             reaches that session as a user message; a busy session gets it when its current turn \
+             reaches that session as a user message; a busy session gets it at its next tool step or when its current turn \
              ends, a sleeping one is woken up.\n\
              \n\
              These reach every Ember session, on any Ember computer and any model; your built-in \
@@ -1803,22 +1810,27 @@ impl A2a {
             .clone()
     }
 
-    /// Deliver everything queued for `target` if it is between turns. Returns whether a
-    /// delivery happened.
+    /// Deliver everything queued for `target`: as a new turn if it is between turns, or handed
+    /// to its running turn where the harness takes input mid-turn (FR-T3, #997). Returns whether
+    /// a delivery happened; a batch handed to a running turn is not delivered until the harness
+    /// accepts it, so that returns `false`.
     pub async fn flush(self: &Arc<Self>, target: &str) -> anyhow::Result<bool> {
         let lock = self.flush_lock(target);
         let _guard = lock.lock().await;
-        if !self.settle_awaiting(target) {
+        if self.steering.lock().unwrap().contains_key(target) {
             return Ok(false);
         }
+        // A turn we started that the store does not show as ended yet counts as running.
+        let settled = self.settle_awaiting(target);
         let Some(rec) = self.sessions.store().session(target)? else {
             return Ok(false);
         };
-        if is_busy(rec.status) {
-            return Ok(false);
-        }
         let pending = self.store.pending_for(target)?;
         if pending.is_empty() {
+            return Ok(false);
+        }
+        if !settled || is_busy(rec.status) {
+            self.steer(&rec, pending).await?;
             return Ok(false);
         }
         let text = self.render(&rec, &pending)?;
@@ -1835,6 +1847,36 @@ impl A2a {
         self.store.mark_delivered(&ids)?;
         self.note_delivered(target, &pending);
         Ok(true)
+    }
+
+    /// Hand `pending` to the running turn of `rec` as one batch (FR-T3 mid-turn delivery, #997).
+    /// A harness without a mechanism, or with no turn running, leaves it queued for the turn end.
+    /// The batch is marked delivered and counted for FR-T8 only when the harness accepts it (the
+    /// harness records it in the session as a user message then); refused, it stays queued. Either way the target is flushed again,
+    /// so what queued meanwhile follows. Called under the target's flush lock.
+    async fn steer(self: &Arc<Self>, rec: &SessionRecord, pending: Vec<A2aMessage>) -> anyhow::Result<()> {
+        let target = rec.id.clone();
+        let text = self.render(rec, &pending)?;
+        let Some(rx) = self.sessions.steer(&target, &text).await? else {
+            return Ok(());
+        };
+        let ids: Vec<String> = pending.iter().map(|m| m.id.clone()).collect();
+        self.steering.lock().unwrap().insert(target.clone(), ids.clone());
+        let this = self.clone();
+        tokio::spawn(async move {
+            let accepted = rx.await.unwrap_or(false);
+            if accepted {
+                match this.store.mark_delivered(&ids) {
+                    Ok(()) => this.note_delivered(&target, &pending),
+                    Err(e) => tracing::warn!(target_session = %target, "marking a mid-turn A2A delivery failed: {e:#}"),
+                }
+            } else {
+                tracing::debug!(target_session = %target, "the running turn did not take the A2A batch; kept for the turn end");
+            }
+            this.steering.lock().unwrap().remove(&target);
+            this.flush_again(target).await;
+        });
+        Ok(())
     }
 
     /// Whether `target`'s last delivered turn is over (or there is none). Checks the store, so
@@ -1864,6 +1906,13 @@ impl A2a {
         if let Err(e) = self.flush(target).await {
             tracing::warn!(target_session = %target, "A2A delivery failed, kept queued: {e:#}");
         }
+    }
+
+    /// [`Self::flush_logged`] as a boxed future. `steer` runs inside `flush` and spawns the next
+    /// flush, so the future's type is named here: left inferred, its `Send` check would need the
+    /// type of the `steer` future while that function is still being checked.
+    fn flush_again(self: Arc<Self>, target: String) -> BoxFuture<'static, ()> {
+        Box::pin(async move { self.flush_logged(&target).await })
     }
 
     /// Stores `text` as the report of job `job` on `computer` to the session that started it, once,

@@ -14,7 +14,7 @@
 use compose_rust::runtime::{mutable_state_of, remember, MutableState};
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
-use compose_rust::{Alignment, IconRole};
+use compose_rust::Alignment;
 
 use super::characters::{draw, CharSpec, CharState, CharStyle};
 use super::components::{
@@ -339,7 +339,7 @@ pub fn CharactersScreen() {
                 // Back to where it was opened from; no sidebar entry (D26).
                 { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                     let u = ui.clone();
-                    AppButton("뒤로", Some(IconRole::Back), ButtonKind::Default, true, true, false, move || u.close_characters());
+                    AppButton("뒤로", Some(crate::app::ui::cr::shell::ICON_BACK_SVG), ButtonKind::Default, true, true, false, move || u.close_characters());
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
                     if compact {
                         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(super::project::PHONE_MENU_ROOM)) };

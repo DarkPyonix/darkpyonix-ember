@@ -1258,12 +1258,23 @@ Rejected:
 
 **Node reachability and the exec shim** *[user, 2026-11-30, relayed by the leader]*: every node runs the letify transport and takes work only from its enrolled server; a registration URL is only an address hint beside the peer id, the transport-off mode and the node's bearer check on work go. The `ember-exec` shim, which has no transport identity, speaks work frames to the server's bridge on a user-only Unix socket or named pipe with a per-launch secret, and the server forwards them to the node. How `ember-term` reaches terminals is still open.
 
+*[user, 2026-12-04, #81, leader relay: "상한 + 큰 결과는 id만"]* The results the node keeps by work id are bounded (`FR-X9c`). A measurement found the node's memory growing about 7 KiB per session, because every unary answer stayed for 10 minutes with no bound. Small results stay for 10 minutes under 4,096 entries and 32 MiB, the oldest dropped first; results that read state (listings, Git) or are over 64 KiB keep only their id and run again on a repeat; writes stay de-duplicated. Rejected: keeping everything for 10 minutes (memory grows with sessions), and a shorter window alone (it still grows with the request rate).
+
 ### D59: CLI & Skill, the PWA window and app install, the 지식 and 에이전트 chat modes, and runtime-editable UI in chat *[user, 2026-11-30]*
 
 The owner added four Ember features on 2026-11-30, relayed by the leader. Each is quoted as given.
 
 1. **CLI & Skill** *[user]*: "기존에 도구-CLI 부분 CLI & Skill로 바꿔. 도구랑 스킬이랑 둘다 같이 설치되는 경우도 많고 해서 그렇게 하는게 나을거 같아. CLI 설치할 때 recommended skill 리스트도 표기되게 하면 좋을거같은데 그걸 리스트를 어떻게 관리할지는 좀 더 생각을 해보자 나중에." The CLI kind of the Tools section (`FR-S14`, `FR-X8`) becomes **CLI & Skill**: registered CLIs and agent skills in one kind, because a CLI and its skill are often installed together. Installing a CLI shows its recommended skills. **Open** (owner: "나중에"): how the recommended-skill list is kept and who maintains it. SPEC `FR-S18`, issue #1242.
 2. **PWA window and app install** *[user]*: "PWA 앱 즉시 설치 기능: CLI 중에서 웹 화면을 지원하는 cli나 클로드 아티펙트 처럼 대화창에서 생성한 웹 대시보드 등의 화면을 띄울 때 기본적으로는 PWA 모드로 Ember 웹뷰창을 하나 더 열어서 띄워주고, 앱으로 설치 버튼을 누르면 앱을 빌드해서 보여주는거도 추가해주자. 빌드는 최적화 모드를 둬서 온라인 페이지 모드, 오프라인 페이지 모드, 네이티브 모드(dioxus-compose) 이렇게 구성해줘." A web screen (from a CLI that serves one, or made in a conversation like an artifact) opens by default in a second Ember window in PWA mode. 앱으로 설치 builds an app and shows it, in one of three build modes: online page, offline page, native (dioxus-compose). *[provisional, leader]* The window is the toolkit `webview` widget from extended (D58 "Webviews"); Ember's own UI stays non-webview. SPEC `FR-L41`, issue #1243.
+   **Update 2026-12-04** *[user, relayed by the leader, answers on #1243]*:
+   - **Where an installed app goes**: "둘 다". Both the OS app list and an 앱 list in Ember that can remove it. Rejected: one of the two only.
+   - **Native mode**: "고정 변환기". A fixed translator turns the page's HTML and CSS into dioxus-compose. Rejected: an agent writing the app (the proposal), since the same page should always build the same app.
+   - **A node's own web page**: "리벳에서 여는건데 그건?". A node's listening port (the session bar's 웹 페이지 menu) opens in Rivet, the Ember browser (LogitAI/rivet-browser), not in the PWA window. The PWA window shows web screens from conversations and registered CLIs only. Rejected: node ports as web screens (the proposal).
+   - **Offline mode for a page that needs its server**: the proposal stands. The mode is shown disabled with the reason.
+   - **The phone**: "휴대폰도 설치". Phones install apps too, in the same three modes. Rejected: desktop-only install in 1.0 (the proposal).
+   **Update 2026-12-04 (phone install)** *[user, relayed by the leader, answers on #1243]*:
+   - **iOS**: "iOS용 Ember 앱을 만듬". Ember gets an iOS client built with compose-rust, distributed through TestFlight and then the App Store (#1333). Installed web screens open inside it, native mode included, and iOS install waits for that app. Rejected: the Safari web-app path (Add to Home Screen, a per-screen read-only key, a Safari-cache offline copy), which is not kept as an alternative.
+   - **Android native**: "사이드로드 APK 별도 배포". A separately distributed, sideloaded Ember APK outside Google Play holds the install permission and offers native mode. The Play build shows native disabled with the reason. Rejected: leaving native out of Android. SPEC `FR-L41.3`, `FR-L36`.
 3. **Chat modes 지식 and 에이전트** *[user]*: "채팅 모드 구분 추가: 프로젝트의 채팅은 `지식`과 `에이전트`로 구분되고 대화를 시작할 때 지정 가능. 지식은 그냥 채팅이고 프로젝트 내 채팅 검색도 list-agent가 아니라 RAG 처럼 검색(클로드의 chat 모드), 에이전트는 list-agent로 질문을 전송하는 방식임. 지식은 지식처럼 쌓아두는 느낌이고 그 지식으로부터 에이전트 만들기가 가능. 개념 구분은 영속성 측면에 있음." A project conversation is 지식 or 에이전트, chosen when it starts. The difference is persistence. SPEC `FR-S19`, `FR-L42`, issue #1244.
 4. **Runtime-editable UI in chat** *[user]*: "채팅에서 python-multiplatform/pythonx-compose 기반 런타임 편집 가능 UI 지원 -- 이거 어떻게 구현할지 compose-rust 상태에서도 파이썬이 컴포즈에 접근이 가능할지 확인 필요". Research first, by the compose-rust owner with the thisisthepy leader: can Python reach Compose through compose-rust. No design or code until it answers. SPEC `FR-L43` is reserved, issue #1245.
 
@@ -1291,19 +1302,13 @@ So Ember owns no PTY for a persistent terminal. *[provisional]*
 
 Rejected: keeping the node's own PTY sessions beside the keepers (two terminal systems, one of them unreachable without Ember, and two restore rules); moving the node's screen model into the keeper (the core keeper stays a byte ring with offsets, standard library only).
 
-### D63: Claude Code on a Windows main server and a Mac or Linux node (open) *[provisional, 2026-12-04]*
+### D63: A Windows main server and a Mac or Linux node *[user]*
 
-Status: open, sent to the owner on 2026-12-04 (#1237, `FR-X2`, `FR-X8`).
+The owner's answer to a question dialog on or before 2026-11-22, before #1237: "Windows 마운트 만들기". A Windows main server mounts the remote session's project itself, as a ProjFS projection (`FR-X8`, #1236), so a session on a Mac or Linux node works on a Windows server. Owner, 2026-12-05, when asked again: "이미 정했어 이건 이전 결정 찾아봐".
 
-Only Claude Code is affected. Its file tools run on the server, so the server needs the node's project folder at the node's own path. A Windows server cannot offer a path such as `/Users/...` or `/home/...`. Codex runs on the node through its exec-server, so it sees the node's paths already. agy is assumed to run on the node too; this is not yet checked against its docs.
+Not done: no WSL route, and a Windows server does not refuse such a session. A 2026-12-05 entry here that said "refuse now, WSL2 later" was wrong (the owner never chose it) and is replaced by this one.
 
-Options weighed on 2026-12-04:
-
-- (a) Rewrite paths in tool calls. This breaks `FR-X2`, because the agent sees `C:\` paths. Hooks cannot rewrite tool results, and the rewriting needs upkeep with every Claude Code release. `docs/design/INTERCEPTION.md` already rejected the route where hooks replace the built-in tools.
-- (b) Run Claude Code inside WSL with a FUSE mount. This keeps `FR-X2`, but needs WSL2, FUSE, and a second install and login. ProjFS (#1236) does not serve it.
-- (c) A Windows main server refuses a Claude Code session on a Mac or Linux node with a clear error. This is one check, and ProjFS stays useful for the `FR-X8` CLIs.
-
-Recommendation: (c) now, with (b) recorded as the later path. The owner's choice replaces this entry's tag.
+*[provisional, #1237]* Path comparison: the node's project path is read by the node's rules (`FR-X2a`); a Windows root is compared without case, and names inside the project are left to the node's file API.
 
 ### D64: Extension regressions block a release, against our own record *[user, 2026-12-04, Q-E84a and Q-E84b, leader relay]*
 
@@ -1312,6 +1317,19 @@ The owner decided both open questions of #84 on 2026-12-04:
 - Q-E84a, "안 함": the extension regression is not run against Microsoft's VS Code build for a side-by-side comparison. A run compares with `expected.json`, recorded from Ember's own green OSE runs.
 - Q-E84b, "이 5개로 확정, 릴리스 차단": the pinned list stays `ms-python.python`, `ms-python.debugpy`, `dbaeumer.vscode-eslint`, `redhat.vscode-yaml` and `mhutchie.git-graph`, and both NFR-W1 steps (activation and deep checks) of `test-ose.yml` block the OSE build, so a regression blocks a release (`publish-ose.yml` runs only after a green OSE build).
 
+### D66: Another machine reaches a node's DarkPyonix manager only through Ember *[user, 2026-12-05]*
+
+The owner decided core issue DarkPyonix/darkpyonix#131 (core PROJECT Q20) on 2026-12-05: a CLI, IDE or agent on another machine reaches a dedicated DarkPyonix manager only through Ember. The Ember node exposes the manager's port over Ember's own transport (`drivers/ember-network`, the node work wire); core has no letify dependency.
+
+So the node carries the manager's bytes as work. *[provisional, leader]*
+
+- A work kind `ManagerOpen` opens one byte tunnel from an admitted peer to the manager this node already uses for its editor work (`manager.json`, else `DARKPYONIX_MANAGER_URL`, FR-W4b). The tunnel uses the pipe frames of the egress work (FR-X6), with independent half-closes.
+- The node adds nothing to the bytes: the caller authenticates to the manager with the manager's own token, unchanged. The node never sends its copy of the token on a tunnel.
+- The node serves no new HTTP (D58). On the calling machine a loopback TCP port forwards each connection over one tunnel, so a CLI or IDE there talks to `http://127.0.0.1:<port>` as it would to a local manager.
+- Only peers the node's work gate admits (the server peer allow-list, FR-X9b) open a tunnel.
+
+Rejected: a letify or other transport dependency in core (the owner's decision); a manager route on the node's own HTTP (the node serves none); the node injecting the manager token (a tunnel would then grant the manager's full rights to anyone the node admits, beyond what the caller holds).
+
 ### D67: The Windows sandbox token restricts with Everyone again, as codex-rs does *[leader, 2026-12-09, #1196]*
 
 The leader, 2026-12-09: Everyone goes back among the restricting SIDs of the Windows sandbox's `WRITE_RESTRICTED` token, as in codex-rs, still without Users, Authenticated Users and the logon SID (`FR-X9l`). This replaces the leader's 2026-12-03 choice, which left Everyone out so that an Everyone-writable folder would stay read-only to the command.
@@ -1319,3 +1337,44 @@ The leader, 2026-12-09: Everyone goes back among the restricting SIDs of the Win
 Why: `bcrypt.dll` opens `\Device\CNG` and `\Device\KsecDD` for writing when it loads. Both devices carry the DACL `D:(A;;0x1201bf;;;WD)(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;RC)(A;;0x1201bf;;;AC)(A;;0x1201bf;;;S-1-15-2-2)` (read on a Windows 11 VM, 2026-12-09). `RESTRICTED` may only read them; write goes to Everyone, SYSTEM, Administrators and the two app package groups. Without one of those among the restricting SIDs, every command that imports `bcrypt.dll` exits with `STATUS_DLL_INIT_FAILED` before `main`: Rust programs that use the system random source, and OpenSSL in Node and Python. In the same VM, `cmd`, `whoami`, `rundll32` and a plain Rust program ran in the sandbox, while `LoadLibrary("bcrypt.dll")` failed with error 1114 (CI run 48210379782, TRAIN 7).
 
 Rejected: the app package groups `S-1-15-2-1` and `S-1-15-2-2` as restricting SIDs (`CreateRestrictedToken` refuses both with `ERROR_INVALID_PARAMETER`); Administrators or SYSTEM (the command could write wherever they may); keeping Everyone out (most commands an agent runs could not start); deny ACEs on Everyone-writable folders found by a scan, as codex-rs's audit does (it covers only the folders it scans). The cost: a folder whose ACL lets Everyone write becomes writable to the command. Folders that only Users, Authenticated Users or the logon session may write stay read-only.
+
+### D68: An agent reaches GitHub through the server's connection, not the session computer's gh *[leader 2026-12-11, #1371]*
+
+Integrations reach a session's agent as MCP tool sets of the Ember MCP gateway (`FR-S14c`, #1269). For those tool sets the server provisions and holds the GitHub connection (`FR-S14`), and calls GitHub with it; the agent never receives the credential.
+
+This narrows D41 for agents only. D41's `gh` login on the session computer stays the path of the GitHub card and the 버전 관리 screen (`FR-L35`, `FR-G8`); an agent's integration tools never use it.
+
+Rejected: letting the GitHub tool set use the session computer's `gh` login (the agent on that computer could then act with the user's whole GitHub identity outside the per-project and per-agent access of `FR-L38`, and the call would not be recorded as Ember activity); not offering GitHub to agents at all (#1269 asks for it).
+
+Why: FR-S14 acceptance 4 keeps integration credentials on the server, and only a server-held connection lets the gateway decide and record every call.
+
+### D69: The app starts on demo data until the account is set up *[user, 2026-12-12, leader relay, #1443]*
+
+The owner, 2026-12-12: "앱 시작했을 때 계정 셋업 전에는 데모로 시작되는게 맞아. 계정 버튼 누르면 그때서야 첫 메인 서버 셋업 화면이 떠야지. 이건 목업 먼저 수정하고 UI도 맞추자."
+
+**Decision.** Until a main server is chosen, the app runs on its demo data and contacts no server. Nothing asks for a server at start: the account button at the foot of the sidebar (on a phone, the menu) is the one way into the first main server setup, and it says that the app is running on demo data. The setup offers this computer's server (with the owner code, `FR-S12`), pairing through the hub and a hand-typed address (`FR-N9`). After a server is chosen the button shows the user and the server line, and pressing it again offers to disconnect, which returns to demo data. The mockup was changed first (the 'Ember 목업' artifact, 12-12 card); the app follows it (`FR-L44`).
+
+Demo data is therefore a state of the shipped app ("no main server chosen"), not a flag. `EMBER_DEMO_DATA` and `EMBER_DEMO_OSE` are removed.
+
+**Overturned.** The leader's 2026-12-05 decision behind #1366 ("`EMBER_DEMO_DATA` is a demo stand-in in the shipping app with no SPEC ID. It is removed, with no flag left") is overturned for the demo source itself: the flags go, the source stays and gets a SPEC ID. AGENTS.md "No stand-ins for a missing part" still holds for a connected app: a screen whose server side is missing gets the server side, and no connected screen shows demo rows.
+
+**Rejected.** Starting on the local default `http://127.0.0.1:8740` and showing not-connected screens (what the app did: the first thing a new user saw was empty screens and, with a server on the same computer, the owner code sheet). A first-run wizard that blocks the app until a server is set (the owner wants the app usable at once). Keeping the flag beside the new state (two ways into one state).
+
+### D70: The user's name comes from an owner profile on the main server *[leader, provisional, 2026-12-12, #1445]*
+
+The client showed a constant, `DEMO_USER` ("BREW"), as the user on every run, also against a real main server: at the foot of the sidebar, in 홈's greeting, in the phone menu and in 계정. No server, hub or OS value stood behind it (AGENTS.md "No stand-ins for a missing part").
+
+**Decision.** The main server keeps an owner profile: one name, beside the owner key (`FR-S12`). When the server is linked to a hub account, the name is that account's GitHub login until a person sets another. The client shows the server's answer and has a state for "not known". On demo data the name is the demo source's. No name is hardcoded in the shell.
+
+**Rejected.** The OS account name of the computer the server runs on, as the source or as a fallback (it names a machine account, not the person, and differs per computer). Reading the hub account from the client (a device that is not paired through the hub has none, and two devices of one owner would disagree with a server that has a set name). Keeping the constant as the value shown before the profile loads (a stand-in again).
+
+### D71: The local computer accepts the working folder of every session on it *[leader, provisional, 2026-12-13, #1453]*
+
+The server's own computer is one in-process node whose allowed roots were `$HOME` alone. The server starts an agent in any folder its user can reach, so a session on a second volume (`/Volumes/...`, `D:\work`) had a working agent and a refused pull request card, file tree, source control and terminals: the node answered "path is outside the allowed roots" for the same folder (real-server run of 2026-12-13).
+
+**Decision.** The working folder of a session on the server's own computer is an allowed root of the local node, beside `$HOME`, from the moment the session exists there (created, or switched back to this computer) and again after a restart. The server data dir and the OSE data root stay denied wherever the roots reach. A filesystem root (`/`, a drive root) is never added: a session started there keeps the `$HOME` rule. A refusal that remains is shown in Korean.
+
+**Why this adds no authority.** Whoever may create a session may already run an agent in that folder with the server user's rights; the roots confine the file API and working directories, not what a command does (`ember-node` `policy.rs`).
+
+**Rejected.** A list of extra roots the owner fills in 설정 (a second step the owner must know about before a project on another volume works). Rooting the local node at `/` (the file API of a paired device would then reach every folder, with or without a session there). Leaving the roots and only translating the refusal (the screens stay broken).
+

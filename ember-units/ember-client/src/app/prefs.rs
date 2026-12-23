@@ -16,7 +16,12 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-pub const PREFS_FORMAT: u32 = 1;
+pub const PREFS_FORMAT: u32 = 2;
+/// The format before the saved choice of this computer's server (FR-L44.6). Its reader,
+/// [`migrate_format_1`], is removed on 2027-03-01.
+const PREFS_FORMAT_1: u32 = 1;
+/// The client cache beside the prefs file ([`crate::app::config::AppConfig::cache_path`]).
+const CACHE_FILE: &str = "client-cache.json";
 
 /// The combination a new session in a project starts from (FR-L8).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,14 +107,18 @@ pub struct Prefs {
     /// Ids are stored in lower case and sorted.
     #[serde(default)]
     pub disabled_extensions: BTreeMap<String, Vec<String>>,
-    /// The main server's peer address, as typed in 설정 (FR-N9): a peer id,
-    /// `<peer id>@<ip>:<port>`, or the `PeerAddr` JSON the server prints. `None` (older files):
-    /// plain HTTP as before. Read at start (`config::server_choice`).
+    /// The main server's peer address, as set in 메인 서버 설정 (FR-N9, FR-L44.3): a peer id,
+    /// `<peer id>@<ip>:<port>`, or the `PeerAddr` JSON the server prints. Read at start
+    /// (`config::main_server`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_peer: Option<String>,
     /// The relay for that reach, as `EMBER_RELAY_URL` takes it. `None`: the environment's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_relay: Option<String>,
+    /// This computer's server is the chosen main server (FR-L44.1): plain HTTP to the local
+    /// default. With no address and this unset, no server is chosen and the app runs on demo.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub server_local: bool,
     /// 로그인할 때 Ember 시작 (FR-P8 (4b)): the app starts at this user's login
     /// (`crate::app::login_start`). On by default; older files have none, which reads as on.
     #[serde(default = "start_at_login_default")]
@@ -192,6 +201,7 @@ impl Default for Prefs {
             disabled_extensions: BTreeMap::new(),
             server_peer: None,
             server_relay: None,
+            server_local: false,
             start_at_login: start_at_login_default(),
         }
     }
@@ -350,6 +360,15 @@ pub fn load(path: &Path) -> Prefs {
     match std::fs::read(path) {
         Ok(bytes) => match serde_json::from_slice::<Prefs>(&bytes) {
             Ok(p) if p.format == PREFS_FORMAT => p,
+            Ok(p) if p.format == PREFS_FORMAT_1 => {
+                let cache = path.parent().is_some_and(|d| d.join(CACHE_FILE).exists());
+                let p = migrate_format_1(p, cache);
+                // Once, on read (FR-L44.6): the file is format 2 from here on.
+                if let Err(e) = save(path, &p) {
+                    tracing::warn!("could not write migrated prefs to {}: {e}", path.display());
+                }
+                p
+            }
             Ok(p) => {
                 tracing::info!(format = p.format, "ignoring prefs in another format");
                 Prefs::default()
@@ -361,6 +380,16 @@ pub fn load(path: &Path) -> Prefs {
         },
         Err(_) => Prefs::default(),
     }
+}
+
+/// Format 1 to 2 (FR-L44.6). Format 1 had no choice of this computer's server: an app without
+/// a saved address used the local default. Such a file beside a client cache (`cache_exists`)
+/// had server data, so it reads as this computer's server; without one it reads as no choice.
+/// A saved address is kept as it is.
+fn migrate_format_1(mut p: Prefs, cache_exists: bool) -> Prefs {
+    p.format = PREFS_FORMAT;
+    p.server_local = p.server_peer.is_none() && cache_exists;
+    p
 }
 
 /// Write atomically (temp file + rename), like the client cache.
@@ -411,7 +440,7 @@ mod tests {
         // Older prefs files lack `effort` and `mode`.
         std::fs::write(
             &path,
-            br#"{"format":1,"last_used":{"ember":{"agent":"codex","account":"a1","computer":"c1","model":"gpt-5","cwd":"/w"}}}"#,
+            br#"{"format":2,"last_used":{"ember":{"agent":"codex","account":"a1","computer":"c1","model":"gpt-5","cwd":"/w"}}}"#,
         )
         .unwrap();
         let old = load(&path);
@@ -450,7 +479,7 @@ mod tests {
         let path = dir.path().join("prefs.json");
         std::fs::write(
             &path,
-            br#"{"format":1,"last_used":{"ember":{"agent":"codex","account":"a1","computer":"c1","model":"gpt-5","cwd":"/w"}}}"#,
+            br#"{"format":2,"last_used":{"ember":{"agent":"codex","account":"a1","computer":"c1","model":"gpt-5","cwd":"/w"}}}"#,
         )
         .unwrap();
         let p = load(&path);
@@ -475,7 +504,7 @@ mod tests {
     fn fr_l31_15_editor_zoom_level_persists_and_defaults_to_zero() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
-        std::fs::write(&path, br#"{"format":1}"#).unwrap();
+        std::fs::write(&path, br#"{"format":2}"#).unwrap();
         assert_eq!(load(&path).editor_zoom_level, 0);
         let p = Prefs {
             editor_zoom_level: -2,
@@ -490,7 +519,7 @@ mod tests {
         use crate::app::ui::theme::ThemePref;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
-        std::fs::write(&path, br#"{"format":1}"#).unwrap();
+        std::fs::write(&path, br#"{"format":2}"#).unwrap();
         assert_eq!(load(&path).theme, ThemePref::System);
         let p = Prefs {
             theme: ThemePref::Dark,
@@ -560,7 +589,7 @@ mod tests {
         use crate::app::ui::characters::CharStyle;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
-        std::fs::write(&path, br#"{"format":1,"character_styles":{"ember":"crew","old":"cream"}}"#).unwrap();
+        std::fs::write(&path, br#"{"format":2,"character_styles":{"ember":"crew","old":"cream"}}"#).unwrap();
         let mut p = load(&path);
         assert_eq!(p.character_styles.get("ember"), Some(&CharStyle::Crew));
         p.drop_device_styles(&["ember".to_string()]);
@@ -580,7 +609,7 @@ mod tests {
         let path = dir.path().join("prefs.json");
         std::fs::write(
             &path,
-            br#"{"format":1,"ide_target":"ember","pinned":["s"],"archived":["t"],"titles":{"s":"x"}}"#,
+            br#"{"format":2,"ide_target":"ember","pinned":["s"],"archived":["t"],"titles":{"s":"x"}}"#,
         )
         .unwrap();
         let p = load(&path);
@@ -637,12 +666,12 @@ mod tests {
     fn fr_w7b_old_prefs_without_the_map_load() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
-        std::fs::write(&path, br#"{"format":1,"ide_target":"gateway","last_project":"ember"}"#).unwrap();
+        std::fs::write(&path, br#"{"format":2,"ide_target":"gateway","last_project":"ember"}"#).unwrap();
         let p = load(&path);
         assert!(p.ide_targets.is_empty());
         assert_eq!(p.last_project.as_deref(), Some("ember"));
         assert_eq!(p.ide_for("ember", None), None);
-        std::fs::write(&path, br#"{"format":1,"last_project":"ember"}"#).unwrap();
+        std::fs::write(&path, br#"{"format":2,"last_project":"ember"}"#).unwrap();
         let p = load(&path);
         assert!(p.ide_targets.is_empty());
         assert_eq!(p.last_project.as_deref(), Some("ember"));
@@ -688,7 +717,7 @@ mod tests {
     fn fr_l26_3_old_overrides_file_reads_and_rewrites_without_moved_entries() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
-        std::fs::write(&path, br#"{"format":1,"character_overrides":{"ember":{"kim":{"role":"lead"}}}}"#).unwrap();
+        std::fs::write(&path, br#"{"format":2,"character_overrides":{"ember":{"kim":{"role":"lead"}}}}"#).unwrap();
         let mut p = load(&path);
         assert_eq!(p.character_overrides["ember"]["kim"].role.as_deref(), Some("lead"));
         p.drop_device_overrides(&["ember".to_string()]);
@@ -739,7 +768,7 @@ mod tests {
     fn fr_l31_14_disabled_extensions_round_trip_per_computer() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
-        std::fs::write(&path, br#"{"format":1}"#).unwrap();
+        std::fs::write(&path, br#"{"format":2}"#).unwrap();
         assert!(load(&path).disabled_extensions_for("local").is_empty(), "older files have none");
         let mut p = Prefs::default();
         p.set_extension_enabled("local", "RedHat.Java", false);
@@ -768,7 +797,7 @@ mod tests {
         use crate::editor::debugger::storage::{StoredBreakpoint, StoredExceptionBreakpoint};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
-        std::fs::write(&path, br#"{"format":1}"#).unwrap();
+        std::fs::write(&path, br#"{"format":2}"#).unwrap();
         let mut p = load(&path);
         assert!(p.debug_store("mac", "/w").is_empty(), "older files keep nothing");
         let changed = p.update_debug_store("mac", "/w/", |d| {
@@ -816,7 +845,7 @@ mod tests {
     fn fr_n9_server_peer_and_relay_persist_and_older_files_have_none() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
-        std::fs::write(&path, br#"{"format":1}"#).unwrap();
+        std::fs::write(&path, br#"{"format":2}"#).unwrap();
         let old = load(&path);
         assert_eq!((old.server_peer.as_deref(), old.server_relay.as_deref()), (None, None));
         let p = Prefs {
@@ -837,7 +866,7 @@ mod tests {
         assert!(Prefs::default().start_at_login);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
-        std::fs::write(&path, br#"{"format":1}"#).unwrap();
+        std::fs::write(&path, br#"{"format":2}"#).unwrap();
         assert!(load(&path).start_at_login, "an older file has none: on");
         let p = Prefs { start_at_login: false, ..Prefs::default() };
         save(&path, &p).unwrap();
@@ -857,5 +886,47 @@ mod tests {
         p.last_project = Some("other".into());
         p.rename_project_keys("old", "new");
         assert_eq!(p.last_project.as_deref(), Some("other"));
+    }
+    /// FR-L44.6: the three format 1 cases, and the file is format 2 afterwards.
+    #[test]
+    fn fr_l44_6_format_1_prefs_are_migrated_once_on_read() {
+        let v1 = |peer: Option<&str>| {
+            let mut v = serde_json::to_value(Prefs { server_peer: peer.map(str::to_string), ..Prefs::default() }).unwrap();
+            v["format"] = serde_json::json!(1);
+            serde_json::to_vec(&v).unwrap()
+        };
+        // A saved address is kept, cache or not.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        std::fs::write(&path, v1(Some("ab@127.0.0.1:1"))).unwrap();
+        std::fs::write(dir.path().join(CACHE_FILE), b"{}").unwrap();
+        let p = load(&path);
+        assert_eq!((p.format, p.server_peer.as_deref(), p.server_local), (2, Some("ab@127.0.0.1:1"), false));
+        // No address beside a client cache: that app used this computer's server.
+        std::fs::write(&path, v1(None)).unwrap();
+        let p = load(&path);
+        assert_eq!((p.format, p.server_peer.as_deref(), p.server_local), (2, None, true));
+        let on_disk: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(on_disk["format"], 2, "written back as format 2");
+        assert_eq!(on_disk["server_local"], true);
+        // The second read migrates nothing.
+        assert_eq!(load(&path), p);
+        // No address and no cache: no choice, so demo.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        std::fs::write(&path, v1(None)).unwrap();
+        let p = load(&path);
+        assert_eq!((p.format, p.server_local), (2, false));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("server_local"), "unset is left out");
+    }
+
+    /// FR-L44.1: the choice of this computer's server persists.
+    #[test]
+    fn fr_l44_1_the_local_server_choice_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        save(&path, &Prefs { server_local: true, ..Prefs::default() }).unwrap();
+        assert!(load(&path).server_local);
+        assert!(!Prefs::default().server_local, "no choice by default");
     }
 }

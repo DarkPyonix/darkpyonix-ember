@@ -151,6 +151,9 @@ async fn fr_l20d_validation() {
     for id in ["has%20space", "a%2Fb", "%C3%A9", &"x".repeat(65)] {
         let (st, _) = put(id, body("claude-code", &[&a.id])).await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "{id:?}");
+        let path = format!("/api/agents/profiles/{id}");
+        let (st, _) = call(&app, Method::DELETE, &path, None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{id:?}");
     }
     let mut unknown = body("claude-code", &[&a.id]);
     unknown["extra"] = json!(1);
@@ -190,6 +193,84 @@ async fn fr_l20d_default_profile_is_protected() {
     call(&app, Method::PUT, "/api/agents/claude-code/settings", Some(json!({ "default_profile": null }))).await;
     let (st, _) = call(&app, Method::DELETE, "/api/agents/profiles/pf-1", None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fr_l20d_default_assignment_cannot_race_with_profile_deletion_or_reassignment() {
+    let f = fixture();
+    let app = app(&f);
+    let claude = f.accounts.create(AgentKind::ClaudeCode, "claude").unwrap();
+    let codex = f.accounts.create(AgentKind::Codex, "codex").unwrap();
+    let settings = "/api/agents/claude-code/settings";
+    for n in 0..24 {
+        let id = format!("race-{n}");
+        let profile = format!("/api/agents/profiles/{id}");
+        let (status, _) = call(
+            &app, Method::PUT, &profile, Some(body("claude-code", &[&claude.id])),
+        ).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let change = if n % 2 == 0 {
+            (Method::DELETE, None, StatusCode::NO_CONTENT)
+        } else {
+            (Method::PUT, Some(body("codex", &[&codex.id])), StatusCode::OK)
+        };
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let pending = tokio::spawn({
+            let barrier = barrier.clone();
+            let app = app.clone();
+            let patch = json!({ "default_profile": id });
+            async move {
+                barrier.wait().await;
+                call(&app, Method::PUT, settings, Some(patch)).await.0
+            }
+        });
+        barrier.wait().await;
+        let (changed, _) = call(&app, change.0, &profile, change.1).await;
+        let assigned = pending.await.unwrap();
+        assert!(
+            (assigned, changed) == (StatusCode::OK, StatusCode::CONFLICT)
+                || (assigned, changed) == (StatusCode::BAD_REQUEST, change.2),
+            "unexpected assignment and profile mutation statuses: {assigned}, {changed}"
+        );
+        let (status, _) = call(
+            &app, Method::PUT, settings, Some(json!({ "default_profile": null })),
+        ).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn fr_l20c_failed_default_profile_patch_rolls_back_other_harness_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ember.db");
+    let f = fixture_on(Arc::new(Store::open(&db).unwrap()), dir);
+    let app = app(&f);
+    let account = f.accounts.create(AgentKind::ClaudeCode, "claude").unwrap();
+    let settings = "/api/agents/claude-code/settings";
+    let (status, _) = call(
+        &app, Method::PUT, "/api/agents/profiles/pf-1", Some(body("claude-code", &[&account.id])),
+    ).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(
+        &app, Method::PUT, settings, Some(json!({ "mem_limit_mb": 1024 })),
+    ).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Fail the default-profile write after the memory-limit update in the same request.
+    rusqlite::Connection::open(&db).unwrap().execute_batch(
+        "CREATE TRIGGER refuse_default BEFORE INSERT ON harness_settings
+         WHEN NEW.key = 'default_profile'
+         BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
+    ).unwrap();
+    let (status, _) = call(
+        &app, Method::PUT, settings,
+        Some(json!({ "mem_limit_mb": 2048, "default_profile": "pf-1" })),
+    ).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let (_, got) = call(&app, Method::GET, "/api/agents/settings", None).await;
+    assert_eq!(got["settings"], json!({ "claude-code": { "mem_limit_mb": 1024 } }));
+    assert_eq!(f.sessions.mem_limit_mb(AgentKind::ClaudeCode), Some(1024));
 }
 
 #[tokio::test]

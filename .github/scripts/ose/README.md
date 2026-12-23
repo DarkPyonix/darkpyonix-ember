@@ -63,15 +63,19 @@ Compile-only work runs on `macos-15-intel`, so `darwin-arm64` is cross-built the
 `node` and every compiled `build/Release/*.node` contain arm64. Only jobs that run arm64 code use
 `macos-15`, because GitHub cancelled hosted macOS arm64 build jobs unacquired (#1300). A
 cross-built archive cannot run on its build runner, so `build.sh` refuses `--smoke` for it, and
-`smoke.sh` runs first in that target's Live checks instead.
+`smoke.sh` runs first in that target's own live checks job instead.
 
-After the build, the **Live checks** job runs once per target on its run runner
-(`docs/SPEC.md`, FR-W4 acceptance step 4). It downloads the archive the run built, verifies the
-checksum, unpacks it, and runs the Ember editor session's live tests against it
+After the build, the live checks (`.github/actions/ose-live`) run once per Unix target on its run
+runner (`docs/SPEC.md`, FR-W4 acceptance step 4): in the target's **Build and check OSE** job when
+the build runner can run it, and in the **Live checks of the cross-built OSE** job for
+`darwin-arm64`. They take the archive the run built, verify the
+checksum, unpack it, and run the Ember editor session's live tests against it
 (`ember-units/ember-client/tests/live_ose.rs`, `ember-units/ember-client/tests/live_session.rs`,
-`ember-units/ember-client/tests/fr_l31_14_live_extensions.rs`), then the extension regression. A failing live
+`ember-units/ember-client/tests/fr_l31_14_live_extensions.rs`), then the extension regression. These tests are
+test targets of ember-client's `live-ose` feature (no code effect), so the normal `cargo test`
+neither builds nor ignores them; the job runs each with `--features live-ose`. A failing live
 test fails the run, so `publish-ose.yml` publishes nothing from it. In CI run 45000437147
-(2026-11-22, `ci/em-train-6`), all five build targets, all four Unix Live checks and NFR-W1
+(2026-11-22, `ci/em-train-6`), all five build targets, all four Unix live checks and NFR-W1
 regression legs (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`), and **Smoke
 (windows-x64)** passed. The first `ose-v1.139.1` GitHub release has not been published yet
 (owner-gated).
@@ -132,14 +136,14 @@ every `open` file and stays connected for `OSE_REGRESS_SETTLE` seconds (default 
 
 ```sh
 export EMBER_OSE_SERVER="$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)"
-export OSE_REGRESS_CLIENT='cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test nfr_w1_extension_regression -- --ignored --nocapture'
+export OSE_REGRESS_CLIENT='cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test nfr_w1_extension_regression -- --nocapture'
 OSE_REGRESS_OUT=.scratch/regress .github/scripts/ose/regress.sh "$(dirname "$(dirname "$EMBER_OSE_SERVER")")"
 ```
 
 `OSE_REGRESS_OUT` keeps `results.json` (the status of every listed extension), `installed.txt` and
 the extension host logs, and `protocol-gaps.json`: the FR-E9 records of the run (every `todo`
 method with a value that got the fallback reply, with its count and the extensions that named
-themselves in an argument). In CI the Live checks job runs this per target and uploads the folder
+themselves in an argument). In CI the live checks run this per target and uploads the folder
 as `ose-regress-<target>`.
 
 The RPC wire does not say which extension made a call, so `OSE_REGRESS_MODE=per-extension` runs

@@ -30,6 +30,7 @@ pub mod runtime_dir;
 pub mod sandbox;
 pub mod schedules;
 pub mod hub;
+pub mod integrations;
 pub mod knowledge_agents;
 pub mod session;
 pub mod session_shim;
@@ -37,9 +38,11 @@ pub mod skills;
 pub mod store;
 pub mod test_hooks;
 pub mod subagents;
+pub mod timeline;
 pub mod transfers;
 pub mod transport;
 pub mod usage;
+pub mod vscode_extensions;
 
 /// Shared script helper for unit tests (one source with `tests/common/mod.rs`).
 #[cfg(all(test, unix))]

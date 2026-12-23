@@ -1,9 +1,16 @@
-//! The add-computer sheet of the Project screen (FR-C1 / FR-C2, D39, #490). It lists the
-//! account's hub devices read-only and adds a new computer with a one-time enrol code: a name,
-//! the code and the server's command, the poll while the other machine redeems it, the confirm
-//! card (the node's reported name and the observed address as plain text, with warnings), and
-//! the outcome. The decisions are in `ui::add_computer` and `ui::enrol_flow`. The code lives in
-//! this sheet's state only until it closes: it is never logged or saved.
+//! The add-computer sheet of the Project screen (FR-C1 / FR-C2, FR-X9h, D39, #490, #1290). It adds
+//! a computer in three ways. With a one-time enrol code: a name, the code and the server's
+//! command, the poll while the other machine redeems it, the confirm card (the node's reported
+//! name and the observed address as plain text, with warnings), and the outcome. By peer id: a
+//! name, the node's peer id and optional transport addresses, sent to `POST /api/computers`. From
+//! the darkpyonix.dev account: the account's hub devices, each that can be added with a
+//! 컴퓨터로 추가 button and an optional name, sent to `POST /api/hub/devices/{id}/computer`. Each
+//! ends with the computer list fetched again. Above the account's devices the sheet shows this
+//! server's link to the darkpyonix.dev account, links it (the code and the address to open in a
+//! signed-in browser, followed until the server is registered) and approves or refuses a link code
+//! another device shows (#1290). The decisions are in `ui::add_computer`, `ui::hub_link` and
+//! `ui::enrol_flow`. The code lives in this sheet's state only until it closes: it is never
+//! logged or saved.
 
 #![allow(non_snake_case)]
 
@@ -18,6 +25,7 @@ use crate::app::model::now_ms;
 use crate::app::services::{run_shared, services};
 use crate::app::ui::add_computer::*;
 use crate::app::ui::enrol_flow::{self as flow, CommandView, ConfirmRows, EnrolView, RunGuard, Stage};
+use crate::app::ui::hub_link::{self as hl, CodeRequestRows, HubView, LinkState, LinkWaiting};
 
 /// What the sheet keeps about the code it minted. No `Debug`: it holds the code.
 #[derive(Clone)]
@@ -63,6 +71,22 @@ pub struct AddUi {
     armed_at: MutableState<i64>,
     /// Ticks once a second while a view counts down.
     tick: MutableState<i64>,
+    /// The step of a peer-id or hub add; `None` shows the list or the code flow.
+    direct: MutableState<Option<DirectView>>,
+    /// The peer-id form's peer id and addresses (the name is `name`).
+    peer: MutableState<String>,
+    addrs: MutableState<String>,
+    /// Counts the peer-id and hub adds, links and code decisions; an answer for an older one
+    /// changes no view.
+    attempt: MutableState<u64>,
+    /// This server's link to the darkpyonix.dev account, shown above the devices.
+    link: MutableState<LinkState>,
+    /// The step of a link or a code approval; `None` shows the list or another step.
+    hub: MutableState<Option<HubView>>,
+    /// The optional name the server links under.
+    link_name: MutableState<String>,
+    /// The link code typed from another device's screen.
+    code: MutableState<String>,
     /// A debug review capture: sample state, nothing calls the server.
     review: bool,
 }
@@ -92,11 +116,19 @@ impl AddUi {
             detached_confirms: mutable_state_of(Vec::new()),
             armed_at: mutable_state_of(0),
             tick: mutable_state_of(0),
+            direct: mutable_state_of(None),
+            peer: mutable_state_of(String::new()),
+            addrs: mutable_state_of(String::new()),
+            attempt: mutable_state_of(0),
+            link: mutable_state_of(LinkState::Loading),
+            hub: mutable_state_of(None),
+            link_name: mutable_state_of(String::new()),
+            code: mutable_state_of(String::new()),
             review: false,
         }
     }
 
-    /// The debug review hook (`EMBER_CR_PROJECT_SHEET=add-computer|enrol-name|enrol-waiting|enrol-confirm|enrol-confirm-peer|enrol-joined`).
+    /// The debug review hook (`EMBER_CR_PROJECT_SHEET=add-computer|add-peer|add-hub|add-hub-link|add-hub-approve|enrol-name|enrol-waiting|enrol-confirm|enrol-confirm-peer|enrol-joined`).
     pub fn for_review() -> AddUi {
         let sheet = std::env::var("EMBER_CR_PROJECT_SHEET").ok();
         let debug = cfg!(debug_assertions);
@@ -109,6 +141,14 @@ impl AddUi {
         ui.review = true;
         ui.open.set(true);
         ui.devices.set(DevicesState::Ready(demo_devices()));
+        ui.link.set(hl::demo_link_state());
+        match mode {
+            ReviewMode::Peer => ui.direct.set(Some(DirectView::PeerEntry)),
+            ReviewMode::HubPick => ui.direct.set(Some(demo_hub_pick())),
+            ReviewMode::HubLink => ui.hub.set(Some(HubView::LinkWaiting(hl::demo_waiting(now_ms())))),
+            ReviewMode::HubApprove => ui.hub.set(Some(HubView::CodeRequest(hl::demo_request(hl::DEMO_CODE)))),
+            ReviewMode::List | ReviewMode::Off => {}
+        }
         if let Some(stage) = stage {
             ui.show_demo(stage);
         }
@@ -142,6 +182,7 @@ impl AddUi {
             return;
         }
         load_devices(self.devices);
+        load_link(self);
     }
 
     fn sample(&self) -> bool {
@@ -160,6 +201,73 @@ impl AddUi {
         self.confirmed.set(false);
         self.confirm_in_flight.set(false);
         self.confirm_unknown.set(false);
+        self.direct.set(None);
+        self.peer.set(String::new());
+        self.addrs.set(String::new());
+        self.hub.set(None);
+        self.link_name.set(String::new());
+        self.code.set(String::new());
+        self.attempt.set(self.attempt.get_untracked().wrapping_add(1));
+    }
+
+    /// Ends a link or approval step and shows the list again, with the link state and the
+    /// devices read again (a link or an approval changes both).
+    fn back_to_list(&self) {
+        self.reset_flow();
+        if !self.sample() {
+            load_devices(self.devices);
+        }
+        load_link(self);
+    }
+
+    /// Finishes a hub call: false when the sheet closed or started over meanwhile, so the answer
+    /// changes no view. An owner refusal opens the owner claim through the notice either way.
+    fn hub_answered<T>(&self, attempt: u64, r: &Result<T, crate::core::api::HubLinkError>) -> bool {
+        if let Some(t) = r.as_ref().err().and_then(hl::link_owner_notice) {
+            notice::post(t);
+        }
+        if self.attempt.get_untracked() != attempt {
+            return false;
+        }
+        self.busy.set(false);
+        true
+    }
+
+    /// Starts a peer-id or hub add: the busy state, and the attempt its answer must match.
+    fn begin_add(&self) -> u64 {
+        self.busy.set(true);
+        self.failure.set(None);
+        let n = self.attempt.get_untracked().wrapping_add(1);
+        self.attempt.set(n);
+        n
+    }
+
+    /// Puts an add's answer on screen. A success always fetches the list again (and the hub
+    /// devices, whose pill changes); after the sheet closed or started over it is told as a
+    /// notice and changes no view.
+    fn add_answered(&self, attempt: u64, fallback: &str, r: Result<crate::core::api::AddedComputer, crate::core::api::AddComputerError>) {
+        let current = self.attempt.get_untracked() == attempt;
+        // An owner refusal opens the owner claim through the notice, as the other owner calls do.
+        if let Some(t) = r.as_ref().err().and_then(add_owner_notice) {
+            notice::post(t);
+        }
+        if r.is_ok() {
+            refresh_computers();
+            if !self.review && services().demo.is_none() {
+                load_devices(self.devices);
+            }
+            if !current {
+                notice::post(flow::ADDED_NOTICE.to_string());
+            }
+        }
+        if !current {
+            return;
+        }
+        self.busy.set(false);
+        match add_answer(&r, fallback) {
+            Ok(v) => self.direct.set(Some(v)),
+            Err(m) => self.failure.set(Some(m.to_string())),
+        }
     }
 
     fn with_guard<R>(&self, f: impl FnOnce(&mut RunGuard) -> R) -> R {
@@ -242,6 +350,123 @@ fn load_devices(state: MutableState<DevicesState>) {
     run_shared(async move { services().client.api().hub_devices().await }, move |r| state.set(devices_state(r)));
 }
 
+/// Reads this server's link to the hub; the demo and the review hook show a sample and call
+/// nothing.
+fn load_link(ui: &AddUi) {
+    if ui.sample() {
+        ui.link.set(hl::demo_link_state());
+        return;
+    }
+    let state = ui.link;
+    state.set(LinkState::Loading);
+    run_shared(async move { services().client.api().hub_status().await }, move |r| state.set(hl::link_state(r, false)));
+}
+
+/// Starts linking this server to the account under `name` (or a name the server picks); the
+/// demo shows the sample code and calls nothing.
+fn start_link(ui: AddUi, name: Option<String>) {
+    if ui.sample() {
+        ui.hub.set(Some(HubView::LinkWaiting(hl::demo_waiting(now_ms()))));
+        return;
+    }
+    let attempt = ui.begin_add();
+    run_shared(async move { services().client.api().hub_link(name.as_deref()).await }, move |r| {
+        if !ui.hub_answered(attempt, &r) {
+            return;
+        }
+        match hl::link_started(&r) {
+            Ok(v) => ui.hub.set(Some(v)),
+            Err(m) => ui.failure.set(Some(m.to_string())),
+        }
+        load_link(&ui);
+    });
+}
+
+/// Stops the server waiting for the link; the demo shows the outcome and calls nothing.
+fn cancel_link(ui: AddUi) {
+    if ui.sample() {
+        ui.hub.set(Some(HubView::LinkEnded(hl::LINK_CANCELLED)));
+        return;
+    }
+    let attempt = ui.begin_add();
+    run_shared(async move { services().client.api().hub_link_cancel().await }, move |r| {
+        if !ui.hub_answered(attempt, &r) {
+            if r.is_err() {
+                notice::post(hl::CANCEL_FAILED.to_string());
+            }
+            return;
+        }
+        match &r {
+            Ok(()) => ui.hub.set(Some(HubView::LinkEnded(hl::LINK_CANCELLED))),
+            Err(e) => ui.failure.set(Some(hl::link_error_text(e).to_string())),
+        }
+        load_link(&ui);
+    });
+}
+
+/// One status read while the link waits, on the runtime (the HTTP client needs it).
+async fn fetch_hub_status() -> Result<crate::core::api::HubLinkStatus, crate::core::api::HubLinkError> {
+    let s = services();
+    let job = s.rt.spawn(async move { services().client.api().hub_status().await });
+    match job.await {
+        Ok(r) => r,
+        Err(_) => Err(crate::core::api::HubLinkError::HubUnreachable),
+    }
+}
+
+/// Puts a step's next view on screen while `cur` is still the waiting link shown. True when the
+/// wait ended.
+fn apply_link_step(ui: &AddUi, cur: &LinkWaiting, next: Option<HubView>) -> bool {
+    if ui.hub.get_untracked() != Some(HubView::LinkWaiting(cur.clone())) {
+        return true;
+    }
+    let Some(next) = next else { return false };
+    let ended = !matches!(next, HubView::LinkWaiting(_));
+    ui.hub.set(Some(next));
+    if ended {
+        load_link(ui);
+    }
+    ended
+}
+
+/// Looks up who a typed code would let in; the demo shows a sample device and calls nothing.
+fn lookup_code(ui: AddUi, code: String) {
+    if ui.sample() {
+        ui.hub.set(Some(HubView::CodeRequest(hl::demo_request(&code))));
+        return;
+    }
+    let attempt = ui.begin_add();
+    let typed = code.clone();
+    run_shared(async move { services().client.api().hub_link_code(&code).await }, move |r| {
+        if !ui.hub_answered(attempt, &r) {
+            return;
+        }
+        match hl::code_looked_up(&r, &typed) {
+            Ok(v) => ui.hub.set(Some(v)),
+            Err(m) => ui.failure.set(Some(m.to_string())),
+        }
+    });
+}
+
+/// Approves or refuses the code on the card; the demo shows the outcome and calls nothing.
+fn decide_code(ui: AddUi, rows: CodeRequestRows, approve: bool) {
+    if ui.sample() {
+        ui.hub.set(Some(HubView::Decided { approved: approve, name: rows.name }));
+        return;
+    }
+    let attempt = ui.begin_add();
+    let code = rows.code.clone();
+    run_shared(async move { services().client.api().hub_decide_link_code(&code, approve).await }, move |r| {
+        if !ui.hub_answered(attempt, &r) {
+            return;
+        }
+        match hl::decided(&r, &rows, approve) {
+            Ok(v) => ui.hub.set(Some(v)),
+            Err(m) => ui.failure.set(Some(m.to_string())),
+        }
+    });
+}
+
 /// Mints the code for `name`; the demo shows a sample and calls nothing.
 fn mint(ui: AddUi, name: String) {
     if ui.sample() {
@@ -276,6 +501,36 @@ fn mint(ui: AddUi, name: String) {
             }
         }
     });
+}
+
+/// Registers a computer by the peer id the owner typed; the demo shows the outcome and calls
+/// nothing.
+fn add_by_peer(ui: AddUi, req: PeerRequest) {
+    if ui.sample() {
+        ui.direct.set(Some(DirectView::Added { name: req.name }));
+        return;
+    }
+    let attempt = ui.begin_add();
+    let fallback = req.name.clone();
+    run_shared(
+        async move { services().client.api().add_computer(&req.name, &req.peer, &req.addrs).await },
+        move |r| ui.add_answered(attempt, &fallback, r),
+    );
+}
+
+/// Registers the hub device `endpoint_id` as a computer, under `name` or the hub's name; the
+/// demo shows the outcome and calls nothing.
+fn add_from_hub(ui: AddUi, endpoint_id: String, hub_name: String, name: Option<String>) {
+    let shown = name.clone().unwrap_or(hub_name);
+    if ui.sample() {
+        ui.direct.set(Some(DirectView::Added { name: shown }));
+        return;
+    }
+    let attempt = ui.begin_add();
+    run_shared(
+        async move { services().client.api().add_hub_computer(&endpoint_id, name.as_deref()).await },
+        move |r| ui.add_answered(attempt, &shown, r),
+    );
 }
 
 /// One status poll, on the runtime (the HTTP client needs it).
@@ -419,6 +674,34 @@ pub fn AddComputerSheet(ui: &AddUi) {
             }
         });
     }
+    // While a link waits: the countdown every second, and the server's status every 2 s (the
+    // demo only counts down). The effect ends with the waiting view.
+    {
+        let waiting = match ui.hub.get() {
+            Some(HubView::LinkWaiting(w)) => Some(w),
+            _ => None,
+        };
+        let key = waiting.as_ref().map(|w| w.user_code.clone()).unwrap_or_default();
+        let u = ui.clone();
+        launched_effect((key, waiting.is_some()), move || async move {
+            let Some(cur) = waiting else { return };
+            let mut n: u64 = 0;
+            loop {
+                u.tick.set(now_ms());
+                let next = if !sample && n.is_multiple_of(2) {
+                    let r = fetch_hub_status().await;
+                    hl::view_after_poll(&r, &cur, now_ms())
+                } else {
+                    hl::view_after_tick(&cur, now_ms())
+                };
+                if apply_link_step(&u, &cur, next) {
+                    return;
+                }
+                n = n.wrapping_add(1);
+                delay(Duration::from_secs(1)).await;
+            }
+        });
+    }
     let w = crate::app::ui::window_size::current_window_size();
     let chrome = super::components::SHEET_HEADER_CHROME_H + super::components::SHEET_FOOTER_H;
     let body_h = super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, chrome).min(700.0);
@@ -441,15 +724,24 @@ fn AddBody(ui: &AddUi, sample: bool) {
         if sample {
             Label(flow::DEMO_LINE, Fs::Xs, Weight::Regular, muted, None);
         }
-        match ui.view.get() {
-            None => ListBody(ui, sample),
-            Some(EnrolView::Naming) => NamingBody(ui),
-            Some(EnrolView::WaitingForNode { code, expires_ms }) => WaitingBody(ui, &code, expires_ms, sample),
-            Some(EnrolView::AwaitingConfirm { rows }) => ConfirmBody(ui, &rows),
-            Some(EnrolView::Joined) => Outcome(ui, flow::JOINED_LINE, false),
-            Some(EnrolView::Denied) => Outcome(ui, flow::DENIED_LINE, false),
-            Some(EnrolView::Expired) => Outcome(ui, flow::EXPIRED_LINE, true),
-            Some(EnrolView::Failed(m)) => Outcome(ui, &m, true),
+        // A link or an approval takes the body, then a peer-id or hub add; else the list or the
+        // code flow.
+        if let Some(h) = ui.hub.get() {
+            HubBody(ui, &h);
+        } else {
+            match (ui.direct.get(), ui.view.get()) {
+                (Some(DirectView::PeerEntry), _) => PeerBody(ui),
+                (Some(DirectView::HubPick { endpoint_id, hub_name }), _) => HubPickBody(ui, &endpoint_id, &hub_name),
+                (Some(DirectView::Added { name }), _) => AddedBody(ui, &name),
+                (None, None) => ListBody(ui, sample),
+                (None, Some(EnrolView::Naming)) => NamingBody(ui),
+                (None, Some(EnrolView::WaitingForNode { code, expires_ms })) => WaitingBody(ui, &code, expires_ms, sample),
+                (None, Some(EnrolView::AwaitingConfirm { rows })) => ConfirmBody(ui, &rows),
+                (None, Some(EnrolView::Joined)) => Outcome(ui, flow::JOINED_LINE, false),
+                (None, Some(EnrolView::Denied)) => Outcome(ui, flow::DENIED_LINE, false),
+                (None, Some(EnrolView::Expired)) => Outcome(ui, flow::EXPIRED_LINE, true),
+                (None, Some(EnrolView::Failed(m))) => Outcome(ui, &m, true),
+            }
         }
     }) };
 }
@@ -457,11 +749,20 @@ fn AddBody(ui: &AddUi, sample: bool) {
 fn ListBody(ui: &AddUi, sample: bool) {
     let p = ember_theme().palette;
     let muted = Some(paint(p.muted));
-    let u = ui.clone();
-    AppButton(flow::NEW_COMPUTER, None, ButtonKind::Primary, true, true, false, move || {
-        u.failure.set(None);
-        u.view.set(Some(EnrolView::Naming));
-    });
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
+        let u = ui.clone();
+        AppButton(flow::NEW_COMPUTER, None, ButtonKind::Primary, true, true, false, move || {
+            u.failure.set(None);
+            u.view.set(Some(EnrolView::Naming));
+        });
+        let u = ui.clone();
+        AppButton(NEW_BY_PEER, None, ButtonKind::Default, true, true, false, move || {
+            u.failure.set(None);
+            u.direct.set(Some(DirectView::PeerEntry));
+        });
+    }) };
+    LinkSection(ui, sample);
+    Label(HUB_SECTION, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
     match ui.devices.get() {
         DevicesState::Loading => Label("기기를 불러오는 중입니다", Fs::Md, Weight::Regular, muted, None),
         DevicesState::HubOff => Label(HUB_OFF, Fs::Md, Weight::Regular, muted, None),
@@ -469,7 +770,7 @@ fn ListBody(ui: &AddUi, sample: bool) {
         DevicesState::Ready(list) if list.is_empty() => Label(NO_DEVICES, Fs::Md, Weight::Regular, muted, None),
         DevicesState::Ready(list) => {
             for r in device_rows(&list, sample) {
-                DeviceRowView(&r);
+                DeviceRowView(ui, &r);
             }
         }
     }
@@ -509,6 +810,126 @@ fn NamingBody(ui: &AddUi) {
             }
         });
     }) };
+}
+
+/// The peer-id form: name, the node's peer id, optional transport addresses.
+fn PeerBody(ui: &AddUi) {
+    let p = ember_theme().palette;
+    let muted = Some(paint(p.muted));
+    let red = Some(paint(p.red.strong));
+    Label(flow::NAME_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
+    let (n, f) = (ui.name, ui.failure);
+    EmberField(FieldOptions {
+        fill_max_width: true,
+        placeholder: "예: 연구실 컴퓨터".to_string(),
+        text: Some(ui.name.get_untracked()),
+        on_value_change: Some(Box::new(move |v| {
+            f.set(None);
+            n.set(v)
+        })),
+        ..Default::default()
+    });
+    let typed_name = ui.name.get();
+    if let (Err(e), false) = (flow::validate_name(&typed_name), typed_name.trim().is_empty()) {
+        Label(e, Fs::Xs, Weight::Regular, red, None);
+    }
+    Label(PEER_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
+    let (t, f) = (ui.peer, ui.failure);
+    EmberField(FieldOptions {
+        fill_max_width: true,
+        placeholder: PEER_PLACEHOLDER.to_string(),
+        text: Some(ui.peer.get_untracked()),
+        on_value_change: Some(Box::new(move |v| {
+            f.set(None);
+            t.set(v)
+        })),
+        ..Default::default()
+    });
+    Label(PEER_HELP, Fs::Xs, Weight::Regular, muted, Some(3));
+    let typed_peer = ui.peer.get();
+    if let (Err(e), false) = (validate_peer_id(&typed_peer), typed_peer.trim().is_empty()) {
+        Label(e, Fs::Xs, Weight::Regular, red, None);
+    }
+    Label(ADDRS_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
+    let (a, f) = (ui.addrs, ui.failure);
+    EmberField(FieldOptions {
+        fill_max_width: true,
+        placeholder: ADDRS_PLACEHOLDER.to_string(),
+        text: Some(ui.addrs.get_untracked()),
+        on_value_change: Some(Box::new(move |v| {
+            f.set(None);
+            a.set(v)
+        })),
+        ..Default::default()
+    });
+    Label(ADDRS_HELP, Fs::Xs, Weight::Regular, muted, Some(3));
+    let typed_addrs = ui.addrs.get();
+    if let Err(e) = parse_addrs(&typed_addrs) {
+        Label(e, Fs::Xs, Weight::Regular, red, None);
+    }
+    FailureLine(ui);
+    let busy = ui.busy.get();
+    let request = peer_request(&typed_name, &typed_peer, &typed_addrs);
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
+        let u = ui.clone();
+        AppButton("취소", None, ButtonKind::Default, true, !busy, false, move || u.reset_flow());
+        let (u, req) = (ui.clone(), request.clone());
+        AppButton(if busy { ADDING_LABEL } else { ADD_LABEL }, None, ButtonKind::Primary, true, request.is_ok() && !busy, false, move || {
+            if let Ok(r) = &req {
+                add_by_peer(u.clone(), r.clone());
+            }
+        });
+    }) };
+}
+
+/// A hub device the owner picked: its name and id, and an optional name for the computer.
+fn HubPickBody(ui: &AddUi, endpoint_id: &str, hub_name: &str) {
+    let p = ember_theme().palette;
+    let muted = Some(paint(p.muted));
+    Label(HUB_PICK_LINE, Fs::Sm, Weight::Medium, None, Some(3));
+    KV("허브 이름", hub_name);
+    KV("peer id", endpoint_id);
+    Label(flow::NAME_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
+    let (n, f) = (ui.name, ui.failure);
+    EmberField(FieldOptions {
+        fill_max_width: true,
+        placeholder: hub_name.to_string(),
+        text: Some(ui.name.get_untracked()),
+        on_value_change: Some(Box::new(move |v| {
+            f.set(None);
+            n.set(v)
+        })),
+        ..Default::default()
+    });
+    Label(HUB_NAME_HELP, Fs::Xs, Weight::Regular, muted, Some(2));
+    let name = hub_pick_name(&ui.name.get());
+    if let Err(e) = &name {
+        Label(e, Fs::Xs, Weight::Regular, Some(paint(p.red.strong)), None);
+    }
+    FailureLine(ui);
+    let busy = ui.busy.get();
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
+        let u = ui.clone();
+        AppButton("취소", None, ButtonKind::Default, true, !busy, false, move || u.reset_flow());
+        let (u, id, hub, picked) = (ui.clone(), endpoint_id.to_string(), hub_name.to_string(), name.clone());
+        AppButton(if busy { ADDING_LABEL } else { ADD_LABEL }, None, ButtonKind::Primary, true, name.is_ok() && !busy, false, move || {
+            if let Ok(n) = &picked {
+                add_from_hub(u.clone(), id.clone(), hub.clone(), n.clone());
+            }
+        });
+    }) };
+}
+
+/// The end of a peer-id or hub add: the computer is in the list.
+fn AddedBody(ui: &AddUi, name: &str) {
+    let p = ember_theme().palette;
+    Label(ADDED_LINE, Fs::Md, Weight::Medium, None, Some(4));
+    if !name.trim().is_empty() {
+        Label(name, Fs::Lg, Weight::Semibold, None, Some(1));
+    }
+    Label(ADDED_NEXT, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(3));
+    let u = ui.clone();
+    AppButton("다른 컴퓨터 추가", None, ButtonKind::Default, true, true, false, move || u.reset_flow());
 }
 
 fn FailureLine(ui: &AddUi) {
@@ -682,6 +1103,230 @@ fn Outcome(ui: &AddUi, line: &str, again: bool) {
     let _ = p;
 }
 
+/// This server's link to the darkpyonix.dev account, above the devices: the state, and the
+/// buttons that link the server and approve another device's code.
+fn LinkSection(ui: &AddUi, sample: bool) {
+    let p = ember_theme().palette;
+    let state = ui.link.get();
+    Label(hl::LINK_SECTION, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[2], {
+        if sample {
+            Pill("예시", super::components::PillTone::Grey, true);
+        }
+        if let Some((text, tone)) = hl::link_pill(&state) {
+            Pill(text, tone.into(), true);
+        }
+    }) };
+    let line = hl::link_line(&state);
+    let tone = if matches!(state, LinkState::Failed(_)) { p.red.strong } else { p.muted };
+    Label(&line, Fs::Xs, Weight::Regular, Some(paint(tone)), Some(3));
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
+        if hl::can_link(&state) {
+            let u = ui.clone();
+            AppButton(hl::LINK_BUTTON, None, ButtonKind::Default, true, true, false, move || {
+                u.failure.set(None);
+                u.link_name.set(String::new());
+                u.hub.set(Some(HubView::LinkName));
+            });
+        }
+        if let LinkState::Waiting(w) = &state {
+            let (u, w) = (ui.clone(), w.clone());
+            AppButton(hl::SHOW_CODE, None, ButtonKind::Default, true, true, false, move || {
+                u.failure.set(None);
+                u.hub.set(Some(HubView::LinkWaiting(w.clone())));
+            });
+        }
+        let u = ui.clone();
+        AppButton(hl::APPROVE_BUTTON, None, ButtonKind::Default, true, hl::can_approve(&state), false, move || {
+            u.failure.set(None);
+            u.code.set(String::new());
+            u.hub.set(Some(HubView::CodeEntry));
+        });
+    }) };
+}
+
+/// A link or an approval step.
+fn HubBody(ui: &AddUi, view: &HubView) {
+    match view {
+        HubView::LinkName => LinkNameBody(ui),
+        HubView::LinkWaiting(w) => LinkWaitingBody(ui, w),
+        HubView::Linked { name } => HubOutcome(ui, hl::LINKED_LINE, name, hl::LINKED_NEXT, None),
+        HubView::LinkEnded(line) => HubOutcome(ui, line, "", "", Some((hl::RELINK, HubView::LinkName))),
+        HubView::CodeEntry => CodeEntryBody(ui),
+        HubView::CodeRequest(rows) => CodeRequestBody(ui, rows),
+        HubView::Decided { approved: true, name } => {
+            HubOutcome(ui, hl::APPROVED_LINE, name, hl::APPROVED_NEXT, Some((hl::ANOTHER_CODE, HubView::CodeEntry)))
+        }
+        HubView::Decided { approved: false, name } => {
+            HubOutcome(ui, hl::REFUSED_LINE, name, "", Some((hl::ANOTHER_CODE, HubView::CodeEntry)))
+        }
+    }
+}
+
+/// The optional name the server links under, and 연결 시작.
+fn LinkNameBody(ui: &AddUi) {
+    let p = ember_theme().palette;
+    Label(hl::LINK_NAME_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
+    let (n, f) = (ui.link_name, ui.failure);
+    EmberField(FieldOptions {
+        fill_max_width: true,
+        placeholder: hl::LINK_NAME_PLACEHOLDER.to_string(),
+        text: Some(ui.link_name.get_untracked()),
+        on_value_change: Some(Box::new(move |v| {
+            f.set(None);
+            n.set(v)
+        })),
+        ..Default::default()
+    });
+    Label(hl::LINK_NAME_HELP, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
+    let name = hl::link_name(&ui.link_name.get());
+    if let Err(e) = &name {
+        Label(e, Fs::Xs, Weight::Regular, Some(paint(p.red.strong)), None);
+    }
+    FailureLine(ui);
+    let busy = ui.busy.get();
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
+        let u = ui.clone();
+        AppButton("취소", None, ButtonKind::Default, true, !busy, false, move || u.back_to_list());
+        let (u, picked) = (ui.clone(), name.clone());
+        AppButton(if busy { hl::LINK_STARTING } else { hl::LINK_START }, None, ButtonKind::Primary, true, name.is_ok() && !busy, false, move || {
+            if let Ok(n) = &picked {
+                start_link(u.clone(), n.clone());
+            }
+        });
+    }) };
+}
+
+/// The code and the address to open while the server waits for the approval.
+fn LinkWaitingBody(ui: &AddUi, w: &LinkWaiting) {
+    let p = ember_theme().palette;
+    let muted = Some(paint(p.muted));
+    let _ = ui.tick.get();
+    let left = flow::remaining_secs(w.expires_ms, now_ms());
+    Label(hl::LINK_WAITING_LINE, Fs::Sm, Weight::Regular, None, Some(4));
+    if w.sample {
+        Pill("예시", super::components::PillTone::Grey, true);
+    }
+    Label(hl::CODE_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
+    let size = crate::app::ui::window_size::current_window_size();
+    let avail = size.width_dp.min(760.0) - 2.0 * SP[4];
+    super::components::MonoLabel(&w.user_code, flow::code_font_size(w.user_code.chars().count(), avail), Weight::Semibold, Some(paint(p.text)));
+    {
+        let code = w.user_code.clone();
+        AppButton(COPY_LABEL, None, ButtonKind::Default, true, true, false, move || {
+            notice::post(copy_notice(compose_rust::clipboard::set_text(&code).is_ok()));
+        });
+    }
+    Label(hl::URL_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
+    super::components::MonoLabel(&w.url, Fs::Xs, Weight::Regular, Some(paint(p.text)));
+    {
+        let url = w.url.clone();
+        AppButton(hl::COPY_URL, None, ButtonKind::Default, true, true, false, move || {
+            notice::post(copy_notice(compose_rust::clipboard::set_text(&url).is_ok()));
+        });
+    }
+    Label(&flow::countdown_text(left), Fs::Sm, Weight::Medium, Some(paint(if left == 0 { p.red.strong } else { p.text_2 })), Some(1));
+    Label(hl::LINK_KEEPS_WAITING, Fs::Xs, Weight::Regular, muted, Some(2));
+    FailureLine(ui);
+    let busy = ui.busy.get();
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
+        let u = ui.clone();
+        AppButton(hl::BACK_TO_LIST, None, ButtonKind::Default, true, !busy, false, move || u.back_to_list());
+        let u = ui.clone();
+        AppButton(hl::LINK_CANCEL, None, ButtonKind::Default, true, !busy, false, move || cancel_link(u.clone()));
+    }) };
+}
+
+/// The code field of an approval, and 확인.
+fn CodeEntryBody(ui: &AddUi) {
+    let p = ember_theme().palette;
+    Label(hl::CODE_ENTRY_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
+    let (c, f) = (ui.code, ui.failure);
+    EmberField(FieldOptions {
+        fill_max_width: true,
+        placeholder: hl::CODE_PLACEHOLDER.to_string(),
+        text: Some(ui.code.get_untracked()),
+        on_value_change: Some(Box::new(move |v| {
+            f.set(None);
+            c.set(v)
+        })),
+        ..Default::default()
+    });
+    Label(hl::CODE_HELP, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(3));
+    let typed = ui.code.get();
+    let code = hl::normalize_link_code(&typed);
+    if let (Err(e), false) = (&code, typed.trim().is_empty()) {
+        Label(e, Fs::Xs, Weight::Regular, Some(paint(p.red.strong)), None);
+    }
+    FailureLine(ui);
+    let busy = ui.busy.get();
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
+        let u = ui.clone();
+        AppButton("취소", None, ButtonKind::Default, true, !busy, false, move || u.back_to_list());
+        let (u, picked) = (ui.clone(), code.clone());
+        AppButton(if busy { hl::LOOKING_UP } else { hl::LOOKUP }, None, ButtonKind::Primary, true, code.is_ok() && !busy, false, move || {
+            if let Ok(c) = &picked {
+                lookup_code(u.clone(), c.clone());
+            }
+        });
+    }) };
+}
+
+/// Who is asking with the code, and 거부 or 승인. A code asking for the server role is refused
+/// here or approved in a signed-in browser.
+fn CodeRequestBody(ui: &AddUi, rows: &CodeRequestRows) {
+    let p = ember_theme().palette;
+    Label(hl::REQUEST_LINE, Fs::Sm, Weight::Medium, None, Some(4));
+    if rows.sample {
+        Pill("예시", super::components::PillTone::Grey, true);
+    }
+    KV(hl::NAME_KEY, &rows.name);
+    KV(hl::ROLE_KEY, rows.role);
+    KV(hl::ID_KEY, &rows.endpoint_short);
+    KV(hl::CODE_KEY, &rows.code);
+    if rows.main_server {
+        Label(hl::MAIN_SERVER_NOTE, Fs::Xs, Weight::Medium, Some(paint(p.red.strong)), Some(3));
+    }
+    FailureLine(ui);
+    let busy = ui.busy.get();
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
+        let (u, r) = (ui.clone(), rows.clone());
+        AppButton(if busy { hl::DECIDING } else { hl::REFUSE }, None, ButtonKind::Default, true, !busy, false, move || {
+            decide_code(u.clone(), r.clone(), false)
+        });
+        let (u, r) = (ui.clone(), rows.clone());
+        AppButton(hl::APPROVE, None, ButtonKind::Primary, true, !busy && !rows.main_server, false, move || {
+            decide_code(u.clone(), r.clone(), true)
+        });
+    }) };
+}
+
+/// The end of a link or an approval: the line, the name it concerns, what comes next, and the
+/// way back (and, when given, a button that starts the step again).
+fn HubOutcome(ui: &AddUi, line: &str, name: &str, next: &str, again: Option<(&'static str, HubView)>) {
+    let p = ember_theme().palette;
+    Label(line, Fs::Md, Weight::Medium, None, Some(4));
+    if !name.trim().is_empty() {
+        Label(name, Fs::Lg, Weight::Semibold, None, Some(1));
+    }
+    if !next.is_empty() {
+        Label(next, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(3));
+    }
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
+        let u = ui.clone();
+        AppButton(hl::BACK_TO_LIST, None, ButtonKind::Default, true, true, false, move || u.back_to_list());
+        if let Some((label, view)) = again.clone() {
+            let u = ui.clone();
+            AppButton(label, None, ButtonKind::Default, true, true, false, move || {
+                u.failure.set(None);
+                u.link_name.set(String::new());
+                u.code.set(String::new());
+                u.hub.set(Some(view.clone()));
+            });
+        }
+    }) };
+}
+
 fn KV(k: &str, v: &str) {
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Row; Row!(spacing = SP[2], {
@@ -690,7 +1335,7 @@ fn KV(k: &str, v: &str) {
     }) };
 }
 
-fn DeviceRowView(r: &DeviceRow) {
+fn DeviceRowView(ui: &AddUi, r: &DeviceRow) {
     let p = ember_theme().palette;
     let m = Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).squircle(CORNER_MD);
     { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = m.padding(SP[3]), {
@@ -705,6 +1350,14 @@ fn DeviceRowView(r: &DeviceRow) {
             Pill(r.pill.0, r.pill.1.into(), true);
             Pill(r.online.0, r.online.1.into(), true);
         }) };
+        if r.registrable {
+            let (u, pick) = (ui.clone(), hub_pick(r));
+            AppButton(HUB_ADD, None, ButtonKind::Default, true, true, false, move || {
+                u.failure.set(None);
+                u.name.set(String::new());
+                u.direct.set(Some(pick.clone()));
+            });
+        }
     }) };
 }
 

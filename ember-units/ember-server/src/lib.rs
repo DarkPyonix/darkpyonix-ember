@@ -42,6 +42,7 @@ pub mod timeline;
 pub mod transfers;
 pub mod transport;
 pub mod usage;
+pub mod vscode_extensions;
 
 /// Shared script helper for unit tests (one source with `tests/common/mod.rs`).
 #[cfg(all(test, unix))]

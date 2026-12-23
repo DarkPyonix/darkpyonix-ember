@@ -15,7 +15,7 @@
 use compose_rust::runtime::{launched_effect, mutable_state_of, remember, remember_with_key, MutableState};
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
-use compose_rust::{Alignment, ShapeRole};
+use compose_rust::{Alignment, ColorRole, Paint, ShapeRole};
 
 use crate::core::wire::Project;
 use crate::core::LauncherStatus;
@@ -2114,6 +2114,17 @@ const ICON_SERVER_SVG: &str = include_str!("../../../../assets/nav/server.svg");
 const ICON_PC_SVG: &str = include_str!("../../../../assets/nav/pc.svg");
 const ICON_GLOBE_SVG: &str = include_str!("../../../../assets/nav/globe.svg");
 
+/// Side of the box in a computer chip: the mockup's is the browser's own 13 px checkbox.
+const COMPUTER_CHECK_SIDE: f32 = 13.0;
+/// Its corner, which the browser draws smaller than any corner token.
+const COMPUTER_CHECK_RADIUS: f32 = 2.5;
+
+/// The box's outline: the fill's own blue when it is on, so no ring shows around it, and a
+/// dark grey when it is off.
+fn computer_check_outline(on: bool, p: &Palette) -> Paint {
+    if on { Paint::Role(ColorRole::Primary) } else { paint(p.text_2) }
+}
+
 fn ComputerCheck(c: &ComputerChip, on: bool, project: String) {
     let p = ember_theme().palette;
     let (_, tone) = reach_pill(c.reachability);
@@ -2122,7 +2133,7 @@ fn ComputerCheck(c: &ComputerChip, on: bool, project: String) {
     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().height(H_CTL).background(paint(bg)).border(1.0, paint(edge)).squircle(CORNER_SM), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
             let id = c.id.clone();
-            { use ::compose_rust::ui::Checkbox; Checkbox!(on, move |v| set_assignment(project.clone(), id.clone(), v), modifier = Modifier::new().size(16.0, 16.0).squircle(CORNER_2XS)) };
+            { use ::compose_rust::ui::Checkbox; Checkbox!(on, move |v| set_assignment(project.clone(), id.clone(), v), size = COMPUTER_CHECK_SIDE, outline_color = computer_check_outline(on, p), modifier = Modifier::new().size(16.0, 16.0).squircle(COMPUTER_CHECK_RADIUS)) };
             let icon = match crate::app::ui::project::computer_icon(c) {
                 crate::app::ui::project::ComputerIcon::Server => ICON_SERVER_SVG,
                 crate::app::ui::project::ComputerIcon::Pc => ICON_PC_SVG,
@@ -3134,7 +3145,11 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(shapes.iter().any(|m| m.starts_with("Shape") && m.contains(&format!("{CORNER_2XS:?}"))), "{shapes:?}");
+        assert!(shapes.iter().any(|m| m.starts_with("Shape") && m.contains(&format!("{COMPUTER_CHECK_RADIUS:?}"))), "{shapes:?}");
+        // On, the outline is the fill's colour: a grey one shows as a ring around the blue.
+        let p = ember_theme().palette;
+        assert_eq!(computer_check_outline(true, p), Paint::Role(ColorRole::Primary));
+        assert_eq!(computer_check_outline(false, p), paint(p.text_2));
     }
 
     #[test]

@@ -55,7 +55,8 @@ fn snapshot() -> TermSnapshot {
 fn works() -> Vec<work::Kind> {
     vec![
         work::Kind::Describe(Describe::default()),
-        work::Kind::OseVsixPut(ember_network::work::OseVsixPut { sha256: "ab".repeat(32), size: 3 << 20 }),
+        work::Kind::OseVsixPut(ember_network::work::OseVsixPut { sha256: "ab".repeat(32), size: 3 << 20, keep: true }),
+        work::Kind::EditorVsixMissing(ember_network::work::EditorVsixMissing { sha256s: vec!["ab".repeat(32)] }),
         work::Kind::Exec(ExecStart {
             program: Some(exec_start::Program::Argv(Argv { args: vec!["cargo".into(), "test".into()] })),
             cwd: "/work/app".into(),

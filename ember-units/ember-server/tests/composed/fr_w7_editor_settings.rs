@@ -139,7 +139,9 @@ async fn start_node(source: ManagerSource) -> NodeFx {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
-    let node = Node::with_editor(NodeConfig::new(NODE_TOKEN, vec![root.clone()]), Arc::new(EditorRelays::new(source))).unwrap();
+    let mut cfg = NodeConfig::new(NODE_TOKEN, vec![root.clone()]);
+    cfg.state_dir = Some(dir.path().join("state"));
+    let node = Node::with_editor(cfg, Arc::new(EditorRelays::new(source))).unwrap();
     NodeFx { node, root, _dir: dir }
 }
 
@@ -675,7 +677,7 @@ async fn fr_w6_the_theme_extension_stays_in_the_set() {
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["overrides"]["extensions"], json!([theme]));
     assert_eq!(v["effective"]["extensions"], json!([theme]));
-    let sent = es::node_body(&es::effective_for(&s.store, &id).unwrap());
+    let sent = es::node_settings(&es::effective_for(&s.store, &id).unwrap());
     let sha = es::theme_vsix().sha256;
     assert_eq!(serde_json::to_value(&sent.extensions).unwrap(), json!([{ "id": THEME_EXTENSION, "vsix": sha }]));
 }

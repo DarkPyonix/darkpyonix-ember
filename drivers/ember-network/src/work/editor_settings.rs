@@ -1,16 +1,16 @@
 use prost::Message;
 
 use crate::editor_config::{
-    ApplyFields, ApplyReport, BundledVsix, EditorExtension, EditorServer, EditorSettingsState,
+    ApplyFields, ApplyReport, EditorExtension, EditorServer, EditorSettingsState,
     FieldReport, NodeEditorSettings,
 };
 
 use super::{
     EditorApplyField, EditorApplyResult, EditorPresetExtension, EditorRuntime,
-    EditorSettingsRecord, EditorSettingsSnapshot, EditorVsix, MAX_FRAME,
+    EditorSettingsRecord, EditorSettingsSnapshot, MAX_FRAME,
 };
 
-/// The record for `settings`, the VSIX bytes as they are (SPEC FR-W6). A record whose encoding is
+/// The record for `settings`, which name each VSIX by hash only (SPEC FR-W6 (3)). A record whose encoding is
 /// over [`MAX_FRAME`] is refused here, with its size, rather than when the frame is written.
 pub(crate) fn encode_settings(
     settings: &NodeEditorSettings,
@@ -35,15 +35,6 @@ pub(crate) fn encode_settings(
             .collect(),
         theme: settings.theme.clone(),
         settings_json: serde_json::to_vec(&settings.settings).map_err(|error| error.to_string())?,
-        vsix: settings
-            .vsix
-            .iter()
-            .map(|vsix| EditorVsix {
-                id: vsix.id.clone(),
-                sha256: vsix.sha256.clone(),
-                data: vsix.data.clone(),
-            })
-            .collect(),
     };
     let length = record.encoded_len();
     if length > MAX_FRAME {
@@ -80,15 +71,6 @@ pub fn decode_settings(record: EditorSettingsRecord) -> Result<NodeEditorSetting
         } else {
             serde_json::from_slice(&record.settings_json).map_err(|error| error.to_string())?
         },
-        vsix: record
-            .vsix
-            .into_iter()
-            .map(|vsix| BundledVsix {
-                id: vsix.id,
-                sha256: vsix.sha256,
-                data: vsix.data,
-            })
-            .collect(),
     })
 }
 
@@ -150,8 +132,8 @@ mod tests {
     use super::*;
     use crate::editor_config::THEME_EXTENSION;
 
-    fn settings_with_vsix(data: Vec<u8>) -> NodeEditorSettings {
-        let vsix = BundledVsix::from_bytes(THEME_EXTENSION, data);
+    /// Settings that name the theme's VSIX by hash, with `note` as one editor setting.
+    fn settings_naming_a_vsix(note: &str) -> NodeEditorSettings {
         NodeEditorSettings {
             editor_server: EditorServer::Vscode,
             vscode_license_accepted: true,
@@ -159,25 +141,21 @@ mod tests {
                 EditorExtension {
                     id: THEME_EXTENSION.into(),
                     version: Some("0.0.2".into()),
-                    vsix: Some(vsix.sha256.clone()),
+                    vsix: Some("ab".repeat(32)),
                 },
                 EditorExtension { id: "a.b".into(), version: None, vsix: None },
             ],
             theme: Some("DarkPyonix Dark".into()),
-            vsix: vec![vsix],
+            settings: serde_json::Map::from_iter([("note".to_string(), note.into())]),
             ..Default::default()
         }
     }
 
     #[test]
-    fn fr_w6_a_record_with_vsix_round_trips() {
-        let settings = settings_with_vsix((0..=255u8).cycle().take(4096).collect());
+    fn fr_w6_a_record_names_a_vsix_by_hash() {
+        let settings = settings_naming_a_vsix("x");
         let record = encode_settings(&settings).unwrap();
-        assert_eq!(record.vsix.len(), 1);
-        // Raw bytes on the wire, no base64.
-        assert_eq!(record.vsix[0].data, settings.vsix[0].data);
-        assert_eq!(record.extensions[0].vsix.as_deref(), Some(settings.vsix[0].sha256.as_str()));
-
+        assert_eq!(record.extensions[0].vsix, settings.extensions[0].vsix);
         let bytes = record.encode_to_vec();
         let back = decode_settings(EditorSettingsRecord::decode(bytes.as_slice()).unwrap()).unwrap();
         assert_eq!(back, settings);
@@ -200,7 +178,7 @@ mod tests {
         assert_eq!(back, report);
         assert!(back.fields.extensions.pending && !back.fields.extensions.applied);
 
-        let state = EditorSettingsState { settings: Some(settings_with_vsix(b"v".to_vec())), applied: Some(report) };
+        let state = EditorSettingsState { settings: Some(settings_naming_a_vsix("v")), applied: Some(report) };
         let bytes = encode_state(&state).unwrap().encode_to_vec();
         let back = decode_state(EditorSettingsSnapshot::decode(bytes.as_slice()).unwrap()).unwrap();
         assert_eq!(back, state);
@@ -208,12 +186,12 @@ mod tests {
 
     #[test]
     fn fr_w6_a_record_over_the_frame_limit_is_refused() {
-        let settings = settings_with_vsix(vec![0u8; MAX_FRAME]);
+        let settings = settings_naming_a_vsix(&"x".repeat(MAX_FRAME));
         let error = encode_settings(&settings).unwrap_err();
         assert!(error.contains("frame limit"), "{error}");
         let state = EditorSettingsState { settings: Some(settings), applied: None };
         assert!(encode_state(&state).is_err());
 
-        assert!(encode_settings(&settings_with_vsix(vec![0u8; MAX_FRAME / 2])).is_ok());
+        assert!(encode_settings(&settings_naming_a_vsix(&"x".repeat(MAX_FRAME / 2))).is_ok());
     }
 }

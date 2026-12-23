@@ -41,6 +41,8 @@ impl ListSource for FakeNodes {
 #[derive(Default)]
 struct FakeWeb {
     downloads: Mutex<Vec<String>>,
+    /// Another release of the GitHub-only extension: its version and the size of its file.
+    release: Mutex<Option<(String, usize)>>,
 }
 
 #[async_trait]
@@ -58,7 +60,7 @@ impl Lookup for FakeWeb {
             extensions: vec![IndexEntry {
                 id: ONLY_GH.into(),
                 repo: "acme/release-only".into(),
-                version: "2.1.0".into(),
+                version: self.release.lock().unwrap().as_ref().map_or("2.1.0".into(), |(v, _)| v.clone()),
                 vsix_url: "https://github.com/acme/release-only/releases/download/v2.1.0/release-only-2.1.0.vsix".into(),
                 license: "MIT".into(),
             }],
@@ -68,7 +70,7 @@ impl Lookup for FakeWeb {
 
     async fn download(&self, url: &str) -> anyhow::Result<Vec<u8>> {
         self.downloads.lock().unwrap().push(url.into());
-        Ok(VSIX.to_vec())
+        Ok(self.release.lock().unwrap().as_ref().map_or(VSIX.to_vec(), |(_, size)| vec![0; *size]))
     }
 }
 
@@ -215,4 +217,25 @@ async fn fr_l31_14b_a_removed_extension_stays_out_until_the_exclusion_is_lifted(
     let ids: Vec<String> = vx.extensions().await.unwrap().into_iter().map(|e| e.id).collect();
     assert!(ids.contains(&RUST.to_string()));
     assert!(vx.state().await.unwrap().excluded.is_empty());
+}
+
+/// FR-W6 (3) (#1489): a file over the 64 MiB a node takes is refused when the owner confirms it,
+/// and a newer release that is too large leaves the confirmed one in place.
+#[tokio::test]
+async fn fr_l31_14b_a_file_over_the_limit_is_refused() {
+    use ember_server::vscode_extensions::MAX_VSIX_BYTES;
+    assert_eq!(MAX_VSIX_BYTES, 64 * 1024 * 1024);
+    let (vx, _, web) = setup(vec![installed(ONLY_GH, "2.0.0")]);
+    *web.release.lock().unwrap() = Some(("2.1.0".into(), MAX_VSIX_BYTES + 1));
+    vx.refresh().await.unwrap();
+    let error = vx.confirm(ONLY_GH, "owner").await.unwrap_err().to_string();
+    assert!(error.contains(ONLY_GH) && error.contains("64MiB"), "{error}");
+    let entry = vx.state().await.unwrap().entries[0].clone();
+    assert!(entry.confirmed_by.is_none() && entry.sha256.is_none(), "{entry:?}");
+
+    *web.release.lock().unwrap() = None;
+    let confirmed = vx.confirm(ONLY_GH, "owner").await.unwrap().entries[0].clone();
+    *web.release.lock().unwrap() = Some(("3.0.0".into(), MAX_VSIX_BYTES + 1));
+    let after = vx.refresh().await.unwrap().entries[0].clone();
+    assert_eq!(after, confirmed);
 }

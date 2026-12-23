@@ -1,0 +1,158 @@
+openapi: 3.1.0
+info:
+  title: Ember server MCP registry
+  version: 1.0.0
+security: [{bearer: []}]
+paths:
+  /api/mcp:
+    get:
+      summary: List registered MCP servers
+      responses:
+        '200':
+          description: Registered servers with public metadata
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Entry'}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+    post:
+      summary: Register an MCP server
+      description: >
+        Owner only. Stdio and HTTP use the same live access policy and approval flow.
+        HTTP negotiates protocol revision 2025-03-26, 2025-06-18, or 2025-11-25.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: {type: string}
+                transport: {type: string, enum: [stdio, http], default: stdio}
+                command: {type: string}
+                args: {type: array, items: {type: string}}
+                env: {type: object, additionalProperties: {type: string}, writeOnly: true}
+                url: {$ref: '#/components/schemas/Endpoint'}
+                credential: {$ref: '#/components/schemas/Credential'}
+                enabled: {type: boolean, default: true}
+                scope: {type: string, default: all}
+              oneOf:
+                - required: [command]
+                  properties:
+                    transport: {const: stdio}
+                  not:
+                    anyOf:
+                      - required: [url]
+                      - required: [credential]
+                - required: [transport, url]
+                  properties:
+                    transport: {const: http}
+                  not:
+                    anyOf:
+                      - required: [command]
+                      - required: [args]
+                      - required: [env]
+      responses:
+        '201':
+          description: Registered server without secret values
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Entry'}
+        '400': {description: Invalid registration}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '403': {$ref: '#/components/responses/OwnerRequired'}
+        '409': {description: The server name is already registered}
+        '422': {description: Invalid request body shape}
+  /api/mcp/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    get:
+      summary: Read a registered MCP server
+      responses:
+        '200': {$ref: '#/components/responses/Entry'}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '404': {$ref: '#/components/responses/UnknownServer'}
+    patch:
+      summary: Change an MCP server's settings
+      description: Owner only. Omitted settings keep their values. The transport is fixed at registration.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string}
+                command: {type: string, description: Stdio executable}
+                args: {type: array, items: {type: string}}
+                env:
+                  type: object
+                  description: Stdio environment changes. Null removes a variable.
+                  additionalProperties: {type: [string, 'null']}
+                  writeOnly: true
+                url: {$ref: '#/components/schemas/Endpoint'}
+                credential:
+                  type: [string, 'null']
+                  description: HTTP credential alias. Null removes it.
+                  writeOnly: true
+                enabled: {type: boolean}
+                scope: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/Entry'}
+        '400': {description: Invalid change}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '403': {$ref: '#/components/responses/OwnerRequired'}
+        '404': {$ref: '#/components/responses/UnknownServer'}
+        '409': {description: The server name is already registered}
+        '422': {description: Invalid request body shape}
+    delete:
+      summary: Delete an MCP server
+      description: Owner only.
+      responses:
+        '204': {description: Server removed}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '403': {$ref: '#/components/responses/OwnerRequired'}
+        '404': {$ref: '#/components/responses/UnknownServer'}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}
+  responses:
+    AuthenticationRequired: {description: Authentication required}
+    OwnerRequired: {description: Owner privileges required}
+    UnknownServer: {description: Server ID not found}
+    Entry:
+      description: Registered server without secret values
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Entry'}
+  schemas:
+    Endpoint:
+      type: string
+      format: uri
+      description: Streamable HTTP endpoint. HTTPS or numeric loopback HTTP. User info, query and fragment are disallowed.
+    Credential:
+      type: string
+      description: >
+        Alias in mcp-http-credentials.json in the server data directory.
+        The file is a JSON object mapping aliases to bearer tokens. Set mode 0600 on Unix
+        or restrict the ACL to the server account and administrators on Windows.
+        Restart ember-server after changing the file.
+      writeOnly: true
+    Entry:
+      type: object
+      required: [id, name, transport, command, args, env_keys, enabled, scope, created_at, updated_at]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        transport: {type: string, enum: [stdio, http]}
+        command: {type: string, description: Stdio executable. Empty for HTTP.}
+        args: {type: array, items: {type: string}}
+        env_keys: {type: array, items: {type: string}}
+        url: {$ref: '#/components/schemas/Endpoint'}
+        enabled: {type: boolean}
+        scope: {type: string}
+        created_at: {type: integer, description: Unix milliseconds}
+        updated_at: {type: integer, description: Unix milliseconds}

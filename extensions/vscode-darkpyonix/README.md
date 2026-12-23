@@ -41,6 +41,48 @@ Contract (darkpyonix-core, read-only here): `docs/FORMAT.md`, `docs/api/manager.
 The client id is generated once per machine (VS Code global state) and sent as
 `X-DarkPyonix-Client` / `?client_id=`.
 
+## Persistent terminals and debuggees
+
+The extension carries the persistent terminals (Ember SPEC FR-P5, FR-P6, FR-P9;
+`docs/design/TERMINALS.md` §3). Each one is a terminal keeper of the core darkpyonix package (core
+SPEC FR-M11, PROTOCOL §7) on the computer the workspace extension host runs on. An integrated
+terminal becomes a `Pseudoterminal` attached to the keeper: its socket on macOS and Linux, and on
+Windows through `darkpyonix term attach --frames`, which checks the pipe server's account and
+relays the frames over stdio. The
+extension makes, lists, kills and removes keepers with `darkpyonix term` (`darkpyonix.cliPath`).
+The program keeps running when every window is closed and when the editor server restarts, and
+reappears with its scrollback in any window on any device.
+
+| Feature | Requirement | Where |
+|---|---|---|
+| Terminal profile **DarkPyonix (persistent)**: `darkpyonix term new` (project = first workspace folder) and an attach; closing the tab with the trash icon kills it, closing or reloading the window only detaches | FR-P1, FR-P2, FR-P9 | `src/terminals/core.ts` (`KeeperPty`), `src/terminals/keepers.ts`, `src/terminals/activate.ts` |
+| On start, on focus and every 5 s while focused: shows this project's running VS Code terminals and debuggees from any device, tasks nobody is attached to, and tasks that finished in the last 10 minutes | FR-P2, FR-P6 | `planAutoAttach` |
+| `code` in a persistent terminal opens files in the current editor server, also after it restarted (each attach hands the keeper `VSCODE_IPC_HOOK_CLI`) | FR-P9 | `KeeperPty` |
+| *Use Persistent Terminals for New Terminals and Tasks*: writes `terminal.integrated.defaultProfile.<os>` and, on macOS and Linux, `automationProfile.<os>` = `darkpyonix term run --tag vscode.mode=task` (VS Code adds `-c <command>`; it ends with the command's exit code) | FR-P5 | `setupSettings` |
+| Debuggees (macOS, Linux): a `launch` with `"console": "integratedTerminal"` of `node`/`pwa-node` (runtime `node`) or `debugpy`/`python` runs in a keeper with the debugger on 127.0.0.1 and VS Code attaches to it, so the program outlives the window; *Re-attach Debugger to a Running Debuggee…* and an offer on start | FR-P5 | `src/terminals/debug.ts` |
+
+**Where it runs.** The only entry is `main` (`dist/extension.js`); `extensionKind` is `workspace`,
+so in VS Code Web (OSE, `code serve-web`) it runs in the remote Node extension host next to the
+keepers. Without `darkpyonix` the profile reports why it fails and debugging goes on as usual.
+Before attaching, the extension checks that the keeper's socket and its folder belong to this
+user (core PROTOCOL §3.2); on Windows core does the check (the pipe server's SID).
+
+| Setting | Default | |
+|---|---|---|
+| `darkpyonix.cliPath` | `darkpyonix` | the CLI that makes and lists the keepers (and spawns a manager) |
+| `ember.terminals.device` | (empty) | name recorded on the terminals this window starts; empty = `VS Code (<machine id>)` |
+| `ember.terminals.autoAttach` | `true` | show this project's running persistent terminals in this window |
+| `ember.terminals.killOnClose` | `true` | the trash icon kills the program (a window close never does) |
+| `ember.debug.persistent` | `true` | route debuggees into keepers; per configuration `"emberPersistent": false` |
+| `ember.debug.onStop` | `ask` | after a debug session stops in this window: `ask`, `kill` or `keep` the debuggee |
+| `ember.debug.offerReattach` | `true` | offer to re-attach to this project's running debuggees |
+| `ember.debug.debugpyPath` | (empty) | directory containing `debugpy` on the workspace computer; empty = importable by the interpreter (`uv add debugpy`) |
+
+Tests: `test/unit/terminals.test.ts` and `test/unit/terminals-debug.test.ts` (vitest, no VS Code,
+fake keeper connections; the debugpy bootstrap is compiled with `python3` when it is there), and
+`test/integration/keepers.test.ts` against real core keepers (`DARKPYONIX_CORE`). Not run against
+a real VS Code yet (TERMINALS.md §5).
+
 ## Design notes
 
 - **Echo-free sync.** The session keeps the server's version of every cell. Remote changes go into
@@ -63,8 +105,8 @@ The client id is generated once per machine (VS Code global state) and sent as
 ```sh
 npm install
 npm run typecheck
-npm test            # vitest: format round trip, event application, client + session + runs against a fake manager
-npm run build       # esbuild → dist/extension.js
+npm test            # vitest: format round trip, event application, client + session + runs against a fake manager, terminals (DARKPYONIX_CORE: real keepers)
+npm run build       # esbuild → dist/extension.js (main)
 npm run test:e2e    # the real extension inside an installed VS Code (VSCODE_PATH; nothing is downloaded)
 DARKPYONIX_CLI=/path/to/darkpyonix npm run test:real   # client, runs and outputs against the real manager
 npm run package     # → vscode-darkpyonix-<version>.vsix

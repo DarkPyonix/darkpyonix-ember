@@ -1,6 +1,7 @@
 name: VS Code extension
 
-# Type check, unit and integration tests (vitest, against the fake manager) and packaging of the
+# Type check, unit and integration tests (vitest, against the fake manager and real core terminal
+# keepers) and packaging of the
 # VS Code extensions, plus the extension's modules against the real DarkPyonix manager built from a
 # pinned darkpyonix-core commit. The in-VS Code e2e run (npm run test:e2e) needs an installed
 # VS Code and is not run here.
@@ -12,35 +13,15 @@ permissions:
   contents: read
 
 jobs:
-  notebook:
-    name: Package notebook extension
+  # One job, as one runner: the notebook extension's own tests and package, the same modules
+  # against the real manager, and the theme package (formerly three jobs).
+  extensions:
+    name: Test and package the VS Code extensions (ubuntu-latest)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: extensions/vscode-darkpyonix
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: npm
-          cache-dependency-path: extensions/vscode-darkpyonix/package-lock.json
-      - run: npm ci
-      - name: Type check
-        run: npm run typecheck
-      - name: Test
-        run: npm test
-      - name: Package
-        run: npm run package
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vscode-darkpyonix
-          path: extensions/vscode-darkpyonix/*.vsix
-
-  real-manager:
-    name: Notebook extension against the real manager
-    runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
+      # The core commit whose terminal keepers the terminal tests run (FR-P9). Bump it on purpose.
+      KEEPER_CORE_REF: d683058958438afb27bbe77e71e80f5bf955f90a
       # darkpyonix-core develop, pinned so a core change cannot break this check unannounced.
       # Bump it on purpose when the extension follows a new core contract.
       CORE_REF: 1de32bed50cfd510a21bb096f5a27284d958ea9d
@@ -48,31 +29,67 @@ jobs:
       CARGO_BUILD_JOBS: "2"
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - name: Check out the core for the terminal keepers
+        uses: actions/checkout@v4
+        with:
+          repository: DarkPyonix/darkpyonix
+          ref: ${{ env.KEEPER_CORE_REF }}
+          path: .scratch/core
+      - name: Check out the core for the real manager
+        uses: actions/checkout@v4
         with:
           repository: DarkPyonix/darkpyonix
           ref: ${{ env.CORE_REF }}
-          path: .scratch/core
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: .scratch/core/darkpyonix/manager
-      - name: Build the manager
-        # The binary embeds the kernel package sources (core darkpyonix/kernel); the kernel runs
-        # from source on the runner's python3 (no install).
-        working-directory: .scratch/core/darkpyonix/manager
-        run: cargo build --release --locked -p darkpyonix
+          path: .scratch/core-manager
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
           cache: npm
           cache-dependency-path: extensions/vscode-darkpyonix/package-lock.json
-      - name: Test against the real manager
+      - name: Install the notebook extension's packages
+        working-directory: extensions/vscode-darkpyonix
+        run: npm ci
+      - name: Type check the notebook extension
+        working-directory: extensions/vscode-darkpyonix
+        run: npm run typecheck
+      - name: Test the notebook extension
+        if: ${{ !cancelled() }}
         working-directory: extensions/vscode-darkpyonix
         env:
-          DARKPYONIX_CLI: ${{ github.workspace }}/.scratch/core/darkpyonix/manager/target/release/darkpyonix
+          DARKPYONIX_CORE: ${{ github.workspace }}/.scratch/core
         run: |
-          npm ci
+          npm test
+          if pgrep -f "_term_keeper" >/dev/null; then
+            echo "terminal keepers left running:"; pgrep -af "_term_keeper" || true; exit 1
+          fi
+      - name: Package the notebook extension
+        if: ${{ !cancelled() }}
+        working-directory: extensions/vscode-darkpyonix
+        run: npm run package
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: vscode-darkpyonix
+          path: extensions/vscode-darkpyonix/*.vsix
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !cancelled() }}
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !cancelled() }}
+        with:
+          workspaces: .scratch/core-manager/darkpyonix/manager
+      - name: Build the manager
+        if: ${{ !cancelled() }}
+        # The binary embeds the kernel package sources (core darkpyonix/kernel); the kernel runs
+        # from source on the runner's python3 (no install).
+        working-directory: .scratch/core-manager/darkpyonix/manager
+        run: cargo build --release --locked -p darkpyonix
+      - name: Test the notebook extension against the real manager
+        if: ${{ !cancelled() }}
+        working-directory: extensions/vscode-darkpyonix
+        env:
+          DARKPYONIX_CLI: ${{ github.workspace }}/.scratch/core-manager/darkpyonix/manager/target/release/darkpyonix
+        run: |
           # Each test file spawns its own ephemeral manager with a temporary DARKPYONIX_HOME under
           # .scratch/ and ends it and its kernel. Nothing may be left running afterwards.
           npm run test:real
@@ -80,20 +97,12 @@ jobs:
             echo "processes left running:"; pgrep -af "darkpyonix" || true; exit 1
           fi
 
-  theme:
-    name: Package theme
-    runs-on: ubuntu-latest
-    defaults:
-      run:
+      - name: Package the theme
+        if: ${{ !cancelled() }}
         working-directory: extensions/vscode-darkpyonix-theme
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-      - name: Package
         run: npx --yes @vscode/vsce@3 package
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: vscode-darkpyonix-theme
           path: extensions/vscode-darkpyonix-theme/*.vsix

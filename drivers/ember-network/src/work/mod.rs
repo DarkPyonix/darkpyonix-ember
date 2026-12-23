@@ -15,7 +15,9 @@ use std::io::Write;
 use prost::Message;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// The generated schema, package `ember.work.v1`.
+/// The generated schema, package `ember.work.v1`. The two lints are about the shape prost
+/// generates from the schema (a oneof's variants, a field named `len`), which is not written here.
+#[allow(clippy::large_enum_variant, clippy::len_without_is_empty)]
 pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/ember.work.v1.rs"));
 }
@@ -232,15 +234,15 @@ pub enum Compression {
 
 /// The encoding of the frames after `work` on its stream, or the refusal for an encoding this
 /// node does not support. `kind` is `work`'s kind ([`work_kind`]).
-pub fn compression(work: &Work, kind: &work::Kind) -> Result<Compression, Output> {
+pub fn compression(work: &Work, kind: &work::Kind) -> Result<Compression, Box<Output>> {
     match Encoding::try_from(work.encoding) {
         Ok(Encoding::None) => Ok(Compression::None),
         Ok(Encoding::Zstd) if carries_chunks(kind) => Ok(Compression::ZstdChunks),
         Ok(Encoding::Zstd) => Ok(Compression::ZstdStream),
-        Err(_) => Err(refused(
+        Err(_) => Err(Box::new(refused(
             RefusalCode::UnsupportedEncoding,
             format!("this node does not support encoding {}", work.encoding),
-        )),
+        ))),
     }
 }
 
@@ -248,7 +250,7 @@ pub fn compression(work: &Work, kind: &work::Kind) -> Result<Compression, Output
 /// messages. These kinds also open bulk streams (SPEC `FR-X9g`). A new kind has to answer here.
 pub fn carries_chunks(kind: &work::Kind) -> bool {
     match kind {
-        work::Kind::Egress(_) | work::Kind::OseRelay(_) => true,
+        work::Kind::Egress(_) | work::Kind::ManagerOpen(_) | work::Kind::OseRelay(_) => true,
         work::Kind::Git(_) => true,
         work::Kind::FsRead(_) | work::Kind::FsWrite(_) | work::Kind::FsPwrite(_) => true,
         work::Kind::TransferWrite(_) => true,
@@ -268,6 +270,7 @@ pub fn carries_chunks(kind: &work::Kind) -> bool {
         | work::Kind::OseExtensionRemove(_)
         | work::Kind::EditorSettingsGet(_)
         | work::Kind::EditorSettingsPut(_)
+        | work::Kind::VscodeExtensionsRead(_)
         | work::Kind::FsStat(_)
         | work::Kind::FsLstat(_)
         | work::Kind::FsList(_)
@@ -427,6 +430,12 @@ impl FrameReader {
     }
 }
 
+/// The bytes `output` takes encoded: what a node counts against the bound on the answers it keeps
+/// by work id (SPEC FR-X9c).
+pub fn encoded_len(output: &Output) -> usize {
+    output.encoded_len()
+}
+
 /// An [`Output`] refusing the work.
 pub fn refused(code: RefusalCode, message: impl Into<String>) -> Output {
     Output {
@@ -450,16 +459,16 @@ pub fn refused_errno(code: RefusalCode, message: impl Into<String>, errno: Optio
 
 /// The kind a [`Work`] frame names, or the refusal for one whose kind this schema does not
 /// have. A kind added to a newer schema decodes here with `kind` unset.
-pub fn work_kind(work: &Work) -> Result<&work::Kind, Output> {
+pub fn work_kind(work: &Work) -> Result<&work::Kind, Box<Output>> {
     work.kind
         .as_ref()
-        .ok_or_else(|| refused(RefusalCode::UnknownKind, "this node does not know that kind of work"))
+        .ok_or_else(|| Box::new(refused(RefusalCode::UnknownKind, "this node does not know that kind of work")))
 }
 
 /// The input an [`Input`] frame carries, or the refusal for one that does not belong to the
 /// stream's work: an input of another kind, or any input to a kind that takes none.
-pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::Kind, Output> {
-    let wrong = || refused(RefusalCode::WrongInput, format!("{} takes no such input", work_name(work)));
+pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::Kind, Box<Output>> {
+    let wrong = || Box::new(refused(RefusalCode::WrongInput, format!("{} takes no such input", work_name(work))));
     match (work, input.kind.as_ref().ok_or_else(wrong)?) {
         (
             work::Kind::Exec(_)
@@ -472,7 +481,7 @@ pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::K
         (work::Kind::Exec(_) | work::Kind::ServerCli(_), kind @ input::Kind::Exec(_)) => Ok(kind),
         (work::Kind::ServerCli(_), kind @ input::Kind::ServerCliAnswer(_)) => Ok(kind),
         (work::Kind::TermAttach(_), kind @ input::Kind::Term(_)) => Ok(kind),
-        (work::Kind::Egress(_), kind @ input::Kind::Pipe(_)) => Ok(kind),
+        (work::Kind::Egress(_) | work::Kind::ManagerOpen(_), kind @ input::Kind::Pipe(_)) => Ok(kind),
         (work::Kind::Git(_), kind @ input::Kind::Git(_)) => Ok(kind),
         (
             work::Kind::FsWrite(_) | work::Kind::FsPwrite(_) | work::Kind::TransferWrite(_),
@@ -489,6 +498,7 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::Describe(_) => "describe",
         work::Kind::ListPorts(_) => "list_ports",
         work::Kind::Egress(_) => "egress",
+        work::Kind::ManagerOpen(_) => "manager_open",
         work::Kind::Exec(_) => "exec",
         work::Kind::TermCreate(_) => "term_create",
         work::Kind::TermList(_) => "term_list",
@@ -516,6 +526,7 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::Git(_) => "git",
         work::Kind::EditorSettingsGet(_) => "editor_settings_get",
         work::Kind::EditorSettingsPut(_) => "editor_settings_put",
+        work::Kind::VscodeExtensionsRead(_) => "vscode_extensions_read",
         work::Kind::OseLaunch(_) => "ose_launch",
         work::Kind::OseRelay(_) => "ose_relay",
         work::Kind::OseExtensionInstall(_) => "ose_extension_install",

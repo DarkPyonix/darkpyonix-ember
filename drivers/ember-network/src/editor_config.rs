@@ -35,7 +35,7 @@ pub fn extension_spec(id: &str, version: Option<&str>) -> Result<String, String>
     };
     let nums: Vec<&str> = core.split('.').collect();
     let nums_ok = nums.len() == 3
-        && nums.iter().all(|n| !n.is_empty() && n.len() <= 9 && n.bytes().all(|b| b.is_ascii_digit()));
+        && nums.iter().all(|n| !n.is_empty() && n.len() <= 10 && n.bytes().all(|b| b.is_ascii_digit()));
     let rest_ok = rest.is_none_or(|r| {
         !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
     });
@@ -343,6 +343,14 @@ mod tests {
 
     fn ext(id: &str, version: Option<&str>, vsix: Option<&str>) -> EditorExtension {
         EditorExtension { id: id.into(), version: version.map(Into::into), vsix: vsix.map(Into::into) }
+    }
+
+    /// A version part goes up to VS Code's own limit, 2147483647: redhat.vscode-yaml on Open VSX is
+    /// 2.1.2026122208 (seen 2026-12-23).
+    #[test]
+    fn fr_w4_a_version_part_may_have_ten_digits() {
+        assert!(extension_spec("redhat.vscode-yaml", Some("2.1.2026122208")).is_ok());
+        assert!(extension_spec("a.b", Some("1.2.12345678901")).is_err());
     }
 
     #[test]

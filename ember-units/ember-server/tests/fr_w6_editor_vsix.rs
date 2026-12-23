@@ -108,40 +108,63 @@ fn service(store: &Arc<Store>, node: &FakeNode) -> EditorSettingsService {
     EditorSettingsService::new(store.clone(), computers)
 }
 
-/// A store whose record lists `files` as confirmed GitHub extensions at 1.0.0, and their hashes.
-fn store_with(files: &[(&str, Vec<u8>)]) -> (Arc<Store>, Vec<String>) {
-    let store = Arc::new(Store::open_in_memory().unwrap());
-    let mut record = es::load(&store).unwrap();
-    let (mut entries, mut hashes) = (Vec::new(), Vec::new());
-    for (id, data) in files {
-        let v = BundledVsix::from_bytes(*id, data.clone());
-        store
-            .conn()
-            .execute(
-                "INSERT INTO vscode_extension_vsix (sha256, ext_id, data) VALUES (?1, ?2, ?3)",
-                rusqlite::params![v.sha256, id, v.data],
-            )
-            .unwrap();
-        entries.push(vx::Entry {
-            id: id.to_string(),
-            installed: "1.0.0".into(),
-            source: vx::Source::Github,
-            version: Some("1.0.0".into()),
-            repo: Some("acme/tools".into()),
-            vsix_url: None,
-            sha256: Some(v.sha256.clone()),
-            alternative: None,
-            confirmed_by: Some("owner".into()),
-            confirmed_at: Some(1),
-        });
-        record.extensions.push(EditorExtension { id: id.to_string(), version: Some("1.0.0".into()), vsix: None });
-        hashes.push(v.sha256);
+/// The user's VS Code list, the CI index and the GitHub downloads for `files`.
+struct Github(Vec<(String, Vec<u8>)>);
+
+#[async_trait::async_trait]
+impl vx::ListSource for Github {
+    async fn read(&self, _computer: &str) -> anyhow::Result<Vec<vx::InstalledExtension>> {
+        Ok(self.0.iter().map(|(id, _)| vx::InstalledExtension { id: id.clone(), version: "1.0.0".into() }).collect())
     }
-    let state = vx::State { entries, ..Default::default() };
-    let json = serde_json::to_string(&state).unwrap();
-    store.conn().execute("INSERT INTO vscode_extensions (id, json) VALUES (1, ?1)", [json]).unwrap();
+}
+
+#[async_trait::async_trait]
+impl vx::Lookup for Github {
+    async fn open_vsx(&self, _id: &str) -> anyhow::Result<Option<String>> {
+        Ok(None)
+    }
+
+    async fn index(&self) -> anyhow::Result<vx::ExtensionIndex> {
+        let extensions = self.0.iter().map(|(id, _)| vx::IndexEntry {
+            id: id.clone(),
+            repo: format!("acme/{id}"),
+            version: "1.0.0".into(),
+            vsix_url: id.clone(),
+            license: "MIT".into(),
+        });
+        Ok(vx::ExtensionIndex { extensions: extensions.collect(), ..Default::default() })
+    }
+
+    async fn download(&self, url: &str) -> anyhow::Result<Vec<u8>> {
+        Ok(self.0.iter().find(|(id, _)| id == url).expect("a listed file").1.clone())
+    }
+}
+
+/// A server whose owner confirmed `files` as GitHub extensions at 1.0.0, and their hashes.
+struct Db {
+    store: Arc<Store>,
+    hashes: Vec<String>,
+    path: std::path::PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+async fn store_with(files: &[(&str, Vec<u8>)]) -> Db {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ember.db");
+    let store = Arc::new(Store::open(&path).unwrap());
+    let github = Arc::new(Github(files.iter().map(|(id, data)| (id.to_string(), data.clone())).collect()));
+    let extensions = vx::VscodeExtensions::new(store.clone(), github.clone(), github);
+    extensions.refresh().await.unwrap();
+    for (id, _) in files {
+        extensions.confirm(id, "owner").await.unwrap();
+    }
+    let mut record = es::load(&store).unwrap();
+    for (id, _) in files {
+        record.extensions.push(EditorExtension { id: id.to_string(), version: Some("1.0.0".into()), vsix: None });
+    }
     es::save(&store, &record).unwrap();
-    (store, hashes)
+    let hashes = files.iter().map(|(id, data)| BundledVsix::from_bytes(*id, data.clone()).sha256).collect();
+    Db { store, hashes, path, _dir: dir }
 }
 
 /// The files go first, whole and by hash, also over one work frame; the settings then name them. A
@@ -149,9 +172,10 @@ fn store_with(files: &[(&str, Vec<u8>)]) -> (Arc<Store>, Vec<String>) {
 #[tokio::test]
 async fn fr_w6_files_go_before_the_settings_and_only_once() {
     let big = vec![9u8; 2 * 1024 * 1024 + 3];
-    let (store, hashes) = store_with(&[("acme.big", big.clone()), ("acme.small", b"small".to_vec())]);
+    let db = store_with(&[("acme.big", big.clone()), ("acme.small", b"small".to_vec())]).await;
+    let hashes = &db.hashes;
     let node = FakeNode::default();
-    let service = service(&store, &node);
+    let service = service(&db.store, &node);
     assert!(service.apply_to(LOCAL).await.all_applied());
     {
         let seen = node.seen.lock().unwrap();
@@ -177,11 +201,13 @@ async fn fr_w6_files_go_before_the_settings_and_only_once() {
 /// both extensions with their reasons.
 #[tokio::test]
 async fn fr_w6_a_file_that_cannot_be_sent_does_not_stop_the_settings() {
-    let (store, hashes) =
-        store_with(&[("acme.refused", b"one".to_vec()), ("acme.lost", b"two".to_vec()), ("acme.fine", b"three".to_vec())]);
-    store.conn().execute("DELETE FROM vscode_extension_vsix WHERE sha256 = ?1", [&hashes[1]]).unwrap();
+    let db =
+        store_with(&[("acme.refused", b"one".to_vec()), ("acme.lost", b"two".to_vec()), ("acme.fine", b"three".to_vec())]).await;
+    let hashes = &db.hashes;
+    let lost = rusqlite::Connection::open(&db.path).unwrap();
+    assert_eq!(lost.execute("DELETE FROM vscode_extension_vsix WHERE sha256 = ?1", [&hashes[1]]).unwrap(), 1);
     let node = FakeNode { refuses: Some(hashes[0].clone()), ..Default::default() };
-    let report = service(&store, &node).apply_to(LOCAL).await;
+    let report = service(&db.store, &node).apply_to(LOCAL).await;
     let f = &report.fields;
     assert!(f.editor_server.applied && f.theme.applied && f.settings.applied, "{report:?}");
     assert!(!f.extensions.applied && !f.extensions.pending, "{report:?}");
@@ -200,9 +226,9 @@ async fn fr_w6_a_file_that_cannot_be_sent_does_not_stop_the_settings() {
 /// update it.
 #[tokio::test]
 async fn fr_w6_an_old_node_is_told_to_update() {
-    let (store, _) = store_with(&[]);
+    let db = store_with(&[]).await;
     let node = FakeNode { old: true, ..Default::default() };
-    let report = service(&store, &node).apply_to(LOCAL).await;
+    let report = service(&db.store, &node).apply_to(LOCAL).await;
     let f = &report.fields;
     for field in [&f.editor_server, &f.extensions, &f.theme, &f.settings] {
         assert!(!field.applied && field.reason.as_deref().unwrap().contains("ember-node를 업데이트"), "{report:?}");

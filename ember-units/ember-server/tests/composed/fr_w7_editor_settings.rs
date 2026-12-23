@@ -30,7 +30,7 @@ use ember_node::editor_settings::NO_MANAGER;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind};
 use ember_server::api::ide::{self, IdeConfig};
-use ember_network::editor_config::THEME_EXTENSION;
+use ember_network::editor_config::{EditorExtension, THEME_EXTENSION};
 use ember_network::transport::PeerAddr;
 use ember_server::computers::{Computers, Registry};
 use mem_node::{nobody, MemNet};
@@ -38,6 +38,7 @@ use ember_server::editor_settings::{self as es, EditorSettingsService};
 use ember_server::owner::{self, Claimant, Owner, Presence};
 use ember_server::session::Sessions;
 use ember_server::store::Store;
+use ember_server::vscode_extensions as vx;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -729,41 +730,36 @@ async fn fr_w6_a_node_is_sent_the_theme_vsix() {
     assert!(report.all_applied(), "{report:?}");
 }
 
-/// Keeps `data` as the owner's confirmed GitHub `.vsix` of `id` at `version` (FR-L31.14b (3)) and
-/// adds the extension to the server record; its SHA-256.
-fn confirm_github(store: &Store, id: &str, version: &str, data: &[u8]) -> String {
-    use ember_server::vscode_extensions as vx;
-    let sha = ember_network::editor_config::BundledVsix::from_bytes(id, data.to_vec()).sha256;
-    store
-        .conn()
-        .execute(
-            "INSERT INTO vscode_extension_vsix (sha256, ext_id, data) VALUES (?1, ?2, ?3)",
-            rusqlite::params![sha, id, data],
-        )
-        .unwrap();
-    let state = vx::State {
-        entries: vec![vx::Entry {
-            id: id.into(),
-            installed: version.into(),
-            source: vx::Source::Github,
-            version: Some(version.into()),
-            repo: Some("acme/tool".into()),
-            vsix_url: None,
-            sha256: Some(sha.clone()),
-            alternative: None,
-            confirmed_by: Some("owner".into()),
-            confirmed_at: Some(1),
-        }],
-        ..Default::default()
-    };
-    store
-        .conn()
-        .execute("INSERT INTO vscode_extensions (id, json) VALUES (1, ?1)", [serde_json::to_string(&state).unwrap()])
-        .unwrap();
-    let mut record = es::load(store).unwrap();
-    record.extensions.push(ember_network::editor_config::EditorExtension { id: id.into(), version: Some(version.into()), vsix: None });
-    es::save(store, &record).unwrap();
-    sha
+/// The user's VS Code has `acme.tool`, which only a GitHub release carries, as these bytes.
+struct Github(Vec<u8>);
+
+#[async_trait::async_trait]
+impl vx::ListSource for Github {
+    async fn read(&self, _computer: &str) -> anyhow::Result<Vec<vx::InstalledExtension>> {
+        Ok(vec![vx::InstalledExtension { id: "acme.tool".into(), version: "1.2.0".into() }])
+    }
+}
+
+#[async_trait::async_trait]
+impl vx::Lookup for Github {
+    async fn open_vsx(&self, _id: &str) -> anyhow::Result<Option<String>> {
+        Ok(None)
+    }
+
+    async fn index(&self) -> anyhow::Result<vx::ExtensionIndex> {
+        let tool = vx::IndexEntry {
+            id: "acme.tool".into(),
+            repo: "acme/tool".into(),
+            version: "1.2.0".into(),
+            vsix_url: "https://github.com/acme/tool/releases/download/v1.2.0/tool.vsix".into(),
+            license: "MIT".into(),
+        };
+        Ok(vx::ExtensionIndex { extensions: vec![tool], ..Default::default() })
+    }
+
+    async fn download(&self, _url: &str) -> anyhow::Result<Vec<u8>> {
+        Ok(self.0.clone())
+    }
 }
 
 /// FR-W6 (3), FR-L31.14b (3) (#1489): most extensions are larger than one work frame (1 MiB). A
@@ -774,7 +770,13 @@ async fn fr_w6_a_confirmed_extension_over_one_frame_reaches_the_node() {
     let (a, ma) = node_with_manager().await;
     let s = server();
     let data: Vec<u8> = (0..3 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
-    let sha = confirm_github(&s.store, "acme.tool", "1.2.0", &data);
+    let github = Arc::new(Github(data.clone()));
+    let extensions = vx::VscodeExtensions::new(s.store.clone(), github.clone(), github);
+    extensions.refresh().await.unwrap();
+    let sha = extensions.confirm("acme.tool", "owner").await.unwrap().entries[0].sha256.clone().unwrap();
+    let mut record = es::load(&s.store).unwrap();
+    record.extensions.push(EditorExtension { id: "acme.tool".into(), version: Some("1.2.0".into()), vsix: None });
+    es::save(&s.store, &record).unwrap();
     let a_addr = s.serve(&a);
     let c = s.computers.register("fresh", &a_addr).unwrap();
     wait_for("the server kept the report", || es::applied(&s.store, &c.id).unwrap().is_some()).await;

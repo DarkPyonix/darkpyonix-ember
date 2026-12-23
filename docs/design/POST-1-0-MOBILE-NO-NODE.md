@@ -30,8 +30,9 @@
 | Q-M11 상단 바 | IDE 화면의 자체 상단 바만 둔다 [leader, 2026-11-20] | 화면에 주입하던 프록시는 지워졌다 (#1184) |
 | 순서 | `FR-W5a`(원격 VS Code)가 먼저, `FR-W5j`(vscode.dev 방식)가 다음이다. 기본은 Ember 에디터다 [leader, 2026-12-04] | SPEC "FR-W5 status and plan" |
 
-휴대폰이 에이전트를 돌리지 않는다는 처음 판의 전제는 철회됐다. Android와 iOS도 에이전트를 기기 안에서
-돌린다 [user, 2026-11-27, INTENT "Mobile runs agents"]. 그 요구 사항은 이 문서가 아니라 SPEC에서 따로 정한다.
+에이전트 CLI는 휴대폰이 아니라 서버에서 돈다 [user, 2026-11-27, D58]. 휴대폰은 Mobile Use 작업을 받는 쪽이다
+(`FR-X10`). 같은 날 먼저 적힌 INTENT "Mobile runs agents"는 휴대폰 안에서 에이전트가 돈다고 읽히므로, 나중 기록인
+D58에 맞게 고쳐야 한다. 이 문서는 그 문장을 바꾸지 않는다.
 
 ## 3. 소유자에게 남은 질문
 

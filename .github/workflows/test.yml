@@ -7,6 +7,7 @@
 #                  (FR-N5, FR-D2), unit isolation (FR-A12, FR-D1, FR-D3, FR-D6), release sync
 #                  script, OSE release fetch and build retry scripts (FR-W4, #83, #1300, #1463),
 #                  node service units (FR-P6), tab detach script (FR-B1, FR-B2), bench matrix summarizer (NFR-N1),
+#                  node cost measurement script (FR-X5, NFR-X1, #81),
 #                  extension index builder (FR-L31.14b (4), #1484),
 #                  release workflow rules (NFR-R1, #880), vendored Code-OSS CSS (D23, #143), no
 #                  webview in the launcher (NFR-L2), and the editor-conn pin: rpc_ids.rs and
@@ -26,7 +27,8 @@
 #   windows        Oniguruma links on Windows; ember-node and ember-server build (#200), the server
 #                  with its ProjFS project mount (`mount-projfs`, FR-X8, #1234); the owner presence
 #                  tests run against the named-pipe door (FR-S12, #815); the ProjFS provider runs a
-#                  real projection; the Windows sandbox tests and its elevated setup run (FR-X9l, #1196)
+#                  real projection; the Windows sandbox tests and its elevated setup run (FR-X9l, #1196);
+#                  the client's `ember-ide-webview` binary links on MSVC (#1165)
 #   android        build the release-profile arm64 Android APK (FR-L36, #770)
 name: Test
 
@@ -100,6 +102,11 @@ jobs:
       - name: OSE build and run runners (#1300)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/ose-runner-matrix.test.sh
+
+      - name: Every Mach-O file of a cross build has the target arch (#1300)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/check-arch.test.sh
+
       - name: OSE build retries its source clone and npm ci (#1463)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/ose-build-retry.test.sh
@@ -118,6 +125,10 @@ jobs:
       - name: Bench matrix summarizer (NFR-N1)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/bench/tests/summarize-matrix.test.sh
+
+      - name: Node cost measurement script (FR-X5, NFR-X1)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/bench/tests/measure-x5.test.sh
 
       - name: Release workflow follows the rules (NFR-R1)
         if: ${{ !cancelled() }}
@@ -469,7 +480,8 @@ jobs:
     runs-on: windows-latest
     # 50 was enough for the node, server and owner presence work; the Oniguruma link test reuses
     # the client build the owner presence test makes.
-    timeout-minutes: 75
+    # The ide-webview binary adds a client build with the feature (#1165).
+    timeout-minutes: 90
     env:
       CARGO_BUILD_JOBS: "2"
       CARGO_TERM_COLOR: always
@@ -530,6 +542,9 @@ jobs:
       # onig_sys compiles the C library with `cc`: a C compiler and the library build on Windows.
       - name: cargo test (Oniguruma link test)
         run: cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test onig_link
+      # The IDE window host links the WebView2 loader, which needs advapi32 on MSVC (#1165).
+      - name: cargo build (ide-webview binary, client)
+        run: cargo build --locked --manifest-path ember-units/ember-client/Cargo.toml --features ide-webview --bin ember-ide-webview
       # FR-X9l on Windows: the restricted-token sandbox's planning, the setup detection and the
       # runs (a denied write fails, an allowed one lands, broad write grants do not reach the
       # command, missing read-only paths get placeholders, network-off and deny-read are refused
@@ -660,6 +675,15 @@ jobs:
           test -s "$apk"
           unzip -Z1 "$apk" | grep -x 'lib/arm64-v8a/libmain.so'
           ls -lh "$apk"
+      # The APK is kept for a week so the build can be installed on a phone over adb for the
+      # device checks (it is debug-signed, so it accepts the launch settings of a debug run).
+      - name: Keep the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ember-android-arm64-apk
+          path: ember-units/ember-client/target/dx/ember-app/release/android/app/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
 
   # One check that always reports: it fails when any job failed or was cancelled.
   result:

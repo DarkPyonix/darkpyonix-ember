@@ -32,8 +32,8 @@ bench = ["dep:serde_json"]
 hub = ["dep:base64", "dep:reqwest", "dep:serde_json"]
 # An in-process fake of the hub (the subset of hub.openapi.yaml Ember uses), for tests.
 fake = ["hub", "dep:axum", "letify"]
-# File transfer between the user's devices: offer, answer and cancel over transport streams
-# (SPEC FR-F1..FR-F10). Peers are reached only through transport streams (SPEC FR-F6, FR-N5).
+# The rules both receiving units share for a received file: names, limits, receive mode, folder
+# and store (SPEC FR-F1..FR-F16, FR-D2). The bytes travel as transfer work (`work`).
 transfer = ["dep:sha2", "dep:serde_json"]
 # What ember-server and ember-node share to talk to each other (SPEC FR-D1, #1182): the node API's
 # wire types, the node service name, the OS key store and the enrolment seal. A feature, so a unit

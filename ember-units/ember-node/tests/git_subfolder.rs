@@ -1,4 +1,4 @@
-//! The git API for a directory below the work tree root (SPEC FR-L31.9): `/git/toplevel` names
+//! The git API for a directory below the work tree root (SPEC FR-L31.9): Git `toplevel` work names
 //! the root and the directory's path below it, and `diff`, `stage`, `unstage` and `apply` take
 //! root-relative paths (as `status` gives them) for files inside and outside that directory.
 

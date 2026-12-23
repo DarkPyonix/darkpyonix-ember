@@ -2698,7 +2698,9 @@ pub mod page {
                         }
                         let m = event.modifiers();
                         let cmd = m.contains(Modifiers::META) || m.contains(Modifiers::CONTROL);
-                        if cmd {
+                        // Copy, cut and paste are Cmd or Ctrl alone; with Shift or Alt the chord is
+                        // the window's, such as ⇧⌘X for 확장 (#1490).
+                        if cmd && !m.intersects(Modifiers::SHIFT | Modifiers::ALT) {
                             match event.key() {
                                 Key::Character(ref c) if c.eq_ignore_ascii_case("c") => {
                                     event.stop_propagation();
@@ -2762,7 +2764,7 @@ pub mod page {
                                 }
                                 _ => {}
                             }
-                        } else if matches!(event.key(), Key::Delete | Key::Backspace) {
+                        } else if !cmd && matches!(event.key(), Key::Delete | Key::Backspace) {
                             let sel = tree_multi_sel.read();
                             let items = if sel.is_empty() {
                                 selected.clone().into_iter().collect::<Vec<_>>()
@@ -2780,6 +2782,9 @@ pub mod page {
                                     prompt.set(Some(TreePrompt::DeleteMany { items: pruned }));
                                 }
                             }
+                            return;
+                        }
+                        if cmd || m.contains(Modifiers::ALT) {
                             return;
                         }
                         let key_str = key_name(&event.key());

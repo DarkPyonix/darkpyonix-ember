@@ -85,7 +85,7 @@ by 10-16, remote-browser viewing is limited, and the reason is recorded.
 | **M5** | Networking: peer-to-peer with `darkpyonix.dev` hole punching and relay (`FR-N1`–`FR-N4`) | Which transport (Rust tunnel or an existing mesh, Q7); also resolves HTTPS for phones |
 | **M6** | Remote browser with server-held profile, and agent browser use (`FR-R1`–`FR-R5`) | How the browser reaches the client without breaking E1 |
 | **M7** | IDE window: OSE/VSC runtimes, bridge (`FR-W1`–`FR-W6`, `FR-B1`–`FR-B4`); mobile without Node (`FR-W5`) | Whether the wrapped IDE holds up from a conversation on desktop and phone |
-| **M8** | Compose-native editor core (§E), back in scope [user, 2026-10-03], target 2026-10-18; in progress (#32): `ember-units/ember-client/src/editor_conn`, `ember-units/ember-client/src/editor` and the Ember 에디터 window exist; it is 1.0 work [user, 2026-11-22], phase A of `docs/design/POST-1-0-EDITOR-CORE.md` closes #32. Workbench CSS vendoring and chrome rsx: #143 (D23) | See `IMPLEMENTATION.md` |
+| **M8** | Compose-native editor core (§E), back in scope [user, 2026-10-03], target 2026-10-18; in progress (#32): `ember-units/ember-client/src/editor_conn`, `ember-units/ember-client/src/editor` and the Ember 에디터 window exist; it is 1.0 work [user, 2026-11-22], phase A (plan in PR #1411) closes #32. Workbench CSS vendoring and chrome rsx: #143 (D23) | See `IMPLEMENTATION.md` |
 
 The VS Code Web proxy that delivered M7's first wrapping layer was deleted on 2026-11-29 (owner: "2번
 지워", #1184); the desktop VS Code target goes through the server relay instead (`INTENT.md` D55).

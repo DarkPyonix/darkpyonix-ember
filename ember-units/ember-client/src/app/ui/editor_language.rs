@@ -1422,6 +1422,7 @@ mod tests {
         let press = |kind: PointerKind, button: u32, modifiers: u32, at: Option<Position>| CodePointer {
             event: PointerEvent::new(kind, 1, PointerType::Mouse, 0.0, 0.0, button, button, modifiers, 1, 0.0, 0.0, WheelDeltaMode::Pixel, 0),
             position: at,
+            gutter_line: None,
         };
         let at = Some(Position::new(4, 7));
         let primary = pointer_button::PRIMARY;

@@ -39,7 +39,7 @@ What this document has to decide:
 | `IMPLEMENTATION.md` §2 | Static workbench serving is substitutable; the Extension Host is not. | The phone may serve workbench bytes itself; it must not stand in for the server's extension host. |
 | D9, 10-03 decisions [user, relayed by the leader; not yet written into `INTENT.md`] | Ember's own IDE is a **dioxus-compose editor core**: no webview, **no JS engine**. The VS Code target is VS Code Web wrapped by the proxy (deleted in #1184). Default runtime is **OSE** (Code-OSS + Open VSX). | The editor core cannot run any VS Code extension itself. VS Code compatibility on the phone comes only from VS Code Web. |
 | D10 | Marketplace follows the runtime: Open VSX for OSE. | Offline web extensions on the phone come from Open VSX. |
-| E3, D3 | Conversations, agents and credentials live on the main server. | The phone never needs to run agents. Its IDE is for looking and editing. |
+| E3, D3, D58 | Conversations, agent CLI processes and credentials live on the main server. | The IDE on a phone starts no agent process. Agents still work on the phone, as Mobile Use work the server sends it (`FR-X10`), which is not part of this document. |
 | `FR-N1`, `FR-N5` | All traffic goes through one transport interface (letify-link behind it; iroh before #1163). | The IDE window reaches remote computers through that interface, not through a separate tunnel. |
 | `FR-N4`, the proxy's README (deleted in #1184) | VS Code Web webviews need service workers, so they need a secure context. | On a phone the IDE window must load from an origin the platform webview treats as secure (§5). |
 

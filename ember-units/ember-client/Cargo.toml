@@ -129,8 +129,9 @@ dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "
 # device (SPEC FR-N9, #856): its device key, the bind, and the dialer `Api::over_transport`
 # takes, with the default backend (`letify`) and HTTP over streams (`http`), the features the
 # server uses. `hub`: the darkpyonix.dev hub, where the app registers as a `client` device and
-# pairs with a main server of the account (SPEC FR-N9, FR-N2, #1044).
-ember-network = { path = "../../drivers/ember-network", default-features = false, features = ["http", "letify", "hub"] }
+# pairs with a main server of the account (SPEC FR-N9, FR-N2, #1044). `keystore`: the device key in
+# the OS keystore (SPEC FR-S13).
+ember-network = { path = "../../drivers/ember-network", default-features = false, features = ["http", "letify", "hub", "keystore"] }
 # The platform driver (SPEC FR-D3): the OS value the UI branches on, the URL handler, the
 # non-blocking token open, the OS keychain (`keychain`), starting at login (`login-item`, FR-P8)
 # and Velopack's installer (`self-update`, NFR-R2). Not its `host` feature: the client does not link the PTY and process

@@ -3577,7 +3577,7 @@ pub mod page {
         }
     }
 
-    fn terminal_body(s: &Shared) -> Element {
+    pub(super) fn terminal_body(s: &Shared) -> Element {
         if !can_attach(&s.server_url, &s.computer) {
             // FR-L31.34: a notice is prose in the UI face (`.ed-note`); only terminal output is mono.
             return rsx! { div { class: "ed-note", role: "log", "aria-label": "터미널 출력", "터미널은 서버에 연결했을 때만 사용할 수 있습니다. 이 창에는 서버 주소나 컴퓨터가 없습니다." } };
@@ -4029,6 +4029,10 @@ pub mod page {
 #[cfg(test)]
 #[path = "editor_terminal_strip_tests.rs"]
 mod terminal_strip_tests;
+
+#[cfg(test)]
+#[path = "editor_terminal_input_tests.rs"]
+mod terminal_input_tests;
 
 #[cfg(test)]
 #[path = "editor_workbench_glue_tests.rs"]

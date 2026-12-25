@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Computers and the hub · Ember guide</title>
-<meta name="description" content="Register a computer with ember server by HTTP address, by peer address or through the darkpyonix.dev hub, assign it to projects, and switch a session onto it.">
+<meta name="description" content="Register a computer with ember server by its peer id, with a one-time code or through the darkpyonix.dev hub, assign it to projects, and switch a session onto it.">
 <link rel="alternate" hreflang="en" href="computers.html">
 <link rel="alternate" hreflang="ko" href="../ko/computers.html">
 <link rel="alternate" hreflang="x-default" href="computers.html">
@@ -42,8 +42,8 @@
       </ul>
       <h2>On this page</h2>
       <ul>
-        <li><a href="#by-url">By HTTP address</a></li>
-        <li><a href="#peer">By peer address</a></li>
+        <li><a href="#enrol">With a one-time code</a></li>
+        <li><a href="#peer">By peer id</a></li>
         <li><a href="#hub">Through the hub</a></li>
         <li><a href="#assign">Assigning to projects</a></li>
         <li><a href="#switch">Switching a session</a></li>
@@ -58,49 +58,66 @@
     <h1>Putting a session to work on another computer</h1>
     <p class="lede">
       A computer joins Ember by running <code>ember-node</code> and being registered with the main
-      server. There are three ways to register it: by its HTTP address, by its peer address, or by
-      picking it from your darkpyonix.dev account. After that, any session can move onto it.
+      server by its peer id. There are three ways to do it: with a one-time code, by giving its
+      peer id yourself, or by picking it from your darkpyonix.dev account. No URL and no node token
+      are involved. After that, any session can move onto it.
     </p>
     <div class="note">
-      <span class="label">The API, for now</span>
+      <span class="label">In the client</span>
       <p>
-        The client lists computers, assigns them to projects and switches sessions between them,
-        but it cannot add a computer yet. Adding one goes through <code>ember-server</code>'s HTTP
-        API, run on the main server with <code>curl</code>. The routes live under
-        <code>/api</code> and carry no version.
+        The <strong>Add computer</strong> chip at the end of a project's computers opens a sheet
+        that adds a computer in all three ways. <strong>New computer</strong> makes a one-time
+        code. <strong>Add by peer id</strong> takes a name, the node's peer id and, if needed, its
+        transport addresses. Each device of your darkpyonix.dev account that is not a computer yet
+        has <strong>Add as computer</strong>. Each way ends with the computer in the list. Adding a
+        computer is an owner action, so the app asks for owner presence first when it does not
+        have it. The sections below say what the server and the node need for each way.
       </p>
     </div>
 
-    <h2 id="by-url">By HTTP address</h2>
+    <h2 id="enrol">With a one-time code</h2>
     <p>
-      The simplest way, for a computer on a network you trust. On the computer, start the node on
-      an address the main server can reach:
+      The usual way. The main server mints a code; the computer redeems it, and you confirm it.
+      The server runs with <code>EMBER_TRANSPORT=1</code>, because it reaches every computer over
+      the peer-to-peer transport.
+    </p>
+    <figure class="codeblock" data-copy="Copy" data-copied="Copied">
+      <figcaption>shell, on the main server</figcaption>
+<pre><code>ember-server owner enrol-code laptop
+<span class="c"># prints the command to run on the computer:</span>
+<span class="c"># ember-node enrol &lt;code&gt; --server &lt;enrol door&gt; --server-fingerprint &lt;server peer id&gt;</span></code></pre>
+    </figure>
+    <p>
+      Run that command on the computer. Pass the code on standard input (<code>-</code>) so it
+      stays out of <code>ps</code> and your shell history, and add <code>--addr host:port</code>
+      when the main server cannot find the computer through the hub, for example on a LAN without
+      it. That address is the node's transport listener (one of the <code>direct</code> addresses
+      the node prints at start), never an HTTP address.
     </p>
     <figure class="codeblock" data-copy="Copy" data-copied="Copied">
       <figcaption>shell, on the computer</figcaption>
-<pre><code><span class="k">export</span> EMBER_NODE_TOKEN=<span class="s">"$(openssl rand -hex 32)"</span>
-<span class="k">echo</span> <span class="s">"$EMBER_NODE_TOKEN"</span>   <span class="c"># you need it in the next step</span>
-EMBER_NODE_LISTEN=0.0.0.0:8741 EMBER_NODE_ROOTS=<span class="s">"$HOME/src"</span> ./target/release/ember-node</code></pre>
+<pre><code>printf <span class="s">'%s\n'</span> <span class="s">"$CODE"</span> | ./target/release/ember-node enrol - \
+  --server &lt;enrol door&gt; --server-fingerprint &lt;server peer id&gt; --addr 192.168.0.20:7000 --yes</code></pre>
     </figure>
-    <p>Then register it on the main server:</p>
+    <p>
+      The computer reports its peer id and waits. On the main server, compare the fingerprint the
+      enrolment shows with the one the node printed, and confirm it with that fingerprint:
+    </p>
     <figure class="codeblock" data-copy="Copy" data-copied="Copied">
       <figcaption>shell, on the main server</figcaption>
-<pre><code>curl -X POST http://127.0.0.1:8740/api/computers \
-  -H <span class="s">'content-type: application/json'</span> \
-  -d <span class="s">'{"name": "linux-box", "url": "http://192.168.0.20:8741", "token": "&lt;the node token&gt;"}'</span>
-
-curl http://127.0.0.1:8740/api/computers   <span class="c"># each computer, probed for reachability</span></code></pre>
+<pre><code>ember-server owner call GET /api/computers/enrol-codes/&lt;id&gt;
+ember-server owner call POST /api/computers/enrol-codes/&lt;id&gt;/confirm <span class="s">'{"expect_fingerprint": "&lt;fingerprint&gt;"}'</span></code></pre>
     </figure>
     <p>
-      The token is never returned by the API. <code>EMBER_NODE_ROOTS</code> limits the folders the
-      node may touch, so a session cannot read or run anything outside them on that computer.
+      The node then adds the server's peer id to its <code>allowed-peers</code>. Start it with
+      <code>./target/release/ember-node</code>. It takes work only from that server.
     </p>
 
-    <h2 id="peer">By peer address</h2>
+    <h2 id="peer">By peer id</h2>
     <p>
-      Over the peer-to-peer transport, the node needs no open port, and both sides are
-      authenticated by their keys. Each side prints its identity when it starts with the
-      transport on.
+      A computer is always registered by its peer id. There is no URL to give and no token to
+      paste: the node admits the server by its own peer id, and both sides are authenticated by
+      their keys.
     </p>
     <ol>
       <li>
@@ -108,33 +125,34 @@ curl http://127.0.0.1:8740/api/computers   <span class="c"># each computer, prob
         <code>ember server peer id: &hellip;</code> and <code>ember server peer addr: &hellip;</code>.
       </li>
       <li>
-        On the computer, add that server peer id to the node's allow-list, then start the node with
-        the transport. Without an entry it warns
+        On the computer, add that server peer id to the node's allow-list, then start the node.
+        The node always runs the transport. Without an entry it warns
         <code>no allowed peers: every transport connection will be refused</code>.
 <figure class="codeblock" data-copy="Copy" data-copied="Copied">
   <figcaption>shell, on the computer</figcaption>
 <pre><code>mkdir -p ~/.ember/node
 <span class="k">echo</span> <span class="s">"&lt;server peer id&gt;"</span> &gt;&gt; ~/.ember/node/allowed-peers
-EMBER_NODE_TRANSPORT=1 ./target/release/ember-node
+EMBER_NODE_ROOTS=<span class="s">"$HOME/src"</span> ./target/release/ember-node
 <span class="c"># ember node peer id: ...</span>
 <span class="c"># ember node peer addr: {"peer": ..., "relays": [...], "direct": [...]}</span></code></pre>
 </figure>
         A running node reloads <code>allowed-peers</code> on <code>SIGHUP</code> and disconnects
-        peers that were removed from it.
+        peers that were removed from it. <code>EMBER_NODE_ROOTS</code> limits the folders the node
+        may touch, so a session cannot read or run anything outside them on that computer.
       </li>
       <li>
-        Register the node with its peer id, or with the whole <code>peer addr</code> object it
-        printed, which also carries address hints:
-<figure class="codeblock" data-copy="Copy" data-copied="Copied">
-  <figcaption>shell, on the main server</figcaption>
-<pre><code>curl -X POST http://127.0.0.1:8740/api/computers \
-  -H <span class="s">'content-type: application/json'</span> \
-  -d <span class="s">'{"name": "laptop", "peer": "&lt;node peer id&gt;", "token": "&lt;the node token&gt;"}'</span></code></pre>
-</figure>
+        In the client, open <strong>Add computer</strong> and choose <strong>Add by peer id</strong>.
+        Enter a name and the node's peer id (the <code>ember node peer id</code> line). When the
+        server cannot find the node through the hub, also enter the <code>ip:port</code>
+        addresses of its transport listener from the <code>direct</code> list it printed,
+        separated by commas. Choose <strong>Add</strong>, and the computer appears in the list
+        with its reachability.
       </li>
     </ol>
     <p>
-      The node token is still required on this path, as a second factor beside the key.
+      The sheet checks the peer id (64 hex characters) and the addresses before it sends them.
+      When the server refuses, the sheet says why: the peer id is not a device key, a computer
+      with that peer id or that name already exists, or the server runs without the transport.
       <span class="pill partial">Partial</span> The transport is tested on an in-memory network;
       its measurement across real networks (home, office, LTE, symmetric NAT) is pending
       (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/10">#10</a>).
@@ -153,17 +171,25 @@ EMBER_NODE_TRANSPORT=1 ./target/release/ember-node
     </p>
     <h3 id="hub-server">1. Link the main server</h3>
     <p>The hub needs the transport, so the server runs with <code>EMBER_TRANSPORT=1</code>.</p>
-    <figure class="codeblock" data-copy="Copy" data-copied="Copied">
-      <figcaption>shell, on the main server</figcaption>
-<pre><code>curl -X POST http://127.0.0.1:8740/api/hub/link \
-  -H <span class="s">'content-type: application/json'</span> -d <span class="s">'{"name": "mini"}'</span>
-<span class="c"># {"user_code": "...", "verification_uri": "...", "verification_uri_complete": "...", ...}</span></code></pre>
-    </figure>
     <p>
-      Open <code>verification_uri_complete</code> in a browser signed in to darkpyonix.dev with
-      GitHub, and approve. A main server must be approved in the browser.
-      <code>GET /api/hub</code> shows the registration afterwards. If the server restarts while
-      the link waits, it resumes the same link.
+      In the client, open <strong>Add computer</strong>. Above the account's devices it shows
+      whether this server is linked to the account: linked (with its name on the hub), waiting for
+      approval, removed by the hub, not linked, or hub off. Choose <strong>Link the server to the
+      hub</strong>, type a name for the server if you want one (left empty, the server names
+      itself after its host), and choose <strong>Start linking</strong>.
+    </p>
+    <p>
+      The sheet shows the user code, the approval address and the time left. Open the address in a
+      browser signed in to darkpyonix.dev with GitHub, and approve the code there. A main server
+      must be approved in the browser. The sheet follows the server and shows that it is linked
+      once the approval arrives; if the code is refused or expires, it says so and offers to link
+      again. <strong>Cancel linking</strong> stops the server waiting. Closing the sheet does not:
+      the server keeps waiting, resumes the same link if it restarts, and the sheet shows the same
+      code again under <strong>Show code</strong>. Linking is done from a client that reaches the
+      server over HTTP (on its computer, or through the SSH forward in
+      <a href="install.html#server">Install</a>), because the server does not serve it over the
+      peer-to-peer transport. <span class="pill partial">Partial</span> The sheet is tested against
+      the server's answers but not yet against the live hub.
     </p>
     <h3 id="hub-node">2. Register each computer</h3>
     <figure class="codeblock" data-copy="Copy" data-copied="Copied">
@@ -176,32 +202,36 @@ EMBER_NODE_TRANSPORT=1 ./target/release/ember-node
     </figure>
     <p>
       Approve it in the browser, or let the main server approve it, since a computer's link may be
-      approved by the account's main server:
+      approved by the account's main server. In the client, open <strong>Add computer</strong>,
+      choose <strong>Approve a link code</strong> (offered once the server is linked), type the
+      code the computer printed (case and the dash do not matter), and choose
+      <strong>Check</strong>. The sheet shows who is asking: the name, the role (computer, client or
+      server) and the start of its endpoint id. Make sure it is the computer you just started, then
+      choose <strong>Approve</strong>, or <strong>Refuse</strong> to keep it out. A code that asks
+      for the server role can only be approved in a signed-in browser, so the sheet offers only
+      <strong>Refuse</strong> for it. An unknown, expired or already decided code is reported as
+      such.
     </p>
-    <figure class="codeblock" data-copy="Copy" data-copied="Copied">
-      <figcaption>shell, on the main server</figcaption>
-<pre><code>curl http://127.0.0.1:8740/api/hub/link-codes/&lt;CODE&gt;   <span class="c"># who is asking</span>
-curl -X POST http://127.0.0.1:8740/api/hub/link-codes/&lt;CODE&gt; \
-  -H <span class="s">'content-type: application/json'</span> -d <span class="s">'{"approve": true}'</span></code></pre>
-    </figure>
     <p>
-      The registration is saved in <code>~/.ember/node/hub.json</code>. Restart the node with
-      <code>EMBER_NODE_TRANSPORT=1</code>, or send it <code>SIGHUP</code>, so it publishes its
+      The registration is saved in <code>~/.ember/node/hub.json</code>. Restart the node, or
+      send it <code>SIGHUP</code>, so it publishes its
       address through the hub. To let in your account's main servers without editing
       <code>allowed-peers</code>, also set <code>EMBER_NODE_HUB_ALLOW_SERVERS=1</code>.
       <code>ember-node hub status</code> shows the state at any time.
     </p>
     <h3 id="hub-add">3. Add it as a computer</h3>
-    <figure class="codeblock" data-copy="Copy" data-copied="Copied">
-      <figcaption>shell, on the main server</figcaption>
-<pre><code>curl http://127.0.0.1:8740/api/hub/devices   <span class="c"># your account's devices, with endpoint_id</span>
-curl -X POST http://127.0.0.1:8740/api/hub/devices/&lt;endpoint_id&gt;/computer \
-  -H <span class="s">'content-type: application/json'</span> \
-  -d <span class="s">'{"name": "laptop", "token": "&lt;the node token&gt;"}'</span></code></pre>
-    </figure>
     <p>
-      The node token is still needed, because the hub never carries it. The computer is stored by
-      its peer id alone, and the server resolves its address through the hub's directory.
+      In the client, open <strong>Add computer</strong>. It lists your account's devices with
+      their state (this server, registered as a computer, allowed, not registered) and whether the
+      hub sees them online. Choose <strong>Add as computer</strong> on the computer, keep the
+      hub's name or type another, and choose <strong>Add</strong>. The computer appears in the
+      list and the device shows as registered. When the hub is off on the server, or the server
+      is not linked to the account, the sheet says so and adds nothing.
+    </p>
+    <p>
+      The computer is stored by its peer id alone, and the server resolves its address through
+      the hub's directory. The node admits the server by its peer id (in <code>allowed-peers</code>,
+      or with <code>EMBER_NODE_HUB_ALLOW_SERVERS=1</code>), so no token is needed.
     </p>
 
     <h2 id="assign">Assigning computers to projects</h2>
@@ -231,7 +261,7 @@ curl -X POST http://127.0.0.1:8740/api/hub/devices/&lt;endpoint_id&gt;/computer 
       <table>
         <thead><tr><th scope="col">Agent</th><th scope="col">On another computer</th></tr></thead>
         <tbody>
-          <tr><td>Codex</td><td>Every tool runs on the node through <code>codex exec-server</code>, so Codex must be installed on that computer too.</td></tr>
+          <tr><td>Codex</td><td>Codex runs on the main server. Ember serves Codex's executor there and carries out every command and file change on the node, so the node needs no Codex. Codex's sandbox goes with the work: the node runs a sandboxed command under its OS's own sandbox, and keeps a sandboxed file request inside the paths the sandbox allows, with <code>.git</code>, <code>.agents</code>, <code>.codex</code> and <code>.aws</code> read-only as Codex keeps them. A node whose OS cannot enforce the sandbox refuses the command and says why; it never runs it with weaker restrictions. Full access (<code>danger-full-access</code>) asks for no sandbox, so its commands run on any node.</td></tr>
           <tr><td>Claude Code</td><td>Bash runs on the node through <code>ember-exec</code>. Read, Edit, Write, Glob and Grep work on the main server's disk, where the <a href="#mount">project mount</a> puts the node's folder.</td></tr>
           <tr><td>OMP and other ACP agents</td><td>File reads, writes and terminals that the agent asks Ember for run on the node.</td></tr>
           <tr><td>Antigravity</td><td>Not supported yet: "Antigravity sessions cannot run on another computer yet".</td></tr>
@@ -255,8 +285,9 @@ curl -X POST http://127.0.0.1:8740/api/hub/devices/&lt;endpoint_id&gt;/computer 
       (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/6">#6</a>).
     </p>
     <ul>
-      <li><strong>Build:</strong> <code>--features mount-nfs</code> on a macOS main server, <code>--features mount-fuse</code> on Linux (<a href="install.html#mount-build">Install</a>). <code>EMBER_MOUNT=off</code> turns it off.</li>
-      <li><strong>Mount point:</strong> the path must be creatable by the server's user. When it is not (another user's home, <code>/home</code> on macOS, a new top-level folder), run <code>ember/server/scripts/ember-mount-setup.sh &lt;path&gt;</code> once; it prints each <code>sudo</code> command before running it, and <code>--dry-run</code> only prints them.</li>
+      <li><strong>Build:</strong> <code>--features mount-nfs</code> on a macOS main server, <code>--features mount-fuse</code> on Linux (<a href="install.html#mount-build">Install</a>). The release archives are built with them; Linux needs the <code>fuse3</code> package installed. <code>EMBER_MOUNT=off</code> turns it off.</li>
+      <li><strong>Without a mount:</strong> a Claude Code or ACP session on another computer does not start, and the app shows why. Its file tools never fall back to the main server's disk.</li>
+      <li><strong>Mount point:</strong> the path must be creatable by the server's user. When it is not (another user's home, <code>/home</code> on macOS, a new top-level folder), run <code>ember-units/ember-server/scripts/ember-mount-setup.sh &lt;path&gt;</code> once; it prints each <code>sudo</code> command before running it, and <code>--dry-run</code> only prints them.</li>
       <li><strong>Existing folders:</strong> a non-empty local folder at the same path is not mounted over, unless <code>EMBER_MOUNT_SHADOW=1</code>.</li>
       <li><strong>Scope:</strong> only the session's folder is mounted. Nested project folders, and the same path served from two computers, are refused.</li>
       <li><strong>Freshness:</strong> writes go to the node at once; changes made on the node by other programs show within about a second (<code>EMBER_MOUNT_TTL_MS</code>, default 1000).</li>

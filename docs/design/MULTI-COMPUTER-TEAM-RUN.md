@@ -1,8 +1,8 @@
 # Multi-computer and multi-account team run (FR-T7, #82)
 
-Status: **server wiring and scripted tests are in place (`ember/server/src/a2a/team.rs`,
-`ember/server/tests/a2a_team.rs`, `ember/server/tests/accounts_flow.rs`), and so is the runner
-skeleton (`ember/server/tests/live_team.rs`, tier T0 in CI). The runner's real-agent tiers are not
+Status: **server wiring and scripted tests are in place (`ember-units/ember-server/src/a2a/team.rs`,
+`ember-units/ember-server/tests/a2a_team.rs`, `ember-units/ember-server/tests/accounts_flow.rs`), and so is the scripted
+tier T0 of the runner (`ember-units/ember-server/tests/live_team.rs`, in CI). The runner's real-agent tiers are not
 built yet (V2 of `docs/design/POST-1-0-REAL-TEAMS.md`), so the real two-computer, two-account run
 still follows the manual steps in section 3. It is not yet verified and requires the owner.**
 
@@ -13,15 +13,11 @@ tool calls run on its assigned computer and under its assigned account.
 
 ---
 
-## 0. The runner (`ember/server/scripts/team-run.sh`)
+## 0. The runner
 
-The manual steps below are to become one command (`docs/design/POST-1-0-REAL-TEAMS.md` 4.2):
-
-```sh
-EMBER_E2E_TEAM_LEAD_ACCOUNT=<claude account id> EMBER_E2E_TEAM_MATE_ACCOUNT=<codex account id> \
-  EMBER_E2E_TEAM_COMPUTER=<computer B id> EMBER_E2E_TEAM_DIR=<path on both computers> \
-  ember/server/scripts/team-run.sh
-```
+The manual steps below are to become one command (`docs/design/POST-1-0-REAL-TEAMS.md` 4.2).
+That real-agent runner (tiers T1 and T2) is not built: it is V2 (#82), and its CI wait is
+recorded under SPEC FR-T7 (#1431).
 
 What exists today:
 
@@ -29,8 +25,6 @@ What exists today:
   the leader and closes its task. The runner judges invariants I1 to I5 and writes
   `evidence.json` from an allow list, with no token, account credential, marker value or prompt
   text in it (`fr_t7_team_runner_judges_a_scripted_team`).
-- `team-run.sh` reads the configuration and reports `skipped`. Logins are the owner's, so a missing
-  account is a skip, not a failure (FR-U1). The real-agent tiers T1 and T2 are not built (V2).
 - I6 (the leader learns of the result without polling) can now be judged, because FR-T8 reports
   reach the leader. Each report names the teammate's computer and account label (#995, #82 P3).
 
@@ -45,15 +39,18 @@ An agent session on this machine cannot complete #82 alone because three parts n
 hardware and interactive vendor sign-ins:
 
 1. **`[OWNER ACTION REQUIRED]` Second physical computer (`computer-b`) running `ember-node`**:
-   - Start `ember-node` on a second machine (LAN or behind NAT with `EMBER_NODE_TRANSPORT=1`) and
-     pair it with the main server using the one-time enrol code (`POST /api/computers/enrol-codes`
-     or the app's `+ 컴퓨터 추가` sheet, `ember-node enrol <door-url> <code>`, then confirm in the
-     app or via `POST /api/computers/enrol-requests/{id}/confirm`).
+   - Start `ember-node` on a second machine (LAN or behind NAT; the node always runs the letify
+     transport and the main server reaches it only by its peer id, never by an HTTP address,
+     FR-X9h) and pair it with the main server using the one-time enrol code
+     (`POST /api/computers/enrol-codes` or the app's `+ 컴퓨터 추가` sheet,
+     `ember-node enrol <code> --server <door-url> --transport`, plus `--addr <host:port>` of the
+     node's letify listener on a LAN without the hub, then confirm in the app or via
+     `POST /api/computers/enrol-requests/{id}/confirm`).
    - Verify the project folder exists at the same absolute path on both machines. A spawn onto
      computer B is refused, with the reason, when the leader's directory is missing there
      (FR-T7 (b), #82). Alternatively, enable `EMBER_MOUNT` when using remote file mounts.
 2. **`[OWNER ACTION REQUIRED]` Two isolated accounts logged into the vendor CLIs (`FR-U1`)**:
-   - Ember never automates vendor login or copies credentials (`ember/server/src/accounts/mod.rs`).
+   - Ember never automates vendor login or copies credentials (`ember-units/ember-server/src/accounts/mod.rs`).
    - After creating two account slots via `POST /api/accounts` (for example one `claude-code`
      account `cc-acct-1` and one `codex` account `cx-acct-2`, or two accounts per harness), run the
      login command printed in `login.command` of the response on the main server host:
@@ -79,6 +76,14 @@ Main server (Computer A: ember-server + ember-shim + ember-a2a + ember-exec)
        └── Tool calls / commands execute on Computer B (`ember-node`) and return results
 ```
 
+Every arrow to Computer B goes over the server's transport to B's peer id (FR-X9h): Codex's
+executor on the server (its process and file requests become work, FR-X9l), `/egress`, file
+calls and the work wire. A Claude Code teammate's Bash tool
+runs `ember-exec`, which has no transport identity of its own: it speaks work frames to the
+server's exec bridge on a 0600 socket (an owner-only pipe on Windows) with its launch's secret
+(`EMBER_EXEC_BRIDGE`, `EMBER_EXEC_SECRET`), and the bridge forwards them to B's `ember-work`
+service (FR-X9i). No node URL or node token is in any agent's environment.
+
 - All agent processes and shims (`ember-shim`) live on the main server (`INTENT.md` D3, `FR-S8`),
   and `ember-a2a` talks to the main server over loopback (`EMBER_URL`, `EMBER_RUNTIME_TOKEN`).
 - A teammate runs under its harness's profile (`INTENT.md` D30): the project's override, else the
@@ -88,7 +93,7 @@ Main server (Computer A: ember-server + ember-shim + ember-a2a + ember-exec)
   `ember-a2a team spawn`:
   1. `Sessions::create_with_account` binds the teammate session to `<account-id>` (`FR-U1`/`FR-U2`),
      injecting `CLAUDE_CONFIG_DIR` or `CODEX_HOME` at process start.
-  2. `a2a.set_computer_setter` (`ember/server/src/main.rs`) calls
+  2. `a2a.set_computer_setter` (`ember-units/ember-server/src/main.rs`) calls
      `Computers::switch(&sessions, &session_id, &computer_id)` (`FR-X3`), placing the teammate's
      tool execution and egress proxy on `<computer-id>`. It also designates that computer, so the
      D20 fallback applies: when computer B stops answering, the teammate continues on the main
@@ -107,8 +112,8 @@ Assume `BASE="http://127.0.0.1:8740"` (or `18740` under `real-server-smoke.sh`) 
 `ember-server`, `ember-shim`, `ember-a2a`, and `ember-exec` must sit in the same binary directory:
 
 ```sh
-(cd ember/server && CARGO_BUILD_JOBS=2 cargo build --release --bins)
-(cd ember/node   && CARGO_BUILD_JOBS=2 cargo build --release)
+(cd ember-units/ember-server && CARGO_BUILD_JOBS=2 cargo build --release --bins)
+(cd ember-units/ember-node   && CARGO_BUILD_JOBS=2 cargo build --release)
 ```
 
 ### Step 2: Create and sign in two accounts (`[OWNER ACTION REQUIRED]`)
@@ -137,16 +142,18 @@ curl -sS -X POST -H @"$HDR" "$BASE/api/accounts/$CX_ACCT/check" | jq '.status'
 
 ### Step 3: Enrol the second computer (`[OWNER ACTION REQUIRED]`)
 
- ensure `ember-server` is started with `EMBER_ENROL_LISTEN` set (and `EMBER_TRANSPORT=1` if joining
-by peer). The door stays closed until a code is minted and closes when no enrolment needs it; set
+Ensure `ember-server` is started with `EMBER_ENROL_LISTEN` set and with its transport on
+(`EMBER_TRANSPORT=1`): every computer joins by its peer id and the server reaches it only over the
+transport (FR-X9h), so a server without the transport registers no computer. The door stays closed until a code is minted and closes when no enrolment needs it; set
 `EMBER_ENROL_AUTO_CLOSE=0` to keep it open from startup (`FR-C2l`). Mint a one-time code on the main server:
 
 ```sh
 curl -sS -X POST -H @"$HDR" "$BASE/api/computers/enrol-codes" | jq .
 ```
 
-On the second computer (`computer-b`), run the printed `ember-node enrol ...` command, then confirm
-the join request on the main server (or in the app's `+ 컴퓨터 추가` sheet):
+On the second computer (`computer-b`), run the printed `ember-node enrol ...` command with
+`--transport` (and `--addr <host:port>` of its letify listener on a LAN without the hub), then
+confirm the join request on the main server (or in the app's `+ 컴퓨터 추가` sheet):
 
 ```sh
 # List pending enrol requests to get ENROL_ID and fingerprint

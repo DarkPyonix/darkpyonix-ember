@@ -39,6 +39,6 @@ ok "a version outside [package] does not count"
 
 # The real manifest has a [package] version the script can read.
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-v="$(awk '/^\[/{p=($0=="[package]");next} p&&/^version/{sub(/^[^"]*"/,"");sub(/".*$/,"");print;exit}' "$root/ember/app/Cargo.toml")"
-bash "$script" "v$v" "$root/ember/app/Cargo.toml" >/dev/null || fail "ember/app/Cargo.toml version $v not read"
-ok "ember/app/Cargo.toml is read ($v)"
+v="$(awk '/^\[/{p=($0=="[package]");next} p&&/^version/{sub(/^[^"]*"/,"");sub(/".*$/,"");print;exit}' "$root/ember-units/ember-client/Cargo.toml")"
+bash "$script" "v$v" "$root/ember-units/ember-client/Cargo.toml" >/dev/null || fail "ember-units/ember-client/Cargo.toml version $v not read"
+ok "ember-units/ember-client/Cargo.toml is read ($v)"

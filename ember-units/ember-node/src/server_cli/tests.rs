@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use ember_network::work::{exec_event, output, ExecEvent, ExecOutput, ExitStatus, ServerCliCall};
+use ember_platform::test_support::ScratchSocketDir;
 use tokio::io::{duplex, split, DuplexStream};
 
 use super::*;
@@ -26,10 +27,12 @@ fn opener() -> (OpenCall, tokio::sync::mpsc::Receiver<DuplexStream>) {
     (open, server)
 }
 
-/// Shims, and an opener for the work they prepare whose streams reach `server`.
-fn shims(dir: &Path) -> (Arc<ServerCliShims>, OpenCall, tokio::sync::mpsc::Receiver<DuplexStream>) {
+/// Shims under `root`, and an opener for the work they prepare whose streams reach `server`.
+/// `root` is a [`ScratchSocketDir`], because each work's socket is bound in `<root>/<32 hex>/`
+/// and a temp dir under a deep `TMPDIR` makes that path longer than `sun_path` (FR-D3a).
+fn shims(root: &Path) -> (Arc<ServerCliShims>, OpenCall, tokio::sync::mpsc::Receiver<DuplexStream>) {
     let (open, server) = opener();
-    let shims = ServerCliShims::new(dir.join("shims"), PathBuf::from("/bin/echo"));
+    let shims = ServerCliShims::new(root.to_path_buf(), PathBuf::from("/bin/echo"));
     (shims, open, server)
 }
 
@@ -61,10 +64,10 @@ fn call_from(node_cwd: &str) -> ServerCliCall {
 
 #[tokio::test]
 async fn fr_x8_prepare_puts_one_shim_per_registered_name_in_front_of_path() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ScratchSocketDir::new();
     let (shims, open, _server) = shims(dir.path());
     let env = shims.prepare(&WORK, &clis(&["gh", "gcloud", "../evil"]), Some(OsString::from("/usr/bin:/bin")), open.clone()).unwrap();
-    let shim_dir = dir.path().join("shims").join(hex::encode(WORK));
+    let shim_dir = dir.path().join(hex::encode(WORK));
     assert_eq!(env["PATH"], format!("{}:/usr/bin:/bin", shim_dir.display()));
     assert_eq!(env[ENV_SOCKET], shim_dir.join(SOCKET_NAME).display().to_string(), "the work's own socket");
     assert!(!env.keys().any(|name| name.contains("TOKEN")), "no token variable: {env:?}");
@@ -145,17 +148,17 @@ async fn fr_x8_a_shim_that_goes_away_cancels_the_call() {
 #[tokio::test]
 async fn fr_x8_a_works_socket_is_owner_only_and_gone_after_release() {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ScratchSocketDir::new();
     let (shims, open, mut server) = shims(dir.path());
     let env = shims.prepare(&WORK, &clis(&["gh"]), None, open).unwrap();
     let socket = PathBuf::from(&env[ENV_SOCKET]);
-    let shim_dir = dir.path().join("shims").join(hex::encode(WORK));
+    let shim_dir = dir.path().join(hex::encode(WORK));
     assert_eq!(socket.parent(), Some(shim_dir.as_path()), "the socket is in the work's shim directory");
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert!(std::fs::metadata(&socket).unwrap().file_type().is_socket());
     assert_eq!(mode(&socket), 0o600, "the socket is owner-only");
     assert_eq!(mode(&shim_dir), 0o700, "the work's directory is owner-only");
-    assert_eq!(mode(&dir.path().join("shims")), 0o700, "the shims' root is owner-only");
+    assert_eq!(mode(dir.path()), 0o700, "the shims' root is owner-only");
 
     let stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
     let (_shim_in, mut shim_out) = stream.into_split();
@@ -213,7 +216,7 @@ fn fr_x8_the_directory_is_relative_to_the_project_root() {
 /// was given, reached through that work's own socket.
 #[tokio::test]
 async fn fr_x8_a_call_opens_its_stream_on_the_connection_of_its_work() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ScratchSocketDir::new();
     let (shims, first, mut first_server) = shims(dir.path());
     let (second, mut second_server) = opener();
     const OTHER: [u8; 16] = [9; 16];

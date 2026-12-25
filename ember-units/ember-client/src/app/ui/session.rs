@@ -11,11 +11,11 @@
 //! functions and types at the top of this file, tested without a renderer. The components
 //! below draw them. Dragging a pane to swap or split (FR-L18.2) is `pane_drag`.
 //!
-//! The Terminal toggle attaches read-only to the project's one running agent terminal
-//! (`term_pane`, `terminal_stream::pick_agent_terminal`). The node's terminal list does not yet
-//! record which session started a terminal (#1404), so with two or more agent terminals the pane
-//! names none. The single view's right panel draws only the cards whose data the server serves
-//! (환경, 도구 접근); 컨텍스트, 결과물 and 변경 사항 come with their server APIs (#1403, FR-L18.6).
+//! The Terminal toggle shows the member session's newest agent run, read-only, from the server's
+//! run record (`term_pane`, `terminal_stream::start_run_view`, FR-L18.11, #1404), and says so when
+//! the session has no run yet. The single view's right panel draws only the cards whose data the
+//! server serves (환경, 도구 접근); 컨텍스트, 결과물 and 변경 사항 come with their server APIs
+//! (#1403, FR-L18.6).
 //! The status view's timeline is drawn from the server's timeline API (FR-L18.5, #1391), the PR
 //! card from `git/prs` (FR-L18.4) and the 웹 페이지 list from the node's ports.
 

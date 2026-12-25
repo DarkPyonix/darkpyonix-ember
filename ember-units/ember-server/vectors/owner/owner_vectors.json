@@ -1151,6 +1151,16 @@
     },
     {
       "method": "GET",
+      "template": "/api/sessions/{id}/runs",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/runs/{run}/attach",
+      "class": "token"
+    },
+    {
+      "method": "GET",
       "template": "/api/sessions/{id}/subagents",
       "class": "token"
     },

@@ -26,6 +26,7 @@ pub mod mcp;
 pub mod members;
 pub mod owner;
 pub mod projects;
+pub mod runs;
 pub mod runtime_dir;
 pub mod sandbox;
 pub mod schedules;

@@ -687,6 +687,13 @@ async fn serve_main() -> anyhow::Result<()> {
     );
     // Slack approvals through Socket Mode (FR-S14d).
     ember_server::api::integration_cards::slack::start(store_for_tools.clone(), provisioning.clone(), sessions.clone());
+    // The Discord bridge (FR-L38a) uses the same connections.
+    let discord_bridge = ember_server::api::integration_cards::discord_bridge::DiscordBridge::new(
+        store_for_tools.clone(),
+        sessions.clone(),
+        provisioning.clone(),
+    );
+    discord_bridge.clone().start();
     let app = ember_server::api::router(sessions.clone())
         .merge(computers::api::router(computers.clone(), sessions.clone()))
         .merge(computers::terms::router(computers.clone()))
@@ -721,13 +728,14 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(ember_server::schedules::api::agent_router(scheduler.clone(), a2a.clone()))
         .merge(ember_server::schedules::api::router(scheduler))
         .merge(ember_server::api::tools::router_with_integrations(
-            store_for_tools,
+            store_for_tools.clone(),
             mcp.clone(),
-            provisioning,
+            provisioning.clone(),
             github_status,
         ))
         // FR-S21: web screens; the agent route checks the runtime token itself.
         .merge(ember_server::api::web::router(sessions.clone(), computers.clone(), a2a.clone()))
+        .merge(discord_bridge.router())
         .merge(ember_server::mcp::api::router(mcp))
         .merge(ember_server::channels::api::router_with_a2a_door(store_for_channels, sessions.clone(), &data_dir, a2a.clone(), guest_door.clone()))
         .merge(ember_server::jobs::api::router(session_jobs, a2a.clone()))

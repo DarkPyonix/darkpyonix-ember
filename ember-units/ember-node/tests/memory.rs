@@ -17,9 +17,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerGate};
+use ember_network::transport::Dialer;
 use ember_network::work::client::WorkClient;
 use ember_network::work::{FsRead, FsWrite};
+use ember_network::Network;
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_node::work as node_work;
@@ -67,10 +68,9 @@ async fn start() -> Fixture {
     std::fs::create_dir_all(&root).unwrap();
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
     let net = MemNetwork::new();
-    let (node_t, server_t) = (net.transport(), net.transport());
-    let gate = PeerGate::allow_list([server_t.peer_id()]);
-    gate.attach(&node_t);
-    tokio::spawn(node_work::serve(&node_t, node, gate).unwrap());
+    let (node_t, server_t) = (Network::in_memory(&net), net.transport());
+    node_t.gate().allow(server_t.peer_id());
+    tokio::spawn(node_work::serve(&node_t, node).unwrap());
     let client = WorkClient::new(Dialer::new(server_t), node_t.peer_id());
     Fixture { client, root, _net: net, _dir: dir }
 }

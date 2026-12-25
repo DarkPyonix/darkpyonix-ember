@@ -4,10 +4,10 @@
 
 #![allow(non_snake_case)]
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use compose_rust::runtime::{Composable, mutable_state_of, remember};
+use compose_rust::runtime::{Composable, disposable_effect, mutable_state_of, on_dispose, remember};
 use compose_rust::schema::Window;
 use compose_rust::ui::Modifier;
 
@@ -17,7 +17,7 @@ use super::theme::*;
 use crate::app::key_problem::{KeyProblem, LEAD, QUIT, REOPEN, RETRY, TITLE};
 
 /// The window's size, and the room its own title bar controls take at the top.
-const SIZE: (u16, u16) = (560, 460);
+const SIZE: (u16, u16) = (560, 520);
 const TOP_PADDING: f32 = 48.0;
 
 static PROBLEM: OnceLock<KeyProblem> = OnceLock::new();
@@ -55,6 +55,15 @@ pub fn KeyProblemRoot() {
         KeyProblemScreen(problem, None::<fn(bool)>);
         return;
     }
+    // The appearance is reported after the first composition, and nothing else redraws this window
+    // (reading `system_scheme` does not subscribe).
+    let reports = remember(|| mutable_state_of(0u32));
+    disposable_effect((), move || {
+        let subscription =
+            compose_rust::subscribe_system_color_scheme(Arc::new(move || reports.update(|n| *n += 1)));
+        on_dispose(move || drop(subscription))
+    });
+    reports.get();
     let open = remember(|| mutable_state_of(true));
     if !open.get() {
         return;
@@ -165,13 +174,35 @@ mod tests {
         }
     }
 
+    /// FR-S13: the window follows the system's appearance, which is reported after its first
+    /// composition.
+    #[test]
+    fn fr_s13_the_window_turns_dark_when_the_system_reports_dark() {
+        let _guard = crate::app::services::test_guard();
+        let _ = PROBLEM.set(refused());
+        compose_rust::theme::reset_system_color_scheme();
+        let mut host = Host::new(|| Box::new(Recomposer::new(KeyProblemRoot)));
+        host.set_window(Window::new().with_windows());
+        let dark = format!("{:?}", paint(DARK.bg));
+        let first = format!("{:?}", decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
+        assert!(!first.contains(&dark), "light before the report: {first}");
+        let report = EventPayload::ColorSchemeChanged(compose_rust::SystemColorScheme::Dark);
+        let (bytes, _) = host.dispatch(HostEvent::new(0, 0, report)).expect("report");
+        let mut after = format!("{:?}", decode_batch(bytes).expect("decode"));
+        after.push_str(&format!("{:?}", decode_batch(host.render_frame(16_000_000).expect("render")).expect("decode")));
+        compose_rust::theme::reset_system_color_scheme();
+        assert!(after.contains(&dark), "dark after it: {after}");
+    }
+
     /// FR-S13: where the OS starts apps, the screen has no button that could not work.
     #[test]
     fn fr_s13_without_a_way_to_restart_the_screen_says_to_open_the_app_again() {
         let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(|| KeyProblemScreen(&refused(), None::<fn(bool)>))));
-        let shown = format!("{:?}", decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
-        assert!(shown.contains(REOPEN), "{shown}");
-        assert!(!shown.contains(RETRY) && !shown.contains(QUIT), "{shown}");
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let shown = format!("{batch:?}");
+        assert!(shown.contains(REOPEN) && !shown.contains(QUIT), "{shown}");
+        let clicks = batch.iter().any(|m| matches!(m, Mutation::SetProp { property: PropertyKind::OnClick, .. }));
+        assert!(!clicks, "nothing to press: {shown}");
     }
 }

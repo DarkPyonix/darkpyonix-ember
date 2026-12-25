@@ -111,7 +111,9 @@ pub fn import_file(agent: AgentKind, path: &Path) -> anyhow::Result<Transcript> 
         AgentKind::Antigravity => {
             anyhow::bail!("importing Antigravity history is not supported yet")
         }
+        #[cfg(any(test, feature = "scripted-agent"))]
         AgentKind::Scripted => anyhow::bail!("the scripted agent has no native history"),
+        AgentKind::Unknown(name) => anyhow::bail!("unknown agent {} has no history format", name.as_str()),
         // ACP has no transcript file format; each agent stores sessions its own way.
         AgentKind::Acp(name) => anyhow::bail!("importing {} transcripts is not supported", name.as_str()),
     }

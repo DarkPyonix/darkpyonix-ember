@@ -30,7 +30,7 @@ use ember_node::editor_settings::NO_MANAGER;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind};
 use ember_server::api::ide::{self, IdeConfig};
-use ember_network::editor_config::THEME_EXTENSION;
+use ember_network::editor_config::{EditorExtension, THEME_EXTENSION};
 use ember_network::transport::PeerAddr;
 use ember_server::computers::{Computers, Registry};
 use mem_node::{nobody, MemNet};
@@ -38,6 +38,7 @@ use ember_server::editor_settings::{self as es, EditorSettingsService};
 use ember_server::owner::{self, Claimant, Owner, Presence};
 use ember_server::session::Sessions;
 use ember_server::store::Store;
+use ember_server::vscode_extensions as vx;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -101,7 +102,8 @@ async fn start_fake_manager() -> (String, FakeManager) {
                 let new = m.vsix.lock().unwrap().insert(sha, body.to_vec()).is_none();
                 let status = if new { StatusCode::CREATED } else { StatusCode::NO_CONTENT };
                 status.into_response()
-            }),
+            })
+            .layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route(
             "/api/editor/{runtime}/presets",
@@ -138,7 +140,9 @@ async fn start_node(source: ManagerSource) -> NodeFx {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
-    let node = Node::with_editor(NodeConfig::new(NODE_TOKEN, vec![root.clone()]), Arc::new(EditorRelays::new(source))).unwrap();
+    let mut cfg = NodeConfig::new(NODE_TOKEN, vec![root.clone()]);
+    cfg.state_dir = Some(dir.path().join("state"));
+    let node = Node::with_editor(cfg, Arc::new(EditorRelays::new(source))).unwrap();
     NodeFx { node, root, _dir: dir }
 }
 
@@ -674,7 +678,7 @@ async fn fr_w6_the_theme_extension_stays_in_the_set() {
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["overrides"]["extensions"], json!([theme]));
     assert_eq!(v["effective"]["extensions"], json!([theme]));
-    let sent = es::node_body(&es::effective_for(&s.store, &id).unwrap());
+    let sent = es::node_settings(&es::effective_for(&s.store, &id).unwrap());
     let sha = es::theme_vsix().sha256;
     assert_eq!(serde_json::to_value(&sent.extensions).unwrap(), json!([{ "id": THEME_EXTENSION, "vsix": sha }]));
 }
@@ -724,4 +728,64 @@ async fn fr_w6_a_node_is_sent_the_theme_vsix() {
     wait_for("the server kept the report", || es::applied(&s.store, &c.id).unwrap().is_some()).await;
     let report = es::applied(&s.store, &c.id).unwrap().unwrap();
     assert!(report.all_applied(), "{report:?}");
+}
+
+/// The user's VS Code has `acme.tool`, which only a GitHub release carries, as these bytes.
+struct Github(Vec<u8>);
+
+#[async_trait::async_trait]
+impl vx::ListSource for Github {
+    async fn read(&self, _computer: &str) -> anyhow::Result<Vec<vx::InstalledExtension>> {
+        Ok(vec![vx::InstalledExtension { id: "acme.tool".into(), version: "1.2.0".into() }])
+    }
+}
+
+#[async_trait::async_trait]
+impl vx::Lookup for Github {
+    async fn open_vsx(&self, _id: &str) -> anyhow::Result<Option<String>> {
+        Ok(None)
+    }
+
+    async fn index(&self) -> anyhow::Result<vx::ExtensionIndex> {
+        let tool = vx::IndexEntry {
+            id: "acme.tool".into(),
+            repo: "acme/tool".into(),
+            version: "1.2.0".into(),
+            vsix_url: "https://github.com/acme/tool/releases/download/v1.2.0/tool.vsix".into(),
+            license: "MIT".into(),
+        };
+        Ok(vx::ExtensionIndex { extensions: vec![tool], ..Default::default() })
+    }
+
+    async fn download(&self, _url: &str) -> anyhow::Result<Vec<u8>> {
+        Ok(self.0.clone())
+    }
+}
+
+/// FR-W6 (3), FR-L31.14b (3) (#1489): most extensions are larger than one work frame (1 MiB). A
+/// confirmed one of 3 MiB reaches the node's manager byte for byte, the presets name it by its
+/// hash, and the theme and the settings apply with it.
+#[tokio::test]
+async fn fr_w6_a_confirmed_extension_over_one_frame_reaches_the_node() {
+    let (a, ma) = node_with_manager().await;
+    let s = server();
+    let data: Vec<u8> = (0..3 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
+    let github = Arc::new(Github(data.clone()));
+    let extensions = vx::VscodeExtensions::new(s.store.clone(), github.clone(), github);
+    extensions.refresh().await.unwrap();
+    let sha = extensions.confirm("acme.tool", "owner").await.unwrap().entries[0].sha256.clone().unwrap();
+    let mut record = es::load(&s.store).unwrap();
+    record.extensions.push(EditorExtension { id: "acme.tool".into(), version: Some("1.2.0".into()), vsix: None });
+    es::save(&s.store, &record).unwrap();
+    let a_addr = s.serve(&a);
+    let c = s.computers.register("fresh", &a_addr).unwrap();
+    wait_for("the server kept the report", || es::applied(&s.store, &c.id).unwrap().is_some()).await;
+    let report = es::applied(&s.store, &c.id).unwrap().unwrap();
+    assert!(report.all_applied(), "{report:?}");
+    assert!(ma.vsix.lock().unwrap().get(&sha) == Some(&data), "the manager did not get the extension's bytes");
+    let presets = ma.presets.lock().unwrap().last().unwrap().1.clone();
+    let tool = presets["extensions"].as_array().unwrap().iter().find(|e| e["id"] == "acme.tool").cloned();
+    assert_eq!(tool, Some(json!({ "id": "acme.tool", "version": "1.2.0", "vsix": sha })));
+    let theme = es::theme_vsix();
+    assert_eq!(ma.vsix.lock().unwrap().get(&theme.sha256), Some(&theme.data));
 }

@@ -311,3 +311,42 @@ async fn fr_f4_f9_f10_limits_unregistered_peer_receive_off_and_cancel_cleanup() 
     assert_eq!(st, StatusCode::FORBIDDEN);
     assert!(err["error"].as_str().unwrap().contains("ReceiveOff"));
 }
+
+#[tokio::test]
+async fn fr_f9_auto_accept_skips_only_the_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let devices = Devices::open(Arc::new(Store::open_in_memory().unwrap())).unwrap();
+    let chosen = SecretKey::generate().peer_id();
+    let other = SecretKey::generate().peer_id();
+    let stranger = SecretKey::generate().peer_id();
+    devices.add(chosen, "MacBook").unwrap();
+    devices.add(other, "Phone").unwrap();
+    let app = transfers::router(TransferManager::new(dir.path(), Some(devices), None));
+    let settings = json!({
+        "receive_mode": "auto_accept",
+        "auto_accept_peers": [chosen.to_string(), stranger.to_string()],
+        "max_bytes": 100,
+    });
+    let (st, _) = call_json(&app, "PUT", "/api/transfers/settings", Some(settings)).await;
+    assert_eq!(st, StatusCode::OK);
+    let offer = |peer: String, name: &str, size: u64| {
+        Some(json!({ "from": "Device", "peer_id": peer, "files": [{ "name": name, "size": size }] }))
+    };
+
+    // The chosen device is accepted at once, under a cleaned name.
+    let (st, v) = call_json(&app, "POST", "/api/transfers/offers", offer(chosen.to_string(), "../x.txt", 5)).await;
+    assert_eq!((st, v["status"].as_str()), (StatusCode::CREATED, Some("accepted")), "{v}");
+    let (_, snap) = call_json(&app, "GET", "/api/transfers", None).await;
+    assert_eq!(snap["pending_offers"].as_array().unwrap().len(), 0);
+    assert!(!snap["transfers"].to_string().contains(".."), "{snap}");
+
+    // The size limit holds for it, and so does the registration check for a chosen stranger.
+    let (st, _) = call_json(&app, "POST", "/api/transfers/offers", offer(chosen.to_string(), "big", 101)).await;
+    assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
+    let (st, _) = call_json(&app, "POST", "/api/transfers/offers", offer(stranger.to_string(), "a", 5)).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // A registered device that was not chosen waits for an answer.
+    let (st, v) = call_json(&app, "POST", "/api/transfers/offers", offer(other.to_string(), "b", 5)).await;
+    assert_eq!((st, v["status"].as_str()), (StatusCode::CREATED, Some("offered")), "{v}");
+}

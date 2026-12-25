@@ -1,4 +1,4 @@
-//! A node's web page opens in Rivet, the Ember browser (SPEC `FR-L18.5`, `FR-R6`, #12).
+//! A node's web page opens in Rivet, the Ember browser (SPEC `FR-L18.8`, `FR-R6`, #12).
 //!
 //! Rivet (LogitAI/rivet-browser) is a separate program on this device. Its installer puts
 //! `rivet-launcher.exe` in `%ProgramFiles%\Rivet Browser` (`rivet/installer/windows/rivet.wxs`,

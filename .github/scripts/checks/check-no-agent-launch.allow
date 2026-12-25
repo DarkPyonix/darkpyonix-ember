@@ -1,3 +1,1 @@
 # FR-A12 allow-list: path<TAB>count<TAB>issue. Only shrinks (see check-no-agent-launch.sh).
-ember-units/ember-node/src/exec_server.rs	11	#1196
-ember-units/ember-node/src/main.rs	1	#1196

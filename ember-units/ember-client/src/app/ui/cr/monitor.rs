@@ -7,7 +7,8 @@
 //! last values dimmed (the cards at 55 percent opacity). The temperature meter runs on a fixed
 //! 0 to 100 degree Celsius scale (hottest sensor). Demo mode takes its samples from `demo::metrics_sample`.
 //! Under the metrics, the computer's editor settings (FR-W7a, `editor_settings`): each field
-//! inherited or overridden, and the node's last apply report.
+//! inherited or overridden, and the node's last apply report; then its DarkPyonix manager
+//! forward (FR-X12a, `manager_forward`).
 
 #![allow(non_snake_case)]
 
@@ -76,7 +77,7 @@ const ROW_H: f32 = 36.0;
 /// One metrics request: the demo source, or the server through the client API on the runtime.
 async fn fetch_metrics(id: String) -> Result<crate::core::api::MetricsSample, String> {
     let s = crate::app::services::services();
-    if s.demo.is_some() || crate::app::demo::active_from_env() {
+    if s.demo.is_some() {
         let now = crate::app::demo::now_ms().max(0) as u64;
         return Ok(demo_varied_sample(crate::app::demo::metrics_sample(now)));
     }
@@ -96,7 +97,7 @@ pub fn MonitorSheet(chip: Option<&ComputerChip>, boxes: &[ProjectBox], on_close:
         let poll = chip.is_some_and(|c| !matches!(c.reachability, Reachability::Offline));
         let id = chip.map(|c| c.id.clone()).unwrap_or_default();
         let feed_w = feed_state;
-        let demo = crate::app::services::services().demo.is_some() || crate::app::demo::active_from_env();
+        let demo = crate::app::services::services().demo.is_some();
         launched_effect((id.clone(), poll), move || async move {
             if !poll || id.is_empty() {
                 return;
@@ -185,6 +186,9 @@ pub fn MonitorSheet(chip: Option<&ComputerChip>, boxes: &[ProjectBox], on_close:
                     // The computer's editor settings (FR-W7a): not dimmed with the metrics, since
                     // the last apply report is what an unreachable computer still has.
                     super::editor_settings::ComputerEditorSection(&c.id);
+                    // The computer's DarkPyonix manager through a forward on the server's
+                    // machine (FR-X12a).
+                    super::manager_forward::ComputerManagerSection(&c.id);
                 }) };
             }) };
     });

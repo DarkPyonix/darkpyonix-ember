@@ -234,7 +234,27 @@ pub struct ExtState {
     pub op_error: Option<String>,
     /// An install or uninstall succeeded in this window.
     pub touched: bool,
+    /// The markets the server lists, Open VSX first (FR-L31.14a).
+    pub markets: Vec<crate::core::api::IdeMarket>,
+    /// The chosen market's id; empty means Open VSX.
+    chosen_market: String,
+    /// The market list was asked for (once per window).
+    markets_asked: bool,
+    /// The owner's 마켓 추가 form.
+    pub market_form: MarketForm,
     seq: u64,
+}
+
+/// The owner's 마켓 추가 form (FR-L31.14a): what is typed, whether a request is on the way, and the
+/// last refusal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MarketForm {
+    /// The form is shown.
+    pub open: bool,
+    pub name: String,
+    pub url: String,
+    pub busy: bool,
+    pub error: Option<String>,
 }
 
 impl ExtState {
@@ -252,6 +272,76 @@ impl ExtState {
         }
         self.load = SearchLoad::Loading;
         Some(self.seq)
+    }
+
+    /// The chosen market's id (Open VSX until another is chosen).
+    pub fn market(&self) -> &str {
+        if self.chosen_market.is_empty() { crate::core::api::OPEN_VSX_MARKET } else { &self.chosen_market }
+    }
+
+    /// Takes the server's market list; a chosen market that left it falls back to Open VSX.
+    pub fn set_markets(&mut self, markets: Vec<crate::core::api::IdeMarket>) {
+        if !markets.iter().any(|m| m.id == self.market()) {
+            self.chosen_market.clear();
+        }
+        self.markets = markets;
+    }
+
+    /// Chooses market `id`. With a query in the field the search starts again in that market:
+    /// returns the number it must carry. `None` when nothing is to be asked.
+    pub fn choose_market(&mut self, id: &str) -> Option<u64> {
+        if id == self.market() {
+            return None;
+        }
+        self.chosen_market = if id == crate::core::api::OPEN_VSX_MARKET { String::new() } else { id.to_string() };
+        // The results shown are the other market's: they go now, not when the answer comes.
+        self.results.clear();
+        self.total = 0;
+        let query = self.query.clone();
+        self.begin_search(&query)
+    }
+
+    /// Starts adding the typed market: (name, address), trimmed. `None` when a field is empty or
+    /// one is on the way.
+    pub fn begin_add_market(&mut self) -> Option<(String, String)> {
+        let (name, url) = (self.market_form.name.trim().to_string(), self.market_form.url.trim().to_string());
+        if self.market_form.busy || name.is_empty() || url.is_empty() {
+            return None;
+        }
+        self.market_form.busy = true;
+        Some((name, url))
+    }
+
+    /// The server's answer to 마켓 추가: the market joins the list and the form empties, or the
+    /// reason shows under the field and what was typed stays.
+    pub fn finish_add_market(&mut self, result: Result<crate::core::api::IdeMarket, String>) {
+        match result {
+            Ok(market) => {
+                self.markets.push(market);
+                self.market_form = MarketForm::default();
+            }
+            Err(reason) => {
+                self.market_form.busy = false;
+                self.market_form.error = Some(reason);
+            }
+        }
+    }
+
+    /// The server's answer to removing market `id`. When it was the chosen one, Open VSX is chosen
+    /// as [`ExtState::choose_market`] does: the number of the search to send, if any.
+    pub fn finish_remove_market(&mut self, id: &str, result: Result<(), String>) -> Option<u64> {
+        match result {
+            Ok(()) => {
+                let again = if id == self.market() { self.choose_market(crate::core::api::OPEN_VSX_MARKET) } else { None };
+                let rest: Vec<_> = self.markets.iter().filter(|m| m.id != id).cloned().collect();
+                self.set_markets(rest);
+                again
+            }
+            Err(reason) => {
+                self.market_form.error = Some(reason);
+                None
+            }
+        }
     }
 
     /// Whether `seq` is still the newest search (a debounced one that is not is never sent).
@@ -284,13 +374,13 @@ impl ExtState {
         self.load == SearchLoad::Ready && !self.results.is_empty() && (self.results.len() as u64) < self.total
     }
 
-    /// Starts reading the next page: (number, query, offset). `None` when there is none or one is on the way.
-    pub fn begin_more(&mut self) -> Option<(u64, String, u64)> {
+    /// Starts reading the next page: (number, query, offset, market). `None` when there is none or one is on the way.
+    pub fn begin_more(&mut self) -> Option<(u64, String, u64, String)> {
         if !self.has_more() || self.loading_more {
             return None;
         }
         self.loading_more = true;
-        Some((self.seq, self.query.trim().to_string(), self.results.len() as u64))
+        Some((self.seq, self.query.trim().to_string(), self.results.len() as u64, self.market().to_string()))
     }
 
     /// Takes the next page unless the field changed meanwhile. An id already listed is not added
@@ -357,6 +447,15 @@ pub fn search_failure_text(error: &ApiError) -> String {
     match error {
         ApiError::Status { status: 502, message, .. } => format!("확장 갤러리(Open VSX)에서 결과를 받지 못했습니다: {message}"),
         ApiError::Status { status: 400, message, .. } => format!("검색어를 보낼 수 없습니다: {message}"),
+        other => common_failure_text(other),
+    }
+}
+
+/// The reason a market could not be added or removed: the server's own text for a refusal.
+pub fn market_failure_text(error: &ApiError) -> String {
+    match error {
+        ApiError::Status { status: 400, message, .. } => message.clone(),
+        ApiError::Status { status: 403, .. } => "서버 소유자만 마켓을 바꿀 수 있습니다.".into(),
         other => common_failure_text(other),
     }
 }
@@ -558,6 +657,7 @@ impl Extensions {
         let seq = self.with(|s| s.begin_search(query));
         Self::redraw(self.revision);
         let Some(seq) = seq else { return };
+        let market = self.with(|s| s.market().to_string());
         let (state, revision, q) = (self.state.clone(), self.revision, query.trim().to_string());
         let wait_state = state.clone();
         crate::app::services::run_shared(
@@ -568,7 +668,7 @@ impl Extensions {
                         return None;
                     }
                 }
-                Some(crate::app::services::services().client.api().ide_extension_search(&q, 0).await.map_err(|e| search_failure_text(&e)))
+                Some(crate::app::services::services().client.api().ide_extension_search(&q, 0, &market).await.map_err(|e| search_failure_text(&e)))
             },
             move |result| {
                 let Some(result) = result else { return };
@@ -579,13 +679,88 @@ impl Extensions {
         );
     }
 
-    /// Read the next page of the results.
-    pub fn more(&self) {
-        let Some((seq, q, offset)) = self.with(ExtState::begin_more) else { return };
+    /// Reads the server's market list (FR-L31.14a). A failure keeps the list it had (Open VSX
+    /// alone at first), so search still works.
+    pub fn load_markets(&self) {
+        if crate::app::services::try_services().is_none() || self.with(|s| std::mem::replace(&mut s.markets_asked, true)) {
+            return;
+        }
+        let (state, revision) = (self.state.clone(), self.revision);
+        crate::app::services::run_shared(
+            async move { crate::app::services::services().client.api().ide_markets().await },
+            move |result| {
+                if let Ok(list) = result {
+                    state.lock().unwrap_or_else(|e| e.into_inner()).set_markets(list.markets);
+                    Self::redraw(revision);
+                }
+            },
+        );
+    }
+
+    /// Sends the typed market to the server (owner).
+    pub fn add_market(&self) {
+        let Some((name, url)) = self.with(ExtState::begin_add_market) else { return };
         Self::redraw(self.revision);
         let (state, revision) = (self.state.clone(), self.revision);
         crate::app::services::run_shared(
-            async move { crate::app::services::services().client.api().ide_extension_search(&q, offset).await.map_err(|e| search_failure_text(&e)) },
+            async move { crate::app::services::services().client.api().add_ide_market(&name, &url).await.map_err(|e| market_failure_text(&e)) },
+            move |result| {
+                state.lock().unwrap_or_else(|e| e.into_inner()).finish_add_market(result);
+                Self::redraw(revision);
+            },
+        );
+    }
+
+    /// Removes market `id` (owner).
+    pub fn remove_market(&self, id: &str) {
+        let (this, id) = (self.clone(), id.to_string());
+        crate::app::services::run_shared(
+            {
+                let id = id.clone();
+                async move { crate::app::services::services().client.api().remove_ide_market(&id).await.map_err(|e| market_failure_text(&e)) }
+            },
+            move |result| {
+                let again = this.with(|s| s.finish_remove_market(&id, result));
+                Self::redraw(this.revision);
+                this.search_again(again);
+            },
+        );
+    }
+
+    /// Edits a field of the 마켓 추가 form.
+    pub fn edit_market_form(&self, edit: impl FnOnce(&mut MarketForm)) {
+        self.with(|s| edit(&mut s.market_form));
+        Self::redraw(self.revision);
+    }
+
+    /// Whether this device may change the market list: it holds the owner key (FR-S12).
+    pub fn owns_server() -> bool {
+        let claim = crate::app::ui::coexist::shared_ui().owner_claim.get_untracked().state;
+        crate::app::ui::cr::editor_settings::can_edit(false, &claim, None)
+    }
+
+    /// Chooses market `id`; a query in the field is searched again there.
+    pub fn choose_market(&self, id: &str) {
+        let again = self.with(|s| s.choose_market(id));
+        Self::redraw(self.revision);
+        self.search_again(again);
+    }
+
+    /// Searches the query again after the chosen market changed.
+    fn search_again(&self, again: Option<u64>) {
+        if again.is_some() {
+            let q = self.with(|s| s.query.clone());
+            self.search(&q, false);
+        }
+    }
+
+    /// Read the next page of the results.
+    pub fn more(&self) {
+        let Some((seq, q, offset, market)) = self.with(ExtState::begin_more) else { return };
+        Self::redraw(self.revision);
+        let (state, revision) = (self.state.clone(), self.revision);
+        crate::app::services::run_shared(
+            async move { crate::app::services::services().client.api().ide_extension_search(&q, offset, &market).await.map_err(|e| search_failure_text(&e)) },
             move |result| {
                 if state.lock().unwrap_or_else(|e| e.into_inner()).finish_more(seq, result) {
                     Self::redraw(revision);
@@ -607,13 +782,15 @@ impl Extensions {
         Self::redraw(self.revision);
         let (state, revision, host) = (self.state.clone(), self.revision, host.clone());
         let (computer, id, name) = (self.computer.clone(), id.to_string(), name.to_string());
+        // The market the shown result came from: choosing another one clears the results.
+        let market = self.with(|s| s.market().to_string());
         // The answer comes back on a worker, which is in no window: its notice goes to this one.
         let window = crate::app::open_editors::current();
         crate::app::services::run_shared(
             async move {
                 let server = crate::app::services::services().client.api();
                 match op {
-                    Op::Install => server.ide_extension_install(&computer, &id).await,
+                    Op::Install => server.ide_extension_install(&computer, &id, &market).await,
                     Op::Uninstall => server.ide_extension_uninstall(&computer, &id).await,
                 }
             },
@@ -671,6 +848,9 @@ pub mod view {
 
     const FIELD: &str = "flex:1; min-width:0; border:0; background:none; outline:none; color:var(--text); font:inherit;";
     const BOX: &str = "width:auto; height:30px; cursor:text;";
+    // A market in the row; the chosen one is filled, as a chosen option in the editor's settings.
+    const CHIP: &str = "height:26px; padding:0 var(--sp3); border:1px solid var(--line); font-size:var(--fs-xs);";
+    const CHIP_ON: &str = "height:26px; padding:0 var(--sp3); border:1px solid var(--line); font-size:var(--fs-xs); background:var(--sel); color:var(--text);";
     // #798: a row never grows past the panel. The name and meta lines end in an ellipsis, the
     // description wraps, the version and the buttons keep their size, so 제거 and 설치 stay visible at any width.
     const ROW: &str = "display:flex; flex-direction:column; gap:2px; padding:var(--sp2) var(--sp2) var(--sp2) var(--sp3); width:100%; min-width:0; max-width:100%; overflow:hidden; box-sizing:border-box;";
@@ -781,6 +961,18 @@ pub mod view {
         let has_more = st.has_more();
         let loading_more = st.loading_more;
         let query = st.query.clone();
+        ext.load_markets();
+        let chosen = st.market().to_string();
+        let markets = if st.markets.is_empty() {
+            vec![crate::core::api::IdeMarket { id: crate::core::api::OPEN_VSX_MARKET.into(), name: "Open VSX".into(), url: String::new(), removable: false }]
+        } else {
+            st.markets.clone()
+        };
+        let chosen_name = markets.iter().find(|m| m.id == chosen).map(|m| m.name.clone()).unwrap_or_else(|| "Open VSX".into());
+        let search_label = format!("{chosen_name}에서 확장 검색");
+        let owner = crate::app::ui::editor_extensions::Extensions::owns_server();
+        let form = st.market_form.clone();
+        let (toggle_s, name_s, url_s, add_s) = (ext.clone(), ext.clone(), ext.clone(), ext.clone());
         let (input_s, key_s, clear_s, more_s, refresh_host) = (ext.clone(), ext.clone(), ext.clone(), ext.clone(), s.host.clone());
         let enter_query = query.clone();
         let list_note = if !connected && !scan.loaded {
@@ -800,9 +992,55 @@ pub mod view {
                     button { class: "ed-ib", title: "숨기기", "aria-label": "확장 창 숨기기", onclick: move |_| stripes.write().hide(crate::app::ui::editor::Side::Left), {icon("close")} }
                 }
                 div { role: "search", "aria-label": "확장 검색", style: "display:flex; flex-direction:column; gap:var(--sp1); padding:var(--sp2) var(--sp2) var(--sp1); flex:none;",
+                    if markets.len() > 1 || owner {
+                        div { role: "radiogroup", "aria-label": "마켓", style: "display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp1);",
+                            for m in markets.iter().cloned() {
+                                {
+                                    let (pick, drop) = (ext.clone(), ext.clone());
+                                    let on = m.id == chosen;
+                                    let drop_id = m.id.clone();
+                                    let drop_label = format!("{} 마켓 지우기", m.name);
+                                    rsx! {
+                                        span { key: "{m.id}", style: "display:inline-flex; align-items:center;",
+                                            button { class: if on { "ed-pj on" } else { "ed-pj" }, style: if on { CHIP_ON } else { CHIP }, role: "radio", "aria-checked": "{on}", title: "{m.url}",
+                                                onclick: move |_| pick.choose_market(&m.id), "{m.name}" }
+                                            if owner && m.removable {
+                                                button { class: "ed-ib", style: "width:18px; height:18px;", title: "{drop_label}", "aria-label": "{drop_label}",
+                                                    onclick: move |_| drop.remove_market(&drop_id), {icon_px("close", 10)} }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if owner {
+                                button { class: "ed-ib", title: "마켓 추가", "aria-label": "마켓 추가", "aria-expanded": "{form.open}",
+                                    onclick: move |_| toggle_s.edit_market_form(|f| f.open = !f.open), {icon_px("plus", 12)} }
+                            }
+                        }
+                    }
+                    if owner && form.open {
+                        div { role: "group", "aria-label": "마켓 추가", style: "display:flex; flex-direction:column; gap:var(--sp1);",
+                            div { class: "ed-find", style: "{BOX}",
+                                input { style: "{FIELD}", "aria-label": "마켓 이름", placeholder: "이름", value: "{form.name}",
+                                    oninput: move |event| { let v = event.value(); name_s.edit_market_form(|f| f.name = v) } }
+                            }
+                            div { class: "ed-find", style: "{BOX}",
+                                input { style: "{FIELD}", "aria-label": "마켓 주소", placeholder: "https://갤러리 주소", value: "{form.url}",
+                                    oninput: move |event| { let v = event.value(); url_s.edit_market_form(|f| f.url = v) } }
+                            }
+                            div { style: "display:flex;",
+                                div { class: "spacer" }
+                                button { class: "ed-pj", disabled: form.busy || form.name.trim().is_empty() || form.url.trim().is_empty(),
+                                    onclick: move |_| add_s.add_market(), if form.busy { "확인 중" } else { "추가" } }
+                            }
+                        }
+                    }
+                    if let Some(reason) = form.error.clone() {
+                        div { role: "alert", style: "{NOTE}", "{reason}" }
+                    }
                     div { class: "ed-find", style: "{BOX}",
                         {icon_tone("search", 16, "muted")}
-                        input { style: "{FIELD}", "aria-label": "Open VSX에서 확장 검색", placeholder: "Open VSX에서 확장 검색", value: "{query}", autofocus: true,
+                        input { style: "{FIELD}", "aria-label": "{search_label}", placeholder: "{search_label}", value: "{query}", autofocus: true,
                             oninput: move |event| input_s.search(&event.value(), true),
                             onkeydown: move |event| {
                                 match event.key() {
@@ -1100,21 +1338,21 @@ mod tests {
         let seq = st.begin_search("a").unwrap();
         st.finish_search(seq, Ok(page(&["a.one", "a.two"], 5)));
         assert!(st.has_more());
-        let (more_seq, q, offset) = st.begin_more().unwrap();
+        let (more_seq, q, offset, _) = st.begin_more().unwrap();
         assert_eq!((more_seq, q.as_str(), offset), (seq, "a", 2));
         assert_eq!(st.begin_more(), None, "one page at a time");
         assert!(st.finish_more(more_seq, Ok(page(&["A.TWO", "a.three"], 5))));
         let ids: Vec<&str> = st.results.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["a.one", "a.two", "a.three"]);
         assert!(st.has_more());
-        let (more_seq, _, offset) = st.begin_more().unwrap();
+        let (more_seq, _, offset, _) = st.begin_more().unwrap();
         assert_eq!(offset, 3);
         assert!(st.finish_more(more_seq, Ok(page(&["a.one"], 5))));
         assert!(!st.has_more(), "a page with nothing new ends the list");
         // A page for an older search is dropped.
         let seq = st.begin_search("b").unwrap();
         st.finish_search(seq, Ok(page(&["b.one"], 9)));
-        let (old, _, _) = st.begin_more().unwrap();
+        let (old, _, _, _) = st.begin_more().unwrap();
         st.begin_search("c");
         assert!(!st.finish_more(old, Ok(page(&["b.two"], 9))));
     }
@@ -1155,5 +1393,89 @@ mod tests {
         assert_eq!(search_failure_text(&status(500, "boom")), "서버 오류(500): boom");
         assert_eq!(Op::Install.done_text("Go"), "Go 확장을 설치했습니다.");
         assert_eq!(Op::Uninstall.doing(), "제거 중…");
+    }
+
+    fn market(id: &str) -> crate::core::api::IdeMarket {
+        crate::core::api::IdeMarket { id: id.into(), name: id.into(), url: format!("https://{id}.example"), removable: id != "openvsx" }
+    }
+
+    /// FR-L31.14a (#1483): Open VSX is chosen until the user picks another market; a market that
+    /// left the list falls back to Open VSX; choosing another market searches again from the start.
+    #[test]
+    fn fr_l31_14a_choosing_a_market_searches_it_from_the_start() {
+        let mut st = ExtState::default();
+        assert_eq!(st.market(), "openvsx");
+        st.set_markets(vec![market("openvsx"), market("m1")]);
+        assert_eq!(st.markets.len(), 2);
+        // No query: the choice is kept and nothing is asked.
+        assert_eq!(st.choose_market("m1"), None);
+        assert_eq!(st.market(), "m1");
+        // A query: the old results go and a new search starts.
+        let seq = st.begin_search("rust").unwrap();
+        assert!(st.finish_search(seq, Ok(page(&["a.b"], 3))));
+        let again = st.choose_market("openvsx").expect("a new search");
+        assert!(st.results.is_empty() && st.load == SearchLoad::Loading);
+        assert!(!st.finish_search(seq, Ok(page(&["late.answer"], 1))), "the old market's answer is dropped");
+        assert!(st.is_current(again));
+        // Choosing the market already chosen asks nothing.
+        assert_eq!(st.choose_market("openvsx"), None);
+        // A page of more results asks the chosen market.
+        assert!(st.finish_search(again, Ok(page(&["a.b"], 3))));
+        assert_eq!(st.begin_more().map(|(_, q, off, m)| (q, off, m)), Some(("rust".into(), 1, "openvsx".into())));
+        // The chosen market is removed elsewhere: back to Open VSX.
+        st.choose_market("m1");
+        st.set_markets(vec![market("openvsx")]);
+        assert_eq!(st.market(), "openvsx");
+    }
+
+    /// FR-L31.14a (#1483): the owner's 마켓 추가 form sends only a filled name and address, keeps
+    /// what was typed and shows the server's reason when refused, and empties itself on success.
+    #[test]
+    fn fr_l31_14a_the_add_form_sends_filled_fields_and_shows_the_refusal() {
+        let mut st = ExtState::default();
+        st.set_markets(vec![market("openvsx")]);
+        st.market_form.name = "Team".into();
+        assert_eq!(st.begin_add_market(), None, "no address yet");
+        st.market_form.url = " https://marketplace.visualstudio.com ".into();
+        assert_eq!(st.begin_add_market(), Some(("Team".into(), "https://marketplace.visualstudio.com".into())));
+        assert_eq!(st.begin_add_market(), None, "one at a time");
+        let refusal = "Microsoft Marketplace는 추가할 수 없습니다. 약관상 Microsoft 제품에서만 쓸 수 있습니다.";
+        st.finish_add_market(Err(refusal.into()));
+        assert_eq!(st.market_form.error.as_deref(), Some(refusal));
+        assert_eq!(st.market_form.url, " https://marketplace.visualstudio.com ", "what was typed stays");
+        st.market_form.url = "https://gallery.example.com".into();
+        assert!(st.begin_add_market().is_some());
+        st.finish_add_market(Ok(market("m1")));
+        assert_eq!(st.markets.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["openvsx", "m1"]);
+        assert!(st.market_form.name.is_empty() && st.market_form.url.is_empty() && st.market_form.error.is_none() && !st.market_form.busy);
+    }
+
+    #[test]
+    fn fr_l31_14a_removing_the_chosen_market_falls_back_to_open_vsx() {
+        let mut st = ExtState::default();
+        st.set_markets(vec![market("openvsx"), market("m1")]);
+        st.choose_market("m1");
+        // Its results go with it, or 설치 on one of them would ask Open VSX for the same id, which
+        // may be another publisher's extension; the query is searched again in Open VSX.
+        let seq = st.begin_search("rust").unwrap();
+        assert!(st.finish_search(seq, Ok(page(&["a.b"], 3))));
+        let again = st.finish_remove_market("m1", Ok(())).expect("a new search");
+        assert!(st.results.is_empty() && st.is_current(again));
+        assert_eq!(st.market(), "openvsx");
+        assert_eq!(st.markets.len(), 1);
+        // Removing a market that is not the chosen one leaves the results alone.
+        st.set_markets(vec![market("openvsx"), market("m3")]);
+        assert!(st.finish_search(again, Ok(page(&["a.b"], 3))));
+        assert_eq!(st.finish_remove_market("m3", Ok(())), None);
+        assert_eq!(st.results.len(), 1);
+        assert_eq!(st.finish_remove_market("m2", Err("없음".into())), None);
+        assert_eq!(st.market_form.error.as_deref(), Some("없음"));
+    }
+
+    #[test]
+    fn fr_l31_14a_market_failures_read_as_the_reason() {
+        let status = |status: u16, message: &str| ApiError::Status { status, message: message.into(), code: None };
+        assert_eq!(market_failure_text(&status(400, "Open VSX 호환 갤러리가 아닙니다.")), "Open VSX 호환 갤러리가 아닙니다.");
+        assert_eq!(market_failure_text(&status(403, "owner_required")), "서버 소유자만 마켓을 바꿀 수 있습니다.");
     }
 }

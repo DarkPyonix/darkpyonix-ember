@@ -2,11 +2,14 @@
 //! window controls, so a screen can draw its own header in that strip instead of leaving an
 //! empty band above it.
 //!
-//! The toolkit reports the controls' footprint as `WindowSafeArea { top, leading, trailing }`
-//! on every system (compose-rust v0.0.11, #847), and Ember reserves exactly that, never assuming
-//! a side: macOS reports the traffic lights at the leading edge, Windows its 46x32 caption group
-//! at the trailing edge, Linux the desktop's own set (or nothing where the window manager draws
-//! the title bar). Everything but [`safe_area`] is pure.
+//! Every desktop window is `Chrome::FullSize`: content starts at the top edge of the window and
+//! the system's controls float over it. The toolkit reports the controls' footprint as
+//! `WindowSafeArea { top, leading, trailing }` on every system (compose-rust v0.0.11, #847), and
+//! Ember reserves exactly that, never assuming a side: macOS reports the traffic lights at the
+//! leading edge, Windows its 46x32 caption group at the trailing edge, Linux the desktop's own
+//! set. Nothing else reserves that strip: with the toolkit's default chrome the renderer moves
+//! the page down by the caption as well, which doubled the strip on Windows (#1448).
+//! Everything but [`safe_area`] is pure.
 
 use crate::app::ui::shell::ShellMode;
 
@@ -45,15 +48,21 @@ pub fn platform_of(os: ember_platform::os::Os) -> Platform {
 }
 
 /// The window chrome every Ember window asks for on `platform` (FR-L33), `None` for the
-/// toolkit's default. The UI is the same on every system except this strip: macOS takes
-/// `FullSize`, content under the system's traffic lights; everywhere else the default
-/// (`Modern`), where the renderer draws the platform's own caption buttons whatever the design
-/// system (compose-rust v0.0.11, #847).
+/// toolkit's default. Every desktop takes `FullSize`: content starts at the top of the window,
+/// the renderer keeps drawing the platform's own controls over it (traffic lights on macOS, the
+/// caption buttons on Windows and Linux) and the empty part of the top strip drags the window.
+/// A phone has no window chrome to ask for.
 pub fn chrome_for(platform: Platform) -> Option<compose_rust::schema::Chrome> {
     match platform {
-        Platform::MacOs => Some(compose_rust::schema::Chrome::FullSize),
-        Platform::Windows | Platform::Linux | Platform::Other => None,
+        Platform::MacOs | Platform::Windows | Platform::Linux => Some(compose_rust::schema::Chrome::FullSize),
+        Platform::Other => None,
     }
+}
+
+/// Whether Ember gives its windows an icon on `platform` (FR-L40): every desktop, where a window
+/// has a taskbar or dock entry. A phone shows the package's icon.
+pub fn has_window_icon(platform: Platform) -> bool {
+    matches!(platform, Platform::MacOs | Platform::Windows | Platform::Linux)
 }
 
 /// The safe area for a toolkit report: the report itself, on every system. Kept as a function
@@ -148,10 +157,20 @@ mod tests {
     #[test]
     fn fr_l33_each_system_gets_its_chrome_from_one_helper() {
         use compose_rust::schema::Chrome;
-        assert_eq!(chrome_for(Platform::MacOs), Some(Chrome::FullSize));
-        assert_eq!(chrome_for(Platform::Windows), None, "toolkit default: Modern");
-        assert_eq!(chrome_for(Platform::Linux), None, "toolkit default: Modern");
+        // Every desktop: the default chrome moves the page down by the caption on top of the
+        // strip Ember reserves from the safe area (64 dp above the header on Windows, #1448).
+        for desktop in [Platform::MacOs, Platform::Windows, Platform::Linux] {
+            assert_eq!(chrome_for(desktop), Some(Chrome::FullSize), "{desktop:?}");
+        }
         assert_eq!(chrome_for(Platform::Other), None);
+    }
+
+    #[test]
+    fn fr_l40_every_desktop_window_has_the_app_icon() {
+        for desktop in [Platform::MacOs, Platform::Windows, Platform::Linux] {
+            assert!(has_window_icon(desktop), "{desktop:?}");
+        }
+        assert!(!has_window_icon(Platform::Other));
     }
 
     #[test]

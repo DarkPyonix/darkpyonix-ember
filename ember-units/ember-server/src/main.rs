@@ -312,6 +312,7 @@ async fn serve_main() -> anyhow::Result<()> {
     let store_for_vscode_extensions = store.clone();
     let store_for_markets = store.clone();
     let store_for_owner_profile = store.clone();
+    let store_for_summaries = store.clone();
     // One `Enrol` for the whole process: the owner's routes (mint, confirm, deny) and the enrol door
     // (redeem, poll, from step C3a) share its failure windows and its pending-token map, which live per instance.
     let enrol = computers::enrol::Enrol::with_server_key(store.clone(), server_key, transport_on);
@@ -679,6 +680,11 @@ async fn serve_main() -> anyhow::Result<()> {
     let integration_calls = ember_server::integrations::calls::router(a2a.clone(), sessions.clone(), integrations);
     let skill_calls = ember_server::skills::calls_router(a2a.clone(), sessions.clone(), mcp.clone());
     let github_status = ember_server::api::integrations::GithubStatus::default();
+    // The Gmail weekly summary (FR-S14g) sends from the same connections in the background.
+    let _weekly_summaries = ember_server::api::integration_cards::spawn_weekly_summaries(
+        provisioning.clone(),
+        store_for_summaries,
+    );
     let app = ember_server::api::router(sessions.clone())
         .merge(computers::api::router(computers.clone(), sessions.clone()))
         .merge(computers::terms::router(computers.clone()))

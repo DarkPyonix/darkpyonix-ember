@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 mod providers;
+pub(crate) use providers::gmail_summary::MIGRATION as GMAIL_SUMMARY_MIGRATION;
 pub(super) use providers::Metrics;
 pub(crate) use providers::{github_request, read_body, Provider};
 
@@ -45,6 +46,15 @@ CREATE TABLE tool_integration_activity (
 );
 CREATE INDEX tool_integration_activity_by_integration ON tool_integration_activity (integration, seq);
 ";
+
+/// Starts the Gmail weekly summary scheduler (SPEC FR-S14g) when a Gmail connection has a
+/// schedule. `None` when nothing is scheduled.
+pub fn spawn_weekly_summaries(
+    provisioning: std::sync::Arc<Provisioning>,
+    store: std::sync::Arc<crate::store::Store>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    providers::gmail_summary::spawn(provisioning, store)
+}
 
 /// The credential file belongs to the operator, and is never passed to an agent or node.
 pub struct Provisioning {

@@ -128,3 +128,19 @@ components:
         channels:
           type: array
           items: {type: string}
+        summary:
+          type: object
+          description: Gmail weekly usage summary (FR-S14g), present only when the connection has a schedule
+          required: [weekday, hour, time_zone, next_at, last_sent_at, last_failure]
+          properties:
+            weekday: {type: string, enum: [mon, tue, wed, thu, fri, sat, sun]}
+            hour: {type: integer, minimum: 0, maximum: 23}
+            time_zone: {type: string}
+            next_at: {type: [integer, 'null'], description: Unix milliseconds}
+            last_sent_at: {type: [integer, 'null'], description: Unix milliseconds}
+            last_failure:
+              type: [object, 'null']
+              required: [at, code]
+              properties:
+                at: {type: integer, description: Unix milliseconds}
+                code: {type: string, enum: [reauth_required, unavailable]}

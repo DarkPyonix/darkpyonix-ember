@@ -303,6 +303,7 @@ const MIGRATIONS: &[&str] = &[
     crate::api::web::MIGRATION,
     crate::vscode_extensions::MIGRATION,
     crate::api::ide_markets::MIGRATION,
+    crate::api::integration_cards::GMAIL_SUMMARY_MIGRATION,
 ];
 
 /// The position of a registered migration (tests locate migrations by position, never by length).

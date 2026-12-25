@@ -262,6 +262,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("POST", "/api/sessions/{id}/lease", Token),
     ("GET", "/api/sessions/{id}/mentions", Token),
     ("POST", "/api/sessions/{id}/messages", Token),
+    ("GET", "/api/sessions/{id}/outputs", Token),
     ("POST", "/api/sessions/{id}/questions/{question_id}/answer", Token),
     ("GET", "/api/sessions/{id}/runs", Token),
     ("GET", "/api/sessions/{id}/runs/{run}/attach", Token),

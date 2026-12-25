@@ -67,7 +67,7 @@ pub fn router(sessions: Arc<Sessions>, computers: Arc<Computers>) -> Router {
         .with_state(GitState { sessions, computers })
 }
 
-fn error(code: StatusCode, msg: impl Into<String>) -> Response {
+pub(super) fn error(code: StatusCode, msg: impl Into<String>) -> Response {
     (code, Json(json!({ "error": msg.into() }))).into_response()
 }
 
@@ -161,7 +161,7 @@ fn computer_of(computers: &Computers, store: &Store, rec: &SessionRecord) -> any
 }
 
 /// Send one git operation for `rec`'s folder; `Err` is the 5xx answer for the caller.
-async fn session_git(
+pub(super) async fn session_git(
     sessions: &Sessions,
     computers: &Computers,
     rec: &SessionRecord,
@@ -217,7 +217,7 @@ pub fn record_start_commits(sessions: Arc<Sessions>, computers: Arc<Computers>) 
     })
 }
 
-fn coded(status: StatusCode, code: &str, msg: &str) -> Response {
+pub(super) fn coded(status: StatusCode, code: &str, msg: &str) -> Response {
     (status, Json(json!({ "code": code, "error": msg }))).into_response()
 }
 

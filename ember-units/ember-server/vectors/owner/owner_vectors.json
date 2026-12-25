@@ -895,6 +895,16 @@
       "class": "owner"
     },
     {
+      "method": "GET",
+      "template": "/api/owner/preferences",
+      "class": "owner"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/owner/preferences",
+      "class": "owner"
+    },
+    {
       "method": "DELETE",
       "template": "/api/owner/profile",
       "class": "owner"
@@ -907,16 +917,6 @@
     {
       "method": "PUT",
       "template": "/api/owner/profile",
-      "class": "owner"
-    },
-    {
-      "method": "GET",
-      "template": "/api/owner/preferences",
-      "class": "owner"
-    },
-    {
-      "method": "PUT",
-      "template": "/api/owner/preferences",
       "class": "owner"
     },
     {
@@ -1100,8 +1100,18 @@
       "class": "token"
     },
     {
+      "method": "GET",
+      "template": "/api/sessions/{id}/changes",
+      "class": "token"
+    },
+    {
       "method": "PUT",
       "template": "/api/sessions/{id}/computer",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/context",
       "class": "token"
     },
     {
@@ -1152,6 +1162,11 @@
     {
       "method": "POST",
       "template": "/api/sessions/{id}/messages",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/outputs",
       "class": "token"
     },
     {

@@ -40,6 +40,8 @@
 //!
 //! Git per project (FR-G4) is in [`git`]: `POST /api/projects/{name}/git/<op>`.
 //!
+//! A session's pull requests (FR-L18.13) are in [`session_outputs`]: `GET /api/sessions/{id}/outputs`.
+//!
 //! GitHub card data (FR-G13) is in [`integrations`]: `GET /api/integrations/github`.
 //!
 //! Project names are path segments: clients percent-encode them. Assignment and metadata
@@ -55,6 +57,7 @@ pub mod market_vsix;
 pub mod integration_cards;
 pub mod integrations;
 pub mod origin;
+pub mod session_outputs;
 pub mod tools;
 pub mod web;
 

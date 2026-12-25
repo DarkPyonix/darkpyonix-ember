@@ -708,6 +708,7 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(computers::manager_forward::router(computers.clone()))
         .merge(ember_server::api::harnesses::router(sessions.clone(), computers.clone()))
         .merge(ember_server::api::git::router(sessions.clone(), computers.clone()))
+        .merge(ember_server::api::session_outputs::router(sessions.clone(), computers.clone(), provisioning.clone()))
         .merge(ember_server::api::integrations::router(sessions.clone(), computers.clone(), github_status.clone()))
         .merge(ember_server::api::ide::router_with_computers(sessions.clone(), ide, computers.clone()))
         .merge({

@@ -1559,7 +1559,7 @@ pub fn PaneComposer(session: &str, busy: bool, fit: PaneFit) {
 
 /// What a pane shows at its own measured width (FR-L18.7, #1362), following the mockup's
 /// `@container pane` rules in `session.css`: at 420 dp and below the header compacts (icon
-/// toggle, 24 dp avatar) and the composer drops the model and mode chips
+/// toggle, 24 dp avatar, no enlarge button) and the composer drops the model and mode chips
 /// (`.pane-c .pc-model{display:none}`); at 260 dp and below the avatar hides
 /// (`.pane-h .bot{display:none}`). A pane not measured yet (0 dp) takes the 420 rule and keeps
 /// its avatar.
@@ -1571,11 +1571,13 @@ pub struct PaneFit {
     pub avatar: bool,
     /// The icon toggle and the 24 dp avatar in place of the segment and the 28 dp avatar.
     pub compact_header: bool,
+    /// The button that opens the session in the single view.
+    pub enlarge: bool,
 }
 
 pub fn pane_fit(pane_w: f32) -> PaneFit {
     let compact_header = pane_header_uses_icon_toggle(pane_w);
-    PaneFit { chips: !compact_header, avatar: pane_w <= 0.0 || pane_w > 260.0, compact_header }
+    PaneFit { chips: !compact_header, avatar: pane_w <= 0.0 || pane_w > 260.0, compact_header, enlarge: !compact_header }
 }
 
 /// Whether the pane header shows the single icon toggle (`.ph-mode`) instead of the 대화/터미널
@@ -1764,17 +1766,20 @@ pub fn Pane(
                                 MiniSeg(cur_toggle, move |t| tg_seg.set(t));
                             }
 
-                            let enl = on_enlarge.clone();
-                            let id_enl = id.clone();
-                            Clickable(
-                                Modifier::new()
-                                    .size(28.0, 28.0)
-                                    .min_touch_target(super::vcs::ICON_TOUCH_TARGET)
-                                    .squircle(CORNER_SM),
-                                Alignment::Center,
-                                move || enl(id_enl.clone()),
-                                || NavIcon(ICON_EXPAND_SVG, p.muted.to_argb(), 14.0),
-                            );
+                            if fit.enlarge {
+                                let enl = on_enlarge.clone();
+                                let id_enl = id.clone();
+                                NamedClickable(
+                                    super::a11y::PANE_ENLARGE,
+                                    Modifier::new()
+                                        .size(28.0, 28.0)
+                                        .min_touch_target(super::vcs::ICON_TOUCH_TARGET)
+                                        .squircle(CORNER_SM),
+                                    Alignment::Center,
+                                    move || enl(id_enl.clone()),
+                                    || NavIcon(ICON_EXPAND_SVG, p.muted.to_argb(), 14.0),
+                                );
+                            }
 
                             let ui_close = ui.clone();
                             let proj_close = proj_owned.clone();
@@ -5843,14 +5848,14 @@ mod tests {
             self.modifiers.iter().filter(|(n, _)| *n == id).map(|(_, m)| m.as_str()).collect()
         }
 
+        /// The live node named `name`, if there is one.
+        fn named(&self, name: &str) -> Option<u32> {
+            self.names.iter().filter(|(n, s)| s == name && self.parents.contains_key(n)).map(|(n, _)| *n).next_back()
+        }
+
         /// The live send button.
         fn send(&self) -> u32 {
-            self.names
-                .iter()
-                .filter(|(n, s)| s == super::super::a11y::SEND && self.parents.contains_key(n))
-                .map(|(n, _)| *n)
-                .next_back()
-                .expect("a send button in the composer")
+            self.named(super::super::a11y::SEND).expect("a send button in the composer")
         }
 
         /// The composer row and the child of it that holds the send button: the first ancestor
@@ -5915,6 +5920,25 @@ mod tests {
         let t = pane_at(902.0);
         let kids = t.children(t.composer_row().0);
         assert!(kids.len() > 2, "one pane to a row keeps the model and mode chips: {kids:?}");
+        crate::app::ui::window_size::set_opened_for_test(None);
+        compose_rust::window::reset_window_size();
+    }
+
+    /// FR-L18.7 (#1459): the mockup hides `.ph-focus` in a pane of 420 px and below.
+    #[test]
+    fn fr_l18_7_a_pane_at_420_dp_and_below_has_no_enlarge_button() {
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        let touch = format!("{:?}", compose_rust::schema::Modifier::MinTouchTarget { size: 44.0 });
+        for pane_w in [421.0, 445.0, 902.0] {
+            let t = pane_at(pane_w);
+            let enlarge = t.named(super::super::a11y::PANE_ENLARGE).unwrap_or_else(|| panic!("no enlarge button at {pane_w} dp"));
+            assert!(t.mods(enlarge).contains(&touch.as_str()), "{pane_w} dp: {:?}", t.mods(enlarge));
+        }
+        for pane_w in [420.0, 293.0, 217.0] {
+            assert_eq!(pane_at(pane_w).named(super::super::a11y::PANE_ENLARGE), None, "{pane_w} dp");
+        }
         crate::app::ui::window_size::set_opened_for_test(None);
         compose_rust::window::reset_window_size();
     }
@@ -6515,7 +6539,7 @@ mod tests {
     }
 
     /// FR-L34.3 (#1070): the phone IDE button (32x32), phone menu square (32x32), and the pane
-    /// header's grip (18x28), switch (28x28), enlarge (28x28) and close (28x28) buttons all emit
+    /// header's grip (18x28), switch (28x28) and close (28x28) buttons all emit
     /// `MinTouchTarget(44.0)` without growing their drawn dimensions.
     #[test]
     fn fr_l34_3_phone_ide_menu_and_pane_header_buttons_emit_44_dp_touch_target() {
@@ -6552,7 +6576,7 @@ mod tests {
         }
 
         // 3. Pane header buttons before the pane is measured (0 dp takes the 420 rule, so icon_toggle is true):
-        // grip (18x28) and switch, enlarge, close (each 28x28).
+        // grip (18x28) and switch, close (each 28x28). A pane this narrow has no enlarge button.
         let pane_sent = PaneTabSent::of(host_pane_phone);
         let grip = pane_sent.clicked.iter().copied().find(|&id| {
             let mods = pane_sent.mods(id);
@@ -6571,7 +6595,7 @@ mod tests {
                 mods.iter().any(|m| m == "Width(28.0)") && mods.iter().any(|m| m == "Height(28.0)")
             })
             .collect();
-        assert_eq!(square_btns.len(), 3, "expected switch, enlarge and close 28x28 buttons: {square_btns:?}");
+        assert_eq!(square_btns.len(), 2, "expected switch and close 28x28 buttons: {square_btns:?}");
         for id in square_btns {
             let mods = pane_sent.mods(id);
             assert!(mods.contains(&want_touch), "pane header 28x28 button {id} missing 44 dp touch target: {mods:?}");

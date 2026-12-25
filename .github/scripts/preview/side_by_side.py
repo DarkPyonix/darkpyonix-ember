@@ -36,20 +36,37 @@ def read_jobs(path, fields):
     return jobs
 
 
-def find_browser():
-    """CHROME_BIN, else the newest Playwright Chromium in the user cache, else Google Chrome."""
-    env = os.environ.get("CHROME_BIN")
-    if env:
-        return env
-    cache = os.path.expanduser("~/Library/Caches/ms-playwright")
+class NoBrowser(Exception):
+    """No browser can render the mockup; the text says how to give one."""
+
+
+HOW = (
+    "set CHROME_BIN to a Chrome or Chromium executable, or run\n"
+    "       uv run --with playwright playwright install chromium"
+)
+
+
+def find_browser(env=os.environ, chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"):
+    """CHROME_BIN, else the newest full Chromium Playwright installed, else Google Chrome.
+
+    Raises NoBrowser instead of leaving the choice to Playwright: without a path it starts its
+    headless shell, and on macOS no screenshot of that build finishes (#1447).
+    """
+    given = env.get("CHROME_BIN")
+    if given:
+        if "headless-shell" in os.path.basename(given) or "headless_shell" in os.path.basename(given):
+            raise NoBrowser(f"CHROME_BIN is a headless shell, which takes no screenshot on macOS\n       {HOW}")
+        return given
+    cache = env.get("PLAYWRIGHT_BROWSERS_PATH") or os.path.expanduser("~/Library/Caches/ms-playwright")
     found = sorted(
         glob.glob(os.path.join(cache, "chromium-*", "chrome-mac*", "*.app", "Contents", "MacOS", "*")),
-        key=lambda p: int("".join(c for c in p.split("chromium-")[1].split(os.sep)[0] if c.isdigit()) or 0),
+        key=lambda p: int("".join(c for c in p.split("chromium-")[-1].split(os.sep)[0] if c.isdigit()) or 0),
     )
     if found:
         return found[-1]
-    chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-    return chrome if os.path.exists(chrome) else None
+    if os.path.exists(chrome):
+        return chrome
+    raise NoBrowser(f"no Chromium in {cache} and no Google Chrome to render the mockup\n       {HOW}")
 
 
 def js_string(text):
@@ -61,7 +78,11 @@ def render(args):
 
     root = pathlib.Path(args.mockup_dir).resolve()
     jobs = read_jobs(args.jobs, 7)
-    browser_path = find_browser()
+    try:
+        browser_path = find_browser()
+    except NoBrowser as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     failed = 0
     with sync_playwright() as p:
         try:
@@ -71,10 +92,8 @@ def render(args):
                 headless=True,
                 args=["--use-mock-keychain", "--password-store=basic"],
             )
-        except Exception as e:  # no browser: say how to give one
-            print(f"error: no Chromium to render the mockup ({str(e).splitlines()[0]})", file=sys.stderr)
-            print("       set CHROME_BIN to a Chrome or Chromium executable, or run", file=sys.stderr)
-            print("       uv run --with playwright playwright install chromium", file=sys.stderr)
+        except Exception as e:
+            print(f"error: {browser_path} did not start ({str(e).splitlines()[0]})\n       {HOW}", file=sys.stderr)
             return 2
         try:
             for out, width, height, theme, url, storage, action in jobs:

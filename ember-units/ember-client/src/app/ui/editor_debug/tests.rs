@@ -441,19 +441,23 @@ fn fr_l31_42_run_button_starts_the_selected_configuration() {
     );
 }
 
+thread_local! {
+    static CLOSES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 fn breakpoint_editor() -> Element {
-    rsx! { BreakpointEditor { breakpoint: breakpoint(), send: record } }
+    rsx! { BreakpointEditor { breakpoint: breakpoint(), send: record, close: |_| CLOSES.set(CLOSES.get() + 1) } }
 }
 
 #[test]
 fn fr_l31_42_breakpoint_editor_saves_conditions_and_log_messages() {
     let mut dom = HtmlDom::new(breakpoint_editor);
-    click(&mut dom, "debug-edit-breakpoint");
     dom.layout(1000.0, 600.0, 1.0);
-    let condition = dom.element_by_id("debug-breakpoint-condition").unwrap();
+    let condition = dom.element_by_id("debug-breakpoint-condition").expect("the editor is open as it shows");
     let log = dom.element_by_id("debug-breakpoint-log").unwrap();
     dom.input(condition, "count == 2");
     dom.input(log, "count = {count}");
+    CLOSES.set(0);
     click(&mut dom, "debug-save-breakpoint");
     assert_eq!(
         requests(),
@@ -465,6 +469,23 @@ fn fr_l31_42_breakpoint_editor_saves_conditions_and_log_messages() {
             enabled: true,
         }]
     );
+    assert_eq!(CLOSES.get(), 1, "저장 closes the editor");
+}
+
+#[test]
+fn fr_l31_42_breakpoint_editor_opens_only_when_asked_not_on_the_caret_line() {
+    let mut controls = DebugControls {
+        view: DebugView { breakpoints: vec![breakpoint()], ..Default::default() },
+        ..Default::default()
+    };
+    // The caret on line 2, the breakpoint's line, opens nothing (#1158): nothing asked for it.
+    assert_eq!(controls.editing_target(&uri()), None);
+    // Edit Breakpoint asks for it, for this breakpoint only, in its own file only.
+    controls.editing = Some("bp".into());
+    assert_eq!(controls.editing_target(&uri()).map(|bp| bp.id.as_str()), Some("bp"));
+    assert_eq!(controls.editing_target(&UriComponents::remote("sample", "/work/other.py")), None);
+    controls.editing = Some("gone".into());
+    assert_eq!(controls.editing_target(&uri()), None);
 }
 
 fn stopped_at(line: u32, column: u32) -> StoppedLocation {

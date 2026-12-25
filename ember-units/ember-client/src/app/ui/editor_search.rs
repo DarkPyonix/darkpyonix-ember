@@ -467,7 +467,7 @@ pub mod view {
     pub fn apply_pending_reveal(s: &Shared) {
         let ui = ui();
         let Some((path, m)) = ui.reveal.read().clone() else { return };
-        let active = s.bridge.borrow().active_document().map(|d| d.uri.path.clone());
+        let active = s.current_document(&s.bridge.borrow()).map(|d| d.uri.path.clone());
         if active.as_deref() != Some(path.as_str()) {
             REVEAL_SEEN.with(|c| c.set(false));
             return;

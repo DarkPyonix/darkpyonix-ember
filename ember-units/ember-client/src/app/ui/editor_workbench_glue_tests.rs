@@ -2442,3 +2442,28 @@ fn fr_l31_5_a_click_on_a_tab_does_not_move_it() {
     page.dom.render();
     assert_eq!(tab_order(), ["/w/a.rs", "/w/b.rs", "/w/c.rs"]);
 }
+
+// FR-B5: two windows of one editor share the documents, so which one a window shows is its own
+// tabs' business, not that of the document the session opened last.
+#[test]
+fn fr_b5_the_document_a_window_shows_is_the_one_of_its_current_tab() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = page_with_three_tabs();
+    for (generation, path) in [(1, "/w/a.rs"), (2, "/w/b.rs")] {
+        page.deliver(SessionUpdate::Opened {
+            uri: UriComponents::remote("test", path),
+            generation,
+            text: String::new(),
+            language_id: "rust".into(),
+            tab_width: 4,
+        });
+    }
+    let s = super::shared();
+    let shown = |s: &super::Shared| s.current_document(&s.bridge.borrow()).map(|d| d.uri.path.clone());
+    assert_eq!(shown(&s).as_deref(), Some("/w/a.rs"), "b.rs opened last, a.rs is the current tab");
+    let mut tabs = s.tabs;
+    tabs.write().activate("/w/b.rs");
+    assert_eq!(shown(&s).as_deref(), Some("/w/b.rs"));
+    tabs.write().activate("/w/c.rs");
+    assert_eq!(shown(&s), None, "c.rs is not open in the session");
+}

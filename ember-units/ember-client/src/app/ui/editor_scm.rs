@@ -3007,10 +3007,9 @@ mod tests {
         let event = bridge.on_code_changed(&uri, 1, WidgetRange::new(WidgetPos::new(0, 0), WidgetPos::new(0, 0)), "// ".into());
         assert!(matches!(event, Some((ref u, 3, _)) if *u == uri));
         bridge.apply(SessionUpdate::Dirty { uri: uri.clone(), dirty: true });
-        let tab = bridge.active_document().unwrap();
+        let tab = bridge.document(&uri).unwrap();
         assert_eq!(tab.text, "// one\n2\nthree");
         assert!(tab.dirty, "the tab shows the unsaved mark of an edit made in the diff");
-        assert_eq!(bridge.document(&uri).unwrap(), tab);
     }
 
     #[test]

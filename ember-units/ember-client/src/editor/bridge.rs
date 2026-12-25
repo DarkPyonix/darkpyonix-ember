@@ -318,7 +318,6 @@ pub fn apply_text_change(text: &str, range: WidgetRange, insert: &str) -> Option
 #[derive(Debug, Default)]
 pub struct WidgetBridge {
     docs: HashMap<String, DocumentWidgetState>,
-    active: Option<String>,
     problems: Vec<crate::editor::diagnostics::Problem>,
     output_channels: Vec<crate::editor::output::OutputChannel>,
     active_output_channel: Option<String>,
@@ -385,14 +384,13 @@ impl WidgetBridge {
                     doc.text = text;
                     doc.language_id = language_id;
                     doc.tab_width = tab_width;
-                    self.active = Some(key);
                     return BridgeAction::None;
                 }
                 let lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
                 let indent = compute_indent_folds(&lines, tab_width);
                 let folds = merge_folds(0, lines.len(), &[], &indent, &std::collections::HashSet::new());
                 self.docs.insert(
-                    key.clone(),
+                    key,
                     DocumentWidgetState {
                         uri,
                         generation,
@@ -416,7 +414,6 @@ impl WidgetBridge {
                         folds,
                     },
                 );
-                self.active = Some(key);
                 BridgeAction::None
             }
             SessionUpdate::OpenFailed { uri, error } => BridgeAction::OpenFailed { uri, error },
@@ -522,9 +519,6 @@ impl WidgetBridge {
                 let key = uri.key();
                 self.docs.remove(&key);
                 self.problems.retain(|p| p.uri.path != uri.path && p.uri.key() != key);
-                if self.active.as_deref() == Some(key.as_str()) {
-                    self.active = self.docs.keys().next().cloned();
-                }
                 BridgeAction::None
             }
             SessionUpdate::ConnectionLost { reason } => {
@@ -589,22 +583,10 @@ impl WidgetBridge {
         self.docs.get(&uri.key())
     }
 
-    pub fn active_document(&self) -> Option<&DocumentWidgetState> {
-        let key = self.active.as_ref()?;
-        self.docs.get(key)
-    }
-
     /// Hide the failed save of a document (the bar's 닫기); the next failure shows again (FR-L31.6).
     pub fn dismiss_save_error(&mut self, uri: &UriComponents) {
         if let Some(doc) = self.docs.get_mut(&uri.key()) {
             doc.save_error = None;
-        }
-    }
-
-    pub fn set_active(&mut self, uri: &UriComponents) {
-        let key = uri.key();
-        if self.docs.contains_key(&key) {
-            self.active = Some(key);
         }
     }
 

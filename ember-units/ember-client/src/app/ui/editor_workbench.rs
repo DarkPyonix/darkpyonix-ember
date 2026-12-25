@@ -147,6 +147,16 @@ pub struct Shared {
     pub agent: crate::app::ui::editor_agent::AgentTool,
 }
 
+impl Shared {
+    /// The document of this window's current tab. Each window of an editor has tabs of its own
+    /// over the one set of documents in the bridge (FR-B5).
+    pub(crate) fn current_document<'b>(&self, bridge: &'b WidgetBridge) -> Option<&'b crate::editor::bridge::DocumentWidgetState> {
+        let tabs = self.tabs.peek();
+        let uris = self.uris.borrow();
+        bridge.document(uris.get(tabs.current_path()?)?)
+    }
+}
+
 // WidgetView accepts a function without props and owns a separate tree. Share signals between
 // the trees until WidgetView supports props and flex stretch sizing (dioxus-compose #160).
 static DOUBLE_SHIFT: crate::app::open_editors::PerWindow<RefCell<super::editor::DoubleShift>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(super::editor::DoubleShift::default()));
@@ -448,13 +458,13 @@ fn editor_pane() -> Element {
     }
     let _ = *s.revision.read();
     let _ = s.tabs.read();
-    let active = s.bridge.borrow().active_document().map(|d| (d.uri.clone(), d.generation));
+    let active = s.current_document(&s.bridge.borrow()).map(|d| (d.uri.clone(), d.generation));
     match &active {
         Some((uri, generation)) => { report_mount(&s, uri, *generation); }
         None => forget_mount(),
     }
     // After the mount is reported, so the copy carries the widget's numbering.
-    let doc = s.bridge.borrow().active_document().cloned();
+    let doc = s.current_document(&s.bridge.borrow()).cloned();
     let Some(doc) = doc else { return rsx! {}; };
     let generation = doc.generation;
     let uri = doc.uri.clone();
@@ -706,7 +716,7 @@ pub mod page {
 
     /// Open the find bar, or refocus the query field when already open.
     pub fn open_find_bar(s: &Shared) -> bool {
-        if s.bridge.borrow().active_document().is_none() {
+        if s.current_document(&s.bridge.borrow()).is_none() {
             notice("찾을 파일이 열려 있지 않습니다");
             return false;
         }
@@ -1058,7 +1068,7 @@ pub mod page {
                 let line0 = line.saturating_sub(1) as u32;
                 let col0 = column.unwrap_or(1).saturating_sub(1) as u32;
                 let target = crate::app::ui::find::Match { line: line0, start: col0, end: col0 };
-                if s.bridge.borrow().active_document().is_some_and(|d| d.uri.path == path) {
+                if s.current_document(&s.bridge.borrow()).is_some_and(|d| d.uri.path == path) {
                     find_send(s, Some(target), Vec::new());
                 } else {
                     crate::app::ui::editor_search::view::schedule_reveal(&path, target);
@@ -1329,7 +1339,7 @@ pub mod page {
     fn find_go(s: &Shared, forward: bool) {
         let (matches, truncated, text) = {
             let bridge = s.bridge.borrow();
-            let Some(doc) = bridge.active_document() else { return; };
+            let Some(doc) = s.current_document(&bridge) else { return; };
             let (m, tr) = crate::app::ui::find::cached_doc_matches(&doc.uri.key(), doc.generation, doc.version, &s.find.query.read(), find_options(s), || &doc.text);
             let text = if tr { Some(doc.text.clone()) } else { None };
             (m, tr, text)
@@ -1366,7 +1376,7 @@ pub mod page {
     fn find_replace_one(s: &Shared) {
         let (matches, text) = {
             let bridge = s.bridge.borrow();
-            let Some(doc) = bridge.active_document() else { return; };
+            let Some(doc) = s.current_document(&bridge) else { return; };
             (crate::app::ui::find::cached_doc_matches(&doc.uri.key(), doc.generation, doc.version, &s.find.query.read(), find_options(s), || &doc.text).0, doc.text.clone())
         };
         let mut current = s.find.current;
@@ -1380,7 +1390,7 @@ pub mod page {
     fn find_replace_all(s: &Shared) {
         let ((matches, truncated), text) = {
             let bridge = s.bridge.borrow();
-            let Some(doc) = bridge.active_document() else { return; };
+            let Some(doc) = s.current_document(&bridge) else { return; };
             (crate::app::ui::find::cached_doc_matches(&doc.uri.key(), doc.generation, doc.version, &s.find.query.read(), find_options(s), || &doc.text), doc.text.clone())
         };
         if matches.is_empty() { return; }
@@ -1407,7 +1417,7 @@ pub mod page {
                 let on = *in_sel.read();
                 if !on {
                     let (anchor, active) = *s.find.selection.read();
-                    let text = s.bridge.borrow().active_document().map(|d| d.text.clone()).unwrap_or_default();
+                    let text = s.current_document(&s.bridge.borrow()).map(|d| d.text.clone()).unwrap_or_default();
                     let mut scope = s.find.scope;
                     scope.set(crate::app::ui::find::Scope::from_selection(anchor, active, &text));
                 }
@@ -1437,7 +1447,7 @@ pub mod page {
         let q = query.read().clone();
         let (matches, truncated) = {
             let bridge = s.bridge.borrow();
-            if let Some(doc) = bridge.active_document() {
+            if let Some(doc) = s.current_document(&bridge) {
                 crate::app::ui::find::cached_doc_matches(&doc.uri.key(), doc.generation, doc.version, &q, find_options(s), || &doc.text)
             } else {
                 (Vec::new(), false)
@@ -1446,7 +1456,7 @@ pub mod page {
         let regex_bad = crate::app::ui::find::regex_error(&q, find_options(s)).is_some();
         let counter = if regex_bad { "잘못된 정규식".to_string() } else if truncated { format!("{}개 이상", crate::app::ui::find::MAX_MATCHES) } else { crate::app::ui::find::count_text(current.read().filter(|i| *i < matches.len()), matches.len(), &q) };
         let (prev_s, next_s, one_s, all_s, key_s, enter_s) = (s.clone(), s.clone(), s.clone(), s.clone(), s.clone(), s.clone());
-        let has_doc = s.bridge.borrow().active_document().is_some();
+        let has_doc = s.current_document(&s.bridge.borrow()).is_some();
         let has_matches = has_doc && (!matches.is_empty() || truncated);
         let (case_on, word_on) = (*case_sensitive.read(), *whole_word.read());
         let (regex_on, preserve_on, sel_on) = (*s.find.regex.read(), *s.find.preserve_case.read(), *s.find.in_selection.read());
@@ -1590,7 +1600,7 @@ pub mod page {
     /// The hover card over the editor, when the active document has a hover and its position's
     /// rectangle is known (SPEC FR-E3).
     pub(super) fn hover_card(s: &super::Shared) -> Element {
-        let doc = s.bridge.borrow().active_document().cloned();
+        let doc = s.current_document(&s.bridge.borrow()).cloned();
         let Some(doc) = doc else { return rsx! {} };
         let Some(hover) = doc.hover.as_ref() else { return rsx! {} };
         let Some(card) = crate::app::ui::editor::hover_card(hover) else { return rsx! {} };
@@ -1811,8 +1821,6 @@ pub mod page {
         let paths: Vec<String> = tabs.read().paths().into_iter().map(str::to_owned).collect();
         let bridge = s.bridge.borrow();
         let uris = s.uris.borrow();
-        if let Some(uri) = current.as_ref().and_then(|p| uris.get(p)) { drop(bridge); s.bridge.borrow_mut().set_active(uri); } else { drop(bridge); }
-        let bridge = s.bridge.borrow();
         let active = current.as_ref().and_then(|p| uris.get(p)).and_then(|u| bridge.document(u)).cloned();
         let open_error = current.as_ref().and_then(|p| s.open_errors.borrow().get(p).cloned());
         let dirty: Vec<bool> = paths.iter().map(|p| uris.get(p).and_then(|u| bridge.document(u)).is_some_and(|d| d.dirty)).collect();
@@ -4070,7 +4078,7 @@ pub mod page {
         let abs = current?;
         let (dirty, version, text) = {
             let bridge = s.bridge.borrow();
-            let doc = bridge.active_document().filter(|d| d.uri.path == abs)?;
+            let doc = s.current_document(&bridge).filter(|d| d.uri.path == abs)?;
             (doc.dirty, doc.version, doc.dirty.then(|| doc.text.clone()))
         };
         let unsaved = if dirty { text.as_deref().map(|t| (version, t)) } else { None };

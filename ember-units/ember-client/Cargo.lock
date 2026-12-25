@@ -1297,7 +1297,7 @@ dependencies = [
 [[package]]
 name = "dioxus-compose"
 version = "0.0.1"
-source = "git+https://github.com/DarkPyonix/dioxus-compose?rev=2d87ba8ccdfdff6efd3cb90845ca01f5a24cf975#2d87ba8ccdfdff6efd3cb90845ca01f5a24cf975"
+source = "git+https://github.com/DarkPyonix/dioxus-compose?rev=64f0d2878b668a08dc4b68d7992d615ce7cbbd4b#64f0d2878b668a08dc4b68d7992d615ce7cbbd4b"
 dependencies = [
  "blitz-dom",
  "blitz-html",

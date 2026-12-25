@@ -11,6 +11,8 @@
 //! - `terminal.integrated.enableMultiLinePasteWarning` (`auto` by default) asks before a multi-line
 //!   paste; `auto` skips the question when bracketed paste is on or the text is one line plus a
 //!   trailing line break.
+//! - A key that types a character is left to the input method, and the character it gives back
+//!   (`input`) is what is sent.
 //! - IME: only committed text (`compositionend`) reaches the PTY. The preedit of
 //!   `compositionstart` and `compositionupdate`, and key presses while a composition is open,
 //!   are not sent, as xterm.js's `CompositionHelper` does.
@@ -103,6 +105,14 @@ pub fn resolve_paste(text: &str, choice: PasteChoice) -> Option<String> {
         PasteChoice::SingleLine => Some(text.replace(['\r', '\n'], "")),
         PasteChoice::Cancel => None,
     }
+}
+
+/// True for a key press that types a character. It is left to the input method, which starts a
+/// composition with it or gives the character back as `input` (FR-L31.21).
+pub fn types_text(name: &str, ctrl: bool, alt: bool, meta: bool) -> bool {
+    let mut chars = name.chars();
+    let one = matches!((chars.next(), chars.next()), (Some(c), None) if !c.is_control());
+    one && !ctrl && !alt && !meta
 }
 
 /// IME composition filter: only committed text goes to the PTY.
@@ -216,6 +226,19 @@ pub const PASTE_TOO_LONG: &str = "클립보드 텍스트가 너무 길어 붙여
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr_l31_21_only_a_character_without_a_modifier_is_text() {
+        for name in ["a", "A", "!", " ", "ㅎ"] {
+            assert!(types_text(name, false, false, false), "{name:?}");
+            assert!(!types_text(name, true, false, false), "Ctrl+{name:?}");
+            assert!(!types_text(name, false, true, false), "Alt+{name:?}");
+            assert!(!types_text(name, false, false, true), "Meta+{name:?}");
+        }
+        for name in ["Enter", "Backspace", "ArrowUp", "F5", "\r", ""] {
+            assert!(!types_text(name, false, false, false), "{name:?}");
+        }
+    }
 
     #[test]
     fn fr_l31_21_the_setting_reads_strings_and_old_booleans() {

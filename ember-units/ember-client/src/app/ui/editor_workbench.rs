@@ -3596,6 +3596,7 @@ pub mod page {
         let view = panel_view(&handle.snapshot());
         let key_handle = handle.clone();
         let ime_handle = handle.clone();
+        let text_handle = handle.clone();
         let control_handle = handle.clone();
         let paste_confirm_key = s.term_paste_confirm;
         let pending_paste_text = s.term_paste_confirm.read().text().map(str::to_owned);
@@ -3664,11 +3665,21 @@ pub mod page {
                         return;
                     }
                     event.stop_propagation();
+                    if crate::app::terminal_input::types_text(&name, m.contains(Modifiers::CONTROL), m.contains(Modifiers::ALT), m.contains(Modifiers::META)) {
+                        return;
+                    }
                     event.prevent_default();
                     if let Some(bytes) = bytes
                         && sends_input(&key_handle.snapshot()) {
                             key_handle.send_input(&bytes);
                         }
+                },
+                // A character the input method committed without composing it.
+                oninput: move |event| {
+                    let bytes = terminal_stream::text_bytes(&event.value());
+                    if !bytes.is_empty() && sends_input(&text_handle.snapshot()) {
+                        text_handle.send_input(&bytes);
+                    }
                 },
                 oncompositionstart: move |_| TERMINAL_IME.with(|ime| ime.borrow_mut().start()),
                 oncompositionupdate: move |event| TERMINAL_IME.with(|ime| ime.borrow_mut().update(&event.data().data())),

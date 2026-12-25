@@ -1,6 +1,6 @@
 //! What is typed in the editor's terminal panel reaches the shell (#1491), from the reports a
 //! renderer sends to the bytes on the attach socket: a press on the panel asks the renderer to
-//! focus it, and the keys the renderer then reports on that box are sent. The server is a mock of
+//! focus it, and the keys and the text the renderer then reports on that box are sent. The server is a mock of
 //! the terminal routes that keeps the bytes it is sent.
 
 use std::cell::RefCell;
@@ -13,10 +13,7 @@ use axum::routing::get;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use dioxus_compose::Host;
-use dioxus_compose::html::prelude::dioxus_core::ScopeId;
-use dioxus_compose::html::prelude::dioxus_elements::{Code, Key, Modifiers};
 use dioxus_compose::html::prelude::*;
-use dioxus_compose::html::{HtmlDom, NodeId};
 use dioxus_compose::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
 use dioxus_compose::schema::{EventPayload, Key as WireKey, Modifier, PointerKind, PointerType, PropertyKind, WheelDeltaMode};
 use serde_json::json;
@@ -189,9 +186,12 @@ impl Panel {
         }
     }
 
-    fn send(&mut self, node: u32, handler: u64, payload: EventPayload<'_>) {
-        let batch = self.host.dispatch(HostEvent::new(node, handler, payload)).expect("dispatch").0.to_vec();
+    /// Sends a report and returns the page's answer: 1 when it used the event.
+    fn send(&mut self, node: u32, handler: u64, payload: EventPayload<'_>) -> i64 {
+        let (batch, answer) = self.host.dispatch(HostEvent::new(node, handler, payload)).expect("dispatch");
+        let batch = batch.to_vec();
         self.read(&batch);
+        answer
     }
 
     /// Presses the panel's output area and returns the box the renderer is asked to focus.
@@ -232,10 +232,24 @@ impl Panel {
     }
 
     /// A key as the renderer reports it on the box it gave the focus.
-    fn key(&mut self, node: u32, key: WireKey, text: &str, meta_key: bool) {
+    fn key(&mut self, node: u32, key: WireKey, text: &str, meta_key: bool) -> i64 {
         let handler = self.handlers.get(&(node, PropertyKind::OnKeyDown as u32)).expect("the focused box takes keys").1;
         let payload = EventPayload::KeyDown { key, shift_key: false, ctrl_key: false, alt_key: false, meta_key, repeat: false, code: 0, text };
-        self.send(node, handler, payload);
+        self.send(node, handler, payload)
+    }
+
+    /// What the input method of the focused box reports: 0 a composition starts, 1 it changes, 2 it
+    /// ends with `text`, 3 `text` without a composition.
+    fn input_method(&mut self, node: u32, phase: u32, text: &str) {
+        let handler = self.handlers.get(&(node, PropertyKind::OnTextInput as u32)).expect("the focused box takes text").1;
+        self.send(node, handler, EventPayload::TextInput { phase, text });
+    }
+
+    /// A typed letter: its key goes on to the input method, which gives the letter back.
+    #[track_caller]
+    fn letter(&mut self, node: u32, letter: &str) {
+        assert_eq!(self.key(node, WireKey::Other, letter, false), 0, "the key goes on to the input method");
+        self.input_method(node, 3, letter);
     }
 
     /// ⌘V with `text` on the clipboard.
@@ -259,7 +273,7 @@ fn fr_l31_21_a_press_focuses_the_terminal_and_typed_keys_reach_the_shell() {
     let mut panel = Panel::open();
     let terminal = panel.press();
     for letter in ["l", "s"] {
-        panel.key(terminal, WireKey::Other, letter, false);
+        panel.letter(terminal, letter);
     }
     panel.key(terminal, WireKey::Enter, "Enter", false);
     sent(&typed, b"ls\r");
@@ -282,40 +296,22 @@ fn fr_l31_21_a_paste_reaches_the_shell_and_several_lines_ask_first() {
     sent(&typed, "echo 한글one\rtwo".as_bytes());
 }
 
-/// The page's half of Korean input: of a composition only the committed text is sent, and the
-/// keys pressed while it is open are not.
+/// A Korean composition reaches the shell as its committed text, once: the key that starts it is
+/// left to the input method, and neither the letters on the way nor the keys during it are sent.
 #[test]
 fn fr_l31_21_a_korean_composition_sends_only_the_committed_text() {
     let _guard = crate::app::services::test_guard();
     let typed = shell();
-    let _window = Window;
-    let mut dom = HtmlDom::with_config(app, super::page::config());
-    dom.render();
-    let end = Instant::now() + Duration::from_secs(10);
-    while !dom.document().root_element().text_content().contains(PROMPT) {
-        assert!(Instant::now() < end, "the terminal is not drawn");
-        std::thread::sleep(Duration::from_millis(5));
-        dom.virtual_dom_mut().mark_dirty(ScopeId::APP);
-        dom.render();
+    let mut panel = Panel::open();
+    let terminal = panel.press();
+    assert_eq!(panel.key(terminal, WireKey::Other, "g", false), 0, "the key goes on to the input method");
+    panel.input_method(terminal, 0, "");
+    for text in ["ㅎ", "하", "한"] {
+        panel.input_method(terminal, 1, text);
     }
-    let terminal = terminal_of(&dom);
-    dom.composition_start(terminal, "");
-    dom.composition_update(terminal, "하");
-    dom.key_down(terminal, Key::Character("ㄴ".into()), Code::KeyS, Modifiers::empty());
-    dom.composition_update(terminal, "한");
-    dom.composition_end(terminal, "한");
-    dom.key_down(terminal, Key::Character("!".into()), Code::Digit1, Modifiers::SHIFT);
-    sent(&typed, "한!".as_bytes());
-}
-
-/// The panel's box in the page; the writer also keeps each template as a detached subtree.
-fn terminal_of(dom: &HtmlDom) -> NodeId {
-    let doc = dom.document();
-    let root = doc.root_element().id;
-    let connected = |id: NodeId| std::iter::successors(Some(id), |&id| doc.get_node(id).and_then(|n| n.parent)).any(|id| id == root);
-    let is_terminal = |id: NodeId| {
-        let attrs = doc.get_node(id).and_then(|n| n.attrs());
-        attrs.is_some_and(|attrs| attrs.iter().any(|a| &*a.name.local == "class" && a.value == "ed-term"))
-    };
-    doc.tree().iter().map(|(id, _)| id).find(|&id| is_terminal(id) && connected(id)).expect("the terminal's box")
+    panel.key(terminal, WireKey::Other, "s", false);
+    panel.input_method(terminal, 2, "한");
+    panel.letter(terminal, "!");
+    assert_eq!(panel.key(terminal, WireKey::Enter, "Enter", false), 1, "Return is the terminal's own");
+    sent(&typed, "한!\r".as_bytes());
 }

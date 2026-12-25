@@ -694,6 +694,8 @@ async fn serve_main() -> anyhow::Result<()> {
         provisioning.clone(),
     );
     discord_bridge.clone().start();
+    // FR-L18.14: every new session's start commit, for its 변경 사항 card.
+    let _ = ember_server::api::git::record_start_commits(sessions.clone(), computers.clone());
     let app = ember_server::api::router(sessions.clone())
         .merge(computers::api::router(computers.clone(), sessions.clone()))
         .merge(computers::terms::router(computers.clone()))

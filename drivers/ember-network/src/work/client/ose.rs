@@ -42,7 +42,46 @@ impl WorkClient {
         }
     }
 
-    /// Installs an extension through the node's manager.
+    /// Stores the VSIX `data` in the node's manager under its SHA-256 (SPEC `FR-L31.14a` (4)). A
+    /// node from before this kind refuses it with [`wire::RefusalCode::UnknownKind`].
+    pub async fn put_ose_vsix(&self, sha256: &str, data: &[u8]) -> Result<()> {
+        self.put_vsix(sha256, data, false).await
+    }
+
+    /// Sends the VSIX `data` for the editor settings that will name it by `sha256` (SPEC `FR-W6`
+    /// (3)); the node keeps it in its state folder.
+    pub async fn put_editor_vsix(&self, sha256: &str, data: &[u8]) -> Result<()> {
+        self.put_vsix(sha256, data, true).await
+    }
+
+    /// Those of `sha256s` the node has no good copy of (SPEC `FR-W6` (3)). A node from before this
+    /// kind refuses it with [`wire::RefusalCode::UnknownKind`].
+    pub async fn missing_editor_vsix(&self, sha256s: Vec<String>) -> Result<Vec<String>> {
+        let kind = work::Kind::EditorVsixMissing(wire::EditorVsixMissing { sha256s });
+        match self.start(kind).await?.read().await? {
+            output::Kind::EditorVsixMissing(missing) => Ok(missing.sha256s),
+            _ => Err(WorkError::Protocol("expected the missing VSIX files".into())),
+        }
+    }
+
+    async fn put_vsix(&self, sha256: &str, data: &[u8], keep: bool) -> Result<()> {
+        let put = wire::OseVsixPut { sha256: sha256.into(), size: super::data_size(data)?, keep };
+        let mut stream = self.start(work::Kind::OseVsixPut(put)).await?;
+        let sent = stream.send_chunks(0, data).await;
+        super::done(stream.answer_after(sent).await?)
+    }
+
+    /// Installs the VSIX [`WorkClient::put_ose_vsix`] stored under `sha256`.
+    pub async fn install_ose_vsix(&self, id: &str, version: &str, sha256: &str) -> Result<(u16, Vec<u8>)> {
+        self.ose_extension(work::Kind::OseExtensionInstall(wire::OseExtensionInstall {
+            id: id.into(),
+            version: Some(version.into()),
+            vsix: Some(sha256.into()),
+        }))
+        .await
+    }
+
+    /// Installs an extension from Open VSX through the node's manager.
     pub async fn install_ose_extension(
         &self,
         id: &str,
@@ -51,6 +90,7 @@ impl WorkClient {
         self.ose_extension(work::Kind::OseExtensionInstall(wire::OseExtensionInstall {
             id: id.into(),
             version: version.map(str::to_owned),
+            vsix: None,
         }))
         .await
     }

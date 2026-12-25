@@ -7,7 +7,6 @@
 //!
 //! - This module's root ([`wire`]): the JSON types the server still answers its own clients with
 //!   (the node's health as a [`Health`], metrics samples, file errors).
-//! - [`keystore`]: secret keys in the OS keystore, with a file fallback (SPEC `FR-S13`).
 //! - [`enrol_seal`]: the sealed credential and the server proof of the enrol flow (SPEC
 //!   `FR-C2d`, `FR-C2j`).
 //!
@@ -16,7 +15,6 @@
 //! and callers name them by their `ember_platform::types` path.
 
 pub mod enrol_seal;
-pub mod keystore;
 pub mod wire;
 
 pub use wire::*;

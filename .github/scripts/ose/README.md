@@ -59,21 +59,25 @@ workflow then still had a `pull_request` trigger. GitHub held those runs for app
 gone since development CI became dispatch-only (`ci.yml` calls this workflow), so they do not recur.
 
 Compile-only work runs on `macos-15-intel`, so `darwin-arm64` is cross-built there with
-`npm_config_arch=arm64` (as upstream's darwin pipeline does), and `build.sh` checks that the bundled
-`node` and every compiled `build/Release/*.node` contain arm64. Only jobs that run arm64 code use
+`npm_config_arch=arm64` (as upstream's darwin pipeline does), and `build.sh` runs `check-arch.sh`,
+which checks that every Mach-O file in the tree contains arm64. That covers the bundled `node`,
+compiled `build/Release/*.node` modules and prebuilt binaries that are copied in, not compiled
+(`@vscode/ripgrep`'s `bin/rg`, `prebuilds/<platform>-<arch>/`). Only jobs that run arm64 code use
 `macos-15`, because GitHub cancelled hosted macOS arm64 build jobs unacquired (#1300). A
 cross-built archive cannot run on its build runner, so `build.sh` refuses `--smoke` for it, and
-`smoke.sh` runs first in that target's Live checks instead.
+`smoke.sh` runs first in that target's own live checks job instead.
 
-After the build, the **Live checks** job runs once per target on its run runner
-(`docs/SPEC.md`, FR-W4 acceptance step 4). It downloads the archive the run built, verifies the
-checksum, unpacks it, and runs the Ember editor session's live tests against it
+After the build, the live checks (`.github/actions/ose-live`) run once per Unix target on its run
+runner (`docs/SPEC.md`, FR-W4 acceptance step 4): in the target's **Build and check OSE** job when
+the build runner can run it, and in the **Live checks of the cross-built OSE** job for
+`darwin-arm64`. They take the archive the run built, verify the
+checksum, unpack it, and run the Ember editor session's live tests against it
 (`ember-units/ember-client/tests/live_ose.rs`, `ember-units/ember-client/tests/live_session.rs`,
 `ember-units/ember-client/tests/fr_l31_14_live_extensions.rs`), then the extension regression. These tests are
 test targets of ember-client's `live-ose` feature (no code effect), so the normal `cargo test`
 neither builds nor ignores them; the job runs each with `--features live-ose`. A failing live
 test fails the run, so `publish-ose.yml` publishes nothing from it. In CI run 45000437147
-(2026-11-22, `ci/em-train-6`), all five build targets, all four Unix Live checks and NFR-W1
+(2026-11-22, `ci/em-train-6`), all five build targets, all four Unix live checks and NFR-W1
 regression legs (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`), and **Smoke
 (windows-x64)** passed. The first `ose-v1.139.1` GitHub release has not been published yet
 (owner-gated).
@@ -141,7 +145,7 @@ OSE_REGRESS_OUT=.scratch/regress .github/scripts/ose/regress.sh "$(dirname "$(di
 `OSE_REGRESS_OUT` keeps `results.json` (the status of every listed extension), `installed.txt` and
 the extension host logs, and `protocol-gaps.json`: the FR-E9 records of the run (every `todo`
 method with a value that got the fallback reply, with its count and the extensions that named
-themselves in an argument). In CI the Live checks job runs this per target and uploads the folder
+themselves in an argument). In CI the live checks run this per target and uploads the folder
 as `ose-regress-<target>`.
 
 The RPC wire does not say which extension made a call, so `OSE_REGRESS_MODE=per-extension` runs
@@ -164,9 +168,8 @@ The first run (Ember CI 44946499791, 2026-11-21) pinned `ms-python.debugpy` 2026
 `regress.py parse-log` walks the data folder itself and a parse error fails the step). In CI run
 45000437147 (2026-11-22, `ci/em-train-6`), all five extensions installed and activated on all four
 Unix targets (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`), and `expected.json`
-records both runs in `_runs`. The step still runs with `continue-on-error: true`: the owner has
-not confirmed the extension list yet, and promoting it to blocking happens in its own PR. The
-check is "installed and activated without a failure line". Results are compared with our own
+records both runs in `_runs`. The owner confirmed the list on 2026-12-04 (INTENT D64), so the
+step is a gate: a regression fails the run and blocks a release. The check is "installed and activated without a failure line". Results are compared with our own
 previous OSE release, not with another vendor's build.
 
 ### Deep checks (#929)

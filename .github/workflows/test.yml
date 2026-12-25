@@ -1,46 +1,35 @@
-# Repository checks. Rust builds and tests run here, not on developer machines.
+# The basic checks (Test). ci.yml calls it with every other test in one run. Like the Test
+# workflow of thisisthepy/desktop-subsystem-for-android, each job is one runner doing one part,
+# named for what it does and on which runner, and each check inside a job is its own named step,
+# so a failure still says which check failed.
 #
-#   transport-isolation  .github/scripts/checks/check-transport-isolation.sh (SPEC FR-N5, FR-D2) and its --self-test, when present
-#   unit-isolation       .github/scripts/checks/check-no-agent-launch.sh (SPEC FR-A12, --self-test, allow-list) and
-#                        check-no-target-os-in-units.sh (SPEC FR-D3, --self-test, strict)
-#                        check-unit-isolation.sh (SPEC FR-D1 test 1, --self-test, one exception)
-#                        check-no-ignored-tests.sh (SPEC FR-D6, --self-test, every unit and driver)
-#   editor-conn-pin      ember-units/ember-client/src/editor_conn/rpc_ids.rs + PINNED_VERSION/PINNED_COMMIT match the
-#                        Code-OSS tag in .github/scripts/ose/VERSION (regenerated with gen_rpc_ids.sh), and
-#                        src/actors/generated.rs matches extHost.protocol.ts at PINNED_COMMIT
-#                        (scripts/gen-actors/gen.sh --check), and every SUPPORTED_BUILDS commit
-#                        is admitted by scripts/gen-actors/compare.sh (FR-E10), when present
-#   vendored-css         .github/scripts/checks/check-vendored-css.sh + check-no-has-selector.sh (D23, #143)
-#   no-webview           .github/scripts/checks/check-no-webview.sh (SPEC NFR-L2), when present
-#   sync-release         .github/scripts/tests/sync-release.test.sh (release keeps develop's history)
-#   bench-summary        .github/scripts/bench/tests/summarize-matrix.test.sh (NFR-N1 matrix summarizer)
-#   release-workflow     .github/scripts/checks/check-release-workflow.sh (SPEC NFR-R1) and
-#                        .github/scripts/tests/check-tag-version.test.sh and
-#                        .github/scripts/tests/dry-run-summary.test.sh (#880)
-#                        .github/scripts/tests/pe-stack-reserve.test.sh (#880)
-#   node-units           .github/scripts/checks/check-node-units.sh + its test (SPEC FR-P6)
-#   detach-script        node --test ember-units/ember-client/tests/js/detach.test.js (SPEC FR-B1, FR-B2)
-#   ose-fetch            .github/scripts/tests/fetch-ose-artifact.test.sh (SPEC FR-W4 acceptance
-#                        step 5: the release archive is checked against SHA256SUMS, #83) and
-#                        .github/scripts/tests/install-ose.test.sh (step 6: an Ember install
-#                        fetches the matching OSE release, #83) and
-#                        .github/scripts/tests/ose-runner-matrix.test.sh (OSE build and run
-#                        runners, darwin-arm64 cross build, #1300)
-#   no-em-dash           .github/scripts/checks/check-no-em-dash.sh (AGENTS.md writing rules)
-#   rust                 cargo test for each crate (ember-units/ember-server, ember-units/ember-node,
-#                        drivers/ember-platform, drivers/ember-network, ember-units/ember-client),
-#                        plus Clippy for server (also with `live-cli`, whose tests compile but
-#                        wait for credentials, SPEC FR-D6), and each crate's `measure` targets in
-#                        release as gates (node: FR-X5, NFR-P1; network: NFR-N1).
-#                        The client job also tests the `ide-webview` feature and builds its binary
-#   oniguruma            the editor core links Oniguruma (a C library) on Windows and macOS too
-#   seatbelt             the platform driver's sandbox tests on macOS, against the real sandbox-exec
-#   windows-node-server  ember-node and ember-server binaries build on Windows (#200), the server
-#                        with its ProjFS project mount (`mount-projfs`, FR-X8, #1234), the owner
-#                        presence tests run against the named-pipe door (FR-S12, #815), the
-#                        ProjFS provider runs a real projection with ProjFS turned on, and the
-#                        Windows sandbox tests and its elevated setup run (FR-X9l, #1196)
-#   android              build the release-profile arm64 Android APK (FR-L36, #770)
+#   repository     every quick script check, one step each: No em-dash, transport isolation
+#                  (FR-N5, FR-D2), unit isolation (FR-A12, FR-D1, FR-D3, FR-D6), release sync
+#                  script, OSE release fetch and build retry scripts (FR-W4, #83, #1300, #1463),
+#                  node service units (FR-P6), tab detach script (FR-B1, FR-B2), bench matrix summarizer (NFR-N1),
+#                  node cost measurement script (FR-X5, NFR-X1, #81),
+#                  extension index builder (FR-L31.14b (4), #1484),
+#                  release workflow rules (NFR-R1, #880), vendored Code-OSS CSS (D23, #143), no
+#                  webview in the launcher (NFR-L2), and the editor-conn pin: rpc_ids.rs and
+#                  PINNED_VERSION/PINNED_COMMIT match the Code-OSS tag in .github/scripts/ose/VERSION,
+#                  src/actors/generated.rs matches extHost.protocol.ts at PINNED_COMMIT, and every
+#                  SUPPORTED_BUILDS commit is admitted by scripts/gen-actors/compare.sh (FR-E10)
+#   client         cargo clippy and test of ember-units/ember-client, the `ide-webview` feature
+#                  and its binary
+#   crates         cargo clippy and test of ember-server (also with `live-cli`, whose tests
+#                  compile but wait for credentials, SPEC FR-D6), ember-node, ember-platform and
+#                  ember-network, one after another, and the release `measure` gates
+#                  (node: FR-X5, NFR-P1; network: NFR-N1)
+#   macos          the editor core links Oniguruma (a C library) on macOS, and the platform
+#                  driver's sandbox tests run against the real sandbox-exec (Seatbelt). Intel
+#                  macOS: GitHub's arm64 macOS runners leave jobs unacquired, and neither check
+#                  needs arm64
+#   windows        Oniguruma links on Windows; ember-node and ember-server build (#200), the server
+#                  with its ProjFS project mount (`mount-projfs`, FR-X8, #1234); the owner presence
+#                  tests run against the named-pipe door (FR-S12, #815); the ProjFS provider runs a
+#                  real projection; the Windows sandbox tests and its elevated setup run (FR-X9l, #1196);
+#                  the client's `ember-ide-webview` binary links on MSVC (#1165)
+#   android        build the release-profile arm64 Android APK (FR-L36, #770)
 name: Test
 
 on:
@@ -50,161 +39,125 @@ permissions:
   contents: read
 
 jobs:
-  transport-isolation:
-    name: Transport isolation (FR-N5)
+  repository:
+    name: Check the repository rules (ubuntu-latest)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-      - name: Run .github/scripts/checks/check-transport-isolation.sh
-        run: |
-          if [ -f .github/scripts/checks/check-transport-isolation.sh ]; then
-            bash .github/scripts/checks/check-transport-isolation.sh
-          else
-            echo ".github/scripts/checks/check-transport-isolation.sh not present on this ref; skipping"
-          fi
-      - name: Self-test .github/scripts/checks/check-transport-isolation.sh (FR-D2, must fail on a plant)
-        run: bash .github/scripts/checks/check-transport-isolation.sh --self-test
-
-  unit-isolation:
-    name: Unit isolation (FR-A12, FR-D3)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-      - name: Run .github/scripts/checks/check-no-agent-launch.sh
-        run: bash .github/scripts/checks/check-no-agent-launch.sh
-      - name: Self-test .github/scripts/checks/check-no-agent-launch.sh
-        run: bash .github/scripts/checks/check-no-agent-launch.sh --self-test
-      - name: Run .github/scripts/checks/check-unit-isolation.sh
-        run: bash .github/scripts/checks/check-unit-isolation.sh
-      - name: Self-test .github/scripts/checks/check-unit-isolation.sh
-        run: bash .github/scripts/checks/check-unit-isolation.sh --self-test
-      - name: Run .github/scripts/checks/check-no-target-os-in-units.sh
-        run: bash .github/scripts/checks/check-no-target-os-in-units.sh
-      - name: Self-test .github/scripts/checks/check-no-target-os-in-units.sh
-        run: bash .github/scripts/checks/check-no-target-os-in-units.sh --self-test
-      - name: Run .github/scripts/checks/check-no-ignored-tests.sh
-        run: bash .github/scripts/checks/check-no-ignored-tests.sh
-      - name: Self-test .github/scripts/checks/check-no-ignored-tests.sh
-        run: bash .github/scripts/checks/check-no-ignored-tests.sh --self-test
-
-  sync-release:
-    name: Release sync script
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-      - name: Run .github/scripts/tests/sync-release.test.sh
-        run: bash .github/scripts/tests/sync-release.test.sh
-
-  ose-fetch:
-    name: OSE release fetch script (FR-W4)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-      - name: Run .github/scripts/tests/fetch-ose-artifact.test.sh
-        run: bash .github/scripts/tests/fetch-ose-artifact.test.sh
-      - name: Run .github/scripts/tests/install-ose.test.sh
-        run: bash .github/scripts/tests/install-ose.test.sh
-      - name: Run .github/scripts/tests/ose-runner-matrix.test.sh
-        run: bash .github/scripts/tests/ose-runner-matrix.test.sh
-
-  node-units:
-    name: Node service units keep PTY keepers (FR-P6)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-      - name: Run .github/scripts/tests/check-node-units.test.sh
-        run: bash .github/scripts/tests/check-node-units.test.sh
-      - name: Run .github/scripts/checks/check-node-units.sh
-        run: bash .github/scripts/checks/check-node-units.sh
-
-  detach-script:
-    name: Tab detach script (FR-B1, FR-B2)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-      - name: Run ember-units/ember-client/tests/js/detach.test.js
-        run: node --test ember-units/ember-client/tests/js/detach.test.js
-
-  bench-summary:
-    name: Bench matrix summarizer (NFR-N1)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-      - name: Run .github/scripts/bench/tests/summarize-matrix.test.sh
-        run: bash .github/scripts/bench/tests/summarize-matrix.test.sh
-
-  no-em-dash:
-    name: No em-dash
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-      - name: Run .github/scripts/checks/check-no-em-dash.sh
-        run: bash .github/scripts/checks/check-no-em-dash.sh
-
-  release-workflow:
-    name: Release workflow follows the rules (NFR-R1)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-      - run: bash .github/scripts/checks/check-release-workflow.sh
-      - name: Run .github/scripts/tests/check-tag-version.test.sh
-        run: bash .github/scripts/tests/check-tag-version.test.sh
-      - name: Run .github/scripts/tests/dry-run-summary.test.sh
-        run: bash .github/scripts/tests/dry-run-summary.test.sh
-      - name: Run .github/scripts/tests/pe-stack-reserve.test.sh
-        run: bash .github/scripts/tests/pe-stack-reserve.test.sh
-
-  vendored-css:
-    name: Vendored Code-OSS CSS is reproducible
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-      - name: Vendored copy equals pristine plus patch (offline)
-        run: bash .github/scripts/checks/check-vendored-css.sh
-      - name: No :has( in Ember-owned CSS
-        run: bash .github/scripts/checks/check-no-has-selector.sh
-
-  no-webview:
-    name: No webview in the launcher (NFR-L2)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Run .github/scripts/checks/check-no-webview.sh
-        run: |
-          if [ -f .github/scripts/checks/check-no-webview.sh ]; then
-            bash .github/scripts/checks/check-no-webview.sh
-          else
-            echo ".github/scripts/checks/check-no-webview.sh not present on this ref; skipping"
-          fi
-
-  editor-conn-pin:
-    name: Editor-conn pin matches OSE
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       # The gen-actors scripts download from raw.githubusercontent.com with this token.
       GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
-      - name: Regenerate rpc_ids.rs at the .github/scripts/ose/VERSION tag and compare
+      # check-no-webview.sh reads the dependency graph with cargo metadata.
+      - uses: dtolnay/rust-toolchain@stable
+
+      # Every check runs even when an earlier one failed, as in desktop-subsystem-for-android's
+      # repository job, so one run names every broken rule.
+      - name: No em-dash
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-no-em-dash.sh
+
+      - name: Transport isolation (FR-N5)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-transport-isolation.sh
+      - name: Transport isolation self-test (FR-D2, must fail on a plant)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-transport-isolation.sh --self-test
+
+      - name: Unit isolation, no agent launch (FR-A12)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-no-agent-launch.sh
+      - name: Unit isolation, no agent launch self-test
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-no-agent-launch.sh --self-test
+      - name: Unit isolation, units reference no unit (FR-D1)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-unit-isolation.sh
+      - name: Unit isolation, units reference no unit self-test
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-unit-isolation.sh --self-test
+      - name: Unit isolation, no target OS in units (FR-D3)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-no-target-os-in-units.sh
+      - name: Unit isolation, no target OS in units self-test
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-no-target-os-in-units.sh --self-test
+      - name: Unit isolation, no ignored tests (FR-D6)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-no-ignored-tests.sh
+      - name: Unit isolation, no ignored tests self-test
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-no-ignored-tests.sh --self-test
+
+      - name: Release sync script
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/sync-release.test.sh
+
+      - name: OSE release fetch script (FR-W4)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/fetch-ose-artifact.test.sh
+      - name: OSE install fetches the matching release (FR-W4)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/install-ose.test.sh
+      - name: OSE build and run runners (#1300)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/ose-runner-matrix.test.sh
+
+      - name: Every Mach-O file of a cross build has the target arch (#1300)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/check-arch.test.sh
+
+      - name: OSE build retries its source clone and npm ci (#1463)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/ose-build-retry.test.sh
+
+      - name: Node service units keep PTY keepers, script test (FR-P6)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/check-node-units.test.sh
+      - name: Node service units keep PTY keepers (FR-P6)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-node-units.sh
+
+      - name: Tab detach script (FR-B1, FR-B2)
+        if: ${{ !cancelled() }}
+        run: node --test ember-units/ember-client/tests/js/detach.test.js
+
+      - name: Bench matrix summarizer (NFR-N1)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/bench/tests/summarize-matrix.test.sh
+
+      - name: Node cost measurement script (FR-X5, NFR-X1)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/bench/tests/measure-x5.test.sh
+
+      - name: Release workflow follows the rules (NFR-R1)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-release-workflow.sh
+      - name: Release tag version script
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/check-tag-version.test.sh
+      - name: Release dry run summary script (#880)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/dry-run-summary.test.sh
+      - name: Release PE stack reserve script (#880)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/pe-stack-reserve.test.sh
+
+      - name: Vendored Code-OSS CSS equals pristine plus patch (offline)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-vendored-css.sh
+      - name: No :has( in Ember-owned CSS
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-no-has-selector.sh
+
+      - name: No webview in the launcher (NFR-L2)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-no-webview.sh
+
+      - name: Editor-conn pin matches OSE (rpc_ids.rs at the .github/scripts/ose/VERSION tag)
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          if [ ! -f ember-units/ember-client/scripts/gen_rpc_ids.sh ] || [ ! -f .github/scripts/ose/VERSION ]; then
-            echo "ember-units/ember-client/scripts/gen_rpc_ids.sh or .github/scripts/ose/VERSION not present on this ref; skipping"
-            exit 0
-          fi
           tag="$(tr -d '[:space:]' < .github/scripts/ose/VERSION)"
           src="$RUNNER_TEMP/vscode"
           # Shallow, blobless, sparse: only src/vs is needed (the script scans it for
@@ -237,21 +190,13 @@ jobs:
             fail=1
           fi
           exit "$fail"
-      - name: Regenerate the MainThread actors at PINNED_COMMIT and compare
+      - name: Editor-conn pin matches OSE (MainThread actors at PINNED_COMMIT)
+        if: ${{ !cancelled() }}
+        run: bash ember-units/ember-client/scripts/gen-actors/gen.sh --check
+      - name: Editor-conn pin admits every supported Code-OSS build (FR-E10)
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          if [ ! -f ember-units/ember-client/scripts/gen-actors/gen.sh ]; then
-            echo "ember-units/ember-client/scripts/gen-actors/gen.sh not present on this ref; skipping"
-            exit 0
-          fi
-          bash ember-units/ember-client/scripts/gen-actors/gen.sh --check
-      - name: Admit every supported Code-OSS build (FR-E10)
-        run: |
-          set -euo pipefail
-          if [ ! -f ember-units/ember-client/scripts/gen-actors/compare.sh ]; then
-            echo "ember-units/ember-client/scripts/gen-actors/compare.sh not present on this ref; skipping"
-            exit 0
-          fi
           node --test ember-units/ember-client/scripts/gen-actors/compare.test.mjs
           # SUPPORTED_BUILDS: the pin (PINNED_COMMIT) plus every literal commit listed.
           pinned="$(sed -n 's/^pub const PINNED_COMMIT: &str = "\([0-9a-f]\{40\}\)";$/\1/p' ember-units/ember-client/src/editor_conn/mod.rs)"
@@ -260,39 +205,247 @@ jobs:
             echo "== $commit"
             bash ember-units/ember-client/scripts/gen-actors/compare.sh "$commit"
           done
+      - name: Extension index builder (FR-L31.14b (4), #1484)
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s .github/scripts/extension-index -v
 
-  oniguruma:
-    name: Oniguruma builds (${{ matrix.os }})
-    # onig_sys compiles the C library with `cc`. Linux is covered by "Cargo test (client)"; these two
-    # prove a C compiler and the library build on the other desktop platforms. The test is one of
-    # the client crate's (INTENT D58), so the job builds that whole crate: 30 minutes was the
-    # editor crate alone.
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
+  client:
+    name: Test the client crate (ubuntu-latest)
+    runs-on: ubuntu-latest
+    # The client is one crate (INTENT D58) whose job runs what the app, client, editor,
+    # editor-conn, gateway, bridge and ide-webview jobs ran.
+    timeout-minutes: 90
     env:
       CARGO_BUILD_JOBS: "2"
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
+      # The core commit whose terminal keepers the tests run (FR-P9). Bump it on purpose.
+      CORE_REF: d683058958438afb27bbe77e71e80f5bf955f90a
     steps:
       - uses: actions/checkout@v5
+      # Terminals are keepers of the core darkpyonix package (SPEC FR-P9): the client tests run
+      # real ones from this checkout (ember_platform::test_support::CoreKeepers).
+      - uses: actions/checkout@v5
+        with:
+          repository: DarkPyonix/darkpyonix
+          ref: ${{ env.CORE_REF }}
+          path: .scratch/core
+      - name: Core checkout for the terminal keepers
+        run: |
+          test -f .scratch/core/darkpyonix/kernel/_term.py || { echo "core $CORE_REF has no terminal keeper" >&2; exit 1; }
+          echo "DARKPYONIX_CORE=$PWD/.scratch/core" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ember-units/ember-client
-      - name: cargo test (Oniguruma link test)
+      # The client crate is built twice (default features, then `ide-webview`); two full builds
+      # do not fit on the runner's free disk. Remove toolchains this job never uses.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af > /dev/null 2>&1 || true
+          df -h /
+      - name: Renderer system libraries
+        # The compose-rust renderer links X11, GL, fontconfig and freetype on Linux.
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxext-dev libgl1-mesa-dev libfontconfig1-dev libfreetype-dev
+      - name: Webview system libraries
+        # The standalone IDE window host (feature `ide-webview`) uses WebKitGTK and GTK 3 on Linux.
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
+      - name: Fetch every platform's crates
+        # tests/no_webview.rs reads the whole dependency graph with `cargo metadata
+        # --offline`, which needs the crates of every platform on disk, not only Linux's.
         working-directory: ember-units/ember-client
-        run: cargo test --locked --test onig_link
+        run: cargo fetch --locked
+      # Every client target, tests included, is held to clippy's warnings as errors (#1262).
+      - name: cargo clippy (client)
+        working-directory: ember-units/ember-client
+        run: cargo clippy --locked --all-targets -- -D warnings
+      # The client's tests drive the real server binary (SPEC FR-D1 test hooks): build it with
+      # `local-node` (a default feature) and the scripted test agent (`scripted-agent`, SPEC FR-D1)
+      # and export its path; the tests fail in CI without it.
+      - name: cargo build (ember-server for the client tests)
+        working-directory: ember-units/ember-server
+        run: |
+          cargo build --locked --bin ember-server --features scripted-agent
+          bin="$PWD/target/debug/ember-server"
+          test -x "$bin" || { echo "ember-server was not built at $bin" >&2; exit 1; }
+          echo "EMBER_SERVER_BIN=$bin" >> "$GITHUB_ENV"
+      # The transfer test needs a second computer: the real node binary (SPEC FR-D1 test hooks).
+      - name: cargo build (ember-node for the client tests)
+        working-directory: ember-units/ember-node
+        run: |
+          cargo build --locked --bin ember-node
+          bin="$PWD/target/debug/ember-node"
+          test -x "$bin" || { echo "ember-node was not built at $bin" >&2; exit 1; }
+          echo "EMBER_NODE_BIN=$bin" >> "$GITHUB_ENV"
+      # The default features: everything but the IDE window host.
+      - name: cargo test (client)
+        working-directory: ember-units/ember-client
+        run: |
+          if [ -z "${EMBER_SERVER_BIN:-}" ]; then echo "EMBER_SERVER_BIN is not set" >&2; exit 1; fi
+          cargo test --locked
+      # The IDE window host is off by default (SPEC NFR-L2): its unit tests and its binary
+      # need the feature. Without debug info: the client's library test binary is large, and
+      # linking it with WebKitGTK as well is the heaviest link in the run. A failed link prints
+      # the whole linker command as one very long line, which the job log cuts; the output is
+      # kept in a file and only its short lines (the linker's own messages) are shown.
+      - name: cargo test (ide-webview feature)
+        working-directory: ember-units/ember-client
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          set -o pipefail
+          # The previous step's test executables (one per file in tests/, each a full link of
+          # the client) and the client's own artifacts are not reused by the feature build.
+          # `cargo clean -p` finds them wherever this cargo's build-dir layout puts them.
+          cargo clean -p ember-client
+          df -h .
+          log="$RUNNER_TEMP/ide-webview-build.log"
+          run() {
+            if ! "$@" > "$log" 2>&1; then
+              awk 'length($0) < 2000' "$log" | tail -200
+              df -h . || true
+              free -m || true
+              return 1
+            fi
+            tail -40 "$log"
+          }
+          # Clippy with the feature too, so the IDE window host's code cannot rot (#30).
+          run cargo clippy --locked --all-targets --features ide-webview -- -D warnings
+          run cargo test --locked --features ide-webview --lib -- ide_webview
+          run cargo build --locked --features ide-webview --bin ember-ide-webview
 
-  seatbelt:
-    name: Seatbelt sandbox (macos-latest)
-    # The platform crate's tests run on Linux in "Cargo test (platform)"; the macOS sandbox
-    # enforcer runs the real /usr/bin/sandbox-exec, which only macOS has.
-    runs-on: macos-latest
-    timeout-minutes: 30
+  crates:
+    name: Test the server, node, platform and network crates (ubuntu-latest)
+    runs-on: ubuntu-latest
+    # The four crates one after another: about 32 minutes of separate jobs, still shorter than
+    # the client job beside it.
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      # The core commit whose terminal keepers the tests run (FR-P9). Bump it on purpose.
+      CORE_REF: d683058958438afb27bbe77e71e80f5bf955f90a
+    steps:
+      - uses: actions/checkout@v5
+      # Terminals are keepers of the core darkpyonix package (SPEC FR-P9): the node and server
+      # tests run real ones from this checkout (ember_platform::test_support::CoreKeepers).
+      - uses: actions/checkout@v5
+        with:
+          repository: DarkPyonix/darkpyonix
+          ref: ${{ env.CORE_REF }}
+          path: .scratch/core
+      - name: Core checkout for the terminal keepers
+        run: |
+          test -f .scratch/core/darkpyonix/kernel/_term.py || { echo "core $CORE_REF has no terminal keeper" >&2; exit 1; }
+          echo "DARKPYONIX_CORE=$PWD/.scratch/core" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            ember-units/ember-server
+            ember-units/ember-node
+            drivers/ember-platform
+            drivers/ember-network
+      # Four crates, each with its own target folder, on one runner's disk.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      # Linux nodes require bubblewrap for sandboxed exec work, and the platform and node tests run
+      # commands under it. Ubuntu 24.04 stops unprivileged user namespaces through AppArmor, and
+      # bubblewrap needs them.
+      - name: Bubblewrap
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --dev /dev --proc /proc -- true
+
+      # Every server target, tests included, is held to clippy's warnings as errors.
+      - name: cargo clippy (server)
+        working-directory: ember-units/ember-server
+        run: cargo clippy --locked --all-targets -- -D warnings
+      # The real-CLI tests (feature `live-cli`) wait for credentials CI does not have (SPEC FR-D6:
+      # FR-A2, FR-L20e, FR-A10g, FR-T7 waits); they are compiled and linted here, never run.
+      - name: cargo clippy (server, live-cli tests)
+        working-directory: ember-units/ember-server
+        run: cargo clippy --locked --all-targets --features live-cli -- -D warnings
+      - name: cargo test (server)
+        working-directory: ember-units/ember-server
+        run: cargo test --locked
+
+      # Every node target, tests included, is held to clippy's warnings as errors (#1435).
+      - name: cargo clippy (node)
+        working-directory: ember-units/ember-node
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: cargo test (node)
+        working-directory: ember-units/ember-node
+        run: cargo test --locked
+      # The NFR measurements (SPEC FR-D6): each prints its figures and asserts its SPEC bound, in a
+      # release build as SPEC measured them, one test at a time because they read this process's
+      # memory and time: `memory.rs` `record_per_session_cost` (FR-X5) and `term_nfr.rs` (NFR-P1).
+      - name: cargo test (Node measurements, release)
+        working-directory: ember-units/ember-node
+        run: cargo test --locked --release --features measure --test memory --test term_nfr -- --nocapture --test-threads=1
+
+      # The Linux code of ember-platform (bubblewrap, the PTY) and its shared code (#1435).
+      - name: cargo clippy (platform)
+        working-directory: drivers/ember-platform
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: cargo test (platform)
+        working-directory: drivers/ember-platform
+        run: cargo test --locked
+      # The ProjFS provider logic (FR-X8, #1234) is plain Rust and tested here too; its Windows
+      # backend runs in the Windows job.
+      - name: cargo test (platform, projfs feature)
+        working-directory: drivers/ember-platform
+        run: cargo test --locked --features projfs --lib projfs
+      # A root node's sandbox: the bubblewrap test binary run again as root, so the command must
+      # drop root and still cannot read a denied file. The test keeps its files in .scratch/.
+      - name: cargo test (platform, sandbox as root)
+        working-directory: drivers/ember-platform
+        run: |
+          bin="$(cargo test --locked --test fr_x9l_linux_bwrap --no-run --message-format=json \
+            | jq -r 'select(.target.name == "fr_x9l_linux_bwrap" and .executable != null) | .executable' | tail -1)"
+          test -x "$bin" || { echo "the fr_x9l_linux_bwrap test binary was not built" >&2; exit 1; }
+          # A root node's sandbox namespace maps only root, so it searches another user's
+          # directory through its other bits alone (FR-X9l). Grant search (x only) to others on
+          # each ancestor of the workspace that lacks it, so the test's .scratch is reachable.
+          d="$GITHUB_WORKSPACE"
+          while [ "$d" != / ]; do
+            [ -n "$(find "$d" -maxdepth 0 ! -perm -o=x)" ] && sudo chmod o+x "$d"
+            d="$(dirname "$d")"
+          done
+          sudo env "PATH=$PATH" EMBER_TEST_AS_ROOT=1 "$bin" fr_x9l_linux_root --nocapture
+
+      # The network driver with its default features; its tests turn on `hub`, `transfer` and
+      # `fake` through its own dev-dependency, so `--all-targets` lints those too (#1435).
+      - name: cargo clippy (network)
+        working-directory: drivers/ember-network
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: cargo test (network)
+        working-directory: drivers/ember-network
+        run: cargo test --locked
+      # NFR-N1 round trips on loopback (`letify_perf.rs`), in release, one test at a time.
+      - name: cargo test (Network measurements, release)
+        working-directory: drivers/ember-network
+        run: cargo test --locked --release --features measure --test letify_perf -- --nocapture --test-threads=1
+
+  macos:
+    name: Test Oniguruma and the Seatbelt sandbox (macos-15-intel)
+    # Intel macOS 15, the same macOS as macos-latest: GitHub's hosted arm64 macOS jobs were
+    # cancelled unacquired after 15 minutes, and neither check needs arm64 (onig_link proves the C
+    # library builds and links; the Seatbelt tests run /usr/bin/sandbox-exec).
+    runs-on: macos-15-intel
+    timeout-minutes: 75
     env:
       CARGO_BUILD_JOBS: "2"
       CARGO_TERM_COLOR: always
@@ -304,19 +457,31 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: drivers/ember-platform
-      # The macOS-only code of ember-platform (the Seatbelt enforcer) is linted only here (#1435).
+          workspaces: |
+            ember-units/ember-client
+            drivers/ember-platform
+      # The platform crate's tests run on Linux in the crates job; the macOS sandbox enforcer runs
+      # the real /usr/bin/sandbox-exec, which only macOS has. Its macOS-only code (the Seatbelt
+      # enforcer) is linted only here (#1435).
       - name: cargo clippy (ember-platform, macOS)
         run: cargo clippy --locked --manifest-path drivers/ember-platform/Cargo.toml --all-targets -- -D warnings
-      - name: cargo test (sandbox enforcer)
+      - name: cargo test (Seatbelt sandbox enforcer)
         run: "cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml sandbox::"
+      # onig_sys compiles the C library with `cc`; Linux is covered by the client job. The test is
+      # one of the client crate's (INTENT D58), so this builds that whole crate. Compose publishes
+      # no Intel Mac renderer, so the crate links its mock renderer here, as the darwin-x64 OSE
+      # live checks do; onig_link opens no window.
+      - name: cargo test (Oniguruma link test)
+        working-directory: ember-units/ember-client
+        run: cargo test --locked --features=compose-rust/mock-renderer --test onig_link
 
-  windows-node-server:
-    name: Windows node and server (windows-latest)
+  windows:
+    name: Test Oniguruma, the node and the server on Windows (windows-latest)
     runs-on: windows-latest
-    # 30 was enough for the two builds; the owner presence tests add the test profile of the
-    # server and the client (#815).
-    timeout-minutes: 50
+    # 50 was enough for the node, server and owner presence work; the Oniguruma link test reuses
+    # the client build the owner presence test makes.
+    # The ide-webview binary adds a client build with the feature (#1165).
+    timeout-minutes: 90
     env:
       CARGO_BUILD_JOBS: "2"
       CARGO_TERM_COLOR: always
@@ -336,10 +501,8 @@ jobs:
         shell: bash
         run: |
           test -f .scratch/core/darkpyonix/kernel/_term.py || { echo "core $CORE_REF has no terminal keeper" >&2; exit 1; }
-          core="$PWD/.scratch/core"
-          # A Windows path on Windows: the tests read it natively, and `/d/a/...` is only bash's spelling.
-          if command -v cygpath >/dev/null; then core="$(cygpath -w "$core")"; fi
-          echo "DARKPYONIX_CORE=$core" >> "$GITHUB_ENV"
+          # A Windows path: the tests read it natively, and `/d/a/...` is only bash's spelling.
+          echo "DARKPYONIX_CORE=$(cygpath -w "$PWD/.scratch/core")" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -376,6 +539,12 @@ jobs:
         run: cargo test --locked --manifest-path ember-units/ember-server/Cargo.toml --test fr_s12_owner_presence
       - name: cargo test (owner presence, client)
         run: cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test fr_s12_owner_client
+      # onig_sys compiles the C library with `cc`: a C compiler and the library build on Windows.
+      - name: cargo test (Oniguruma link test)
+        run: cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test onig_link
+      # The IDE window host links the WebView2 loader, which needs advapi32 on MSVC (#1165).
+      - name: cargo build (ide-webview binary, client)
+        run: cargo build --locked --manifest-path ember-units/ember-client/Cargo.toml --features ide-webview --bin ember-ide-webview
       # FR-X9l on Windows: the restricted-token sandbox's planning, the setup detection and the
       # runs (a denied write fails, an allowed one lands, broad write grants do not reach the
       # command, missing read-only paths get placeholders, network-off and deny-read are refused
@@ -403,228 +572,8 @@ jobs:
           test -f "$dir/sandbox/setup.json" || { echo "ember-node sandbox setup wrote no setup.json" >&2; exit 1; }
           test -f "$dir/sandbox/users.json" || { echo "ember-node sandbox setup wrote no users.json" >&2; exit 1; }
 
-  rust:
-    name: Cargo test (${{ matrix.crate }})
-    runs-on: ubuntu-latest
-    # 45 was enough for the largest of the former crates; the client is now one crate (INTENT
-    # D58) whose job runs what the app, client, editor, editor-conn, gateway, bridge and
-    # ide-webview jobs ran.
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        crate: [server, node, platform, network, client]
-        # Each crate's folder under the D58 layout (#1173): a unit or driver folder is its crate
-        # root. `network` is the former transport, transfer and hub crates; `client` is the
-        # former app, client, bridge, gateway, ide-webview, editor-conn and editor crates. `platform`
-        # is the platform driver (FR-D3, #1178).
-        include:
-          - { crate: server, dir: ember-units/ember-server }
-          - { crate: node, dir: ember-units/ember-node }
-          - { crate: platform, dir: drivers/ember-platform }
-          - { crate: network, dir: drivers/ember-network }
-          - { crate: client, dir: ember-units/ember-client }
-    env:
-      CARGO_BUILD_JOBS: "2"
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: "0"
-      # The core commit whose terminal keepers the tests run (FR-P9). Bump it on purpose.
-      CORE_REF: d683058958438afb27bbe77e71e80f5bf955f90a
-    steps:
-      - uses: actions/checkout@v5
-      - id: present
-        name: Crate present?
-        run: |
-          if [ -f "${{ matrix.dir }}/Cargo.toml" ]; then echo "yes=true" >> "$GITHUB_OUTPUT"
-          else echo "${{ matrix.dir }}/Cargo.toml not present on this ref; skipping"; echo "yes=false" >> "$GITHUB_OUTPUT"; fi
-      # Terminals are keepers of the core darkpyonix package (SPEC FR-P9): the node, server and
-      # client tests run real ones from this checkout (ember_platform::test_support::CoreKeepers).
-      - uses: actions/checkout@v5
-        if: steps.present.outputs.yes == 'true' && contains(fromJSON('["server", "node", "client"]'), matrix.crate)
-        with:
-          repository: DarkPyonix/darkpyonix
-          ref: ${{ env.CORE_REF }}
-          path: .scratch/core
-      - name: Core checkout for the terminal keepers
-        if: steps.present.outputs.yes == 'true' && contains(fromJSON('["server", "node", "client"]'), matrix.crate)
-        shell: bash
-        run: |
-          test -f .scratch/core/darkpyonix/kernel/_term.py || { echo "core $CORE_REF has no terminal keeper" >&2; exit 1; }
-          core="$PWD/.scratch/core"
-          # A Windows path on Windows: the tests read it natively, and `/d/a/...` is only bash's spelling.
-          if command -v cygpath >/dev/null; then core="$(cygpath -w "$core")"; fi
-          echo "DARKPYONIX_CORE=$core" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
-        if: steps.present.outputs.yes == 'true'
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        if: steps.present.outputs.yes == 'true'
-        with:
-          workspaces: ${{ matrix.dir }}
-      # Every server target, tests included, is held to clippy's warnings as errors.
-      - name: cargo clippy (server)
-        if: steps.present.outputs.yes == 'true' && matrix.crate == 'server'
-        working-directory: ember-units/ember-server
-        run: cargo clippy --locked --all-targets -- -D warnings
-      # The real-CLI tests (feature `live-cli`) wait for credentials CI does not have (SPEC FR-D6:
-      # FR-A2, FR-L20e, FR-A10g, FR-T7 waits); they are compiled and linted here, never run.
-      - name: cargo clippy (server, live-cli tests)
-        if: steps.present.outputs.yes == 'true' && matrix.crate == 'server'
-        working-directory: ember-units/ember-server
-        run: cargo clippy --locked --all-targets --features live-cli -- -D warnings
-      # Every node target, tests included, is held to clippy's warnings as errors (#1435).
-      - name: cargo clippy (node)
-        if: steps.present.outputs.yes == 'true' && matrix.crate == 'node'
-        working-directory: ember-units/ember-node
-        run: cargo clippy --locked --all-targets -- -D warnings
-      # The network driver with its default features; its tests turn on `hub`, `transfer` and
-      # `fake` through its own dev-dependency, so `--all-targets` lints those too (#1435).
-      - name: cargo clippy (network)
-        if: steps.present.outputs.yes == 'true' && matrix.crate == 'network'
-        working-directory: drivers/ember-network
-        run: cargo clippy --locked --all-targets -- -D warnings
-      # The Linux code of ember-platform (bubblewrap, the PTY) and its shared code (#1435).
-      - name: cargo clippy (platform)
-        if: steps.present.outputs.yes == 'true' && matrix.crate == 'platform'
-        working-directory: drivers/ember-platform
-        run: cargo clippy --locked --all-targets -- -D warnings
-      # The merged client crate is built twice (default features, then `ide-webview`); two full
-      # builds do not fit on the runner's free disk. Remove toolchains this job never uses.
-      - name: Free disk space
-        if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
-        run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo docker image prune -af > /dev/null 2>&1 || true
-          df -h /
-      # Linux nodes require bubblewrap for sandboxed exec work, and the platform and node tests run
-      # commands under it. Ubuntu 24.04 stops unprivileged user namespaces through AppArmor, and
-      # bubblewrap needs them.
-      - name: Bubblewrap
-        if: steps.present.outputs.yes == 'true' && (matrix.crate == 'platform' || matrix.crate == 'node')
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --dev /dev --proc /proc -- true
-      - name: Renderer system libraries
-        if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
-        # The compose-rust renderer links X11, GL, fontconfig and freetype on Linux.
-        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxext-dev libgl1-mesa-dev libfontconfig1-dev libfreetype-dev
-      - name: Webview system libraries
-        if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
-        # The standalone IDE window host (feature `ide-webview`) uses WebKitGTK and GTK 3 on Linux.
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
-      - name: Fetch every platform's crates
-        if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
-        # tests/no_webview.rs reads the whole dependency graph with `cargo metadata
-        # --offline`, which needs the crates of every platform on disk, not only Linux's.
-        working-directory: ember-units/ember-client
-        run: cargo fetch --locked
-      # Every client target, tests included, is held to clippy's warnings as errors (#1262).
-      - name: cargo clippy (client)
-        if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
-        working-directory: ember-units/ember-client
-        run: cargo clippy --locked --all-targets -- -D warnings
-      # The client's tests drive the real server binary (SPEC FR-D1 test hooks): build it with
-      # `local-node` (a default feature) and the scripted test agent (`scripted-agent`, SPEC FR-D1)
-      # and export its path; the tests fail in CI without it.
-      - name: cargo build (ember-server for the client tests)
-        if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
-        working-directory: ember-units/ember-server
-        run: |
-          cargo build --locked --bin ember-server --features scripted-agent
-          bin="$PWD/target/debug/ember-server"
-          test -x "$bin" || { echo "ember-server was not built at $bin" >&2; exit 1; }
-          echo "EMBER_SERVER_BIN=$bin" >> "$GITHUB_ENV"
-      # The transfer test needs a second computer: the real node binary (SPEC FR-D1 test hooks).
-      - name: cargo build (ember-node for the client tests)
-        if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
-        working-directory: ember-units/ember-node
-        run: |
-          cargo build --locked --bin ember-node
-          bin="$PWD/target/debug/ember-node"
-          test -x "$bin" || { echo "ember-node was not built at $bin" >&2; exit 1; }
-          echo "EMBER_NODE_BIN=$bin" >> "$GITHUB_ENV"
-      # The default features. For the client that is everything but the IDE window host, and
-      # for the network crate its own dev-dependency turns on `hub`, `transfer` and `fake`.
-      - name: cargo test
-        if: steps.present.outputs.yes == 'true'
-        working-directory: ${{ matrix.dir }}
-        run: |
-          if [ "${{ matrix.crate }}" = client ] && [ -z "${EMBER_SERVER_BIN:-}" ]; then echo "EMBER_SERVER_BIN is not set" >&2; exit 1; fi
-          if [ -f Cargo.lock ]; then cargo test --locked; else cargo test; fi
-      # The NFR measurements (SPEC FR-D6): each prints its figures and asserts its SPEC bound, in a
-      # release build as SPEC measured them, one test at a time because they read this process's
-      # memory and time. Node: `memory.rs` `record_per_session_cost` (FR-X5) and `term_nfr.rs`
-      # (NFR-P1). Network: `letify_perf.rs` (NFR-N1 round trips on loopback).
-      - name: cargo test (Node measurements, release)
-        if: steps.present.outputs.yes == 'true' && matrix.crate == 'node'
-        working-directory: ember-units/ember-node
-        run: cargo test --locked --release --features measure --test memory --test term_nfr -- --nocapture --test-threads=1
-      - name: cargo test (Network measurements, release)
-        if: steps.present.outputs.yes == 'true' && matrix.crate == 'network'
-        working-directory: drivers/ember-network
-        run: cargo test --locked --release --features measure --test letify_perf -- --nocapture --test-threads=1
-      # The ProjFS provider logic (FR-X8, #1234) is plain Rust and tested here too; its Windows
-      # backend runs in the Windows job.
-      - name: cargo test (projfs feature)
-        if: steps.present.outputs.yes == 'true' && matrix.crate == 'platform'
-        working-directory: drivers/ember-platform
-        run: cargo test --locked --features projfs --lib projfs
-      # A root node's sandbox: the bubblewrap test binary run again as root, so the command must
-      # drop root and still cannot read a denied file. The test keeps its files in .scratch/.
-      - name: cargo test (sandbox as root)
-        if: steps.present.outputs.yes == 'true' && matrix.crate == 'platform'
-        working-directory: drivers/ember-platform
-        run: |
-          bin="$(cargo test --locked --test fr_x9l_linux_bwrap --no-run --message-format=json \
-            | jq -r 'select(.target.name == "fr_x9l_linux_bwrap" and .executable != null) | .executable' | tail -1)"
-          test -x "$bin" || { echo "the fr_x9l_linux_bwrap test binary was not built" >&2; exit 1; }
-          # A root node's sandbox namespace maps only root, so it searches another user's
-          # directory through its other bits alone (FR-X9l). Grant search (x only) to others on
-          # each ancestor of the workspace that lacks it, so the test's .scratch is reachable.
-          d="$GITHUB_WORKSPACE"
-          while [ "$d" != / ]; do
-            [ -n "$(find "$d" -maxdepth 0 ! -perm -o=x)" ] && sudo chmod o+x "$d"
-            d="$(dirname "$d")"
-          done
-          sudo env "PATH=$PATH" EMBER_TEST_AS_ROOT=1 "$bin" fr_x9l_linux_root --nocapture
-      # The IDE window host is off by default (SPEC NFR-L2): its unit tests and its binary
-      # need the feature. Without debug info: the client's library test binary is large, and
-      # linking it with WebKitGTK as well is the heaviest link in the run. A failed link prints
-      # the whole linker command as one very long line, which the job log cuts; the output is
-      # kept in a file and only its short lines (the linker's own messages) are shown.
-      - name: cargo test (ide-webview feature)
-        if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
-        working-directory: ember-units/ember-client
-        env:
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_PROFILE_TEST_DEBUG: "0"
-        run: |
-          set -o pipefail
-          # The previous step's test executables (one per file in tests/, each a full link of
-          # the client) and the client's own artifacts are not reused by the feature build.
-          # `cargo clean -p` finds them wherever this cargo's build-dir layout puts them.
-          cargo clean -p ember-client
-          df -h .
-          log="$RUNNER_TEMP/ide-webview-build.log"
-          run() {
-            if ! "$@" > "$log" 2>&1; then
-              awk 'length($0) < 2000' "$log" | tail -200
-              df -h . || true
-              free -m || true
-              return 1
-            fi
-            tail -40 "$log"
-          }
-          # Clippy with the feature too, so the IDE window host's code cannot rot (#30).
-          run cargo clippy --locked --all-targets --features ide-webview -- -D warnings
-          run cargo test --locked --features ide-webview --lib -- ide_webview
-          run cargo build --locked --features ide-webview --bin ember-ide-webview
-
   android:
-    name: Build Android APK (arm64-v8a)
+    name: Build the Android APK (arm64-v8a, ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
@@ -662,7 +611,7 @@ jobs:
       - name: Use Google's Maven Central mirror
         run: |
           mkdir -p ~/.gradle/init.d
-          cp .github/scripts/android/maven-mirror.init.gradle.kts ~/.gradle/init.d/
+          cp .github/scripts/gradle/maven-mirror.init.gradle.kts ~/.gradle/init.d/
       # GitHub reads a cache only from the run's own ref and the default branch (main). Trains run
       # on a fresh ci/em-train-NN branch and main never runs this job, so a train's first run
       # always starts cold: the mirror above is what keeps that cold build working. The cache
@@ -726,3 +675,27 @@ jobs:
           test -s "$apk"
           unzip -Z1 "$apk" | grep -x 'lib/arm64-v8a/libmain.so'
           ls -lh "$apk"
+      # The APK is kept for a week so the build can be installed on a phone over adb for the
+      # device checks (it is debug-signed, so it accepts the launch settings of a debug run).
+      - name: Keep the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ember-android-arm64-apk
+          path: ember-units/ember-client/target/dx/ember-app/release/android/app/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  # One check that always reports: it fails when any job failed or was cancelled.
+  result:
+    name: Report the test result
+    if: always()
+    needs: [repository, client, crates, macos, windows, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check every job passed
+        run: |
+          if [[ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
+            echo "::error::a test job failed or was cancelled"
+            exit 1
+          fi

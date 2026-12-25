@@ -26,7 +26,7 @@ command = './scripts/build-android.sh --release --cargo-args=--locked'
   step = job.fetch('steps').find { |s| s['name'] == 'Build the APK' }
   check(step && step.fetch('run').include?(command), 'both jobs must use the release APK command')
 end
-mirror = '.github/scripts/android/maven-mirror.init.gradle.kts'
+mirror = '.github/scripts/gradle/maven-mirror.init.gradle.kts'
 init = File.read(mirror)
 check(init.include?('https://maven-central.storage-download.googleapis.com/maven2/') &&
       init.include?('repo.maven.apache.org') &&
@@ -60,5 +60,10 @@ check(dev.fetch('steps').any? { |s| s.fetch('run', '').include?('lib/arm64-v8a/l
 check(dispatch.fetch('test').fetch('uses') == './.github/workflows/test.yml' && !dispatch.key?('test_android'),
       'the normal development dispatch must run the APK job once through test.yml')
 
+keep = steps.find { |s| s['name'] == 'Keep the APK' }
+check(keep && keep['uses'] == 'actions/upload-artifact@v4' &&
+      keep.dig('with', 'name') == 'ember-android-arm64-apk' &&
+      keep.dig('with', 'path').end_with?('apk/debug/app-debug.apk'),
+      'the Android APK job keeps the APK as an artifact for device checks')
 puts 'ok: development CI uses the pinned Linux Android SDK/NDK and release APK command'
 RUBY

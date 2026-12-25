@@ -50,6 +50,8 @@ use crate::editor_config::{ApplyReport, EditorSettingsState, NodeEditorSettings}
 use crate::transport::{CloseReason, Connection, Dialer, PeerAddr, RecvHalf, SendHalf, TransportError};
 
 mod jobs;
+mod manager;
+pub use manager::ManagerForward;
 #[cfg(feature = "node-proto")]
 mod metrics;
 mod ose;
@@ -282,11 +284,22 @@ impl WorkClient {
     /// The node's description with its environment (`Describe { environment: true }`, SPEC
     /// `FR-X9n`), asked anew on every call and never kept: the node probes its toolchains for it.
     pub async fn environment(&self) -> Result<NodeDescription> {
-        let work = Work { kind: Some(work::Kind::Describe(Describe { environment: true })), ..Default::default() };
+        let work = Work { kind: Some(work::Kind::Describe(Describe { environment: true, editor: false })), ..Default::default() };
         let mut stream = self.open(work, Compression::None).await?;
         match stream.read().await? {
             output::Kind::Description(description) if description.environment.is_some() => Ok(description),
             other => Err(WorkError::Protocol(format!("expected a description with the environment, got {other:?}"))),
+        }
+    }
+
+    /// The node's description with its OSE's version (`Describe { editor: true }`, SPEC
+    /// `FR-L31.14a` (4)), asked anew on every call and never kept: the node asks its manager.
+    pub async fn with_editor(&self) -> Result<NodeDescription> {
+        let work = Work { kind: Some(work::Kind::Describe(Describe { environment: false, editor: true })), ..Default::default() };
+        let mut stream = self.open(work, Compression::None).await?;
+        match stream.read().await? {
+            output::Kind::Description(description) => Ok(description),
+            other => Err(WorkError::Protocol(format!("expected a description, got {other:?}"))),
         }
     }
 
@@ -363,9 +376,30 @@ impl WorkClient {
         }
     }
 
+    /// The ids and versions of the user's VS Code extensions on the node (SPEC FR-L31.14b (3)).
+    pub async fn vscode_extensions(&self) -> Result<Vec<crate::editor_config::InstalledExtension>> {
+        match self.start(work::Kind::VscodeExtensionsRead(Empty {})).await?.read().await? {
+            output::Kind::VscodeExtensions(list) => Ok(list
+                .extensions
+                .into_iter()
+                .map(|e| crate::editor_config::InstalledExtension { id: e.id, version: e.version })
+                .collect()),
+            _ => Err(WorkError::Protocol("expected a VS Code extension list".into())),
+        }
+    }
+
     /// Opens one SOCKS5 byte tunnel to the selected computer.
     pub async fn open_egress(&self) -> Result<Pipe> {
         let mut stream = self.start(work::Kind::Egress(super::EgressOpen {})).await?;
+        match stream.read().await? {
+            output::Kind::PipeReady(_) => Ok(Pipe(stream)),
+            other => Err(WorkError::Protocol(format!("expected the tunnel to be ready, got {other:?}"))),
+        }
+    }
+
+    /// Opens one byte tunnel to the selected computer's DarkPyonix manager (SPEC `FR-X12`).
+    pub async fn open_manager(&self) -> Result<Pipe> {
+        let mut stream = self.start(work::Kind::ManagerOpen(super::ManagerOpen {})).await?;
         match stream.read().await? {
             output::Kind::PipeReady(_) => Ok(Pipe(stream)),
             other => Err(WorkError::Protocol(format!("expected the tunnel to be ready, got {other:?}"))),

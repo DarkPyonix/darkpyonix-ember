@@ -14,14 +14,15 @@
 //!    written to `<state dir>/editor-script.sh` (0700; a changed script is installed again). Then
 //!    `darkpyonix editor use <runtime>` when the runtime is new or not the manager's default.
 //!    The CLI runs for at most [`CLI_TIMEOUT`]; the tail of its output is the reason on failure.
-//! 2. stores every VSIX the presets name (`BundledVsix`, the DarkPyonix theme, SPEC FR-W6 (3)) in
-//!    the manager, after checking its SHA-256: `PUT /api/editor/vsix/{sha256}`. The bytes are the
-//!    ones the server sent with the settings, else the file the node kept ([`load_vsix`]). A VSIX
-//!    that is missing, fails the check or fails the upload fails the extensions field and nothing
-//!    is sent (SPEC FR-W6 (5): no part of the settings is sent alone).
+//! 2. stores every VSIX the presets name (the DarkPyonix theme's and a confirmed GitHub
+//!    extension's, SPEC FR-W6 (3)) in the manager: `PUT /api/editor/vsix/{sha256}`. The files came
+//!    before the settings ([`EditorSettingsHost::keep`]) and are checked against their SHA-256
+//!    again ([`load_vsix`]). An extension whose file is missing, fails the check or fails the
+//!    upload is left out of the presets and fails the extensions field with its id and reason;
+//!    the rest is applied.
 //! 3. sends `PUT /api/editor/<runtime>/presets {extensions, theme, settings}` ([`presets_for`]):
-//!    the same extension set to every runtime, `vsc` included, each extension with a carried
-//!    VSIX naming it by SHA-256 (`vsix`). On 422 `vsix_missing` the VSIX files are stored again
+//!    the same extension set to every runtime, `vsc` included, an extension with a file
+//!    naming it by SHA-256 (`vsix`). On 422 `vsix_missing` the VSIX files are stored again
 //!    and the presets sent once more. An extension that fails (422 `extension_failed`) marks the
 //!    extensions field and the theme and settings are sent again without the extensions
 //!    (FR-W7a).
@@ -38,8 +39,7 @@
 //! only the hash of each VSIX (in the extension that names it); the bytes are kept beside them in
 //! `<state dir>/editor/vsix/<sha256>.vsix` (0600, written atomically, [`keep_vsix`]), so a node
 //! or manager restart applies the theme again without the server (SPEC FR-W6 (3)). Every apply
-//! without fresh bytes (the start-up re-apply, the pending `vsc` apply, the retry after
-//! `vsix_missing`) loads them from there; after the settings are saved, a file they do not name
+//! loads them from there; after the settings are saved, a file they do not name
 //! is removed ([`prune_vsix`]). A node with no state dir keeps the settings in memory only and
 //! has no VSIX to apply again.
 
@@ -323,81 +323,74 @@ async fn ensure_runtime(cli: &Cli, script_dir: Option<&Path>, s: &NodeEditorSett
 }
 
 /// What the node sends `PUT /api/editor/<runtime>/presets` for `s` (step 3, SPEC FR-W6,
-/// FR-W7a): the extension set as sent, for every runtime, each extension the server carried a
-/// VSIX for naming it by SHA-256 (`vsix`; ids compare without case), the theme and the settings.
-/// Pure, for tests.
+/// FR-W7a): the extension set as sent, for every runtime, the theme and the settings. Pure, for
+/// tests.
 pub fn presets_for(s: &NodeEditorSettings) -> EditorPresets {
-    EditorPresets { extensions: Some(named_extensions(s)), theme: s.theme.clone(), settings: Some(s.settings.clone()) }
+    EditorPresets { extensions: Some(s.extensions.clone()), theme: s.theme.clone(), settings: Some(s.settings.clone()) }
 }
 
-/// The extensions of `s`, each one `s` carries a VSIX for naming it by SHA-256 (ids compare
-/// without case); the others are as sent. What the presets send and what the node keeps.
-fn named_extensions(s: &NodeEditorSettings) -> Vec<EditorExtension> {
-    s.extensions
-        .iter()
-        .map(|e| {
-            let mut e = e.clone();
-            if let Some(v) = s.vsix.iter().find(|v| v.id.eq_ignore_ascii_case(&e.id)) {
-                e.vsix = Some(v.sha256.clone());
-            }
-            e
-        })
-        .collect()
-}
-
-/// Stores in the manager every VSIX that `presets` names (step 2): the bytes `s` carries (sent by
-/// the server with these settings), else the file `state_dir` keeps ([`load_vsix`]), each checked
-/// against its hash first; a file that does not match is never sent. An error is the extensions
-/// field's reason.
+/// Stores in the manager every VSIX that `extensions` name (step 2), from the files `state_dir`
+/// keeps ([`load_vsix`]). Answers the extensions that can be installed, and a reason for each one
+/// whose file is missing, does not match its hash or was not stored.
 async fn store_vsix(
     client: &ManagerClient,
     state_dir: Option<&Path>,
-    s: &NodeEditorSettings,
-    presets: &EditorPresets,
-) -> Result<(), String> {
-    let mut stored: Vec<&str> = Vec::new();
-    for e in presets.extensions.iter().flatten() {
-        let Some(sha) = e.vsix.as_deref() else { continue };
-        if stored.contains(&sha) {
-            continue;
-        }
-        stored.push(sha);
-        let data = match s.vsix.iter().find(|v| v.sha256 == sha) {
-            Some(v) => {
-                v.verify().map_err(|err| format!("{}의 VSIX를 확인하지 못했습니다: {err}", e.id))?;
-                v.data.clone()
+    extensions: &[EditorExtension],
+) -> (Vec<EditorExtension>, Vec<String>) {
+    let (mut ready, mut failed) = (Vec::new(), Vec::new());
+    for e in extensions {
+        if let Some(sha) = e.vsix.as_deref() {
+            let stored = match load_vsix(state_dir, &e.id, sha) {
+                Ok(v) => client
+                    .put_vsix(sha, v.data)
+                    .await
+                    .map_err(|err| format!("{}의 VSIX를 매니저에 저장하지 못했습니다: {}", e.id, manager_reason(&err))),
+                Err(reason) => Err(reason),
+            };
+            if let Err(reason) = stored {
+                failed.push(reason);
+                continue;
             }
-            None => load_vsix(state_dir, &e.id, sha)?.data,
-        };
-        if let Err(err) = client.put_vsix(sha, data).await {
-            return Err(format!("{}의 VSIX를 매니저에 저장하지 못했습니다: {}", e.id, manager_reason(&err)));
         }
+        ready.push(e.clone());
     }
-    Ok(())
+    (ready, failed)
 }
 
 /// Sends the presets of `s` (steps 2 and 3) and answers the extensions, theme and settings
-/// fields.
+/// fields. An extension [`store_vsix`] could not store is left out, and its reason fails the
+/// extensions field; the rest is applied (SPEC FR-W6 (3)).
 async fn apply_presets(
     client: &ManagerClient,
     state_dir: Option<&Path>,
     s: &NodeEditorSettings,
 ) -> (FieldReport, FieldReport, FieldReport) {
     let runtime = s.editor_server.runtime();
-    let presets = presets_for(s);
-    if let Err(reason) = store_vsix(client, state_dir, s, &presets).await {
-        let not_sent = FieldReport::failed(format!("확장 VSIX를 저장하지 못해 보내지 않았습니다: {reason}"));
-        return (FieldReport::failed(reason), not_sent.clone(), not_sent);
-    }
+    let (ready, mut left_out) = store_vsix(client, state_dir, &s.extensions).await;
+    let mut presets = EditorPresets { extensions: Some(ready), ..presets_for(s) };
     let mut result = client.put_presets(runtime, &presets).await;
     if matches!(result, Err(ManagerError::VsixMissing(_))) {
-        // The manager lost a stored file (a new home, a cleanup): store it again, send once more.
-        if let Err(reason) = store_vsix(client, state_dir, s, &presets).await {
-            let not_sent = FieldReport::failed(format!("확장 VSIX를 저장하지 못해 보내지 않았습니다: {reason}"));
-            return (FieldReport::failed(reason), not_sent.clone(), not_sent);
-        }
+        // The manager lost a stored file (a new home, a cleanup): store them again, send once more.
+        let (ready, failed) = store_vsix(client, state_dir, &s.extensions).await;
+        (presets.extensions, left_out) = (Some(ready), failed);
         result = client.put_presets(runtime, &presets).await;
     }
+    let (extensions, theme, settings) = send_result(client, runtime, presets, result).await;
+    if left_out.is_empty() {
+        return (extensions, theme, settings);
+    }
+    left_out.extend(extensions.reason);
+    (FieldReport::failed(left_out.join("; ")), theme, settings)
+}
+
+/// The three fields for the manager's answer to `presets`; after a failed extension the theme and
+/// settings are sent again alone.
+async fn send_result(
+    client: &ManagerClient,
+    runtime: &str,
+    presets: EditorPresets,
+    result: Result<EditorPresets, ManagerError>,
+) -> (FieldReport, FieldReport, FieldReport) {
     match result {
         Ok(_) => (FieldReport::ok(), FieldReport::ok(), FieldReport::ok()),
         Err(ManagerError::EditorServerMissing(_)) if runtime == VSC_RUNTIME => {
@@ -424,8 +417,8 @@ async fn apply_presets(
 }
 
 /// Applies `s` through the manager of `source` (steps 1 to 4). `state_dir` is the node's state
-/// dir: where the owner's script is written and where a VSIX `s` names but does not carry is
-/// loaded from. The server runs the same function for its own machine.
+/// dir: where the owner's script is written and where the VSIX files `s`
+/// names are loaded from.
 pub async fn apply(source: &ManagerSource, cli: &Cli, state_dir: Option<&Path>, s: &NodeEditorSettings) -> ApplyReport {
     let client = match source.client() {
         Ok(c) => c,
@@ -515,25 +508,28 @@ impl EditorSettingsHost {
         }
     }
 
+    /// Keeps a VSIX for the settings that will name it (SPEC FR-W6 (3), [`keep_vsix`]). The server
+    /// sends a computer's files and settings one delivery at a time, so no other settings are
+    /// saved, and prune the file, in between.
+    pub fn keep(&self, v: &BundledVsix) -> Result<(), String> {
+        let dir = self.state_dir.as_deref().ok_or("이 컴퓨터에 상태 폴더가 없어 VSIX를 보관할 수 없습니다")?;
+        keep_vsix(dir, v).map(|_| ()).map_err(|e| format!("{}에 VSIX를 보관할 수 없습니다: {e}", vsix_dir(dir).display()))
+    }
+
+    /// Those of `sha256s` this node has no kept file for, or one that does not match its hash.
+    pub fn missing(&self, sha256s: Vec<String>) -> Vec<String> {
+        sha256s.into_iter().filter(|sha| load_vsix(self.state_dir(), "VSIX", sha).is_err()).collect()
+    }
+
     /// Keeps `s` (so a restart applies it again even if this apply is cut short), applies it and
-    /// keeps the report. Every VSIX `s` carries is written to the state dir ([`keep_vsix`]); the
-    /// settings kept name it by hash only, and once they are saved the files they do not name are
-    /// removed ([`prune_vsix`]). This apply uses the bytes as sent.
+    /// keeps the report. Once `s` is saved, the VSIX files it does not name are removed
+    /// ([`prune_vsix`]).
     pub async fn apply(&self, source: &ManagerSource, s: NodeEditorSettings) -> ApplyReport {
         let _one = self.apply_lock.lock().await;
-        if let Some(dir) = &self.state_dir {
-            for v in &s.vsix {
-                if let Err(e) = keep_vsix(dir, v) {
-                    tracing::warn!("could not keep the VSIX of {} in {}: {e}", v.id, vsix_dir(dir).display());
-                }
-            }
-        }
-        let kept = NodeEditorSettings { extensions: named_extensions(&s), vsix: Vec::new(), ..s.clone() };
-        let named: Vec<String> = kept.extensions.iter().filter_map(|e| e.vsix.clone()).collect();
-        self.current.lock().unwrap_or_else(|e| e.into_inner()).settings = Some(kept);
+        self.current.lock().unwrap_or_else(|e| e.into_inner()).settings = Some(s.clone());
         if self.persist() {
             if let Some(dir) = &self.state_dir {
-                let keep: Vec<&str> = named.iter().map(String::as_str).collect();
+                let keep: Vec<&str> = s.extensions.iter().filter_map(|e| e.vsix.as_deref()).collect();
                 if let Err(e) = prune_vsix(dir, &keep) {
                     tracing::warn!("could not prune {}: {e}", vsix_dir(dir).display());
                 }
@@ -667,26 +663,20 @@ mod tests {
         assert!(validate_parts(EditorServer::CodeOse, None, &[], Some("a\nb")).is_err());
     }
 
-    /// SPEC FR-W6: every runtime gets the same set, `vsc` included; an extension the server
-    /// carried a VSIX for names it by SHA-256, the others are as sent.
+    /// SPEC FR-W6: every runtime gets the same set, `vsc` included, each extension as sent.
     #[test]
-    fn fr_w6_presets_name_the_carried_vsix_for_every_runtime() {
-        use ember_network::editor_config::{BundledVsix, THEME_EXTENSION};
-        let ext = |id: &str| EditorExtension { id: id.into(), version: None, vsix: None };
-        let vsix = BundledVsix::from_bytes("darkpyonix.VSCODE-darkpyonix-theme", b"theme".to_vec());
+    fn fr_w6_presets_name_the_vsix_for_every_runtime() {
+        use ember_network::editor_config::THEME_EXTENSION;
+        let ext = |id: &str, vsix: Option<String>| EditorExtension { id: id.into(), version: None, vsix };
         for server in [EditorServer::CodeOse, EditorServer::Vscode, EditorServer::ManualScript] {
             let s = NodeEditorSettings {
                 editor_server: server,
-                extensions: vec![ext(THEME_EXTENSION), ext("redhat.vscode-yaml")],
+                extensions: vec![ext(THEME_EXTENSION, Some("ab".repeat(32))), ext("redhat.vscode-yaml", None)],
                 theme: Some("DarkPyonix Dark".into()),
-                vsix: vec![vsix.clone()],
                 ..Default::default()
             };
             let p = presets_for(&s);
-            let e = p.extensions.unwrap();
-            assert_eq!(e.len(), 2, "{server:?}");
-            assert_eq!(e[0].vsix.as_deref(), Some(vsix.sha256.as_str()), "{server:?}");
-            assert_eq!(e[1].vsix, None);
+            assert_eq!(p.extensions.as_ref(), Some(&s.extensions), "{server:?}");
             assert_eq!(p.theme.as_deref(), Some("DarkPyonix Dark"));
         }
     }

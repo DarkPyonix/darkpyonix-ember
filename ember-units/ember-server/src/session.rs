@@ -21,7 +21,10 @@ use crate::events::{
 };
 use crate::projects::Project;
 use crate::schedules::{Schedule, ScheduleRun};
-use crate::store::{SessionPatch, SessionRecord, Store, StoredEvent};
+use crate::store::{
+    SessionPatch, SessionPermissions, SessionPlacement, SessionRecord, SessionSetup, Store,
+    StoredEvent,
+};
 
 /// What the server pushes to every attached client (PR-1).
 ///
@@ -273,9 +276,10 @@ pub type StartConfigHook =
 
 /// Prepares what an agent process needs before it starts and may take time doing it (the
 /// project mount for a Claude Code session on another computer; see `crate::computers::mount`).
-/// Awaited before the start-config hooks; an error fails the start.
+/// Awaited before the start-config hooks; an error fails the start. A returned directory is the
+/// agent's cwd in place of the record's (a project the mounter placed, FR-X8).
 pub type PrepareHook = Arc<
-    dyn Fn(SessionRecord) -> futures::future::BoxFuture<'static, anyhow::Result<()>> + Send + Sync,
+    dyn Fn(SessionRecord) -> futures::future::BoxFuture<'static, anyhow::Result<Option<PathBuf>>> + Send + Sync,
 >;
 
 /// Called with a session id before a message is delivered to its agent. A returned note is
@@ -804,14 +808,25 @@ impl Sessions {
         if new.model.is_none() {
             new.model = settings.model;
         }
-        let rec = self.create_with_account(new, account)?;
-        self.store.set_session_mode(&rec.id, &mode, effort.as_deref())?;
+        let rec = self.persist_session(
+            new,
+            account,
+            Some(SessionPermissions { mode: &mode, effort: effort.as_deref() }),
+        )?;
         match mode.as_str() {
-            "bypass" => self.set_approve_all(&rec.id, true).await?,
+            "bypass" => {
+                self.approve_all.lock().unwrap().insert(rec.id.clone());
+            }
             "edits" => {
                 self.approve_edits.lock().unwrap().insert(rec.id.clone());
             }
             _ => {}
+        }
+        self.publish_session_created(&rec);
+        if mode == "bypass" {
+            if let Err(err) = self.publish_approve_all(&rec.id, true) {
+                tracing::warn!(session = %rec.id, %err, "could not record initial approval mode notice");
+            }
         }
         Ok((rec, mode, effort))
     }
@@ -822,6 +837,17 @@ impl Sessions {
         &self,
         new: NewSession,
         account: Option<&str>,
+    ) -> Result<SessionRecord, SessionError> {
+        let rec = self.persist_session(new, account, None)?;
+        self.publish_session_created(&rec);
+        Ok(rec)
+    }
+
+    fn persist_session(
+        &self,
+        new: NewSession,
+        account: Option<&str>,
+        permissions: Option<SessionPermissions<'_>>,
     ) -> Result<SessionRecord, SessionError> {
         if new.agent.is_unknown() {
             return Err(SessionError::UnknownAgent(new.agent.as_str()));
@@ -837,23 +863,28 @@ impl Sessions {
             }
             (None, None) => None,
         };
-        let rec = self.store.create_session_with_account(
+        Ok(self.store.create_session_with_setup(
             &new.project,
             new.agent,
             &new.cwd.to_string_lossy(),
             new.model.as_deref(),
             &new.title,
-            crate::store::SessionPlacement {
-                account: choice.as_ref().map(|(id, why)| (id.as_str(), why.as_str())),
-                chat_mode: new.chat_mode,
+            SessionSetup {
+                placement: SessionPlacement {
+                    account: choice.as_ref().map(|(id, why)| (id.as_str(), why.as_str())),
+                    chat_mode: new.chat_mode,
+                },
+                permissions,
             },
-        )?;
+        )?)
+    }
+
+    fn publish_session_created(&self, rec: &SessionRecord) {
         let _ = self.push.send(Push::SessionCreated { session: rec.clone() });
         // The session may have created its project (FR-L1); clients listing projects learn it.
         if let Ok(Some(project)) = self.store.project(&rec.project) {
             let _ = self.push.send(Push::ProjectUpdated { project });
         }
-        Ok(rec)
     }
 
     /// Record and push an event that did not come from the agent (e.g. an A2A notice).
@@ -955,7 +986,9 @@ impl Sessions {
         };
         let prepare_hooks: Vec<PrepareHook> = self.prepare_hooks.lock().unwrap().clone();
         for hook in &prepare_hooks {
-            hook(rec.clone()).await?;
+            if let Some(cwd) = hook(rec.clone()).await? {
+                req.cwd = cwd;
+            }
         }
         let config_hooks: Vec<StartConfigHook> = self.start_config_hooks.lock().unwrap().clone();
         for hook in &config_hooks {
@@ -1495,6 +1528,17 @@ impl Sessions {
         self.approve_all.lock().unwrap().contains(id)
     }
 
+    /// Tell the session's screens that approve-everything mode changed, and record the notice.
+    fn publish_approve_all(&self, id: &str, enabled: bool) -> anyhow::Result<()> {
+        let _ = self.push.send(Push::ApproveAll { session_id: id.to_string(), enabled });
+        let message = if enabled {
+            "Approve everything is on: tool requests in this session are allowed without asking."
+        } else {
+            "Approve everything is off: tool requests ask again."
+        };
+        self.record(id, &AgentEvent::Notice { message: message.into() })
+    }
+
     /// Switch approve-everything mode for `id` (FR-A5). Switching it on also allows every approval
     /// the running turn is waiting on; later requests are allowed as they arrive (see the event
     /// pump). It works for every agent kind because it only answers through [`Sessions::answer_auto`].
@@ -1507,13 +1551,7 @@ impl Sessions {
         if !changed {
             return Ok(());
         }
-        let _ = self.push.send(Push::ApproveAll { session_id: id.to_string(), enabled });
-        let message = if enabled {
-            "Approve everything is on: tool requests in this session are allowed without asking."
-        } else {
-            "Approve everything is off: tool requests ask again."
-        };
-        self.record(id, &AgentEvent::Notice { message: message.into() })?;
+        self.publish_approve_all(id, enabled)?;
         if enabled {
             let mut pending: Vec<(String, Option<&'static str>)> = Vec::new();
             for event in self.store.current_turn_prompt_events(id)? {

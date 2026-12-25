@@ -57,17 +57,6 @@ impl std::fmt::Debug for TermCreate {
     }
 }
 
-/// The bytes are left out: a VSIX is large and says nothing in a log.
-impl std::fmt::Debug for EditorVsix {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EditorVsix")
-            .field("id", &self.id)
-            .field("sha256", &self.sha256)
-            .field("data_len", &self.data.len())
-            .finish()
-    }
-}
-
 /// `skip_debug` on `TermCreate` reaches its `program` oneof too; the program is not secret.
 impl std::fmt::Debug for term_create::Program {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -121,7 +110,7 @@ pub const MAX_CHUNK: usize = 48 * 1024 - 64;
 /// The most bytes one [`FsRead`] returns (SPEC `FR-X9j`).
 pub const MAX_READ: u64 = 16 * 1024 * 1024;
 
-/// The most bytes one [`FsWrite`] or [`FsPwrite`] carries (SPEC `FR-X9j`).
+/// The most bytes one [`FsWrite`], [`FsPwrite`] or [`OseVsixPut`] carries (SPEC `FR-X9j`).
 pub const MAX_WRITE: u64 = 64 * 1024 * 1024;
 
 /// The encodings this crate reads and writes besides [`Encoding::None`], as
@@ -250,10 +239,10 @@ pub fn compression(work: &Work, kind: &work::Kind) -> Result<Compression, Box<Ou
 /// messages. These kinds also open bulk streams (SPEC `FR-X9g`). A new kind has to answer here.
 pub fn carries_chunks(kind: &work::Kind) -> bool {
     match kind {
-        work::Kind::Egress(_) | work::Kind::OseRelay(_) => true,
+        work::Kind::Egress(_) | work::Kind::ManagerOpen(_) | work::Kind::OseRelay(_) => true,
         work::Kind::Git(_) => true,
         work::Kind::FsRead(_) | work::Kind::FsWrite(_) | work::Kind::FsPwrite(_) => true,
-        work::Kind::TransferWrite(_) => true,
+        work::Kind::TransferWrite(_) | work::Kind::OseVsixPut(_) => true,
         work::Kind::ListPorts(_)
         | work::Kind::Describe(_)
         | work::Kind::Exec(_)
@@ -270,6 +259,8 @@ pub fn carries_chunks(kind: &work::Kind) -> bool {
         | work::Kind::OseExtensionRemove(_)
         | work::Kind::EditorSettingsGet(_)
         | work::Kind::EditorSettingsPut(_)
+        | work::Kind::VscodeExtensionsRead(_)
+        | work::Kind::EditorVsixMissing(_)
         | work::Kind::FsStat(_)
         | work::Kind::FsLstat(_)
         | work::Kind::FsList(_)
@@ -480,10 +471,10 @@ pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::K
         (work::Kind::Exec(_) | work::Kind::ServerCli(_), kind @ input::Kind::Exec(_)) => Ok(kind),
         (work::Kind::ServerCli(_), kind @ input::Kind::ServerCliAnswer(_)) => Ok(kind),
         (work::Kind::TermAttach(_), kind @ input::Kind::Term(_)) => Ok(kind),
-        (work::Kind::Egress(_), kind @ input::Kind::Pipe(_)) => Ok(kind),
+        (work::Kind::Egress(_) | work::Kind::ManagerOpen(_), kind @ input::Kind::Pipe(_)) => Ok(kind),
         (work::Kind::Git(_), kind @ input::Kind::Git(_)) => Ok(kind),
         (
-            work::Kind::FsWrite(_) | work::Kind::FsPwrite(_) | work::Kind::TransferWrite(_),
+            work::Kind::FsWrite(_) | work::Kind::FsPwrite(_) | work::Kind::TransferWrite(_) | work::Kind::OseVsixPut(_),
             kind @ (input::Kind::FileChunk(_) | input::Kind::Cancel(_)),
         ) => Ok(kind),
         (work::Kind::OseRelay(_), kind @ input::Kind::OseRelay(_)) => Ok(kind),
@@ -497,6 +488,7 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::Describe(_) => "describe",
         work::Kind::ListPorts(_) => "list_ports",
         work::Kind::Egress(_) => "egress",
+        work::Kind::ManagerOpen(_) => "manager_open",
         work::Kind::Exec(_) => "exec",
         work::Kind::TermCreate(_) => "term_create",
         work::Kind::TermList(_) => "term_list",
@@ -524,10 +516,13 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::Git(_) => "git",
         work::Kind::EditorSettingsGet(_) => "editor_settings_get",
         work::Kind::EditorSettingsPut(_) => "editor_settings_put",
+        work::Kind::VscodeExtensionsRead(_) => "vscode_extensions_read",
         work::Kind::OseLaunch(_) => "ose_launch",
         work::Kind::OseRelay(_) => "ose_relay",
         work::Kind::OseExtensionInstall(_) => "ose_extension_install",
         work::Kind::OseExtensionRemove(_) => "ose_extension_remove",
+        work::Kind::OseVsixPut(_) => "ose_vsix_put",
+        work::Kind::EditorVsixMissing(_) => "editor_vsix_missing",
         work::Kind::ServerCli(_) => "server_cli",
         work::Kind::JobStart(_) => "job_start",
         work::Kind::JobList(_) => "job_list",

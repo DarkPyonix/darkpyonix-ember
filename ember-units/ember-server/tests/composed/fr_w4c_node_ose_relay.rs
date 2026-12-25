@@ -238,7 +238,7 @@ fn server() -> ServerFx {
     let mem = MemNet::new();
     let computers = mem.computers(Registry::new(store.clone()));
     let app = ide::router_with_computers(sessions, Arc::new(IdeConfig::default()), computers.clone())
-        .merge(ide_extensions::router(computers.clone()));
+        .merge(ide_extensions::router_with_gallery(computers.clone(), ide_extensions::Gallery::open_vsx()));
     ServerFx { store, computers, mem, app, _dir: dir }
 }
 

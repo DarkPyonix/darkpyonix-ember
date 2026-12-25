@@ -1,12 +1,12 @@
 //! SPEC FR-W7a (`INTENT.md` D56, #1121): a node applies the editor settings the server sends
 //! through its DarkPyonix manager, reports per field, keeps them, and applies them again at start.
 //!
-//! SPEC FR-W6 (#1235, core FR-M10 and #173): the node stores the theme VSIX the server sent in the
-//! manager, names it in every runtime's presets, keeps `vsc` settings pending until VS Code runs,
-//! and sends nothing in part to a manager from before #173. It keeps the VSIX in its state folder
-//! as `editor/vsix/<sha256>.vsix` (0600) and uploads it from there when it applies the settings
-//! again without the server (a restart, `vsix_missing`); a corrupt or missing file is reported,
-//! and files no setting names are removed.
+//! SPEC FR-W6 (#1235, #1489, core FR-M10 and #173): the node keeps each VSIX the server sends
+//! before the settings in its state folder as `editor/vsix/<sha256>.vsix` (0600), tells the server
+//! which ones it lacks, stores them in the manager from there at every apply (a restart and
+//! `vsix_missing` included), names them in every runtime's presets, and keeps `vsc` settings
+//! pending until VS Code runs. An extension with a corrupt or missing file is left out and
+//! reported, and files no setting names are removed.
 //!
 //! The manager is a fake: an axum server with `GET /api/editor` (the installed runtimes the test
 //! sets), `POST /api/editor/{runtime}/launch` (records the runtime; launching `vsc` makes its
@@ -43,7 +43,7 @@ use ember_node::editor_settings::{
     self, NOT_READY, NO_MANAGER, SCRIPT_FILE, SETTINGS_FILE, VSC_LICENCE, VSC_PENDING,
 };
 use ember_network::editor_config::{
-    BundledVsix, EditorServer, EditorSettingsState, NodeEditorSettings, THEME_EXTENSION,
+    ApplyReport, BundledVsix, EditorServer, EditorSettingsState, NodeEditorSettings, THEME_EXTENSION,
 };
 use serde_json::{json, Value};
 
@@ -95,7 +95,7 @@ impl FakeManager {
             .route("/api/editor", get(fake_status))
             .route("/api/editor/{runtime}/presets", put(fake_presets))
             .route("/api/editor/{runtime}/launch", post(fake_launch))
-            .route("/api/editor/vsix/{sha256}", put(fake_vsix))
+            .route("/api/editor/vsix/{sha256}", put(fake_vsix).layer(axum::extract::DefaultBodyLimit::disable()))
             .with_state(self.clone())
     }
 }
@@ -517,17 +517,22 @@ async fn fr_w7a_node_reapply_waits_for_the_manager() {
     assert_eq!(m.presets.lock().unwrap().len(), 1);
 }
 
-/// Settings for `server` with the theme extension and `bytes` as its carried VSIX.
-fn with_theme_vsix(server: &str, bytes: &[u8]) -> (NodeEditorSettings, String) {
+/// Settings for `server` that name `bytes` as the theme extension's VSIX, and that file.
+fn with_theme_vsix(server: &str, bytes: &[u8]) -> (NodeEditorSettings, BundledVsix) {
     let mut s = settings(json!({
         "editor_server": server, "vscode_license_accepted": true,
         "extensions": [{ "id": THEME_EXTENSION }, { "id": "redhat.vscode-yaml" }],
         "theme": "DarkPyonix Dark"
     }));
     let vsix = BundledVsix::from_bytes(THEME_EXTENSION, bytes.to_vec());
-    let sha = vsix.sha256.clone();
-    s.vsix = vec![vsix];
-    (s, sha)
+    s.extensions[0].vsix = Some(vsix.sha256.clone());
+    (s, vsix)
+}
+
+/// Sends `v` and then `s`, as the server does (SPEC FR-W6 (3)).
+async fn send(f: &Fx, s: &NodeEditorSettings, v: &BundledVsix) -> ApplyReport {
+    f.client.put_editor_vsix(&v.sha256, &v.data).await.unwrap();
+    f.client.put_editor_settings(s).await.unwrap()
 }
 
 /// FR-W6 (3): the node stores the VSIX the server sent in the manager before the presets and
@@ -540,8 +545,9 @@ async fn fr_w6_node_uploads_the_vsix_and_names_it() {
     for (server, runtime) in [("vscode", "vsc"), ("code_ose", "ose")] {
         m.uploads.lock().unwrap().clear();
         m.presets.lock().unwrap().clear();
-        let (s, sha) = with_theme_vsix(server, &bytes);
-        let report = f.client.put_editor_settings(&s).await.unwrap();
+        let (s, v) = with_theme_vsix(server, &bytes);
+        let sha = v.sha256.clone();
+        let report = send(&f, &s, &v).await;
         assert!(report.all_applied(), "{runtime}: {report:?}");
         assert_eq!(*m.uploads.lock().unwrap(), std::slice::from_ref(&sha), "{runtime}");
         assert_eq!(m.vsix.lock().unwrap().get(&sha), Some(&bytes));
@@ -566,26 +572,46 @@ async fn fr_w6_node_stores_the_vsix_again_on_vsix_missing() {
     let (url, m) = start_manager(&["vsc"], "vsc").await;
     *m.forget_once.lock().unwrap() = true;
     let f = start_node(ManagerSource::fixed(url, MANAGER_TOKEN)).await;
-    let (s, sha) = with_theme_vsix("vscode", b"theme bytes");
-    let report = f.client.put_editor_settings(&s).await.unwrap();
+    let (s, v) = with_theme_vsix("vscode", b"theme bytes");
+    let sha = v.sha256.clone();
+    let report = send(&f, &s, &v).await;
     assert!(report.all_applied(), "{report:?}");
     assert_eq!(*m.uploads.lock().unwrap(), [sha.clone(), sha]);
     assert_eq!(m.presets.lock().unwrap().len(), 2, "one retry, no more");
 }
 
-/// FR-W6: a VSIX whose bytes do not match its SHA-256 is refused before anything reaches the
-/// manager: no upload, no presets.
+/// FR-W6 (3): a VSIX whose bytes do not match its SHA-256 is refused and not kept; nothing reaches
+/// the manager.
 #[tokio::test]
 async fn fr_w6_node_refuses_a_vsix_with_the_wrong_hash() {
     let (url, m) = start_manager(&["vsc"], "vsc").await;
     let f = start_node(ManagerSource::fixed(url, MANAGER_TOKEN)).await;
-    let (mut s, _) = with_theme_vsix("vscode", b"theme bytes");
-    s.vsix[0].data = b"other bytes".to_vec();
-    let error = f.client.put_editor_settings(&s).await.unwrap_err();
+    let (_, v) = with_theme_vsix("vscode", b"theme bytes");
+    let error = f.client.put_editor_vsix(&v.sha256, b"other bytes").await.unwrap_err();
     assert_eq!(error.code(), Some(RefusalCode::BadRequest), "{error}");
+    assert!(!kept_vsix(&f.state, &v.sha256).exists());
     assert!(m.uploads.lock().unwrap().is_empty());
-    assert!(m.presets.lock().unwrap().is_empty());
-    assert_eq!(*m.status_calls.lock().unwrap(), 0);
+}
+
+/// FR-W6 (3): the node answers which of the named files it lacks: one it never got and one that
+/// no longer matches its hash. A file marked `keep` goes to the state folder only, even over one
+/// work frame (1 MiB); the manager gets it when the settings are applied.
+#[tokio::test]
+async fn fr_w6_node_tells_which_files_it_lacks() {
+    let (url, m) = start_manager(&["ose"], "ose").await;
+    let f = start_node(ManagerSource::fixed(url, MANAGER_TOKEN)).await;
+    let a = BundledVsix::from_bytes("a.b", vec![7; 3 * 1024 * 1024 + 1]);
+    let b = BundledVsix::from_bytes("c.d", b"small".to_vec());
+    let both = vec![a.sha256.clone(), b.sha256.clone()];
+    assert_eq!(f.client.missing_editor_vsix(both.clone()).await.unwrap(), both);
+    for v in [&a, &b] {
+        f.client.put_editor_vsix(&v.sha256, &v.data).await.unwrap();
+    }
+    assert!(f.client.missing_editor_vsix(both.clone()).await.unwrap().is_empty());
+    assert!(std::fs::read(kept_vsix(&f.state, &a.sha256)).unwrap() == a.data);
+    assert!(m.uploads.lock().unwrap().is_empty(), "the manager got a file before the settings");
+    std::fs::write(kept_vsix(&f.state, &b.sha256), b"flipped").unwrap();
+    assert_eq!(f.client.missing_editor_vsix(both).await.unwrap(), [b.sha256]);
 }
 
 /// FR-W6 (4): when `code serve-web` was never started the manager answers the `vsc` presets
@@ -597,8 +623,9 @@ async fn fr_w6_node_vsc_without_serve_web_is_pending_until_the_node_launches_it(
     let (url, m) = start_manager(&["vsc"], "vsc").await;
     *m.serve_web_missing.lock().unwrap() = true;
     let f = start_node(ManagerSource::fixed(url, MANAGER_TOKEN)).await;
-    let (s, sha) = with_theme_vsix("vscode", b"theme bytes");
-    let report = f.client.put_editor_settings(&s).await.unwrap();
+    let (s, v) = with_theme_vsix("vscode", b"theme bytes");
+    let sha = v.sha256.clone();
+    let report = send(&f, &s, &v).await;
     assert!(report.fields.editor_server.applied, "{report:?}");
     for field in [&report.fields.extensions, &report.fields.theme, &report.fields.settings] {
         assert!(field.pending && !field.applied, "{report:?}");
@@ -635,9 +662,9 @@ async fn fr_w6_node_vsc_without_serve_web_is_pending_until_the_node_launches_it(
     assert_eq!(m.presets.lock().unwrap().len(), 2);
 }
 
-/// FR-W6 (5): a manager from before core #173 refuses the `vsc` presets (409 for extensions) or
-/// has no VSIX route. Every field is failed with the manager's reason and nothing is resent in
-/// part: no presets without the extensions, no presets without the VSIX.
+/// FR-W6 (5): a manager from before core #173 refuses the `vsc` presets (409 for extensions), and
+/// every field is failed with its reason: the presets are not sent again without the extensions.
+/// It has no VSIX route either, so an extension with a file is left out with that reason (3).
 #[tokio::test]
 async fn fr_w6_node_before_173_vsc_is_failed_without_a_partial_resend() {
     let (url, m) = start_manager(&["vsc"], "vsc").await;
@@ -656,13 +683,15 @@ async fn fr_w6_node_before_173_vsc_is_failed_without_a_partial_resend() {
     assert_eq!(m.presets.lock().unwrap().len(), 1, "a part of the settings was resent");
 
     m.presets.lock().unwrap().clear();
-    let (s, _) = with_theme_vsix("vscode", b"theme bytes");
-    let report = f.client.put_editor_settings(&s).await.unwrap();
+    let (s, v) = with_theme_vsix("vscode", b"theme bytes");
+    let report = send(&f, &s, &v).await;
     for field in [&report.fields.extensions, &report.fields.theme, &report.fields.settings] {
         assert!(!field.applied && !field.pending, "{report:?}");
     }
     assert!(report.fields.extensions.reason.as_deref().unwrap().contains("404"), "{report:?}");
-    assert!(m.presets.lock().unwrap().is_empty(), "presets were sent without the VSIX");
+    let sent = m.presets.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "a part of the settings was resent: {sent:?}");
+    assert_eq!(sent[0].1["extensions"], json!([{ "id": "redhat.vscode-yaml" }]), "the theme was named without its VSIX");
     assert!(m.launches.lock().unwrap().is_empty());
 }
 
@@ -691,9 +720,11 @@ async fn fr_w6_node_restart_uploads_the_kept_vsix_from_disk() {
     let base = dir.path().canonicalize().unwrap();
     let state = base.join("state");
     let bytes = b"PK theme kept on disk".to_vec();
-    let (s, sha) = with_theme_vsix("code_ose", &bytes);
+    let (s, v) = with_theme_vsix("code_ose", &bytes);
+    let sha = v.sha256.clone();
 
     let first = node_on(&base, &state, &url);
+    first.editor_settings().keep(&v).unwrap();
     let source = ManagerSource::fixed(url.clone(), MANAGER_TOKEN);
     let report = first.editor_settings().apply(&source, s).await;
     assert!(report.all_applied(), "{report:?}");
@@ -701,7 +732,6 @@ async fn fr_w6_node_restart_uploads_the_kept_vsix_from_disk() {
     assert_eq!(std::fs::read(&file).unwrap(), bytes, "the VSIX is kept by its hash");
     assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
     let kept = first.editor_settings().state().settings.unwrap();
-    assert!(kept.vsix.is_empty(), "the settings keep only the hash");
     assert_eq!(kept.extensions[0].vsix.as_deref(), Some(sha.as_str()));
     let json = std::fs::read_to_string(state.join(SETTINGS_FILE)).unwrap();
     assert!(!json.contains("PK theme kept on disk"), "{json}");
@@ -733,7 +763,9 @@ async fn fr_w6_node_reuploads_from_disk_on_vsix_missing() {
     let state = base.join("state");
     let node = node_on(&base, &state, &url);
     let source = ManagerSource::fixed(url, MANAGER_TOKEN);
-    let (s, sha) = with_theme_vsix("vscode", b"theme bytes on disk");
+    let (s, v) = with_theme_vsix("vscode", b"theme bytes on disk");
+    let sha = v.sha256.clone();
+    node.editor_settings().keep(&v).unwrap();
     assert!(node.editor_settings().apply(&source, s).await.all_applied());
 
     m.uploads.lock().unwrap().clear();
@@ -746,45 +778,43 @@ async fn fr_w6_node_reuploads_from_disk_on_vsix_missing() {
     assert_eq!(m.vsix.lock().unwrap().get(&sha).map(Vec::as_slice), Some(&b"theme bytes on disk"[..]));
 }
 
-/// FR-W6 (3), (5): a kept VSIX that no longer matches its hash, or that is gone, is not sent: the
-/// extensions field fails with the reason, the theme and settings are not sent, and nothing
-/// reaches the manager. The server's next send writes the file again and the settings apply.
+/// FR-W6 (3) (#1489): an extension whose kept VSIX no longer matches its hash, or is gone, is left
+/// out and fails the extensions field with its id and reason; the other extensions, the theme and
+/// the settings are applied. It is never named without its VSIX (that would install it from Open
+/// VSX). Once the server sends the file again, everything applies.
 #[tokio::test]
-async fn fr_w6_node_refuses_a_corrupt_or_missing_kept_vsix() {
+async fn fr_w6_node_leaves_out_an_extension_with_a_corrupt_or_missing_file() {
     let (url, m) = start_manager(&["ose"], "ose").await;
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let state = base.join("state");
     let node = node_on(&base, &state, &url);
     let source = ManagerSource::fixed(url, MANAGER_TOKEN);
-    let bytes = b"the real theme".to_vec();
-    let (s, sha) = with_theme_vsix("code_ose", &bytes);
+    let (s, v) = with_theme_vsix("code_ose", b"the real theme");
+    node.editor_settings().keep(&v).unwrap();
     assert!(node.editor_settings().apply(&source, s.clone()).await.all_applied());
-    let file = kept_vsix(&state, &sha);
+    let file = kept_vsix(&state, &v.sha256);
 
-    m.uploads.lock().unwrap().clear();
-    m.presets.lock().unwrap().clear();
     std::fs::write(&file, b"flipped bits").unwrap();
-    let report = node.editor_settings().reapply(&source).await.unwrap();
-    assert!(!report.fields.extensions.applied && !report.fields.extensions.pending, "{report:?}");
-    let reason = report.fields.extensions.reason.clone().unwrap();
-    assert!(reason.contains(&sha) && reason.contains("손상"), "{reason}");
-    assert!(!report.fields.theme.applied && !report.fields.settings.applied, "{report:?}");
-    assert!(m.uploads.lock().unwrap().is_empty(), "a corrupt VSIX was uploaded");
-    assert!(m.presets.lock().unwrap().is_empty(), "presets were sent without the VSIX");
+    for word in ["손상", "없습니다"] {
+        m.uploads.lock().unwrap().clear();
+        m.presets.lock().unwrap().clear();
+        let report = node.editor_settings().reapply(&source).await.unwrap();
+        assert!(!report.fields.extensions.applied && !report.fields.extensions.pending, "{report:?}");
+        let reason = report.fields.extensions.reason.clone().unwrap();
+        assert!(reason.contains(THEME_EXTENSION) && reason.contains(word), "{reason}");
+        assert!(report.fields.theme.applied && report.fields.settings.applied, "{report:?}");
+        assert!(m.uploads.lock().unwrap().is_empty(), "a bad VSIX was uploaded");
+        let sent = m.presets.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].1["extensions"], json!([{ "id": "redhat.vscode-yaml" }]));
+        assert_eq!(sent[0].1["theme"], "DarkPyonix Dark");
+        let _ = std::fs::remove_file(&file);
+    }
 
-    std::fs::remove_file(&file).unwrap();
-    let report = node.editor_settings().reapply(&source).await.unwrap();
-    let reason = report.fields.extensions.reason.clone().unwrap();
-    assert!(!report.fields.extensions.applied && reason.contains("없습니다"), "{reason}");
-    assert!(m.uploads.lock().unwrap().is_empty());
-    assert!(m.presets.lock().unwrap().is_empty());
-
-    // The server sends the settings again: the file is written again and everything applies.
+    node.editor_settings().keep(&v).unwrap();
     let report = node.editor_settings().apply(&source, s).await;
     assert!(report.all_applied(), "{report:?}");
-    assert_eq!(std::fs::read(&file).unwrap(), bytes);
-    assert!(node.editor_settings().reapply(&source).await.unwrap().all_applied());
 }
 
 /// FR-W6 (3): after the settings are saved, a kept file no current setting names is removed, the
@@ -797,13 +827,17 @@ async fn fr_w6_node_prunes_kept_vsix_files_no_setting_names() {
     let state = base.join("state");
     let node = node_on(&base, &state, &url);
     let source = ManagerSource::fixed(url, MANAGER_TOKEN);
-    let (old, old_sha) = with_theme_vsix("code_ose", b"theme build 1");
+    let (old, old_v) = with_theme_vsix("code_ose", b"theme build 1");
+    let old_sha = old_v.sha256.clone();
+    node.editor_settings().keep(&old_v).unwrap();
     assert!(node.editor_settings().apply(&source, old).await.all_applied());
     assert!(kept_vsix(&state, &old_sha).exists());
     let stray = kept_vsix(&state, &"0".repeat(64));
     std::fs::write(&stray, b"left over").unwrap();
 
-    let (new, new_sha) = with_theme_vsix("code_ose", b"theme build 2");
+    let (new, new_v) = with_theme_vsix("code_ose", b"theme build 2");
+    let new_sha = new_v.sha256.clone();
+    node.editor_settings().keep(&new_v).unwrap();
     assert!(node.editor_settings().apply(&source, new).await.all_applied());
     let left: Vec<String> = std::fs::read_dir(state.join("editor").join("vsix"))
         .unwrap()

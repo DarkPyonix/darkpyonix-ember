@@ -91,7 +91,7 @@ pub fn allowed_peers(state_dir: Option<&Path>) -> anyhow::Result<Vec<PeerId>> {
 /// the hub's relay and directory when the node is registered ([`crate::hub::discovered_transport_config`]),
 /// otherwise with the relay from `EMBER_RELAY_URL`.
 pub async fn bind(state_dir: &Path) -> anyhow::Result<Transport> {
-    let key = ember_network::node_proto::keystore::load_transport_key(&state_dir.join(KEY_FILE))?;
+    let key = ember_network::keystore::load_transport_key(&state_dir.join(KEY_FILE))?;
     let mut cfg = crate::hub::discovered_transport_config(state_dir, key).await?;
     if let Some(addr) = listen_from(std::env::var(LISTEN_ENV).ok().as_deref())? {
         cfg.bind_addr = Some(addr);

@@ -160,6 +160,7 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
         // An attach is never deduplicated: re-attaching resumes by output offset instead.
         work::Kind::TermAttach(attach) => attach_work(&node, attach, &mut inputs, &mut out).await,
         work::Kind::OseRelay(request) => ose::relay(&node, &request.launch_id, &mut inputs, &mut out).await,
+        work::Kind::ManagerOpen(_) => ose::tunnel(&node, &mut inputs, &mut out).await,
         work::Kind::Egress(_) => {
             let policy = node.egress_policy().clone();
             if !policy.enabled {
@@ -245,6 +246,14 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
             };
             let _ = out.send(&answer).await;
         }
+        // A VSIX takes its bytes first, then is stored once per work id (FR-L31.14a (4)).
+        work::Kind::OseVsixPut(put) => {
+            let answer = match files::receive(&work::Kind::OseVsixPut(put.clone()), &mut inputs).await {
+                Ok(data) => once(&works, id, ose::put_vsix(&node, put, data)).await,
+                Err(refusal) => *refusal,
+            };
+            let _ = out.send(&answer).await;
+        }
         unary => {
             let answer = once(&works, id, unary_work(&node, unary)).await;
             let answer = match &scope {
@@ -258,36 +267,9 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
 
 /// Bridges the tunnel's pipe frames to a SOCKS5 service on this node (`FR-X6`).
 async fn run_egress(policy: Arc<crate::egress::EgressPolicy>, inputs: &mut Inputs, out: &mut Outputs) {
-    use tokio::io::AsyncReadExt;
-
     let (near, socks) = tokio::io::duplex(2 * wire::MAX_CHUNK);
     let (mut read, mut write) = tokio::io::split(near);
-    let bridge = async {
-        let receive = async {
-            loop {
-                let frame = match inputs.recv().await {
-                    Some(Ok(wire::Input { kind: Some(input::Kind::Pipe(frame)) })) => Some(frame),
-                    Some(Ok(_)) => return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected node work tunnel frame")),
-                    Some(Err(error)) => return Err(io::Error::other(error)),
-                    None => None,
-                };
-                if wire::pipe::deliver(&mut write, frame).await? {
-                    return Ok(());
-                }
-            }
-        };
-        let send = async {
-            let mut buf = vec![0; wire::MAX_CHUNK];
-            loop {
-                let n = read.read(&mut buf).await?;
-                out.send(&self::out(output::Kind::Pipe(wire::pipe::frame(&buf[..n])))).await.map_err(io::Error::other)?;
-                if n == 0 {
-                    return Ok::<_, io::Error>(());
-                }
-            }
-        };
-        tokio::try_join!(receive, send)
-    };
+    let bridge = bridge_pipe(&mut read, &mut write, inputs, out);
     let service = async move { crate::egress::serve_socks5(socks, crate::egress::SocksAuth::None, policy).await };
     tokio::pin!(bridge, service);
     tokio::select! {
@@ -300,6 +282,43 @@ async fn run_egress(policy: Arc<crate::egress::EgressPolicy>, inputs: &mut Input
             let _ = bridge.await;
         }
     }
+}
+
+/// Joins a tunnel's pipe frames to a local byte stream until both directions ended (`FR-X6`,
+/// `FR-X12`): each side's EOF is a typed half-close, the other direction stays open.
+async fn bridge_pipe(
+    read: &mut (impl tokio::io::AsyncRead + Unpin),
+    write: &mut (impl tokio::io::AsyncWrite + Unpin),
+    inputs: &mut Inputs,
+    out: &mut Outputs,
+) -> io::Result<()> {
+    use tokio::io::AsyncReadExt;
+
+    let receive = async {
+        loop {
+            let frame = match inputs.recv().await {
+                Some(Ok(wire::Input { kind: Some(input::Kind::Pipe(frame)) })) => Some(frame),
+                Some(Ok(_)) => return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected node work tunnel frame")),
+                Some(Err(error)) => return Err(io::Error::other(error)),
+                None => None,
+            };
+            if wire::pipe::deliver(&mut *write, frame).await? {
+                return Ok(());
+            }
+        }
+    };
+    let send = async {
+        let mut buf = vec![0; wire::MAX_CHUNK];
+        loop {
+            let n = read.read(&mut buf).await?;
+            out.send(&self::out(output::Kind::Pipe(wire::pipe::frame(&buf[..n])))).await.map_err(io::Error::other)?;
+            if n == 0 {
+                return Ok::<_, io::Error>(());
+            }
+        }
+    };
+    tokio::try_join!(receive, send)?;
+    Ok(())
 }
 
 /// The answer of work that gets one: carried out once per work id (`FR-X9c`). With an id the node
@@ -410,6 +429,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
                 },
                 os_name,
                 os_version,
+                ose_version: if describe.editor { ose::version(node).await } else { None },
             }))
         }
         work::Kind::ListPorts(_) => out(output::Kind::PortList(list_ports(node).await)),
@@ -431,6 +451,13 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
             let report = node.editor_settings().apply(node.editor().source(), settings).await;
             out(output::Kind::EditorApplyResult(wire::editor_settings::encode_report(&report)))
         }
+        work::Kind::EditorVsixMissing(asked) => ose::missing_vsix(node, asked).await,
+        work::Kind::VscodeExtensionsRead(_) => match read_vscode_extensions(vscode_extensions_json().as_deref()) {
+            Ok(list) => out(output::Kind::VscodeExtensions(wire::VscodeExtensionList {
+                extensions: list.into_iter().map(|e| wire::VscodeExtension { id: e.id, version: e.version }).collect(),
+            })),
+            Err(error) => wire::refused(RefusalCode::Internal, error),
+        },
         work::Kind::OseLaunch(request) => ose::launch(node, request).await,
         work::Kind::OseExtensionInstall(request) => ose::install(node, request).await,
         work::Kind::OseExtensionRemove(request) => ose::remove(node, &request.id).await,
@@ -533,12 +560,14 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
         | work::Kind::TermAttach(_)
         | work::Kind::Git(_)
         | work::Kind::Egress(_)
+        | work::Kind::ManagerOpen(_)
         | work::Kind::OseRelay(_)
         | work::Kind::FsRead(_)
         | work::Kind::FsWrite(_)
         | work::Kind::FsPwrite(_)
         | work::Kind::FsWatch(_)
         | work::Kind::NodeEvents(_)
+        | work::Kind::OseVsixPut(_)
         | work::Kind::TransferWrite(_) => unreachable!("streaming kinds are handled apart"),
         // A server CLI call goes from the node to the server (FR-X8), never the other way.
         work::Kind::ServerCli(_) => {
@@ -1673,5 +1702,45 @@ mod kept_work_tests {
         assert_eq!(held, table.bytes);
         assert!(table.bytes <= KEPT_BYTES, "kept {} bytes", table.bytes);
         assert!(table.map.len() < 1024);
+    }
+}
+
+/// VS Code's list of installed extensions in the user's home (SPEC FR-L31.14b (3)).
+fn vscode_extensions_json() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join(".vscode").join("extensions").join("extensions.json"))
+}
+
+/// The ids and versions in `path`; no file (VS Code not installed, or no home) is an empty list.
+fn read_vscode_extensions(path: Option<&std::path::Path>) -> Result<Vec<ember_network::editor_config::InstalledExtension>, String> {
+    let Some(path) = path else { return Ok(vec![]) };
+    match std::fs::read_to_string(path) {
+        Ok(text) => ember_network::editor_config::parse_extensions_json(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+#[cfg(test)]
+mod vscode_extensions_tests {
+    use super::*;
+
+    #[test]
+    fn fr_l31_14b_a_node_without_vs_code_reports_an_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_vscode_extensions(Some(&dir.path().join("extensions.json"))).unwrap().is_empty());
+        assert!(read_vscode_extensions(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn fr_l31_14b_a_node_reads_only_ids_and_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("extensions.json");
+        std::fs::write(&p, r#"[{"identifier":{"id":"a.b"},"version":"1.0.0","location":{"path":"/secret"}}]"#).unwrap();
+        let list = read_vscode_extensions(Some(&p)).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].id.as_str(), list[0].version.as_str()), ("a.b", "1.0.0"));
     }
 }

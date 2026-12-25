@@ -169,8 +169,8 @@ pub enum IdeAction {
     StartVsCode,
     /// Hand this URL to the OS.
     OpenUrl(String),
-    /// Open the Ember editor screen (its code area waits for the editor core, M8).
-    EmberPlaceholder,
+    /// Open the Ember editor window on the launch data.
+    OpenEmberEditor,
     /// Why it cannot be opened.
     Unavailable(String),
 }
@@ -213,7 +213,7 @@ impl std::fmt::Debug for IdeRelay {
 pub fn plan(kind: IdeKind, target: Option<&IdeTarget>) -> IdeAction {
     if kind == IdeKind::Ember {
         // The caller opens the editor screen from the launch data (project, folder).
-        return IdeAction::EmberPlaceholder;
+        return IdeAction::OpenEmberEditor;
     }
     if kind == IdeKind::VsCode {
         // VS Code is always offered (`FR-W4c` (1b), INTENT D55): picking it starts the launch on
@@ -934,7 +934,7 @@ mod tests {
             plan(IdeKind::Gateway, Some(&target("gateway", true, Some("jetbrains-gateway://connect#type=ssh")))),
             IdeAction::OpenUrl("jetbrains-gateway://connect#type=ssh".into())
         );
-        assert_eq!(plan(IdeKind::Ember, None), IdeAction::EmberPlaceholder);
+        assert_eq!(plan(IdeKind::Ember, None), IdeAction::OpenEmberEditor);
         // VS Code is always offered (FR-W4c (1b)): with no launch and no url, picking it starts
         // the launch on the server, whatever `available` says.
         assert_eq!(plan(IdeKind::VsCode, Some(&target("vscode", false, None))), IdeAction::StartVsCode);
@@ -1376,7 +1376,7 @@ mod tests {
         // The Ember target's launch is the editor's, not the VS Code window's.
         let mut ember = t.clone();
         ember.kind = "ember".into();
-        assert_eq!(plan(IdeKind::Ember, Some(&ember)), IdeAction::EmberPlaceholder);
+        assert_eq!(plan(IdeKind::Ember, Some(&ember)), IdeAction::OpenEmberEditor);
 
         // The on-pick launch opens in the helper, with the relay path in argv and no credential.
         let relay = v1_relay();

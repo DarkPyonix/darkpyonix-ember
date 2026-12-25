@@ -43,13 +43,6 @@ pub fn config_for(home: &str, server_url: Option<String>) -> AppConfig {
     AppConfig::from_values(server_url, Some(data_dir(home)), None)
 }
 
-/// The name compose-rust's `renderer-dev` release gives the iOS renderer XCFramework for a
-/// schema hash. `scripts/build-ios.sh` downloads this asset for the pinned compose-rust's
-/// `schema-hash.txt`.
-pub fn renderer_asset(schema_hash: u64) -> String {
-    format!("compose-rust-renderer-schema-{schema_hash:016x}-ios.tar.gz")
-}
-
 /// What `compose_rust_ios_main` runs: the environment first, then the services, then the
 /// shell's own builder and root, the ones the desktop binary and the Android entry open with.
 /// It is built on every OS so the desktop build type checks it.
@@ -147,15 +140,15 @@ mod tests {
 
     #[test]
     fn fr_l36_1_renderer_matches_the_pinned_schema() {
-        assert_eq!(renderer_asset(0x7ad6_1ec8_fb10_0cee), "compose-rust-renderer-schema-7ad61ec8fb100cee-ios.tar.gz");
-        assert_eq!(renderer_asset(0x0a), "compose-rust-renderer-schema-000000000000000a-ios.tar.gz");
-        // The schema this build is compiled against names the asset; compose-rust's build
-        // script already checks that SCHEMA_HASH equals the schema-hash.txt the script reads.
-        let ours = renderer_asset(compose_rust::SCHEMA_HASH);
-        assert!(ours.contains(&format!("{:016x}", compose_rust::SCHEMA_HASH)));
+        // compose-rust's build script checks that SCHEMA_HASH equals the schema-hash.txt the
+        // script reads, so the two files beside the pinned manifest name the renderer.
         let script = include_str!("../../scripts/build-ios.sh");
-        assert!(script.contains("schema-hash.txt"), "the hash comes from the pinned compose-rust");
-        assert!(script.contains("compose-rust-renderer-schema-${digits}-ios.tar.gz"));
+        assert!(script.contains("schema-hash.txt"), "the schema comes from the pinned compose-rust");
+        assert!(script.contains("renderer-tree.txt"), "the renderer code comes from the pinned compose-rust");
+        assert!(
+            script.contains("compose-rust-renderer-schema-${digits}-${tree:0:12}-ios.tar.gz"),
+            "the asset is named for the schema and the renderer tree"
+        );
         assert!(script.contains(".sha256"), "the download is checked against its checksum");
         assert!(script.contains("cargo metadata --locked"), "the compose-rust is the one Cargo.lock pins");
         for build in ["build-ios.sh --target", "gradle", "amper", "./kotlin"] {

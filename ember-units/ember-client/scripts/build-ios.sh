@@ -8,8 +8,8 @@
 #
 # The renderer is a Kotlin/Native static archive, so the crate is built as a staticlib and the
 # two are linked into one executable with the C `main` in ios/main.c. The renderer is never
-# built here: the XCFramework for the pinned compose-rust's schema is downloaded from
-# compose-rust's renderer-dev pre-release and checked against its .sha256.
+# built here: the XCFramework for the pinned compose-rust's schema and renderer/ code is
+# downloaded from compose-rust's renderer-dev pre-release and checked against its .sha256.
 #
 #   --target sim      aarch64-apple-ios-sim, ad-hoc signed (the simulator checks no
 #                     signature). The default.
@@ -24,8 +24,8 @@
 #
 # Environment:
 #   EMBER_IOS_RENDERER_RELEASE   the compose-rust release to download from (default
-#                                renderer-dev; a release tag such as v0.0.13 also carries the
-#                                asset under the same schema name once it is promoted)
+#                                renderer-dev, which keeps develop's current renderer and
+#                                every released version's)
 #   EMBER_IOS_RENDERER           an .xcframework to use instead of downloading one
 #
 # Needs Xcode (xcrun, the iOS SDKs), the Rust target, curl, jq and shasum.
@@ -96,8 +96,9 @@ if [[ "$bundle_id" == "$placeholder_bundle_id" ]]; then
     echo "warning: bundle id $bundle_id is a placeholder until the owner names one (darkpyonix#141)" >&2
 fi
 
-# The renderer for the schema of the compose-rust Cargo.lock pins: its schema-hash.txt sits
-# beside its manifest.
+# The renderer for the compose-rust Cargo.lock pins: its schema-hash.txt and its
+# renderer-tree.txt (the git tree of the renderer/ code) sit beside its manifest. The schema
+# alone does not name a renderer, because a fix to the renderer can leave the schema as it was.
 compose_manifest="$(cargo metadata --locked --format-version 1 |
     jq -r '.packages[] | select(.name == "compose-rust") | .manifest_path')"
 [[ -n "$compose_manifest" && -f "$compose_manifest" ]] || die "cargo metadata names no compose-rust package"
@@ -106,21 +107,25 @@ hash_file="$(dirname "$compose_manifest")/schema-hash.txt"
 hash="$(tr -d '[:space:]' < "$hash_file" | tr '[:upper:]' '[:lower:]')"
 digits="${hash#0x}"
 [[ "$digits" =~ ^[0-9a-f]{16}$ ]] || die "schema-hash.txt holds $hash, not a 64-bit hash"
+tree_file="$(dirname "$compose_manifest")/renderer-tree.txt"
+[[ -f "$tree_file" ]] || die "no renderer-tree.txt beside $compose_manifest"
+tree="$(tr -d '[:space:]' < "$tree_file" | tr '[:upper:]' '[:lower:]')"
+[[ "$tree" =~ ^[0-9a-f]{40}$ ]] || die "renderer-tree.txt holds $tree, not a git tree id"
 
 if [[ -n "${EMBER_IOS_RENDERER:-}" ]]; then
     xcframework="$EMBER_IOS_RENDERER"
     [[ -d "$xcframework" ]] || die "EMBER_IOS_RENDERER is $xcframework, which is not a directory"
 else
     release="${EMBER_IOS_RENDERER_RELEASE:-renderer-dev}"
-    asset="compose-rust-renderer-schema-${digits}-ios.tar.gz"
+    asset="compose-rust-renderer-schema-${digits}-${tree:0:12}-ios.tar.gz"
     url="https://github.com/DarkPyonix/compose-rust/releases/download/$release/$asset"
-    cache="$crate_dir/target/ios/renderer/$digits"
+    cache="$crate_dir/target/ios/renderer/$digits-${tree:0:12}"
     mkdir -p "$cache"
     if [[ ! -f "$cache/$asset" || ! -f "$cache/$asset.sha256" ]]; then
         echo "==> downloading $asset from $release"
         curl -fsSL --retry 4 --retry-delay 5 -o "$cache/$asset.sha256.part" "$url.sha256" ||
             die "no $asset.sha256 on compose-rust's $release release" \
-                "the renderer for schema $hash is published by compose-rust's publish-schema-renderer.yml"
+                "the renderer for schema $hash and renderer tree $tree is published by compose-rust's publish-schema-renderer.yml"
         curl -fsSL --retry 4 --retry-delay 5 -o "$cache/$asset.part" "$url" || die "could not download $url"
         mv "$cache/$asset.sha256.part" "$cache/$asset.sha256"
         mv "$cache/$asset.part" "$cache/$asset"

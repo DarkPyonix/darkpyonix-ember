@@ -1,7 +1,7 @@
 //! The native translator (SPEC FR-L41.1, #1243): a fixed program, not an agent, that turns a
 //! web screen's snapshot into a dioxus-compose app.
 //!
-//! The input is the tar of `GET /api/web-snapshots/{screen}` (FR-S20 (4)) or the same folder
+//! The input is the tar of `GET /api/web-snapshots/{screen}` (FR-S21 (4)) or the same folder
 //! unpacked: the entry page, its stylesheets, images and scripts. The output is a Cargo project
 //! ([`Translation::files`]) and a coverage report ([`Report`]) for the install sheet.
 //!
@@ -34,7 +34,7 @@ pub use snapshot::Snapshot;
 /// (`ember-units/ember-client/Cargo.toml`), so an installed app draws as Ember's own screens do.
 /// A test keeps the two equal.
 pub const DIOXUS_COMPOSE_GIT: &str = "https://github.com/DarkPyonix/dioxus-compose";
-pub const DIOXUS_COMPOSE_REV: &str = "1fa8bee9989080fe93731ac448c330d5ae764896";
+pub const DIOXUS_COMPOSE_REV: &str = "5d3fbe99cfeba9dc3b581995264b3c5f8a89f029";
 
 /// Why a snapshot is not translated.
 #[derive(Debug, thiserror::Error)]
@@ -64,7 +64,7 @@ pub struct Options {
     /// The generated Cargo package's name, which is also the binary's.
     pub package: String,
     /// The entry page inside the snapshot; `index.html` when `None` (the screen's `entry`,
-    /// FR-S20 (1)).
+    /// FR-S21 (1)).
     pub entry: Option<String>,
 }
 

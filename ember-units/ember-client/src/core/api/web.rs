@@ -1,4 +1,4 @@
-//! Web screens (FR-S20, #1243): the pages the PWA window (FR-L41) opens, on [`Api`]. Shapes
+//! Web screens (FR-S21, #1243): the pages the PWA window (FR-L41) opens, on [`Api`]. Shapes
 //! mirror the server's `GET /api/web` records. The window itself waits on the toolkit WebView;
 //! [`Api::web_resource`] is the call its `ember-web://` scheme handler makes, so the page never
 //! holds a server credential.
@@ -7,7 +7,6 @@ use http::{header, Method, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use super::{peer_err, seg, Api, ApiError, ApiResult, Reach, PEER_HOST, SERVER_SERVICE};
 
@@ -18,9 +17,7 @@ pub enum WebSource {
     /// A page an agent showed from a conversation: `entry` below the folder `root` on
     /// `computer`.
     Files { computer: String, root: String, entry: String },
-    /// A listening port of a computer (the session bar's 웹 페이지 menu, FR-L18).
-    Port { computer: String, port: u16 },
-    /// The page a registered CLI serves (FR-S20 (2)).
+    /// The page a registered CLI serves (FR-S21 (2)).
     Cli { cli: String },
     /// A source kind from a newer server: the screen still lists, and one unknown screen does
     /// not fail the whole list.
@@ -41,7 +38,7 @@ pub struct WebScreen {
     pub created_at: i64,
 }
 
-/// The `web` of a registered CLI in `GET /api/tools` (FR-S20 (2)): the loopback port and path
+/// The `web` of a registered CLI in `GET /api/tools` (FR-S21 (2)): the loopback port and path
 /// where the CLI serves its page, and the screen to open, present only while the port listens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliWeb {
@@ -75,7 +72,7 @@ pub enum WebResourceError {
 /// Why taking a screen's snapshot failed.
 #[derive(Debug, thiserror::Error)]
 pub enum WebSnapshotError {
-    /// 409 `needs_server`: the page needs its server (a CLI's or a node port's), so it cannot be
+    /// 409 `needs_server`: the page needs its server (a CLI's), so it cannot be
     /// installed as an offline page (FR-L41).
     #[error("the web screen needs its server")]
     NeedsServer,
@@ -125,12 +122,6 @@ impl Api {
     /// One web screen; 404 when it is gone.
     pub async fn web_screen(&self, id: &str) -> ApiResult<WebScreen> {
         self.get(&format!("/web/{}", seg(id))).await
-    }
-
-    /// Make a screen of a computer's listening port (FR-S20 (3)). A port the computer does not
-    /// list is a 404.
-    pub async fn open_port_screen(&self, computer: &str, port: u16, title: &str) -> ApiResult<WebScreen> {
-        Self::decode(self.post("/web", json!({ "computer": computer, "port": port, "title": title })).await?)
     }
 
     /// Remove a web screen.

@@ -30,6 +30,10 @@ use RouteClass::{Exempt, OtherDoor, Owner, Token};
 
 /// Every registered route. Sorted by path, then method.
 pub const ROUTES: &[(&str, &str, RouteClass)] = &[
+    ("POST", "/api/a2a/integrations/calls", Exempt),
+    ("GET", "/api/a2a/integrations/{id}/tools", Exempt),
+    ("GET", "/api/a2a/jobs", Exempt),
+    ("POST", "/api/a2a/jobs", Exempt),
     ("POST", "/api/a2a/mcp/calls", Exempt),
     ("DELETE", "/api/a2a/mcp/calls/{call}", Exempt),
     ("DELETE", "/api/a2a/mcp/http/{server}", Exempt),
@@ -151,6 +155,9 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("POST", "/api/computers/{id}/harnesses/detect", Token),
     ("POST", "/api/computers/{id}/ide/extensions", Token),
     ("DELETE", "/api/computers/{id}/ide/extensions/{extension}", Token),
+    ("DELETE", "/api/computers/{id}/manager-forward", Owner),
+    ("GET", "/api/computers/{id}/manager-forward", Token),
+    ("POST", "/api/computers/{id}/manager-forward", Owner),
     ("GET", "/api/computers/{id}/metrics", Token),
     ("GET", "/api/computers/{id}/ports", Token),
     ("GET", "/api/computers/{id}/terms", Token),
@@ -167,6 +174,11 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("PATCH", "/api/devices/{peer}", Owner),
     ("GET", "/api/editor/settings", Token),
     ("PUT", "/api/editor/settings", Owner),
+    ("GET", "/api/editor/vscode-extensions", Token),
+    ("PUT", "/api/editor/vscode-extensions/source", Owner),
+    ("POST", "/api/editor/vscode-extensions/refresh", Owner),
+    ("POST", "/api/editor/vscode-extensions/{id}/confirm", Owner),
+    ("DELETE", "/api/editor/vscode-extensions/excluded/{id}", Owner),
     ("GET", "/api/guest-door", Token),
     ("POST", "/api/guest/accept", OtherDoor),
     ("GET", "/api/guest/channels/{id}", OtherDoor),
@@ -186,6 +198,9 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("POST", "/api/hub/sync-devices", Owner),
     ("PUT", "/api/hub/sync-devices", Owner),
     ("GET", "/api/ide/extensions/search", Token),
+    ("GET", "/api/ide/markets", Token),
+    ("POST", "/api/ide/markets", Owner),
+    ("DELETE", "/api/ide/markets/{id}", Owner),
     ("GET", "/api/integrations/github", Token),
     ("GET", "/api/knowledge-agents", Token),
     ("GET", "/api/mcp", Token),
@@ -193,6 +208,9 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("DELETE", "/api/mcp/{id}", Owner),
     ("GET", "/api/mcp/{id}", Token),
     ("PATCH", "/api/mcp/{id}", Owner),
+    ("DELETE", "/api/owner/profile", Owner),
+    ("GET", "/api/owner/profile", Token),
+    ("PUT", "/api/owner/profile", Owner),
     ("GET", "/api/projects", Token),
     ("POST", "/api/projects", Token),
     ("DELETE", "/api/projects/{name}", Owner),
@@ -201,6 +219,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("DELETE", "/api/projects/{name}/computers/{computer_id}", Token),
     ("PUT", "/api/projects/{name}/computers/{computer_id}", Token),
     ("POST", "/api/projects/{name}/git/{*op}", Token),
+    ("GET", "/api/projects/{name}/timeline", Owner),
     ("GET", "/api/providers", Token),
     ("POST", "/api/providers", Owner),
     ("DELETE", "/api/providers/{id}", Owner),
@@ -254,6 +273,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("GET", "/api/tools", Token),
     ("POST", "/api/tools/clis", Owner),
     ("POST", "/api/tools/integrations", Owner),
+    ("GET", "/api/tools/integrations/{id}/activity", Token),
     ("GET", "/api/tools/integrations/{id}/metrics", Token),
     ("PUT", "/api/tools/{kind}/{id}/access", Owner),
     ("GET", "/api/transfers", Token),
@@ -271,9 +291,9 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("POST", "/api/transfers/{id}/resume", Token),
     ("GET", "/api/transfers/{id}/resume-offset/{file}", Token),
     ("GET", "/api/usage", Token),
+    ("GET", "/api/usage/members", Token),
     ("GET", "/api/usage/summary", Token),
     ("GET", "/api/web", Token),
-    ("POST", "/api/web", Token),
     ("GET", "/api/web-snapshots/{screen}", Token),
     ("DELETE", "/api/web/{screen}", Token),
     ("GET", "/api/web/{screen}", Token),
@@ -368,6 +388,17 @@ mod tests {
         assert!(owner_route(&Method::PUT, "/api/computers/c1/editor/settings"));
         assert!(!owner_route(&Method::GET, "/api/editor/settings"));
         assert!(!owner_route(&Method::GET, "/api/computers/c1/editor/settings"));
+    }
+
+    /// FR-X12a (D66): opening and closing a computer's manager forward are owner routes, since a
+    /// forward opens a port on the server's machine; reading its state is not.
+    #[test]
+    fn fr_x12_manager_forward_open_and_close_are_owner_routes() {
+        assert!(owner_route(&Method::POST, "/api/computers/c1/manager-forward"));
+        assert!(owner_route(&Method::DELETE, "/api/computers/c1/manager-forward"));
+        assert!(owner_route(&Method::POST, "/api/computers/local/manager-forward"));
+        assert!(!owner_route(&Method::GET, "/api/computers/c1/manager-forward"));
+        assert_eq!(classify(&Method::GET, "/api/computers/c1/manager-forward"), Some(Token));
     }
 
     #[test]

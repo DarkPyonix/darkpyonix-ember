@@ -1,4 +1,4 @@
-//! A ustar archive written in memory, for the offline-page snapshot of a web screen (`FR-S20`
+//! A ustar archive written in memory, for the offline-page snapshot of a web screen (`FR-S21`
 //! (4)). Only what a snapshot needs: folders and regular files, mode 0755 and 0644, no owner and
 //! no time. A path longer than the 100-byte name field gets a pax `path` record first (POSIX.1-2001),
 //! which every current tar reader understands.

@@ -1,9 +1,10 @@
 //! The real Gemini CLI over ACP (SPEC FR-A10g). **UNVERIFIED until run on a machine with the CLI.**
 //!
-//! Ignored by default, and returns early unless `EMBER_E2E_GEMINI=1` and `gemini` is on `PATH`
-//! (`EMBER_GEMINI_BIN` picks another binary). Run with
-//! `EMBER_E2E_GEMINI=1 cargo test --test acp_gemini -- --ignored --nocapture`
-//! with `GEMINI_API_KEY` set (or an Enterprise sign-in); `EMBER_E2E_GEMINI_MODEL` picks a model.
+//! Built only with the feature `live-cli`, because it needs `GEMINI_API_KEY` (or an Enterprise
+//! sign-in), which CI does not have; it fails when `gemini` is not on `PATH` (`EMBER_GEMINI_BIN`
+//! picks another binary). Run with
+//! `cargo test --locked --features live-cli --test acp_gemini -- --nocapture`;
+//! `EMBER_E2E_GEMINI_MODEL` picks a model.
 //!
 //! What it checks, in order, and prints as it goes (the printed lines are the evidence to paste
 //! into the SPEC "Gemini CLI facts" block):
@@ -19,6 +20,8 @@
 //! The raw `initialize` answer (capabilities, `authMethods` ids) is not printed by the adapter;
 //! run with `RUST_LOG=acp=debug` to see the agent's stderr, and read the answer from a proxy
 //! script if the `authMethods` id `gemini-api-key` needs confirming.
+// SPEC FR-A10g wait: `GEMINI_API_KEY` for a CI runner (#1429).
+#![cfg(feature = "live-cli")]
 
 use std::time::Duration;
 
@@ -65,18 +68,10 @@ fn last_message(events: &[AgentEvent]) -> String {
 }
 
 #[tokio::test]
-#[ignore = "runs the real gemini CLI against the user's credentials; set EMBER_E2E_GEMINI=1"]
 async fn gemini_read_edit_run_with_approval_then_resume() {
-    if std::env::var("EMBER_E2E_GEMINI").as_deref() != Ok("1") {
-        eprintln!("EMBER_E2E_GEMINI!=1, skipping");
-        return;
-    }
     let bin = std::env::var_os("EMBER_GEMINI_BIN").map(std::path::PathBuf::from);
     let command = bin.clone().unwrap_or_else(|| "gemini".into());
-    if resolve_executable(&command).is_none() {
-        eprintln!("gemini is not on PATH, skipping");
-        return;
-    }
+    assert!(resolve_executable(&command).is_some(), "gemini is not on PATH");
     let adapter = AcpAdapter::new(AcpConfig::preset("gemini", bin).unwrap()).unwrap();
     let detected = adapter.detect().await;
     assert!(detected.installed, "gemini --version failed");

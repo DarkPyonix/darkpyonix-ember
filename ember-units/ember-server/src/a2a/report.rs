@@ -14,7 +14,8 @@
 //!   message of kind `report` and counts toward loop protection (FR-T3).
 //! - **Wake.** A done report waits the batch time before it wakes the receiver, so reports that
 //!   arrive together start one turn; any other report wakes at once. A busy receiver gets its
-//!   reports batched at its turn end: mid-turn delivery needs per-harness hooks (#997).
+//!   reports at its next tool round where its harness takes input mid-turn, else at its turn end
+//!   (FR-T3 mid-turn delivery, #997).
 //! - **Acknowledgement.** A report delivered into a turn that fails is queued again, once.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -324,6 +325,9 @@ impl A2a {
                 reports.push(m.id.clone());
                 continue;
             }
+            if m.is_job_report() {
+                continue; // a job is not a delegator (FR-X4)
+            }
             let from = m.from_session.as_str();
             let teammate_to_its_leader = self.leader_of(from).as_deref() == Some(target);
             if m.reply_to.is_some() || from == target || from.starts_with(CHANNEL_SENDER_PREFIX) || teammate_to_its_leader {
@@ -334,7 +338,8 @@ impl A2a {
             }
             st.senders.entry(target.to_string()).or_default().insert(from.to_string());
         }
-        st.inflight.insert(target.to_string(), reports);
+        // A batch handed to a running turn (#997) joins what that turn already holds.
+        st.inflight.entry(target.to_string()).or_default().extend(reports);
     }
 
     /// The leader of `session` when it is an active teammate.

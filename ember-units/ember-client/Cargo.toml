@@ -26,7 +26,10 @@ exclude = ["tests/fixtures/**"]
 #
 # A library with a one-line binary in front of it, the shape the compose-rust samples use:
 # the rlib is what the binaries and the tests link, and the cdylib is what the Android Activity
-# loads (FR-L36), because Android runs no `main` of ours. The iOS entry point comes later.
+# loads (FR-L36), because Android runs no `main` of ours. On iOS the crate is a staticlib linked
+# into the app's one executable; `scripts/build-ios.sh` asks for it with
+# `cargo rustc --crate-type staticlib`, so desktop builds do not write a static archive of the
+# whole crate they never use.
 [lib]
 name = "ember_client"
 path = "src/lib.rs"

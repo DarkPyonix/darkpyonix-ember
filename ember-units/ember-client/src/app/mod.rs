@@ -34,6 +34,7 @@ pub mod login_start;
 pub mod editor_host;
 pub mod editor_reach;
 pub mod ide;
+pub mod ios;
 pub mod mobile_ide;
 pub mod model;
 pub mod open_editors;
@@ -88,7 +89,8 @@ pub fn launch() {
 
 /// Everything before a window: logging, configuration, the runtime, the client (cache, demo
 /// data or the server connection), prefs and the installed services. Every entry point runs
-/// it once: the desktop `main` through [`launch`], and the Android entry (`android`, FR-L36).
+/// it once: the desktop `main` through [`launch`], the Android entry (`android`, FR-L36) and the
+/// iOS entry (`ios`).
 pub(crate) fn prepare(platform: config::AppPlatform) {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(

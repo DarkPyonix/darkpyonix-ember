@@ -76,6 +76,10 @@ message Work {
     ManagerOpen manager_open = 97;
     // The ids and versions of the user's VS Code extensions on this node (SPEC FR-L31.14b (3)).
     Empty vscode_extensions_read = 98;
+    // Stores a VSIX the server downloaded in this computer's manager (SPEC FR-L31.14a (4)).
+    OseVsixPut ose_vsix_put = 99;
+    // Which VSIX files of the next settings this node has no good copy of (SPEC FR-W6 (3)).
+    EditorVsixMissing editor_vsix_missing = 100;
   }
   // Who asked for the work and how to recognise it when it is sent again.
   WorkContext context = 2;
@@ -185,6 +189,8 @@ message Output {
     TransferOffset transfer_offset = 94;
     TransferStoredList transfer_stored = 95;
     VscodeExtensionList vscode_extensions = 96;
+    // The hashes of an EditorVsixMissing the node lacks.
+    EditorVsixMissing editor_vsix_missing = 97;
   }
 }
 
@@ -270,6 +276,9 @@ message Describe {
   // NodeDescription.environment. Probing the toolchains takes time, so a plain Describe, which
   // only negotiates, does not ask for it.
   bool environment = 1;
+  // Also ask the node's manager for its OSE's version (SPEC FR-L31.14a (4)):
+  // NodeDescription.ose_version.
+  bool editor = 2;
 }
 
 message NodeDescription {
@@ -288,6 +297,8 @@ message NodeDescription {
   // metrics sample reads them (SPEC FR-X10a); absent where the node cannot read them.
   optional string os_name = 8;
   optional string os_version = 9;
+  // Set only when the Describe asked for it and the manager has an OSE.
+  optional string ose_version = 10;
 }
 
 // The node's computer, for the agent's environment block (SPEC FR-X3, FR-S7, FR-X9n).
@@ -1109,12 +1120,10 @@ message EditorPresetExtension {
   optional string vsix = 3;
 }
 
-// A VSIX sent with the settings (SPEC FR-W6): the extension id, the lower-case hex SHA-256 of
-// `data`, and the file's bytes. The node stores it in the manager.
-message EditorVsix {
-  string id = 1;
-  string sha256 = 2;
-  bytes data = 3;
+// VSIX files by lower-case hex SHA-256 (SPEC FR-W6 (3)). Asked before the settings that name them;
+// the answer holds those with no kept file, or one that does not match its hash.
+message EditorVsixMissing {
+  repeated string sha256s = 1;
 }
 
 message EditorSettingsRecord {
@@ -1125,8 +1134,8 @@ message EditorSettingsRecord {
   optional string theme = 5;
   // The manager's arbitrary settings object. Keep JSON numbers and nested values intact.
   bytes settings_json = 6;
-  // The VSIX files the extensions name (SPEC FR-W6). Never stored in the node's JSON.
-  repeated EditorVsix vsix = 7;
+  // Was the VSIX files' bytes, which go before the settings with OseVsixPut (SPEC FR-W6 (3)).
+  reserved 7;
 }
 
 message EditorApplyField {
@@ -1187,6 +1196,21 @@ message OseRelayEvent {
 message OseExtensionInstall {
   string id = 1;
   optional string version = 2;
+  // Installs the file OseVsixPut stored under this SHA-256 instead of asking Open VSX. Sent only
+  // after the node answered OseVsixPut, so a node that does not know this field never gets it.
+  optional string vsix = 3;
+}
+
+// A VSIX for the manager's store; its size bytes follow as FileChunk inputs, because most
+// extensions are larger than one frame. Answers Done.
+message OseVsixPut {
+  // Lower-case hex; the node checks the bytes against it.
+  string sha256 = 1;
+  // The number of bytes the inputs carry, at most MAX_WRITE.
+  uint64 size = 2;
+  // The file belongs to the editor settings (SPEC FR-W6 (3)): the node keeps it in its state
+  // folder and stores it in the manager each time it applies them. Unset: the manager only.
+  bool keep = 3;
 }
 
 message OseExtensionRemove {

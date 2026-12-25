@@ -9,7 +9,7 @@ use std::time::Duration;
 use axum::extract::{Path as AxPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, post};
+use axum::routing::{delete, post, put};
 use axum::{Json, Router};
 use ember_node::api::Node;
 use ember_network::transport::mem::MemNetwork;
@@ -28,6 +28,9 @@ const TICKET: &str = "ticket-abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdef";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const WAIT: Duration = Duration::from_secs(20);
 
+/// A VSIX the manager stored: the hash in the path and the bytes.
+type StoredVsix = (String, Vec<u8>);
+
 /// What the fake manager answers to a launch, and what it saw.
 #[derive(Clone)]
 struct FakeManager {
@@ -38,6 +41,8 @@ struct FakeManager {
     launches: Arc<AtomicUsize>,
     /// `(runtime, path, body)` of every control request.
     seen: Arc<Mutex<Vec<(String, String, Value)>>>,
+    /// The VSIX files stored, by the hash in the path.
+    stored: Arc<Mutex<Vec<StoredVsix>>>,
 }
 
 impl FakeManager {
@@ -47,6 +52,7 @@ impl FakeManager {
             install_answer: Arc::new(Mutex::new((200, json!({ "installed": true, "id": "a.b", "output": "ok" })))),
             launches: Arc::new(AtomicUsize::new(0)),
             seen: Arc::new(Mutex::new(Vec::new())),
+            stored: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -104,13 +110,39 @@ async fn fake_uninstall(
     (StatusCode::from_u16(status).unwrap(), Json(body)).into_response()
 }
 
+async fn fake_status(headers: HeaderMap) -> Response {
+    if !bearer_ok(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "code": "unauthorized", "error": "bad token" }))).into_response();
+    }
+    Json(json!({ "runtimes": [
+        { "runtime": "vsc", "version": "1.150.0" },
+        { "runtime": "ose", "version": "1.139.1" },
+    ] }))
+    .into_response()
+}
+
+async fn fake_put_vsix(
+    State(m): State<FakeManager>,
+    AxPath(sha256): AxPath<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if !bearer_ok(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "code": "unauthorized", "error": "bad token" }))).into_response();
+    }
+    m.stored.lock().unwrap().push((sha256, body.to_vec()));
+    StatusCode::CREATED.into_response()
+}
+
 /// The fake manager on a loopback port: its url and its state.
 async fn start_manager() -> (String, FakeManager) {
     let m = FakeManager::new();
     let app = Router::new()
+        .route("/api/editor", axum::routing::get(fake_status))
         .route("/api/editor/{runtime}/launch", post(fake_launch))
         .route("/api/editor/{runtime}/extensions", post(fake_extensions))
         .route("/api/editor/{runtime}/extensions/{extension}", delete(fake_uninstall))
+        .route("/api/editor/vsix/{sha256}", put(fake_put_vsix).layer(axum::extract::DefaultBodyLimit::disable()))
         .with_state(m.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -406,4 +438,51 @@ async fn fr_w4c_uninstall_forwards_to_the_manager() {
     let none = start(EditorRelays::new(ManagerSource::none())).await;
     let error = del(none.client.clone(), "a.b").await.unwrap_err();
     assert_eq!(error.code(), Some(RefusalCode::ManagerNotInstalled));
+}
+
+/// FR-L31.14a (4): the node tells the version of its OSE, by which the server chooses an
+/// extension's version. A node whose manager does not answer tells none.
+#[tokio::test]
+async fn fr_l31_14a_the_node_tells_its_ose_version_when_asked() {
+    let (url, _m) = start_manager().await;
+    let f = start(EditorRelays::new(ManagerSource::fixed(url, MANAGER_TOKEN))).await;
+    assert_eq!(f.client.with_editor().await.unwrap().ose_version.as_deref(), Some("1.139.1"));
+    assert_eq!(f.client.describe_now().await.unwrap().ose_version, None, "only when asked");
+
+    let f = start(EditorRelays::new(ManagerSource::fixed("http://127.0.0.1:1", MANAGER_TOKEN))).await;
+    assert_eq!(f.client.with_editor().await.unwrap().ose_version, None);
+}
+
+/// FR-L31.14a (4) (#1483): a VSIX larger than one work frame reaches the manager's store in
+/// chunks, checked against its size and SHA-256, and an install that names the hash asks the
+/// manager for that file.
+#[tokio::test]
+async fn fr_l31_14a_a_vsix_from_the_server_is_stored_and_installed_by_hash() {
+    use sha2::{Digest, Sha256};
+    let (url, m) = start_manager().await;
+    let f = start(EditorRelays::new(ManagerSource::fixed(url, MANAGER_TOKEN))).await;
+    let data: Vec<u8> = (0..3 * ember_network::work::MAX_FRAME).map(|i| (i % 251) as u8).collect();
+    let sha: String = Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
+
+    f.client.put_ose_vsix(&sha, &data).await.unwrap();
+    {
+        let stored = m.stored.lock().unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].0, sha);
+        assert!(stored[0].1 == data, "the manager has the same bytes");
+    }
+    let (status, _) = f.client.install_ose_vsix("acme.tool", "1.2.0", &sha).await.unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(m.seen.lock().unwrap().last().unwrap().2, json!({ "id": "acme.tool", "version": "1.2.0", "vsix": sha }));
+
+    // A wrong hash and a hash that is no hash are refused, and the manager is not asked.
+    let before = m.seen.lock().unwrap().len();
+    for bad in ["ab".repeat(32), "../../etc".into(), sha.to_uppercase()] {
+        let error = f.client.put_ose_vsix(&bad, &data).await.unwrap_err();
+        assert_eq!(error.code(), Some(RefusalCode::BadRequest), "{bad}: {error}");
+    }
+    let error = f.client.install_ose_vsix("acme.tool", "1.2.0", "../x.vsix").await.unwrap_err();
+    assert_eq!(error.code(), Some(RefusalCode::BadRequest));
+    assert_eq!(m.stored.lock().unwrap().len(), 1);
+    assert_eq!(m.seen.lock().unwrap().len(), before);
 }

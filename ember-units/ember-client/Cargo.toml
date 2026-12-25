@@ -119,19 +119,19 @@ getrandom = "0.3"
 # Both are git revs, not crates.io versions: compose-rust 0.0.12 and dioxus-compose 0.0.1 are
 # published, but neither release contains the revs below (schema turn 3 came after them), and
 # dioxus-compose takes compose-rust by git, so this crate does too and the lock has one copy.
-# dioxus-compose develop a40d3a70 (2026-11-27, after dioxus-compose#310); the compose-rust rev is
-# the one that dioxus-compose rev pins (9171cd5c: schema turn 3 with the app shell, sheet detents,
-# backdrop, floating navigation, menu entries and BackRequested; renderer schema 0x7ad61ec8fb100cee),
+# dioxus-compose 5d3fbe99 (2026-12-23, dioxus-compose#363); the compose-rust rev is the one that
+# dioxus-compose rev pins (a7d3dc24, where a dialog's surface moves with it, compose-rust#1267),
 # so the lock has one compose-rust.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "8cf64810d341877c962fe99e897a13aff140f607", default-features = false }
-dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "1fa8bee9989080fe93731ac448c330d5ae764896" }
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "a7d3dc24d187dd5238459384f6e9cbdda4e9b1a6", default-features = false }
+dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "5d3fbe99cfeba9dc3b581995264b3c5f8a89f029" }
 
 # The network driver, one crate (INTENT D58). Its transport, so the app can join a server as a
 # device (SPEC FR-N9, #856): its device key, the bind, and the dialer `Api::over_transport`
 # takes, with the default backend (`letify`) and HTTP over streams (`http`), the features the
 # server uses. `hub`: the darkpyonix.dev hub, where the app registers as a `client` device and
-# pairs with a main server of the account (SPEC FR-N9, FR-N2, #1044).
-ember-network = { path = "../../drivers/ember-network", default-features = false, features = ["http", "letify", "hub"] }
+# pairs with a main server of the account (SPEC FR-N9, FR-N2, #1044). `keystore`: the device key in
+# the OS keystore (SPEC FR-S13).
+ember-network = { path = "../../drivers/ember-network", default-features = false, features = ["http", "letify", "hub", "keystore"] }
 # The platform driver (SPEC FR-D3): the OS value the UI branches on, the URL handler, the
 # non-blocking token open, the OS keychain (`keychain`), starting at login (`login-item`, FR-P8)
 # and Velopack's installer (`self-update`, NFR-R2). Not its `host` feature: the client does not link the PTY and process

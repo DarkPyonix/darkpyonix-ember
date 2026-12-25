@@ -293,8 +293,8 @@ async fn fr_x9a_a_kind_the_node_lacks_and_a_wrong_input_are_refused() {
     let f = start().await;
     let conn = within(f.server_t.connect(f.node_t.peer_id(), SERVICE)).await.unwrap();
     let (mut send, mut recv) = within(conn.open_bi()).await.unwrap().into_split();
-    // Field 99, length-delimited and empty: a kind a newer schema might add.
-    tokio::io::AsyncWriteExt::write_all(&mut send, &[3, 0x9a, 0x06, 0x00]).await.unwrap();
+    // Field 1000, length-delimited and empty: a kind a newer schema might add.
+    tokio::io::AsyncWriteExt::write_all(&mut send, &[3, 0xc2, 0x3e, 0x00]).await.unwrap();
     let frame: Output = within(read_frame(&mut recv)).await.unwrap().expect("a refusal");
     assert_eq!(refusal_code(frame.kind.unwrap()), RefusalCode::UnknownKind);
 

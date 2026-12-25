@@ -91,7 +91,7 @@ pub fn allowed_peers(state_dir: Option<&Path>) -> anyhow::Result<Vec<PeerId>> {
 /// What the binary starts the node's network with: the node's persistent key
 /// (`<state dir>/transport.key`), the fixed listen address and the hub ([`crate::hub::enrolment`]).
 pub fn network_config(state_dir: &Path) -> anyhow::Result<NetworkConfig> {
-    let key = ember_network::node_proto::keystore::load_transport_key(&state_dir.join(KEY_FILE))?;
+    let key = ember_network::keystore::load_transport_key(&state_dir.join(KEY_FILE))?;
     Ok(NetworkConfig {
         listen: listen_from(std::env::var(LISTEN_ENV).ok().as_deref())?,
         hub: crate::hub::enrolment(state_dir)?,

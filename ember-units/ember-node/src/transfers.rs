@@ -25,9 +25,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use ember_network::transfer::limits::{Limits, DEFAULT_MAX_BYTES};
+use ember_network::transfer::limits::{Limits, DEFAULT_MAX_BYTES, OFFER_TTL_MS};
 use ember_network::transfer::names::{clean_offer_paths, MAX_OFFER_FILES};
-use ember_network::transfer::state::OFFER_TTL_MS;
 use ember_network::transfer::store::{
     DeclaredFile, HistoryRecord, ReceiveWriter, StoreError, StoredFile, TransferDirection, TransferResult,
 };

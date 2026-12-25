@@ -236,6 +236,14 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
             };
             let _ = out.send(&answer).await;
         }
+        // A VSIX takes its bytes first, then is stored once per work id (FR-L31.14a (4)).
+        work::Kind::OseVsixPut(put) => {
+            let answer = match files::receive(&work::Kind::OseVsixPut(put.clone()), &mut inputs).await {
+                Ok(data) => once(&works, id, ose::put_vsix(&node, put, data)).await,
+                Err(refusal) => *refusal,
+            };
+            let _ = out.send(&answer).await;
+        }
         unary => {
             let answer = once(&works, id, unary_work(&node, unary)).await;
             let answer = match &scope {
@@ -411,6 +419,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
                 },
                 os_name,
                 os_version,
+                ose_version: if describe.editor { ose::version(node).await } else { None },
             }))
         }
         work::Kind::ListPorts(_) => out(output::Kind::PortList(list_ports(node).await)),
@@ -432,6 +441,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
             let report = node.editor_settings().apply(node.editor().source(), settings).await;
             out(output::Kind::EditorApplyResult(wire::editor_settings::encode_report(&report)))
         }
+        work::Kind::EditorVsixMissing(asked) => ose::missing_vsix(node, asked).await,
         work::Kind::VscodeExtensionsRead(_) => match read_vscode_extensions(vscode_extensions_json().as_deref()) {
             Ok(list) => out(output::Kind::VscodeExtensions(wire::VscodeExtensionList {
                 extensions: list.into_iter().map(|e| wire::VscodeExtension { id: e.id, version: e.version }).collect(),
@@ -547,6 +557,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
         | work::Kind::FsPwrite(_)
         | work::Kind::FsWatch(_)
         | work::Kind::NodeEvents(_)
+        | work::Kind::OseVsixPut(_)
         | work::Kind::TransferWrite(_) => unreachable!("streaming kinds are handled apart"),
         // A server CLI call goes from the node to the server (FR-X8), never the other way.
         work::Kind::ServerCli(_) => {

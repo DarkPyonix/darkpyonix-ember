@@ -6,9 +6,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_network::transport::{mem::MemNetwork, Dialer, PeerGate, Transport};
+use ember_network::transport::{mem::MemNetwork, Dialer};
 use ember_network::work::client::{ManagerForward, WorkClient};
 use ember_network::work::RefusalCode;
+use ember_network::Network;
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_node::editor_manager::{EditorRelays, ManagerSource};
@@ -20,7 +21,7 @@ const MANAGER_TOKEN: &str = "manager-master-token";
 
 struct Fixture {
     work: WorkClient,
-    _node: Transport,
+    _node: Network,
     _net: MemNetwork,
 }
 
@@ -28,10 +29,9 @@ fn node(source: ManagerSource) -> Fixture {
     let cfg = NodeConfig::new(NODE_TOKEN, vec![std::env::temp_dir()]);
     let node = Node::with_editor(cfg, Arc::new(EditorRelays::new(source))).unwrap();
     let net = MemNetwork::new();
-    let (remote, server) = (net.transport(), net.transport());
-    let gate = PeerGate::allow_list([server.peer_id()]);
-    gate.attach(&remote);
-    tokio::spawn(ember_node::work::serve(&remote, node, gate).unwrap());
+    let (remote, server) = (Network::in_memory(&net), net.transport());
+    remote.gate().allow(server.peer_id());
+    tokio::spawn(ember_node::work::serve(&remote, node).unwrap());
     let work = WorkClient::new(Dialer::new(server), remote.peer_id());
     Fixture { work, _node: remote, _net: net }
 }

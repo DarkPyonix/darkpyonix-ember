@@ -46,9 +46,13 @@ pub const GRIP_LABEL: &str = "오늘의 팀";
 pub const OPEN_NAME: &str = "대시보드 열기";
 /// The accessible name of every control that closes the dashboard.
 pub const CLOSE_NAME: &str = "대시보드 닫기";
-/// The pill at the foot of the dashboard (`.dash-foot`). Pushing past the end to close it is
-/// not built (#1179), so the pill names what a press does.
-pub const FOOT_LABEL: &str = "대시보드 닫기";
+/// The pill at the foot of the dashboard (`.dash-foot-t`) at rest: pushing past the end closes
+/// it, and a press closes it too (its accessible name is [`CLOSE_NAME`]).
+pub const FOOT_LABEL: &str = "끝에서 더 밀어 올리면 닫힙니다";
+/// The foot pill while a push is short of the threshold.
+pub const FOOT_PUSHING: &str = "조금 더 밀어 올리면 닫힙니다";
+/// The foot pill once a push has reached the threshold.
+pub const FOOT_READY: &str = "대시보드를 닫습니다";
 /// The tooltip of the 오늘의 팀 pill (`.dash-grip` title).
 pub const GRIP_TIP: &str = "아래로 당기거나 DarkPyonix 로고를 눌러도 열립니다";
 
@@ -191,6 +195,104 @@ impl DashPull {
             other => other,
         }
     }
+}
+
+/// A push past the end of the open dashboard, the pull's mirror (the mockup's `dashSetPush`):
+/// the push as a fraction of [`PULL_THRESHOLD_DP`], `0.0..=1.2`, with the same resistance, cap
+/// and pause. Reaching the threshold closes the dashboard; a push let go short of it springs
+/// back to 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DashPush(pub f32);
+
+/// What one push event did: the new push, whether the input was taken (so the dashboard does
+/// not scroll with it), and whether the dashboard closes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PushStep {
+    pub push: DashPush,
+    pub taken: bool,
+    pub close: bool,
+}
+
+impl DashPush {
+    fn with_dp(dp: f32) -> PushStep {
+        let dp = if dp.is_nan() { 0.0 } else { dp.clamp(0.0, PULL_MAX_DP) };
+        let push = DashPush(dp / PULL_THRESHOLD_DP);
+        let close = push.0 >= 1.0;
+        PushStep { push: if close { DashPush(0.0) } else { push }, taken: true, close }
+    }
+
+    /// The push in dp.
+    pub fn dp(self) -> f32 {
+        self.0 * PULL_THRESHOLD_DP
+    }
+
+    /// The foot pill's fill, `0.0..=1.0` (`--qp`).
+    pub fn progress(self) -> f32 {
+        self.0.clamp(0.0, 1.0)
+    }
+
+    pub fn is_pushing(self) -> bool {
+        self.0 > 0.0
+    }
+
+    /// The foot pill's highlight as `(fill, rest)` weights, left to right: the push's share of
+    /// the threshold and what is left of it. A share of zero is `None`, since a zero weight is
+    /// not a weight, so at rest there is no fill and at the threshold no rest.
+    pub fn fill(self) -> (Option<f32>, Option<f32>) {
+        let p = if self.0.is_nan() { 0.0 } else { self.progress() };
+        let some = |w: f32| if w > 0.0 { Some(w) } else { None };
+        (some(p), some(1.0 - p))
+    }
+
+    /// How far up the dashboard's content is drawn, in dp: half the push (`--push`).
+    pub fn lift_dp(self) -> f32 {
+        self.dp() * PAGE_FOLLOW
+    }
+
+    /// The foot pill's text.
+    pub fn foot(self) -> &'static str {
+        if self.0 >= 1.0 {
+            FOOT_READY
+        } else if self.is_pushing() {
+            FOOT_PUSHING
+        } else {
+            FOOT_LABEL
+        }
+    }
+
+    /// A wheel moved `delta_dp` (positive down) while the dashboard was `at_end`
+    /// ([`push_allowed`]). Scrolling up never pushes and takes back a push; scrolling down at
+    /// the end pushes by half the travel, and reaching the threshold closes at once.
+    pub fn on_wheel(self, delta_dp: f32, at_end: bool) -> PushStep {
+        let rest = PushStep { push: DashPush(0.0), taken: false, close: false };
+        if !at_end {
+            return rest;
+        }
+        if delta_dp.is_nan() || (delta_dp <= 0.0 && !self.is_pushing()) {
+            return PushStep { push: self, taken: false, close: false };
+        }
+        DashPush::with_dp(self.dp() + delta_dp * WHEEL_RESISTANCE)
+    }
+
+    /// A finger pressed at the end has moved `dist_dp` up (positive up). Moving down drops the
+    /// push.
+    pub fn on_drag(self, dist_dp: f32) -> PushStep {
+        if dist_dp.is_nan() || dist_dp <= 0.0 {
+            return PushStep { push: DashPush(0.0), taken: false, close: false };
+        }
+        DashPush::with_dp(dist_dp * TOUCH_RESISTANCE)
+    }
+
+    /// The finger is lifted or the wheel paused short of the threshold: it springs back.
+    pub fn on_release(self) -> DashPush {
+        DashPush(0.0)
+    }
+}
+
+/// Whether a wheel may push: the dashboard is scrolled to its end (within a dp) and has not
+/// scrolled for [`SCROLL_SETTLE_MS`].
+pub fn push_allowed(offset_dp: f32, max_offset_dp: f32, since_scroll_ms: u64) -> bool {
+    offset_dp >= max_offset_dp - 1.0 && since_scroll_ms >= SCROLL_SETTLE_MS
 }
 
 /// Whether a wheel may pull: the page is at its top (`offset_dp` within half a dp of 0) and has
@@ -382,9 +484,62 @@ mod tests {
 
     #[test]
     fn fr_l39_texts_have_no_em_dash() {
-        for s in [HINT_PULL, HINT_READY, GRIP_LABEL, OPEN_NAME, CLOSE_NAME, FOOT_LABEL, GRIP_TIP] {
+        for s in [HINT_PULL, HINT_READY, GRIP_LABEL, OPEN_NAME, CLOSE_NAME, FOOT_LABEL, FOOT_PUSHING, FOOT_READY, GRIP_TIP] {
             assert!(!s.is_empty());
             assert!(!s.contains('\u{2014}'));
         }
+    }
+
+    #[test]
+    fn fr_l39_a_wheel_past_the_end_pushes_and_closes_at_the_threshold() {
+        // 48 dp a notch is 24 dp of push: five notches stay open, six close.
+        let mut p = DashPush::default();
+        for _ in 0..5 {
+            let step = p.on_wheel(48.0, true);
+            assert!(step.taken && !step.close, "{step:?}");
+            p = step.push;
+        }
+        assert_eq!(p.foot(), FOOT_PUSHING);
+        assert!((p.lift_dp() - 60.0).abs() < 1e-3);
+        let step = p.on_wheel(48.0, true);
+        assert!(step.close && step.taken);
+        assert_eq!(step.push, DashPush(0.0));
+        // A pause springs back.
+        assert_eq!(p.on_release(), DashPush(0.0));
+    }
+
+    #[test]
+    fn fr_l39_scrolling_inside_the_dashboard_never_pushes() {
+        let p = DashPush::default();
+        let step = p.on_wheel(500.0, false);
+        assert!(!step.taken && !step.close);
+        assert_eq!(p.on_wheel(-40.0, true), PushStep { push: p, taken: false, close: false });
+        // Scrolling back up mid push takes it back, and leaving the end drops it.
+        assert!(DashPush(0.5).on_wheel(-10.0, true).push.0 < 0.5);
+        assert_eq!(DashPush(0.5).on_wheel(10.0, false).push, DashPush(0.0));
+        assert!(!push_allowed(100.0, 400.0, 10_000));
+        assert!(!push_allowed(400.0, 400.0, 50), "momentum reaching the end does not push");
+        assert!(push_allowed(400.0, 400.0, 200));
+        assert_eq!(DashPush::default().foot(), FOOT_LABEL);
+    }
+
+    #[test]
+    fn fr_l39_a_finger_pushing_past_the_end_closes() {
+        let short = DashPush::default().on_drag(100.0);
+        assert!(short.taken && !short.close);
+        assert_eq!(short.push.on_release(), DashPush(0.0));
+        let far = DashPush::default().on_drag(150.0);
+        assert!(far.close, "150 dp of finger is 142.5 dp of push");
+        assert_eq!(DashPush(0.4).on_drag(-20.0).push, DashPush(0.0));
+    }
+
+    #[test]
+    fn fr_l39_the_foot_fills_left_to_right_with_the_push() {
+        assert_eq!(DashPush::default().fill(), (None, Some(1.0)));
+        let (fill, rest) = DashPush(0.25).fill();
+        assert!((fill.unwrap() - 0.25).abs() < 1e-6 && (rest.unwrap() - 0.75).abs() < 1e-6);
+        assert_eq!(DashPush(1.0).fill(), (Some(1.0), None));
+        assert_eq!(DashPush(1.2).fill(), (Some(1.0), None), "clamped at the threshold");
+        assert_eq!(DashPush(f32::NAN).fill(), (None, Some(1.0)));
     }
 }

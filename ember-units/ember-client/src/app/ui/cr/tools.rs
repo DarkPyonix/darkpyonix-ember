@@ -577,6 +577,14 @@ fn IntCard(r: &ToolRow, dir: &Directory, sheet: MutableState<Option<SheetTarget>
                         }
                     }) };
                 }
+                let notes = metrics_notes(m);
+                if !notes.is_empty() {
+                    { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+                        for l in &notes {
+                            Label(l, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
+                        }
+                    }) };
+                }
             }
             (Some(Err(e)), _) => Label(&format!("{METRICS_FAILED}: {e}"), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2)),
             (None, true) => Label(METRICS_LOADING, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1)),

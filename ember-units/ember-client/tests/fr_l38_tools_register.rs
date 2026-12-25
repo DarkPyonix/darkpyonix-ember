@@ -52,7 +52,21 @@ async fn server() -> (String, Seen) {
                 .into_response(),
                 ("GET", "/api/tools/integrations/ops-slack/metrics") => axum::Json(json!({
                     "provider": "slack", "state": "reauth_required", "checked_at": 1_764_800_000_000_i64,
-                    "channels": ["#ops", "#ci"],
+                    "channels": ["#ops", "#ci"], "notifications_delivered": 41, "approvals_completed": 0,
+                }))
+                .into_response(),
+                ("GET", "/api/tools/integrations/mail/metrics") => axum::Json(json!({
+                    "provider": "gmail", "state": "connected", "checked_at": 1_764_800_000_000_i64,
+                    "account": "me@example.com",
+                    "summary": {
+                        "weekday": "mon", "hour": 9, "time_zone": "Asia/Seoul", "next_at": 1_798_416_000_000_i64,
+                        "last_sent_at": null, "last_failure": { "at": 1_797_811_200_000_i64, "code": "reauth_required" },
+                    },
+                }))
+                .into_response(),
+                ("GET", "/api/sessions/s%201/outputs") => axum::Json(json!({
+                    "session_id": "s 1", "source": "relay",
+                    "outputs": [{ "number": 7, "title": "Add a card", "url": "https://github.com/o/r/pull/7", "state": null, "head": null, "created_at": 5 }],
                 }))
                 .into_response(),
                 _ => (StatusCode::NOT_FOUND, axum::Json(json!({ "error": "Integration not found", "code": "not_found" }))).into_response(),
@@ -113,9 +127,26 @@ async fn fr_l38_integration_metrics_reads_the_cards_numbers() {
     assert_eq!(slack.state, "reauth_required");
     assert_eq!(slack.channels, vec!["#ops".to_string(), "#ci".to_string()]);
     assert!(slack.timeline.is_empty() && slack.meeting_count.is_none());
+    assert_eq!((slack.notifications_delivered, slack.approvals_completed), (Some(41), Some(0)));
+    assert!(cal.summary.is_none() && cal.notifications_delivered.is_none() && cal.approvals_completed.is_none());
+    let summary = api.integration_metrics("mail").await.unwrap().summary.unwrap();
+    assert_eq!((summary.weekday.as_str(), summary.hour, summary.time_zone.as_str()), ("mon", 9, "Asia/Seoul"));
+    assert_eq!((summary.next_at, summary.last_sent_at), (Some(1_798_416_000_000), None));
+    assert_eq!(summary.last_failure.unwrap().code, "reauth_required");
     assert_eq!(seen.lock().unwrap()[0].1, "/api/tools/integrations/team-cal/metrics");
     match api.integration_metrics("gone").await {
         Err(ApiError::Status { status: 404, .. }) => {}
         other => panic!("an unknown integration is a 404: {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn fr_l18_13_session_outputs_reads_the_pull_requests() {
+    let (url, _) = server().await;
+    let api = Api::with_token(&url, Some("t".into())).unwrap();
+    let got = api.session_outputs("s 1").await.unwrap();
+    assert_eq!((got.session_id.as_str(), got.source.as_str(), got.outputs.len()), ("s 1", "relay", 1));
+    let pr = &got.outputs[0];
+    assert_eq!((pr.number, pr.title.as_str(), pr.url.as_str()), (7, "Add a card", "https://github.com/o/r/pull/7"));
+    assert_eq!((pr.state.as_deref(), pr.created_at), (None, 5));
 }

@@ -1547,7 +1547,7 @@ impl PaneToggle {
     }
 }
 
-/// The four cards of the single view's right panel.
+/// The cards of the single view's right panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InfoCard {
     Environment,
@@ -1556,31 +1556,35 @@ pub enum InfoCard {
     Tools,
     /// The context use the harness reported (FR-L18.12).
     Context,
+    /// The pull requests the session made (FR-L18.13).
+    Outputs,
     /// The files changed since the session's start commit (FR-L18.14).
     Changes,
 }
 
 impl InfoCard {
-    /// Only cards the server has data for (FR-L18.6), in the mockup's order; 결과물 waits for
-    /// its route (FR-L18.13).
-    pub const ALL: [InfoCard; 4] = [InfoCard::Environment, InfoCard::Tools, InfoCard::Context, InfoCard::Changes];
+    /// Only cards the server has data for (FR-L18.6), in the mockup's order.
+    pub const ALL: [InfoCard; 5] =
+        [InfoCard::Environment, InfoCard::Tools, InfoCard::Context, InfoCard::Outputs, InfoCard::Changes];
 
     pub fn label(self) -> &'static str {
         match self {
             InfoCard::Environment => "환경",
             InfoCard::Tools => "도구 접근",
             InfoCard::Context => "컨텍스트",
+            InfoCard::Outputs => "결과물",
             InfoCard::Changes => "변경 사항",
         }
     }
 }
 
-/// The right panel's loading line (FR-L18.12, FR-L18.14).
+/// The right panel's loading line (FR-L18.12 to FR-L18.14).
 pub const PANEL_LOADING: &str = "불러오는 중입니다";
 /// The right panel's failure line; the cause goes to the debug log only.
 pub const PANEL_FAILED: &str = "불러오지 못했습니다";
 pub const CONTEXT_NOT_REPORTED_BY_HARNESS: &str = "이 에이전트는 컨텍스트 사용량을 알려 주지 않습니다";
 pub const CONTEXT_NOT_REPORTED_YET: &str = "아직 보고된 컨텍스트 사용량이 없습니다";
+pub const OUTPUTS_EMPTY: &str = "아직 결과물이 없습니다";
 pub const CHANGES_EMPTY: &str = "변경된 파일이 없습니다";
 pub const CHANGES_NOT_REPO: &str = "git 저장소가 아닙니다";
 pub const CHANGES_NO_BASE: &str = "세션 시작 시점의 커밋이 없어 비교할 수 없습니다";
@@ -1637,6 +1641,59 @@ impl ContextCard {
             ContextCard::Note(t) => Some(t),
             ContextCard::Failed => Some(PANEL_FAILED),
             ContextCard::Ready { .. } => None,
+        }
+    }
+}
+
+/// One row of the 결과물 card: `#7 title`, the state when it is known, and the page a press opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputRow {
+    pub text: String,
+    pub state: Option<&'static str>,
+    /// `None` when the server's address is not a web page's, so the row takes no press.
+    pub url: Option<String>,
+}
+
+/// The 결과물 card (FR-L18.13), drawn only from `GET /sessions/{id}/outputs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputsCard {
+    Loading,
+    Note(&'static str),
+    Ready(Vec<OutputRow>),
+}
+
+impl OutputsCard {
+    pub fn from_result(r: Result<crate::core::api::SessionOutputs, crate::core::api::ApiError>) -> Self {
+        match r {
+            Ok(o) if o.outputs.is_empty() => OutputsCard::Note(OUTPUTS_EMPTY),
+            Ok(o) => OutputsCard::Ready(
+                o.outputs
+                    .into_iter()
+                    .map(|pr| OutputRow {
+                        text: format!("#{} {}", pr.number, pr.title),
+                        state: match pr.state.as_deref() {
+                            Some("open") => Some("열림"),
+                            Some("closed") => Some("닫힘"),
+                            Some("merged") => Some("병합됨"),
+                            _ => None,
+                        },
+                        url: (pr.url.starts_with("https://") || pr.url.starts_with("http://")).then_some(pr.url),
+                    })
+                    .collect(),
+            ),
+            Err(e) => {
+                tracing::debug!("session outputs: {e}");
+                OutputsCard::Note(PANEL_FAILED)
+            }
+        }
+    }
+
+    /// The header's number of rows; none while it is not known.
+    pub fn count(&self) -> Option<usize> {
+        match self {
+            OutputsCard::Ready(rows) => Some(rows.len()),
+            OutputsCard::Note(OUTPUTS_EMPTY) => Some(0),
+            _ => None,
         }
     }
 }
@@ -3038,7 +3095,7 @@ mod tests {
         // FR-L38: 도구 접근 sits after 환경, as the mockup's right panel (`rpSec("tools")`).
         // FR-L18.6: no card is drawn without its server API (#1403).
         let l: Vec<_> = InfoCard::ALL.iter().map(|c| c.label()).collect();
-        assert_eq!(l, ["환경", "도구 접근", "컨텍스트", "변경 사항"]);
+        assert_eq!(l, ["환경", "도구 접근", "컨텍스트", "결과물", "변경 사항"]);
     }
 
     fn api_status(status: u16, code: &str) -> crate::core::api::ApiError {
@@ -3070,6 +3127,33 @@ mod tests {
         // A supported answer without both figures is not drawn as a guess.
         let partial = ContextCard::from_result(Ok(SessionContext { supported: true, used_tokens: Some(1), ..Default::default() }));
         assert_eq!(partial, ContextCard::Failed);
+    }
+
+    #[test]
+    fn fr_l18_13_outputs_card_states() {
+        use crate::core::api::{SessionOutput, SessionOutputs};
+        let pr = |number, state: Option<&str>, url: &str| SessionOutput {
+            number,
+            title: "Add a card".into(),
+            url: url.into(),
+            state: state.map(Into::into),
+            ..Default::default()
+        };
+        let page = "https://github.com/o/r/pull/7";
+        let list = OutputsCard::from_result(Ok(SessionOutputs {
+            outputs: vec![pr(9, Some("open"), page), pr(8, Some("merged"), page), pr(7, Some("closed"), page), pr(6, None, "file:///etc")],
+            ..Default::default()
+        }));
+        assert_eq!(list.count(), Some(4));
+        let OutputsCard::Ready(rows) = &list else { panic!("{list:?}") };
+        assert_eq!(rows[0], OutputRow { text: "#9 Add a card".into(), state: Some("열림"), url: Some(page.into()) });
+        assert_eq!((rows[1].state, rows[2].state, rows[3].state), (Some("병합됨"), Some("닫힘"), None));
+        assert_eq!(rows[3].url, None, "only a web page is opened");
+        let empty = OutputsCard::from_result(Ok(SessionOutputs::default()));
+        assert_eq!((&empty, empty.count()), (&OutputsCard::Note(OUTPUTS_EMPTY), Some(0)));
+        let failed = OutputsCard::from_result(Err(api_status(502, "github_unavailable")));
+        assert_eq!((&failed, failed.count()), (&OutputsCard::Note(PANEL_FAILED), None), "never the error's text");
+        assert_eq!(OutputsCard::Loading.count(), None);
     }
 
     #[test]

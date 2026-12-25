@@ -772,6 +772,36 @@ pub struct IntegrationMetrics {
     pub focus_minutes: Option<i64>,
     #[serde(default)]
     pub timeline: Vec<MetricsBlock>,
+    /// Slack only (FR-S14d): approval messages delivered in the last 7 days.
+    #[serde(default)]
+    pub notifications_delivered: Option<u64>,
+    /// Slack only (FR-S14d): approvals completed there in the last 7 days.
+    #[serde(default)]
+    pub approvals_completed: Option<u64>,
+    /// Gmail with a weekly summary only (FR-S14g).
+    #[serde(default)]
+    pub summary: Option<WeeklySummary>,
+}
+
+/// Gmail's weekly usage summary (FR-S14g). `weekday` is `mon` to `sun`; the times are Unix
+/// milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct WeeklySummary {
+    pub weekday: String,
+    pub hour: u32,
+    pub time_zone: String,
+    pub next_at: Option<i64>,
+    pub last_sent_at: Option<i64>,
+    pub last_failure: Option<SummaryFailure>,
+}
+
+/// Why the weekly summary was not sent: `reauth_required` or `unavailable`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct SummaryFailure {
+    pub at: i64,
+    pub code: String,
 }
 
 /// `GET /api/tools` (FR-S14): every tool on the server by kind. Credentials are never in it.
@@ -3018,6 +3048,33 @@ impl Api {
     pub async fn session_changes(&self, session_id: &str) -> ApiResult<SessionChanges> {
         self.get(&format!("/sessions/{}/changes", seg(session_id))).await
     }
+
+    /// The pull requests a session made (FR-L18.13).
+    pub async fn session_outputs(&self, session_id: &str) -> ApiResult<SessionOutputs> {
+        self.get(&format!("/sessions/{}/outputs", seg(session_id))).await
+    }
+}
+
+/// One pull request of [`SessionOutputs`]. `state` is `open`, `closed` or `merged`, and `None`
+/// when only its creation is known.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SessionOutput {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub state: Option<String>,
+    pub head: Option<String>,
+    pub created_at: i64,
+}
+
+/// `GET /api/sessions/{id}/outputs` (FR-L18.13), newest first. `source` is `github` or `relay`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SessionOutputs {
+    pub session_id: String,
+    pub source: String,
+    pub outputs: Vec<SessionOutput>,
 }
 
 /// `GET /api/sessions/{id}/context` (FR-L18.12). Without `supported` no figure is known.

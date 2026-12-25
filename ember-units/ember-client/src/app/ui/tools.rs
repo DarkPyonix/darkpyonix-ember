@@ -174,8 +174,63 @@ pub fn metrics_stats(m: &IntegrationMetrics) -> Vec<(&'static str, String)> {
     if let Some(f) = m.focus_minutes {
         out.push(("집중 시간", format!("{}h {:02}m", f / 60, f % 60)));
     }
-    if !m.channels.is_empty() {
+    if let Some(n) = m.approvals_completed {
+        out.push(("Slack에서 승인", n.to_string()));
+    }
+    if let Some(n) = m.notifications_delivered {
+        out.push(("보낸 알림", n.to_string()));
+    }
+    // Slack's channels are in the lines under its name; its numbers are the two above.
+    if !m.channels.is_empty() && m.notifications_delivered.is_none() {
         out.push(("채널", m.channels.len().to_string()));
+    }
+    if let Some((s, day)) = m.summary.as_ref().and_then(|s| Some((s, summary_weekday(&s.weekday)?))) {
+        out.push(("주간 요약", format!("{day} {:02}:00", s.hour)));
+    }
+    out
+}
+
+/// The day of a weekly summary (`mon` to `sun`).
+fn summary_weekday(day: &str) -> Option<&'static str> {
+    Some(match day {
+        "mon" => "월",
+        "tue" => "화",
+        "wed" => "수",
+        "thu" => "목",
+        "fri" => "금",
+        "sat" => "토",
+        "sun" => "일",
+        _ => return None,
+    })
+}
+
+/// What Slack's two numbers cover.
+pub const SLACK_WINDOW_NOTE: &str = "최근 7일";
+
+/// The lines under an integration card's numbers: what Slack's cover, and when Gmail's weekly
+/// summary goes out, last went out and failed, in the summary's time zone.
+pub fn metrics_notes(m: &IntegrationMetrics) -> Vec<String> {
+    let mut out = Vec::new();
+    if m.notifications_delivered.is_some() || m.approvals_completed.is_some() {
+        out.push(SLACK_WINDOW_NOTE.to_string());
+    }
+    let Some((s, tz)) = m.summary.as_ref().and_then(|s| Some((s, s.time_zone.parse::<chrono_tz::Tz>().ok()?))) else {
+        return out;
+    };
+    let at = |ms: i64| {
+        use chrono::{Datelike, Timelike};
+        let t = chrono::DateTime::from_timestamp_millis(ms)?.with_timezone(&tz);
+        Some(format!("{}월 {}일 {:02}:{:02}", t.month(), t.day(), t.hour(), t.minute()))
+    };
+    if let Some(t) = s.next_at.and_then(at) {
+        out.push(format!("다음 발송 {t}"));
+    }
+    if let Some(t) = s.last_sent_at.and_then(at) {
+        out.push(format!("마지막 발송 {t}"));
+    }
+    if let Some((f, t)) = s.last_failure.as_ref().and_then(|f| Some((f, at(f.at)?))) {
+        let why = if f.code == "reauth_required" { "다시 로그인이 필요합니다" } else { "Gmail에 연결하지 못했습니다" };
+        out.push(format!("발송 실패 {t}: {why}"));
     }
     out
 }
@@ -1371,6 +1426,46 @@ mod tests {
         assert_eq!(metrics_stats(&slack), vec![("채널", "2".to_string())]);
         assert_eq!(metrics_lines(&slack), vec!["#ops · #ci".to_string()]);
         assert_eq!(metrics_pill(&IntegrationMetrics { state: "unavailable".into(), ..Default::default() }).0, "확인 불가");
+    }
+
+    #[test]
+    fn fr_l38_slack_card_shows_its_seven_day_counts() {
+        let slack = IntegrationMetrics {
+            provider: "slack".into(),
+            state: "unavailable".into(),
+            channels: vec!["#ops".into()],
+            notifications_delivered: Some(41),
+            approvals_completed: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(metrics_stats(&slack), vec![("Slack에서 승인", "0".to_string()), ("보낸 알림", "41".to_string())]);
+        assert_eq!(metrics_notes(&slack), vec![SLACK_WINDOW_NOTE.to_string()]);
+        assert!(metrics_notes(&IntegrationMetrics::default()).is_empty());
+    }
+
+    #[test]
+    fn fr_l38_gmail_card_shows_its_weekly_summary() {
+        use crate::core::api::{SummaryFailure, WeeklySummary};
+        // Monday 2026-12-28 00:00 UTC is 09:00 in Seoul.
+        let monday = 1_798_416_000_000;
+        let summary = WeeklySummary { weekday: "mon".into(), hour: 9, time_zone: "Asia/Seoul".into(), next_at: Some(monday), ..Default::default() };
+        let card = |summary| IntegrationMetrics { provider: "gmail".into(), summary: Some(summary), ..Default::default() };
+        let waiting = card(summary.clone());
+        assert_eq!(metrics_stats(&waiting), vec![("주간 요약", "월 09:00".to_string())]);
+        assert_eq!(metrics_notes(&waiting), vec!["다음 발송 12월 28일 09:00".to_string()]);
+        let failed = |code: &str| {
+            card(WeeklySummary {
+                last_sent_at: Some(monday - 14 * 86_400_000),
+                last_failure: Some(SummaryFailure { at: monday - 7 * 86_400_000, code: code.into() }),
+                ..summary.clone()
+            })
+        };
+        assert_eq!(
+            metrics_notes(&failed("reauth_required")),
+            ["다음 발송 12월 28일 09:00", "마지막 발송 12월 14일 09:00", "발송 실패 12월 21일 09:00: 다시 로그인이 필요합니다"]
+        );
+        assert_eq!(metrics_notes(&failed("unavailable"))[2], "발송 실패 12월 21일 09:00: Gmail에 연결하지 못했습니다");
+        assert!(metrics_stats(&IntegrationMetrics { provider: "gmail".into(), ..Default::default() }).is_empty(), "no schedule, no number");
     }
 
     fn chips_of(c: &ToolsCatalog) -> Vec<String> {

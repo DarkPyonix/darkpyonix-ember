@@ -168,9 +168,8 @@ The first run (Ember CI 44946499791, 2026-11-21) pinned `ms-python.debugpy` 2026
 `regress.py parse-log` walks the data folder itself and a parse error fails the step). In CI run
 45000437147 (2026-11-22, `ci/em-train-6`), all five extensions installed and activated on all four
 Unix targets (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`), and `expected.json`
-records both runs in `_runs`. The step still runs with `continue-on-error: true`: the owner has
-not confirmed the extension list yet, and promoting it to blocking happens in its own PR. The
-check is "installed and activated without a failure line". Results are compared with our own
+records both runs in `_runs`. The owner confirmed the list on 2026-12-04 (INTENT D64), so the
+step is a gate: a regression fails the run and blocks a release. The check is "installed and activated without a failure line". Results are compared with our own
 previous OSE release, not with another vendor's build.
 
 ### Deep checks (#929)

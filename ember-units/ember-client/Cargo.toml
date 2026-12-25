@@ -86,6 +86,11 @@ path = "tests/fr_l31_42_live_debug.rs"
 required-features = ["live-ose"]
 
 [[test]]
+name = "fr_p9_ose_terminals"
+path = "tests/fr_p9_ose_terminals.rs"
+required-features = ["live-ose"]
+
+[[test]]
 name = "textmate_real_grammars"
 path = "tests/textmate_real_grammars.rs"
 required-features = ["live-ose"]

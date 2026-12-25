@@ -308,11 +308,17 @@ fn keeper_tags(req: &TermCreateRequest) -> BTreeMap<String, String> {
     tags
 }
 
+/// The tags `vscode-darkpyonix` puts on the keepers it makes (its New command and profile, tasks,
+/// debuggees); a keeper with one of them and no `ember.origin` is VS Code's (SPEC FR-P9).
+const VSCODE_TAGS: [&str; 3] = ["vscode.profile", "vscode.mode", "vscode.debug.kind"];
+
 /// A session's record from its keeper's announce. A keeper with no `ember.origin` tag was made
-/// outside Ember: by VS Code (its profile tags `ember.origin`) or by hand.
+/// outside Ember: by VS Code (one of [`VSCODE_TAGS`]) or by hand.
 fn record_of(a: &Announce, adopted: bool) -> TermRecord {
     let tag = |k: &str| a.tags.get(k).cloned();
-    let origin = tag(keeper::TAG_ORIGIN).and_then(|o| o.parse().ok()).unwrap_or(TermOrigin::User);
+    let origin = tag(keeper::TAG_ORIGIN).and_then(|o| o.parse().ok()).unwrap_or_else(|| {
+        if VSCODE_TAGS.iter().any(|k| a.tags.contains_key(*k)) { TermOrigin::IdeVscode } else { TermOrigin::User }
+    });
     let tags = a
         .tags
         .iter()

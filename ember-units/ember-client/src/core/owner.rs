@@ -84,6 +84,8 @@ pub const OWNER_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/mcp"),
     ("DELETE", "/api/mcp/{id}"),
     ("PATCH", "/api/mcp/{id}"),
+    ("GET", "/api/owner/preferences"),
+    ("PUT", "/api/owner/preferences"),
     ("DELETE", "/api/owner/profile"),
     ("PUT", "/api/owner/profile"),
     ("DELETE", "/api/projects/{name}"),
@@ -450,6 +452,9 @@ mod tests {
         assert!(!owner_route(&Method::GET, "/api/accounts"));
         assert!(!owner_route(&Method::POST, "/api/devices/"));
         assert!(!owner_route(&Method::POST, "/api/sessions//approvals/a1"));
+        // FR-S27: the owner preferences, read and write.
+        assert!(owner_route(&Method::GET, "/api/owner/preferences"));
+        assert!(owner_route(&Method::PUT, "/api/owner/preferences"));
     }
 
     /// Project edit (archive included) and delete carry the key (leader, 2026-11-15, #384).

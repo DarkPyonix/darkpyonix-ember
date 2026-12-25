@@ -208,6 +208,8 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("DELETE", "/api/mcp/{id}", Owner),
     ("GET", "/api/mcp/{id}", Token),
     ("PATCH", "/api/mcp/{id}", Owner),
+    ("GET", "/api/owner/preferences", Owner),
+    ("PUT", "/api/owner/preferences", Owner),
     ("DELETE", "/api/owner/profile", Owner),
     ("GET", "/api/owner/profile", Token),
     ("PUT", "/api/owner/profile", Owner),
@@ -405,6 +407,14 @@ mod tests {
         assert!(owner_route(&Method::POST, "/api/computers/local/manager-forward"));
         assert!(!owner_route(&Method::GET, "/api/computers/c1/manager-forward"));
         assert_eq!(classify(&Method::GET, "/api/computers/c1/manager-forward"), Some(Token));
+    }
+
+    /// FR-S27: the owner preferences are the owner's alone, to read and to change.
+    #[test]
+    fn fr_s27_owner_preferences_are_owner_routes() {
+        assert!(owner_route(&Method::GET, "/api/owner/preferences"));
+        assert!(owner_route(&Method::PUT, "/api/owner/preferences"));
+        assert_eq!(classify(&Method::POST, "/api/owner/preferences"), None);
     }
 
     #[test]

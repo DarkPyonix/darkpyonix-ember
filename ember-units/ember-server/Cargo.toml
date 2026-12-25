@@ -27,6 +27,9 @@ chacha20poly1305 = "0.10"
 # Scheduled tasks (FR-A8): instants and IANA time zones for cron schedules.
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 chrono-tz = "0.10"
+# The server's own IANA zone, the default of the owner's time zone (FR-S27; MIT or Apache-2.0).
+# Already in this lock file through chrono's `clock` feature.
+iana-time-zone = "0.1"
 # Cron expressions for schedules (FR-A8; MIT): five fields, L/W/#, evaluated in any chrono zone.
 croner = "2"
 futures = "0.3"

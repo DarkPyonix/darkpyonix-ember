@@ -6,8 +6,8 @@
 // the toolkit's: the renderer turns the system back into `BackRequested` on the shell's root
 // (ember-units/ember-client/src/app/ui/back.rs), and so are the lifecycle and the battery saver:
 // the renderer reports both, and the shell's root reads them with `use_app_lifecycle` and
-// `use_power_mode` (ember-units/ember-client/src/app/lifecycle.rs). Everything else is the generated Activity's text for compose-rust v0.0.6: Kotlin owns the process and the frame
-// loop, the interpreter draws the Host's tree in a ComposeView, and Rust runs as a cdylib in
+// `use_power_mode` (ember-units/ember-client/src/app/lifecycle.rs). Everything else is the
+// generated Activity's text for compose-rust v0.0.6: Kotlin owns the process and the frame loop, the interpreter draws the Host's tree in a ComposeView, and Rust runs as a cdylib in
 // the same process. When the toolkit changes its generated Activity, this file follows it.
 //
 // Nothing here decides how a control looks or behaves (INTENT D25).
@@ -71,7 +71,7 @@ class MainActivity : ComponentActivity() {
         // application cannot point a released Ember at a server of its choosing.
         val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         if (!debuggable) return
-        for (name in arrayOf("EMBER_DEMO_DATA", "EMBER_SERVER_URL", "EMBER_CR_SHELL", "EMBER_CR_ROUTE")) {
+        for (name in arrayOf("EMBER_SERVER_URL", "EMBER_CR_SHELL", "EMBER_CR_ROUTE")) {
             intent.getStringExtra(name)?.let { Os.setenv(name, it, true) }
         }
     }

@@ -1,5 +1,10 @@
 //! Read the server's Tools catalogue and register command names for node work. A registered CLI
 //! runs on the server when a node terminal calls it ([`server_cli`], SPEC `FR-X8`).
+//!
+//! A CLI may serve a web screen (`FR-S21` (2)): its record carries `web: {port, path}`, the
+//! loopback port on the server and the page path. While something listens on `127.0.0.1:<port>`,
+//! `GET /api/tools` lists `web.screen`, the id `cli-<cli id>` of the screen [`super::web`] keeps
+//! for it.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -16,6 +21,7 @@ use serde_json::json;
 use crate::mcp::{McpError, McpRegistry};
 use crate::store::Store;
 
+use super::integrations::GithubStatus;
 use super::integration_cards::{self, Integration, Metrics, Provisioning, RegisteredIntegration};
 
 pub(crate) mod access;
@@ -40,11 +46,21 @@ pub(crate) const CLI_SKILL_RECOMMENDATIONS_MIGRATION: &str = "
 ALTER TABLE tool_clis ADD COLUMN recommended_skills_json TEXT NOT NULL DEFAULT '[]';
 ";
 
+/// A CLI's web screen (FR-S21 (2)): both columns are set or both are NULL.
+pub(crate) const CLI_WEB_MIGRATION: &str = "
+ALTER TABLE tool_clis ADD COLUMN web_port INTEGER;
+ALTER TABLE tool_clis ADD COLUMN web_path TEXT;
+";
+
+/// How long `GET /api/tools` waits for a CLI's web port to accept a connection.
+const LISTEN_PROBE: std::time::Duration = std::time::Duration::from_millis(500);
+
 #[derive(Clone)]
 struct Tools {
     store: Arc<Store>,
     mcp: Arc<McpRegistry>,
     integrations: Arc<Provisioning>,
+    github: GithubStatus,
 }
 
 /// What a row of the CLI & Skill kind is (FR-S18): a command on the server or an agent skill.
@@ -85,6 +101,19 @@ struct RegisteredCli {
     version: Option<String>,
     #[serde(default)]
     recommended_skills: Vec<RecommendedSkill>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    web: Option<CliWeb>,
+}
+
+/// The page a CLI serves on the server (FR-S21 (2)). `screen` is never taken from a request: it is
+/// set by the catalogue while the port listens.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CliWeb {
+    port: u16,
+    path: String,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    screen: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -127,24 +156,28 @@ pub fn router(store: Arc<Store>, mcp: Arc<McpRegistry>) -> Router {
         store,
         mcp,
         Provisioning::from_json("{}").expect("default provider configuration"),
+        GithubStatus::default(),
     )
 }
 
 pub fn router_with_integrations(
     store: Arc<Store>,
     mcp: Arc<McpRegistry>,
-    provisioning: Provisioning,
+    provisioning: impl Into<Arc<Provisioning>>,
+    github: GithubStatus,
 ) -> Router {
     Router::new()
         .route("/api/tools", get(catalogue))
         .route("/api/tools/clis", post(register_cli))
         .route("/api/tools/integrations", post(register_integration))
         .route("/api/tools/integrations/{id}/metrics", get(integration_metrics))
+        .route("/api/tools/integrations/{id}/activity", get(integration_activity))
         .route("/api/tools/{kind}/{id}/access", put(update_access))
         .with_state(Tools {
             store,
             mcp,
-            integrations: Arc::new(provisioning),
+            integrations: provisioning.into(),
+            github,
         })
 }
 
@@ -179,7 +212,7 @@ fn storage_error(err: impl std::fmt::Display) -> ApiError {
 fn list_clis(store: &Store) -> rusqlite::Result<Vec<RegisteredCli>> {
     let conn = store.conn();
     let mut query = conn.prepare(
-        "SELECT id, name, command, server_path, version, kind_detail, recommended_skills_json
+        "SELECT id, name, command, server_path, version, kind_detail, recommended_skills_json, web_port, web_path
          FROM tool_clis ORDER BY id",
     )?;
     let rows = query.query_map([], |row| {
@@ -195,15 +228,56 @@ fn list_clis(store: &Store) -> rusqlite::Result<Vec<RegisteredCli>> {
             server_path: row.get(3)?,
             version: row.get(4)?,
             recommended_skills,
+            web: match (row.get::<_, Option<u16>>(7)?, row.get::<_, Option<String>>(8)?) {
+                (Some(port), Some(path)) => Some(CliWeb { port, path, screen: None }),
+                _ => None,
+            },
         })
     })?;
     rows.collect()
 }
 
+/// The port and page path of CLI `id`'s web screen, if it has one (FR-S21 (2)).
+pub(crate) fn cli_web(store: &Store, id: &str) -> rusqlite::Result<Option<(u16, String)>> {
+    let row = store
+        .conn()
+        .query_row(
+            "SELECT web_port, web_path FROM tool_clis WHERE id = ?1 AND kind_detail = 'cli'",
+            [id],
+            |row| Ok((row.get::<_, Option<u16>>(0)?, row.get::<_, Option<String>>(1)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        Some((Some(port), Some(path))) => Some((port, path)),
+        _ => None,
+    })
+}
+
+/// Whether something accepts a TCP connection on `127.0.0.1:port` of this server.
+async fn listens(port: u16) -> bool {
+    matches!(
+        tokio::time::timeout(LISTEN_PROBE, tokio::net::TcpStream::connect(("127.0.0.1", port))).await,
+        Ok(Ok(_))
+    )
+}
+
 async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, ApiError> {
-    let clis = list_clis(&tools.store).map_err(storage_error)?;
+    let mut clis = list_clis(&tools.store).map_err(storage_error)?;
+    // FR-S21 (2): a CLI's screen is listed only while its port listens. Probed before the store
+    // is locked, since the probe waits.
+    for cli in &mut clis {
+        let Some(web) = cli.web.as_mut() else { continue };
+        if listens(web.port).await {
+            web.screen = Some(super::web::cli_screen_id(&cli.id));
+        }
+    }
     let mcp_entries = tools.mcp.list().map_err(storage_error)?;
     let conn = tools.store.conn();
+    for cli in &clis {
+        if cli.web.as_ref().is_some_and(|web| web.screen.is_some()) {
+            super::web::upsert_cli_screen(&conn, &cli.id, &cli.name).map_err(storage_error)?;
+        }
+    }
     let with_access = |kind, id: &str| access::read(&conn, kind, id).map_err(storage_error);
     let mut mcp_servers = Vec::with_capacity(mcp_entries.len());
     for entry in mcp_entries {
@@ -241,13 +315,20 @@ async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, ApiErr
     }
     let entries = integration_cards::list(&conn).map_err(storage_error)?;
     let mut integrations = Vec::with_capacity(entries.len() + 1);
-    for entry in std::iter::once(Integration::github())
-        .chain(entries.into_iter().map(RegisteredIntegration::into_public))
-    {
+    // A registered integration's card state is whether the server holds its connection, the
+    // check its metrics and an agent call make first (FR-S14c): no provider call, so the
+    // catalogue stays as fast as a table read. Re-authentication shows in its metrics. The
+    // built-in GitHub entry takes the state of the last `/api/integrations/github` answer, the one
+    // its card shows (none before the first), read from that route's cache without a call.
+    let registered_states = entries.into_iter().map(|row| {
+        let state = if tools.integrations.contains(&row.connection, row.provider) { "on" } else { "off" };
+        (row.into_public(), Some(state))
+    });
+    for (entry, state) in std::iter::once((Integration::github(), tools.github.state())).chain(registered_states) {
         integrations.push(WithAccess {
             access: with_access(ToolKind::Integration, &entry.id)?,
             entry,
-            state: None,
+            state,
             detail: None,
         });
     }
@@ -287,6 +368,20 @@ async fn integration_metrics(
         .map_err(storage_error)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
     Ok(Json(tools.integrations.metrics(entry).await))
+}
+
+/// `GET /api/tools/integrations/{id}/activity` (FR-S14c): the latest uses of the integration's
+/// agent tool set, newest first.
+async fn integration_activity(
+    State(tools): State<Tools>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let conn = tools.store.conn();
+    if integration_cards::get(&conn, &id).map_err(storage_error)?.is_none() {
+        return Err(error(StatusCode::NOT_FOUND, "not_found", "Integration not found"));
+    }
+    let activity = integration_cards::activity(&conn, &id).map_err(storage_error)?;
+    Ok(Json(json!({ "activity": activity })))
 }
 
 async fn update_access(
@@ -329,10 +424,9 @@ async fn update_access(
     let policy = access::update(&tools.store, kind, &id, change, &actor)
         .map_err(storage_error)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Session not found"))?;
-    if matches!(kind, ToolKind::Mcp | ToolKind::Cli) {
-        // A call held for approval resolves at once when its mode is no longer ask (FR-S14, FR-S18).
-        tools.mcp.access_changed();
-    }
+    // A call held for approval resolves at once when its mode is no longer ask (FR-S14, FR-S18,
+    // and an integration tool set's call, FR-S14c).
+    tools.mcp.access_changed();
     Ok(Json(policy))
 }
 
@@ -361,6 +455,14 @@ fn valid_cli(cli: &RegisteredCli) -> bool {
         // A skill is a directory on the server (FR-S18), so it must name one.
         && (cli.kind_detail == KindDetail::Cli || cli.server_path.is_some())
         && (cli.kind_detail == KindDetail::Cli || cli.recommended_skills.is_empty())
+        // A CLI's web screen (FR-S21 (2)): a port and an absolute page path; a skill serves none.
+        && cli.web.as_ref().is_none_or(|web| {
+            cli.kind_detail == KindDetail::Cli
+                && web.port != 0
+                && web.path.starts_with('/')
+                && text(&web.path, 1024)
+                && !web.path.chars().any(char::is_whitespace)
+        })
         && cli.recommended_skills.len() <= 64
         && cli.recommended_skills.iter().all(|skill| {
             identifier(&skill.id, b"-_")
@@ -385,8 +487,8 @@ async fn register_cli(
         .store
         .conn()
         .execute(
-            "INSERT INTO tool_clis (id, name, command, server_path, version, kind_detail, recommended_skills_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
+            "INSERT INTO tool_clis (id, name, command, server_path, version, kind_detail, recommended_skills_json, web_port, web_path)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT DO NOTHING",
             params![
                 cli.id,
                 cli.name,
@@ -395,6 +497,8 @@ async fn register_cli(
                 cli.version,
                 cli.kind_detail.as_str(),
                 recommendations,
+                cli.web.as_ref().map(|web| web.port),
+                cli.web.as_ref().map(|web| web.path.as_str()),
             ],
         )
         .map_err(storage_error)?;

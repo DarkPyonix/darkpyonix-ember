@@ -923,11 +923,11 @@ mod tests {
 
     fn record(folder: &std::path::Path) -> SessionRecord {
         SessionRecord {
-            id: "s".into(), project: "p".into(), agent: crate::agents::AgentKind::Scripted,
+            id: "s".into(), project: "p".into(), agent: crate::agents::AgentKind::Scripted, agent_unknown: false,
             cwd: folder.to_string_lossy().into_owned(), model: None, native_id: None,
             status: crate::events::SessionStatus::Idle, title: String::new(), created_at: 0,
             updated_at: 0, last_seq: 0, account_id: None, account_reason: None,
-            pinned: false, archived: false, chat_mode: crate::store::ChatMode::Agent,
+            pinned: false, archived: false, chat_mode: crate::store::ChatMode::Agent, resumed: false,
         }
     }
 

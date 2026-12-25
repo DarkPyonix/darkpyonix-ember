@@ -1,9 +1,9 @@
 [package]
 name = "ember-client"
-version = "0.1.1"
-# dioxus-compose is edition 2024 / Rust 1.88 (94ade333); this crate follows it.
+version = "0.2.0"
+# dioxus-compose is edition 2024 / Rust 1.88 (94ade333); this crate needs 1.89 for std File::lock (the window record lock, FR-P8).
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Ember's client unit in one crate (INTENT D58): the client core below the UI, the launcher and conversation UI on dioxus-compose with no webview (SPEC §L, E1), the editor core, the Code-OSS client, the OSE gateway and the IDE window bridge"
 license = "Apache-2.0"
 publish = false
@@ -49,6 +49,47 @@ name = "ember-ide-webview"
 path = "src/bin/ember-ide-webview.rs"
 required-features = ["ide-webview"]
 
+# The window tests that must end a process the way the app ends it (FR-L31.1, FR-P8 (3)). Its own
+# `main` runs each case's child half in a fresh process of this binary, so no lib test is an
+# ignored body re-run by its parent.
+[[test]]
+name = "fr_window_exit"
+path = "tests/fr_window_exit.rs"
+harness = false
+
+# The tests that need a real OSE build (`EMBER_OSE_SERVER` or `EMBER_OSE_EXTENSIONS`). They are
+# built only with the `live-ose` feature, so the normal `cargo test` neither builds nor ignores
+# them; the live checks of `.github/workflows/test-ose.yml` runs them with `--features live-ose`.
+[[test]]
+name = "live_ose"
+path = "tests/live_ose.rs"
+required-features = ["live-ose"]
+
+[[test]]
+name = "live_session"
+path = "tests/live_session.rs"
+required-features = ["live-ose"]
+
+[[test]]
+name = "live_window_flow"
+path = "tests/live_window_flow.rs"
+required-features = ["live-ose"]
+
+[[test]]
+name = "fr_l31_14_live_extensions"
+path = "tests/fr_l31_14_live_extensions.rs"
+required-features = ["live-ose"]
+
+[[test]]
+name = "fr_l31_42_live_debug"
+path = "tests/fr_l31_42_live_debug.rs"
+required-features = ["live-ose"]
+
+[[test]]
+name = "textmate_real_grammars"
+path = "tests/textmate_real_grammars.rs"
+required-features = ["live-ose"]
+
 [features]
 default = ["tls"]
 # `tls` (FR-S11, #1048): the core's wss sockets to an `https` server (rustls with ring, webpki
@@ -61,6 +102,10 @@ tls = ["dep:tokio-rustls", "dep:webpki-roots"]
 # `tests/no_webview.rs` check the default features). The three `tracing-subscriber` features are
 # that crate's defaults, which the host's logger had as its own crate.
 ide-webview = ["dep:wry", "dep:tao", "ember-platform/webview", "tracing-subscriber/smallvec", "tracing-subscriber/tracing-log", "tracing-subscriber/std"]
+# `live-ose`: no code effect in the library. It selects the test targets above that need a real OSE
+# build and the two NFR-W1 clients of `.github/scripts/ose/regress.sh` in
+# `tests/nfr_w1_extension_regression.rs`, so that no test is `#[ignore]`d.
+live-ose = []
 
 [dependencies]
 # Random bytes for the gateway's tokens.
@@ -74,16 +119,11 @@ getrandom = "0.3"
 # Both are git revs, not crates.io versions: compose-rust 0.0.12 and dioxus-compose 0.0.1 are
 # published, but neither release contains the revs below (schema turn 3 came after them), and
 # dioxus-compose takes compose-rust by git, so this crate does too and the lock has one copy.
-# dioxus-compose develop a40d3a70 (2026-11-27, after dioxus-compose#310); the compose-rust rev is
-# the one that dioxus-compose rev pins (9171cd5c: schema turn 3 with the app shell, sheet detents,
-# backdrop, floating navigation, menu entries and BackRequested; renderer schema 0x7ad61ec8fb100cee),
+# dioxus-compose 5d3fbe99 (2026-12-23, dioxus-compose#363); the compose-rust rev is the one that
+# dioxus-compose rev pins (a7d3dc24, where a dialog's surface moves with it, compose-rust#1267),
 # so the lock has one compose-rust.
-# Temporarily ahead of dioxus-compose's pin: compose-rust feat/1173-lifecycle 2a3735fa
-# (use_app_lifecycle, use_power_mode; compose-rust#1173), which descends from 8cf64810. The
-# [patch] below moves dioxus-compose's compose-rust to the same rev, so the lock still has one
-# copy. Both go back to a compose-rust develop rev once #1173 merges there.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "2a3735fa3b8fa4d93455a2eeb1cd556f6412382c", default-features = false }
-dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "1fa8bee9989080fe93731ac448c330d5ae764896" }
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "a7d3dc24d187dd5238459384f6e9cbdda4e9b1a6", default-features = false }
+dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "5d3fbe99cfeba9dc3b581995264b3c5f8a89f029" }
 
 # The network driver, one crate (INTENT D58). Its transport, so the app can join a server as a
 # device (SPEC FR-N9, #856): its device key, the bind, and the dialer `Api::over_transport`
@@ -102,6 +142,9 @@ base64 = "0.22"
 # device's own zone (`chrono::Local`), which the rooms' times and day dividers are shown in.
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 chrono-tz = "0.10"
+# The device's IANA zone name (FR-L23.2: the Home efficiency window is counted in it). Already in
+# Cargo.lock through chrono's `clock` feature; chrono's `Local` gives only an offset, not a name.
+iana-time-zone = "0.1"
 croner = "2"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # TLS for the terminal relay (FR-L31.19, #333): wss verified against the webpki roots, the same
@@ -141,7 +184,7 @@ webpki-roots = { version = "1", optional = true }
 # Oniguruma, the regex engine TextMate grammars are written for (variable-length lookbehind, \G, \g<name>
 # subroutines): a pure Rust engine rejects 26 rules of the Markdown and YAML grammars. onig_sys builds the C
 # library with `cc`, so the build needs a C compiler on every platform; the Oniguruma CI job proves it on
-# Windows and macOS (Linux is the Cargo test (client) job). No `generate` feature: it needs bindgen and libclang.
+# Windows and macOS (Linux is the client crate job of test.yml). No `generate` feature: it needs bindgen and libclang.
 onig = { version = "6.5", default-features = false }
 uuid = { version = "1", features = ["v4"] }
 
@@ -164,10 +207,3 @@ axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }
 # Compile-fail cases (`tests/compile_fail.rs`): calls the UI API must refuse to build.
 trybuild = "1"
-
-# dioxus-compose pins compose-rust 8cf64810; this crate needs compose-rust#1173's hooks, so the
-# whole graph takes 2a3735fa (see the compose-rust dependency). Cargo strips `.git` when it
-# compares sources, so the patch names the www.github.com host, which GitHub redirects to the
-# same repository and cargo counts as a different source. Temporary, until #1173 merges.
-[patch."https://github.com/DarkPyonix/compose-rust"]
-compose-rust = { git = "https://www.github.com/DarkPyonix/compose-rust", rev = "2a3735fa3b8fa4d93455a2eeb1cd556f6412382c" }

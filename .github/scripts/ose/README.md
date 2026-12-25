@@ -59,19 +59,25 @@ workflow then still had a `pull_request` trigger. GitHub held those runs for app
 gone since development CI became dispatch-only (`ci.yml` calls this workflow), so they do not recur.
 
 Compile-only work runs on `macos-15-intel`, so `darwin-arm64` is cross-built there with
-`npm_config_arch=arm64` (as upstream's darwin pipeline does), and `build.sh` checks that the bundled
-`node` and every compiled `build/Release/*.node` contain arm64. Only jobs that run arm64 code use
+`npm_config_arch=arm64` (as upstream's darwin pipeline does), and `build.sh` runs `check-arch.sh`,
+which checks that every Mach-O file in the tree contains arm64. That covers the bundled `node`,
+compiled `build/Release/*.node` modules and prebuilt binaries that are copied in, not compiled
+(`@vscode/ripgrep`'s `bin/rg`, `prebuilds/<platform>-<arch>/`). Only jobs that run arm64 code use
 `macos-15`, because GitHub cancelled hosted macOS arm64 build jobs unacquired (#1300). A
 cross-built archive cannot run on its build runner, so `build.sh` refuses `--smoke` for it, and
-`smoke.sh` runs first in that target's Live checks instead.
+`smoke.sh` runs first in that target's own live checks job instead.
 
-After the build, the **Live checks** job runs once per target on its run runner
-(`docs/SPEC.md`, FR-W4 acceptance step 4). It downloads the archive the run built, verifies the
-checksum, unpacks it, and runs the Ember editor session's live tests against it
+After the build, the live checks (`.github/actions/ose-live`) run once per Unix target on its run
+runner (`docs/SPEC.md`, FR-W4 acceptance step 4): in the target's **Build and check OSE** job when
+the build runner can run it, and in the **Live checks of the cross-built OSE** job for
+`darwin-arm64`. They take the archive the run built, verify the
+checksum, unpack it, and run the Ember editor session's live tests against it
 (`ember-units/ember-client/tests/live_ose.rs`, `ember-units/ember-client/tests/live_session.rs`,
-`ember-units/ember-client/tests/fr_l31_14_live_extensions.rs`), then the extension regression. A failing live
+`ember-units/ember-client/tests/fr_l31_14_live_extensions.rs`), then the extension regression. These tests are
+test targets of ember-client's `live-ose` feature (no code effect), so the normal `cargo test`
+neither builds nor ignores them; the job runs each with `--features live-ose`. A failing live
 test fails the run, so `publish-ose.yml` publishes nothing from it. In CI run 45000437147
-(2026-11-22, `ci/em-train-6`), all five build targets, all four Unix Live checks and NFR-W1
+(2026-11-22, `ci/em-train-6`), all five build targets, all four Unix live checks and NFR-W1
 regression legs (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`), and **Smoke
 (windows-x64)** passed. The first `ose-v1.139.1` GitHub release has not been published yet
 (owner-gated).
@@ -132,14 +138,14 @@ every `open` file and stays connected for `OSE_REGRESS_SETTLE` seconds (default 
 
 ```sh
 export EMBER_OSE_SERVER="$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)"
-export OSE_REGRESS_CLIENT='cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test nfr_w1_extension_regression -- --ignored --nocapture'
+export OSE_REGRESS_CLIENT='cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test nfr_w1_extension_regression -- --nocapture'
 OSE_REGRESS_OUT=.scratch/regress .github/scripts/ose/regress.sh "$(dirname "$(dirname "$EMBER_OSE_SERVER")")"
 ```
 
 `OSE_REGRESS_OUT` keeps `results.json` (the status of every listed extension), `installed.txt` and
 the extension host logs, and `protocol-gaps.json`: the FR-E9 records of the run (every `todo`
 method with a value that got the fallback reply, with its count and the extensions that named
-themselves in an argument). In CI the Live checks job runs this per target and uploads the folder
+themselves in an argument). In CI the live checks run this per target and uploads the folder
 as `ose-regress-<target>`.
 
 The RPC wire does not say which extension made a call, so `OSE_REGRESS_MODE=per-extension` runs
@@ -162,9 +168,8 @@ The first run (Ember CI 44946499791, 2026-11-21) pinned `ms-python.debugpy` 2026
 `regress.py parse-log` walks the data folder itself and a parse error fails the step). In CI run
 45000437147 (2026-11-22, `ci/em-train-6`), all five extensions installed and activated on all four
 Unix targets (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`), and `expected.json`
-records both runs in `_runs`. The step still runs with `continue-on-error: true`: the owner has
-not confirmed the extension list yet, and promoting it to blocking happens in its own PR. The
-check is "installed and activated without a failure line". Results are compared with our own
+records both runs in `_runs`. The owner confirmed the list on 2026-12-04 (INTENT D64), so the
+step is a gate: a regression fails the run and blocks a release. The check is "installed and activated without a failure line". Results are compared with our own
 previous OSE release, not with another vendor's build.
 
 ### Deep checks (#929)
@@ -186,28 +191,12 @@ OSE_REGRESS_MODE=deep OSE_REGRESS_OUT=.scratch/regress-deep .github/scripts/ose/
   reports the page shown (`$onDidChangeWebviewPanelViewStates`) and ready, sends
   `{"command":"loadRepos","check":false}` with `$onMessage` and waits for a `$postMessage` whose
   `command` is `loadRepos` (Git Graph's `respondLoadRepos`, `src/gitGraphView.ts`).
-- **Debug** (`ms-python.debugpy`, not built): reports `not-run`, or `not-run: no python3` when the
-  machine has no `python3` (the check needs one for debugpy's adapter and the program). The
-  editor client answers every `MainThreadDebugService` call with a default reply and never calls
-  `ExtHostDebugService` (#445). What one session of `sample.py` with a breakpoint on line 2 needs,
-  as the workbench does it at 1.139.1:
-  1. Record what the extension host registers: `$registerDebugTypes(types)`,
-     `$registerDebugConfigurationProvider(type, triggerKind, hasProvide, hasResolve, hasResolve2, handle)`,
-     `$registerDebugAdapterDescriptorFactory(type, handle)` (and their `$unregister*`).
-  2. Resolve the configuration `{type: "debugpy", request: "launch", program, console: "internalConsole", stopOnEntry: false}`
-     through the provider's handle: `$resolveDebugConfiguration(handle, folder, config, token)`,
-     `$substituteVariables(folder, config)`, then
-     `$resolveDebugConfigurationWithSubstitutedVariables(handle, folder, config, token)`.
-  3. Start the adapter: `$startDASession(adapterHandle, IDebugSessionFullDto {id, type, name, parent, folderUri, configuration})`
-     (the extension host asks the descriptor factory itself), then `$acceptDebugSessionStarted(session)`.
-  4. Speak DAP through `$sendDAMessage(adapterHandle, message)` and receive `$acceptDAMessage(adapterHandle, message)`
-     (and `$acceptDAError`, `$acceptDAExit`): `initialize`, `launch`, wait for the `initialized`
-     event, `setBreakpoints` (source `sample.py`, line 2), `configurationDone`, wait for the
-     `stopped` event, `threads`, `stackTrace` (the top frame is `answer` at line 2), `disconnect`,
-     then `$stopDASession(adapterHandle)` and `$acceptDebugSessionTerminated(session)`.
-     A `runInTerminal` reverse request would need `$runInTerminal`; `internalConsole` avoids it.
-     Unverified: whether debugpy's resolver finds an interpreter through `ms-python.python` with
-     no workbench UI, or needs `"python": "<path of python3>"` in the configuration.
+- **Debug** (`ms-python.debugpy`, FR-L31.42, #445): the client opens `sample.py`, sets a
+  breakpoint on line 2, starts `{type: "debugpy", request: "launch", program, console:
+  "internalConsole", stopOnEntry: false}` through the session's debug service (started again
+  while the extension host has not registered `debugpy` yet), and passes when the session stops
+  for the breakpoint with its top frame on line 2, then stops it. It reports `not-run: no python3` when the machine has no
+  `python3` (the check needs one for debugpy's adapter and the program). Not yet run in CI.
 
   Shapes: [`extHost.protocol.ts`](https://github.com/microsoft/vscode/blob/1.139.1/src/vs/workbench/api/common/extHost.protocol.ts)
   (`MainThreadDebugServiceShape` L2271, `ExtHostDebugServiceShape` L3320, the breakpoint and

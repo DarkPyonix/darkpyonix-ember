@@ -156,7 +156,7 @@ impl EmberTools<'_> {
                 let text = match receipt.get("status").and_then(Value::as_str) {
                     Some("delivered") => format!("Sent message {id} to {to}: delivered. Its answer, if any, arrives as a message."),
                     _ => format!(
-                        "Sent message {id} to {to}: queued; it is delivered when that session's current turn ends. Its answer, if any, arrives as a message."
+                        "Sent message {id} to {to}: queued; it reaches that session at its next tool step or when its current turn ends. Its answer, if any, arrives as a message."
                     ),
                 };
                 tool_result(&text, false)
@@ -226,7 +226,7 @@ fn list_definition() -> Value {
 fn send_definition() -> Value {
     json!({
         "name": SEND_TOOL,
-        "description": "Ask, consult or tell another agent or session: send `message` to the Ember session `to`, on any of the user's Ember computers and any model. It arrives there as a user message (a busy session gets it when its turn ends, a sleeping one is woken), and the answer comes back to you as a message. Set `reply_to` to answer a message you received. Send only what needs to be said: no acknowledgements or thanks.",
+        "description": "Ask, consult or tell another agent or session: send `message` to the Ember session `to`, on any of the user's Ember computers and any model. It arrives there as a user message (a busy session gets it at its next tool step or when its turn ends, a sleeping one is woken), and the answer comes back to you as a message. Set `reply_to` to answer a message you received. Send only what needs to be said: no acknowledgements or thanks.",
         "inputSchema": {
             "type": "object",
             "properties": {

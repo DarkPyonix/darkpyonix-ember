@@ -115,7 +115,7 @@ pub struct IconResolver {
     ids: std::collections::HashMap<String, dioxus_compose::html::prelude::AssetId>,
 }
 
-impl dioxus_compose::html::prelude::ImageResolver for IconResolver {
+impl dioxus_compose::html::prelude::ResourceResolver for IconResolver {
     fn resolve(&mut self, url: &str) -> Option<dioxus_compose::html::prelude::AssetId> {
         let name = url.strip_prefix("icon:")?;
         if let Some(id) = self.ids.get(name) {
@@ -216,6 +216,19 @@ mod tests {
         assert!(svg("play", stroke("--c-green", true)).contains("stroke='#6fb287'"));
         assert!(svg("folder", stroke("--muted", false)).contains("stroke='#8f8b83'"));
         assert!(svg("folder", stroke("--muted", true)).contains("stroke='#8b877f'"));
+    }
+
+    // #477: a tool window header's chevron points down (`editor.css`: `.ed-twh .chev{transform:rotate(90deg)}`).
+    #[test]
+    fn fr_l31_the_collapse_all_chevron_in_a_tool_window_header_points_down() {
+        let collapse = "\"모두 접기\"";
+        for (file, src) in [("editor_workbench.rs", include_str!("editor_workbench.rs")), ("editor_search.rs", include_str!("editor_search.rs"))] {
+            let lines: Vec<&str> = src.lines().filter(|l| l.contains("title: ") && l.contains(collapse)).collect();
+            assert!(!lines.is_empty(), "{file} lost its collapse-all button");
+            for line in lines {
+                assert!(line.contains("{icon_px(\"chev-dn\", 16)}"), "{file}: the collapse-all chevron does not point down: {line}");
+            }
+        }
     }
 
     // #477: the page asks for the tone at each place the mockup colours.

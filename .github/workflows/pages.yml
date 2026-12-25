@@ -1,6 +1,8 @@
 # Publishes the guide site (docs/guide) to GitHub Pages.
 #
-# The site is hand-written HTML with no build step, so this only uploads the directory.
+# The site is hand-written HTML with no build step, so this uploads the directory with the last
+# published extension index beside it (FR-L31.14b (4), #1484): extension-index.yml builds that
+# index daily, and one Pages artifact holds both, so neither deployment drops the other's file.
 # Pages is configured for workflow deployment; the site is served at
 # https://darkpyonix.dev/darkpyonix-ember/ under the custom domain darkpyonix.dev.
 name: Pages
@@ -43,9 +45,23 @@ jobs:
 
       - uses: actions/configure-pages@v5
 
+      - name: Carry the last extension index
+        run: |
+          set -euo pipefail
+          mkdir -p _site
+          cp -R docs/guide/. _site/
+          # 404 only before the first index build; any other failure stops the deploy, so a guide
+          # change never takes the index off the site.
+          code=$(curl -sS -o _site/extension-index.json -w '%{http_code}' https://darkpyonix.dev/darkpyonix-ember/extension-index.json)
+          case "$code" in
+            200) python3 -c 'import json,sys; json.load(open(sys.argv[1]))' _site/extension-index.json ;;
+            404) rm -f _site/extension-index.json; echo "no index published yet" ;;
+            *) echo "error: the last index answered HTTP $code" >&2; exit 1 ;;
+          esac
+
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: docs/guide
+          path: _site
 
       - id: deployment
         uses: actions/deploy-pages@v4

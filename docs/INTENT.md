@@ -63,7 +63,7 @@ The `darkpyonix-ember` repository covers these deliverables. [user]
 
 | Component | What it is |
 | --------- | ---------- |
-| **ember** | The multiplatform client: everything described in this document. Its IDE window reaches files mainly through VS Code's own `serve-web`. On Android and iOS agents run on the device as on a desktop computer, with Mobile-use in place of Computer-use (corrected 2026-11-27, see "Mobile runs agents"). Hosted for outside access through a dedicated manager. |
+| **ember** | The multiplatform client: everything described in this document. Its IDE window reaches files mainly through VS Code's own `serve-web`. Phones and tablets are computers agents work on, like desktops, with Mobile-use in place of Computer-use; the agent CLI processes run on ember-server (2026-11-27, see "Agents work on phones too"). Hosted for outside access through a dedicated manager. |
 | **vscode-darkpyonix** | VS Code extension rendering DarkPyonix notebook files (`.py`, `.pynb`). Installed by default. |
 | **vscode-darkpyonix-theme** | VS Code theme extension in the DarkPyonix Ember (phoenix) design language. Installed by default. |
 | **intellij-darkpyonix** | IntelliJ / PyCharm plugin rendering DarkPyonix notebook files (`.py`, `.pynb`). Installed by default. |
@@ -277,7 +277,7 @@ So:
 - Ember never downloads, bundles or installs Microsoft's server.
 - OSE uses Open VSX only; the Microsoft Marketplace's terms are for Microsoft products.
 
-**Mobile runs agents.** *[user, 2026-11-27: "INTENT에도 안드로이드·iOS에서 Node 없이 IDE 창이 동작해야 한다 >> 이건 잘못된 기록이야. 안드로이드랑 iOS도 에이전트가 그 안에서 돌 수 있어야지. Computer-use와 Mobile-use로 구분될 뿐인거잖아."]* Android and iOS devices run agents inside them, the same as desktop computers. The only difference is the kind of device use an agent has there: Computer-use on a desktop computer, Mobile-use on a phone or tablet. The earlier entry here, "On Android and iOS the IDE window must work without Node, through a `serve-web`-compatible Rust backend or by direct local access through web APIs", was a wrong record and is withdrawn. What follows from it (the node on the device, how the agent CLIs run there, Mobile-use, and what the IDE window uses on a phone) is to be written into SPEC as its own change.
+**Agents work on phones too.** *[user, 2026-11-27: "INTENT에도 안드로이드·iOS에서 Node 없이 IDE 창이 동작해야 한다 >> 이건 잘못된 기록이야. 안드로이드랑 iOS도 에이전트가 그 안에서 돌 수 있어야지. Computer-use와 Mobile-use로 구분될 뿐인거잖아."]* A phone or a tablet is a computer agents work on, the same as a desktop computer. The only difference is the kind of device use an agent has there: Computer-use on a desktop computer, Mobile-use on a phone or tablet. This is about where an agent's work happens. The agent CLI process runs on ember-server for every kind of computer *[user, 2026-11-27, relayed by the leader: "cli는 전부 ember-server에서 도는거지"]* (D58): the server sends the work, and the phone carries it out as a node, as a desktop does. A phone is not a view-only client. The earlier entry here, "On Android and iOS the IDE window must work without Node, through a `serve-web`-compatible Rust backend or by direct local access through web APIs", was a wrong record and is withdrawn. SPEC has what follows from it: `FR-A12` (agent CLIs on the server), `FR-X10` (Mobile Use work), `FR-X11` (no phone shell in 1.0) and `FR-W5` to `FR-W5j` (the IDE on a phone).
 
 *[Note, 2026-11-22]* #80 is 1.0 work by the owner's decision of 2026-11-22 (relayed by the leader):
 the mobile client without Node, plus the phone webview part of #10. iOS waits on the owner's answer
@@ -612,6 +612,10 @@ Rejected: messages as the only channel between sessions.
 **Update of 2026-11-13: the server relays to a computer** *[provisional] (leader, 2026-11-13)*, issue #773. The architecture above no longer holds as written: #725 gave the server its own receiver (`/api/transfers`), and a send to a computer other than the server goes through the server too. The server forwards each chunk from the sender to the computer's `ember-node` over the node connection it already holds for that computer (the D42 boundary: one authenticated door, revocation at the server). A chunk is held in the server's memory only while it is forwarded and is never written on the server's disk. The node receives with the shared `ember-transfer` store (per-chunk and final SHA-256, `0644`, never overwriting) under `<state_dir>/received` by default, keeps a resume ledger that survives a node restart, and checks free space before it accepts. Only computers reached over the encrypted transport are targets: a computer registered by plain HTTP is refused, because the bytes would cross the network in clear. An offer is accepted on its own only when the owner account starts it to one of the owner's own enrolled computers; any other offer waits for an answer on the node, and answering for a node from another device is later work. Phones (`FR-F7`) are out of scope here. `FR-F6` is reworded to match, and `FR-F13` to `FR-F16` specify the parts.
 
 Rejected: the node receiving directly from the sending device (option B in `.scratch/p1S/773-options.md`), because the node admits only its servers (D39, D42) and the stream protocol cannot yet carry a real chunk; a spool on the server, because the file would then exist on a third machine; plain HTTP node targets; letting the server alone decide auto-accept for every offer, because a non-owner offer must still be answered.
+
+**Update of 2026-12-03: the relay sends work** *[provisional, leader 2026-12-03, lane C, #1279]*. Under D58 the node serves no HTTP route, so the server carries out each relayed call as transfer work on the node's work wire (`FR-X9d`); a chunk crosses it on a bulk stream with its offset and no hash of its own, because letify-link authenticates every record. The chunk hash the sending client attaches covers the client's leg and is checked by the server; the node keeps the final whole-file check.
+
+**Update of 2026-12-23: the direct device-to-device protocol is removed** *[provisional]*. The first design had devices send to each other over a transfer stream of their own (`transfer::session`, service `ember-transfer/1`). No unit ever used it. Every send goes to the server, which receives it or forwards it as transfer work (`FR-F6`, `FR-F14`), and a node takes work only from its server (D58), so a phone that receives files will do so the same way. Its frames also could not carry a full chunk. Rejected: connecting it, because it would be a second path with its own checks beside the one in use.
 
 **Status.** Built and tested on `develop` (`FR-F1`–`FR-F16` and `FR-L27`–`FR-L27.10`; issues #152, #487, #527, #773, #786): `ember/transfer`, server `/api/transfers` and computer relay, `ember-node` receiver, `ember-client` upload/resume, and the `compose-rust` Files screen (with native file dialog on macOS). Relaying to a phone or another non-computer device (`FR-F7`) is not built. Remaining human/owner checks (`darkpyonix#141`): two-computer send, macOS UI send via native panel, and `#786` stopped-server capture.
 
@@ -1097,7 +1101,7 @@ What trust does not protect. Under D37 agents and terminals run with the full au
 
 ### D50: The editor core supports a set of Code-OSS commits, proven equal by generation
 
-**Decision.** *[provisional, leader 2026-11-20, Q-E3; `docs/design/POST-1-0-EDITOR-CORE.md`]* The Ember 에디터 connects to a Code-OSS server whose commit is in a supported set. A commit joins the set only when the generator shows the same actor order and the same signatures for every bridged method as the pinned one. Until the generator exists (#32 phase B) the set is the one pin. On any other commit the window offers `VS Code에서 열기` (`SPEC.md` FR-E10).
+**Decision.** *[provisional, leader 2026-11-20, Q-E3; drafted in PR #980, plan of record `IMPLEMENTATION.md` §7]* The Ember 에디터 connects to a Code-OSS server whose commit is in a supported set. A commit joins the set only when the generator shows the same actor order and the same signatures for every bridged method as the pinned one. Until the generator exists (#32 phase B) the set is the one pin. On any other commit the window offers `VS Code에서 열기` (`SPEC.md` FR-E10).
 
 **Why.** A client that updates itself meets an older or newer OSE; a set proven equal by generation accepts those without branches in code, and an unknown commit could shift a proxy id and deliver calls to the wrong actor.
 
@@ -1137,7 +1141,7 @@ What trust does not protect. Under D37 agents and terminals run with the full au
 
 ### D53: The phone reaches the IDE through the per-node OSE relay
 
-**Decision.** [provisional, `docs/design/POST-1-0-MOBILE-NO-NODE.md` section 7, Q-M1, Q-M4..Q-M8, Q-M10, Q-M11 decided by the leader 2026-11-20; 1.0 work by the owner's decision of 2026-11-22, #80] The phone's two online IDE modes ("Open IDE → VS Code" and "Open IDE → Ember 에디터") use D42's per-node OSE relay and D37's device key. A small Rust gateway in the app process joins loopback connections to relay streams, so the phone reaches the computer's real OSE and Node runs only on the computer. This fills the D10 mobile-without-Node decision [user] for the online case; it does not change it.
+**Decision.** [provisional, `docs/design/POST-1-0-MOBILE-NO-NODE.md` section 2, Q-M1, Q-M4..Q-M8, Q-M10, Q-M11 decided by the leader 2026-11-20; 1.0 work by the owner's decision of 2026-11-22, #80] The phone's two online IDE modes ("Open IDE → VS Code" and "Open IDE → Ember 에디터") use D42's per-node OSE relay and D37's device key. A small Rust gateway in the app process joins loopback connections to relay streams, so the phone reaches the computer's real OSE and Node runs only on the computer. This fills the D10 mobile-without-Node decision [user] for the online case; it does not change it.
 
 **Rejected** *[provisional]*. A `serve-web` protocol server on the phone (an internal protocol that changes with each commit, and an extension-host connection that E4 forbids us to answer). Reaching `ide_url` from a phone (that URL has no transport relay, and the proxy's own login would overlap the device key of D37). Node file operations as the editor's file path (a second path unlike the desktop editor's, with no language features, short of D38). Language servers run by the node for the editor core (the editor talks to OSE's extension host directly, D9a and D42, so language features come from extensions).
 
@@ -1211,11 +1215,11 @@ The owner reviewed the Ember tree on 2026-11-27 and found it built against the i
 - **ember-server**: the main server. It runs every agent CLI. It has a **Tools** section: integrations (GitHub, calendar and others), MCP servers, and CLIs registered on the server. Access to each tool is set per project and per agent.
 - **ember-node**: receives work from the server and carries it out. *[user]* "지금 구현은 Intent와 반대로 구현됨 >> 지금은 노드의 자원을 http로 공개하여 ember-server가 쓰도록 하는데 그건 보안상 미친 구현이고, 내가 의도한건 작업을 노드로 보내는 것." The node does not expose its resources over HTTP; the wire is a schema-defined binary protocol (protobuf or the like), not HTTP. Kinds: Common Agent, Computer Use Agent, Mobile Use Agent, Browser Use Agent. A tool CLI registered on the server is found on the node through the terminal abstraction (environment first). Open question for Mobile Use: terminal emulation, OSE on Node, Python only (the DarkPyonix kernel on python-multiplatform), or accessibility only (adb and the like).
 
-Agent CLIs never run on a phone; they run on ember-server. *[user, 2026-11-27, correcting the leader]*
+Agent CLI processes all run on ember-server, never on a node, a phone included. *[user, 2026-11-27, correcting the leader: "cli는 전부 ember-server에서 도는거지"]* Agents still work on phones and tablets as they do on desktops: a phone is a node that receives Mobile Use work, where a desktop receives Computer Use work (see "Agents work on phones too", D10).
 
 **Drivers** (`drivers/`, each with its own design pattern):
 
-- **ember-network**: OSI-like layers (transport, security, session to application), injected into each unit. letify covers transport, security and session; where a presentation-level protocol such as file transfer belongs is open and needs a plan.
+- **ember-network**: OSI-like layers (transport, security, session to application), injected into each unit. letify covers transport, security and session; file transfer sits above them in the same driver (decided 2026-12-23, below).
 - **ember-platform**: the OS abstraction each unit takes as a driver.
 
 **Extensions** (`extensions/`): `intellij-darkpyonix` (with the DarkPyonix theme), `vscode-darkpyonix`, `vscode-darkpyonix-theme`.
@@ -1256,14 +1260,31 @@ Rejected:
 
 **Node reachability and the exec shim** *[user, 2026-11-30, relayed by the leader]*: every node runs the letify transport and takes work only from its enrolled server; a registration URL is only an address hint beside the peer id, the transport-off mode and the node's bearer check on work go. The `ember-exec` shim, which has no transport identity, speaks work frames to the server's bridge on a user-only Unix socket or named pipe with a per-launch secret, and the server forwards them to the node. How `ember-term` reaches terminals is still open.
 
+*[user, 2026-12-04, #81, leader relay: "상한 + 큰 결과는 id만"]* The results the node keeps by work id are bounded (`FR-X9c`). A measurement found the node's memory growing about 7 KiB per session, because every unary answer stayed for 10 minutes with no bound. Small results stay for 10 minutes under 4,096 entries and 32 MiB, the oldest dropped first; results that read state (listings, Git) or are over 64 KiB keep only their id and run again on a repeat; writes stay de-duplicated. Rejected: keeping everything for 10 minutes (memory grows with sessions), and a shorter window alone (it still grows with the request rate).
+
+**File transfer stays in the network driver** *[user, 2026-12-23, relayed by the leader: "추천대로 해"]*. This answers the question of 2026-11-27. The rules that protect files (safe names, limits, receive modes, resuming, hash checks) stay in `drivers/ember-network`'s `transfer` module, as today. The server and the node each choose the folder files go to and decide who may accept. Reason: units share no code, so the driver is the one place where these rules exist once. Rejected:
+- transfer in the units, with the driver only carrying bytes: the same safety rules would exist twice, and one copy could be fixed without the other;
+- a third driver for file transfer: it changes the two-driver structure of this decision and adds a crate, with no gain the owner asked for.
+
 ### D59: CLI & Skill, the PWA window and app install, the 지식 and 에이전트 chat modes, and runtime-editable UI in chat *[user, 2026-11-30]*
 
 The owner added four Ember features on 2026-11-30, relayed by the leader. Each is quoted as given.
 
 1. **CLI & Skill** *[user]*: "기존에 도구-CLI 부분 CLI & Skill로 바꿔. 도구랑 스킬이랑 둘다 같이 설치되는 경우도 많고 해서 그렇게 하는게 나을거 같아. CLI 설치할 때 recommended skill 리스트도 표기되게 하면 좋을거같은데 그걸 리스트를 어떻게 관리할지는 좀 더 생각을 해보자 나중에." The CLI kind of the Tools section (`FR-S14`, `FR-X8`) becomes **CLI & Skill**: registered CLIs and agent skills in one kind, because a CLI and its skill are often installed together. Installing a CLI shows its recommended skills. **Open** (owner: "나중에"): how the recommended-skill list is kept and who maintains it. SPEC `FR-S18`, issue #1242.
 2. **PWA window and app install** *[user]*: "PWA 앱 즉시 설치 기능: CLI 중에서 웹 화면을 지원하는 cli나 클로드 아티펙트 처럼 대화창에서 생성한 웹 대시보드 등의 화면을 띄울 때 기본적으로는 PWA 모드로 Ember 웹뷰창을 하나 더 열어서 띄워주고, 앱으로 설치 버튼을 누르면 앱을 빌드해서 보여주는거도 추가해주자. 빌드는 최적화 모드를 둬서 온라인 페이지 모드, 오프라인 페이지 모드, 네이티브 모드(dioxus-compose) 이렇게 구성해줘." A web screen (from a CLI that serves one, or made in a conversation like an artifact) opens by default in a second Ember window in PWA mode. 앱으로 설치 builds an app and shows it, in one of three build modes: online page, offline page, native (dioxus-compose). *[provisional, leader]* The window is the toolkit `webview` widget from extended (D58 "Webviews"); Ember's own UI stays non-webview. SPEC `FR-L41`, issue #1243.
+   **Update 2026-12-04** *[user, relayed by the leader, answers on #1243]*:
+   - **Where an installed app goes**: "둘 다". Both the OS app list and an 앱 list in Ember that can remove it. Rejected: one of the two only.
+   - **Native mode**: "고정 변환기". A fixed translator turns the page's HTML and CSS into dioxus-compose. Rejected: an agent writing the app (the proposal), since the same page should always build the same app.
+   - **A node's own web page**: "리벳에서 여는건데 그건?". A node's listening port (the session bar's 웹 페이지 menu) opens in Rivet, the Ember browser (LogitAI/rivet-browser), not in the PWA window. The PWA window shows web screens from conversations and registered CLIs only. Rejected: node ports as web screens (the proposal).
+   - **Offline mode for a page that needs its server**: the proposal stands. The mode is shown disabled with the reason.
+   - **The phone**: "휴대폰도 설치". Phones install apps too, in the same three modes. Rejected: desktop-only install in 1.0 (the proposal).
+   **Update 2026-12-04 (phone install)** *[user, relayed by the leader, answers on #1243]*:
+   - **iOS**: "iOS용 Ember 앱을 만듬". Ember gets an iOS client built with compose-rust, distributed through TestFlight and then the App Store (#1333). Installed web screens open inside it, native mode included, and iOS install waits for that app. Rejected: the Safari web-app path (Add to Home Screen, a per-screen read-only key, a Safari-cache offline copy), which is not kept as an alternative.
+   - **Android native**: "사이드로드 APK 별도 배포". A separately distributed, sideloaded Ember APK outside Google Play holds the install permission and offers native mode. The Play build shows native disabled with the reason. Rejected: leaving native out of Android. SPEC `FR-L41.3`, `FR-L36`.
 3. **Chat modes 지식 and 에이전트** *[user]*: "채팅 모드 구분 추가: 프로젝트의 채팅은 `지식`과 `에이전트`로 구분되고 대화를 시작할 때 지정 가능. 지식은 그냥 채팅이고 프로젝트 내 채팅 검색도 list-agent가 아니라 RAG 처럼 검색(클로드의 chat 모드), 에이전트는 list-agent로 질문을 전송하는 방식임. 지식은 지식처럼 쌓아두는 느낌이고 그 지식으로부터 에이전트 만들기가 가능. 개념 구분은 영속성 측면에 있음." A project conversation is 지식 or 에이전트, chosen when it starts. The difference is persistence. SPEC `FR-S19`, `FR-L42`, issue #1244.
 4. **Runtime-editable UI in chat** *[user]*: "채팅에서 python-multiplatform/pythonx-compose 기반 런타임 편집 가능 UI 지원 -- 이거 어떻게 구현할지 compose-rust 상태에서도 파이썬이 컴포즈에 접근이 가능할지 확인 필요". Research first, by the compose-rust owner with the thisisthepy leader: can Python reach Compose through compose-rust. No design or code until it answers. SPEC `FR-L43` is reserved, issue #1245.
+
+*[user, 2026-12-05, leader relaying the owner, #1242]* **CLI & Skill, the recommended-skill list.** The installer reports the list (`FR-S18b`), which is how `FR-S18a` works today; register is one click that opens the prefilled skill form and the user confirms; the API name `clis` stays. *[provisional, open for the owner]* Other sources, not built and not in SPEC: (B) a curated file in this repository (CLI command to skill ids and names), shipped with the server, the installer's list taking priority: works offline and is reviewed in PRs, but Ember's maintainers carry it and it ages with releases; (C) a remote index the server fetches, cached, falling back to (B): always current, but adds a network dependency, a trust question for what it may suggest, and a service to run. The owner decides (B) later; (C) only if (B) goes stale.
 
 ### D60: Everything comes back after a machine reboot *[user, 2026-11-30]*
 
@@ -1275,16 +1296,91 @@ Rejected: relaunching only on the next message for sessions that had a live agen
 
 *[leader, 2026-12-03]* Windows and the client: the client keeps its own record of open windows (`open-windows.json`, no tickets or URLs in it) and reopens them at its next start, and the client itself starts at login, on by default, with a switch in 설정 to turn it off, because windows come back after a reboot only if the client starts. Rejected: writing the record at exit (a crash or a reboot never reaches exit); reopening a window the user closed; leaving login start off by default (a reboot would then bring back the server and the sessions but no windows).
 
-### D63: Claude Code on a Windows main server and a Mac or Linux node (open) *[provisional, 2026-12-04]*
+### D61: Persistent terminals are the core keepers; the node and the VS Code extension are their clients *[user, 2026-11-30; leader, 2026-12-01]*
 
-Status: open, sent to the owner on 2026-12-04 (#1237, `FR-X2`, `FR-X8`).
+The owner answered #1238 (2026-11-30): terminals live in keeper processes of the core darkpyonix package, found by multicast like kernels, with no record files; they outlive the editor server and the manager, and they are the default terminals of OSE and of Microsoft's `code serve-web`. Reboot restore follows herdr: cwd, label, kind and an agent's resume id only, no environment and no screen (core INTENT D28, core SPEC FR-M11, FR-M12). The leader, 2026-12-01: the move to them is one Ember PR that also deletes the old path, because no interim code merges.
 
-Only Claude Code is affected. Its file tools run on the server, so the server needs the node's project folder at the node's own path. A Windows server cannot offer a path such as `/Users/...` or `/home/...`. Codex runs on the node through its exec-server, so it sees the node's paths already. agy is assumed to run on the node too; this is not yet checked against its docs.
+So Ember owns no PTY for a persistent terminal. *[provisional]*
 
-Options weighed on 2026-12-04:
+- The `vscode-darkpyonix` extension talks to the keepers directly (`darkpyonix term` and the keeper socket or pipe, core PROTOCOL §7). Its profile is "DarkPyonix (persistent)" and it works with only the manager running.
+- ember node keeps its terminal API for the Ember client, agents and A2A (`FR-P1` to `FR-P7`, `FR-X9e`), with its screen model, input order and control. Each node session is a client of one core keeper: `darkpyonix term new` creates it, the node attaches over PROTOCOL §7 and lists the keepers through discovery. Terminals made by VS Code and by Ember are then one list.
+- Deleted in the same PR: `ember-term`, the node's own PTY spawn and PTY keeper (`ember_platform::pty` keeper and adopt), the node terminal record store, and the `/__terms` route that only `ember-term` used.
 
-- (a) Rewrite paths in tool calls. This breaks `FR-X2`, because the agent sees `C:\` paths. Hooks cannot rewrite tool results, and the rewriting needs upkeep with every Claude Code release. `docs/design/INTERCEPTION.md` already rejected the route where hooks replace the built-in tools.
-- (b) Run Claude Code inside WSL with a FUSE mount. This keeps `FR-X2`, but needs WSL2, FUSE, and a second install and login. ProjFS (#1236) does not serve it.
-- (c) A Windows main server refuses a Claude Code session on a Mac or Linux node with a clear error. This is one check, and ProjFS stays useful for the `FR-X8` CLIs.
+Rejected: keeping the node's own PTY sessions beside the keepers (two terminal systems, one of them unreachable without Ember, and two restore rules); moving the node's screen model into the keeper (the core keeper stays a byte ring with offsets, standard library only).
 
-Recommendation: (c) now, with (b) recorded as the later path. The owner's choice replaces this entry's tag.
+### D63: A Windows main server and a Mac or Linux node *[user]*
+
+The owner's answer to a question dialog on or before 2026-11-22, before #1237: "Windows 마운트 만들기". A Windows main server mounts the remote session's project itself, as a ProjFS projection (`FR-X8`, #1236), so a session on a Mac or Linux node works on a Windows server. Owner, 2026-12-05, when asked again: "이미 정했어 이건 이전 결정 찾아봐".
+
+Not done: no WSL route, and a Windows server does not refuse such a session. A 2026-12-05 entry here that said "refuse now, WSL2 later" was wrong (the owner never chose it) and is replaced by this one.
+
+*[provisional, #1237]* Path comparison: the node's project path is read by the node's rules (`FR-X2a`); a Windows root is compared without case, and names inside the project are left to the node's file API.
+
+### D64: Extension regressions block a release, against our own record *[user, 2026-12-04, Q-E84a and Q-E84b, leader relay]*
+
+The owner decided both open questions of #84 on 2026-12-04:
+
+- Q-E84a, "안 함": the extension regression is not run against Microsoft's VS Code build for a side-by-side comparison. A run compares with `expected.json`, recorded from Ember's own green OSE runs.
+- Q-E84b, "이 5개로 확정, 릴리스 차단": the pinned list stays `ms-python.python`, `ms-python.debugpy`, `dbaeumer.vscode-eslint`, `redhat.vscode-yaml` and `mhutchie.git-graph`, and both NFR-W1 steps (activation and deep checks) of `test-ose.yml` block the OSE build, so a regression blocks a release (`publish-ose.yml` runs only after a green OSE build).
+
+### D66: Another machine reaches a node's DarkPyonix manager only through Ember *[user, 2026-12-05]*
+
+The owner decided core issue DarkPyonix/darkpyonix#131 (core PROJECT Q20) on 2026-12-05: a CLI, IDE or agent on another machine reaches a dedicated DarkPyonix manager only through Ember. The Ember node exposes the manager's port over Ember's own transport (`drivers/ember-network`, the node work wire); core has no letify dependency.
+
+So the node carries the manager's bytes as work. *[provisional, leader]*
+
+- A work kind `ManagerOpen` opens one byte tunnel from an admitted peer to the manager this node already uses for its editor work (`manager.json`, else `DARKPYONIX_MANAGER_URL`, FR-W4b). The tunnel uses the pipe frames of the egress work (FR-X6), with independent half-closes.
+- The node adds nothing to the bytes: the caller authenticates to the manager with the manager's own token, unchanged. The node never sends its copy of the token on a tunnel.
+- The node serves no new HTTP (D58). On the calling machine a loopback TCP port forwards each connection over one tunnel, so a CLI or IDE there talks to `http://127.0.0.1:<port>` as it would to a local manager.
+- Only peers the node's work gate admits (the server peer allow-list, FR-X9b) open a tunnel.
+
+Rejected: a letify or other transport dependency in core (the owner's decision); a manager route on the node's own HTTP (the node serves none); the node injecting the manager token (a tunnel would then grant the manager's full rights to anyone the node admits, beyond what the caller holds).
+
+### D67: The Windows sandbox token restricts with Everyone again, as codex-rs does *[leader, 2026-12-09, #1196]*
+
+The leader, 2026-12-09: Everyone goes back among the restricting SIDs of the Windows sandbox's `WRITE_RESTRICTED` token, as in codex-rs, still without Users, Authenticated Users and the logon SID (`FR-X9l`). This replaces the leader's 2026-12-03 choice, which left Everyone out so that an Everyone-writable folder would stay read-only to the command.
+
+Why: `bcrypt.dll` opens `\Device\CNG` and `\Device\KsecDD` for writing when it loads. Both devices carry the DACL `D:(A;;0x1201bf;;;WD)(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;RC)(A;;0x1201bf;;;AC)(A;;0x1201bf;;;S-1-15-2-2)` (read on a Windows 11 VM, 2026-12-09). `RESTRICTED` may only read them; write goes to Everyone, SYSTEM, Administrators and the two app package groups. Without one of those among the restricting SIDs, every command that imports `bcrypt.dll` exits with `STATUS_DLL_INIT_FAILED` before `main`: Rust programs that use the system random source, and OpenSSL in Node and Python. In the same VM, `cmd`, `whoami`, `rundll32` and a plain Rust program ran in the sandbox, while `LoadLibrary("bcrypt.dll")` failed with error 1114 (CI run 48210379782, TRAIN 7).
+
+Rejected: the app package groups `S-1-15-2-1` and `S-1-15-2-2` as restricting SIDs (`CreateRestrictedToken` refuses both with `ERROR_INVALID_PARAMETER`); Administrators or SYSTEM (the command could write wherever they may); keeping Everyone out (most commands an agent runs could not start); deny ACEs on Everyone-writable folders found by a scan, as codex-rs's audit does (it covers only the folders it scans). The cost: a folder whose ACL lets Everyone write becomes writable to the command. Folders that only Users, Authenticated Users or the logon session may write stay read-only.
+
+### D68: An agent reaches GitHub through the server's connection, not the session computer's gh *[leader 2026-12-11, #1371]*
+
+Integrations reach a session's agent as MCP tool sets of the Ember MCP gateway (`FR-S14c`, #1269). For those tool sets the server provisions and holds the GitHub connection (`FR-S14`), and calls GitHub with it; the agent never receives the credential.
+
+This narrows D41 for agents only. D41's `gh` login on the session computer stays the path of the GitHub card and the 버전 관리 screen (`FR-L35`, `FR-G8`); an agent's integration tools never use it.
+
+Rejected: letting the GitHub tool set use the session computer's `gh` login (the agent on that computer could then act with the user's whole GitHub identity outside the per-project and per-agent access of `FR-L38`, and the call would not be recorded as Ember activity); not offering GitHub to agents at all (#1269 asks for it).
+
+Why: FR-S14 acceptance 4 keeps integration credentials on the server, and only a server-held connection lets the gateway decide and record every call.
+
+### D69: The app starts on demo data until the account is set up *[user, 2026-12-12, leader relay, #1443]*
+
+The owner, 2026-12-12: "앱 시작했을 때 계정 셋업 전에는 데모로 시작되는게 맞아. 계정 버튼 누르면 그때서야 첫 메인 서버 셋업 화면이 떠야지. 이건 목업 먼저 수정하고 UI도 맞추자."
+
+**Decision.** Until a main server is chosen, the app runs on its demo data and contacts no server. Nothing asks for a server at start: the account button at the foot of the sidebar (on a phone, the menu) is the one way into the first main server setup, and it says that the app is running on demo data. The setup offers this computer's server (with the owner code, `FR-S12`), pairing through the hub and a hand-typed address (`FR-N9`). After a server is chosen the button shows the user and the server line, and pressing it again offers to disconnect, which returns to demo data. The mockup was changed first (the 'Ember 목업' artifact, 12-12 card); the app follows it (`FR-L44`).
+
+Demo data is therefore a state of the shipped app ("no main server chosen"), not a flag. `EMBER_DEMO_DATA` and `EMBER_DEMO_OSE` are removed.
+
+**Overturned.** The leader's 2026-12-05 decision behind #1366 ("`EMBER_DEMO_DATA` is a demo stand-in in the shipping app with no SPEC ID. It is removed, with no flag left") is overturned for the demo source itself: the flags go, the source stays and gets a SPEC ID. AGENTS.md "No stand-ins for a missing part" still holds for a connected app: a screen whose server side is missing gets the server side, and no connected screen shows demo rows.
+
+**Rejected.** Starting on the local default `http://127.0.0.1:8740` and showing not-connected screens (what the app did: the first thing a new user saw was empty screens and, with a server on the same computer, the owner code sheet). A first-run wizard that blocks the app until a server is set (the owner wants the app usable at once). Keeping the flag beside the new state (two ways into one state).
+
+### D70: The user's name comes from an owner profile on the main server *[leader, provisional, 2026-12-12, #1445]*
+
+The client showed a constant, `DEMO_USER` ("BREW"), as the user on every run, also against a real main server: at the foot of the sidebar, in 홈's greeting, in the phone menu and in 계정. No server, hub or OS value stood behind it (AGENTS.md "No stand-ins for a missing part").
+
+**Decision.** The main server keeps an owner profile: one name, beside the owner key (`FR-S12`). When the server is linked to a hub account, the name is that account's GitHub login until a person sets another. The client shows the server's answer and has a state for "not known". On demo data the name is the demo source's. No name is hardcoded in the shell.
+
+**Rejected.** The OS account name of the computer the server runs on, as the source or as a fallback (it names a machine account, not the person, and differs per computer). Reading the hub account from the client (a device that is not paired through the hub has none, and two devices of one owner would disagree with a server that has a set name). Keeping the constant as the value shown before the profile loads (a stand-in again).
+
+### D71: The local computer accepts the working folder of every session on it *[leader, provisional, 2026-12-13, #1453]*
+
+The server's own computer is one in-process node whose allowed roots were `$HOME` alone. The server starts an agent in any folder its user can reach, so a session on a second volume (`/Volumes/...`, `D:\work`) had a working agent and a refused pull request card, file tree, source control and terminals: the node answered "path is outside the allowed roots" for the same folder (real-server run of 2026-12-13).
+
+**Decision.** The working folder of a session on the server's own computer is an allowed root of the local node, beside `$HOME`, from the moment the session exists there (created, or switched back to this computer) and again after a restart. The server data dir and the OSE data root stay denied wherever the roots reach. A filesystem root (`/`, a drive root) is never added: a session started there keeps the `$HOME` rule. A refusal that remains is shown in Korean.
+
+**Why this adds no authority.** Whoever may create a session may already run an agent in that folder with the server user's rights; the roots confine the file API and working directories, not what a command does (`ember-node` `policy.rs`).
+
+**Rejected.** A list of extra roots the owner fills in 설정 (a second step the owner must know about before a project on another volume works). Rooting the local node at `/` (the file API of a paired device would then reach every folder, with or without a session there). Leaving the roots and only translating the refusal (the screens stay broken).
+

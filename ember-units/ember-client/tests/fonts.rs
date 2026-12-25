@@ -1,14 +1,13 @@
 //! The bundled app fonts: Inter, then Pretendard, then system fonts, for every role but Mono;
-//! JetBrains Mono, then Pretendard, for Mono (design review 2026-11-13 C6). The launcher
-//! registers Mono on first need and Inter is subset to what Pretendard lacks (NFR-L1, #1082).
+//! JetBrains Mono, then Pretendard, for Mono (design review 2026-11-13 C6). JetBrains Mono is a
+//! lazy family and Inter is subset to what Pretendard lacks (NFR-L1, #1082, #1385).
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use compose_rust::{ColorScheme, TypeRole};
 use ember_client::app::ui::fonts::{
-    app_font, app_theme, editor_theme, mono_font, mono_registered, text_role, Face, INTER, JETBRAINS_MONO, LICENSES,
-    PRETENDARD,
+    app_font, app_theme, editor_theme, mono_font, mono_stack, Face, INTER, JETBRAINS_MONO, LICENSES, PRETENDARD,
 };
 
 fn fonts_dir() -> &'static Path {
@@ -36,29 +35,24 @@ fn license_texts_sit_beside_the_faces() {
     }
 }
 
-/// Runs `f` on a thread of its own, so the thread-local `Mono` registration starts unset.
+/// Runs `f` on a thread of its own, so compose-rust's per-thread asset registry starts empty.
 fn on_fresh_thread(f: impl FnOnce() + Send + 'static) {
     std::thread::spawn(f).join().expect("the test thread");
 }
 
 #[test]
-fn app_theme_sets_the_bundled_font_and_jetbrains_mono_on_first_need() {
+fn app_theme_sets_the_bundled_font_and_a_lazy_jetbrains_mono() {
     on_fresh_thread(|| {
         let theme = app_theme(ColorScheme::Light);
         assert!(theme.font(TypeRole::Body).is_some_and(|id| id != 0));
         assert!(theme.font(TypeRole::Title).is_some_and(|id| id != 0));
         assert_eq!(theme.font(TypeRole::Body), theme.font(TypeRole::Title));
         assert_eq!(theme.font(TypeRole::Body), Some(app_font()));
-        // NFR-L1 (#1082): the launcher starts without JetBrains Mono.
-        assert_eq!(theme.font(TypeRole::Mono), None);
-        assert!(!mono_registered());
-        // The first mono text registers it and gives the running theme its `Mono` font.
-        compose_rust::theme::set_theme(theme);
-        assert_eq!(text_role(TypeRole::Mono), TypeRole::Mono);
-        assert!(mono_registered());
-        let running = compose_rust::theme::current_theme();
-        assert_eq!(running.font(TypeRole::Mono), Some(mono_font()));
-        assert_ne!(running.font(TypeRole::Mono), running.font(TypeRole::Body));
+        // NFR-L1 (#1082, #1385): `Mono` is set from the start; JetBrains Mono is a lazy family,
+        // sent to the Renderer only when mono text is first drawn.
+        assert_eq!(theme.font(TypeRole::Mono), Some(mono_font()));
+        assert_ne!(theme.font(TypeRole::Mono), theme.font(TypeRole::Body));
+        assert!(mono_stack().is_lazy(0));
         assert_eq!(app_theme(ColorScheme::Dark).font(TypeRole::Mono), Some(mono_font()));
     });
 }
@@ -71,7 +65,6 @@ fn design_c6_jetbrains_mono_ships_with_its_license() {
     let text = std::fs::read_to_string(fonts_dir().join("JetBrainsMono-OFL.txt")).unwrap();
     assert!(text.contains("JetBrains Mono Project Authors"));
     on_fresh_thread(|| {
-        // The editor window is a code view: Mono is set from the start.
         assert_eq!(editor_theme(ColorScheme::Dark).font(TypeRole::Mono), Some(mono_font()));
     });
 }

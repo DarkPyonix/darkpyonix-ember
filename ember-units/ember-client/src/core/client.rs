@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::core::api::{Api, ApiError, ApiResult};
 use crate::core::cache;
-use crate::core::push::{self, Backoff, DecodeError};
+use crate::core::push::{self, Backoff};
 use crate::core::state::{Changes, ConnectionState, Input, State};
 use crate::core::wire::{
     ApprovalDecision, DetectedAgent, ForkInfo, MentionCandidate, NewSession, Project, Push, SearchHit, SessionPatch,
@@ -666,7 +666,6 @@ async fn connect_and_run(
                     Ok(p) => {
                         inner.apply(Input::Push(p));
                     }
-                    Err(DecodeError::Skipped(kind)) => tracing::trace!("ignoring push {kind}"),
                     // An unknown push type is additive: skip it.
                     Err(e) => tracing::warn!("skipping push message: {e}"),
                 },

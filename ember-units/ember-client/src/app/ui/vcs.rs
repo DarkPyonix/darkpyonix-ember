@@ -12,9 +12,6 @@
 //! missing the screen says why ([`Load::note`], FR-L19.3): loading, not a repository ("이
 //! 프로젝트의 경로는 git 저장소가 아닙니다"), the server out of reach ([`UNREACHABLE_NOTE`]) or the
 //! node's failure line.
-//!
-//! What the pinned toolkit cannot do yet, with the workaround used (`GAPS-WORKLIST.md`):
-//! - no SVG graph: the history is a list first (TODO(compose-rust#308): draw the graph on a `Canvas`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1631,6 +1628,9 @@ pub fn commit_files_shown(v: &CommitDetailView) -> (&[CommitFileView], Option<St
 /// Map common git failures before displaying a history operation error.
 fn history_error_reason(e: &ApiError) -> Option<&'static str> {
     let ApiError::Status { message, code, .. } = e else { return None };
+    // A sentence the node wrote in Korean already says what happened; its code alone ("conflict"
+    // is every 409, for example a repository with no GitHub remote) must not rename it (#1457).
+    if is_korean(message) { return None; }
     let raw = format!("{} {}", code.as_deref().unwrap_or(""), message).to_lowercase();
     if raw.contains("dirty") || raw.contains("local changes") || raw.contains("uncommitted") {
         Some("작업 중인 변경이 있습니다. 먼저 커밋하거나 스태시해야 합니다.")
@@ -3021,6 +3021,9 @@ fn is_korean(text: &str) -> bool {
     text.chars().any(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c))
 }
 
+/// Said after `<what>하지 못했습니다.` when the computer refuses the folder (403 `forbidden_path`).
+pub const FORBIDDEN_FOLDER: &str = "이 컴퓨터에서 허용된 폴더 밖입니다";
+
 /// The notice for a failed call. A Korean message from the node is shown as it is (the node
 /// writes the whole sentence, detail after it); an English one (git's own, or a demo's) goes
 /// after "{what}하지 못했습니다:".
@@ -3028,6 +3031,8 @@ pub fn failure_text(what: &str, e: &ApiError) -> String {
     if let Some(reason) = history_error_reason(e) { return reason.to_string(); }
     match e {
         ApiError::Status { message, .. } if is_korean(message) => message.clone(),
+        // The computer's node refused the folder (SPEC FR-W4e): its own sentence, not the node's.
+        ApiError::Status { status: 403, code: Some(c), .. } if c == "forbidden_path" => format!("{what}하지 못했습니다. {FORBIDDEN_FOLDER}"),
         ApiError::Status { message, .. } => format!("{what}하지 못했습니다: {message}"),
         ApiError::Unauthorized(_) => format!("{what}하지 못했습니다. 서버 인증에 실패했습니다. 서버 토큰을 확인해 주세요"),
         other => format!("{what}하지 못했습니다. 서버에 닿지 않습니다: {other}"),
@@ -3039,7 +3044,6 @@ pub fn section_count(section: Section, snap: Option<&RepoSnapshot>) -> Option<us
     let s = snap?;
     match section {
         Section::Changes => Some(s.changes.len()),
-        Section::Branches => Some(s.branches.len()),
         Section::Conflicts => Some(s.conflicts.len()),
         _ => None,
     }
@@ -3331,11 +3335,11 @@ pub fn team_rows(branches: &[BranchEntry], members: &[MemberCwd], prs: Option<&[
     rows
 }
 
-/// Like `section_count_with_branches`, plus the count the 팀 작업 section read (`None` until read;
-/// the snapshot count stands in meanwhile).
+/// Like `section_count_with_branches`, plus the count the 팀 작업 section read (`None` until read,
+/// so no count shows before the section has its rows).
 pub fn section_count_with_team(section: Section, snap: Option<&RepoSnapshot>, stash: Option<usize>, prs: Option<usize>, branches: Option<usize>, team: Option<usize>) -> Option<usize> {
     match section {
-        Section::Team => team.or_else(|| section_count(section, snap)),
+        Section::Team => team,
         _ => section_count_with_branches(section, snap, stash, prs, branches),
     }
 }
@@ -3352,13 +3356,13 @@ pub fn section_count_with(section: Section, snap: Option<&RepoSnapshot>, stash: 
     section_count_with_branches(section, snap, stash, prs, None)
 }
 
-/// Like `section_count_with`, plus the count the branch section read (`None` until read; the
-/// snapshot's branch count stands in meanwhile).
+/// Like `section_count_with`, plus the count the branch section read (`None` until read, so no
+/// count shows before the section has its list).
 pub fn section_count_with_branches(section: Section, snap: Option<&RepoSnapshot>, stash: Option<usize>, prs: Option<usize>, branches: Option<usize>) -> Option<usize> {
     match section {
         Section::Stash => stash,
         Section::PullRequests => prs,
-        Section::Branches => branches.or_else(|| section_count(section, snap)),
+        Section::Branches => branches,
         _ => section_count(section, snap),
     }
 }
@@ -4276,7 +4280,7 @@ rename to new.txt
             ..Default::default()
         };
         assert_eq!(section_count(Section::Changes, Some(&snap)), Some(1));
-        assert_eq!(section_count(Section::Branches, Some(&snap)), Some(2));
+        assert_eq!(section_count(Section::Branches, Some(&snap)), None, "the snapshot's branches are not a count (FR-G9)");
         assert_eq!(section_count(Section::Stash, Some(&snap)), None, "no stash read yet");
         assert_eq!(section_count_with_stash(Section::Stash, Some(&snap), Some(2)), Some(2));
     }
@@ -5144,10 +5148,43 @@ rename to new.txt
         assert!(matches!(prs_from(Ok(one), 0), PrLoad::Ready(v) if v.len() == 1));
         let login = ApiError::Status { status: 409, message: "GitHub에 로그인되어 있지 않습니다.\ngh auth login".into(), code: None };
         assert_eq!(prs_from(Err(login), 0), PrLoad::Failed("GitHub에 로그인되어 있지 않습니다.\ngh auth login".into()));
+        // #1457: the node's 409 carries the code "conflict"; its own sentence is shown, not the
+        // merge-conflict text.
+        let no_remote = || ApiError::Status {
+            status: 409,
+            message: "이 저장소에는 GitHub 원격 저장소가 없습니다.\nno git remotes found".into(),
+            code: Some("conflict".into()),
+        };
+        assert_eq!(
+            prs_from(Err(no_remote()), 0),
+            PrLoad::Failed("이 저장소에는 GitHub 원격 저장소가 없습니다.\nno git remotes found".into())
+        );
+        assert!(commit_failure("커밋", &no_remote()).starts_with("이 저장소에는 GitHub 원격 저장소가 없습니다."));
+        // An English conflict from git keeps the conflict text.
+        let merge = ApiError::Status { status: 409, message: "CONFLICT (content): Merge conflict in a.rs".into(), code: Some("conflict".into()) };
+        assert!(failure_text("병합", &merge).starts_with("충돌이 발생하여"));
         let boom = ApiError::Status { status: 500, message: "boom".into(), code: None };
         assert_eq!(prs_from(Err(boom), 0), PrLoad::Failed("풀 리퀘스트 목록을 확인하지 못했습니다: boom".into()));
         let down = ApiError::Peer("refused".into());
         assert!(matches!(prs_from(Err(down), 0), PrLoad::Failed(t) if t.contains("서버에 닿지 않습니다")));
+    }
+
+    /// FR-W4e: a folder the computer refuses reads in Korean, without the node's English text
+    /// or the path.
+    #[test]
+    fn fr_w4e_a_forbidden_path_reads_in_korean() {
+        let refused = ApiError::Status {
+            status: 403,
+            code: Some("forbidden_path".into()),
+            message: "path is outside the allowed roots: /Volumes/x/work".into(),
+        };
+        let text = failure_text("풀 리퀘스트 목록을 확인", &refused);
+        assert_eq!(text, "풀 리퀘스트 목록을 확인하지 못했습니다. 이 컴퓨터에서 허용된 폴더 밖입니다");
+        assert!(!text.contains("allowed roots") && !text.contains("/Volumes"));
+        assert_eq!(prs_from(Err(refused), 0), PrLoad::Failed(text));
+        // Another 403 keeps its own text.
+        let other = ApiError::Status { status: 403, code: Some("scope_denied".into()), message: "no".into() };
+        assert_eq!(failure_text("상태를 확인", &other), "상태를 확인하지 못했습니다: no");
     }
 
     #[test]
@@ -5168,7 +5205,7 @@ rename to new.txt
         assert_eq!(section_count_with(Section::PullRequests, None, Some(9), Some(3)), Some(3));
         assert_eq!(section_count_with(Section::Stash, None, Some(9), Some(3)), Some(9));
         let snap = RepoSnapshot { branches: s(&["main"]), ..Default::default() };
-        assert_eq!(section_count_with(Section::Branches, Some(&snap), None, Some(3)), Some(1));
+        assert_eq!(section_count_with(Section::Branches, Some(&snap), None, Some(3)), None, "the branch section has not read its list");
     }
 
     // ---- FR-G9: branches ----
@@ -5269,7 +5306,7 @@ rename to new.txt
         assert_eq!(section_count_with_branches(Section::Branches, None, None, None, None), None);
         assert_eq!(section_count_with_branches(Section::Branches, None, None, None, Some(4)), Some(4));
         let snap = RepoSnapshot { branches: s(&["main", "x"]), ..Default::default() };
-        assert_eq!(section_count_with_branches(Section::Branches, Some(&snap), None, None, None), Some(2), "snapshot count until read");
+        assert_eq!(section_count_with_branches(Section::Branches, Some(&snap), None, None, None), None, "no count until the branch section reads its list");
         assert_eq!(section_count_with_branches(Section::Branches, Some(&snap), None, None, Some(5)), Some(5));
         assert_eq!(section_count_with_branches(Section::Stash, Some(&snap), Some(1), None, Some(5)), Some(1));
     }
@@ -5442,6 +5479,9 @@ rename to new.txt
         assert_eq!(section_count_with_team(Section::Team, None, None, None, None, None), None);
         assert_eq!(section_count_with_team(Section::Team, None, None, None, None, Some(3)), Some(3));
         assert_eq!(section_count_with_team(Section::Branches, None, None, None, Some(4), Some(3)), Some(4));
+        let snap = RepoSnapshot { branches: s(&["main", "x"]), ..Default::default() };
+        assert_eq!(section_count_with_team(Section::Team, Some(&snap), None, None, None, None), None, "no count until the team section reads its rows");
+        assert_eq!(section_count_with_team(Section::Branches, Some(&snap), None, None, None, None), None, "the snapshot's branches are not the branch section's count");
     }
 
     #[test]

@@ -1,0 +1,132 @@
+# The OSE live checks (SPEC FR-W4 acceptance step 4, NFR-W1; #83, #84, #929) on one target's
+# archive: verify and unpack it, smoke-test it when the build could not, then the Ember editor
+# session's live tests, the extension regression and its deep run. test-ose.yml runs it in the
+# "Build and check" job of each target its build runner can run, and in the cross-built
+# targets' own job on their run runner, so both run the same steps.
+name: OSE live checks
+description: Verify, unpack and live-check one DarkPyonix OSE archive.
+
+inputs:
+  archive-dir:
+    description: The folder holding the target's .tar.gz and .sha256.
+    required: true
+  target:
+    description: The OSE target, such as linux-x64.
+    required: true
+  node:
+    description: The Node version of the Code-OSS tag.
+    required: true
+  smoke:
+    description: "true to smoke-test the archive first (a cross-built target, whose build could not)."
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Verify the checksum and unpack
+      id: ose
+      shell: bash
+      env:
+        ARCHIVE_DIR: ${{ inputs.archive-dir }}
+        TARGET: ${{ inputs.target }}
+      run: |
+        cd "$ARCHIVE_DIR"
+        if command -v sha256sum >/dev/null; then sha256sum -c ./*.sha256; else shasum -a 256 -c ./*.sha256; fi
+        mkdir -p "$RUNNER_TEMP/ose"
+        tar -xzf ./*.tar.gz -C "$RUNNER_TEMP/ose"
+        dir="$(ls -d "$RUNNER_TEMP"/ose/dpx-ose-*-"$TARGET" | head -1)"
+        test -x "$dir/bin/dpx-ose-server"
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+        echo "EMBER_OSE_SERVER=$dir/bin/dpx-ose-server" >> "$GITHUB_ENV"
+
+    - name: Smoke test of the cross-built archive (start, /version, Open VSX search and install)
+      # The build runner could not run this target's server (#1300), so the smoke test it skipped
+      # runs here first, on the runner that runs the target.
+      if: inputs.smoke == 'true'
+      shell: bash
+      run: .github/scripts/ose/smoke.sh "${{ steps.ose.outputs.dir }}"
+
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: ember-units/ember-client
+
+    # The live tests are tests of the one client crate (INTENT D58), so their binaries link
+    # the whole library: the compose-rust renderer links X11, GL, fontconfig and freetype on Linux.
+    - name: Renderer system libraries
+      if: runner.os == 'Linux'
+      shell: bash
+      run: sudo apt-get update && sudo apt-get install -y libx11-dev libxext-dev libgl1-mesa-dev libfontconfig1-dev libfreetype-dev
+
+    - name: Live connection test (handshake, management, files, extension host)
+      shell: bash
+      run: cargo test --locked $OSE_LIVE_CARGO_ARGS --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test live_ose -- --nocapture
+
+    - name: Live session tests (diagnostics, save, external change, explorer)
+      shell: bash
+      run: cargo test --locked $OSE_LIVE_CARGO_ARGS --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test live_session -- --nocapture --test-threads 1 --skip live_session_probe_hover_codelens_inline
+
+    - name: Editor bridges and window flow, live (FR-E12)
+      # #32 phase A steps 2 and 3: hover, CodeLens and inline completion from the probe extension,
+      # and the window flow with redhat.vscode-yaml from Open VSX. A gate: a failure fails the run.
+      shell: bash
+      run: |
+        cargo test --locked $OSE_LIVE_CARGO_ARGS --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test live_session -- --nocapture --test-threads 1 live_session_probe_hover_codelens_inline
+        cargo test --locked $OSE_LIVE_CARGO_ARGS --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test live_window_flow -- --nocapture --test-threads 1
+
+    - uses: actions/setup-python@v6
+      with:
+        python-version: "3.12"
+
+    - name: Live debugging with ms-python.debugpy (FR-L31.42)
+      # #445: a Python file stops at a breakpoint through the unmodified debugpy extension from
+      # Open VSX, a variable is read and the run continues. A gate: a failure fails the run.
+      shell: bash
+      run: cargo test --locked $OSE_LIVE_CARGO_ARGS --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test fr_l31_42_live_debug -- --nocapture
+
+    - name: Real grammars load (FR-E6)
+      # Every grammar the build's own extensions contribute loads and parses
+      # (`tests/textmate_real_grammars.rs`). A gate: a failure fails the run.
+      shell: bash
+      env:
+        EMBER_OSE_EXTENSIONS: ${{ steps.ose.outputs.dir }}/extensions
+      run: cargo test --locked $OSE_LIVE_CARGO_ARGS --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test textmate_real_grammars -- --nocapture
+
+    - name: Live extension scan (FR-L31.14)
+      shell: bash
+      run: cargo test --locked $OSE_LIVE_CARGO_ARGS --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test fr_l31_14_live_extensions -- --nocapture
+
+    - uses: actions/setup-node@v5
+      with:
+        node-version: ${{ inputs.node }}
+
+    - name: Extension regression (NFR-W1)
+      # A release gate (INTENT D64): a regression against expected.json fails the OSE build.
+      shell: bash
+      env:
+        OSE_REGRESS_OUT: ${{ runner.temp }}/regress-out
+      run: |
+        export OSE_REGRESS_CLIENT="cargo test --locked $OSE_LIVE_CARGO_ARGS --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test nfr_w1_extension_regression -- --nocapture"
+        .github/scripts/ose/regress.sh "${{ steps.ose.outputs.dir }}"
+
+    - name: Extension deep checks (NFR-W1)
+      # The webview and debug checks of #929 through the same client; a release gate (INTENT D64).
+      shell: bash
+      env:
+        OSE_REGRESS_MODE: deep
+        OSE_REGRESS_OUT: ${{ runner.temp }}/regress-deep-out
+      run: |
+        export OSE_REGRESS_CLIENT="cargo test --locked $OSE_LIVE_CARGO_ARGS --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test nfr_w1_extension_regression -- --nocapture"
+        .github/scripts/ose/regress.sh "${{ steps.ose.outputs.dir }}"
+
+    - name: Keep the regression results
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: ose-regress-${{ inputs.target }}
+        path: |
+          ${{ runner.temp }}/regress-out
+          ${{ runner.temp }}/regress-deep-out
+        if-no-files-found: ignore
+        retention-days: 14

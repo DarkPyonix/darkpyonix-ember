@@ -42,6 +42,12 @@ pub fn decision(saved: &BTreeMap<String, bool>, computer: &str, folder: &str) ->
         .map(|(_, v)| v)
 }
 
+/// Stores an answer to the prompt for `folder` on `computer`: what 신뢰 and 제한 모드 write into
+/// `Prefs::workspace_trust` (FR-L31.18 (2)).
+pub fn remember(saved: &mut BTreeMap<String, bool>, computer: &str, folder: &str, trusted: bool) {
+    saved.insert(trust_key(computer, folder), trusted);
+}
+
 /// The trust state of an editor window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TrustState {
@@ -154,10 +160,7 @@ pub mod view {
     /// Remembers the answer for this folder on this device, updates the window at once and tells
     /// the session through the host (queued until the session is connected).
     fn answer(s: &Shared, trusted: bool) {
-        let key = trust_key(&s.computer, &s.folder);
-        crate::app::services::services().ui.update_prefs(|p| {
-            p.workspace_trust.insert(key, trusted);
-        });
+        crate::app::services::services().ui.update_prefs(|p| remember(&mut p.workspace_trust, &s.computer, &s.folder, trusted));
         s.host.state.lock().unwrap().trust.answer(trusted);
         s.host.send(HostCommand::DecideTrust(trusted));
         let mut revision = s.revision;

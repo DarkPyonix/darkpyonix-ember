@@ -1,7 +1,8 @@
 # Runtime-editable Python UI in a conversation: research (#1245, SPEC FR-L43 reserved, INTENT D59.4)
 
-Status: **research only.** Nothing here is built or decided. FR-L43 stays reserved until the
-owner picks a path; its text is proposed after that.
+Status: **answered by the owner on 2026-12-04** ("Owner's answers" at the end). Path 1 (A2UI)
+is being built in #1310, which also carries the text of FR-L43. Path 2 has not started. The facts
+below are those of the code on 2026-12-04.
 
 The owner's question (2026-11-30, #1245): "채팅에서 python-multiplatform/pythonx-compose 기반 런타임
 편집 가능 UI 지원 -- 이거 어떻게 구현할지 compose-rust 상태에서도 파이썬이 컴포즈에 접근이 가능할지 확인
@@ -174,15 +175,22 @@ Path 2 in more detail, all unbuilt:
 1. **Answer to the owner:** Python cannot reach Compose through compose-rust, and compose-rust stays
    as it is. Inline UI is still possible.
 2. **Path 1, A2UI, first.** It replaces HTML rendering as the owner described, runs inline on
-   every platform Ember runs on, and lets the agent and the person edit. It needs only Ember work.
-3. **Path 2 if pythonx-compose code must run unchanged inline.** It needs PythonMultiplatform work
-   (thisisthepy's decision) and covers macOS and Windows only.
-4. Path 4 as a stopgap only; not paths 3, A or the webview.
+   every platform Ember runs on, and lets the agent and the person edit, the structure included. It
+   needs only Ember work.
+3. **Path 2, pythonx-compose offscreen, after path 1.** It is the path that runs pythonx-compose code
+   unchanged and inline. It needs PythonMultiplatform work (thisisthepy's agreement comes first) and
+   covers macOS and Windows only.
+4. Not paths 3 and 4, the extension node or the webview. Path 4 was a stopgap for the time before an
+   inline path was chosen.
 
-## Questions for the owner
+## Owner's answers (2026-12-04, relayed by the leader, recorded on #1245)
 
-1. Is A2UI's catalog (agent-authored UI as data) enough, or must Python code written for
-   pythonx-compose run unchanged inside the conversation (path 2)?
-2. For path 1: may the person edit a surface's structure (its JSON), or only its values?
-3. For path 2: is macOS and Windows only acceptable, and may Ember ship a non-debug dev agent
-   connection to a Python process?
+1. **Which path: "둘 다".** Both: A2UI surfaces first, then pythonx-compose offscreen (path 2).
+2. **What the person may edit on path 1: "구조까지".** The structure too, not only the values. A
+   surface has 편집, which opens its JSON (components and data model), and the applied edit goes to the
+   agent (FR-L43 in #1310).
+3. **compose-rust: "compose-rust에는 영향 안가도록 해".** It does not change.
+
+Open, and asked only when path 2 starts: whether macOS and Windows only is acceptable, and whether a
+released Ember may open the connection to a running Python process, which today exists in debug
+payloads only.

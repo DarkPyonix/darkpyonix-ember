@@ -22,7 +22,9 @@ use crate::mcp::{McpError, McpRegistry};
 use crate::store::Store;
 
 use super::integrations::GithubStatus;
-use super::integration_cards::{self, Integration, Metrics, Provisioning, RegisteredIntegration};
+use super::integration_cards::{
+    self, slack, Integration, Metrics, Provider, Provisioning, RegisteredIntegration,
+};
 
 pub(crate) mod access;
 pub mod server_cli;
@@ -364,16 +366,31 @@ async fn integration_metrics(
     State(tools): State<Tools>,
     Path(id): Path<String>,
 ) -> Result<Json<Metrics>, ApiError> {
-    let entry = integration_cards::get(&tools.store.conn(), &id)
-        .map_err(storage_error)?
-        .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
-    // Read before taking the connection: the preferences read the store themselves.
+    // Both cards use the owner's time zone. Read before the store lock below is taken: the
+    // preferences read the store themselves.
     let time_zone = crate::owner::preferences::effective(&tools.store).time_zone;
-    let summary = tools
-        .integrations
-        .summary_card(&tools.store.conn(), &entry, time_zone, chrono::Utc::now())
-        .map_err(storage_error)?;
-    Ok(Json(tools.integrations.metrics(entry).await.with_summary(summary)))
+    let now = chrono::Utc::now();
+    let (entry, summary, activity) = {
+        let conn = tools.store.conn();
+        let entry = integration_cards::get(&conn, &id)
+            .map_err(storage_error)?
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
+        let summary = tools.integrations.summary_card(&conn, &entry, time_zone, now).map_err(storage_error)?;
+        // Ember's own record of the last 7 days through this connection (FR-S14d).
+        let activity = match entry.provider {
+            Provider::Slack => {
+                let since = slack::window_start(now, time_zone);
+                Some(slack::activity(&conn, &entry.connection, since).map_err(storage_error)?)
+            }
+            _ => None,
+        };
+        (entry, summary, activity)
+    };
+    let metrics = tools.integrations.metrics(entry).await.with_summary(summary);
+    Ok(Json(match activity {
+        Some(activity) => metrics.with_slack_activity(activity),
+        None => metrics,
+    }))
 }
 
 /// `GET /api/tools/integrations/{id}/activity` (FR-S14c): the latest uses of the integration's

@@ -51,6 +51,10 @@ pub(super) enum ProvisionedConnection {
         token: ProviderToken,
         #[serde(default)]
         channels: Vec<String>,
+        /// Where approvals are posted and who may answer them (FR-S14d); without it the
+        /// connection posts no approvals.
+        #[serde(default)]
+        approvals: Option<SlackApprovals>,
     },
     Discord {
         token: ProviderToken,
@@ -114,6 +118,17 @@ pub(crate) fn github_request(
         .header(AUTHORIZATION, auth))
 }
 
+/// The approval part of a Slack connection (FR-S14d): a Socket Mode app-level token (`xapp-`,
+/// scope `connections:write`), the channel ID approvals are posted to, and the Slack user IDs that
+/// may answer them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SlackApprovals {
+    pub(super) app_token: ProviderToken,
+    pub(super) channel: String,
+    pub(super) approvers: Vec<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
 pub(super) struct ProviderToken(Zeroizing<String>);
@@ -131,7 +146,7 @@ impl TryFrom<String> for ProviderToken {
 }
 
 impl ProviderToken {
-    fn as_str(&self) -> &str {
+    pub(super) fn as_str(&self) -> &str {
         self.0.as_str()
     }
 }
@@ -164,7 +179,7 @@ impl ProvisionedConnection {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum State {
+pub(super) enum State {
     Connected,
     Disconnected,
     ReauthRequired,
@@ -184,6 +199,15 @@ pub(in crate::api) struct Metrics {
     calendar: Option<CalendarMetrics>,
     #[serde(skip_serializing_if = "Option::is_none")]
     summary: Option<gmail_summary::SummaryCard>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    slack: Option<SlackActivity>,
+}
+
+/// What Ember recorded doing through a Slack connection (FR-S14d), never read from Slack.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub(in crate::api) struct SlackActivity {
+    pub(in crate::api) notifications_delivered: u64,
+    pub(in crate::api) approvals_completed: u64,
 }
 
 impl Metrics {
@@ -196,6 +220,14 @@ impl Metrics {
             channels: None,
             calendar: None,
             summary: None,
+            slack: None,
+        }
+    }
+
+    pub(in crate::api) fn with_slack_activity(self, activity: SlackActivity) -> Self {
+        Self {
+            slack: Some(activity),
+            ..self
         }
     }
 
@@ -217,8 +249,16 @@ impl Metrics {
     }
 }
 
-pub(super) async fn metrics(client: &Client, connection: &ProvisionedConnection) -> Metrics {
-    let result = tokio::time::timeout(READ_DEADLINE, read_connection(client, connection)).await;
+pub(super) async fn metrics(
+    client: &Client,
+    slack_api: &Url,
+    connection: &ProvisionedConnection,
+) -> Metrics {
+    let result = tokio::time::timeout(
+        READ_DEADLINE,
+        read_connection(client, slack_api, connection),
+    )
+    .await;
     match result {
         Ok(Ok(metrics)) => metrics,
         Ok(Err(state)) => Metrics::status(connection.provider(), state, Utc::now()),
@@ -228,6 +268,7 @@ pub(super) async fn metrics(client: &Client, connection: &ProvisionedConnection)
 
 async fn read_connection(
     client: &Client,
+    slack_api: &Url,
     connection: &ProvisionedConnection,
 ) -> Result<Metrics, State> {
     match connection {
@@ -236,13 +277,11 @@ async fn read_connection(
             calendar_id,
             time_zone,
         } => calendar_metrics(client, token.as_str(), calendar_id, *time_zone).await,
-        ProvisionedConnection::Slack { token, channels } => {
-            let auth: SlackAuth = read_json(
-                client
-                    .post("https://slack.com/api/auth.test")
-                    .bearer_auth(token.as_str()),
-            )
-            .await?;
+        ProvisionedConnection::Slack {
+            token, channels, ..
+        } => {
+            let url = slack_api.join("auth.test").map_err(|_| State::Unavailable)?;
+            let auth: SlackAuth = read_json(client.post(url).bearer_auth(token.as_str())).await?;
             Ok(Metrics::account(
                 Provider::Slack,
                 auth.workspace()?,
@@ -297,7 +336,7 @@ pub(crate) async fn read_body(response: &mut reqwest::Response) -> Option<Vec<u8
     Some(body)
 }
 
-async fn read_json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, State> {
+pub(super) async fn read_json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, State> {
     let mut response = request.send().await.map_err(|_| State::Unavailable)?;
     match response.status() {
         StatusCode::UNAUTHORIZED => return Err(State::ReauthRequired),
@@ -321,11 +360,19 @@ impl SlackAuth {
             return self.team.ok_or(State::Unavailable);
         }
         match self.error.as_deref() {
-            Some("invalid_auth" | "account_inactive" | "token_revoked" | "token_expired") => {
-                Err(State::ReauthRequired)
-            }
-            _ => Err(State::Unavailable),
+            Some(error) => Err(slack_error_state(error)),
+            None => Err(State::Unavailable),
         }
+    }
+}
+
+/// The state a Slack Web API error leaves the connection in.
+pub(super) fn slack_error_state(error: &str) -> State {
+    match error {
+        "invalid_auth" | "account_inactive" | "token_revoked" | "token_expired" => {
+            State::ReauthRequired
+        }
+        _ => State::Unavailable,
     }
 }
 
@@ -560,7 +607,7 @@ impl CalendarDay {
     }
 }
 
-fn day_start(date: NaiveDate, time_zone: Tz) -> Option<DateTime<Tz>> {
+pub(super) fn day_start(date: NaiveDate, time_zone: Tz) -> Option<DateTime<Tz>> {
     let midnight = date.and_hms_opt(0, 0, 0)?;
     // A calendar's civil day starts at its first valid local instant, even if DST skips midnight.
     (0..=24 * 60).find_map(|minute| {

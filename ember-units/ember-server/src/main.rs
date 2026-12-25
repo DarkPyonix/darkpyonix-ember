@@ -685,6 +685,8 @@ async fn serve_main() -> anyhow::Result<()> {
         provisioning.clone(),
         store_for_summaries,
     );
+    // Slack approvals through Socket Mode (FR-S14d).
+    ember_server::api::integration_cards::slack::start(store_for_tools.clone(), provisioning.clone(), sessions.clone());
     let app = ember_server::api::router(sessions.clone())
         .merge(computers::api::router(computers.clone(), sessions.clone()))
         .merge(computers::terms::router(computers.clone()))

@@ -511,6 +511,15 @@ mod title_strip {
         assert!(compact.contains("top:var(--toph);bottom:var(--sbh);"), "the left tool window overlay does not end at the status bar");
     }
 
+    // #409: the page's messages (a failed connection, a fallback) can hold an address or a path with
+    // no space to break at, so their text wraps inside the page instead of running out of it.
+    #[test]
+    fn fr_l31_37_a_long_word_in_a_page_message_wraps() {
+        let css = ember_client::app::ui::editor_workbench::page::config().stylesheets.join("\n");
+        let compact: String = css.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(compact.contains(".ed-emptyb,.ed-emptyp{overflow-wrap:anywhere;min-width:0}"));
+    }
+
     // FR-L33: the top bar keeps exactly the reported controls clear, on both edges, per system.
     #[test]
     fn fr_l31_top_bar_clears_the_reported_controls_on_both_edges() {

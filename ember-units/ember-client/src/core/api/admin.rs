@@ -10,7 +10,7 @@
 
 use http::Method;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::{seg, Api, ApiError, ApiResult, Raw};
 
@@ -450,6 +450,50 @@ pub struct GalleryExtension {
     pub deprecated: bool,
 }
 
+/// The built-in market's id (FR-L31.14a).
+pub const OPEN_VSX_MARKET: &str = "openvsx";
+
+/// One market of the extensions panel (`GET /api/ide/markets`, FR-L31.14a).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct IdeMarket {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub removable: bool,
+}
+
+/// `GET /api/ide/markets`: Open VSX first.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct IdeMarkets {
+    #[serde(default)]
+    pub markets: Vec<IdeMarket>,
+}
+
+/// The search path for `market` (no parameter for Open VSX).
+pub fn extension_search_path(q: &str, offset: u64, market: &str) -> String {
+    let mut path = format!("/ide/extensions/search?q={}&offset={offset}", seg(q));
+    if market != OPEN_VSX_MARKET {
+        path.push_str(&format!("&market={}", seg(market)));
+    }
+    path
+}
+
+/// `/ide/markets/{id}`.
+pub fn market_path(id: &str) -> String {
+    format!("/ide/markets/{}", seg(id))
+}
+
+/// The body of an install: the id, and the market it was found in unless that is Open VSX, which
+/// the OSE asks itself (FR-L31.14a (4)).
+pub fn extension_install_body(id: &str, market: &str) -> Value {
+    if market == OPEN_VSX_MARKET {
+        json!({ "id": id })
+    } else {
+        json!({ "id": id, "market": market })
+    }
+}
+
 /// One page of `GET /api/ide/extensions/search`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 pub struct GallerySearch {
@@ -788,15 +832,30 @@ impl Api {
 
     /// `GET /api/ide/extensions/search`: the server asks Open VSX; the client never does
     /// (FR-L31.14, `ember-units/ember-server/src/api/ide_extensions.rs`).
-    pub async fn ide_extension_search(&self, q: &str, offset: u64) -> ApiResult<GallerySearch> {
-        let path = format!("/ide/extensions/search?q={}&offset={offset}", seg(q));
-        self.call_json(Method::GET, &path, None).await
+    pub async fn ide_extension_search(&self, q: &str, offset: u64, market: &str) -> ApiResult<GallerySearch> {
+        self.call_json(Method::GET, &extension_search_path(q, offset, market), None).await
     }
 
-    /// `POST /api/computers/{id}/ide/extensions` with the id only: the OSE picks the newest
-    /// compatible version. Answers what the command printed.
-    pub async fn ide_extension_install(&self, computer: &str, id: &str) -> ApiResult<String> {
-        let raw = self.send(Method::POST, &extensions_path(computer), Some(json!({ "id": id }))).await?;
+    /// `GET /api/ide/markets` (FR-L31.14a).
+    pub async fn ide_markets(&self) -> ApiResult<IdeMarkets> {
+        self.call_json(Method::GET, "/ide/markets", None).await
+    }
+
+    /// `POST /api/ide/markets` (owner). A refusal is a 400 whose message names the reason.
+    pub async fn add_ide_market(&self, name: &str, url: &str) -> ApiResult<IdeMarket> {
+        self.call_json(Method::POST, "/ide/markets", Some(json!({ "name": name, "url": url }))).await
+    }
+
+    /// `DELETE /api/ide/markets/{id}` (owner).
+    pub async fn remove_ide_market(&self, id: &str) -> ApiResult<()> {
+        Self::check(self.send(Method::DELETE, &market_path(id), None).await?)?;
+        Ok(())
+    }
+
+    /// `POST /api/computers/{id}/ide/extensions` with the id and its market, no version: the
+    /// newest one is installed. Answers what the command printed.
+    pub async fn ide_extension_install(&self, computer: &str, id: &str, market: &str) -> ApiResult<String> {
+        let raw = self.send(Method::POST, &extensions_path(computer), Some(extension_install_body(id, market))).await?;
         extension_output(raw)
     }
 
@@ -948,6 +1007,25 @@ mod tests {
     use super::*;
     use http::StatusCode;
     use hyper::body::Bytes;
+
+    /// FR-L31.14a (#1483): the market list as the server sends it, and a search names its market
+    /// by id (none for Open VSX, the default).
+    #[test]
+    fn fr_l31_14a_markets_decode_and_a_search_names_its_market() {
+        let list: IdeMarkets = serde_json::from_value(json!({ "markets": [
+            { "id": "openvsx", "name": "Open VSX", "url": "https://open-vsx.org", "removable": false },
+            { "id": "m1", "name": "Team", "url": "https://gallery.example.com", "removable": true }
+        ] }))
+        .unwrap();
+        assert_eq!(list.markets[0], IdeMarket { id: OPEN_VSX_MARKET.into(), name: "Open VSX".into(), url: "https://open-vsx.org".into(), removable: false });
+        assert!(list.markets[1].removable);
+        assert_eq!(extension_search_path("rust analyzer", 0, OPEN_VSX_MARKET), "/ide/extensions/search?q=rust%20analyzer&offset=0");
+        assert_eq!(extension_search_path("x", 30, "m 1"), "/ide/extensions/search?q=x&offset=30&market=m%201");
+        // An install names the market its result came from the same way.
+        assert_eq!(extension_install_body("a.b", OPEN_VSX_MARKET), json!({ "id": "a.b" }));
+        assert_eq!(extension_install_body("a.b", "m1"), json!({ "id": "a.b", "market": "m1" }));
+        assert_eq!(market_path("m/1"), "/ide/markets/m%2F1");
+    }
 
     #[test]
     fn fr_s19_agent_paths_and_wire_shapes() {

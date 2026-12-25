@@ -240,7 +240,16 @@ impl VscodeExtensions {
                 }
             }
             if e.confirmed_by.is_some() && e.sha256.is_none() && confirmed_repos.contains(&gh.repo) {
-                e.sha256 = Some(self.fetch(&item.id, &gh.vsix_url).await?);
+                match (self.fetch(&item.id, &gh.vsix_url).await, previous) {
+                    (Ok(sha), _) => e.sha256 = Some(sha),
+                    // A release that cannot be used (over the limit, not reachable) does not stop
+                    // the read: the last one that was fetched stays.
+                    (Err(error), Some(p)) if p.sha256.is_some() => {
+                        tracing::warn!("{} {} not taken, keeping {:?}: {error:#}", e.id, gh.version, p.version);
+                        e = Entry { installed: e.installed, ..p.clone() };
+                    }
+                    (Err(error), _) => return Err(error),
+                }
             }
         } else if let Some(alt) = alternative(index, &item.id) {
             e.source = Source::Alternative;
@@ -251,6 +260,11 @@ impl VscodeExtensions {
 
     async fn fetch(&self, id: &str, url: &str) -> anyhow::Result<String> {
         let data = self.web.download(url).await?;
+        anyhow::ensure!(
+            data.len() <= MAX_VSIX_BYTES,
+            "{id}의 .vsix가 {}MiB를 넘어 설치할 수 없습니다: {url}",
+            MAX_VSIX_BYTES / 1024 / 1024
+        );
         let v = BundledVsix::from_bytes(id, data);
         self.store.conn().execute(
             "INSERT INTO vscode_extension_vsix (sha256, ext_id, data) VALUES (?1, ?2, ?3)
@@ -309,14 +323,7 @@ impl VscodeExtensions {
 
     /// A kept `.vsix` by its SHA-256, for a node.
     pub async fn vsix(&self, sha256: &str) -> anyhow::Result<Option<BundledVsix>> {
-        let row: Option<(String, Vec<u8>)> = self
-            .store
-            .conn()
-            .query_row("SELECT ext_id, data FROM vscode_extension_vsix WHERE sha256 = ?1", params![sha256], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .optional()?;
-        Ok(row.map(|(id, data)| BundledVsix { id, sha256: sha256.into(), data }))
+        stored_vsix(&self.store, sha256)
     }
 }
 
@@ -389,10 +396,21 @@ fn save(store: &Store, st: &State) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Adds to what a node is sent (`EditorSettingsPut`) the kept `.vsix` of each confirmed GitHub
-/// extension it lists at the resolved version, as the theme's is sent (SPEC FR-W6 (3)), so the
+/// The kept `.vsix` whose SHA-256 is `sha256`.
+pub fn stored_vsix(store: &Store, sha256: &str) -> anyhow::Result<Option<BundledVsix>> {
+    let row: Option<(String, Vec<u8>)> = store
+        .conn()
+        .query_row("SELECT ext_id, data FROM vscode_extension_vsix WHERE sha256 = ?1", params![sha256], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    Ok(row.map(|(id, data)| BundledVsix { id, sha256: sha256.into(), data }))
+}
+
+/// Names, in what a node is sent (`EditorSettingsPut`), the kept `.vsix` of each confirmed GitHub
+/// extension it lists at the resolved version, as the theme's is named (SPEC FR-W6 (3)), so the
 /// node installs it with no route to GitHub.
-pub fn attach_vsix(store: &Store, body: &mut ember_network::editor_config::NodeEditorSettings) -> anyhow::Result<()> {
+pub fn name_vsix(store: &Store, body: &mut ember_network::editor_config::NodeEditorSettings) -> anyhow::Result<()> {
     let st = load(store)?;
     for x in body.extensions.iter_mut().filter(|x| x.vsix.is_none()) {
         let Some(e) = st.entries.iter().find(|e| {
@@ -403,18 +421,9 @@ pub fn attach_vsix(store: &Store, body: &mut ember_network::editor_config::NodeE
         }) else {
             continue;
         };
-        let Some(sha) = e.sha256.clone() else { continue };
-        let row: Option<(String, Vec<u8>)> = store
-            .conn()
-            .query_row("SELECT ext_id, data FROM vscode_extension_vsix WHERE sha256 = ?1", params![sha], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .optional()?;
-        let Some((id, data)) = row else { continue };
-        x.version.clone_from(&e.version);
-        x.vsix = Some(sha.clone());
-        if !body.vsix.iter().any(|v| v.sha256 == sha) {
-            body.vsix.push(BundledVsix { id, sha256: sha, data });
+        if e.sha256.is_some() {
+            x.version.clone_from(&e.version);
+            x.vsix.clone_from(&e.sha256);
         }
     }
     Ok(())
@@ -447,8 +456,9 @@ impl Web {
     }
 }
 
-/// The largest `.vsix` downloaded (Open VSX's own upload limit is lower).
-pub const MAX_VSIX_BYTES: usize = 256 * 1024 * 1024;
+/// The largest `.vsix` kept: what one work item carries to a node and the manager stores (SPEC
+/// FR-W6 (3)).
+pub const MAX_VSIX_BYTES: usize = ember_network::work::MAX_WRITE as usize;
 
 #[async_trait]
 impl Lookup for Web {
@@ -468,9 +478,16 @@ impl Lookup for Web {
 
     async fn download(&self, url: &str) -> anyhow::Result<Vec<u8>> {
         anyhow::ensure!(url.starts_with("https://github.com/"), "a .vsix is downloaded only from GitHub releases: {url}");
-        let bytes = self.http.get(url).send().await?.error_for_status()?.bytes().await?;
-        anyhow::ensure!(bytes.len() <= MAX_VSIX_BYTES, "{url} is larger than {MAX_VSIX_BYTES} bytes");
-        Ok(bytes.to_vec())
+        let mut res = self.http.get(url).send().await?.error_for_status()?;
+        let mut data = Vec::new();
+        // One byte over the limit is enough for `fetch` to refuse the file.
+        while let Some(chunk) = res.chunk().await? {
+            data.extend_from_slice(&chunk);
+            if data.len() > MAX_VSIX_BYTES {
+                break;
+            }
+        }
+        Ok(data)
     }
 }
 

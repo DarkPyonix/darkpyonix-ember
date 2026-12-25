@@ -284,11 +284,22 @@ impl WorkClient {
     /// The node's description with its environment (`Describe { environment: true }`, SPEC
     /// `FR-X9n`), asked anew on every call and never kept: the node probes its toolchains for it.
     pub async fn environment(&self) -> Result<NodeDescription> {
-        let work = Work { kind: Some(work::Kind::Describe(Describe { environment: true })), ..Default::default() };
+        let work = Work { kind: Some(work::Kind::Describe(Describe { environment: true, editor: false })), ..Default::default() };
         let mut stream = self.open(work, Compression::None).await?;
         match stream.read().await? {
             output::Kind::Description(description) if description.environment.is_some() => Ok(description),
             other => Err(WorkError::Protocol(format!("expected a description with the environment, got {other:?}"))),
+        }
+    }
+
+    /// The node's description with its OSE's version (`Describe { editor: true }`, SPEC
+    /// `FR-L31.14a` (4)), asked anew on every call and never kept: the node asks its manager.
+    pub async fn with_editor(&self) -> Result<NodeDescription> {
+        let work = Work { kind: Some(work::Kind::Describe(Describe { environment: false, editor: true })), ..Default::default() };
+        let mut stream = self.open(work, Compression::None).await?;
+        match stream.read().await? {
+            output::Kind::Description(description) => Ok(description),
+            other => Err(WorkError::Protocol(format!("expected a description, got {other:?}"))),
         }
     }
 

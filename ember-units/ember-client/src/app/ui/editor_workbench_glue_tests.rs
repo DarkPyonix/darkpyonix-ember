@@ -73,6 +73,7 @@ fn describe(command: &HostCommand) -> String {
         HostCommand::SetIndentation { path, action } => format!("set indentation {path} {action:?}"),
         HostCommand::CreateFile { parent, name } => format!("create file {parent} {name}"),
         HostCommand::Rename { path, new_name } => format!("rename {path} {new_name}"),
+        HostCommand::CopyPaths { sources, dest_dir } => format!("copy {} -> {dest_dir}", sources.join(",")),
         HostCommand::MovePaths { sources, dest_dir } => format!("move {} -> {dest_dir}", sources.join(",")),
         HostCommand::Webview(event) => match event {
             crate::editor::webview::WebviewEvent::Ready { handle } => format!("webview ready {handle}"),
@@ -665,7 +666,7 @@ fn fr_l31_26_the_status_bar_is_32_high_and_flush_with_the_page_bottom() {
         .filter_map(|id| {
             let node = doc.get_node(id)?;
             let name = node.element_data().map(|e| format!("{}{}.{}", if node.is_anonymous() { "anonymous " } else { "" }, e.name.local, page.attr(id, "class").unwrap_or_default()));
-            let l = node.final_layout;
+            let l = node.final_layout();
             Some(format!("{} at {},{} {}x{}", name.unwrap_or_else(|| "text".into()), l.location.x, l.location.y, l.size.width, l.size.height))
         })
         .collect();
@@ -691,12 +692,12 @@ fn fr_l31_26_the_status_bar_is_32_high_and_flush_with_the_page_bottom() {
 fn page_box(page: &Page, node: NodeId) -> (f32, f32, f32, f32) {
     let doc = page.dom.document();
     let n = doc.get_node(node).expect("the node");
-    let size = n.final_layout.size;
+    let size = n.final_layout().size;
     let (mut x, mut y, mut at) = (0.0, 0.0, Some(node));
     while let Some(id) = at {
         let Some(node) = doc.get_node(id) else { break };
-        x += node.final_layout.location.x;
-        y += node.final_layout.location.y;
+        x += node.final_layout().location.x;
+        y += node.final_layout().location.y;
         at = node.parent;
     }
     (x, y, size.width, size.height)
@@ -1100,6 +1101,47 @@ fn fr_l33_1_the_safe_area_arriving_after_the_first_render_moves_the_top_bar() {
     let expected = crate::app::ui::editor::editor_strip_padding(lights.leading, lights.trailing);
     assert_eq!(after, expected, "the top bar follows the reported safe area with the prompt up");
     assert!(page.find("aria-label", crate::app::ui::workspace_trust::PROMPT_TITLE).is_some(), "the prompt is still up");
+    compose_rust::window::reset_window_size();
+}
+
+#[test]
+fn fr_l33_1_a_zero_safe_area_in_full_screen_drops_the_top_bar_padding_and_it_comes_back() {
+    // #409: macOS full screen hides the traffic lights and the renderer reports a zero safe area;
+    // leaving it reports the footprint again. The editor's top bar follows each report.
+    use compose_rust::protocol::HostEvent;
+    use compose_rust::{EventPayload, WindowHeightClass, WindowSizeClass};
+    use crate::app::ui::safe_area::SafeArea;
+    let _guard = crate::app::services::test_guard();
+    // A toolkit Host resets the window's measurement when it is made, so it comes first.
+    let mut toolkit = compose_rust::Host::new(|| Box::new(compose_rust::Recomposer::new(toolkit_probe)));
+    toolkit.rebuild().expect("rebuild");
+    let mut page = Page::open();
+    let mut report = |page: &mut Page, area: SafeArea| -> String {
+        toolkit
+            .dispatch(HostEvent::new(0, 0, EventPayload::WindowSizeChanged {
+                    width_dp: 1440.0,
+                    height_dp: 900.0,
+                    class: WindowSizeClass::from_width_dp(1440.0),
+                    height_class: WindowHeightClass::from_height_dp(900.0),
+                    safe_area_top: area.top,
+                    safe_area_leading: area.leading,
+                    safe_area_trailing: area.trailing,
+                    safe_area_bottom: 0.0,
+                }))
+            .expect("dispatch");
+        page.dom.virtual_dom_mut().process_events();
+        page.dom.render();
+        let top = page.find("class", "ed-top").expect("the top bar");
+        page.attr(top, "style").unwrap_or_default()
+    };
+    let lights = SafeArea { top: 28.0, leading: 78.0, trailing: 0.0 };
+    let windowed = crate::app::ui::editor::editor_strip_padding(lights.leading, lights.trailing);
+    assert!(!windowed.is_empty(), "the lights' footprint pads the top bar");
+    assert_eq!(report(&mut page, lights), windowed, "windowed: the top bar clears the lights");
+    // Full screen: a zero report alone, at the same size.
+    assert_eq!(report(&mut page, SafeArea::default()), "", "full screen: no leading padding");
+    // Back to a window.
+    assert_eq!(report(&mut page, lights), windowed, "leaving full screen brings the padding back");
     compose_rust::window::reset_window_size();
 }
 
@@ -2098,7 +2140,7 @@ fn fr_l31_editor_chrome_is_evenly_spaced() {
         let t = page_box(&page, top);
         assert!(close(t.3, 36.0), "the top bar is 36 high at {width}x{height}: {t:?}");
         let doc = page.dom.document();
-        let kids: Vec<NodeId> = doc.get_node(top).expect("top").children.clone();
+        let kids: Vec<NodeId> = doc.get_node(top).expect("top").children.to_vec();
         let mut centred = 0;
         for k in kids {
             let b = page_box(&page, k);
@@ -2112,7 +2154,7 @@ fn fr_l31_editor_chrome_is_evenly_spaced() {
     }
     let tab = page.find_where("the bottom tab pill", |id| page.attr(id, "role").as_deref() == Some("tab") && page.attr(id, "aria-selected").as_deref() == Some("true") && doc_parent_has(&page, id, "ed-btabs")).expect("the selected bottom tab");
     let doc = page.dom.document();
-    let l = &doc.get_node(tab).expect("tab").final_layout;
+    let l = &doc.get_node(tab).expect("tab").final_layout();
     assert!(close(l.padding.left, l.padding.right), "equal side padding: {:?}", l.padding);
     assert!(close(l.padding.left, (l.size.height / 3.0).round()), "side padding {} is a third of the height {}", l.padding.left, l.size.height);
 }
@@ -2219,4 +2261,48 @@ fn fr_e10_fallback_keeps_the_chrome_and_the_theme() {
         assert!(page.find("aria-label", "에디터 닫기").is_some());
     }
     crate::app::ui::coexist::shared_ui().theme_pref.set(before);
+}
+
+// FR-L31.4 (#1490): with the project tree focused, ⇧⌘X opens 확장 as anywhere else in the window: the
+// tree takes C, X and V only without Shift and Alt, and leaves the files and its clipboard alone.
+#[test]
+fn fr_l31_4_the_tree_leaves_shift_and_alt_chords_to_the_window() {
+    use crate::app::ui::editor::{Side, ToolWindow};
+    use crate::app::ui::keymap::Keymap;
+    use dioxus_compose::html::prelude::dioxus_signals::WritableExt;
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open();
+    page.click_row();
+    let mut keymap = super::shared().keymap;
+    keymap.set(Keymap::VsCode);
+    page.redraw();
+    let _ = page.sent();
+
+    let (key, modifiers) = chord_event(&Keymap::VsCode.chord(Action::Extensions, Os::current()).expect("확장 has a chord"));
+    let tree = page.find("role", "tree").expect("project tree");
+    page.dom.key_down(tree, key, Code::KeyX, modifiers);
+    page.dom.render();
+    assert_eq!(super::shared().stripes.read().selected(Side::Left), Some(ToolWindow::Extensions), "확장 opened");
+    assert!(super::shared().tree_clipboard.read().is_none(), "the tree cut the selected file");
+
+    let mut page = Page::open();
+    page.click_row();
+    let tree = page.find("role", "tree").expect("project tree");
+    let main = if Os::current() == Os::Mac { Modifiers::META } else { Modifiers::CONTROL };
+    for extra in [Modifiers::SHIFT, Modifiers::ALT] {
+        for (c, code) in [("c", Code::KeyC), ("x", Code::KeyX)] {
+            page.dom.key_down(tree, Key::Character(c.into()), code, main | extra);
+            assert!(super::shared().tree_clipboard.read().is_none(), "{c} with {extra:?}");
+        }
+    }
+    page.dom.key_down(tree, Key::Character("c".into()), Code::KeyC, main);
+    assert!(super::shared().tree_clipboard.read().is_some(), "copy still works");
+    let _ = page.sent();
+    page.dom.key_down(tree, Key::Character("v".into()), Code::KeyV, main);
+    assert!(page.sent().iter().any(|c| c.starts_with("copy ")), "paste still works");
+    for extra in [Modifiers::SHIFT, Modifiers::ALT] {
+        page.dom.key_down(tree, Key::Character("v".into()), Code::KeyV, main | extra);
+        let sent = page.sent();
+        assert!(!sent.iter().any(|c| c.starts_with("copy ") || c.starts_with("move ")), "{extra:?}: {sent:?}");
+    }
 }

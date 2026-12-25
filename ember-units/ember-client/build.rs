@@ -8,6 +8,12 @@
 //!
 //! Only binaries get the argument: the library is also built as a `cdylib` for Android, where the
 //! host process owns its threads.
+//!
+//! On Windows the crate also links `advapi32`. The WebView2 loader objects of `webview2-com-sys`
+//! (feature `ide-webview`) call registry and event tracing functions (`RegOpenKeyExW`,
+//! `EventRegister` and others) that live there, and nothing else puts the library on the link
+//! line, so `ember-ide-webview` failed with LNK2019 on MSVC (#1165). It is a system library, so
+//! linking it in builds without the feature costs nothing.
 
 /// 64 MiB. The Windows renderer kit of this release line is a Kotlin/Native debug build, whose
 /// frames are large, so twice the 8 MiB of macOS and Linux is not a safe margin. 64 MiB also tells
@@ -20,6 +26,7 @@ fn main() {
     if os != "windows" {
         return;
     }
+    println!("cargo:rustc-link-lib=advapi32");
     let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if env == "msvc" {
         println!("cargo:rustc-link-arg-bins=/STACK:{STACK_BYTES}");

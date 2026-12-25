@@ -55,6 +55,8 @@ fn snapshot() -> TermSnapshot {
 fn works() -> Vec<work::Kind> {
     vec![
         work::Kind::Describe(Describe::default()),
+        work::Kind::OseVsixPut(ember_network::work::OseVsixPut { sha256: "ab".repeat(32), size: 3 << 20, keep: true }),
+        work::Kind::EditorVsixMissing(ember_network::work::EditorVsixMissing { sha256s: vec!["ab".repeat(32)] }),
         work::Kind::Exec(ExecStart {
             program: Some(exec_start::Program::Argv(Argv { args: vec!["cargo".into(), "test".into()] })),
             cwd: "/work/app".into(),
@@ -216,6 +218,7 @@ fn outputs() -> Vec<output::Kind> {
             environment: None,
             os_name: Some("macOS".into()),
             os_version: Some("15.2".into()),
+            ose_version: Some("1.139.1".into()),
         }),
         exec(exec_event::Kind::Started(321)),
         exec(exec_event::Kind::Stdout(ExecOutput { offset: 0, data: b"ok\n".to_vec() })),
@@ -319,7 +322,7 @@ async fn fr_x9a_every_message_kind_round_trips() {
 
 #[tokio::test]
 async fn fr_x9n_environment_round_trips() {
-    round_trip(Work { kind: Some(work::Kind::Describe(Describe { environment: true })), ..Work::default() }).await;
+    round_trip(Work { kind: Some(work::Kind::Describe(Describe { environment: true, editor: true })), ..Work::default() }).await;
     let environment = NodeEnvironment {
         os_version: Some("macOS 26.5".into()),
         kernel: Some("25.5.0".into()),
@@ -344,6 +347,7 @@ async fn fr_x9n_environment_round_trips() {
             environment: Some(environment),
             os_name: None,
             os_version: None,
+            ose_version: None,
         })),
     })
     .await;
@@ -366,9 +370,9 @@ async fn fr_x9a_frames_follow_one_another_on_a_stream() {
 
 #[tokio::test]
 async fn fr_x9a_a_kind_this_schema_lacks_is_refused() {
-    // Field 99, length-delimited and empty: a kind of work a newer schema might add. Its key
-    // is (99 << 3) | 2 = 794, the varint 0x9a 0x06.
-    let wire = [3u8, 0x9a, 0x06, 0x00];
+    // Field 1000, length-delimited and empty: a kind of work a newer schema might add, far from the
+    // numbers in use. Its key is (1000 << 3) | 2 = 8002, the varint 0xc2 0x3e.
+    let wire = [3u8, 0xc2, 0x3e, 0x00];
 
     let work: Work = read_frame(&mut wire.as_slice()).await.unwrap().expect("a frame");
     let refusal = work_kind(&work).expect_err("an unknown kind is refused");
@@ -408,8 +412,8 @@ async fn fr_x9a_a_frame_that_does_not_decode_is_a_bad_frame() {
     assert!(matches!(error, FrameError::Truncated), "{error:?}");
 }
 
-/// The kinds that take inputs: exec, attach, the file writes, the file watch (SPEC `FR-X9j`) and
-/// the server CLI call (FR-X8).
+/// The kinds that take inputs: exec, attach, the file writes, a VSIX (FR-L31.14a), the file watch
+/// (SPEC `FR-X9j`) and the server CLI call (FR-X8).
 fn takes_input(kind: &work::Kind) -> bool {
     matches!(
         kind,
@@ -417,6 +421,7 @@ fn takes_input(kind: &work::Kind) -> bool {
             | work::Kind::TermAttach(_)
             | work::Kind::FsWrite(_)
             | work::Kind::FsPwrite(_)
+            | work::Kind::OseVsixPut(_)
             | work::Kind::FsWatch(_)
             | work::Kind::ServerCli(_)
     )
@@ -428,8 +433,8 @@ fn fr_x9a_an_input_of_another_kind_is_refused() {
     let exec = works.iter().find(|w| matches!(w, work::Kind::Exec(_))).unwrap();
     let attach = works.iter().find(|w| matches!(w, work::Kind::TermAttach(_))).unwrap();
     let server_cli = works.iter().find(|w| matches!(w, work::Kind::ServerCli(_))).unwrap();
-    let writes: Vec<_> = works.iter().filter(|w| matches!(w, work::Kind::FsWrite(_) | work::Kind::FsPwrite(_))).collect();
-    assert_eq!(writes.len(), 2);
+    let writes: Vec<_> = works.iter().filter(|w| matches!(w, work::Kind::FsWrite(_) | work::Kind::FsPwrite(_) | work::Kind::OseVsixPut(_))).collect();
+    assert_eq!(writes.len(), 3);
     for input in inputs() {
         let input = Input { kind: Some(input) };
         let cancel = matches!(input.kind, Some(input::Kind::Cancel(_)));
@@ -469,7 +474,10 @@ fn fr_x9a_payloads_are_cut_into_chunks() {
 fn fr_x9j_the_file_data_kinds_compress_chunk_by_chunk() {
     for kind in works() {
         let work = Work { kind: Some(kind.clone()), encoding: Encoding::Zstd as i32, ..Work::default() };
-        let data = matches!(kind, work::Kind::FsRead(_) | work::Kind::FsWrite(_) | work::Kind::FsPwrite(_));
+        let data = matches!(
+            kind,
+            work::Kind::FsRead(_) | work::Kind::FsWrite(_) | work::Kind::FsPwrite(_) | work::Kind::OseVsixPut(_)
+        );
         assert_eq!(carries_chunks(&kind), data, "{}", work_name(&kind));
         let expected = if data { Compression::ZstdChunks } else { Compression::ZstdStream };
         assert_eq!(compression(&work, &kind).unwrap(), expected, "{}", work_name(&kind));

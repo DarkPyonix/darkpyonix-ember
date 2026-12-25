@@ -329,6 +329,30 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// One extension of the user's VS Code, as its node reports it (SPEC FR-L31.14b (3)): the id and
+/// version only, never the code, settings or install path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledExtension {
+    pub id: String,
+    pub version: String,
+}
+
+/// The ids and versions in VS Code's `~/.vscode/extensions/extensions.json` (an array of
+/// `{identifier: {id}, version, location, ...}`); every other field is dropped.
+pub fn parse_extensions_json(text: &str) -> serde_json::Result<Vec<InstalledExtension>> {
+    #[derive(Deserialize)]
+    struct Identifier {
+        id: String,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        identifier: Identifier,
+        version: String,
+    }
+    let entries: Vec<Entry> = serde_json::from_str(text)?;
+    Ok(entries.into_iter().map(|e| InstalledExtension { id: e.identifier.id, version: e.version }).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,28 +473,4 @@ mod tests {
         let old: FieldReport = serde_json::from_str(r#"{"applied":false,"reason":"x"}"#).unwrap();
         assert!(!old.pending);
     }
-}
-
-/// One extension of the user's VS Code, as its node reports it (SPEC FR-L31.14b (3)): the id and
-/// version only, never the code, settings or install path.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InstalledExtension {
-    pub id: String,
-    pub version: String,
-}
-
-/// The ids and versions in VS Code's `~/.vscode/extensions/extensions.json` (an array of
-/// `{identifier: {id}, version, location, ...}`); every other field is dropped.
-pub fn parse_extensions_json(text: &str) -> serde_json::Result<Vec<InstalledExtension>> {
-    #[derive(Deserialize)]
-    struct Identifier {
-        id: String,
-    }
-    #[derive(Deserialize)]
-    struct Entry {
-        identifier: Identifier,
-        version: String,
-    }
-    let entries: Vec<Entry> = serde_json::from_str(text)?;
-    Ok(entries.into_iter().map(|e| InstalledExtension { id: e.identifier.id, version: e.version }).collect())
 }

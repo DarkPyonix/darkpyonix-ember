@@ -29,6 +29,27 @@ pub struct FindState {
     pub focus_seq: Signal<u64>,
 }
 
+impl FindState {
+    fn new_in(root: dioxus_compose::html::prelude::dioxus_core::ScopeId) -> Self {
+        Self {
+            open: Signal::new_in_scope(false, root),
+            query: Signal::new_in_scope(String::new(), root),
+            replacement: Signal::new_in_scope(String::new(), root),
+            case_sensitive: Signal::new_in_scope(false, root),
+            whole_word: Signal::new_in_scope(false, root),
+            regex: Signal::new_in_scope(false, root),
+            preserve_case: Signal::new_in_scope(false, root),
+            scope: Signal::new_in_scope(None, root),
+            in_selection: Signal::new_in_scope(false, root),
+            selection: Signal::new_in_scope(((0, 0), (0, 0)), root),
+            current: Signal::new_in_scope(None, root),
+            cmd: Signal::new_in_scope(None, root),
+            next_id: Signal::new_in_scope(1, root),
+            focus_seq: Signal::new_in_scope(0, root),
+        }
+    }
+}
+
 /// One thing asked of the editor by the find bar. `id` is new for every request, so the pane does each once.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FindCmd {
@@ -80,6 +101,11 @@ impl PickerScroll {
 
 #[derive(Clone)]
 pub struct Shared {
+    /// The window this is the state of.
+    pub window: u32,
+    /// Raised by the main window's page after it applied session updates: the torn-off windows
+    /// draw again from what it applied (FR-B5).
+    pub applied: Signal<u64>,
     pub host: EditorHost,
     pub bridge: Rc<RefCell<WidgetBridge>>,
     pub revision: SyncSignal<u64>,
@@ -154,6 +180,32 @@ impl Shared {
         let tabs = self.tabs.peek();
         let uris = self.uris.borrow();
         bridge.document(uris.get(tabs.current_path()?)?)
+    }
+
+    /// The state of every window of this editor, the main one first (FR-B5).
+    pub(crate) fn windows(&self) -> Vec<Shared> {
+        crate::app::open_editors::windows_of_editor(self.window).into_iter().filter_map(shared_in).collect()
+    }
+
+    /// The window to show `path` in: the one that has its tab, brought to the front, else this one.
+    /// A file has one tab in the whole editor (FR-B5).
+    pub(crate) fn window_for(&self, path: &str) -> Shared {
+        let holds = |w: &Shared| w.window != self.window && w.tabs.peek().paths().contains(&path);
+        match self.windows().into_iter().find(holds) {
+            Some(other) => {
+                crate::app::ui::coexist::shared_ui().raise_editor(other.window);
+                other
+            }
+            None => self.clone(),
+        }
+    }
+
+    /// Puts the caret of this window's editor at the 0-based place once it shows `path`.
+    pub(crate) fn go_to(&self, path: &str, line: u32, col: u32) {
+        let (mut pending_goto, mut next_goto_id) = (self.pending_goto, self.next_goto_id);
+        let id = *next_goto_id.peek();
+        next_goto_id.set(id + 1);
+        pending_goto.set(Some(PendingGoto { id, path: path.to_owned(), line, col }));
     }
 }
 
@@ -253,22 +305,7 @@ fn init(target: EditorTarget) {
     let tree_drag_src = use_hook(|| Signal::new_in_scope(None::<String>, root));
     let prompt = use_hook(|| Signal::new_in_scope(None::<crate::app::ui::editor::TreePrompt>, root));
     let palette_open = use_hook(|| Signal::new_in_scope(false, root));
-    let find = use_hook(|| FindState {
-        open: Signal::new_in_scope(false, root),
-        query: Signal::new_in_scope(String::new(), root),
-        replacement: Signal::new_in_scope(String::new(), root),
-        case_sensitive: Signal::new_in_scope(false, root),
-        whole_word: Signal::new_in_scope(false, root),
-        regex: Signal::new_in_scope(false, root),
-        preserve_case: Signal::new_in_scope(false, root),
-        scope: Signal::new_in_scope(None, root),
-        in_selection: Signal::new_in_scope(false, root),
-        selection: Signal::new_in_scope(((0, 0), (0, 0)), root),
-        current: Signal::new_in_scope(None, root),
-        cmd: Signal::new_in_scope(None, root),
-        next_id: Signal::new_in_scope(1, root),
-        focus_seq: Signal::new_in_scope(0, root),
-    });
+    let find = use_hook(|| FindState::new_in(root));
     let palette_mode = use_hook(|| Signal::new_in_scope(crate::app::ui::palette::Mode::Commands, root));
     let palette_query = use_hook(|| Signal::new_in_scope(String::new(), root));
     let palette_sel = use_hook(|| Signal::new_in_scope(0usize, root));
@@ -289,6 +326,7 @@ fn init(target: EditorTarget) {
     });
     let menu_open = use_hook(|| Signal::new_in_scope(false, root));
     let tab_menu = use_hook(|| Signal::new_in_scope(None::<(String, f64, f64)>, root));
+    let applied = use_hook(|| Signal::new_in_scope(0u64, root));
     let tab_drop = use_hook(|| Signal::new_in_scope(None::<usize>, root));
     let close_confirm = use_hook(|| Signal::new_in_scope(None::<crate::app::ui::editor::CloseRequest>, root));
     let term_paste_confirm = use_hook(|| Signal::new_in_scope(crate::app::terminal_input::PendingPaste::default(), root));
@@ -333,7 +371,7 @@ fn init(target: EditorTarget) {
     let extensions = use_hook(|| crate::app::ui::editor_extensions::Extensions::new(&target.computer, revision));
     let agent = use_hook(|| crate::app::ui::editor_agent::AgentTool::new(&target.project, &target.folder, revision));
     let vscode = crate::app::ide::VsCodeFallback::for_editor(&target);
-    SHARED.with(|s| *s.borrow_mut() = Some(Shared { extensions, agent, host, bridge, revision, debug, debug_view, tabs, directory, expanded, bottom_max, tree_sel, tree_multi_sel, tree_clipboard, tree_drag_src, prompt, prompt_text, prompt_at, palette_open, find, palette_mode, palette_query, palette_sel, picker_scroll, recent_files, theme, position, stripes, menu_open, tab_menu, tab_drop, close_confirm, term_paste_confirm, keymap, project_name: crate::app::ui::project::display_name(&target.project), project: target.project, folder: target.folder, vscode, server_url: target.server_url, computer: target.computer, uris, open_errors, editor_versions, last_find_cmd, pending_goto, next_goto_id, last_goto_id, problems_limit, selected_output_channel, workbench_logs, scm, notifications }));
+    SHARED.with(|s| *s.borrow_mut() = Some(Shared { window: crate::app::open_editors::current(), applied, extensions, agent, host, bridge, revision, debug, debug_view, tabs, directory, expanded, bottom_max, tree_sel, tree_multi_sel, tree_clipboard, tree_drag_src, prompt, prompt_text, prompt_at, palette_open, find, palette_mode, palette_query, palette_sel, picker_scroll, recent_files, theme, position, stripes, menu_open, tab_menu, tab_drop, close_confirm, term_paste_confirm, keymap, project_name: crate::app::ui::project::display_name(&target.project), project: target.project, folder: target.folder, vscode, server_url: target.server_url, computer: target.computer, uris, open_errors, editor_versions, last_find_cmd, pending_goto, next_goto_id, last_goto_id, problems_limit, selected_output_channel, workbench_logs, scm, notifications }));
     // The `editor` review route (FR-L37 (b), (d)): its tabs opened as a double click opens a file,
     // its folders expanded and its row selected as 열린 파일 찾기 does, and the caret placed as a
     // problem row's go-to places it.
@@ -362,6 +400,49 @@ fn init(target: EditorTarget) {
     }
 }
 
+/// Sets up a torn-off window (FR-B5): the main window's state, with tabs, a find bar, a palette, menus
+/// and a caret of its own. `None` when the main window is gone, which closes this one with it.
+fn init_torn_off(editor: &crate::app::open_editors::OpenEditor) -> bool {
+    let own = use_hook(|| {
+        let main = crate::app::open_editors::window_of(editor.main_key()).and_then(shared_in)?;
+        let root = dioxus_compose::html::prelude::dioxus_core::ScopeId::ROOT;
+        dioxus_compose::current_window().set_zoom_level(crate::app::services::services().ui.prefs.get_untracked().editor_zoom_level);
+        let (mut tabs, mut goto) = (EditorTabs::default(), None);
+        if let Some(handed) = super::editor_torn::take_handed(editor.key) {
+            goto = handed.caret.map(|(line, col)| PendingGoto { id: 1, path: handed.tab.path().to_owned(), line, col });
+            tabs.put(handed.tab, 0);
+        }
+        Some(Shared {
+            window: crate::app::open_editors::current(),
+            tabs: Signal::new_in_scope(tabs, root),
+            find: FindState::new_in(root),
+            palette_open: Signal::new_in_scope(false, root),
+            palette_mode: Signal::new_in_scope(crate::app::ui::palette::Mode::Commands, root),
+            palette_query: Signal::new_in_scope(String::new(), root),
+            palette_sel: Signal::new_in_scope(0, root),
+            picker_scroll: Rc::new(RefCell::new(PickerScroll::default())),
+            position: Signal::new_in_scope((1, 1), root),
+            menu_open: Signal::new_in_scope(false, root),
+            tab_menu: Signal::new_in_scope(None, root),
+            tab_drop: Signal::new_in_scope(None, root),
+            close_confirm: Signal::new_in_scope(None, root),
+            pending_goto: Signal::new_in_scope(goto, root),
+            next_goto_id: Signal::new_in_scope(2, root),
+            last_goto_id: Rc::new(RefCell::new(0)),
+            last_find_cmd: Rc::new(RefCell::new(0)),
+            ..main
+        })
+    });
+    let ready = own.is_some();
+    SHARED.with(|s| *s.borrow_mut() = own);
+    ready
+}
+
+/// The state of `window`'s page, once it was drawn.
+pub(crate) fn shared_in(window: u32) -> Option<Shared> {
+    if SHARED.has(window) { SHARED.with_in(window, |s| s.borrow().clone()) } else { None }
+}
+
 /// Opens `paths` as full tabs in order and makes the first one current: the tabs the `editor`
 /// review route asks for (FR-L37 (b)). Pure, for tests.
 pub fn open_preview_tabs_in(tabs: &mut EditorTabs, paths: &[String]) {
@@ -381,7 +462,7 @@ pub(crate) fn join_path(dir: &str, name: &str) -> String {
 fn unsaved_open_paths(s: &Shared) -> Vec<String> {
     let bridge = s.bridge.borrow();
     let uris = s.uris.borrow();
-    let mut paths: Vec<String> = s.tabs.read().paths().into_iter().map(str::to_owned).collect();
+    let mut paths: Vec<String> = s.windows().iter().flat_map(|w| w.tabs.read().paths().into_iter().map(str::to_owned).collect::<Vec<_>>()).collect();
     // A file edited in a diff without a tab of its own counts too (FR-L31.10).
     if let Some(rel) = s.scm.working_diff_path() {
         let abs = join_path(&s.folder, &rel);
@@ -655,8 +736,11 @@ pub mod page {
     /// before building this tree (FR-L31).
     pub fn app() -> Element {
         let window = crate::app::open_editors::current();
-        let target = crate::app::open_editors::editor_in(window).map(|e| e.target).expect("the shell registers an editor window before its tree is built");
-        super::init(target);
+        let editor = crate::app::open_editors::editor_in(window).expect("the shell registers an editor window before its tree is built");
+        if editor.auxiliary.is_some() {
+            return if super::init_torn_off(&editor) { torn_off_page() } else { rsx! {} };
+        }
+        super::init(editor.target);
         workbench_page()
     }
 
@@ -941,7 +1025,16 @@ pub mod page {
                 s.host.send(HostCommand::Close(p.clone()));
             }
         }
-        let next = tabs.read().current_path().map(str::to_owned);
+        settle_tabs(s);
+    }
+
+    /// After tabs left a window: the session hears which file is current now, and a torn-off window
+    /// with no tab left closes (FR-B5).
+    pub(crate) fn settle_tabs(s: &Shared) {
+        let next = s.tabs.peek().current_path().map(str::to_owned);
+        if next.is_none() {
+            crate::app::ui::editor_torn::close_if_torn_off(s.window);
+        }
         if let Some(next) = next {
             if let Some(handle) = webview_handle_from_tab(&next) {
                 s.host.send(HostCommand::Webview(crate::editor::webview::WebviewEvent::ViewState {
@@ -1005,7 +1098,9 @@ pub mod page {
 
     /// Opens a file as the preview tab (a single click in the explorer or the search results); the
     /// preview it replaces is closed in the session.
-    pub(crate) fn open_preview(s: &Shared, path: &str) {
+    /// Returns the window that shows it.
+    pub(crate) fn open_preview(s: &Shared, path: &str) -> Shared {
+        let s = s.window_for(path);
         let mut tabs = s.tabs;
         let replaced = tabs.write().open_preview(path);
         if let Some(old) = replaced {
@@ -1013,10 +1108,13 @@ pub mod page {
         }
         s.open_errors.borrow_mut().remove(path);
         s.host.send(HostCommand::Open(path.to_string()));
+        s
     }
 
     /// Opens a file in a full tab and focuses it (double click, recent or palette selection).
-    pub(crate) fn open_tab_file(s: &Shared, path: &str) {
+    /// Returns the window that shows it.
+    pub(crate) fn open_tab_file(s: &Shared, path: &str) -> Shared {
+        let s = s.window_for(path);
         let mut tabs = s.tabs;
         tabs.write().open(path);
         s.open_errors.borrow_mut().remove(path);
@@ -1024,6 +1122,7 @@ pub mod page {
         s.host.send(HostCommand::Focus(path.to_string()));
         let mut recent = s.recent_files;
         record_recent_file(&mut recent, path);
+        s
     }
 
     fn record_recent_file(recent: &mut super::Signal<Vec<String>>, path: &str) {
@@ -1064,9 +1163,13 @@ pub mod page {
                 open_tab_file(s, &path);
             }
             crate::app::ui::palette::Payload::FileAt { path, line, column } => {
-                open_tab_file(s, &path);
+                let shown = open_tab_file(s, &path);
                 let line0 = line.saturating_sub(1) as u32;
                 let col0 = column.unwrap_or(1).saturating_sub(1) as u32;
+                if shown.window != s.window {
+                    shown.go_to(&path, line0, col0);
+                    return;
+                }
                 let target = crate::app::ui::find::Match { line: line0, start: col0, end: col0 };
                 if s.current_document(&s.bridge.borrow()).is_some_and(|d| d.uri.path == path) {
                     find_send(s, Some(target), Vec::new());
@@ -1682,6 +1785,131 @@ pub mod page {
         }
     }
 
+    /// The icons and the code editor of this window in the scheme the page shows.
+    fn follow_scheme(dark: bool) {
+        if super::ICON_DARK.with(|d| d.replace(dark)) != dark {
+            // The code editor is a Compose widget: it takes its colours from the toolkit's theme.
+            let scheme = if dark { compose_rust::schema::ColorScheme::Dark } else { compose_rust::schema::ColorScheme::Light };
+            compose_rust::theme::set_theme(compose_rust::theme::current_theme().with_color_scheme(scheme));
+        }
+    }
+
+    /// A key that reached the page.
+    fn page_key(s: &Shared, event: &dioxus_elements::KeyboardEvent) {
+        let m = event.modifiers();
+        let keymap = *s.keymap.read();
+        let name = key_name(&event.key());
+        if event.key() == Key::Escape && !m.contains(Modifiers::CONTROL) && !m.contains(Modifiers::ALT) && !m.contains(Modifiers::META) && !m.contains(Modifiers::SHIFT) {
+            // Escape ends a tab drag and does nothing else (FR-L31.5).
+            if cancel_tab_drag(s) {
+                event.prevent_default();
+                return;
+            }
+            if let Some(target) = crate::app::ui::editor::editor_focus_target(s.tabs.read().current_path()) {
+                s.host.send(HostCommand::Focus(target));
+            }
+            crate::app::ui::editor_language::view::dismiss_hint(s);
+        }
+        if let Some(action) = crate::app::ui::editor_language::action_for_key(&name, m.contains(Modifiers::CONTROL), m.contains(Modifiers::SHIFT), m.contains(Modifiers::ALT), m.contains(Modifiers::META)) {
+            crate::app::ui::editor_language::view::run(s, action);
+        }
+        let double = DOUBLE_SHIFT.with(|d| {
+            d.borrow_mut().press(
+                &name,
+                event.is_auto_repeating(),
+                m.contains(Modifiers::CONTROL),
+                m.contains(Modifiers::ALT),
+                m.contains(Modifiers::META),
+                now_ms(),
+            )
+        });
+        if double
+            && let Some(action) = keymap.action_for(&Chord::DoubleShift, Os::current()) {
+                run_action(s, action);
+            }
+        match page_key_resolution(s, keymap, &name, m) {
+            crate::app::ui::editor_settings::KeyResolution::Default
+            | crate::app::ui::editor_settings::KeyResolution::Unbound => {}
+            crate::app::ui::editor_settings::KeyResolution::Action(action) => {
+                event.prevent_default();
+                run_action(s, action);
+            }
+            crate::app::ui::editor_settings::KeyResolution::Command(id) => {
+                event.prevent_default();
+                s.host.send(HostCommand::ExecuteCommand(id));
+            }
+        }
+    }
+
+    /// The page of a torn-off window (FR-B5): a title row, the tab strip, the editor and the status bar.
+    /// The main window's page applies the session's updates; this one draws after it.
+    fn torn_off_page() -> Element {
+        let s = shared();
+        let window_safe = dioxus_compose::use_window_safe_area();
+        let safe = crate::app::ui::safe_area::safe_area_from_toolkit(window_safe.top, window_safe.leading, window_safe.trailing);
+        let _ = (*s.revision.read(), *s.applied.read());
+        crate::app::ui::editor_search::view::apply_pending_reveal(&s);
+        let tabs = s.tabs.read().clone();
+        let current = tabs.current_path().map(str::to_owned);
+        let paths: Vec<String> = tabs.paths().into_iter().map(str::to_owned).collect();
+        let (dirty, active): (Vec<bool>, _) = {
+            let (bridge, uris) = (s.bridge.borrow(), s.uris.borrow());
+            let dirty = paths.iter().map(|p| uris.get(p).and_then(|u| bridge.document(u)).is_some_and(|d| d.dirty)).collect();
+            (dirty, s.current_document(&bridge).map(|d| d.tab_width))
+        };
+        let open_error = current.as_ref().and_then(|p| s.open_errors.borrow().get(p).cloned());
+        let dark = s.theme.read().resolve(crate::app::ui::theme::system_scheme()) == crate::app::ui::theme::Scheme::Dark;
+        follow_scheme(dark);
+        let keymap = *s.keymap.read();
+        let (line, col) = *s.position.read();
+        let (agent_state, project_branch) = project_status(&s.project);
+        let branch = s.scm.branch_line().unwrap_or(project_branch);
+        let menu_shown = !paths.is_empty() && crate::app::ui::editor_menu::menu_shown(*s.menu_open.read(), modal_up(&s));
+        let style = format!("{} {}", crate::app::ui::editor::editor_page_size_style(), crate::app::ui::editor::editor_grid_style_torn_off());
+        let strip_pad = crate::app::ui::editor::editor_strip_padding(safe.leading, safe.trailing);
+        let name = s.project_name.clone();
+        let (key_s, scrim_s) = (s.clone(), s.clone());
+        rsx! {
+            div { class: "ed no-left no-bottom", "data-theme": if dark { "dark" } else { "light" }, tabindex: "-1", style: "{style}",
+                onkeydown: move |event| page_key(&key_s, &event),
+                header { class: "ed-top", style: "{strip_pad}",
+                    span { class: "ellipsis muted", "{name}" }
+                    div { class: "spacer" }
+                    div { class: "ed-findbox", if *s.palette_open.read() { {palette_sheet(&s, keymap)} } }
+                }
+                section { class: "ed-main", "aria-label": "편집기",
+                    if !paths.is_empty() { {tab_strip(&s, &paths, &dirty, current.as_deref())} }
+                    if let Some((menu_path, x, y)) = s.tab_menu.read().clone() { {tab_context_menu(&s, &menu_path, x, y)} }
+                    if let Some(path) = current.as_deref() { {breadcrumbs(&s, path)} }
+                    {crate::app::ui::editor_states::view::banners(&s, current.as_deref())}
+                    if *s.find.open.read() && active.is_some() { {find_bar(&s)} }
+                    div { "data-ed": "code-pane", style: "flex:1; min-height:0; min-width:0; display:flex; overflow:hidden;",
+                        onmounted: move |event| crate::app::ui::editor_language::view::set_pane_mount(event.data()),
+                        if active.is_some() { WidgetView { app: editor_pane, style: "flex:1; min-width:0; height:100%;" } }
+                        else if let (Some(path), Some(error)) = (current.as_ref(), open_error.as_ref()) {
+                            div { class: "ed-empty", role: "alert",
+                                b { "{crate::app::ui::editor::display_name(base_name(path))} 파일을 열 수 없습니다" }
+                                p { "{error}" }
+                            }
+                        }
+                    }
+                    {crate::app::ui::editor_language::view::hint_in_editor(&s)}
+                }
+                div { class: "ed-layers",
+                    if menu_shown { {menu(&s, keymap)} }
+                    if *s.palette_open.read() {
+                        div { style: "position:fixed; left:0; top:0; right:0; bottom:0; z-index:39;", "data-ed": "palette-scrim",
+                            onclick: move |_| close_palette(&scrim_s) }
+                    }
+                    if let Some(request) = s.close_confirm.read().clone() { {close_confirm_sheet(&s, &request)} }
+                    {crate::app::ui::editor_language::view::overlay(&s)}
+                    {hover_card(&s)}
+                }
+                {status_bar(&s, &agent_state, &branch, current.as_deref().filter(|_| active.is_some()), line, col, active.unwrap_or(4))}
+            }
+        }
+    }
+
     pub(super) fn workbench_page() -> Element {
         let s = shared();
         // FR-L33.1 (#875): the window's safe area is 0 until the renderer first reports it, which
@@ -1702,15 +1930,18 @@ pub mod page {
         // `VsCodeFallback::for_editor`).
         let fallback_vscode = fallback.as_ref().and(s.vscode.clone());
         let fallback_text = fallback_text_for(fallback_vscode.is_some());
+        let applied = !(updates.is_empty() && renamed.is_empty() && gone.is_empty());
         for (old, new) in renamed {
             // The tabs below the renamed path follow it (clean ones only: a rename with unsaved
             // changes is refused before it is sent); the session reopens them under the new name.
-            let current = s.tabs.read().current_path().map(str::to_owned);
-            let moved = { let mut tabs = s.tabs; tabs.write().rename_prefix(&old, &new) };
-            for (from, to) in moved {
-                s.host.send(HostCommand::Close(from.clone()));
-                s.host.send(HostCommand::Open(to.clone()));
-                if current.as_deref() == Some(from.as_str()) { s.host.send(HostCommand::Focus(to)); }
+            for w in s.windows() {
+                let current = w.tabs.read().current_path().map(str::to_owned);
+                let moved = { let mut tabs = w.tabs; tabs.write().rename_prefix(&old, &new) };
+                for (from, to) in moved {
+                    s.host.send(HostCommand::Close(from.clone()));
+                    s.host.send(HostCommand::Open(to.clone()));
+                    if current.as_deref() == Some(from.as_str()) { s.host.send(HostCommand::Focus(to)); }
+                }
             }
             let (updated, remapped) = crate::app::ui::editor::remap_expanded_paths(&s.expanded.read(), &old, &new);
             let mut expanded = s.expanded;
@@ -1723,13 +1954,17 @@ pub mod page {
         }
         for message in edit_errors { notice(message); }
         for path in gone {
-            let doomed: Vec<String> = s.tabs.read().paths().into_iter().filter(|tab| crate::app::ui::editor::is_at_or_below(tab, &path)).map(str::to_owned).collect();
-            for tab in doomed {
-                let mut tabs = s.tabs;
-                tabs.write().close(&tab);
-                s.host.send(HostCommand::Close(tab));
+            for w in s.windows() {
+                let doomed: Vec<String> = w.tabs.read().paths().into_iter().filter(|tab| crate::app::ui::editor::is_at_or_below(tab, &path)).map(str::to_owned).collect();
+                let emptied = !doomed.is_empty() && doomed.len() == w.tabs.read().paths().len();
+                let mut tabs = w.tabs;
+                for tab in doomed {
+                    tabs.write().close(&tab);
+                    s.host.send(HostCommand::Close(tab));
+                }
+                tabs.write().forget_closed_below(&path);
+                if emptied { crate::app::ui::editor_torn::close_if_torn_off(w.window); }
             }
-            { let mut tabs = s.tabs; tabs.write().forget_closed_below(&path); }
             let mut expanded = s.expanded;
             expanded.write().retain(|p| !crate::app::ui::editor::is_at_or_below(p, &path));
             let mut tree_sel = s.tree_sel;
@@ -1758,7 +1993,7 @@ pub mod page {
                 }
                 BridgeAction::SaveFailed { uri, error } => {
                     tracing::warn!(path = %uri.path, %error, "saving a file failed");
-                    save_result(&s, &uri.path, false);
+                    for w in s.windows() { save_result(&w, &uri.path, false); }
                     notice(format!("{}을(를) 저장하지 못했습니다: {}", crate::app::ui::editor::display_name(base_name(&uri.path)), crate::app::ui::editor::file_failure_reason(&error)));
                 }
                 BridgeAction::ExtensionNotice(message) => {
@@ -1796,7 +2031,7 @@ pub mod page {
         }
         // After the whole batch, so the unsaved mark the session sends with `Saved` is in the bridge. If it
         // came in a later batch the mark is still the old dirty one and the tab stays open: the safe side.
-        for path in saved_paths { save_result(&s, &path, true); }
+        for path in saved_paths { for w in s.windows() { save_result(&w, &path, true); } }
         if saved {
             // A save changes the work tree: the changes list and the open diff follow it.
             s.scm.refresh();
@@ -1808,6 +2043,11 @@ pub mod page {
         crate::app::editor_backup::view::after_updates(&s);
         // The document of an open working-tree diff stays open in the session (FR-L31.10).
         crate::app::ui::editor_scm::view::sync_diff_document(&s);
+        if applied {
+            // Read by the torn-off windows only, so this page is not drawn again for it.
+            let mut applied = s.applied;
+            *applied.write() += 1;
+        }
         if widget_edits {
             // The editor pane is a tree of its own: one more render so it takes the queued edits.
             let mut revision = s.revision;
@@ -1858,11 +2098,7 @@ pub mod page {
         let dark = theme_pref.resolve(crate::app::ui::theme::system_scheme()) == crate::app::ui::theme::Scheme::Dark;
         // The extension host follows the window's scheme, as Code-OSS's `MainThreadTheming` does (FR-L31.43).
         s.host.set_color_theme(dark);
-        if super::ICON_DARK.with(|d| d.replace(dark)) != dark {
-            // The code editor is a Compose widget: it takes its colours from the toolkit's theme.
-            let scheme = if dark { compose_rust::schema::ColorScheme::Dark } else { compose_rust::schema::ColorScheme::Light };
-            compose_rust::theme::set_theme(compose_rust::theme::current_theme().with_color_scheme(scheme));
-        }
+        follow_scheme(dark);
         let ed_class = format!(
             "ed{}{}",
             if has_left { "" } else { " no-left" },
@@ -1877,51 +2113,7 @@ pub mod page {
         let ed_style = format!("{} {grid}", crate::app::ui::editor::editor_page_size_style());
         rsx! {
             div { class: "{ed_class}", "data-theme": if dark { "dark" } else { "light" }, tabindex: "-1", style: "{ed_style}",
-                onkeydown: move |event| {
-                    let m = event.modifiers();
-                    let keymap = *key_s.keymap.read();
-                    let name = key_name(&event.key());
-                    if event.key() == Key::Escape && !m.contains(Modifiers::CONTROL) && !m.contains(Modifiers::ALT) && !m.contains(Modifiers::META) && !m.contains(Modifiers::SHIFT) {
-                        // Escape ends a tab drag and does nothing else (FR-L31.5).
-                        if cancel_tab_drag(&key_s) {
-                            event.prevent_default();
-                            return;
-                        }
-                        if let Some(target) = crate::app::ui::editor::editor_focus_target(key_s.tabs.read().current_path()) {
-                            key_s.host.send(HostCommand::Focus(target));
-                        }
-                        crate::app::ui::editor_language::view::dismiss_hint(&key_s);
-                    }
-                    if let Some(action) = crate::app::ui::editor_language::action_for_key(&name, m.contains(Modifiers::CONTROL), m.contains(Modifiers::SHIFT), m.contains(Modifiers::ALT), m.contains(Modifiers::META)) {
-                        crate::app::ui::editor_language::view::run(&key_s, action);
-                    }
-                    let double = DOUBLE_SHIFT.with(|d| {
-                        d.borrow_mut().press(
-                            &name,
-                            event.is_auto_repeating(),
-                            m.contains(Modifiers::CONTROL),
-                            m.contains(Modifiers::ALT),
-                            m.contains(Modifiers::META),
-                            now_ms(),
-                        )
-                    });
-                    if double
-                        && let Some(action) = keymap.action_for(&Chord::DoubleShift, Os::current()) {
-                            run_action(&key_s, action);
-                        }
-                    match page_key_resolution(&key_s, keymap, &name, m) {
-                        crate::app::ui::editor_settings::KeyResolution::Default
-                        | crate::app::ui::editor_settings::KeyResolution::Unbound => {}
-                        crate::app::ui::editor_settings::KeyResolution::Action(action) => {
-                            event.prevent_default();
-                            run_action(&key_s, action);
-                        }
-                        crate::app::ui::editor_settings::KeyResolution::Command(id) => {
-                            event.prevent_default();
-                            key_s.host.send(HostCommand::ExecuteCommand(id));
-                        }
-                    }
-                },
+                onkeydown: move |event| page_key(&key_s, &event),
                     {top_bar(&s, &branch, keymap, safe)}
                     div { class: "ed-rail",
                         {stripe_column(&s, sel, keymap, Strip::Left)}
@@ -3229,7 +3421,7 @@ pub mod page {
                             },
                             onpointermove: move |event| {
                                 let at = event.client_coordinates();
-                                tab_dragged(&move_s, DragPoint::new(at.x, at.y));
+                                tab_dragged(&move_s, DragPoint::new(at.x, at.y), event.pointer_id() as u32);
                             },
                             onpointerup: move |_| tab_released(&release_s),
                             onpointercancel: move |_| { cancel_tab_drag(&cancel_s); },
@@ -3311,13 +3503,14 @@ pub mod page {
     /// that do from the menu what dragging the tab does.
     fn tab_context_menu(s: &Shared, path: &str, x: f64, y: f64) -> Element {
         use crate::app::ui::editor::TabMenuItem;
-        let items = crate::app::ui::editor::tab_menu_items(&s.tabs.read(), path);
+        let mut items = crate::app::ui::editor::tab_menu_items(&s.tabs.read(), path);
+        items.extend(crate::app::ui::editor_torn::menu_items(s, path));
         // Code-OSS's groups: the close items | keep open and pin | (Ember) the move items.
         let seps: Vec<bool> = items
             .iter()
             .enumerate()
             .map(|(i, (item, _))| match item {
-                TabMenuItem::KeepOpen | TabMenuItem::MoveLeft => true,
+                TabMenuItem::KeepOpen | TabMenuItem::MoveLeft | TabMenuItem::NewWindow => true,
                 TabMenuItem::Pin | TabMenuItem::Unpin => i == 0 || items[i - 1].0 != TabMenuItem::KeepOpen,
                 _ => false,
             })
@@ -3359,6 +3552,8 @@ pub mod page {
             TabMenuItem::Unpin => tabs.write().unpin(path),
             TabMenuItem::MoveLeft => { tabs.write().move_left(path); }
             TabMenuItem::MoveRight => { tabs.write().move_right(path); }
+            TabMenuItem::NewWindow => { crate::app::ui::editor_torn::tear_off(s, path, None); }
+            TabMenuItem::MainWindow => { crate::app::ui::editor_torn::merge_into_main(s, path); }
             TabMenuItem::Close | TabMenuItem::CloseOthers | TabMenuItem::CloseRight | TabMenuItem::CloseAll => {
                 sync_dirty(s);
                 let request = {
@@ -3451,27 +3646,36 @@ pub mod page {
     /// A press on the tab at `index`: the start of a click or of a drag (FR-L31.5).
     fn tab_pressed(s: &Shared, index: usize, at: DragPoint) {
         let paths: Vec<String> = s.tabs.peek().paths().into_iter().map(str::to_owned).collect();
-        let gesture = (|| {
-            let strip = STRIP_MOUNT.with(|m| m.borrow().as_deref().and_then(mounted_box))?;
-            let tabs = TAB_MOUNTS.with(|m| {
-                let m = m.borrow();
-                (0..paths.len()).map(|i| mounted_box(m.get(&i.to_string())?)).collect::<Option<Vec<_>>>()
-            })?;
-            Some((paths.get(index)?.clone(), DetachGesture::begin(at, strip, tabs, index)))
-        })();
+        let gesture = strip_boxes(s.window, paths.len())
+            .and_then(|(strip, tabs)| Some((paths.get(index)?.clone(), DetachGesture::begin(at, strip, tabs, index))));
         TAB_DRAG.with(|d| *d.borrow_mut() = gesture);
     }
 
     /// The pointer that pressed a tab moved: the mark follows it.
-    fn tab_dragged(s: &Shared, at: DragPoint) {
-        let mark = TAB_DRAG.with(|d| match d.borrow_mut().as_mut() {
-            Some((_, gesture)) => match gesture.update(at) {
-                Some(GestureOutcome::Reorder(target)) => drop_mark(gesture.source(), target),
-                _ => None,
-            },
-            None => None,
+    fn tab_dragged(s: &Shared, at: DragPoint, pointer_id: u32) {
+        let step = TAB_DRAG.with(|d| {
+            let mut drag = d.borrow_mut();
+            let (path, gesture) = drag.as_mut()?;
+            Some((gesture.update(at)?, path.clone(), gesture.source(), gesture.grip()))
         });
-        show_drop_mark(s, mark);
+        match step {
+            Some((GestureOutcome::Reorder(target), _, source, _)) => show_drop_mark(s, drop_mark(source, target)),
+            Some((GestureOutcome::Detach, path, _, grip)) => {
+                cancel_tab_drag(s);
+                crate::app::ui::editor_torn::tear_off(s, &path, Some((pointer_id, grip)));
+            }
+            None => {}
+        }
+    }
+
+    /// The boxes of the strip and of its tabs in `window`'s last layout.
+    pub(crate) fn strip_boxes(window: u32, count: usize) -> Option<(DragRect, Vec<DragRect>)> {
+        let strip = STRIP_MOUNT.with_in(window, |m| m.borrow().as_deref().and_then(mounted_box))?;
+        let tabs = TAB_MOUNTS.with_in(window, |m| {
+            let m = m.borrow();
+            (0..count).map(|i| mounted_box(m.get(&i.to_string())?)).collect::<Option<Vec<_>>>()
+        })?;
+        Some((strip, tabs))
     }
 
     /// The button came up: the tab goes to the marked place.
@@ -3493,7 +3697,7 @@ pub mod page {
     }
 
     /// Written only when it changes, so a move inside one place does not draw the page again.
-    fn show_drop_mark(s: &Shared, mark: Option<usize>) {
+    pub(crate) fn show_drop_mark(s: &Shared, mark: Option<usize>) {
         let mut tab_drop = s.tab_drop;
         if *tab_drop.peek() != mark {
             tab_drop.set(mark);
@@ -3850,7 +4054,6 @@ pub mod page {
     /// The problems list: a row per marker, errors first; a click opens the file and moves the caret.
     fn problems_body(s: &Shared, rows: Vec<(String, crate::editor::widget::Severity, String, String, String, u32, u32)>) -> Element {
         use crate::editor::widget::Severity;
-        let mut tabs = s.tabs;
         if rows.is_empty() {
             return rsx! { div { class: "ed-note", role: "status", "문제가 없습니다." } };
         }
@@ -3861,46 +4064,19 @@ pub mod page {
             div { class: "ed-plist", role: "list", "aria-label": "문제 목록",
                 for (i, (path, severity, message, location, source, start_line, start_col)) in visible_rows.iter().cloned().enumerate() {
                     {
-                        let host = s.host.clone();
-                        let key_host = s.host.clone();
-                        let mut recent_files = s.recent_files;
-                        let mut key_recent_files = s.recent_files;
                         let dot = match severity { Severity::Error => "ed-pdot err", Severity::Warning => "ed-pdot warn", _ => "ed-pdot" };
                         let row_label = crate::app::ui::editor::problem_aria_label(match severity { Severity::Error => "오류", Severity::Warning => "경고", _ => "정보" }, &message, &location);
-                        let mut pending_goto = s.pending_goto;
-                        let mut next_goto_id = s.next_goto_id;
                         let key_path = path.clone();
+                        let (click_s, key_s) = (s.clone(), s.clone());
                         rsx! { div { key: "{i}", class: "ed-prow", role: "listitem", "aria-label": "{row_label}", tabindex: "0",
                             onclick: move |_| {
-                                tabs.write().open(&path);
-                                record_recent_file(&mut recent_files, &path);
-                                host.send(HostCommand::Open(path.clone()));
-                                host.send(HostCommand::Focus(path.clone()));
-                                let gid = *next_goto_id.read();
-                                *next_goto_id.write() += 1;
-                                pending_goto.set(Some(PendingGoto {
-                                    id: gid,
-                                    path: path.clone(),
-                                    line: start_line,
-                                    col: start_col,
-                                }));
+                                open_tab_file(&click_s, &path).go_to(&path, start_line, start_col);
                             },
                             onkeydown: move |event| {
                                 if matches!(event.key(), Key::Enter) || matches!(event.key(), Key::Character(ref c) if c == " ") {
                                     event.stop_propagation();
                                     event.prevent_default();
-                                    tabs.write().open(&key_path);
-                                    record_recent_file(&mut key_recent_files, &key_path);
-                                    key_host.send(HostCommand::Open(key_path.clone()));
-                                    key_host.send(HostCommand::Focus(key_path.clone()));
-                                    let gid = *next_goto_id.read();
-                                    *next_goto_id.write() += 1;
-                                    pending_goto.set(Some(PendingGoto {
-                                        id: gid,
-                                        path: key_path.clone(),
-                                        line: start_line,
-                                        col: start_col,
-                                    }));
+                                    open_tab_file(&key_s, &key_path).go_to(&key_path, start_line, start_col);
                                 }
                             },
                             span { class: "{dot}" }

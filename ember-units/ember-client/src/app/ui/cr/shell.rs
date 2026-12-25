@@ -1327,6 +1327,9 @@ pub fn editor_size() -> (f32, f32) {
     (f32::from(w), f32::from(h))
 }
 
+/// The opening size of a torn-off window (FR-B5): it holds one tab, with no tool windows.
+const TORN_OFF_SIZE: (f32, f32) = (820.0, 620.0);
+
 /// The title of an editor's window.
 pub fn editor_title(editor: &crate::app::open_editors::OpenEditor) -> String {
     format!("{} - Ember", editor.target.project)
@@ -1339,7 +1342,9 @@ pub fn EditorWindow(editor: crate::app::open_editors::OpenEditor, editor_app: fn
     use compose_rust::ui::Window;
     let key = editor.key;
     let title = editor_title(&editor);
-    let (w, h) = editor_size();
+    let torn = editor.auxiliary.is_some();
+    let (w, h) = if torn { TORN_OFF_SIZE } else { editor_size() };
+    let drag = editor.auxiliary.as_ref().and_then(|a| a.drag);
     let scheme = shared_ui().theme_pref.get().color_scheme();
     let chrome = crate::app::ui::safe_area::chrome_for(crate::app::ui::safe_area::current_platform());
     Window!(
@@ -1348,7 +1353,17 @@ pub fn EditorWindow(editor: crate::app::open_editors::OpenEditor, editor_app: fn
         size = (w, h),
         report_size = true,
         chrome = chrome,
+        drag_from_pointer = drag,
         theme = crate::app::ui::fonts::editor_theme(scheme),
+        // The platform could not open a torn-off window: its tab goes back to the main one.
+        on_unavailable = Some(move || {
+            if torn {
+                if let Some(window) = crate::app::open_editors::window_of(key) {
+                    crate::app::ui::editor_torn::give_back(window, true);
+                }
+                shared_ui().close_editor_key(key);
+            }
+        }),
         {
             EditorPane(editor.clone(), (w, h), editor_app);
         }
@@ -1393,7 +1408,14 @@ pub fn EditorPane(editor: crate::app::open_editors::OpenEditor, opened: (f32, f3
         compose_rust::runtime::on_dispose(|| {})
     });
     super::notice::NoticeHost(window);
-    dioxus_compose::DioxusView(editor_app, Modifier::new().fill_max_width().fill_max_height());
+    // The page fills the window, so a place in this box is the same place in the page.
+    compose_rust::ui::Box!(
+        modifier = Modifier::new().fill_max_width().fill_max_height(),
+        on_window_drag_over = Some(move |over: compose_rust::windows::WindowDragOver| crate::app::ui::editor_torn::dragged_over(window, over)),
+        {
+            dioxus_compose::DioxusView(editor_app, Modifier::new().fill_max_width().fill_max_height());
+        }
+    );
 }
 
 /// Android's one window: the newest open editor fills it; closing it shows the shell again.

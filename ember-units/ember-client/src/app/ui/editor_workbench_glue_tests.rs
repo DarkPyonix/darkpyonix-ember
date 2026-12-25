@@ -2467,3 +2467,166 @@ fn fr_b5_the_document_a_window_shows_is_the_one_of_its_current_tab() {
     tabs.write().activate("/w/c.rs");
     assert_eq!(shown(&s), None, "c.rs is not open in the session");
 }
+
+/// The windows of an editor under test: the page (window 0 without a renderer) as the main one, and a
+/// second window torn off it that shares its state and has no tab yet.
+struct TwoWindows {
+    page: Page,
+    torn: super::Shared,
+}
+
+const TORN: u32 = 9_702;
+
+impl TwoWindows {
+    fn open() -> Self {
+        use crate::app::open_editors;
+        let mut page = page_with_three_tabs();
+        for (generation, path) in [(1, "/w/a.rs"), (2, "/w/b.rs"), (3, "/w/c.rs")] {
+            page.deliver(SessionUpdate::Opened { uri: UriComponents::remote("test", path), generation, text: "x".into(), language_id: "rust".into(), tab_width: 4 });
+        }
+        let _ = page.dom.layout(1280.0, 820.0, 1.0);
+        let ui = crate::app::ui::coexist::shared_ui();
+        let main = open_editors::OpenEditor::new(target());
+        let second = main.torn_off(None);
+        ui.editors.set(vec![main.clone(), second.clone()]);
+        open_editors::register(0, main);
+        open_editors::register(TORN, second);
+        let torn = page.dom.virtual_dom_mut().in_scope(ScopeId::ROOT, || super::Shared {
+            window: TORN,
+            tabs: dioxus_compose::prelude::Signal::new_in_scope(crate::app::ui::editor::EditorTabs::default(), ScopeId::ROOT),
+            ..super::shared()
+        });
+        super::SHARED.with_in(TORN, |s| *s.borrow_mut() = Some(torn.clone()));
+        page.sent();
+        Self { page, torn }
+    }
+
+    fn torn_tabs(&self) -> Vec<String> {
+        self.torn.tabs.peek().paths().into_iter().map(str::to_owned).collect()
+    }
+
+    /// The keys of the windows the shell keeps.
+    fn open_windows() -> usize {
+        crate::app::ui::coexist::shared_ui().editors.get_untracked().len()
+    }
+}
+
+impl Drop for TwoWindows {
+    fn drop(&mut self) {
+        crate::app::ui::coexist::shared_ui().editors.set(Vec::new());
+        crate::app::open_editors::unregister(TORN);
+        crate::app::open_editors::unregister(0);
+    }
+}
+
+#[test]
+fn fr_b5_a_drag_past_the_strip_moves_the_tab_to_a_window_under_the_pointer() {
+    let _guard = crate::app::services::test_guard();
+    let mut w = TwoWindows::open();
+    let _ = drag_tab(&mut w.page, "/w/b.rs", 0.0, 300.0);
+    assert_eq!(tab_order(), ["/w/a.rs", "/w/c.rs"]);
+    let editors = crate::app::ui::coexist::shared_ui().editors.get_untracked();
+    let opened = editors.last().expect("the new window");
+    let auxiliary = opened.auxiliary.as_ref().expect("a torn-off window");
+    assert_eq!(auxiliary.main, editors[0].key);
+    let drag = auxiliary.drag.expect("the window follows the pointer");
+    assert_eq!(drag.pointer_id, 1);
+    assert!(drag.anchor_x > 10.0 && drag.anchor_y > 10.0, "the pointer stays on the tab: {drag:?}");
+    let handed = crate::app::ui::editor_torn::take_handed(opened.key).expect("the tab waits for its window");
+    assert_eq!(handed.tab.path(), "/w/b.rs");
+    assert!(!w.page.sent().contains(&"close /w/b.rs".to_owned()), "the document stays open in the session");
+}
+
+#[test]
+fn fr_b5_the_only_tab_of_the_main_window_stays() {
+    let _guard = crate::app::services::test_guard();
+    let _w = TwoWindows::open();
+    let s = super::shared();
+    let mut tabs = s.tabs;
+    tabs.write().close("/w/b.rs");
+    tabs.write().close("/w/c.rs");
+    assert!(!crate::app::ui::editor_torn::tear_off(&s, "/w/a.rs", Some((1, crate::app::ui::editor_windows::Point::new(1.0, 1.0)))));
+    assert_eq!(tab_order(), ["/w/a.rs"]);
+    assert_eq!(TwoWindows::open_windows(), 2);
+}
+
+#[test]
+fn fr_b6_a_window_dropped_on_the_strip_gives_its_tab_and_closes() {
+    use compose_rust::windows::{WindowDragOver, WindowDragOverKind};
+    let _guard = crate::app::services::test_guard();
+    let mut w = TwoWindows::open();
+    let moved = { let mut tabs = super::shared().tabs; let tab = tabs.write().take("/w/c.rs"); tab.expect("c.rs") };
+    { let mut tabs = w.torn.tabs; tabs.write().put(moved, 0); }
+    w.page.redraw();
+    let _ = w.page.dom.layout(1280.0, 820.0, 1.0);
+    let (strip, tabs) = super::page::strip_boxes(0, 2).expect("the strip is laid out");
+    let over = |kind, x: f64, y: f64| crate::app::ui::editor_torn::dragged_over(0, WindowDragOver { kind, window: TORN, x: x as f32, y: y as f32 });
+    let y = strip.top + 10.0;
+
+    over(WindowDragOverKind::Move, tabs[0].left + 1.0, y);
+    assert_eq!(*super::shared().tab_drop.peek(), Some(0));
+    over(WindowDragOverKind::Leave, 0.0, 0.0);
+    assert_eq!(*super::shared().tab_drop.peek(), None);
+    over(WindowDragOverKind::Drop, tabs[0].left + 1.0, strip.bottom + 200.0);
+    assert_eq!(w.torn_tabs(), ["/w/c.rs"], "a drop beside the strip changes nothing");
+
+    over(WindowDragOverKind::Drop, tabs[0].left + 1.0, y);
+    assert_eq!(tab_order(), ["/w/c.rs", "/w/a.rs", "/w/b.rs"]);
+    assert_eq!(super::shared().tabs.peek().current_path(), Some("/w/c.rs"));
+    assert_eq!(TwoWindows::open_windows(), 1, "the emptied window closed");
+}
+
+#[test]
+fn fr_b5_closing_a_torn_off_window_gives_its_unsaved_tabs_back() {
+    let _guard = crate::app::services::test_guard();
+    let mut w = TwoWindows::open();
+    for path in ["/w/b.rs", "/w/c.rs"] {
+        let tab = { let mut tabs = super::shared().tabs; let tab = tabs.write().take(path); tab.expect("the tab") };
+        let mut tabs = w.torn.tabs;
+        tabs.write().put(tab, 9);
+    }
+    w.page.deliver(SessionUpdate::Dirty { uri: UriComponents::remote("test", "/w/c.rs"), dirty: true });
+    w.page.sent();
+    crate::app::ui::coexist::shared_ui().close_editor(TORN);
+    assert_eq!(tab_order(), ["/w/a.rs", "/w/c.rs"]);
+    let sent = w.page.sent();
+    assert!(sent.contains(&"close /w/b.rs".to_owned()) && !sent.contains(&"close /w/c.rs".to_owned()), "{sent:?}");
+    assert_eq!(TwoWindows::open_windows(), 1);
+}
+
+#[test]
+fn fr_b5_closing_the_main_window_closes_its_torn_off_windows() {
+    let _guard = crate::app::services::test_guard();
+    let _w = TwoWindows::open();
+    crate::app::ui::coexist::shared_ui().close_editor(0);
+    assert_eq!(TwoWindows::open_windows(), 0);
+}
+
+#[test]
+fn fr_b5_a_file_open_in_another_window_is_shown_there() {
+    let _guard = crate::app::services::test_guard();
+    let w = TwoWindows::open();
+    let tab = { let mut tabs = super::shared().tabs; let tab = tabs.write().take("/w/b.rs"); tab.expect("b.rs") };
+    { let mut tabs = w.torn.tabs; tabs.write().put(tab, 0); }
+    let shown = super::page::open_tab_file(&super::shared(), "/w/b.rs");
+    assert_eq!(shown.window, TORN);
+    assert_eq!(tab_order(), ["/w/a.rs", "/w/c.rs"], "one tab per file in the whole editor");
+}
+
+#[test]
+fn fr_b7_the_tab_menu_offers_what_the_window_can_do() {
+    use crate::app::ui::editor::TabMenuItem;
+    let _guard = crate::app::services::test_guard();
+    let w = TwoWindows::open();
+    let main = super::shared();
+    assert_eq!(crate::app::ui::editor_torn::menu_items(&main, "/w/b.rs"), [(TabMenuItem::NewWindow, true)]);
+    let tab = { let mut tabs = main.tabs; let tab = tabs.write().take("/w/b.rs"); tab.expect("b.rs") };
+    { let mut tabs = w.torn.tabs; tabs.write().put(tab, 0); }
+    assert_eq!(
+        crate::app::ui::editor_torn::menu_items(&w.torn, "/w/b.rs"),
+        [(TabMenuItem::NewWindow, false), (TabMenuItem::MainWindow, true)]
+    );
+    assert!(crate::app::ui::editor_torn::merge_into_main(&w.torn, "/w/b.rs"));
+    assert_eq!(tab_order(), ["/w/a.rs", "/w/c.rs", "/w/b.rs"]);
+    assert_eq!(TwoWindows::open_windows(), 1);
+}

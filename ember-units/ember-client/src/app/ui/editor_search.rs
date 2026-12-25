@@ -496,8 +496,12 @@ pub mod view {
 
     /// A result opens in the preview tab, as Code-OSS's search view does (FR-L31.5).
     fn open_hit(s: &Shared, path: &str, m: Match) {
-        crate::app::ui::editor_workbench::page::open_preview(s, path);
+        let shown = crate::app::ui::editor_workbench::page::open_preview(s, path);
         s.host.send(HostCommand::Focus(path.to_string()));
+        if shown.window != s.window {
+            shown.go_to(path, m.line, m.start);
+            return;
+        }
         schedule_reveal(path, m);
     }
 

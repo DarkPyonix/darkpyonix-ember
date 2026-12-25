@@ -296,9 +296,9 @@ fn init(target: EditorTarget) {
     let scm = use_hook(|| { let scm = crate::app::ui::editor_scm::Scm::new(&target.project, revision); scm.refresh(); scm });
     let notifications = use_hook(|| {
         let mut n = crate::editor::notifications::Notifications::new();
-        // Debug-only capture hook (FR-L31.16): seeds toasts and a modal so a builder can capture them
+        // Review-capture hook (FR-L31.16): seeds toasts and a modal so a builder can capture them
         // without an extension that calls `$showMessage`. Ids above 1<<40 never match a real call.
-        if cfg!(debug_assertions) && std::env::var("EMBER_EDITOR_DEMO_NOTIFICATIONS").is_ok_and(|v| v == "1") {
+        if crate::app::capture::is("EMBER_EDITOR_DEMO_NOTIFICATIONS", "1") {
             use crate::editor::{ExtensionMessage, MessageAction, MessageSeverity};
             let act = |t: &str, h: i64, c: bool| MessageAction { title: t.into(), handle: h, is_close_affordance: c };
             let base = 1u64 << 40;
@@ -310,7 +310,7 @@ fn init(target: EditorTarget) {
             for (i, (severity, message, actions, modal)) in demo.into_iter().enumerate() {
                 n.push(ExtensionMessage { id: base + i as u64, severity, message: message.into(), source: Some("rust-analyzer".into()), actions, modal, detail: None }, now_ms());
             }
-            if std::env::var("EMBER_EDITOR_DEMO_MODAL").is_ok_and(|v| v == "1") {
+            if crate::app::capture::is("EMBER_EDITOR_DEMO_MODAL", "1") {
                 n.push(ExtensionMessage { id: base + 9, severity: MessageSeverity::Warning, message: "변경 내용을 버리시겠습니까?".into(), source: Some("Git".into()), actions: vec![act("버리기", 0, false), act("유지", 1, true)], modal: true, detail: Some("이 작업은 되돌릴 수 없습니다.".into()) }, now_ms());
             }
         }
@@ -323,7 +323,7 @@ fn init(target: EditorTarget) {
     // The `editor` review route (FR-L37 (b), (d)): its tabs opened as a double click opens a file,
     // its folders expanded and its row selected as 열린 파일 찾기 does, and the caret placed as a
     // problem row's go-to places it.
-    if cfg!(debug_assertions)
+    if crate::app::capture::ON
         && let Some(p) = crate::app::ui::cr::shell::take_preview()
         && let Some(first) = p.tabs.first()
     {

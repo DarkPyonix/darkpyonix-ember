@@ -1020,7 +1020,7 @@ impl Inner {
             let first = if *relay_only {
                 let wait = self.cfg.connect_timeout.min(STANDING_PAIR_WAIT);
                 manager_cfg.start_timeout = wait;
-                Some(standing_first(&dialer, &relay_addr, node, wait).await.map_err(&fail)?)
+                Some(standing_first(&dialer, &relay_addr, node, wait).await.map_err(fail)?)
             } else {
                 None
             };

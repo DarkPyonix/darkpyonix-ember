@@ -507,7 +507,7 @@ fn RunPicker(
                     open.set(!expanded);
                     if !expanded { refresh.call(()); }
                 },
-                {icon_tone("play", 16, "text")} span { class: "ellipsis", "{label}" } {icon_tone("chev-dn", 12, "muted")}
+                span { class: "ed-runname", {icon_tone("play", 16, "text")} span { class: "ellipsis", "{label}" } } {icon_tone("chev-dn", 12, "muted")}
             }
             button { id: "task-run", class: "ed-ib run", title: "실행", "aria-label": "실행", onclick: move |_| run_task.call(()), {icon_tone("play", 16, "green")} }
             button { id: "debug-run", class: "ed-ib run", title: "디버깅 시작", "aria-label": "디버깅 시작",

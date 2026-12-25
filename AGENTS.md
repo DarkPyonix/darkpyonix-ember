@@ -140,6 +140,26 @@ and CI scripts and repository checks in `.github/scripts/`.
 - **No `Co-Authored-By` trailer and no "Generated with" line** in commits or PR bodies.
 - Do not commit `.DS_Store`, `.scratch/`, build outputs or local databases.
 
+## Issues
+
+Owner, 2026-12-26, after finding 182 open issues, dozens of them already landed: "왜 자꾸 이슈
+관리가 똑바로 안되는거야? 너의 규정에 문제가 있는거같은데". `develop` is not the default branch, so
+GitHub never closes an issue when a pull request merges into it.
+
+1. **An issue is closed in the step that merges its work.** Whoever merges runs
+   `gh issue close <N> --comment "Landed via #<PR>"` for every issue the pull request closes. The
+   merge is not finished while one of them is open.
+2. **`Closes` means every criterion is met.** Write the keyword before each number
+   (`Closes #1, closes #2`). A pull request that does part of an issue says `Refs #<N>`, and the
+   merge step comments on the issue with what is left.
+3. **An issue that waits only for a check** (a display, a device, the owner) says so in its last
+   comment, with who checks and how.
+4. **One issue per outcome.** Search open and closed issues first. The same work on several
+   platforms or harnesses is one issue with a checklist.
+5. **The leader's hourly check counts issues too**: open issues, and open issues whose pull
+   request has merged. The second number is brought to zero each time: closed, or commented with
+   what is left.
+
 ## Writing
 
 The house style is thisisthepy/pythonx-compose `docs/style/writing.md` (develop) [user,

@@ -46,7 +46,7 @@ fn main() -> anyhow::Result<()> {
         std::process::exit(sandbox_cli(&args[2..]));
     }
     // Keys in the OS keystore where available (FR-S13, EMBER_KEYSTORE=file|os|auto).
-    ember_network::node_proto::keystore::install_from_env()?;
+    ember_network::keystore::install_from_env()?;
     if args.get(1).map(String::as_str) == Some("hub") {
         return tokio::runtime::Builder::new_current_thread()
             .enable_all()

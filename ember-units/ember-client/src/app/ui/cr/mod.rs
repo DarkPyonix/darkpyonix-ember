@@ -38,5 +38,6 @@ pub mod account;
 pub mod manager_forward;
 pub mod hub_pairing;
 pub mod this_device;
+pub mod key_problem;
 pub mod self_update;
 pub mod owner_claim;

@@ -127,6 +127,12 @@ async fn serve() -> anyhow::Result<()> {
     // FR-W4b (D55): the editor server is the DarkPyonix manager's; the node only asks it for
     // launches and relays bytes to it.
     let node = Node::new(cfg)?;
+    // The shims of the CLIs registered on the server; each work binds its own socket.
+    let shim_exe = ember_node::server_cli::shim_beside_current_exe();
+    let node = match ember_node::server_cli::start(state_dir.as_deref(), shim_exe) {
+        Some(shims) => node.with_server_cli_shims(shims),
+        None => node,
+    };
     // FR-W7a (D56): the editor settings the server sent last are applied again at start, once the
     // manager answers.
     let _reapply = ember_node::editor_settings::spawn_reapply(&node);

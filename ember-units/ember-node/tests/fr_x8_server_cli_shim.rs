@@ -7,14 +7,13 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
 
 use ember_network::transport::BiStream;
 use ember_network::work::{
     self as wire, exec_event, exec_input, input, output, ExecEvent, ExecOutput, ExitStatus, Input, Output, RefusalCode,
     ServerCliAnswer, ServerCliAsk, ServerClis, Work,
 };
-use ember_node::server_cli::{OpenCall, ServerCliShims, ENV_SOCKET, ENV_TOKEN};
+use ember_node::server_cli::{OpenCall, ServerCliShims, ENV_SOCKET};
 use tokio::io::{duplex, split};
 
 const WORK: [u8; 16] = [8; 16];
@@ -78,6 +77,8 @@ fn fake_server() -> OpenCall {
 
 struct Node {
     _dir: tempfile::TempDir,
+    /// The shims, whose work's socket stays bound while this lives.
+    _shims: Arc<ServerCliShims>,
     env: std::collections::BTreeMap<String, String>,
     /// The project folder of the work, with a `src` directory in it.
     project: PathBuf,
@@ -86,7 +87,7 @@ struct Node {
 async fn node(names: &[&str]) -> Node {
     let dir = tempfile::tempdir().unwrap();
     let shim = PathBuf::from(env!("CARGO_BIN_EXE_ember-server-cli"));
-    let shims = ServerCliShims::new(dir.path().join("shims"), dir.path().join("s"), shim, fake_server());
+    let shims = ServerCliShims::new(dir.path().join("shims"), shim);
     let project = dir.path().join("project");
     std::fs::create_dir_all(project.join("src")).unwrap();
     let project = std::fs::canonicalize(project).unwrap();
@@ -94,15 +95,8 @@ async fn node(names: &[&str]) -> Node {
         commands: names.iter().map(|n| n.to_string()).collect(),
         project_root: project.to_string_lossy().into_owned(),
     };
-    let env = shims.prepare(&WORK, &clis, std::env::var_os("PATH")).unwrap();
-    tokio::spawn(shims.serve());
-    for _ in 0..50 {
-        if dir.path().join("s").exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    Node { _dir: dir, env, project }
+    let env = shims.prepare(&WORK, &clis, std::env::var_os("PATH"), fake_server()).unwrap();
+    Node { _dir: dir, _shims: shims, env, project }
 }
 
 /// Runs `command` in a shell with the node's variables, as a terminal or exec the node started,
@@ -160,7 +154,6 @@ async fn fr_x8_a_name_that_is_not_registered_runs_on_the_node() {
 fn fr_x8_the_shim_outside_node_work_refuses() {
     let out = Command::new(env!("CARGO_BIN_EXE_ember-server-cli"))
         .env_remove(ENV_SOCKET)
-        .env_remove(ENV_TOKEN)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(127));

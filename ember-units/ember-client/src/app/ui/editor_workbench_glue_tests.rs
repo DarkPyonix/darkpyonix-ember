@@ -2363,3 +2363,82 @@ fn fr_l31_4_the_tree_leaves_shift_and_alt_chords_to_the_window() {
         assert!(!sent.iter().any(|c| c.starts_with("copy ") || c.starts_with("move ")), "{extra:?}: {sent:?}");
     }
 }
+
+/// A strip with a.rs, b.rs and c.rs open and laid out.
+fn page_with_three_tabs() -> Page {
+    let mut page = Page::open_styled();
+    {
+        let mut tabs = super::shared().tabs;
+        super::open_preview_tabs_in(&mut tabs.write(), &["/w/a.rs", "/w/b.rs", "/w/c.rs"].map(str::to_owned));
+    }
+    page.redraw();
+    let _ = page.dom.layout(1280.0, 820.0, 1.0);
+    page
+}
+
+fn tab_order() -> Vec<String> {
+    super::shared().tabs.peek().paths().into_iter().map(str::to_owned).collect()
+}
+
+fn tab_node(page: &Page, path: &str) -> NodeId {
+    page.find_where(&format!("tab {path}"), |id| {
+        page.attr(id, "role").as_deref() == Some("tab") && page.attr(id, "title").as_deref() == Some(path)
+    })
+    .unwrap_or_else(|| panic!("no tab {path}"))
+}
+
+/// Presses the tab `path` and moves the pointer by `(dx, dy)`, as the renderer reports it: to the
+/// tab that took the press, in that tab's own space.
+fn drag_tab(page: &mut Page, path: &str, dx: f32, dy: f32) -> (NodeId, f32, f32) {
+    let tab = tab_node(page, path);
+    page.dom.pointer_event(tab, &PointerInput::press(10.0, 10.0, 1, 1));
+    let (x, y) = (10.0 + dx, 10.0 + dy);
+    let moved = PointerInput { buttons: 1, ..PointerInput::new(dioxus_compose::html::PointerKind::Move, x, y) };
+    page.dom.pointer_event(tab, &moved);
+    page.dom.render();
+    let _ = page.dom.layout(1280.0, 820.0, 1.0);
+    (tab, x, y)
+}
+
+fn drop_marks(page: &Page) -> usize {
+    page.connected().into_iter().filter(|&id| page.attr(id, "class").as_deref() == Some("ed-drop")).count()
+}
+
+#[test]
+fn fr_l31_5_dragging_a_tab_along_the_strip_moves_it_there() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = page_with_three_tabs();
+    let (tab, x, y) = drag_tab(&mut page, "/w/a.rs", 700.0, 0.0);
+    assert_eq!(drop_marks(&page), 1, "the place is marked");
+    assert_eq!(tab_order(), ["/w/a.rs", "/w/b.rs", "/w/c.rs"], "nothing moves before the release");
+    page.dom.pointer_event(tab, &PointerInput::release(x, y, 1, 1));
+    page.dom.render();
+    assert_eq!(tab_order(), ["/w/b.rs", "/w/c.rs", "/w/a.rs"]);
+    assert_eq!(super::shared().tabs.peek().current_path(), Some("/w/a.rs"));
+    assert_eq!(drop_marks(&page), 0);
+}
+
+#[test]
+fn fr_l31_5_escape_ends_a_tab_drag_with_the_order_as_it_was() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = page_with_three_tabs();
+    let (tab, x, y) = drag_tab(&mut page, "/w/a.rs", 700.0, 0.0);
+    let root = page.find("class", "ed").expect("the page's key listener (.ed)");
+    page.dom.key_down(root, Key::Escape, Code::Escape, Modifiers::empty());
+    page.dom.render();
+    assert_eq!(drop_marks(&page), 0);
+    page.dom.pointer_event(tab, &PointerInput::release(x, y, 1, 1));
+    page.dom.render();
+    assert_eq!(tab_order(), ["/w/a.rs", "/w/b.rs", "/w/c.rs"]);
+}
+
+#[test]
+fn fr_l31_5_a_click_on_a_tab_does_not_move_it() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = page_with_three_tabs();
+    let (tab, x, y) = drag_tab(&mut page, "/w/c.rs", -3.0, 1.0);
+    assert_eq!(drop_marks(&page), 0);
+    page.dom.pointer_event(tab, &PointerInput::release(x, y, 1, 1));
+    page.dom.render();
+    assert_eq!(tab_order(), ["/w/a.rs", "/w/b.rs", "/w/c.rs"]);
+}

@@ -110,6 +110,9 @@ pub struct Shared {
     pub menu_open: Signal<bool>,
     /// The tab whose context menu is open, and where (client x, y) (FR-L31.5).
     pub tab_menu: Signal<Option<(String, f64, f64)>>,
+    /// Where the dragged tab would land, as [`editor_windows::drop_mark`](super::editor_windows::drop_mark)
+    /// counts it (FR-L31.5).
+    pub tab_drop: Signal<Option<usize>>,
     /// The unsaved-changes question on a close, while it is open (FR-L31.5).
     pub close_confirm: Signal<Option<crate::app::ui::editor::CloseRequest>>,
     /// Pending multi-line paste waiting for confirmation in the editor terminal (FR-L31.21).
@@ -276,6 +279,7 @@ fn init(target: EditorTarget) {
     });
     let menu_open = use_hook(|| Signal::new_in_scope(false, root));
     let tab_menu = use_hook(|| Signal::new_in_scope(None::<(String, f64, f64)>, root));
+    let tab_drop = use_hook(|| Signal::new_in_scope(None::<usize>, root));
     let close_confirm = use_hook(|| Signal::new_in_scope(None::<crate::app::ui::editor::CloseRequest>, root));
     let term_paste_confirm = use_hook(|| Signal::new_in_scope(crate::app::terminal_input::PendingPaste::default(), root));
     let keymap = use_hook(|| Signal::new_in_scope(crate::app::services::services().ui.prefs.get_untracked().keymap, root));
@@ -319,7 +323,7 @@ fn init(target: EditorTarget) {
     let extensions = use_hook(|| crate::app::ui::editor_extensions::Extensions::new(&target.computer, revision));
     let agent = use_hook(|| crate::app::ui::editor_agent::AgentTool::new(&target.project, &target.folder, revision));
     let vscode = crate::app::ide::VsCodeFallback::for_editor(&target);
-    SHARED.with(|s| *s.borrow_mut() = Some(Shared { extensions, agent, host, bridge, revision, debug, debug_view, tabs, directory, expanded, bottom_max, tree_sel, tree_multi_sel, tree_clipboard, tree_drag_src, prompt, prompt_text, prompt_at, palette_open, find, palette_mode, palette_query, palette_sel, picker_scroll, recent_files, theme, position, stripes, menu_open, tab_menu, close_confirm, term_paste_confirm, keymap, project_name: crate::app::ui::project::display_name(&target.project), project: target.project, folder: target.folder, vscode, server_url: target.server_url, computer: target.computer, uris, open_errors, editor_versions, last_find_cmd, pending_goto, next_goto_id, last_goto_id, problems_limit, selected_output_channel, workbench_logs, scm, notifications }));
+    SHARED.with(|s| *s.borrow_mut() = Some(Shared { extensions, agent, host, bridge, revision, debug, debug_view, tabs, directory, expanded, bottom_max, tree_sel, tree_multi_sel, tree_clipboard, tree_drag_src, prompt, prompt_text, prompt_at, palette_open, find, palette_mode, palette_query, palette_sel, picker_scroll, recent_files, theme, position, stripes, menu_open, tab_menu, tab_drop, close_confirm, term_paste_confirm, keymap, project_name: crate::app::ui::project::display_name(&target.project), project: target.project, folder: target.folder, vscode, server_url: target.server_url, computer: target.computer, uris, open_errors, editor_versions, last_find_cmd, pending_goto, next_goto_id, last_goto_id, problems_limit, selected_output_channel, workbench_logs, scm, notifications }));
     // The `editor` review route (FR-L37 (b), (d)): its tabs opened as a double click opens a file,
     // its folders expanded and its row selected as 열린 파일 찾기 does, and the caret placed as a
     // problem row's go-to places it.
@@ -600,7 +604,8 @@ pub mod view {
 }
 
 pub mod page {
-    use dioxus_compose::html::prelude::dioxus_elements::point_interaction::{InteractionLocation, ModifiersInteraction};
+    use dioxus_compose::html::prelude::dioxus_elements::input_data::MouseButton;
+    use dioxus_compose::html::prelude::dioxus_elements::point_interaction::{InteractionLocation, ModifiersInteraction, PointerInteraction};
     use dioxus_compose::html::prelude::dioxus_elements::{Key, Modifiers};
     use dioxus_compose::html::prelude::dioxus_signals::{ReadableExt, WritableExt};
     use dioxus_compose::html::prelude::*;
@@ -616,8 +621,9 @@ pub mod page {
     use crate::app::ui::editor::{
         action_for_key, agent_status_text, apply_action, tooltip_text, Side, Stripes, ToolWindow,
     };
+    use crate::app::ui::editor_windows::{drop_mark, DetachGesture, GestureOutcome, Point as DragPoint, Rect as DragRect};
     use crate::app::ui::keymap::{Action, Chord, Keymap, Os};
-    
+
     use crate::app::ui::project::{project_boxes, status_pill, SOON};
 
     /// The mockup's tokens and editor screen styles.
@@ -1868,6 +1874,11 @@ pub mod page {
                     let keymap = *key_s.keymap.read();
                     let name = key_name(&event.key());
                     if event.key() == Key::Escape && !m.contains(Modifiers::CONTROL) && !m.contains(Modifiers::ALT) && !m.contains(Modifiers::META) && !m.contains(Modifiers::SHIFT) {
+                        // Escape ends a tab drag and does nothing else (FR-L31.5).
+                        if cancel_tab_drag(&key_s) {
+                            event.prevent_default();
+                            return;
+                        }
                         if let Some(target) = crate::app::ui::editor::editor_focus_target(key_s.tabs.read().current_path()) {
                             key_s.host.send(HostCommand::Focus(target));
                         }
@@ -3061,11 +3072,16 @@ pub mod page {
         let current_owned: Option<String> = current.map(str::to_string);
         let (strip_ti, tab_tis) = crate::app::ui::editor::tab_strip_roving_tabindex(paths, current);
         let model = s.tabs.read().clone();
+        let drop_at = *s.tab_drop.read();
         rsx! {
             div { class: "ed-tabs", role: "tablist", "aria-label": "열린 파일", tabindex: "{strip_ti}",
+                onmounted: move |event| STRIP_MOUNT.with(|m| *m.borrow_mut() = Some(event.data())),
                 onkeydown: move |event| {
                     if event.key() == Key::Escape {
                         event.stop_propagation();
+                        if cancel_tab_drag(&strip_s) {
+                            return;
+                        }
                         if let Some(ref current_path) = current_owned {
                             host.send(HostCommand::Focus(current_path.clone()));
                         }
@@ -3092,7 +3108,7 @@ pub mod page {
                         }
                         return;
                     }
-                    // Move Editor Left / Right (FR-L31.5): the reorder drag cannot do yet.
+                    // Move Editor Left / Right (FR-L31.5).
                     if let Some(right) = crate::app::ui::editor::tab_move_key(
                         &key_str,
                         m.contains(Modifiers::CONTROL),
@@ -3173,7 +3189,10 @@ pub mod page {
                         let menu_path = path.clone();
                         let mut tab_menu = s.tab_menu;
                         let mut top_menu = s.menu_open;
-                        rsx! { div { class, role: "tab", "aria-selected": "{selected}", "aria-label": "{tab_label}", tabindex: "{tab_ti}", title: "{path}",
+                        let (press_s, move_s, release_s, cancel_s) = (s.clone(), s.clone(), s.clone(), s.clone());
+                        rsx! {
+                        if drop_at == Some(i) { span { class: "ed-drop", "aria-hidden": "true" } }
+                        div { class, role: "tab", "aria-selected": "{selected}", "aria-label": "{tab_label}", tabindex: "{tab_ti}", title: "{path}",
                             onclick: move |_| {
                                 scm.close_diff();
                                 tabs.write().activate(&path);
@@ -3193,6 +3212,19 @@ pub mod page {
                                 tabs.write().keep_open(&keep_path);
                             },
                             onmounted: move |event| remember_mount(&TAB_MOUNTS, i.to_string(), event.data()),
+                            // The tab that took the press keeps hearing the pointer wherever it goes.
+                            onpointerdown: move |event| {
+                                if event.trigger_button() == Some(MouseButton::Primary) {
+                                    let at = event.client_coordinates();
+                                    tab_pressed(&press_s, i, DragPoint::new(at.x, at.y));
+                                }
+                            },
+                            onpointermove: move |event| {
+                                let at = event.client_coordinates();
+                                tab_dragged(&move_s, DragPoint::new(at.x, at.y));
+                            },
+                            onpointerup: move |_| tab_released(&release_s),
+                            onpointercancel: move |_| { cancel_tab_drag(&cancel_s); },
                             oncontextmenu: move |event| {
                                 event.prevent_default();
                                 event.stop_propagation();
@@ -3260,6 +3292,7 @@ pub mod page {
                         } }
                     }
                 }
+                if drop_at == Some(paths.len()) { span { class: "ed-drop", "aria-hidden": "true" } }
                 div { class: "spacer" }
                 button { class: "ed-ib", title: "탭 메뉴", "aria-label": "탭 메뉴", onclick: move |_| { crate::app::ui::editor_menu::close_submenu(); let open = *menu_open.read(); menu_open.set(crate::app::ui::editor_menu::toggled(open, modal_up(&menu_s))); }, {icon("more")} }
             }
@@ -3267,7 +3300,7 @@ pub mod page {
     }
 
     /// The context menu of a tab (FR-L31.5): Code-OSS's close, pin and keep-open items, and the move items
-    /// that stand in for drag reorder.
+    /// that do from the menu what dragging the tab does.
     fn tab_context_menu(s: &Shared, path: &str, x: f64, y: f64) -> Element {
         use crate::app::ui::editor::TabMenuItem;
         let items = crate::app::ui::editor::tab_menu_items(&s.tabs.read(), path);
@@ -3395,6 +3428,69 @@ pub mod page {
     static ROW_MOUNTS: crate::app::open_editors::PerWindow<Mounts> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(Default::default()));
     /// The tab strip's tabs, by position in the strip.
     static TAB_MOUNTS: crate::app::open_editors::PerWindow<Mounts> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(Default::default()));
+
+    /// The tab strip itself, and the drag of one of its tabs: the tab's path and its gesture.
+    static STRIP_MOUNT: crate::app::open_editors::PerWindow<std::cell::RefCell<Option<std::rc::Rc<dioxus_elements::MountedData>>>> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(None));
+    static TAB_DRAG: crate::app::open_editors::PerWindow<std::cell::RefCell<Option<(String, DetachGesture)>>> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(None));
+
+    /// The box of a mounted element in the last layout, in the page's own dp.
+    fn mounted_box(data: &dioxus_elements::MountedData) -> Option<DragRect> {
+        use futures_util::FutureExt;
+        let r = data.get_client_rect().now_or_never()?.ok()?;
+        Some(DragRect::new(r.origin.x, r.origin.y, r.origin.x + r.size.width, r.origin.y + r.size.height))
+    }
+
+    /// A press on the tab at `index`: the start of a click or of a drag (FR-L31.5).
+    fn tab_pressed(s: &Shared, index: usize, at: DragPoint) {
+        let paths: Vec<String> = s.tabs.peek().paths().into_iter().map(str::to_owned).collect();
+        let gesture = (|| {
+            let strip = STRIP_MOUNT.with(|m| m.borrow().as_deref().and_then(mounted_box))?;
+            let tabs = TAB_MOUNTS.with(|m| {
+                let m = m.borrow();
+                (0..paths.len()).map(|i| mounted_box(m.get(&i.to_string())?)).collect::<Option<Vec<_>>>()
+            })?;
+            Some((paths.get(index)?.clone(), DetachGesture::begin(at, strip, tabs, index)))
+        })();
+        TAB_DRAG.with(|d| *d.borrow_mut() = gesture);
+    }
+
+    /// The pointer that pressed a tab moved: the mark follows it.
+    fn tab_dragged(s: &Shared, at: DragPoint) {
+        let mark = TAB_DRAG.with(|d| match d.borrow_mut().as_mut() {
+            Some((_, gesture)) => match gesture.update(at) {
+                Some(GestureOutcome::Reorder(target)) => drop_mark(gesture.source(), target),
+                _ => None,
+            },
+            None => None,
+        });
+        show_drop_mark(s, mark);
+    }
+
+    /// The button came up: the tab goes to the marked place.
+    fn tab_released(s: &Shared) {
+        let dragged = TAB_DRAG.with(|d| d.borrow_mut().take());
+        show_drop_mark(s, None);
+        if let Some((path, mut gesture)) = dragged
+            && let Some(GestureOutcome::Reorder(target)) = gesture.finish()
+        {
+            let mut tabs = s.tabs;
+            tabs.write().move_to(&path, target);
+        }
+    }
+
+    /// Ends a drag with the order as it was. Returns whether there was one.
+    fn cancel_tab_drag(s: &Shared) -> bool {
+        show_drop_mark(s, None);
+        TAB_DRAG.with(|d| d.borrow_mut().take()).is_some()
+    }
+
+    /// Written only when it changes, so a move inside one place does not draw the page again.
+    fn show_drop_mark(s: &Shared, mark: Option<usize>) {
+        let mut tab_drop = s.tab_drop;
+        if *tab_drop.peek() != mark {
+            tab_drop.set(mark);
+        }
+    }
 
     /// An element's `onmounted`: kept under `name` for [`focus_mount`].
     fn remember_mount(mounts: &'static crate::app::open_editors::PerWindow<Mounts>, name: String, data: std::rc::Rc<dioxus_elements::MountedData>) {

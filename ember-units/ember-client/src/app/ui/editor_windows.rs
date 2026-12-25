@@ -398,58 +398,37 @@ pub enum GestureOutcome {
     Detach,
 }
 
-/// Pure 48 dp threshold decision state machine for tab drag-out vs tab reorder.
+/// One drag of a tab, from the press to the release: reorder in the strip, or tear off.
 ///
-/// While the pointer stays within `threshold_dp` (default 48.0 dp) of `strip_bounds`, moves
-/// evaluate to `Reorder(target_index)`. As soon as the pointer moves strictly past
-/// `threshold_dp` outside `strip_bounds`, the gesture latches and emits `Detach` exactly once;
-/// subsequent moves and `finish()` never emit `Detach` again and never revert to `Reorder`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// The press becomes a drag once the pointer is `DRAG_SLOP` away, so a click never moves a tab.
+/// While the pointer stays within `DETACH_THRESHOLD_DP` of the strip, moves evaluate to
+/// `Reorder(target_index)`. As soon as it is farther away, the gesture latches and emits `Detach`
+/// exactly once; later moves and `finish()` never emit `Detach` again and never go back to
+/// `Reorder`.
+///
+/// The boxes are the ones at the press. The strip does not move the tabs during a drag, so the
+/// target does not jump while the mark is drawn.
+#[derive(Debug, Clone, PartialEq)]
 pub struct DetachGesture {
     origin: Point,
-    strip_bounds: Rect,
-    tab_count: usize,
-    source_index: usize,
+    strip: Rect,
+    tabs: Vec<Rect>,
+    source: usize,
     current: Point,
-    threshold_dp: f64,
+    dragging: bool,
     detached: bool,
     finished: bool,
 }
 
 impl DetachGesture {
-    /// Start a drag gesture on tab `source_index` inside `strip_bounds`.
-    pub fn begin(origin: Point, strip_bounds: Rect, tab_count: usize, source_index: usize) -> Self {
-        Self {
-            origin,
-            strip_bounds,
-            tab_count,
-            source_index,
-            current: origin,
-            threshold_dp: DETACH_THRESHOLD_DP,
-            detached: false,
-            finished: false,
-        }
+    /// A press at `origin` on the tab `source` of the strip whose tabs have the boxes `tabs`.
+    pub fn begin(origin: Point, strip: Rect, tabs: Vec<Rect>, source: usize) -> Self {
+        Self { origin, strip, tabs, source, current: origin, dragging: false, detached: false, finished: false }
     }
 
-    /// Override the detach threshold (defaults to [`DETACH_THRESHOLD_DP`]).
-    pub fn with_threshold(mut self, threshold_dp: f64) -> Self {
-        self.threshold_dp = threshold_dp;
-        self
-    }
-
-    /// Pointer origin where the gesture started.
-    pub fn origin(&self) -> Point {
-        self.origin
-    }
-
-    /// Bounds of the tab strip for this gesture.
-    pub fn strip_bounds(&self) -> Rect {
-        self.strip_bounds
-    }
-
-    /// Latest pointer position seen by this gesture.
-    pub fn current_point(&self) -> Point {
-        self.current
+    /// The position of the tab that took the press.
+    pub fn source(&self) -> usize {
+        self.source
     }
 
     /// Whether this gesture has already latched into `Detach`.
@@ -457,51 +436,48 @@ impl DetachGesture {
         self.detached
     }
 
-    /// Advance the gesture with a new pointer position.
-    ///
-    /// Returns `Some(GestureOutcome::Detach)` once when the pointer first exceeds
-    /// `threshold_dp` outside `strip_bounds`, `Some(GestureOutcome::Reorder(idx))` while within
-    /// the threshold and not yet detached, and `None` once detached or finished.
+    /// The pointer moved. Returns `None` before the press is a drag, and after the tear-off.
     pub fn update(&mut self, pointer: Point) -> Option<GestureOutcome> {
         self.current = pointer;
         if self.finished || self.detached {
             return None;
         }
-        if self.strip_bounds.distance_to(pointer) > self.threshold_dp {
+        if !self.dragging {
+            let slop = f64::from(crate::app::ui::pane_drag::DRAG_SLOP);
+            if (pointer.x - self.origin.x).abs() + (pointer.y - self.origin.y).abs() < slop {
+                return None;
+            }
+            self.dragging = true;
+        }
+        if self.strip.distance_to(pointer) > DETACH_THRESHOLD_DP {
             self.detached = true;
             return Some(GestureOutcome::Detach);
         }
-        Some(GestureOutcome::Reorder(self.target_index(pointer)))
+        Some(GestureOutcome::Reorder(self.target_index()))
     }
 
-    /// Complete the gesture on pointer release.
-    ///
-    /// Returns `Some(GestureOutcome::Reorder(idx))` if the gesture never detached, or `None`
-    /// if `Detach` was already emitted (or `finish` was already called). This guarantees a
-    /// single gesture never commits both `Reorder` and `Detach`.
+    /// The button came up: where the tab goes, unless it was only a click or was torn off.
     pub fn finish(&mut self) -> Option<GestureOutcome> {
-        if self.finished {
-            return None;
-        }
+        let reorders = self.dragging && !self.detached && !self.finished;
         self.finished = true;
-        if self.detached {
-            None
-        } else {
-            Some(GestureOutcome::Reorder(self.target_index(self.current)))
-        }
+        reorders.then(|| GestureOutcome::Reorder(self.target_index()))
     }
 
-    fn target_index(&self, pointer: Point) -> usize {
-        if self.tab_count == 0 {
-            return 0;
-        }
-        let width = self.strip_bounds.right - self.strip_bounds.left;
-        if width <= 0.0 {
-            return self.source_index.min(self.tab_count - 1);
-        }
-        let rel = ((pointer.x - self.strip_bounds.left) / width).clamp(0.0, 1.0);
-        let slot = (rel * self.tab_count as f64).floor() as usize;
-        slot.min(self.tab_count - 1)
+    /// The position the tab would have: after every other tab whose middle the pointer passed.
+    fn target_index(&self) -> usize {
+        let passed = |r: &Rect| (r.left + r.right) / 2.0 < self.current.x;
+        self.tabs.iter().enumerate().filter(|(i, r)| *i != self.source && passed(r)).count()
+    }
+}
+
+/// Where the strip draws the mark of a drop: before the tab at this position, or after the last
+/// one when it is the tab count. `None` when the tab would stay where it is.
+pub fn drop_mark(source: usize, target: usize) -> Option<usize> {
+    match target.cmp(&source) {
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Less => Some(target),
+        // The tab leaves its own place first, so the place after it is one further on.
+        std::cmp::Ordering::Greater => Some(target + 1),
     }
 }
 
@@ -674,51 +650,58 @@ mod tests {
         assert_eq!(main.active_tab_index(), Some(1));
     }
 
+    /// Three tabs of different widths in a strip 300 dp wide: middles at 20, 100 and 190.
+    fn strip() -> (Rect, Vec<Rect>) {
+        let tab = |left: f64, right: f64| Rect::new(left, 32.0, right, 62.0);
+        (Rect::new(0.0, 30.0, 300.0, 65.0), vec![tab(0.0, 40.0), tab(44.0, 156.0), tab(160.0, 220.0)])
+    }
+
     #[test]
-    fn fr_b1_gesture_48dp_threshold_boundary_is_exact_and_one_shot() {
-        let strip = Rect::new(0.0, 30.0, 300.0, 65.0);
-        let mut g = DetachGesture::begin(Point::new(50.0, 45.0), strip, 3, 0);
+    fn fr_l31_5_the_drop_place_follows_the_middles_of_the_tabs() {
+        let (bounds, tabs) = strip();
+        let mut g = DetachGesture::begin(Point::new(10.0, 45.0), bounds, tabs, 0);
+        assert_eq!(g.update(Point::new(99.0, 45.0)), Some(GestureOutcome::Reorder(0)));
+        assert_eq!(g.update(Point::new(101.0, 45.0)), Some(GestureOutcome::Reorder(1)));
+        assert_eq!(g.update(Point::new(299.0, 45.0)), Some(GestureOutcome::Reorder(2)));
+        assert_eq!(g.finish(), Some(GestureOutcome::Reorder(2)));
+        assert_eq!(g.finish(), None, "a drag ends once");
+    }
 
-        // Inside the strip: reorder.
-        assert_eq!(g.update(Point::new(250.0, 45.0)), Some(GestureOutcome::Reorder(2)));
+    #[test]
+    fn fr_l31_5_a_press_that_hardly_moves_is_a_click() {
+        let (bounds, tabs) = strip();
+        let mut g = DetachGesture::begin(Point::new(38.0, 45.0), bounds, tabs, 0);
+        assert_eq!(g.update(Point::new(42.0, 47.0)), None);
+        assert_eq!(g.finish(), None);
+    }
+
+    #[test]
+    fn fr_l31_5_the_mark_is_between_the_tabs_the_drop_lands_between() {
+        assert_eq!(drop_mark(1, 1), None);
+        assert_eq!(drop_mark(1, 0), Some(0));
+        assert_eq!(drop_mark(0, 1), Some(2));
+        assert_eq!(drop_mark(0, 2), Some(3), "after the last of three tabs");
+    }
+
+    #[test]
+    fn fr_b5_a_drag_past_48_dp_tears_off_once_and_never_reorders() {
+        let (bounds, tabs) = strip();
+        let mut g = DetachGesture::begin(Point::new(100.0, 45.0), bounds, tabs, 1);
+        // The strip ends at 65: 113 is exactly 48 away.
+        assert_eq!(g.update(Point::new(100.0, 113.0)), Some(GestureOutcome::Reorder(1)));
         assert!(!g.is_detached());
-
-        // Exactly 48.0 dp below the strip bottom (65.0 + 48.0 = 113.0): still reorder, not detach.
-        assert_eq!(g.update(Point::new(150.0, 113.0)), Some(GestureOutcome::Reorder(1)));
-        assert!(!g.is_detached());
-
-        // 48.1 dp below the strip bottom (65.0 + 48.1 = 113.1): triggers one-shot Detach.
-        assert_eq!(g.update(Point::new(150.0, 113.1)), Some(GestureOutcome::Detach));
+        assert_eq!(g.update(Point::new(100.0, 113.1)), Some(GestureOutcome::Detach));
         assert!(g.is_detached());
-
-        // Further moves (even moving back inside the strip) never emit Detach again or revert to Reorder.
-        assert_eq!(g.update(Point::new(150.0, 200.0)), None);
-        assert_eq!(g.update(Point::new(150.0, 45.0)), None);
+        assert_eq!(g.update(Point::new(100.0, 45.0)), None, "back in the strip");
         assert_eq!(g.finish(), None);
     }
 
     #[test]
-    fn fr_b1_gesture_short_drag_commits_reorder_and_never_detaches() {
-        let strip = Rect::new(0.0, 0.0, 400.0, 36.0);
-        let mut g = DetachGesture::begin(Point::new(50.0, 18.0), strip, 4, 0);
-
-        assert_eq!(g.update(Point::new(250.0, 18.0)), Some(GestureOutcome::Reorder(2)));
-        assert_eq!(g.update(Point::new(350.0, 84.0)), Some(GestureOutcome::Reorder(3)));
-        assert!(!g.is_detached());
-        assert_eq!(g.finish(), Some(GestureOutcome::Reorder(3)));
-        // Second finish is a no-op.
-        assert_eq!(g.finish(), None);
-    }
-
-    #[test]
-    fn fr_b1_gesture_diagonal_distance_uses_euclidean_metric() {
-        let strip = Rect::new(0.0, 0.0, 200.0, 40.0);
-        let mut g = DetachGesture::begin(Point::new(100.0, 20.0), strip, 2, 0);
-
-        // dx = 30, dy = 36 -> sqrt(900 + 1296) = 46.86 <= 48.0 -> Reorder.
-        assert!(matches!(g.update(Point::new(230.0, 76.0)), Some(GestureOutcome::Reorder(_))));
-        // dx = 30, dy = 40 -> sqrt(900 + 1600) = 50.0 > 48.0 -> Detach.
-        assert_eq!(g.update(Point::new(230.0, 80.0)), Some(GestureOutcome::Detach));
-        assert_eq!(g.finish(), None);
+    fn fr_b5_the_distance_from_a_corner_of_the_strip_is_straight() {
+        let (bounds, tabs) = strip();
+        let mut g = DetachGesture::begin(Point::new(200.0, 45.0), bounds, tabs, 2);
+        // 30 right and 36 down of the corner is 46.9 away, 30 and 40 is 50.
+        assert!(matches!(g.update(Point::new(330.0, 101.0)), Some(GestureOutcome::Reorder(_))));
+        assert_eq!(g.update(Point::new(330.0, 105.0)), Some(GestureOutcome::Detach));
     }
 }

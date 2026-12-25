@@ -4,8 +4,9 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ember_network::transport::{mem::MemNetwork, Dialer, PeerGate, Transport};
+use ember_network::transport::{mem::MemNetwork, Dialer};
 use ember_network::work::client::WorkClient;
+use ember_network::Network;
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 
@@ -14,7 +15,7 @@ const TOKEN: &str = "test-token";
 struct Fixture {
     work: WorkClient,
     root: PathBuf,
-    _node_transport: Transport,
+    _node_transport: Network,
     _net: MemNetwork,
     _dir: tempfile::TempDir,
 }
@@ -25,10 +26,9 @@ async fn start() -> Fixture {
     std::fs::create_dir_all(&root).unwrap();
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
     let net = MemNetwork::new();
-    let (server, node_transport) = (net.transport(), net.transport());
-    let gate = PeerGate::allow_list([server.peer_id()]);
-    gate.attach(&node_transport);
-    tokio::spawn(ember_node::work::serve(&node_transport, node, gate).unwrap());
+    let (server, node_transport) = (net.transport(), Network::in_memory(&net));
+    node_transport.gate().allow(server.peer_id());
+    tokio::spawn(ember_node::work::serve(&node_transport, node).unwrap());
     let work = WorkClient::new(Dialer::new(server), node_transport.peer_id());
     Fixture { work, root, _node_transport: node_transport, _net: net, _dir: dir }
 }

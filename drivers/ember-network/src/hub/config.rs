@@ -158,10 +158,7 @@ impl HubConfig {
         if std::env::var_os(RELAY_URL_ENV).is_some() {
             return RelayConfig::from_env();
         }
-        match self.relay_urls() {
-            relays if relays.is_empty() => RelayConfig::Default,
-            relays => RelayConfig::Custom(relays),
-        }
+        self.advertised_relay(None)
     }
 
     /// The directory setting: publish through the hub, resolve with `token` (if registered).
@@ -205,16 +202,16 @@ impl HubConfig {
         TransportConfig::from_env(key).relay(self.relay_config()).hub(self.directory(token))
     }
 
-    /// Like [`HubConfig::relay_config`], for a node or client that knows the main server's device
-    /// record (INTENT D36): `EMBER_RELAY_URL` wins, then the `letify://` relay the server
-    /// published in its record, then the hub's own list.
-    pub fn relay_config_for(&self, server: Option<&AddressRecord>) -> RelayConfig {
-        if std::env::var_os(RELAY_URL_ENV).is_some() {
-            return RelayConfig::from_env();
-        }
-        let relays: Vec<String> = server.map(AddressRecord::letify_relays).unwrap_or_default();
+    /// The relay the hub knows for a device whose main server has the record `server` (INTENT
+    /// D36): the `letify://` relay the server published in it, else the hub's own list, else the
+    /// transport default. A configured relay comes before it (`Network`, FR-D2).
+    pub fn advertised_relay(&self, server: Option<&AddressRecord>) -> RelayConfig {
+        let mut relays = server.map(AddressRecord::letify_relays).unwrap_or_default();
         if relays.is_empty() {
-            self.relay_config()
+            relays = self.relay_urls();
+        }
+        if relays.is_empty() {
+            RelayConfig::Default
         } else {
             RelayConfig::Custom(relays)
         }

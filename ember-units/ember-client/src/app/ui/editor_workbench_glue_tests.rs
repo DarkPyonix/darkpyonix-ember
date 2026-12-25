@@ -769,6 +769,63 @@ fn fr_l31_37_the_page_follows_the_viewport_when_it_grows_and_when_it_shrinks() {
     }
 }
 
+// #1501: at 390 the traffic lights and the run configuration left the project name less room than
+// its text, which was drawn over the run menu, and the theme button fell out of the window.
+#[test]
+fn fr_l31_37_the_top_bar_draws_no_part_over_another_at_any_width() {
+    use compose_rust::protocol::HostEvent;
+    use compose_rust::{EventPayload, WindowHeightClass, WindowSizeClass};
+    let _guard = crate::app::services::test_guard();
+    for (width, leading) in [(390.0_f32, 0.0_f32), (390.0, 78.0), (560.0, 78.0), (768.0, 78.0), (1024.0, 78.0), (1440.0, 78.0)] {
+        // A toolkit Host resets the window's measurement when it is made, so it comes first.
+        let mut toolkit = compose_rust::Host::new(|| Box::new(compose_rust::Recomposer::new(toolkit_probe)));
+        toolkit.rebuild().expect("rebuild");
+        let mut page = Page::open_styled();
+        toolkit
+            .dispatch(HostEvent::new(0, 0, EventPayload::WindowSizeChanged {
+                    width_dp: width,
+                    height_dp: 844.0,
+                    class: WindowSizeClass::from_width_dp(width),
+                    height_class: WindowHeightClass::from_height_dp(844.0),
+                    safe_area_top: 28.0,
+                    safe_area_leading: leading,
+                    safe_area_trailing: 0.0,
+                    safe_area_bottom: 0.0,
+                }))
+            .expect("dispatch");
+        page.dom.virtual_dom_mut().process_events();
+        page.dom.render();
+        let _ = page.dom.layout(width, 844.0, 1.0);
+        let list = page.dom.display_list().expect("laid out");
+        let span = |id: NodeId| list.get(id).map(|e| (e.rect.x, e.rect.x + e.rect.width)).filter(|(a, b)| b > a);
+        let top = page.find("class", "ed-top").expect("the top bar");
+        let inside = |id: NodeId| std::iter::successors(Some(id), |&n| page.parent(n)).any(|n| n == top);
+        let is_button = |id: NodeId| page.dom.document().get_node(id).and_then(|n| n.element_data()).is_some_and(|e| &*e.name.local == "button");
+        let mut parts: Vec<(f32, f32, String)> = page
+            .all_where(|id| inside(id) && is_button(id))
+            .into_iter()
+            .filter_map(|id| span(id).map(|(a, b)| (a, b, page.attr(id, "aria-label").unwrap_or_default())))
+            .collect();
+        parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(parts.iter().any(|p| p.2.starts_with("테마")), "at {width} the theme button is shown: {parts:?}");
+        assert!(parts[0].0 >= leading, "at {width} the bar clears the window controls: {parts:?}");
+        for pair in parts.windows(2) {
+            assert!(pair[0].1 <= pair[1].0 + 0.5, "at {width} (controls {leading}) two parts overlap: {parts:?}");
+        }
+        assert!(parts.last().is_some_and(|p| p.1 <= width), "at {width} a part leaves the window: {parts:?}");
+
+        // A name is cut inside its button, never drawn past it.
+        let labels = page.all_where(|id| page.has_class(id, "ellipsis") && inside(id) && page.parent(id).is_some_and(is_button));
+        assert!(labels.len() >= 2, "the project and the branch names can be cut");
+        for label in labels {
+            let Some((a, b)) = span(label) else { continue };
+            let (from, to) = page.parent(label).and_then(span).expect("a shown label's button is shown");
+            assert!(from <= a && b <= to + 0.5, "at {width} a label {a}..{b} leaves its button {from}..{to}");
+        }
+        compose_rust::window::reset_window_size();
+    }
+}
+
 impl Page {
     /// The border boxes (x, y, width, height) of `nodes` with the page laid out at 1440x900.
     fn boxes(&mut self, nodes: &[(&str, NodeId)]) -> Vec<(f32, f32, f32, f32)> {

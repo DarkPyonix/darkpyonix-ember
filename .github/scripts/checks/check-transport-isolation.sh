@@ -14,8 +14,13 @@
 # SPEC FR-D2: the same scan covers every unit and every driver (drivers/ember-platform included),
 # so letify-link is reachable only through drivers/ember-network.
 #
+# SPEC FR-D2 (1): a unit is given an `ember_network::Network` and never builds its own network. In
+# the units listed in $network_units, no file under src/ names `Transport::bind` or
+# `TransportConfig`, and only the binary's entry src/main.rs names `Network::start`. A unit joins the
+# list in the PR that moves it onto `Network` (#1172).
+#
 # `--self-test` runs the check on a clean tree that must pass and on planted trees (a driver
-# module outside transport/, a unit manifest) that must fail. `CHECK_ROOT` overrides the root.
+# module outside transport/, a unit manifest, a unit that builds its own network) that must fail. `CHECK_ROOT` overrides the root.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,7 +30,7 @@ if [ "${1:-}" = "--self-test" ]; then
   mkdir -p "$repo/.scratch"
   tmp="$(mktemp -d "$repo/.scratch/selftest-d2.XXXXXX")"
   trap '[ -n "${tmp:-}" ] && [ -d "$tmp" ] && rm -rf "$tmp"' EXIT
-  for t in ok bad-driver bad-unit bad-platform; do
+  for t in ok bad-driver bad-unit bad-platform bad-bind bad-config bad-start; do
     mkdir -p "$tmp/$t/drivers/ember-network/src/transport" "$tmp/$t/drivers/ember-network/src/hub" \
              "$tmp/$t/drivers/ember-network/tests" "$tmp/$t/drivers/ember-platform/src" \
              "$tmp/$t/ember-units/ember-node/src"
@@ -33,19 +38,23 @@ if [ "${1:-}" = "--self-test" ]; then
     printf '[dependencies]\nletify-link = "1"\n' > "$tmp/$t/drivers/ember-network/Cargo.toml"
     printf '[features]\nletify = ["ember-network/letify"]\n' > "$tmp/$t/ember-units/ember-node/Cargo.toml"
     echo 'fn main() {}' > "$tmp/$t/ember-units/ember-node/src/lib.rs"
+    echo 'fn main() { Network::start(config); }' > "$tmp/$t/ember-units/ember-node/src/main.rs"
   done
   echo 'use letify_link::Link;' > "$tmp/bad-driver/drivers/ember-network/src/hub/mod.rs"
   printf '[dependencies]\nletify-link = "1"\n' > "$tmp/bad-unit/ember-units/ember-node/Cargo.toml"
   echo 'use letify_link::Link;' > "$tmp/bad-platform/drivers/ember-platform/src/lib.rs"
+  echo 'fn own() { Transport::bind(config); }' > "$tmp/bad-bind/ember-units/ember-node/src/lib.rs"
+  echo 'use ember_network::transport::TransportConfig;' > "$tmp/bad-config/ember-units/ember-node/src/main.rs"
+  echo 'fn own() { Network::start(config); }' > "$tmp/bad-start/ember-units/ember-node/src/lib.rs"
   CHECK_ROOT="$tmp/ok" bash "${BASH_SOURCE[0]}" >/dev/null \
     || { echo "self-test FAILED: the clean tree was rejected" >&2; exit 1; }
-  for t in bad-driver bad-unit bad-platform; do
+  for t in bad-driver bad-unit bad-platform bad-bind bad-config bad-start; do
     if CHECK_ROOT="$tmp/$t" bash "${BASH_SOURCE[0]}" >/dev/null 2>&1; then
       echo "self-test FAILED: the planted violation in $t was not detected" >&2
       exit 1
     fi
   done
-  echo "self-test OK: clean tree passes; letify-link outside transport/ (driver module, unit manifest, other driver) fails"
+  echo "self-test OK: clean tree passes; letify-link outside transport/ (driver module, unit manifest, other driver) and a unit that builds its own network fail"
   exit 0
 fi
 
@@ -55,6 +64,7 @@ cd "$root"
 transport=./drivers/ember-network/src/transport
 network_manifest=./drivers/ember-network/Cargo.toml
 network_tests=./drivers/ember-network/tests
+network_units=(./ember-units/ember-node)
 
 hits="$(
   find . \
@@ -96,4 +106,17 @@ if [ -n "$all" ]; then
   echo "$all" >&2
   exit 1
 fi
-echo "transport isolation OK: no iroh dependency, no iroh or letify-link references outside drivers/ember-network/src/transport/"
+
+own_network="$(
+  for unit in "${network_units[@]}"; do
+    [ -d "$unit/src" ] || { echo "$unit/src: missing, so this check would look at nothing"; continue; }
+    grep -rnE --include='*.rs' '\bTransport::bind\b|\bTransportConfig\b' "$unit/src" || true
+    grep -rnE --include='*.rs' '\bNetwork::start\b' "$unit/src" | grep -v "^$unit/src/main.rs:" || true
+  done
+)"
+if [ -n "$own_network" ]; then
+  echo "FR-D2 violation: a unit builds its own network. It is given an ember_network::Network, which only the binary's src/main.rs starts:" >&2
+  echo "$own_network" >&2
+  exit 1
+fi
+echo "transport isolation OK: no iroh dependency, no iroh or letify-link references outside drivers/ember-network/src/transport/; these units build no network of their own: ${network_units[*]}"

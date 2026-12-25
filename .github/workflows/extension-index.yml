@@ -1,0 +1,62 @@
+# Builds the extension index daily (SPEC FR-L31.14b (4), #1484) and publishes it with the guide
+# as one Pages artifact, so the guide and the index never overwrite each other. pages.yml does
+# the same on a guide change, carrying the last published index. A scheduled workflow is allowed
+# for this index (AGENTS.md "CI names", owner 2026-12-16).
+name: Extension index
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      backfill_days:
+        description: Days of GH Archive to read when there is no previous index
+        default: "7"
+
+permissions:
+  contents: read
+
+concurrency:
+  # Shared with pages.yml: one Pages deployment at a time, a running one finishes.
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and publish the extension index
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - name: Test the builder
+        run: python3 -m unittest discover -s .github/scripts/extension-index
+
+      - name: Build the index
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p _site
+          cp -R docs/guide/. _site/
+          python3 .github/scripts/extension-index/build_index.py \
+            --previous https://darkpyonix.dev/darkpyonix-ember/extension-index.json \
+            --out _site/extension-index.json \
+            --backfill-days "${{ inputs.backfill_days || '7' }}"
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4

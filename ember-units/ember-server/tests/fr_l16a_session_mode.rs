@@ -101,6 +101,73 @@ async fn fr_l16a_default_mode_comes_from_the_settings() {
 }
 
 #[tokio::test]
+async fn fr_l16a_explicit_mode_and_effort_override_the_harness_settings() {
+    let s = sessions();
+    let app = ember_server::api::router(s.clone());
+    let (status, settings) = call(
+        &app,
+        Method::PUT,
+        "/api/agents/codex/settings",
+        Some(json!({"mode": "bypass", "effort": "High"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{settings}");
+
+    let (status, created) = call(
+        &app,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project": "p",
+            "agent": "codex",
+            "chat_mode": "knowledge",
+            "cwd": std::env::temp_dir(),
+            "mode": "ask",
+            "effort": "Low",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["mode"], "ask");
+    assert_eq!(created["effort"], "Low");
+    assert_eq!(created["chat_mode"], "knowledge");
+
+    let id = created["id"].as_str().unwrap();
+    let (status, detail) = call(&app, Method::GET, &format!("/api/sessions/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["mode"], "ask");
+    assert_eq!(detail["effort"], "Low");
+    assert_eq!(detail["session"]["chat_mode"], "knowledge");
+    assert_eq!(detail["approve_all"], false);
+}
+
+#[tokio::test]
+async fn fr_l16a_a_failed_mode_write_leaves_no_session_or_creation_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ember.db");
+    let store = Arc::new(Store::open(&db).unwrap());
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_mode_insert BEFORE INSERT ON session_modes
+             BEGIN SELECT RAISE(ABORT, 'session mode write failed'); END;",
+        )
+        .unwrap();
+    let s = Sessions::new(store, vec![Arc::new(ScriptedAdapter)]);
+    let mut push = s.subscribe();
+    let app = ember_server::api::router(s.clone());
+
+    let (status, error) = create(&app, "scripted", Some("edits")).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{error}");
+    assert!(s.store().sessions(None).unwrap().is_empty());
+    assert!(s.store().project("p").unwrap().is_none());
+    assert!(matches!(
+        push.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test]
 async fn fr_l16a_unsupported_mode_is_400() {
     let s = sessions();
     let app = ember_server::api::router(s.clone());

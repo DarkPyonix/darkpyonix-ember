@@ -31,6 +31,10 @@ use crate::core::wire::{NewSchedule, Schedule, SchedulePatch, ScheduleRun};
 
 mod admin;
 pub use admin::*;
+mod web;
+mod vscode_extensions;
+pub use vscode_extensions::*;
+pub use web::*;
 
 /// Transport service name of the server API (matches `ember_server::transport::SERVER_SERVICE`).
 pub const SERVER_SERVICE: &str = "ember-server";
@@ -163,6 +167,11 @@ impl ApiError {
     /// in a loop, because the same call is refused until a claim is granted.
     pub fn is_owner_required(&self) -> bool {
         matches!(self, ApiError::Status { status: 403, code: Some(c), .. } if c == "owner_required")
+    }
+
+    /// True for 400 `invalid_name` (`FR-S20`): the server refused the owner name.
+    pub fn is_invalid_name(&self) -> bool {
+        matches!(self, ApiError::Status { status: 400, code: Some(c), .. } if c == "invalid_name")
     }
 
     /// True for 403 `scope_denied` (`FR-N8`, #366): over the transport, this device's scope
@@ -638,6 +647,10 @@ pub struct ToolEntry {
     /// The version the server recorded for a CLI or skill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// A CLI that serves a web page (FR-S21 (2)): its loopback port and path, and the screen to
+    /// open while the port listens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<CliWeb>,
     /// A CLI's recommended skills as its registration reported them (FR-S18a): empty for a CLI
     /// registered without any and for every other row. A recommendation may name a skill that is
     /// not registered on this server.
@@ -651,6 +664,29 @@ pub struct RecommendedSkill {
     pub id: String,
     #[serde(default)]
     pub name: String,
+}
+
+/// One use of an integration's agent tool set (`GET /api/tools/integrations/{id}/activity`,
+/// FR-S14c): `outcome` is `allowed`, `held`, `refused` or `failed`, `at` Unix milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct IntegrationUse {
+    #[serde(default)]
+    pub session_id: String,
+    pub tool: String,
+    pub outcome: String,
+    #[serde(default)]
+    pub at: i64,
+}
+
+#[derive(Deserialize)]
+struct IntegrationActivity {
+    #[serde(default)]
+    activity: Vec<IntegrationUse>,
+}
+
+/// The path of an integration's activity.
+pub fn integration_activity_path(id: &str) -> String {
+    format!("/tools/integrations/{}/activity", seg(id))
 }
 
 /// `POST /api/tools/clis` (FR-S18): register a CLI or a skill. A skill names its folder in
@@ -1386,6 +1422,17 @@ impl Api {
         self.get("/whoami").await
     }
 
+    /// `GET /api/owner/profile` (FR-S20): the name the server shows its owner by.
+    pub async fn owner_profile(&self) -> ApiResult<OwnerProfile> {
+        self.get("/owner/profile").await
+    }
+
+    /// `PUT /api/owner/profile {name}` (FR-S20, an owner route): the saved profile. A refused
+    /// name is [`ApiError::is_invalid_name`].
+    pub async fn set_owner_name(&self, name: &str) -> ApiResult<OwnerProfile> {
+        Self::decode(self.send(Method::PUT, "/owner/profile", Some(json!({ "name": name }))).await?)
+    }
+
     pub async fn agents(&self) -> ApiResult<Vec<DetectedAgent>> {
         self.get("/agents").await
     }
@@ -1466,6 +1513,12 @@ impl Api {
     /// project and per agent.
     pub async fn tools(&self) -> ApiResult<ToolsCatalog> {
         self.get("/tools").await
+    }
+
+    /// The latest uses of a registered integration's agent tool set, newest first (FR-S14c).
+    pub async fn integration_activity(&self, id: &str) -> ApiResult<Vec<IntegrationUse>> {
+        let a: IntegrationActivity = self.get(&integration_activity_path(id)).await?;
+        Ok(a.activity)
     }
 
     /// Change one scoped mode of a tool's access (owner only; another member gets 403
@@ -2865,6 +2918,83 @@ impl Api {
     }
 }
 
+// ---- agent communication timeline (FR-L18.5) ----------------------------------------------------
+
+/// One stretch of a lane, Unix milliseconds: `kind` is `think`, `tool`, `wait` or `fail`; `end`
+/// is `None` while the stretch is still open.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct TimelineSpan {
+    pub kind: String,
+    pub start: i64,
+    pub end: Option<i64>,
+}
+
+/// One session of the project, with the spans the server folded from its stored events.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct TimelineLane {
+    pub session_id: String,
+    pub title: String,
+    pub agent: String,
+    pub leader: bool,
+    /// The session was archived after it worked in the window; its lane stays, marked.
+    pub archived: bool,
+    pub spans: Vec<TimelineSpan>,
+}
+
+/// An A2A message from one session of the project to another, as the server stored it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct TimelineHandoff {
+    pub id: String,
+    pub from_session: String,
+    pub to_session: String,
+    pub at: i64,
+    pub delivered_at: Option<i64>,
+    pub report: bool,
+}
+
+/// `GET /api/projects/{name}/timeline`: the window `[from, to]`, the lanes (leader first) and
+/// the hand-offs, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ProjectTimeline {
+    pub project: String,
+    pub from: i64,
+    pub to: i64,
+    pub lanes: Vec<TimelineLane>,
+    pub handoffs: Vec<TimelineHandoff>,
+}
+
+impl Api {
+    /// The project's agent communication timeline over the server's default window, the last
+    /// 60 minutes (FR-L18.5).
+    pub async fn project_timeline(&self, project: &str) -> ApiResult<ProjectTimeline> {
+        self.get(&format!("/projects/{}/timeline", seg(project))).await
+    }
+}
+
+#[cfg(test)]
+mod timeline_tests {
+    use super::*;
+
+    #[test]
+    fn fr_l18_5_timeline_decodes_lanes_spans_and_handoffs() {
+        let t: ProjectTimeline = serde_json::from_value(json!({
+            "project": "acme", "from": 1000, "to": 5000,
+            "lanes": [{"session_id": "s1", "title": "리더", "agent": "codex", "status": "running", "leader": true,
+                       "spans": [{"kind": "think", "start": 1100, "end": 1200}, {"kind": "tool", "start": 1200, "end": null}]}],
+            "handoffs": [{"id": "m1", "from_session": "s1", "to_session": "s2", "at": 1300, "delivered_at": null, "report": false, "later": 1}]
+        }))
+        .unwrap();
+        assert_eq!((t.project.as_str(), t.from, t.to), ("acme", 1000, 5000));
+        assert!(t.lanes[0].leader);
+        assert_eq!(t.lanes[0].spans[1], TimelineSpan { kind: "tool".into(), start: 1200, end: None });
+        assert_eq!((t.handoffs[0].from_session.as_str(), t.handoffs[0].to_session.as_str(), t.handoffs[0].at), ("s1", "s2", 1300));
+    }
+}
+
 #[cfg(test)]
 mod load_placement_subagent_tests {
     use super::*;
@@ -2974,6 +3104,17 @@ mod metrics_tests {
         let s: MetricsSample = serde_json::from_value(json!({})).unwrap();
         assert_eq!(s, MetricsSample::default());
     }
+}
+
+/// Answer of `GET /api/owner/profile` (FR-S20): the owner's name and where it came from (`set`
+/// by a person, or `hub` for the linked hub account's GitHub login). Both absent while the
+/// server has no name.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct OwnerProfile {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 /// Answer of `GET /api/whoami` (FR-N8). `door` is `local` or `transport`; `peer_id` is set only
@@ -3259,6 +3400,19 @@ pub struct AgentUsageRow {
     pub cost_usd: Option<f64>,
 }
 
+/// Tokens one session (a member) reported on one day. Missing fields decode as zero or `None`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SessionDayRow {
+    pub session_id: String,
+    pub agent: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+    pub turns: u64,
+    pub cost_usd: Option<f64>,
+}
+
 /// One UTC day of a summary.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -3271,6 +3425,9 @@ pub struct UsageDayRow {
     pub cost_usd: Option<f64>,
     pub sessions: u64,
     pub by_agent: Vec<AgentUsageRow>,
+    /// Every session that reported usage that day, most tokens first; one that reported
+    /// nothing is absent.
+    pub by_session: Vec<SessionDayRow>,
 }
 
 /// `GET /api/usage/summary`. `cost_usd` is `null` today: the SPEC has no price table.
@@ -3287,6 +3444,10 @@ pub struct UsageSummary {
     pub cost_usd: Option<f64>,
     pub by_agent: Vec<AgentUsageRow>,
     pub cost_note: Option<String>,
+    /// Approvals answered inside the window (FR-U7a).
+    pub approvals_answered: u64,
+    /// Median request-to-answer time in ms; `None` when no approval was answered (FR-U7a).
+    pub approval_wait_median_ms: Option<u64>,
 }
 
 /// `GET /api/sessions/{id}/usage`. `reported: false` means the harness sent no token counts:
@@ -3302,6 +3463,36 @@ pub struct SessionUsage {
     pub cost_usd: Option<f64>,
     pub reported: bool,
     pub cost_note: Option<String>,
+}
+
+/// One member's (session's) ended turns and reported tokens over the window of
+/// `GET /api/usage/members` (FR-L23.2). `reported: false` means its harness sent no token counts
+/// there: `total_tokens` is then unknown, not zero.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MemberUsageRow {
+    pub session_id: String,
+    pub agent: String,
+    pub completed: u64,
+    pub failed: u64,
+    pub interrupted: u64,
+    pub total_tokens: u64,
+    pub reported: bool,
+}
+
+/// `GET /api/usage/members?days=&tz=`: every unarchived member that ended a turn in the last
+/// `days` local days of the zone, most completed turns first. `from` and `to` are local days.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MembersUsage {
+    pub from: String,
+    pub to: String,
+    pub members: Vec<MemberUsageRow>,
+}
+
+fn members_usage_path(days: u32, tz: &str) -> String {
+    let q = serde_urlencoded::to_string([("days", days.to_string()), ("tz", tz.to_string())]).unwrap_or_default();
+    format!("/usage/members?{q}")
 }
 
 fn usage_summary_path(period: &UsagePeriod, project: Option<&str>) -> String {
@@ -3321,6 +3512,12 @@ impl Api {
     /// of one project. Cost is `None` until a price table is specified.
     pub async fn usage_summary(&self, period: &UsagePeriod, project: Option<&str>) -> ApiResult<UsageSummary> {
         self.get(&usage_summary_path(period, project)).await
+    }
+
+    /// Each member's completed, failed and interrupted turns and reported tokens over the last
+    /// `days` days counted in the IANA zone `tz` (FR-L23.2).
+    pub async fn usage_members(&self, days: u32, tz: &str) -> ApiResult<MembersUsage> {
+        self.get(&members_usage_path(days, tz)).await
     }
 
     /// Tokens one session's harness reported (FR-U7).
@@ -3510,6 +3707,34 @@ mod usage_summary_tests {
     use super::*;
 
     #[test]
+    fn fr_l23_eff_members_path_carries_days_and_the_zone() {
+        assert_eq!(members_usage_path(7, "Asia/Seoul"), "/usage/members?days=7&tz=Asia%2FSeoul");
+    }
+
+    #[test]
+    fn fr_l23_eff_members_decode_the_server_shape() {
+        let m: MembersUsage = serde_json::from_value(json!({
+            "from": "2026-11-04", "to": "2026-11-10",
+            "members": [
+                {"session_id": "s1", "agent": "codex", "completed": 4, "failed": 1, "interrupted": 2,
+                 "total_tokens": 1200, "reported": true},
+                {"session_id": "s2", "completed": 0, "failed": 0, "interrupted": 1}
+            ]
+        }))
+        .unwrap();
+        assert_eq!((m.from.as_str(), m.to.as_str()), ("2026-11-04", "2026-11-10"));
+        assert_eq!(m.members.len(), 2);
+        let a = &m.members[0];
+        assert_eq!((a.completed, a.failed, a.interrupted, a.total_tokens, a.reported), (4, 1, 2, 1200, true));
+        assert_eq!(a.agent, "codex");
+        let b = &m.members[1];
+        assert!(!b.reported, "a missing field decodes as not reported, never as a known 0");
+        assert_eq!(b.interrupted, 1);
+        let empty: MembersUsage = serde_json::from_value(json!({})).unwrap();
+        assert!(empty.members.is_empty());
+    }
+
+    #[test]
     fn fr_u7_summary_path_carries_days_day_and_project() {
         assert_eq!(usage_summary_path(&UsagePeriod::Days(7), None), "/usage/summary?days=7");
         assert_eq!(
@@ -3533,6 +3758,26 @@ mod usage_summary_tests {
         assert_eq!(s.total_tokens, 15);
         assert_eq!(s.cost_usd, None);
         assert_eq!(s.cost_note.as_deref(), Some("no price table"));
+    }
+
+    #[test]
+    fn fr_u7_summary_decodes_tokens_per_session_of_a_day() {
+        let s: UsageSummary = serde_json::from_value(json!({
+            "days": [{"day": "2026-11-06", "total_tokens": 45, "turns": 3,
+                      "by_session": [
+                          {"session_id": "s1", "agent": "codex", "input_tokens": 20, "output_tokens": 10, "total_tokens": 30, "turns": 2, "cost_usd": null},
+                          {"session_id": "s2", "total_tokens": 15}
+                      ]}]
+        }))
+        .unwrap();
+        let rows = &s.days[0].by_session;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].session_id, "s1");
+        assert_eq!(rows[0].agent, "codex");
+        assert_eq!(rows[0].total_tokens, 30);
+        assert_eq!(rows[1].agent, "", "a missing field decodes as empty, not an error");
+        let older: UsageDayRow = serde_json::from_value(json!({"day": "2026-11-06"})).unwrap();
+        assert!(older.by_session.is_empty());
     }
 
     #[test]
@@ -3728,6 +3973,481 @@ mod hub_device_tests {
         let raw = Raw { status: StatusCode::BAD_REQUEST, body: Bytes::from_static(br#"{"error":"x"}"#) };
         let e: HubCallError = Api::check(raw).unwrap_err().into();
         assert_eq!(e.status(), Some(400));
+    }
+}
+
+// ---- adding a computer by peer id or from the hub (FR-C2, FR-X9h, #1290) -------------------
+
+/// What both add routes answer with 201: the server's `Computer`. Its peer record is not read:
+/// the computer list is fetched again after an add.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AddedComputer {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// An add call failed. The kind decides the sentence on screen; the server's text never reaches
+/// it.
+#[derive(Debug)]
+pub enum AddComputerError {
+    /// 503: the hub is off on this server (hub pick only).
+    HubOff,
+    /// 400 `transport_off`: the server runs without the transport, so it reaches no computer.
+    TransportOff,
+    /// 400 `peer_already_registered`: a computer with this peer id is already in the list.
+    AlreadyRegistered,
+    /// 400 `name_taken`: another computer has this name.
+    NameTaken,
+    /// 422, or 400 `peer_id_missing`: the server could not read the peer id (or an address) as
+    /// a device key.
+    BadPeer,
+    /// 404 on the hub route: the device is not in the server's hub account.
+    UnknownDevice,
+    /// 409 or 410 on the hub route: the server is not linked to a hub account, or the hub
+    /// removed it.
+    HubNotLinked,
+    /// 502 on the hub route: the hub could not be reached.
+    HubUnreachable,
+    Api(ApiError),
+}
+
+impl AddComputerError {
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            AddComputerError::HubOff => Some(503),
+            AddComputerError::TransportOff | AddComputerError::AlreadyRegistered | AddComputerError::NameTaken => Some(400),
+            AddComputerError::BadPeer => Some(422),
+            AddComputerError::UnknownDevice => Some(404),
+            AddComputerError::HubNotLinked => Some(409),
+            AddComputerError::HubUnreachable => Some(502),
+            AddComputerError::Api(e) => e.status(),
+        }
+    }
+}
+
+impl From<ApiError> for AddComputerError {
+    fn from(e: ApiError) -> Self {
+        let code = e.code().map(str::to_string);
+        match (e.status(), code.as_deref()) {
+            (Some(503), _) => AddComputerError::HubOff,
+            (Some(400), Some("transport_off")) => AddComputerError::TransportOff,
+            (Some(400), Some("peer_already_registered")) => AddComputerError::AlreadyRegistered,
+            (Some(400), Some("name_taken")) => AddComputerError::NameTaken,
+            (Some(400), Some("peer_id_missing")) | (Some(422), _) => AddComputerError::BadPeer,
+            (Some(404), _) => AddComputerError::UnknownDevice,
+            (Some(409 | 410), _) => AddComputerError::HubNotLinked,
+            (Some(502), _) => AddComputerError::HubUnreachable,
+            _ => AddComputerError::Api(e),
+        }
+    }
+}
+
+/// `/computers`, below `/api`.
+pub(crate) fn computers_path() -> &'static str {
+    "/computers"
+}
+
+/// `POST /computers` body: `{name, peer}` and `addrs` only when given. The server refuses
+/// unknown fields, so nothing else is sent (no `url`, no `token`).
+pub(crate) fn add_computer_body(name: &str, peer: &str, addrs: &[String]) -> serde_json::Value {
+    if addrs.is_empty() {
+        json!({ "name": name, "peer": peer })
+    } else {
+        json!({ "name": name, "peer": peer, "addrs": addrs })
+    }
+}
+
+/// `/hub/devices/{endpoint_id}/computer`, below `/api`. The id is one path segment.
+pub(crate) fn hub_device_computer_path(endpoint_id: &str) -> String {
+    format!("{}/{}/computer", hub_devices_path(), seg(endpoint_id))
+}
+
+/// `POST /hub/devices/{id}/computer` body: `{name}` when the owner typed one, else `{}` (the
+/// server takes the hub's name).
+pub(crate) fn hub_device_computer_body(name: Option<&str>) -> serde_json::Value {
+    match name {
+        Some(n) => json!({ "name": n }),
+        None => json!({}),
+    }
+}
+
+impl Api {
+    /// Registers a computer by the peer id the owner typed (an owner route), with the optional
+    /// `host:port` addresses of the node's transport listener.
+    pub async fn add_computer(&self, name: &str, peer: &str, addrs: &[String]) -> Result<AddedComputer, AddComputerError> {
+        Ok(Self::decode(self.post(computers_path(), add_computer_body(name, peer, addrs)).await?)?)
+    }
+
+    /// Registers one of the hub account's devices as a computer (an owner route). The server
+    /// finds its address through the hub; `name` `None` keeps the hub's name.
+    pub async fn add_hub_computer(&self, endpoint_id: &str, name: Option<&str>) -> Result<AddedComputer, AddComputerError> {
+        Ok(Self::decode(self.post(&hub_device_computer_path(endpoint_id), hub_device_computer_body(name)).await?)?)
+    }
+}
+
+#[cfg(test)]
+mod add_computer_tests {
+    use super::*;
+
+    const PEER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn refusal(status: StatusCode, body: &'static str) -> AddComputerError {
+        Api::check(Raw { status, body: Bytes::from_static(body.as_bytes()) }).unwrap_err().into()
+    }
+
+    #[test]
+    fn fr_c2_owner_adds_a_computer_by_peer_id() {
+        assert_eq!(computers_path(), "/computers");
+        assert_eq!(add_computer_body("lab", PEER, &[]), json!({"name": "lab", "peer": PEER}));
+        let addrs = vec!["192.168.0.20:7000".to_string(), "[fe80::1]:7000".to_string()];
+        let body = add_computer_body("lab", PEER, &addrs);
+        assert_eq!(body, json!({"name": "lab", "peer": PEER, "addrs": ["192.168.0.20:7000", "[fe80::1]:7000"]}));
+        assert!(body.get("url").is_none() && body.get("token").is_none());
+        // The 201 answer is the server's Computer, with its peer record.
+        let c: AddedComputer = serde_json::from_value(json!({
+            "id": "c1", "name": "lab", "peer": {"peer": PEER, "relays": [], "direct": []}, "created_at": 5
+        }))
+        .unwrap();
+        assert_eq!(c, AddedComputer { id: "c1".into(), name: "lab".into() });
+        // POST /api/computers is an owner route: the owner key goes with it over HTTP.
+        assert!(crate::core::owner::owner_route(&Method::POST, "/api/computers"));
+    }
+
+    #[test]
+    fn fr_c2_owner_registers_a_hub_device() {
+        assert_eq!(hub_device_computer_path(PEER), format!("/hub/devices/{PEER}/computer"));
+        assert!(!hub_device_computer_path("a/b").contains("a/b"));
+        assert_eq!(hub_device_computer_body(None), json!({}));
+        assert_eq!(hub_device_computer_body(Some("gpu box")), json!({"name": "gpu box"}));
+        assert!(crate::core::owner::owner_route(&Method::POST, &format!("/api{}", hub_device_computer_path(PEER))));
+    }
+
+    #[test]
+    fn fr_c2_add_computer_refusals_are_typed_by_status_and_code() {
+        let bad = StatusCode::BAD_REQUEST;
+        assert!(matches!(
+            refusal(bad, r#"{"error":"a computer with this peer id is already registered","code":"peer_already_registered"}"#),
+            AddComputerError::AlreadyRegistered
+        ));
+        assert!(matches!(refusal(bad, r#"{"error":"x","code":"name_taken"}"#), AddComputerError::NameTaken));
+        assert!(matches!(refusal(bad, r#"{"error":"x","code":"transport_off"}"#), AddComputerError::TransportOff));
+        assert!(matches!(refusal(bad, r#"{"error":"x","code":"peer_id_missing"}"#), AddComputerError::BadPeer));
+        // axum's JSON rejection: a peer id that is not a device key, as plain text.
+        assert!(matches!(refusal(StatusCode::UNPROCESSABLE_ENTITY, "Failed to deserialize"), AddComputerError::BadPeer));
+        assert!(matches!(refusal(StatusCode::SERVICE_UNAVAILABLE, r#"{"error":"the hub is off"}"#), AddComputerError::HubOff));
+        assert!(matches!(refusal(StatusCode::NOT_FOUND, r#"{"error":"device x is not in this hub account"}"#), AddComputerError::UnknownDevice));
+        assert!(matches!(refusal(StatusCode::CONFLICT, r#"{"error":"not registered"}"#), AddComputerError::HubNotLinked));
+        assert!(matches!(refusal(StatusCode::GONE, r#"{"error":"revoked"}"#), AddComputerError::HubNotLinked));
+        assert!(matches!(refusal(StatusCode::BAD_GATEWAY, r#"{"error":"hub down"}"#), AddComputerError::HubUnreachable));
+        // A 400 with no known code stays the plain error, with its status.
+        let e = refusal(bad, r#"{"error":"invalid computer name"}"#);
+        assert!(matches!(e, AddComputerError::Api(_)));
+        assert_eq!(e.status(), Some(400));
+        let e = refusal(StatusCode::FORBIDDEN, r#"{"error":"x","code":"owner_required"}"#);
+        assert!(matches!(&e, AddComputerError::Api(a) if a.is_owner_required()));
+    }
+}
+
+// ---- linking the server to the hub and approving link codes (FR-C2, FR-N2, #1290) -----------
+
+/// A device as `GET /api/hub` names this server's registration: only what the sheet shows.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct HubLinkedDevice {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub role: String,
+}
+
+/// A link that waits for approval: the code to show and the address to open. `expires_at` is in
+/// Unix seconds.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct HubPendingLink {
+    pub user_code: String,
+    #[serde(default)]
+    pub verification_uri: String,
+    #[serde(default)]
+    pub verification_uri_complete: String,
+    #[serde(default)]
+    pub expires_at: i64,
+}
+
+impl HubPendingLink {
+    /// The address to open: the one that carries the code, else the plain approval page.
+    pub fn url(&self) -> &str {
+        if self.verification_uri_complete.trim().is_empty() {
+            &self.verification_uri
+        } else {
+            &self.verification_uri_complete
+        }
+    }
+}
+
+/// `GET /api/hub`: the parts of the server's hub status the add-computer sheet reads. Tolerant:
+/// a field the server did not send keeps its default.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct HubLinkStatus {
+    #[serde(default)]
+    pub hub_url: String,
+    /// This server's endpoint id on the hub.
+    #[serde(default)]
+    pub endpoint_id: String,
+    #[serde(default)]
+    pub registered: bool,
+    #[serde(default)]
+    pub device: Option<HubLinkedDevice>,
+    #[serde(default)]
+    pub revoked: bool,
+    #[serde(default)]
+    pub pending: Option<HubPendingLink>,
+    /// Why the last link attempt ended without a registration. Only whether it is set is read:
+    /// its text never reaches the screen.
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+/// `GET /api/hub/link-codes/{code}`: the device a pending code would let into the account.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct LinkCodeRequest {
+    #[serde(default)]
+    pub user_code: String,
+    pub endpoint_id: String,
+    #[serde(default)]
+    pub name: String,
+    /// `main_server`, `computer` or `client`.
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub expires_at: i64,
+}
+
+/// A hub link or approval call failed. The kind decides the sentence on screen; the server's text
+/// never reaches it.
+#[derive(Debug)]
+pub enum HubLinkError {
+    /// 503 `hub_off`: the server runs with the hub off.
+    HubOff,
+    /// 409 `already_linked`: this server is linked already.
+    AlreadyLinked,
+    /// 409 `readmit_required`: the hub knows this server's key (it removed it and the owner has
+    /// not re-admitted it on darkpyonix.dev).
+    ReadmitRequired,
+    /// 409 `hub_not_linked`: this server is not linked, so it cannot look up or decide a code.
+    NotLinked,
+    /// 410 `hub_revoked`: the hub removed this server.
+    Revoked,
+    /// 404 `not_found`: the code is unknown, decided already or expired.
+    CodeNotFound,
+    /// 404 without a code: this connection does not serve the route (linking and approving are
+    /// on the server's local listener only, never over the transport).
+    LocalOnly,
+    /// 403 `browser_approval_required`: only a browser signed in to darkpyonix.dev may approve
+    /// this code (a `main_server` link, or a re-admitted device's link).
+    BrowserApprovalRequired,
+    /// 429 `rate_limited`: the hub asks to wait.
+    RateLimited,
+    /// 502 `hub_unreachable`: the hub could not be reached, or answered unexpectedly.
+    HubUnreachable,
+    Api(ApiError),
+}
+
+impl HubLinkError {
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            HubLinkError::HubOff => Some(503),
+            HubLinkError::AlreadyLinked | HubLinkError::ReadmitRequired | HubLinkError::NotLinked => Some(409),
+            HubLinkError::Revoked => Some(410),
+            HubLinkError::CodeNotFound | HubLinkError::LocalOnly => Some(404),
+            HubLinkError::BrowserApprovalRequired => Some(403),
+            HubLinkError::RateLimited => Some(429),
+            HubLinkError::HubUnreachable => Some(502),
+            HubLinkError::Api(e) => e.status(),
+        }
+    }
+}
+
+impl From<ApiError> for HubLinkError {
+    fn from(e: ApiError) -> Self {
+        let code = e.code().map(str::to_string);
+        match (e.status(), code.as_deref()) {
+            (Some(503), _) => HubLinkError::HubOff,
+            (Some(409), Some("already_linked")) => HubLinkError::AlreadyLinked,
+            (Some(409), Some("readmit_required")) => HubLinkError::ReadmitRequired,
+            (Some(409), Some("hub_not_linked")) => HubLinkError::NotLinked,
+            (Some(410), _) => HubLinkError::Revoked,
+            (Some(404), Some("not_found")) => HubLinkError::CodeNotFound,
+            (Some(404), None) => HubLinkError::LocalOnly,
+            (Some(403), Some("browser_approval_required")) => HubLinkError::BrowserApprovalRequired,
+            (Some(429), _) => HubLinkError::RateLimited,
+            (Some(502), _) => HubLinkError::HubUnreachable,
+            _ => HubLinkError::Api(e),
+        }
+    }
+}
+
+/// `/hub`, below `/api`.
+pub(crate) fn hub_status_path() -> &'static str {
+    "/hub"
+}
+
+/// `/hub/link`, below `/api`.
+pub(crate) fn hub_link_path() -> &'static str {
+    "/hub/link"
+}
+
+/// `POST /hub/link` body: `{name}` when the owner typed one, else `{}` (the server names itself
+/// after its host).
+pub(crate) fn hub_link_body(name: Option<&str>) -> serde_json::Value {
+    match name {
+        Some(n) => json!({ "name": n }),
+        None => json!({}),
+    }
+}
+
+/// `/hub/link-codes/{code}`, below `/api`. The code is one path segment.
+pub(crate) fn hub_link_code_path(code: &str) -> String {
+    format!("/hub/link-codes/{}", seg(code))
+}
+
+/// `POST /hub/link-codes/{code}` body.
+pub(crate) fn hub_decide_body(approve: bool) -> serde_json::Value {
+    json!({ "approve": approve })
+}
+
+impl Api {
+    /// The server's hub registration: linked, waiting for approval, removed, or not linked.
+    pub async fn hub_status(&self) -> Result<HubLinkStatus, HubLinkError> {
+        Ok(self.get(hub_status_path()).await?)
+    }
+
+    /// Starts linking this server to the darkpyonix.dev account (an owner route). The answer is
+    /// the code and the address the owner opens in a signed-in browser; a link already waiting
+    /// is answered as it is.
+    pub async fn hub_link(&self, name: Option<&str>) -> Result<HubPendingLink, HubLinkError> {
+        Ok(Self::decode(self.post(hub_link_path(), hub_link_body(name)).await?)?)
+    }
+
+    /// Stops waiting for a link (an owner route).
+    pub async fn hub_link_cancel(&self) -> Result<(), HubLinkError> {
+        Self::check(self.send(Method::DELETE, hub_link_path(), None).await?)?;
+        Ok(())
+    }
+
+    /// Who a pending link code would let into the account.
+    pub async fn hub_link_code(&self, code: &str) -> Result<LinkCodeRequest, HubLinkError> {
+        Ok(self.get(&hub_link_code_path(code)).await?)
+    }
+
+    /// Approves or refuses a pending link code as the account's main server (an owner route).
+    pub async fn hub_decide_link_code(&self, code: &str, approve: bool) -> Result<(), HubLinkError> {
+        self.post(&hub_link_code_path(code), hub_decide_body(approve)).await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod hub_link_tests {
+    use super::*;
+
+    const PEER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn refusal(status: StatusCode, body: &'static str) -> HubLinkError {
+        Api::check(Raw { status, body: Bytes::from_static(body.as_bytes()) }).unwrap_err().into()
+    }
+
+    #[test]
+    fn fr_c2_owner_links_the_server_to_the_hub() {
+        assert_eq!(hub_status_path(), "/hub");
+        assert_eq!(hub_link_path(), "/hub/link");
+        assert_eq!(hub_link_body(None), json!({}));
+        assert_eq!(hub_link_body(Some("mini")), json!({"name": "mini"}));
+        // Linking and stopping are owner routes: the owner key goes with them over HTTP. Reading
+        // the status is not.
+        assert!(crate::core::owner::owner_route(&Method::POST, "/api/hub/link"));
+        assert!(crate::core::owner::owner_route(&Method::DELETE, "/api/hub/link"));
+        assert!(!crate::core::owner::owner_route(&Method::GET, "/api/hub"));
+
+        // The 202 answer is the server's PendingView.
+        let p: HubPendingLink = serde_json::from_value(json!({
+            "user_code": "BCDF-GHJK", "verification_uri": "https://darkpyonix.dev/link",
+            "verification_uri_complete": "https://darkpyonix.dev/link?code=BCDF-GHJK", "expires_at": 1700000900
+        }))
+        .unwrap();
+        assert_eq!(p.url(), "https://darkpyonix.dev/link?code=BCDF-GHJK");
+        assert_eq!(p.expires_at, 1_700_000_900);
+        let plain = HubPendingLink { verification_uri_complete: " ".into(), ..p.clone() };
+        assert_eq!(plain.url(), "https://darkpyonix.dev/link");
+
+        // The status: registered with the hub's device, waiting, or removed; extra fields are
+        // skipped and missing ones keep their default.
+        let st: HubLinkStatus = serde_json::from_value(json!({
+            "hub_url": "https://api.darkpyonix.dev", "relay_url": null, "relay_urls": [], "relay_source": "derived",
+            "pkarr_url": "https://api.darkpyonix.dev/pkarr", "long_poll": true, "endpoint_id": PEER,
+            "registered": true, "device": {"endpoint_id": PEER, "name": "mini", "role": "main_server", "created_at": 5,
+            "online": true}, "registered_at": 6, "revoked": false, "revoked_at": null, "pending": null,
+            "last_error": null, "sync_devices": false
+        }))
+        .unwrap();
+        assert!(st.registered && !st.revoked && st.pending.is_none());
+        assert_eq!(st.device, Some(HubLinkedDevice { name: "mini".into(), role: "main_server".into() }));
+        let waiting: HubLinkStatus = serde_json::from_value(json!({
+            "registered": false, "revoked": false, "last_error": null,
+            "pending": {"user_code": "BCDF-GHJK", "verification_uri": "https://darkpyonix.dev/link",
+                        "verification_uri_complete": "https://darkpyonix.dev/link?code=BCDF-GHJK", "expires_at": 1700000900}
+        }))
+        .unwrap();
+        assert_eq!(waiting.pending, Some(p.clone()));
+        let bare: HubLinkStatus = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(bare, HubLinkStatus::default());
+    }
+
+    #[test]
+    fn fr_c2_owner_approves_a_link_code() {
+        assert_eq!(hub_link_code_path("BCDF-GHJK"), "/hub/link-codes/BCDF-GHJK");
+        assert!(!hub_link_code_path("a/b?c").contains("a/b"));
+        assert_eq!(hub_decide_body(true), json!({"approve": true}));
+        assert_eq!(hub_decide_body(false), json!({"approve": false}));
+        // Deciding is an owner route; looking up who asks is not.
+        assert!(crate::core::owner::owner_route(&Method::POST, &format!("/api{}", hub_link_code_path("BCDF-GHJK"))));
+        assert!(!crate::core::owner::owner_route(&Method::GET, &format!("/api{}", hub_link_code_path("BCDF-GHJK"))));
+        let r: LinkCodeRequest = serde_json::from_value(json!({
+            "user_code": "BCDF-GHJK", "endpoint_id": PEER, "name": "laptop", "role": "computer", "expires_at": 9
+        }))
+        .unwrap();
+        assert_eq!(
+            r,
+            LinkCodeRequest { user_code: "BCDF-GHJK".into(), endpoint_id: PEER.into(), name: "laptop".into(), role: "computer".into(), expires_at: 9 }
+        );
+    }
+
+    #[test]
+    fn fr_c2_hub_link_refusals_are_typed_by_status_and_code() {
+        let conflict = StatusCode::CONFLICT;
+        assert!(matches!(refusal(StatusCode::SERVICE_UNAVAILABLE, r#"{"error":"the hub is off","code":"hub_off"}"#), HubLinkError::HubOff));
+        assert!(matches!(refusal(conflict, r#"{"error":"x","code":"already_linked"}"#), HubLinkError::AlreadyLinked));
+        assert!(matches!(refusal(conflict, r#"{"error":"x","code":"readmit_required"}"#), HubLinkError::ReadmitRequired));
+        assert!(matches!(refusal(conflict, r#"{"error":"x","code":"hub_not_linked"}"#), HubLinkError::NotLinked));
+        assert!(matches!(refusal(StatusCode::GONE, r#"{"error":"x","code":"hub_revoked"}"#), HubLinkError::Revoked));
+        assert!(matches!(refusal(StatusCode::NOT_FOUND, r#"{"error":"x","code":"not_found"}"#), HubLinkError::CodeNotFound));
+        // A route this connection does not serve answers 404 with no body.
+        assert!(matches!(refusal(StatusCode::NOT_FOUND, ""), HubLinkError::LocalOnly));
+        assert!(matches!(
+            refusal(StatusCode::FORBIDDEN, r#"{"error":"x","code":"browser_approval_required"}"#),
+            HubLinkError::BrowserApprovalRequired
+        ));
+        assert!(matches!(refusal(StatusCode::TOO_MANY_REQUESTS, r#"{"error":"x","code":"rate_limited"}"#), HubLinkError::RateLimited));
+        assert!(matches!(refusal(StatusCode::BAD_GATEWAY, r#"{"error":"x","code":"hub_unreachable"}"#), HubLinkError::HubUnreachable));
+        // A 409 with no known code stays the plain error, with its status.
+        let e = refusal(conflict, r#"{"error":"conflict on the hub (409): x"}"#);
+        assert!(matches!(e, HubLinkError::Api(_)));
+        assert_eq!(e.status(), Some(409));
+        let e = refusal(StatusCode::FORBIDDEN, r#"{"error":"x","code":"owner_required"}"#);
+        assert!(matches!(&e, HubLinkError::Api(a) if a.is_owner_required()));
+        let e = refusal(StatusCode::FORBIDDEN, r#"{"error":"x","code":"scope_denied"}"#);
+        assert!(matches!(&e, HubLinkError::Api(a) if a.is_scope_denied()));
+        assert_eq!(HubLinkError::LocalOnly.status(), Some(404));
+        assert_eq!(HubLinkError::Revoked.status(), Some(410));
     }
 }
 
@@ -4080,6 +4800,17 @@ mod device_scope_tests {
 #[cfg(test)]
 mod tools_tests {
     use super::*;
+
+    #[test]
+    fn fr_s14c_integration_activity_decodes_and_escapes_the_id() {
+        let a: IntegrationActivity = serde_json::from_value(json!({"activity": [
+            {"session_id": "s1", "tool": "create_issue_comment", "outcome": "refused", "at": 5, "later": 1}
+        ]}))
+        .unwrap();
+        assert_eq!(a.activity[0].tool, "create_issue_comment");
+        assert_eq!(a.activity[0].outcome, "refused");
+        assert_eq!(integration_activity_path("acme github"), "/tools/integrations/acme%20github/activity");
+    }
 
     #[test]
     fn fr_l38_tools_catalog_decodes_the_server_body_and_ignores_unknown_fields() {

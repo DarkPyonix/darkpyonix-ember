@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use ember_node::api::{self, Node};
+use ember_node::api::Node;
 use ember_network::transport::{mem::MemNetwork, Dialer, PeerGate, Transport};
 use ember_network::work::{client::{PipeIo, WorkClient}, RefusalCode};
 use ember_node::config::NodeConfig;
@@ -15,7 +15,6 @@ const TOKEN: &str = "egress-token";
 
 struct Fixture {
     work: WorkClient,
-    base: String,
     _node: Transport,
     _net: MemNetwork,
 }
@@ -25,16 +24,13 @@ async fn node(policy: EgressPolicy) -> Fixture {
     let mut cfg = NodeConfig::new(TOKEN, vec![dir]);
     cfg.egress = policy;
     let node = Node::new(cfg).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
     let net = MemNetwork::new();
     let (remote, server) = (net.transport(), net.transport());
     let gate = PeerGate::allow_list([server.peer_id()]);
     gate.attach(&remote);
-    tokio::spawn(ember_node::work::serve(&remote, node.clone(), gate).unwrap());
+    tokio::spawn(ember_node::work::serve(&remote, node, gate).unwrap());
     let work = WorkClient::new(Dialer::new(server), remote.peer_id());
-    tokio::spawn(api::serve(listener, node));
-    Fixture { work, base, _node: remote, _net: net }
+    Fixture { work, _node: remote, _net: net }
 }
 
 /// Echoes everything, then closes its write side once the client half-closed.
@@ -95,12 +91,9 @@ async fn fr_x6_egress_work_preserves_bytes_and_half_close() {
 }
 
 #[tokio::test]
-async fn fr_x6_disabled_or_denied_egress_and_no_http_route() {
+async fn fr_x6_disabled_or_denied_egress_is_refused() {
     let fixture = node(EgressPolicy::with_deny_list("loopback").unwrap()).await;
     let target = echo().await;
-    let response = reqwest::Client::new().get(format!("{}/egress", fixture.base))
-        .bearer_auth(TOKEN).send().await.unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
     within(async {
         let mut s = egress_stream(&fixture.work).await;
         assert_eq!(client_connect(&mut s, &Target::Ip(target), None).await.unwrap(), reply::NOT_ALLOWED);

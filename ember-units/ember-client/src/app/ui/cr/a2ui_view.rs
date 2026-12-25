@@ -18,7 +18,7 @@ use compose_rust::runtime::{MutableState, mutable_state_of, remember_with_key};
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{
-    Alignment, Arrangement, AssetKind, ContentScale, IconRole, ShapeRole, TextOverflow, TypeRole,
+    Alignment, Arrangement, ContentScale, IconRole, ShapeRole, TextInputKind, TextOverflow, TypeRole,
 };
 use serde_json::{Value, json};
 
@@ -38,9 +38,6 @@ use crate::core::transcript::TranscriptItem;
 /// What the toolkit cannot draw yet, and the compose-rust issue that tracks each. A placeholder
 /// names the type and the issue; remove a row when its issue ships and draw the real widget.
 pub const TOOLKIT_GAPS: &[(&str, u32)] = &[
-    ("TextField.obscured", 1165),
-    ("TextField.number", 1165),
-    ("Icon", 1166),
     ("Image.format", 1167),
     ("Video", 1168),
     ("AudioPlayer", 1168),
@@ -583,33 +580,76 @@ fn column_alignment(align: &str) -> Alignment {
     }
 }
 
-/// The IconRole an A2UI icon name maps to, for an icon inside a Button.
+/// The IconRole an A2UI icon name maps to. Every name of the basic catalog has one; `None` is a
+/// name outside it.
 pub fn icon_role(name: &str) -> Option<IconRole> {
     Some(match name {
-        "accountCircle" | "person" => IconRole::Person,
+        "accountCircle" => IconRole::AccountCircle,
         "add" => IconRole::Add,
         "arrowBack" => IconRole::Back,
         "arrowForward" => IconRole::Forward,
+        "attachFile" => IconRole::AttachFile,
+        "calendarToday" => IconRole::CalendarToday,
+        "call" => IconRole::Call,
+        "camera" => IconRole::Camera,
         "check" => IconRole::Check,
         "close" => IconRole::Close,
         "delete" => IconRole::Delete,
+        "download" => IconRole::Download,
+        "edit" => IconRole::Edit,
+        "event" => IconRole::Event,
+        "error" => IconRole::Error,
+        "fastForward" => IconRole::FastForward,
         "favorite" => IconRole::Favorite,
+        "favoriteOff" => IconRole::FavoriteOff,
+        "folder" => IconRole::Folder,
+        "help" => IconRole::Help,
         "home" => IconRole::Home,
+        "info" => IconRole::Info,
+        "locationOn" => IconRole::LocationOn,
         "lock" => IconRole::Lock,
+        "lockOpen" => IconRole::LockOpen,
+        "mail" => IconRole::Mail,
         "menu" => IconRole::Menu,
-        "moreVert" | "moreHoriz" => IconRole::More,
+        "moreVert" => IconRole::MoreVert,
+        "moreHoriz" => IconRole::More,
+        "notificationsOff" => IconRole::NotificationsOff,
         "notifications" => IconRole::Bell,
+        "pause" => IconRole::Pause,
+        "payment" => IconRole::Payment,
+        "person" => IconRole::Person,
+        "phone" => IconRole::Phone,
         "photo" => IconRole::Image,
         "play" => IconRole::Play,
+        "print" => IconRole::Print,
         "refresh" => IconRole::Refresh,
+        "rewind" => IconRole::Rewind,
         "search" => IconRole::Search,
         "send" => IconRole::Send,
         "settings" => IconRole::Settings,
         "share" => IconRole::Share,
         "shoppingCart" => IconRole::Bag,
+        "skipNext" => IconRole::SkipNext,
+        "skipPrevious" => IconRole::SkipPrevious,
         "star" => IconRole::Star,
+        "starHalf" => IconRole::StarHalf,
+        "starOff" => IconRole::StarOff,
+        "stop" => IconRole::Stop,
+        "upload" => IconRole::Upload,
+        "visibility" => IconRole::Visibility,
+        "visibilityOff" => IconRole::VisibilityOff,
+        "volumeDown" => IconRole::VolumeDown,
+        "volumeMute" => IconRole::VolumeMute,
+        "volumeOff" => IconRole::VolumeOff,
+        "volumeUp" => IconRole::VolumeUp,
+        "warning" => IconRole::Warning,
         _ => return None,
     })
+}
+
+/// The placeholder text for an icon name outside the basic catalog.
+pub fn unknown_icon_label(name: &str) -> String {
+    format!("Icon \"{name}\": 알 수 없는 아이콘")
 }
 
 /// Whether an image URL names a format the toolkit can draw (PNG, JPEG, SVG). A URL without
@@ -790,7 +830,7 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                     let name = ctx.text(k, "name", base);
                     match icon_role(&name) {
                         Some(role) => (String::new(), Some(role)),
-                        None => (gap_label("Icon", "Icon"), None),
+                        None => (unknown_icon_label(&name), None),
                     }
                 }
                 _ => (String::new(), None),
@@ -842,7 +882,10 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                 };
                 let (inner2, child) = (inner.clone(), child.clone());
                 let content = move || match (icon, &child) {
-                    (Some(role), _) => RoleIcon(role, if kind == ButtonKind::Primary { s.text } else { p.text_2 }),
+                    (Some(role), _) => {
+                        let color = if kind == ButtonKind::Primary { s.text } else { p.text_2 };
+                        { use ::compose_rust::ui::RoleIcon; RoleIcon!(role, color = paint(color)) };
+                    }
                     (None, Some(k)) => draw(&inner2, k, base),
                     (None, None) => {}
                 };
@@ -875,11 +918,6 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
         }
         ComponentKind::TextField => {
             let variant = c.prop("variant").and_then(Value::as_str).unwrap_or("shortText");
-            match variant {
-                "obscured" => return placeholder(&gap_label("TextField (obscured)", "TextField.obscured")),
-                "number" => return placeholder(&gap_label("TextField (number)", "TextField.number")),
-                _ => {}
-            }
             let label = label_of("label");
             let value = label_of("value");
             let placeholder_text = label_of("placeholder");
@@ -903,6 +941,9 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                 text: Some(value),
                 placeholder: placeholder_text,
                 multiline: variant == "longText",
+                obscured: variant == "obscured",
+                // A catalog number may have a fraction.
+                input_kind: if variant == "number" { TextInputKind::Decimal } else { TextInputKind::Text },
                 text_handle: Some(handle),
                 on_value_change: Some(Box::new(move |v: String| {
                     *reported.borrow_mut() = Some(v.clone());
@@ -1007,32 +1048,19 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                 }
             }
         }
-        ComponentKind::Icon => placeholder(&gap_label(&format!("Icon \"{}\"", label_of("name")), "Icon")),
+        ComponentKind::Icon => {
+            let name = label_of("name");
+            match icon_role(&name) {
+                Some(role) => {
+                    { use ::compose_rust::ui::RoleIcon; RoleIcon!(role, color = paint(p.text_2)) };
+                }
+                None => placeholder(&unknown_icon_label(&name)),
+            }
+        }
         ComponentKind::Video => placeholder(&gap_label("Video", "Video")),
         ComponentKind::AudioPlayer => placeholder(&gap_label("AudioPlayer", "AudioPlayer")),
         ComponentKind::Unknown(name) => placeholder(&unknown_label(name)),
     }
-}
-
-/// What registers an icon by its role: the role's tag as two little-endian bytes, the form the
-/// toolkit's `register_icon` sends. One static slice per role, because the toolkit's asset
-/// registry knows a picture by the address of its bytes, so each role is registered once.
-static ROLE_TAGS: [[u8; 2]; 256] = role_tags();
-
-const fn role_tags() -> [[u8; 2]; 256] {
-    let mut tags = [[0u8; 2]; 256];
-    let mut i = 0;
-    while i < 256 {
-        tags[i] = (i as u16).to_le_bytes();
-        i += 1;
-    }
-    tags
-}
-
-/// The design system's icon for `role`, tinted `color`, at the size an icon has there.
-fn RoleIcon(role: IconRole, color: compose_rust::Color) {
-    let id = compose_rust::asset(AssetKind::VectorIcon, &ROLE_TAGS[role as u16 as usize]);
-    { use ::compose_rust::ui::Icon; Icon!(id, color = paint(color)) };
 }
 
 /// The name of a Button that has no text label: the first text, or failing that the first icon
@@ -1273,28 +1301,64 @@ mod tests {
     fn fr_l43_a2_unmapped_is_a_placeholder_naming_its_type() {
         let _guard = crate::app::services::test_guard();
         let components = r#"[
-            {"id":"root","component":"Column","children":["v","a","i","x","pw","num","img"]},
+            {"id":"root","component":"Column","children":["v","a","i","x","img"]},
             {"id":"v","component":"Video","url":"https://e/v.mp4"},
             {"id":"a","component":"AudioPlayer","url":"https://e/a.mp3"},
-            {"id":"i","component":"Icon","name":"star"},
+            {"id":"i","component":"Icon","name":"unicorn"},
             {"id":"x","component":"Chart"},
-            {"id":"pw","component":"TextField","label":"pw","value":"","variant":"obscured"},
-            {"id":"num","component":"TextField","label":"n","value":"","variant":"number"},
             {"id":"img","component":"Image","url":"https://e/p.webp"}
         ]"#;
         let (_host, tree) = host_for(&create(components, "{}"));
         for want in [
             "Video: 아직 지원되지 않음 (compose-rust#1168)".to_string(),
             "AudioPlayer: 아직 지원되지 않음 (compose-rust#1168)".to_string(),
-            "Icon \"star\": 아직 지원되지 않음 (compose-rust#1166)".to_string(),
+            unknown_icon_label("unicorn"),
             unknown_label("Chart"),
-            "TextField (obscured): 아직 지원되지 않음 (compose-rust#1165)".to_string(),
-            "TextField (number): 아직 지원되지 않음 (compose-rust#1165)".to_string(),
             "Image: 아직 지원되지 않음 (compose-rust#1167)".to_string(),
         ] {
             assert!(tree.has_text(&want), "no placeholder {want}");
         }
-        assert!(!tree.widgets.iter().any(|w| w == "TextField"), "an unsupported field is not drawn as a plain one");
+    }
+
+    #[test]
+    fn fr_l43_a2_a_password_and_a_number_field_say_so_to_the_toolkit() {
+        let _guard = crate::app::services::test_guard();
+        let field = |variant: &str| {
+            let components = format!(
+                r#"[{{"id":"root","component":"TextField","label":"f","value":"","variant":"{variant}"}}]"#
+            );
+            let (_host, tree) = host_for(&create(&components, "{}"));
+            assert!(tree.widgets.iter().any(|w| w == "TextField"), "{variant}: {:?}", tree.widgets);
+            (tree.dump.contains("TextFieldObscured"), tree.dump.contains("TextFieldInputKind"))
+        };
+        assert_eq!(field("shortText"), (false, false));
+        assert_eq!(field("obscured"), (true, false));
+        assert_eq!(field("number"), (false, true));
+    }
+
+    #[test]
+    fn fr_l43_a2_every_catalog_icon_is_drawn() {
+        let _guard = crate::app::services::test_guard();
+        // The names of the basic catalog's `Icon`.
+        let names = [
+            "accountCircle", "add", "arrowBack", "arrowForward", "attachFile", "calendarToday",
+            "call", "camera", "check", "close", "delete", "download",
+            "edit", "event", "error", "fastForward", "favorite", "favoriteOff",
+            "folder", "help", "home", "info", "locationOn", "lock",
+            "lockOpen", "mail", "menu", "moreVert", "moreHoriz", "notificationsOff",
+            "notifications", "pause", "payment", "person", "phone", "photo",
+            "play", "print", "refresh", "rewind", "search", "send",
+            "settings", "share", "shoppingCart", "skipNext", "skipPrevious", "star",
+            "starHalf", "starOff", "stop", "upload", "visibility", "visibilityOff",
+            "volumeDown", "volumeMute", "volumeOff", "volumeUp", "warning",
+        ];
+        let mut roles = std::collections::HashSet::new();
+        for name in names {
+            let role = icon_role(name).unwrap_or_else(|| panic!("{name} has no icon"));
+            assert!(roles.insert(role as u16), "{name} shares another name's icon");
+        }
+        let (_host, tree) = host_for(&create(r#"[{"id":"root","component":"Icon","name":"star"}]"#, "{}"));
+        assert!(tree.widgets.iter().any(|w| w == "Icon"), "{:?}", tree.widgets);
     }
 
     #[test]
@@ -1302,7 +1366,7 @@ mod tests {
         let src = include_str!("a2ui_view.rs");
         let src = &src[..src.find("#[cfg(test)]").unwrap()];
         assert_eq!(src.matches("compose-rust#{issue}").count(), 1);
-        for issue in ["1165", "1166", "1167", "1168"] {
+        for issue in ["1167", "1168"] {
             assert_eq!(src.matches(issue).count(), TOOLKIT_GAPS.iter().filter(|(_, n)| n.to_string() == issue).count());
         }
     }

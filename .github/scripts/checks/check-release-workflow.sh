@@ -88,13 +88,26 @@ for icon in assets/brand/app-icon.png assets/brand/app-icon.ico; do
         || { echo "error: ember-units/ember-client/Dioxus.toml [bundle] icon must list $icon" >&2; fail=1; }
     [ -f "ember-units/ember-client/$icon" ] || { echo "error: ember-units/ember-client/$icon missing" >&2; fail=1; }
 done
+# The Linux packagers refuse a size the hicolor theme has no directory for (16 to 512 px), so every
+# Linux --icon names the 512 px PNG, never the 1024 px one.
+linux_icon=ember-units/ember-client/assets/brand/app-icon-512.png
+[ -f "$linux_icon" ] || { echo "error: $linux_icon missing" >&2; fail=1; }
+if grep -q -- '--icon ember-units/ember-client/assets/brand/app-icon.png' "$f"; then
+    echo "error: $f: a Linux packager is given the 1024 px icon; pass $linux_icon" >&2; fail=1
+fi
+if [ -f "$linux_icon" ] && command -v python3 >/dev/null 2>&1; then
+    size=$(python3 -c 'import struct,sys; d=open(sys.argv[1],"rb").read(24); print(struct.unpack(">II",d[16:24]))' "$linux_icon")
+    [ "$size" = "(512, 512)" ] || { echo "error: $linux_icon is $size, not 512x512" >&2; fail=1; }
+fi
 if grep -q 'rsvg-convert' "$f"; then echo "error: $f: the icon comes from Dioxus.toml, not a rasterising step" >&2; fail=1; fi
 if git ls-files 2>/dev/null | grep -Eiq '\.(jks|keystore)$'; then
     echo 'error: a keystore is committed; it belongs in the EMBER_ANDROID_* secrets' >&2; fail=1
 fi
 [ "$(grep -c 'contents: write' "$f")" = 1 ] || { echo "error: $f: only the publish job may have contents: write" >&2; fail=1; }
+need 'cp ember-units/ember-node/scripts/install-bwrap\.sh "stage/\$name/"' 'Linux node archives must bundle install-bwrap.sh'
 for s in .github/scripts/release/check-tag-version.sh .github/scripts/release/pack-velopack.sh \
          .github/scripts/release/dry-run-summary.sh ember-units/ember-client/scripts/build-android.sh \
+         ember-units/ember-node/scripts/install-bwrap.sh \
          .github/scripts/ose/VERSION; do
     [ -f "$s" ] || { echo "error: $s missing" >&2; fail=1; }
 done

@@ -56,12 +56,19 @@ jobs:
     strategy:
       # A dry run shows every target's failure at once; a tag stops at the first.
       fail-fast: ${{ github.event_name != 'workflow_dispatch' }}
+      # server_features: the project mount, so a Claude Code session on another computer edits
+      # that computer's files (SPEC FR-X1, FR-X2). macOS: loopback NFS and the built-in
+      # /sbin/mount_nfs; Linux: in-process FUSE (pure Rust, no libfuse to build), which needs the
+      # `fuse3` package (setuid fusermount3) on the server at run time. Without a working mount
+      # the server refuses such a session instead of running it on its own disk.
+      # Checked by fr_x1_release_build_ships_a_project_mount (ember-units/ember-server/tests).
       matrix:
         include:
-          - { os: macos-15, target: macos-arm64 }
-          - { os: ubuntu-24.04, target: linux-x86_64 }
-          - { os: ubuntu-24.04-arm, target: linux-aarch64 }
+          - { os: macos-15, target: macos-arm64, server_features: mount-nfs }
+          - { os: ubuntu-24.04, target: linux-x86_64, server_features: mount-fuse }
+          - { os: ubuntu-24.04-arm, target: linux-aarch64, server_features: mount-fuse }
     env:
+      SERVER_FEATURES: ${{ matrix.server_features }}
       CARGO_BUILD_JOBS: "2"
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -75,14 +82,13 @@ jobs:
             ember-units/ember-node
       - name: Build server and node
         run: |
-          (cd ember-units/ember-server && cargo build --release --locked)
+          (cd ember-units/ember-server && cargo build --release --locked --features "$SERVER_FEATURES")
           (cd ember-units/ember-node && cargo build --release --locked)
       - name: Ad hoc sign macOS binaries
         if: runner.os == 'macOS'
         run: |
           for b in ember-units/ember-server/target/release/ember-server ember-units/ember-server/target/release/ember-exec \
-                   ember-units/ember-server/target/release/ember-a2a ember-units/ember-node/target/release/ember-node \
-                   ember-units/ember-node/target/release/ember-term; do
+                   ember-units/ember-server/target/release/ember-a2a ember-units/ember-node/target/release/ember-node; do
             codesign --force --deep -s - "$b"
             codesign --verify --verbose "$b"
           done
@@ -97,14 +103,15 @@ jobs:
             name="ember-${crate}-${TAG}-${TARGET}"
             mkdir -p "stage/$name"
             for p in "$@"; do cp "ember-units/ember-$crate/target/release/$p" "stage/$name/"; done
+            # A Linux node requires bubblewrap for sandboxed exec work; install-bwrap.sh installs it.
+            if [ "$crate" = node ] && [ "${TARGET#linux-}" != "$TARGET" ]; then
+              cp ember-units/ember-node/scripts/install-bwrap.sh "stage/$name/"
+            fi
             tar -C stage -czf "dist/$name.tar.gz" "$name"
             (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi > "$name.tar.gz.sha256")
           }
-          # ember-term ships next to ember-server too: the server puts that folder on the
-          # OSE's PATH for VS Code tasks (SPEC FR-P5, #26).
-          cp ember-units/ember-node/target/release/ember-term ember-units/ember-server/target/release/ember-term
-          pack server ember-server ember-exec ember-a2a ember-term
-          pack node ember-node ember-term
+          pack server ember-server ember-exec ember-a2a
+          pack node ember-node
           ls -l dist
       - uses: actions/upload-artifact@v4
         with:
@@ -219,7 +226,7 @@ jobs:
           compose-rust/scripts/packager-linux/appimage.sh \
             --dioxus-toml ember-units/ember-client/Dioxus.toml --exec ember-app \
             --payload stage/linux-payload \
-            --icon ember-units/ember-client/assets/brand/app-icon.png \
+            --icon ember-units/ember-client/assets/brand/app-icon-512.png \
             --version "${TAG#v}" --out-dir dist
       - name: Package the client (Linux .deb and .rpm)
         if: runner.os == 'Linux'
@@ -233,7 +240,7 @@ jobs:
           cargo build --release --locked --manifest-path compose-rust/Cargo.toml -p packager-linux
           packager="$PWD/compose-rust/target/release/packager-linux"
           common=(--dioxus-toml ember-units/ember-client/Dioxus.toml --exec ember-app
-                  --icon ember-units/ember-client/assets/brand/app-icon.png
+                  --icon ember-units/ember-client/assets/brand/app-icon-512.png
                   --version "${TAG#v}" --payload stage/linux-payload)
           "$packager" deb "${common[@]}" --out stage/deb
           # xz, not zstd: older dpkg and the package checks read it.
@@ -275,7 +282,7 @@ jobs:
           # until one is started.
           dbus-run-session -- compose-rust/scripts/packager-linux/flatpak.sh \
             --dioxus-toml ember-units/ember-client/Dioxus.toml --exec ember-app \
-            --icon ember-units/ember-client/assets/brand/app-icon.png \
+            --icon ember-units/ember-client/assets/brand/app-icon-512.png \
             --version "${TAG#v}" --prebuilt-path ember-app-flatpak.tar.gz \
             --out "$out" --build "$repo"
           flatpak build-bundle "$repo" "dist/ember-app-$TAG-$TARGET.flatpak" "$id"
@@ -369,6 +376,12 @@ jobs:
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$sdk/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
           ls "$sdk/ndk/$NDK_VERSION/toolchains/llvm/prebuilt"
+      # Maven Central answers 429 Too Many Requests to busy runners (em-train-24, #1261); its
+      # requests go to Google's mirror of it instead (as in test.yml).
+      - name: Use Google's Maven Central mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp .github/scripts/gradle/maven-mirror.init.gradle.kts ~/.gradle/init.d/
       - uses: actions/cache@v4
         with:
           path: |

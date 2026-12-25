@@ -20,15 +20,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine;
-use ember_network::transfer::limits::{Limits, DEFAULT_MAX_BYTES};
+use ember_network::transfer::limits::{Limits, DEFAULT_MAX_BYTES, OFFER_TTL_MS};
 use ember_network::transfer::mode::ReceiveMode;
 use ember_network::transfer::names::clean_offer_paths;
-use ember_network::transfer::state::OFFER_TTL_MS;
 use ember_network::transfer::store::{
     DeclaredFile, HistoryRecord, ReceiveWriter, StoreError, StoredFile, TransferDirection,
     TransferResult,
 };
-use ember_network::transfer::wire::DeclineCode;
 use ember_network::transport::PeerId;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -374,10 +372,7 @@ impl TransferManager {
     ) -> Result< serde_json::Value, TransferApiError> {
         if let Some(pid) = peer_id {
             if !self.is_peer_registered(pid) {
-                return Err(TransferApiError::Forbidden(format!(
-                    "{:?}: peer is not a registered device",
-                    DeclineCode::NotRegistered
-                )));
+                return Err(TransferApiError::Forbidden("NotRegistered: peer is not a registered device".into()));
             }
         }
         if files.is_empty() {
@@ -395,16 +390,10 @@ impl TransferManager {
 
         let mut g = self.inner.lock().unwrap();
         if let Err(e) = g.limits.check_total(total) {
-            return Err(TransferApiError::PayloadTooLarge(format!(
-                "{:?}: {e}",
-                DeclineCode::TooLarge
-            )));
+            return Err(TransferApiError::PayloadTooLarge(format!("TooLarge: {e}")));
         }
         if matches!(g.mode, ReceiveMode::Off) {
-            return Err(TransferApiError::Forbidden(format!(
-                "{:?}: receive mode is off",
-                DeclineCode::ReceiveOff
-            )));
+            return Err(TransferApiError::Forbidden("ReceiveOff: receive mode is off".into()));
         }
 
         let raw_names: Vec<String> = files.iter().map(|f| f.name.clone()).collect();

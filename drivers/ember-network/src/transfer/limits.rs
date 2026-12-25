@@ -1,4 +1,7 @@
-//! The size limit of an offer (SPEC `FR-F10`).
+//! The size limit of an offer and how long it waits for an answer (SPEC `FR-F10`, `FR-F3`).
+
+/// How long an offer waits for an answer, in milliseconds. The sender waits as long.
+pub const OFFER_TTL_MS: i64 = 5 * 60 * 1000;
 
 /// Default limit per offer: 4 GiB.
 pub const DEFAULT_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;

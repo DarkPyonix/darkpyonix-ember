@@ -6,7 +6,8 @@
 //! `getExactExpressionStartAndEnd`: the run of characters around the pointer that are not
 //! operators, brackets or spaces (`->` is kept), without a leading `...`, cut after the word under
 //! the pointer, so `a.b.c` hovered on `b` is `a.b`. Columns are 1-based UTF-16 code units, as in
-//! Monaco. A language extension's `EvaluatableExpressionProvider` is not asked yet (#445).
+//! Monaco. Where a language extension registered an `EvaluatableExpressionProvider` for the
+//! document, the session core asks it instead and [`provided_expression`] reads its answer.
 //!
 //! The value comes as `DebugHoverComputer.evaluate` gets it: an adapter with
 //! `supportsEvaluateForHovers` is sent `evaluate` with the context `hover` (and the hovered line,
@@ -141,6 +142,43 @@ pub fn expression_at(line: &str, column: u32) -> Option<HoverExpression> {
     })
 }
 
+/// What an `EvaluatableExpressionProvider` gave a hover: the expression and its 1-based range,
+/// `end_column` exclusive (Monaco's `IRange`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvidedExpression {
+    pub expression: String,
+    pub start_line: u32,
+    pub start_column: u32,
+    pub end_line: u32,
+    pub end_column: u32,
+}
+
+/// Read a provider's `IEvaluatableExpression` (`{ range, expression? }`) as
+/// `getEvaluatableExpressionAtPosition` does: without an expression (or with an empty one) it is
+/// the text of the range's columns on the hovered line, `line_text`
+/// (`lineContent.substring(startColumn - 1, endColumn - 1)`, UTF-16 columns). `None` for an
+/// answer without a range, or with nothing to evaluate.
+pub fn provided_expression(dto: &serde_json::Value, line_text: &str) -> Option<ProvidedExpression> {
+    let range = dto.get("range")?;
+    let num = |k: &str| range.get(k).and_then(serde_json::Value::as_u64).map(|n| n as u32);
+    let (start_line, start_column) = (num("startLineNumber")?, num("startColumn")?);
+    let (end_line, end_column) = (num("endLineNumber")?, num("endColumn")?);
+    let expression = match dto.get("expression").and_then(serde_json::Value::as_str) {
+        Some(e) if !e.is_empty() => e.to_owned(),
+        _ => {
+            // `String.prototype.substring` clamps to the line and swaps a reversed pair.
+            let units: Vec<u16> = line_text.encode_utf16().collect();
+            let a = (start_column.saturating_sub(1) as usize).min(units.len());
+            let b = (end_column.saturating_sub(1) as usize).min(units.len());
+            String::from_utf16_lossy(&units[a.min(b)..a.max(b)])
+        }
+    };
+    if expression.is_empty() {
+        return None;
+    }
+    Some(ProvidedExpression { expression, start_line, start_column, end_line, end_column })
+}
+
 /// The names a hover looks up in the frame's scopes when the adapter cannot evaluate for hovers:
 /// the expression split at `.`, each part trimmed, empty parts dropped.
 pub fn lookup_names(expression: &str) -> Vec<String> {
@@ -243,6 +281,34 @@ impl HoverSearch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SPEC FR-L31.42, `getEvaluatableExpressionAtPosition`: a provider's expression is taken as
+    /// given; without one it is the range's text on the hovered line.
+    #[test]
+    fn fr_l31_42_debug_hover_asks_the_evaluatable_expression_provider_reads_its_answer() {
+        let range = serde_json::json!({"startLineNumber": 2, "startColumn": 9, "endLineNumber": 2, "endColumn": 20});
+        let given = serde_json::json!({"range": range, "expression": "order.items[0]"});
+        assert_eq!(
+            provided_expression(&given, "total = order.items"),
+            Some(ProvidedExpression {
+                expression: "order.items[0]".into(),
+                start_line: 2,
+                start_column: 9,
+                end_line: 2,
+                end_column: 20
+            })
+        );
+        let bare = serde_json::json!({"range": range});
+        assert_eq!(provided_expression(&bare, "total = order.items").unwrap().expression, "order.items");
+        let empty = serde_json::json!({"range": range, "expression": ""});
+        assert_eq!(provided_expression(&empty, "total = order.items").unwrap().expression, "order.items");
+        // Columns count UTF-16 units and clamp to the line.
+        let wide = serde_json::json!({"range": {"startLineNumber": 1, "startColumn": 3, "endLineNumber": 1, "endColumn": 99}});
+        assert_eq!(provided_expression(&wide, "a 😀b").unwrap().expression, "😀b");
+        assert_eq!(provided_expression(&serde_json::json!({"expression": "x"}), "x"), None, "no range");
+        let nothing = serde_json::json!({"range": {"startLineNumber": 1, "startColumn": 5, "endLineNumber": 1, "endColumn": 5}});
+        assert_eq!(provided_expression(&nothing, "abc"), None, "nothing to evaluate");
+    }
 
     /// The cases of Code-OSS's `debugUtils.test.ts` (`getExactExpressionStartAndEnd`).
     #[test]

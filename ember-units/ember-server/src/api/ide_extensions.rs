@@ -3,9 +3,9 @@
 //!
 //! | Method | Path | Body | Answer |
 //! | ------ | ---- | ---- | ------ |
-//! | POST | `/api/computers/{id}/ide/extensions` | `{"id":"publisher.name","version":"1.2.3"}` | 200 `{installed,id,output}` |
+//! | POST | `/api/computers/{id}/ide/extensions` | `{"id":"publisher.name","version":"1.2.3","market":"<id>"}` | 200 `{installed,id,output}` |
 //! | DELETE | `/api/computers/{id}/ide/extensions/{publisher.name}` | none | 200 `{uninstalled,id,output}` |
-//! | GET | `/api/ide/extensions/search?q=<text>&offset=<n>` | none | 200 `{offset,total,extensions}` |
+//! | GET | `/api/ide/extensions/search?q=<text>&offset=<n>&market=<id>` | none | 200 `{offset,total,extensions}` |
 //!
 //! Every computer's OSE runs on its node, the local computer's on the node the composing binary
 //! hands this server (SPEC FR-D1): install and uninstall use the node work protocol, and the
@@ -25,6 +25,9 @@
 //! answer is rebuilt into fixed fields with capped text; URL fields are dropped, so a client never
 //! fetches a third-party URL; an entry whose id the install route would refuse is dropped.
 //!
+//! **Install from a user market** (FR-L31.14a (4)): the server downloads the file and hands it to
+//! the node (`market_vsix`). From Open VSX the OSE downloads it itself.
+//!
 //! There is no list route: the installed list is the scan the editor session reads on the OSE
 //! management connection. The routes sit in the token-protected router and are not exempt; the
 //! guest door never serves them.
@@ -42,6 +45,8 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::ide_markets::{Markets, Resolve, OPEN_VSX_ID};
+use super::market_vsix::MarketError;
 use crate::computers::{Computers, LOCAL};
 use crate::computers::valid_computer_id;
 use ember_network::editor_config::extension_spec;
@@ -217,20 +222,28 @@ impl Gallery {
 #[derive(Clone)]
 struct St {
     computers: Arc<Computers>,
+    /// The Open VSX gallery (a loopback fake in tests).
     gallery: Gallery,
+    /// The user's markets (FR-L31.14a); none in the tests that name only Open VSX.
+    markets: Option<Arc<Markets>>,
 }
 
-pub fn router(computers: Arc<Computers>) -> Router {
-    router_with_gallery(computers, Gallery::open_vsx())
+pub fn router(computers: Arc<Computers>, markets: Arc<Markets>) -> Router {
+    routes(St { computers, gallery: Gallery::open_vsx(), markets: Some(markets) })
 }
 
-/// Like [`router`] with the gallery given (tests name a loopback fake).
+/// Like [`router`] with the Open VSX gallery given and no user markets (tests name a loopback
+/// fake).
 pub fn router_with_gallery(computers: Arc<Computers>, gallery: Gallery) -> Router {
+    routes(St { computers, gallery, markets: None })
+}
+
+fn routes(st: St) -> Router {
     Router::new()
         .route("/api/computers/{id}/ide/extensions", post(install))
         .route("/api/computers/{id}/ide/extensions/{extension}", delete(uninstall))
         .route("/api/ide/extensions/search", get(search))
-        .with_state(St { computers, gallery })
+        .with_state(st)
 }
 
 #[derive(Deserialize)]
@@ -238,6 +251,8 @@ pub fn router_with_gallery(computers: Arc<Computers>, gallery: Gallery) -> Route
 struct InstallRequest {
     id: String,
     version: Option<String>,
+    /// A market id (FR-L31.14a); Open VSX when absent. Never a host.
+    market: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -246,6 +261,9 @@ struct SearchParams {
     q: String,
     #[serde(default)]
     offset: u64,
+    /// A market id (FR-L31.14a); Open VSX when absent. Never a host.
+    #[serde(default)]
+    market: Option<String>,
 }
 
 fn error(code: StatusCode, msg: impl Into<String>) -> Response {
@@ -307,15 +325,51 @@ fn node_response(
     }
 }
 
+/// The user market `id` names with its checked address, `None` for Open VSX (named or not), or
+/// the answer: 404 for a market the server does not have, 403 for a refused one.
+fn user_market(st: &St, id: Option<&str>) -> Result<Option<(Arc<Markets>, String)>, Box<Response>> {
+    let id = id.unwrap_or(OPEN_VSX_ID);
+    if id == OPEN_VSX_ID {
+        return Ok(None);
+    }
+    let unknown = || Err(Box::new(error(StatusCode::NOT_FOUND, format!("no market {id:?}"))));
+    let Some(markets) = &st.markets else { return unknown() };
+    match markets.resolve(id) {
+        Ok(Resolve::Url(base)) => Ok(Some((markets.clone(), base))),
+        Ok(Resolve::Unknown) => unknown(),
+        Ok(Resolve::Refused(r)) => Err(Box::new(error(StatusCode::FORBIDDEN, r.to_string()))),
+        Err(e) => Err(Box::new(error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))),
+    }
+}
+
 async fn install_on_node(st: &St, computer: &str, body: &[u8]) -> Response {
     let request: InstallRequest = match serde_json::from_slice(body) {
         Ok(request) => request,
         Err(e) => return error(StatusCode::BAD_REQUEST, format!("bad request body: {e}")),
     };
+    let market = match user_market(st, request.market.as_deref()) {
+        Ok(market) => market,
+        Err(answer) => return *answer,
+    };
     let node = match st.computers.work(computer) {
         Ok(node) => node,
         Err(e) => return error(StatusCode::BAD_GATEWAY, format!("node unreachable: {e:#}")),
     };
+    if let Some((markets, base)) = market {
+        if let Err(m) = extension_spec(&request.id, request.version.as_deref()) {
+            return error(StatusCode::BAD_REQUEST, m);
+        }
+        let installed = super::market_vsix::install(
+            markets.probe(), &base, &node, &request.id, request.version.as_deref(), NODE_INSTALL_TIMEOUT,
+        )
+        .await;
+        return match installed {
+            Ok(answer) => node_response(computer, Ok(Ok(answer))),
+            Err(MarketError::Node(e)) => node_response(computer, Ok(Err(e))),
+            Err(e @ (MarketError::NoFile(_) | MarketError::NoVersion(_))) => error(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()),
+            Err(e) => error(StatusCode::BAD_GATEWAY, e.to_string()),
+        };
+    }
     node_response(computer, tokio::time::timeout(
         NODE_INSTALL_TIMEOUT, node.install_ose_extension(&request.id, request.version.as_deref())
     ).await)
@@ -358,7 +412,16 @@ async fn search(State(st): State<St>, params: Result<Query<SearchParams>, QueryR
     if params.offset > SEARCH_OFFSET_MAX {
         return error(StatusCode::BAD_REQUEST, format!("offset must be at most {SEARCH_OFFSET_MAX}"));
     }
-    match st.gallery.search(&q, params.offset).await {
+    let other;
+    let gallery = match user_market(&st, params.market.as_deref()) {
+        Ok(None) => &st.gallery,
+        Ok(Some((_, base))) => {
+            other = Gallery::with_base(&base);
+            &other
+        }
+        Err(answer) => return *answer,
+    };
+    match gallery.search(&q, params.offset).await {
         Ok(page) => Json(page).into_response(),
         Err(m) => error(StatusCode::BAD_GATEWAY, m),
     }

@@ -1866,6 +1866,10 @@ mod tests {
         assert!(gh.status_path.is_some());
         assert_eq!(gh.access.default, Ask);
         assert_eq!(c.clis.iter().find(|t| t.id == "uv").unwrap().access.default, Allow);
+        // FR-S14h: the four private services are 차단 by default and locked there, as on a server.
+        let locked: Vec<&str> = c.integrations.iter().filter(|t| default_tri(t, &t.access).locked).map(|t| t.id.as_str()).collect();
+        assert_eq!(locked, ["calendar", "slack", "discord", "mail"]);
+        assert!(c.integrations.iter().filter(|t| default_tri(t, &t.access).locked).all(|t| t.access.default == Deny));
         // Agents are keyed by agent kind and sessions by the demo's session ids.
         for t in ToolKind::ALL.iter().flat_map(|k| c.of(*k)) {
             assert!(t.access.agents.keys().all(|k| k == "claude-code" || k == "codex"), "{}", t.id);

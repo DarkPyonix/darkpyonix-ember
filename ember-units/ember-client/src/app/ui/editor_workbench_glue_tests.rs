@@ -776,7 +776,7 @@ fn fr_l31_37_the_top_bar_draws_no_part_over_another_at_any_width() {
     use compose_rust::protocol::HostEvent;
     use compose_rust::{EventPayload, WindowHeightClass, WindowSizeClass};
     let _guard = crate::app::services::test_guard();
-    for (width, leading) in [(390.0_f32, 0.0_f32), (390.0, 78.0), (560.0, 78.0), (768.0, 78.0), (1024.0, 78.0), (1440.0, 78.0)] {
+    for (width, leading) in [(390.0_f32, 0.0_f32), (390.0, 78.0), (560.0, 78.0), (600.0, 78.0), (768.0, 78.0), (900.0, 78.0), (1024.0, 78.0), (1440.0, 78.0)] {
         // A toolkit Host resets the window's measurement when it is made, so it comes first.
         let mut toolkit = compose_rust::Host::new(|| Box::new(compose_rust::Recomposer::new(toolkit_probe)));
         toolkit.rebuild().expect("rebuild");
@@ -813,6 +813,14 @@ fn fr_l31_37_the_top_bar_draws_no_part_over_another_at_any_width() {
             assert!(pair[0].1 <= pair[1].0 + 0.5, "at {width} (controls {leading}) two parts overlap: {parts:?}");
         }
         assert!(parts.last().is_some_and(|p| p.1 <= width), "at {width} a part leaves the window: {parts:?}");
+
+        // The find pill holds its shortcut: a crowded bar shortens the names, not the pill.
+        let hint = page.all_where(|id| page.has_class(id, "ed-sc") && page.parent(id).is_some_and(|p| page.has_class(p, "ed-find")));
+        assert_eq!(hint.len(), 1, "the find pill has one shortcut");
+        if let Some((a, b)) = span(hint[0]) {
+            let (from, to) = page.parent(hint[0]).and_then(span).expect("a shown shortcut's pill is shown");
+            assert!(from <= a && b <= to, "at {width} the shortcut {a}..{b} leaves the find pill {from}..{to}");
+        }
 
         // A name is cut inside its button, never drawn past it.
         let labels = page.all_where(|id| page.has_class(id, "ellipsis") && inside(id) && page.parent(id).is_some_and(is_button));

@@ -446,7 +446,14 @@ impl AgentAdapter for ClaudeCodeAdapter {
             });
         }
 
-        tokio::spawn(read_stdout(stdout, stdin.clone(), state.clone(), events));
+        let (ended_tx, ended) = tokio::sync::watch::channel(false);
+        {
+            let (stdin, state) = (stdin.clone(), state.clone());
+            tokio::spawn(async move {
+                read_stdout(stdout, stdin, state, events).await;
+                let _ = ended_tx.send(true);
+            });
+        }
 
         Ok(Box::new(ClaudeRun {
             child: Arc::new(Mutex::new(Some(proc.handle))),
@@ -455,6 +462,7 @@ impl AgentAdapter for ClaudeCodeAdapter {
             state,
             request_counter: 0,
             reattached,
+            ended,
             _mcp_file: mcp_file,
         }))
     }
@@ -859,6 +867,8 @@ struct ClaudeRun {
     request_counter: u64,
     /// The agent was already running (FR-S8): its prompts may be waiting for an answer.
     reattached: bool,
+    /// `true` once the CLI closed its stdout and the reader reported everything.
+    ended: tokio::sync::watch::Receiver<bool>,
     /// The private `--mcp-config` file, removed with the run.
     _mcp_file: Option<PrivateConfigFile>,
 }
@@ -1028,6 +1038,10 @@ impl AgentRun for ClaudeRun {
             }
         }
         Ok(())
+    }
+
+    fn ended(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        Some(self.ended.clone())
     }
 }
 

@@ -252,6 +252,7 @@ impl AgentAdapter for CodexAdapter {
             next_id: AtomicI64::new(0),
             mapper: Mutex::new(Mapper { channel_unverified: channel_post_unverified(&req), ..Mapper::default() }),
             closing: AtomicBool::new(false),
+            exited: AtomicBool::new(false),
         });
 
         if let Some(stderr) = stderr {
@@ -262,7 +263,14 @@ impl AgentAdapter for CodexAdapter {
                 }
             });
         }
-        tokio::spawn(read_loop(conn.clone(), stdout, events.clone()));
+        let (ended_tx, ended) = tokio::sync::watch::channel(false);
+        {
+            let (conn, events) = (conn.clone(), events.clone());
+            tokio::spawn(async move {
+                read_loop(conn, stdout, events).await;
+                let _ = ended_tx.send(true);
+            });
+        }
 
         conn.request("initialize", initialize_params())
             .await
@@ -316,7 +324,7 @@ impl AgentAdapter for CodexAdapter {
         events.send(AgentEvent::NativeSession { native_id: thread_id.clone() }).await?;
 
         let effort = req.effort.clone();
-        Ok(Box::new(CodexRun { conn, child: Some(child), events, thread_id, environments, effort }))
+        Ok(Box::new(CodexRun { conn, child: Some(child), events, ended, thread_id, environments, effort }))
     }
 }
 
@@ -493,6 +501,8 @@ struct Conn {
     mapper: Mutex<Mapper>,
     /// Set by `shutdown`, so the reader does not report the exit as an error.
     closing: AtomicBool,
+    /// Set by the reader at the end of the output: no request can be answered any more.
+    exited: AtomicBool,
 }
 
 impl Conn {
@@ -513,6 +523,11 @@ impl Conn {
         if let Err(e) = self.write(&json!({ "id": id, "method": method, "params": params })).await {
             self.pending.lock().unwrap().remove(&id);
             return Err(e);
+        }
+        // Under a shim a write to an ended agent succeeds. The reader sets `exited` before it
+        // clears `pending`, so a request entered after that is dropped here.
+        if self.exited.load(Ordering::SeqCst) {
+            self.pending.lock().unwrap().remove(&id);
         }
         match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
             Ok(Ok(Ok(result))) => Ok(result),
@@ -589,6 +604,7 @@ async fn read_loop(
         }
     }
     // EOF: fail outstanding requests, and report an unexpected exit.
+    conn.exited.store(true, Ordering::SeqCst);
     conn.pending.lock().unwrap().clear();
     if !conn.closing.load(Ordering::Relaxed) {
         let evs = conn.mapper.lock().unwrap().on_exit();
@@ -605,6 +621,8 @@ struct CodexRun {
     conn: Arc<Conn>,
     child: Option<ProcHandle>,
     events: mpsc::Sender<AgentEvent>,
+    /// `true` once the app-server closed its stdout and the reader reported everything.
+    ended: tokio::sync::watch::Receiver<bool>,
     thread_id: String,
     /// `environments` for every `turn/start`: the executor the tools run through.
     environments: Value,
@@ -721,6 +739,10 @@ impl AgentRun for CodexRun {
             handle.shutdown(EXIT_GRACE).await?;
         }
         Ok(())
+    }
+
+    fn ended(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        Some(self.ended.clone())
     }
 }
 

@@ -14,6 +14,8 @@ need 'linux-x86_64' 'Linux x86_64 target missing'
 need 'SHA256SUMS' 'SHA256SUMS missing'
 need '--verify-tag' 'release must verify the tag'
 need 'codesign --force --deep -s -' 'ad hoc signing step missing'
+need '^ *bash "\$check" server .* --start$' 'the packed server must be checked and started (check-program-archives.sh, FR-S8, #1544)'
+need '^ *bash "\$check" node ' 'the packed node must be checked (check-program-archives.sh, #1544)'
 need 'ember-units/ember-client' 'client job must build ember-units/ember-client'
 need 'ember-app' 'client binary ember-app missing'
 [ -f ember-units/ember-client/Dioxus.toml ] || { echo 'error: ember-units/ember-client/Dioxus.toml missing' >&2; fail=1; }
@@ -110,7 +112,7 @@ if git ls-files 2>/dev/null | grep -Eiq '\.(jks|keystore)$'; then
 fi
 [ "$(grep -c 'contents: write' "$f")" = 1 ] || { echo "error: $f: only the publish job may have contents: write" >&2; fail=1; }
 need 'cp ember-units/ember-node/scripts/install-bwrap\.sh "stage/\$name/"' 'Linux node archives must bundle install-bwrap.sh'
-for s in .github/scripts/release/check-tag-version.sh .github/scripts/release/pack-velopack.sh \
+for s in .github/scripts/release/check-tag-version.sh .github/scripts/release/check-program-archives.sh .github/scripts/release/pack-velopack.sh \
          .github/scripts/release/dry-run-summary.sh ember-units/ember-client/scripts/build-android.sh \
          ember-units/ember-node/scripts/install-bwrap.sh \
          .github/scripts/ose/VERSION; do

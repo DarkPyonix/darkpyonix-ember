@@ -40,6 +40,7 @@ fn section(title: &str, content: impl FnOnce()) {
 
 #[Composable]
 pub fn gallery() {
+    super::shell::FollowTheme();
     let theme = ember_theme();
     let p = theme.palette;
     let sheet_open = remember(|| mutable_state_of(false));

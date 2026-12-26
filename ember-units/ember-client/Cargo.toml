@@ -106,6 +106,10 @@ ide-webview = ["dep:wry", "dep:tao", "ember-platform/webview", "tracing-subscrib
 # build and the two NFR-W1 clients of `.github/scripts/ose/regress.sh` in
 # `tests/nfr_w1_extension_regression.rs`, so that no test is `#[ignore]`d.
 live-ose = []
+# The review hooks (`app::capture`, SPEC FR-L37): `EMBER_CR_*` and the editor's capture variables
+# open a screen, sheet or scroll position at start. Only the preview pipeline
+# (`.github/scripts/preview/`, `test-previews.yml`) builds with it; any other build reads none.
+review-capture = []
 
 [dependencies]
 # Random bytes for the gateway's tokens.

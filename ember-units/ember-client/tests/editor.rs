@@ -1720,6 +1720,19 @@ mod fr_l31_tabs {
     }
 
     #[test]
+    fn fr_l31_tabs_menu_keys_go_round_the_items_that_can_run() {
+        use ember_client::app::ui::editor::menu_key_target;
+        let items = [true, false, true, false];
+        assert_eq!(menu_key_target("ArrowDown", 0, &items), Some(2));
+        assert_eq!(menu_key_target("ArrowDown", 2, &items), Some(0));
+        assert_eq!(menu_key_target("ArrowUp", 0, &items), Some(2));
+        assert_eq!(menu_key_target("Home", 2, &items), Some(0));
+        assert_eq!(menu_key_target("End", 0, &items), Some(2));
+        assert_eq!(menu_key_target("a", 0, &items), None);
+        assert_eq!(menu_key_target("ArrowDown", 0, &[false]), None);
+    }
+
+    #[test]
     fn fr_l31_tabs_reorder_moves_within_its_group_and_keeps_the_current_tab() {
         let mut t = tabs(&["a", "b", "c", "d"]);
         t.pin("a");

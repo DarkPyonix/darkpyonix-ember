@@ -1670,7 +1670,7 @@ pub mod view {
         }
         s.scm.close_diff();
         s.open_errors.borrow_mut().remove(&path);
-        let mut tabs = s.tabs;
+        let mut tabs = s.window_for(&path).tabs;
         tabs.write().open(&path);
         // A document the diff already opened is not opened again: a second open would clear its
         // unsaved mark (FR-L31.10).
@@ -1705,7 +1705,7 @@ pub mod view {
         let wanted = s.scm.working_diff_path().map(|rel| s.scm.editor_path(&s.folder, &rel));
         let requested = DIFF_DOC.with(|d| d.borrow().clone());
         if let Some(owned) = requested.as_deref().filter(|p| wanted.as_deref() != Some(*p)) {
-            let has_tab = s.tabs.read().paths().contains(&owned);
+            let has_tab = s.windows().iter().any(|w| w.tabs.read().paths().contains(&owned));
             let uri = s.uris.borrow().get(owned).cloned();
             let dirty = uri.as_ref().and_then(|u| s.bridge.borrow().document(u).map(|d| d.dirty)).unwrap_or(false);
             match super::release_diff_document(has_tab, dirty) {
@@ -2994,10 +2994,9 @@ mod tests {
         let event = bridge.on_code_changed(&uri, 1, WidgetRange::new(WidgetPos::new(0, 0), WidgetPos::new(0, 0)), "// ".into());
         assert!(matches!(event, Some((ref u, 3, _)) if *u == uri));
         bridge.apply(SessionUpdate::Dirty { uri: uri.clone(), dirty: true });
-        let tab = bridge.active_document().unwrap();
+        let tab = bridge.document(&uri).unwrap();
         assert_eq!(tab.text, "// one\n2\nthree");
         assert!(tab.dirty, "the tab shows the unsaved mark of an edit made in the diff");
-        assert_eq!(bridge.document(&uri).unwrap(), tab);
     }
 
     #[test]

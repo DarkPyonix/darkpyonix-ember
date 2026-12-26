@@ -24,7 +24,7 @@ use std::sync::Mutex;
 use crate::app::ui::editor::EditorTarget;
 
 /// One editor the shell keeps a window open for.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub struct OpenEditor {
     /// Unique in the process: the composition keys the editor's window by it.
     pub key: u64,
@@ -32,6 +32,17 @@ pub struct OpenEditor {
     /// Raised each time the user opens the same editor again; the window comes to the front
     /// when it changes.
     pub focus: u64,
+    /// Set for a window torn off another one: it shows that editor's session (FR-B5).
+    pub auxiliary: Option<Auxiliary>,
+}
+
+/// What a torn-off window belongs to.
+#[derive(Clone, PartialEq)]
+pub struct Auxiliary {
+    /// The key of the editor's main window.
+    pub main: u64,
+    /// The pointer the window opens under and follows, when a drag made it.
+    pub drag: Option<compose_rust::windows::DragFromPointer>,
 }
 
 static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
@@ -39,13 +50,24 @@ static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
 impl OpenEditor {
     /// A new editor for `target`, with a key no other editor of this process has.
     pub fn new(target: EditorTarget) -> Self {
-        Self { key: NEXT_KEY.fetch_add(1, Ordering::Relaxed), target, focus: 0 }
+        Self { key: NEXT_KEY.fetch_add(1, Ordering::Relaxed), target, focus: 0, auxiliary: None }
+    }
+
+    /// A window torn off this editor, or off one of its torn-off windows.
+    pub fn torn_off(&self, drag: Option<compose_rust::windows::DragFromPointer>) -> Self {
+        Self { auxiliary: Some(Auxiliary { main: self.main_key(), drag }), ..Self::new(self.target.clone()) }
+    }
+
+    /// The key of the main window of this editor: its own, unless it was torn off.
+    pub fn main_key(&self) -> u64 {
+        self.auxiliary.as_ref().map_or(self.key, |a| a.main)
     }
 
     /// Whether this editor already shows `target`: the same project and folder on the same
     /// computer. Opening it again brings this window forward instead of opening a second one.
     pub fn shows(&self, target: &EditorTarget) -> bool {
-        self.target.project == target.project
+        self.auxiliary.is_none()
+            && self.target.project == target.project
             && self.target.folder == target.folder
             && self.target.computer == target.computer
     }
@@ -94,6 +116,17 @@ pub fn editor_in(window: u32) -> Option<OpenEditor> {
 /// The window that holds the editor `key`, once the shell composed it.
 pub fn window_of(key: u64) -> Option<u32> {
     windows().iter().find(|(_, e)| e.key == key).map(|(w, _)| *w)
+}
+
+/// The windows of the editor `window` is one of, itself included, the main one first. A window the
+/// shell never composed (a test without a renderer) is alone.
+pub fn windows_of_editor(window: u32) -> Vec<u32> {
+    let Some(editor) = editor_in(window) else { return vec![window] };
+    let main = editor.main_key();
+    let mut found: Vec<(bool, u32)> =
+        windows().iter().filter(|(_, e)| e.main_key() == main).map(|(w, e)| (e.auxiliary.is_some(), *w)).collect();
+    found.sort_unstable();
+    found.into_iter().map(|(_, w)| w).collect()
 }
 
 /// Whether a window is the active one, and what its page does when that changes.

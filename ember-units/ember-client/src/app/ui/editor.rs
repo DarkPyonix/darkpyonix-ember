@@ -531,6 +531,16 @@ struct Tab {
     preview: bool,
 }
 
+/// A tab on its way from one window to another, with its marks (FR-B5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovedTab(Tab);
+
+impl MovedTab {
+    pub fn path(&self) -> &str {
+        &self.0.path
+    }
+}
+
 /// The open files (FR-L31.5). A tab holds its unsaved, pinned and preview marks, so closing a tab drops
 /// them. Pinned tabs always come first, as in Code-OSS, and a reorder never crosses that boundary.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -767,14 +777,41 @@ impl EditorTabs {
     pub fn close(&mut self, path: &str) {
         let Some(i) = self.index(path) else { return };
         self.closed.push_at(path, i);
-        self.tabs.remove(i);
-        self.closing.retain(|(p, _)| p != path);
+        self.remove(i);
+    }
+
+    /// Takes a tab out with its marks, to put it in another window (FR-B5). A tab whose close waits
+    /// on its save stays.
+    pub fn take(&mut self, path: &str) -> Option<MovedTab> {
+        let i = self.index(path).filter(|_| !self.is_closing(path))?;
+        Some(MovedTab(self.remove(i)))
+    }
+
+    /// Puts a tab of another window at `at`, within its own group, and makes it current. The preview
+    /// tab it would sit beside becomes permanent: a strip has one preview at most.
+    pub fn put(&mut self, moved: MovedTab, at: usize) {
+        let path = moved.0.path.clone();
+        if self.index(&path).is_none() {
+            if moved.0.preview {
+                self.tabs.iter_mut().for_each(|t| t.preview = false);
+            }
+            let pinned = self.pinned_count();
+            let (lo, hi) = if moved.0.pinned { (0, pinned) } else { (pinned, self.tabs.len()) };
+            self.tabs.insert(at.clamp(lo, hi), moved.0);
+        }
+        self.current = self.index(&path);
+    }
+
+    fn remove(&mut self, i: usize) -> Tab {
+        let tab = self.tabs.remove(i);
+        self.closing.retain(|(p, _)| *p != tab.path);
         self.current = match self.current {
             _ if self.tabs.is_empty() => None,
             Some(c) if c == i => Some(i.min(self.tabs.len() - 1)),
             Some(c) if c > i => Some(c - 1),
             other => other,
         };
+        tab
     }
 
     /// Act on the answer to the unsaved-changes question. Returns the tabs to close now: every tab asked
@@ -976,6 +1013,10 @@ pub enum TabMenuItem {
     Unpin,
     MoveLeft,
     MoveRight,
+    /// The tab in a window of its own (FR-B7).
+    NewWindow,
+    /// The tab back in the editor's main window (FR-B7).
+    MainWindow,
 }
 
 impl TabMenuItem {
@@ -990,6 +1031,8 @@ impl TabMenuItem {
             TabMenuItem::Unpin => "고정 해제",
             TabMenuItem::MoveLeft => "왼쪽으로 이동",
             TabMenuItem::MoveRight => "오른쪽으로 이동",
+            TabMenuItem::NewWindow => "새 창에서 열기",
+            TabMenuItem::MainWindow => "주 창으로 합치기",
         }
     }
 }
@@ -1014,6 +1057,23 @@ pub fn tab_menu_items(tabs: &EditorTabs, path: &str) -> Vec<(TabMenuItem, bool)>
     items.push((TabMenuItem::MoveLeft, i > lo));
     items.push((TabMenuItem::MoveRight, i < hi));
     items
+}
+
+/// The least width of the tab menu (`.ed-tabmenu` in `page.css`).
+pub const TAB_MENU_MIN_W: f32 = 220.0;
+
+/// The item a key moves to from item `at` of an open menu: the arrows go round the items that can
+/// run, Home and End go to the first and the last of them. `None` for a key that moves nowhere.
+pub fn menu_key_target(key: &str, at: usize, enabled: &[bool]) -> Option<usize> {
+    let can_run = |i: &usize| enabled[*i];
+    let n = enabled.len();
+    match key {
+        "ArrowDown" => (1..=n).map(|step| (at + step) % n).find(can_run),
+        "ArrowUp" => (1..=n).map(|step| (at + n - step) % n).find(can_run),
+        "Home" => (0..n).find(can_run),
+        "End" => (0..n).rev().find(can_run),
+        _ => None,
+    }
 }
 
 /// Whether a key on the focused tab strip opens the tab menu: Shift+F10 or the ContextMenu key, as in
@@ -1197,6 +1257,11 @@ pub fn editor_strip_padding(leading: f32, trailing: f32) -> String {
 /// is 0 high and the bottom window takes its row and the one below.
 pub fn editor_grid_style_maximized() -> String {
     "grid-template-rows:var(--toph) 0 minmax(0,1fr) var(--sbh);".to_string()
+}
+
+/// The grid of a torn-off window (FR-B5): no tool window stripes, only a gap at the sides.
+pub fn editor_grid_style_torn_off() -> String {
+    "grid-template-columns:var(--gap) 0 minmax(0,1fr) var(--gap); grid-template-rows:var(--toph) minmax(0,1fr) 0 var(--sbh);".to_string()
 }
 
 /// The label of the find pill in the top bar (`editor.js:74`), the same in both keymaps; the hover

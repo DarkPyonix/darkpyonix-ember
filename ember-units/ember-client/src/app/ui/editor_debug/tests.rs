@@ -473,6 +473,15 @@ fn fr_l31_42_breakpoint_editor_saves_conditions_and_log_messages() {
 }
 
 #[test]
+fn fr_l31_42_breakpoint_editor_opens_with_the_keyboard_in_the_condition() {
+    let mut dom = HtmlDom::new(breakpoint_editor);
+    dom.layout(1000.0, 600.0, 1.0);
+    let condition = dom.element_by_id("debug-breakpoint-condition");
+    assert!(condition.is_some());
+    assert_eq!(dom.focused(), condition);
+}
+
+#[test]
 fn fr_l31_42_breakpoint_editor_opens_only_when_asked_not_on_the_caret_line() {
     let mut controls = DebugControls {
         view: DebugView { breakpoints: vec![breakpoint()], ..Default::default() },

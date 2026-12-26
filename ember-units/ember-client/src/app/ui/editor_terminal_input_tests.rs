@@ -14,6 +14,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use dioxus_compose::Host;
 use dioxus_compose::html::prelude::*;
+use dioxus_compose::html::prelude::dioxus_signals::ReadableExt;
 use dioxus_compose::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
 use dioxus_compose::schema::{EventPayload, Key as WireKey, Modifier, PointerKind, PointerType, PropertyKind, WheelDeltaMode};
 use serde_json::json;

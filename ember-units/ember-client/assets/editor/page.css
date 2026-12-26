@@ -99,8 +99,6 @@ html,body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font
 .ed-progress-bit{width:30%;height:100%;background:var(--c-blue);animation:ed-progress 1.5s linear infinite}
 @keyframes ed-progress{from{transform:translateX(-100%)}to{transform:translateX(333%)}}
 @media (prefers-reduced-motion:reduce){.ed-progress-bit{animation:none}}
-/* Where a dragged tab would land (FR-L31.5). The margins take back its width and one gap, so no tab moves. */
-.ed-drop{flex:none;width:2px;height:20px;margin:0 calc((var(--sp1) + 2px) / -2);border-radius:1px;background:var(--c-blue)}
 /* FR-L31.21: the terminal's cursor, as Code-OSS draws it: a filled block in the text's colour with the
    panel's behind the letter, and its outline while the keys go elsewhere. The row that has it is laid
    out in pieces (`terminal_cursor::cursor_row`). */

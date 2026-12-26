@@ -15,7 +15,7 @@ fn fr_l37_a_plain_build_reads_no_hook() {
     // SAFETY: this test binary sets and reads the variable on one thread.
     unsafe { std::env::set_var("EMBER_CR_ROUTE", "vcs") };
     assert_eq!(capture::env("EMBER_CR_ROUTE"), None);
-    assert!(!capture::ON);
+    const { assert!(!capture::ON) };
     unsafe { std::env::remove_var("EMBER_CR_ROUTE") };
 }
 

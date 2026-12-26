@@ -19,13 +19,14 @@ docs/guide/
 │  └─ guide.js           # 유일한 자바스크립트 (테마, 사이드바, 코드 복사)
 ├─ en/                   # 영어 페이지
 │  ├─ index.html               Overview: 대화 중심, 메인 서버, 컴퓨터 전환, A2A, 현재 상태
-│  ├─ install.html             Install: 소스에서 ember server, ember node, 클라이언트 빌드와 실행
+│  ├─ install.html             Install: 릴리스 설치와 업데이트, 소스에서 빌드
 │  ├─ first-conversation.html  Your first conversation: 프로젝트, 세션, 에이전트와 계정, 승인
 │  ├─ computers.html           Computers and the hub: 컴퓨터 추가(주소, 허브), 전환, 프로젝트 마운트
 │  ├─ ide.html                 Opening an IDE
 │  ├─ terminals.html           Persistent terminals
 │  ├─ browser.html             Remote browser
 │  ├─ agents.html              Agents: Claude Code, Codex, Antigravity, OMP
+│  ├─ integrations.html        Integrations: Gmail, Slack, Discord 연결과 권한
 │  └─ troubleshooting.html     Troubleshooting: 실제 오류 메시지와 대처, 로그 위치
 └─ ko/                   # 한국어 페이지. 파일 이름은 en/과 1:1로 같습니다
 ```
@@ -45,7 +46,8 @@ docs/guide/
 | 6 | `terminals.html` | Persistent terminals | 영구 터미널 |
 | 7 | `browser.html` | Remote browser | 원격 브라우저 |
 | 8 | `agents.html` | Agents | 에이전트 |
-| 9 | `troubleshooting.html` | Troubleshooting | 문제 해결 |
+| 9 | `integrations.html` | Integrations | 연동 |
+| 10 | `troubleshooting.html` | Troubleshooting | 문제 해결 |
 
 ## 규칙
 

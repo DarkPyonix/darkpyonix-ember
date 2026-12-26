@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Install · Ember guide</title>
-<meta name="description" content="Build ember server, ember node and the Ember client from source with cargo, the settings each one reads, and where each keeps its data.">
+<meta name="description" content="Install ember server, ember node and the Ember app from a release, update them, or build them from source with cargo.">
 <link rel="alternate" hreflang="en" href="install.html">
 <link rel="alternate" hreflang="ko" href="../ko/install.html">
 <link rel="alternate" hreflang="x-default" href="install.html">
@@ -38,12 +38,15 @@
         <li><a href="terminals.html">Persistent terminals</a></li>
         <li><a href="browser.html">Remote browser</a></li>
         <li><a href="agents.html">Agents</a></li>
+        <li><a href="integrations.html">Integrations</a></li>
         <li><a href="troubleshooting.html">Troubleshooting</a></li>
       </ul>
       <h2>On this page</h2>
       <ul>
         <li><a href="#requirements">What you need</a></li>
         <li><a href="#release">From a release</a></li>
+        <li><a href="#server-update">Updating the server</a></li>
+        <li><a href="#client-update">The app</a></li>
         <li><a href="#checkout">Get the code</a></li>
         <li><a href="#server">ember server</a></li>
         <li><a href="#node">ember node</a></li>
@@ -55,56 +58,73 @@
 
   <main id="main">
     <p class="eyebrow">Install</p>
-    <h1>Build Ember from source</h1>
+    <h1>Install Ember</h1>
     <p class="lede">
       Ember is three programs: <code>ember-server</code> on the main server, <code>ember-node</code>
-      on every other computer, and the client <code>ember-app</code> wherever you sit. Releases are planned (<a href="#release">below</a>); until one is tagged, each one is built
-      with cargo from a checkout.
+      on every other computer, and the client <code>ember-app</code> wherever you sit. Install them from a <a href="#release">release</a>, or build them from source.
     </p>
 
     <h2 id="requirements">What you need</h2>
     <ul>
-      <li><strong>macOS or Linux.</strong> <code>ember-node</code> uses Unix PTYs and signals, so it does not build on Windows. Ember is developed on macOS; CI builds and tests the server and node crates on Linux (Ubuntu).</li>
-      <li><strong>A Rust toolchain with cargo</strong>, from rustup. The client needs Rust 1.85 or newer, because it uses the 2024 edition like dioxus-compose.</li>
-      <li><strong>A C compiler</strong>, because the server compiles SQLite into itself.</li>
+      <li><strong>macOS (Apple silicon) or Linux (x86_64, aarch64)</strong> for <code>ember-server</code> and <code>ember-node</code>. The app also runs on Windows (x64) and on 64-bit ARM Android phones.</li>
+      <li><strong>Only to build from source: a Rust toolchain with cargo</strong>, from rustup. The client needs Rust 1.85 or newer, because it uses the 2024 edition like dioxus-compose.</li>
+      <li><strong>Only to build from source: a C compiler</strong>, because the server compiles SQLite into itself.</li>
       <li><strong>The agent CLIs, on the main server only</strong>: <code>claude</code>, <code>codex</code>, <code>agy</code> or <code>omp</code>, installed the way each vendor documents and logged in as the user that will run <code>ember-server</code>. Ember finds them on <code>PATH</code> and lists a missing one as not installed rather than failing.</li>
     </ul>
 
     <h2 id="release">From a release</h2>
-    <p>Tagged releases <span class="pill planned">Planned</span> (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/72">#72</a>) attach <code>ember-server</code> and <code>ember-node</code> archives for macOS arm64, Linux x86_64 and Linux aarch64, with a <code>SHA256SUMS</code> file. The workflow is written, but no tag has been released yet, so the version above is an example.</p>
+    <p>The <a href="https://github.com/DarkPyonix/darkpyonix-ember/releases/latest">latest release</a> has <code>ember-server</code> and <code>ember-node</code> for macOS arm64, Linux x86_64 and Linux aarch64, the app for every system, and <code>SHA256SUMS</code>. Download, check and start the server like this (0.4.0 on a Mac; use the version and system you need):</p>
     <figure class="codeblock" data-copy="Copy" data-copied="Copied">
-      <figcaption>shell</figcaption>
-<pre><code>gh release download v0.1.0 --repo DarkPyonix/darkpyonix-ember \
+      <figcaption>shell, on the main server</figcaption>
+<pre><code>gh release download v0.4.0 --repo DarkPyonix/darkpyonix-ember \
   --pattern <span class="s">'ember-*-macos-arm64.tar.gz'</span> --pattern SHA256SUMS
 shasum -a 256 -c --ignore-missing SHA256SUMS
-tar -xzf ember-server-v0.1.0-macos-arm64.tar.gz</code></pre>
+tar -xzf ember-server-v0.4.0-macos-arm64.tar.gz
+xattr -dr com.apple.quarantine ember-server-v0.4.0-macos-arm64
+./ember-server-v0.4.0-macos-arm64/ember-server</code></pre>
     </figure>
-    <p>Each archive holds the programs described below (<code>ember-server</code>, <code>ember-exec</code> and <code>ember-a2a</code>; <code>ember-node</code>); keep each set in one directory. macOS binaries and apps are ad hoc signed only (no Apple account, no notarization), so Gatekeeper blocks the first launch. Clear the quarantine flag with <code>xattr -d com.apple.quarantine</code> on the extracted files. For the <code>.app</code>, run <code>xattr -dr com.apple.quarantine Ember.app</code>, or right-click and choose Open. The Windows <code>.msix</code> is unsigned: enable developer mode or re-sign it with a certificate you trust.</p>
-    <p>The editor runs on DarkPyonix OSE, which has its own release (<code>ose-v</code> and the Code-OSS version). The DarkPyonix manager on each computer installs the OSE release that <code>ember-node</code> names, checking it against the release's <code>SHA256SUMS</code>. When it is missing, the editor reports "OSE is not installed on this computer" with the command that installs it: <code>darkpyonix editor install --runtime ose --release &lt;release&gt;</code>.</p>
-    <p>The client job in the release workflow packages macOS <code>.app</code> and <code>.dmg</code>, Windows <code>.zip</code> and <code>.msix</code>, and Linux <code>.AppImage</code> once enabled (<code>EMBER_CLIENT_RELEASE=true</code>); until the first tag is published, build the client from source as shown in <a href="#client">The client</a>.</p>
+    <p><strong>Keep every file of an archive in one folder.</strong> <code>ember-server</code> starts the programs beside it: <code>ember-exec</code>, <code>ember-a2a</code>, <code>ember-server-cli</code> and <code>ember-shim</code>. Without <code>ember-shim</code>, agents stop when the server stops.</p>
+    <p>macOS programs and apps are ad hoc signed only (no Apple account, no notarization), so Gatekeeper blocks the first launch. The <code>xattr</code> line above clears that for the server.</p>
+    <p>The editor runs on DarkPyonix OSE, which has its own release. The first time a computer starts without it, Ember has the DarkPyonix manager on that computer install it. This needs the <code>darkpyonix</code> CLI on <code>PATH</code>. If the installation fails, the editor shows the command to run by hand: <code>darkpyonix editor install --runtime ose --release &lt;release&gt;</code>.</p>
+
+    <h3 id="server-update">Updating or restarting the server</h3>
+    <ol>
+      <li>Unpack the new archive into a folder of its own.</li>
+      <li>Stop the running <code>ember-server</code> (Ctrl-C in its terminal).</li>
+      <li>Start the new one with the same settings. It uses the same data directory.</li>
+    </ol>
+    <p>From 0.4.0 on, <strong>agents keep running while the server is stopped</strong>, on macOS and Linux. The new server finds them again and shows what they did meanwhile. Claude Code and Antigravity carry on as they are. Codex and ACP agents finish the turn they are in and start again with your next message, with their context; until that turn ends, the session accepts no new message.</p>
+    <div class="warn">
+      <span class="label">The first update from 0.3.1 or earlier stops the agents</span>
+      <p>Those versions lacked the program that holds the agents, so an agent that runs at that moment stops with the old server. Wait until no session is working before you stop it. The conversations stay, and a session goes on with your next message. Later updates and restarts do not have this problem.</p>
+      <p>From 0.3.0 or earlier, or with a Google Calendar or Gmail connection, read <a href="https://github.com/DarkPyonix/darkpyonix-ember/releases/latest">the release notes</a> before you update. A Google connection needs a <a href="integrations.html#gmail">new form</a>, or the server does not start.</p>
+    </div>
+    <p>This is covered by automated tests with a stand-in agent. A restart in the middle of a real agent's turn has not been checked yet.</p>
 
     <h3 id="client-update">Installing and updating the client</h3>
-    <p>Installer packages that update themselves <span class="pill planned">Planned</span> (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/880">#880</a>): the release job packs the client with Velopack, but no release carries these packages yet. Once one does, install it once per computer; after that the app checks for a new version by itself.</p>
+    <p>Install the app once per computer with one of these files. After that it looks for new versions by itself.</p>
     <ul>
-      <li><strong>macOS (Apple silicon).</strong> Open <code>Ember-&lt;version&gt;.dmg</code> and drag Ember to Applications. The app is ad hoc signed and not notarized, so the first launch is blocked: right-click Ember and choose Open, or run <code>xattr -dr com.apple.quarantine /Applications/Ember.app</code>.</li>
+      <li><strong>macOS (Apple silicon).</strong> Open <code>dev.darkpyonix.ember-osx-arm64.dmg</code> and drag Ember to Applications. The app is ad hoc signed and not notarized, so the first launch is blocked: right-click Ember and choose Open, or run <code>xattr -dr com.apple.quarantine /Applications/Ember.app</code>.</li>
       <li><strong>Windows (x64).</strong> Run <code>dev.darkpyonix.ember-win-x64-Setup.exe</code>. It is unsigned, so SmartScreen asks first: choose More info, then Run anyway. It installs for the current user without administrator rights.</li>
       <li><strong>Linux (x86_64, aarch64).</strong> Download <code>dev.darkpyonix.ember-linux-x64.AppImage</code> (or <code>-linux-arm64</code>), run <code>chmod +x</code> on it and start it. Keep it where you can write: the update replaces this file.</li>
     </ul>
-    <p>At each start the app looks for a newer release on GitHub Releases and downloads it in the background. <strong>설정 → 업데이트</strong> shows the running version and where the check stands, with 업데이트 확인 to check again. When a download is ready, 업데이트 후 다시 시작 saves your preferences, applies the update and starts the new version; nothing is applied without that click. A client built with cargo, the Windows <code>.msix</code> and the older <code>.app.zip</code>, <code>.zip</code> and <code>.AppImage</code> files are not Velopack installs: 설정 says so, and they update only by installing a newer file by hand. <code>EMBER_UPDATE_FEED</code> points the check at another URL or a local folder that holds a feed.</p>
+    <p>The app starts with sample data. Press the account button at the foot of the sidebar to choose your main server; on the server's own computer that is <strong>이 컴퓨터의 서버</strong> (this computer's server).</p>
+    <p><strong>The VS Code window</strong> comes with every desktop file from 0.4.0 on, so nothing else has to be installed for it. In 0.3.0 and 0.3.1 it was missing from these installers and did not open. The build checks that it is packed; opening it from an installed 0.4.0 has not been checked on every system yet.</p>
+    <p>At each start the app looks for a newer release on GitHub Releases and downloads it in the background. <strong>설정 → 업데이트</strong> shows the running version and where the check stands, with 업데이트 확인 to check again. When a download is ready, 업데이트 후 다시 시작 saves your preferences, applies the update and starts the new version; nothing is applied without that click. An app built with cargo and the files whose names start with <code>ember-app-</code> or <code>Ember-</code> do not update themselves: 설정 says so, and they update only by installing a newer file by hand. <code>EMBER_UPDATE_FEED</code> points the check at another URL or a local folder that holds a feed.</p>
 
     <h3 id="client-android">Android</h3>
-    <p>The release carries one APK for 64-bit ARM phones, <code>ember-app-&lt;tag&gt;-android-arm64.apk</code>, with its <code>.sha256</code> <span class="pill planned">Planned</span> (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/880">#880</a>): the release job builds it, but no release carries it yet. It is installed by hand and does not update itself.</p>
+    <p>The release carries one APK for 64-bit ARM phones, <code>ember-app-&lt;tag&gt;-android-arm64.apk</code>. It is installed by hand and does not update itself.</p>
     <ol>
       <li>Open the release page on the phone and download the APK.</li>
       <li>Open the downloaded file. Android asks first: allow installs from that app (the browser or the file manager) in the screen it opens, go back, and choose Install.</li>
       <li>Or, from a computer with <code>adb</code>: <code>adb install ember-app-&lt;tag&gt;-android-arm64.apk</code>.</li>
     </ol>
-    <p>The release notes say how the APK is signed. Until the project has a release key, it is <strong>debug-signed</strong> with a key that is not kept from one release to the next, so a newer APK does not install over an older one: uninstall Ember first. Uninstalling deletes the app's data, including its device key, so the phone gets a new peer id and has to be allowed on the server again (<a href="#server-outside">A device outside your network</a>).</p>
+    <p>The APK is signed with the project's release key, so a newer one installs over it and keeps the app's data. If Android refuses because the signatures differ, the installed APK was signed with another key: uninstall Ember first. Uninstalling deletes the app's data, including its device key, so the phone gets a new peer id and has to be allowed on the server again (<a href="#server-outside">A device outside your network</a>).</p>
 
-    <h2 id="checkout">Get the code</h2>
+    <h2 id="checkout">Build from source: get the code</h2>
     <p>
       Work lands on the <code>develop</code> branch; <code>main</code> does not carry the code yet.
-      Each crate under <code>ember/</code> is its own cargo project with its own
+      Each crate under <code>ember-units/</code> is its own cargo project with its own
       <code>Cargo.lock</code> (there is no workspace), so you build inside the crate's folder.
     </p>
     <figure class="codeblock" data-copy="Copy" data-copied="Copied">
@@ -122,11 +142,12 @@ cargo build --release --locked
 ./target/release/ember-server</code></pre>
     </figure>
     <p>
-      The build produces three programs in <code>target/release/</code>: <code>ember-server</code>,
-      <code>ember-exec</code> and <code>ember-a2a</code>. Keep them in one directory.
-      <code>ember-server</code> looks for the other two next to its own binary: without
-      <code>ember-exec</code>, Claude Code sessions cannot run on other computers, and without
-      <code>ember-a2a</code>, agents cannot message each other.
+      The build puts <code>ember-server</code>, <code>ember-exec</code>, <code>ember-a2a</code>,
+      <code>ember-server-cli</code> and <code>ember-shim</code> in <code>target/release/</code>. Keep
+      them in one directory, because <code>ember-server</code> looks for the others next to itself.
+      Without <code>ember-exec</code>, Claude Code sessions cannot run on other computers; without
+      <code>ember-a2a</code>, agents cannot message each other; without <code>ember-shim</code>,
+      agents stop with the server.
     </p>
     <p>
       At start it logs <code>ember server listening on http://127.0.0.1:8740</code>. Check it from
@@ -170,10 +191,8 @@ cargo build --release --locked
         <span class="pill partial">Partial</span> The token file stops other users and web pages, not
         your own processes. An agent runs as you and can read <code>server-token</code>. So the routes
         that grant authority, admit someone or change a secret need a second credential, the owner key.
-        On a server started with <code>EMBER_OWNER_PRESENCE=enforce</code>, they answer
-        <code>403</code> with <code>{"code": "owner_required"}</code> to the token alone. The default
-        is <code>warn</code> for now: the call is logged and served, because the app cannot claim a
-        key yet. Enforce becomes the default once it can.
+        They answer
+        <code>403</code> with <code>{"code": "owner_required"}</code> to the token alone.
         These routes are: answering a tool approval and approve-all; the device list; adding, removing
         and checking accounts and providers, and ChatGPT sign-in; adding and removing computers, and
         enrol codes; rotating the token; hub registration; MCP servers; the per-agent, A2A and browser
@@ -188,10 +207,9 @@ cargo build --release --locked
         which refuses other computers) and is void when that app or command exits, or when the
         server restarts. The first claim prints a code on the server's console
         (<code>ember owner code: XXXX-XXXX</code>); type it where the claim was made. A later claim can
-        be approved in an app that already holds a key. The server side and the command are in place;
-        the app's screen for the claim is not built yet
-        (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/784">#784</a>). Until it is,
-        use the command from a terminal on the server's computer:
+        be approved in an app that already holds a key. The app asks for the code in its
+        <strong>소유자 확인</strong> (owner check) sheet. The command does the same from a terminal on the
+        server's computer:
       </p>
       <figure class="codeblock" data-copy="Copy" data-copied="Copied">
         <figcaption>shell, on the main server</figcaption>
@@ -410,8 +428,8 @@ cargo build --release --locked
     <h2 id="client">The client</h2>
     <p>
       <span class="pill partial">Partial</span> The desktop client is a native window drawn by
-      dioxus-compose, with no webview. It runs against <code>ember-server</code>, but its layout has
-      not yet been checked on a real display, and it speaks only HTTP for now
+      dioxus-compose, with no webview. It has been
+      checked on a display on macOS; Windows and Linux need more checks
       (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/9">#9</a>).
     </p>
     <figure class="codeblock" data-copy="Copy" data-copied="Copied">
@@ -465,7 +483,7 @@ EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
   <div class="inner">
     <span>Ember &middot; Apache License 2.0</span>
     <span><a class="footer-repo" href="https://github.com/DarkPyonix/darkpyonix-ember">GitHub</a> &middot; <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/docs/SPEC.md">SPEC.md</a> &middot; <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/docs/INTENT.md">INTENT.md</a></span>
-    <span>Guide last reviewed against the repository on 2026-10-03</span>
+    <span>Guide last reviewed against the repository on 2026-12-27</span>
   </div>
 </footer>
 

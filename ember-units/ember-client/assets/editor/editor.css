@@ -191,6 +191,7 @@ button.ed-sbi{cursor:pointer}button.ed-sbi:hover{background:var(--hover)}
 .ed-dbg-welcome .ed-pj{justify-content:center}
 .ed-dbg-console{display:flex;flex-direction:column;flex:1;min-height:0}
 .ed-dbg-ctools{display:flex;align-items:center;padding:var(--sp1) var(--sp3) 0;flex:none}
+.ed-dbg-end{height:1px}
 .ed-dbg-lines .tl{display:flex;align-items:baseline;gap:6px}
 .ed-dbg-res{cursor:pointer}
 .ed-dbg-restree{padding:0;overflow:visible;flex:none}

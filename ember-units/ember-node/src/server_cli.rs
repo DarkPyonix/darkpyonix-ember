@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ember_network::transport::{BiStream, Connection};
-use ember_network::work::{self as wire, input, Cancel, Encoding, Input, Output, RefusalCode, Work, WorkContext};
+use ember_network::work::{self as wire, input, Cancel, Encoding, Input, RefusalCode, Work, WorkContext};
 use futures::future::BoxFuture;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 

@@ -604,7 +604,7 @@ pub const NO_MEMBERS_HINT: &str = "고른 에이전트가 없으면 에이전트
 pub const DEMO_NO_CREATE: &str = "데모에서는 채널을 만들 수 없습니다";
 
 /// Whether the 새 채널 sheet opens at start for a review capture: `EMBER_CR_NEWCHANNEL=1` with
-/// `EMBER_CR_ROUTE=channels`, in debug builds only.
+/// `EMBER_CR_ROUTE=channels`, in review-capture builds only.
 pub fn new_channel_review_hook(env: Option<&str>, route: Option<&str>, debug: bool) -> bool {
     debug && env == Some("1") && route == Some("channels")
 }

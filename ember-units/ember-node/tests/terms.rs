@@ -458,6 +458,66 @@ async fn fr_p9_a_new_node_attaches_to_running_keepers_with_their_screen() {
     .await;
 }
 
+/// SPEC FR-P8 (2), #1259: a machine that goes down kills every node, keeper and shell. After the
+/// core's `term restore` (its manager runs it at start), a new node lists the user's shell under
+/// its old id with its folder, title and session, and it takes input there. A terminal with a
+/// program of its own is not run again.
+#[cfg(unix)]
+#[tokio::test]
+async fn fr_p8_a_shell_comes_back_under_its_id_after_everything_was_killed_and_a_command_does_not() {
+    let f = start().await;
+    within(async {
+        let folder = f.root.join("work");
+        std::fs::create_dir_all(&folder).unwrap();
+        let shell = TermCreate {
+            program: None,
+            cwd: folder.display().to_string(),
+            title: Some("build".into()),
+            session: Some("s-1".into()),
+            ..req(&f.root, &[])
+        };
+        let shell = f.client.term_create(shell).await.unwrap().term.unwrap();
+        let command = f.client.term_create(req(&f.root, &["/bin/sh"])).await.unwrap().term.unwrap();
+
+        // The machine goes down: the shells and their keepers, by SIGKILL.
+        let listed: Vec<serde_json::Value> = serde_json::from_str(f.keepers.list_json().trim()).unwrap();
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        for k in &listed {
+            let pid = |name: &str| k[name].as_i64().unwrap() as libc::pid_t;
+            // SAFETY: kill(2) on processes this test started.
+            unsafe {
+                libc::killpg(pid("child_pid"), libc::SIGKILL);
+                libc::kill(pid("pid"), libc::SIGKILL);
+            }
+        }
+        while !f.keepers.ids().is_empty() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        // It is up again: the core restores, then a new node starts.
+        f.keepers.term(&["restore"]);
+        let (client, _node) = TermServer::start(config(&f.root, &f.state), &f.keepers).await;
+        let all = client.term_list(TermList::default()).await.unwrap();
+        assert_eq!(all.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), [shell.id.as_str()], "not {}", command.id);
+        let back = &all[0];
+        assert_eq!(back.state(), TermState::Running);
+        assert_eq!(back.cwd, shell.cwd);
+        assert_eq!((back.title.as_str(), back.session.as_deref()), ("build", Some("s-1")));
+        assert_eq!(back.origin(), TermOrigin::IdeVscode);
+
+        let mut a = client.term_attach(hello(&back.id, "A", None, true)).await.unwrap();
+        let (mut out, mut seen) = (String::new(), Vec::new());
+        until(&mut a, &mut out, "재시작 후 복원됨", &mut seen).await;
+        input(&a, "pwd > here.txt; echo done-$((3+4))\n").await;
+        until(&mut a, &mut out, "done-7", &mut seen).await;
+        let here = std::fs::read_to_string(folder.join("here.txt")).unwrap();
+        assert_eq!(Path::new(here.trim()).canonicalize().unwrap(), folder.canonicalize().unwrap());
+        client.term_kill(&back.id, Some(9)).await.unwrap();
+        wait_state(&client, &back.id, TermState::Exited).await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn fr_p9_sessions_are_keepers_with_the_nodes_tags() {
     let f = start().await;
@@ -653,6 +713,27 @@ async fn fr_p1_terms_running_session_cap_refuses_one_more() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(freed, "a killed session frees its slot");
+    })
+    .await;
+}
+
+/// A finished session the node forgets has its keeper ended too: a keeper left running is found
+/// again by the next listing, and the attach restarts the idle time after which it ends.
+#[tokio::test]
+async fn fr_p9_forgotten_finished_sessions_leave_no_keeper() {
+    within(async {
+        let f = start().await;
+        f.node.terms().set_max_finished(1);
+        let mut last = String::new();
+        for _ in 0..3 {
+            last = f.client.term_create(req(&f.root, &["/bin/sh", "-c", "exit 0"])).await.unwrap().term.unwrap().id;
+            wait_state(&f.client, &last, TermState::Exited).await;
+        }
+        while f.keepers.ids() != [last.clone()] {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        let kept = f.client.term_get(&last).await.unwrap();
+        assert_eq!((kept.state(), kept.id), (TermState::Exited, last), "the newest finished session stays");
     })
     .await;
 }

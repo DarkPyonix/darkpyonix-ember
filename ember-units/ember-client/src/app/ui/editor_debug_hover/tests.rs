@@ -117,6 +117,9 @@ fn fr_l31_42_debug_hover_asks_the_evaluatable_expression_provider_and_shows_its_
     assert_eq!(h.card(now).unwrap().expression, "order.items");
     let t = h.visible(now).unwrap();
     assert_eq!((t.line, t.start, t.end_line, t.end, t.provided), (1, 8, 1, 19, true));
+    let tint = Decoration::range_background(3, CodeRange::of(1, 8, 1, 19), ColorRole::HoverHighlight);
+    assert_eq!(h.highlight(&uri(), 3, now), Some(tint));
+    assert_eq!(h.highlight(&UriComponents::remote("sample", "/work/other.py"), 3, now), None, "another document");
     assert_eq!(h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 18), 0), RestStep::Keep);
     assert!(matches!(h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 2), 0), RestStep::Debug(_)), "outside it asks again");
 }

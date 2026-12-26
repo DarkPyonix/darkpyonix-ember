@@ -9,6 +9,7 @@
 
 #[path = "terminal_screen.rs"]
 mod screen;
+pub use screen::CursorShape;
 
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
@@ -476,6 +477,8 @@ pub struct TerminalState {
     pub lines: Vec<String>,
     /// Cursor as (row, column) on the visible screen.
     pub cursor: (usize, usize),
+    /// The cursor's shape; `None` while the program hides it and before a screen came (FR-L31.21).
+    pub cursor_shape: Option<CursorShape>,
     /// PTY size as (cols, rows), once known.
     pub size: (u16, u16),
     /// True while the program enabled bracketed paste (`ESC[?2004h`), so a paste is wrapped
@@ -754,6 +757,7 @@ impl TerminalSession {
     fn refresh(&mut self) {
         self.state.lines = screen_lines(&self.screen);
         self.state.cursor = self.screen.cursor();
+        self.state.cursor_shape = self.screen.cursor_shape();
         let (cols, rows) = self.screen.size();
         self.state.size = (cols, rows);
         self.state.bracketed_paste = self.screen.bracketed_paste();
@@ -1171,7 +1175,7 @@ pub fn attach_existing(base_url: &str, computer_id: &str, term_id: &str, on_chan
             device: device_name(),
             kind: Some("ember-editor".into()),
             pid: Some(std::process::id()),
-            size: Some(PtySize { rows: 24, cols: 80 }),
+            size: None,
             active: true,
             read_only: false,
             snapshot: true,
@@ -1376,7 +1380,7 @@ pub fn attach_existing_with(
             device: device_name(),
             kind: Some("ember-editor".into()),
             pid: Some(std::process::id()),
-            size: Some(PtySize { rows: 24, cols: 80 }),
+            size: None,
             active: true,
             read_only: false,
             snapshot: true,
@@ -1658,6 +1662,14 @@ where
 {
     use crate::app::terminal_reconnect::StreamEnd;
     let live = || shared.upgrade().ok_or_else(|| ClientError::Protocol("terminal closed".into()));
+    // The panel's size now: a stream attached again gets the size the panel has, not the one the
+    // first attach had (FR-L31.20). A viewer has no size of its own.
+    let hello = if hello.active {
+        let (cols, rows) = *live()?.size.lock().unwrap_or_else(|e| e.into_inner());
+        TermHello { size: Some(PtySize { rows, cols }), ..hello }
+    } else {
+        hello
+    };
     let hello = serde_json::to_string(&hello).map_err(|e| ClientError::Protocol(e.to_string()))?;
     ws.send(Message::Text(hello.into())).await?;
     loop {

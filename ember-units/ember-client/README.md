@@ -75,7 +75,8 @@ compose-rust writes no Activity over Ember's own, and with the Gradle daemon off
 | `src/app/ui/back.rs` | The back order: sheet, detail view, 홈, then leave the app |
 
 The launch settings are the string extras `EMBER_SERVER_URL`,
-`EMBER_CR_SHELL` and `EMBER_CR_ROUTE`, read as the variables of the same names. Only a
+`EMBER_CR_SHELL` and `EMBER_CR_ROUTE`, read as the variables of the same names (the last two
+only when the library is built with the `review-capture` feature, SPEC FR-L37). Only a
 debuggable build reads them, and only when the process starts (stop the app first:
 `adb shell am force-stop dev.darkpyonix.ember`). A release build names a remote server only
 through 설정 (below). The process is killed, not shut down, so prefs are written when they change and

@@ -512,7 +512,7 @@ fn fr_l31_42_the_stopped_line_is_tinted_over_the_document_decorations() {
     let tinted = stopped_line_decorations(&uri(), 4, &view, own()).decorations();
     assert_eq!(
         tinted,
-        [diff.clone(), Decoration::line_background(4, 2, 2, ColorRole::Tertiary)]
+        [diff.clone(), Decoration::line_background(4, 2, 2, ColorRole::StackFrameHighlight)]
     );
     let other = UriComponents::remote("sample", "/work/other.py");
     assert_eq!(
@@ -622,18 +622,17 @@ fn fr_l31_42_a_focused_lower_frame_is_tinted_apart_from_the_top_frame() {
         ..showing(SessionInfo { frame_id: Some(1), ..stopped_session() })
     };
     let top_only = stopped_line_decorations(&uri(), 4, &view, Decorations::default()).decorations();
-    assert_eq!(top_only, [Decoration::line_background(4, 2, 2, ColorRole::Tertiary)]);
+    assert_eq!(top_only, [Decoration::line_background(4, 2, 2, ColorRole::StackFrameHighlight)]);
 
     view.sessions[0].frame_id = Some(2);
     let both = stopped_line_decorations(&uri(), 4, &view, Decorations::default()).decorations();
     assert_eq!(
         both,
         [
-            Decoration::line_background(4, 2, 2, ColorRole::Tertiary),
-            Decoration::line_background(4, 4, 4, FOCUSED_FRAME_TINT),
+            Decoration::line_background(4, 2, 2, ColorRole::StackFrameHighlight),
+            Decoration::line_background(4, 4, 4, ColorRole::FocusedStackFrameHighlight),
         ]
     );
-    assert_ne!(FOCUSED_FRAME_TINT, ColorRole::Tertiary);
     let gutter = breakpoint_gutter(&uri(), "a\nb\nc\nd\ne\n", 0, &view, GutterDecorations::default()).decorations();
     assert_eq!(char::from_u32(gutter[2].glyph), Some('▶'));
     assert_eq!(char::from_u32(gutter[4].glyph), Some('▶'));

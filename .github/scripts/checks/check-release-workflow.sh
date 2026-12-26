@@ -32,6 +32,11 @@ need 'dist/\*\.deb' 'release must upload .deb'
 need 'dist/\*\.rpm' 'release must upload .rpm'
 need 'dist/\*\.flatpak' 'release must upload .flatpak'
 need 'COMPOSE_RUST_REF: [0-9a-f]{40}' 'compose-rust ref must be a full commit'
+# The packagers come from the compose-rust rev the client links, so the two move together.
+ref="$(sed -n 's/^ *COMPOSE_RUST_REF: *\([0-9a-f]\{40\}\).*/\1/p' "$f")"
+pin="$(sed -n 's/^compose-rust = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' ember-units/ember-client/Cargo.toml)"
+[ -n "$pin" ] && [ "$ref" = "$pin" ] \
+    || { echo "error: $f: COMPOSE_RUST_REF is ${ref:-missing}, but ember-units/ember-client/Cargo.toml pins compose-rust ${pin:-nothing}; move them together" >&2; fail=1; }
 need '"\$packager" deb ' '.deb must be laid out by packager-linux deb'
 need 'dpkg-deb --root-owner-group .*--build' '.deb must be built with dpkg-deb'
 need '"\$packager" rpm ' '.rpm must be laid out by packager-linux rpm'

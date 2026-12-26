@@ -1215,37 +1215,14 @@ pub fn can_move(order: &[String], id: &str, dir: PaneMove) -> bool {
 /// the first edit pins the layout as rows, which a drag can then swap and split. The rows are
 /// the layout at every width above 560 dp (FR-L18.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "SavedPaneTab")]
 pub struct PaneTab {
     pub name: String,
     #[serde(default)]
     pub rows: Option<Vec<Vec<String>>>,
 }
 
-/// A tab as the prefs file holds it. Before FR-L18.2 a tab saved one flat `members` list; it is
-/// read once as rows of `AUTO_PER_ROW` and written back as `rows`. The `members` field is read
-/// until the removal date in SPEC FR-L18.2 (2026-12-31).
-#[derive(Deserialize)]
-struct SavedPaneTab {
-    name: String,
-    #[serde(default)]
-    rows: Option<Vec<Vec<String>>>,
-    #[serde(default)]
-    members: Option<Vec<String>>,
-}
-
-/// Panes to a row of an automatic tab, and of an old flat list read as rows (the two the
-/// expanded layout showed before FR-L18.2).
+/// Panes to a row of an automatic tab while that fits in 3 rows.
 pub const AUTO_PER_ROW: usize = 2;
-
-impl From<SavedPaneTab> for PaneTab {
-    fn from(saved: SavedPaneTab) -> PaneTab {
-        let rows = saved
-            .rows
-            .or_else(|| saved.members.map(|m| chunk_rows(&m, AUTO_PER_ROW)));
-        PaneTab { name: saved.name, rows }
-    }
-}
 
 impl PaneTab {
     pub fn all(name: impl Into<String>) -> PaneTab {
@@ -2956,17 +2933,15 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_2_a_flat_members_list_is_read_once_as_rows() {
-        let old: PaneTab = serde_json::from_str(r#"{"name":"탭 1","members":["a","b","c"]}"#).unwrap();
-        assert_eq!(old.rows, Some(vec![strings(&["a", "b"]), strings(&["c"])]));
-        let saved = serde_json::to_string(&old).unwrap();
-        assert!(!saved.contains("members"), "written back as rows: {saved}");
-        let again: PaneTab = serde_json::from_str(&saved).unwrap();
-        assert_eq!(again, old);
-        let auto: PaneTab = serde_json::from_str(r#"{"name":"탭 1"}"#).unwrap();
-        assert_eq!(auto.rows, None, "an automatic tab stays automatic");
-        let both: PaneTab = serde_json::from_str(r#"{"name":"t","rows":[["x"]],"members":["a"]}"#).unwrap();
-        assert_eq!(both.rows, Some(vec![strings(&["x"])]), "rows win over the old list");
+    fn fr_l18_2_saved_rows_and_automatic_tabs_round_trip() {
+        let pinned = PaneTab { name: "탭 1".into(), rows: Some(vec![strings(&["a", "b"]), strings(&["c"])]) };
+        let auto = PaneTab::all("탭 2");
+        for tab in [pinned, auto] {
+            let saved = serde_json::to_string(&tab).unwrap();
+            assert_eq!(serde_json::from_str::<PaneTab>(&saved).unwrap(), tab);
+        }
+        let without_rows: PaneTab = serde_json::from_str(r#"{"name":"탭 1"}"#).unwrap();
+        assert_eq!(without_rows.rows, None, "a tab without rows is automatic");
     }
 
     #[test]

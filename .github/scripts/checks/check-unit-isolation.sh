@@ -8,7 +8,8 @@
 # entry composes this machine's node. ember-units/ember-server/Cargo.toml may name ember-node
 # only as `ember-node = { path = "../ember-node", optional = true }` in [dependencies] and in the
 # feature `local-node = ["dep:ember-node"]`, and only the binary's composition may use
-# `ember_node`: ember-units/ember-server/src/main.rs, src/main/ (its modules) and tests/composed/
+# `ember_node`: ember-units/ember-server/src/main.rs, src/main/ (its modules and the
+# `ember-server-cli` shim the composed node links to) and tests/composed/
 # (the tests of that composition, each built only with `local-node`). Anything else fails.
 #
 # `--self-test` runs the check on planted trees. `CHECK_ROOT` overrides the repository root.

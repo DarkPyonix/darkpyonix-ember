@@ -170,10 +170,23 @@ pub(crate) fn read(
             |row| row.get(0),
         )
         .optional()?;
-    match policy {
-        Some(json) => Ok(serde_json::from_str(&json)?),
-        None => Ok(AccessPolicy::new(kind.default_mode())),
+    let mut policy = match policy {
+        Some(json) => serde_json::from_str(&json)?,
+        None => AccessPolicy::new(kind.default_mode()),
+    };
+    if default_is_closed(conn, kind, id)? {
+        policy.default = AccessMode::Deny;
     }
+    Ok(policy)
+}
+
+/// Whether the tool's default is deny and stays so: an integration that reads a calendar, a chat or
+/// a mailbox opens at a project, agent or session level only (FR-S14h).
+pub(crate) fn default_is_closed(conn: &rusqlite::Connection, kind: ToolKind, id: &str) -> rusqlite::Result<bool> {
+    if !matches!(kind, ToolKind::Integration) {
+        return Ok(false);
+    }
+    Ok(crate::api::integration_cards::get(conn, id)?.is_some_and(|entry| entry.provider.closed_by_default()))
 }
 
 pub(crate) fn update(

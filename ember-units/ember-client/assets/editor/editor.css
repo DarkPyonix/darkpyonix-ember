@@ -113,6 +113,9 @@
 /* FR-L31.23: the rename field takes the tab's place, the trash sits inside the tab. */
 .ed-tsub>input.ed-tren{height:28px;padding:0 var(--sp3);border:1px solid var(--c-blue);border-radius:var(--pill);background:var(--surface);font-size:var(--fs-xs);color:var(--text);outline:none;width:140px}
 .ed-tsub>button>.ed-ib{width:18px;height:18px;margin-right:-6px}
+/* FR-L31.20: a terminal's notices sit above it and take their height from it, so its rows are refitted. */
+.ed-tnote{display:flex;flex:none;align-items:center;gap:var(--sp2);margin:var(--sp2) var(--sp3) 0;padding:var(--sp1) var(--sp3);font:var(--fw-regular) var(--fs-sm)/var(--lh-sm) var(--font);color:var(--muted)}
+.ed-tnote.warn{background:var(--c-orange-soft);color:var(--c-orange);border-radius:var(--r-sm)}
 .ed-term{flex:1;overflow:auto;padding:var(--sp3) var(--sp4);font:var(--code-fs)/var(--code-lh) var(--mono);min-height:0}
 .tl{white-space:pre-wrap;word-break:break-all}
 .tl .pr,.ed-tin .pr{color:var(--c-green)}
@@ -188,6 +191,7 @@ button.ed-sbi{cursor:pointer}button.ed-sbi:hover{background:var(--hover)}
 .ed-dbg-welcome .ed-pj{justify-content:center}
 .ed-dbg-console{display:flex;flex-direction:column;flex:1;min-height:0}
 .ed-dbg-ctools{display:flex;align-items:center;padding:var(--sp1) var(--sp3) 0;flex:none}
+.ed-dbg-end{height:1px}
 .ed-dbg-lines .tl{display:flex;align-items:baseline;gap:6px}
 .ed-dbg-res{cursor:pointer}
 .ed-dbg-restree{padding:0;overflow:visible;flex:none}

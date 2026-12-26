@@ -264,6 +264,8 @@ zip = { version = "8", default-features = false }
 ember-platform = { path = "../../drivers/ember-platform", features = ["test-support"] }
 # The in-process hub for the hub tests.
 ember-network = { path = "../../drivers/ember-network", features = ["fake"] }
+# The paused clock of the FR-P8 retry test.
+tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 hyper = { version = "1", features = ["client", "http1"] }

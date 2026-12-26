@@ -955,6 +955,24 @@ mod tests {
         assert_eq!(tail[0].event, AgentEvent::UserMessage { text: "hi".into() });
     }
 
+    // FR-S8 (#1573): the server opens its database twice. A write of one connection waits for the other's.
+    #[test]
+    fn fr_s8_an_event_is_stored_while_another_connection_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ember.db");
+        let store = Store::open(&path).unwrap();
+        let session = store.create_session("p", AgentKind::Scripted, "/tmp", None, "t").unwrap();
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE; INSERT INTO projects (name, created_at) VALUES ('q', 1);").unwrap();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            other.execute_batch("COMMIT;").unwrap();
+        });
+        let stored = store.append(&session.id, &AgentEvent::UserMessage { text: "one".into() });
+        writer.join().unwrap();
+        assert_eq!(stored.expect("the event waits for its turn").0.seq, 1);
+    }
+
     #[test]
     fn fr_s18a_catalogue_migration_preserves_existing_registrations_and_access() {
         let dir = tempfile::tempdir().unwrap();

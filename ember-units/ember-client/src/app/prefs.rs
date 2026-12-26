@@ -65,18 +65,6 @@ pub struct Prefs {
     /// Pane tabs per project (FR-L18).
     #[serde(default)]
     pub panes: BTreeMap<String, crate::app::ui::session::ProjectPanes>,
-    /// The team character style per project that clients before FR-L26.3 kept on the device.
-    /// The style lives on the project record now; this field is read only by the one on-read
-    /// migration ([`Prefs::style_migration`]) that moves each entry to the server, and is written
-    /// only while an entry is still waiting to move. Removal date 2026-12-31 (`FR-L26.3`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub character_styles: BTreeMap<String, crate::app::ui::characters::CharStyle>,
-    /// The per-member character overrides per project that clients before FR-L26.3 kept on the
-    /// device. They live on the project record now (`character_overrides`); this field is read
-    /// only by the one on-read migration ([`Prefs::overrides_migration`]) and written only while
-    /// an entry is still waiting to move. Removal date 2026-12-31 (`FR-L26.3`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub character_overrides: BTreeMap<String, BTreeMap<String, crate::core::wire::CharacterOverride>>,
     /// The editor's shortcut set (FR-L30). Older files have none, which reads as VS Code.
     #[serde(default)]
     pub keymap: crate::app::ui::keymap::Keymap,
@@ -148,26 +136,6 @@ impl DebugStore {
     }
 }
 
-/// The plan of an FR-L26.3 migration, per project: entries to drop at once and entries to upload
-/// (each dropped once the server accepts it, or refuses it as invalid).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeviceMove<T> {
-    pub drop: Vec<String>,
-    pub upload: Vec<(String, T)>,
-}
-
-impl<T> Default for DeviceMove<T> {
-    fn default() -> Self {
-        DeviceMove { drop: Vec::new(), upload: Vec::new() }
-    }
-}
-
-impl<T> DeviceMove<T> {
-    pub fn is_empty(&self) -> bool {
-        self.drop.is_empty() && self.upload.is_empty()
-    }
-}
-
 fn format_default() -> u32 {
     PREFS_FORMAT
 }
@@ -190,8 +158,6 @@ impl Default for Prefs {
             theme: crate::app::ui::theme::ThemePref::default(),
             session_view: None,
             panes: BTreeMap::new(),
-            character_styles: BTreeMap::new(),
-            character_overrides: BTreeMap::new(),
             keymap: crate::app::ui::keymap::Keymap::default(),
             auto_save: crate::app::ui::editor_states::AutoSave::default(),
             hot_exit_backup_days: hot_exit_backup_days_default(),
@@ -208,59 +174,6 @@ impl Default for Prefs {
 }
 
 impl Prefs {
-    /// What the on-read migration of FR-L26.3 does with the styles this device kept.
-    /// `server_style(project)` is `None` when the server has no such project, else the project's
-    /// `character_style`. The server wins: an entry whose project already has a known style, or
-    /// whose project is gone, is dropped; an entry whose project has none is uploaded.
-    pub fn style_migration(
-        &self,
-        server_style: impl Fn(&str) -> Option<Option<String>>,
-    ) -> DeviceMove<crate::app::ui::characters::CharStyle> {
-        use crate::app::ui::characters::CharStyle;
-        let mut m = DeviceMove::default();
-        for (project, style) in &self.character_styles {
-            match server_style(project) {
-                None => m.drop.push(project.clone()),
-                Some(Some(id)) if CharStyle::from_id(&id).is_some() => m.drop.push(project.clone()),
-                Some(_) => m.upload.push((project.clone(), *style)),
-            }
-        }
-        m
-    }
-
-    /// Forget the moved or dropped entries of the FR-L26.3 migration.
-    pub fn drop_device_styles(&mut self, projects: &[String]) {
-        for p in projects {
-            self.character_styles.remove(p);
-        }
-    }
-
-    /// What the on-read migration of FR-L26.3 does with the per-member overrides this device
-    /// kept. `server_has(project)` is `None` when the server has no such project, else whether the
-    /// project already has overrides. The server wins: an entry whose project has overrides, or
-    /// whose project is gone, is dropped; an entry whose project has none is uploaded whole.
-    pub fn overrides_migration(
-        &self,
-        server_has: impl Fn(&str) -> Option<bool>,
-    ) -> DeviceMove<BTreeMap<String, crate::core::wire::CharacterOverride>> {
-        let mut m = DeviceMove::default();
-        for (project, map) in &self.character_overrides {
-            match server_has(project) {
-                None | Some(true) => m.drop.push(project.clone()),
-                Some(false) if map.is_empty() => m.drop.push(project.clone()),
-                Some(false) => m.upload.push((project.clone(), map.clone())),
-            }
-        }
-        m
-    }
-
-    /// Forget the moved or dropped entries of the FR-L26.3 overrides migration.
-    pub fn drop_device_overrides(&mut self, projects: &[String]) {
-        for p in projects {
-            self.character_overrides.remove(p);
-        }
-    }
-
     /// A rename moves every per-project entry to the new name (FR-L26, #412): last-used
     /// combination, pane tabs, IDE pick and the last selected project. If the new name
     /// already has an entry, it is kept and the old one is dropped, because the new key is the
@@ -529,77 +442,22 @@ mod tests {
         assert_eq!(load(&path).theme, ThemePref::Dark);
     }
 
-    // FR-L26.3: the style a device kept moves to the server once, on read.
-    fn device_styles(entries: &[(&str, crate::app::ui::characters::CharStyle)]) -> Prefs {
-        let mut p = Prefs::default();
-        for (k, v) in entries {
-            p.character_styles.insert((*k).to_string(), *v);
-        }
-        p
-    }
-
+    /// FR-L26.3: the character style and overrides an older client kept on the device are ignored
+    /// when read and gone after the next save. The rest of the file is kept.
     #[test]
-    fn fr_l26_3_migration_server_wins() {
-        use crate::app::ui::characters::CharStyle;
-        let p = device_styles(&[("ember", CharStyle::Crew)]);
-        let m = p.style_migration(|_| Some(Some("cream".to_string())));
-        assert_eq!(m, DeviceMove { drop: vec!["ember".into()], upload: vec![] });
-    }
-
-    #[test]
-    fn fr_l26_3_migration_drops_unknown_projects() {
-        use crate::app::ui::characters::CharStyle;
-        let p = device_styles(&[("gone", CharStyle::Pocket)]);
-        let m = p.style_migration(|_| None);
-        assert_eq!(m, DeviceMove { drop: vec!["gone".into()], upload: vec![] });
-    }
-
-    #[test]
-    fn fr_l26_3_migration_uploads_when_the_server_has_none() {
-        use crate::app::ui::characters::CharStyle;
-        let p = device_styles(&[("a", CharStyle::Crew), ("b", CharStyle::Keyring), ("c", CharStyle::Cream)]);
-        let m = p.style_migration(|name| match name {
-            "a" => Some(None),
-            // An id this client does not know counts as none.
-            "b" => Some(Some("neon".to_string())),
-            _ => Some(Some(String::new())),
-        });
-        assert!(m.drop.is_empty());
-        assert_eq!(
-            m.upload,
-            vec![("a".to_string(), CharStyle::Crew), ("b".to_string(), CharStyle::Keyring), ("c".to_string(), CharStyle::Cream)]
-        );
-        assert!(Prefs::default().style_migration(|_| None).is_empty());
-    }
-
-    #[test]
-    fn fr_l26_3_migration_keeps_a_failed_upload() {
-        use crate::app::ui::characters::CharStyle;
-        let mut p = device_styles(&[("ok", CharStyle::Crew), ("refused", CharStyle::Malang)]);
-        // Only the accepted upload is dropped; the refused one waits for the next refresh.
-        p.drop_device_styles(&["ok".to_string()]);
-        assert_eq!(p.character_styles.len(), 1);
-        assert_eq!(p.character_styles.get("refused"), Some(&CharStyle::Malang));
-        let again = p.style_migration(|_| Some(None));
-        assert_eq!(again.upload, vec![("refused".to_string(), CharStyle::Malang)]);
-    }
-
-    #[test]
-    fn fr_l26_3_old_prefs_file_reads_and_rewrites_without_moved_entries() {
-        use crate::app::ui::characters::CharStyle;
+    fn fr_l26_3_old_device_characters_are_ignored_and_gone_after_a_save() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
-        std::fs::write(&path, br#"{"format":2,"character_styles":{"ember":"crew","old":"cream"}}"#).unwrap();
-        let mut p = load(&path);
-        assert_eq!(p.character_styles.get("ember"), Some(&CharStyle::Crew));
-        p.drop_device_styles(&["ember".to_string()]);
+        std::fs::write(
+            &path,
+            br#"{"format":2,"last_project":"ember","character_styles":{"ember":"crew"},"character_overrides":{"ember":{"kim":{"role":"lead"}}}}"#,
+        )
+        .unwrap();
+        let p = load(&path);
+        assert_eq!(p, Prefs { last_project: Some("ember".into()), ..Prefs::default() });
         save(&path, &p).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
-        assert!(raw.contains("\"old\": \"cream\""), "an entry still waiting is kept: {raw}");
-        p.drop_device_styles(&["old".to_string()]);
-        save(&path, &p).unwrap();
-        let raw = std::fs::read_to_string(&path).unwrap();
-        assert!(!raw.contains("character_styles"), "nothing left to move, no field: {raw}");
+        assert!(!raw.contains("character_"), "{raw}");
         assert_eq!(load(&path), p);
     }
 
@@ -681,58 +539,6 @@ mod tests {
         save(&path, &p).unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains("\"ide_targets\""));
         assert_eq!(load(&path), p);
-    }
-
-    fn device_overrides(projects: &[&str]) -> (Prefs, BTreeMap<String, crate::core::wire::CharacterOverride>) {
-        let ov = crate::core::wire::CharacterOverride { role: Some("lead".into()), ..Default::default() };
-        let map = BTreeMap::from([("kim".to_string(), ov)]);
-        let mut p = Prefs::default();
-        for name in projects {
-            p.character_overrides.insert((*name).to_string(), map.clone());
-        }
-        (p, map)
-    }
-
-    #[test]
-    fn fr_l26_3_overrides_migration_server_wins_and_drops_unknown_projects() {
-        let (p, _) = device_overrides(&["has", "gone"]);
-        let m = p.overrides_migration(|name| if name == "has" { Some(true) } else { None });
-        assert_eq!(m.drop, vec!["gone".to_string(), "has".to_string()]);
-        assert!(m.upload.is_empty());
-    }
-
-    #[test]
-    fn fr_l26_3_overrides_migration_uploads_when_the_server_has_none() {
-        let (mut p, map) = device_overrides(&["a", "b"]);
-        p.character_overrides.insert("empty".into(), BTreeMap::new());
-        let m = p.overrides_migration(|_| Some(false));
-        assert_eq!(m.drop, vec!["empty".to_string()]);
-        assert_eq!(m.upload, vec![("a".to_string(), map.clone()), ("b".to_string(), map)]);
-        // Only the accepted upload is forgotten; the other waits for the next refresh.
-        p.drop_device_overrides(&["a".to_string(), "empty".to_string()]);
-        assert_eq!(p.character_overrides.keys().collect::<Vec<_>>(), vec!["b"]);
-    }
-
-    #[test]
-    fn fr_l26_3_old_overrides_file_reads_and_rewrites_without_moved_entries() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("prefs.json");
-        std::fs::write(&path, br#"{"format":2,"character_overrides":{"ember":{"kim":{"role":"lead"}}}}"#).unwrap();
-        let mut p = load(&path);
-        assert_eq!(p.character_overrides["ember"]["kim"].role.as_deref(), Some("lead"));
-        p.drop_device_overrides(&["ember".to_string()]);
-        save(&path, &p).unwrap();
-        let raw = std::fs::read_to_string(&path).unwrap();
-        assert!(!raw.contains("character_overrides"), "nothing left to move, no field: {raw}");
-    }
-
-    #[test]
-    fn fr_l26_prefs_key_moves_on_rename() {
-        // A rename moves this device's per-project choices; the character data is the server's.
-        let (mut p, map) = device_overrides(&["old"]);
-        p.rename_project_keys("old", "new");
-        assert_eq!(p.character_overrides.get("old"), Some(&map), "the migration's entry is not renamed");
-        assert!(!p.character_overrides.contains_key("new"));
     }
 
     #[test]

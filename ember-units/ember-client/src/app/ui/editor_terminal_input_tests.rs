@@ -60,6 +60,11 @@ fn app() -> Element {
 
 /// Starts the mock server and returns the bytes its shell was sent.
 fn shell() -> Arc<Mutex<Vec<u8>>> {
+    shell_with(Vec::new(), false)
+}
+
+/// The mock server, which sends `frames` after the screen and then, with `drops`, ends the stream.
+fn shell_with(frames: Vec<serde_json::Value>, drops: bool) -> Arc<Mutex<Vec<u8>>> {
     let typed: Arc<Mutex<Vec<u8>>> = Arc::default();
     let log = typed.clone();
     let key = crate::app::terminal_list::tab_key("", FOLDER, 0);
@@ -75,13 +80,17 @@ fn shell() -> Arc<Mutex<Vec<u8>>> {
                 ws.on_upgrade(move |mut socket| async move {
                     let size = json!({ "rows": 24, "cols": 80 });
                     let screen = STANDARD.encode(PROMPT);
-                    for frame in [
+                    let first = [
                         json!({ "type": "attached", "client": 1, "term": { "size": size } }),
                         json!({ "type": "snapshot", "size": size, "data": screen }),
-                    ] {
+                    ];
+                    for frame in first.into_iter().chain(frames) {
                         if socket.send(Message::Text(frame.to_string().into())).await.is_err() {
                             return;
                         }
+                    }
+                    if drops {
+                        return;
                     }
                     while let Some(Ok(message)) = socket.recv().await {
                         let Message::Text(text) = message else { continue };
@@ -212,6 +221,13 @@ impl Panel {
             let batch = self.host.render_frame(self.frame).expect("render").to_vec();
             self.read(&batch);
         }
+    }
+
+    /// Whether the text or the name `name` is drawn inside `ancestor`.
+    #[track_caller]
+    fn is_inside(&self, name: &str, ancestor: u32) -> bool {
+        let (node, _) = self.names.iter().rev().find(|(_, n)| n.contains(name)).unwrap_or_else(|| panic!("{name} is not drawn"));
+        std::iter::successors(Some(*node), |node| self.parents.get(node).copied()).any(|node| node == ancestor)
     }
 
     /// Clicks the button named `name`, drawn since the last paste. A button is found by its name and
@@ -394,5 +410,21 @@ fn fr_l31_21_every_answer_to_the_paste_question_focuses_the_terminal_again() {
         panel.focus_until(terminal);
         assert!(super::page::terminal_has_focus());
         sent(&typed, sends.as_bytes());
+    }
+}
+
+/// The notices are beside the terminal's rows and not among them, so none of the rows is pushed
+/// out of the panel (FR-L31.20).
+#[test]
+fn fr_l31_20_the_control_and_the_connection_notices_are_not_in_the_panel() {
+    let _guard = crate::app::services::test_guard();
+    let control = json!({ "type": "control", "controller": { "client": 2, "device": "맥북" } });
+    for (frames, drops, text) in [(vec![control], false, "다른 기기가 입력 중입니다: 맥북"), (Vec::new(), true, "터미널 연결이 끊어졌습니다")] {
+        let _typed = shell_with(frames, drops);
+        let mut panel = Panel::open();
+        panel.draw_until(text);
+        let terminal = panel.press();
+        assert!(panel.is_inside(PROMPT, terminal), "the rows are in the panel");
+        assert!(!panel.is_inside(text, terminal), "{text}");
     }
 }

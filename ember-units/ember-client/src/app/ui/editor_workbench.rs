@@ -613,7 +613,7 @@ pub mod view {
 
 pub mod page {
     use dioxus_compose::html::prelude::dioxus_elements::point_interaction::{InteractionLocation, ModifiersInteraction};
-    use dioxus_compose::html::prelude::dioxus_elements::{Key, Modifiers};
+    use dioxus_compose::html::prelude::dioxus_elements::{Key, Modifiers, ScrollBehavior};
     use dioxus_compose::html::prelude::dioxus_signals::{ReadableExt, WritableExt};
     use dioxus_compose::html::prelude::*;
     use std::collections::HashMap;
@@ -3426,14 +3426,53 @@ pub mod page {
     /// The terminal panel element, to read its laid-out size (FR-L31.20).
     static TERM_MOUNT: crate::app::open_editors::PerWindow<std::cell::RefCell<Option<std::rc::Rc<dioxus_elements::MountedData>>>> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(None));
     static TERM_FIT: crate::app::open_editors::PerWindow<std::cell::RefCell<crate::app::ui::term_fit::PanelFit>> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(Default::default()));
+    /// The panel's rows, to keep the last one in view (FR-L31.20).
+    static TERM_TAIL: crate::app::open_editors::PerWindow<std::cell::RefCell<TailScroll>> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(TailScroll::default()));
     /// IME composition state of the terminal panel (FR-L31.21): only committed text is sent.
     static TERMINAL_IME: crate::app::open_editors::PerWindow<std::cell::RefCell<crate::app::terminal_input::ImeInput>> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(crate::app::terminal_input::ImeInput::default()));
+
+    /// Scrolls the panel to its last row when the screen has more rows than the panel shows: the
+    /// size is another client's while that one has control, and stays as it was while the
+    /// connection is down. It scrolls when the number of rows drawn or shown changes, so a person
+    /// can scroll up in between.
+    #[derive(Default)]
+    struct TailScroll {
+        rows: HashMap<usize, std::rc::Rc<dioxus_elements::MountedData>>,
+        shown: Option<(usize, usize)>,
+        target: Option<usize>,
+    }
+
+    impl TailScroll {
+        fn show(&mut self, drawn: usize, panel: usize) {
+            if self.shown.replace((drawn, panel)) == Some((drawn, panel)) {
+                return;
+            }
+            self.rows.retain(|&row, _| row < drawn);
+            self.target = tail_row(drawn, panel);
+            if let Some(data) = self.target.and_then(|row| self.rows.get(&row)) {
+                drop(data.scroll_to(ScrollBehavior::Instant));
+            }
+        }
+
+        fn mounted(&mut self, row: usize, data: std::rc::Rc<dioxus_elements::MountedData>) {
+            if self.target == Some(row) {
+                drop(data.scroll_to(ScrollBehavior::Instant));
+            }
+            self.rows.insert(row, data);
+        }
+    }
+
+    /// The row to bring into view when `drawn` rows do not fit in a panel of `panel` rows.
+    pub(super) fn tail_row(drawn: usize, panel: usize) -> Option<usize> {
+        (drawn > panel).then(|| drawn - 1)
+    }
 
     /// Fits the PTY to the panel on every render (FR-L31.20, #334): the panel's size from the last
     /// layout, debounced, to [`TerminalHandle::resize`]. A held-back size asks for one more render.
     /// The panel's `onresize` (dioxus-compose#207) asks for a render when its box changes size, as
     /// xterm's fit addon follows a `ResizeObserver`, so a window or sash resize is seen at once.
-    fn fit_terminal(s: &Shared, handle: &TerminalHandle) {
+    /// Returns the rows the panel shows, once it was measured.
+    fn fit_terminal(s: &Shared, handle: &TerminalHandle) -> Option<u16> {
         use futures_util::FutureExt;
         let rect = TERM_MOUNT.with(|m| {
             let m = m.borrow();
@@ -3451,6 +3490,7 @@ pub mod page {
                 crate::app::editor_host::redraw(revision);
             });
         }
+        step.send.map(|(_, rows)| rows)
     }
 
     /// The active terminal tab's attachment (FR-P6, FR-L31.23). The panel lists the folder's
@@ -3613,15 +3653,24 @@ pub mod page {
         }
     }
 
+    fn cursor_drawn(view: &PanelView, composed: &str) -> bool {
+        view.cursor_shape.is_some() || !composed.is_empty()
+    }
+
+    /// How many rows [`screen_rows`] draws. The screen's blank last rows are not among the lines;
+    /// the cursor may be on one of them.
+    pub(super) fn drawn_rows(view: &PanelView, composed: &str) -> usize {
+        if cursor_drawn(view, composed) { view.lines.len().max(view.cursor.0 + 1) } else { view.lines.len() }
+    }
+
     /// The terminal's rows, with the cursor and the text being composed on the cursor's row
     /// (FR-L31.21). `focused`: the keys typed now go to this terminal.
     pub(super) fn screen_rows(view: &PanelView, focused: bool, composed: &str) -> Element {
         use crate::app::terminal_cursor::cursor_row;
         use crate::app::terminal_stream::CursorShape;
         let (row, column) = view.cursor;
-        let at_cursor = view.cursor_shape.is_some() || !composed.is_empty();
-        // The screen's blank last rows are not among the lines; the cursor may be on one of them.
-        let rows = if at_cursor { view.lines.len().max(row + 1) } else { view.lines.len() };
+        let at_cursor = cursor_drawn(view, composed);
+        let rows = drawn_rows(view, composed);
         let shape = match view.cursor_shape {
             _ if !focused => "ed-tcur",
             Some(CursorShape::Underline) => "ed-tcur underline",
@@ -3640,6 +3689,7 @@ pub mod page {
                             let width = cut.cells as f32 * cell;
                             rsx! {
                                 div { key: "{i}", class: "tl ed-tcrow",
+                                    onmounted: move |event| TERM_TAIL.with(|t| t.borrow_mut().mounted(i, event.data())),
                                     if !cut.before.is_empty() { span { "{cut.before}" } }
                                     if composed.is_empty() {
                                         span { class: "{shape}", style: "margin-left:{gap}px; width:{width}px;",
@@ -3653,7 +3703,12 @@ pub mod page {
                                 }
                             }
                         } else {
-                            rsx! { div { key: "{i}", class: "tl", "{line}" } }
+                            rsx! {
+                                div { key: "{i}", class: "tl",
+                                    onmounted: move |event| TERM_TAIL.with(|t| t.borrow_mut().mounted(i, event.data())),
+                                    "{line}"
+                                }
+                            }
                         }
                     }
                 }
@@ -3728,10 +3783,13 @@ pub mod page {
             };
             return rsx! { {strip} div { class: "ed-note", role: "log", "aria-label": "터미널 출력", "{text}" } };
         };
-        fit_terminal(s, &handle);
+        let panel_rows = fit_terminal(s, &handle);
         let view = panel_view(&handle.snapshot());
         let focused = terminal_has_focus() && crate::app::open_editors::is_active();
         let composed = TERMINAL_IME.with(|ime| ime.borrow().preedit().to_owned());
+        if let Some(panel_rows) = panel_rows {
+            TERM_TAIL.with(|t| t.borrow_mut().show(drawn_rows(&view, &composed), panel_rows.into()));
+        }
         let key_handle = handle.clone();
         let ime_handle = handle.clone();
         let text_handle = handle.clone();
@@ -3744,6 +3802,32 @@ pub mod page {
         let term_key_s = s.clone();
         rsx! {
             {strip}
+            // Beside the panel and not in it: the panel gives the PTY fewer rows, and no row of the
+            // screen is pushed out of view.
+            if let Some(banner) = &view.banner {
+                div { class: "ed-tnote warn", role: "status",
+                    div { style: "flex:1;", "{banner}" }
+                    if offer_control {
+                        button { class: "ed-pj", style: "background:var(--c-orange); color:var(--ink-text); height:24px;",
+                            onclick: move |_| control_handle.take_control(), "제어권 가져오기" }
+                    }
+                }
+            }
+            if view.notice.is_some() || offer_reconnect {
+                div { class: "ed-tnote", role: "status",
+                    if let Some(notice) = &view.notice {
+                        div { style: "flex:1;", "{notice}" }
+                    }
+                    if offer_reconnect {
+                        button { class: "ed-pj", style: "border:1px solid var(--line);",
+                            onclick: move |_| {
+                                terms::reattach_active();
+                                let mut revision = revision;
+                                *revision.write() += 1;
+                            }, "다시 연결" }
+                    }
+                }
+            }
             div { class: "ed-term", role: "log", "aria-label": "터미널 출력", tabindex: "0", style: "outline:none;",
                 onmounted: move |event| {
                     TERM_MOUNT.with(|m| *m.borrow_mut() = Some(event.data()));
@@ -3838,27 +3922,7 @@ pub mod page {
                         ime_handle.send_input(&bytes);
                     }
                 },
-                if let Some(banner) = &view.banner {
-                    div { style: "display:flex; align-items:center; gap:var(--sp2); padding:var(--sp1) var(--sp3); margin-bottom:var(--sp2); background:var(--c-orange-soft); color:var(--c-orange); border-radius:var(--r-sm);",
-                        div { style: "flex:1;", "{banner}" }
-                        if offer_control {
-                            button { class: "ed-pj", style: "background:var(--c-orange); color:var(--ink-text); height:24px;",
-                                onclick: move |_| control_handle.take_control(), "제어권 가져오기" }
-                        }
-                    }
-                }
                 {screen_rows(&view, focused, &composed)}
-                if let Some(notice) = view.notice {
-                    div { class: "tl", style: "padding-top:var(--sp2); color:var(--muted);", "{notice}" }
-                }
-                if offer_reconnect {
-                    button { class: "ed-pj", style: "border:1px solid var(--line); margin-top:var(--sp2);",
-                        onclick: move |_| {
-                            terms::reattach_active();
-                            let mut revision = revision;
-                            *revision.write() += 1;
-                        }, "다시 연결" }
-                }
             }
         }
     }

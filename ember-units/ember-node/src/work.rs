@@ -518,14 +518,16 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
         work::Kind::TermRemove(remove) => {
             let terms = node.terms().clone();
             let id = remove.id.clone();
-            // Removing asks the keeper to go, through the DarkPyonix CLI: keep it off the async
-            // workers.
+            // Removing waits until the keeper has gone: keep it off the async workers.
             match tokio::task::spawn_blocking(move || terms.remove(&id)).await {
-                Ok(Removal::Removed) => out(output::Kind::Done(wire::Done {})),
-                Ok(Removal::StillRunning) => {
+                Ok(Ok(Removal::Removed)) => out(output::Kind::Done(wire::Done {})),
+                Ok(Ok(Removal::StillRunning)) => {
                     wire::refused(RefusalCode::Conflict, format!("terminal session {} is still running", remove.id))
                 }
-                Ok(Removal::Unknown) => no_term(&remove.id),
+                Ok(Ok(Removal::Unknown)) => no_term(&remove.id),
+                Ok(Err(error)) => {
+                    wire::refused(RefusalCode::Internal, format!("terminal session {} was not removed: {error}", remove.id))
+                }
                 Err(error) => wire::refused(RefusalCode::Internal, error.to_string()),
             }
         }

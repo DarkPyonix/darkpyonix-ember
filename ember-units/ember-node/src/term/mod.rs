@@ -157,7 +157,8 @@ impl Terms {
     /// Forget the oldest finished sessions beyond [`Terms::set_max_finished`] and end their
     /// keepers, and drop screens beyond [`MAX_FINISHED_SCREENS`]. A keeper left running would be
     /// found and attached again by the next [`Terms::scan`], which restarts its idle time, so it
-    /// would never end.
+    /// would never end. A session is therefore forgotten only once its keeper has gone; one whose
+    /// keeper does not end stays, and the next round tries again.
     fn prune(&self) {
         let mut finished: Vec<(u64, Arc<Session>)> = self
             .sessions
@@ -170,10 +171,11 @@ impl Terms {
         let max = self.max_finished.load(std::sync::atomic::Ordering::SeqCst);
         for (i, (_, s)) in finished.iter().enumerate() {
             if i >= max {
-                self.sessions.lock().unwrap().remove(&s.id);
-                if let Err(e) = self.cli().remove(&s.id) {
-                    // Already gone, or the next scan finds it and the next round ends it.
-                    tracing::debug!(term = %s.id, "terminal keeper not removed: {e:#}");
+                match s.remove_keeper() {
+                    Ok(()) => {
+                        self.sessions.lock().unwrap().remove(&s.id);
+                    }
+                    Err(e) => tracing::warn!(term = %s.id, "terminal keeper not ended, will try again: {e}"),
                 }
             } else if i >= MAX_FINISHED_SCREENS {
                 s.drop_screen();
@@ -266,21 +268,18 @@ impl Terms {
         }
     }
 
-    /// Forget a finished session.
-    pub fn remove(&self, id: &str) -> Removal {
-        let mut sessions = self.sessions.lock().unwrap();
-        match sessions.get(id) {
-            Some(s) if s.is_running() => Removal::StillRunning,
-            Some(_) => {
-                sessions.remove(id);
-                drop(sessions);
-                if let Err(e) = self.cli().remove(id) {
-                    // Already gone, or it ends on its own after its idle time (core FR-M11).
-                    tracing::debug!(term = %id, "terminal keeper not removed: {e:#}");
-                }
-                Removal::Removed
+    /// Forget a finished session and end its keeper. When the keeper does not end, the session
+    /// stays and the error says why.
+    pub fn remove(&self, id: &str) -> std::io::Result<Removal> {
+        let session = self.sessions.lock().unwrap().get(id).cloned();
+        match session {
+            Some(s) if s.is_running() => Ok(Removal::StillRunning),
+            Some(s) => {
+                s.remove_keeper()?;
+                self.sessions.lock().unwrap().remove(id);
+                Ok(Removal::Removed)
             }
-            None => Removal::Unknown,
+            None => Ok(Removal::Unknown),
         }
     }
 }

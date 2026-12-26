@@ -6,6 +6,8 @@ pub mod theme;
 pub mod components;
 pub mod a11y;
 pub mod compat;
+// A review window: compiled in review-capture builds only (FR-L37).
+#[cfg(any(test, feature = "review-capture"))]
 pub mod gallery;
 pub mod shell;
 pub mod launcher;
@@ -38,5 +40,6 @@ pub mod account;
 pub mod manager_forward;
 pub mod hub_pairing;
 pub mod this_device;
+pub mod key_problem;
 pub mod self_update;
 pub mod owner_claim;

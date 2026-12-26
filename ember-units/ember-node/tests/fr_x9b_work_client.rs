@@ -7,9 +7,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Connection, Dialer, PeerGate, RecvHalf, SendHalf, Transport};
+use ember_network::transport::{Connection, Dialer, RecvHalf, SendHalf, Transport};
 use ember_network::work::client::{OpenStream, WorkClient, WorkError};
 use ember_network::work::{exec_event, exec_start, Argv, Encoding, ExecStart, ExitStatus, VERSION};
+use ember_network::Network;
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_node::work as node_work;
@@ -18,7 +19,7 @@ struct Fixture {
     client: WorkClient,
     root: PathBuf,
     server_t: Transport,
-    node_t: Transport,
+    node_t: Network,
     _net: MemNetwork,
     _dir: tempfile::TempDir,
 }
@@ -29,10 +30,9 @@ async fn start() -> Fixture {
     std::fs::create_dir_all(&root).unwrap();
     let node = Node::new(NodeConfig::new("test-token", vec![root.clone()])).unwrap();
     let net = MemNetwork::new();
-    let (node_t, server_t) = (net.transport(), net.transport());
-    let gate = PeerGate::allow_list([server_t.peer_id()]);
-    gate.attach(&node_t);
-    tokio::spawn(node_work::serve(&node_t, node, gate).unwrap());
+    let (node_t, server_t) = (Network::in_memory(&net), net.transport());
+    node_t.gate().allow(server_t.peer_id());
+    tokio::spawn(node_work::serve(&node_t, node).unwrap());
     let client = WorkClient::new(Dialer::new(server_t.clone()), node_t.peer_id()).serving("test-agent", "test-session");
     Fixture { client, root, server_t, node_t, _net: net, _dir: dir }
 }
@@ -157,7 +157,7 @@ async fn fr_x9b_client_runs_execs_side_by_side_on_one_connection() {
 /// Opens each unit of work's stream on a connection of its own, as a bridge would.
 struct OwnStreams {
     from: Transport,
-    node: Transport,
+    node: Network,
     conns: std::sync::Mutex<Vec<Connection>>,
 }
 

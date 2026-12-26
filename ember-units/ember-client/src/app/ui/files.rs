@@ -1004,9 +1004,9 @@ impl TransferService for DemoTransferService {
 }
 
 /// Whether demo data is active: the app runs on its demo source (FR-L44.1), or
-/// `EMBER_CR_FILES_SAMPLE` in a debug build.
+/// `EMBER_CR_FILES_SAMPLE` in a review-capture build.
 pub fn is_demo() -> bool {
-    (cfg!(debug_assertions) && std::env::var("EMBER_CR_FILES_SAMPLE").as_deref() == Ok("1"))
+    crate::app::capture::is("EMBER_CR_FILES_SAMPLE", "1")
         || crate::app::demo::is_active()
 }
 

@@ -6,8 +6,13 @@ use std::path::Path;
 use ember_client::app::capture;
 
 /// How the hook variables' names start, as a source file writes them.
-const HOOKS: [&str; 4] =
-    ["\"EMBER_CR_", "\"EMBER_EDITOR_SETTINGS", "\"EMBER_EDITOR_LANG_SHEET", "\"EMBER_EDITOR_DEMO_"];
+const HOOKS: [&str; 5] = [
+    "\"EMBER_CR_",
+    "\"EMBER_EDITOR_SETTINGS",
+    "\"EMBER_EDITOR_LANG_SHEET",
+    "\"EMBER_EDITOR_TERMINAL",
+    "\"EMBER_EDITOR_DEMO_",
+];
 
 #[cfg(not(feature = "review-capture"))]
 #[test]

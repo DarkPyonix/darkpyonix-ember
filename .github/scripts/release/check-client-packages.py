@@ -116,11 +116,16 @@ FORMATS = {
 
 
 def lacking(names: list[str]) -> set[str]:
-    """The programs that are not in the folder that holds ember-app."""
+    """The programs that are not in the folder that holds ember-app. compose-rust's macOS packager
+    names it after the crate instead (`ember-client`), so that name counts as ember-app there."""
+    crate = tomllib.loads((CLIENT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["name"]
     folders: dict[str, set[str]] = {}
     for name in names:
         path = PurePosixPath(name.replace("\\", "/"))
-        folders.setdefault(str(path.parent), set()).add(path.name.removesuffix(".exe"))
+        program = path.name.removesuffix(".exe")
+        if program == crate and path.parent.match("*.app/Contents/MacOS"):
+            program = "ember-app"
+        folders.setdefault(str(path.parent), set()).add(program)
     beside = next((held for held in folders.values() if "ember-app" in held), set())
     return programs() - beside
 

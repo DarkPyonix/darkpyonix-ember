@@ -110,7 +110,7 @@ pub fn main() -> ExitCode {
     let scheme = try_services().map(|s| s.ui.theme_pref.get_untracked()).unwrap_or_default().color_scheme();
     compose_rust::LaunchBuilder::new()
         .with_theme(crate::app::ui::fonts::app_theme(scheme))
-        .with_window(window_chrome(compose_rust::schema::Window::new().with_title(shown().title.as_str()).with_size(SIZE.0, SIZE.1)))
+        .with_window(window_chrome(compose_rust::schema::Window::new().with_title(self::shown().title.as_str()).with_size(SIZE.0, SIZE.1)))
         .windows()
         .on_last_window_closed(LastWindowClosed::Exit)
         .launch(Root);

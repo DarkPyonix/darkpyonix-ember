@@ -110,7 +110,7 @@ fn fr_l41_4_the_window_is_recorded_as_web() {
     record_in(&path, entry.clone()).unwrap();
     assert!(std::fs::read_to_string(&path).unwrap().contains("\"kind\": \"web\""));
     let read = load(&path).windows;
-    assert_eq!(read, [entry.clone()]);
+    assert_eq!(read, std::slice::from_ref(&entry));
     assert_eq!((read[0].kind, read[0].folder.as_str(), read[0].project.as_str(), read[0].session.as_str()), (WindowKind::Web, "w1", "대시보드", "s1"));
     forget_in(&path, &entry.key()).unwrap();
     assert!(load(&path).windows.is_empty());

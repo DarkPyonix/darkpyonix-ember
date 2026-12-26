@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use dioxus_compose::html::prelude::dioxus_core::ScopeId;
 use dioxus_compose::html::prelude::dioxus_elements::{Code, Key, Modifiers};
 use dioxus_compose::html::prelude::*;
-use dioxus_compose::html::{HtmlDom, NodeId, PointerInput};
+use dioxus_compose::html::{HtmlDom, KeyInput, NodeId, PointerInput};
 use dioxus_compose::prelude::ReadableExt;
 use crate::editor::{SessionUpdate, WidgetEvent};
 use crate::editor_conn::uri::UriComponents;
@@ -113,6 +113,17 @@ impl Page {
     }
 
     fn open_with(folder: &str, config: Option<dioxus_compose::html::HtmlConfig>) -> Page {
+        let commands = Page::install_host(folder);
+        let mut dom = match config {
+            Some(config) => HtmlDom::with_config(app, config),
+            None => HtmlDom::new(app),
+        };
+        dom.render();
+        Page { dom, commands }
+    }
+
+    /// Makes the host the page on `folder` talks to, connected and with `a.rs` listed.
+    fn install_host(folder: &str) -> UnboundedReceiver<HostCommand> {
         FOLDER.with(|f| *f.borrow_mut() = folder.to_string());
         let (host, commands) = EditorHost::fake();
         {
@@ -124,12 +135,7 @@ impl Page {
             );
         }
         FAKE.with(|f| *f.borrow_mut() = Some(host));
-        let mut dom = match config {
-            Some(config) => HtmlDom::with_config(app, config),
-            None => HtmlDom::new(app),
-        };
-        dom.render();
-        Page { dom, commands }
+        commands
     }
 
     fn host(&self) -> EditorHost {
@@ -222,17 +228,22 @@ impl Page {
 
     /// Presses the active keymap's save chord on the page itself (not in the code editor).
     fn press_save(&mut self) {
+        let page = self.find("class", "ed").expect("the page's key listener (.ed)");
+        self.press_chord(Some(page), Action::Save, Code::KeyS);
+    }
+
+    /// Presses the active keymap's chord of `action` on `node`, or where the keyboard is.
+    fn press_chord(&mut self, node: Option<NodeId>, action: Action, code: Code) {
         let keymap = crate::app::services::services().ui.prefs.get_untracked().keymap;
-        let Some(Chord::Keys { ctrl, shift, alt, meta, key }) = keymap.chord(Action::Save, Os::current()) else {
-            panic!("{keymap:?} binds save to a key chord");
+        let Some(Chord::Keys { ctrl, shift, alt, meta, key }) = keymap.chord(action, Os::current()) else {
+            panic!("{keymap:?} binds {action:?} to a key chord");
         };
         let mut modifiers = Modifiers::empty();
         if ctrl { modifiers |= Modifiers::CONTROL; }
         if shift { modifiers |= Modifiers::SHIFT; }
         if alt { modifiers |= Modifiers::ALT; }
         if meta { modifiers |= Modifiers::META; }
-        let page = self.find("class", "ed").expect("the page's key listener (.ed)");
-        self.dom.key_down(page, Key::Character(key.to_lowercase()), Code::KeyS, modifiers);
+        self.dom.key_down_input(node, &KeyInput::new(Key::Character(key.to_lowercase()), code, modifiers));
         self.dom.render();
     }
 }
@@ -285,53 +296,133 @@ fn editors_and_focus(batch: &[u8]) -> (Vec<u32>, Vec<u32>) {
     (editors, focus)
 }
 
-// FR-L31.29 (#1548): a file opened as a full tab has the keyboard once its editor is on screen, though
-// the session opens it later; so does one that is already open. A preview leaves the keyboard in the list.
-#[test]
-fn fr_l31_29_a_file_opened_from_quick_open_has_the_keyboard() {
-    let _guard = crate::app::services::test_guard();
-    // The page of the window, on a host that answers when the test says so.
-    drop(Page::open());
-    let mut page = dioxus_compose::Host::html(app, super::page::config);
-    let mut batches = vec![page.rebuild().expect("rebuild").to_vec()];
-    let mut at = 0;
-    let mut draw = |page: &mut dioxus_compose::Host| {
+/// The page as the renderer gets it: each [`Drawn::draw`] gives the code editors made and the
+/// nodes asked to take the keyboard since the last one.
+struct Drawn {
+    page: dioxus_compose::Host,
+    batches: Vec<Vec<u8>>,
+    at: u64,
+    /// Kept so the page's commands have somewhere to go.
+    _commands: UnboundedReceiver<HostCommand>,
+}
+
+impl Drawn {
+    /// The page on `folder`, on a host that answers when the test says so.
+    fn open_at(folder: &str) -> Drawn {
+        let commands = Page::install_host(folder);
+        let mut page = dioxus_compose::Host::html(app, super::page::config);
+        let batches = vec![page.rebuild().expect("rebuild").to_vec()];
+        Drawn { page, batches, at: 0, _commands: commands }
+    }
+
+    fn draw(&mut self) -> (Vec<u32>, Vec<u32>) {
         let (mut editors, mut focus) = (Vec::new(), Vec::new());
         // The pane is told its box by a first layout, and draws its editor in the next frame.
         for _ in 0..4 {
-            at += 16_000_000;
-            batches.push(page.render_frame(at).expect("render").to_vec());
+            self.at += 16_000_000;
+            self.batches.push(self.page.render_frame(self.at).expect("render").to_vec());
         }
-        for batch in batches.drain(..) {
+        for batch in self.batches.drain(..) {
             let (e, f) = editors_and_focus(&batch);
             editors.extend(e);
             focus.extend(f);
         }
         (editors, focus)
+    }
+}
+
+// As for `Page`: the values kept per window go with the window.
+impl Drop for Drawn {
+    fn drop(&mut self) {
+        crate::app::open_editors::release(crate::app::open_editors::current());
+    }
+}
+
+// FR-L31.29 (#1567): the window has the keyboard before anything in it is pressed: the renderer is
+// asked for it in the first frame, and the go-to-file chord opens quick open.
+#[test]
+fn fr_l31_29_a_window_has_the_keyboard_before_any_press() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open();
+    let s = super::shared();
+    super::page::open_tab_file(&s, FILE);
+    page.press_chord(None, Action::Find, Code::KeyP);
+    assert!(*s.palette_open.peek(), "the chord reaches the page");
+    assert_eq!(*s.pending_focus.borrow(), None, "a file that opens now leaves the keyboard in the list");
+    drop(page);
+
+    let (_, focus) = Drawn::open_at(ROOT).draw();
+    assert!(matches!(focus[..], [node] if node != 0), "{focus:?}");
+}
+
+// FR-L31.29, FR-L31.6a (#1567): the editor of the current tab has the keyboard when the unsaved
+// text of a window that ended is put back.
+#[test]
+fn fr_l31_29_restored_text_has_the_keyboard() {
+    use crate::app::editor_backup::{backup_dir, encode, window_file_name, BackupEntry, BackupFile, BackupKey, BACKUP_VERSION};
+    const FOLDER_BACK: &str = "/w-back";
+    const FILE_BACK: &str = "/w-back/a.rs";
+    let _guard = crate::app::services::test_guard();
+    let services = crate::app::services::services();
+    let dir = backup_dir(services.config.data_dir.as_deref().expect("a data folder"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let backup = BackupFile {
+        version: BACKUP_VERSION,
+        written_at_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64,
+        computer: String::new(),
+        project: String::new(),
+        folder: FOLDER_BACK.into(),
+        current: Some(FILE_BACK.into()),
+        entries: vec![BackupEntry { path: FILE_BACK.into(), text: "fn kept() {}\n".into(), base: None }],
     };
-    draw(&mut page);
+    std::fs::write(dir.join(window_file_name(&BackupKey::new("", "", FOLDER_BACK), 0)), encode(&backup)).unwrap();
+
+    let mut page = Drawn::open_at(FOLDER_BACK);
+    page.draw();
+    let s = super::shared();
+    assert_eq!(s.tabs.peek().current_path(), Some(FILE_BACK), "the tab is back");
+    s.host.state.lock().unwrap().updates.push(SessionUpdate::Opened {
+        uri: UriComponents::remote("test", FILE_BACK),
+        generation: 7,
+        text: "fn kept() {}\n".into(),
+        language_id: "rust".into(),
+        tab_width: 4,
+    });
+    crate::app::editor_host::redraw(s.revision);
+    let (editors, focus) = page.draw();
+    let [editor] = editors[..] else { panic!("one editor is drawn: {editors:?}") };
+    assert_eq!(focus, [editor]);
+}
+
+// FR-L31.29 (#1548): a file opened as a full tab has the keyboard once its editor is on screen, though
+// the session opens it later; so does one that is already open. A preview leaves the keyboard in the list.
+#[test]
+fn fr_l31_29_a_file_opened_from_quick_open_has_the_keyboard() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = Drawn::open_at(ROOT);
+    page.draw();
 
     let s = super::shared();
     super::page::open_tab_file(&s, FILE);
-    let (editors, _) = draw(&mut page);
+    let (editors, _) = page.draw();
     assert_eq!(editors, Vec::<u32>::new(), "the session has not opened the file yet");
     s.host.state.lock().unwrap().updates.push(opened(7));
     crate::app::editor_host::redraw(s.revision);
-    let (editors, focus) = draw(&mut page);
+    let (editors, focus) = page.draw();
     let [editor] = editors[..] else { panic!("one editor is drawn: {editors:?}") };
     assert_eq!(focus, [editor]);
 
     crate::app::editor_host::redraw(s.revision);
-    assert_eq!(draw(&mut page).1, Vec::<u32>::new(), "it is asked once");
+    assert_eq!(page.draw().1, Vec::<u32>::new(), "it is asked once");
     super::page::open_tab_file(&s, FILE);
-    assert_eq!(draw(&mut page).1, [editor], "the file is already open");
+    assert_eq!(page.draw().1, [editor], "the file is already open");
     super::page::open_preview(&s, FILE);
-    assert_eq!(draw(&mut page).1, Vec::<u32>::new(), "a preview leaves the keyboard where it is");
+    assert_eq!(page.draw().1, Vec::<u32>::new(), "a preview leaves the keyboard where it is");
 
     // FR-L31.42: 편집 on a breakpoint opens its file too, and the keyboard is for the condition field.
     let edit = crate::app::ui::editor_debug_view::ViewAction::EditBreakpoint { id: "bp".into(), uri: uri(), line: 1 };
     crate::app::ui::editor_debug_view::act(&s, edit);
-    assert_eq!(draw(&mut page).1, Vec::<u32>::new(), "the file's editor does not take the keyboard");
+    assert_eq!(page.draw().1, Vec::<u32>::new(), "the file's editor does not take the keyboard");
 }
 
 // FR-L31 (#618, item 2): a file that could not be opened shows why in the editor area; a click on its

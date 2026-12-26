@@ -21,11 +21,11 @@ use ember_server::agents::antigravity::{AntigravityAdapter, HookBroker};
 use ember_server::agents::claude_code::ClaudeCodeAdapter;
 use ember_server::agents::codex::CodexAdapter;
 use ember_server::agents::proc::{clear_runtime, install_runtime, ShimRuntime};
-use ember_server::agents::{AgentAdapter, AgentKind};
+use ember_server::agents::{AgentAdapter, AgentKind, RemoteExec, StartRequest};
 use ember_server::events::{AgentEvent, TurnOutcome};
 use ember_server::session::Sessions;
 use ember_server::session_shim::{pid_alive, scan};
-use ember_server::store::Store;
+use ember_server::store::{SessionRecord, Store};
 use shim_guard::ShimGuard;
 
 fn fixture(name: &str) -> PathBuf {
@@ -57,6 +57,22 @@ fn harnesses(agy_home: &Path) -> Vec<Arc<dyn AgentAdapter>> {
         acp("fr-p8-load", "load"),
         Arc::new(AntigravityAdapter::new(fixture("agy.sh"), agy_home, hooks)),
     ]
+}
+
+/// The address of the Codex executor of the `server`th server start.
+fn executor_url(server: usize) -> String {
+    format!("ws://127.0.0.1:9/server-{server}")
+}
+
+/// Gives each Codex launch an executor of this server start, as `Computers::install` does before
+/// a start resumes any session (FR-L18.11). The stand-in never dials it.
+fn with_codex_executor(sessions: &Sessions, server: usize) {
+    sessions.add_start_config_hook(Arc::new(move |rec: &SessionRecord, req: &mut StartRequest| {
+        if rec.agent == AgentKind::Codex {
+            req.remote = Some(RemoteExec { environment_id: "ember-local".into(), exec_server_url: executor_url(server) });
+        }
+        Ok(())
+    }));
 }
 
 fn events_of(store: &Store, id: &str) -> Vec<AgentEvent> {
@@ -136,6 +152,7 @@ async fn fr_p8_every_harness_answers_in_its_old_native_session_after_everything_
                     let adapters = harnesses(&agy_home);
                     let kinds: Vec<AgentKind> = adapters.iter().map(|a| a.kind()).collect();
                     let sessions = Sessions::new(store.clone(), adapters);
+                    with_codex_executor(&sessions, 1);
                     let mut ids = Vec::new();
                     for (i, kind) in kinds.into_iter().enumerate() {
                         let cwd = data.path().join(format!("project-{i}"));
@@ -162,6 +179,7 @@ async fn fr_p8_every_harness_answers_in_its_old_native_session_after_everything_
     let store = Arc::new(Store::open(&db).unwrap());
     install_runtime(runtime(&store));
     let sessions = Sessions::new(store.clone(), harnesses(&agy_home));
+    with_codex_executor(&sessions, 2);
     let recovery = sessions.recover_after_restart(Some(&runtime(&store))).await.unwrap();
     assert!(recovery.rejoined.is_empty() && recovery.draining.is_empty(), "nothing survived");
     assert_eq!(recovery.relaunching.len(), ids.len());
@@ -178,6 +196,11 @@ async fn fr_p8_every_harness_answers_in_its_old_native_session_after_everything_
             "{kind:?} answered in the old native session"
         );
         assert_eq!(store.session(id).unwrap().unwrap().native_id.as_ref(), Some(native));
+        if *kind == AgentKind::Codex {
+            // The resumed agent runs its tools on the new server's executor, not the dead one's.
+            let given = std::fs::read_to_string(Path::new(&rec.cwd).join("executors")).unwrap();
+            assert_eq!(given.lines().collect::<Vec<_>>(), [executor_url(1), executor_url(2)]);
+        }
     }
     for (id, _, _) in &ids {
         sessions.release(id).await.unwrap();

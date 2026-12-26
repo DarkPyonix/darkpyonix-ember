@@ -302,6 +302,29 @@ mod tests {
 
     const PNG_HEAD: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 
+    /// Held by each test that registers a picture. The app registers on its one UI thread, and the
+    /// toolkit counts ids per thread, so the first pictures of two test threads have the same id.
+    /// [`ENTRIES`] is one for the process: there, another test's picture would read as a second
+    /// URL that still draws this one, and [`release_surface`] would keep it.
+    fn one_ui_thread() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// [`asset_state`] once `url` has been read: a worker reads it when another test has started
+    /// the services.
+    fn settled(surface_key: &str, url: &str) -> AssetState {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let state = asset_state(surface_key, url);
+            if state != AssetState::Loading {
+                return state;
+            }
+            assert!(std::time::Instant::now() < until, "{url} was never read");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn fr_l43_a2_image_kind_comes_from_the_bytes() {
         let kind = |bytes: &[u8]| match settle(Ok(bytes.to_vec())) {
@@ -319,11 +342,13 @@ mod tests {
 
     #[test]
     fn fr_l43_a2_a_poster_is_a_raster_picture() {
+        let _one = one_ui_thread();
         let gif = "data:,GIF89a%01%00poster";
+        assert!(matches!(settled("s-poster", gif), AssetState::Ready(_)));
         assert_eq!(poster_for("s-poster", gif), asset_for("s-poster", gif));
         assert!(poster_for("s-poster", gif).is_some());
         let svg = "data:,<svg xmlns='http://www.w3.org/2000/svg' id='poster'/>";
-        assert!(asset_for("s-poster", svg).is_some());
+        assert!(matches!(settled("s-poster", svg), AssetState::Ready(_)));
         assert_eq!(poster_for("s-poster", svg), None);
         release_surface("s-poster");
     }
@@ -381,7 +406,7 @@ mod tests {
         use base64::Engine;
         let bmp = base64::engine::general_purpose::STANDARD.encode(b"BM\x01\0\x01\0");
         let url = format!("data:image/bmp;base64,{bmp}");
-        assert_eq!(asset_state("s-bmp", &url), AssetState::Unsupported);
+        assert_eq!(settled("s-bmp", &url), AssetState::Unsupported);
 
         release_surface("s-refuse");
         release_surface("s-bmp");
@@ -391,8 +416,8 @@ mod tests {
     #[test]
     fn fr_l43_a2_image_keeps_a_url_while_another_surface_uses_it() {
         let url = "data:,not-an-image-shared";
-        assert!(matches!(asset_state("s-one", url), AssetState::Unsupported));
-        assert!(matches!(asset_state("s-two", url), AssetState::Unsupported));
+        assert!(matches!(settled("s-one", url), AssetState::Unsupported));
+        assert!(matches!(settled("s-two", url), AssetState::Unsupported));
         release_surface("s-one");
         assert!(with_entries(|e| e.contains_key(url)));
         release_surface("s-two");
@@ -402,13 +427,14 @@ mod tests {
     #[test]
     fn fr_l43_a2_image_keeps_a_picture_another_url_with_the_same_bytes_draws() {
         use base64::Engine;
+        let _one = one_ui_thread();
         let bytes = [PNG_HEAD, b"same-bytes-two-urls"].concat();
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
         let first = format!("data:image/png;base64,{b64}");
         let second = format!("DATA:image/png;base64,{b64}");
-        let Some(id) = asset_for("s-first", &first) else { panic!("the first URL is not ready") };
+        let AssetState::Ready(id) = settled("s-first", &first) else { panic!("the first URL is not ready") };
         // The renderer registry gives identical bytes one id.
-        assert_eq!(asset_for("s-second", &second), Some(id));
+        assert_eq!(settled("s-second", &second), AssetState::Ready(id));
         release_surface("s-first");
         assert_eq!(asset_for("s-second", &second), Some(id));
         release_surface("s-second");
@@ -420,8 +446,8 @@ mod tests {
     fn fr_l43_a2_image_keys_surfaces_by_conversation_and_surface_id() {
         let url = "data:,two-conversations-one-surface-id";
         let (first, second) = ("conv-a\u{1f}form", "conv-b\u{1f}form");
-        assert!(matches!(asset_state(first, url), AssetState::Unsupported));
-        assert!(matches!(asset_state(second, url), AssetState::Unsupported));
+        assert!(matches!(settled(first, url), AssetState::Unsupported));
+        assert!(matches!(settled(second, url), AssetState::Unsupported));
         // Deleting `form` in one conversation leaves the other conversation's `form` drawing.
         release_surface(first);
         assert!(with_entries(|e| e.get(url).is_some_and(|entry| entry.surfaces.contains(second))));

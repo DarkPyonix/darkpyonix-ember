@@ -56,6 +56,9 @@ pub struct InstallRecord {
     pub mode: AppMode,
     /// The name shown in the OS app list and in Ember's 앱 list.
     pub title: String,
+    /// The page's file inside the snapshot of an offline app; `index.html` when there is none.
+    #[serde(default)]
+    pub entry: Option<String>,
     /// The icon file inside the app's folder, if the screen had one.
     #[serde(default)]
     pub icon: Option<String>,

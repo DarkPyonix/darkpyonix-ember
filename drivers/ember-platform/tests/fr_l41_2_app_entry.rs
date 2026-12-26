@@ -11,6 +11,7 @@ fn rec() -> InstallRecord {
         screen: "scr_01".into(),
         mode: AppMode::OnlinePage,
         title: "Sales \"Q4\" <board> & 100%".into(),
+        entry: Some("report.html".into()),
         icon: Some("icon.png".into()),
         paths: vec!["/home/u/.local/share/applications/dev.darkpyonix.ember.app.sales-board.desktop".into()],
     }
@@ -22,14 +23,15 @@ fn record_json_is_the_documented_object() {
     r.paths = vec!["/p".into()];
     assert_eq!(
         r.to_json(),
-        r#"{"id":"sales-board","screen":"scr_01","mode":"online","title":"Sales \"Q4\" <board> & 100%","icon":"icon.png","paths":["/p"]}"#
+        r#"{"id":"sales-board","screen":"scr_01","mode":"online","title":"Sales \"Q4\" <board> & 100%","entry":"report.html","icon":"icon.png","paths":["/p"]}"#
     );
+    r.entry = None;
     r.icon = None;
     r.paths.clear();
     r.mode = AppMode::OfflinePage;
     assert_eq!(
         r.to_json(),
-        r#"{"id":"sales-board","screen":"scr_01","mode":"offline","title":"Sales \"Q4\" <board> & 100%","icon":null,"paths":[]}"#
+        r#"{"id":"sales-board","screen":"scr_01","mode":"offline","title":"Sales \"Q4\" <board> & 100%","entry":null,"icon":null,"paths":[]}"#
     );
 }
 
@@ -52,6 +54,7 @@ fn record_json_skips_unknown_keys_and_reads_escapes() {
     assert_eq!(r.title, "\u{e9}\u{1F600}");
     assert_eq!(r.mode, AppMode::OfflinePage);
     assert_eq!(r.icon, None);
+    assert_eq!(r.entry, None);
     assert!(r.paths.is_empty());
 }
 

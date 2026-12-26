@@ -54,6 +54,7 @@ pub mod terminal_reconnect;
 pub mod terminal_list;
 pub mod terminal_stream;
 pub mod ui;
+pub mod web_window;
 
 use std::sync::{Arc, Mutex};
 
@@ -101,7 +102,7 @@ pub fn launch() {
 /// Shows why there is no device key (FR-S13) and ends the process with that window. 다시 시도
 /// starts the app again, so the keystore is asked again. The VS Code window's helper (`stand_in`)
 /// waits for the new process and ends as it did, because the shell watches the helper.
-fn show_key_problem(problem: KeyProblem, stand_in: bool) -> ! {
+pub(crate) fn show_key_problem(problem: KeyProblem, stand_in: bool) -> ! {
     tracing::error!("device key: {}", problem.detail);
     if !ui::cr::key_problem::launch(problem) {
         std::process::exit(2);
@@ -121,6 +122,14 @@ fn show_key_problem(problem: KeyProblem, stand_in: bool) -> ! {
 /// it once: the desktop `main` through [`launch`], and the Android entry (`android`, FR-L36).
 /// Without this device's key nothing is installed, and the entry point shows the reason (FR-S13).
 pub(crate) fn prepare(platform: config::AppPlatform) -> Result<(), KeyProblem> {
+    // The VS Code window's helper only dials the relay with the client's `Api` (INTENT D55).
+    prepare_as(platform, ide::parse_vscode_window_args(std::env::args()).is_some())
+}
+
+/// [`prepare`] for a process beside the shell (`helper`): the same server and credential, with no
+/// push connection, no sync and no cache writer of its own. The web screen window is one
+/// (FR-L41.4 (1)).
+pub(crate) fn prepare_as(platform: config::AppPlatform, helper: bool) -> Result<(), KeyProblem> {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("EMBER_LOG").unwrap_or_else(|_| {
@@ -220,17 +229,14 @@ pub(crate) fn prepare(platform: config::AppPlatform) -> Result<(), KeyProblem> {
         tracing::info!("demo mode: serving demo data, no server contacted");
         source
     });
-    // The VS Code window's helper only dials the relay with the client's `Api`: no push
-    // connection, no sync and no cache writer beside the shell's (INTENT D55).
-    let vscode_helper = ide::parse_vscode_window_args(std::env::args()).is_some();
-    if demo.is_none() && !vscode_helper {
+    if demo.is_none() && !helper {
         // Push connection, resync worker and cache writer (they need the runtime's context).
         let _guard = rt.enter();
         client.start();
     }
 
     let shared_ui = ui::coexist::SharedUi::new(initial_prefs.clone());
-    let check = link.as_ref().filter(|_| demo.is_none() && !vscode_helper).map(|l| l.api());
+    let check = link.as_ref().filter(|_| demo.is_none() && !helper).map(|l| l.api());
     install(Services {
         config,
         rt,
@@ -476,6 +482,7 @@ fn flush_and_stop() -> i32 {
     // else here needs them.
     editor_backup::flush_on_exit();
     open_windows::release();
+    web_window::windows().let_go();
     let s = services();
     // A save still on the wire finishes (bounded) before the process ends and cuts it off.
     if !s.rt.block_on(crate::editor::writes::wait_settled(crate::editor::session::SHUTDOWN_WRITE_WAIT)) {

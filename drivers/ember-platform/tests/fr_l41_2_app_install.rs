@@ -39,7 +39,7 @@ impl Env {
 }
 
 fn rec(id: &str, title: &str, mode: AppMode) -> InstallRecord {
-    InstallRecord { id: id.into(), screen: "scr_01".into(), mode, title: title.into(), icon: None, paths: vec![] }
+    InstallRecord { id: id.into(), screen: "scr_01".into(), mode, title: title.into(), entry: None, icon: None, paths: vec![] }
 }
 
 const EXE: &str = "/opt/Ember/ember-web-window";

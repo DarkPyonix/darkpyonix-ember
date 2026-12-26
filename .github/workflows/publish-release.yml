@@ -181,6 +181,9 @@ jobs:
       # above is built with the default features, so it links no webview (SPEC NFR-L2).
       - name: Build ember-ide-webview
         run: cd ember-units/ember-client && cargo build --release --locked --features ide-webview --bin ember-ide-webview
+      # The web screen window (SPEC FR-L41.4), alone with the toolkit's web view.
+      - name: Build ember-web-window
+        run: cd ember-units/ember-client && cargo build --release --locked --features web-window --bin ember-web-window
       # Windows' default main-thread stack is 1 MiB and the renderer overflowed it in v0.1.0 (#880).
       - name: The main thread stack is 64 MiB (Windows)
         if: runner.os == 'Windows'
@@ -200,6 +203,7 @@ jobs:
             --out stage
           for app in stage/*.app; do
             cp ember-units/ember-client/target/release/ember-ide-webview "$app/Contents/MacOS/ember-ide-webview"
+            cp ember-units/ember-client/target/release/ember-web-window "$app/Contents/MacOS/ember-web-window"
           done
           codesign --force --deep -s - stage/*.app
           codesign --verify --deep --verbose stage/*.app
@@ -210,7 +214,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path ember-units/ember-client/target/release/ember-app.exe, ember-units/ember-client/target/release/ember-ide-webview.exe -DestinationPath "dist/ember-app-${{ needs.version.outputs.tag }}-${{ matrix.target }}.zip"
+          Compress-Archive -Path ember-units/ember-client/target/release/ember-app.exe, ember-units/ember-client/target/release/ember-ide-webview.exe, ember-units/ember-client/target/release/ember-web-window.exe -DestinationPath "dist/ember-app-${{ needs.version.outputs.tag }}-${{ matrix.target }}.zip"
           # The .msix is the Store channel (P2): the packager needs the identity Partner Center
           # assigns ([windows.msix] identity_name and publisher in Dioxus.toml). Until that exists
           # the release has no .msix; Setup.exe from the Velopack step is the Windows installer.
@@ -229,6 +233,7 @@ jobs:
           mkdir -p dist stage/linux-payload
           cp ember-units/ember-client/target/release/ember-app stage/linux-payload/ember-app
           cp ember-units/ember-client/target/release/ember-ide-webview stage/linux-payload/ember-ide-webview
+          cp ember-units/ember-client/target/release/ember-web-window stage/linux-payload/ember-web-window
           compose-rust/scripts/packager-linux/appimage.sh \
             --dioxus-toml ember-units/ember-client/Dioxus.toml --exec ember-app \
             --payload stage/linux-payload \

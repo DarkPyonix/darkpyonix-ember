@@ -1313,6 +1313,7 @@ pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Eleme
             report_size = true,
             chrome = chrome,
             {
+                ShellFocus();
                 main_screen();
             }
         );
@@ -1320,6 +1321,23 @@ pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Eleme
     for editor in editors {
         compose_rust::runtime::key(editor.key, || EditorWindow(editor.clone(), editor_app));
     }
+}
+
+/// Brings the shell's window forward each time [`crate::app::ui::coexist::SharedUi::shell_focus`]
+/// goes up. Composed inside that window.
+#[Composable]
+fn ShellFocus() {
+    let handle = compose_rust::windows::current_window();
+    let focus = shared_ui().shell_focus.get();
+    let first = remember(|| focus);
+    compose_rust::runtime::disposable_effect(focus, move || {
+        if focus != first
+            && let Some(handle) = handle
+        {
+            handle.focus();
+        }
+        compose_rust::runtime::on_dispose(|| {})
+    });
 }
 
 /// The opening size of an editor window: `EMBER_CR_SIZE=1100x400` opens a check window of that

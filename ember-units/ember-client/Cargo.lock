@@ -758,6 +758,9 @@ source = "git+https://github.com/DarkPyonix/compose-rust?rev=05b54ec7d53330475ea
 dependencies = [
  "compose-rust-macros",
  "jni",
+ "js-sys",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

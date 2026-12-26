@@ -21,6 +21,7 @@ exclude = ["tests/fixtures/**"]
 #   src/gateway/      the loopback gateway to the OSE relay (formerly ember-gateway)
 #   src/bridge/       the IDE window's versioned messages (formerly ember-bridge)
 #   src/cli/          the CLI endpoint (FR-D5)
+#   src/web_window/   the web screen window; its view is behind the feature `web-window`
 #   src/ide_webview/  feature `ide-webview`: the standalone IDE window host (formerly
 #                     ember-ide-webview)
 #
@@ -48,6 +49,12 @@ path = "src/bin/ember.rs"
 name = "ember-ide-webview"
 path = "src/bin/ember-ide-webview.rs"
 required-features = ["ide-webview"]
+
+# The web screen window (SPEC FR-L41.4), the only binary that links the toolkit's web view.
+[[bin]]
+name = "ember-web-window"
+path = "src/bin/ember-web-window.rs"
+required-features = ["web-window"]
 
 # The window tests that must end a process the way the app ends it (FR-L31.1, FR-P8 (3)). Its own
 # `main` runs each case's child half in a fresh process of this binary, so no lib test is an
@@ -102,6 +109,10 @@ tls = ["dep:tokio-rustls", "dep:webpki-roots"]
 # `tests/no_webview.rs` check the default features). The three `tracing-subscriber` features are
 # that crate's defaults, which the host's logger had as its own crate.
 ide-webview = ["dep:wry", "dep:tao", "ember-platform/webview", "tracing-subscriber/smallvec", "tracing-subscriber/tracing-log", "tracing-subscriber/std"]
+# The web screen window (`src/web_window/view.rs`, the `ember-web-window` binary, SPEC FR-L41.4).
+# Off by default (SPEC NFR-L2): it builds the toolkit with the renderer that links the platform's
+# web view, so the launcher is never built with it.
+web-window = ["dioxus-compose/webview"]
 # `live-ose`: no code effect in the library. It selects the test targets above that need a real OSE
 # build and the two NFR-W1 clients of `.github/scripts/ose/regress.sh` in
 # `tests/nfr_w1_extension_regression.rs`, so that no test is `#[ignore]`d.

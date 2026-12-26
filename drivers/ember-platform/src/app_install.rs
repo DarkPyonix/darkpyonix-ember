@@ -132,6 +132,7 @@ pub fn entry_dir(place: &Place<'_>) -> Option<PathBuf> {
         screen: String::new(),
         mode: crate::app_entry::AppMode::OnlinePage,
         title: "x".into(),
+        entry: None,
         icon: None,
         paths: vec![],
     };

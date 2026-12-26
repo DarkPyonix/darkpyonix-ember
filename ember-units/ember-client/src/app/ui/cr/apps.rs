@@ -12,10 +12,13 @@ use compose_rust::{Alignment, TypeRole};
 
 use ember_platform::app_entry::{AppMode, InstallRecord};
 
-use super::components::{AppButton, ButtonKind, InsetPanel, Label, Pill, PillTone, Txt};
+use super::components::{AppButton, ButtonKind, EmberCard, InsetPanel, Label, Pill, PillTone, Txt};
+use super::session::ICON_GLOBE_SVG;
+use super::shell::NavIcon;
 use super::theme::*;
 use crate::app::installed_apps::*;
 use crate::app::services::{run_shared, try_services};
+use crate::app::web_window::{self, Target};
 use crate::core::api::WebScreen;
 
 /// A list that loads.
@@ -112,6 +115,26 @@ fn do_open(st: AppsState, id: &str) {
     }
 }
 
+/// A web screen in a conversation (FR-L41.4 (6), mockup `.webcard`): its title and the button
+/// that opens its window, or `why` it cannot open here.
+pub fn WebCard(target: Target, why: Option<&'static str>) {
+    let p = ember_theme().palette;
+    EmberCard(false, true, None, Some(SP[2]), None, move || {
+        let title = target.title.as_str();
+        let open = target.clone();
+        { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+            NavIcon(ICON_GLOBE_SVG, p.text_2.to_argb(), 18.0);
+            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
+                Label(title, Fs::Sm, Weight::Semibold, Some(paint(p.text)), Some(1));
+                Label(why.unwrap_or("웹 화면"), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
+            }) };
+            AppButton(web_window::OPEN_CARD, None, ButtonKind::Default, true, why.is_none(), false, move || {
+                web_window::open_or_notice(open.clone())
+            });
+        }) };
+    });
+}
+
 /// The section: loads both lists once, then [`AppsBody`].
 pub fn AppsSection() {
     let st = AppsState::remember();
@@ -181,6 +204,10 @@ pub fn AppsBody(st: AppsState) {
                         let Some(screen) = all.iter().find(|s| s.id == row.screen).cloned() else { continue };
                         Label(&row.title, Fs::Sm, Weight::Medium, Some(paint(p.text)), Some(1));
                         { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                            let target = Target::of(&screen);
+                            AppButton(web_window::OPEN_ROW, None, ButtonKind::Default, true, st.window, false, move || {
+                                web_window::open_or_notice(target.clone())
+                            });
                             for offer in &row.offers {
                                 if let Offer::Install(mode) = offer {
                                     let (screen, mode) = (screen.clone(), *mode);
@@ -242,6 +269,7 @@ mod tests {
                     screen: "s1".into(),
                     mode: AppMode::OnlinePage,
                     title: "Sales Board".into(),
+                    entry: None,
                     icon: None,
                     paths: vec![],
                 }]),
@@ -263,10 +291,33 @@ mod tests {
         let raw = host.rebuild().expect("rebuild").to_vec();
         let mut all = texts(&decode_batch(&raw).expect("decode"));
         all.extend(texts(&decode_batch(host.render_frame(16_000_000).expect("render")).expect("decode")));
-        for want in ["Sales Board", "sales-board", "온라인 페이지", OPEN, REMOVE, SCREENS_HEADING, "CLI 화면", "오프라인 페이지로 설치", "온라인 페이지로 설치", OFFLINE_NEEDS_SERVER] {
+        for want in ["Sales Board", web_window::OPEN_ROW, "sales-board", "온라인 페이지", OPEN, REMOVE, SCREENS_HEADING, "CLI 화면", "오프라인 페이지로 설치", "온라인 페이지로 설치", OFFLINE_NEEDS_SERVER] {
             assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
         }
         assert!(!all.iter().any(|t| t == NO_APPS), "{all:?}");
+    }
+
+    fn card(why: Option<&'static str>) -> Vec<String> {
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(move || {
+            Box::new(Recomposer::new(move || {
+                WebCard(Target { screen: "w1".into(), title: "주간 사용량".into(), session: Some("s1".into()) }, why);
+            }))
+        });
+        let raw = host.rebuild().expect("rebuild").to_vec();
+        texts(&decode_batch(&raw).expect("decode"))
+    }
+
+    /// SPEC FR-L41.4 (6): the card has the screen's title and its button, and says why when the
+    /// window cannot open here.
+    #[test]
+    fn fr_l41_4_web_card() {
+        let all = card(None);
+        for want in ["주간 사용량", web_window::OPEN_CARD] {
+            assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
+        }
+        let all = card(Some(WINDOW_MISSING));
+        assert!(all.iter().any(|t| t == WINDOW_MISSING), "{all:?}");
     }
 
     /// SPEC FR-L41.2: with nothing installed and no screens, the list says so.

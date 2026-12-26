@@ -3,11 +3,10 @@
 //! (owner, 2026-12-04: "둘 다"). The files are `ember_platform::app_install`'s; this module
 //! decides what to install (the id, the window binary, the snapshot) and words the outcome.
 //!
-//! Every OS entry starts `ember-web-window --app <id>`, the PWA window (`FR-L41` (2)), found
-//! beside this binary. The window itself waits on the toolkit WebView (compose-rust #1127), so
-//! while the binary is not there 열기 and the install buttons are disabled with that reason and
-//! install refuses, so no OS entry names a missing program. The native mode needs the fixed translator
-//! (`FR-L41` (3)), which is not built, so it is not offered.
+//! Every OS entry starts `ember-web-window --app <id>`, the web screen window (`FR-L41.4`), found
+//! beside this binary. While that binary is not there 열기 and the install buttons are disabled
+//! with that reason and install refuses, so no OS entry names a missing program. The native mode
+//! needs the fixed translator (`FR-L41` (3)), which is not built, so it is not offered.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,6 +14,7 @@ use std::path::{Path, PathBuf};
 use ember_platform::app_entry::{launch_args, valid_id, AppMode, InstallRecord};
 use ember_platform::app_install::{self, Place};
 
+use crate::web_window::cli::BIN_NAME;
 use crate::core::api::{WebScreen, WebSnapshotError, WebSource};
 
 /// The section of 설정.
@@ -35,9 +35,6 @@ pub const REMOVING: &str = "제거하는 중입니다";
 /// Why a screen whose page needs its server has no offline install (`FR-L41` (3)).
 pub const OFFLINE_NEEDS_SERVER: &str = "오프라인 페이지: 서버가 있어야 열리는 페이지라 설치할 수 없습니다.";
 pub const WINDOW_MISSING: &str = "웹 화면 창(ember-web-window)이 이 Ember에 없어 앱을 열 수 없습니다.";
-
-/// Executable file name of the PWA window (`FR-L41` (2)).
-pub const WEB_WINDOW_BIN_NAME: &str = if cfg!(windows) { "ember-web-window.exe" } else { "ember-web-window" };
 
 /// The name of a build mode, as the 앱으로 설치 sheet of the mockup (`pwa.js`) words it.
 pub fn mode_label(mode: AppMode) -> &'static str {
@@ -74,14 +71,13 @@ pub struct ScreenRow {
 }
 
 /// The modes a screen of `source` offers: the online page always; the offline page for a
-/// conversation's files, and for a CLI's page the reason it has none. A node's port opens in
-/// Rivet and is no web screen to install (`FR-L41` (1)), and a source kind this client does not
-/// know offers nothing.
+/// conversation's files, and for a CLI's page the reason it has none. A source kind this client
+/// does not know offers nothing.
 pub fn offers(source: &WebSource) -> Vec<Offer> {
     match source {
         WebSource::Files { .. } => vec![Offer::Install(AppMode::OnlinePage), Offer::Install(AppMode::OfflinePage)],
         WebSource::Cli { .. } => vec![Offer::Install(AppMode::OnlinePage), Offer::Unavailable(OFFLINE_NEEDS_SERVER)],
-        WebSource::Port { .. } | WebSource::Unknown => vec![],
+        WebSource::Unknown => vec![],
     }
 }
 
@@ -174,17 +170,16 @@ pub fn error_text(e: &AppError) -> String {
     }
 }
 
-/// The PWA window beside `current_exe`, or [`AppError::AppImage`] when the app runs from an
+/// The web screen window beside `current_exe`, or [`AppError::AppImage`] when the app runs from an
 /// AppImage (`appimage`, the `APPIMAGE` variable).
 pub fn web_window_path(current_exe: &Path, appimage: Option<&Path>) -> Result<PathBuf, AppError> {
     if appimage.is_some_and(Path::is_absolute) {
         return Err(AppError::AppImage);
     }
-    Ok(current_exe.parent().unwrap_or(Path::new("")).join(WEB_WINDOW_BIN_NAME))
+    Ok(current_exe.parent().unwrap_or(Path::new("")).join(BIN_NAME))
 }
 
-/// Whether the PWA window is installed beside this binary. Until it ships (compose-rust #1127),
-/// the 앱 list disables 열기 and every install button and says why, so no OS entry is written
+/// Whether the web screen window is installed beside this binary. While it is not, the 앱 list disables 열기 and every install button and says why, so no OS entry is written
 /// that starts a missing program.
 pub fn web_window_present() -> bool {
     this_web_window().is_ok_and(|p| p.is_file())
@@ -246,6 +241,10 @@ pub async fn install(screen: WebScreen, mode: AppMode) -> Result<Vec<InstallReco
             screen: screen.id,
             mode,
             title: shown_title(&screen.title).to_string(),
+            entry: match screen.source {
+                WebSource::Files { entry, .. } if mode == AppMode::OfflinePage => Some(entry),
+                _ => None,
+            },
             icon: None,
             paths: vec![],
         };
@@ -272,7 +271,7 @@ pub fn open_command(window: &Path, id: &str) -> (PathBuf, Vec<String>) {
     (window.to_path_buf(), launch_args(id))
 }
 
-/// Opens the app `id` in the PWA window, as its OS entry does.
+/// Opens the app `id` in the web screen window, as its OS entry does.
 pub fn open(id: &str) -> Result<(), AppError> {
     if !valid_id(id) {
         return Err(AppError::Io(io::Error::new(io::ErrorKind::InvalidInput, "not an app id")));
@@ -309,12 +308,12 @@ mod tests {
     }
 
     fn installed(screen: &str, mode: AppMode) -> InstallRecord {
-        InstallRecord { id: "x".into(), screen: screen.into(), mode, title: "X".into(), icon: None, paths: vec![] }
+        InstallRecord { id: "x".into(), screen: screen.into(), mode, title: "X".into(), entry: None, icon: None, paths: vec![] }
     }
 
     /// SPEC FR-L41 (3), FR-L41.2: a conversation's page offers the online and offline page; a
-    /// CLI's page offers the online page and says why it has no offline one; a node port and an
-    /// unknown source offer nothing; the native mode is not offered (no translator yet).
+    /// CLI's page offers the online page and says why it has no offline one; an unknown source
+    /// offers nothing; the native mode is not offered (no translator yet).
     #[test]
     fn fr_l41_2_offers_per_source() {
         assert_eq!(offers(&files()), vec![Offer::Install(AppMode::OnlinePage), Offer::Install(AppMode::OfflinePage)]);
@@ -322,7 +321,6 @@ mod tests {
             offers(&WebSource::Cli { cli: "t".into() }),
             vec![Offer::Install(AppMode::OnlinePage), Offer::Unavailable(OFFLINE_NEEDS_SERVER)]
         );
-        assert!(offers(&WebSource::Port { computer: "c".into(), port: 80 }).is_empty());
         assert!(offers(&WebSource::Unknown).is_empty());
         assert_eq!(install_label(AppMode::OnlinePage), "온라인 페이지로 설치");
         assert_eq!(install_label(AppMode::OfflinePage), "오프라인 페이지로 설치");
@@ -335,7 +333,7 @@ mod tests {
         let screens = vec![
             screen("s1", "Board", files()),
             screen("s2", "", WebSource::Cli { cli: "t".into() }),
-            screen("s3", "Port", WebSource::Port { computer: "c".into(), port: 80 }),
+            screen("s3", "Later", WebSource::Unknown),
         ];
         let rows = screen_rows(&screens, &[installed("s1", AppMode::OnlinePage)]);
         assert_eq!(rows.len(), 2);
@@ -366,7 +364,7 @@ mod tests {
     #[test]
     fn fr_l41_2_the_window_is_beside_the_app() {
         let exe = Path::new("/opt/Ember/ember-app");
-        assert_eq!(web_window_path(exe, None).unwrap(), Path::new("/opt/Ember").join(WEB_WINDOW_BIN_NAME));
+        assert_eq!(web_window_path(exe, None).unwrap(), Path::new("/opt/Ember").join(BIN_NAME));
         assert!(matches!(web_window_path(exe, Some(Path::new("/home/u/Ember.AppImage"))), Err(AppError::AppImage)));
         assert!(web_window_path(exe, Some(Path::new("rel.AppImage"))).is_ok(), "a relative APPIMAGE is not an AppImage run");
         let (prog, args) = open_command(Path::new("/opt/Ember/ember-web-window"), "sales");

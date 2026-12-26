@@ -11,11 +11,12 @@
 //! one whose connection the server no longer holds answers `{decision: "deny", code:
 //! "not_connected"}`, before any approval is raised. A read tool follows the integration's effective
 //! Tools access (`FR-L38`) for the session; a write tool needs an allow (or ask) set at the
-//! project, agent or session level, so the default alone never opens it. The decision, ask and
+//! project, agent or session level, so the default alone never opens it, and the
+//! default of a calendar, a chat or a mailbox is deny for reads too (FR-S14h). The decision, ask and
 //! its held approval (`mcp__ember-<id>__<tool>`) included, is the gateway's one path
 //! (`crate::mcp::calls::settle`), with the same deny codes; an agent's cancel goes to
-//! `DELETE /api/a2a/mcp/calls/{call}`. `result` is an MCP tool result: GitHub's JSON as text, or
-//! with `isError: true` a fixed sentence when the arguments are invalid or GitHub fails. Each use
+//! `DELETE /api/a2a/mcp/calls/{call}`. `result` is an MCP tool result: the tool's JSON as text, or
+//! with `isError: true` a fixed sentence when the arguments are invalid or the provider fails. Each use
 //! is recorded for the integration's card: allowed, held, refused or failed.
 
 use std::sync::Arc;
@@ -28,7 +29,8 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{github, tool_set_name, AgentIntegrations, Outcome};
+use super::tools::{self, tools_of, Tool};
+use super::{tool_set_name, AgentIntegrations, Outcome};
 use crate::a2a::A2a;
 use crate::api::tools::access::{self, AccessMode, ToolKind};
 use crate::mcp::calls::{deny, error, internal, settle, valid_call_id, valid_name, CallRefusal, HeldCall};
@@ -61,12 +63,12 @@ async fn tools(State(c): State<IntegrationCalls>, headers: HeaderMap, Path(id): 
     if let Err(e) = crate::a2a::api::caller(&c.a2a, &headers) {
         return e.into_response();
     }
-    match c.integrations.find(&id) {
-        Ok(Some(_)) => {}
+    let entry = match c.integrations.find(&id) {
+        Ok(Some(entry)) => entry,
         Ok(None) => return not_found(),
         Err(e) => return internal(e),
-    }
-    let tools: Vec<Value> = github::TOOLS.iter().map(github::Tool::listing).collect();
+    };
+    let tools: Vec<Value> = tools_of(entry.provider).iter().map(Tool::listing).collect();
     Json(json!({ "tools": tools })).into_response()
 }
 
@@ -94,7 +96,7 @@ async fn decide(State(c): State<IntegrationCalls>, headers: HeaderMap, Json(body
         Ok(None) => return not_found(),
         Err(e) => return internal(e),
     };
-    let Some(tool) = github::tool(&body.tool) else {
+    let Some(tool) = tools_of(entry.provider).iter().find(|t| t.name == body.tool) else {
         return error(StatusCode::BAD_REQUEST, "bad_request", "Unknown integration tool");
     };
     let rec = match c.sessions.store().session(&session) {
@@ -147,11 +149,11 @@ async fn decide(State(c): State<IntegrationCalls>, headers: HeaderMap, Json(body
         }
     }
     // Read again after the wait: the connection is the one the server holds now.
-    let Some((api_url, token)) = c.integrations.connection(&entry) else {
+    let Some(connection) = c.integrations.connection(&entry) else {
         record(Outcome::Refused);
         return deny("not_connected");
     };
-    let result = match github::call(c.integrations.provisioning.http(), api_url, token, tool.name, &body.arguments).await {
+    let result = match tools::call(c.integrations.provisioning.http(), connection, tool.name, &body.arguments).await {
         Ok(answer) => {
             record(Outcome::Allowed);
             let text = serde_json::to_string_pretty(&answer).unwrap_or_default();
@@ -159,7 +161,7 @@ async fn decide(State(c): State<IntegrationCalls>, headers: HeaderMap, Json(body
         }
         Err(failure) => {
             record(Outcome::Failed);
-            json!({ "content": [{ "type": "text", "text": failure.sentence() }], "isError": true })
+            json!({ "content": [{ "type": "text", "text": failure.sentence(entry.provider) }], "isError": true })
         }
     };
     Json(json!({ "decision": "allow", "result": result })).into_response()

@@ -103,6 +103,7 @@ async fn real_claude_read_edit_run_then_resume() {
         remote: None,
         mcp_servers: Vec::new(),
         computer: None,
+        runs: None,
         fork_from: None,
         mem_limit_mb: None,
         allowed_tools: Vec::new(),

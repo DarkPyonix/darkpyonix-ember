@@ -123,12 +123,19 @@ async fn serve() -> anyhow::Result<()> {
 
     let cfg = NodeConfig::from_env()?;
     let state_dir = cfg.state_dir.clone();
+    let socket_dir = cfg.socket_dir.clone();
     let token = cfg.token.clone();
     // FR-W4b (D55): the editor server is the DarkPyonix manager's; the node only asks it for
     // launches and relays bytes to it.
     let node = Node::new(cfg)?;
-    // FR-W7a (D56): the editor settings the server sent last are applied again at start, once the
-    // manager answers.
+    // The shims of the CLIs registered on the server; each work binds its own socket.
+    let shim_exe = ember_node::server_cli::shim_beside_current_exe();
+    let node = match ember_node::server_cli::start(state_dir.as_deref(), socket_dir, shim_exe) {
+        Some(shims) => node.with_server_cli_shims(shims),
+        None => node,
+    };
+    // FR-W4 step 6 (D65) and FR-W7a (D56): once the manager answers, a missing OSE is installed,
+    // then the editor settings the server sent last are applied again.
     let _reapply = ember_node::editor_settings::spawn_reapply(&node);
     if let Some(socks) = std::env::var("EMBER_NODE_SOCKS_LISTEN").ok().filter(|s| !s.is_empty()) {
         let listener = tokio::net::TcpListener::bind(socks.parse::<std::net::SocketAddr>()?).await?;

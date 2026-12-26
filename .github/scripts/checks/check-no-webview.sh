@@ -11,8 +11,11 @@
 #    (src/ide_webview/, src/bin/ember-ide-webview.rs), the message protocol it speaks
 #    (src/bridge/, which links no webview) and the editor's webview host model
 #    (src/editor/webview/, src/app/ui/editor_webview*).
-# 2. Manifest: a webview crate is declared only as an optional dependency, and `ide-webview`
-#    is not a default feature.
+#    The toolkit's own web view is named only by the web screen window
+#    (src/web_window/view.rs, feature `web-window`, SPEC FR-L41.4).
+# 2. Manifest: a webview crate is declared only as an optional dependency, the toolkit's
+#    `webview` feature is turned on only by `web-window`, and neither `ide-webview` nor
+#    `web-window` is a default feature.
 # 3. Dependency graph: if cargo is available, no webview crate is reachable from the crate
 #    with its default features on any target (`cargo tree --target all`, without
 #    `--features ide-webview`; resolves the graph without compiling).
@@ -47,6 +50,17 @@ if [ -n "$hits" ]; then
   fail=1
 fi
 
+# 1a. the toolkit's web view.
+toolkit_hits="$(
+  find "$crate/src" -path "$crate/src/web_window/view.rs" -prune -o -type f -name '*.rs' -print0 \
+  | xargs -0 grep -n -E 'compose_rust::(web_view|ui::WebView)|WebView!' /dev/null 2>/dev/null || true
+)"
+if [ -n "$toolkit_hits" ]; then
+  echo "NFR-L2 violation: the toolkit's web view named outside src/web_window/view.rs:" >&2
+  echo "$toolkit_hits" >&2
+  fail=1
+fi
+
 # 1b. webview APIs in the Android sources (Kotlin and Java). The launcher Activity never names a
 # webview; only the IDE screen's own Activity, under android/ide/, may.
 kt_re='android[./]webkit|WebView'
@@ -73,8 +87,14 @@ while IFS= read -r line; do
     fail=1
   fi
 done <<< "$dep_lines"
-if grep -E '^default[[:space:]]*=' "$crate/Cargo.toml" | grep -q 'ide-webview'; then
-  echo "NFR-L2 violation: $crate/Cargo.toml has ide-webview among its default features" >&2
+if grep -E '^default[[:space:]]*=' "$crate/Cargo.toml" | grep -q -E 'ide-webview|web-window'; then
+  echo "NFR-L2 violation: $crate/Cargo.toml has ide-webview or web-window among its default features" >&2
+  fail=1
+fi
+toolkit_feature="$(grep -v '^[[:space:]]*#' "$crate/Cargo.toml" | grep -E 'compose(-rust)?/webview|^(dioxus-compose|compose-rust)[[:space:]]*=.*"webview"' | grep -v -E '^web-window[[:space:]]*=' || true)"
+if [ -n "$toolkit_feature" ]; then
+  echo "NFR-L2 violation: $crate/Cargo.toml turns on the toolkit's webview outside the web-window feature:" >&2
+  echo "$toolkit_feature" >&2
   fail=1
 fi
 

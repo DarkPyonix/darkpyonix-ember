@@ -1,6 +1,6 @@
 //! The review hooks (FR-L37, #1398): environment variables (`EMBER_CR_*`,
 //! `EMBER_EDITOR_SETTINGS`, `EMBER_EDITOR_SETTINGS_QUERY`, `EMBER_EDITOR_LANG_SHEET`,
-//! `EMBER_EDITOR_DEMO_NOTIFICATIONS`, `EMBER_EDITOR_DEMO_MODAL`) that open a
+//! `EMBER_EDITOR_TERMINAL`, `EMBER_EDITOR_DEMO_NOTIFICATIONS`, `EMBER_EDITOR_DEMO_MODAL`) that open a
 //! screen, a sheet, a menu or a scroll position at start for `.github/scripts/preview/`.
 //!
 //! They are read only in a build with the `review-capture` feature (the preview script and

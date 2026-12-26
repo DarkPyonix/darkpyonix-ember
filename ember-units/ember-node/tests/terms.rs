@@ -723,17 +723,58 @@ async fn fr_p1_terms_running_session_cap_refuses_one_more() {
 async fn fr_p9_forgotten_finished_sessions_leave_no_keeper() {
     within(async {
         let f = start().await;
-        f.node.terms().set_max_finished(1);
-        let mut last = String::new();
-        for _ in 0..3 {
-            last = f.client.term_create(req(&f.root, &["/bin/sh", "-c", "exit 0"])).await.unwrap().term.unwrap().id;
-            wait_state(&f.client, &last, TermState::Exited).await;
-        }
-        while f.keepers.ids() != [last.clone()] {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-        let kept = f.client.term_get(&last).await.unwrap();
-        assert_eq!((kept.state(), kept.id), (TermState::Exited, last), "the newest finished session stays");
+        only_the_newest_finished_keeper_stays(&f.client, &f.node, &f.root, &f.keepers).await;
     })
     .await;
+}
+
+/// The node ends a keeper at the address it attached to, so a keeper that `darkpyonix term rm`
+/// does not find (it looks by multicast, and a slow keeper answers too late) ends all the same.
+#[cfg(unix)]
+#[tokio::test]
+async fn fr_p9_a_keeper_term_rm_does_not_find_is_ended() {
+    use std::os::unix::fs::PermissionsExt;
+    within(async {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let (root, state, bin) = (base.join("root"), base.join("s"), base.join("darkpyonix"));
+        std::fs::create_dir_all(&root).unwrap();
+        let keepers = CoreKeepers::new();
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1 $2\" = 'term rm' ]; then echo \"no terminal $3 answers discovery\" >&2; exit 1; fi\nexec '{}' \"$@\"\n",
+            keepers.bin().display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (client, node) = TermServer::start_with(config(&root, &state), &bin).await;
+        only_the_newest_finished_keeper_stays(&client, &node, &root, &keepers).await;
+
+        let id = client.term_list(TermList::default()).await.unwrap().remove(0).id;
+        client.term_remove(&id).await.unwrap();
+        assert!(!keepers.ids().contains(&id), "removing a finished session returns once its keeper has gone");
+    })
+    .await;
+}
+
+/// With room for one finished session, three that finish leave the newest and its keeper only.
+async fn only_the_newest_finished_keeper_stays(client: &WorkClient, node: &TermServer, root: &Path, keepers: &CoreKeepers) {
+    node.terms().set_max_finished(1);
+    let mut made = Vec::new();
+    for _ in 0..3 {
+        let id = client.term_create(req(root, &["/bin/sh", "-c", "exit 0"])).await.unwrap().term.unwrap().id;
+        wait_state(client, &id, TermState::Exited).await;
+        made.push(id);
+    }
+    let last = made[2].clone();
+    let end = std::time::Instant::now() + Duration::from_secs(45);
+    loop {
+        let left = keepers.ids();
+        if left == [last.clone()] {
+            break;
+        }
+        assert!(std::time::Instant::now() < end, "made {made:?}, but these keepers still run: {left:?}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let kept = client.term_get(&last).await.unwrap();
+    assert_eq!((kept.state(), kept.id), (TermState::Exited, last), "the newest finished session stays");
 }

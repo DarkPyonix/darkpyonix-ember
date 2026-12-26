@@ -2,7 +2,6 @@ use super::*;
 use compose_rust::protocol::{HostEvent, Mutation, PropertyValue, decode_batch, encode_event};
 use compose_rust::schema::{EventPayload, PropertyKind, WidgetKind};
 use dioxus_compose::html::HtmlDom;
-use std::cell::RefCell;
 
 thread_local! {
     static REQUESTS: RefCell<Vec<DebugRequest>> = const { RefCell::new(Vec::new()) };
@@ -446,7 +445,7 @@ thread_local! {
 }
 
 fn breakpoint_editor() -> Element {
-    rsx! { BreakpointEditor { breakpoint: breakpoint(), send: record, close: |_| CLOSES.set(CLOSES.get() + 1) } }
+    rsx! { BreakpointEditor { breakpoint: breakpoint(), style: "", send: record, close: |_| CLOSES.set(CLOSES.get() + 1) } }
 }
 
 #[test]
@@ -479,6 +478,42 @@ fn fr_l31_42_breakpoint_editor_opens_with_the_keyboard_in_the_condition() {
     let condition = dom.element_by_id("debug-breakpoint-condition");
     assert!(condition.is_some());
     assert_eq!(dom.focused(), condition);
+}
+
+#[test]
+fn fr_l31_42_breakpoint_editor_fields_have_the_themes_colours() {
+    let mut dom = HtmlDom::new(breakpoint_editor);
+    dom.layout(1000.0, 600.0, 1.0);
+    for id in ["debug-breakpoint-condition", "debug-breakpoint-log"] {
+        assert!(dom.element_by_id(id).is_some(), "{id}");
+    }
+    // The class whose rule sets ground and ink from the theme's tokens (#1542).
+    let source = include_str!("../editor_debug.rs");
+    for id in ["condition", "log"] {
+        assert!(source.contains(&format!("input {{ id: \"debug-breakpoint-{id}\", class: \"ed-dbg-input\"")), "{id}");
+    }
+    let css = include_str!("../../../../assets/editor/editor.css");
+    let rule = css.lines().find(|l| l.starts_with(".ed-dbg-input{")).expect("the field's rule");
+    assert!(rule.contains("background:var(--surface)") && rule.contains("color:var(--text)"), "{rule}");
+}
+
+#[test]
+fn fr_l31_42_breakpoint_editor_stands_at_its_line() {
+    let pane = Some(PaneBox { x: 300.0, y: 100.0, width: 800.0, height: 600.0 });
+    let line = |x: f32, y: f32| Some(CodeRect::new(x, y, 1.0, 22.0));
+    // Under the line.
+    let style = breakpoint_editor_style(line(360.0, 200.0), pane);
+    assert_eq!(style, "position:fixed; left:360px; top:222px; bottom:auto; max-height:260px;");
+    // Above it near the bottom of the pane.
+    let style = breakpoint_editor_style(line(360.0, 640.0), pane);
+    assert_eq!(style, "position:fixed; left:360px; top:auto; bottom:calc(100vh - 640px); max-height:260px;");
+    // Scrolled sideways, it stays in the pane.
+    assert!(breakpoint_editor_style(line(-500.0, 200.0), pane).contains("left:300px;"));
+    assert!(breakpoint_editor_style(line(2000.0, 200.0), pane).contains("left:860px;"));
+    // Out of sight with its line, and before the editor said where that is.
+    for (line, pane) in [(line(360.0, 60.0), pane), (line(360.0, 700.0), pane), (None, pane), (line(360.0, 200.0), None)] {
+        assert_eq!(breakpoint_editor_style(line, pane), "display:none;");
+    }
 }
 
 #[test]

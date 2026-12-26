@@ -487,6 +487,7 @@ fn editor_pane() -> Element {
     }
     // FR-L31.42: the debug hover's card is placed the same way.
     super::editor_debug_hover::view::place(&s, &uri, &handle);
+    super::editor_debug::place_breakpoint_editor(&s, &uri, &handle);
     let version = {
         let mut map = s.editor_versions.borrow_mut();
         let current = map.entry(generation).or_insert(doc.version);
@@ -1879,11 +1880,9 @@ pub mod page {
         let dark = theme_pref.resolve(crate::app::ui::theme::system_scheme()) == crate::app::ui::theme::Scheme::Dark;
         // The extension host follows the window's scheme, as Code-OSS's `MainThreadTheming` does (FR-L31.43).
         s.host.set_color_theme(dark);
-        if super::ICON_DARK.with(|d| d.replace(dark)) != dark {
-            // The code editor is a Compose widget: it takes its colours from the toolkit's theme.
-            let scheme = if dark { compose_rust::schema::ColorScheme::Dark } else { compose_rust::schema::ColorScheme::Light };
-            compose_rust::theme::set_theme(compose_rust::theme::current_theme().with_color_scheme(scheme));
-        }
+        // The code editor, a Compose widget, takes its colours from the toolkit's theme: its window's
+        // (`shell::EditorWindow`), or the app's where one window shows everything (`shell::FollowTheme`).
+        super::ICON_DARK.with(|d| d.set(dark));
         let ed_class = format!(
             "ed{}{}",
             if has_left { "" } else { " no-left" },

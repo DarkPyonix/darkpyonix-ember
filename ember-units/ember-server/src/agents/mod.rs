@@ -552,6 +552,14 @@ pub trait AgentRun: Send {
 
     /// Stop the process. Native session state stays on disk for a later resume.
     async fn shutdown(&mut self) -> anyhow::Result<()>;
+
+    /// Turns `true` once the agent process has ended by itself and every event it caused is in
+    /// the session's channel (FR-S6, #1543). The session then puts the run away, and the next
+    /// message starts the agent again. `None` (the default) for a run that needs no process
+    /// between turns.
+    fn ended(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        None
+    }
 }
 
 #[cfg(test)]

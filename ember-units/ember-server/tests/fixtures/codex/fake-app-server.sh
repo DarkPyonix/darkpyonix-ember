@@ -5,6 +5,8 @@
 # adapter's order: 0, 1, 2, 3. With a named pipe ./codex-gate
 # the turn pauses after tick 2 until a line is written to it.
 if [ "$1" = "--version" ]; then echo "codex-cli 9.9.9"; exit 0; fi
+# One line per start, for a test that ends the agent from outside (FR-S6).
+echo $$ >> agent.pids
 read -r l
 echo '{"id":0,"result":{"userAgent":"fake"}}'
 read -r l

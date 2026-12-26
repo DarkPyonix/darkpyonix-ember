@@ -18,7 +18,9 @@
 //! `DebugStorage`), and put back when the session connects. The debug hover is
 //! [`super::editor_debug_hover`].
 
-use compose_rust::code::{Decoration, Decorations, GutterDecoration, GutterDecorations};
+use std::cell::RefCell;
+
+use compose_rust::code::{CodeRect, Decoration, Decorations, GutterDecoration, GutterDecorations};
 use compose_rust::schema::ColorRole;
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::prelude::{Props, component};
@@ -33,6 +35,7 @@ use crate::editor::debugger::{
 use crate::editor::debugger::storage::StoredBreakpoints;
 use crate::editor_conn::uri::UriComponents;
 
+use super::editor_language::PaneBox;
 use super::editor_settings::{KeyResolution, resolve_key};
 use super::editor_workbench::{Shared, page::icon_tone};
 use super::keymap::{Action, Keymap, Os};
@@ -529,35 +532,33 @@ fn RunPicker(
 /// The condition and log-message editor of one breakpoint (Code-OSS `breakpointWidget.ts`),
 /// open from the moment it shows: it shows only when asked for (FR-L31.42, #1158).
 #[component]
-fn BreakpointEditor(breakpoint: SourceBreakpoint, send: EventHandler<DebugRequest>, close: EventHandler<()>) -> Element {
+fn BreakpointEditor(breakpoint: SourceBreakpoint, style: String, send: EventHandler<DebugRequest>, close: EventHandler<()>) -> Element {
     let initial_condition = breakpoint.condition.clone().unwrap_or_default();
     let initial_log = breakpoint.log_message.clone().unwrap_or_default();
     let mut condition = use_hook(|| Signal::new(initial_condition));
     let mut log = use_hook(|| Signal::new(initial_log));
     let line = breakpoint.line;
     rsx! {
-        div { class: "ed-debug-breakpoint",
-            form { id: "debug-breakpoint-editor", class: "ed-debug-popup", "aria-label": "{line}행 중단점 편집",
-                onsubmit: move |event| {
-                    event.prevent_default();
-                    let condition = condition.read().clone();
-                    let log = log.read().clone();
-                    send.call(DebugRequest::EditBreakpoint {
-                        id: breakpoint.id.clone(),
-                        condition: (!condition.trim().is_empty()).then_some(condition),
-                        hit_condition: breakpoint.hit_condition.clone(),
-                        log_message: (!log.trim().is_empty()).then_some(log),
-                        enabled: breakpoint.enabled,
-                    });
-                    close.call(());
-                },
-                label { "for": "debug-breakpoint-condition", "조건" }
-                input { id: "debug-breakpoint-condition", autofocus: true, value: "{condition}", oninput: move |e| condition.set(e.value()) }
-                label { "for": "debug-breakpoint-log", "로그 메시지" }
-                input { id: "debug-breakpoint-log", value: "{log}", oninput: move |e| log.set(e.value()) }
-                button { id: "debug-save-breakpoint", r#type: "submit", class: "ed-pj", "저장" }
-                button { id: "debug-cancel-breakpoint", r#type: "button", class: "ed-pj", onclick: move |_| close.call(()), "취소" }
-            }
+        form { id: "debug-breakpoint-editor", class: "ed-debug-popup", style: "{style}", "aria-label": "{line}행 중단점 편집",
+            onsubmit: move |event| {
+                event.prevent_default();
+                let condition = condition.read().clone();
+                let log = log.read().clone();
+                send.call(DebugRequest::EditBreakpoint {
+                    id: breakpoint.id.clone(),
+                    condition: (!condition.trim().is_empty()).then_some(condition),
+                    hit_condition: breakpoint.hit_condition.clone(),
+                    log_message: (!log.trim().is_empty()).then_some(log),
+                    enabled: breakpoint.enabled,
+                });
+                close.call(());
+            },
+            label { "for": "debug-breakpoint-condition", "조건" }
+            input { id: "debug-breakpoint-condition", class: "ed-dbg-input", autofocus: true, value: "{condition}", oninput: move |e| condition.set(e.value()) }
+            label { "for": "debug-breakpoint-log", "로그 메시지" }
+            input { id: "debug-breakpoint-log", class: "ed-dbg-input", value: "{log}", oninput: move |e| log.set(e.value()) }
+            button { id: "debug-save-breakpoint", r#type: "submit", class: "ed-pj", "저장" }
+            button { id: "debug-cancel-breakpoint", r#type: "button", class: "ed-pj", onclick: move |_| close.call(()), "취소" }
         }
     }
 }
@@ -665,15 +666,79 @@ pub(crate) fn edit_breakpoint(s: &Shared, id: String) {
     debug.write().editing = Some(id);
 }
 
+/// The room the breakpoint editor needs under its line: its two fields, two buttons and padding.
+const BREAKPOINT_EDITOR_ROOM: f32 = 200.0;
+/// The most it takes and its width, as `.ed-debug-popup` draws it.
+const BREAKPOINT_EDITOR_MAX: f32 = 260.0;
+const BREAKPOINT_EDITOR_WIDTH: f32 = 240.0;
+
+/// Where the breakpoint editor stands (#1542): under its breakpoint's line, as Code-OSS's
+/// `breakpointWidget.ts`, or above it when only there is room. `line` is the start of that line in
+/// the window and `pane` the code area. While the line is scrolled away, folded or not yet drawn it
+/// is hidden and keeps what was typed.
+fn breakpoint_editor_style(line: Option<CodeRect>, pane: Option<PaneBox>) -> String {
+    const HIDDEN: &str = "display:none;";
+    let (Some(line), Some(pane)) = (line, pane) else { return HIDDEN.into() };
+    let (top, bottom) = (pane.y, pane.y + pane.height);
+    // Only up and down: a file scrolled sideways has its line's start left of the pane.
+    if line.bottom() <= top || line.y >= bottom {
+        return HIDDEN.into();
+    }
+    let right = (pane.x + pane.width - BREAKPOINT_EDITOR_WIDTH).max(pane.x);
+    let left = line.x.clamp(pane.x, right);
+    let (below, above) = (bottom - line.bottom(), line.y - top);
+    let (vertical, room) = if below >= BREAKPOINT_EDITOR_ROOM || below >= above {
+        (format!("top:{:.0}px; bottom:auto;", line.bottom()), below)
+    } else {
+        (format!("top:auto; bottom:calc(100vh - {:.0}px);", line.y), above)
+    };
+    format!("position:fixed; left:{left:.0}px; {vertical} max-height:{:.0}px;", room.clamp(0.0, BREAKPOINT_EDITOR_MAX))
+}
+
+/// The breakpoint whose editor is open and where its line is drawn, as the code editor answered.
+type EditorLine = Option<(String, Option<CodeRect>)>;
+static EDITOR_LINE: crate::app::open_editors::PerWindow<RefCell<EditorLine>> =
+    crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
+
+/// Ask the code editor of `uri` where the line of the open breakpoint editor is drawn. Asked on
+/// every draw of the pane; the window draws again only when the answer moved.
+pub(crate) fn place_breakpoint_editor(s: &Shared, uri: &UriComponents, handle: &dioxus_compose::CodeEditorHandle) {
+    let target = s.debug.read().editing_target(uri).map(|b| (b.id.clone(), b.adapter_line.unwrap_or(b.line)));
+    let Some((id, line)) = target else {
+        EDITOR_LINE.with(|at| *at.borrow_mut() = None);
+        return;
+    };
+    let revision = s.revision;
+    handle.query_position_rect(compose_rust::code::Position::new(line.saturating_sub(1), 0), move |rect| {
+        let next = Some((id, rect));
+        let moved = EDITOR_LINE.with(|at| {
+            let mut at = at.borrow_mut();
+            let moved = *at != next;
+            *at = next;
+            moved
+        });
+        if moved {
+            crate::app::editor_host::redraw(revision);
+        }
+    });
+}
+
+/// Whether a breakpoint's editor is open: it follows its line when the code scrolls.
+pub(crate) fn breakpoint_editor_open(s: &Shared) -> bool {
+    s.debug.peek().editing.is_some()
+}
+
 /// The open breakpoint editor of the file at `path`, or nothing: the caret never opens it.
 pub(crate) fn breakpoint_editor(s: &Shared, path: &str) -> Element {
     let Some(uri) = s.uris.borrow().get(path).cloned() else { return rsx! {} };
     let Some(breakpoint) = s.debug.read().editing_target(&uri).cloned() else { return rsx! {} };
     let id = breakpoint.id.clone();
+    let line = EDITOR_LINE.with(|at| at.borrow().as_ref().filter(|(of, _)| *of == id).and_then(|(_, rect)| *rect));
+    let style = breakpoint_editor_style(line, super::editor_language::view::pane_box());
     let host = s.host.clone();
     let mut debug = s.debug;
     rsx! {
-        BreakpointEditor { key: "{id}", breakpoint,
+        BreakpointEditor { key: "{id}", breakpoint, style,
             send: move |request| { host.send(HostCommand::Debug(request)); },
             close: move |_| { debug.write().editing = None; },
         }

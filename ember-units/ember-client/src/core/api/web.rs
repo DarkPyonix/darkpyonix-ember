@@ -194,14 +194,17 @@ fn sent_headers(headers: &[(String, String)]) -> HeaderMap {
 }
 
 /// The HTTP client of page requests, which follows no redirect: a page's server chooses the
-/// target, and following it would read any other `/api` route with the client's credential.
-fn page_client() -> ApiResult<&'static reqwest::Client> {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    if let Some(client) = CLIENT.get() {
+/// target, and following it would read any other `/api` route with the client's credential. A
+/// server on this computer has its own client, which uses no proxy (FR-S11, #1537).
+fn page_client(base: &str) -> ApiResult<&'static reqwest::Client> {
+    static LOOPBACK: OnceLock<reqwest::Client> = OnceLock::new();
+    static OTHER: OnceLock<reqwest::Client> = OnceLock::new();
+    let cell = if ember_network::http_client::is_loopback(base) { &LOOPBACK } else { &OTHER };
+    if let Some(client) = cell.get() {
         return Ok(client);
     }
-    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?;
-    Ok(CLIENT.get_or_init(|| client))
+    let client = ember_network::http_client::builder(base).redirect(reqwest::redirect::Policy::none()).build()?;
+    Ok(cell.get_or_init(|| client))
 }
 
 impl Api {
@@ -243,7 +246,7 @@ impl Api {
     async fn send_page(&self, method: Method, path: &str, headers: HeaderMap, body: Bytes) -> ApiResult<WebAnswer> {
         match &self.reach {
             Reach::Http(_) => {
-                let client = page_client()?;
+                let client = page_client(&self.base)?;
                 let url = format!("{}/api{path}", self.base);
                 let request = |auth: Option<HeaderMap>| {
                     client

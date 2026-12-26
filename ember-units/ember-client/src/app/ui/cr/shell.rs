@@ -1286,11 +1286,23 @@ fn screen() {
 pub fn ShellRoot() {
     // Push pauses in the background and the transport saves power with the device (FR-L36).
     crate::app::lifecycle::LifecycleEffects();
+    FollowTheme();
     let editor: fn() -> dioxus_compose::Element = crate::app::ui::editor_workbench::view::EditorRoot;
     if MULTI_WINDOW {
         ShellWindows(screen, editor);
     } else {
         SingleWindowRoot(screen, editor);
+    }
+}
+
+/// The toolkit's theme follows the chosen one (NFR-L3, #1541): the colours its own widgets take
+/// (a field's text and frame, a separator's line) change with Ember's palette while the app runs.
+#[Composable]
+pub fn FollowTheme() {
+    let scheme = shared_ui().theme_pref.get().color_scheme();
+    let theme = compose_rust::theme::current_theme();
+    if theme.color_scheme != scheme {
+        compose_rust::theme::set_theme(theme.with_color_scheme(scheme));
     }
 }
 
@@ -2567,6 +2579,47 @@ mod tests {
         assert_eq!(crate::app::open_editors::window_of(b), None);
         compose_rust::window::reset_window_size();
     }
+
+    /// Changing the theme while the app runs tells the toolkit too, both ways and once, with the
+    /// app's palette kept (#1541).
+    #[test]
+    fn nfr_l3_the_toolkit_theme_follows_a_switch_while_running() {
+        use compose_rust::protocol::{decode_batch, Mutation};
+        use compose_rust::schema::ColorScheme;
+        let _guard = crate::app::services::test_guard();
+        let ui = shared_ui();
+        let before = ui.theme_pref.get_untracked();
+        ui.theme_pref.set(ThemePref::Light);
+        let mut host = compose_rust::Host::with_theme(
+            || Box::new(compose_rust::Recomposer::new(FollowTheme)),
+            crate::app::ui::fonts::app_theme(ColorScheme::Light),
+        );
+        host.rebuild().expect("rebuild");
+        let mut at = 0;
+        let mut sent = |host: &mut compose_rust::Host| -> Vec<(ColorScheme, bool)> {
+            at += 16_000_000;
+            decode_batch(host.render_frame(at).expect("render"))
+                .expect("decode")
+                .iter()
+                .filter_map(|m| match m {
+                    Mutation::SetTheme(theme) => Some((theme.color_scheme, theme.palette.is_some())),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(sent(&mut host), [], "nothing to say at the theme it started with");
+        for (pref, scheme) in [
+            (ThemePref::Dark, ColorScheme::Dark),
+            (ThemePref::Light, ColorScheme::Light),
+            (ThemePref::System, ColorScheme::FollowSystem),
+        ] {
+            ui.theme_pref.set(pref);
+            assert_eq!(sent(&mut host), [(scheme, true)], "{pref:?}");
+            assert_eq!(sent(&mut host), [], "{pref:?}: said once");
+        }
+        ui.theme_pref.set(before);
+    }
+
     /// Closing the shell's window while an editor is open closes the shell's window only: the
     /// editor's window stays, as it did when each editor was a process of its own. The process
     /// then ends with whichever window closes last (`LastWindowClosed::Exit`, which runs the

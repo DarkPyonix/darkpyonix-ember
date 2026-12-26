@@ -721,7 +721,7 @@ pub mod view {
         if AWAIT_CARET.with(|cell| cell.take()).is_some() {
             redraw(s);
         }
-        if s.host.state.lock().unwrap().language.signature.is_some() {
+        if s.host.state.lock().unwrap().language.signature.is_some() || crate::app::ui::editor_debug::breakpoint_editor_open(s) {
             redraw(s);
         }
     }
@@ -738,7 +738,7 @@ pub mod view {
     }
 
     /// The editor pane's box from the last layout, or None before it was laid out.
-    fn pane_box() -> Option<super::PaneBox> {
+    pub(crate) fn pane_box() -> Option<super::PaneBox> {
         use futures_util::FutureExt;
         PANE_MOUNT.with(|cell| {
             let r = cell.borrow().as_ref()?.get_client_rect().now_or_never()?.ok()?;

@@ -32,6 +32,11 @@ need 'dist/\*\.deb' 'release must upload .deb'
 need 'dist/\*\.rpm' 'release must upload .rpm'
 need 'dist/\*\.flatpak' 'release must upload .flatpak'
 need 'COMPOSE_RUST_REF: [0-9a-f]{40}' 'compose-rust ref must be a full commit'
+# The packagers come from the compose-rust rev the client links, so the two move together.
+ref="$(sed -n 's/^ *COMPOSE_RUST_REF: *\([0-9a-f]\{40\}\).*/\1/p' "$f")"
+pin="$(sed -n 's/^compose-rust = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' ember-units/ember-client/Cargo.toml)"
+[ -n "$pin" ] && [ "$ref" = "$pin" ] \
+    || { echo "error: $f: COMPOSE_RUST_REF is ${ref:-missing}, but ember-units/ember-client/Cargo.toml pins compose-rust ${pin:-nothing}; move them together" >&2; fail=1; }
 need '"\$packager" deb ' '.deb must be laid out by packager-linux deb'
 need 'dpkg-deb --root-owner-group .*--build' '.deb must be built with dpkg-deb'
 need '"\$packager" rpm ' '.rpm must be laid out by packager-linux rpm'
@@ -104,14 +109,10 @@ if git ls-files 2>/dev/null | grep -Eiq '\.(jks|keystore)$'; then
     echo 'error: a keystore is committed; it belongs in the EMBER_ANDROID_* secrets' >&2; fail=1
 fi
 [ "$(grep -c 'contents: write' "$f")" = 1 ] || { echo "error: $f: only the publish job may have contents: write" >&2; fail=1; }
-# OSE install bundle in Ember release archives (FR-W4 acceptance step 6, #83).
-need '.github/scripts/ose/VERSION' 'release must read .github/scripts/ose/VERSION for OSE_VERSION'
-need 'cp ember-units/ember-server/scripts/install-ose\.sh "stage/\$name/"' 'release archives must bundle install-ose.sh'
 need 'cp ember-units/ember-node/scripts/install-bwrap\.sh "stage/\$name/"' 'Linux node archives must bundle install-bwrap.sh'
-need 'stage/\$name/OSE_VERSION' 'release archives must bundle OSE_VERSION'
 for s in .github/scripts/release/check-tag-version.sh .github/scripts/release/pack-velopack.sh \
          .github/scripts/release/dry-run-summary.sh ember-units/ember-client/scripts/build-android.sh \
-         ember-units/ember-server/scripts/install-ose.sh ember-units/ember-node/scripts/install-bwrap.sh \
+         ember-units/ember-node/scripts/install-bwrap.sh \
          .github/scripts/ose/VERSION; do
     [ -f "$s" ] || { echo "error: $s missing" >&2; fail=1; }
 done

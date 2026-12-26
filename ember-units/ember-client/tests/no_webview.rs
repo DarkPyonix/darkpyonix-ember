@@ -140,6 +140,20 @@ fn nfr_l2_no_webview_api_in_sources() {
     assert!(hits.is_empty(), "webview APIs referenced from launcher-process code (NFR-L2):\n{}", hits.join("\n"));
 }
 
+/// SPEC FR-L41.4: only the web screen window names the toolkit's web view.
+#[test]
+fn nfr_l2_the_toolkits_web_view_is_the_web_windows_only() {
+    let root = manifest_dir();
+    let mut files = Vec::new();
+    rust_files(&root.join("src"), &mut files);
+    let view = root.join("src/web_window/view.rs");
+    assert!(files.contains(&view), "the view is scanned for platform webviews too");
+    for f in files.iter().filter(|f| **f != view) {
+        let text = std::fs::read_to_string(f).unwrap_or_default();
+        assert!(!text.contains("compose_rust::web_view") && !text.contains("WebView!"), "{}", f.display());
+    }
+}
+
 #[test]
 fn banned_list_matches_what_it_should() {
     assert!(banned_crate("wry"));
@@ -172,6 +186,14 @@ fn nfr_l2_webview_crates_are_optional_and_off_by_default() {
     }
     let default = manifest.lines().find(|l| l.trim_start().starts_with("default = [")).expect("a default feature list");
     assert!(!default.contains("ide-webview"), "{default}");
+    // The toolkit's web view (SPEC FR-L41.4): only the web screen window's feature turns it on.
+    assert!(!default.contains("web-window"), "{default}");
+    let on: Vec<&str> = manifest
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#') && (l.contains("compose/webview") || l.contains("compose-rust/webview")))
+        .collect();
+    assert_eq!(on, ["web-window = [\"dioxus-compose/webview\"]"]);
+    assert!(manifest.contains("required-features = [\"web-window\"]"), "the ember-web-window binary needs its feature");
     assert!(manifest.contains("required-features = [\"ide-webview\"]"), "the ember-ide-webview binary needs its feature");
 }
 

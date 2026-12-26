@@ -3838,7 +3838,7 @@ pub mod page {
                         ime_handle.send_input(&bytes);
                     }
                 },
-                if let Some(banner) = view.banner {
+                if let Some(banner) = &view.banner {
                     div { style: "display:flex; align-items:center; gap:var(--sp2); padding:var(--sp1) var(--sp3); margin-bottom:var(--sp2); background:var(--c-orange-soft); color:var(--c-orange); border-radius:var(--r-sm);",
                         div { style: "flex:1;", "{banner}" }
                         if offer_control {

@@ -1,4 +1,4 @@
-//! The node's peer-to-peer transport (SPEC `FR-N1`, `FR-N3`, `FR-N5`): its key, its listen
+//! What the node starts its network with (SPEC `FR-N1`, `FR-N3`, `FR-D2`): its key, its listen
 //! address and its allow-list. The node serves one service on it, the work receiver `ember-work`
 //! ([`crate::work::serve`]); it serves no HTTP (SPEC `FR-X9h`).
 //!
@@ -24,7 +24,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use ember_network::transport::{PeerId, Transport};
+use ember_network::transport::PeerId;
+use ember_network::NetworkConfig;
 
 /// The fixed address the node's letify listener binds (SPEC `FR-X9h`), `ip:port`.
 pub const LISTEN_ENV: &str = "EMBER_NODE_TRANSPORT_LISTEN";
@@ -87,16 +88,15 @@ pub fn allowed_peers(state_dir: Option<&Path>) -> anyhow::Result<Vec<PeerId>> {
     Ok(peers)
 }
 
-/// Binds the real transport with the node's persistent key (`<state dir>/transport.key`): with
-/// the hub's relay and directory when the node is registered ([`crate::hub::discovered_transport_config`]),
-/// otherwise with the relay from `EMBER_RELAY_URL`.
-pub async fn bind(state_dir: &Path) -> anyhow::Result<Transport> {
-    let key = ember_network::node_proto::keystore::load_transport_key(&state_dir.join(KEY_FILE))?;
-    let mut cfg = crate::hub::discovered_transport_config(state_dir, key).await?;
-    if let Some(addr) = listen_from(std::env::var(LISTEN_ENV).ok().as_deref())? {
-        cfg.bind_addr = Some(addr);
-    }
-    Ok(Transport::bind(cfg).await?)
+/// What the binary starts the node's network with: the node's persistent key
+/// (`<state dir>/transport.key`), the fixed listen address and the hub ([`crate::hub::enrolment`]).
+pub fn network_config(state_dir: &Path) -> anyhow::Result<NetworkConfig> {
+    let key = ember_network::keystore::load_transport_key(&state_dir.join(KEY_FILE))?;
+    Ok(NetworkConfig {
+        listen: listen_from(std::env::var(LISTEN_ENV).ok().as_deref())?,
+        hub: crate::hub::enrolment(state_dir)?,
+        ..NetworkConfig::from_env(key)
+    })
 }
 
 #[cfg(test)]

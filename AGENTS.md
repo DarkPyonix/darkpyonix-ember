@@ -54,6 +54,9 @@ Owner, 2026-11-29: "레거시 코드들 임시로 남겨둔것들 있던데 왜 
   without a builder, push and let CI build. Never share a `CARGO_TARGET_DIR` between worktrees.
   (User, 2026-10-03: "빌드 작업 니가 직접 하지 말고 서브 에이전트 하나 임시로 만들어서 개한테
   시켜야지", "니가 작업 붙잡고 있으면 다른 일들도 진행이 안되잖아".)
+- **CI builds with one fixed Rust, 1.101.0** (leader, 2026-12-26), so a new Rust release cannot fail
+  a pull request that did not change the code. `.github/scripts/checks/check-rust-version.sh` checks
+  it. A newer Rust comes in its own pull request, which also fixes its new lints.
 - Use sub-agents generously for parallel work, each in its own worktree under
   `.claude/worktrees/<name>/`.
 - Crates depend on each other by path, and CI runs `cargo test --locked` per crate. When a

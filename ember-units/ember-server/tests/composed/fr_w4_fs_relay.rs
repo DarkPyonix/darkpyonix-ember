@@ -737,7 +737,7 @@ async fn slow_node(mem: &MemNet, delay: Duration, started: Arc<std::sync::atomic
     use ember_network::work::{output, read_frame, work, write_frame, FileStat, NodeDescription, Output, Work, VERSION};
     use tokio::io::AsyncWriteExt;
     let node = mem.stand_in();
-    let mut listener = node.transport.listen(ember_network::work::SERVICE).unwrap();
+    let mut listener = node.network.listen(ember_network::work::SERVICE).unwrap();
     tokio::spawn(async move {
         while let Some(conn) = listener.accept().await {
             let started = started.clone();

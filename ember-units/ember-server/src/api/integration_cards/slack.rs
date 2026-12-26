@@ -225,6 +225,7 @@ impl Bridge {
                 AgentEvent::ApprovalResolved {
                     approval_id,
                     decision,
+                    ..
                 } => self.close(&session, Some(&approval_id), result_of(decision)).await,
                 AgentEvent::PromptWithdrawn { prompt_id } => {
                     self.close(&session, Some(&prompt_id), WITHDRAWN).await

@@ -27,7 +27,8 @@ use ember_server::store::{SessionRecord, Store};
 use ember_server::transport::{self as server_transport, ServerTransport, SERVER_SERVICE};
 use ember_network::transport::http::http1_handshake;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerAddr, PeerGate, Transport};
+use ember_network::transport::{Dialer, PeerAddr, Transport};
+use ember_network::Network;
 use http_body_util::{BodyExt, Full};
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -58,8 +59,7 @@ async fn call(app: &axum::Router, method: Method, uri: &str, body: Option<Value>
 }
 
 struct NodeFixture {
-    node_t: Transport,
-    gate: PeerGate,
+    node_t: Network,
     root: PathBuf,
     _dir: tempfile::TempDir,
     /// The node's terminals (FR-P9); ends every keeper the test made.
@@ -73,10 +73,10 @@ fn start_node(net: &MemNetwork, server: &Transport) -> NodeFixture {
     std::fs::create_dir_all(&root).unwrap();
     let keepers = CoreKeepers::new();
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap().with_darkpyonix_bin(keepers.bin());
-    let node_t = net.transport();
-    let gate = PeerGate::allow_list([server.peer_id()]);
-    tokio::spawn(ember_node::work::serve(&node_t, node, gate.clone()).unwrap());
-    NodeFixture { node_t, gate, root, _dir: dir, _keepers: keepers }
+    let node_t = Network::in_memory(net);
+    node_t.gate().allow(server.peer_id());
+    tokio::spawn(ember_node::work::serve(&node_t, node).unwrap());
+    NodeFixture { node_t, root, _dir: dir, _keepers: keepers }
 }
 
 struct ServerFixture {
@@ -329,7 +329,7 @@ async fn node_refuses_a_revoked_server() {
     within(work.describe_now()).await.unwrap();
 
     // The node revokes the server: its connection is closed and new ones are refused.
-    n.gate.revoke(&server_t.peer_id());
+    n.node_t.gate().revoke(&server_t.peer_id());
     assert!(within(work.describe_now()).await.is_err());
     let status = within(s.computers.status(&gpu.id)).await.unwrap();
     assert_eq!(status.reachable, Some(false));
@@ -410,15 +410,14 @@ async fn fr_a12_codex_uses_exec_and_file_work_without_a_node_http_service() {
 
     let net = MemNetwork::new();
     let server_t = net.transport();
-    let node_t = net.transport();
+    let node_t = Network::in_memory(&net);
     let server = start_server(server_t.clone());
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     std::fs::write(root.join("node-only.txt"), b"hello from work").unwrap();
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
-    let gate = PeerGate::allow_list([server_t.peer_id()]);
-    gate.attach(&node_t);
-    tokio::spawn(ember_node::work::serve(&node_t, node, gate).unwrap());
+    node_t.gate().allow(server_t.peer_id());
+    tokio::spawn(ember_node::work::serve(&node_t, node).unwrap());
     let computer = server.computers.registry().insert_peer("work-only", &node_t.local_addr()).unwrap();
     let mut session = record("codex-work", AgentKind::Codex);
     session.cwd = root.to_str().unwrap().into();

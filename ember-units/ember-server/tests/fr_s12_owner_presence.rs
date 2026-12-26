@@ -1141,11 +1141,16 @@ mod door {
         use std::os::unix::fs::PermissionsExt;
         let f = fx();
         let path = socket_path(f.dir.path());
-        // A file left behind: nothing answers on it.
-        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        // A file left behind: nothing answers on it. The socket is bound and never listens, so a
+        // connection is refused even while a copy of its descriptor is open. A dropped listener
+        // answers for as long as a child another test is starting holds a copy (between fork and
+        // exec, #1455); keeping this one open is that moment, made to last.
+        let left = tokio::net::UnixSocket::new_stream().unwrap();
+        left.bind(&path).unwrap();
         assert!(path.exists());
         let (cfg, _) = config(Confirm::Strict, vec![], 1);
         let door = OwnerDoor::bind(f.dir.path(), f.owner.clone(), cfg).unwrap();
+        drop(left);
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let (cfg, _) = config(Confirm::Strict, vec![], 1);
         let second = OwnerDoor::bind(f.dir.path(), f.owner.clone(), cfg);

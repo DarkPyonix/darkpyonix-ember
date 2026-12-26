@@ -13,9 +13,10 @@ use axum::routing::{delete, post, put};
 use axum::{Json, Router};
 use ember_node::api::Node;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerGate, Transport};
+use ember_network::transport::Dialer;
 use ember_network::work::{ose_relay_event, OseTarget, RefusalCode};
 use ember_network::work::client::{OseRelay, WorkClient};
+use ember_network::Network;
 use ember_node::config::NodeConfig;
 use ember_node::editor_manager::{EditorRelays, ManagerEndpoint, ManagerSource};
 use serde_json::{json, Value};
@@ -191,7 +192,7 @@ async fn start_echo() -> (SocketAddr, Echo) {
 
 struct Fx {
     client: WorkClient,
-    node_transport: Transport,
+    node_transport: Network,
     net: MemNetwork,
     root: PathBuf,
     outside: PathBuf,
@@ -210,10 +211,9 @@ async fn start(editor: EditorRelays) -> Fx {
     let editor = Arc::new(editor);
     let node = Node::with_editor(NodeConfig::new(TOKEN, vec![root.clone()]), editor.clone()).unwrap();
     let net = MemNetwork::new();
-    let (node_t, server_t) = (net.transport(), net.transport());
-    let gate = PeerGate::allow_list([server_t.peer_id()]);
-    gate.attach(&node_t);
-    tokio::spawn(ember_node::work::serve(&node_t, node, gate).unwrap());
+    let (node_t, server_t) = (Network::in_memory(&net), net.transport());
+    node_t.gate().allow(server_t.peer_id());
+    tokio::spawn(ember_node::work::serve(&node_t, node).unwrap());
     let client = WorkClient::new(Dialer::new(server_t), node_t.peer_id());
     Fx { client, node_transport: node_t, net, root, outside, editor, _dir: dir }
 }

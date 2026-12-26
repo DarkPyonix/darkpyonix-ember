@@ -179,7 +179,7 @@ start_server() {
   local from; from="$(log_lines "$LOGS/server.log")"
   env -u EMBER_GUEST_LISTEN -u EMBER_SERVER_TOKEN -u EMBER_TRANSPORT_LISTEN \
     -u EMBER_ACP_AGENTS -u EMBER_ACP_AGENTS_FILE -u EMBER_HOSTED \
-    "${extra_env[@]}" \
+    ${extra_env[@]+"${extra_env[@]}"} \
     EMBER_OWNER_PRESENCE=warn EMBER_TRANSPORT=1 EMBER_RELAY_URL=off \
     EMBER_DATA_DIR="$SD" EMBER_LISTEN="127.0.0.1:$PORT" \
     EMBER_HUB_URL=off EMBER_SERVER_RELAY=off TMPDIR="$RUN/tmp" RUST_LOG="${RUST_LOG:-info}" \
@@ -380,9 +380,9 @@ cmd_check() {
 
   # FR-L1 / FR-S1: project and sessions.
   api POST /api/projects "{\"name\":\"$P\"}"; expect "FR-L1 create project $P" "201|200"
-  api POST /api/sessions "{\"project\":\"$P\",\"agent\":\"scripted\",\"cwd\":\"$WORK/$P\",\"title\":\"alpha\"}"
+  api POST /api/sessions "{\"chat_mode\":\"agent\",\"project\":\"$P\",\"agent\":\"scripted\",\"cwd\":\"$WORK/$P\",\"title\":\"alpha\"}"
   expect "FR-S1 create session alpha (scripted)" 201; A="$(j '.id')"
-  api POST /api/sessions "{\"project\":\"$P\",\"agent\":\"scripted\",\"cwd\":\"$WORK/$P\",\"title\":\"beta\"}"
+  api POST /api/sessions "{\"chat_mode\":\"agent\",\"project\":\"$P\",\"agent\":\"scripted\",\"cwd\":\"$WORK/$P\",\"title\":\"beta\"}"
   expect "FR-S1 create session beta (scripted)" 201; B="$(j '.id')"
   api GET "/api/sessions?project=$P"
   n="$(j --arg a "$A" --arg b "$B" '[.[] | select(.id == $a or .id == $b)] | length')"
@@ -442,15 +442,21 @@ cmd_check() {
   settle "$B" || true
 
   # FR-S2 / FR-S3: the sessions and transcripts survive a server restart, and alpha resumes.
-  before="$(jq 'length' "$(events_of "$A")")"
+  before="$(jq -cS '.' "$(events_of "$A")")"
   stop_pid "$RUN/server.pid" ember-server >/dev/null
   start_server >/dev/null
   api GET "/api/sessions?project=$P"
   n="$(j --arg a "$A" --arg b "$B" '[.[] | select(.id == $a or .id == $b)] | length')"
   [ "$n" = 2 ] && ok "FR-S2 both sessions are listed after a server restart" || bad "FR-S2 both sessions are listed after a server restart" "found $n"
-  after="$(jq 'length' "$(events_of "$A")")"
-  [ "$after" = "$before" ] && ok "FR-S2 alpha's transcript is intact after the restart ($after events)" \
-    || bad "FR-S2 alpha's transcript is intact after the restart" "$before -> $after events"
+  # Every stored event is still there, unchanged. The server relaunches the agents that were live and
+  # stores one `resumed` event for each (FR-P8), sooner or later than this read.
+  after="$(jq -cS '.' "$(events_of "$A")")"
+  added="$(jq -cn --argjson before "$before" --argjson after "$after" \
+    'if $after[:($before | length)] == $before then [$after[($before | length):][].event.kind] else "changed" end')"
+  case "$added" in
+    '[]' | '["resumed"]') ok "FR-S2 alpha's transcript is intact after the restart" ;;
+    *) bad "FR-S2 alpha's transcript is intact after the restart" "events after the stored ones: $added" ;;
+  esac
   api POST "/api/sessions/$A/messages" '{"text":"after restart"}'; expect "FR-S2 alpha accepts a message after the restart" 202
   if wait_status "$A" waiting_for_approval; then ok "FR-S2 alpha resumes and runs a turn after the restart"; else bad "FR-S2 alpha resumes and runs a turn after the restart"; fi
   settle "$A" || true
@@ -466,11 +472,11 @@ cmd_check() {
     start_server >/dev/null
     local S1 S2 S3 m pid1 pid2 pid3
     mkdir -p "$WORK/$P/s1" "$WORK/$P/s2" "$WORK/$P/s3"
-    api POST /api/sessions "{\"project\":\"$P\",\"agent\":\"claude-code\",\"cwd\":\"$WORK/$P/s1\",\"title\":\"s8-one\"}"
+    api POST /api/sessions "{\"chat_mode\":\"agent\",\"project\":\"$P\",\"agent\":\"claude-code\",\"cwd\":\"$WORK/$P/s1\",\"title\":\"s8-one\"}"
     expect "FR-S8 create shim session s8-one" 201; S1="$(j '.id')"
-    api POST /api/sessions "{\"project\":\"$P\",\"agent\":\"claude-code\",\"cwd\":\"$WORK/$P/s2\",\"title\":\"s8-two\"}"
+    api POST /api/sessions "{\"chat_mode\":\"agent\",\"project\":\"$P\",\"agent\":\"claude-code\",\"cwd\":\"$WORK/$P/s2\",\"title\":\"s8-two\"}"
     expect "FR-S8 create shim session s8-two" 201; S2="$(j '.id')"
-    api POST /api/sessions "{\"project\":\"$P\",\"agent\":\"claude-code\",\"cwd\":\"$WORK/$P/s3\",\"title\":\"s8-three\"}"
+    api POST /api/sessions "{\"chat_mode\":\"agent\",\"project\":\"$P\",\"agent\":\"claude-code\",\"cwd\":\"$WORK/$P/s3\",\"title\":\"s8-three\"}"
     expect "FR-S8 create shim session s8-three" 201; S3="$(j '.id')"
     for sid in "$S1" "$S2" "$S3"; do
       api POST "/api/sessions/$sid/messages" '{"text":"go"}'
@@ -545,11 +551,11 @@ seed_live() {
   case "$CODE" in 201) say "registered smoke-node";; *) say "warning: registering smoke-node gave HTTP $CODE";; esac
   api POST /api/projects "{\"name\":\"$P\"}"
   case "$CODE" in 200|201) ;; *) die "creating project $P gave HTTP $CODE: $(head -c 300 "$RES")";; esac
-  api POST /api/sessions "{\"project\":\"$P\",\"agent\":\"claude-code\",\"model\":\"$MODEL\",\"cwd\":\"$WORK/$P\",\"title\":\"alpha\"}"
+  api POST /api/sessions "{\"chat_mode\":\"agent\",\"project\":\"$P\",\"agent\":\"claude-code\",\"model\":\"$MODEL\",\"cwd\":\"$WORK/$P\",\"title\":\"alpha\"}"
   [ "$CODE" = 201 ] || die "creating session alpha gave HTTP $CODE: $(head -c 300 "$RES")"; A="$(j '.id')"
-  api POST /api/sessions "{\"project\":\"$P\",\"agent\":\"claude-code\",\"model\":\"$MODEL\",\"cwd\":\"$WORK/$P\",\"title\":\"beta\"}"
+  api POST /api/sessions "{\"chat_mode\":\"agent\",\"project\":\"$P\",\"agent\":\"claude-code\",\"model\":\"$MODEL\",\"cwd\":\"$WORK/$P\",\"title\":\"beta\"}"
   [ "$CODE" = 201 ] || die "creating session beta gave HTTP $CODE: $(head -c 300 "$RES")"; B="$(j '.id')"
-  api POST /api/sessions "{\"project\":\"$P\",\"agent\":\"scripted\",\"cwd\":\"$WORK/$P\",\"title\":\"gamma\"}"
+  api POST /api/sessions "{\"chat_mode\":\"agent\",\"project\":\"$P\",\"agent\":\"scripted\",\"cwd\":\"$WORK/$P\",\"title\":\"gamma\"}"
   [ "$CODE" = 201 ] || die "creating session gamma gave HTTP $CODE: $(head -c 300 "$RES")"; C="$(j '.id')"
   api POST /api/channels "{\"project\":\"$P\",\"name\":\"smoke-room\",\"agents\":[\"$A\",\"$B\",\"$C\"]}"
   [ "$CODE" = 201 ] || say "warning: creating channel smoke-room gave HTTP $CODE"

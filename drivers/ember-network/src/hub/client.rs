@@ -138,7 +138,7 @@ struct ResolveToken {
 impl HubClient {
     /// A client for the hub at `base` (`https://api.darkpyonix.dev`), without a token.
     pub fn new(base: &str) -> Self {
-        let http = reqwest::Client::builder()
+        let http = crate::http_client::builder(base)
             .timeout(Duration::from_secs(20))
             .user_agent(concat!("ember/", env!("CARGO_PKG_VERSION")))
             .build()

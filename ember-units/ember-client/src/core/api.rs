@@ -1176,7 +1176,8 @@ impl Api {
             .as_deref()
             .and_then(crate::core::token::auth_headers);
         // The header is added per request from `auth`, so a re-read token replaces it (#369).
-        let builder = reqwest::Client::builder();
+        // A server on this computer is never reached through a proxy (FR-S11, #1537).
+        let builder = ember_network::http_client::builder(&base);
         Ok(Api {
             reach: Reach::Http(builder.build()?),
             base,

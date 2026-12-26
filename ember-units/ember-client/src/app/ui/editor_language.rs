@@ -423,7 +423,7 @@ impl LanguageState {
     }
 
     /// A sheet filled with sample entries, for captures of a state no installed extension gives
-    /// (debug builds, `EMBER_EDITOR_LANG_SHEET`).
+    /// (review-capture builds, `EMBER_EDITOR_LANG_SHEET`).
     pub fn sample(kind: &str, uri: &UriComponents) -> Option<Sheet> {
         use serde_json::json;
         let range = json!({"startLineNumber": 3, "startColumn": 5, "endLineNumber": 3, "endColumn": 9});
@@ -890,11 +890,16 @@ pub mod view {
         let path = location.uri.path.clone();
         let target = location.target();
         let end = if target.end.line == target.start.line { target.end.col } else { target.start.col };
-        let mut tabs = s.tabs;
+        let shown = s.window_for(&path);
+        let mut tabs = shown.tabs;
         tabs.write().open(&path);
         s.open_errors.borrow_mut().remove(&path);
         s.host.send(HostCommand::Open(path.clone()));
         s.host.send(HostCommand::Focus(path.clone()));
+        if shown.window != s.window {
+            shown.go_to(&path, target.start.line, target.start.col);
+            return;
+        }
         crate::app::ui::editor_search::view::schedule_reveal(&path, Match { line: target.start.line, start: target.start.col, end });
         redraw(s);
     }
@@ -986,12 +991,12 @@ pub mod view {
     }
 
     /// The capture hook: `EMBER_EDITOR_LANG_SHEET=completion|references|actions|rename|signature`
-    /// opens that state with sample entries once a file is open (debug builds only).
+    /// opens that state with sample entries once a file is open (review-capture builds only).
     fn capture_hook(s: &Shared) {
-        if !cfg!(debug_assertions) || SAMPLE_SHOWN.with(|shown| shown.get()) {
+        if SAMPLE_SHOWN.with(|shown| shown.get()) {
             return;
         }
-        let Ok(kind) = std::env::var("EMBER_EDITOR_LANG_SHEET") else { return };
+        let Some(kind) = crate::app::capture::env("EMBER_EDITOR_LANG_SHEET") else { return };
         let Some(uri) = current(s) else { return };
         SAMPLE_SHOWN.with(|shown| shown.set(true));
         let mut state = s.host.state.lock().unwrap();

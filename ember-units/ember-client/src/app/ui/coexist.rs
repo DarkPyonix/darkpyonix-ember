@@ -209,8 +209,8 @@ impl SharedUi {
             owner_claim: mutable_state_of(Default::default()),
             owner_claim_dismissed: mutable_state_of(None),
             account_open: mutable_state_of(account_sheet_hook(
-                cfg!(debug_assertions),
-                std::env::var("EMBER_CR_ACCOUNT_SHEET").ok().as_deref(),
+                crate::app::capture::ON,
+                crate::app::capture::env("EMBER_CR_ACCOUNT_SHEET").as_deref(),
             )),
             local_server: mutable_state_of(Default::default()),
             restarting: mutable_state_of(false),
@@ -333,6 +333,25 @@ impl SharedUi {
         key
     }
 
+    /// Opens a window torn off the editor in `from` (FR-B5). Returns its key. It is not recorded for
+    /// the next start: its tabs belong to the editor.
+    pub fn open_torn_off(&self, from: &OpenEditor, drag: Option<compose_rust::windows::DragFromPointer>) -> u64 {
+        let editor = from.torn_off(drag);
+        let key = editor.key;
+        self.editors.update(|editors| editors.push(editor));
+        key
+    }
+
+    /// Brings the editor window `window` to the front.
+    pub fn raise_editor(&self, window: u32) {
+        let Some(editor) = open_editors::editor_in(window) else { return };
+        self.editors.update(|editors| {
+            if let Some(open) = editors.iter_mut().find(|e| e.key == editor.key) {
+                open.focus += 1;
+            }
+        });
+    }
+
     /// Close the editor in `window` (the window an editor page runs in,
     /// [`open_editors::current`]). Only that editor goes; the shell and the other editors stay.
     pub fn close_editor(&self, window: u32) {
@@ -353,16 +372,20 @@ impl SharedUi {
     /// the process. Every caller is a close by the user (the window's close button, 에디터 닫기),
     /// so the window is forgotten and does not open again at the next start (FR-P8 (3)); a quit
     /// never comes here and keeps the record.
+    ///
+    /// A torn-off window gives its unsaved tabs back to the main one first; the main window takes
+    /// its torn-off windows with it, since its backup holds their unsaved text too (FR-B5).
     pub fn close_editor_key(&self, key: u64) {
         if let Some(window) = open_editors::window_of(key) {
+            crate::app::ui::editor_torn::give_back(window, false);
             crate::app::editor_backup::flush_window(window);
         }
         let mut editors = self.editors.get_untracked();
-        if let Some(closed) = editors.iter().find(|e| e.key == key) {
+        if let Some(closed) = editors.iter().find(|e| e.key == key && e.auxiliary.is_none()) {
             crate::app::open_windows::forget(&crate::app::open_windows::WindowEntry::of_editor(&closed.target, 0).key());
         }
         let before = editors.len();
-        editors.retain(|e| e.key != key);
+        editors.retain(|e| e.key != key && e.main_key() != key);
         if editors.len() != before {
             self.editors.set(editors);
         }
@@ -412,7 +435,7 @@ pub fn shared_ui() -> &'static SharedUi {
 }
 
 /// `EMBER_CR_ACCOUNT_SHEET=1` starts with the account button's sheet open, for the review
-/// captures of `FR-L37` (메인 서버 설정 on demo data, 계정 with a server). Debug builds only.
+/// captures of `FR-L37` (메인 서버 설정 on demo data, 계정 with a server). Review-capture builds only.
 fn account_sheet_hook(debug: bool, value: Option<&str>) -> bool {
     debug && value == Some("1")
 }

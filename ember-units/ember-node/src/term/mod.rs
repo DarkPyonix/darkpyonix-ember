@@ -73,23 +73,6 @@ pub struct Terms {
     scanned: Mutex<Option<Instant>>,
 }
 
-/// The default program: the user's shell, as a login shell on macOS (as VS Code does there).
-pub fn default_argv() -> Vec<String> {
-    if cfg!(windows) {
-        let shell = std::env::var("COMSPEC")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "powershell.exe".into());
-        return vec![shell];
-    }
-    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
-    if ember_platform::os::current().is_macos() {
-        vec![shell, "-l".into()]
-    } else {
-        vec![shell]
-    }
-}
-
 impl Terms {
     /// The sessions of the keepers `cli` lists: running ones attach and come back with their
     /// screen, finished ones keep their output and exit until their keeper ends. The keepers are
@@ -211,14 +194,11 @@ impl Terms {
         if req.env_clear {
             anyhow::bail!("a terminal cannot start from an empty environment: its keeper inherits the user's (FR-P9)");
         }
-        let argv = match &req.program {
-            Some(p) => ember_platform::exec::argv(p)?,
-            None => default_argv(),
-        };
+        let argv = req.program.as_ref().map(ember_platform::exec::argv).transpose()?;
         let size = req.size.filter(|s| s.rows > 0 && s.cols > 0).unwrap_or(DEFAULT_SIZE);
         let tags = keeper_tags(req);
         let announce = self.cli().create(&NewKeeper {
-            argv: &argv,
+            argv: argv.as_deref(),
             cwd: &cwd,
             size,
             project: req.project.as_deref(),

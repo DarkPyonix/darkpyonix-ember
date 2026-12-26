@@ -467,7 +467,7 @@ pub mod view {
     pub fn apply_pending_reveal(s: &Shared) {
         let ui = ui();
         let Some((path, m)) = ui.reveal.read().clone() else { return };
-        let active = s.bridge.borrow().active_document().map(|d| d.uri.path.clone());
+        let active = s.current_document(&s.bridge.borrow()).map(|d| d.uri.path.clone());
         if active.as_deref() != Some(path.as_str()) {
             REVEAL_SEEN.with(|c| c.set(false));
             return;
@@ -496,8 +496,12 @@ pub mod view {
 
     /// A result opens in the preview tab, as Code-OSS's search view does (FR-L31.5).
     fn open_hit(s: &Shared, path: &str, m: Match) {
-        crate::app::ui::editor_workbench::page::open_preview(s, path);
+        let shown = crate::app::ui::editor_workbench::page::open_preview(s, path);
         s.host.send(HostCommand::Focus(path.to_string()));
+        if shown.window != s.window {
+            shown.go_to(path, m.line, m.start);
+            return;
+        }
         schedule_reveal(path, m);
     }
 

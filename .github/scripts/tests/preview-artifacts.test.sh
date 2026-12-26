@@ -14,6 +14,7 @@ cat > "$work/bin/stub" <<'EOF'
 set -euo pipefail
 case "${0##*/}" in
     ember-app)
+        [[ "${PREVIEW_TEST_NO_HOOKS:-0}" == 1 ]] || echo 'review hooks on'
         echo 'first frame drawn'
         exec sleep 20
         ;;
@@ -75,3 +76,43 @@ if [[ "$status" != 1 ]]; then
     exit 1
 fi
 echo 'ok: a failed join still writes the index and logs and exits 1'
+
+# A client built without the review hooks shows the same screen for every row, so it fails (FR-L37).
+status=0
+PREVIEW_TEST_NO_HOOKS=1 run_preview "$work/plain" 0 > "$work/plain.log" 2>&1 || status=$?
+grep -Fq 'no-review-hooks' "$work/plain.log"
+if [[ "$status" != 3 ]]; then
+    echo "expected a client without review hooks to exit 3, got $status" >&2
+    exit 1
+fi
+echo 'ok: a client built without review-capture fails the run'
+
+# The mockup renderer picks a full Chromium and never the headless shell, whose screenshots do
+# not finish on macOS (#1447).
+python3 -I - "$root/.github/scripts/preview" "$work/browsers" <<'PY'
+import os, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import side_by_side as s
+
+root = pathlib.Path(sys.argv[2])
+def program(folder, *rest):
+    path = root / folder / pathlib.Path(*rest)
+    path.parent.mkdir(parents=True)
+    path.touch()
+    return str(path)
+app = ("chrome-mac-arm64", "Chrome.app", "Contents", "MacOS", "Chrome")
+program("chromium-9", *app)
+newest = program("chromium-10", *app)
+shell = program("chromium_headless_shell-11", "chrome-headless-shell-mac-arm64", "chrome-headless-shell")
+env = {"PLAYWRIGHT_BROWSERS_PATH": str(root)}
+assert s.find_browser(env) == newest, "the newest full Chromium of PLAYWRIGHT_BROWSERS_PATH"
+assert s.find_browser({**env, "CHROME_BIN": "/x/chrome"}) == "/x/chrome", "CHROME_BIN comes first"
+for bad in ({"CHROME_BIN": shell}, {"PLAYWRIGHT_BROWSERS_PATH": str(root / "none")}):
+    try:
+        found = s.find_browser(bad, chrome=str(root / "no-chrome"))
+    except s.NoBrowser as e:
+        assert "CHROME_BIN" in str(e)
+    else:
+        raise AssertionError(f"{bad} gave {found}")
+PY
+echo 'ok: the mockup renderer picks a full Chromium, never the headless shell'

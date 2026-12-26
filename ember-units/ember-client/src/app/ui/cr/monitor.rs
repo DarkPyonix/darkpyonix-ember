@@ -738,11 +738,12 @@ fn ProcessRowViewWith(row: &ProcessRow, layout: TableLayout, max_cpu: f32, mut o
 
 /// A review window (`EMBER_CR_ROUTE=monitor`): the monitor sheet of a demo computer, chosen by
 /// `EMBER_CR_COMPUTER` (an index: 0 is the online "이 컴퓨터", 1 the offline "스튜디오 PC").
+#[cfg(any(test, feature = "review-capture"))]
 #[compose_rust::runtime::Composable]
 pub fn preview() {
     let ui = shared_ui().clone();
     let _ = ui.live.launcher.get();
-    let index: usize = std::env::var("EMBER_CR_COMPUTER").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let index: usize = crate::app::capture::env("EMBER_CR_COMPUTER").and_then(|v| v.parse().ok()).unwrap_or(0);
     let (boxes, chips) = crate::app::services::services().client.read(|s| {
         let boxes = crate::app::ui::project::project_boxes(s);
         let chips = crate::app::ui::project::computer_chips(s, &boxes);

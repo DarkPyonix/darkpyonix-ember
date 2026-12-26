@@ -484,6 +484,7 @@ fn editor_pane() -> Element {
     }
     // FR-L31.42: the debug hover's card is placed the same way.
     super::editor_debug_hover::view::place(&s, &uri, &handle);
+    super::editor_debug::place_breakpoint_editor(&s, &uri, &handle);
     let version = {
         let mut map = s.editor_versions.borrow_mut();
         let current = map.entry(generation).or_insert(doc.version);

@@ -15,7 +15,7 @@
 //! editor takes its window before it is spawned.
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -129,6 +129,36 @@ pub fn windows_of_editor(window: u32) -> Vec<u32> {
     found.into_iter().map(|(_, w)| w).collect()
 }
 
+/// Whether a window is the active one, and what its page does when that changes.
+struct Activity {
+    active: Cell<bool>,
+    changed: RefCell<Option<Rc<dyn Fn()>>>,
+}
+
+/// A window is active until the platform says otherwise: it opens in front.
+static ACTIVITY: PerWindow<Activity> = PerWindow::new(|| Activity { active: Cell::new(true), changed: RefCell::new(None) });
+
+/// Whether the caller's window is the active one, the one that keys go to.
+pub fn is_active() -> bool {
+    ACTIVITY.with(|a| a.active.get())
+}
+
+/// Calls `changed` whenever the caller's window becomes the active one or stops being it.
+pub fn on_activity(changed: impl Fn() + 'static) {
+    ACTIVITY.with(|a| *a.changed.borrow_mut() = Some(Rc::new(changed)));
+}
+
+/// The window of the editor `key` became the active one or stopped being it.
+pub fn set_active(key: u64, active: bool) {
+    let Some(window) = window_of(key) else { return };
+    let changed = ACTIVITY.with_in(window, |a| {
+        if a.active.replace(active) == active { None } else { a.changed.borrow().clone() }
+    });
+    if let Some(changed) = changed {
+        changed();
+    }
+}
+
 /// A value per window, on the thread that asks (the UI thread), declared as a plain `static`
 /// where a `thread_local!` used to hold the one value of the process:
 ///
@@ -224,8 +254,6 @@ pub fn release(window: u32) {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
-
     use super::*;
 
     static COUNT: PerWindow<Cell<u32>> = PerWindow::new(|| Cell::new(0));
@@ -284,6 +312,27 @@ mod tests {
         assert_eq!(gone.key, key);
         assert_eq!(window_of(key), None);
         assert!(!COUNT.has(9_201), "unregistering releases the window's state");
+    }
+
+    #[test]
+    fn fr_l31_21_a_window_says_when_it_stops_being_the_active_one() {
+        let editor = OpenEditor::new(target("ember", "/w", "node-a"));
+        let key = editor.key;
+        register(9_301, editor);
+        let heard = Rc::new(Cell::new(0));
+        let count = heard.clone();
+        ACTIVITY.with_in(9_301, |a| {
+            assert!(a.active.get(), "a window opens in front");
+            *a.changed.borrow_mut() = Some(Rc::new(move || count.set(count.get() + 1)));
+        });
+        for (active, times) in [(true, 0), (false, 1), (false, 1), (true, 2)] {
+            set_active(key, active);
+            assert_eq!(ACTIVITY.with_in(9_301, |a| a.active.get()), active);
+            assert_eq!(heard.get(), times, "heard once per change");
+        }
+        unregister(9_301);
+        set_active(key, false);
+        assert!(!ACTIVITY.has(9_301), "a closed window is not kept");
     }
 
     #[test]

@@ -101,3 +101,15 @@ html,body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font
 @media (prefers-reduced-motion:reduce){.ed-progress-bit{animation:none}}
 /* Where a dragged tab would land (FR-L31.5). The margins take back its width and one gap, so no tab moves. */
 .ed-drop{flex:none;width:2px;height:20px;margin:0 calc((var(--sp1) + 2px) / -2);border-radius:1px;background:var(--c-blue)}
+/* FR-L31.21: the terminal's cursor, as Code-OSS draws it: a filled block in the text's colour with the
+   panel's behind the letter, and its outline while the keys go elsewhere. The row that has it is laid
+   out in pieces (`terminal_cursor::cursor_row`). */
+.tl.ed-tcrow{display:flex;white-space:pre;overflow:hidden}
+.ed-tcrow>span{flex:none}
+.ed-tcur{position:relative;height:var(--code-lh);outline:1px solid var(--text);outline-offset:-1px}
+.ed-tcur.block{outline:none;background:var(--text);color:var(--surface)}
+.ed-tcur.underline,.ed-tcur.bar{outline:none}
+.ed-tcur>i{position:absolute;left:0;bottom:0;background:var(--text)}
+.ed-tcur.underline>i{width:100%;height:1px}
+.ed-tcur.bar>i{width:1px;height:100%}
+.ed-tcomp{text-decoration-line:underline}

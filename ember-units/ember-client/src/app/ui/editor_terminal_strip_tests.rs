@@ -94,7 +94,7 @@ fn fr_l31_23_plus_never_scrolls_with_the_tabs() {
 #[test]
 fn fr_l31_23_tab_width_comes_from_the_stylesheet() {
     let src = include_str!("editor_workbench.rs");
-    let strip = &src[src.find("pub(super) fn strip_of").expect("strip_of")..src.find("fn terminal_body").expect("terminal_body")];
+    let strip = &src[src.find("pub(super) fn strip_of").expect("strip_of")..src.find("fn terminal_has_focus").expect("terminal_has_focus")];
     assert!(!strip.contains(concat!("TODO(dioxus-compose#", "227)")), "the tab width workaround is gone");
     assert!(!strip.contains("width:{"), "no tab width is set inline");
     assert!(!src.contains(concat!("fn tab", "_width(")), "no width is estimated from the label");

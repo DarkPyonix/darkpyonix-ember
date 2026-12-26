@@ -2630,3 +2630,36 @@ fn fr_b7_the_tab_menu_offers_what_the_window_can_do() {
     assert_eq!(tab_order(), ["/w/a.rs", "/w/c.rs", "/w/b.rs"]);
     assert_eq!(TwoWindows::open_windows(), 1);
 }
+
+// The terminal is in the main window only. Its cursor is an outline while a torn-off window has the
+// keys, and its paste question stops nothing in that window.
+#[test]
+fn fr_l31_21_a_torn_off_window_leaves_the_terminal_to_the_main_one() {
+    use crate::app::open_editors;
+    let _guard = crate::app::services::test_guard();
+    let _w = TwoWindows::open();
+    let main = super::shared();
+    let editors = crate::app::ui::coexist::shared_ui().editors.get_untracked();
+    let (main_key, torn_key) = (editors[0].key, editors[1].key);
+    open_editors::set_active(main_key, false);
+    open_editors::set_active(torn_key, true);
+    assert!(!open_editors::is_active(), "the torn-off window has the keys, not the terminal's");
+    open_editors::set_active(torn_key, false);
+    assert!(!open_editors::is_active(), "the state of one window is not the other's");
+    open_editors::set_active(main_key, true);
+    assert!(open_editors::is_active());
+
+    // The state the torn-off page starts with, made as its own first render makes it.
+    let mut dom = dioxus_core::VirtualDom::new(|| {
+        let torn = crate::app::ui::coexist::shared_ui().editors.get_untracked()[1].clone();
+        assert!(super::init_torn_off(&torn));
+        dioxus_core::VNode::empty()
+    });
+    dom.rebuild_in_place();
+    let torn = super::shared();
+    super::SHARED.with(|s| *s.borrow_mut() = Some(main.clone()));
+    let mut question = main.term_paste_confirm;
+    question.write().ask("one\ntwo".into());
+    assert!(super::page::modal_up(&main));
+    assert!(!super::page::modal_up(&torn), "its menu still opens");
+}

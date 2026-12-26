@@ -46,6 +46,7 @@ pub mod owner_claim;
 pub mod prefs;
 pub mod self_update;
 pub mod services;
+pub mod terminal_cursor;
 pub mod terminal_input;
 pub mod terminal_reconnect;
 pub mod terminal_list;

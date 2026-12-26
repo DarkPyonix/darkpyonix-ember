@@ -96,12 +96,15 @@ const PORT = await freePort();
 async function startServer() {
   const logFile = fs.openSync(path.join(WORK, "server.log"), "a");
   // The flags of smoke.sh and the live tests, plus a short reconnection grace so a reloaded
-  // window's old extension host ends (and detaches from the keeper) soon after the reload.
+  // window's old extension host ends (and detaches from the keeper) soon after the reload. The
+  // folder counts as trusted, as after a person's "Yes": vscode-darkpyonix does not run in
+  // Restricted Mode, and a browser window ignores the server's setting that turns trust off.
   server = spawn(
     SERVER,
     [
       "--host", "127.0.0.1", "--port", String(PORT), "--without-connection-token", "--accept-server-license-terms",
       "--server-data-dir", DATA, "--extensions-dir", EXT, "--telemetry-level", "off", "--reconnection-grace-time", "5",
+      "--disable-workspace-trust",
     ],
     { env: process.env, stdio: ["ignore", logFile, logFile], detached: true },
   );

@@ -745,7 +745,8 @@ async fn fr_x9h_addrs_become_direct_dial_hints_and_the_client_address() {
     assert_eq!(lan["address"], json!({ "kind": "host", "host": "192.168.0.9" }));
     assert_eq!(lan["peer"], id.as_str());
     assert!(lan.get("url").is_none(), "{lan}");
-    assert!(!lan.to_string().contains("7000"), "{lan}");
+    // With the colon a port always follows in JSON or an address: a random peer id can hold the digits.
+    assert!(!lan.to_string().contains(":7000"), "{lan}");
 }
 
 /// FR-X9h: more than `MAX_ADDRS` transport addresses is a bad request.

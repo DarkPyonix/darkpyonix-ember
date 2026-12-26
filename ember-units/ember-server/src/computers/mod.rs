@@ -2212,7 +2212,8 @@ mod tests {
         assert!(work_client(&back, None).is_err());
         // FR-L18 (#519): the host is the IP of its first transport address, never the port.
         assert_eq!(view["address"], serde_json::json!({ "kind": "host", "host": "192.0.2.1" }));
-        assert!(!view.to_string().contains("7777"), "{view}");
+        // With the colon a port always follows in JSON or an address: a random peer id can hold the digits.
+        assert!(!view.to_string().contains(":7777"), "{view}");
     }
 
     /// FR-X9j: one work client per computer, so its node is described once; removing the computer
@@ -2269,13 +2270,14 @@ mod tests {
         let v = serde_json::to_value(&view).unwrap();
         assert_eq!(v["address"], serde_json::json!({ "kind": "host", "host": "192.168.0.20" }));
         let text = v.to_string();
-        for leak in ["8740", "token"] {
+        // With the colon a port always follows in JSON or an address: a random peer id can hold the digits.
+        for leak in [":8740", "token"] {
             assert!(!text.contains(leak), "{leak} in {text}");
         }
         // Every wrapper a client reads carries the same view, so the same holds for them.
         let status = serde_json::to_value(not_probed(view)).unwrap();
         assert_eq!(status["address"]["host"], "192.168.0.20", "ComputerStatus flattens the view");
-        assert!(!status.to_string().contains("8740"));
+        assert!(!status.to_string().contains(":8740"));
     }
 
     #[test]

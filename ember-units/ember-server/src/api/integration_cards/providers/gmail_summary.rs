@@ -76,7 +76,7 @@ impl TryFrom<String> for Recipient {
         if valid {
             Ok(Self(value))
         } else {
-            Err("invalid weekly summary recipient")
+            Err("invalid mail recipient")
         }
     }
 }
@@ -455,24 +455,36 @@ fn body(usage: &WeekUsage, tz: Tz, language: Language) -> String {
     text
 }
 
-/// The RFC 5322 message. Gmail sets the sender from the authenticated account.
-fn message(to: &str, usage: &WeekUsage, tz: Tz, language: Language) -> String {
+/// The summary's mail.
+fn message(to: &Recipient, usage: &WeekUsage, tz: Tz, language: Language) -> String {
     let subject = format!(
         "{} ({} ~ {})",
         words(language).subject,
         usage.week.from,
         usage.week.to
     );
-    let encoded = STANDARD.encode(body(usage, tz, language));
+    mail(to, &subject, &body(usage, tz, language))
+}
+
+/// A plain text mail to one address, or `None` when the address or the subject could add a header.
+pub(crate) fn plain_mail(to: &str, subject: &str, text: &str) -> Option<String> {
+    let to = Recipient::try_from(to.to_owned()).ok()?;
+    (!subject.chars().any(char::is_control)).then(|| mail(&to, subject, text))
+}
+
+/// The RFC 5322 message. Gmail sets the sender from the authenticated account.
+fn mail(to: &Recipient, subject: &str, text: &str) -> String {
+    let encoded = STANDARD.encode(text);
     let lines: Vec<&str> = encoded
         .as_bytes()
         .chunks(76)
         .map(|line| std::str::from_utf8(line).unwrap_or_default())
         .collect();
     format!(
-        "To: {to}\r\nSubject: {}\r\nMIME-Version: 1.0\r\n\
+        "To: {}\r\nSubject: {}\r\nMIME-Version: 1.0\r\n\
          Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n",
-        encode_subject(&subject),
+        to.0,
+        encode_subject(subject),
         lines.join("\r\n")
     )
 }
@@ -520,7 +532,7 @@ where
     }
     let week = Week::before(tz, slot).ok_or_else(|| anyhow::anyhow!("no week before the slot"))?;
     let usage = week_usage(&store.conn(), week)?;
-    let result = send(message(&schedule.to.0, &usage, tz, owner.language)).await;
+    let result = send(message(&schedule.to, &usage, tz, owner.language)).await;
     record(&store.conn(), id, slot_ms, now_ms, result)?;
     Ok(true)
 }

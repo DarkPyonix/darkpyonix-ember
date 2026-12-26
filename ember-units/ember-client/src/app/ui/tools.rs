@@ -29,6 +29,7 @@ pub const RELAY_NOTE: &str = "서버에서 실행 · 노드 터미널로 중계"
 pub const ACCESS: &str = "접근 권한";
 pub const DEFAULT_ROW: &str = "기본값";
 pub const DEFAULT_HINT: &str = "프로젝트, 에이전트, 세션 어디에도 설정이 없을 때 적용";
+pub const DEFAULT_CLOSED_HINT: &str = "프로젝트, 에이전트, 세션에서 허용해야 사용할 수 있습니다";
 pub const PROJECTS_HEAD: &str = "프로젝트";
 pub const AGENTS_HEAD: &str = "에이전트";
 pub const AGENTS_HINT: &str = "에이전트 종류마다 정합니다. 모든 프로젝트의 그 에이전트 세션에 적용됩니다.";
@@ -921,15 +922,18 @@ impl Tri {
     }
 }
 
-pub fn default_tri(a: &ToolAccess) -> Tri {
+/// The default's control. It is locked at 차단 for an integration that reads a calendar, a chat or
+/// a mailbox (FR-S14h): the server opens those at a project, an agent or a session only.
+pub fn default_tri(entry: &ToolEntry, a: &ToolAccess) -> Tri {
+    let closed = matches!(entry.provider.as_deref(), Some("calendar" | "slack" | "discord" | "gmail"));
     Tri {
         scope: AccessScope::Default,
         id: None,
         explicit: Some(a.default),
         follow: Some(a.default),
         cap: None,
-        locked: false,
-        caption: DEFAULT_HINT.to_string(),
+        locked: closed,
+        caption: if closed { DEFAULT_CLOSED_HINT } else { DEFAULT_HINT }.to_string(),
     }
 }
 
@@ -1514,7 +1518,7 @@ mod tests {
         assert_eq!(codex.explicit, Some(Ask));
         assert_eq!(codex.caption, "이 에이전트의 세션 1개에 최소 확인");
         assert_eq!(agent_tri(&a, "claude-code", &d).caption, "설정 안 함 · 세션 2개");
-        assert_eq!(default_tri(&a).caption, DEFAULT_HINT);
+        assert_eq!(default_tri(&ToolEntry::default(), &a).caption, DEFAULT_HINT);
     }
 
     #[test]
@@ -1553,8 +1557,8 @@ mod tests {
     fn fr_l38_access_sheet_press_produces_the_scoped_request() {
         let a = github();
         let d = dir();
-        assert_eq!(press(true, &default_tri(&a), Deny), Some(ToolAccessEdit { scope: AccessScope::Default, id: None, mode: Some(Deny) }));
-        assert_eq!(press(true, &default_tri(&a), Ask), None);
+        assert_eq!(press(true, &default_tri(&ToolEntry::default(), &a), Deny), Some(ToolAccessEdit { scope: AccessScope::Default, id: None, mode: Some(Deny) }));
+        assert_eq!(press(true, &default_tri(&ToolEntry::default(), &a), Ask), None);
         assert_eq!(
             press(true, &project_tri(&a, "core", &d), Allow),
             Some(ToolAccessEdit { scope: AccessScope::Project, id: Some("core".into()), mode: Some(Allow) })
@@ -1570,7 +1574,7 @@ mod tests {
         let target = SheetTarget { kind: ToolKind::Integration, id: "github".into() };
         apply_to(&mut c, &target, &press(true, &project_tri(&a, "ember", &d), Allow).unwrap());
         assert!(!c.integrations[0].access.projects.contains_key("ember"));
-        apply_to(&mut c, &target, &press(true, &default_tri(&a), Deny).unwrap());
+        apply_to(&mut c, &target, &press(true, &default_tri(&ToolEntry::default(), &a), Deny).unwrap());
         assert_eq!(c.integrations[0].access.default, Deny);
         apply_to(&mut c, &target, &ToolAccessEdit { scope: AccessScope::Session, id: Some("s9".into()), mode: Some(Ask) });
         assert_eq!(c.integrations[0].access.sessions.get("s9"), Some(&Ask));
@@ -1579,11 +1583,29 @@ mod tests {
     }
 
     #[test]
+    fn fr_s14h_the_default_of_private_integrations_is_locked_closed() {
+        for provider in ["calendar", "slack", "discord", "gmail"] {
+            let mut e = entry("team", "Team", Deny, &[], &[], &[]);
+            e.provider = Some(provider.into());
+            let row = default_tri(&e, &e.access);
+            assert_eq!((row.explicit, row.caption.as_str()), (Some(Deny), DEFAULT_CLOSED_HINT));
+            for m in MODES {
+                assert_eq!(press(true, &row, m), None, "{provider}");
+            }
+            // The owner opens it at a level.
+            assert!(press(true, &project_tri(&e.access, "ember", &dir()), Allow).is_some());
+        }
+        let mut github = entry("acme", "Acme", Ask, &[], &[], &[]);
+        github.provider = Some("github".into());
+        assert!(press(true, &default_tri(&github, &github.access), Allow).is_some());
+    }
+
+    #[test]
     fn fr_l38_read_only_view_sends_nothing_for_non_owners() {
         let a = github();
         let d = dir();
         for m in MODES {
-            assert_eq!(press(false, &default_tri(&a), m), None);
+            assert_eq!(press(false, &default_tri(&ToolEntry::default(), &a), m), None);
             for p in &d.projects {
                 assert_eq!(press(false, &project_tri(&a, p, &d), m), None);
             }

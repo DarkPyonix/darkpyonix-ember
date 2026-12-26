@@ -18,10 +18,10 @@ use super::{read_body, ProviderToken, State};
 const RENEW_BEFORE: Duration = Duration::from_secs(60);
 
 /// Where Google's token endpoint, Calendar API and Gmail API are.
-pub(in crate::api) struct GoogleApi {
+pub(crate) struct GoogleApi {
     token: String,
-    pub(in crate::api) calendar: String,
-    pub(in crate::api) gmail: String,
+    pub(crate) calendar: String,
+    pub(crate) gmail: String,
 }
 
 impl Default for GoogleApi {
@@ -63,7 +63,7 @@ struct AccessToken {
 /// A Google connection's credential: the grant, and the access token it last gave.
 #[derive(Deserialize)]
 #[serde(from = "Grant")]
-pub(in crate::api) struct GoogleAuth {
+pub(crate) struct GoogleAuth {
     grant: Grant,
     held: Mutex<Option<AccessToken>>,
 }

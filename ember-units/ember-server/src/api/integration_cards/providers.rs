@@ -29,6 +29,24 @@ pub(crate) enum Provider {
 }
 
 impl Provider {
+    /// Whether an agent reads private text that others wrote through this provider, a calendar, a
+    /// chat or a mailbox. Its tools, reads included, stay closed until the owner opens them at the
+    /// project, agent or session level (FR-S14h).
+    pub(crate) const fn closed_by_default(self) -> bool {
+        !matches!(self, Self::Github)
+    }
+
+    /// The provider's name in a sentence for the agent.
+    pub(crate) const fn title(self) -> &'static str {
+        match self {
+            Self::Calendar => "Google Calendar",
+            Self::Slack => "Slack",
+            Self::Discord => "Discord",
+            Self::Gmail => "Gmail",
+            Self::Github => "GitHub",
+        }
+    }
+
     pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Calendar => "calendar",
@@ -77,6 +95,29 @@ pub(super) enum ProvisionedConnection {
         #[serde(default = "github_api_url", deserialize_with = "parse_api_url")]
         api_url: String,
     },
+}
+
+/// What the server calls a provider with for an agent's tool (FR-S14c, FR-S14h).
+pub(crate) enum AgentConnection<'a> {
+    Github { api_url: &'a str, token: &'a str },
+    Calendar { google: GoogleAccount<'a>, calendar_id: &'a str },
+    Slack { api: &'a Url, token: &'a str },
+    Discord { api: &'a str, auth: HeaderValue, guild_id: &'a str, channel_ids: &'a [String] },
+    Gmail { google: GoogleAccount<'a> },
+}
+
+/// A Google connection's credential with the addresses it is used at.
+#[derive(Clone, Copy)]
+pub(crate) struct GoogleAccount<'a> {
+    auth: &'a GoogleAuth,
+    pub(crate) api: &'a GoogleApi,
+}
+
+impl GoogleAccount<'_> {
+    /// [`GoogleAuth::send`] at this account's addresses.
+    pub(crate) async fn send(&self, client: &Client, request: impl Fn() -> RequestBuilder) -> Result<reqwest::Response, State> {
+        self.auth.send(client, self.api, request).await
+    }
 }
 
 /// GitHub's REST API root.
@@ -179,6 +220,21 @@ impl ProvisionedConnection {
         }
     }
 
+    /// The connection as an agent's tools use it. `None` for a Discord token that is no header value.
+    pub(super) fn agent<'a>(&'a self, slack_api: &'a Url, discord_api: &'a str, google: &'a GoogleApi) -> Option<AgentConnection<'a>> {
+        Some(match self {
+            Self::Github { token, api_url } => AgentConnection::Github { api_url, token: token.as_str() },
+            Self::Calendar { refresh, calendar_id, .. } => {
+                AgentConnection::Calendar { google: GoogleAccount { auth: refresh, api: google }, calendar_id }
+            }
+            Self::Slack { token, .. } => AgentConnection::Slack { api: slack_api, token: token.as_str() },
+            Self::Discord { token, guild_id, channel_ids } => {
+                AgentConnection::Discord { api: discord_api, auth: discord_auth(token.as_str())?, guild_id, channel_ids }
+            }
+            Self::Gmail { refresh, .. } => AgentConnection::Gmail { google: GoogleAccount { auth: refresh, api: google } },
+        })
+    }
+
     /// The API root and token of a GitHub connection; `None` for any other provider.
     pub(super) fn github(&self) -> Option<(&str, &str)> {
         match self {
@@ -190,7 +246,7 @@ impl ProvisionedConnection {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum State {
+pub(crate) enum State {
     Connected,
     Disconnected,
     ReauthRequired,
@@ -385,7 +441,7 @@ impl SlackAuth {
 }
 
 /// The state a Slack Web API error leaves the connection in.
-pub(super) fn slack_error_state(error: &str) -> State {
+pub(crate) fn slack_error_state(error: &str) -> State {
     match error {
         "invalid_auth" | "account_inactive" | "token_revoked" | "token_expired" => {
             State::ReauthRequired
@@ -440,7 +496,7 @@ pub(super) fn discord_auth(token: &str) -> Option<HeaderValue> {
 }
 
 /// The headers Discord asks every bot request to carry (User-Agent `DiscordBot (url, version)`).
-pub(super) fn discord_request(request: RequestBuilder, auth: &HeaderValue) -> RequestBuilder {
+pub(crate) fn discord_request(request: RequestBuilder, auth: &HeaderValue) -> RequestBuilder {
     request
         .header(
             USER_AGENT,

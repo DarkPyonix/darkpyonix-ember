@@ -979,7 +979,7 @@ fn AccessSheet(
                 MetaTiles(&meta_tiles(&a, &d), phone);
                 // `.tl-def`: the default on `surface-2`.
                 { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().background(paint(p.surface_2)).squircle(CORNER_MD).padding_xy(SP[2], 0.0), content = || {
-                    AccessRow(Lead::Tile(ICON_GEAR_SVG), DEFAULT_ROW, &default_tri(&a), None, editable, phone, on_press.clone());
+                    AccessRow(Lead::Tile(ICON_GEAR_SVG), DEFAULT_ROW, &default_tri(entry, &a), None, editable, phone, on_press.clone());
                 }) };
                 Label(SHEET_RULE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
                 Group(PROJECTS_HEAD, None, || {

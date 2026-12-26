@@ -211,7 +211,7 @@ fn fr_s14g_the_week_is_the_seven_local_days_before_the_slot() {
 #[test]
 fn fr_s14g_korean_message_carries_the_totals_per_harness_and_unknown_cost() {
     let usage = sample_week();
-    let (subject, text) = decode(&message(TO, &usage, zone("Asia/Seoul"), Language::Ko));
+    let (subject, text) = decode(&message(&Recipient(TO.into()), &usage, zone("Asia/Seoul"), Language::Ko));
     assert_eq!(subject, "Ember 주간 사용량 요약 (2026-11-23 ~ 2026-11-29)");
     assert!(text.starts_with("2026-11-23 ~ 2026-11-29 (Asia/Seoul) Ember 사용량입니다.\n"));
     assert!(text.contains("전체 토큰: 1250\n"));
@@ -226,14 +226,14 @@ fn fr_s14g_korean_message_carries_the_totals_per_harness_and_unknown_cost() {
         by_agent: Vec::new(),
         ..usage
     };
-    let (_, text) = decode(&message(TO, &empty, zone("Asia/Seoul"), Language::Ko));
+    let (_, text) = decode(&message(&Recipient(TO.into()), &empty, zone("Asia/Seoul"), Language::Ko));
     assert!(text.contains("- 보고된 사용량이 없습니다.\n"));
 }
 
 #[test]
 fn fr_s14g_english_message_carries_the_totals_per_harness_and_unknown_cost() {
     let usage = sample_week();
-    let (subject, text) = decode(&message(TO, &usage, zone("Asia/Seoul"), Language::En));
+    let (subject, text) = decode(&message(&Recipient(TO.into()), &usage, zone("Asia/Seoul"), Language::En));
     assert_eq!(subject, "Ember weekly usage summary (2026-11-23 ~ 2026-11-29)");
     assert!(text.starts_with("2026-11-23 ~ 2026-11-29 (Asia/Seoul) Ember usage.\n"));
     assert!(text.contains("Total tokens: 1250\n"));
@@ -249,7 +249,7 @@ fn fr_s14g_english_message_carries_the_totals_per_harness_and_unknown_cost() {
         by_agent: Vec::new(),
         ..usage
     };
-    let (_, text) = decode(&message(TO, &empty, zone("Asia/Seoul"), Language::En));
+    let (_, text) = decode(&message(&Recipient(TO.into()), &empty, zone("Asia/Seoul"), Language::En));
     assert!(text.contains("- No usage was reported.\n"));
 }
 

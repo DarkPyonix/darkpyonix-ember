@@ -632,6 +632,9 @@ pub struct ToolEntry {
     pub name: String,
     #[serde(default)]
     pub access: ToolAccess,
+    /// A registered integration's provider: `calendar`, `slack`, `discord`, `gmail` or `github`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     /// The endpoint that supplies the integration card data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_path: Option<String>,

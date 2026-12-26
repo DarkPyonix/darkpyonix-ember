@@ -15,7 +15,10 @@ mod providers;
 pub mod slack;
 pub(crate) use providers::gmail_summary::MIGRATION as GMAIL_SUMMARY_MIGRATION;
 pub(super) use providers::Metrics;
-pub(crate) use providers::{github_request, read_body, Provider};
+pub(crate) use providers::gmail_summary::plain_mail;
+pub(crate) use providers::{
+    discord_request, github_request, read_body, slack_error_state, AgentConnection, GoogleAccount, Provider, State as ConnectionState,
+};
 
 /// The Slack Web API every Slack connection talks to unless [`Provisioning::with_slack_api`] says
 /// otherwise.
@@ -149,6 +152,12 @@ impl Provisioning {
     /// (FR-S14c); `None` when it is not provisioned or not GitHub.
     pub(crate) fn github(&self, alias: &str) -> Option<(&str, &str)> {
         self.connections.get(alias)?.github()
+    }
+
+    /// The connection `row` names, for an agent's tools; `None` when the server no longer holds it.
+    pub(crate) fn agent_connection(&self, row: &RegisteredIntegration) -> Option<AgentConnection<'_>> {
+        let connection = self.connections.get(&row.connection).filter(|c| c.provider() == row.provider)?;
+        connection.agent(&self.slack_api, &self.discord_api, &self.google)
     }
 
     /// The client every provider call uses: no redirects, short timeouts.

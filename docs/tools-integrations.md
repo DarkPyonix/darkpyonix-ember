@@ -79,6 +79,21 @@ The card shows "다시 연결 필요" when Google refuses the refresh token. Goo
 withdraws the access, after six months without use, and, with a Gmail scope, when the account's
 password changes. Repeat steps 3 and 4 then. [Google refresh token expiration](https://developers.google.com/identity/protocols/oauth2#expiration)
 
+### Tools for agents
+
+Each registered connection gives agents its tools. An agent cannot use them until the owner allows
+the integration for a project, an agent or a session in the Tools screen; the default is closed.
+
+| Provider | Reads | Writes | Permission |
+| --- | --- | --- | --- |
+| Calendar | events of the calendar | adds an event, inviting nobody | `calendar.events` |
+| Slack | public channels, a channel's messages | sends a message | `channels:read`, `channels:history`, `chat:write` |
+| Discord | text channels of the server, a channel's messages | sends a message | View Channels, Read Message History, Send Messages, and the Message Content intent |
+| Gmail | a mail search, one mail's plain text | sends a mail to one address | `gmail.readonly`, `gmail.send` |
+
+A Google permission in this table is the scope `https://www.googleapis.com/auth/` followed by that
+name. The card alone needs less, as below.
+
 ### Scopes and card data
 
 - Calendar uses a Google refresh token with the scope `https://www.googleapis.com/auth/calendar.events.readonly`.
@@ -123,6 +138,21 @@ Google 액세스 토큰은 약 한 시간 뒤에 끝납니다. 그래서 Calenda
 Google이 갱신 토큰을 거절하면 카드에 "다시 연결 필요"가 표시됩니다. 소유자가 접근을 취소하거나, 여섯
 달 동안 쓰지 않거나, Gmail 범위가 있는 계정의 비밀번호를 바꾸면 갱신 토큰이 끝납니다. 이때는 3번과
 4번을 다시 합니다. [Google 갱신 토큰 만료](https://developers.google.com/identity/protocols/oauth2#expiration)
+
+### 에이전트가 쓰는 도구
+
+등록한 연동은 에이전트에게 도구를 제공합니다. 소유자가 도구 화면에서 프로젝트, 에이전트, 세션 가운데
+하나에 허용해야 에이전트가 쓸 수 있습니다. 기본값은 차단입니다.
+
+| 서비스 | 읽기 | 쓰기 | 권한 |
+| --- | --- | --- | --- |
+| Calendar | 캘린더의 일정 | 일정 추가 (아무도 초대하지 않음) | `calendar.events` |
+| Slack | 공개 채널, 채널의 메시지 | 메시지 보내기 | `channels:read`, `channels:history`, `chat:write` |
+| Discord | 서버의 텍스트 채널, 채널의 메시지 | 메시지 보내기 | View Channels, Read Message History, Send Messages, Message Content 인텐트 |
+| Gmail | 메일 검색, 메일 한 통의 본문 텍스트 | 주소 하나로 메일 보내기 | `gmail.readonly`, `gmail.send` |
+
+표에 있는 Google 권한은 `https://www.googleapis.com/auth/` 뒤에 그 이름을 붙인 범위입니다. 카드만 쓸
+때는 아래의 더 좁은 범위로 충분합니다.
 
 ### 범위와 카드 정보
 

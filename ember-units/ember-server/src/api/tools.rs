@@ -29,7 +29,7 @@ use super::integration_cards::{
 pub(crate) mod access;
 pub mod server_cli;
 
-use access::{AccessChange, AccessPolicy, ToolKind};
+use access::{AccessChange, AccessMode, AccessPolicy, ToolKind};
 
 pub(crate) const MIGRATION: &str = "
 CREATE TABLE tool_clis (
@@ -442,6 +442,15 @@ async fn update_access(
     };
     if !exists {
         return Err(error(StatusCode::NOT_FOUND, "not_found", "Tool not found"));
+    }
+    if matches!(&change, AccessChange::Default { mode } if *mode != AccessMode::Deny)
+        && access::default_is_closed(&tools.store.conn(), kind, &id).map_err(storage_error)?
+    {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "default_closed",
+            "This integration opens at a project, agent or session level only",
+        ));
     }
     let actor = crate::editor_settings::caller_name(&ext);
     let policy = access::update(&tools.store, kind, &id, change, &actor)

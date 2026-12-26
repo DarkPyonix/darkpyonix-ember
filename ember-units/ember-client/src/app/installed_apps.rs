@@ -11,8 +11,9 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use ember_platform::app_entry::{launch_args, valid_id, AppMode, InstallRecord};
+use ember_platform::app_entry::{file_name_for, launch_args, valid_id, AppMode, InstallRecord};
 use ember_platform::app_install::{self, Place};
+use ember_platform::os::Os;
 
 use crate::web_window::cli::BIN_NAME;
 use crate::core::api::{WebScreen, WebSnapshotError, WebSource};
@@ -34,6 +35,8 @@ pub const INSTALLING: &str = "설치하는 중입니다";
 pub const REMOVING: &str = "제거하는 중입니다";
 /// Why a screen whose page needs its server has no offline install (`FR-L41` (3)).
 pub const OFFLINE_NEEDS_SERVER: &str = "오프라인 페이지: 서버가 있어야 열리는 페이지라 설치할 수 없습니다.";
+/// Why a mode is not offered while another app has the screen's title (`FR-L41.2`).
+pub const NAME_TAKEN: &str = "같은 이름의 앱이 설치되어 있습니다. 그 앱을 제거하면 다시 설치할 수 있습니다.";
 pub const WINDOW_MISSING: &str = "웹 화면 창(ember-web-window)이 이 Ember에 없어 앱을 열 수 없습니다.";
 
 /// The name of a build mode, as the 앱으로 설치 sheet of the mockup (`pwa.js`) words it.
@@ -81,23 +84,33 @@ pub fn offers(source: &WebSource) -> Vec<Offer> {
     }
 }
 
-/// The install part: every screen with a mode not installed yet for it, in the server's order
-/// (newest first). A screen whose every mode is installed leaves the part.
-pub fn screen_rows(screens: &[WebScreen], installed: &[InstallRecord]) -> Vec<ScreenRow> {
+/// Whether an app titled `title` cannot be installed on `os` because an installed one has the
+/// name: macOS and Windows name the OS entry by the title and their file systems ignore case,
+/// Linux names it by the app id.
+fn name_taken(title: &str, installed: &[InstallRecord], os: Os) -> bool {
+    let name = |title: &str| file_name_for(shown_title(title)).to_lowercase();
+    matches!(os, Os::MacOs | Os::Windows) && installed.iter().any(|r| name(&r.title) == name(title))
+}
+
+/// The install part on `os`: every screen with a mode not installed yet for it, in the server's
+/// order (newest first). Such a mode is shown with [`NAME_TAKEN`] while an app has the screen's
+/// title. A screen whose every mode is installed leaves the part.
+pub fn screen_rows(screens: &[WebScreen], installed: &[InstallRecord], os: Os) -> Vec<ScreenRow> {
     screens
         .iter()
         .filter_map(|s| {
-            let offers: Vec<Offer> = offers(&s.source)
+            let taken = name_taken(&s.title, installed, os);
+            let left: Vec<Offer> = offers(&s.source)
                 .into_iter()
                 .filter(|o| match o {
                     Offer::Install(m) => !installed.iter().any(|r| r.screen == s.id && r.mode == *m),
                     Offer::Unavailable(_) => true,
                 })
                 .collect();
-            offers
-                .iter()
-                .any(|o| matches!(o, Offer::Install(_)))
-                .then(|| ScreenRow { screen: s.id.clone(), title: shown_title(&s.title).to_string(), offers })
+            let installable = left.iter().any(|o| matches!(o, Offer::Install(_)));
+            // One reason for the screen, however many modes it stops.
+            let offers = if taken { vec![Offer::Unavailable(NAME_TAKEN)] } else { left };
+            installable.then(|| ScreenRow { screen: s.id.clone(), title: shown_title(&s.title).to_string(), offers })
         })
         .collect()
 }
@@ -335,12 +348,29 @@ mod tests {
             screen("s2", "", WebSource::Cli { cli: "t".into() }),
             screen("s3", "Later", WebSource::Unknown),
         ];
-        let rows = screen_rows(&screens, &[installed("s1", AppMode::OnlinePage)]);
+        let rows = screen_rows(&screens, &[installed("s1", AppMode::OnlinePage)], Os::Linux);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0], ScreenRow { screen: "s1".into(), title: "Board".into(), offers: vec![Offer::Install(AppMode::OfflinePage)] });
         assert_eq!(rows[1].title, "웹 화면");
-        let rows = screen_rows(&screens, &[installed("s1", AppMode::OnlinePage), installed("s1", AppMode::OfflinePage), installed("s2", AppMode::OnlinePage)]);
+        let rows = screen_rows(&screens, &[installed("s1", AppMode::OnlinePage), installed("s1", AppMode::OfflinePage), installed("s2", AppMode::OnlinePage)], Os::Linux);
         assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    /// SPEC FR-L41.2 (#1549): where the OS entry is named by the title, a screen whose title an
+    /// installed app has says so instead of offering an install that is refused.
+    #[test]
+    fn fr_l41_2_a_taken_name_is_not_offered() {
+        let screens = vec![screen("s1", "Board", files()), screen("s2", "board", files()), screen("s3", "Other", files())];
+        let have = [InstallRecord { title: "Board".into(), ..installed("s1", AppMode::OnlinePage) }];
+        for os in [Os::MacOs, Os::Windows] {
+            let rows = screen_rows(&screens, &have, os);
+            assert_eq!(rows[0].offers, vec![Offer::Unavailable(NAME_TAKEN)], "{os:?}: its other mode");
+            assert_eq!(rows[1].offers, vec![Offer::Unavailable(NAME_TAKEN)], "{os:?}: another screen, the same name");
+            assert_eq!(rows[2].offers, offers(&files()), "{os:?}");
+        }
+        let rows = screen_rows(&screens, &have, Os::Linux);
+        assert_eq!(rows[0].offers, vec![Offer::Install(AppMode::OfflinePage)]);
+        assert_eq!(rows[1].offers, offers(&files()));
     }
 
     /// SPEC FR-L41.2 (1): ids are `[a-z0-9-]`, at most 64, and never taken twice.

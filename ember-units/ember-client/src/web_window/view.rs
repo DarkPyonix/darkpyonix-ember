@@ -409,7 +409,7 @@ enum Installing {
 async fn offers() -> Installing {
     match services().client.api().web_screen(&shown().screen).await {
         Ok(screen) => {
-            let rows = installed_apps::screen_rows(std::slice::from_ref(&screen), &installed_apps::list().await);
+            let rows = installed_apps::screen_rows(std::slice::from_ref(&screen), &installed_apps::list().await, ember_platform::os::current());
             let offers = rows.into_iter().next().map(|r| r.offers).unwrap_or_default();
             Installing::Offers(screen, offers, None)
         }
@@ -448,7 +448,7 @@ fn InstallSheet(open: MutableState<bool>) {
                 Installing::Done => WrapLabel(INSTALLED, Fs::Sm, Weight::Regular, Some(paint(p.text)), None),
                 Installing::Failed(why) => WrapLabel(&why, Fs::Sm, Weight::Regular, Some(paint(p.red.strong)), None),
                 Installing::Offers(screen, offers, failed) => {
-                    if !offers.iter().any(|o| matches!(o, Offer::Install(_))) {
+                    if offers.is_empty() {
                         Label(ALL_INSTALLED, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(2));
                     }
                     for offer in &offers {

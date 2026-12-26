@@ -135,7 +135,8 @@ pub fn WebCard(target: Target, why: Option<&'static str>) {
     });
 }
 
-/// The section: loads both lists once, then [`AppsBody`].
+/// The section: loads both lists when it is composed, which 설정 does at each opening, then
+/// [`AppsBody`].
 pub fn AppsSection() {
     let st = AppsState::remember();
     launched_effect((), move || {
@@ -196,7 +197,7 @@ pub fn AppsBody(st: AppsState) {
             match (&screens, &installed) {
                 (Load::Failed(t), _) => Label(t, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(2)),
                 (Load::Ready(all), Load::Ready(have)) => {
-                    let rows = screen_rows(all, have);
+                    let rows = screen_rows(all, have, ember_platform::os::current());
                     if rows.is_empty() {
                         Label(NO_SCREENS, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
                     }
@@ -278,6 +279,13 @@ mod tests {
                         id: "s1".into(),
                         title: "Sales Board".into(),
                         source: WebSource::Files { computer: "c".into(), root: "/w".into(), entry: "index.html".into() },
+                        session: None,
+                        created_at: 0,
+                    },
+                    WebScreen {
+                        id: "s3".into(),
+                        title: "Notes".into(),
+                        source: WebSource::Files { computer: "c".into(), root: "/n".into(), entry: "index.html".into() },
                         session: None,
                         created_at: 0,
                     },

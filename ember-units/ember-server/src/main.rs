@@ -123,7 +123,7 @@ async fn serve_main() -> anyhow::Result<()> {
     ember_server::agents::claude_code::cleanup_stale_mcp_files(&std::env::temp_dir(), started);
 
     // Keys in the OS keystore where available (FR-S13, EMBER_KEYSTORE=file|os|auto).
-    ember_network::node_proto::keystore::install_from_env()?;
+    ember_network::keystore::install_from_env()?;
 
     // `EMBER_DATA_DIR`, else `<HOME or USERPROFILE>/.ember`: the folder the app looks in (#1042).
     let data_dir = ember_server::runtime_dir::data_dir_from_vars(|name| std::env::var_os(name));

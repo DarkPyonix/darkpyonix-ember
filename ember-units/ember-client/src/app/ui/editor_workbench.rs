@@ -2113,8 +2113,8 @@ pub mod page {
         rsx! {
             header { class: "ed-top", style: "{strip_pad}",
                 img { class: "logo logo-img", src: "icon:mark", width: "28", height: "28", alt: "Ember" }
-                button { class: "ed-pj", title: "{project_tip}", "aria-label": "{project_tip}", onclick: move |_| stripes.write().toggle(ToolWindow::Project), "{name}" {icon_tone("chev-dn", 12, "muted")} }
-                button { class: "ed-pj", title: "브랜치", "aria-label": "브랜치", onclick: move |_| crate::app::ui::editor_scm::view::show_git(&git_s), {icon_tone("git", 16, "text")} "{branch}" {icon_tone("chev-dn", 12, "muted")} }
+                button { class: "ed-pj", title: "{project_tip}", "aria-label": "{project_tip}", onclick: move |_| stripes.write().toggle(ToolWindow::Project), span { class: "ellipsis", "{name}" } {icon_tone("chev-dn", 12, "muted")} }
+                button { class: "ed-pj", title: "브랜치", "aria-label": "브랜치", onclick: move |_| crate::app::ui::editor_scm::view::show_git(&git_s), {icon_tone("git", 16, "text")} span { class: "ellipsis", "{branch}" } {icon_tone("chev-dn", 12, "muted")} }
                 div { class: "spacer" }
                 // FR-L31.29: the pill and the quick open list it opens share one box, so the list is
                 // placed against the pill.

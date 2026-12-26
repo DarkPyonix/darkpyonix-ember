@@ -15,7 +15,7 @@
 use compose_rust::runtime::{launched_effect, mutable_state_of, remember, remember_with_key, MutableState};
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
-use compose_rust::{Alignment, ShapeRole};
+use compose_rust::{Alignment, ColorRole, Paint, ShapeRole};
 
 use crate::core::wire::Project;
 use crate::core::LauncherStatus;
@@ -481,14 +481,11 @@ fn ComputerStrip(chips: &[ComputerChip], st: &Ui) {
         return;
     }
     let scroll = compose_rust::ui::remember_scroll_state();
-    // `ScrollState::viewport_size` (compose-rust#818, landed in #948) is after the current pin
-    // `e52fbd39`; adopt it at the next compose-rust bump in place of the window content width.
-    let viewport = content_width(crate::app::ui::window_size::current_window_size().width_dp, SP[6]);
     // Only the overflow is read here; each arrow reads the offset itself (#671).
     let arrows = strip_arrows_visible(scroll.max_offset());
     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().height(64.0), {
         if arrows {
-            StripArrow(ICON_ARROW_LEFT_SVG, super::a11y::SCROLL_LEFT, -1.0, &scroll, viewport);
+            StripArrow(ICON_ARROW_LEFT_SVG, super::a11y::SCROLL_LEFT, -1.0, &scroll);
         }
         { use ::compose_rust::ui::ScrollRow; ScrollRow!(scroll_state = &scroll, modifier = Modifier::new().weight(1.0).height(64.0), {
             for c in chips {
@@ -509,7 +506,7 @@ fn ComputerStrip(chips: &[ComputerChip], st: &Ui) {
             });
         }) };
         if arrows {
-            StripArrow(ICON_ARROW_RIGHT_SVG, super::a11y::SCROLL_RIGHT, 1.0, &scroll, viewport);
+            StripArrow(ICON_ARROW_RIGHT_SVG, super::a11y::SCROLL_RIGHT, 1.0, &scroll);
         }
     }) };
 }
@@ -531,7 +528,7 @@ const ICON_ARROW_RIGHT_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" wi
 /// assistive technology (`Modifier::label`, #671). Dimmed, inert and reported disabled at the end
 /// it points to: it reads the strip's `ScrollState` here, so a scroll composes it again, and a
 /// press reads the offset again and never a value kept from composition.
-fn StripArrow(svg: &'static str, label: &'static str, dir: f32, scroll: &cu::ScrollState, viewport: f32) {
+fn StripArrow(svg: &'static str, label: &'static str, dir: f32, scroll: &cu::ScrollState) {
     let p = ember_theme().palette;
     let enabled = strip_arrow_enabled(scroll.offset(), scroll.max_offset(), dir);
     let color = if enabled { p.text_2 } else { p.line };
@@ -543,6 +540,8 @@ fn StripArrow(svg: &'static str, label: &'static str, dir: f32, scroll: &cu::Scr
         move || {
             let (offset, max) = (s.offset(), s.max_offset());
             if strip_arrow_enabled(offset, max, dir) {
+                // One step is the strip's own visible width, as the renderer reported it.
+                let viewport = s.viewport_size();
                 s.animate_scroll_to(strip_scroll_target(offset, viewport, max + viewport, dir));
             }
         },
@@ -2120,6 +2119,17 @@ const ICON_SERVER_SVG: &str = include_str!("../../../../assets/nav/server.svg");
 const ICON_PC_SVG: &str = include_str!("../../../../assets/nav/pc.svg");
 const ICON_GLOBE_SVG: &str = include_str!("../../../../assets/nav/globe.svg");
 
+/// Side of the box in a computer chip: the mockup's is the browser's own 13 px checkbox.
+const COMPUTER_CHECK_SIDE: f32 = 13.0;
+/// Its corner, which the browser draws smaller than any corner token.
+const COMPUTER_CHECK_RADIUS: f32 = 2.5;
+
+/// The box's outline: the fill's own blue when it is on, so no ring shows around it, and a
+/// dark grey when it is off.
+fn computer_check_outline(on: bool, p: &Palette) -> Paint {
+    if on { Paint::Role(ColorRole::Primary) } else { paint(p.text_2) }
+}
+
 fn ComputerCheck(c: &ComputerChip, on: bool, project: String) {
     let p = ember_theme().palette;
     let (_, tone) = reach_pill(c.reachability);
@@ -2128,7 +2138,7 @@ fn ComputerCheck(c: &ComputerChip, on: bool, project: String) {
     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().height(H_CTL).background(paint(bg)).border(1.0, paint(edge)).squircle(CORNER_SM), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
             let id = c.id.clone();
-            { use ::compose_rust::ui::Checkbox; Checkbox!(on, move |v| set_assignment(project.clone(), id.clone(), v), modifier = Modifier::new().size(16.0, 16.0).squircle(CORNER_2XS)) };
+            { use ::compose_rust::ui::Checkbox; Checkbox!(on, move |v| set_assignment(project.clone(), id.clone(), v), size = COMPUTER_CHECK_SIDE, outline_color = computer_check_outline(on, p), modifier = Modifier::new().size(16.0, 16.0).squircle(COMPUTER_CHECK_RADIUS)) };
             let icon = match crate::app::ui::project::computer_icon(c) {
                 crate::app::ui::project::ComputerIcon::Server => ICON_SERVER_SVG,
                 crate::app::ui::project::ComputerIcon::Pc => ICON_PC_SVG,
@@ -2623,8 +2633,8 @@ mod tests {
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
                 let scroll = cu::remember_scroll_state();
-                StripArrow(ICON_ARROW_LEFT_SVG, crate::app::ui::cr::a11y::SCROLL_LEFT, -1.0, &scroll, 500.0);
-                StripArrow(ICON_ARROW_RIGHT_SVG, crate::app::ui::cr::a11y::SCROLL_RIGHT, 1.0, &scroll, 500.0);
+                StripArrow(ICON_ARROW_LEFT_SVG, crate::app::ui::cr::a11y::SCROLL_LEFT, -1.0, &scroll);
+                StripArrow(ICON_ARROW_RIGHT_SVG, crate::app::ui::cr::a11y::SCROLL_RIGHT, 1.0, &scroll);
             }))
         });
         let all = texts(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
@@ -2661,6 +2671,9 @@ mod tests {
         assert!(!strip.contains("scroll.offset()"), "the strip keeps no offset from composition");
         // compose-rust#818 landed after pin e52fbd39; no stale TODO(compose-rust#818) remains.
         assert!(!strip.contains("TODO(compose-rust#818)"), "compose-rust#818 is closed");
+        // The step is the strip's viewport (compose-rust#818), read at the press, not the window.
+        assert!(arrow.contains("let viewport = s.viewport_size();"), "{arrow}");
+        assert!(!strip.contains("current_window_size()") && !arrow.contains("current_window_size()"));
         assert!(!strip.contains("TODO(compose-rust#817"), "the dash landed in v0.0.12");
         assert!(!strip.contains("TODO(compose-rust, #671)") && !arrow.contains("TODO("));
     }
@@ -3140,7 +3153,11 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(shapes.iter().any(|m| m.starts_with("Shape") && m.contains(&format!("{CORNER_2XS:?}"))), "{shapes:?}");
+        assert!(shapes.iter().any(|m| m.starts_with("Shape") && m.contains(&format!("{COMPUTER_CHECK_RADIUS:?}"))), "{shapes:?}");
+        // On, the outline is the fill's colour: a grey one shows as a ring around the blue.
+        let p = ember_theme().palette;
+        assert_eq!(computer_check_outline(true, p), Paint::Role(ColorRole::Primary));
+        assert_eq!(computer_check_outline(false, p), paint(p.text_2));
     }
 
     #[test]

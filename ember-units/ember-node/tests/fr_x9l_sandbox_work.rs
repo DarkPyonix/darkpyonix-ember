@@ -8,9 +8,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerGate, Transport};
+use ember_network::transport::{Dialer, Transport};
 use ember_network::work::client::{WorkClient, WorkError};
 use ember_network::work::*;
+use ember_network::Network;
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_node::work as node_work;
@@ -20,7 +21,7 @@ struct Fixture {
     root: PathBuf,
     /// The node's state directory (its home override), in the repository's `.scratch/`.
     state: PathBuf,
-    _transports: (Transport, Transport),
+    _transports: (Network, Transport),
     _net: MemNetwork,
     _dir: tempfile::TempDir,
 }
@@ -48,10 +49,9 @@ async fn start() -> Fixture {
     config.state_dir = Some(state.clone());
     let node = Node::new(config).unwrap();
     let net = MemNetwork::new();
-    let (node_t, server_t) = (net.transport(), net.transport());
-    let gate = PeerGate::allow_list([server_t.peer_id()]);
-    gate.attach(&node_t);
-    tokio::spawn(node_work::serve(&node_t, node, gate).unwrap());
+    let (node_t, server_t) = (Network::in_memory(&net), net.transport());
+    node_t.gate().allow(server_t.peer_id());
+    tokio::spawn(node_work::serve(&node_t, node).unwrap());
     let client = WorkClient::new(Dialer::new(server_t.clone()), node_t.peer_id());
     Fixture { client, root, state, _transports: (node_t, server_t), _net: net, _dir: dir }
 }

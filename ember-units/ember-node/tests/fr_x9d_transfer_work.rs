@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerGate, Transport};
+use ember_network::transport::{Dialer, Transport};
 use ember_network::work::client::{WorkClient, WorkError};
 use ember_network::work::{transfer_offered, RefusalCode, TransferFile, TransferOffer, TransferStatus, MAX_CHUNK};
+use ember_network::Network;
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_node::transfers::ReceivePolicy;
@@ -19,7 +20,7 @@ struct Fixture {
     client: WorkClient,
     node: Node,
     state: PathBuf,
-    _node_t: Transport,
+    _node_t: Network,
     _server_t: Transport,
     _net: MemNetwork,
     _dir: tempfile::TempDir,
@@ -32,10 +33,9 @@ async fn start(receive: ReceivePolicy) -> Fixture {
     std::fs::create_dir_all(&root).unwrap();
     let node = Node::new(NodeConfig { state_dir: Some(state.clone()), receive, ..NodeConfig::new("test-token", vec![root]) }).unwrap();
     let net = MemNetwork::new();
-    let (node_t, server_t) = (net.transport(), net.transport());
-    let gate = PeerGate::allow_list([server_t.peer_id()]);
-    gate.attach(&node_t);
-    tokio::spawn(node_work::serve(&node_t, node.clone(), gate).unwrap());
+    let (node_t, server_t) = (Network::in_memory(&net), net.transport());
+    node_t.gate().allow(server_t.peer_id());
+    tokio::spawn(node_work::serve(&node_t, node.clone()).unwrap());
     let client = WorkClient::new(Dialer::new(server_t.clone()), node_t.peer_id());
     Fixture { client, node, state, _node_t: node_t, _server_t: server_t, _net: net, _dir: dir }
 }
@@ -148,10 +148,9 @@ async fn fr_x9d_receiver_refusals_are_typed() {
     let root = dir.path().canonicalize().unwrap();
     let bare = Node::new(NodeConfig::new("test-token", vec![root])).unwrap();
     let net = MemNetwork::new();
-    let (node_t, server_t) = (net.transport(), net.transport());
-    let gate = PeerGate::allow_list([server_t.peer_id()]);
-    gate.attach(&node_t);
-    tokio::spawn(node_work::serve(&node_t, bare, gate).unwrap());
+    let (node_t, server_t) = (Network::in_memory(&net), net.transport());
+    node_t.gate().allow(server_t.peer_id());
+    tokio::spawn(node_work::serve(&node_t, bare).unwrap());
     let client = WorkClient::new(Dialer::new(server_t.clone()), node_t.peer_id());
     assert_eq!(code(within(client.transfer_state()).await), RefusalCode::Conflict);
 }

@@ -67,8 +67,10 @@ one-time code, so you do not type addresses or open ports.
 
 ## 🚦 Status
 
-Ember has no releases yet. The table matches the code on `develop` as of 2026-10-03, as the
-[guide's overview](https://darkpyonix.dev/darkpyonix-ember/en/index.html) records it.
+Ember has [early releases](https://github.com/DarkPyonix/darkpyonix-ember/releases/latest); the
+[install guide](https://darkpyonix.dev/darkpyonix-ember/en/install.html) shows how to install and
+update them. The table follows the
+[guide's overview](https://darkpyonix.dev/darkpyonix-ember/en/index.html).
 
 | Area | Status | Notes |
 | ---- | ------ | ----- |
@@ -80,15 +82,16 @@ Ember has no releases yet. The table matches the code on `develop` as of 2026-10
 | Project mount | partial | Written; not yet run on a real Mac mini or Raspberry Pi ([#6](https://github.com/DarkPyonix/darkpyonix-ember/issues/6)). |
 | Peer-to-peer transport | partial | Tested on an in-memory network; the real-network measurement is pending ([#10](https://github.com/DarkPyonix/darkpyonix-ember/issues/10)). |
 | darkpyonix.dev hub | partial | Tested against a fake hub. Its address is still being decided ([#62](https://github.com/DarkPyonix/darkpyonix-ember/issues/62)). |
-| Native client | partial | Runs against `ember-server` over HTTP. Layout is unchecked on a real display, and phone clients are not built ([#9](https://github.com/DarkPyonix/darkpyonix-ember/issues/9)). |
+| Native client | partial | Runs against `ember-server` over HTTP. Checked on macOS; Windows, Linux and Android need more checks, and there is no iOS client ([#9](https://github.com/DarkPyonix/darkpyonix-ember/issues/9)). |
 | Open IDE | partial | VS Code and JetBrains Gateway open from a conversation. Ember's own editor is planned ([#32](https://github.com/DarkPyonix/darkpyonix-ember/issues/32)). |
 | Persistent terminals | partial | [#26](https://github.com/DarkPyonix/darkpyonix-ember/issues/26) |
 | Remote browser | partial | [#12](https://github.com/DarkPyonix/darkpyonix-ember/issues/12) |
-| Releases and installers | planned | Every program is built with cargo for now ([#72](https://github.com/DarkPyonix/darkpyonix-ember/issues/72)). |
+| Gmail, Slack and Discord | partial | Tested against stand-in servers, not yet with real accounts ([guide](https://darkpyonix.dev/darkpyonix-ember/en/integrations.html)). |
+| Releases and installers | partial | Server and node for macOS and Linux; the app for macOS, Windows, Linux and Android. No official signature on macOS and Windows. |
 
 ---
 
-## 🚀 Build and run
+## 🚀 Build and run from source
 
 Each crate under `ember-units/` and `drivers/` is its own cargo project with its own `Cargo.lock`, so you build inside
 the crate's folder. Work lands on `develop`.

@@ -460,8 +460,9 @@ fn scan_routes() -> BTreeSet<(String, String)> {
     walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
     let mut out = BTreeSet::new();
     for file in files {
-        // The classification table itself and its tests are data, not registrations.
-        if file.ends_with("owner/routes.rs") {
+        // The classification table is data, and a unit test module (`tests.rs`) registers the
+        // routes of its mock servers, not of this server.
+        if file.ends_with("owner/routes.rs") || file.ends_with("tests.rs") {
             continue;
         }
         let text = std::fs::read_to_string(&file).unwrap();

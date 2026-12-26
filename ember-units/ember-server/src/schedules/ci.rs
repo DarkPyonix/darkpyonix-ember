@@ -57,6 +57,11 @@ pub trait CiSource: Send + Sync {
 /// `owner/name`, lower case, from `owner/name`, `github.com/owner/name`,
 /// `https://github.com/owner/name(.git)`; `None` when it is not that shape.
 pub fn normalize_repo(text: &str) -> Option<String> {
+    repo_path(text).map(|(owner, name)| format!("{}/{}", owner.to_ascii_lowercase(), name.to_ascii_lowercase()))
+}
+
+/// The owner and name of a GitHub repository written as [`normalize_repo`] takes it, as written.
+pub fn repo_path(text: &str) -> Option<(&str, &str)> {
     let t = text.trim().trim_end_matches('/');
     let t = t.strip_prefix("https://").or_else(|| t.strip_prefix("http://")).unwrap_or(t);
     let t = t.strip_prefix("github.com/").unwrap_or(t);
@@ -64,7 +69,7 @@ pub fn normalize_repo(text: &str) -> Option<String> {
     let mut parts = t.split('/');
     let (owner, name) = (parts.next()?, parts.next()?);
     let ok = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    (parts.next().is_none() && ok(owner) && ok(name)).then(|| format!("{}/{}", owner.to_ascii_lowercase(), name.to_ascii_lowercase()))
+    (parts.next().is_none() && ok(owner) && ok(name)).then_some((owner, name))
 }
 
 pub struct CiWatcher {
@@ -230,6 +235,7 @@ mod tests {
         assert_eq!(normalize_repo("Owner/Repo").as_deref(), Some("owner/repo"));
         assert_eq!(normalize_repo("github.com/owner/repo").as_deref(), Some("owner/repo"));
         assert_eq!(normalize_repo("https://github.com/owner/repo.git").as_deref(), Some("owner/repo"));
+        assert_eq!(repo_path("https://github.com/Owner/Repo.git"), Some(("Owner", "Repo")));
         assert_eq!(normalize_repo("owner"), None);
         assert_eq!(normalize_repo("a/b/c"), None);
         assert_eq!(normalize_repo("a b/c"), None);

@@ -12,7 +12,7 @@ use axum::routing::any;
 use axum::{Json, Router};
 use serde_json::json;
 
-use ember_client::core::api::{Api, CliWeb, ToolsCatalog, WebResource, WebScreen, WebSnapshotError, WebSource};
+use ember_client::core::api::{Api, CliWeb, ToolsCatalog, WebRequest, WebScreen, WebSnapshotError, WebSource};
 use ember_client::core::transcript::{Transcript, TranscriptItem};
 use ember_client::core::wire::{AgentEvent, StoredEvent};
 
@@ -158,6 +158,7 @@ async fn record(State(log): State<Log>, method: Method, uri: Uri, headers: Heade
         (Method::GET, "/api/web/w1/missing.png") => {
             (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/html")], Bytes::from_static(b"<h1>404</h1>")).into_response()
         }
+        (Method::GET, "/api/web/w1/away") => (StatusCode::FOUND, [(header::LOCATION, "/api/web")]).into_response(),
         _ => StatusCode::IM_A_TEAPOT.into_response(),
     }
 }
@@ -205,33 +206,58 @@ async fn fr_s20_delete_web_screen() {
 }
 
 #[tokio::test]
-async fn fr_s21_web_resource_answers_status_type_and_bytes() {
+async fn fr_s21_web_request_answers_status_type_and_bytes() {
     let (api, log) = mock().await;
-    let r = api.web_resource("w1", "assets/app main.js").await.unwrap();
-    assert_eq!(
-        r,
-        WebResource { status: 200, content_type: Some("text/javascript".into()), body: Bytes::from_static(b"console.log(1)") }
-    );
+    let r = api.web_request("w1", WebRequest::get("assets/app%20main.js")).await.unwrap();
+    assert_eq!((r.status, r.header(header::CONTENT_TYPE), &r.body[..]), (StatusCode::OK, Some("text/javascript"), &b"console.log(1)"[..]));
     let seen = last(&log);
     assert_eq!((seen.method, seen.uri.as_str()), (Method::GET, "/api/web/w1/assets/app%20main.js"));
     assert_eq!(seen.auth.as_deref(), Some("Bearer tok"), "the client's credential goes on the fetch");
 
     // The page's own 404 is the page's answer, not a failed call.
-    let r = api.web_resource("w1", "/missing.png").await.unwrap();
-    assert_eq!((r.status, r.content_type.as_deref(), &r.body[..]), (404, Some("text/html"), &b"<h1>404</h1>"[..]));
+    let r = api.web_request("w1", WebRequest::get("/missing.png")).await.unwrap();
+    assert_eq!((r.status, r.header(header::CONTENT_TYPE), &r.body[..]), (StatusCode::NOT_FOUND, Some("text/html"), &b"<h1>404</h1>"[..]));
     assert_eq!(last(&log).uri, "/api/web/w1/missing.png");
 
     // A query string reaches the server as it is.
-    let _ = api.web_resource("w1", "assets/app main.js?v=3").await.unwrap();
+    let _ = api.web_request("w1", WebRequest::get("assets/app%20main.js?v=3")).await.unwrap();
     assert_eq!(last(&log).uri, "/api/web/w1/assets/app%20main.js?v=3");
 }
 
+/// SPEC FR-L41.4 (2): the method, the body and the page's own headers go through; the page's
+/// credential does not replace the client's.
 #[tokio::test]
-async fn fr_s21_web_resource_never_climbs_out_of_its_screen() {
+async fn fr_l41_4_web_request_carries_method_and_body() {
+    let (api, log) = mock().await;
+    let request = WebRequest {
+        method: Method::POST,
+        path: "api/save".into(),
+        headers: vec![("Content-Type".into(), "application/json".into()), ("Authorization".into(), "Bearer page".into())],
+        body: Bytes::from_static(b"{\"a\":1}"),
+    };
+    let r = api.web_request("w1", request).await.unwrap();
+    assert_eq!(r.status, StatusCode::IM_A_TEAPOT);
+    let seen = last(&log);
+    assert_eq!((seen.method, seen.uri.as_str(), seen.body.as_str()), (Method::POST, "/api/web/w1/api/save", "{\"a\":1}"));
+    assert_eq!(seen.auth.as_deref(), Some("Bearer tok"));
+}
+
+/// SPEC FR-L41.4 (2): a redirect the page's server answers is not followed, so its target is
+/// never asked with the client's credential.
+#[tokio::test]
+async fn fr_l41_4_web_request_follows_no_redirect() {
+    let (api, log) = mock().await;
+    let r = api.web_request("w1", WebRequest::get("away")).await.unwrap();
+    assert_eq!((r.status, r.header(header::LOCATION)), (StatusCode::FOUND, Some("/api/web")));
+    assert_eq!(log.lock().unwrap().iter().map(|s| s.uri.clone()).collect::<Vec<_>>(), ["/api/web/w1/away"]);
+}
+
+#[tokio::test]
+async fn fr_s21_web_request_never_climbs_out_of_its_screen() {
     let (api, log) = mock().await;
     let before = log.lock().unwrap().len();
-    for path in ["../w2/index.html", "a/../../sessions", "./x", "a/./b", ".."] {
-        assert!(api.web_resource("w1", path).await.is_err(), "{path} is refused");
+    for path in ["../w2/index.html", "a/../../sessions", "./x", "a/./b", "..", "%2e%2e/w2/", "..\\w2"] {
+        assert!(api.web_request("w1", WebRequest::get(path)).await.is_err(), "{path} is refused");
     }
     assert_eq!(log.lock().unwrap().len(), before, "a refused path sends nothing");
 }

@@ -315,10 +315,7 @@ pub(crate) mod test_state {
 }
 
 pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    crate::app::clock::now_ms()
 }
 
 /// `YYYY-MM-DD` (UTC) of a time in milliseconds.
@@ -374,6 +371,7 @@ pub fn tools_catalog() -> crate::core::api::ToolsCatalog {
         id: id.into(),
         name: name.into(),
         access: ToolAccess { default: def, projects: map(projects), agents: map(agents), sessions: map(sessions) },
+        provider: None,
         status_path: None,
         state: Some(state.into()),
         detail: Some(detail.into()),

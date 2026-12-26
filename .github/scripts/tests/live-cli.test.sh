@@ -11,8 +11,9 @@ trap 'rm -rf "$tmp"' EXIT
 
 fail() { echo "FAILED: $1" >&2; [ -f "$tmp/out" ] && sed 's/^/  | /' "$tmp/out" >&2; exit 1; }
 
-# Every test file behind the feature is in the list, and the list names no other.
-want="$(cd "$root/ember-units/ember-server/tests" && grep -lE '^#!\[cfg\(feature = "live-cli"\)\]' ./*.rs | sed 's|^\./||; s|\.rs$||' | LC_ALL=C sort)"
+# Every test file behind the feature is in the list, those in tests/composed/ too, and the list
+# names no other.
+want="$(cd "$root/ember-units/ember-server/tests" && grep -rlE --include='*.rs' '^#!\[cfg\(feature = "live-cli"\)\]' . | sed 's|.*/||; s|\.rs$||' | LC_ALL=C sort)"
 have="$(bash "$script" --list | cut -f1 | LC_ALL=C sort)"
 [ "$want" = "$have" ] || fail "the script's list is not the live-cli test files: want [$want] have [$have]"
 

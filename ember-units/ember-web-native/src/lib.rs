@@ -34,7 +34,7 @@ pub use snapshot::Snapshot;
 /// (`ember-units/ember-client/Cargo.toml`), so an installed app draws as Ember's own screens do.
 /// A test keeps the two equal.
 pub const DIOXUS_COMPOSE_GIT: &str = "https://github.com/DarkPyonix/dioxus-compose";
-pub const DIOXUS_COMPOSE_REV: &str = "e9475e9a395aa1f15423ec304a7730f8b650d8fb";
+pub const DIOXUS_COMPOSE_REV: &str = "47befc537e9253016689e62112babe1c97699b3c";
 
 /// Why a snapshot is not translated.
 #[derive(Debug, thiserror::Error)]

@@ -28,6 +28,7 @@ pub const HELLO: u8 = 0x01;
 pub const INPUT: u8 = 0x02;
 pub const RESIZE: u8 = 0x03;
 pub const KILL: u8 = 0x04;
+pub const REMOVE: u8 = 0x06;
 pub const ATTACHED: u8 = 0x81;
 pub const SNAPSHOT: u8 = 0x82;
 pub const OUTPUT: u8 = 0x83;
@@ -43,6 +44,8 @@ pub const TAG_PREFIX: &str = "ember.tag.";
 
 /// How long `darkpyonix term new` and `term list` may take.
 const CLI_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a keeper may take to end after its `REMOVE`.
+const REMOVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A keeper's announce (core PROTOCOL §7.1), the fields the node reads.
 #[derive(Debug, Clone, Deserialize)]
@@ -182,13 +185,6 @@ impl Cli {
         let line = out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("[]");
         Ok(serde_json::from_str(line)?)
     }
-
-    /// `darkpyonix term rm`: end the keeper of a finished terminal.
-    pub fn remove(&self, term_id: &str) -> anyhow::Result<()> {
-        let mut cmd = self.command();
-        cmd.arg("rm").arg(term_id);
-        self.run(cmd).map(|_| ())
-    }
 }
 
 /// `2026-12-03T04:05:06Z` as milliseconds since the epoch (the keeper's `started_at`).
@@ -281,6 +277,43 @@ pub fn attach(control: &str, name: &str, on_frame: impl FnMut(Frame) + Send + 's
         Ok(Ok(())) => Ok(Link { tx }),
         Ok(Err(e)) => Err(e),
         Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "the keeper did not answer")),
+    }
+}
+
+/// End the finished keeper at `control` with its `REMOVE`, and return once it has gone. A keeper
+/// that is no longer there is `Ok`. The address is the one the node attached to: `darkpyonix term
+/// rm` would look for the keeper by multicast first, and one that is slow to answer is not found.
+pub fn remove(control: &str) -> io::Result<()> {
+    let control = control.to_string();
+    // Its own thread, because the caller may be inside a runtime.
+    let ended = std::thread::Builder::new().name("term-remove".into()).spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        rt.block_on(async {
+            tokio::time::timeout(REMOVE_TIMEOUT, end(&control))
+                .await
+                .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "the keeper did not end")))
+        })
+    })?;
+    ended.join().unwrap_or_else(|_| Err(io::Error::other("the removal panicked")))
+}
+
+async fn end(control: &str) -> io::Result<()> {
+    let mut stream = match connect(control).await {
+        Ok(s) => s,
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let mut request = jframe(HELLO, json!({"proto": PROTO}));
+    request.extend(jframe(REMOVE, json!({})));
+    // A keeper that is already ending may refuse the write; the read then says it has gone.
+    let _ = stream.write_all(&request).await;
+    loop {
+        match read_frame(&mut stream).await {
+            Ok(Some((ERROR, body))) => return Err(io::Error::other(String::from_utf8_lossy(&body).into_owned())),
+            Ok(Some(_)) => {}
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(e),
+            Ok(None) | Err(_) => return Ok(()),
+        }
     }
 }
 

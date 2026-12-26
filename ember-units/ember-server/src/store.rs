@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 
 use crate::agents::AgentKind;
@@ -424,6 +424,9 @@ fn current_turn_prompt_events_conn(
 impl Store {
     pub fn open(path: &Path) -> anyhow::Result<Store> {
         let mut conn = Connection::open(path)?;
+        // The file has a second connection (`a2a::store`). A transaction that reads before it takes
+        // the write lock fails at once when the other one writes; one that begins with the lock waits.
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
         conn.execute_batch("PRAGMA journal_mode = WAL;")?;
         migrate(&mut conn)?;
         Ok(Store { conn: Mutex::new(conn), tool_access: tokio::sync::watch::channel(0).0 })

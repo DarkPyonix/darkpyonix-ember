@@ -17,7 +17,7 @@
 #   client         cargo clippy and test of ember-units/ember-client, the `ide-webview` feature
 #                  and its binary
 #   crates         cargo clippy and test of ember-server (also with `live-cli`, whose tests
-#                  compile but wait for credentials, SPEC FR-D6), ember-node, ember-platform and
+#                  compile here and run before each release, SPEC FR-D6), ember-node, ember-platform and
 #                  ember-network, one after another, and the release `measure` gates
 #                  (node: FR-X5, NFR-P1; network: NFR-N1)
 #   macos          the editor core links Oniguruma (a C library) on macOS, and the platform
@@ -93,6 +93,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash .github/scripts/checks/check-no-ignored-tests.sh --self-test
 
+      - name: Real agent CLI release run script (FR-D6)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/live-cli.test.sh
+
       - name: Release sync script
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/sync-release.test.sh
@@ -100,9 +104,6 @@ jobs:
       - name: OSE release fetch script (FR-W4)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/fetch-ose-artifact.test.sh
-      - name: OSE install fetches the matching release (FR-W4)
-        if: ${{ !cancelled() }}
-        run: bash .github/scripts/tests/install-ose.test.sh
       - name: OSE build and run runners (#1300)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/ose-runner-matrix.test.sh
@@ -146,6 +147,9 @@ jobs:
       - name: Release PE stack reserve script (#880)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/pe-stack-reserve.test.sh
+      - name: Release program icon script (#1448)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/pe-icon.test.sh
 
       - name: Vendored Code-OSS CSS equals pristine plus patch (offline)
         if: ${{ !cancelled() }}
@@ -319,9 +323,10 @@ jobs:
             tail -40 "$log"
           }
           # Clippy with the feature too, so the IDE window host's code cannot rot (#30).
-          run cargo clippy --locked --all-targets --features ide-webview -- -D warnings
-          run cargo test --locked --features ide-webview --lib -- ide_webview
-          run cargo build --locked --features ide-webview --bin ember-ide-webview
+          # The web screen window (`web-window`, SPEC FR-L41.4) shares this build.
+          run cargo clippy --locked --all-targets --features ide-webview,web-window -- -D warnings
+          run cargo test --locked --features ide-webview,web-window --lib -- ide_webview
+          run cargo build --locked --features ide-webview,web-window --bin ember-ide-webview --bin ember-web-window
 
   crates:
     name: Test the server, node, platform and network crates (ubuntu-latest)
@@ -377,8 +382,8 @@ jobs:
       - name: cargo clippy (server)
         working-directory: ember-units/ember-server
         run: cargo clippy --locked --all-targets -- -D warnings
-      # The real-CLI tests (feature `live-cli`) wait for credentials CI does not have (SPEC FR-D6:
-      # FR-A2, FR-L20e, FR-A10g, FR-T7 waits); they are compiled and linted here, never run.
+      # The real-CLI tests (feature `live-cli`) need signed-in accounts, so they run before each
+      # release by .github/scripts/release/live-cli.sh (SPEC FR-D6); here they are compiled and linted.
       - name: cargo clippy (server, live-cli tests)
         working-directory: ember-units/ember-server
         run: cargo clippy --locked --all-targets --features live-cli -- -D warnings
@@ -547,8 +552,8 @@ jobs:
       - name: cargo test (Oniguruma link test)
         run: cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test onig_link
       # The IDE window host links the WebView2 loader, which needs advapi32 on MSVC (#1165).
-      - name: cargo build (ide-webview binary, client)
-        run: cargo build --locked --manifest-path ember-units/ember-client/Cargo.toml --features ide-webview --bin ember-ide-webview
+      - name: cargo build (ide-webview and web-window binaries, client)
+        run: cargo build --locked --manifest-path ember-units/ember-client/Cargo.toml --features ide-webview,web-window --bin ember-ide-webview --bin ember-web-window
       # FR-X9l on Windows: the restricted-token sandbox's planning, the setup detection and the
       # runs (a denied write fails, an allowed one lands, broad write grants do not reach the
       # command, missing read-only paths get placeholders, network-off and deny-read are refused

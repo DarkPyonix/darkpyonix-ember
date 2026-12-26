@@ -20,6 +20,8 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use compose_rust::code::{CodeRange, Decoration};
+use compose_rust::schema::ColorRole;
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::prelude::{Props, component};
 use dioxus_core::EventHandler;
@@ -374,6 +376,14 @@ impl DebugHover {
         (!gone).then_some(&shown.target)
     }
 
+    /// The expression of the card in the document `uri`, tinted as Code-OSS's `hoverHighlight`
+    /// decoration does (`editor.hoverHighlightBackground`): translucent, so the text and the
+    /// selection show through.
+    pub fn highlight(&self, uri: &UriComponents, version: u32, now: Instant) -> Option<Decoration> {
+        let t = self.visible(now).filter(|t| t.uri == *uri)?;
+        Some(Decoration::range_background(version, CodeRange::of(t.line, t.start, t.end_line, t.end), ColorRole::HoverHighlight))
+    }
+
     /// What the card draws at `now`.
     pub fn card(&self, now: Instant) -> Option<CardModel> {
         self.visible(now)?;
@@ -512,8 +522,7 @@ pub(crate) mod view {
     use std::cell::{Cell, RefCell};
     use std::time::Instant;
 
-    use compose_rust::code::{CodeRange, Decoration};
-    use compose_rust::schema::ColorRole;
+    use compose_rust::code::Decoration;
     use dioxus_compose::html::prelude::*;
     use dioxus_compose::html::prelude::dioxus_signals::WritableExt;
     use crate::editor::coords::WidgetPos;
@@ -524,10 +533,6 @@ pub(crate) mod view {
     use super::{AnswerStep, DebugHover, DebugHoverCard, HIDING_DELAY, HoverTarget, RestStep};
     use crate::app::editor_host::HostCommand;
     use crate::app::ui::editor_workbench::Shared;
-
-    /// Code-OSS's `editor.hoverHighlightBackground` has no colour role of its own in compose-rust
-    /// yet, so the expression is marked with the quiet fill of the primary accent.
-    const HIGHLIGHT: ColorRole = ColorRole::PrimaryContainer;
 
     static HOVER: crate::app::open_editors::PerWindow<RefCell<DebugHover>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(DebugHover::default()));
     /// The card's anchor (document key, line, start) the editor was asked to place.
@@ -655,12 +660,9 @@ pub(crate) mod view {
         }
     }
 
-    /// The expression of the card, tinted as Code-OSS's `hoverHighlight` decoration does.
+    /// [`DebugHover::highlight`] of this window's hover.
     pub fn highlight(uri: &UriComponents, version: u32) -> Option<Decoration> {
-        HOVER.with_borrow(|h| {
-            let t = h.visible(Instant::now()).filter(|t| t.uri == *uri)?;
-            Some(Decoration::range_background(version, CodeRange::of(t.line, t.start, t.end_line, t.end), HIGHLIGHT))
-        })
+        HOVER.with_borrow(|h| h.highlight(uri, version, Instant::now()))
     }
 
     /// Ask the editor where the card's expression is drawn, once per card.

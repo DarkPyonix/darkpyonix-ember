@@ -15,7 +15,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use dioxus_compose::html::prelude::dioxus_elements::Key;
+use std::cell::RefCell;
+use std::rc::Rc;
+use dioxus_compose::html::prelude::dioxus_elements::{Key, MountedData, ScrollBehavior};
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::prelude::{Props, component};
 use dioxus_core::{EventHandler, use_hook};
@@ -1588,6 +1590,41 @@ fn RunDebugWindow(
     }
 }
 
+/// Whether the console shows its end, as Code-OSS's REPL does: a new line scrolls it down unless
+/// the person scrolled up, and evaluating an expression always does.
+#[derive(Debug, Default)]
+struct ConsoleFollow {
+    scrolled_up: bool,
+    top: f64,
+    /// The last line drawn and the length of its text, which joined output makes longer.
+    drawn: Option<(u64, usize)>,
+}
+
+impl ConsoleFollow {
+    /// A scroll report. Content that grew moves the end away without moving `top`, so only a move
+    /// towards the start leaves the end.
+    fn scrolled(&mut self, top: f64, visible: f64, content: f64) {
+        if top + visible >= content - 1.0 {
+            self.scrolled_up = false;
+        } else if top < self.top {
+            self.scrolled_up = true;
+        }
+        self.top = top;
+    }
+
+    /// The person evaluated an expression.
+    fn evaluated(&mut self) {
+        self.scrolled_up = false;
+    }
+
+    /// The last line of this render. True when the end is to be brought into view.
+    fn drew(&mut self, last: Option<(u64, usize)>) -> bool {
+        let new = last.is_some() && self.drawn != last;
+        self.drawn = last;
+        new && !self.scrolled_up
+    }
+}
+
 #[component]
 fn DebugConsole(view: Signal<DebugView>, act: EventHandler<ViewAction>) -> Element {
     let mut view = view;
@@ -1606,6 +1643,14 @@ fn DebugConsole(view: Signal<DebugView>, act: EventHandler<ViewAction>) -> Eleme
         })
         .collect();
     drop(v);
+    let follow = use_hook(|| Rc::new(RefCell::new(ConsoleFollow::default())));
+    let end = use_hook(|| Rc::new(RefCell::new(None::<Rc<MountedData>>)));
+    if follow.borrow_mut().drew(lines.last().map(|(line, ..)| (line.id, line.text.len())))
+        && let Some(end) = end.borrow().as_ref()
+    {
+        drop(end.scroll_to(ScrollBehavior::Instant));
+    }
+    let evaluated = follow.clone();
     let text = input.read().clone();
     rsx! {
         div { class: "ed-dbg-console",
@@ -1615,6 +1660,10 @@ fn DebugConsole(view: Signal<DebugView>, act: EventHandler<ViewAction>) -> Eleme
                     onclick: move |_| view.write().clear_console(), {icon("trash")} }
             }
             div { class: "ed-term ed-dbg-lines", role: "log", "aria-label": "디버그 콘솔 출력",
+                onscroll: move |event| {
+                    let at = event.data();
+                    follow.borrow_mut().scrolled(at.scroll_top(), f64::from(at.client_height()), f64::from(at.scroll_height()));
+                },
                 for (line, children, expanded) in lines.into_iter() {
                     {
                         let id = line.id;
@@ -1674,10 +1723,13 @@ fn DebugConsole(view: Signal<DebugView>, act: EventHandler<ViewAction>) -> Eleme
                         }
                     }
                 }
+                div { class: "ed-dbg-end", "aria-hidden": "true",
+                    onmounted: move |event| *end.borrow_mut() = Some(event.data()) }
             }
             form { class: "ed-tin ed-dbg-cin",
                 onsubmit: move |event| {
                     event.prevent_default();
+                    evaluated.borrow_mut().evaluated();
                     let text = input.read().clone();
                     let request = view.write().submit(&text);
                     if let Some(request) = request { act.call(ViewAction::Debug(request)); }

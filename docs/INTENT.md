@@ -1310,6 +1310,12 @@ So Ember owns no PTY for a persistent terminal. *[provisional]*
 
 Rejected: keeping the node's own PTY sessions beside the keepers (two terminal systems, one of them unreachable without Ember, and two restore rules); moving the node's screen model into the keeper (the core keeper stays a byte ring with offsets, standard library only).
 
+### D62: The owner's time zone and language live on the server *[leader, 2026-12-04]*
+
+What the server counts by day or week (usage, the weekly summary mail) and what it writes for the owner (mail, notes) need one time zone and one language. They are kept on the server, as owner preferences, because the server does the counting and the writing when no client is open. SPEC `FR-S27`. The default time zone is the server machine's own zone (UTC when it cannot be detected), so a server that is never configured counts days the way its owner's clock does; the default language is Korean, the owner's.
+
+Rejected: keeping them in the client (a mail sent at night would have no client to ask); one setting per feature (usage and the summary mail would disagree about where a day ends); storing the detected zone as the value (moving the server to another zone would then keep the old one, so `null` means "the server's zone" and is resolved on every read).
+
 ### D63: A Windows main server and a Mac or Linux node *[user]*
 
 The owner's answer to a question dialog on or before 2026-11-22, before #1237: "Windows 마운트 만들기". A Windows main server mounts the remote session's project itself, as a ProjFS projection (`FR-X8`, #1236), so a session on a Mac or Linux node works on a Windows server. Owner, 2026-12-05, when asked again: "이미 정했어 이건 이전 결정 찾아봐".
@@ -1324,6 +1330,14 @@ The owner decided both open questions of #84 on 2026-12-04:
 
 - Q-E84a, "안 함": the extension regression is not run against Microsoft's VS Code build for a side-by-side comparison. A run compares with `expected.json`, recorded from Ember's own green OSE runs.
 - Q-E84b, "이 5개로 확정, 릴리스 차단": the pinned list stays `ms-python.python`, `ms-python.debugpy`, `dbaeumer.vscode-eslint`, `redhat.vscode-yaml` and `mhutchie.git-graph`, and both NFR-W1 steps (activation and deep checks) of `test-ose.yml` block the OSE build, so a regression blocks a release (`publish-ose.yml` runs only after a green OSE build).
+
+### D65: A fresh node's manager installs the pinned OSE release on first start *[leader, 2026-12-05]*
+
+Decision [leader, 2026-12-05, #83]: "yes, a fresh node's manager installs the pinned OSE release on first start (OSE is our own open-source build; D27's no-download rule is about Microsoft's VSC only), with a visible progress/failure state, and the explicit install command stays for retries."
+
+Relation to darkpyonix-core D27: D27 forbids the manager from downloading Microsoft's VS Code server (`vsc`) on its own, because that server comes with Microsoft's licence terms the user must accept. OSE (`ose`) is the DarkPyonix build of Code-OSS, released by this project with `SHA256SUMS`, so installing it unasked is not covered by that rule. The `vsc` runtime keeps D27 unchanged: it is installed only with the licence accepted (`FR-W7a`).
+
+Consequences: when the node starts and its manager answers that OSE is not installed, the node runs `darkpyonix editor install --runtime ose --release <OSE_RELEASE>` once, whether or not the server ever sent editor settings. The install state (installing, installed, failed with the reason) is shown where the Ember target's status is shown. A failed install is not retried by itself; the refusal keeps naming the explicit command, which is the retry (`FR-W4` acceptance step 6).
 
 ### D66: Another machine reaches a node's DarkPyonix manager only through Ember *[user, 2026-12-05]*
 
@@ -1385,4 +1399,3 @@ The server's own computer is one in-process node whose allowed roots were `$HOME
 **Why this adds no authority.** Whoever may create a session may already run an agent in that folder with the server user's rights; the roots confine the file API and working directories, not what a command does (`ember-node` `policy.rs`).
 
 **Rejected.** A list of extra roots the owner fills in 설정 (a second step the owner must know about before a project on another volume works). Rooting the local node at `/` (the file API of a paired device would then reach every folder, with or without a session there). Leaving the roots and only translating the refusal (the screens stay broken).
-

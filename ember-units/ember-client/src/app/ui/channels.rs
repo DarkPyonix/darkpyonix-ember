@@ -33,7 +33,7 @@ pub struct Message {
     pub unread: u32,
     /// The server's display name of the author (FR-T15); empty on an older server.
     pub author_name: String,
-    /// `person`, `agent`, `guest` or `system`; empty on an older server.
+    /// `person`, `agent`, `guest`, `integration` or `system`; empty on an older server.
     pub author_kind: String,
 }
 
@@ -351,6 +351,9 @@ pub struct BubbleView {
     pub is_agent: bool,
     /// A guest's message (FR-T15): the name is the guest's display name and a 게스트 tag shows.
     pub guest: bool,
+    /// A message an integration brought in (FR-L38a): the name is the integration's and a 연동
+    /// tag shows.
+    pub integration: bool,
     pub text: String,
     pub time: String,
     pub unread: Option<u32>,
@@ -411,18 +414,20 @@ pub fn feed(room: &Room, me: &str, tz: &dyn Fn(i64) -> i64) -> Vec<FeedItem> {
             && prev.is_some_and(|p| p.from == m.from && p.at.div_euclid(60) == m.at.div_euclid(60));
         let member = room.member(&m.from);
         let guest_name = crate::app::ui::channel_owner::guest_author_label(&m.from, &m.author_name, &m.author_kind);
+        let integration_name = integration_author_label(&m.from, &m.author_name, &m.author_kind);
         let first_of_other = side == Side::Left && !continues;
         out.push(FeedItem::Bubble(BubbleView {
             id: m.id.clone(),
             side,
             from: m.from.clone(),
-            name: first_of_other.then(|| match &guest_name {
-                Some(g) => g.clone(),
-                None => member.map(|x| x.name.clone()).unwrap_or(m.from.clone()),
+            name: first_of_other.then(|| match (&guest_name, &integration_name) {
+                (Some(g), _) | (None, Some(g)) => g.clone(),
+                (None, None) => member.map(|x| x.name.clone()).unwrap_or(m.from.clone()),
             }),
             show_avatar: first_of_other,
             is_agent: member.is_some_and(|x| x.is_agent),
             guest: guest_name.is_some(),
+            integration: integration_name.is_some(),
             text: m.text.clone(),
             time: time_label(m.at, tz(m.at)),
             unread: (m.unread > 0).then_some(m.unread),
@@ -430,6 +435,16 @@ pub fn feed(room: &Room, me: &str, tz: &dyn Fn(i64) -> i64) -> Vec<FeedItem> {
         prev = Some(m);
     }
     out
+}
+
+/// The name a message an integration brought in shows (FR-L38a): the integration's name, or
+/// 연동 without one. The sender `integration:<id>` never reaches the screen.
+pub fn integration_author_label(from: &str, author_name: &str, author_kind: &str) -> Option<String> {
+    if !(from.starts_with("integration:") || author_kind == "integration") {
+        return None;
+    }
+    let name = author_name.trim();
+    Some(if name.is_empty() || name.starts_with("integration:") { "연동".to_string() } else { name.to_string() })
 }
 
 /// Whether the list and the room share the window. On a compact window they replace each other.
@@ -1018,6 +1033,22 @@ mod tests {
         assert_eq!(bubbles[0].name.as_deref(), Some("민수"));
         assert_eq!(bubbles[1].name.as_deref(), Some("게스트"));
         assert!(bubbles.iter().all(|b| b.guest && !b.name.clone().unwrap_or_default().contains("guest:")));
+    }
+
+    #[test]
+    fn fr_l38a_an_integration_bubble_shows_the_integration_name_and_tag_never_the_id() {
+        let mut m = msg("m1", "integration:team-discord", "Alice: hi from discord", 100, 0);
+        m.author_name = "Team Discord".into();
+        m.author_kind = "integration".into();
+        let mut nameless = msg("m2", "integration:gone", "Bob: hello", 4000, 0);
+        nameless.author_kind = "integration".into();
+        let r = room("c", "ember", 0, vec![m, nameless]);
+        let items = feed(&r, USER_ID, &|_| 0);
+        let bubbles: Vec<&BubbleView> = items.iter().filter_map(|i| if let FeedItem::Bubble(b) = i { Some(b) } else { None }).collect();
+        assert_eq!(bubbles[0].name.as_deref(), Some("Team Discord"));
+        assert_eq!(bubbles[1].name.as_deref(), Some("연동"));
+        assert!(bubbles.iter().all(|b| b.integration && !b.guest && !b.is_agent && b.side == Side::Left));
+        assert!(bubbles.iter().all(|b| !b.name.clone().unwrap_or_default().contains("integration:")));
     }
 }
 

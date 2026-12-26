@@ -17,6 +17,16 @@ need 'codesign --force --deep -s -' 'ad hoc signing step missing'
 need '^ *bash "\$check" server .* --start$' 'the packed server must be checked and started (check-program-archives.sh, FR-S8, #1544)'
 need '^ *bash "\$check" node ' 'the packed node must be checked (check-program-archives.sh, #1544)'
 need '^ *run: python \.github/scripts/release/check-client-packages\.py "\$\{TAG#v\}" dist$' 'every client package must be opened (check-client-packages.py, #1562)'
+# Linux programs are compiled in and run on the oldest supported Linux (NFR-R3, #1566).
+for unit in server node; do
+    need "^ *\\(cd ember-units/ember-$unit && .*oldest.* cargo build --release --locked" "ember-$unit must be compiled with oldest-linux.sh on Linux"
+done
+[ "$(grep -c 'cd ember-units/ember-client && \${OLDEST_LINUX:-} cargo build --release --locked' "$f")" = 3 ] \
+    || { echo "error: $f: the three client programs must be compiled with oldest-linux.sh on Linux" >&2; fail=1; }
+[ "$(grep -c '^ *python3 \.github/scripts/checks/elf-glibc\.py ' "$f")" = 2 ] \
+    || { echo "error: $f: elf-glibc.py must read the server's, the node's and the client's programs" >&2; fail=1; }
+need 'check-oldest-linux\.sh programs ' 'the server and the node must be run on the oldest supported Linux'
+need 'check-oldest-linux\.sh client ' 'the client must be run on the oldest supported Linux'
 need 'ember-units/ember-client' 'client job must build ember-units/ember-client'
 need 'ember-app' 'client binary ember-app missing'
 [ -f ember-units/ember-client/Dioxus.toml ] || { echo 'error: ember-units/ember-client/Dioxus.toml missing' >&2; fail=1; }
@@ -115,6 +125,8 @@ fi
 need 'cp ember-units/ember-node/scripts/install-bwrap\.sh "stage/\$name/"' 'Linux node archives must bundle install-bwrap.sh'
 for s in .github/scripts/release/check-tag-version.sh .github/scripts/release/check-program-archives.sh \
          .github/scripts/release/check-client-packages.py .github/scripts/release/pack-velopack.sh \
+         .github/scripts/release/oldest-linux.sh .github/scripts/release/oldest-linux.Dockerfile \
+         .github/scripts/release/check-oldest-linux.sh .github/scripts/checks/elf-glibc.py \
          .github/scripts/release/dry-run-summary.sh ember-units/ember-client/scripts/build-android.sh \
          ember-units/ember-node/scripts/install-bwrap.sh \
          .github/scripts/ose/VERSION; do

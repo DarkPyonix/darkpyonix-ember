@@ -10,7 +10,7 @@ use dioxus_compose::html::prelude::dioxus_core::ScopeId;
 use dioxus_compose::html::prelude::dioxus_elements::{Code, Key, Modifiers};
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{HtmlDom, NodeId, PointerInput};
-use dioxus_compose::prelude::ReadableExt;
+use dioxus_compose::prelude::{ReadableExt, WritableExt};
 use crate::editor::{SessionUpdate, WidgetEvent};
 use crate::editor_conn::uri::UriComponents;
 use tokio::sync::mpsc::UnboundedReceiver;

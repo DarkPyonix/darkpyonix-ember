@@ -707,7 +707,7 @@ pub mod page {
     use super::{
         base_name, editor_pane, is_webview_tab, join_path, now_ms, position_text, send, shared,
         webview_handle_from_tab, webview_pane_for_tab, webview_tab_path, BridgeAction,
-        HostCommand, PendingGoto, Shared, DOUBLE_SHIFT,
+        HostCommand, Shared, DOUBLE_SHIFT,
     };
     use crate::app::ui::editor::{
         action_for_key, agent_status_text, apply_action, tooltip_text, Side, Stripes, ToolWindow,

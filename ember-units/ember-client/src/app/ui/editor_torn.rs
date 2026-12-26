@@ -162,7 +162,9 @@ pub(crate) fn give_back(window: u32, all: bool) {
                 target.write().put(tab, at);
             }
             (true, None) => target.write().open(&path),
-            (false, _) => s.host.send(HostCommand::Close(path)),
+            (false, _) => {
+                s.host.send(HostCommand::Close(path));
+            }
         }
     }
 }

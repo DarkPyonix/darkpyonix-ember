@@ -1416,13 +1416,16 @@ pub fn EditorPane(editor: crate::app::open_editors::OpenEditor, opened: (f32, f3
     });
     super::notice::NoticeHost(window);
     // The page fills the window, so a place in this box is the same place in the page.
-    compose_rust::ui::Box!(
-        modifier = Modifier::new().fill_max_width().fill_max_height(),
-        on_window_drag_over = Some(move |over: compose_rust::windows::WindowDragOver| crate::app::ui::editor_torn::dragged_over(window, over)),
-        {
-            dioxus_compose::DioxusView(editor_app, Modifier::new().fill_max_width().fill_max_height());
-        }
-    );
+    {
+        use compose_rust::ui::Box;
+        Box!(
+            modifier = Modifier::new().fill_max_width().fill_max_height(),
+            on_window_drag_over = Some(move |over: compose_rust::windows::WindowDragOver| crate::app::ui::editor_torn::dragged_over(window, over)),
+            {
+                dioxus_compose::DioxusView(editor_app, Modifier::new().fill_max_width().fill_max_height());
+            }
+        );
+    }
 }
 
 /// Android's one window: the newest open editor fills it; closing it shows the shell again.

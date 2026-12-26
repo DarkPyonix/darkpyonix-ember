@@ -11,6 +11,7 @@ set -euo pipefail
 COMPOSE_RUST_DIR="${COMPOSE_RUST_DIR:-compose-rust}"          # the compose-rust checkout
 PROJECT_DIR="${PROJECT_DIR:-ember-units/ember-client}"                       # Cargo.toml and Dioxus.toml (app id dev.darkpyonix.ember)
 EXECUTABLE="${EXECUTABLE:?EXECUTABLE: the built ember-app binary}"
+EXTRA_EXECUTABLES="${EXTRA_EXECUTABLES:?EXTRA_EXECUTABLES: the programs ember-app starts from beside itself, one path a line}"
 PACK_VERSION="${PACK_VERSION:?PACK_VERSION: the tag without the v}"
 PACK_TITLE="${PACK_TITLE:-Ember}"
 # One channel per OS and architecture: Velopack's defaults (osx, win, linux) collide when two
@@ -53,6 +54,12 @@ args=(
     --output-dir "$out"
 )
 [ -n "$ICON" ] && args+=(--icon "$ICON")
+extras=()
+while IFS= read -r extra; do
+    [ -n "$extra" ] || continue
+    extras+=("$(basename "$extra")")
+    args+=(--extra-executable "$extra")
+done <<<"$EXTRA_EXECUTABLES"
 # The .msi is a Windows format (vpk pack --msi).
 case "$CHANNEL" in win-*) args+=(--msi) ;; esac
 # package-velopack.py expects a delta whenever --delta-dir is given, so only with a previous feed.
@@ -60,6 +67,24 @@ case "$CHANNEL" in win-*) args+=(--msi) ;; esac
 
 echo "+ $py $script ${args[*]}"
 "$py" "$script" "${args[@]}"
+
+# An update installs what the full package holds, so the programs ember-app starts have to be in it.
+"$py" - "$out" "$PACK_VERSION" "${extras[@]}" <<'PY'
+import pathlib, sys, zipfile
+out, version, names = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+packages = list(out.glob(f"*-{version}-*full.nupkg"))
+if len(packages) != 1:
+    sys.exit(f"error: {len(packages)} full packages of {version} in {out}, expected one")
+held = {pathlib.PurePosixPath(name).name for name in zipfile.ZipFile(packages[0]).namelist()}
+missing = [name for name in names if name not in held]
+if any(name.endswith(".AppImage") for name in held):
+    # The programs are inside the image, which compose-rust's own update test opens.
+    print(f"{packages[0].name} holds the AppImage; its programs are not listed here")
+elif missing:
+    sys.exit(f"error: {packages[0].name} lacks {', '.join(missing)}")
+else:
+    print(f"{packages[0].name}: {', '.join(names)} packed")
+PY
 
 # Everything the feed names stays reachable under releases/latest/download: the packages copied
 # from the previous release go up again with the new ones.

@@ -161,7 +161,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       # The compose-rust rev ember-units/ember-client links: its .deb, .rpm and Flatpak packagers
       # and the Velopack packager (with --msi) are in it.
-      COMPOSE_RUST_REF: 9171cd5c2abc04e448a135acc1183236d0860097
+      COMPOSE_RUST_REF: 39d3d44dfceade16f9096098faba7c1c0bce3148
       FLATPAK_RUNTIME: "25.08"
       # Matches the velopack crate in drivers/ember-platform/Cargo.toml (feature `self-update`).
       VPK_VERSION: "1.2.161"
@@ -315,6 +315,8 @@ jobs:
           CHANNEL: ${{ matrix.channel }}
           COMPOSE_RUST_DIR: compose-rust
           EXECUTABLE: ember-units/ember-client/target/release/ember-app${{ runner.os == 'Windows' && '.exe' || '' }}
+          # What ember-app starts from beside itself. Setup.exe, .msi, .dmg, .AppImage and every update carry it.
+          EXTRA_EXECUTABLES: ember-units/ember-client/target/release/ember-ide-webview${{ runner.os == 'Windows' && '.exe' || '' }}
         run: |
           PACK_VERSION="${TAG#v}" bash .github/scripts/release/pack-velopack.sh
       - name: Checksums

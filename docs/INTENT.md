@@ -1310,6 +1310,12 @@ So Ember owns no PTY for a persistent terminal. *[provisional]*
 
 Rejected: keeping the node's own PTY sessions beside the keepers (two terminal systems, one of them unreachable without Ember, and two restore rules); moving the node's screen model into the keeper (the core keeper stays a byte ring with offsets, standard library only).
 
+### D62: The owner's time zone and language live on the server *[leader, 2026-12-04]*
+
+What the server counts by day or week (usage, the weekly summary mail) and what it writes for the owner (mail, notes) need one time zone and one language. They are kept on the server, as owner preferences, because the server does the counting and the writing when no client is open. SPEC `FR-S27`. The default time zone is the server machine's own zone (UTC when it cannot be detected), so a server that is never configured counts days the way its owner's clock does; the default language is Korean, the owner's.
+
+Rejected: keeping them in the client (a mail sent at night would have no client to ask); one setting per feature (usage and the summary mail would disagree about where a day ends); storing the detected zone as the value (moving the server to another zone would then keep the old one, so `null` means "the server's zone" and is resolved on every read).
+
 ### D63: A Windows main server and a Mac or Linux node *[user]*
 
 The owner's answer to a question dialog on or before 2026-11-22, before #1237: "Windows 마운트 만들기". A Windows main server mounts the remote session's project itself, as a ProjFS projection (`FR-X8`, #1236), so a session on a Mac or Linux node works on a Windows server. Owner, 2026-12-05, when asked again: "이미 정했어 이건 이전 결정 찾아봐".

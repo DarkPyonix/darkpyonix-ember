@@ -1,12 +1,13 @@
 //! The app's back (FR-L36): what the system back gesture or button does.
 //!
 //! The order is the same on every screen size: an open sheet or overlay held in the shared
-//! state closes first, then a detail view returns to its list, then any menu returns to 홈,
-//! and on 홈 with nothing open the press is not handled, so the system leaves the app.
+//! state closes first, then a detail view returns to its list, then any menu returns to 홈, then
+//! the open dashboard closes, and on 홈 with nothing open the press is not handled, so the system
+//! leaves the app.
 //!
 //! The press arrives as the toolkit's `BackRequested` (compose-rust#302: Android back, Escape,
 //! mouse button 4, the iOS edge swipe) on the shell's root ([`on_back_requested`]). An open
-//! toolkit `Sheet` or `Dialog` hears it before the root, so every sheet closes first, the ones a
+//! toolkit `Sheet` or `Dialog`, or the phone's tool menu, hears it before the root, so every sheet closes first, the ones a
 //! screen keeps in its own composable state (settings, project settings) included.
 
 use compose_rust::BackRequested;
@@ -27,6 +28,8 @@ pub enum BackStep {
     CloseProject,
     /// Any menu other than 홈, an open conversation included: go to 홈.
     Home,
+    /// 홈 with the dashboard open over it (FR-L39): close the dashboard.
+    CloseDashboard,
     /// 홈 with nothing open: not handled, the system leaves the app.
     Leave,
 }
@@ -38,6 +41,7 @@ pub fn back_step(
     detail_open: bool,
     project_open: bool,
     menu: NavMenu,
+    dash_open: bool,
 ) -> BackStep {
     if new_session_open {
         BackStep::CloseNewSession
@@ -49,6 +53,8 @@ pub fn back_step(
         BackStep::CloseProject
     } else if menu != NavMenu::Home {
         BackStep::Home
+    } else if dash_open {
+        BackStep::CloseDashboard
     } else {
         BackStep::Leave
     }
@@ -67,6 +73,7 @@ pub fn back(ui: &SharedUi) -> bool {
         ui.detail_open.get_untracked(),
         project_open,
         menu,
+        ui.dash.get_untracked().is_open(),
     );
     match step {
         BackStep::CloseNewSession => ui.close_new_session(),
@@ -74,6 +81,7 @@ pub fn back(ui: &SharedUi) -> bool {
         BackStep::CloseDetail => ui.detail_open.set(false),
         BackStep::CloseProject => ui.project_full.set(None),
         BackStep::Home => crate::app::ui::cr::shell::choose(ui, NavMenu::Home),
+        BackStep::CloseDashboard => ui.dash.set(ui.dash.get_untracked().on_close()),
         BackStep::Leave => return false,
     }
     true
@@ -96,12 +104,13 @@ mod tests {
 
     #[test]
     fn fr_l36_back_order_is_sheet_then_detail_then_home_then_leave() {
-        assert_eq!(back_step(true, true, true, true, NavMenu::Sessions), BackStep::CloseNewSession);
-        assert_eq!(back_step(false, true, true, true, NavMenu::Projects), BackStep::CloseCharacters);
-        assert_eq!(back_step(false, false, true, true, NavMenu::Channels), BackStep::CloseDetail);
-        assert_eq!(back_step(false, false, false, true, NavMenu::Projects), BackStep::CloseProject);
-        assert_eq!(back_step(false, false, false, false, NavMenu::Sessions), BackStep::Home);
-        assert_eq!(back_step(false, false, false, false, NavMenu::Home), BackStep::Leave);
+        assert_eq!(back_step(true, true, true, true, NavMenu::Sessions, true), BackStep::CloseNewSession);
+        assert_eq!(back_step(false, true, true, true, NavMenu::Projects, true), BackStep::CloseCharacters);
+        assert_eq!(back_step(false, false, true, true, NavMenu::Channels, true), BackStep::CloseDetail);
+        assert_eq!(back_step(false, false, false, true, NavMenu::Projects, true), BackStep::CloseProject);
+        assert_eq!(back_step(false, false, false, false, NavMenu::Sessions, false), BackStep::Home);
+        assert_eq!(back_step(false, false, false, false, NavMenu::Home, true), BackStep::CloseDashboard);
+        assert_eq!(back_step(false, false, false, false, NavMenu::Home, false), BackStep::Leave);
     }
 
     #[test]
@@ -116,6 +125,18 @@ mod tests {
         assert_eq!(ui.menu.get_untracked(), NavMenu::Home);
         assert_eq!(ui.route.get_untracked(), Route::Projects);
         assert!(!back(&ui), "홈 with nothing open leaves the app");
+    }
+
+    #[test]
+    fn fr_l36_back_closes_the_open_dashboard_before_leaving_the_app() {
+        use crate::app::ui::dash_pull::DashPull;
+        let ui = SharedUi::new(Prefs::default());
+        ui.set_menu(NavMenu::Home);
+        ui.dash.set(DashPull::Open);
+        assert!(back(&ui), "the dashboard takes the press");
+        assert_eq!(ui.dash.get_untracked(), DashPull::Closed);
+        assert_eq!(ui.menu.get_untracked(), NavMenu::Home);
+        assert!(!back(&ui), "then 홈 leaves the app");
     }
 
     #[test]

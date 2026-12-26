@@ -632,6 +632,9 @@ pub struct ToolEntry {
     pub name: String,
     #[serde(default)]
     pub access: ToolAccess,
+    /// A registered integration's provider: `calendar`, `slack`, `discord`, `gmail` or `github`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     /// The endpoint that supplies the integration card data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_path: Option<String>,
@@ -699,6 +702,109 @@ pub struct RegisterCli {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server_path: Option<String>,
     pub kind_detail: &'static str,
+}
+
+/// `POST /api/tools/integrations` (owner only): register an integration on a connection the server
+/// operator provisioned. `provider` is `calendar`, `slack`, `discord` or `gmail`; `connection` is
+/// the provisioned connection's name. Credentials stay on the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RegisterIntegration {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub connection: String,
+}
+
+/// `POST /api/mcp` (owner only, FR-A7): a stdio command with its arguments, or an HTTP endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RegisterMcp {
+    pub name: String,
+    /// `stdio` or `http`.
+    pub transport: &'static str,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl RegisterMcp {
+    pub fn stdio(name: &str, command: &str, args: Vec<String>) -> Self {
+        Self { name: name.into(), transport: "stdio", command: command.into(), args, url: None }
+    }
+
+    pub fn http(name: &str, url: &str) -> Self {
+        Self { name: name.into(), transport: "http", command: String::new(), args: Vec::new(), url: Some(url.into()) }
+    }
+}
+
+/// One block of a calendar integration's day (`GET /api/tools/integrations/{id}/metrics`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct MetricsBlock {
+    pub start: String,
+    pub end: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+}
+
+/// `GET /api/tools/integrations/{id}/metrics`: what the provider reports for a registered
+/// integration. `state` is `connected`, `disconnected`, `reauth_required` or `unavailable`; the
+/// calendar fields come only from a calendar.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct IntegrationMetrics {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub checked_at: i64,
+    #[serde(default)]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub channels: Vec<String>,
+    #[serde(default)]
+    pub time_zone: Option<String>,
+    #[serde(default)]
+    pub day: Option<String>,
+    #[serde(default)]
+    pub meeting_count: Option<u64>,
+    #[serde(default)]
+    pub focus_minutes: Option<i64>,
+    #[serde(default)]
+    pub timeline: Vec<MetricsBlock>,
+    /// Slack only (FR-S14d): approval messages delivered in the last 7 days.
+    #[serde(default)]
+    pub notifications_delivered: Option<u64>,
+    /// Slack only (FR-S14d): approvals completed there in the last 7 days.
+    #[serde(default)]
+    pub approvals_completed: Option<u64>,
+    /// Gmail with a weekly summary only (FR-S14g).
+    #[serde(default)]
+    pub summary: Option<WeeklySummary>,
+}
+
+/// Gmail's weekly usage summary (FR-S14g). `weekday` is `mon` to `sun`; the times are Unix
+/// milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct WeeklySummary {
+    pub weekday: String,
+    pub hour: u32,
+    pub time_zone: String,
+    pub next_at: Option<i64>,
+    pub last_sent_at: Option<i64>,
+    pub last_failure: Option<SummaryFailure>,
+}
+
+/// Why the weekly summary was not sent: `reauth_required` or `unavailable`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct SummaryFailure {
+    pub at: i64,
+    pub code: String,
 }
 
 /// `GET /api/tools` (FR-S14): every tool on the server by kind. Credentials are never in it.
@@ -1534,6 +1640,25 @@ impl Api {
         let body = serde_json::to_value(body).expect("RegisterCli serialises");
         Self::check(self.send(Method::POST, "/tools/clis", Some(body)).await?)?;
         Ok(())
+    }
+
+    /// Register an integration on a provisioned connection (owner only). The answer is the new
+    /// row with its `status_path`.
+    pub async fn register_integration(&self, body: &RegisterIntegration) -> ApiResult<ToolEntry> {
+        let body = serde_json::to_value(body).expect("RegisterIntegration serialises");
+        Self::decode(self.send(Method::POST, "/tools/integrations", Some(body)).await?)
+    }
+
+    /// Register an MCP server (owner only, FR-A7). The answer's body is not read.
+    pub async fn register_mcp(&self, body: &RegisterMcp) -> ApiResult<()> {
+        let body = serde_json::to_value(body).expect("RegisterMcp serialises");
+        Self::check(self.send(Method::POST, "/mcp", Some(body)).await?)?;
+        Ok(())
+    }
+
+    /// What the provider reports for one registered integration.
+    pub async fn integration_metrics(&self, id: &str) -> ApiResult<IntegrationMetrics> {
+        self.get(&format!("/tools/integrations/{}/metrics", seg(id))).await
     }
 
     /// Every project with its assigned computers.
@@ -2916,6 +3041,79 @@ impl Api {
     pub async fn subagents(&self, session_id: &str) -> ApiResult<SubAgents> {
         self.get(&format!("/sessions/{}/subagents", seg(session_id))).await
     }
+
+    /// A session's context use as its harness reported it (FR-L18.12).
+    pub async fn session_context(&self, session_id: &str) -> ApiResult<SessionContext> {
+        self.get(&format!("/sessions/{}/context", seg(session_id))).await
+    }
+
+    /// The files changed in a session's folder since its start commit (FR-L18.14).
+    pub async fn session_changes(&self, session_id: &str) -> ApiResult<SessionChanges> {
+        self.get(&format!("/sessions/{}/changes", seg(session_id))).await
+    }
+
+    /// The pull requests a session made (FR-L18.13).
+    pub async fn session_outputs(&self, session_id: &str) -> ApiResult<SessionOutputs> {
+        self.get(&format!("/sessions/{}/outputs", seg(session_id))).await
+    }
+}
+
+/// One pull request of [`SessionOutputs`]. `state` is `open`, `closed` or `merged`, and `None`
+/// when only its creation is known.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SessionOutput {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub state: Option<String>,
+    pub head: Option<String>,
+    pub created_at: i64,
+}
+
+/// `GET /api/sessions/{id}/outputs` (FR-L18.13), newest first. `source` is `github` or `relay`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SessionOutputs {
+    pub session_id: String,
+    pub source: String,
+    pub outputs: Vec<SessionOutput>,
+}
+
+/// `GET /api/sessions/{id}/context` (FR-L18.12). Without `supported` no figure is known.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SessionContext {
+    pub session_id: String,
+    pub supported: bool,
+    /// `harness` or `not_reported_yet` when not supported.
+    pub reason: Option<String>,
+    pub used_tokens: Option<u64>,
+    pub window_tokens: Option<u64>,
+    pub model: Option<String>,
+    pub reported_at: Option<i64>,
+}
+
+/// One file of [`SessionChanges`]. A file without counts (binary, or too large) has neither.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SessionChange {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: String,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+}
+
+/// `GET /api/sessions/{id}/changes` (FR-L18.14).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SessionChanges {
+    pub session_id: String,
+    pub base: String,
+    pub files: Vec<SessionChange>,
+    pub additions: u64,
+    pub deletions: u64,
 }
 
 // ---- agent communication timeline (FR-L18.5) ----------------------------------------------------

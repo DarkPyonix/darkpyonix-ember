@@ -101,7 +101,6 @@ pub fn main() -> ExitCode {
         },
     };
     set_document(&page_url(&shown.screen));
-    let title = shown.title.clone();
     if SHOWN.set(shown).is_err() {
         unreachable!("main runs once");
     }
@@ -111,7 +110,7 @@ pub fn main() -> ExitCode {
     let scheme = try_services().map(|s| s.ui.theme_pref.get_untracked()).unwrap_or_default().color_scheme();
     compose_rust::LaunchBuilder::new()
         .with_theme(crate::app::ui::fonts::app_theme(scheme))
-        .with_window(window_chrome(compose_rust::schema::Window::new().with_title(title.as_str()).with_size(SIZE.0, SIZE.1)))
+        .with_window(window_chrome(compose_rust::schema::Window::new().with_title(shown().title.as_str()).with_size(SIZE.0, SIZE.1)))
         .windows()
         .on_last_window_closed(LastWindowClosed::Exit)
         .launch(Root);
@@ -131,7 +130,7 @@ fn main_server(with_app: bool) -> Result<Source, String> {
     if s.demo.is_some() {
         return Err(crate::app::demo::UNAVAILABLE.to_owned());
     }
-    Ok(Source::Online(s.client.api()))
+    Ok(Source::Online(s.client.api().clone()))
 }
 
 /// The installed app `id`. An offline one reads its folder only: no key, no server.

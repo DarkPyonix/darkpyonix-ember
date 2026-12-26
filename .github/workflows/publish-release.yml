@@ -185,6 +185,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: python .github/scripts/checks/pe-stack-reserve.py ember-units/ember-client/target/release/ember-app.exe --min-bytes 67108864
+      # The Start menu and the taskbar show the program file's own icon, and 0.2.0's had none (#1448).
+      - name: The program files carry the app icon (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          for program in ember-app ember-ide-webview; do
+            python .github/scripts/checks/pe-icon.py "ember-units/ember-client/target/release/$program.exe" ember-units/ember-client/assets/brand/app-icon.ico
+          done
       - uses: actions/checkout@v5
         with:
           repository: DarkPyonix/compose-rust

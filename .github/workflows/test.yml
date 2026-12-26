@@ -146,6 +146,9 @@ jobs:
       - name: Release PE stack reserve script (#880)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/pe-stack-reserve.test.sh
+      - name: Release program icon script (#1448)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/pe-icon.test.sh
 
       - name: Vendored Code-OSS CSS equals pristine plus patch (offline)
         if: ${{ !cancelled() }}

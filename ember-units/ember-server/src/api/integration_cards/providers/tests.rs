@@ -102,7 +102,7 @@ fn fr_l38_discord_lists_only_live_configured_channels() {
 #[test]
 fn fr_s14_provider_secrets_do_not_enter_card_payloads() {
     let connection: ProvisionedConnection = serde_json::from_value(json!({
-        "provider":"gmail","token":"credential-not-for-the-card"
+        "provider":"gmail","refresh": {"client_id": "c", "client_secret": "s", "refresh_token": "credential-not-for-the-card"}
     }))
     .unwrap();
     assert_eq!(connection.provider(), Provider::Gmail);

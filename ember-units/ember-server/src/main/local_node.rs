@@ -101,6 +101,14 @@ pub struct LocalNode {
     work: WorkClient,
     /// The node's path policy (a handle; the roots added through it are the node's, FR-W4e).
     policy: ember_node::policy::PathPolicy,
+    /// The node's start (SPEC FR-W4 step 6, FR-W7a): the same task a standalone node runs.
+    start: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for LocalNode {
+    fn drop(&mut self) {
+        self.start.abort();
+    }
 }
 
 impl LocalNode {
@@ -133,12 +141,15 @@ impl LocalNode {
         }
         node.terms().set_max_running(MAX_LOCAL_TERMS);
         let policy = node.policy().clone();
+        // One rule for every computer (SPEC FR-W4 step 6, `INTENT.md` D65): the local node starts
+        // the way `ember-node` does, installing a missing OSE, then applying kept settings again.
+        let start = ember_node::editor_settings::spawn_reapply(&node);
         let handler = match calls {
             Some(calls) => ember_node::work::handler_calling(node, calls),
             None => ember_node::work::handler(node),
         };
         let work = WorkClient::in_process(handler);
-        Ok(LocalNode { work, policy })
+        Ok(LocalNode { work, policy, start })
     }
 }
 

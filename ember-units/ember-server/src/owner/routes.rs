@@ -208,6 +208,8 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("DELETE", "/api/mcp/{id}", Owner),
     ("GET", "/api/mcp/{id}", Token),
     ("PATCH", "/api/mcp/{id}", Owner),
+    ("GET", "/api/owner/preferences", Owner),
+    ("PUT", "/api/owner/preferences", Owner),
     ("DELETE", "/api/owner/profile", Owner),
     ("GET", "/api/owner/profile", Token),
     ("PUT", "/api/owner/profile", Owner),
@@ -247,7 +249,9 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("POST", "/api/sessions/{id}/approvals/{approval_id}", Owner),
     ("PUT", "/api/sessions/{id}/approve-all", Owner),
     ("GET", "/api/sessions/{id}/computer", Token),
+    ("GET", "/api/sessions/{id}/changes", Token),
     ("PUT", "/api/sessions/{id}/computer", Token),
+    ("GET", "/api/sessions/{id}/context", Token),
     ("PUT", "/api/sessions/{id}/designated-computer", Token),
     ("GET", "/api/sessions/{id}/events", Token),
     ("GET", "/api/sessions/{id}/export", Token),
@@ -258,6 +262,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("POST", "/api/sessions/{id}/lease", Token),
     ("GET", "/api/sessions/{id}/mentions", Token),
     ("POST", "/api/sessions/{id}/messages", Token),
+    ("GET", "/api/sessions/{id}/outputs", Token),
     ("POST", "/api/sessions/{id}/questions/{question_id}/answer", Token),
     ("GET", "/api/sessions/{id}/runs", Token),
     ("GET", "/api/sessions/{id}/runs/{run}/attach", Token),
@@ -277,6 +282,8 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("POST", "/api/tools/integrations", Owner),
     ("GET", "/api/tools/integrations/{id}/activity", Token),
     ("GET", "/api/tools/integrations/{id}/metrics", Token),
+    ("GET", "/api/tools/integrations/{id}/discord/bridges", Token),
+    ("PUT", "/api/tools/integrations/{id}/discord/bridges", Owner),
     ("PUT", "/api/tools/{kind}/{id}/access", Owner),
     ("GET", "/api/transfers", Token),
     ("DELETE", "/api/transfers/history", Token),
@@ -401,6 +408,14 @@ mod tests {
         assert!(owner_route(&Method::POST, "/api/computers/local/manager-forward"));
         assert!(!owner_route(&Method::GET, "/api/computers/c1/manager-forward"));
         assert_eq!(classify(&Method::GET, "/api/computers/c1/manager-forward"), Some(Token));
+    }
+
+    /// FR-S27: the owner preferences are the owner's alone, to read and to change.
+    #[test]
+    fn fr_s27_owner_preferences_are_owner_routes() {
+        assert!(owner_route(&Method::GET, "/api/owner/preferences"));
+        assert!(owner_route(&Method::PUT, "/api/owner/preferences"));
+        assert_eq!(classify(&Method::POST, "/api/owner/preferences"), None);
     }
 
     #[test]

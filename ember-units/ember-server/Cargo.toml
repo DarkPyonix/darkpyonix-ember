@@ -27,6 +27,9 @@ chacha20poly1305 = "0.10"
 # Scheduled tasks (FR-A8): instants and IANA time zones for cron schedules.
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 chrono-tz = "0.10"
+# The server's own IANA zone, the default of the owner's time zone (FR-S27; MIT or Apache-2.0).
+# Already in this lock file through chrono's `clock` feature.
+iana-time-zone = "0.1"
 # Cron expressions for schedules (FR-A8; MIT): five fields, L/W/#, evaluated in any chrono zone.
 croner = "2"
 futures = "0.3"
@@ -45,7 +48,8 @@ tokio = { version = "1", features = ["full"] }
 # In-process node for the local computer (git relay, FR-G4).
 tower = { version = "0.5", features = ["util"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
-tokio-tungstenite = "0.29"
+# wss for Slack Socket Mode (FR-S14d) and the Discord Gateway (FR-L38a): rustls with webpki roots, as reqwest uses.
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 # The guest door's own HTTP/1 server (header-read timeout, which axum::serve lacks): both are
 # already in the tree through axum, no new crate. Features checked in the registry sources
 # (hyper 1.11.1, hyper-util 0.1.21): `server-graceful` is hyper-util's graceful shutdown helper.
@@ -178,6 +182,11 @@ path = "tests/composed/fr_w4_local_node_denied.rs"
 required-features = ["local-node"]
 
 [[test]]
+name = "fr_w4_local_node_first_start"
+path = "tests/composed/fr_w4_local_node_first_start.rs"
+required-features = ["local-node"]
+
+[[test]]
 name = "fr_w4e_local_roots"
 path = "tests/composed/fr_w4e_local_roots.rs"
 required-features = ["local-node"]
@@ -236,6 +245,11 @@ required-features = ["local-node"]
 [[test]]
 name = "fr_x12_manager_forward"
 path = "tests/composed/fr_x12_manager_forward.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "session_outputs"
+path = "tests/composed/session_outputs.rs"
 required-features = ["local-node"]
 
 [[test]]

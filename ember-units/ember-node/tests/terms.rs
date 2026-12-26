@@ -716,3 +716,24 @@ async fn fr_p1_terms_running_session_cap_refuses_one_more() {
     })
     .await;
 }
+
+/// A finished session the node forgets has its keeper ended too: a keeper left running is found
+/// again by the next listing, and the attach restarts the idle time after which it ends.
+#[tokio::test]
+async fn fr_p9_forgotten_finished_sessions_leave_no_keeper() {
+    within(async {
+        let f = start().await;
+        f.node.terms().set_max_finished(1);
+        let mut last = String::new();
+        for _ in 0..3 {
+            last = f.client.term_create(req(&f.root, &["/bin/sh", "-c", "exit 0"])).await.unwrap().term.unwrap().id;
+            wait_state(&f.client, &last, TermState::Exited).await;
+        }
+        while f.keepers.ids() != [last.clone()] {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        let kept = f.client.term_get(&last).await.unwrap();
+        assert_eq!((kept.state(), kept.id), (TermState::Exited, last), "the newest finished session stays");
+    })
+    .await;
+}

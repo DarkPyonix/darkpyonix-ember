@@ -770,6 +770,9 @@ fn BubbleRow(bubble: &BubbleView, harness: &str, project: &str) {
                             if bubble.guest {
                                 Pill("게스트", PillTone::Grey, true);
                             }
+                            if bubble.integration {
+                                Pill("연동", PillTone::Grey, true);
+                            }
                         }) };
                     }
                     { use ::compose_rust::ui::Row; Row!(space_role = SpaceRole::Xs, alignment = Alignment::BottomStart, {

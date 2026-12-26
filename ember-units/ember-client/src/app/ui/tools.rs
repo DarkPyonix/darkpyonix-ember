@@ -15,7 +15,7 @@
 use crate::app::ui::github_card::{CiResult, GithubCard};
 pub use crate::core::api::{
     access_cap, effective_mode, AccessLevel, AccessScope, EffectiveMode, ToolAccess, ToolAccessEdit, ToolEntry, ToolKind,
-    ToolMode, ToolsCatalog,
+    IntegrationMetrics, RegisterIntegration, RegisterMcp, ToolMode, ToolsCatalog,
 };
 
 pub const TITLE: &str = "도구";
@@ -29,6 +29,7 @@ pub const RELAY_NOTE: &str = "서버에서 실행 · 노드 터미널로 중계"
 pub const ACCESS: &str = "접근 권한";
 pub const DEFAULT_ROW: &str = "기본값";
 pub const DEFAULT_HINT: &str = "프로젝트, 에이전트, 세션 어디에도 설정이 없을 때 적용";
+pub const DEFAULT_CLOSED_HINT: &str = "프로젝트, 에이전트, 세션에서 허용해야 사용할 수 있습니다";
 pub const PROJECTS_HEAD: &str = "프로젝트";
 pub const AGENTS_HEAD: &str = "에이전트";
 pub const AGENTS_HINT: &str = "에이전트 종류마다 정합니다. 모든 프로젝트의 그 에이전트 세션에 적용됩니다.";
@@ -52,9 +53,8 @@ pub const SESSION_OPEN: &str = "설정";
 /// The conversation top bar's shield button (mockup `data-act="tasheet"`).
 pub const SESSION_TOOLS_BUTTON: &str = "이 세션의 도구 접근";
 pub const OPEN_IN_TOOLS: &str = "도구 화면에서 보기";
-/// The header's primary action (mockup `data-tladd`). The one kind the client can register is a
-/// CLI or a skill (`POST /api/tools/clis`, FR-S18a), so it opens that sheet. The mockup's 연동 추가
-/// and MCP 서버 추가 have no call behind them and are not drawn.
+/// The header's primary action (mockup `data-tladd`): it opens the CLI or Skill register sheet
+/// (`POST /api/tools/clis`, FR-S18a). Each section has its own add button for its kind.
 pub const ADD_TOOL: &str = "도구 추가";
 /// The CLI row's line in the access sheet's subtitle (mockup `tlDraw`: `CLI & Skill · 2.62.0 ·
 /// 서버에서 실행`, FR-X8).
@@ -96,6 +96,155 @@ pub const REC_SKILLS_NOTE: &str = "이 CLI를 등록할 때 설치 도구가 알
 pub const REC_REGISTER: &str = "스킬 등록";
 /// The register sheet's line when a recommendation opened it (FR-S18b).
 pub const PREFILL_INTRO: &str = "추천 스킬을 등록합니다. 서버에 있는 그 스킬의 폴더를 정하고 등록을 누르면 등록됩니다.";
+/// 연동 추가 (mockup `data-intadd`): the button and its sheet (`POST /api/tools/integrations`). The
+/// server only accepts a connection its operator provisioned, so the sheet names one; credentials
+/// never pass through the client.
+pub const INT_ADD_LABEL: &str = "연동 추가";
+pub const FIELD_INT_NAME: &str = "이름";
+pub const FIELD_INT_CONNECTION: &str = "서버의 연결 이름";
+pub const INT_ADD_INTRO: &str = "서버 관리자가 ember-server에 준비한 연결을 이름으로 고릅니다. 토큰과 계정은 서버에만 있고 클라이언트로 오지 않습니다.";
+/// The providers the server knows, as (request value, label).
+pub const INT_PROVIDERS: [(&str, &str); 5] = [("github", "GitHub"), ("calendar", "Google 캘린더"), ("slack", "Slack"), ("discord", "Discord"), ("gmail", "Gmail")];
+/// MCP 서버 추가 (mockup `data-tladd="mcp"`, `POST /api/mcp`, FR-A7): stdio or HTTP.
+pub const MCP_ADD_LABEL: &str = "MCP 서버 추가";
+pub const MCP_STDIO: &str = "stdio";
+pub const MCP_HTTP: &str = "HTTP";
+pub const FIELD_MCP_NAME: &str = "이름";
+pub const FIELD_MCP_COMMAND: &str = "명령과 인수";
+pub const FIELD_MCP_URL: &str = "엔드포인트 URL";
+pub const MCP_ADD_INTRO: &str = "ember-server가 띄우고 허용된 세션의 에이전트 CLI에 붙입니다. 바뀐 설정은 각 에이전트가 다음에 시작할 때 적용됩니다.";
+/// An integration card's line while its numbers load or when they fail.
+pub const METRICS_LOADING: &str = "상태를 확인하는 중입니다";
+pub const METRICS_FAILED: &str = "상태를 읽지 못했습니다";
+
+/// The integration sheet's request, or `None` while a field is empty or the provider is unknown.
+/// The id is the name in lowercase with other characters as `-`, or the provider and connection
+/// when the name has no such character.
+pub fn integration_registration(provider: &str, name: &str, connection: &str) -> Option<RegisterIntegration> {
+    let (name, connection) = (name.trim(), connection.trim());
+    if name.is_empty() || connection.is_empty() || !INT_PROVIDERS.iter().any(|(p, _)| *p == provider) {
+        return None;
+    }
+    let slug = |s: &str| -> String {
+        let id: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c.to_ascii_lowercase() } else { '-' }).collect();
+        id.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
+    };
+    let mut id = slug(name);
+    if id.is_empty() {
+        id = slug(&format!("{provider}-{connection}"));
+    }
+    Some(RegisterIntegration { id, name: name.into(), provider: provider.into(), connection: connection.into() })
+}
+
+/// The MCP sheet's request, or `None` while a field is empty. A stdio command is split on
+/// whitespace into the command and its arguments; an HTTP endpoint must be an http(s) URL.
+pub fn mcp_registration(http: bool, name: &str, target: &str) -> Option<RegisterMcp> {
+    let (name, target) = (name.trim(), target.trim());
+    if name.is_empty() || target.is_empty() {
+        return None;
+    }
+    if http {
+        return (target.starts_with("https://") || target.starts_with("http://")).then(|| RegisterMcp::http(name, target));
+    }
+    let mut words = target.split_whitespace();
+    let command = words.next()?;
+    Some(RegisterMcp::stdio(name, command, words.map(str::to_string).collect()))
+}
+
+/// Whether a row's `status_path` is the server's metrics route (GitHub has its own card).
+pub fn has_metrics(status_path: Option<&str>) -> bool {
+    status_path.is_some_and(|p| p.starts_with("/api/tools/integrations/") && p.ends_with("/metrics"))
+}
+
+/// An integration card's state pill from its metrics (mockup `INT_ST`).
+pub fn metrics_pill(m: &IntegrationMetrics) -> (&'static str, StateTone) {
+    match m.state.as_str() {
+        "connected" => ("연결됨", StateTone::Green),
+        "reauth_required" => ("다시 연결 필요", StateTone::Orange),
+        "disconnected" => ("연결 안 됨", StateTone::Grey),
+        _ => ("확인 불가", StateTone::Orange),
+    }
+}
+
+/// An integration card's big numbers (mockup `.int-stats`).
+pub fn metrics_stats(m: &IntegrationMetrics) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    if let Some(n) = m.meeting_count {
+        out.push(("오늘 회의", n.to_string()));
+    }
+    if let Some(f) = m.focus_minutes {
+        out.push(("집중 시간", format!("{}h {:02}m", f / 60, f % 60)));
+    }
+    if let Some(n) = m.approvals_completed {
+        out.push(("Slack에서 승인", n.to_string()));
+    }
+    if let Some(n) = m.notifications_delivered {
+        out.push(("보낸 알림", n.to_string()));
+    }
+    // Slack's channels are in the lines under its name; its numbers are the two above.
+    if !m.channels.is_empty() && m.notifications_delivered.is_none() {
+        out.push(("채널", m.channels.len().to_string()));
+    }
+    if let Some((s, day)) = m.summary.as_ref().and_then(|s| Some((s, summary_weekday(&s.weekday)?))) {
+        out.push(("주간 요약", format!("{day} {:02}:00", s.hour)));
+    }
+    out
+}
+
+/// The day of a weekly summary (`mon` to `sun`).
+fn summary_weekday(day: &str) -> Option<&'static str> {
+    Some(match day {
+        "mon" => "월",
+        "tue" => "화",
+        "wed" => "수",
+        "thu" => "목",
+        "fri" => "금",
+        "sat" => "토",
+        "sun" => "일",
+        _ => return None,
+    })
+}
+
+/// What Slack's two numbers cover.
+pub const SLACK_WINDOW_NOTE: &str = "최근 7일";
+
+/// The lines under an integration card's numbers: what Slack's cover, and when Gmail's weekly
+/// summary goes out, last went out and failed, in the summary's time zone.
+pub fn metrics_notes(m: &IntegrationMetrics) -> Vec<String> {
+    let mut out = Vec::new();
+    if m.notifications_delivered.is_some() || m.approvals_completed.is_some() {
+        out.push(SLACK_WINDOW_NOTE.to_string());
+    }
+    let Some((s, tz)) = m.summary.as_ref().and_then(|s| Some((s, s.time_zone.parse::<chrono_tz::Tz>().ok()?))) else {
+        return out;
+    };
+    let at = |ms: i64| {
+        use chrono::{Datelike, Timelike};
+        let t = chrono::DateTime::from_timestamp_millis(ms)?.with_timezone(&tz);
+        Some(format!("{}월 {}일 {:02}:{:02}", t.month(), t.day(), t.hour(), t.minute()))
+    };
+    if let Some(t) = s.next_at.and_then(at) {
+        out.push(format!("다음 발송 {t}"));
+    }
+    if let Some(t) = s.last_sent_at.and_then(at) {
+        out.push(format!("마지막 발송 {t}"));
+    }
+    if let Some((f, t)) = s.last_failure.as_ref().and_then(|f| Some((f, at(f.at)?))) {
+        let why = if f.code == "reauth_required" { "다시 연결해야 합니다" } else { "Gmail에 연결하지 못했습니다" };
+        out.push(format!("발송 실패 {t}: {why}"));
+    }
+    out
+}
+
+/// The lines under an integration's name from its metrics: the account, then the channels.
+pub fn metrics_lines(m: &IntegrationMetrics) -> Vec<String> {
+    let mut out: Vec<String> = m.account.iter().cloned().collect();
+    if !m.channels.is_empty() {
+        out.push(m.channels.join(" · "));
+    }
+    out
+}
+
 /// The section title of a kind (mockup `TL_KIND`).
 pub fn kind_label(kind: ToolKind) -> &'static str {
     match kind {
@@ -621,6 +770,8 @@ pub struct ToolRow {
     pub version: Option<String>,
     /// The tile's picture.
     pub glyph: Glyph,
+    /// An integration the server reports numbers for (`GET /api/tools/integrations/{id}/metrics`).
+    pub metrics: bool,
 }
 
 /// The card's heading over an integration's latest agent uses (FR-S14c).
@@ -683,6 +834,7 @@ pub fn row(kind: ToolKind, e: &ToolEntry, dir: &Directory) -> ToolRow {
         pill_kind: kind_pill(kind, e),
         version: e.version.clone().filter(|v| !v.trim().is_empty()),
         glyph: glyph(kind, e),
+        metrics: kind == ToolKind::Integration && has_metrics(e.status_path.as_deref()),
     }
 }
 
@@ -770,15 +922,18 @@ impl Tri {
     }
 }
 
-pub fn default_tri(a: &ToolAccess) -> Tri {
+/// The default's control. It is locked at 차단 for an integration that reads a calendar, a chat or
+/// a mailbox (FR-S14h): the server opens those at a project, an agent or a session only.
+pub fn default_tri(entry: &ToolEntry, a: &ToolAccess) -> Tri {
+    let closed = matches!(entry.provider.as_deref(), Some("calendar" | "slack" | "discord" | "gmail"));
     Tri {
         scope: AccessScope::Default,
         id: None,
         explicit: Some(a.default),
         follow: Some(a.default),
         cap: None,
-        locked: false,
-        caption: DEFAULT_HINT.to_string(),
+        locked: closed,
+        caption: if closed { DEFAULT_CLOSED_HINT } else { DEFAULT_HINT }.to_string(),
     }
 }
 
@@ -1233,6 +1388,90 @@ mod tests {
         assert_eq!(skill_registration(&bare, "/srv/skills/pdf").unwrap().name, "pdf");
     }
 
+    #[test]
+    fn fr_l38_integration_registration_maps_the_sheet_fields_to_the_request() {
+        let r = integration_registration("calendar", " 팀 캘린더 ", "team").unwrap();
+        assert_eq!((r.id.as_str(), r.name.as_str(), r.provider.as_str(), r.connection.as_str()), ("calendar-team", "팀 캘린더", "calendar", "team"));
+        assert_eq!(integration_registration("slack", "Ops Slack", "ops").unwrap().id, "ops-slack");
+        assert!(integration_registration("slack", "", "ops").is_none());
+        assert!(integration_registration("slack", "x", " ").is_none());
+        assert!(integration_registration("teams", "x", "y").is_none());
+    }
+
+    #[test]
+    fn fr_l38_mcp_registration_splits_a_command_or_takes_a_url() {
+        let s = mcp_registration(false, "Playwright", "npx  @playwright/mcp --headless").unwrap();
+        assert_eq!((s.transport, s.command.as_str()), ("stdio", "npx"));
+        assert_eq!(s.args, vec!["@playwright/mcp".to_string(), "--headless".to_string()]);
+        let h = mcp_registration(true, "Docs", "https://mcp.example.com/mcp").unwrap();
+        assert_eq!((h.transport, h.url.as_deref()), ("http", Some("https://mcp.example.com/mcp")));
+        assert!(mcp_registration(true, "Docs", "ftp://x").is_none());
+        assert!(mcp_registration(false, "", "npx").is_none());
+        assert!(mcp_registration(false, "x", "  ").is_none());
+    }
+
+    #[test]
+    fn fr_l38_integration_metrics_give_the_cards_pill_numbers_and_lines() {
+        assert!(has_metrics(Some("/api/tools/integrations/slack/metrics")));
+        assert!(!has_metrics(Some("/api/integrations/github")) && !has_metrics(None));
+        let cal = IntegrationMetrics {
+            provider: "calendar".into(),
+            state: "connected".into(),
+            account: Some("team@example.com".into()),
+            meeting_count: Some(3),
+            focus_minutes: Some(150),
+            ..Default::default()
+        };
+        assert_eq!(metrics_pill(&cal).0, "연결됨");
+        assert_eq!(metrics_stats(&cal), vec![("오늘 회의", "3".to_string()), ("집중 시간", "2h 30m".to_string())]);
+        assert_eq!(metrics_lines(&cal), vec!["team@example.com".to_string()]);
+        let slack = IntegrationMetrics { state: "reauth_required".into(), channels: vec!["#ops".into(), "#ci".into()], ..Default::default() };
+        assert_eq!(metrics_pill(&slack).0, "다시 연결 필요");
+        assert_eq!(metrics_stats(&slack), vec![("채널", "2".to_string())]);
+        assert_eq!(metrics_lines(&slack), vec!["#ops · #ci".to_string()]);
+        assert_eq!(metrics_pill(&IntegrationMetrics { state: "unavailable".into(), ..Default::default() }).0, "확인 불가");
+    }
+
+    #[test]
+    fn fr_l38_slack_card_shows_its_seven_day_counts() {
+        let slack = IntegrationMetrics {
+            provider: "slack".into(),
+            state: "unavailable".into(),
+            channels: vec!["#ops".into()],
+            notifications_delivered: Some(41),
+            approvals_completed: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(metrics_stats(&slack), vec![("Slack에서 승인", "0".to_string()), ("보낸 알림", "41".to_string())]);
+        assert_eq!(metrics_notes(&slack), vec![SLACK_WINDOW_NOTE.to_string()]);
+        assert!(metrics_notes(&IntegrationMetrics::default()).is_empty());
+    }
+
+    #[test]
+    fn fr_l38_gmail_card_shows_its_weekly_summary() {
+        use crate::core::api::{SummaryFailure, WeeklySummary};
+        // Monday 2026-12-28 00:00 UTC is 09:00 in Seoul.
+        let monday = 1_798_416_000_000;
+        let summary = WeeklySummary { weekday: "mon".into(), hour: 9, time_zone: "Asia/Seoul".into(), next_at: Some(monday), ..Default::default() };
+        let card = |summary| IntegrationMetrics { provider: "gmail".into(), summary: Some(summary), ..Default::default() };
+        let waiting = card(summary.clone());
+        assert_eq!(metrics_stats(&waiting), vec![("주간 요약", "월 09:00".to_string())]);
+        assert_eq!(metrics_notes(&waiting), vec!["다음 발송 12월 28일 09:00".to_string()]);
+        let failed = |code: &str| {
+            card(WeeklySummary {
+                last_sent_at: Some(monday - 14 * 86_400_000),
+                last_failure: Some(SummaryFailure { at: monday - 7 * 86_400_000, code: code.into() }),
+                ..summary.clone()
+            })
+        };
+        assert_eq!(
+            metrics_notes(&failed("reauth_required")),
+            ["다음 발송 12월 28일 09:00", "마지막 발송 12월 14일 09:00", "발송 실패 12월 21일 09:00: 다시 연결해야 합니다"]
+        );
+        assert_eq!(metrics_notes(&failed("unavailable"))[2], "발송 실패 12월 21일 09:00: Gmail에 연결하지 못했습니다");
+        assert!(metrics_stats(&IntegrationMetrics { provider: "gmail".into(), ..Default::default() }).is_empty(), "no schedule, no number");
+    }
+
     fn chips_of(c: &ToolsCatalog) -> Vec<String> {
         filter_chips(c).into_iter().map(|(_, l)| l).collect()
     }
@@ -1279,7 +1518,7 @@ mod tests {
         assert_eq!(codex.explicit, Some(Ask));
         assert_eq!(codex.caption, "이 에이전트의 세션 1개에 최소 확인");
         assert_eq!(agent_tri(&a, "claude-code", &d).caption, "설정 안 함 · 세션 2개");
-        assert_eq!(default_tri(&a).caption, DEFAULT_HINT);
+        assert_eq!(default_tri(&ToolEntry::default(), &a).caption, DEFAULT_HINT);
     }
 
     #[test]
@@ -1318,8 +1557,8 @@ mod tests {
     fn fr_l38_access_sheet_press_produces_the_scoped_request() {
         let a = github();
         let d = dir();
-        assert_eq!(press(true, &default_tri(&a), Deny), Some(ToolAccessEdit { scope: AccessScope::Default, id: None, mode: Some(Deny) }));
-        assert_eq!(press(true, &default_tri(&a), Ask), None);
+        assert_eq!(press(true, &default_tri(&ToolEntry::default(), &a), Deny), Some(ToolAccessEdit { scope: AccessScope::Default, id: None, mode: Some(Deny) }));
+        assert_eq!(press(true, &default_tri(&ToolEntry::default(), &a), Ask), None);
         assert_eq!(
             press(true, &project_tri(&a, "core", &d), Allow),
             Some(ToolAccessEdit { scope: AccessScope::Project, id: Some("core".into()), mode: Some(Allow) })
@@ -1335,7 +1574,7 @@ mod tests {
         let target = SheetTarget { kind: ToolKind::Integration, id: "github".into() };
         apply_to(&mut c, &target, &press(true, &project_tri(&a, "ember", &d), Allow).unwrap());
         assert!(!c.integrations[0].access.projects.contains_key("ember"));
-        apply_to(&mut c, &target, &press(true, &default_tri(&a), Deny).unwrap());
+        apply_to(&mut c, &target, &press(true, &default_tri(&ToolEntry::default(), &a), Deny).unwrap());
         assert_eq!(c.integrations[0].access.default, Deny);
         apply_to(&mut c, &target, &ToolAccessEdit { scope: AccessScope::Session, id: Some("s9".into()), mode: Some(Ask) });
         assert_eq!(c.integrations[0].access.sessions.get("s9"), Some(&Ask));
@@ -1344,11 +1583,29 @@ mod tests {
     }
 
     #[test]
+    fn fr_s14h_the_default_of_private_integrations_is_locked_closed() {
+        for provider in ["calendar", "slack", "discord", "gmail"] {
+            let mut e = entry("team", "Team", Deny, &[], &[], &[]);
+            e.provider = Some(provider.into());
+            let row = default_tri(&e, &e.access);
+            assert_eq!((row.explicit, row.caption.as_str()), (Some(Deny), DEFAULT_CLOSED_HINT));
+            for m in MODES {
+                assert_eq!(press(true, &row, m), None, "{provider}");
+            }
+            // The owner opens it at a level.
+            assert!(press(true, &project_tri(&e.access, "ember", &dir()), Allow).is_some());
+        }
+        let mut github = entry("acme", "Acme", Ask, &[], &[], &[]);
+        github.provider = Some("github".into());
+        assert!(press(true, &default_tri(&github, &github.access), Allow).is_some());
+    }
+
+    #[test]
     fn fr_l38_read_only_view_sends_nothing_for_non_owners() {
         let a = github();
         let d = dir();
         for m in MODES {
-            assert_eq!(press(false, &default_tri(&a), m), None);
+            assert_eq!(press(false, &default_tri(&ToolEntry::default(), &a), m), None);
             for p in &d.projects {
                 assert_eq!(press(false, &project_tri(&a, p, &d), m), None);
             }

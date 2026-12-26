@@ -143,15 +143,15 @@ mod tests {
         assert_eq!(PANEL_CELL, CellSize { width: 13.0 * 0.6, height: 22.0 });
     }
 
-    /// dioxus-compose#175 (fcc16f8): a button directly under the block-level panel draws every
-    /// glyph, so 다시 연결 sits in the panel without a flex row of its own.
+    /// A screen taller than the panel, as when another client has control or the connection is
+    /// down, is shown from its end.
     #[test]
-    fn fr_l31_20_reconnect_button_sits_in_the_panel() {
-        let page = include_str!("editor_workbench.rs");
-        assert!(!page.contains(concat!("TODO(dioxus-compose#", "175)")));
-        let body = &page[page.find("fn terminal_body").expect("terminal body")..page.find("fn problems_body").expect("problems")];
-        let at = body.find("if offer_reconnect {").expect("reconnect");
-        assert!(body[at..].trim_start_matches("if offer_reconnect {").trim_start().starts_with(r#"button { class: "ed-pj""#), "no wrapper row");
+    fn fr_l31_20_a_screen_taller_than_the_panel_shows_its_last_row() {
+        use crate::app::ui::editor_workbench::page::tail_row;
+        assert_eq!(tail_row(7, 7), None, "the whole screen fits");
+        assert_eq!(tail_row(7, 6), Some(6));
+        assert_eq!(tail_row(24, 6), Some(23));
+        assert_eq!(tail_row(0, 6), None);
     }
 
     /// dioxus-compose#207: the panel follows its `onresize`, so no stand-in for a resize event is left.

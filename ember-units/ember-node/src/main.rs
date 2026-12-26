@@ -134,8 +134,8 @@ async fn serve() -> anyhow::Result<()> {
         Some(shims) => node.with_server_cli_shims(shims),
         None => node,
     };
-    // FR-W7a (D56): the editor settings the server sent last are applied again at start, once the
-    // manager answers.
+    // FR-W4 step 6 (D65) and FR-W7a (D56): once the manager answers, a missing OSE is installed,
+    // then the editor settings the server sent last are applied again.
     let _reapply = ember_node::editor_settings::spawn_reapply(&node);
     if let Some(socks) = std::env::var("EMBER_NODE_SOCKS_LISTEN").ok().filter(|s| !s.is_empty()) {
         let listener = tokio::net::TcpListener::bind(socks.parse::<std::net::SocketAddr>()?).await?;

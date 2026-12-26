@@ -10,7 +10,7 @@ use dioxus_compose::html::prelude::dioxus_core::ScopeId;
 use dioxus_compose::html::prelude::dioxus_elements::{Code, Key, Modifiers};
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{HtmlDom, NodeId, PointerInput};
-use dioxus_compose::prelude::ReadableExt;
+use dioxus_compose::prelude::{ReadableExt, WritableExt};
 use crate::editor::{SessionUpdate, WidgetEvent};
 use crate::editor_conn::uri::UriComponents;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -2362,4 +2362,304 @@ fn fr_l31_4_the_tree_leaves_shift_and_alt_chords_to_the_window() {
         let sent = page.sent();
         assert!(!sent.iter().any(|c| c.starts_with("copy ") || c.starts_with("move ")), "{extra:?}: {sent:?}");
     }
+}
+
+/// A strip with a.rs, b.rs and c.rs open and laid out.
+fn page_with_three_tabs() -> Page {
+    let mut page = Page::open_styled();
+    {
+        let mut tabs = super::shared().tabs;
+        super::open_preview_tabs_in(&mut tabs.write(), &["/w/a.rs", "/w/b.rs", "/w/c.rs"].map(str::to_owned));
+    }
+    page.redraw();
+    let _ = page.dom.layout(1280.0, 820.0, 1.0);
+    page
+}
+
+fn tab_order() -> Vec<String> {
+    super::shared().tabs.peek().paths().into_iter().map(str::to_owned).collect()
+}
+
+fn tab_node(page: &Page, path: &str) -> NodeId {
+    page.find_where(&format!("tab {path}"), |id| {
+        page.attr(id, "role").as_deref() == Some("tab") && page.attr(id, "title").as_deref() == Some(path)
+    })
+    .unwrap_or_else(|| panic!("no tab {path}"))
+}
+
+/// Presses the tab `path` and moves the pointer by `(dx, dy)`, as the renderer reports it: to the
+/// tab that took the press, in that tab's own space.
+fn drag_tab(page: &mut Page, path: &str, dx: f32, dy: f32) -> (NodeId, f32, f32) {
+    let tab = tab_node(page, path);
+    page.dom.pointer_event(tab, &PointerInput::press(10.0, 10.0, 1, 1));
+    let (x, y) = (10.0 + dx, 10.0 + dy);
+    let moved = PointerInput { buttons: 1, ..PointerInput::new(dioxus_compose::html::PointerKind::Move, x, y) };
+    page.dom.pointer_event(tab, &moved);
+    page.dom.render();
+    let _ = page.dom.layout(1280.0, 820.0, 1.0);
+    (tab, x, y)
+}
+
+fn drop_marks(page: &Page) -> usize {
+    page.connected().into_iter().filter(|&id| page.attr(id, "class").as_deref() == Some("ed-drop")).count()
+}
+
+#[test]
+fn fr_l31_5_dragging_a_tab_along_the_strip_moves_it_there() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = page_with_three_tabs();
+    let (tab, x, y) = drag_tab(&mut page, "/w/a.rs", 700.0, 0.0);
+    assert_eq!(drop_marks(&page), 1, "the place is marked");
+    assert_eq!(tab_order(), ["/w/a.rs", "/w/b.rs", "/w/c.rs"], "nothing moves before the release");
+    page.dom.pointer_event(tab, &PointerInput::release(x, y, 1, 1));
+    page.dom.render();
+    assert_eq!(tab_order(), ["/w/b.rs", "/w/c.rs", "/w/a.rs"]);
+    assert_eq!(super::shared().tabs.peek().current_path(), Some("/w/a.rs"));
+    assert_eq!(drop_marks(&page), 0);
+}
+
+#[test]
+fn fr_l31_5_escape_ends_a_tab_drag_with_the_order_as_it_was() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = page_with_three_tabs();
+    let (tab, x, y) = drag_tab(&mut page, "/w/a.rs", 700.0, 0.0);
+    let root = page.find("class", "ed").expect("the page's key listener (.ed)");
+    page.dom.key_down(root, Key::Escape, Code::Escape, Modifiers::empty());
+    page.dom.render();
+    assert_eq!(drop_marks(&page), 0);
+    page.dom.pointer_event(tab, &PointerInput::release(x, y, 1, 1));
+    page.dom.render();
+    assert_eq!(tab_order(), ["/w/a.rs", "/w/b.rs", "/w/c.rs"]);
+}
+
+#[test]
+fn fr_l31_5_a_click_on_a_tab_does_not_move_it() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = page_with_three_tabs();
+    let (tab, x, y) = drag_tab(&mut page, "/w/c.rs", -3.0, 1.0);
+    assert_eq!(drop_marks(&page), 0);
+    page.dom.pointer_event(tab, &PointerInput::release(x, y, 1, 1));
+    page.dom.render();
+    assert_eq!(tab_order(), ["/w/a.rs", "/w/b.rs", "/w/c.rs"]);
+}
+
+// FR-B5: two windows of one editor share the documents, so which one a window shows is its own
+// tabs' business, not that of the document the session opened last.
+#[test]
+fn fr_b5_the_document_a_window_shows_is_the_one_of_its_current_tab() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = page_with_three_tabs();
+    for (generation, path) in [(1, "/w/a.rs"), (2, "/w/b.rs")] {
+        page.deliver(SessionUpdate::Opened {
+            uri: UriComponents::remote("test", path),
+            generation,
+            text: String::new(),
+            language_id: "rust".into(),
+            tab_width: 4,
+        });
+    }
+    let s = super::shared();
+    let shown = |s: &super::Shared| s.current_document(&s.bridge.borrow()).map(|d| d.uri.path.clone());
+    assert_eq!(shown(&s).as_deref(), Some("/w/a.rs"), "b.rs opened last, a.rs is the current tab");
+    let mut tabs = s.tabs;
+    tabs.write().activate("/w/b.rs");
+    assert_eq!(shown(&s).as_deref(), Some("/w/b.rs"));
+    tabs.write().activate("/w/c.rs");
+    assert_eq!(shown(&s), None, "c.rs is not open in the session");
+}
+
+/// The windows of an editor under test: the page (window 0 without a renderer) as the main one, and a
+/// second window torn off it that shares its state and has no tab yet.
+struct TwoWindows {
+    page: Page,
+    torn: super::Shared,
+}
+
+const TORN: u32 = 9_702;
+
+impl TwoWindows {
+    fn open() -> Self {
+        use crate::app::open_editors;
+        let mut page = page_with_three_tabs();
+        for (generation, path) in [(1, "/w/a.rs"), (2, "/w/b.rs"), (3, "/w/c.rs")] {
+            page.deliver(SessionUpdate::Opened { uri: UriComponents::remote("test", path), generation, text: "x".into(), language_id: "rust".into(), tab_width: 4 });
+        }
+        let _ = page.dom.layout(1280.0, 820.0, 1.0);
+        let ui = crate::app::ui::coexist::shared_ui();
+        let main = open_editors::OpenEditor::new(target());
+        let second = main.torn_off(None);
+        ui.editors.set(vec![main.clone(), second.clone()]);
+        open_editors::register(0, main);
+        open_editors::register(TORN, second);
+        let torn = page.dom.virtual_dom_mut().in_scope(ScopeId::ROOT, || super::Shared {
+            window: TORN,
+            tabs: dioxus_compose::prelude::Signal::new_in_scope(crate::app::ui::editor::EditorTabs::default(), ScopeId::ROOT),
+            ..super::shared()
+        });
+        super::SHARED.with_in(TORN, |s| *s.borrow_mut() = Some(torn.clone()));
+        page.sent();
+        Self { page, torn }
+    }
+
+    fn torn_tabs(&self) -> Vec<String> {
+        self.torn.tabs.peek().paths().into_iter().map(str::to_owned).collect()
+    }
+
+    /// The keys of the windows the shell keeps.
+    fn open_windows() -> usize {
+        crate::app::ui::coexist::shared_ui().editors.get_untracked().len()
+    }
+}
+
+impl Drop for TwoWindows {
+    fn drop(&mut self) {
+        crate::app::ui::coexist::shared_ui().editors.set(Vec::new());
+        crate::app::open_editors::unregister(TORN);
+        crate::app::open_editors::unregister(0);
+    }
+}
+
+#[test]
+fn fr_b5_a_drag_past_the_strip_moves_the_tab_to_a_window_under_the_pointer() {
+    let _guard = crate::app::services::test_guard();
+    let mut w = TwoWindows::open();
+    let _ = drag_tab(&mut w.page, "/w/b.rs", 0.0, 300.0);
+    assert_eq!(tab_order(), ["/w/a.rs", "/w/c.rs"]);
+    let editors = crate::app::ui::coexist::shared_ui().editors.get_untracked();
+    let opened = editors.last().expect("the new window");
+    let auxiliary = opened.auxiliary.as_ref().expect("a torn-off window");
+    assert_eq!(auxiliary.main, editors[0].key);
+    let drag = auxiliary.drag.expect("the window follows the pointer");
+    assert_eq!(drag.pointer_id, 1);
+    assert!(drag.anchor_x > 10.0 && drag.anchor_y > 10.0, "the pointer stays on the tab: {drag:?}");
+    let handed = crate::app::ui::editor_torn::take_handed(opened.key).expect("the tab waits for its window");
+    assert_eq!(handed.tab.path(), "/w/b.rs");
+    assert!(!w.page.sent().contains(&"close /w/b.rs".to_owned()), "the document stays open in the session");
+}
+
+#[test]
+fn fr_b5_the_only_tab_of_the_main_window_stays() {
+    let _guard = crate::app::services::test_guard();
+    let _w = TwoWindows::open();
+    let s = super::shared();
+    let mut tabs = s.tabs;
+    tabs.write().close("/w/b.rs");
+    tabs.write().close("/w/c.rs");
+    assert!(!crate::app::ui::editor_torn::tear_off(&s, "/w/a.rs", Some((1, crate::app::ui::editor_windows::Point::new(1.0, 1.0)))));
+    assert_eq!(tab_order(), ["/w/a.rs"]);
+    assert_eq!(TwoWindows::open_windows(), 2);
+}
+
+#[test]
+fn fr_b6_a_window_dropped_on_the_strip_gives_its_tab_and_closes() {
+    use compose_rust::windows::{WindowDragOver, WindowDragOverKind};
+    let _guard = crate::app::services::test_guard();
+    let mut w = TwoWindows::open();
+    let moved = { let mut tabs = super::shared().tabs; let tab = tabs.write().take("/w/c.rs"); tab.expect("c.rs") };
+    { let mut tabs = w.torn.tabs; tabs.write().put(moved, 0); }
+    w.page.redraw();
+    let _ = w.page.dom.layout(1280.0, 820.0, 1.0);
+    let (strip, tabs) = super::page::strip_boxes(0, 2).expect("the strip is laid out");
+    let over = |kind, x: f64, y: f64| crate::app::ui::editor_torn::dragged_over(0, WindowDragOver { kind, window: TORN, x: x as f32, y: y as f32 });
+    let y = strip.top + 10.0;
+
+    over(WindowDragOverKind::Move, tabs[0].left + 1.0, y);
+    assert_eq!(*super::shared().tab_drop.peek(), Some(0));
+    over(WindowDragOverKind::Leave, 0.0, 0.0);
+    assert_eq!(*super::shared().tab_drop.peek(), None);
+    over(WindowDragOverKind::Drop, tabs[0].left + 1.0, strip.bottom + 200.0);
+    assert_eq!(w.torn_tabs(), ["/w/c.rs"], "a drop beside the strip changes nothing");
+
+    over(WindowDragOverKind::Drop, tabs[0].left + 1.0, y);
+    assert_eq!(tab_order(), ["/w/c.rs", "/w/a.rs", "/w/b.rs"]);
+    assert_eq!(super::shared().tabs.peek().current_path(), Some("/w/c.rs"));
+    assert_eq!(TwoWindows::open_windows(), 1, "the emptied window closed");
+}
+
+#[test]
+fn fr_b5_closing_a_torn_off_window_gives_its_unsaved_tabs_back() {
+    let _guard = crate::app::services::test_guard();
+    let mut w = TwoWindows::open();
+    for path in ["/w/b.rs", "/w/c.rs"] {
+        let tab = { let mut tabs = super::shared().tabs; let tab = tabs.write().take(path); tab.expect("the tab") };
+        let mut tabs = w.torn.tabs;
+        tabs.write().put(tab, 9);
+    }
+    w.page.deliver(SessionUpdate::Dirty { uri: UriComponents::remote("test", "/w/c.rs"), dirty: true });
+    w.page.sent();
+    crate::app::ui::coexist::shared_ui().close_editor(TORN);
+    assert_eq!(tab_order(), ["/w/a.rs", "/w/c.rs"]);
+    let sent = w.page.sent();
+    assert!(sent.contains(&"close /w/b.rs".to_owned()) && !sent.contains(&"close /w/c.rs".to_owned()), "{sent:?}");
+    assert_eq!(TwoWindows::open_windows(), 1);
+}
+
+#[test]
+fn fr_b5_closing_the_main_window_closes_its_torn_off_windows() {
+    let _guard = crate::app::services::test_guard();
+    let _w = TwoWindows::open();
+    crate::app::ui::coexist::shared_ui().close_editor(0);
+    assert_eq!(TwoWindows::open_windows(), 0);
+}
+
+#[test]
+fn fr_b5_a_file_open_in_another_window_is_shown_there() {
+    let _guard = crate::app::services::test_guard();
+    let w = TwoWindows::open();
+    let tab = { let mut tabs = super::shared().tabs; let tab = tabs.write().take("/w/b.rs"); tab.expect("b.rs") };
+    { let mut tabs = w.torn.tabs; tabs.write().put(tab, 0); }
+    let shown = super::page::open_tab_file(&super::shared(), "/w/b.rs");
+    assert_eq!(shown.window, TORN);
+    assert_eq!(tab_order(), ["/w/a.rs", "/w/c.rs"], "one tab per file in the whole editor");
+}
+
+#[test]
+fn fr_b7_the_tab_menu_offers_what_the_window_can_do() {
+    use crate::app::ui::editor::TabMenuItem;
+    let _guard = crate::app::services::test_guard();
+    let w = TwoWindows::open();
+    let main = super::shared();
+    assert_eq!(crate::app::ui::editor_torn::menu_items(&main, "/w/b.rs"), [(TabMenuItem::NewWindow, true)]);
+    let tab = { let mut tabs = main.tabs; let tab = tabs.write().take("/w/b.rs"); tab.expect("b.rs") };
+    { let mut tabs = w.torn.tabs; tabs.write().put(tab, 0); }
+    assert_eq!(
+        crate::app::ui::editor_torn::menu_items(&w.torn, "/w/b.rs"),
+        [(TabMenuItem::NewWindow, false), (TabMenuItem::MainWindow, true)]
+    );
+    assert!(crate::app::ui::editor_torn::merge_into_main(&w.torn, "/w/b.rs"));
+    assert_eq!(tab_order(), ["/w/a.rs", "/w/c.rs", "/w/b.rs"]);
+    assert_eq!(TwoWindows::open_windows(), 1);
+}
+
+// The terminal is in the main window only. Its cursor is an outline while a torn-off window has the
+// keys, and its paste question stops nothing in that window.
+#[test]
+fn fr_l31_21_a_torn_off_window_leaves_the_terminal_to_the_main_one() {
+    use crate::app::open_editors;
+    let _guard = crate::app::services::test_guard();
+    let _w = TwoWindows::open();
+    let main = super::shared();
+    let editors = crate::app::ui::coexist::shared_ui().editors.get_untracked();
+    let (main_key, torn_key) = (editors[0].key, editors[1].key);
+    open_editors::set_active(main_key, false);
+    open_editors::set_active(torn_key, true);
+    assert!(!open_editors::is_active(), "the torn-off window has the keys, not the terminal's");
+    open_editors::set_active(torn_key, false);
+    assert!(!open_editors::is_active(), "the state of one window is not the other's");
+    open_editors::set_active(main_key, true);
+    assert!(open_editors::is_active());
+
+    // The state the torn-off page starts with, made as its own first render makes it.
+    let mut dom = dioxus_core::VirtualDom::new(|| {
+        let torn = crate::app::ui::coexist::shared_ui().editors.get_untracked()[1].clone();
+        assert!(super::init_torn_off(&torn));
+        dioxus_core::VNode::empty()
+    });
+    dom.rebuild_in_place();
+    let torn = super::shared();
+    super::SHARED.with(|s| *s.borrow_mut() = Some(main.clone()));
+    let mut question = main.term_paste_confirm;
+    question.write().ask("one\ntwo".into());
+    assert!(super::page::modal_up(&main));
+    assert!(!super::page::modal_up(&torn), "its menu still opens");
 }

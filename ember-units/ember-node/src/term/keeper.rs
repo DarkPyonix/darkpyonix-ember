@@ -84,7 +84,9 @@ pub struct KeeperExit {
 
 /// What a new keeper runs and carries.
 pub struct NewKeeper<'a> {
-    pub argv: &'a [String],
+    /// The program, or `None` for the user's login shell. The core picks that shell itself and
+    /// brings it back after a reboot; a terminal with a named program is not run again (FR-P8).
+    pub argv: Option<&'a [String]>,
     pub cwd: &'a std::path::Path,
     pub size: PtySize,
     pub project: Option<&'a str>,
@@ -161,7 +163,9 @@ impl Cli {
                 cmd.arg("--env").arg(format!("{name}={value}"));
             }
         }
-        cmd.arg("--").args(k.argv);
+        if let Some(argv) = k.argv {
+            cmd.arg("--").args(argv);
+        }
         let out = self.run(cmd)?;
         let line = out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or_default();
         Ok(serde_json::from_str(line)?)

@@ -814,7 +814,13 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
             );
             if open.get() {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(4.0)) };
-                { use ::compose_rust::ui::Box; Box!(modifier = with_shadows(Modifier::new(), theme.shadow_lg())
+                // The app's back closes the open menu first (FR-L36).
+                let o = open;
+                let on_back = move |event: compose_rust::BackRequested| {
+                    o.set(false);
+                    event.consume();
+                };
+                { use ::compose_rust::ui::Box; Box!(on_back_requested = Some(on_back), modifier = with_shadows(Modifier::new(), theme.shadow_lg())
                             .width(168.0)
                             .background(paint(p.surface))
                             .border(1.0, paint(p.line))
@@ -1044,7 +1050,7 @@ pub fn shell() {
 
 /// The scheme asked for by `EMBER_CR_SHELL` (`light`, `dark`, or `1`), or `None` when off.
 pub fn requested() -> Option<ThemePref> {
-    match std::env::var("EMBER_CR_SHELL").ok()?.as_str() {
+    match crate::app::capture::env("EMBER_CR_SHELL")?.as_str() {
         "" | "0" => None,
         "dark" => Some(ThemePref::Dark),
         _ => Some(ThemePref::Light),
@@ -1053,8 +1059,7 @@ pub fn requested() -> Option<ThemePref> {
 
 /// `EMBER_CR_SIZE=1440x900`: the window's opening size, for capturing at 1440, 1024, 768, 390.
 fn requested_size() -> (u16, u16) {
-    std::env::var("EMBER_CR_SIZE")
-        .ok()
+    crate::app::capture::env("EMBER_CR_SIZE")
         .and_then(|v| {
             let (w, h) = v.split_once('x')?;
             Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
@@ -1111,9 +1116,9 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
     if ember_platform::os::current() != ember_platform::os::Os::Android {
         crate::app::ui::window_size::record_opened(f32::from(w), f32::from(h));
     }
-    // `EMBER_CR_ROUTE` opens a screen directly, for review captures.
+    // `EMBER_CR_ROUTE` opens a screen directly, for review captures (`app::capture`).
     let ui = shared_ui();
-    let content: fn() = match std::env::var("EMBER_CR_ROUTE").ok().as_deref() {
+    let content: fn() = match crate::app::capture::env("EMBER_CR_ROUTE").as_deref() {
         Some("search") => {
             ui.go(Route::Search);
             shell
@@ -1122,7 +1127,9 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
             ui.open_new_session(None);
             shell
         }
+        #[cfg(any(test, feature = "review-capture"))]
         Some("launcher-row") => super::launcher::rows_preview,
+        #[cfg(any(test, feature = "review-capture"))]
         Some("monitor") => super::monitor::preview,
         Some("channels") => {
             ui.set_menu(NavMenu::Channels);
@@ -1168,9 +1175,9 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
             shell
         }
         // FR-L37 (#477): the editor window alone, on the demo's sample project, for captures
-        // beside `editor.html`. Debug builds with demo data only.
+        // beside `editor.html`. Review-capture builds with demo data only.
         Some("editor") => {
-            if let Some(c) = preview_editor_connection(Some("editor"), cfg!(debug_assertions), preview_demo_session()) {
+            if let Some(c) = preview_editor_connection(Some("editor"), crate::app::capture::ON, preview_demo_session()) {
                 // Trust granted as the prompt's 신뢰 stores it, and the mockup's tabs (FR-L37 (a), (b)).
                 ui.update_prefs(|p| preview_trust(&mut p.workspace_trust, &c));
                 *PREVIEW.lock().unwrap() = Some(crate::app::demo::preview_editor(&c.folder));
@@ -1180,8 +1187,7 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
             shell
         }
         Some("conversation") => {
-            let sid = std::env::var("EMBER_CR_SESSION")
-                .ok()
+            let sid = crate::app::capture::env("EMBER_CR_SESSION")
                 .filter(|v| !v.trim().is_empty())
                 .unwrap_or_else(|| "demo-s1".to_string());
             ui.open_conversation(&sid);
@@ -1271,6 +1277,8 @@ fn screen() {
 /// in this process (FR-L31); on Android the shell, or the newest editor in its place.
 #[Composable]
 pub fn ShellRoot() {
+    // Push pauses in the background and the transport saves power with the device (FR-L36).
+    crate::app::lifecycle::LifecycleEffects();
     let editor: fn() -> dioxus_compose::Element = crate::app::ui::editor_workbench::view::EditorRoot;
     if MULTI_WINDOW {
         ShellWindows(screen, editor);
@@ -1317,8 +1325,7 @@ pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Eleme
 /// The opening size of an editor window: `EMBER_CR_SIZE=1100x400` opens a check window of that
 /// size beside the owner's, else 1280 x 820.
 pub fn editor_size() -> (f32, f32) {
-    let (w, h): (u16, u16) = std::env::var("EMBER_CR_SIZE")
-        .ok()
+    let (w, h): (u16, u16) = crate::app::capture::env("EMBER_CR_SIZE")
         .and_then(|v| {
             let (w, h) = v.split_once('x')?;
             Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
@@ -1349,6 +1356,7 @@ pub fn EditorWindow(editor: crate::app::open_editors::OpenEditor, editor_app: fn
         report_size = true,
         chrome = chrome,
         theme = crate::app::ui::fonts::editor_theme(scheme),
+        on_focus_changed = Some(move |active: bool| crate::app::open_editors::set_active(key, active)),
         {
             EditorPane(editor.clone(), (w, h), editor_app);
         }
@@ -1412,9 +1420,9 @@ pub fn SingleWindowRoot(main_screen: fn(), editor_app: fn() -> dioxus_compose::E
 #[cfg(test)]
 mod tests {
     /// FR-L37 (#477): `EMBER_CR_ROUTE=editor` opens the demo session's editor on its sample
-    /// folder, in a debug build with demo data only.
+    /// folder, in a review-capture build with demo data only.
     #[test]
-    fn fr_l37_editor_route_opens_the_demo_editor_in_debug_builds_only() {
+    fn fr_l37_editor_route_opens_the_demo_editor_in_capture_builds_only() {
         let demo = || Some(("demo-project".to_string(), "/data/demo/demo-project".to_string()));
         let c = super::preview_editor_connection(Some("editor"), true, demo()).expect("the demo editor");
         assert_eq!(
@@ -1871,6 +1879,35 @@ mod tests {
     fn phone_menu_probe() {
         let open = remember(|| mutable_state_of(true));
         PhoneMenu(open, || {});
+    }
+
+    /// The open menu hears back before the shell's root, closes and consumes it.
+    #[test]
+    fn fr_l36_back_closes_the_open_phone_menu() {
+        use compose_rust::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
+        use compose_rust::{BackSource, EventPayload, Host, PropertyKind, Recomposer};
+
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let (node, handler) = batch
+            .iter()
+            .find_map(|m| match m {
+                Mutation::SetProp { node_id, property: PropertyKind::OnBackRequested, value: PropertyValue::Integer(h) } => {
+                    Some((*node_id, *h as u64))
+                }
+                _ => None,
+            })
+            .expect("the open menu hears back");
+        let (bytes, consumed) = host
+            .dispatch(HostEvent::new(node, handler, EventPayload::BackRequested { source: BackSource::SystemBack }))
+            .expect("dispatch back");
+        assert_eq!(consumed, 1, "the menu consumes the back it acted on");
+        let after = decode_batch(bytes).expect("decode");
+        assert!(
+            after.iter().any(|m| matches!(m, Mutation::Remove { node_id } if *node_id == node)),
+            "back removes the menu: {after:?}"
+        );
     }
 
     /// The click handlers a batch sets, in the order the composition sent them.

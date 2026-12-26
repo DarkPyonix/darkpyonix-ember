@@ -23,6 +23,7 @@
 pub mod android;
 pub mod atomic_file;
 pub mod bridge;
+pub mod capture;
 pub mod config;
 pub mod demo;
 pub mod device_link;
@@ -31,6 +32,7 @@ pub mod export;
 pub mod fs_watch;
 pub mod hub_pairing;
 pub mod editor_backup;
+pub mod lifecycle;
 pub mod login_start;
 pub mod editor_host;
 pub mod editor_reach;
@@ -44,6 +46,7 @@ pub mod owner_claim;
 pub mod prefs;
 pub mod self_update;
 pub mod services;
+pub mod terminal_cursor;
 pub mod terminal_input;
 pub mod terminal_reconnect;
 pub mod terminal_list;
@@ -123,6 +126,10 @@ pub(crate) fn prepare(platform: config::AppPlatform) -> Result<(), KeyProblem> {
             }),
         )
         .try_init();
+    // The preview script refuses a build whose log lacks this line (FR-L37).
+    if capture::ON {
+        tracing::info!("review hooks on");
+    }
 
     // This device's key is kept in the OS keystore where one answers (FR-S13).
     ember_network::keystore::install_from_env()
@@ -285,30 +292,31 @@ pub fn server_fixed_by_env() -> bool {
 /// The desktop windows: the component gallery or the shell, whose process also holds every
 /// editor window (FR-L31).
 fn open_window() {
+    // Phase 1 review window (#220): the compose-rust components, no app (FR-L37).
+    #[cfg(any(test, feature = "review-capture"))]
     if let Some(pref) = ui::cr::gallery::requested() {
-        // Phase 1 review window (#220): the compose-rust components, no app.
         if claims_owner(Launch::Gallery) {
             start_owner_claim();
         }
         ui::cr::gallery::launch(pref);
-    } else {
-        // Default launch (#220 phase 8): start the background bridge and open the compose-rust
-        // shell. `EMBER_CR_SHELL` still overrides the initial theme preference when set.
-        bridge::start_shared();
-        if claims_owner(Launch::Shell) {
-            start_owner_claim();
-        }
-        start_self_update();
-        // After the update check started: it says whether the installer installed this build,
-        // and only such a build is started at login (FR-P8 (4b)).
-        login_start::apply(services().initial_prefs.start_at_login);
-        // The windows of the last run open again once the server answers (FR-P8 (3)); only the
-        // desktop shell with more than one window does it, and only the app holding the
-        // single-instance lock.
-        open_windows::start(reopens(Launch::Shell, ui::cr::shell::MULTI_WINDOW));
-        let pref = ui::cr::shell::requested().unwrap_or_else(|| services().initial_prefs.theme);
-        ui::cr::shell::launch(pref);
+        return;
     }
+    // Default launch (#220 phase 8): start the background bridge and open the compose-rust
+    // shell. `EMBER_CR_SHELL` still overrides the initial theme preference when set.
+    bridge::start_shared();
+    if claims_owner(Launch::Shell) {
+        start_owner_claim();
+    }
+    start_self_update();
+    // After the update check started: it says whether the installer installed this build,
+    // and only such a build is started at login (FR-P8 (4b)).
+    login_start::apply(services().initial_prefs.start_at_login);
+    // The windows of the last run open again once the server answers (FR-P8 (3)); only the
+    // desktop shell with more than one window does it, and only the app holding the
+    // single-instance lock.
+    open_windows::start(reopens(Launch::Shell, ui::cr::shell::MULTI_WINDOW));
+    let pref = ui::cr::shell::requested().unwrap_or_else(|| services().initial_prefs.theme);
+    ui::cr::shell::launch(pref);
 }
 
 /// Which desktop window a process opens.
@@ -316,7 +324,8 @@ fn open_window() {
 enum Launch {
     /// The compose-rust shell, with the editor windows it opens.
     Shell,
-    /// The component gallery (review captures, no app).
+    /// The component gallery (review-capture builds only, no app).
+    #[cfg(any(test, feature = "review-capture"))]
     Gallery,
 }
 
@@ -587,7 +596,8 @@ mod launch_tests {
         let source = include_str!("mod.rs").split("#[cfg(test)]").next().unwrap();
         let shell = source.split("bridge::start_shared();").nth(1).unwrap();
         assert!(shell.contains("open_windows::start(reopens(Launch::Shell, ui::cr::shell::MULTI_WINDOW));"));
-        let gallery = source.split("fn open_window()").nth(1).unwrap().split("} else {").next().unwrap();
+        let gallery = source.split("fn open_window()").nth(1).unwrap().split("return;").next().unwrap();
+        assert!(gallery.contains("feature = \"review-capture\""), "review-capture builds only (FR-L37)");
         assert!(!gallery.contains("open_windows::start"), "the gallery reopens nothing");
     }
 

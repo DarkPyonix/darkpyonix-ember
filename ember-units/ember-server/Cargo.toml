@@ -104,7 +104,7 @@ scripted-agent = []
 # The tests that drive a real agent CLI with credentials CI does not have (SPEC FR-D6): no code
 # effect. Each such test is built only with this feature and records its SPEC wait on the line
 # above its `cfg` (`check-no-ignored-tests.sh`): `tests/live_claude_code.rs`, `tests/composed/live_codex.rs`,
-# `tests/acp_omp.rs`, `tests/acp_gemini.rs` and `tests/live_antigravity.rs`.
+# `tests/live_codex_steer.rs` (needs the CLI, no credentials), `tests/acp_omp.rs`, `tests/acp_gemini.rs` and `tests/live_antigravity.rs`.
 live-cli = []
 # The letify transport backend (SPEC FR-N5; the only backend since #1163). Already on through ember-network's default features (INTENT D36).
 letify = ["ember-network/letify"]
@@ -303,6 +303,8 @@ zip = { version = "8", default-features = false }
 ember-platform = { path = "../../drivers/ember-platform", features = ["test-support"] }
 # The in-process hub for the hub tests.
 ember-network = { path = "../../drivers/ember-network", features = ["fake"] }
+# The paused clock of the FR-P8 retry test.
+tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 hyper = { version = "1", features = ["client", "http1"] }

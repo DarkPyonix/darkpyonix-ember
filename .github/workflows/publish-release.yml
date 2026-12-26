@@ -135,7 +135,8 @@ jobs:
     # DarkPyonix/compose-rust#777) for Setup.exe, the Velopack .dmg and .AppImage, the .nupkg
     # files and releases.<channel>.json, one channel per OS and architecture.
     # COMPOSE_RUST_REF is pinned to the commit that holds every packager above and the revision the
-    # client links; move it with the client's compose-rust pin. The job runs once the variable EMBER_CLIENT_RELEASE is "true"
+    # client links; check-release-workflow.sh fails when it is not the client's compose-rust pin. The
+    # job runs once the variable EMBER_CLIENT_RELEASE is "true"
     # ([OWNER ACTION REQUIRED] for that variable, the tag push and external distribution).
     name: Client app (${{ matrix.target }})
     needs: version
@@ -158,7 +159,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       # The compose-rust rev ember-units/ember-client links: its .deb, .rpm and Flatpak packagers
       # and the Velopack packager (with --msi) are in it.
-      COMPOSE_RUST_REF: 9171cd5c2abc04e448a135acc1183236d0860097
+      COMPOSE_RUST_REF: 05b54ec7d53330475ea97f5b0411f8901772f999
       FLATPAK_RUNTIME: "25.08"
       # Matches the velopack crate in drivers/ember-platform/Cargo.toml (feature `self-update`).
       VPK_VERSION: "1.2.161"

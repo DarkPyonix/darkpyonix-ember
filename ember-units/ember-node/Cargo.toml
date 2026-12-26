@@ -1,6 +1,6 @@
 [package]
 name = "ember-node"
-version = "0.1.0"
+version = "0.4.0"
 edition = "2021"
 description = "Ember node: the execution daemon that carries out tool actions on each computer"
 license = "Apache-2.0"

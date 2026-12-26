@@ -1300,8 +1300,11 @@ pub mod page {
                                     close_palette(&click_s);
                                     choose_palette_item(&click_s, payload.clone());
                                 },
-                                for (i, (part, hit)) in segments.into_iter().enumerate() {
-                                    span { key: "{i}", style: if hit { "font-weight:var(--fw-semibold); color:var(--text);" } else { "" }, "{part}" }
+                                // One item of the row, so the row's gap does not fall between the letters.
+                                span { class: "ed-palname",
+                                    for (i, (part, hit)) in segments.into_iter().enumerate() {
+                                        span { key: "{i}", style: if hit { "font-weight:var(--fw-semibold); color:var(--text);" } else { "" }, "{part}" }
+                                    }
                                 }
                                 div { class: "spacer" }
                                 if !hint.is_empty() { kbd { class: "ed-sc", "{hint}" } }

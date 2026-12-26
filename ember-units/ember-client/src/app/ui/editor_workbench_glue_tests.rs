@@ -880,7 +880,78 @@ fn fr_l31_29_quick_open_hangs_under_the_find_pill_in_one_frame() {
     assert!(near(query.2, list.2 - 2.0), "the query row spans the popover inside its border: query {query:?}, list {list:?}");
 }
 
+/// FR-L31.29 (#1548): the pieces of a name whose letters match the query are one item of the row,
+/// so the name reads as one word.
+#[test]
+fn fr_l31_29_matched_letters_stay_in_the_name() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open_styled();
+    let files = [format!("{ROOT}/head.py")];
+    super::shared().host.state.lock().unwrap().file_items = std::sync::Arc::new(crate::app::ui::palette::file_items(ROOT, &files));
+    let pill = page.find("class", "ed-find").expect("the find pill");
+    page.dom.click_node(pill);
+    page.dom.render();
+    let list = page.find_where("the quick open list", |id| page.attr(id, "role").as_deref() == Some("dialog")).expect("quick open");
+    let field = page
+        .all_where(|id| page.dom.document().get_node(id).and_then(|n| n.element_data()).is_some_and(|e| &*e.name.local == "input"))
+        .into_iter()
+        .find(|&id| page.inside(id, list))
+        .expect("the query field");
+    page.dom.input(field, "a.py");
+    page.dom.render();
+    let hits = page.all_where(|id| page.inside(id, list) && page.attr(id, "style").is_some_and(|s| s.contains("--fw-semibold")));
+    assert!(hits.len() >= 2, "head.py matches a.py in two places: {}", page.text());
+    for hit in hits {
+        let name = page.parent(hit).expect("inside the name");
+        assert!(page.has_class(name, "ed-palname"), "a matched piece is inside the name");
+        assert_eq!(page.parent(name).and_then(|row| page.attr(row, "role")).as_deref(), Some("option"));
+    }
+}
+
+/// FR-L31.25 (#1551): a session with a title and a last message takes the height of its lines in
+/// the 에이전트 window, so the next session starts under it.
+#[test]
+fn fr_l31_25_a_session_row_is_as_high_as_its_lines() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open_styled();
+    let session = |id: &str| crate::app::ui::editor_agent::AgentSession {
+        id: id.into(),
+        title: "창 확인".into(),
+        member: id.into(),
+        role: "리뷰".into(),
+        agent: "codex".into(),
+        status: "완료".into(),
+        status_badge: "ok".into(),
+        preview: "마지막 메시지".into(),
+        turns: vec![],
+    };
+    super::shared().agent.state.lock().unwrap().sessions = vec![session("one"), session("two")];
+    let stripe = page
+        .find_where("the 에이전트 stripe button", |id| {
+            page.attr(id, "aria-pressed").is_some() && page.attr(id, "title").is_some_and(|t| t.starts_with("에이전트"))
+        })
+        .expect("the 에이전트 stripe button");
+    page.dom.click_node(stripe);
+    page.dom.render();
+    let list = page.find("aria-label", "팀원 세션 목록").expect("the sessions");
+    let rows = page.all_where(|id| page.has_class(id, "ed-prow") && page.parent(id) == Some(list));
+    assert!(rows.len() >= 2, "{}", page.text());
+    let row_boxes = page.boxes(&rows.iter().map(|&id| ("a session", id)).collect::<Vec<_>>());
+    for pair in row_boxes.windows(2) {
+        assert!(pair[1].1 >= pair[0].1 + pair[0].3 - 0.5, "rows overlap: {row_boxes:?}");
+    }
+    for row in &row_boxes {
+        // Three lines and the row's own padding do not fit in the 30 px of a one-line row.
+        assert!(row.3 > 45.0, "a row is as high as its lines: {row_boxes:?}");
+    }
+}
+
 impl Page {
+    /// Whether `node` is under `ancestor`.
+    fn inside(&self, node: NodeId, ancestor: NodeId) -> bool {
+        std::iter::successors(self.parent(node), |&id| self.parent(id)).any(|id| id == ancestor)
+    }
+
     /// Every element in the page that `matches`, in document order.
     fn all_where(&self, matches: impl Fn(NodeId) -> bool) -> Vec<NodeId> {
         let mut found: Vec<NodeId> = self.connected().into_iter().filter(|&id| matches(id)).collect();

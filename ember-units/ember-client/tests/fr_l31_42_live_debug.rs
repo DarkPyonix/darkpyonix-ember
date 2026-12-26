@@ -1,12 +1,12 @@
 //! Debugging against a real OSE server: a Python file stops at a breakpoint, a variable is read and
 //! the run continues. The adapter is the unmodified `ms-python.debugpy` extension from Open VSX,
-//! run by the server's extension host, as in Code-OSS. Ignored by default and gated on
+//! run by the server's extension host, as in Code-OSS. Built only with the `live-ose` feature and gated on
 //! `EMBER_OSE_SERVER`, like `live_session.rs`; it needs the network to install the extensions and
 //! `python3` on the PATH (in CI, where `CI` is set, a missing `python3` fails the test):
 //!
 //! ```sh
 //! export EMBER_OSE_SERVER="$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
-//! cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test fr_l31_42_live_debug -- --ignored --nocapture
+//! cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --features live-ose --test fr_l31_42_live_debug -- --nocapture
 //! ```
 //!
 //! `EMBER_DEBUGPY_EXTENSION` and `EMBER_PYTHON_EXTENSION` override the extension ids to install
@@ -113,9 +113,18 @@ impl Drop for Server {
     }
 }
 
+/// How long a start may take to reach the breakpoint. The debugpy extension launches its adapter
+/// only when the Python extension has finished looking for interpreters, and that runs
+/// `conda info --json` when conda is installed: 18.7 s on GitHub's linux-x64 runner, which ships
+/// Miniconda, for a stop after 22.4 s (#1442). Without conda the stop takes 3 to 10 s.
+const STOP_WINDOW: Duration = Duration::from_secs(120);
+
 /// What the debug updates said so far.
 #[derive(Default)]
 struct Seen {
+    /// Every update with its time since the first start, for the failure report.
+    trace: Vec<String>,
+    t0: Option<Instant>,
     sessions: Vec<SessionInfo>,
     terminated: bool,
     console: String,
@@ -131,7 +140,22 @@ impl Seen {
             .any(|s| matches!(s.state, SessionState::Stopped { .. }))
     }
 
+    fn note(&mut self, what: &str) {
+        let at = self.t0.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        let mut line = format!("{at:7.2}s {what}");
+        if line.len() > 600 {
+            let mut cut = 600;
+            while !line.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            line.truncate(cut);
+            line.push_str(" ...");
+        }
+        self.trace.push(line);
+    }
+
     fn take(&mut self, update: DebugUpdate) {
+        self.note(&format!("{update:?}"));
         match update {
             DebugUpdate::Sessions { sessions, .. } => {
                 self.terminated |= sessions.iter().any(|s| s.state == SessionState::Terminated);
@@ -163,9 +187,49 @@ async fn pump(
                 panic!("connection lost: {reason}")
             }
             Ok(Some(SessionUpdate::Debug(update))) => seen.take(update),
-            Ok(Some(_)) => {}
+            Ok(Some(other)) => seen.note(&format!("(not debug) {other:?}")),
             Ok(None) => panic!("session ended"),
             Err(_) => return false,
+        }
+    }
+}
+
+/// Print what the failure report needs: every update the test saw, and the tail of every log the
+/// server wrote (the extension host, and the output channels of the Python and debugpy
+/// extensions), so a CI step log shows where the start stopped.
+fn report(seen: &Seen, root: &Path) {
+    eprintln!("[live-debug] {} updates since the first start:", seen.trace.len());
+    for l in &seen.trace {
+        eprintln!("[live-debug]   {l}");
+    }
+    let mut logs = Vec::new();
+    let mut dirs = vec![root.join("data")];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "log") {
+                logs.push(p);
+            }
+        }
+    }
+    logs.sort();
+    for p in logs {
+        let Ok(text) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        eprintln!(
+            "[live-debug] == {} ({} lines, last 80)",
+            p.strip_prefix(root).unwrap_or(&p).display(),
+            lines.len()
+        );
+        for l in &lines[lines.len().saturating_sub(80)..] {
+            eprintln!("[live-debug]   {l}");
         }
     }
 }
@@ -200,7 +264,6 @@ fn install(bin: &Path, root: &Path, extensions: &Path, spec: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs a real OSE server (EMBER_OSE_SERVER), python3 and the network for Open VSX"]
 async fn fr_l31_42_live_python_stops_at_a_breakpoint_reads_a_variable_and_runs_on() {
     let Some(bin) = std::env::var_os("EMBER_OSE_SERVER").map(PathBuf::from) else {
         eprintln!("[live-debug] EMBER_OSE_SERVER not set; skipping");
@@ -285,13 +348,14 @@ async fn fr_l31_42_live_python_stops_at_a_breakpoint_reads_a_variable_and_runs_o
     // The debug types arrive when the extension host has read the extensions; start again until
     // the type is known.
     let t = Instant::now();
+    seen.t0 = Some(t);
     let mut started = false;
     for attempt in 0..30 {
         seen.failed = None;
         session
             .start_debugging(ConfigSelector::Name(CONFIG_NAME.into()))
             .unwrap();
-        let outcome = pump(&mut rx, &mut seen, Duration::from_secs(20), |s| {
+        let outcome = pump(&mut rx, &mut seen, STOP_WINDOW, |s| {
             s.failed.is_some() || s.stopped()
         })
         .await;
@@ -307,6 +371,9 @@ async fn fr_l31_42_live_python_stops_at_a_breakpoint_reads_a_variable_and_runs_o
             (Some(why), _) => panic!("the session did not start: {why}"),
             (None, false) => break,
         }
+    }
+    if !started {
+        report(&seen, &root);
     }
     assert!(
         started,

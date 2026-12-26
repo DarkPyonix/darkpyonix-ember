@@ -332,7 +332,7 @@ fn pax_path(body: &[u8]) -> Option<String> {
     path
 }
 
-/// Unpacks a snapshot tar (ustar with pax `path` records, as the server writes it, `FR-S20`
+/// Unpacks a snapshot tar (ustar with pax `path` records, as the server writes it, `FR-S21`
 /// (4)) into `dest`: folders and regular files only; links and other kinds are skipped. A
 /// damaged header, a body past the end, or a path that leaves `dest` is `InvalidData`; every
 /// entry is checked before anything is written.

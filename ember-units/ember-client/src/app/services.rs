@@ -121,7 +121,7 @@ impl Services {
 }
 
 impl Services {
-    /// The server's web screens (FR-S20), newest first, for the 앱 list's install part
+    /// The server's web screens (FR-S21), newest first, for the 앱 list's install part
     /// (FR-L41.2). The demo has none.
     pub async fn web_screens(&self) -> Result<Vec<crate::core::api::WebScreen>, crate::core::api::ApiError> {
         if self.demo.is_some() {
@@ -382,5 +382,6 @@ pub fn test_guard() -> std::sync::MutexGuard<'static, ()> {
     ui.editor_notices.set(Default::default());
     ui.editors.set(Vec::new());
     ui.route.set(crate::app::ui::Route::Projects);
+    ui.live.owner_name.set(None);
     guard
 }

@@ -1,10 +1,10 @@
 # Multi-computer and multi-account team run (FR-T7, #82)
 
-Status: **server wiring and scripted tests are in place (`ember-units/ember-server/src/a2a/team.rs`,
-`ember-units/ember-server/tests/a2a_team.rs`, `ember-units/ember-server/tests/accounts_flow.rs`), and so is the runner
-skeleton (`ember-units/ember-server/tests/live_team.rs`, tier T0 in CI). The runner's real-agent tiers are not
-built yet (V2 of `docs/design/POST-1-0-REAL-TEAMS.md`), so the real two-computer, two-account run
-still follows the manual steps in section 3. It is not yet verified and requires the owner.**
+Status: **the server side is built and the T0 runner judges I1 to I7 in CI
+(`ember-units/ember-server/tests/live_team.rs`). The real-agent tiers are not built (G3, V2 of
+`docs/design/POST-1-0-REAL-TEAMS.md`; their CI wait is recorded under SPEC FR-T7, #1431), so a real
+two-computer, two-account run still follows the manual steps in section 3. It is not yet verified
+and requires the owner (G4). This document keeps only what the runner does not do.**
 
 Requirement (`docs/SPEC.md` `FR-T7`, `FR-T1`, `FR-X1`..`FR-X3`, `FR-U1`..`FR-U2`, #82): a leader
 session spawns teammate sessions across two real computers and two isolated accounts (Claude Code
@@ -13,29 +13,24 @@ tool calls run on its assigned computer and under its assigned account.
 
 ---
 
-## 0. The runner (`ember-units/ember-server/scripts/team-run.sh`)
+## 0. The runner
 
-The manual steps below are to become one command (`docs/design/POST-1-0-REAL-TEAMS.md` 4.2):
+The manual steps below are to become one command (`docs/design/POST-1-0-REAL-TEAMS.md` 4.2).
+That real-agent runner (tiers T1 and T2) is not built: it is V2 (#82), and its CI wait is
+recorded under SPEC FR-T7 (#1431).
 
-```sh
-EMBER_E2E_TEAM_LEAD_ACCOUNT=<claude account id> EMBER_E2E_TEAM_MATE_ACCOUNT=<codex account id> \
-  EMBER_E2E_TEAM_COMPUTER=<computer B id> EMBER_E2E_TEAM_DIR=<path on both computers> \
-  ember-units/ember-server/scripts/team-run.sh
-```
+What the runner does (tier T0, in CI, `fr_t7_team_runner_judges_a_scripted_team`): a scripted
+team copies a marker only "computer B" has, mails it to the leader and closes its task. Midway,
+computer B stops answering and comes back (simulated through the same `teammate_moved` call the
+FR-X3 watcher makes). The runner judges I1 to I7 and writes `evidence.json` from an allow list,
+with no token, account credential, marker value or prompt text in it:
 
-What exists today:
+- I1 to I5: roles, accounts apart, the marker reported, the file on B, task done and mail sent.
+- I6: the leader holds the FR-T8 report of the teammate's finished turn without asking for it.
+- I7: the teammate continued on the main server while B was away and returned to B, and the
+  leader got exactly one notice per move.
 
-- Tier T0 runs in CI: a scripted team copies a marker that only "computer B" has, mails it to
-  the leader and closes its task. The runner judges invariants I1 to I5 and writes
-  `evidence.json` from an allow list, with no token, account credential, marker value or prompt
-  text in it (`fr_t7_team_runner_judges_a_scripted_team`).
-- `team-run.sh` reads the configuration and reports `skipped`. Logins are the owner's, so a missing
-  account is a skip, not a failure (FR-U1). The real-agent tiers T1 and T2 are not built (V2).
-- I6 (the leader learns of the result without polling) can now be judged, because FR-T8 reports
-  reach the leader. Each report names the teammate's computer and account label (#995, #82 P3).
-
-Until V2, the owner's part is the same as below: two logins (section 1, item 2), registering
-computer B (item 1), and one run of section 3.
+Logins are the owner's (FR-U1). Until V2 the owner does section 1 and one run of section 3.
 
 ---
 
@@ -82,8 +77,9 @@ Main server (Computer A: ember-server + ember-shim + ember-a2a + ember-exec)
        └── Tool calls / commands execute on Computer B (`ember-node`) and return results
 ```
 
-Every arrow to Computer B goes over the server's transport to B's peer id (FR-X9h): the Codex
-exec-server relay, `/egress`, file calls and the work wire. A Claude Code teammate's Bash tool
+Every arrow to Computer B goes over the server's transport to B's peer id (FR-X9h): Codex's
+executor on the server (its process and file requests become work, FR-X9l), `/egress`, file
+calls and the work wire. A Claude Code teammate's Bash tool
 runs `ember-exec`, which has no transport identity of its own: it speaks work frames to the
 server's exec bridge on a 0600 socket (an owner-only pipe on Windows) with its launch's secret
 (`EMBER_EXEC_BRIDGE`, `EMBER_EXEC_SECRET`), and the bridge forwards them to B's `ember-work`
@@ -208,8 +204,8 @@ Approve the Bash tool calls (or enable approve-all on both sessions for the test
 
 ### Step 6: Verify the completion criteria (`FR-T7`, #82)
 
-Once both turns settle, verify all four invariants via the HTTP API and record the outputs in
-`docs/SPEC.md` under `FR-T7`:
+Once both turns settle, check the invariants the T0 runner judges in-process (section 0), here
+against real agents and hardware, and record the outputs in `docs/SPEC.md` under `FR-T7`:
 
 1. **Team membership and roles**:
    ```sh
@@ -239,3 +235,8 @@ Once both turns settle, verify all four invariants via the HTTP API and record t
    - `lead`'s transcript has an `[ember a2a] Report ... from session $WORKER_ID` message with
      `Outcome: done`, `Computer: <computer B's name>` and `Account: <the Codex account's label>`.
      Before it arrived, the leader made no status call.
+6. **Lost computer (I7, D20)**: give `worker` a second task, then stop `ember-node` on computer B
+   while it works. Within about 20 s (`EMBER_FALLBACK_PROBES` x `EMBER_FALLBACK_INTERVAL_SECS`)
+   `GET /api/teams` shows `worker` with `current_computer: "local"` and `lead` has one
+   `[Ember team notice]` naming the move. Start `ember-node` again: `current_computer` returns to
+   `$COMP_B` and `lead` has exactly one more notice. Only this step needs the owner's hands on B.

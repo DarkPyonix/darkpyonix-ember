@@ -10,16 +10,16 @@ anyhow = "1"
 # The one exception to FR-D1 (owner, 2026-11-30, "이거만 예외로 허용"): only the binary entry,
 # src/main.rs, composes this machine's node, behind the feature `local-node`.
 ember-node = { path = "../ember-node", optional = true }
-# The platform driver (SPEC FR-D3, #1178): PTY keeper, env description, file hashes, fs kind.
+# The platform driver (SPEC FR-D3, #1178): env description, file hashes, fs kind.
 ember-platform = { path = "../../drivers/ember-platform" }
 # The network driver, one crate (INTENT D58). Its transport (SPEC FR-N1, FR-N3, FR-N5) with the
 # default features (`letify`, `http`). `hub`: the darkpyonix.dev hub (registration, device list,
 # address directory, SPEC FR-N2). `transfer`: device-to-device file transfer over transport
-# streams (SPEC FR-F1..FR-F10, #487). `node-client`: the node API's messages, the key store, the
-# enrolment seal and the one typed node client (SPEC FR-D1, #1182). `work`: the node work wire and
+# streams (SPEC FR-F1..FR-F10, #487). `node-proto`: the shared JSON types, the key store and the
+# enrolment seal (SPEC FR-D1, #1182). `work`: the node work wire and
 # its client (SPEC FR-X9a, FR-X9b, FR-X9i), and
 # the server CLI calls nodes make (SPEC FR-X8).
-ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-client", "work"] }
+ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-proto", "work"] }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
@@ -38,6 +38,9 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+url = "2"
+# An extension's engine range (SPEC FR-L31.14a (4)); already in Cargo.lock.
+semver = "1"
 tokio = { version = "1", features = ["full"] }
 # In-process node for the local computer (git relay, FR-G4).
 tower = { version = "0.5", features = ["util"] }
@@ -46,13 +49,15 @@ tokio-tungstenite = "0.29"
 # The guest door's own HTTP/1 server (header-read timeout, which axum::serve lacks): both are
 # already in the tree through axum, no new crate. Features checked in the registry sources
 # (hyper 1.11.1, hyper-util 0.1.21): `server-graceful` is hyper-util's graceful shutdown helper.
-# `client`: the web screen proxy (FR-S20) speaks HTTP/1.1 to a page's server over a loopback or
+# `client`: the web screen proxy (FR-S21) speaks HTTP/1.1 to a page's server over a loopback or
 # node egress stream.
 hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["server", "server-graceful", "tokio", "http1"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 sha2 = "0.10"
+# Reads package.json of a VSIX a user market sent (SPEC FR-L31.14a (4)).
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1"
 # Project mount, macOS server: loopback NFSv3 server (BSD-3-Clause). See src/computers/mount.rs.
@@ -88,6 +93,15 @@ mount-nfs = ["dep:nfsserve"]
 # answers `Unsupported` elsewhere). Both serve `RemoteFs` as an `ember_platform::vfs::Filesystem`.
 mount-fuse = ["ember-platform/fuse"]
 mount-projfs = ["ember-platform/projfs"]
+# The scripted test agent (src/agents/scripted.rs: no process, no model), for test builds only
+# (SPEC FR-D1, #1386): the integration tests turn it on through the dev-dependency below, and CI
+# and real-server-smoke.sh build the binary with it for the client's tests and the smoke run.
+scripted-agent = []
+# The tests that drive a real agent CLI with credentials CI does not have (SPEC FR-D6): no code
+# effect. Each such test is built only with this feature and records its SPEC wait on the line
+# above its `cfg` (`check-no-ignored-tests.sh`): `tests/live_claude_code.rs`, `tests/live_codex.rs`,
+# `tests/live_codex_steer.rs` (needs the CLI, no credentials), `tests/acp_omp.rs`, `tests/acp_gemini.rs` and `tests/live_antigravity.rs`.
+live-cli = []
 # The letify transport backend (SPEC FR-N5; the only backend since #1163). Already on through ember-network's default features (INTENT D36).
 letify = ["ember-network/letify"]
 
@@ -124,16 +138,6 @@ path = "tests/composed/fr_p3_ws_origin.rs"
 required-features = ["local-node"]
 
 [[test]]
-name = "fr_p5_local_node_endpoint_file"
-path = "tests/composed/fr_p5_local_node_endpoint_file.rs"
-required-features = ["local-node"]
-
-[[test]]
-name = "fr_p6_local_terms_survive_restart"
-path = "tests/composed/fr_p6_local_terms_survive_restart.rs"
-required-features = ["local-node"]
-
-[[test]]
 name = "fr_p7_ports_relay"
 path = "tests/composed/fr_p7_ports_relay.rs"
 required-features = ["local-node"]
@@ -149,13 +153,13 @@ path = "tests/composed/fr_w4_local_node_denied.rs"
 required-features = ["local-node"]
 
 [[test]]
-name = "fr_w4_local_node_hardening"
-path = "tests/composed/fr_w4_local_node_hardening.rs"
+name = "fr_w4e_local_roots"
+path = "tests/composed/fr_w4e_local_roots.rs"
 required-features = ["local-node"]
 
 [[test]]
-name = "fr_w4_local_node_no_proxy"
-path = "tests/composed/fr_w4_local_node_no_proxy.rs"
+name = "fr_w4_local_node_hardening"
+path = "tests/composed/fr_w4_local_node_hardening.rs"
 required-features = ["local-node"]
 
 [[test]]
@@ -193,10 +197,15 @@ name = "fr_x7_metrics_relay"
 path = "tests/composed/fr_x7_metrics_relay.rs"
 required-features = ["local-node"]
 
-# FR-S20: a real node on the in-memory transport (tests/composed/mem_node), so the node's crate.
+# FR-S21: a real node on the in-memory transport (tests/composed/mem_node), so the node's crate.
 [[test]]
-name = "fr_s20_web_screens"
-path = "tests/composed/fr_s20_web_screens.rs"
+name = "fr_s21_web_screens"
+path = "tests/composed/fr_s21_web_screens.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_x12_manager_forward"
+path = "tests/composed/fr_x12_manager_forward.rs"
 required-features = ["local-node"]
 
 [[test]]
@@ -242,6 +251,8 @@ serde_json = "1"
 zip = { version = "8", default-features = false }
 
 [dev-dependencies]
+# The crate itself with the scripted test agent, so the integration tests have it (SPEC FR-D1).
+ember-server = { path = ".", features = ["scripted-agent"] }
 # The FR-W6 unit tests open the embedded VSIX and pack the theme again (build/theme_vsix.rs).
 zip = { version = "8", default-features = false }
 # Tests keep their sockets in a short directory inside the repository (SPEC FR-D3a).

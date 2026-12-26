@@ -7,17 +7,20 @@
 //! `/proc/self/status` on Linux and `ps -o rss=` elsewhere (macOS); CPU time from `getrusage`.
 //!
 //! `bounded_rss_over_many_sessions` is the CI gate with a generous budget (the budget is
-//! [provisional] in SPEC FR-X5). `record_per_session_cost` is `#[ignore]`d: run it by hand
-//! (`cargo test --release --test memory -- --ignored --nocapture`) on the real computer to record
-//! per-session memory and CPU for the later measurement (#81).
+//! [provisional] in SPEC FR-X5). `record_per_session_cost` is built only with the feature
+//! `measure` (SPEC FR-D6): it prints per-session memory and CPU as CSV for the measurement (#81)
+//! and asserts the same FR-X5 budget over its longer run. The Node measurements job of `test.yml`
+//! runs it in a release build, as SPEC FR-X5 measured it:
+//! `cargo test --locked --release --features measure --test memory -- --nocapture`.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerGate};
+use ember_network::transport::Dialer;
 use ember_network::work::client::WorkClient;
 use ember_network::work::{FsRead, FsWrite};
+use ember_network::Network;
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_node::work as node_work;
@@ -44,6 +47,7 @@ fn rss_kib() -> u64 {
 }
 
 /// User plus system CPU time of this process, in milliseconds.
+#[cfg(feature = "measure")]
 fn cpu_ms() -> u64 {
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
@@ -64,10 +68,9 @@ async fn start() -> Fixture {
     std::fs::create_dir_all(&root).unwrap();
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
     let net = MemNetwork::new();
-    let (node_t, server_t) = (net.transport(), net.transport());
-    let gate = PeerGate::allow_list([server_t.peer_id()]);
-    gate.attach(&node_t);
-    tokio::spawn(node_work::serve(&node_t, node, gate).unwrap());
+    let (node_t, server_t) = (Network::in_memory(&net), net.transport());
+    node_t.gate().allow(server_t.peer_id());
+    tokio::spawn(node_work::serve(&node_t, node).unwrap());
     let client = WorkClient::new(Dialer::new(server_t), node_t.peer_id());
     Fixture { client, root, _net: net, _dir: dir }
 }
@@ -104,19 +107,34 @@ async fn bounded_rss_over_many_sessions() {
     );
 }
 
-/// Records RSS and CPU per batch of sessions as CSV on stdout, for the real measurement.
+/// Records RSS and CPU per batch of sessions as CSV on stdout, for the real measurement, and
+/// holds the FR-X5 budget: after the first 50 sessions (at least the 40-session warm-up of
+/// `bounded_rss_over_many_sessions`), RSS grows by at most `BUDGET_KIB` however many follow.
+#[cfg(feature = "measure")]
 #[tokio::test]
-#[ignore = "recording harness for #81: run by hand on the target computer, release build"]
 async fn record_per_session_cost() {
     let f = start().await;
     println!("sessions,rss_kib,cpu_ms");
     println!("0,{},{}", rss_kib(), cpu_ms());
     let mut done = 0;
+    let mut warm = None;
+    let mut last = 0;
     for batch in [10, 40, 50, 100, 300, 500] {
         for _ in 0..batch {
             session(&f, done).await;
             done += 1;
         }
-        println!("{done},{},{}", rss_kib(), cpu_ms());
+        last = rss_kib();
+        println!("{done},{last},{}", cpu_ms());
+        if done == 50 {
+            warm = Some(last);
+        }
     }
+    let warm = warm.expect("a batch ends at 50 sessions");
+    let growth = last.saturating_sub(warm);
+    println!("FR-X5: RSS grew {growth} KiB from session 50 to session {done} (budget {BUDGET_KIB} KiB)");
+    assert!(
+        growth <= BUDGET_KIB,
+        "RSS grew {growth} KiB from session 50 to {done} (after 50: {warm} KiB, end: {last} KiB, budget {BUDGET_KIB} KiB)"
+    );
 }

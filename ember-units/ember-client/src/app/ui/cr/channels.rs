@@ -219,7 +219,7 @@ impl Feed {
 /// The screen: the server's channels, or the sample rooms in demo mode and for review captures
 /// (`EMBER_CR_ROUTE=channels`).
 pub fn ChannelsScreen() {
-    let sample = std::env::var("EMBER_CR_ROUTE").as_deref() == Ok("channels");
+    let sample = crate::app::capture::is("EMBER_CR_ROUTE", "channels");
     let live = crate::app::services::try_services().filter(|s| s.demo.is_none() && !sample);
     if live.is_none() {
         let rooms = if sample || crate::app::services::try_services().is_some() { sample_rooms() } else { rooms_snapshot() };
@@ -246,7 +246,7 @@ fn ChannelsView(rooms: Vec<Room>, load: Load, feed: Option<Feed>) {
     let new_ch = super::new_channel::NewChannelState::new();
     // `EMBER_CR_ROOM=<index>` opens a room at the start, for review captures.
     let open = remember(|| {
-        let index = std::env::var("EMBER_CR_ROOM").ok().and_then(|v| v.parse::<usize>().ok());
+        let index = crate::app::capture::env("EMBER_CR_ROOM").and_then(|v| v.parse::<usize>().ok());
         let id = index.and_then(|i| rooms.get(i)).map(|r| r.id.clone());
         if let (Some(d), true) = (detail_state(), id.is_some()) {
             d.set(true);
@@ -482,7 +482,7 @@ const ROOM_SPARK_SVG: &str = include_str!("../../../../assets/nav/room-spark.svg
 
 /// The room's mark (`channels.js` roomIcon): a rounded tile in the project's colour with the
 /// room's own motif, chosen from the room id (`room_motif`). The motifs are drawn still; the
-/// mockup's animation is not built (TODO(channel icons)).
+/// mockup's animation is not built.
 fn RoomIcon(room_id: &str, project: &str, size: f32) {
     use crate::app::ui::channels::{room_motif, RoomMotif};
     let p = ember_theme().palette;
@@ -802,8 +802,8 @@ pub fn sample_rooms() -> Vec<Room> {
         author_kind: String::new(),
     };
     // A guest's message (FR-T15): shows the name and a 게스트 tag, never the id. Sample data
-    // only, compiled in debug builds only (release has no sample guests).
-    #[cfg(debug_assertions)]
+    // only, compiled in review-capture builds only.
+    #[cfg(any(test, feature = "review-capture"))]
     let guest_msg = Message {
         id: "m3g".into(),
         from: "guest:g1".into(),
@@ -846,7 +846,7 @@ pub fn sample_rooms() -> Vec<Room> {
             unread: 0,
         },
     ];
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, feature = "review-capture"))]
     rooms[0].messages.insert(3, guest_msg);
     rooms
 }

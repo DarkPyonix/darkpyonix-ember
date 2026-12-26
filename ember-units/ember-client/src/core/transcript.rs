@@ -30,7 +30,7 @@ pub enum TranscriptItem {
     /// A note from Ember in this session (mention outcome, loop-protection refusal, teammate
     /// ended): not part of the agent's conversation.
     Notice { seq: i64, text: String },
-    /// A web screen the agent showed (FR-S20, FR-L41): `screen` is the server's web screen id.
+    /// A web screen the agent showed (FR-S21, FR-L41): `screen` is the server's web screen id.
     WebScreen { seq: i64, screen: String, title: String },
 }
 

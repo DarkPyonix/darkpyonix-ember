@@ -310,7 +310,7 @@ pub fn hook_listing(json_out: &str, hooks_file: &Path) -> Result<u64, String> {
     };
     let hook = hooks
         .iter()
-        .find(|h| h["name"] == HOOK_NAME && h["source"].as_str().is_some_and(&same_file))
+        .find(|h| h["name"] == HOOK_NAME && h["source"].as_str().is_some_and(same_file))
         .ok_or_else(|| format!("{HOOK_NAME} from {} is not listed", hooks_file.display()))?;
     if hook["enabled"] != true {
         return Err(format!("{HOOK_NAME} is listed but disabled"));
@@ -920,6 +920,7 @@ impl RunApprovals {
                     .send(AgentEvent::ApprovalResolved {
                         approval_id: call.approval_id,
                         decision: ApprovalDecision::Deny,
+                        by_person: false,
                     })
                     .await;
                 let _ = self
@@ -958,7 +959,7 @@ impl RunApprovals {
         for approval_id in ids {
             let _ = self
                 .events
-                .try_send(AgentEvent::ApprovalResolved { approval_id, decision: ApprovalDecision::Deny });
+                .try_send(AgentEvent::ApprovalResolved { approval_id, decision: ApprovalDecision::Deny, by_person: false });
         }
     }
 }
@@ -1927,7 +1928,7 @@ mod tests {
         assert_eq!(waiting.await.unwrap().unwrap()["decision"], "deny");
         assert_eq!(
             rx.recv().await,
-            Some(AgentEvent::ApprovalResolved { approval_id, decision: ApprovalDecision::Deny })
+            Some(AgentEvent::ApprovalResolved { approval_id, decision: ApprovalDecision::Deny, by_person: false })
         );
         assert!(broker.handle("t", &write).await.is_none(), "the token is revoked (401 → hook denies)");
     }
@@ -1943,7 +1944,7 @@ mod tests {
         assert_eq!(waiting.await.unwrap()["decision"], "deny");
         assert_eq!(
             rx.recv().await,
-            Some(AgentEvent::ApprovalResolved { approval_id, decision: ApprovalDecision::Deny })
+            Some(AgentEvent::ApprovalResolved { approval_id, decision: ApprovalDecision::Deny, by_person: false })
         );
         // No turn: even a read is denied, without asking.
         let read = call("view_file", 4, json!({"AbsolutePath": "/work/project/a"}));

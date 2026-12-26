@@ -29,7 +29,7 @@ permissions:
 
 jobs:
   browser-loop:
-    name: Browser tests repeat (shard ${{ matrix.shard }})
+    name: Repeat the browser tests (shard ${{ matrix.shard }}, ubuntu-latest)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -44,7 +44,7 @@ jobs:
       SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.101.0
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ember-units/ember-server

@@ -1,5 +1,5 @@
 //! `ember-a2a mcp`: the stdio MCP server `ember-channels` with the tools `channel_post` (SPEC
-//! FR-T12, #380) and `web_screen_show` (SPEC FR-S20, #1243).
+//! FR-T12, #380) and `web_screen_show` (SPEC FR-S21, #1243).
 //!
 //! `web_screen_show {path, title}` shows a page the agent made: it calls
 //! `POST /api/a2a/web-screens` with the runtime token, and the server checks the path against the
@@ -37,7 +37,7 @@ use super::client::{channel_post_path, Client};
 pub const SUPPORTED_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /// The tool's name.
 pub const TOOL_NAME: &str = "channel_post";
-/// The web screen tool's name (FR-S20).
+/// The web screen tool's name (FR-S21).
 pub const SCREEN_TOOL_NAME: &str = "web_screen_show";
 /// Longest `path` of `web_screen_show` (the server's `MAX_PATH_BYTES`).
 pub const MAX_SCREEN_PATH_BYTES: usize = 4096;
@@ -189,7 +189,7 @@ impl ChannelPoster for EnvPoster {
     }
 }
 
-/// Shows a page as a web screen (FR-S20); the real one calls the server, tests inject a fake.
+/// Shows a page as a web screen (FR-S21); the real one calls the server, tests inject a fake.
 pub trait ScreenShower {
     /// Returns the new screen's id.
     fn show(&self, path: &str, title: &str) -> Result<String, PostRefusal>;
@@ -263,7 +263,7 @@ pub trait ToolSet {
     fn call(&self, name: &str, arguments: Option<&Value>) -> Result<Value, (i64, &'static str)>;
 }
 
-/// The `ember-channels` server: `channel_post` (FR-T12) and `web_screen_show` (FR-S20).
+/// The `ember-channels` server: `channel_post` (FR-T12) and `web_screen_show` (FR-S21).
 struct ChannelTools<'a> {
     poster: &'a dyn ChannelPoster,
     screens: &'a dyn ScreenShower,

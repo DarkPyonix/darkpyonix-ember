@@ -115,7 +115,7 @@ pub struct IconResolver {
     ids: std::collections::HashMap<String, dioxus_compose::html::prelude::AssetId>,
 }
 
-impl dioxus_compose::html::prelude::ImageResolver for IconResolver {
+impl dioxus_compose::html::prelude::ResourceResolver for IconResolver {
     fn resolve(&mut self, url: &str) -> Option<dioxus_compose::html::prelude::AssetId> {
         let name = url.strip_prefix("icon:")?;
         if let Some(id) = self.ids.get(name) {
@@ -218,14 +218,27 @@ mod tests {
         assert!(svg("folder", stroke("--muted", true)).contains("stroke='#8b877f'"));
     }
 
+    // #477: a tool window header's chevron points down (`editor.css`: `.ed-twh .chev{transform:rotate(90deg)}`).
+    #[test]
+    fn fr_l31_the_collapse_all_chevron_in_a_tool_window_header_points_down() {
+        let collapse = "\"모두 접기\"";
+        for (file, src) in [("editor_workbench.rs", include_str!("editor_workbench.rs")), ("editor_search.rs", include_str!("editor_search.rs"))] {
+            let lines: Vec<&str> = src.lines().filter(|l| l.contains("title: ") && l.contains(collapse)).collect();
+            assert!(!lines.is_empty(), "{file} lost its collapse-all button");
+            for line in lines {
+                assert!(line.contains("{icon_px(\"chev-dn\", 16)}"), "{file}: the collapse-all chevron does not point down: {line}");
+            }
+        }
+    }
+
     // #477: the page asks for the tone at each place the mockup colours.
     #[test]
     fn fr_l31_the_page_asks_for_the_mockup_tone_of_each_icon() {
         let page = include_str!("editor_workbench.rs");
         for call in [
             // The top bar: pill chevrons, the find pill and the run button.
-            "\"{name}\" {icon_tone(\"chev-dn\", 12, \"muted\")}",
-            "{icon_tone(\"git\", 16, \"text\")} \"{branch}\" {icon_tone(\"chev-dn\", 12, \"muted\")}",
+            "span { class: \"ellipsis\", \"{name}\" } {icon_tone(\"chev-dn\", 12, \"muted\")}",
+            "{icon_tone(\"git\", 16, \"text\")} span { class: \"ellipsis\", \"{branch}\" } {icon_tone(\"chev-dn\", 12, \"muted\")}",
             "{icon_tone(\"search\", 16, \"muted\")}\n                    span { class: \"hide-md\"",
             // The stripes and the terminal tabs: the selected one is in the text colour.
             "{icon_tone(icon_name(w), 16, if selected { \"text\" } else { \"\" })}",

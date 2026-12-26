@@ -37,8 +37,9 @@
 //!
 //! Not done yet (TODO in the SPEC): NAT classification (letify's driver classifies only with
 //! three STUN servers; Ember offers its one QAD-observed IP), IPv6 punching (the driver binds
-//! IPv4 sockets), the real-network acceptance run of the punch, and discovering the main
-//! server's relay address from the hub (it is configured with `EMBER_RELAY_URL` for now).
+//! IPv4 sockets) and the real-network acceptance run of the punch. The main server's relay
+//! address comes from its record on the hub (`HubConfig::advertised_relay`, FR-N2), with
+//! `EMBER_RELAY_URL` as the explicit override.
 
 mod link;
 mod pkarr;
@@ -1019,7 +1020,7 @@ impl Inner {
             let first = if *relay_only {
                 let wait = self.cfg.connect_timeout.min(STANDING_PAIR_WAIT);
                 manager_cfg.start_timeout = wait;
-                Some(standing_first(&dialer, &relay_addr, node, wait).await.map_err(&fail)?)
+                Some(standing_first(&dialer, &relay_addr, node, wait).await.map_err(fail)?)
             } else {
                 None
             };

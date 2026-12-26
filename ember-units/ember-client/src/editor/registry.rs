@@ -56,6 +56,8 @@ impl InlineMeta {
 #[derive(Debug, Clone, PartialEq)]
 pub enum RegistryCall {
     RegisterHoverProvider { handle: i64, selector: Vec<DocumentFilter> },
+    /// `$registerEvaluatableExpressionProvider`: the debug hover's expression (FR-L31.42).
+    RegisterEvaluatableExpressionProvider { handle: i64, selector: Vec<DocumentFilter> },
     RegisterCodeLensSupport { handle: i64, selector: Vec<DocumentFilter>, event_handle: Option<i64> },
     EmitCodeLensEvent { event_handle: i64 },
     RegisterFoldingRangeProvider { handle: i64, selector: Vec<DocumentFilter>, event_handle: Option<i64> },
@@ -75,6 +77,8 @@ pub enum RegistryCall {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProviderKind {
     Hover,
+    /// The debug hover's expression (`EvaluatableExpressionProvider`, FR-L31.42).
+    EvaluatableExpression,
     CodeLens { event_handle: Option<i64> },
     InlineCompletions(InlineMeta),
     FoldingRange { event_handle: Option<i64> },
@@ -88,6 +92,7 @@ pub enum ProviderKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KindTag {
     Hover,
+    EvaluatableExpression,
     CodeLens,
     InlineCompletions,
     FoldingRange,
@@ -107,6 +112,7 @@ impl ProviderKind {
     pub fn tag(&self) -> KindTag {
         match self {
             Self::Hover => KindTag::Hover,
+            Self::EvaluatableExpression => KindTag::EvaluatableExpression,
             Self::CodeLens { .. } => KindTag::CodeLens,
             Self::InlineCompletions(_) => KindTag::InlineCompletions,
             Self::FoldingRange { .. } => KindTag::FoldingRange,
@@ -130,7 +136,7 @@ impl ProviderKind {
             Self::CodeLens { event_handle }
             | Self::FoldingRange { event_handle }
             | Self::DocumentSemanticTokens { event_handle, .. } => *event_handle,
-            Self::Hover | Self::InlineCompletions(_) | Self::Language(_) => None,
+            Self::Hover | Self::EvaluatableExpression | Self::InlineCompletions(_) | Self::Language(_) => None,
         }
     }
 }
@@ -186,6 +192,9 @@ impl Registry {
         match call {
             RegistryCall::RegisterHoverProvider { handle, selector } => {
                 self.insert(*handle, selector.clone(), ProviderKind::Hover)
+            }
+            RegistryCall::RegisterEvaluatableExpressionProvider { handle, selector } => {
+                self.insert(*handle, selector.clone(), ProviderKind::EvaluatableExpression)
             }
             RegistryCall::RegisterCodeLensSupport { handle, selector, event_handle } => {
                 self.insert(*handle, selector.clone(), ProviderKind::CodeLens { event_handle: *event_handle })

@@ -6,6 +6,26 @@
   "routes": [
     {
       "method": "POST",
+      "template": "/api/a2a/integrations/calls",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/a2a/integrations/{id}/tools",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/a2a/jobs",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/api/a2a/jobs",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
       "template": "/api/a2a/mcp/calls",
       "class": "exempt"
     },
@@ -610,6 +630,21 @@
       "class": "token"
     },
     {
+      "method": "DELETE",
+      "template": "/api/computers/{id}/manager-forward",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/{id}/manager-forward",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/computers/{id}/manager-forward",
+      "class": "owner"
+    },
+    {
       "method": "GET",
       "template": "/api/computers/{id}/metrics",
       "class": "token"
@@ -687,6 +722,31 @@
     {
       "method": "PUT",
       "template": "/api/editor/settings",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/editor/vscode-extensions",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/editor/vscode-extensions/source",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/editor/vscode-extensions/refresh",
+      "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/editor/vscode-extensions/{id}/confirm",
+      "class": "owner"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/editor/vscode-extensions/excluded/{id}",
       "class": "owner"
     },
     {
@@ -786,6 +846,21 @@
     },
     {
       "method": "GET",
+      "template": "/api/ide/markets",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/ide/markets",
+      "class": "owner"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/ide/markets/{id}",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
       "template": "/api/integrations/github",
       "class": "token"
     },
@@ -817,6 +892,21 @@
     {
       "method": "PATCH",
       "template": "/api/mcp/{id}",
+      "class": "owner"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/owner/profile",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/owner/profile",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/owner/profile",
       "class": "owner"
     },
     {
@@ -858,6 +948,11 @@
       "method": "POST",
       "template": "/api/projects/{name}/git/{*op}",
       "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/projects/{name}/timeline",
+      "class": "owner"
     },
     {
       "method": "GET",
@@ -1126,6 +1221,11 @@
     },
     {
       "method": "GET",
+      "template": "/api/tools/integrations/{id}/activity",
+      "class": "token"
+    },
+    {
+      "method": "GET",
       "template": "/api/tools/integrations/{id}/metrics",
       "class": "token"
     },
@@ -1211,16 +1311,16 @@
     },
     {
       "method": "GET",
+      "template": "/api/usage/members",
+      "class": "token"
+    },
+    {
+      "method": "GET",
       "template": "/api/usage/summary",
       "class": "token"
     },
     {
       "method": "GET",
-      "template": "/api/web",
-      "class": "token"
-    },
-    {
-      "method": "POST",
       "template": "/api/web",
       "class": "token"
     },

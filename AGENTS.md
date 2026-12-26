@@ -54,6 +54,9 @@ Owner, 2026-11-29: "레거시 코드들 임시로 남겨둔것들 있던데 왜 
   without a builder, push and let CI build. Never share a `CARGO_TARGET_DIR` between worktrees.
   (User, 2026-10-03: "빌드 작업 니가 직접 하지 말고 서브 에이전트 하나 임시로 만들어서 개한테
   시켜야지", "니가 작업 붙잡고 있으면 다른 일들도 진행이 안되잖아".)
+- **CI builds with one fixed Rust, 1.101.0** (leader, 2026-12-26), so a new Rust release cannot fail
+  a pull request that did not change the code. `.github/scripts/checks/check-rust-version.sh` checks
+  it. A newer Rust comes in its own pull request, which also fixes its new lints.
 - Use sub-agents generously for parallel work, each in its own worktree under
   `.claude/worktrees/<name>/`.
 - Crates depend on each other by path, and CI runs `cargo test --locked` per crate. When a
@@ -92,6 +95,17 @@ and CI scripts and repository checks in `.github/scripts/`.
   merged).
 - **Push right after every commit.** Never push to `main` directly. Force-push only with the
   user's confirmation.
+- **Outside repositories need the owner's approval.** No issue, comment, pull request or fork on
+  a repository outside the DarkPyonix, thisisthepy and LogitAI organizations (for example
+  DioxusLabs/blitz) without the owner's explicit approval, asked through the leader first. An
+  upstream bug stays as our own issue, patch and SPEC note until the owner approves posting
+  (owner, 2026-12-12).
+- **External libraries stay on their latest release, and local patches go as soon as they are
+  unneeded.** An upstream fix we need stays as our own patch. Every external library is kept on
+  its latest release; each upgrade re-tests every patch against the new release and deletes, in
+  the same PR, each patch the release makes unneeded, so no patch outlives its reason (owner,
+  2026-12-12: "계속 패치로 유지하되, 외부 라이브러리 버전은 계속해서 최신 버전으로 업데이트
+  해서 패치가 필요 엇ㅂ어지면 바로 제거해.").
 - New features: search issues first
   (`gh issue list -R DarkPyonix/darkpyonix-ember --state all --search "<keyword>"`). If none
   fits, write one with completion criteria. Commit on a feature branch off `develop`, push, and
@@ -101,14 +115,53 @@ and CI scripts and repository checks in `.github/scripts/`.
 - **Merge gate:** wait for every check to finish and merge only if none failed. Merge with
   `gh pr merge --delete-branch`, then remove the local branch and its worktree. Delete a branch
   only after `gh pr view --json state` says `MERGED`.
-- Remove merged branches regularly, without archive tags (user, 2026-10-03: "머지된거 전부
-  정리하고, 아카이브는 왜 남겨?"). The one exception is `archive/pre-restructure`, which marks
-  the tree before the root regrouping (#60).
+- **A branch lives until its work is done, and is deleted in the same step** (owner,
+  2026-12-14, after finding 148 branches in the Ember repository: "합쳐지면 바로 바로
+  지우라고 했지?"; same rule as thisisthepy's repositories). Only `main`, `develop` and
+  `release` are standing branches.
+  - Merge with `gh pr merge --delete-branch`. In the same step remove the local branch, its
+    worktree and every build output made for it (its `target/`, `build/`, scratch folder).
+    Work is not finished while any of these remain.
+  - A pull request closed without merging: its branch is deleted when it is closed, with the
+    reason in a closing comment (superseded by #N, landed through #N, decided against).
+  - A CI, train or probe branch, here or on a fork used only to run CI, is deleted as soon as
+    its run has been read.
+  - No archive tags for deleted branches. A closed pull request keeps its commits on GitHub.
+- **No work branch is left behind** (owner, 2026-12-14: "담당이 바뀌거나 사용 상한으로
+  멈추면서 중간에 손을 놓은 경우는 발생해서는 안되는거야"). Every pushed work branch has an
+  open pull request (a draft while unfinished) that says what is done and what is left. When a
+  worker stops, runs out of budget or hands the work to someone else, the pull request is updated
+  with that state and the next owner named, in the same step. Splitting work into several
+  branches that are then folded into one is not done; when it happens, the folded branches are
+  deleted when the combined pull request opens. A branch older than a day with no pull request
+  is a finding the leader's hourly check fixes: landed, given its pull request, or deleted.
+- Merged branches get no archive tags (user, 2026-10-03: "머지된거 전부
+  정리하고, 아카이브는 왜 남겨?").
 - Doc-only changes may be committed on `develop` and pushed directly.
 - Subject format `<Type>: <imperative summary>` with `Feat`, `Fix`, `Refactor`, `Docs`, `Test`,
   `Chore`. Reference SPEC IDs when relevant.
 - **No `Co-Authored-By` trailer and no "Generated with" line** in commits or PR bodies.
 - Do not commit `.DS_Store`, `.scratch/`, build outputs or local databases.
+
+## Issues
+
+Owner, 2026-12-26, after finding 182 open issues, dozens of them already landed: "왜 자꾸 이슈
+관리가 똑바로 안되는거야? 너의 규정에 문제가 있는거같은데". `develop` is not the default branch, so
+GitHub never closes an issue when a pull request merges into it.
+
+1. **An issue is closed in the step that merges its work.** Whoever merges runs
+   `gh issue close <N> --comment "Landed via #<PR>"` for every issue the pull request closes. The
+   merge is not finished while one of them is open.
+2. **`Closes` means every criterion is met.** Write the keyword before each number
+   (`Closes #1, closes #2`). A pull request that does part of an issue says `Refs #<N>`, and the
+   merge step comments on the issue with what is left.
+3. **An issue that waits only for a check** (a display, a device, the owner) says so in its last
+   comment, with who checks and how.
+4. **One issue per outcome.** Search open and closed issues first. The same work on several
+   platforms or harnesses is one issue with a checklist.
+5. **The leader's hourly check counts issues too**: open issues, and open issues whose pull
+   request has merged. The second number is brought to zero each time: closed, or commented with
+   what is left.
 
 ## Writing
 
@@ -132,7 +185,8 @@ for word; user documents in 합니다체, internal documents in 한다체.
 - **Development CI runs only by explicit dispatch, one run at a time** (owner, 2026-11-14).
   Only the leader dispatches `ci.yml` on the latest ref; teammates ask the leader. Batch suites
   and changes into one run. The `dev-ci` group lets a running run finish and replaces a queued
-  run with the newest dispatch. Release, tag, release-sync, publishing and Pages triggers remain.
+  run with the newest dispatch. Release, tag, release-sync, publishing and Pages triggers remain, and so does the daily
+  extension index build of `FR-L31.14b` (owner, 2026-12-16).
 
 Workflows follow the shared thisisthepy naming rule [user, 2026-10-04], so the same check has the
 same name in every repository and main's required checks stay readable:

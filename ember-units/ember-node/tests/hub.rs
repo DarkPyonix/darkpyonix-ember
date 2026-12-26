@@ -1,6 +1,6 @@
 //! ember node and the darkpyonix.dev hub (SPEC FR-N2), against the in-process fake hub:
-//! registering through a device link (token in a 0600 file), the transport configuration that
-//! follows, admitting the account's servers (opt-in) and noticing removal on the hub.
+//! registering through a device link (token in a 0600 file), what the node then gives its network
+//! (`ember_network::HubEnrolment`), admitting the account's servers (opt-in) and noticing removal on the hub.
 
 use std::time::{Duration, Instant};
 
@@ -8,7 +8,8 @@ use ember_network::hub::fake::FakeHub;
 use ember_network::hub::{HubConfig, Role};
 use ember_node::hub;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{PeerGate, SecretKey};
+use ember_network::transport::SecretKey;
+use ember_network::Network;
 
 async fn eventually(what: &str, mut f: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -19,7 +20,7 @@ async fn eventually(what: &str, mut f: impl FnMut() -> bool) {
 }
 
 #[tokio::test]
-async fn register_stores_a_private_registration_and_configures_the_transport() {
+async fn register_stores_a_private_registration_and_enrols_the_network() {
     let fake = FakeHub::start().await;
     let dir = tempfile::tempdir().unwrap();
     let key = SecretKey::generate();
@@ -54,36 +55,18 @@ async fn register_stores_a_private_registration_and_configures_the_transport() {
     let again = hub::register(dir.path(), &key, &config, "x", None, |_| panic!("no new link")).await.unwrap();
     assert_eq!(again, reg);
 
-    // The transport then uses the hub's directory with the token.
-    let cfg = hub::transport_config(dir.path(), key.clone()).unwrap();
-    let h = cfg.hub.expect("hub directory configured");
-    assert_eq!(h.pkarr_url, format!("{}/pkarr", fake.url()));
-    // The resolver URL gets the read-only resolve token, never the device token (NFR-H2).
+    // It has the read-only resolve token, which is the one that may go in a URL (NFR-H2).
     assert!(reg.resolve_token.as_deref().is_some_and(|t| t.starts_with("dpr_")));
-    assert_eq!(h.token, reg.resolve_token);
-    assert_ne!(h.token.as_deref(), Some(reg.device_token.as_str()));
+
+    // The node's network then uses that hub with that registration. Not enrolled to a server yet.
+    let enrolment = hub::enrolment(dir.path()).unwrap().expect("a registered node uses its hub");
+    assert_eq!(enrolment.hub.url, reg.hub_url);
+    assert_eq!(enrolment.registration.expect("the registration file").path(), file.path());
+    assert_eq!(enrolment.main_server, None);
     // The node reported its app with its own token (FR-H10).
     let app = fake.devices().into_iter().find(|d| d.endpoint_id == key.peer_id()).unwrap().app.expect("app");
-    assert_eq!((app.kind.as_str(), app.services.clone()), ("ember-node", vec!["ember-node".to_string()]));
+    assert_eq!((app.kind.as_str(), app.services.clone()), ("ember-node", vec!["ember-work".to_string()]));
 
-    // With the hub's /config, its advertised relay is used (an IP-address hub derives none).
-    fake.set_config_relays(vec!["https://relay.example.net".into()]);
-    let cfg = hub::discovered_transport_config(dir.path(), key.clone()).await.unwrap();
-    let directory = cfg.hub.clone().unwrap();
-    assert_eq!(directory.pkarr_url, format!("{}/pkarr", fake.url()));
-    // The advertised batched pkarr watch is used with the device token (FR-N2, #783).
-    assert!(directory.watch.is_some_and(|w| w.max_keys == 32), "the hub's pkarr_watch is used");
-    if std::env::var_os(ember_network::transport::RELAY_URL_ENV).is_none() && std::env::var_os(ember_network::hub::HUB_RELAY_URL_ENV).is_none() {
-        assert_eq!(cfg.relay, ember_network::transport::RelayConfig::Custom(vec!["https://relay.example.net".into()]));
-    }
-    // Without it (404), the derived configuration, as before.
-    fake.set_config_enabled(false);
-    let cfg = hub::discovered_transport_config(dir.path(), key.clone()).await.unwrap();
-    let plain = hub::transport_config(dir.path(), key.clone()).unwrap();
-    assert_eq!(cfg.relay, plain.relay);
-    let directory = cfg.hub.unwrap();
-    assert_eq!(directory.pkarr_url, plain.hub.unwrap().pkarr_url);
-    assert_eq!(directory.watch, None, "without /config, mailboxes are polled");
 }
 
 #[tokio::test]
@@ -92,7 +75,8 @@ async fn removal_on_the_hub_is_detected_and_hub_servers_are_admitted_until_then(
     let dir = tempfile::tempdir().unwrap();
     let net = MemNetwork::new();
     let key = SecretKey::generate();
-    let t = net.transport_with_key(key.clone());
+    let network = Network::in_memory_with_key(&net, key.clone());
+    let gate = network.gate().clone();
 
     // Registered (shortcut) and stored as `ember-node hub register` would.
     let token = fake.register(key.peer_id(), "node", Role::Computer);
@@ -110,8 +94,8 @@ async fn removal_on_the_hub_is_detected_and_hub_servers_are_admitted_until_then(
     let pinned = SecretKey::generate().peer_id(); // from allowed-peers
     let server = SecretKey::generate().peer_id();
     fake.register(server, "home server", Role::MainServer);
-    let gate = PeerGate::allow_list([pinned]);
-    let task = hub::spawn_watch(dir.path(), t.clone(), gate.clone(), vec![pinned], true, Duration::from_millis(30));
+    gate.allow(pinned);
+    let task = hub::spawn_watch(dir.path(), network, vec![pinned], true, Duration::from_millis(30));
 
     // The account's main server is admitted without being copied into allowed-peers.
     eventually("hub server admitted", || gate.is_allowed(&server)).await;
@@ -123,6 +107,8 @@ async fn removal_on_the_hub_is_detected_and_hub_servers_are_admitted_until_then(
     let stored = hub::registration_file(dir.path()).load().unwrap().unwrap();
     assert!(stored.is_revoked(), "revocation recorded in hub.json");
     assert!(hub::active_registration(dir.path()).unwrap().is_none());
+    let after = hub::enrolment(dir.path()).unwrap();
+    assert!(after.is_none_or(|e| e.registration.is_none()), "a removed node starts without its registration");
     assert!(!gate.is_allowed(&server), "servers admitted through the hub are dropped");
     assert!(gate.is_allowed(&pinned), "allowed-peers entries stay");
 
@@ -144,7 +130,7 @@ async fn removal_on_the_hub_is_detected_and_hub_servers_are_admitted_until_then(
 }
 
 #[tokio::test]
-async fn an_old_registration_gets_a_resolve_token_and_forget_leaves_the_account() {
+async fn forget_leaves_the_account_and_local_forget_does_not() {
     let fake = FakeHub::start().await;
     let dir = tempfile::tempdir().unwrap();
     let key = SecretKey::generate();
@@ -158,13 +144,6 @@ async fn an_old_registration_gets_a_resolve_token_and_forget_leaves_the_account(
         revoked_at: None,
     };
     hub::registration_file(dir.path()).save(&reg).unwrap();
-
-    // Without one, the synchronous config resolves nothing; binding fetches one first.
-    assert_eq!(hub::transport_config(dir.path(), key.clone()).unwrap().hub.unwrap().token, None);
-    let cfg = hub::discovered_transport_config(dir.path(), key.clone()).await.unwrap();
-    let resolve = cfg.hub.unwrap().token.expect("resolve token fetched");
-    assert_eq!(Some(resolve.clone()), fake.resolve_token(&key.peer_id()));
-    assert_eq!(hub::active_registration(dir.path()).unwrap().unwrap().resolve_token, Some(resolve));
 
     // forget --local keeps the device on the hub; forget removes it there.
     assert!(hub::leave(dir.path(), true).await.unwrap());
@@ -210,4 +189,42 @@ async fn a_register_interrupted_while_waiting_resumes_the_same_link() {
     assert_eq!(reg.endpoint_id(), key.peer_id());
     assert_eq!(fake.pending_codes().len(), 0);
     assert!(!dir.path().join(hub::PENDING_LINK_FILE).exists());
+}
+
+/// FR-N2, INTENT D36 (#1402): an enrolled, registered node names its main server, whose own relay
+/// the network then prefers to the hub's (`fr_d2_relay_order_is_configured_then_main_server_then_hub`
+/// in the driver).
+#[tokio::test]
+async fn fr_n2_an_enrolled_node_names_its_main_server_to_the_network() {
+    let fake = FakeHub::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let key = SecretKey::generate();
+    let token = fake.register(key.peer_id(), "gpu box", Role::Computer);
+    hub::registration_file(dir.path())
+        .save(&ember_network::hub::Registration {
+            hub_url: fake.url().to_string(),
+            device: fake.devices().into_iter().find(|d| d.endpoint_id == key.peer_id()).unwrap(),
+            device_token: token,
+            resolve_token: None,
+            registered_at: ember_network::hub::now_secs(),
+            revoked_at: None,
+        })
+        .unwrap();
+    let main_server = |dir: &std::path::Path| hub::enrolment(dir).unwrap().expect("a hub").main_server;
+    assert_eq!(main_server(dir.path()), None, "not enrolled yet");
+
+    let server = SecretKey::generate().peer_id();
+    let enrol = serde_json::json!({
+        "server": "http://127.0.0.1:1",
+        "node_token": "node-token",
+        "server_peer_id": server.to_string(),
+        "name": "gpu box",
+        "computer_id": "c1",
+        "enrolled_ms": 0,
+    });
+    let path = dir.path().join(ember_node::enrol::ENROL_FILE);
+    std::fs::write(&path, enrol.to_string()).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(main_server(dir.path()), Some(server));
 }

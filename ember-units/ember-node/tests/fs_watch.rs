@@ -10,12 +10,13 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerGate, Transport};
+use ember_network::transport::{Dialer, Transport};
 use ember_network::work::client::{FsWatchStream, WorkClient, WorkError};
 use ember_network::work::{
     compression, fs_watch_event, input, output, work, write_frame, Cancel, FrameReader, FrameWriter, FsChange,
     FsChangeKind, FsWatch, Input, Output, RefusalCode, Work, SERVICE,
 };
+use ember_network::Network;
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_node::fs_watch::WatchLimits;
@@ -35,7 +36,7 @@ struct Fx {
     denied: PathBuf,
     client: WorkClient,
     server_t: Transport,
-    node_t: Transport,
+    node_t: Network,
     _net: MemNetwork,
     _dir: tempfile::TempDir,
     _serial: tokio::sync::MutexGuard<'static, ()>,
@@ -55,10 +56,9 @@ async fn fx_with(limits: WatchLimits) -> Fx {
         .unwrap()
         .with_watch_limits(limits);
     let net = MemNetwork::new();
-    let (node_t, server_t) = (net.transport(), net.transport());
-    let gate = PeerGate::allow_list([server_t.peer_id()]);
-    gate.attach(&node_t);
-    tokio::spawn(node_work::serve(&node_t, node, gate).unwrap());
+    let (node_t, server_t) = (Network::in_memory(&net), net.transport());
+    node_t.gate().allow(server_t.peer_id());
+    tokio::spawn(node_work::serve(&node_t, node).unwrap());
     let client = WorkClient::new(Dialer::new(server_t.clone()), node_t.peer_id());
     Fx { root, outside, denied, client, server_t, node_t, _net: net, _dir: dir, _serial: serial }
 }

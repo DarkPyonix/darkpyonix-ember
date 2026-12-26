@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use compose_rust::runtime::{mutable_state_of, remember};
 use compose_rust::ui::Modifier;
-use compose_rust::{Alignment, ColorRole, IconRole, Paint, SpaceRole, TextOverflow, TypeRole};
+use compose_rust::{Alignment, ColorRole, Paint, SpaceRole, TextOverflow, TypeRole};
 
 use crate::core::wire::SearchHit;
 
@@ -62,7 +62,7 @@ fn muted() -> Option<Paint> {
 
 pub fn SearchScreen() {
     let ui = shared_ui().clone();
-    let query = remember(|| mutable_state_of(std::env::var("EMBER_CR_QUERY").unwrap_or_default()));
+    let query = remember(|| mutable_state_of(crate::app::capture::env("EMBER_CR_QUERY").unwrap_or_default()));
     // The hits for `hits_for`; stale answers (an older query) are dropped.
     let hits = remember(|| mutable_state_of(Vec::<SearchHit>::new()));
     let hits_for = remember(|| mutable_state_of(String::new()));
@@ -137,7 +137,7 @@ pub fn SearchScreen() {
                     let back_ui = ui.clone();
                     AppButton(
                         "프로젝트",
-                        Some(IconRole::Back),
+                        Some(crate::app::ui::cr::shell::ICON_BACK_SVG),
                         ButtonKind::Default,
                         true,
                         true,

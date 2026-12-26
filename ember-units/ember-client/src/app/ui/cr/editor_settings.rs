@@ -95,7 +95,8 @@ pub fn can_edit(demo: bool, claim: &ClaimState, who: Option<&Whoami>) -> bool {
     }
 }
 
-fn is_demo() -> bool {
+/// True in the demo, which has no server (also when no services run, as in tests).
+pub(crate) fn is_demo() -> bool {
     try_services().is_none_or(|s| s.demo.is_some())
 }
 
@@ -396,7 +397,8 @@ fn failure(e: &ApiError) -> String {
     editor_error_text(e)
 }
 
-fn load_who(who: MutableState<Option<Whoami>>) {
+/// Asks the server who this client is, for [`can_edit`]; nothing in the demo.
+pub(crate) fn load_who(who: MutableState<Option<Whoami>>) {
     if is_demo() {
         return;
     }
@@ -479,6 +481,7 @@ pub fn EditorServerSectionAs(owner: bool) {
 
     if !owner {
         Label(OWNER_ONLY, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(2));
+        super::vscode_import::VscodeImport(false, || {});
         return;
     }
     match rec.get() {
@@ -499,6 +502,8 @@ pub fn EditorServerSectionAs(owner: bool) {
             if saved.get() {
                 Label(SAVED, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(2));
             }
+            // FR-L31.14b (3): an action there changes the record's extensions, so it reloads here.
+            super::vscode_import::VscodeImport(true, move || load_server(rec, draft));
         }
     }
 }

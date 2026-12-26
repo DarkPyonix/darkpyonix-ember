@@ -2,8 +2,10 @@
 //!
 //! The server opens one transport stream per unit of work on service [`ember_network::work::SERVICE`].
 //! The first frame names the work. The node checks it, carries it out, and answers with `Output`
-//! frames. Exec, files, Git and listening-port queries run on this service. Terminals still
-//! have an HTTP route until their callers move (`docs/design/NODE-WORK.md`).
+//! frames. Exec, terminals, files, Git, file transfers to the receiver (`FR-X9d`),
+//! listening-port queries, the node's description with its environment (`FR-X9n`), background
+//! jobs, the node's event log (`FR-X9m`) and the computer's metrics (`FR-X7`) run on this service; the node has no HTTP route for
+//! any of them (`docs/design/NODE-WORK.md`).
 //!
 //! Only peers the gate admits reach this: the server this node is enrolled to (`FR-N3`).
 //!
@@ -18,24 +20,28 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ember_network::transport::{PeerGate, Transport};
 use ember_network::work as wire;
+use ember_network::Network;
 use ember_network::work::{input, output, work, RefusalCode};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::api::Node;
+use crate::jobs::Removal;
 use ember_platform::exec::{self, kill_group};
 use ember_platform::types::{ListeningPort, PortOwner, PortOwnerKind, PortScope};
 use crate::policy::PolicyError;
 
 mod git;
 mod files;
+mod jobs;
 mod ose;
+mod sandbox;
+mod transfers;
 
-/// The node's JSON model of exec and terminals, which the work wire is converted from and to.
+/// The node's own model of exec and terminals, which the work wire is converted from and to.
 mod proto {
-    pub use ember_network::node_proto::*;
+    pub use crate::term::model::*;
     pub use ember_platform::types::*;
 }
 
@@ -56,32 +62,22 @@ impl Default for WorkTimes {
     }
 }
 
-/// Starts listening on [`ember_network::work::SERVICE`] now and returns the future that takes work from
-/// peers `gate` admits, until it is dropped or the transport closes. `transport` is unused
-/// beyond the listen.
-pub fn serve(
-    transport: &Transport,
-    node: Node,
-    gate: PeerGate,
-) -> io::Result<impl Future<Output = ()> + Send + 'static> {
-    serve_with(transport, node, gate, WorkTimes::default())
+/// Starts listening on [`ember_network::work::SERVICE`] now and returns the future that takes work
+/// from the peers the network's gate admits, until it is dropped or the network closes.
+pub fn serve(network: &Network, node: Node) -> io::Result<impl Future<Output = ()> + Send + 'static> {
+    serve_with(network, node, WorkTimes::default())
 }
 
 /// As [`serve`], with the times work outlives its stream (tests shorten them).
 pub fn serve_with(
-    transport: &Transport,
+    network: &Network,
     node: Node,
-    gate: PeerGate,
     times: WorkTimes,
 ) -> io::Result<impl Future<Output = ()> + Send + 'static> {
-    let mut listener = transport.listen(wire::SERVICE).map_err(io::Error::other)?;
+    let mut listener = network.listen(wire::SERVICE).map_err(io::Error::other)?;
     let handler = handler_with(node, times);
-    // The gate is attached to the transport once, by `transport::serve`, which still serves the
-    // HTTP routes beside this; it moves here with the last of them.
     Ok(async move {
         while let Some(conn) = listener.accept().await {
-            // A peer that is not on the allow-list is closed here, before any frame is read.
-            let Some(conn) = gate.admit(conn) else { continue };
             let handler = handler.clone();
             tokio::spawn(async move {
                 while let Ok(stream) = conn.accept_bi().await {
@@ -94,7 +90,7 @@ pub fn serve_with(
 
 /// This node as a [`wire::WorkHandler`]: what a binary that composes the server and the node in
 /// one process hands the server (SPEC `FR-D1` process structure), and what [`serve`] carries
-/// over the transport.
+/// over the network.
 pub fn handler(node: Node) -> Arc<dyn wire::WorkHandler> {
     handler_with(node, WorkTimes::default())
 }
@@ -127,6 +123,18 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
             return;
         }
     };
+    // File work under a sandbox stays in its scope (FR-X9l).
+    let scope = match sandbox::scope(first.context.as_ref()) {
+        Ok(scope) => scope,
+        Err(refusal) => {
+            let _ = out.send(&refusal).await;
+            return;
+        }
+    };
+    if let Some(refusal) = scope.as_ref().and_then(|scope| sandbox::check(scope, node.policy(), &kind)) {
+        let _ = out.send(&refusal).await;
+        return;
+    }
     // A Work without an id is never matched with another.
     let id = first.context.as_ref().map(|context| context.work_id.clone()).filter(|id| !id.is_empty());
     match kind {
@@ -142,6 +150,7 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
         // An attach is never deduplicated: re-attaching resumes by output offset instead.
         work::Kind::TermAttach(attach) => attach_work(&node, attach, &mut inputs, &mut out).await,
         work::Kind::OseRelay(request) => ose::relay(&node, &request.launch_id, &mut inputs, &mut out).await,
+        work::Kind::ManagerOpen(_) => ose::tunnel(&node, &mut inputs, &mut out).await,
         work::Kind::Egress(_) => {
             let policy = node.egress_policy().clone();
             if !policy.enabled {
@@ -191,6 +200,8 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
         }
         // A watch is never deduplicated: it lives as long as its stream (FR-X9j).
         work::Kind::FsWatch(watch) => files::watch(&node, watch, &mut inputs, &mut out).await,
+        // Nor is an event stream: it lives as long as its stream (FR-X9m).
+        work::Kind::NodeEvents(request) => jobs::events(&node, request, &mut inputs, &mut out).await,
         // A read is not kept by its work id: it is read again (FR-X9j).
         work::Kind::FsRead(read) => match files::read(&node, read).await {
             Ok((head, data)) => {
@@ -213,12 +224,32 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
         write @ (work::Kind::FsWrite(_) | work::Kind::FsPwrite(_)) => {
             let answer = match files::receive(&write, &mut inputs).await {
                 Ok(data) => once(&works, id, files::write(&node, write, data)).await,
-                Err(refusal) => refusal,
+                Err(refusal) => *refusal,
+            };
+            let _ = out.send(&answer).await;
+        }
+        // A transfer write takes its bytes first, then runs once per work id (FR-X9d).
+        work::Kind::TransferWrite(write) => {
+            let answer = match files::receive(&work::Kind::TransferWrite(write.clone()), &mut inputs).await {
+                Ok(data) => once(&works, id, transfers::write(&node, write, data)).await,
+                Err(refusal) => *refusal,
+            };
+            let _ = out.send(&answer).await;
+        }
+        // A VSIX takes its bytes first, then is stored once per work id (FR-L31.14a (4)).
+        work::Kind::OseVsixPut(put) => {
+            let answer = match files::receive(&work::Kind::OseVsixPut(put.clone()), &mut inputs).await {
+                Ok(data) => once(&works, id, ose::put_vsix(&node, put, data)).await,
+                Err(refusal) => *refusal,
             };
             let _ = out.send(&answer).await;
         }
         unary => {
             let answer = once(&works, id, unary_work(&node, unary)).await;
+            let answer = match &scope {
+                Some(scope) => sandbox::filter(scope, answer),
+                None => answer,
+            };
             let _ = out.send(&answer).await;
         }
     }
@@ -226,36 +257,9 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
 
 /// Bridges the tunnel's pipe frames to a SOCKS5 service on this node (`FR-X6`).
 async fn run_egress(policy: Arc<crate::egress::EgressPolicy>, inputs: &mut Inputs, out: &mut Outputs) {
-    use tokio::io::AsyncReadExt;
-
     let (near, socks) = tokio::io::duplex(2 * wire::MAX_CHUNK);
     let (mut read, mut write) = tokio::io::split(near);
-    let bridge = async {
-        let receive = async {
-            loop {
-                let frame = match inputs.recv().await {
-                    Some(Ok(wire::Input { kind: Some(input::Kind::Pipe(frame)) })) => Some(frame),
-                    Some(Ok(_)) => return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected node work tunnel frame")),
-                    Some(Err(error)) => return Err(io::Error::other(error)),
-                    None => None,
-                };
-                if wire::pipe::deliver(&mut write, frame).await? {
-                    return Ok(());
-                }
-            }
-        };
-        let send = async {
-            let mut buf = vec![0; wire::MAX_CHUNK];
-            loop {
-                let n = read.read(&mut buf).await?;
-                out.send(&self::out(output::Kind::Pipe(wire::pipe::frame(&buf[..n])))).await.map_err(io::Error::other)?;
-                if n == 0 {
-                    return Ok::<_, io::Error>(());
-                }
-            }
-        };
-        tokio::try_join!(receive, send)
-    };
+    let bridge = bridge_pipe(&mut read, &mut write, inputs, out);
     let service = async move { crate::egress::serve_socks5(socks, crate::egress::SocksAuth::None, policy).await };
     tokio::pin!(bridge, service);
     tokio::select! {
@@ -270,6 +274,43 @@ async fn run_egress(policy: Arc<crate::egress::EgressPolicy>, inputs: &mut Input
     }
 }
 
+/// Joins a tunnel's pipe frames to a local byte stream until both directions ended (`FR-X6`,
+/// `FR-X12`): each side's EOF is a typed half-close, the other direction stays open.
+async fn bridge_pipe(
+    read: &mut (impl tokio::io::AsyncRead + Unpin),
+    write: &mut (impl tokio::io::AsyncWrite + Unpin),
+    inputs: &mut Inputs,
+    out: &mut Outputs,
+) -> io::Result<()> {
+    use tokio::io::AsyncReadExt;
+
+    let receive = async {
+        loop {
+            let frame = match inputs.recv().await {
+                Some(Ok(wire::Input { kind: Some(input::Kind::Pipe(frame)) })) => Some(frame),
+                Some(Ok(_)) => return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected node work tunnel frame")),
+                Some(Err(error)) => return Err(io::Error::other(error)),
+                None => None,
+            };
+            if wire::pipe::deliver(&mut *write, frame).await? {
+                return Ok(());
+            }
+        }
+    };
+    let send = async {
+        let mut buf = vec![0; wire::MAX_CHUNK];
+        loop {
+            let n = read.read(&mut buf).await?;
+            out.send(&self::out(output::Kind::Pipe(wire::pipe::frame(&buf[..n])))).await.map_err(io::Error::other)?;
+            if n == 0 {
+                return Ok::<_, io::Error>(());
+            }
+        }
+    };
+    tokio::try_join!(receive, send)?;
+    Ok(())
+}
+
 /// The answer of work that gets one: carried out once per work id (`FR-X9c`). With an id the node
 /// already holds, the kept result, or the result of the same work running for another stream.
 async fn once(works: &Works, id: Option<Vec<u8>>, run: impl Future<Output = wire::Output>) -> wire::Output {
@@ -280,7 +321,7 @@ async fn once(works: &Works, id: Option<Vec<u8>>, run: impl Future<Output = wire
             running.finish(answer.clone());
             answer
         }
-        Unary::Done(answer) => answer,
+        Unary::Done(answer) => *answer,
         // The same work is running for another stream: its result is this one's.
         Unary::Wait(mut result) => match result.wait_for(Option::is_some).await {
             Ok(answer) => answer.clone().expect("waited for a result"),
@@ -315,7 +356,7 @@ async fn list_ports(node: &Node) -> wire::PortList {
         }
     }
     for job in node.jobs().list() {
-        if let (Some(pid), proto::JobState::Running) = (job.pid, job.state) {
+        if let (Some(pid), crate::jobs::JobState::Running) = (job.pid, job.state) {
             roots.push(Root { pid, owner: PortOwner { kind: PortOwnerKind::Job, id: job.id } });
         }
     }
@@ -343,6 +384,17 @@ fn port_entry(port: ListeningPort) -> wire::ListeningPortEntry {
     }
 }
 
+/// One sample of this computer (`FR-X7`), with at most `top` processes: the default without
+/// one, never more than [`crate::metrics::MAX_TOP`]. Sampling blocks, so it runs off the async
+/// workers.
+async fn metrics(get: wire::MetricsGet) -> wire::Output {
+    let top = get.top.map_or(crate::metrics::DEFAULT_TOP, |top| top as usize).min(crate::metrics::MAX_TOP);
+    match tokio::task::spawn_blocking(move || crate::metrics::sample(top)).await {
+        Ok(sample) => out(output::Kind::Metrics(wire::metrics::encode(&sample))),
+        Err(error) => wire::refused(RefusalCode::Internal, error.to_string()),
+    }
+}
+
 fn no_term(id: &str) -> wire::Output {
     wire::refused(RefusalCode::NotFound, format!("no terminal session {id}"))
 }
@@ -350,15 +402,28 @@ fn no_term(id: &str) -> wire::Output {
 /// The kinds that get one answer.
 async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
     match kind {
-        work::Kind::Describe(_) => out(output::Kind::Description(wire::NodeDescription {
-            versions: vec![wire::VERSION.into()],
-            kinds: vec![wire::NodeKind::CommonAgent as i32],
-            node_version: env!("CARGO_PKG_VERSION").into(),
-            os: std::env::consts::OS.into(),
-            arch: std::env::consts::ARCH.into(),
-            encodings: wire::ENCODINGS.iter().map(|encoding| *encoding as i32).collect(),
-        })),
+        work::Kind::Describe(describe) => {
+            let (os_name, os_version) = crate::metrics::os_about();
+            out(output::Kind::Description(wire::NodeDescription {
+                versions: vec![wire::VERSION.into()],
+                kinds: vec![wire::NodeKind::CommonAgent as i32],
+                node_version: env!("CARGO_PKG_VERSION").into(),
+                os: std::env::consts::OS.into(),
+                arch: std::env::consts::ARCH.into(),
+                encodings: wire::ENCODINGS.iter().map(|encoding| *encoding as i32).collect(),
+                environment: if describe.environment {
+                    let env = ember_platform::envinfo::describe(node.policy().roots()).await;
+                    Some(wire::environment::encode(&env))
+                } else {
+                    None
+                },
+                os_name,
+                os_version,
+                ose_version: if describe.editor { ose::version(node).await } else { None },
+            }))
+        }
         work::Kind::ListPorts(_) => out(output::Kind::PortList(list_ports(node).await)),
+        work::Kind::Metrics(get) => metrics(get).await,
         work::Kind::EditorSettingsGet(_) => {
             match wire::editor_settings::encode_state(&node.editor_settings().state()) {
                 Ok(state) => out(output::Kind::EditorSettings(state)),
@@ -376,6 +441,13 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
             let report = node.editor_settings().apply(node.editor().source(), settings).await;
             out(output::Kind::EditorApplyResult(wire::editor_settings::encode_report(&report)))
         }
+        work::Kind::EditorVsixMissing(asked) => ose::missing_vsix(node, asked).await,
+        work::Kind::VscodeExtensionsRead(_) => match read_vscode_extensions(vscode_extensions_json().as_deref()) {
+            Ok(list) => out(output::Kind::VscodeExtensions(wire::VscodeExtensionList {
+                extensions: list.into_iter().map(|e| wire::VscodeExtension { id: e.id, version: e.version }).collect(),
+            })),
+            Err(error) => wire::refused(RefusalCode::Internal, error),
+        },
         work::Kind::OseLaunch(request) => ose::launch(node, request).await,
         work::Kind::OseExtensionInstall(request) => ose::install(node, request).await,
         work::Kind::OseExtensionRemove(request) => ose::remove(node, &request.id).await,
@@ -438,6 +510,20 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
                 no_term(&kill.id)
             }
         }
+        work::Kind::TermRemove(remove) => {
+            let terms = node.terms().clone();
+            let id = remove.id.clone();
+            // Removing asks the keeper to go, through the DarkPyonix CLI: keep it off the async
+            // workers.
+            match tokio::task::spawn_blocking(move || terms.remove(&id)).await {
+                Ok(Removal::Removed) => out(output::Kind::Done(wire::Done {})),
+                Ok(Removal::StillRunning) => {
+                    wire::refused(RefusalCode::Conflict, format!("terminal session {} is still running", remove.id))
+                }
+                Ok(Removal::Unknown) => no_term(&remove.id),
+                Err(error) => wire::refused(RefusalCode::Internal, error.to_string()),
+            }
+        }
         file @ (work::Kind::FsStat(_)
         | work::Kind::FsLstat(_)
         | work::Kind::FsList(_)
@@ -449,15 +535,30 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
         | work::Kind::FsSetattr(_)
         | work::Kind::FsGlob(_)
         | work::Kind::FsGrep(_)) => files::unary(node, file).await,
+        work::Kind::JobStart(start) => jobs::start(node, start),
+        work::Kind::JobList(_) => jobs::list(node),
+        work::Kind::JobGet(get) => jobs::get(node, get),
+        work::Kind::JobKill(kill) => jobs::kill(node, kill),
+        work::Kind::JobRemove(remove) => jobs::remove(node, remove),
+        transfer @ (work::Kind::TransferState(_)
+        | work::Kind::TransferOffer(_)
+        | work::Kind::TransferAnswer(_)
+        | work::Kind::TransferResumeOffset(_)
+        | work::Kind::TransferControl(_)
+        | work::Kind::TransferHistoryClear(_)) => transfers::unary(node, transfer).await,
         work::Kind::Exec(_)
         | work::Kind::TermAttach(_)
         | work::Kind::Git(_)
         | work::Kind::Egress(_)
+        | work::Kind::ManagerOpen(_)
         | work::Kind::OseRelay(_)
         | work::Kind::FsRead(_)
         | work::Kind::FsWrite(_)
         | work::Kind::FsPwrite(_)
-        | work::Kind::FsWatch(_) => unreachable!("streaming kinds are handled apart"),
+        | work::Kind::FsWatch(_)
+        | work::Kind::NodeEvents(_)
+        | work::Kind::OseVsixPut(_)
+        | work::Kind::TransferWrite(_) => unreachable!("streaming kinds are handled apart"),
         // A server CLI call goes from the node to the server (FR-X8), never the other way.
         work::Kind::ServerCli(_) => {
             wire::refused(RefusalCode::WrongDirection, "the node does not carry out server_cli work".to_string())
@@ -472,17 +573,107 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
 /// dropped first. Its start and its exit are always kept.
 const EXEC_BUFFER: usize = 4 << 20;
 
+/// The most finished unary results the node keeps by work id (SPEC FR-X9c, owner 2026-12-04):
+/// past it the oldest is dropped first.
+const KEPT_ANSWERS: usize = 4096;
+
+/// The most bytes (encoded) the kept results of finished unary work take together; past it the
+/// oldest is dropped first.
+const KEPT_BYTES: usize = 32 << 20;
+
+/// A result larger than this keeps only its id (FR-X9c): the work runs again on a repeat.
+const LARGE_ANSWER: usize = 64 << 10;
+
 /// The work this node holds by work id: running execs and the results of finished work.
 struct Works {
     times: WorkTimes,
-    entries: Mutex<HashMap<Vec<u8>, Entry>>,
+    entries: Mutex<Table>,
+}
+
+/// The entries by work id, with the finished unary ones in the order they finished, so the oldest
+/// goes first when a bound is passed.
+#[derive(Default)]
+struct Table {
+    map: HashMap<Vec<u8>, Entry>,
+    /// Finished unary work by id and finish time, oldest first. An item whose entry has gone or
+    /// was replaced (its time differs) is skipped.
+    order: VecDeque<(Vec<u8>, Instant)>,
+    /// The encoded bytes of the kept answers.
+    bytes: usize,
 }
 
 enum Entry {
     Exec(Arc<ExecJob>),
     /// Unary work being carried out; its result arrives on the channel.
     Running(watch::Receiver<Option<wire::Output>>),
-    Answer { output: wire::Output, at: Instant },
+    /// Boxed: an answer is far larger than the other variants.
+    Answer { output: Box<wire::Output>, at: Instant, bytes: usize },
+    /// Finished unary work whose result was large or reads state (a listing, Git): only its id
+    /// is kept, and the same work sent again runs again.
+    Forgotten { at: Instant },
+}
+
+/// Whether a result keeps only its id: kinds that read state (listings, matches, Git, snapshots),
+/// which a repeat may read again, and any result over [`LARGE_ANSWER`]. Changes (writes, control,
+/// kill) and refusals stay kept, so they are not carried out twice.
+fn keeps_only_id(output: &wire::Output, bytes: usize) -> bool {
+    bytes > LARGE_ANSWER
+        || matches!(
+            output.kind,
+            Some(
+                output::Kind::Git(_)
+                    | output::Kind::DirListing(_)
+                    | output::Kind::GlobMatches(_)
+                    | output::Kind::GrepMatches(_)
+                    | output::Kind::PortList(_)
+                    | output::Kind::TermList(_)
+                    | output::Kind::TermSnapshot(_)
+                    | output::Kind::Description(_)
+            )
+        )
+}
+
+impl Table {
+    /// Keeps the result of finished unary work `id`, then drops the oldest kept results while
+    /// more than [`KEPT_ANSWERS`] or [`KEPT_BYTES`] are kept.
+    fn finish(&mut self, id: Vec<u8>, output: wire::Output) {
+        let at = Instant::now();
+        let bytes = wire::encoded_len(&output);
+        let entry = if keeps_only_id(&output, bytes) {
+            Entry::Forgotten { at }
+        } else {
+            self.bytes += bytes;
+            Entry::Answer { output: Box::new(output), at, bytes }
+        };
+        self.order.push_back((id.clone(), at));
+        if let Some(old) = self.map.insert(id, entry) {
+            self.forget(&old);
+        }
+        while self.order.len() > KEPT_ANSWERS || self.bytes > KEPT_BYTES {
+            let Some((id, at)) = self.order.pop_front() else { break };
+            self.remove_finished(&id, at);
+        }
+    }
+
+    /// Removes the finished entry `id` if it is the one that finished at `at`.
+    fn remove_finished(&mut self, id: &[u8], at: Instant) {
+        let current = match self.map.get(id) {
+            Some(Entry::Answer { at: kept, .. } | Entry::Forgotten { at: kept }) => *kept == at,
+            _ => false,
+        };
+        if current {
+            if let Some(old) = self.map.remove(id) {
+                self.forget(&old);
+            }
+        }
+    }
+
+    /// Takes a removed entry's bytes off the count.
+    fn forget(&mut self, entry: &Entry) {
+        if let Entry::Answer { bytes, .. } = entry {
+            self.bytes -= bytes;
+        }
+    }
 }
 
 /// What to do with unary work that carries an id.
@@ -490,7 +681,7 @@ enum Unary<'a> {
     /// Carry it out and finish it with the result.
     Run(RunningUnary<'a>),
     /// It finished before: this is its result.
-    Done(wire::Output),
+    Done(Box<wire::Output>),
     /// It is running for another stream: wait for its result.
     Wait(watch::Receiver<Option<wire::Output>>),
     /// The id names an exec.
@@ -507,8 +698,7 @@ struct RunningUnary<'a> {
 
 impl RunningUnary<'_> {
     fn finish(mut self, output: wire::Output) {
-        let mut entries = self.works.entries.lock().unwrap();
-        entries.insert(self.id.clone(), Entry::Answer { output: output.clone(), at: Instant::now() });
+        self.works.entries.lock().unwrap().finish(self.id.clone(), output.clone());
         if let Some(result) = self.result.take() {
             result.send_replace(Some(output));
         }
@@ -519,8 +709,8 @@ impl Drop for RunningUnary<'_> {
     fn drop(&mut self) {
         if self.result.is_some() {
             let mut entries = self.works.entries.lock().unwrap();
-            if matches!(entries.get(&self.id), Some(Entry::Running(_))) {
-                entries.remove(&self.id);
+            if matches!(entries.map.get(&self.id), Some(Entry::Running(_))) {
+                entries.map.remove(&self.id);
             }
         }
     }
@@ -529,22 +719,33 @@ impl Drop for RunningUnary<'_> {
 /// What a work id names.
 enum Found {
     Exec(Arc<ExecJob>),
-    Answer(wire::Output),
+    Answer(Box<wire::Output>),
 }
 
 impl Works {
     fn new(times: WorkTimes) -> Self {
-        Self { times, entries: Mutex::new(HashMap::new()) }
+        Self { times, entries: Mutex::new(Table::default()) }
     }
 
     /// Forgets finished work kept longer than [`WorkTimes::keep_finished`].
-    fn purge(&self, entries: &mut HashMap<Vec<u8>, Entry>) {
+    fn purge(&self, entries: &mut Table) {
         let keep = self.times.keep_finished;
-        entries.retain(|_, entry| match entry {
+        entries.map.retain(|_, entry| match entry {
             Entry::Exec(job) => job.finished_at().is_none_or(|at| at.elapsed() < keep),
             Entry::Running(_) => true,
-            Entry::Answer { at, .. } => at.elapsed() < keep,
+            Entry::Answer { at, .. } | Entry::Forgotten { at } => at.elapsed() < keep,
         });
+        entries.bytes = entries
+            .map
+            .values()
+            .map(|entry| match entry {
+                Entry::Answer { bytes, .. } => *bytes,
+                _ => 0,
+            })
+            .sum();
+        while entries.order.front().is_some_and(|(_, at)| at.elapsed() >= keep) {
+            entries.order.pop_front();
+        }
     }
 
     /// The exec `id` names, or a new one started from `start`. With no id the exec is never
@@ -558,22 +759,23 @@ impl Works {
         };
         let mut entries = self.entries.lock().unwrap();
         self.purge(&mut entries);
-        match entries.get(id) {
+        match entries.map.get(id) {
             Some(Entry::Exec(job)) => return Found::Exec(job.clone()),
             Some(Entry::Answer { output, .. }) => return Found::Answer(output.clone()),
             Some(Entry::Running(_)) => {
-                return Found::Answer(wire::refused(RefusalCode::Conflict, "this work id belongs to other running work"))
+                return Found::Answer(Box::new(wire::refused(RefusalCode::Conflict, "this work id belongs to other running work")))
             }
-            None => {}
+            // A start error kept by id only starts again.
+            Some(Entry::Forgotten { .. }) | None => {}
         }
         // Started under the lock, so the same Work sent twice at once starts one process.
         match ExecJob::start(node, start) {
             Ok(job) => {
-                entries.insert(id.to_vec(), Entry::Exec(job.clone()));
+                entries.map.insert(id.to_vec(), Entry::Exec(job.clone()));
                 Found::Exec(job)
             }
             Err(answer) => {
-                entries.insert(id.to_vec(), Entry::Answer { output: answer.clone(), at: Instant::now() });
+                entries.finish(id.to_vec(), (*answer).clone());
                 Found::Answer(answer)
             }
         }
@@ -584,13 +786,14 @@ impl Works {
     fn begin(&self, id: Vec<u8>) -> Unary<'_> {
         let mut entries = self.entries.lock().unwrap();
         self.purge(&mut entries);
-        match entries.get(&id) {
+        match entries.map.get(&id) {
             Some(Entry::Exec(_)) => Unary::Exec,
             Some(Entry::Running(result)) => Unary::Wait(result.clone()),
             Some(Entry::Answer { output, .. }) => Unary::Done(output.clone()),
-            None => {
+            // Only the id was kept: the work runs again.
+            Some(Entry::Forgotten { .. }) | None => {
                 let (result, receiver) = watch::channel(None);
-                entries.insert(id.clone(), Entry::Running(receiver));
+                entries.map.insert(id.clone(), Entry::Running(receiver));
                 Unary::Run(RunningUnary { works: self, id, result: Some(result) })
             }
         }
@@ -649,9 +852,13 @@ fn is_last(event: &proto::ExecEvent) -> bool {
 }
 
 impl ExecJob {
-    /// Starts the command, or the error event to answer with when it does not start.
-    fn start(node: &Node, start: wire::ExecStart) -> Result<Arc<Self>, wire::Output> {
-        let request = exec_request(start);
+    /// Starts the command, or the error event to answer with when it does not start. A start
+    /// with a sandbox runs under this OS's enforcer or is refused (FR-X9l).
+    fn start(node: &Node, mut start: wire::ExecStart) -> Result<Arc<Self>, Box<wire::Output>> {
+        let (confine, env_policy) = (start.sandbox.take(), start.env_policy.take());
+        let mut request = exec_request(start);
+        let run = ember_platform::sandbox::RunContext { terminal: request.pty.is_some(), state_dir: node.state_dir() };
+        sandbox::prepare(&mut request.command, &run, confine.as_ref(), env_policy.as_ref())?;
         let started = node
             .policy()
             .resolve_existing(&request.command.cwd)
@@ -660,7 +867,7 @@ impl ExecJob {
                 Some(size) => exec::spawn_pty(&request.command, &cwd, size),
                 None => exec::spawn_pipes(&request.command, &cwd, true),
             });
-        let running = started.map_err(|error| exec_event(proto::ExecEvent::Error { message: format!("{error:#}") }))?;
+        let running = started.map_err(|error| Box::new(exec_event(proto::ExecEvent::Error { message: format!("{error:#}") })))?;
         let pid = running.pid;
         let job = Arc::new(ExecJob {
             pid,
@@ -1250,7 +1457,6 @@ fn term_info(info: &proto::TermInfo) -> wire::TermInfo {
         state: (match info.state {
             proto::TermState::Running => wire::TermState::Running,
             proto::TermState::Exited => wire::TermState::Exited,
-            proto::TermState::Lost => wire::TermState::Lost,
         }) as i32,
         exit: (info.exit_code.is_some() || info.signal.is_some()).then(|| exit_status(info.exit_code, info.signal)),
         size: Some(wire_size(info.size)),
@@ -1336,4 +1542,195 @@ fn term_event_in(event: proto::TermEvent, epoch: u64) -> wire::Output {
         proto::TermEvent::Error { message } => Kind::Error(message),
     };
     out(output::Kind::TermEvent(wire::TermEvent { kind: Some(kind) }))
+}
+
+#[cfg(test)]
+mod kept_work_tests {
+    //! FR-X5 against FR-X9c: the results the node keeps by work id must not grow with the number
+    //! of sessions. Every `WorkClient` request carries a fresh random work id, and `once` keeps
+    //! each unary answer (write, stat, list, Git) for `keep_finished` (10 minutes), with no bound
+    //! on count or bytes, so the FR-X5 recorder grows by the kept answers of every session (#81).
+    //! These tests count the kept entries directly, so they need no RSS measurement.
+
+    use super::*;
+
+    /// A plausible answer of one `fs_list` over the recorder's root: eight files.
+    fn listing() -> wire::Output {
+        let entries = (0..8)
+            .map(|n| wire::DirEntry { name: format!("s{n}.txt"), size: 64 * 1024, ..Default::default() })
+            .collect();
+        out(output::Kind::DirListing(wire::DirListing { path: "/root".into(), entries }))
+    }
+
+    fn work_id(n: usize) -> Vec<u8> {
+        let mut id = vec![0u8; 16];
+        id[..8].copy_from_slice(&(n as u64).to_le_bytes());
+        id
+    }
+
+    fn kept(works: &Works) -> usize {
+        works.entries.lock().unwrap().map.len()
+    }
+
+    fn kept_bytes(works: &Works) -> usize {
+        works
+            .entries
+            .lock()
+            .unwrap()
+            .map
+            .values()
+            .map(|entry| match entry {
+                Entry::Answer { output, .. } => match &output.kind {
+                    Some(output::Kind::Git(chunk)) => chunk.data.len(),
+                    _ => 0,
+                },
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// 10,000 requests of unary work, each with a fresh id as `WorkClient::context` sends, inside
+    /// the 10-minute window. The kept answers must stay under a fixed count, not one per request.
+    #[tokio::test]
+    async fn kept_answers_do_not_grow_with_sessions() {
+        let works = Works::new(WorkTimes::default());
+        for n in 0..10_000 {
+            let answer = once(&works, Some(work_id(n)), async { listing() }).await;
+            assert!(matches!(answer.kind, Some(output::Kind::DirListing(_))));
+        }
+        let kept = kept(&works);
+        assert!(kept <= 4096, "the node keeps {kept} answers after 10,000 requests; FR-X5 needs a bound");
+    }
+
+    /// Git answers are kept whole, up to `MAX_REPLY` (64 MiB) each. 64 answers of 1 MiB must not
+    /// all stay resident.
+    #[tokio::test]
+    async fn kept_answer_bytes_are_bounded() {
+        let works = Works::new(WorkTimes::default());
+        for n in 0..64 {
+            let data = vec![b'g'; 1 << 20];
+            once(&works, Some(work_id(n)), async move { out(output::Kind::Git(wire::GitChunk { data, last: true })) })
+                .await;
+        }
+        let bytes = kept_bytes(&works);
+        assert!(bytes <= 32 << 20, "the node keeps {bytes} bytes of Git answers; FR-X5 needs a bound");
+    }
+
+    /// A write's answer, small and a change: kept so a repeat does not write again.
+    fn written(n: usize) -> wire::Output {
+        out(output::Kind::FileWritten(wire::FileWritten { size: n as u64, ..Default::default() }))
+    }
+
+    /// A bound must not break FR-X9c (5): a write's result sent again with its id soon after is
+    /// the kept one, and the write does not run again.
+    #[tokio::test]
+    async fn recent_answer_is_still_returned_by_id() {
+        let works = Works::new(WorkTimes::default());
+        for n in 0..100 {
+            once(&works, Some(work_id(n)), async move { written(n) }).await;
+        }
+        let again = once(&works, Some(work_id(99)), async {
+            if true {
+                panic!("ran twice");
+            }
+            written(0)
+        })
+        .await;
+        assert_eq!(again, written(99));
+    }
+
+    /// Owner, 2026-12-04: a listing or Git answer keeps only its id; the same id sent again runs
+    /// the work again.
+    #[tokio::test]
+    async fn large_kinds_keep_only_the_id_and_run_again() {
+        let works = Works::new(WorkTimes::default());
+        once(&works, Some(work_id(1)), async { listing() }).await;
+        let runs = std::sync::atomic::AtomicUsize::new(0);
+        let again = once(&works, Some(work_id(1)), async {
+            runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            listing()
+        })
+        .await;
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(matches!(again.kind, Some(output::Kind::DirListing(_))));
+        assert!(matches!(works.entries.lock().unwrap().map.get(&work_id(1)), Some(Entry::Forgotten { .. })));
+    }
+
+    /// Small answers past the count bound: the oldest go first, the newest stay.
+    #[tokio::test]
+    async fn the_oldest_answers_go_first() {
+        let works = Works::new(WorkTimes::default());
+        for n in 0..KEPT_ANSWERS + 10 {
+            once(&works, Some(work_id(n)), async move { written(n) }).await;
+        }
+        let table = works.entries.lock().unwrap();
+        assert_eq!(table.map.len(), KEPT_ANSWERS);
+        assert!(!table.map.contains_key(&work_id(9)));
+        assert!(table.map.contains_key(&work_id(10)));
+        assert!(table.map.contains_key(&work_id(KEPT_ANSWERS + 9)));
+    }
+
+    /// Answers just under the large size fill the byte bound; the kept bytes stay under it and
+    /// match what the entries hold.
+    #[tokio::test]
+    async fn kept_bytes_stay_under_the_byte_bound() {
+        let works = Works::new(WorkTimes::default());
+        let message = "x".repeat(LARGE_ANSWER - 64);
+        for n in 0..1024 {
+            let message = message.clone();
+            once(&works, Some(work_id(n)), async move { wire::refused(RefusalCode::Internal, message) }).await;
+        }
+        let table = works.entries.lock().unwrap();
+        let held: usize = table
+            .map
+            .values()
+            .map(|entry| match entry {
+                Entry::Answer { output, .. } => wire::encoded_len(output),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(held, table.bytes);
+        assert!(table.bytes <= KEPT_BYTES, "kept {} bytes", table.bytes);
+        assert!(table.map.len() < 1024);
+    }
+}
+
+/// VS Code's list of installed extensions in the user's home (SPEC FR-L31.14b (3)).
+fn vscode_extensions_json() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join(".vscode").join("extensions").join("extensions.json"))
+}
+
+/// The ids and versions in `path`; no file (VS Code not installed, or no home) is an empty list.
+fn read_vscode_extensions(path: Option<&std::path::Path>) -> Result<Vec<ember_network::editor_config::InstalledExtension>, String> {
+    let Some(path) = path else { return Ok(vec![]) };
+    match std::fs::read_to_string(path) {
+        Ok(text) => ember_network::editor_config::parse_extensions_json(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+#[cfg(test)]
+mod vscode_extensions_tests {
+    use super::*;
+
+    #[test]
+    fn fr_l31_14b_a_node_without_vs_code_reports_an_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_vscode_extensions(Some(&dir.path().join("extensions.json"))).unwrap().is_empty());
+        assert!(read_vscode_extensions(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn fr_l31_14b_a_node_reads_only_ids_and_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("extensions.json");
+        std::fs::write(&p, r#"[{"identifier":{"id":"a.b"},"version":"1.0.0","location":{"path":"/secret"}}]"#).unwrap();
+        let list = read_vscode_extensions(Some(&p)).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].id.as_str(), list[0].version.as_str()), ("a.b", "1.0.0"));
+    }
 }

@@ -16,8 +16,7 @@ use crate::app::config::AppConfig;
 
 /// The string extras a debuggable build accepts from the launching intent, each under the
 /// name of the environment variable it becomes. The Activity carries the same list.
-pub const INTENT_SETTINGS: [&str; 4] =
-    ["EMBER_DEMO_DATA", "EMBER_SERVER_URL", "EMBER_CR_SHELL", "EMBER_CR_ROUTE"];
+pub const INTENT_SETTINGS: [&str; 3] = ["EMBER_SERVER_URL", "EMBER_CR_SHELL", "EMBER_CR_ROUTE"];
 
 /// The configuration for an Android launch: the application's files directory is the data
 /// directory itself (the sandbox is already the app's own, so no `ember/` level is added),
@@ -33,9 +32,12 @@ pub mod entry {
     use crate::app::ui::cr::shell;
 
     /// Services first, then the shell's own builder and root: the theme, fonts and root are the
-    /// ones the desktop binary opens with. An open editor fills the one window.
+    /// ones the desktop binary opens with. An open editor fills the one window. Without this
+    /// device's key it is the screen that says why (FR-S13).
     pub fn builder() -> (compose_rust::LaunchBuilder, fn()) {
-        crate::app::prepare(crate::app::config::AppPlatform::Android);
+        if let Err(problem) = crate::app::prepare(crate::app::config::AppPlatform::Android) {
+            return crate::app::ui::cr::key_problem::launch_parts(problem);
+        }
         crate::app::bridge::start_shared();
         let pref = shell::requested().unwrap_or_else(|| services().initial_prefs.theme);
         shell::launch_parts(pref)

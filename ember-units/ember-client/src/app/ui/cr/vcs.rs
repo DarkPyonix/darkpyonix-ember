@@ -4,7 +4,7 @@
 //! file tree, commit validation, merge gate) are re-exported from `crate::app::ui::vcs`.
 //!
 //! The repository view loads the selected project's server or demo data asynchronously.
-//! When `std::env::var("EMBER_CR_ROUTE") == Ok("vcs")`, sample data from mockup v8 is used
+//! With the review hook `EMBER_CR_ROUTE=vcs` (`app::capture`), sample data from mockup v8 is used
 //! so review captures show the full layout.
 
 #![allow(non_snake_case)]
@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{
-    Alignment, Color, IconRole, Paint, ShapeRole, TextOverflow, TypeRole,
+    Alignment, Color, Paint, ShapeRole, TextOverflow, TypeRole,
     WindowSizeClass,
 };
 
@@ -293,64 +293,37 @@ pub const STAGE_CHECK_SIDE: f32 = 18.0;
 pub const STAGE_LINE_CHECK_SIDE: f32 = 14.0;
 /// Corner radius of a stage check (`vcs.css:68`, `border-radius:5px`).
 pub const STAGE_CHECK_RADIUS: f32 = CORNER_2XS;
-/// Border width of a stage check that is off or partial (`vcs.css:68`).
-pub const STAGE_CHECK_BORDER: f32 = 1.5;
 /// Width of the tap area around a stage check; its height is the row's.
 pub const STAGE_CHECK_HIT_W: f32 = 26.0;
 
-/// What a stage check draws inside its square.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckMark {
-    None,
-    Tick,
-    Dash,
-}
-
-/// The painted look of a stage check (`vcs.css:68-72`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StageCheckLook {
-    pub fill: Color,
-    pub border: Color,
-    pub mark: CheckMark,
-    pub mark_color: Color,
-}
-
-/// Off: `surface` with a `grey` border. On: `ink` fill and border with an `ink_text` tick.
-/// Partial: `surface` with an `ink` border and an `ink` dash.
-pub fn stage_check_look(check: Check, p: &Palette) -> StageCheckLook {
+/// The outline of a stage check (`vcs.css:68-72`): `grey` when off, `ink` when on or partial.
+pub fn stage_check_outline(check: Check, p: &Palette) -> Color {
     match check {
-        Check::Off => StageCheckLook { fill: p.surface, border: p.grey.strong, mark: CheckMark::None, mark_color: p.ink },
-        Check::On => StageCheckLook { fill: p.ink, border: p.ink, mark: CheckMark::Tick, mark_color: p.ink_text },
-        Check::Partial => StageCheckLook { fill: p.surface, border: p.ink, mark: CheckMark::Dash, mark_color: p.ink },
+        Check::Off => p.grey.strong,
+        Check::On | Check::Partial => p.ink,
     }
 }
 
-const ICON_TICK_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>"#;
+/// The fill and mark of a stage check that is on or partial (`vcs.css:69-72`): on is an `ink`
+/// box with an `ink_text` tick, partial a `surface` box with an `ink` dash. Off uses neither.
+pub fn stage_check_fill(check: Check, p: &Palette) -> (Color, Color) {
+    match check {
+        Check::Partial => (p.surface, p.ink),
+        Check::Off | Check::On => (p.ink, p.ink_text),
+    }
+}
 
-// TODO(compose-rust#767): v0.0.7 `Checkbox` takes a container
-// and check colour and a size (#428, closed), but no shape or corner radius and no partial state. The square is painted and
-// the toolkit checkbox lies over it at alpha 0, so the role, the checked state, keyboard focus and
-// the tap stay the toolkit's. A partial check reports unchecked to assistive tech.
-/// A stage check (`.vcs-cb`): a painted `side` px square over an invisible toolkit checkbox that
-/// fills a [`STAGE_CHECK_HIT_W`] by `hit_h` tap area. A tap calls `on_toggle`.
+/// A stage check (`.vcs-cb`): the toolkit checkbox, a `side` px box with radius 5 in a
+/// [`STAGE_CHECK_HIT_W`] by `hit_h` node, mixed when partial. A tap calls `on_toggle`.
 fn StageCheck(check: Check, side: f32, hit_h: f32, on_toggle: impl FnMut() + 'static) {
     StageCheckWith(Modifier::new(), check, side, hit_h, on_toggle);
 }
 
 fn StageCheckWith(modifier: Modifier, check: Check, side: f32, hit_h: f32, on_toggle: impl FnMut() + 'static) {
     let p = ember_theme().palette;
-    let look = stage_check_look(check, p);
     let mut on_toggle = on_toggle;
-    { use ::compose_rust::ui::Box; Box!(modifier = modifier.width(STAGE_CHECK_HIT_W.max(side)).height(hit_h.max(side)), alignment = Alignment::Center, content = move || {
-        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(side, side).background(paint(look.fill)).border(STAGE_CHECK_BORDER, paint(look.border)).corner_radius(STAGE_CHECK_RADIUS), alignment = Alignment::Center, content = move || match look.mark {
-                CheckMark::None => {}
-                CheckMark::Tick => NavIcon(ICON_TICK_SVG, look.mark_color.to_argb(), side - 4.0),
-                CheckMark::Dash => {
-                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(side - 6.0 - 2.0 * STAGE_CHECK_BORDER).height(2.0).background(paint(look.mark_color)).corner_radius(1.0)) };
-                }
-            }) };
-        { use ::compose_rust::ui::Checkbox; Checkbox!(check == Check::On, move |_| on_toggle(), modifier = Modifier::new().fill_max_size().alpha(0.0)) };
-    }) };
+    let (fill, mark) = stage_check_fill(check, p);
+    { use ::compose_rust::ui::Checkbox; Checkbox!(check == Check::On, move |_| on_toggle(), container_color = paint(fill), check_color = paint(mark), size = side, indeterminate = check == Check::Partial, outline_color = paint(stage_check_outline(check, p)), modifier = modifier.width(STAGE_CHECK_HIT_W.max(side)).height(hit_h.max(side)).corner_radius(STAGE_CHECK_RADIUS)) };
 }
 
 /// Height of a 충돌 list row (`.vcs-file`, `vcs.css:59`, #694).
@@ -913,7 +886,7 @@ pub(super) fn BranchMenu(open: MutableState<bool>, text: &str, branches: &[Strin
                         });
                     });
                     let (create_actions, create_value, generation) = (actions.clone(), new_branch, generation);
-                    AppButton(BRANCH_POP_CREATE, Some(IconRole::Add), ButtonKind::Default, true, has && branch_input(&new_branch.get()).is_some(), false, move || {
+                    AppButton(BRANCH_POP_CREATE, Some(crate::app::ui::cr::shell::ICON_PLUS_SVG), ButtonKind::Default, true, has && branch_input(&new_branch.get()).is_some(), false, move || {
                         if let (Some(actions), Some(name)) = (create_actions.as_ref(), branch_input(&create_value.get())) {
                             let submitted = create_value.get();
                             let (value, generation) = (create_value, generation);
@@ -946,9 +919,9 @@ fn RepoBarWithActions(
     on_pick: impl FnMut(String) + Clone + 'static, actions: Option<Actions>,
 ) {
     // `EMBER_CR_VCS_MENU=project` opens the 저장소 menu at start, for captures.
-    let project_menu = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_MENU").as_deref() == Ok("project")));
+    let project_menu = remember(|| mutable_state_of(crate::app::capture::is("EMBER_CR_VCS_MENU", "project")));
     // `EMBER_CR_VCS_MENU=branch` opens the branch popover at start, for captures.
-    let branch_menu = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_MENU").as_deref() == Ok("branch")));
+    let branch_menu = remember(|| mutable_state_of(crate::app::capture::is("EMBER_CR_VCS_MENU", "branch")));
 
     let has = snap.is_some();
     let (ahead, behind) = snap.map_or((0, 0), |s| (s.ahead, s.behind));
@@ -1197,6 +1170,13 @@ pub fn section_pill_width(sec: Section, count: Option<usize>) -> f32 {
     w
 }
 
+/// Whether the section pills move to the chosen pill smoothly (FR-L34.6). They do when the
+/// person chose another section in a row that is already measured; the first pass and a
+/// correction after the row's range changed land at once.
+fn pill_scroll_glides(prev: Option<(Section, i32, i32)>, active: Section, range: i32) -> bool {
+    matches!(prev, Some((was, r, _)) if was != active && r == range)
+}
+
 /// Where the scrolling pill row is moved to so the current pill is whole on screen: 0 while it
 /// ends inside the row's `width`, else the distance that puts its end 6 dp inside the right edge
 /// (the Renderer clamps it to the row's scroll range). `counts` are in `Section::ALL` order.
@@ -1289,11 +1269,13 @@ fn SectionPillsWithCounts(active: Section, width: f32, view_w: f32, count_of: &d
         // 변경 사항 scrolled away at 360 (FR-L28.5, Flip 4 review 3.6).
         let to_key = to.round() as i32;
         let seen = remember(|| mutable_state_of(None::<(Section, i32, i32)>));
-        if seen.get_untracked() != Some((active, range, to_key)) {
+        let prev = seen.get_untracked();
+        if prev != Some((active, range, to_key)) {
             let target = scroll.clone();
+            let glide = pill_scroll_glides(prev, active, range);
             compose_rust::runtime::side_effect(move || {
                 seen.set(Some((active, range, to_key)));
-                target.scroll_to(to);
+                if glide { target.animate_scroll_to(to) } else { target.scroll_to(to) }
             });
         }
         { use ::compose_rust::ui::ScrollRow; ScrollRow!(scroll_state = &scroll, modifier = Modifier::new().fill_max_width(), content = pills) };
@@ -1477,7 +1459,7 @@ fn DiffViewAtWidth(file: &FileDiff, staging: &MutableState<Staging>, pane_width:
                                 Label(sign_str, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
                             }) };
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
-                            { use ::compose_rust::ui::Text; Text!(&l.text, type_role = crate::app::ui::fonts::text_role(TypeRole::Mono), font_size = Fs::Xs2.size(), line_height = Fs::Xs2.line_height(), color = paint(p.text), max_lines = 1, word_break = compose_rust::WordBreak::KeepAll) };
+                            { use ::compose_rust::ui::Text; Text!(&l.text, type_role = TypeRole::Mono, font_size = Fs::Xs2.size(), line_height = Fs::Xs2.line_height(), color = paint(p.text), max_lines = 1, word_break = compose_rust::WordBreak::KeepAll) };
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
                         }) };
                     }
@@ -1848,7 +1830,7 @@ spacing = SP[1], content = move || {
             let click_armed = armed;
             let button = move || AppButton(
                 &amend_button_label(&commit_label(&branch_name, staged_files), warning, is_armed),
-                Some(IconRole::Check),
+                Some(crate::app::ui::cr::session::ICON_CHECK_SVG),
                 ButtonKind::Primary,
                 false,
                 can_commit,
@@ -1964,17 +1946,20 @@ struct CommitDraft {
     amend: MutableState<bool>,
 }
 
+/// The staging a change list opens with: every changed line checked, as in mockup v8's
+/// 변경 사항 (a line is on unless the user turned it off). The commit then stages whatever is
+/// still checked, so the user unchecks what stays out rather than checking what goes in (#517).
+fn initial_staging(diffs: &[FileDiff]) -> Staging {
+    Staging::new(diffs, true)
+}
+
 /// Remembers a [`CommitDraft`] for `snap` (empty without one); `scope` is the project and the
 /// reload count, so a reload or another project starts the staging again.
 fn commit_draft(snap: Option<&RepoSnapshot>, scope: Option<(String, u64)>) -> CommitDraft {
     let diffs = snap.map(|s| s.changes.clone()).unwrap_or_default();
     let staged = snap.map(|s| s.staged.clone()).unwrap_or_default();
-    let staging_key = (scope, snap.map(|s| s.branch.clone()), staged.clone(), diffs.clone());
-    let staging = remember_with_key(staging_key, || {
-        let mut state = Staging::new(&diffs, false);
-        for diff in &diffs { if staged.contains(&diff.path) { state.toggle_file(diff); } }
-        mutable_state_of(state)
-    });
+    let staging_key = (scope, snap.map(|s| s.branch.clone()), staged, diffs.clone());
+    let staging = remember_with_key(staging_key, || mutable_state_of(initial_staging(&diffs)));
     let summary = remember(|| mutable_state_of(String::new()));
     let body = remember(|| mutable_state_of(String::new()));
     let amend = remember(|| mutable_state_of(false));
@@ -2383,10 +2368,10 @@ fn MergeBanner(v: &MergeView, armed: &MutableState<Option<(usize, i64)>>, busy: 
 fn ConflictsBody(paths: &[String], actions: Option<Actions>, layout: PaneLayout) {
     let p = ember_theme().palette;
     // `EMBER_CR_VCS_CONFLICT=<path>` opens that file's editor directly, for captures without clicks.
-    let open = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_CONFLICT").ok().filter(|p| !p.is_empty())));
+    let open = remember(|| mutable_state_of(crate::app::capture::env("EMBER_CR_VCS_CONFLICT").filter(|p| !p.is_empty())));
     // #878: demo services do not answer `git conflict`, and sample mode has `actions == None`, so
     // both open the sample conflict directly instead of staying on "불러오는 중입니다".
-    let use_sample = actions.is_none() || crate::app::demo::active_from_env();
+    let use_sample = actions.is_none() || crate::app::demo::is_active();
     let state = remember(|| {
         mutable_state_of(if use_sample { ConflictLoad::Ready(sample_conflict()) } else { ConflictLoad::Loading })
     });
@@ -2721,9 +2706,6 @@ fn HistoryRow(e: &HistoryEntry, layout: PaneLayout, selected: bool, on_select: i
     let row_label = format!("커밋 {} {}", e.short, e.subject);
     NamedClickableOn(&row_label, frame, Some(fill), Alignment::TopStart, on_select, move || {
         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[2]), {
-            // TODO(compose-rust#308): lane graph indicator dot. Full SVG/Canvas parent-edge curves wait on compose-rust#308.
-            let dot_color = if e.is_merge { p.sky.strong } else { p.blue.strong };
-            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(8.0, 8.0).background(paint(dot_color)).shape_role(ShapeRole::Full)) };
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().weight(1.0), {
                 Txt(&e.subject, TypeRole::BodyStrong, Some(paint(p.text)), Some(2), Some(TextOverflow::Ellipsis), None, None);
                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
@@ -2985,7 +2967,7 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
     let state = remember_with_key(key_project.clone(), || mutable_state_of(HistoryLoad::Loading));
     let retry = remember(|| mutable_state_of(0_u64));
     // `EMBER_CR_VCS_COMMIT=<n>` opens the n-th commit of the list directly, for captures without clicks.
-    let env_index = std::env::var("EMBER_CR_VCS_COMMIT").ok().and_then(|v| v.parse::<usize>().ok());
+    let env_index = crate::app::capture::env("EMBER_CR_VCS_COMMIT").and_then(|v| v.parse::<usize>().ok());
     let sample_pick = if actions.is_none() {
         env_index.and_then(|i| match sample_history() {
             HistoryLoad::Ready { entries, .. } => entries.get(i).map(|e| e.sha.clone()),
@@ -4294,7 +4276,7 @@ fn BranchesPane(actions: Option<Actions>, count: MutableState<Option<usize>>, la
     let generation = remember(|| mutable_state_of(0_u64));
     let base = remember(|| mutable_state_of(None::<String>));
     // `EMBER_CR_VCS_MENU=base` opens the 기준 menu at start, for captures.
-    let base_menu = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_MENU").as_deref() == Ok("base")));
+    let base_menu = remember(|| mutable_state_of(crate::app::capture::is("EMBER_CR_VCS_MENU", "base")));
     let query = remember_with_key(key_project.clone(), || mutable_state_of(String::new()));
     let switch_busy = remember_with_key(key_project.clone(), || mutable_state_of(false));
     let switch_last = remember_with_key(key_project.clone(), || mutable_state_of(None::<i64>));
@@ -5129,7 +5111,7 @@ fn StashPill(text: &str, access: &str, kind: ButtonKind, enabled: bool, on_click
 
 /// The screen wired as 버전 관리.
 pub fn VcsScreen() {
-    let is_sample_route = std::env::var("EMBER_CR_ROUTE").as_deref() == Ok("vcs");
+    let is_sample_route = crate::app::capture::is("EMBER_CR_ROUTE", "vcs");
     let boxes = if is_sample_route {
         sample_projects()
     } else if let Some(s) = crate::app::services::try_services() {
@@ -5215,7 +5197,7 @@ fn VcsScreenWithLoad(
     let bar_grid = repo_bar_grid(sheet_ctl.as_ref().map_or(window.width_dp, |c| c.window_w), sheet.then_some(content_width));
 
     // `EMBER_CR_VCS_SECTION=<key>` opens a section directly, for captures without clicks.
-    let section = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_SECTION").map(|k| route_section(&k)).unwrap_or(Section::Changes)));
+    let section = remember(|| mutable_state_of(crate::app::capture::env("EMBER_CR_VCS_SECTION").map(|k| route_section(&k)).unwrap_or(Section::Changes)));
     let tab = remember(|| mutable_state_of(PaneTab::Files));
     let selected_proj = remember(|| mutable_state_of(current_id));
     let stash_count = remember(|| mutable_state_of(None::<usize>));
@@ -5225,7 +5207,7 @@ fn VcsScreenWithLoad(
     // Keyed by the project: the PR pills of another project's branches must not carry over.
     let pr_list = remember_with_key(selected_proj.get(), || mutable_state_of(None::<Vec<PrEntry>>));
     // `EMBER_CR_VCS_PR=<n>` opens that pull request directly, and clicking a PR chip in 팀 작업 selects it too.
-    let selected_pr = remember_with_key(selected_proj.get(), || mutable_state_of(std::env::var("EMBER_CR_VCS_PR").ok().and_then(|v| v.parse::<u64>().ok())));
+    let selected_pr = remember_with_key(selected_proj.get(), || mutable_state_of(crate::app::capture::env("EMBER_CR_VCS_PR").and_then(|v| v.parse::<u64>().ok())));
 
     let current = selected_proj.get();
     let project = current.as_ref().and_then(|id| boxes.iter().find(|b| &b.id == id).cloned());
@@ -5971,7 +5953,7 @@ mod tests {
         let src = include_str!("vcs.rs").split("#[cfg(test)]").next().unwrap();
         let bar = src.split("fn RepoBarWithActions(").nth(1).unwrap().split("\nfn ").next().unwrap();
         assert!(!bar.contains("OptionSheet("), "the centred sheet is gone from the bar");
-        assert!(bar.contains("EMBER_CR_VCS_MENU\").as_deref() == Ok(\"project\")"));
+        assert!(bar.contains("EMBER_CR_VCS_MENU\", \"project\")"));
     }
 
     fn base_menu_open() {
@@ -6029,7 +6011,7 @@ mod tests {
         assert!(rows.iter().all(|r| !r.chosen) && rows[1].title == "develop");
         let src = include_str!("vcs.rs").split("#[cfg(test)]").next().unwrap();
         assert!(!src.contains("OptionSheet("), "no centred option sheet is left in 버전 관리");
-        assert!(src.contains("EMBER_CR_VCS_MENU\").as_deref() == Ok(\"base\")"));
+        assert!(src.contains("EMBER_CR_VCS_MENU\", \"base\")"));
     }
 
     #[test]
@@ -6259,6 +6241,20 @@ mod tests {
     }
 
     #[test]
+    fn fr_l19_changes_open_with_every_line_staged() {
+        // #517: mockup v8 opens 변경 사항 with every file checked, whatever the index holds.
+        let snap = sample_snapshot();
+        let st = initial_staging(&snap.changes);
+        for d in &snap.changes {
+            if d.added() + d.removed() > 0 {
+                assert_eq!(st.check(d), Check::On, "{}", d.path);
+            }
+        }
+        // Everything checked plans no unstaging of what the index already holds.
+        assert!(!plan_staging(&snap, &st).iter().any(|op| matches!(op, crate::app::ui::vcs::StageOp::Unstage(_))));
+    }
+
+    #[test]
     fn fr_l19_tri_state_checks() {
         assert_eq!(check_of(0, 0), Check::Off);
         assert_eq!(check_of(0, 3), Check::Off);
@@ -6347,7 +6343,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(section_count(Section::Changes, Some(&snap)), Some(1));
-        assert_eq!(section_count(Section::Branches, Some(&snap)), Some(2));
+        assert_eq!(section_count(Section::Branches, Some(&snap)), None, "the branch section reads its own count");
         assert_eq!(section_count(Section::Stash, Some(&snap)), None, "no stash read yet");
         assert_eq!(section_count_with_stash(Section::Stash, Some(&snap), Some(3)), Some(3));
         assert_eq!(section_count_with_stash(Section::Stash, None, Some(0)), Some(0));
@@ -7229,23 +7225,41 @@ mod tests {
         assert!(body.contains("p.orange.soft"), "the warning tile is soft orange");
     }
 
+    /// #1396: a stage check is the toolkit checkbox as it is (compose-rust#960 has the radius,
+    /// the outline and the mixed state), with nothing painted over or under it.
     #[test]
-    fn fr_l19_stage_checks_are_ink_squares_with_a_partial_dash() {
+    fn fr_l19_stage_checks_are_the_toolkit_checkbox() {
         let p = super::super::theme::LIGHT;
         assert_eq!(STAGE_CHECK_SIDE, 18.0);
         assert_eq!(STAGE_CHECK_RADIUS, 5.0);
-        let on = stage_check_look(Check::On, &p);
-        assert_eq!((on.fill, on.border, on.mark, on.mark_color), (p.ink, p.ink, CheckMark::Tick, p.ink_text));
-        let part = stage_check_look(Check::Partial, &p);
-        assert_eq!((part.fill, part.border, part.mark, part.mark_color), (p.surface, p.ink, CheckMark::Dash, p.ink));
-        let off = stage_check_look(Check::Off, &p);
-        assert_eq!((off.fill, off.border, off.mark), (p.surface, p.grey.strong, CheckMark::None));
-        const { assert!(STAGE_CHECK_HIT_W >= STAGE_CHECK_SIDE, "the tap area is at least the square") };
-        // Every stage check on the screen is the painted square; the only toolkit checkbox left is
-        // the invisible one inside `StageCheck` that keeps the role and the keyboard.
+        assert_eq!(stage_check_outline(Check::Off, &p), p.grey.strong);
+        assert_eq!(stage_check_outline(Check::On, &p), p.ink);
+        assert_eq!(stage_check_outline(Check::Partial, &p), p.ink);
+        // `vcs.css:69-72`: on is an ink box with an ink-text tick; partial is a surface box with
+        // an ink dash inside the ink outline, not a filled box.
+        assert_eq!(stage_check_fill(Check::On, &p), (p.ink, p.ink_text));
+        assert_eq!(stage_check_fill(Check::Partial, &p), (p.surface, p.ink));
         let src = include_str!("vcs.rs");
         let code = &src[..src.find("#[cfg(test)]").expect("tests")];
-        assert_eq!(code.matches("Checkbox!(").count(), 1);
+        assert_eq!(code.matches("Checkbox!(").count(), 1, "every stage check goes through StageCheckWith");
+        let start = code.find("fn StageCheckWith(").expect("StageCheckWith");
+        let body = &code[start..start + code[start..].find("\n}\n").expect("end of StageCheckWith")];
+        assert!(body.contains("indeterminate = check == Check::Partial"), "{body}");
+        assert!(body.contains("stage_check_fill(check, p)"), "{body}");
+        assert!(!body.contains("alpha(0.0)"), "no invisible checkbox: {body}");
+        assert!(!body.contains("NavIcon") && !body.contains(".background("), "nothing painted: {body}");
+        assert!(!code.contains("TODO(compose-rust#767)"));
+    }
+
+    /// #1396: the lane graph waits for compose-rust#308; no dot stands in for it.
+    #[test]
+    fn fr_g5_history_row_has_no_stand_in_lane_mark() {
+        let src = include_str!("vcs.rs");
+        let code = &src[..src.find("#[cfg(test)]").expect("tests")];
+        let start = code.find("fn HistoryRow(").expect("HistoryRow");
+        let body = &code[start..start + code[start..].find("\n}\n").expect("end of HistoryRow")];
+        assert!(!body.contains("dot_color") && !body.contains("size(8.0, 8.0)"), "{body}");
+        assert!(!code.contains("TODO(compose-rust#308)"));
     }
 
     #[compose_rust::runtime::Composable]
@@ -7773,7 +7787,12 @@ mod tests {
         let production = &src[..src.find("#[cfg(test)]").unwrap()];
         assert!(production.contains("let to = section_pills_reveal(active, view_w, &counts);"));
         assert!(production.contains("(section_width - nav).max(0.0),"), "the row's width leaves out the shell's navigation");
-        assert!(production.contains("target.scroll_to(to);"));
+        assert!(production.contains("if glide { target.animate_scroll_to(to) } else { target.scroll_to(to) }"));
+        // FR-L34.6: choosing another section glides; a correction after measuring does not.
+        assert!(pill_scroll_glides(Some((Section::Changes, 300, 0)), Section::Conflicts, 300));
+        assert!(!pill_scroll_glides(None, Section::Conflicts, 300), "the first pass lands at once");
+        assert!(!pill_scroll_glides(Some((Section::Conflicts, 0, 0)), Section::Conflicts, 300), "the range was measured");
+        assert!(!pill_scroll_glides(Some((Section::Changes, 0, 0)), Section::Conflicts, 300), "a new range lands at once");
         assert!(production.contains("seen.set(Some((active, range, to_key)));"), "sent again once the row's range is measured");
         assert!(production.contains("ScrollRow!(scroll_state = &scroll, modifier = Modifier::new().fill_max_width(), content = pills)"));
 
@@ -7794,7 +7813,8 @@ mod tests {
         // A later target is sent even when the measured range stays the same.
         let src = include_str!("vcs.rs");
         let production = &src[..src.find("#[cfg(test)]").unwrap()];
-        assert!(production.contains("if seen.get_untracked() != Some((active, range, to_key)) {"));
+        assert!(production.contains("let prev = seen.get_untracked();"));
+        assert!(production.contains("if prev != Some((active, range, to_key)) {"));
     }
 
     #[compose_rust::runtime::Composable]
@@ -9115,7 +9135,7 @@ mod tests {
             end += 1;
         }
         let body = &src[start..end];
-        assert!(body.contains("actions.is_none() || crate::app::demo::active_from_env()"), "{body}");
+        assert!(body.contains("actions.is_none() || crate::app::demo::is_active()"), "{body}");
         assert!(body.contains("ConflictLoad::Ready(sample_conflict())"), "{body}");
     }
 

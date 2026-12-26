@@ -12,11 +12,10 @@
 //!   `{kind: "ember-node", version, services: ["ember-node"]}` with its own token.
 //! - **Leaving** (`ember-node hub forget`): removes the node on the hub with its own token, then
 //!   deletes `hub.json` (`--local`: only the file).
-//! - **Transport**: a registered node publishes its address to the hub's directory and uses the
-//!   hub's relay ([`transport_config`]); the server then adds it by picking it from the account's
-//!   device list instead of pasting an address.
-//! - **Discovery**: the relay and directory come from the hub's `GET /config` when it serves
-//!   it ([`discovered_transport_config`]); otherwise `https://relay.<host>` and `<hub>/pkarr`.
+//! - **Network**: a registered node publishes its address to the hub's directory and uses its main
+//!   server's relay or the hub's; the server then adds it by picking it from the account's device
+//!   list instead of pasting an address. This module names the hub, the registration and the main
+//!   server ([`enrolment`]); the driver asks the hub and chooses (`ember_network::HubEnrolment`).
 //! - **Revocation**: [`spawn_watch`] holds a long-poll on the account's device list when the hub
 //!   offers it (a removal is seen at once), else asks the hub every minute. When the hub removed
 //!   the device (`401 device_removed`, or a code-less `401` from a hub older than the codes) it records
@@ -30,11 +29,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use ember_network::hub::{
-    check_registration, ensure_resolve_token, Device, DeviceApp, DeviceLink, DeviceWatcher, HubClient, HubConfig,
-    HubError, LinkError, PendingLink, Registration, RegistrationFile, RegistrationState, Role,
+    check_registration, Device, DeviceApp, DeviceLink, DeviceWatcher, HubClient, HubConfig, HubError, LinkError,
+    PendingLink, Registration, RegistrationFile, RegistrationState, Role,
 };
+use ember_network::transport::{PeerGate, PeerId, SecretKey};
+use ember_network::{HubEnrolment, Network};
 use serde::{Deserialize, Serialize};
-use ember_network::transport::{PeerGate, PeerId, SecretKey, Transport, TransportConfig};
 use tokio::task::JoinHandle;
 
 /// `1` admits the hub account's main servers over the transport (in addition to the allow-list).
@@ -62,7 +62,7 @@ pub fn registration_file(state_dir: &Path) -> RegistrationFile {
 
 /// What this node reports as its app on the hub (FR-H10).
 pub fn node_app() -> DeviceApp {
-    DeviceApp::new("ember-node", env!("CARGO_PKG_VERSION"), &[ember_network::node_proto::NODE_SERVICE])
+    DeviceApp::new("ember-node", env!("CARGO_PKG_VERSION"), &[ember_network::work::SERVICE])
 }
 
 fn load_pending_link(state_dir: &Path) -> Option<PendingLinkRecord> {
@@ -78,21 +78,6 @@ fn save_pending_link(state_dir: &Path, rec: &PendingLinkRecord) -> anyhow::Resul
 
 fn clear_pending_link(state_dir: &Path) {
     let _ = std::fs::remove_file(state_dir.join(PENDING_LINK_FILE));
-}
-
-/// Gives a stored registration a resolve token if it has none (registered before the hub
-/// issued them) and saves it. Errors are logged; the registration is returned either way.
-pub async fn ensure_resolve(file: &RegistrationFile, mut reg: Registration) -> Registration {
-    match ensure_resolve_token(&mut reg).await {
-        Ok(true) => {
-            if let Err(e) = file.save(&reg) {
-                tracing::warn!("cannot store the hub resolve token: {e}");
-            }
-        }
-        Ok(false) => {}
-        Err(e) => tracing::warn!("could not get a hub resolve token (resolving peers through the hub is off): {e}"),
-    }
-    reg
 }
 
 /// Reports the node's app on the hub with its own token (`PATCH /devices/{id} {app}`),
@@ -179,7 +164,7 @@ pub async fn register(
     clear_pending_link(state_dir);
     let reg = result.map_err(|e| link_error(e, &key.peer_id()))?;
     file.save(&reg)?;
-    let reg = ensure_resolve(&file, reg).await;
+    let reg = file.active_with_resolve_token().await?.unwrap_or(reg);
     publish_app(&file, &reg).await;
     Ok(file.load()?.unwrap_or(reg))
 }
@@ -201,58 +186,38 @@ pub fn hub_config_for(reg: &Registration) -> HubConfig {
         .unwrap_or_else(|| HubConfig::new(&reg.hub_url))
 }
 
-/// The hub in use, its token, and the device token ([`hub_in_use`]).
-type HubInUse = (HubConfig, Option<String>, Option<String>);
-
-/// Which hub the node uses now, and the token: the registration's hub, or `EMBER_HUB_URL` when
-/// set explicitly (without a token).
-/// The third value is the device token, for the hub's batched pkarr watch (sent in the header,
-/// never in a URL).
-fn hub_in_use(state_dir: &Path) -> anyhow::Result<Option<HubInUse>> {
+/// The hub the node uses now: its registration's hub, or `EMBER_HUB_URL` when it is set, without an
+/// account. `None`: no hub. The main server is the enrolled one, whose own relay the node prefers
+/// (FR-N2).
+pub fn enrolment(state_dir: &Path) -> anyhow::Result<Option<HubEnrolment>> {
     if let Some(reg) = active_registration(state_dir)? {
-        // The resolver URL carries the resolve token, never the device token (NFR-H2).
-        let token = reg.directory_token();
-        return Ok(Some((hub_config_for(&reg), token, reg.active_token())));
+        return Ok(Some(HubEnrolment {
+            hub: hub_config_for(&reg),
+            registration: Some(registration_file(state_dir)),
+            main_server: main_server(state_dir),
+        }));
     }
-    if HubConfig::explicitly_enabled() {
-        if let Some(hub) = HubConfig::from_env() {
-            return Ok(Some((hub, None, None)));
+    let hub = if HubConfig::explicitly_enabled() { HubConfig::from_env() } else { None };
+    Ok(hub.map(|hub| HubEnrolment { hub, registration: None, main_server: None }))
+}
+
+/// The peer id of the server this node is enrolled to. `None` when it is not enrolled or the
+/// server delivered no peer id (a file that does not read or parse is logged).
+fn main_server(state_dir: &Path) -> Option<PeerId> {
+    let enrolment = match crate::enrol::read_enrolment(state_dir) {
+        Ok(e) => e?,
+        Err(e) => {
+            tracing::warn!("reading the enrolment for the server's relay: {e}");
+            return None;
+        }
+    };
+    match enrolment.server_peer_id.as_deref()?.parse() {
+        Ok(id) => Some(id),
+        Err(e) => {
+            tracing::warn!("the enrolled server's peer id does not parse: {e}");
+            None
         }
     }
-    Ok(None)
-}
-
-/// The node's transport configuration: with an active registration, the hub's relay and
-/// directory (resolving with the resolve token); with `EMBER_HUB_URL` set but no registration, the hub's
-/// relay and directory without a token; otherwise the plain environment configuration. The
-/// relay is derived (`https://relay.<host>`); see [`discovered_transport_config`].
-pub fn transport_config(state_dir: &Path, key: SecretKey) -> anyhow::Result<TransportConfig> {
-    Ok(match hub_in_use(state_dir)? {
-        Some((hub, token, _)) => hub.transport_config(key, token),
-        None => TransportConfig::from_env(key),
-    })
-}
-
-/// [`transport_config`], with the relay and directory the hub advertises in `GET /config`
-/// (falling back to the derived ones when it does not serve it or cannot be reached), after
-/// fetching a resolve token for a registration that has none.
-pub async fn discovered_transport_config(state_dir: &Path, key: SecretKey) -> anyhow::Result<TransportConfig> {
-    if let Some(reg) = active_registration(state_dir)? {
-        ensure_resolve(&registration_file(state_dir), reg).await;
-    }
-    Ok(match hub_in_use(state_dir)? {
-        Some((hub, token, device_token)) => hub.discover().await.transport_config_with_watch(key, token, device_token),
-        None => TransportConfig::from_env(key),
-    })
-}
-
-/// Turns the hub on for a running transport after a registration appeared (SIGHUP).
-pub async fn apply_registration(transport: &Transport, state_dir: &Path, reg: &Registration) -> anyhow::Result<()> {
-    let reg = ensure_resolve(&registration_file(state_dir), reg.clone()).await;
-    let hub = hub_config_for(&reg).discover().await;
-    transport.enable_hub(hub.directory_with_watch(reg.directory_token(), reg.active_token()))?;
-    transport.set_relays(hub.relay_config()).await?;
-    Ok(())
 }
 
 /// Leaves the account: removes the node on the hub with its own token (FR-H1), then deletes
@@ -300,8 +265,7 @@ fn admit_servers(gate: &PeerGate, base_allowed: &[PeerId], servers: Vec<PeerId>)
 fn on_revoked(
     file: &RegistrationFile,
     reg: &Registration,
-    transport: &Transport,
-    gate: &PeerGate,
+    network: &Network,
     base_allowed: &[PeerId],
     allow_servers: bool,
 ) {
@@ -314,23 +278,22 @@ fn on_revoked(
     if let Err(e) = file.mark_revoked() {
         tracing::warn!("cannot record the revocation: {e}");
     }
-    transport.set_directory_token(None);
+    network.leave_hub();
     if allow_servers {
-        gate.set_allowed(base_allowed.iter().copied());
+        network.gate().set_allowed(base_allowed.iter().copied());
     }
 }
 
 /// Watches the registration in `state_dir`. On revocation: marks `hub.json`, clears the
-/// directory token, and (with `allow_servers`) narrows `gate` back to `base_allowed`. While
-/// active with `allow_servers`, keeps `gate` = `base_allowed` ∪ the account's main servers.
+/// directory token, and (with `allow_servers`) narrows the network's gate back to `base_allowed`.
+/// While active with `allow_servers`, keeps the gate = `base_allowed` ∪ the account's main servers.
 ///
 /// When the hub advertises the device-list long-poll (`GET /config`, asked once per watch),
 /// a held `GET /devices?wait=` sees removal and server changes as they happen; otherwise
 /// the hub is asked every `period`.
 pub fn spawn_watch(
     state_dir: &Path,
-    transport: Transport,
-    gate: PeerGate,
+    network: Network,
     base_allowed: Vec<PeerId>,
     allow_servers: bool,
     period: Duration,
@@ -359,10 +322,10 @@ pub fn spawn_watch(
             }
             if let Some(Some(w)) = long_poll.as_mut() {
                 match w.next().await {
-                    Ok(devices) if allow_servers => admit_servers(&gate, &base_allowed, main_servers(devices)),
+                    Ok(devices) if allow_servers => admit_servers(network.gate(), &base_allowed, main_servers(devices)),
                     Ok(_) => {}
                     Err(e) if e.is_revocation() => {
-                        on_revoked(&file, &reg, &transport, &gate, &base_allowed, allow_servers);
+                        on_revoked(&file, &reg, &network, &base_allowed, allow_servers);
                         break;
                     }
                     Err(HubError::InvalidCredentials(m)) => tracing::error!("the hub rejected this node's token: {m}"),
@@ -373,11 +336,11 @@ pub fn spawn_watch(
             }
             match check_registration(&reg.client()).await {
                 RegistrationState::Revoked => {
-                    on_revoked(&file, &reg, &transport, &gate, &base_allowed, allow_servers);
+                    on_revoked(&file, &reg, &network, &base_allowed, allow_servers);
                     break;
                 }
                 RegistrationState::Active(_) if allow_servers => match hub_servers(&reg).await {
-                    Ok(servers) => admit_servers(&gate, &base_allowed, servers),
+                    Ok(servers) => admit_servers(network.gate(), &base_allowed, servers),
                     Err(e) => tracing::debug!("hub device list: {e}"),
                 },
                 RegistrationState::Rejected(e) => tracing::error!("the hub rejected this node's token: {e}"),
@@ -405,7 +368,7 @@ pub async fn cli(args: &[String]) -> anyhow::Result<()> {
                 }
             }
             let hub = HubConfig::from_env().ok_or_else(|| anyhow::anyhow!("the hub is off ({}=off)", ember_network::hub::HUB_URL_ENV))?;
-            let key = ember_network::node_proto::keystore::load_transport_key(&dir.join(crate::transport::KEY_FILE))?;
+            let key = ember_network::keystore::load_transport_key(&dir.join(crate::transport::KEY_FILE))?;
             let name = name.unwrap_or_else(default_name);
             let reg = register(&dir, &key, &hub, &name, None, |p| {
                 println!("To add this computer to your darkpyonix.dev account, open");

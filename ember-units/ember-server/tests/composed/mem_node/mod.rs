@@ -1,24 +1,24 @@
 //! A server and real ember nodes on the in-memory transport (SPEC FR-X9h): every computer in
 //! these tests is registered by its peer id and reached through the server's dialer, never by an
-//! HTTP URL. A test that also talks to a node directly (bypassing the server) serves that node on
-//! a TCP listener of its own as well; the server never uses it.
+//! HTTP URL: a node serves only work (FR-X9a).
 #![allow(dead_code)]
 
 use std::future::Future;
 use std::sync::Arc;
 
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerAddr, PeerGate, SecretKey, Transport};
+use ember_network::transport::{Dialer, PeerAddr, SecretKey, Transport};
+use ember_network::Network;
 use ember_node::api::Node;
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::transport::ServerTransport;
 
-/// One in-memory network with this test's server transport on it. It keeps every node transport
+/// One in-memory network with this test's server transport on it. It keeps every node's network
 /// it served open for as long as it lives, so a test keeps the `MemNet` (not each `MemNode`).
 pub struct MemNet {
     pub net: MemNetwork,
     pub st: ServerTransport,
-    served: std::sync::Mutex<Vec<Transport>>,
+    served: std::sync::Mutex<Vec<Network>>,
 }
 
 impl Default for MemNet {
@@ -53,16 +53,11 @@ impl MemNet {
         Computers::with_transport(registry, self.connector(), None, Some(self.dialer()))
     }
 
-    /// Serves `node`'s API (and its work wire) on a new transport of this network that admits
-    /// only this server.
+    /// Serves `node`'s work wire on a new transport of this network that admits only this server.
     pub fn serve(&self, node: Node) -> MemNode {
-        let transport = self.net.transport();
-        let gate = PeerGate::allow_list([self.st.transport.peer_id()]);
-        tokio::spawn(ember_node::transport::serve(&transport, node.clone(), gate.clone()).unwrap());
-        tokio::spawn(ember_node::work::serve(&transport, node, gate.clone()).unwrap());
-        let addr = PeerAddr::new(transport.peer_id());
-        self.served.lock().unwrap().push(transport.clone());
-        MemNode { transport, gate, addr }
+        let served = self.stand_in();
+        tokio::spawn(ember_node::work::serve(&served.network, node).unwrap());
+        served
     }
 
     /// Serves one Git work fixture on the same framed protocol as a node.
@@ -75,15 +70,11 @@ impl MemNet {
         use ember_network::work as wire;
         use tokio::io::AsyncWriteExt;
 
-        let transport = self.net.transport();
-        let gate = PeerGate::allow_list([self.st.transport.peer_id()]);
-        gate.attach(&transport);
-        let mut listener = transport.listen(wire::SERVICE).unwrap();
-        let admit = gate.clone();
+        let served = self.stand_in();
+        let mut listener = served.network.listen(wire::SERVICE).unwrap();
         let answer = Arc::new(answer);
         tokio::spawn(async move {
             while let Some(connection) = listener.accept().await {
-                let Some(connection) = admit.admit(connection) else { continue };
                 let answer = answer.clone();
                 tokio::spawn(async move {
                     while let Ok(stream) = connection.accept_bi().await {
@@ -131,43 +122,58 @@ impl MemNet {
                 });
             }
         });
-        let addr = PeerAddr::new(transport.peer_id());
-        self.served.lock().unwrap().push(transport.clone());
-        MemNode { transport, gate, addr }
+        served
     }
 
-    /// A new transport of this network that admits only this server, kept open as long as this
+    /// A new device of this network that admits only this server, kept open as long as this
     /// `MemNet`, for a stand-in node that answers a service itself.
     pub fn stand_in(&self) -> MemNode {
-        let transport = self.net.transport();
-        let gate = PeerGate::allow_list([self.st.transport.peer_id()]);
-        gate.attach(&transport);
-        let addr = PeerAddr::new(transport.peer_id());
-        self.served.lock().unwrap().push(transport.clone());
-        MemNode { transport, gate, addr }
+        let network = Network::in_memory(&self.net);
+        network.gate().allow(self.st.transport.peer_id());
+        self.served.lock().unwrap().push(network.clone());
+        MemNode { addr: PeerAddr::new(network.peer_id()), network }
     }
 
-    /// Serves `app` as a stand-in node API on [`ember_network::node_proto::NODE_SERVICE`] of a new
-    /// transport of this network that admits only this server.
-    pub fn serve_router(&self, app: axum::Router) -> MemNode {
-        let transport = self.net.transport();
-        let gate = PeerGate::allow_list([self.st.transport.peer_id()]);
-        let listener = transport.listen(ember_network::node_proto::NODE_SERVICE).unwrap();
-        gate.attach(&transport);
-        let http = ember_network::transport::http::HttpListener::with_gate(listener, gate.clone());
+    /// A stand-in node that answers only `Describe` (its health, FR-X10a), calling `on_describe`
+    /// each time, on a new transport of this network that admits only this server.
+    pub fn serve_describe(&self, on_describe: impl Fn() + Send + Sync + 'static) -> MemNode {
+        use ember_network::work as wire;
+        use tokio::io::AsyncWriteExt;
+
+        let served = self.stand_in();
+        let mut listener = served.network.listen(wire::SERVICE).unwrap();
+        let on_describe = Arc::new(on_describe);
         tokio::spawn(async move {
-            let _ = axum::serve(http, app).await;
+            while let Some(connection) = listener.accept().await {
+                let on_describe = on_describe.clone();
+                tokio::spawn(async move {
+                    while let Ok(stream) = connection.accept_bi().await {
+                        let (mut send, mut recv) = stream.into_split();
+                        let work = wire::read_frame::<_, wire::Work>(&mut recv).await.unwrap().unwrap();
+                        let kind = wire::work_kind(&work).unwrap().clone();
+                        let wire::work::Kind::Describe(_) = kind else { panic!("unexpected work {kind:?}") };
+                        on_describe();
+                        let compression = wire::compression(&work, &kind).unwrap();
+                        let mut writer = wire::FrameWriter::new(compression).unwrap();
+                        let description = wire::NodeDescription {
+                            versions: vec![wire::VERSION.into()],
+                            node_version: "test".into(),
+                            ..Default::default()
+                        };
+                        let output = wire::Output { kind: Some(wire::output::Kind::Description(description)) };
+                        writer.write(&mut send, &output).await.unwrap();
+                        let _ = send.shutdown().await;
+                    }
+                });
+            }
         });
-        let addr = PeerAddr::new(transport.peer_id());
-        self.served.lock().unwrap().push(transport.clone());
-        MemNode { transport, gate, addr }
+        served
     }
 }
 
 /// A node served on the in-memory transport.
 pub struct MemNode {
-    pub transport: Transport,
-    pub gate: PeerGate,
+    pub network: Network,
     /// What the server registers: the node's peer id.
     pub addr: PeerAddr,
 }

@@ -16,7 +16,7 @@
 use compose_rust::runtime::{mutable_state_of, remember, MutableState};
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
-use compose_rust::{Alignment, IconRole, ShapeRole};
+use compose_rust::{Alignment, ShapeRole};
 
 use crate::core::state::Computer;
 
@@ -358,7 +358,7 @@ pub(super) struct State {
 impl State {
     pub(super) fn new() -> State {
         State {
-            sheet: mutable_state_of((std::env::var("EMBER_CR_FILES_SHEET").as_deref() == Ok("send")).then(SendDraft::default)),
+            sheet: mutable_state_of((crate::app::capture::is("EMBER_CR_FILES_SHEET", "send")).then(SendDraft::default)),
             answered: mutable_state_of(Vec::new()),
             filter: mutable_state_of(HistoryFilter::All),
             peer: mutable_state_of(0),
@@ -399,7 +399,7 @@ pub fn FilesScreenWith(model: &FilesModel, pending: Vec<Offer>, members: Vec<Cre
         pending
     };
     // `EMBER_CR_FILES_SHEET=share` opens the share sheet at the start, for review captures.
-    let share_open = remember(|| mutable_state_of(std::env::var("EMBER_CR_FILES_SHEET").as_deref() == Ok("share")));
+    let share_open = remember(|| mutable_state_of(crate::app::capture::is("EMBER_CR_FILES_SHEET", "share")));
     let window = crate::app::ui::window_size::current_window_size();
     let w = window.width_dp;
     let compact = w <= 560.0;
@@ -408,7 +408,7 @@ pub fn FilesScreenWith(model: &FilesModel, pending: Vec<Offer>, members: Vec<Cre
     let offers = visible_offers(&live_pending, &st.answered.get());
     let ready = live_model.ready;
     let page_scroll = cu::remember_scroll_state();
-    match capture_scroll(std::env::var("EMBER_CR_SCROLL").ok().as_deref()) {
+    match capture_scroll(crate::app::capture::env("EMBER_CR_SCROLL").as_deref()) {
         Some(CaptureScroll::End) => super::project::ScrollToEnd(page_scroll.clone()),
         Some(CaptureScroll::To(dp)) => super::project::ScrollToOnce(page_scroll.clone(), dp),
         None => {}
@@ -430,9 +430,9 @@ pub fn FilesScreenWith(model: &FilesModel, pending: Vec<Offer>, members: Vec<Cre
                     let s = st.sheet;
                     let open = move || s.set(Some(SendDraft::default()));
                     if compact {
-                        InkIconButton(IconRole::Send, open);
+                        InkIconButton(crate::app::ui::cr::conversation::ICON_SEND_SVG, "보내기", open);
                     } else {
-                        AppButton("보내기", Some(IconRole::Send), ButtonKind::Primary, false, true, false, open);
+                        AppButton("보내기", Some(crate::app::ui::cr::conversation::ICON_SEND_SVG), ButtonKind::Primary, false, true, false, open);
                     }
                 };
                 if compact || w > 900.0 {
@@ -785,7 +785,7 @@ fn Stage(model: &FilesModel, members: &[CrewMember], extras: &Extras, st: &State
             let can_pick = file_picker_available() || demo;
             let (s, version) = (st.sheet, st.version);
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], {
-                AppButton("파일 고르기", Some(IconRole::Add), ButtonKind::Default, true, can_pick, false, move || {
+                AppButton("파일 고르기", Some(crate::app::ui::cr::shell::ICON_PLUS_SVG), ButtonKind::Default, true, can_pick, false, move || {
                     if demo {
                         s.set(Some(SendDraft {
                             target: None,
@@ -1713,7 +1713,7 @@ pub(super) fn SendSheet(st: &State, devices: &[Device], members: &[CrewMember], 
             Label(&files_line(d.files.len(), picker || demo), Fs::Sm, Weight::Regular, None, Some(2));
             if picker && !demo {
                 let (sheet, version) = (st.sheet, st.version);
-                AppButton("파일 고르기", Some(IconRole::Add), ButtonKind::Default, true, !lost, false, move || {
+                AppButton("파일 고르기", Some(crate::app::ui::cr::shell::ICON_PLUS_SVG), ButtonKind::Default, true, !lost, false, move || {
                     let (sheet, version) = (sheet, version);
                     pick_send_files(
                         move |picked| {
@@ -1760,7 +1760,7 @@ pub(super) fn SendSheet(st: &State, devices: &[Device], members: &[CrewMember], 
             let (files, s) = (d.files.clone(), st.sheet);
             let target = target_device.clone();
             let st_ver = st.version;
-            AppButton("보내기", Some(IconRole::Send), ButtonKind::Primary, true, can_send, false, move || {
+            AppButton("보내기", Some(crate::app::ui::cr::conversation::ICON_SEND_SVG), ButtonKind::Primary, true, can_send, false, move || {
                 if let Some(id) = target.as_deref() {
                     let svc = transfer_service();
                     match svc.send(id, files.clone()) {
@@ -2392,6 +2392,8 @@ mod tests {
             return; // the Renderer answered that this platform has no dialog (compose-rust#483)
         }
         let _guard = crate::app::services::test_guard();
+        // With a main server chosen: on demo data the sheet stages demo files instead.
+        let _server = crate::app::demo::test_state::with_server();
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
                 let st = remember(|| State {

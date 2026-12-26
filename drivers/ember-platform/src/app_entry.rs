@@ -51,7 +51,7 @@ impl AppMode {
 pub struct InstallRecord {
     /// `[a-z0-9-]`, 1 to 64 characters; also the folder name and the OS entry's file stem.
     pub id: String,
-    /// The server's web screen id (`FR-S20`).
+    /// The server's web screen id (`FR-S21`).
     pub screen: String,
     pub mode: AppMode,
     /// The name shown in the OS app list and in Ember's 앱 list.

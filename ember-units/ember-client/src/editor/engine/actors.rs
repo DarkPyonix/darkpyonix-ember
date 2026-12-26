@@ -195,15 +195,16 @@ impl SessionCore {
     }
 
     /// The file of channel `id` was read: show it from the channel's start offset, then read once
-    /// more if an `$update` came in meanwhile. A failed read leaves the text as it was.
+    /// more if an `$update` came in meanwhile. The same text again is no change, and a failed read leaves the text as it was.
     pub(super) fn finish_output_read(&mut self, id: &str, result: Result<Vec<u8>, String>) {
         let Some(ch) = self.output_channels.iter_mut().find(|c| c.id == id) else { return };
         ch.reading = false;
         let again = std::mem::take(&mut ch.dirty);
         match result {
             Ok(bytes) => {
-                ch.show_file(&bytes);
-                self.output_changed(None);
+                if ch.show_file(&bytes) {
+                    self.output_changed(None);
+                }
             }
             Err(e) => tracing::warn!("ember-editor: cannot read the output channel file of {id}: {e}"),
         }

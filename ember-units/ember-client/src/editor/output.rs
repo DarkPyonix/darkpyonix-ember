@@ -68,11 +68,12 @@ impl OutputChannel {
 
     /// Show the contents of the channel's file from `start` on. The bytes are decoded as UTF-8,
     /// lossily, and only the last [`MAX_OUTPUT_CHANNEL_BYTES`] are kept. A `start` past the end of
-    /// the file shows nothing.
-    pub fn show_file(&mut self, bytes: &[u8]) {
+    /// the file shows nothing. Returns whether the text is another one than before.
+    pub fn show_file(&mut self, bytes: &[u8]) -> bool {
         let from = usize::try_from(self.start).unwrap_or(usize::MAX).min(bytes.len());
-        self.text.clear();
+        let before = std::mem::take(&mut self.text);
         self.append(&String::from_utf8_lossy(&bytes[from..]));
+        self.text != before
     }
 
     /// Append text to the channel buffer, capping the total length to `MAX_OUTPUT_CHANNEL_BYTES`.

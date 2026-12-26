@@ -18,6 +18,7 @@ use reqwest::{Client, StatusCode};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use super::google::{GoogleApi, GoogleAuth};
 use super::{Provider, ProvisionedConnection, State, READ_DEADLINE};
 use crate::api::integration_cards::{self as cards, Provisioning, RegisteredIntegration};
 use crate::store::Store;
@@ -37,7 +38,6 @@ CREATE INDEX gmail_summary_deliveries_by_slot
     ON gmail_summary_deliveries (integration_id, slot_at);
 ";
 
-const SEND_URL: &str = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send";
 const DAY_MS: i64 = 86_400_000;
 /// A failed slot waits this long before the next attempt, so a provider outage is not hammered.
 const RETRY_AFTER_MS: i64 = 15 * 60_000;
@@ -486,15 +486,13 @@ fn send_outcome(status: StatusCode) -> Result<(), State> {
     }
 }
 
-async fn send_message(client: &Client, token: &str, message: String) -> Result<(), State> {
-    let request = client
-        .post(SEND_URL)
-        .bearer_auth(token)
-        .json(&serde_json::json!({ "raw": URL_SAFE_NO_PAD.encode(message) }))
-        .send();
+async fn send_message(client: &Client, google: &GoogleApi, refresh: &GoogleAuth, message: String) -> Result<(), State> {
+    let url = format!("{}/users/me/messages/send", google.gmail);
+    let body = serde_json::json!({ "raw": URL_SAFE_NO_PAD.encode(message) });
+    let request = refresh.send(client, google, || client.post(&url).json(&body));
     match tokio::time::timeout(READ_DEADLINE, request).await {
-        Ok(Ok(response)) => send_outcome(response.status()),
-        Ok(Err(_)) | Err(_) => Err(State::Unavailable),
+        Ok(response) => send_outcome(response?.status()),
+        Err(_) => Err(State::Unavailable),
     }
 }
 
@@ -539,14 +537,14 @@ async fn run_once(provisioning: &Provisioning, store: &Store, now: DateTime<Utc>
     let owner = preferences::effective(store);
     for row in rows.into_iter().filter(|row| row.provider == Provider::Gmail) {
         let Some(ProvisionedConnection::Gmail {
-            token,
+            refresh,
             weekly_summary: Some(schedule),
         }) = provisioning.connections.get(&row.connection)
         else {
             continue;
         };
         let sent = deliver_due(store, &row.id, schedule, &owner, now, |message| {
-            send_message(&provisioning.http, token.as_str(), message)
+            send_message(&provisioning.http, &provisioning.google, refresh, message)
         })
         .await;
         if let Err(err) = sent {

@@ -159,7 +159,7 @@ pub fn has_metrics(status_path: Option<&str>) -> bool {
 pub fn metrics_pill(m: &IntegrationMetrics) -> (&'static str, StateTone) {
     match m.state.as_str() {
         "connected" => ("연결됨", StateTone::Green),
-        "reauth_required" => ("다시 로그인", StateTone::Orange),
+        "reauth_required" => ("다시 연결 필요", StateTone::Orange),
         "disconnected" => ("연결 안 됨", StateTone::Grey),
         _ => ("확인 불가", StateTone::Orange),
     }
@@ -229,7 +229,7 @@ pub fn metrics_notes(m: &IntegrationMetrics) -> Vec<String> {
         out.push(format!("마지막 발송 {t}"));
     }
     if let Some((f, t)) = s.last_failure.as_ref().and_then(|f| Some((f, at(f.at)?))) {
-        let why = if f.code == "reauth_required" { "다시 로그인이 필요합니다" } else { "Gmail에 연결하지 못했습니다" };
+        let why = if f.code == "reauth_required" { "다시 연결해야 합니다" } else { "Gmail에 연결하지 못했습니다" };
         out.push(format!("발송 실패 {t}: {why}"));
     }
     out
@@ -1422,7 +1422,7 @@ mod tests {
         assert_eq!(metrics_stats(&cal), vec![("오늘 회의", "3".to_string()), ("집중 시간", "2h 30m".to_string())]);
         assert_eq!(metrics_lines(&cal), vec!["team@example.com".to_string()]);
         let slack = IntegrationMetrics { state: "reauth_required".into(), channels: vec!["#ops".into(), "#ci".into()], ..Default::default() };
-        assert_eq!(metrics_pill(&slack).0, "다시 로그인");
+        assert_eq!(metrics_pill(&slack).0, "다시 연결 필요");
         assert_eq!(metrics_stats(&slack), vec![("채널", "2".to_string())]);
         assert_eq!(metrics_lines(&slack), vec!["#ops · #ci".to_string()]);
         assert_eq!(metrics_pill(&IntegrationMetrics { state: "unavailable".into(), ..Default::default() }).0, "확인 불가");
@@ -1462,7 +1462,7 @@ mod tests {
         };
         assert_eq!(
             metrics_notes(&failed("reauth_required")),
-            ["다음 발송 12월 28일 09:00", "마지막 발송 12월 14일 09:00", "발송 실패 12월 21일 09:00: 다시 로그인이 필요합니다"]
+            ["다음 발송 12월 28일 09:00", "마지막 발송 12월 14일 09:00", "발송 실패 12월 21일 09:00: 다시 연결해야 합니다"]
         );
         assert_eq!(metrics_notes(&failed("unavailable"))[2], "발송 실패 12월 21일 09:00: Gmail에 연결하지 못했습니다");
         assert!(metrics_stats(&IntegrationMetrics { provider: "gmail".into(), ..Default::default() }).is_empty(), "no schedule, no number");

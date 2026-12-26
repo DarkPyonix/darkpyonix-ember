@@ -3,7 +3,7 @@
 //! CI does not have, so it is built only with the feature `live-cli`:
 //! `cargo test --locked --features live-cli --test live_claude_code -- --nocapture`
 //! (`EMBER_CLAUDE_BIN` picks the binary).
-// SPEC FR-A2 wait: the Anthropic credential for a CI runner (#1426).
+// SPEC FR-A2 release run: an Anthropic login (#1426).
 #![cfg(feature = "live-cli")]
 
 use std::time::Duration;

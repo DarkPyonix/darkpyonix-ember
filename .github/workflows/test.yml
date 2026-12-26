@@ -17,7 +17,7 @@
 #   client         cargo clippy and test of ember-units/ember-client, the `ide-webview` feature
 #                  and its binary
 #   crates         cargo clippy and test of ember-server (also with `live-cli`, whose tests
-#                  compile but wait for credentials, SPEC FR-D6), ember-node, ember-platform and
+#                  compile here and run before each release, SPEC FR-D6), ember-node, ember-platform and
 #                  ember-network, one after another, and the release `measure` gates
 #                  (node: FR-X5, NFR-P1; network: NFR-N1)
 #   macos          the editor core links Oniguruma (a C library) on macOS, and the platform
@@ -92,6 +92,10 @@ jobs:
       - name: Unit isolation, no ignored tests self-test
         if: ${{ !cancelled() }}
         run: bash .github/scripts/checks/check-no-ignored-tests.sh --self-test
+
+      - name: Real agent CLI release run script (FR-D6)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/live-cli.test.sh
 
       - name: Release sync script
         if: ${{ !cancelled() }}
@@ -377,8 +381,8 @@ jobs:
       - name: cargo clippy (server)
         working-directory: ember-units/ember-server
         run: cargo clippy --locked --all-targets -- -D warnings
-      # The real-CLI tests (feature `live-cli`) wait for credentials CI does not have (SPEC FR-D6:
-      # FR-A2, FR-L20e, FR-A10g, FR-T7 waits); they are compiled and linted here, never run.
+      # The real-CLI tests (feature `live-cli`) need signed-in accounts, so they run before each
+      # release by .github/scripts/release/live-cli.sh (SPEC FR-D6); here they are compiled and linted.
       - name: cargo clippy (server, live-cli tests)
         working-directory: ember-units/ember-server
         run: cargo clippy --locked --all-targets --features live-cli -- -D warnings

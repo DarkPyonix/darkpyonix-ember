@@ -4,7 +4,7 @@
 //! does not have, so it is built only with the feature `live-cli`:
 //! `cargo test --locked --features live-cli --test live_codex -- --nocapture`
 //! (`EMBER_CODEX_BIN` picks the binary, `EMBER_E2E_CODEX_MODEL` the model; default `gpt-6-luna`).
-// SPEC FR-A2 wait: the OpenAI login for a CI runner (#1427); FR-L20e waits on the same login.
+// SPEC FR-A2 release run: an OpenAI login, for FR-L20e too (#1426).
 #![cfg(feature = "live-cli")]
 
 use std::time::Duration;

@@ -1,5 +1,5 @@
 //! Claude Code adapter: process plumbing against a fake CLI. The end-to-end run against the real
-//! `claude` is `tests/live_claude_code.rs` (feature `live-cli`, SPEC FR-A2 wait).
+//! `claude` is `tests/live_claude_code.rs` (feature `live-cli`, SPEC FR-A2 release run).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

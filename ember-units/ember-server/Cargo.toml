@@ -97,8 +97,8 @@ mount-projfs = ["ember-platform/projfs"]
 # (SPEC FR-D1, #1386): the integration tests turn it on through the dev-dependency below, and CI
 # and real-server-smoke.sh build the binary with it for the client's tests and the smoke run.
 scripted-agent = []
-# The tests that drive a real agent CLI with credentials CI does not have (SPEC FR-D6): no code
-# effect. Each such test is built only with this feature and records its SPEC wait on the line
+# The tests that drive a real agent CLI (SPEC FR-D6): no code effect. CI compiles them, and
+# .github/scripts/release/live-cli.sh runs them before each release. Each records its SPEC row on the line
 # above its `cfg` (`check-no-ignored-tests.sh`): `tests/live_claude_code.rs`, `tests/live_codex.rs`,
 # `tests/live_codex_steer.rs` (needs the CLI, no credentials), `tests/acp_omp.rs`, `tests/acp_gemini.rs` and `tests/live_antigravity.rs`.
 live-cli = []

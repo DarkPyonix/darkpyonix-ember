@@ -3,7 +3,7 @@
 //! small server in this process, so the test needs the `codex` CLI but no login and no credits:
 //! `cargo test --locked --features live-cli --test live_codex_steer -- --nocapture`
 //! (`EMBER_CODEX_BIN` picks the binary).
-// SPEC FR-T3 wait: the `codex` CLI on a CI runner (#1427).
+// SPEC FR-T3 release run: the `codex` CLI (#1426).
 #![cfg(feature = "live-cli")]
 
 use std::sync::{Arc, Mutex};

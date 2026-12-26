@@ -1,5 +1,5 @@
 //! Claude Code adapter: process plumbing against a fake CLI. The end-to-end run against the real
-//! `claude` is `tests/live_claude_code.rs` (feature `live-cli`, SPEC FR-A2 wait).
+//! `claude` is `tests/live_claude_code.rs` (feature `live-cli`, SPEC FR-A2 release run).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -45,6 +45,7 @@ async fn fake_cli_turn_with_allow_always_and_deny() {
                 remote: None,
                 mcp_servers: Vec::new(),
                 computer: None,
+                runs: None,
                 fork_from: None,
                 mem_limit_mb: None,
                 allowed_tools: Vec::new(),
@@ -115,6 +116,7 @@ fn start_req(cwd: &Path) -> StartRequest {
         remote: None,
         mcp_servers: Vec::new(),
         computer: None,
+        runs: None,
         fork_from: None,
         mem_limit_mb: None,
         allowed_tools: Vec::new(),

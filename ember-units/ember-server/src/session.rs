@@ -975,6 +975,7 @@ impl Sessions {
             remote: None,
             mcp_servers: Vec::new(),
             computer: None,
+            runs: None,
             fork_from: None,
             mem_limit_mb: self.mem_limit_mb(rec.agent),
             allowed_tools: Vec::new(),
@@ -1141,6 +1142,12 @@ impl Sessions {
     fn pending_approvals(&self, id: &str) -> anyhow::Result<Vec<(String, String, serde_json::Value, bool)>> {
         let events = self.store.current_turn_prompt_events(id)?;
         Ok(pending_approvals_of(events))
+    }
+
+    /// Whether approval `approval_id` of session `id` waits for an answer (FR-S14c checks it before
+    /// a Slack message offers it and before a Slack button answers it).
+    pub fn approval_pending(&self, id: &str, approval_id: &str) -> anyhow::Result<bool> {
+        Ok(self.pending_approvals(id)?.iter().any(|(a, _, _, _)| a == approval_id))
     }
 
     /// Questions of `id` that were asked and not answered, skipped or withdrawn by a turn end:

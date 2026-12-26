@@ -26,7 +26,9 @@
 //!
 //! # Another computer (FR-X1–FR-X3, `docs/design/INTERCEPTION.md` option (c))
 //!
-//! When [`StartRequest::remote`] is set, the adapter opts into the experimental API
+//! Codex's tools always run through an executor (SPEC FR-L18.11: the server carries out every
+//! command, on this server's computer too), so [`StartRequest::remote`] is required. The adapter
+//! opts into the experimental API
 //! (`initialize` with `capabilities.experimentalApi = true`), registers the computer with
 //! `environment/add {environmentId, execServerUrl}`, starts the thread with
 //! `environments: [{environmentId, cwd}]` and repeats `environments` on every `turn/start` (the
@@ -209,9 +211,14 @@ impl AgentAdapter for CodexAdapter {
         req: StartRequest,
         events: mpsc::Sender<AgentEvent>,
     ) -> anyhow::Result<Box<dyn AgentRun>> {
-        // With a remote executor the project path lives on the other computer and need not
-        // exist here; the app-server process itself then starts in the temp directory.
-        let spawn_dir = if req.remote.is_some() && !req.cwd.is_dir() {
+        // The server's executor carries out every command codex runs (FR-L18.11, FR-X9l).
+        let remote = req
+            .remote
+            .clone()
+            .context("Codex runs its tools through an executor of this server, and none was given")?;
+        // The project path may live on the other computer and need not exist here; the
+        // app-server process itself then starts in the temp directory.
+        let spawn_dir = if !req.cwd.is_dir() {
             std::env::temp_dir()
         } else {
             req.cwd.clone()
@@ -257,31 +264,26 @@ impl AgentAdapter for CodexAdapter {
         }
         tokio::spawn(read_loop(conn.clone(), stdout, events.clone()));
 
-        conn.request("initialize", initialize_params(req.remote.is_some()))
+        conn.request("initialize", initialize_params())
             .await
             .context("codex initialize")?;
         conn.notify("initialized", None).await?;
 
-        let environments = match &req.remote {
-            Some(remote) => {
-                conn.request("environment/add", environment_add_params(remote))
-                    .await
-                    .context("environment/add")?;
-                Some(environments_param(remote, &req.cwd))
-            }
-            None => None,
-        };
+        conn.request("environment/add", environment_add_params(&remote))
+            .await
+            .context("environment/add")?;
+        let environments = environments_param(&remote, &req.cwd);
 
         let mut params = self.thread_params(&req);
-        if let (Some(envs), None) = (&environments, &req.resume_native_id) {
-            params.insert("environments".into(), envs.clone());
+        if req.resume_native_id.is_none() {
+            params.insert("environments".into(), environments.clone());
         }
         let resp = match (&req.resume_native_id, &req.fork_from) {
             (None, Some(from)) => {
                 // FR-S5: `thread/fork {threadId, lastTurnId}` copies the thread through that turn.
-                // Its params have no `environments`, so a fork on another computer is left to the
-                // conversation copy.
-                anyhow::ensure!(req.remote.is_none(), "thread/fork cannot target a remote exec-server");
+                // Its params have no `environments`: the fork's turns pick the executor, as every
+                // `turn/start` carries them (recorded in `tests/fixtures/codex/fork-remote.jsonl`).
+                params.remove("environments");
                 params.insert("threadId".into(), json!(from.native_id));
                 if let Some(keep) = from.keep_turns {
                     let list = conn
@@ -437,13 +439,9 @@ fn parse_version(stdout: &str) -> Option<String> {
     stdout.lines().next()?.split_whitespace().last().and_then(super::version_token)
 }
 
-fn initialize_params(experimental: bool) -> Value {
+fn initialize_params() -> Value {
     // `environment/*` and the `environments` fields exist only in the experimental API.
-    let capabilities = if experimental {
-        json!({ "experimentalApi": true, "requestAttestation": false })
-    } else {
-        Value::Null
-    };
+    let capabilities = json!({ "experimentalApi": true, "requestAttestation": false });
     json!({
         "clientInfo": { "name": "ember", "title": null, "version": env!("CARGO_PKG_VERSION") },
         "capabilities": capabilities,
@@ -608,19 +606,16 @@ struct CodexRun {
     child: Option<ProcHandle>,
     events: mpsc::Sender<AgentEvent>,
     thread_id: String,
-    /// `environments` for every `turn/start` when the tools run on another computer.
-    environments: Option<Value>,
+    /// `environments` for every `turn/start`: the executor the tools run through.
+    environments: Value,
     /// The session's effort for every `turn/start` (FR-L16a).
     effort: Option<String>,
 }
 
-/// `turn/start` params (`TurnStartParams`, codex-cli 0.167.0): the input, the remote
-/// `environments` when set, and `effort` (`low`, `medium`, `high`) when the session has one.
-fn turn_start_params(thread_id: &str, text: &str, environments: Option<&Value>, effort: Option<&str>) -> Value {
-    let mut params = json!({ "threadId": thread_id, "input": text_input(text) });
-    if let Some(envs) = environments {
-        params["environments"] = envs.clone();
-    }
+/// `turn/start` params (`TurnStartParams`, codex-cli 0.167.0): the input, the executor's
+/// `environments`, and `effort` (`low`, `medium`, `high`) when the session has one.
+fn turn_start_params(thread_id: &str, text: &str, environments: &Value, effort: Option<&str>) -> Value {
+    let mut params = json!({ "threadId": thread_id, "input": text_input(text), "environments": environments });
     if let Some(e) = effort {
         params["effort"] = json!(e.to_ascii_lowercase());
     }
@@ -658,7 +653,7 @@ impl AgentRun for CodexRun {
             return Ok(());
         }
         let params =
-            turn_start_params(&self.thread_id, text, self.environments.as_ref(), self.effort.as_deref());
+            turn_start_params(&self.thread_id, text, &self.environments, self.effort.as_deref());
         let resp = self.conn.request("turn/start", params).await;
         match resp {
             Ok(resp) => {
@@ -782,6 +777,9 @@ struct Mapper {
     /// Token usage summed over this turn's model calls.
     turn_usage: (u64, u64),
     last_total_tokens: Option<u64>,
+    /// FR-L18.12: the newest `(last.totalTokens, modelContextWindow)` this turn, reported with
+    /// the turn's end.
+    turn_context: Option<(u64, u64)>,
     /// An `Error` was already emitted for this turn.
     turn_errored: bool,
     /// Reset times (Unix ms) of the windows the latest `account/rateLimits/updated` showed
@@ -824,6 +822,11 @@ impl Mapper {
                     self.last_total_tokens = total;
                     self.turn_usage.0 += u64_at(p, "/tokenUsage/last/inputTokens");
                     self.turn_usage.1 += u64_at(p, "/tokenUsage/last/outputTokens");
+                }
+                let used = p.pointer("/tokenUsage/last/totalTokens").and_then(Value::as_u64);
+                let window = p.pointer("/tokenUsage/modelContextWindow").and_then(Value::as_u64).filter(|w| *w > 0);
+                if let (Some(used), Some(window)) = (used, window) {
+                    self.turn_context = Some((used, window));
                 }
                 Vec::new()
             }
@@ -917,6 +920,9 @@ impl Mapper {
         let (input_tokens, output_tokens) = std::mem::take(&mut self.turn_usage);
         if input_tokens + output_tokens > 0 {
             out.push(AgentEvent::Usage { input_tokens, output_tokens });
+        }
+        if let Some((used_tokens, window_tokens)) = self.turn_context.take() {
+            out.push(AgentEvent::Context { used_tokens, window_tokens, model: None });
         }
         out.push(AgentEvent::TurnEnded { outcome });
         self.last_finished_turn = str_at(p, "/turn/id").map(str::to_string).or(self.turn_id.take());
@@ -1317,7 +1323,7 @@ mod tests {
         };
         // InitializeCapabilities: both non-optional fields present.
         assert_eq!(
-            initialize_params(true)["capabilities"],
+            initialize_params()["capabilities"],
             json!({ "experimentalApi": true, "requestAttestation": false })
         );
         assert_eq!(
@@ -1350,6 +1356,22 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn fr_l18_12_codex_token_usage_reports_context() {
+        let mut m = Mapper::default();
+        let update = |last: u64, window: Value| {
+            json!({"tokenUsage": {"total": {"totalTokens": last}, "last": {"totalTokens": last, "inputTokens": last, "outputTokens": 0}, "modelContextWindow": window}})
+        };
+        m.on_notification("thread/tokenUsage/updated", &update(100, json!(1000)));
+        m.on_notification("thread/tokenUsage/updated", &update(300, json!(1000)));
+        let end = m.on_notification("turn/completed", &json!({"turn": {"id": "t", "status": "completed"}}));
+        assert!(end.contains(&AgentEvent::Context { used_tokens: 300, window_tokens: 1000, model: None }));
+        // Without a window nothing is reported.
+        m.on_notification("thread/tokenUsage/updated", &update(400, Value::Null));
+        let end = m.on_notification("turn/completed", &json!({"turn": {"id": "u", "status": "completed"}}));
+        assert!(!end.iter().any(|e| matches!(e, AgentEvent::Context { .. })));
     }
 
     #[test]
@@ -1393,6 +1415,7 @@ mod tests {
                 },
                 &AgentEvent::AssistantMessage { text: message.into() },
                 &AgentEvent::Usage { input_tokens: 16_394 + 16_464, output_tokens: 46 + 25 },
+                &AgentEvent::Context { used_tokens: 16_489, window_tokens: 258_400, model: None },
                 &AgentEvent::TurnEnded { outcome: TurnOutcome::Completed },
             ]
         );
@@ -1402,15 +1425,41 @@ mod tests {
         assert!(m.turn_id.is_none());
     }
 
+    /// A native fork in a fresh app-server whose tools run through an exec-server (codex-cli
+    /// 0.167.0, recorded): `thread/fork` takes no `environments`, and the fork's turn, which
+    /// carries them, ran its command on the executor.
+    #[test]
+    fn fr_s5_a_fork_on_an_executor_runs_its_tools_there() {
+        let lines = fixture(include_str!("../../tests/fixtures/codex/fork-remote.jsonl"));
+        let out: Vec<&Value> = lines.iter().filter(|(d, _)| d == "out").map(|(_, m)| m).collect();
+        let remote = RemoteExec { environment_id: "ember-probe".into(), exec_server_url: "ws://127.0.0.1:47391".into() };
+        assert_eq!(out[0]["params"], environment_add_params(&remote));
+        assert_eq!(out[1]["method"], "thread/fork");
+        assert!(out[1]["params"].get("environments").is_none());
+        let fork = lines.iter().find(|(_, m)| m["id"] == 2 && m.get("result").is_some()).unwrap().1["result"]["thread"].clone();
+        assert!(fork["environments"].as_array().unwrap().iter().any(|e| e["environmentId"] == "ember-probe"));
+        let fork_id = fork["id"].as_str().unwrap();
+        let text = out[2]["params"]["input"][0]["text"].as_str().unwrap();
+        let envs = environments_param(&remote, std::path::Path::new("/w"));
+        // The recording probe sent its input without `text_elements`, so the turn is compared on
+        // the thread and the executor, which are what route the fork's tools.
+        let sent = turn_start_params(fork_id, text, &envs, None);
+        assert_eq!(out[2]["params"]["threadId"], sent["threadId"]);
+        assert_eq!(out[2]["params"]["environments"], sent["environments"]);
+        let ran = lines.iter().find(|(_, m)| m["method"] == "item/completed").unwrap().1["params"]["item"].clone();
+        assert_eq!((ran["type"].as_str(), ran["exitCode"].as_i64()), (Some("commandExecution"), Some(0)));
+    }
+
     #[test]
     fn real_session_requests_match_what_the_adapter_sends() {
         let lines = fixture(SESSION);
         let out: Vec<&Value> = lines.iter().filter(|(d, _)| d == "out").map(|(_, m)| m).collect();
-        // initialize params (version aside) and the approval answer are what the server accepted.
-        let mut init = initialize_params(false);
+        // The client info (version aside) and the approval answer are what the server accepted;
+        // the capabilities are the experimental ones `remote_computer_params_follow_the_experimental_schema` checks.
+        let mut init = initialize_params();
         init["clientInfo"]["version"] = json!("0.1");
         assert_eq!(out[0]["method"], "initialize");
-        assert_eq!(out[0]["params"], init);
+        assert_eq!(out[0]["params"]["clientInfo"], init["clientInfo"]);
         assert_eq!(*out[1], json!({ "method": "initialized" }));
         assert_eq!(
             out[3]["params"]["input"],
@@ -1487,10 +1536,12 @@ mod tests {
 
     #[test]
     fn fr_l16a_turn_start_carries_the_effort() {
-        let p = turn_start_params("t", "hi", None, Some("Medium"));
+        let envs = json!([{ "environmentId": "ember-local", "cwd": "/w" }]);
+        let p = turn_start_params("t", "hi", &envs, Some("Medium"));
         assert_eq!(p["effort"], "medium");
         assert_eq!(p["threadId"], "t");
-        let none = turn_start_params("t", "hi", None, None);
+        assert_eq!(p["environments"], envs);
+        let none = turn_start_params("t", "hi", &envs, None);
         assert!(none.get("effort").is_none(), "no effort: Codex keeps its own");
     }
 

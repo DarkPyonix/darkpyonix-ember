@@ -74,12 +74,15 @@ pub struct KeeperSize {
     pub cols: u16,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct KeeperExit {
     #[serde(default)]
     pub code: Option<i32>,
     #[serde(default)]
     pub signal: Option<i32>,
+    /// When the child ended (`2026-12-03T04:05:06Z`).
+    #[serde(default)]
+    pub at: Option<String>,
 }
 
 /// What a new keeper runs and carries.

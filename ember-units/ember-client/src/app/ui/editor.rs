@@ -1059,6 +1059,23 @@ pub fn tab_menu_items(tabs: &EditorTabs, path: &str) -> Vec<(TabMenuItem, bool)>
     items
 }
 
+/// The least width of the tab menu (`.ed-tabmenu` in `page.css`).
+pub const TAB_MENU_MIN_W: f32 = 220.0;
+
+/// The item a key moves to from item `at` of an open menu: the arrows go round the items that can
+/// run, Home and End go to the first and the last of them. `None` for a key that moves nowhere.
+pub fn menu_key_target(key: &str, at: usize, enabled: &[bool]) -> Option<usize> {
+    let can_run = |i: &usize| enabled[*i];
+    let n = enabled.len();
+    match key {
+        "ArrowDown" => (1..=n).map(|step| (at + step) % n).find(can_run),
+        "ArrowUp" => (1..=n).map(|step| (at + n - step) % n).find(can_run),
+        "Home" => (0..n).find(can_run),
+        "End" => (0..n).rev().find(can_run),
+        _ => None,
+    }
+}
+
 /// Whether a key on the focused tab strip opens the tab menu: Shift+F10 or the ContextMenu key, as in
 /// Code-OSS, beside the right-click menu (`oncontextmenu`, compose-rust#417).
 pub fn tab_menu_key(key: &str, ctrl: bool, shift: bool, alt: bool, meta: bool) -> bool {

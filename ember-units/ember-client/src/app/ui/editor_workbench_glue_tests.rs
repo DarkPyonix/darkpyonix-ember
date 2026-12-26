@@ -2443,6 +2443,65 @@ fn fr_l31_5_a_click_on_a_tab_does_not_move_it() {
     assert_eq!(tab_order(), ["/w/a.rs", "/w/b.rs", "/w/c.rs"]);
 }
 
+// FR-L31.5: a press on a tab never moves the window, whichever part of the title area it lies in.
+#[test]
+fn fr_l31_5_a_press_on_a_tab_never_moves_the_window() {
+    let _guard = crate::app::services::test_guard();
+    let page = page_with_three_tabs();
+    for path in ["/w/a.rs", "/w/b.rs", "/w/c.rs"] {
+        assert_eq!(page.dom.app_region(tab_node(&page, path)), dioxus_compose::html::AppRegion::NoDrag, "{path}");
+    }
+}
+
+fn tab_menu_items(page: &Page) -> Vec<NodeId> {
+    let menu = page.find_where("the tab menu", |id| page.attr(id, "class").as_deref() == Some("ed-menu ed-tabmenu")).expect("the tab menu");
+    page.connected().into_iter().filter(|&id| page.attr(id, "role").as_deref() == Some("menuitem") && is_inside(page, id, menu)).collect()
+}
+
+#[test]
+fn fr_l31_5_the_tab_menu_opened_by_key_stands_under_its_tab_and_escape_gives_the_tab_the_keyboard_back() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = page_with_three_tabs();
+    { let mut tabs = super::shared().tabs; tabs.write().activate("/w/c.rs"); }
+    page.redraw();
+    let _ = page.dom.layout(1280.0, 820.0, 1.0);
+    let tab = tab_node(&page, "/w/c.rs");
+    page.dom.focus(tab);
+    page.dom.key_down(tab, Key::F10, Code::F10, Modifiers::SHIFT);
+    page.dom.render();
+    let (_, tabs) = super::page::strip_boxes(super::shared().window, 3).expect("the strip is laid out");
+    let menu = super::shared().tab_menu.peek().clone().expect("the menu is open");
+    assert_eq!((menu.path.as_str(), menu.x, menu.y), ("/w/c.rs", tabs[2].left, tabs[2].bottom));
+
+    let items = tab_menu_items(&page);
+    assert_eq!(page.dom.focused(), Some(items[0]), "the menu has the keyboard");
+    page.dom.key_down(items[0], Key::ArrowDown, Code::ArrowDown, Modifiers::empty());
+    page.dom.render();
+    assert_eq!(page.dom.focused(), Some(items[1]), "Down moves to 다른 항목 닫기");
+
+    page.dom.key_down(items[1], Key::Escape, Code::Escape, Modifiers::empty());
+    page.dom.render();
+    assert!(super::shared().tab_menu.peek().is_none(), "Escape closes the menu");
+    assert_eq!(page.dom.focused(), Some(tab_node(&page, "/w/c.rs")));
+}
+
+#[test]
+fn fr_l31_5_escape_closes_a_tab_menu_the_pointer_opened_and_gives_the_file_the_keyboard_back() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = page_with_three_tabs();
+    for on_page in [false, true] {
+        let mut tab_menu = super::shared().tab_menu;
+        tab_menu.set(Some(super::TabMenu { path: "/w/b.rs".into(), x: 340.0, y: 60.0, by_key: false }));
+        page.redraw();
+        page.sent();
+        let at = if on_page { page.find("class", "ed").expect("the page's key listener (.ed)") } else { tab_menu_items(&page)[0] };
+        page.dom.key_down(at, Key::Escape, Code::Escape, Modifiers::empty());
+        page.dom.render();
+        assert!(super::shared().tab_menu.peek().is_none(), "Escape on the page: {on_page}");
+        assert_eq!(page.sent().iter().filter(|c| *c == "focus /w/a.rs").count(), 1, "the open file takes the keyboard");
+    }
+}
+
 // FR-B5: two windows of one editor share the documents, so which one a window shows is its own
 // tabs' business, not that of the document the session opened last.
 #[test]

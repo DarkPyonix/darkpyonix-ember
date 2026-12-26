@@ -99,6 +99,15 @@ impl PickerScroll {
     }
 }
 
+/// The open tab menu: whose it is, where it stands in the page's dp, and whether a key opened it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabMenu {
+    pub path: String,
+    pub x: f64,
+    pub y: f64,
+    pub by_key: bool,
+}
+
 #[derive(Clone)]
 pub struct Shared {
     /// The window this is the state of.
@@ -135,7 +144,7 @@ pub struct Shared {
     pub stripes: Signal<Stripes>,
     pub menu_open: Signal<bool>,
     /// The tab whose context menu is open, and where (client x, y) (FR-L31.5).
-    pub tab_menu: Signal<Option<(String, f64, f64)>>,
+    pub tab_menu: Signal<Option<TabMenu>>,
     /// Where the dragged tab would land, as [`editor_windows::drop_mark`](super::editor_windows::drop_mark)
     /// counts it (FR-L31.5).
     pub tab_drop: Signal<Option<usize>>,
@@ -329,7 +338,7 @@ fn init(target: EditorTarget) {
         Signal::new_in_scope(initial, root)
     });
     let menu_open = use_hook(|| Signal::new_in_scope(false, root));
-    let tab_menu = use_hook(|| Signal::new_in_scope(None::<(String, f64, f64)>, root));
+    let tab_menu = use_hook(|| Signal::new_in_scope(None::<TabMenu>, root));
     let applied = use_hook(|| Signal::new_in_scope(0u64, root));
     let tab_drop = use_hook(|| Signal::new_in_scope(None::<usize>, root));
     let close_confirm = use_hook(|| Signal::new_in_scope(None::<crate::app::ui::editor::CloseRequest>, root));
@@ -720,7 +729,7 @@ pub mod page {
     use crate::app::ui::editor_terminals as terms;
     use super::{
         base_name, editor_pane, is_webview_tab, join_path, now_ms, position_text, send, shared,
-        webview_handle_from_tab, webview_pane_for_tab, webview_tab_path, BridgeAction,
+        webview_handle_from_tab, webview_pane_for_tab, webview_tab_path, BridgeAction, TabMenu,
         HostCommand, Shared, DOUBLE_SHIFT,
     };
     use crate::app::ui::editor::{
@@ -1814,8 +1823,8 @@ pub mod page {
         let keymap = *s.keymap.read();
         let name = key_name(&event.key());
         if event.key() == Key::Escape && !m.contains(Modifiers::CONTROL) && !m.contains(Modifiers::ALT) && !m.contains(Modifiers::META) && !m.contains(Modifiers::SHIFT) {
-            // Escape ends a tab drag and does nothing else (FR-L31.5).
-            if cancel_tab_drag(s) {
+            // Escape ends a tab drag, or closes the tab menu, and does nothing else (FR-L31.5).
+            if cancel_tab_drag(s) || close_tab_menu(s) {
                 event.prevent_default();
                 return;
             }
@@ -1893,7 +1902,7 @@ pub mod page {
                 }
                 section { class: "ed-main", "aria-label": "편집기",
                     if !paths.is_empty() { {tab_strip(&s, &paths, &dirty, current.as_deref())} }
-                    if let Some((menu_path, x, y)) = s.tab_menu.read().clone() { {tab_context_menu(&s, &menu_path, x, y)} }
+                    if let Some(menu) = s.tab_menu.read().clone() { {tab_context_menu(&s, &menu)} }
                     if let Some(path) = current.as_deref() { {breadcrumbs(&s, path)} }
                     {crate::app::ui::editor_states::view::banners(&s, current.as_deref())}
                     if *s.find.open.read() && active.is_some() { {find_bar(&s)} }
@@ -2158,7 +2167,7 @@ pub mod page {
                         // (`editor.js:81`), so the empty state takes the whole panel. The ⋯ of the strip
                         // goes with it; its commands stay in quick open.
                         if !paths.is_empty() { {tab_strip(&s, &paths, &dirty, current.as_deref())} }
-                        if let Some((menu_path, x, y)) = s.tab_menu.read().clone() { {tab_context_menu(&s, &menu_path, x, y)} }
+                        if let Some(menu) = s.tab_menu.read().clone() { {tab_context_menu(&s, &menu)} }
                         if let Some(path) = current.as_deref().filter(|p| !settings_shown && !is_webview_tab(p)) {
                             {breadcrumbs(&s, path)}
                             if !diff_shown && !conflict_shown && !compare_shown {
@@ -3265,13 +3274,29 @@ pub mod page {
         crate::app::ui::workspace_trust::view::prompt_up(s) || s.close_confirm.peek().is_some() || s.notifications.borrow().modal().is_some() || s.debug.peek().task_prompt.is_some() || s.term_paste_confirm.peek().is_open()
     }
 
-    /// Where a keyboard-opened tab context menu (Shift+F10 / ContextMenu) anchors under the tab
-    /// strip: horizontally aligned with the current tab's slot and vertically right under the strip.
-    pub(super) fn keyboard_tab_menu_anchor(paths: &[String], current: &str) -> (f64, f64) {
-        let index = paths.iter().position(|p| p == current).unwrap_or(0);
-        let x = 56.0 + (index as f64) * 120.0;
-        let y = f64::from(crate::app::ui::editor_menu::TOP);
-        (x, y)
+    /// Where the tab menu opens from the keyboard (Shift+F10 or the context-menu key): under its tab
+    /// in the last layout, moved left where it would pass the strip's right edge.
+    pub(super) fn keyboard_tab_menu_anchor(strip: DragRect, tab: DragRect) -> (f64, f64) {
+        let x = tab.left.min(strip.right - f64::from(crate::app::ui::editor::TAB_MENU_MIN_W)).max(strip.left);
+        (x, tab.bottom)
+    }
+
+    /// Closes the tab menu and gives the keyboard back: to the tab it was opened from by key, or to
+    /// the open file when the pointer opened it. Returns whether there was a menu.
+    fn close_tab_menu(s: &Shared) -> bool {
+        let mut tab_menu = s.tab_menu;
+        let Some(menu) = tab_menu.peek().clone() else { return false };
+        tab_menu.set(None);
+        let index = s.tabs.peek().paths().iter().position(|p| *p == menu.path);
+        match index {
+            Some(i) if menu.by_key => focus_mount(&TAB_MOUNTS, &i.to_string()),
+            _ => {
+                if let Some(target) = crate::app::ui::editor::editor_focus_target(s.tabs.peek().current_path()) {
+                    s.host.send(HostCommand::Focus(target));
+                }
+            }
+        }
+        true
     }
 
     fn tab_strip(s: &Shared, paths: &[String], dirty: &[bool], current: Option<&str>) -> Element {
@@ -3315,11 +3340,14 @@ pub mod page {
                     ) {
                         event.stop_propagation();
                         event.prevent_default();
-                        if let Some(ref current_path) = current_owned {
-                            let (x, y) = keyboard_tab_menu_anchor(&paths_owned, current_path);
+                        if let Some(ref current_path) = current_owned
+                            && let Some(i) = paths_owned.iter().position(|p| p == current_path)
+                            && let Some((strip, boxes)) = strip_boxes(strip_s.window, paths_owned.len())
+                        {
+                            let (x, y) = keyboard_tab_menu_anchor(strip, boxes[i]);
                             menu_open.set(false);
                             let mut tab_menu = strip_s.tab_menu;
-                            tab_menu.set(Some((current_path.clone(), x, y)));
+                            tab_menu.set(Some(TabMenu { path: current_path.clone(), x, y, by_key: true }));
                         }
                         return;
                     }
@@ -3445,7 +3473,7 @@ pub mod page {
                                 event.stop_propagation();
                                 let at = event.client_coordinates();
                                 top_menu.set(false);
-                                tab_menu.set(Some((menu_path.clone(), at.x, at.y)));
+                                tab_menu.set(Some(TabMenu { path: menu_path.clone(), x: at.x, y: at.y, by_key: false }));
                             },
                             onkeydown: move |event| {
                                 if matches!(event.key(), Key::Enter) || matches!(event.key(), Key::Character(ref c) if c == " ") {
@@ -3516,8 +3544,12 @@ pub mod page {
 
     /// The context menu of a tab (FR-L31.5): Code-OSS's close, pin and keep-open items, and the move items
     /// that do from the menu what dragging the tab does.
-    fn tab_context_menu(s: &Shared, path: &str, x: f64, y: f64) -> Element {
+    /// It takes the keyboard while it is open: the arrows, Home and End move among the items that can
+    /// run, and Escape closes it.
+    fn tab_context_menu(s: &Shared, menu: &TabMenu) -> Element {
         use crate::app::ui::editor::TabMenuItem;
+        let TabMenu { path, x, y, .. } = menu;
+        let path = path.as_str();
         let mut items = crate::app::ui::editor::tab_menu_items(&s.tabs.read(), path);
         items.extend(crate::app::ui::editor_torn::menu_items(s, path));
         // Code-OSS's groups: the close items | keep open and pin | (Ember) the move items.
@@ -3530,11 +3562,21 @@ pub mod page {
                 _ => false,
             })
             .collect();
+        let enabled_items: Vec<bool> = items.iter().map(|(_, enabled)| *enabled).collect();
+        let first = enabled_items.iter().position(|enabled| *enabled);
         let mut tab_menu = s.tab_menu;
+        let key_s = s.clone();
         let style = format!("position:fixed; left:{x}px; top:{y}px; right:auto;");
         rsx! {
             div { class: "ed-scrim", onclick: move |_| tab_menu.set(None), oncontextmenu: move |event| { event.prevent_default(); tab_menu.set(None); } }
             div { class: "ed-menu ed-tabmenu", role: "menu", "aria-label": "탭 메뉴", style: "{style}",
+                onkeydown: move |event| {
+                    if event.key() == Key::Escape {
+                        event.stop_propagation();
+                        event.prevent_default();
+                        close_tab_menu(&key_s);
+                    }
+                },
                 for (i, (item, enabled)) in items.into_iter().enumerate() {
                     {
                         let s = s.clone();
@@ -3542,9 +3584,20 @@ pub mod page {
                         let mut tab_menu = s.tab_menu;
                         let sep = seps[i];
                         let aria_disabled = (!enabled).to_string();
+                        let all = enabled_items.clone();
+                        let mut revision = s.revision;
                         rsx! {
                             if sep { div { class: "ed-msep" } }
-                            button { role: "menuitem", disabled: !enabled, "aria-disabled": "{aria_disabled}",
+                            button { role: "menuitem", disabled: !enabled, "aria-disabled": "{aria_disabled}", autofocus: first == Some(i),
+                                onmounted: move |event| remember_mount(&TAB_MENU_MOUNTS, i.to_string(), event.data()),
+                                onkeydown: move |event| {
+                                    if let Some(next) = crate::app::ui::editor::menu_key_target(&key_name(&event.key()), i, &all) {
+                                        event.stop_propagation();
+                                        event.prevent_default();
+                                        focus_mount(&TAB_MENU_MOUNTS, &next.to_string());
+                                        *revision.write() += 1;
+                                    }
+                                },
                                 onclick: move |_| {
                                     tab_menu.set(None);
                                     if enabled { run_tab_menu_item(&s, item, &path); }
@@ -3646,6 +3699,9 @@ pub mod page {
     static ROW_MOUNTS: crate::app::open_editors::PerWindow<Mounts> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(Default::default()));
     /// The tab strip's tabs, by position in the strip.
     static TAB_MOUNTS: crate::app::open_editors::PerWindow<Mounts> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(Default::default()));
+
+    /// The items of the open tab menu, by position in it.
+    static TAB_MENU_MOUNTS: crate::app::open_editors::PerWindow<Mounts> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(Default::default()));
 
     /// The tab strip itself, and the drag of one of its tabs: the tab's path and its gesture.
     static STRIP_MOUNT: crate::app::open_editors::PerWindow<std::cell::RefCell<Option<std::rc::Rc<dioxus_elements::MountedData>>>> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(None));
@@ -4566,25 +4622,23 @@ mod tests {
 
     #[test]
     fn fr_l31_5_tab_strip_keyboard_menu_opens_tab_context_menu_and_main_menu_omits_tab_group() {
-        use crate::app::ui::editor_menu::{Entry, Submenu, TOP};
+        use crate::app::ui::editor_menu::{Entry, Submenu};
         // The ⋯ menu drops the redundant current-tab group when a tab is open or closed.
         for has_tab in [true, false] {
             let entries = page::main_menu_entries(has_tab);
             assert!(!entries.contains(&Entry::Group(Submenu::Tab)), "tab group must be omitted");
             assert!(entries.contains(&Entry::Group(Submenu::Code)));
         }
-        // Keyboard-opened tab context menu anchors below the tab strip, advancing per tab slot.
-        let paths = vec!["/w/a.rs".to_string(), "/w/b.rs".to_string(), "/w/c.rs".to_string()];
-        let (x0, y0) = page::keyboard_tab_menu_anchor(&paths, "/w/a.rs");
-        let (x1, y1) = page::keyboard_tab_menu_anchor(&paths, "/w/b.rs");
-        assert!(x1 > x0);
-        assert_eq!(y0, f64::from(TOP));
-        assert_eq!(y1, f64::from(TOP));
+        // The menu opens under its tab, and stays inside the strip at its right edge.
+        let strip = DragRect::new(330.0, 36.0, 1230.0, 76.0);
+        assert_eq!(page::keyboard_tab_menu_anchor(strip, DragRect::new(338.0, 41.0, 430.0, 71.0)), (338.0, 71.0));
+        assert_eq!(page::keyboard_tab_menu_anchor(strip, DragRect::new(1150.0, 41.0, 1222.0, 71.0)), (1010.0, 71.0));
+        assert_eq!(page::keyboard_tab_menu_anchor(strip, DragRect::new(200.0, 41.0, 300.0, 71.0)), (330.0, 71.0));
         // Wiring check: tab_strip handles tab_menu_key by setting tab_menu instead of opening ⋯.
         let src = include_str!("editor_workbench.rs");
         let strip = &src[src.find("fn tab_strip(").expect("tab_strip")..src.find("fn tab_context_menu(").expect("tab_context_menu")];
         let key_block = &strip[strip.find("tab_menu_key(").expect("tab_menu_key")..strip.find("tab_move_key(").expect("tab_move_key")];
-        assert!(key_block.contains("tab_menu.set(Some(("), "keyboard shortcut opens tab_menu directly");
+        assert!(key_block.contains("tab_menu.set(Some(TabMenu {"), "keyboard shortcut opens tab_menu directly");
         assert!(key_block.contains("menu_open.set(false)"), "keyboard shortcut closes the ⋯ menu");
         assert!(!key_block.contains("menu_open.set(true)"), "keyboard shortcut no longer opens ⋯");
     }

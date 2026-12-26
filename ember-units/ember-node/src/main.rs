@@ -4,7 +4,7 @@ use ember_node::api::Node;
 use ember_node::config::{self, NodeConfig};
 use ember_node::hub;
 use ember_node::transport;
-use ember_network::transport::PeerGate;
+use ember_network::Network;
 
 /// Configuration from the environment:
 /// - `EMBER_NODE_TOKEN`: the node's local token, the SOCKS5 listener's password (default: the
@@ -46,7 +46,7 @@ fn main() -> anyhow::Result<()> {
         std::process::exit(sandbox_cli(&args[2..]));
     }
     // Keys in the OS keystore where available (FR-S13, EMBER_KEYSTORE=file|os|auto).
-    ember_network::node_proto::keystore::install_from_env()?;
+    ember_network::keystore::install_from_env()?;
     if args.get(1).map(String::as_str) == Some("hub") {
         return tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -137,11 +137,11 @@ async fn serve() -> anyhow::Result<()> {
     }
 
     // Every node is on the transport (FR-X9h): it takes work only from its enrolled server.
-    let (t, taking_work) = {
+    let (network, taking_work) = {
         let dir = state_dir.clone().ok_or_else(|| {
             anyhow::anyhow!("the node's transport needs a state dir for its key (EMBER_NODE_STATE_DIR or HOME)")
         })?;
-        let t = transport::bind(&dir).await?;
+        let network = Network::start(transport::network_config(&dir)?).await?;
         let allowed = transport::allowed_peers(Some(&dir))?;
         if allowed.is_empty() {
             tracing::warn!(
@@ -150,7 +150,7 @@ async fn serve() -> anyhow::Result<()> {
                 transport::ALLOWED_PEERS_ENV
             );
         }
-        let gate = PeerGate::allow_list(allowed.iter().copied());
+        network.gate().set_allowed(allowed.iter().copied());
         let allow_servers = hub::allow_servers_from_env();
         if let Some(reg) = hub::active_registration(&dir)? {
             tracing::info!(hub = %reg.hub_url, name = %reg.device.name, "registered with the hub");
@@ -158,13 +158,13 @@ async fn serve() -> anyhow::Result<()> {
             tracing::error!("the hub removed this node; it is not published there (ember-node hub status)");
         }
         // Give the endpoint a moment to reach its relay, so the printed address includes it.
-        t.wait_online(Duration::from_secs(5)).await;
-        let addr = t.local_addr();
+        network.wait_online(Duration::from_secs(5)).await;
+        let addr = network.local_addr();
         // Printed (not only logged) so it can be pasted into the server's computer registration.
-        println!("ember node peer id: {}", t.peer_id());
+        println!("ember node peer id: {}", network.peer_id());
         println!("ember node peer addr: {}", serde_json::to_string(&addr)?);
         tracing::info!(
-            peer = %t.peer_id(),
+            peer = %network.peer_id(),
             service = ember_network::work::SERVICE,
             roots = ?node.policy().roots(),
             allowed = allowed.len(),
@@ -172,14 +172,13 @@ async fn serve() -> anyhow::Result<()> {
         );
         // The hub registration: noticing removal, and (opt-in) admitting the account's servers.
         #[allow(unused_variables, unused_mut)]
-        let mut watch = Some(hub::spawn_watch(&dir, t.clone(), gate.clone(), allowed.clone(), allow_servers, hub::WATCH_PERIOD));
+        let mut watch = Some(hub::spawn_watch(&dir, network.clone(), allowed.clone(), allow_servers, hub::WATCH_PERIOD));
         #[cfg(unix)]
         {
             // SIGHUP re-reads the allow-list; peers no longer listed are disconnected (FR-N3).
             // It also picks up a registration made since start (`ember-node hub register`).
-            let gate = gate.clone();
             let dir = dir.clone();
-            let t = t.clone();
+            let network = network.clone();
             tokio::spawn(async move {
                 use tokio::signal::unix::{signal, SignalKind};
                 let Ok(mut hup) = signal(SignalKind::hangup()) else { return };
@@ -187,16 +186,22 @@ async fn serve() -> anyhow::Result<()> {
                     match transport::allowed_peers(Some(&dir)) {
                         Ok(list) => {
                             let n = list.len();
-                            let closed = gate.set_allowed(list.iter().copied());
+                            let closed = network.gate().set_allowed(list.iter().copied());
                             tracing::info!(allowed = n, closed, "reloaded allowed peers");
-                            if let Ok(Some(reg)) = hub::active_registration(&dir) {
-                                if let Err(e) = hub::apply_registration(&t, &dir, &reg).await {
-                                    tracing::warn!("could not apply the hub registration: {e:#}");
+                            if let Ok(Some(_)) = hub::active_registration(&dir) {
+                                match hub::enrolment(&dir) {
+                                    Ok(Some(hub)) => {
+                                        if let Err(e) = network.join_hub(&hub).await {
+                                            tracing::warn!("could not apply the hub registration: {e}");
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => tracing::warn!("could not read the hub registration: {e:#}"),
                                 }
                                 if let Some(old) = watch.take() {
                                     old.abort();
                                 }
-                                watch = Some(hub::spawn_watch(&dir, t.clone(), gate.clone(), list, allow_servers, hub::WATCH_PERIOD));
+                                watch = Some(hub::spawn_watch(&dir, network.clone(), list, allow_servers, hub::WATCH_PERIOD));
                             }
                         }
                         Err(e) => tracing::warn!("could not reload allowed peers: {e:#}"),
@@ -205,15 +210,15 @@ async fn serve() -> anyhow::Result<()> {
             });
         }
         // The work receiver (FR-X9a), the node's one service.
-        let taking_work = ember_node::work::serve(&t, node, gate)?;
-        (t, taking_work)
+        let taking_work = ember_node::work::serve(&network, node)?;
+        (network, taking_work)
     };
 
     tokio::select! {
         _ = taking_work => {}
         _ = shutdown_signal() => {}
     }
-    t.close().await;
+    network.close().await;
     Ok(())
 }
 

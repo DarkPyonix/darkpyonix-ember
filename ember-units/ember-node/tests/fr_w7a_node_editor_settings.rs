@@ -35,7 +35,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use ember_node::api::Node;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerGate, Transport};
+use ember_network::transport::Dialer;
 use ember_network::work::{client::WorkClient, OseTarget, RefusalCode};
 use ember_node::config::NodeConfig;
 use ember_node::editor_manager::{EditorRelays, ManagerSource, OSE_RELEASE};
@@ -45,6 +45,7 @@ use ember_node::editor_settings::{
 use ember_network::editor_config::{
     ApplyReport, BundledVsix, EditorServer, EditorSettingsState, NodeEditorSettings, THEME_EXTENSION,
 };
+use ember_network::Network;
 use serde_json::{json, Value};
 
 const TOKEN: &str = "node-token";
@@ -218,7 +219,7 @@ fn cli_calls(log: &Path) -> Vec<String> {
 
 struct Fx {
     client: WorkClient,
-    _transport: Transport,
+    _transport: Network,
     _net: MemNetwork,
     state: PathBuf,
     root: PathBuf,
@@ -258,10 +259,9 @@ async fn start_node_with_cli(source: ManagerSource, cli: Option<&str>) -> (Fx, N
     let node = node_with(&state, &root, source, &bin);
     let answer = node.clone();
     let net = MemNetwork::new();
-    let (node_t, server_t) = (net.transport(), net.transport());
-    let gate = PeerGate::allow_list([server_t.peer_id()]);
-    gate.attach(&node_t);
-    tokio::spawn(ember_node::work::serve(&node_t, node, gate).unwrap());
+    let (node_t, server_t) = (Network::in_memory(&net), net.transport());
+    node_t.gate().allow(server_t.peer_id());
+    tokio::spawn(ember_node::work::serve(&node_t, node).unwrap());
     let client = WorkClient::new(Dialer::new(server_t), node_t.peer_id());
     (Fx { client, state, root, log, _transport: node_t, _net: net, _dir: dir }, answer)
 }

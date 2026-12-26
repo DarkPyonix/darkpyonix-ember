@@ -94,7 +94,7 @@ fn sample_mode() -> bool {
         .is_some_and(|v| !v.trim().is_empty());
     !has_server
         && should_use_sample_entries(
-            std::env::var("EMBER_CR_ROUTE").ok().as_deref(),
+            crate::app::capture::env("EMBER_CR_ROUTE").as_deref(),
             crate::app::demo::is_active(),
         )
 }
@@ -164,25 +164,25 @@ fn demo_run(id: &str, entries_st: &MutableState<Vec<Entry>>, tick: &MutableState
     );
 }
 
-/// Capture-only hook, debug builds only: `EMBER_CR_ROUTINE_EDIT=1` opens the edit form of the
+/// Review-capture hook: `EMBER_CR_ROUTINE_EDIT=1` opens the edit form of the
 /// routine selected by `EMBER_CR_ROUTINE` at start.
 fn capture_edit_panel(selected: Option<&str>) -> Panel {
-    if cfg!(debug_assertions) && std::env::var("EMBER_CR_ROUTINE_EDIT").as_deref() == Ok("1")
+    if crate::app::capture::is("EMBER_CR_ROUTINE_EDIT", "1")
         && let Some(id) = selected {
             return Panel::Edit(id.to_string());
         }
     Panel::View
 }
 
-/// Capture-only hook, debug builds and demo mode only: `EMBER_CR_ROUTINE_RUN=running` (or `1`)
+/// Review-capture hook, on demo data only: `EMBER_CR_ROUTINE_RUN=running` (or `1`)
 /// starts the simulated run of the selected routine at start and holds the "실행 중" state
 /// without finishing, `=done` shows the finished entry. It needs no timer, so a screenshot
 /// always catches the state (`EMBER_CR_ROUTINE_RUN_AT` is therefore not needed).
 fn capture_demo_run(entries: &mut [Entry], selected: Option<&str>) {
-    if !cfg!(debug_assertions) || !demo_active() {
+    if !demo_active() {
         return;
     }
-    let mode = std::env::var("EMBER_CR_ROUTINE_RUN").unwrap_or_default();
+    let mode = crate::app::capture::env("EMBER_CR_ROUTINE_RUN").unwrap_or_default();
     if !matches!(mode.as_str(), "1" | "running" | "done") {
         return;
     }
@@ -728,8 +728,7 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
     let entries_for_preset = entries.clone();
     let entries_for_selected = entries.clone();
     let selected = remember_with_key(launch_tick, move || {
-        let preset = std::env::var("EMBER_CR_ROUTINE")
-            .ok()
+        let preset = crate::app::capture::env("EMBER_CR_ROUTINE")
             .filter(|v| !v.trim().is_empty())
             .and_then(|v| {
                 v.parse::<usize>()
@@ -1431,11 +1430,12 @@ fn CronChip(cron: &str) {
 /// The toolkit `Switch` takes the size, the colours and the accessible name since compose-rust
 /// v0.0.7 (#426, #372). It announces its own on or off state, so its name is
 /// "<routine> 루틴", passed with `accessible_name` because a routine name is data (#455).
+/// The thumb has the mockup's shadow and the track no ring, as the 에이전트 switches.
 fn RoutineSwitch(routine_name: &str, checked: bool, on_change: impl FnMut(bool) + 'static) {
     let p = ember_theme().palette;
     let track_color = if checked { p.ink } else { p.track };
     let name = routine_switch_name(routine_name);
-    { use ::compose_rust::ui::Switch; Switch!(checked, on_change, size = (36.0, 20.0), track_color = paint(track_color), thumb_color = paint(p.surface), accessible_name = Some(name.as_str())) };
+    { use ::compose_rust::ui::Switch; Switch!(checked, on_change, size = (36.0, 20.0), track_color = paint(track_color), thumb_color = paint(p.surface), thumb_elevation = super::agents::SWITCH_THUMB_ELEVATION, track_border = (0.0, paint(p.line)), accessible_name = Some(name.as_str())) };
 }
 
 /// The accessible name of a routine's switch.
@@ -4280,6 +4280,14 @@ mod tests {
     }
 
     #[test]
+    fn fr_l25_routine_switch_thumb_has_the_mockup_shadow_and_no_ring() {
+        let src = include_str!("routines.rs").split("mod tests").next().unwrap();
+        let switch = src.split("fn RoutineSwitch(").nth(1).unwrap().split("pub fn routine_switch_name(").next().unwrap();
+        assert!(switch.contains("thumb_elevation = super::agents::SWITCH_THUMB_ELEVATION"), "{switch}");
+        assert!(switch.contains("track_border = (0.0, "), "{switch}");
+    }
+
+    #[test]
     fn fr_l25_routine_rows_and_switches_expose_routine_names() {
         let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
@@ -4343,7 +4351,7 @@ mod tests {
         let _guard = crate::app::services::test_guard();
         assert!(crate::app::services::test_services().demo.is_some());
 
-        let prev_route = std::env::var("EMBER_CR_ROUTE").ok();
+        let prev_route = crate::app::capture::env("EMBER_CR_ROUTE");
         unsafe {
             std::env::remove_var("EMBER_CR_ROUTE");
         }

@@ -322,7 +322,15 @@ fn record_of(a: &Announce, adopted: bool) -> TermRecord {
     let now = now_ms();
     let created = a.started_at.as_deref().and_then(keeper::parse_utc_ms).unwrap_or(now);
     let exited = a.state == "exited";
-    let ended = a.exit.as_ref().and_then(|e| e.at.as_deref()).and_then(keeper::parse_utc_ms);
+    // The keeper gives whole seconds. For a session made here that had ended by the time its keeper
+    // answered, that would be before one that ended earlier in the same second, and the newest
+    // finished session would be the one [`Terms::prune`] forgets: the node's own clock is used, as
+    // for every end the node sees.
+    let ended = if adopted {
+        a.exit.as_ref().and_then(|e| e.at.as_deref()).and_then(keeper::parse_utc_ms)
+    } else {
+        None
+    };
     let size = a.size.map(|s| PtySize { rows: s.rows, cols: s.cols }).filter(|s| s.rows > 0 && s.cols > 0);
     TermRecord {
         id: a.term_id.clone(),
@@ -343,5 +351,28 @@ fn record_of(a: &Announce, adopted: bool) -> TermRecord {
         last_activity_ms: now,
         adopted,
         session: tag(keeper::TAG_SESSION),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program that ends before its keeper answers the create is still the newest finished
+    /// session: its end is not cut to the keeper's whole second.
+    #[test]
+    fn fr_p9_a_session_ended_at_its_create_is_newer_than_one_ended_before_it() {
+        let announce: Announce = serde_json::from_value(serde_json::json!({
+            "term_id": "t_1",
+            "control": "tcp://127.0.0.1:1",
+            "state": "exited",
+            "started_at": "2026-12-26T12:00:00Z",
+            "exit": { "code": 0, "at": "2026-12-26T12:00:00Z" },
+        }))
+        .unwrap();
+        let earlier_end = now_ms();
+        assert!(record_of(&announce, false).finished_ms.unwrap() >= earlier_end);
+        // One found by the listing ended at some time before: the keeper's word is all there is.
+        assert_eq!(record_of(&announce, true).finished_ms, keeper::parse_utc_ms("2026-12-26T12:00:00Z"));
     }
 }

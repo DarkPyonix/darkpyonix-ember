@@ -78,10 +78,13 @@ pub const SCREENS: &[ScreenPreview] = &[
     ScreenPreview { name: "tools-access", route: "tools", hooks: &[("EMBER_CR_TOOLS_SHEET", "cli:gh")], render: tools_access },
 ];
 
+/// A screen's name, whether it is dark, and the root that draws it.
+type Prepared = (&'static str, bool, fn());
+
 thread_local! {
     /// The screen and scheme this thread's shared UI was last moved to, and the root that
     /// draws it, so a recomposition of the same preview does not move it again.
-    static PREPARED: Cell<Option<(&'static str, bool, fn())>> = const { Cell::new(None) };
+    static PREPARED: Cell<Option<Prepared>> = const { Cell::new(None) };
 }
 
 /// Opens the screen row `name` for `ctx` and composes it.
@@ -343,8 +346,11 @@ mod tests {
     use compose_rust::protocol::{decode_batch, Mutation, PropertyValue};
     use compose_rust::PreviewSize;
 
-    /// The rows of the screen table: name, route, hooks.
-    fn table() -> Vec<(String, String, Vec<(String, String)>)> {
+    /// One row of the screen table: name, route, hooks.
+    type Row = (String, String, Vec<(String, String)>);
+
+    /// The rows of the screen table.
+    fn table() -> Vec<Row> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/scripts/preview/screens.tsv");
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         text.lines()

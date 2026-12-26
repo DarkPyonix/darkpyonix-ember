@@ -35,7 +35,7 @@ pub fn launcher() -> Option<PathBuf> {
     if !cfg!(windows) {
         return None;
     }
-    launcher_in(program_files_from(std::env::var_os).as_deref(), Path::is_file)
+    launcher_in(program_files_from(|name| std::env::var_os(name)).as_deref(), Path::is_file)
 }
 
 /// The 64-bit Program Files folder, where Rivet's installer puts it (`ProgramFiles64Folder`).

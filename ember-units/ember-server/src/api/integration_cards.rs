@@ -70,6 +70,7 @@ pub struct Provisioning {
     slack_api: Url,
     /// Discord's REST base, `https://discord.com/api/v10` outside tests.
     discord_api: String,
+    google: providers::google::GoogleApi,
 }
 
 /// Discord's REST API version 10, the version the Discord calls are written against.
@@ -98,7 +99,7 @@ impl Provisioning {
         let connections: BTreeMap<String, providers::ProvisionedConnection> =
             serde_json::from_str(text).map_err(|err| {
                 anyhow::anyhow!(
-                    "Invalid integration provisioning JSON at line {}, column {}",
+                    "Invalid integration-connections.json at line {}, column {} (its format is in docs/tools-integrations.md)",
                     err.line(),
                     err.column()
                 )
@@ -117,6 +118,7 @@ impl Provisioning {
             http,
             slack_api: Url::parse(SLACK_API)?,
             discord_api: discord_api.trim_end_matches('/').to_owned(),
+            google: Default::default(),
         })
     }
 
@@ -124,6 +126,15 @@ impl Provisioning {
     pub fn with_slack_api(self, base: Url) -> Self {
         Self {
             slack_api: base,
+            ..self
+        }
+    }
+
+    /// Send every Google call to `base`: its token endpoint at `/token`, the Calendar API at
+    /// `/calendar/v3` and the Gmail API at `/gmail/v1`.
+    pub fn with_google_api(self, base: &str) -> Self {
+        Self {
+            google: providers::google::GoogleApi::at(base),
             ..self
         }
     }
@@ -148,7 +159,7 @@ impl Provisioning {
     pub(super) async fn metrics(&self, row: RegisteredIntegration) -> Metrics {
         match self.connections.get(&row.connection) {
             Some(connection) if connection.provider() == row.provider => {
-                providers::metrics(&self.http, &self.slack_api, &self.discord_api, connection).await
+                providers::metrics(&self.http, &self.slack_api, &self.discord_api, &self.google, connection).await
             }
             _ => Metrics::disconnected(row.provider),
         }

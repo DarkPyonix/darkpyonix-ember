@@ -13,6 +13,9 @@ const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_CALENDAR_PAGES: usize = 8;
 
 pub(super) mod gmail_summary;
+pub(super) mod google;
+
+use google::{GoogleApi, GoogleAuth};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -42,7 +45,7 @@ impl Provider {
 #[serde(tag = "provider", rename_all = "lowercase", deny_unknown_fields)]
 pub(super) enum ProvisionedConnection {
     Calendar {
-        token: ProviderToken,
+        refresh: GoogleAuth,
         calendar_id: String,
         #[serde(deserialize_with = "parse_time_zone")]
         time_zone: Tz,
@@ -63,7 +66,7 @@ pub(super) enum ProvisionedConnection {
         channel_ids: Vec<String>,
     },
     Gmail {
-        token: ProviderToken,
+        refresh: GoogleAuth,
         #[serde(default)]
         weekly_summary: Option<gmail_summary::WeeklySummary>,
     },
@@ -261,11 +264,12 @@ pub(super) async fn metrics(
     client: &Client,
     slack_api: &Url,
     discord_api: &str,
+    google: &GoogleApi,
     connection: &ProvisionedConnection,
 ) -> Metrics {
     let result = tokio::time::timeout(
         READ_DEADLINE,
-        read_connection(client, slack_api, discord_api, connection),
+        read_connection(client, slack_api, discord_api, google, connection),
     )
     .await;
     match result {
@@ -279,14 +283,15 @@ async fn read_connection(
     client: &Client,
     slack_api: &Url,
     discord_api: &str,
+    google: &GoogleApi,
     connection: &ProvisionedConnection,
 ) -> Result<Metrics, State> {
     match connection {
         ProvisionedConnection::Calendar {
-            token,
+            refresh,
             calendar_id,
             time_zone,
-        } => calendar_metrics(client, token.as_str(), calendar_id, *time_zone).await,
+        } => calendar_metrics(client, google, refresh, calendar_id, *time_zone).await,
         ProvisionedConnection::Slack {
             token, channels, ..
         } => {
@@ -303,14 +308,13 @@ async fn read_connection(
             guild_id,
             channel_ids,
         } => discord_metrics(client, discord_api, token.as_str(), guild_id, channel_ids).await,
-        ProvisionedConnection::Gmail { token, .. } => {
-            let profile: GmailProfile = read_json(
+        ProvisionedConnection::Gmail { refresh, .. } => {
+            let request = || {
                 client
-                    .get("https://gmail.googleapis.com/gmail/v1/users/me/profile")
+                    .get(format!("{}/users/me/profile", google.gmail))
                     .query(&[("fields", "emailAddress")])
-                    .bearer_auth(token.as_str()),
-            )
-            .await?;
+            };
+            let profile: GmailProfile = read_answer(refresh.send(client, google, request).await?).await?;
             Ok(Metrics::account(
                 Provider::Gmail,
                 profile.email_address,
@@ -347,7 +351,11 @@ pub(crate) async fn read_body(response: &mut reqwest::Response) -> Option<Vec<u8
 }
 
 pub(super) async fn read_json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, State> {
-    let mut response = request.send().await.map_err(|_| State::Unavailable)?;
+    read_answer(request.send().await.map_err(|_| State::Unavailable)?).await
+}
+
+/// The JSON of a provider's answer, or the state its failure leaves the connection in.
+async fn read_answer<T: DeserializeOwned>(mut response: reqwest::Response) -> Result<T, State> {
     match response.status() {
         StatusCode::UNAUTHORIZED => return Err(State::ReauthRequired),
         status if !status.is_success() => return Err(State::Unavailable),
@@ -671,11 +679,12 @@ fn timestamp(date_time: DateTime<Tz>) -> String {
 
 async fn calendar_metrics(
     client: &Client,
-    token: &str,
+    google: &GoogleApi,
+    refresh: &GoogleAuth,
     calendar_id: &str,
     time_zone: Tz,
 ) -> Result<Metrics, State> {
-    let mut url = Url::parse("https://www.googleapis.com/calendar/v3/calendars")
+    let mut url = Url::parse(&format!("{}/calendars", google.calendar))
         .map_err(|_| State::Unavailable)?;
     url.path_segments_mut()
         .map_err(|_| State::Unavailable)?
@@ -698,11 +707,14 @@ async fn calendar_metrics(
     let mut account = None;
     let mut events = Vec::new();
     for _ in 0..MAX_CALENDAR_PAGES {
-        let mut request = client.get(url.clone()).bearer_auth(token).query(&query);
-        if let Some(token) = &page_token {
-            request = request.query(&[("pageToken", token)]);
-        }
-        let page: CalendarPage = read_json(request).await?;
+        let request = || {
+            let request = client.get(url.clone()).query(&query);
+            match &page_token {
+                Some(token) => request.query(&[("pageToken", token)]),
+                None => request,
+            }
+        };
+        let page: CalendarPage = read_answer(refresh.send(client, google, request).await?).await?;
         account = account.or(page.summary);
         events.extend(page.items);
         page_token = page.next_page_token;

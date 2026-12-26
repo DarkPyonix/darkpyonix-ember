@@ -23,7 +23,11 @@ ASCII 소문자, 숫자, 하이픈, 밑줄을 포함할 수 있으며 길이는 
 {
   "work-calendar": {
     "provider": "calendar",
-    "token": "REPLACE_WITH_CALENDAR_ACCESS_TOKEN",
+    "refresh": {
+      "client_id": "REPLACE_WITH_OAUTH_CLIENT_ID",
+      "client_secret": "REPLACE_WITH_OAUTH_CLIENT_SECRET",
+      "refresh_token": "REPLACE_WITH_REFRESH_TOKEN"
+    },
     "calendar_id": "primary",
     "time_zone": "Asia/Seoul"
   },
@@ -40,7 +44,11 @@ ASCII 소문자, 숫자, 하이픈, 밑줄을 포함할 수 있으며 길이는 
   },
   "reports-gmail": {
     "provider": "gmail",
-    "token": "REPLACE_WITH_GMAIL_ACCESS_TOKEN",
+    "refresh": {
+      "client_id": "REPLACE_WITH_OAUTH_CLIENT_ID",
+      "client_secret": "REPLACE_WITH_OAUTH_CLIENT_SECRET",
+      "refresh_token": "REPLACE_WITH_REFRESH_TOKEN"
+    },
     "weekly_summary": {
       "to": "reports@example.com",
       "weekday": "mon",
@@ -52,14 +60,35 @@ ASCII 소문자, 숫자, 하이픈, 밑줄을 포함할 수 있으며 길이는 
 
 ## Providers
 
-- Calendar uses a Google access token with `https://www.googleapis.com/auth/calendar.events.readonly`.
+### Connect a Google account
+
+A Google access token lasts about an hour, so a Calendar or Gmail connection holds a refresh token
+and ember-server renews the access token itself.
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), create a project, enable the
+   Google Calendar API or the Gmail API, and set up the OAuth consent screen. Set its publishing
+   status to "In production": while it is "Testing", Google ends each refresh token after 7 days.
+2. Create an OAuth client of the type "Web application" with the redirect URI
+   `https://developers.google.com/oauthplayground`.
+3. In the [OAuth 2.0 Playground](https://developers.google.com/oauthplayground), open the settings,
+   choose "Use your own OAuth credentials" and enter that client. Authorize the scopes of the
+   provider below, then exchange the code for tokens.
+4. Put the client ID, the client secret and the refresh token in `refresh`, and restart ember-server.
+
+The card shows "다시 연결 필요" when Google refuses the refresh token. Google ends one when the owner
+withdraws the access, after six months without use, and, with a Gmail scope, when the account's
+password changes. Repeat steps 3 and 4 then. [Google refresh token expiration](https://developers.google.com/identity/protocols/oauth2#expiration)
+
+### Scopes and card data
+
+- Calendar uses a Google refresh token with the scope `https://www.googleapis.com/auth/calendar.events.readonly`.
   Set `calendar_id` to a calendar the token can read and `time_zone` to an IANA time zone. The
   card reports timed meetings and Google Focus time blocks within today's local date. [Google Calendar Events list](https://developers.google.com/workspace/calendar/api/v3/reference/events/list)
 - Slack uses a workspace bot or user token. The card checks the workspace via `auth.test` and
   shows the optional channel names from the connection settings. [Slack auth.test](https://docs.slack.dev/reference/methods/auth.test/)
 - Discord uses a bot token. Invite the bot to the configured guild. The card shows that guild and
   resolves the optional channel IDs against its live channel list. [Discord Guild API](https://docs.discord.com/developers/resources/guild)
-- Gmail uses a Google access token with `https://www.googleapis.com/auth/gmail.metadata` to read
+- Gmail uses a Google refresh token with the scope `https://www.googleapis.com/auth/gmail.metadata` to read
   the connected account's address. [Gmail users.getProfile](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/getProfile)
   The optional `weekly_summary` sends the last 7 days' token usage to `to` every `weekday` (`mon`
   to `sun`) at `hour` (0 to 23), once the Gmail connection is registered in Tools. The day, the
@@ -76,15 +105,36 @@ Slack activity, Discord delivery, and Gmail summary delivery are tracked in #127
 
 ## 서비스별 설정
 
+### Google 계정 연결
+
+Google 액세스 토큰은 약 한 시간 뒤에 끝납니다. 그래서 Calendar와 Gmail 연동에는 갱신 토큰을 적고,
+액세스 토큰은 ember-server가 스스로 갱신합니다.
+
+1. [Google Cloud 콘솔](https://console.cloud.google.com/)에서 프로젝트를 만들고 Google Calendar API
+   또는 Gmail API를 켠 다음 OAuth 동의 화면을 설정합니다. 게시 상태는 "In production"으로 둡니다.
+   "Testing"이면 갱신 토큰이 7일 뒤에 끝납니다.
+2. "Web application" 유형의 OAuth 클라이언트를 만들고 리디렉션 URI에
+   `https://developers.google.com/oauthplayground` 를 적습니다.
+3. [OAuth 2.0 Playground](https://developers.google.com/oauthplayground)의 설정에서 "Use your own OAuth
+   credentials"를 고르고 이 클라이언트를 입력합니다. 아래 서비스별 범위를 승인한 다음 코드를
+   토큰으로 교환합니다.
+4. 클라이언트 ID, 클라이언트 보안 비밀, 갱신 토큰을 `refresh` 에 적고 ember-server를 재시작합니다.
+
+Google이 갱신 토큰을 거절하면 카드에 "다시 연결 필요"가 표시됩니다. 소유자가 접근을 취소하거나, 여섯
+달 동안 쓰지 않거나, Gmail 범위가 있는 계정의 비밀번호를 바꾸면 갱신 토큰이 끝납니다. 이때는 3번과
+4번을 다시 합니다. [Google 갱신 토큰 만료](https://developers.google.com/identity/protocols/oauth2#expiration)
+
+### 범위와 카드 정보
+
 - Calendar는 `https://www.googleapis.com/auth/calendar.events.readonly` 범위가 있는 Google
-  액세스 토큰을 사용합니다. `calendar_id` 에 토큰으로 읽을 수 있는 캘린더를 지정하고,
+  갱신 토큰을 사용합니다. `calendar_id` 에 토큰으로 읽을 수 있는 캘린더를 지정하고,
   `time_zone` 에 IANA 시간대를 지정합니다. 카드는 현지 시각 기준 오늘의 시간 지정 회의와
   Google 집중 시간 일정을 표시합니다. [Google Calendar Events list](https://developers.google.com/workspace/calendar/api/v3/reference/events/list)
 - Slack은 워크스페이스의 봇 또는 사용자 토큰을 사용합니다. 카드는 `auth.test` 로
   워크스페이스를 확인하고, 연동 설정에 채널 이름을 지정한 경우 함께 표시합니다. [Slack auth.test](https://docs.slack.dev/reference/methods/auth.test/)
 - Discord는 봇 토큰을 사용합니다. 설정한 서버에 봇을 초대합니다. 카드는 해당 서버를 표시하고,
   채널 ID를 지정한 경우 현재 채널 목록에서 이름을 확인합니다. [Discord Guild API](https://docs.discord.com/developers/resources/guild)
-- Gmail은 `https://www.googleapis.com/auth/gmail.metadata` 범위가 있는 Google 액세스 토큰으로
+- Gmail은 `https://www.googleapis.com/auth/gmail.metadata` 범위가 있는 Google 갱신 토큰으로
   연결된 계정의 이메일 주소를 읽습니다. [Gmail users.getProfile](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/getProfile)
   `weekly_summary` 를 지정하고 도구에 Gmail 연동을 등록하면, 매주 `weekday` (`mon` ~ `sun`)
   `hour` 시 (0 ~ 23) 에 지난 7일의 토큰 사용량을 `to` 로 보냅니다. 요일, 시각, 집계 기간은 소유자의

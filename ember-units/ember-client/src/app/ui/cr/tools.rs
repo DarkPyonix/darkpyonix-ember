@@ -16,7 +16,7 @@
 //! section open [`RegisterSheet`] (`POST /api/tools/clis`, FR-S18a); 연동 추가 (`data-intadd`)
 //! opens [`IntegrationSheet`] (`POST /api/tools/integrations`); MCP 서버 추가
 //! (`data-tladd="mcp"`) opens [`McpSheet`] (`POST /api/mcp`, FR-A7). An integration card's 연결
-//! and 다시 로그인 and the 규칙 of an integration other than GitHub are not drawn: the client has
+//! and 다시 연결 and the 규칙 of an integration other than GitHub are not drawn: the client has
 //! no call behind them, and a control that does nothing is not shipped.
 //!
 //! The same access is set from two more places (owner 2026-11-29): [`ScopeAccessList`] draws one

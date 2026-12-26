@@ -37,7 +37,7 @@ fn store() -> (tempfile::TempDir, Store) {
 #[test]
 fn fr_s14g_schedule_is_validated_and_a_connection_without_it_still_parses() {
     let plain: ProvisionedConnection =
-        serde_json::from_value(json!({"provider": "gmail", "token": "t"})).unwrap();
+        serde_json::from_value(json!({"provider": "gmail", "refresh": {"client_id": "c", "client_secret": "s", "refresh_token": "r"}})).unwrap();
     assert!(matches!(
         plain,
         ProvisionedConnection::Gmail {
@@ -367,9 +367,9 @@ fn fr_s14g_only_a_scheduled_gmail_connection_has_a_summary_card() {
     let (_dir, store) = store();
     let provisioning = Provisioning::from_json(&format!(
         r#"{{
-            "scheduled": {{"provider": "gmail", "token": "t",
+            "scheduled": {{"provider": "gmail", "refresh": {{"client_id": "c", "client_secret": "s", "refresh_token": "r"}},
                 "weekly_summary": {{"to": "{TO}", "weekday": "fri", "hour": 17}}}},
-            "plain": {{"provider": "gmail", "token": "t"}}
+            "plain": {{"provider": "gmail", "refresh": {{"client_id": "c", "client_secret": "s", "refresh_token": "r"}}}}
         }}"#
     ))
     .unwrap();
@@ -410,4 +410,64 @@ fn fr_s14g_a_missing_send_permission_asks_for_reauthentication() {
     assert_eq!(send_outcome(StatusCode::FORBIDDEN), Err(State::ReauthRequired));
     assert_eq!(send_outcome(StatusCode::TOO_MANY_REQUESTS), Err(State::Unavailable));
     assert_eq!(send_outcome(StatusCode::INTERNAL_SERVER_ERROR), Err(State::Unavailable));
+}
+
+/// The scheduler's send goes through the renewed access token (FR-S14f), and a withdrawn grant is
+/// recorded as a needed reconnection without the mail leaving.
+#[tokio::test]
+async fn fr_s14f_the_weekly_summary_is_sent_with_a_renewed_token() {
+    use axum::extract::State as Shared;
+    use axum::http::{HeaderMap, StatusCode as Answer};
+    use axum::routing::post;
+    use axum::Json;
+    use std::sync::{Arc, Mutex};
+
+    type Sent = Arc<Mutex<Vec<String>>>;
+    async fn token(body: String) -> (Answer, Json<serde_json::Value>) {
+        if body.contains("refresh_token=good") {
+            (Answer::OK, Json(json!({"access_token": "fresh", "expires_in": 3599, "token_type": "Bearer"})))
+        } else {
+            (Answer::BAD_REQUEST, Json(json!({"error": "invalid_grant"})))
+        }
+    }
+    async fn send(Shared(sent): Shared<Sent>, headers: HeaderMap) -> Json<serde_json::Value> {
+        sent.lock().unwrap().push(headers["authorization"].to_str().unwrap().to_owned());
+        Json(json!({"id": "m"}))
+    }
+    let sent = Sent::default();
+    let app = axum::Router::new()
+        .route("/token", post(token))
+        .route("/gmail/v1/users/me/messages/send", post(send))
+        .with_state(sent.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    // The owner's zone is the server's here, so the slot is taken from the schedule itself.
+    for (refresh_token, outcome, mails) in [("good", ("sent", None), 1), ("gone", ("failed", Some("reauth_required")), 1)] {
+        let (_dir, store) = store();
+        let now = at("2026-12-04T12:00:00Z");
+        let zone = preferences::effective(&store).time_zone;
+        let day = weekday_name(now.with_timezone(&zone).weekday());
+        let provisioning = Provisioning::from_json(
+            &json!({"reports": {
+                "provider": "gmail",
+                "refresh": {"client_id": "c", "client_secret": "s", "refresh_token": refresh_token},
+                "weekly_summary": {"to": TO, "weekday": day, "hour": 0}
+            }})
+            .to_string(),
+        )
+        .unwrap()
+        .with_google_api(&base);
+        let row = RegisteredIntegration { id: ID.into(), name: "Reports".into(), provider: Provider::Gmail, connection: "reports".into() };
+        assert!(row.insert(&store.conn()).unwrap());
+        run_once(&provisioning, &store, now).await;
+        let recorded: (String, Option<String>) = store
+            .conn()
+            .query_row("SELECT outcome, code FROM gmail_summary_deliveries", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((recorded.0.as_str(), recorded.1.as_deref()), outcome);
+        assert_eq!(sent.lock().unwrap().len(), mails);
+    }
+    assert_eq!(*sent.lock().unwrap(), ["Bearer fresh"]);
 }

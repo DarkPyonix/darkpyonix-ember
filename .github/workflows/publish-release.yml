@@ -326,6 +326,8 @@ jobs:
           CHANNEL: ${{ matrix.channel }}
           COMPOSE_RUST_DIR: compose-rust
           EXECUTABLE: ember-units/ember-client/target/release/ember-app${{ runner.os == 'Windows' && '.exe' || '' }}
+          # What ember-app starts from beside itself. Setup.exe, .msi, .dmg, .AppImage and every update carry it.
+          EXTRA_EXECUTABLES: ember-units/ember-client/target/release/ember-ide-webview${{ runner.os == 'Windows' && '.exe' || '' }}
         run: |
           PACK_VERSION="${TAG#v}" bash .github/scripts/release/pack-velopack.sh
       - name: Checksums

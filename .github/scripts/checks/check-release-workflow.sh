@@ -118,6 +118,9 @@ for s in .github/scripts/release/check-tag-version.sh .github/scripts/release/pa
 done
 grep -q 'scripts/package-velopack\.py' .github/scripts/release/pack-velopack.sh 2>/dev/null \
     || { echo 'error: pack-velopack.sh must call compose-rust scripts/package-velopack.py' >&2; fail=1; }
+grep -q -- '--extra-executable' .github/scripts/release/pack-velopack.sh 2>/dev/null \
+    || { echo 'error: pack-velopack.sh must pack the programs ember-app starts (--extra-executable)' >&2; fail=1; }
+need 'EXTRA_EXECUTABLES: .*/ember-ide-webview' 'the Velopack packages must hold ember-ide-webview'
 if grep -q "pull_request\|branches:" "$f"; then echo "error: $f must be tag-only" >&2; fail=1; fi
 
 # OSE release publishing invariants (FR-W4 acceptance step 6, #83).

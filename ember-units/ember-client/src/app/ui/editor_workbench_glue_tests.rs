@@ -314,7 +314,7 @@ fn fr_l31_29_a_file_opened_from_quick_open_has_the_keyboard() {
     let s = super::shared();
     super::page::open_tab_file(&s, FILE);
     let (editors, _) = draw(&mut page);
-    assert_eq!(editors, [], "the session has not opened the file yet");
+    assert_eq!(editors, Vec::<u32>::new(), "the session has not opened the file yet");
     s.host.state.lock().unwrap().updates.push(opened(7));
     crate::app::editor_host::redraw(s.revision);
     let (editors, focus) = draw(&mut page);
@@ -322,16 +322,16 @@ fn fr_l31_29_a_file_opened_from_quick_open_has_the_keyboard() {
     assert_eq!(focus, [editor]);
 
     crate::app::editor_host::redraw(s.revision);
-    assert_eq!(draw(&mut page).1, [], "it is asked once");
+    assert_eq!(draw(&mut page).1, Vec::<u32>::new(), "it is asked once");
     super::page::open_tab_file(&s, FILE);
     assert_eq!(draw(&mut page).1, [editor], "the file is already open");
     super::page::open_preview(&s, FILE);
-    assert_eq!(draw(&mut page).1, [], "a preview leaves the keyboard where it is");
+    assert_eq!(draw(&mut page).1, Vec::<u32>::new(), "a preview leaves the keyboard where it is");
 
     // FR-L31.42: 편집 on a breakpoint opens its file too, and the keyboard is for the condition field.
     let edit = crate::app::ui::editor_debug_view::ViewAction::EditBreakpoint { id: "bp".into(), uri: uri(), line: 1 };
     crate::app::ui::editor_debug_view::act(&s, edit);
-    assert_eq!(draw(&mut page).1, [], "the file's editor does not take the keyboard");
+    assert_eq!(draw(&mut page).1, Vec::<u32>::new(), "the file's editor does not take the keyboard");
 }
 
 // FR-L31 (#618, item 2): a file that could not be opened shows why in the editor area; a click on its

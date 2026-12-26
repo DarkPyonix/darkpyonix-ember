@@ -829,7 +829,7 @@ impl EditorSession {
         self.send(Command::Input(Input::AnswerMessage { id, handle }))
     }
 
-    /// The window shows output channel `id`; the session reads a log channel again only while it is shown.
+    /// The window shows output channel `id`, or none; the session reads a log channel only while it is shown.
     pub fn set_active_output_channel(&self, id: Option<String>) -> Result<(), Error> {
         self.send(Command::Input(Input::ActiveOutputChannel { id }))
     }

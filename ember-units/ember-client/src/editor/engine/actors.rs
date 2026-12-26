@@ -28,7 +28,8 @@ use crate::editor::trust::TrustAnswer;
 
 /// How often the log channel the window shows is read again. Log files are written by the
 /// extension host, which sends no `$update` for them, and the editor watches the workspace folder
-/// only, so a log file outside it has no change event to wait for.
+/// only, so a log file outside it has no change event to wait for. While no log channel is shown,
+/// nothing is read.
 const LOG_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The workbench commands Ember's main thread runs itself, which `$getCommands` lists beside the
@@ -195,15 +196,16 @@ impl SessionCore {
     }
 
     /// The file of channel `id` was read: show it from the channel's start offset, then read once
-    /// more if an `$update` came in meanwhile. A failed read leaves the text as it was.
+    /// more if an `$update` came in meanwhile. The same text again is no change, and a failed read leaves the text as it was.
     pub(super) fn finish_output_read(&mut self, id: &str, result: Result<Vec<u8>, String>) {
         let Some(ch) = self.output_channels.iter_mut().find(|c| c.id == id) else { return };
         ch.reading = false;
         let again = std::mem::take(&mut ch.dirty);
         match result {
             Ok(bytes) => {
-                ch.show_file(&bytes);
-                self.output_changed(None);
+                if ch.show_file(&bytes) {
+                    self.output_changed(None);
+                }
             }
             Err(e) => tracing::warn!("ember-editor: cannot read the output channel file of {id}: {e}"),
         }
@@ -218,32 +220,21 @@ impl SessionCore {
         self.output_channels.iter().position(|c| c.log && c.file.as_ref().is_some_and(|f| f.key() == key))
     }
 
-    /// The channel the window shows: the one it named, else the first in the list, as the window does.
-    fn shown_output_channel(&self) -> Option<&crate::editor::output::OutputChannel> {
-        let mut visible = self.output_channels.iter().filter(|c| !c.hidden);
-        match &self.active_output {
-            Some(id) => self.output_channels.iter().find(|c| &c.id == id && !c.hidden).or_else(|| visible.next()),
-            None => visible.next(),
-        }
+    /// The window shows output channel `id` now, or none. A log channel is read at once, for what
+    /// was written while it was not shown.
+    pub(super) fn show_output_channel(&mut self, id: Option<String>) {
+        self.active_output = id;
+        self.poll_log_channel();
     }
 
-    /// Start the one-second read cycle of the log channels unless it is running.
-    fn start_log_poll(&mut self) {
-        if self.log_poll.deadline().is_none() {
-            self.log_poll.schedule(self.now, LOG_POLL);
-        }
-    }
-
-    /// The log channel the window shows is read again; the cycle goes on while any log channel
-    /// is visible.
+    /// Reads the log channel the window shows and does so again after [`LOG_POLL`]; with none
+    /// shown the cycle ends.
     pub(super) fn poll_log_channel(&mut self) {
-        if let Some(ch) = self.shown_output_channel().filter(|c| c.log && !c.in_memory) {
-            let id = ch.id.clone();
-            self.read_output_channel(&id);
-        }
-        if self.output_channels.iter().any(|c| c.log && !c.hidden) {
-            self.log_poll.schedule(self.now, LOG_POLL);
-        }
+        let shown = self.output_channels.iter().find(|c| self.active_output.as_ref() == Some(&c.id));
+        let Some(ch) = shown.filter(|c| c.log && !c.hidden && !c.in_memory) else { return };
+        let id = ch.id.clone();
+        self.read_output_channel(&id);
+        self.log_poll.schedule(self.now, LOG_POLL);
     }
 
     fn dispose_output_channel(&mut self, channel_id: &str) -> Outcome {
@@ -357,9 +348,8 @@ impl main_thread_logger::Logger for SessionCore {
                 self.output_channels.push(ch);
             }
         }
-        if !logger.hidden {
-            self.start_log_poll();
-            self.read_output_channel(&id);
+        if self.active_output.as_ref() == Some(&id) {
+            self.poll_log_channel();
         }
         self.output_changed(None);
         empty()
@@ -377,9 +367,8 @@ impl main_thread_logger::Logger for SessionCore {
         if let Some(i) = self.log_channel_of(&args.resource) {
             let id = self.output_channels[i].id.clone();
             self.output_channels[i].hidden = !args.visible;
-            if args.visible {
-                self.start_log_poll();
-                self.read_output_channel(&id);
+            if self.active_output.as_ref() == Some(&id) {
+                self.poll_log_channel();
             }
             self.output_changed(None);
         }
@@ -439,7 +428,6 @@ impl main_thread_output_service::OutputService for SessionCore {
     }
 
     fn reveal(&mut self, _cx: &Ctx, args: main_thread_output_service::RevealArgs) -> Outcome {
-        self.active_output = Some(args.channel_id.clone());
         self.output_changed(Some(args.channel_id));
         empty()
     }

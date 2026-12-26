@@ -343,6 +343,12 @@ jobs:
             ember-units/ember-client/target/release/ember-web-window${{ runner.os == 'Windows' && '.exe' || '' }}
         run: |
           PACK_VERSION="${TAG#v}" bash .github/scripts/release/pack-velopack.sh
+      # An installed Ember finds the programs it starts beside itself (NFR-R2 (6), #1562).
+      - name: Every package holds the programs ember-app starts
+        shell: bash
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: python .github/scripts/release/check-client-packages.py "${TAG#v}" dist
       - name: Checksums
         shell: bash
         run: |

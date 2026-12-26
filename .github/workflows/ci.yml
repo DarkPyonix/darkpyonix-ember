@@ -46,6 +46,11 @@ on:
         type: boolean
         required: false
         default: true
+      nfr:
+        description: "Measurements: launcher start and memory on every system, node and network on macOS and Windows"
+        type: boolean
+        required: false
+        default: false
       browser_loop:
         description: "Run only the 50-repeat tests/browser.rs matrix (#344)"
         type: boolean
@@ -101,6 +106,12 @@ jobs:
     name: Run the screen previews test
     if: ${{ !inputs.browser_loop && inputs.previews }}
     uses: ./.github/workflows/test-previews.yml
+    secrets: inherit
+
+  test_nfr:
+    name: Run the measurements of every system
+    if: ${{ !inputs.browser_loop && inputs.nfr }}
+    uses: ./.github/workflows/test-nfr.yml
     secrets: inherit
 
   test_browser_loop:

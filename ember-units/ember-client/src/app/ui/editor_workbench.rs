@@ -1034,7 +1034,7 @@ pub mod page {
     }
 
     /// Gives the editor of `path` the keyboard, now or once the file is open (FR-L31.29).
-    fn focus_editor(s: &Shared, path: &str) {
+    pub(crate) fn focus_editor(s: &Shared, path: &str) {
         *s.pending_focus.borrow_mut() = Some(path.to_string());
         crate::app::editor_host::redraw(s.revision);
     }
@@ -1048,6 +1048,8 @@ pub mod page {
     fn open_palette(s: &Shared, mode: crate::app::ui::palette::Mode) {
         let (mut open, mut query, mut sel, mut palette_mode) = (s.palette_open, s.palette_query, s.palette_sel, s.palette_mode);
         palette_mode.set(mode);
+        // The list has the keyboard now, also when a file asked for earlier opens after it.
+        s.pending_focus.borrow_mut().take();
         if mode != crate::app::ui::palette::Mode::Commands && mode != crate::app::ui::palette::Mode::GotoLine {
             s.host.send(HostCommand::IndexFiles);
         }
@@ -1896,7 +1898,8 @@ pub mod page {
         // box on every dp change, so growing and shrinking both lay the page out again.
         let ed_style = format!("{} {grid}", crate::app::ui::editor::editor_page_size_style());
         rsx! {
-            div { class: "{ed_class}", "data-theme": if dark { "dark" } else { "light" }, tabindex: "-1", style: "{ed_style}",
+            // FR-L31.29: the window's keys are heard here, so the page has the keyboard from the start.
+            div { class: "{ed_class}", "data-theme": if dark { "dark" } else { "light" }, tabindex: "-1", autofocus: true, style: "{ed_style}",
                 onkeydown: move |event| {
                     let m = event.modifiers();
                     let keymap = *key_s.keymap.read();

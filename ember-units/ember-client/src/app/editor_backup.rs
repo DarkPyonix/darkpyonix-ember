@@ -915,6 +915,7 @@ pub mod view {
                 Reopen::Focus(path) => {
                     let mut tabs = s.tabs;
                     tabs.write().activate(&path);
+                    crate::app::ui::editor_workbench::page::focus_editor(s, &path);
                     s.host.send(HostCommand::Focus(path));
                 }
             }

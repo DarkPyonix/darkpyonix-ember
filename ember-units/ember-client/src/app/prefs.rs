@@ -6,10 +6,7 @@
 //! prefs files carried `pinned`, `archived` and `titles`; those keys are ignored when read and
 //! dropped on the next save. Older files also carried one global `ide_target`; since D56 the
 //! remembered IDE is per project (`ide_targets`), so the old key is ignored when read (it names no
-//! project to file it under) and dropped on the next save. Files from before D31 carry an
-//! `account` in each `last_used` entry; the account comes from the harness profile now
-//! (FR-L8, FR-L17), so that key is dropped the same way. SPEC FR-L8 dates the removal of this
-//! reading rule and its test (`fr_l8_older_prefs_account_is_dropped_on_read_and_save`).
+//! project to file it under) and dropped on the next save.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -380,36 +377,6 @@ mod tests {
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(raw.contains("\"effort\": \"High\""), "effort persisted: {raw}");
         assert!(raw.contains("\"mode\": \"plan\""), "mode persisted: {raw}");
-        assert_eq!(load(&path), p);
-    }
-
-    /// SPEC FR-L8: a prefs file from before D31 carries `account` in a `last_used` entry. It
-    /// is dropped when read (the other choices of the entry stay) and gone after the next save.
-    /// This test and the reading rule it checks go on the date FR-L8 names.
-    #[test]
-    fn fr_l8_older_prefs_account_is_dropped_on_read_and_save() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("prefs.json");
-        std::fs::write(
-            &path,
-            br#"{"format":2,"last_used":{"ember":{"agent":"codex","account":"a1","computer":"c1","model":"gpt-5","cwd":"/w"}}}"#,
-        )
-        .unwrap();
-        let p = load(&path);
-        assert_eq!(
-            p.last_used.get("ember"),
-            Some(&LastUsed {
-                agent: "codex".into(),
-                computer: Some("c1".into()),
-                model: Some("gpt-5".into()),
-                cwd: "/w".into(),
-                ..Default::default()
-            }),
-            "the entry survives without its account"
-        );
-        save(&path, &p).unwrap();
-        let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(!saved.contains("\"account\""), "dropped on save: {saved}");
         assert_eq!(load(&path), p);
     }
 

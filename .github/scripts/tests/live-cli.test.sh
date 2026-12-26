@@ -66,9 +66,17 @@ run 0 -- --check
 [ ! -s "$tmp/cargo.log" ] || fail "--check starts no cargo"
 
 rm "$tmp/bin/gemini"
-run 1 --
-[ ! -s "$tmp/cargo.log" ] || fail "a missing CLI stops the run before anything is built or spent"
-grep -q 'gemini' "$tmp/out" || fail "the missing CLI is named"
+run 3 --
+[ "$(runs)" = $((count - 1)) ] || fail "the tests whose CLI is there still run"
+! grep -q -- '--test acp_gemini' "$tmp/cargo.log" || fail "a test without its CLI is not started"
+grep -q 'acp_gemini.*| not run: gemini is not installed |' "$tmp/record/summary.md" || fail "the summary says what was not run"
+grep -q 'Not a full pass' "$tmp/record/summary.md" || fail "a run without every CLI is not a full pass"
+run 1 FAKE_FAIL=live_codex --
+run 3 -- --check
+[ ! -s "$tmp/cargo.log" ] || fail "--check starts no cargo"
+run 3 -- acp_gemini
+[ ! -s "$tmp/cargo.log" ] || fail "nothing is built when no CLI is there"
+grep -q 'not run: gemini' "$tmp/record/summary.md" || fail "a run of nothing is recorded as that"
 run 0 EMBER_GEMINI_BIN="$tmp/bin/omp" -- --check
 run 0 -- live_codex
 [ "$(runs)" = 1 ] || fail "only the named test runs"

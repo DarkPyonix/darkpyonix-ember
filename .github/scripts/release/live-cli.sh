@@ -10,8 +10,9 @@
 #   --list    the tests, one a line: <test> TAB <CLI> TAB <variable that names another binary>
 #   --check   only looks for the CLIs and prints their versions; builds and spends nothing
 #
-# A missing CLI stops the run before anything is built. A failed test does not stop the others; the
-# exit code is 1 when any failed. The folder .scratch/live-cli/<time>/ (LIVE_CLI_OUT names another)
+# A test whose CLI is not installed is recorded as "not run" and the others still run. A failed test
+# does not stop the others either. Exit codes: 0 every test passed, 1 a test failed, 3 none failed
+# but some were not run, which is not a full pass. The folder .scratch/live-cli/<time>/ (LIVE_CLI_OUT names another)
 # gets a log for each test and summary.md, which goes into the release notes. The logs hold what the
 # agents said and stay on this machine.
 # The build uses two jobs (CARGO_BUILD_JOBS).
@@ -44,24 +45,30 @@ if [ "$#" -gt 0 ]; then
   tests="${chosen%?}"
 fi
 
-# Every CLI is there before anything is built or spent.
+# <test> TAB <CLI version, - when it is not installed> TAB <CLI>, a line each.
 missing=0
-versions=
+targets=()
+rows=
 while IFS="$tab" read -r name cli var; do
   bin="${!var:-$cli}"
   if ! command -v "$bin" >/dev/null 2>&1; then
-    echo "error: $name needs $cli, which is not on PATH ($var names another binary)" >&2
+    echo "$name: not run, $cli is not on PATH ($var names another binary)" >&2
     missing=$((missing + 1))
+    rows="$rows$name$tab-$tab$cli
+"
     continue
   fi
   version="$("$bin" --version </dev/null 2>/dev/null | head -n 1 || true)"
   [ -n "$version" ] || version="unknown version"
   echo "$name: $version"
-  versions="$versions$name$tab$version
+  targets+=(--test "$name")
+  rows="$rows$name$tab$version$tab$cli
 "
 done <<< "$tests"
-[ "$missing" = 0 ] || exit 1
-[ -z "$check" ] || exit 0
+if [ -n "$check" ]; then
+  [ "$missing" = 0 ] || exit 3
+  exit 0
+fi
 
 out="${LIVE_CLI_OUT:-$root/.scratch/live-cli/$(date -u +%Y%m%dT%H%M%SZ)}"
 mkdir -p "$out"
@@ -70,14 +77,13 @@ commit="$(git -C "$root" rev-parse HEAD)"
 
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 cd "$root/ember-units/ember-server"
-targets=()
-while IFS="$tab" read -r name _; do targets+=(--test "$name"); done <<< "$tests"
-cargo test --locked --features live-cli --no-run "${targets[@]}" </dev/null
+[ "${#targets[@]}" = 0 ] || cargo test --locked --features live-cli --no-run "${targets[@]}" </dev/null
 
 {
   echo "### Real agent CLIs"
   echo
   echo "Commit $commit, $(date -u '+%Y-%m-%d %H:%M UTC'), $(uname -sm)."
+  [ "$missing" = 0 ] || echo "Not a full pass: $missing test(s) were not run because their CLI is not installed."
   [ -z "$partial" ] || echo "Partial run: not every test, so not the run a release needs."
   echo
   echo "| Test | CLI | Result |"
@@ -85,8 +91,12 @@ cargo test --locked --features live-cli --no-run "${targets[@]}" </dev/null
 } > "$out/summary.md"
 
 failed=0
-while IFS="$tab" read -r name version; do
+while IFS="$tab" read -r name version cli; do
   [ -n "$name" ] || continue
+  if [ "$version" = - ]; then
+    echo "| \`$name\` | $cli | not run: $cli is not installed |" >> "$out/summary.md"
+    continue
+  fi
   echo "running $name ..."
   result=FAILED
   # A target that ran no test ends with "ok. 0 passed", which is not a pass.
@@ -98,8 +108,9 @@ while IFS="$tab" read -r name version; do
   fi
   echo "  $result ($out/$name.log)"
   echo "| \`$name\` | $version | $result |" >> "$out/summary.md"
-done <<< "$versions"
+done <<< "$rows"
 
 echo
 cat "$out/summary.md"
 [ "$failed" = 0 ] || { echo "error: $failed live test(s) failed" >&2; exit 1; }
+[ "$missing" = 0 ] || { echo "not a full pass: $missing live test(s) were not run" >&2; exit 3; }

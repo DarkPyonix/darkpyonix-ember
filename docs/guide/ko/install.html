@@ -107,10 +107,10 @@ xattr -dr com.apple.quarantine ember-server-v0.4.0-macos-arm64
     <ul>
       <li><strong>macOS (Apple silicon).</strong> <code>dev.darkpyonix.ember-osx-arm64.dmg</code>를 열고 Ember를 응용 프로그램 폴더로 끌어 놓습니다. 앱은 임시(ad hoc) 서명만 되어 있고 공증되지 않았으므로 첫 실행이 막힙니다. Ember를 우클릭해 열기를 고르거나 <code>xattr -dr com.apple.quarantine /Applications/Ember.app</code>을 실행합니다.</li>
       <li><strong>Windows (x64).</strong> <code>dev.darkpyonix.ember-win-x64-Setup.exe</code>를 실행합니다. 서명되어 있지 않아 SmartScreen이 먼저 묻습니다. 추가 정보를 누른 뒤 실행을 고릅니다. 관리자 권한 없이 현재 사용자에게 설치됩니다.</li>
-      <li><strong>Linux (x86_64, aarch64).</strong> <code>dev.darkpyonix.ember-linux-x64.AppImage</code>(또는 <code>-linux-arm64</code>)를 받아 <code>chmod +x</code>로 실행 권한을 주고 실행합니다. 업데이트가 이 파일을 바꾸므로 쓰기 권한이 있는 곳에 둡니다.</li>
+      <li><strong>Linux (x86_64, aarch64).</strong> <code>dev.darkpyonix.ember-linux-x64.AppImage</code>(또는 <code>-linux-arm64</code>)를 받아 <code>chmod +x</code>로 실행 권한을 주고 실행합니다. 업데이트가 이 파일을 바꾸므로 쓰기 권한이 있는 곳에 둡니다. 앱은 Ubuntu 24.04에서 빌드하며 glibc 2.39 이상이 필요합니다. VS Code 창과 웹 화면 창에는 WebKitGTK 4.1도 있어야 합니다. Debian과 Ubuntu에서는 <code>sudo apt install libwebkit2gtk-4.1-0</code>을 실행합니다.</li>
     </ul>
     <p>앱은 견본 데이터로 시작합니다. 사이드바 아래의 계정 버튼을 눌러 메인 서버를 고릅니다. 서버와 같은 컴퓨터라면 <strong>이 컴퓨터의 서버</strong>를 고르면 됩니다.</p>
-    <p><strong>VS Code 창</strong>은 0.4.0부터 모든 데스크톱 설치 파일에 들어 있어서 따로 설치할 것이 없습니다. 0.3.0과 0.3.1의 설치 파일에는 빠져 있어서 열리지 않았습니다. 파일에 들어 있는지는 빌드가 확인합니다. 설치한 0.4.0에서 실제로 열리는지는 아직 모든 시스템에서 확인하지 않았습니다.</p>
+    <p><strong>VS Code 창</strong>은 0.4.0부터 모든 데스크톱 설치 파일에 들어 있습니다. Linux에서는 위에 적은 WebKitGTK도 있어야 합니다. 0.3.0과 0.3.1의 설치 파일에는 빠져 있어서 열리지 않았습니다. 파일에 들어 있는지는 빌드가 확인합니다. 설치한 0.4.0에서 실제로 열리는지는 아직 모든 시스템에서 확인하지 않았습니다.</p>
     <p>앱은 시작할 때마다 GitHub Releases에서 새 릴리스를 찾고, 있으면 백그라운드에서 내려받습니다. <strong>설정 → 업데이트</strong>에 현재 버전과 확인 상태가 나오고, 업데이트 확인으로 다시 확인할 수 있습니다. 내려받기가 끝나면 업데이트 후 다시 시작이 설정을 저장하고 업데이트를 적용한 뒤 새 버전을 시작합니다. 이 버튼을 누르기 전에는 아무것도 적용하지 않습니다. cargo로 빌드한 앱과 이름이 <code>ember-app-</code>이나 <code>Ember-</code>로 시작하는 파일은 스스로 업데이트하지 않습니다. 설정에 그렇게 표시되고, 새 파일을 직접 설치해야만 업데이트됩니다. <code>EMBER_UPDATE_FEED</code>로 다른 URL이나 피드가 든 로컬 폴더를 확인 대상으로 지정할 수 있습니다.</p>
 
     <h3 id="client-android">Android</h3>

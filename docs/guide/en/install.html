@@ -101,6 +101,10 @@ xattr -dr com.apple.quarantine ember-server-v0.4.0-macos-arm64
     </div>
     <p>This is covered by automated tests with a stand-in agent. A restart in the middle of a real agent's turn has not been checked yet.</p>
 
+    <h4 id="server-service">As a service that starts by itself</h4>
+    <p>The archive holds a service file: <code>ember-server.service</code> for systemd on Linux, <code>ember.server.plist</code> for launchd on macOS. The lines at its top are the commands that install it. To update, point the link <code>~/.local/lib/ember-server</code> at the new folder and restart the service: <code>systemctl --user restart ember-server</code>, or <code>launchctl kickstart -k gui/$(id -u)/dev.darkpyonix.ember.server</code>.</p>
+    <p>With a systemd unit of your own, set <code>KillMode=process</code>. By default systemd ends every program of a service with it, and so the agents too. For launchd the key is <code>AbandonProcessGroup</code>.</p>
+
     <h3 id="client-update">Installing and updating the client</h3>
     <p>Install the app once per computer with one of these files. After that it looks for new versions by itself.</p>
     <ul>

@@ -26,7 +26,7 @@ use crate::app::ui::window_size::current_window_size;
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{
-    Alignment, ColorRole, IconRole, Paint, ShapeRole, SpaceRole, TextAlign, TextOverflow, TypeRole,
+    Alignment, ColorRole, Paint, ShapeRole, SpaceRole, TextAlign, TextOverflow, TypeRole,
 };
 
 use crate::core::api::{QuestionCallError, QuestionReply};
@@ -277,9 +277,22 @@ fn ApprovalButton(text: &'static str, primary: bool, danger: bool, on_click: imp
     );
 }
 
+fn demo_blocked_cr() -> bool {
+    match crate::app::demo::unavailable(services().demo.is_some()) {
+        Some(m) => {
+            notice::post(m);
+            true
+        }
+        None => false,
+    }
+}
+
 /// Fork `id` after its completed turn `seq` (the last one when `None`) and open the new
 /// session (FR-S5).
 pub fn fork_from(ui: &SharedUi, id: String, seq: Option<i64>) {
+    if demo_blocked_cr() {
+        return;
+    }
     let ui = ui.clone();
     run_shared(
         async move {
@@ -304,7 +317,7 @@ pub fn ConversationActionsMenu(id: &str) {
     let s = services();
     let sid = id.to_string();
     let actions_menu = remember_with_key(format!("{sid}:actions_menu"), || {
-        mutable_state_of(crate::app::ui::review::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("more"))
+        mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_MENU", "more"))
     });
 
     let info = {
@@ -379,7 +392,8 @@ pub fn ConversationActionsMenu(id: &str) {
 }
 
 /// The computer menu's rows. The session's current computer is checked, as the IDE menu checks
-/// its current IDE. Before the session's computer is known, the current one is the local computer, the same fallback the trigger label uses.
+/// its current IDE. Before the session's computer is known (and in the demo, which never asks),
+/// the current one is the local computer, the same fallback the trigger label uses.
 pub(crate) fn computer_pop_rows(computers: &[crate::core::state::Computer], current_id: Option<&str>) -> Vec<PopRow> {
     if computers.is_empty() {
         return vec![PopRow { title: "등록된 컴퓨터가 없습니다".into(), ..Default::default() }];
@@ -408,13 +422,16 @@ pub fn SessionComputerMenu(id: &str, compact_trigger: bool) {
         mutable_state_of(None::<CurrentComputer>)
     });
     let computer_menu = remember_with_key(format!("{sid}:comp_menu"), || {
-        mutable_state_of(crate::app::ui::review::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("computer"))
+        mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_MENU", "computer"))
     });
 
     {
         let sid_load = sid.clone();
         let comp_load = computer;
         launched_effect(sid.clone(), move || async move {
+            if services().demo.is_some() {
+                return;
+            }
             let a = sid_load.clone();
             let comp = comp_load;
             run_shared(
@@ -477,6 +494,9 @@ pub fn SessionComputerMenu(id: &str, compact_trigger: bool) {
             let Some(c) = comps_for_pick.get(idx) else {
                 return;
             };
+            if demo_blocked_cr() {
+                return;
+            }
             let cid = c.id.clone();
             let s_id = sid_comp.clone();
             let comp_out = comp_state;
@@ -581,6 +601,9 @@ pub fn ConversationView(id: &str, embedded: bool) {
     let load_candidates = {
         let sid = sid.clone();
         move || {
+            if services().demo.is_some() {
+                return;
+            }
             let s_id = sid.clone();
             let c_state = candidates;
             run_shared(
@@ -654,6 +677,17 @@ pub fn ConversationView(id: &str, embedded: bool) {
                     }
                 },
             );
+            if services().demo.is_some() {
+                let (proj, cwd) = services()
+                    .client
+                    .read(|st| {
+                        st.session(&sid)
+                            .map(|v| (v.record.project.clone(), v.record.cwd.clone()))
+                    })
+                    .unwrap_or_default();
+                ide.set(Some(Ok(crate::app::demo::ide_launch(&sid, &proj, &cwd))));
+                return;
+            }
             let a = sid.clone();
             let comp = computer;
             run_shared(
@@ -754,7 +788,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                 let u = ui.clone();
                 AppButton(
                     "프로젝트로 돌아가기",
-                    Some(IconRole::Back),
+                    Some(crate::app::ui::cr::shell::ICON_BACK_SVG),
                     ButtonKind::Default,
                     false,
                     true,
@@ -808,13 +842,13 @@ pub fn ConversationView(id: &str, embedded: bool) {
     };
     // Review captures: `EMBER_CR_QUESTION=single|multi|secret|answered` adds a sample question.
     let (items, _keys) = match qv::debug_sample(
-        crate::app::ui::review::var("EMBER_CR_QUESTION").ok().as_deref(),
-        cfg!(debug_assertions),
+        crate::app::capture::env("EMBER_CR_QUESTION").as_deref(),
+        crate::app::capture::ON,
         s.client.read(|st| st.transcript(&sid).map_or(0, |t| t.last_seq)) + 1_000_000,
     ) {
         Some(extra) => {
             let (mut i, mut k) = (items, keys);
-            if qv::debug_first(crate::app::ui::review::var("EMBER_CR_QUESTION_FIRST").ok().as_deref(), cfg!(debug_assertions)) {
+            if qv::debug_first(crate::app::capture::env("EMBER_CR_QUESTION_FIRST").as_deref(), crate::app::capture::ON) {
                 k.insert(0, item_key(&extra));
                 i.insert(0, extra);
             } else {
@@ -1024,7 +1058,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Sm, content = move || {
                                             AppButton(
                                                 "IDE 열기",
-                                                Some(IconRole::Forward),
+                                                Some(crate::app::ui::cr::shell::ICON_FORWARD_SVG),
                                                 ButtonKind::Default,
                                                 true,
                                                 true,
@@ -1291,6 +1325,9 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                                 if busy {
                                                     let sid_int = sid.clone();
                                                     super::session::StopCircleButton(move || {
+                                                        if demo_blocked_cr() {
+                                                            return;
+                                                        }
                                                         let id_c = sid_int.clone();
                                                         run_shared(
                                                             async move {
@@ -1348,12 +1385,15 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                     let sid_int = sid.clone();
                                     AppButton(
                                         if compact { "" } else { "중단" },
-                                        Some(IconRole::Close),
+                                        Some(crate::app::ui::cr::shell::ICON_CLOSE_SVG),
                                         ButtonKind::Default,
                                         true,
                                         true,
                                         false,
                                         move || {
+                                            if demo_blocked_cr() {
+                                                return;
+                                            }
                                             let id_c = sid_int.clone();
                                             run_shared(
                                                 async move {
@@ -2133,6 +2173,9 @@ pub fn TranscriptRow(
                     );
                 }) };
         }
+        // The web card (PWA 창으로 열기) opens the PWA window, which waits on the toolkit WebView
+        // (FR-L41, #1243); until it lands the transcript keeps the screen and draws no row.
+        TranscriptItem::WebScreen { .. } => {}
     }
 }
 
@@ -2185,11 +2228,7 @@ pub fn TeamPanel(session: &str) {
                         let exp = expanded;
                         AppButton(
                             if is_open { "접기" } else { "펼치기" },
-                            Some(if is_open {
-                                IconRole::Collapse
-                            } else {
-                                IconRole::More
-                            }),
+                            None,
                             ButtonKind::Default,
                             true,
                             true,
@@ -2264,6 +2303,9 @@ pub fn TeamPanel(session: &str) {
                                         true,
                                         false,
                                         move || {
+                                            if demo_blocked_cr() {
+                                                return;
+                                            }
                                             let (t_id, s_id, n_str) =
                                                 (tid.clone(), sid.clone(), mname.clone());
                                             run_shared(

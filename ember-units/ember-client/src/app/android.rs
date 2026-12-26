@@ -8,7 +8,7 @@
 //! to the application's files directory before it loads the library, and in a debuggable
 //! build copies the launching intent's `EMBER_*` string extras into the environment, so the
 //! settings below are read exactly as the desktop reads them ([`crate::app::config::AppConfig`],
-//! `EMBER_CR_SHELL`, `EMBER_CR_ROUTE`). The screens are the desktop's.
+//! [`crate::app::demo`], `EMBER_CR_SHELL`, `EMBER_CR_ROUTE`). The screens are the desktop's.
 
 use std::path::PathBuf;
 
@@ -32,9 +32,12 @@ pub mod entry {
     use crate::app::ui::cr::shell;
 
     /// Services first, then the shell's own builder and root: the theme, fonts and root are the
-    /// ones the desktop binary opens with. An open editor fills the one window.
+    /// ones the desktop binary opens with. An open editor fills the one window. Without this
+    /// device's key it is the screen that says why (FR-S13).
     pub fn builder() -> (compose_rust::LaunchBuilder, fn()) {
-        crate::app::prepare(crate::app::config::AppPlatform::Android);
+        if let Err(problem) = crate::app::prepare(crate::app::config::AppPlatform::Android) {
+            return crate::app::ui::cr::key_problem::launch_parts(problem);
+        }
         crate::app::bridge::start_shared();
         let pref = shell::requested().unwrap_or_else(|| services().initial_prefs.theme);
         shell::launch_parts(pref)

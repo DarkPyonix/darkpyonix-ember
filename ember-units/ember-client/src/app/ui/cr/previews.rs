@@ -1,19 +1,24 @@
 //! Screen previews (FR-L37, #222): one `#[Preview]` per row of the screen table
 //! (`.github/scripts/preview/screens.tsv`), at the four capture sizes in light and dark.
 //!
-//! A preview opens its screen as the side-by-side capture does: the test and preview fixtures, the row's
-//! route and review hooks, the theme of the preview's scheme. It holds the clock at the preview
-//! context's fixed timestamp, so a screen's relative times ("5분", a day divider, a usage week)
-//! are the same on every run. The hooks and the clock are set for the composing thread only.
+//! A preview opens its screen as the side-by-side capture does: demo data, the row's route and
+//! review hooks, the theme of the preview's scheme. It holds the clock at the preview context's
+//! fixed timestamp, so a screen's relative times ("5분", a day divider, a usage week) are the
+//! same on every run. The hooks and the clock are set for the composing thread only.
 //!
-//! `compose-rust-preview list -p ember-client` lists them; the test below fails when a row of the
-//! table has no preview, or a preview opens a route or hooks other than its row's.
+//! The `editor` row has no preview: it is a window of its own that holds a Dioxus tree, and a
+//! preview draws one compose-rust function. The side-by-side capture covers it.
+//!
+//! The module exists in the crate's unit tests only, which is what `compose-rust-preview` builds.
+//! The test below fails when a row of the table has no preview, or a preview opens a route or
+//! hooks other than its row's.
 
 use compose_rust::{ColorScheme, Preview, PreviewContext};
 
 use std::cell::Cell;
 
 use crate::app::ui::coexist::shared_ui;
+use crate::app::ui::shell::NavMenu;
 use crate::app::ui::theme::ThemePref;
 use crate::app::ui::Route;
 
@@ -29,9 +34,15 @@ pub struct ScreenPreview {
     pub render: fn(&PreviewContext),
 }
 
+/// The row that is an editor window, not a screen of the shell.
+const EDITOR_ROW: &str = "editor";
+
 /// Every screen preview, in the table's order.
 pub const SCREENS: &[ScreenPreview] = &[
     ScreenPreview { name: "home", route: "home", hooks: &[], render: home },
+    ScreenPreview { name: "home-dash", route: "home", hooks: &[("EMBER_CR_DASH", "open")], render: home_dash },
+    ScreenPreview { name: "home-pull", route: "home", hooks: &[("EMBER_CR_DASH", "pull")], render: home_pull },
+    ScreenPreview { name: "account-setup", route: "home", hooks: &[("EMBER_CR_ACCOUNT_SHEET", "1")], render: account_setup },
     ScreenPreview { name: "project-list", route: "project", hooks: &[], render: project_list },
     ScreenPreview { name: "project-detail", route: "project-detail", hooks: &[], render: project_detail },
     ScreenPreview { name: "project-sheet-new", route: "project", hooks: &[("EMBER_CR_PROJECT_SHEET", "new")], render: project_sheet_new },
@@ -39,7 +50,7 @@ pub const SCREENS: &[ScreenPreview] = &[
     ScreenPreview { name: "sessions-multi", route: "session", hooks: &[("EMBER_CR_SESSION_VIEW", "multi")], render: sessions_multi },
     ScreenPreview { name: "sessions-single", route: "session", hooks: &[("EMBER_CR_SESSION_VIEW", "single")], render: sessions_single },
     ScreenPreview { name: "sessions-status", route: "session", hooks: &[("EMBER_CR_SESSION_VIEW", "status")], render: sessions_status },
-    ScreenPreview { name: "conversation-single", route: "conversation", hooks: &[("EMBER_CR_SESSION_VIEW", "single"), ("EMBER_CR_SESSION", "demo-s1")], render: conversation_single },
+    ScreenPreview { name: "conversation-single", route: "conversation", hooks: &[("EMBER_CR_SESSION_VIEW", "single")], render: conversation_single },
     ScreenPreview { name: "channels-list", route: "channels", hooks: &[], render: channels_list },
     ScreenPreview { name: "channels-room", route: "channels", hooks: &[("EMBER_CR_ROOM", "0")], render: channels_room },
     ScreenPreview { name: "vcs-changes", route: "vcs", hooks: &[("EMBER_CR_VCS_SECTION", "changes")], render: vcs_changes },
@@ -73,11 +84,6 @@ thread_local! {
     static PREPARED: Cell<Option<(&'static str, bool, fn())>> = const { Cell::new(None) };
 }
 
-/// The data directory of the previews' fixture services, inside this repository.
-fn preview_data_dir() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/preview-data")
-}
-
 /// Opens the screen row `name` for `ctx` and composes it.
 fn show(name: &'static str, ctx: &PreviewContext) {
     let Some(screen) = SCREENS.iter().find(|s| s.name == name) else {
@@ -107,30 +113,62 @@ fn prepare(screen: &ScreenPreview, ctx: &PreviewContext, dark: bool) -> fn() {
         ("EMBER_CR_SIZE", size.as_str()),
     ];
     hooks.extend_from_slice(screen.hooks);
-    crate::app::ui::review::set(Some(&hooks));
-    crate::app::services::fixture_services(preview_data_dir()).reset_fixtures();
+    crate::app::capture::set(Some(&hooks));
+    seed();
+    let ui = shared_ui();
+    ui.account_open.set(crate::app::capture::is("EMBER_CR_ACCOUNT_SHEET", "1"));
+    ui.dash.set(crate::app::ui::dash_pull::initial_from_env());
+    ui.theme_pref.set(if dark { ThemePref::Dark } else { ThemePref::Light });
+    crate::app::ui::cr::shell::open_route(Some(screen.route))
+}
+
+/// Puts the demo data back to its start at the clock's time, and the shared UI to a fresh launch.
+fn seed() {
+    let s = crate::app::services::test_services();
+    if let Some(demo) = &s.demo {
+        demo.reset(&s.client, crate::app::clock::now_ms());
+    }
     let ui = shared_ui();
     ui.new_session.set(None);
     ui.notice.set(None);
     ui.characters.set(None);
     ui.detail_open.set(false);
     ui.selected_project.set(None);
+    ui.project_full.set(None);
+    ui.account_open.set(false);
+    ui.dash.set(Default::default());
+    ui.theme_pref.set(ThemePref::System);
     ui.go(Route::Projects);
-    ui.theme_pref.set(if dark { ThemePref::Dark } else { ThemePref::Light });
-    crate::app::ui::cr::shell::open_route(Some(screen.route))
+    ui.set_menu(NavMenu::Home);
 }
 
 /// Lets this thread's clock run and its hooks fall back to the environment again, and forgets
 /// the screen it was moved to.
 pub fn reset() {
     crate::app::clock::pin(None);
-    crate::app::ui::review::set(None);
+    crate::app::capture::set(None);
     PREPARED.with(|p| p.set(None));
+    seed();
 }
 
 #[Preview(name = "home", sizes = [Desktop, "1024x800", "768x900", Phone], schemes = [Light, Dark], fixture = "demo")]
 pub fn home(ctx: &PreviewContext) {
     show("home", ctx);
+}
+
+#[Preview(name = "home-dash", sizes = [Desktop, "1024x800", "768x900", Phone], schemes = [Light, Dark], fixture = "demo")]
+pub fn home_dash(ctx: &PreviewContext) {
+    show("home-dash", ctx);
+}
+
+#[Preview(name = "home-pull", sizes = [Desktop, "1024x800", "768x900", Phone], schemes = [Light, Dark], fixture = "demo")]
+pub fn home_pull(ctx: &PreviewContext) {
+    show("home-pull", ctx);
+}
+
+#[Preview(name = "account-setup", sizes = [Desktop, "1024x800", "768x900", Phone], schemes = [Light, Dark], fixture = "demo")]
+pub fn account_setup(ctx: &PreviewContext) {
+    show("account-setup", ctx);
 }
 
 #[Preview(name = "project-list", sizes = [Desktop, "1024x800", "768x900", Phone], schemes = [Light, Dark], fixture = "demo")]
@@ -335,7 +373,8 @@ mod tests {
         let rows = table();
         assert!(!rows.is_empty(), "the screen table has rows");
         let source = include_str!("previews.rs");
-        for (name, route, hooks) in &rows {
+        assert!(rows.iter().any(|(n, _, _)| n == EDITOR_ROW), "the editor row is captured, not previewed");
+        for (name, route, hooks) in rows.iter().filter(|(n, _, _)| n != EDITOR_ROW) {
             let Some(p) = SCREENS.iter().find(|s| s.name == name) else {
                 panic!("the screen {name} has no preview: add a #[Preview] for it to SCREENS");
             };
@@ -376,15 +415,14 @@ mod tests {
                 assert!(!texts(&bytes).is_empty(), "{}: the preview drew no text", p.name);
                 // The clock stays at the context's time and the hooks at the row's until reset.
                 assert_eq!(crate::app::clock::now_ms(), now, "{}", p.name);
-                assert_eq!(crate::app::ui::review::var("EMBER_CR_ROUTE").as_deref(), Ok(p.route), "{}", p.name);
+                assert_eq!(crate::app::capture::env("EMBER_CR_ROUTE").as_deref(), Some(p.route), "{}", p.name);
                 for (k, v) in p.hooks {
-                    assert_eq!(crate::app::ui::review::var(k).as_deref(), Ok(*v), "{}: {k}", p.name);
+                    assert_eq!(crate::app::capture::env(k).as_deref(), Some(*v), "{}: {k}", p.name);
                 }
             }
         }
         reset();
         assert!(crate::app::clock::now_ms() > PreviewContext::new(PreviewSize::Desktop, ColorScheme::Light, system, 1.0, None).now_unix_ms());
-        compose_rust::window::reset_window_size();
     }
 
     #[test]
@@ -398,52 +436,20 @@ mod tests {
         };
         assert_eq!(texts(&draw()), texts(&draw()));
         reset();
-        compose_rust::window::reset_window_size();
     }
 
-    /// The previews' fixture services and fixtures, pinned clock and hooks are built only for tests and the
-    /// preview build, so the shipping app cannot reach them: each item carries the gate, and no
-    /// other source file names them.
+    /// The previews, the pinned clock and the set hooks are built for unit tests only, so the
+    /// shipping app cannot reach them.
     #[test]
     fn fr_l37_preview_code_is_not_in_the_shipping_app() {
-        const GATE: &str = "#[cfg(any(test, compose_rust_preview))]";
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let read = |rel: &str| std::fs::read_to_string(src.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app");
         for (file, item) in [
-            ("app/services.rs", "pub fn fixture_services("),
-            ("app/services.rs", "impl Services {\n    /// Puts the client's state"),
-            ("app/mod.rs", "pub mod demo;"),
-            ("app/ui/cr/mod.rs", "pub mod previews;"),
-            ("app/clock.rs", "pub fn pin("),
-            ("app/ui/review.rs", "pub fn set("),
+            ("ui/cr/mod.rs", "pub mod previews;"),
+            ("clock.rs", "pub fn pin("),
+            ("capture.rs", "pub fn set("),
         ] {
-            let text = read(file);
-            let at = text.find(item).unwrap_or_else(|| panic!("{file}: {item} not found"));
-            let before: Vec<&str> = text[..at].lines().rev().take_while(|l| l.trim_start().starts_with("///") || l.trim_start().starts_with("#[")).collect();
-            assert!(before.iter().any(|l| l.trim() == GATE), "{file}: {item} is not behind {GATE}");
-        }
-        // Outside these files and test modules, nothing calls them.
-        let mut stack = vec![src.clone()];
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    stack.push(path);
-                    continue;
-                }
-                if path.extension().is_none_or(|x| x != "rs") {
-                    continue;
-                }
-                let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
-                if ["app/services.rs", "app/clock.rs", "app/ui/review.rs", "app/ui/cr/previews.rs"].contains(&rel.as_str()) {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&path).unwrap();
-                let shipping = text.split("#[cfg(test)]").next().unwrap_or_default();
-                for name in ["fixture_services(", "clock::pin(", "review::set(", "previews::"] {
-                    assert!(!shipping.contains(name), "{rel} reaches preview-only {name} outside tests");
-                }
-            }
+            let text = std::fs::read_to_string(src.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            assert!(text.contains(&format!("#[cfg(test)]\n{item}")), "{file}: {item} is not behind #[cfg(test)]");
         }
     }
 }

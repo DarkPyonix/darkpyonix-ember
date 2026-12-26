@@ -361,7 +361,8 @@ fn NewSessionForm(preset: &str) {
                     let s = services();
                     let rec = s.create_session(&body).await?;
                     let mut notice = None;
-                    if let Some(cid) = computer_id {
+                    // The demo (#199) has one computer and no node to switch.
+                    if let Some(cid) = computer_id.filter(|_| s.demo.is_none()) {
                         // A session starts on the main server; move it before the first message.
                         if let Err(e) = s.client.api().switch_computer(&rec.id, &cid).await {
                             notice = Some(format!(

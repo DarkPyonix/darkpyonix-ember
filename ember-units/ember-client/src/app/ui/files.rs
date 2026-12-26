@@ -808,7 +808,7 @@ impl DemoTransferService {
                 from: "iPad Pro".into(),
             },
         ];
-        let now = crate::app::clock::now_ms();
+        let now = crate::app::demo::now_ms();
         let history = vec![
             HistoryEntry {
                 name: "release-notes.md".into(),
@@ -925,7 +925,7 @@ impl TransferService for DemoTransferService {
                             size: o.total,
                             result: HistoryResult::Declined,
                             when: "오늘 방금".into(),
-                            timestamp_ms: Some(crate::app::clock::now_ms()),
+                            timestamp_ms: Some(crate::app::demo::now_ms()),
                         },
                     );
                 }
@@ -950,7 +950,7 @@ impl TransferService for DemoTransferService {
                             size: t_clone.total,
                             result: HistoryResult::Cancelled,
                             when: "오늘 방금".into(),
-                            timestamp_ms: Some(crate::app::clock::now_ms()),
+                            timestamp_ms: Some(crate::app::demo::now_ms()),
                         },
                     );
                 }
@@ -1003,10 +1003,11 @@ impl TransferService for DemoTransferService {
     }
 }
 
-/// Whether the screen shows its sample data: the review hook `EMBER_CR_FILES_SAMPLE=1`, debug
-/// builds only.
-pub fn is_sample() -> bool {
-    cfg!(debug_assertions) && crate::app::ui::review::var("EMBER_CR_FILES_SAMPLE").as_deref() == Ok("1")
+/// Whether demo data is active: the app runs on its demo source (FR-L44.1), or
+/// `EMBER_CR_FILES_SAMPLE` in a review-capture build.
+pub fn is_demo() -> bool {
+    crate::app::capture::is("EMBER_CR_FILES_SAMPLE", "1")
+        || crate::app::demo::is_active()
 }
 
 static DEMO_SERVICE: OnceLock<DemoTransferService> = OnceLock::new();
@@ -1015,10 +1016,10 @@ pub fn demo_transfer_service() -> &'static DemoTransferService {
     DEMO_SERVICE.get_or_init(DemoTransferService::new)
 }
 
-/// The sample service for the review hook, else the server's transfer API (`FR-L27.8`); nothing before
+/// The demo service in demo mode, else the server's transfer API (`FR-L27.8`); nothing before
 /// the app's services exist.
 pub fn transfer_service() -> &'static dyn TransferService {
-    if is_sample() {
+    if is_demo() {
         demo_transfer_service()
     } else if let Some(svc) = crate::app::ui::files_service::server_service() {
         svc
@@ -1155,14 +1156,14 @@ impl FilesModel {
 
     /// Completed send bytes within the last 7 days, or `None` while not ready.
     pub fn sent_week_bytes(&self) -> Option<u64> {
-        self.sent_week_bytes_at(crate::app::clock::now_ms())
+        self.sent_week_bytes_at(crate::app::demo::now_ms())
     }
 }
 
 /// Connected devices, transfers in progress, sent this week, direct connection ratio.
 /// Only the first is known without the service; the others say [`UNAVAILABLE`].
 pub fn kpis(m: &FilesModel) -> [FilesKpi; 4] {
-    kpis_at(m, crate::app::clock::now_ms())
+    kpis_at(m, crate::app::demo::now_ms())
 }
 
 /// [`kpis`] evaluated at `now_ms` (for deterministic testing of the 7-day window).

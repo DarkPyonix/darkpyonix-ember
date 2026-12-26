@@ -79,7 +79,7 @@ accounts or computer switching.
 | `drivers/ember-network/src/transport/` | the transport interface with letify-link as its backend (FR-N5, D36; the legacy iroh backend is removed, #1163); see §1.5 |
 | `drivers/ember-network/src/transfer/` | device-side file transfer over `ember_network::transport` streams (FR-F1..FR-F10); a library, the server is not in the path |
 | `drivers/ember-platform/` | the platform driver (FR-D3, #1178): PTY and keeper, exec, environment description, fs kind, file hashes, listening ports |
-| `drivers/ember-network/src/node_proto/` | the messages ember server and ember node exchange, the key store, the enrolment seal (feature `node-proto`) and the one typed node client (feature `node-client`, FR-D1, #1182); both units use it |
+| `drivers/ember-network/src/node_proto/` | the messages ember server and ember node exchange, the key store, the enrolment seal (feature `node-proto`, FR-D1, #1182); both units use it. The work wire and its client are `src/work/` |
 | `ember-units/ember-client/src/core/` | the client core below the dioxus-compose UI |
 | `ember-units/ember-client/src/bridge/` | the IDE window bridge: message types and the `WebviewBridge` trait (`ember_client::bridge`, FR-B1–B4) |
 | `extensions/` | editor extensions: `vscode-darkpyonix`, `vscode-darkpyonix-theme`, `intellij-darkpyonix` |
@@ -91,8 +91,9 @@ A Python service in front of `code serve-web` (#1) carried the IDE window's wrap
 on 2026-11-29 ("2번 지워", #1184), and `FR-W2` is retired. The desktop VS Code target already had no
 proxy in its path (`INTENT.md` D55): the server relays the IDE window to the DarkPyonix manager's
 OSE, and `ember-ide-webview` injects tab detach itself. Existing transcripts are read by
-the Rust importers on the server. What serves `/__terms` for VS Code's persistent terminals is an
-open question with the owner (`docs/design/TERMINALS.md` section 0, #1184).
+the Rust importers on the server. VS Code's persistent terminals need no server route: they are
+terminal keepers of the core darkpyonix package, which `vscode-darkpyonix` reaches directly from the
+workspace extension host (`FR-P9`, `docs/design/TERMINALS.md` §3).
 
 ### 1.5 Connections on the transport (M5)
 
@@ -107,7 +108,7 @@ backend; tests use the in-memory `MemNetwork`.
                    table (FR-N3)       connection/node)   peer ids (FR-N3)
                                        │
           ember-exec shim ─http://127.0.0.1:<p>─▶ bridge ─(one stream per TCP conn)─▶ node
-          codex app-server ─ws://127.0.0.1:<p>/<secret>─▶ exec-server relay ─▶ node
+          codex app-server ─ws://127.0.0.1:<p>/<secret>─▶ Codex executor ─(work)─▶ node
 ```
 
 | Piece | Where | Role |
@@ -116,7 +117,7 @@ backend; tests use the in-memory `MemNetwork`.
 | `PeerGate` | `ember_network::transport` | Allow-list checked at accept (before any request); revoking closes the peer's open connections |
 | `Dialer` | `ember_network::transport` | One cached connection per (peer, service), a fresh stream per request/WebSocket, re-dial after close |
 | `HttpListener::with_gate` | `ember_network::transport` | `axum::serve` over a gated transport listener |
-| `NodeClient` | `drivers/ember-network/src/node_proto/client/` (feature `node-client`) | Same API over HTTP (`new`) or the transport (`over_transport`) |
+| `WorkClient` | `drivers/ember-network/src/work/client.rs` (feature `work`) | The server's work to a node over the transport (`new`), or to its in-process node in memory (`in_process`); the node serves no HTTP |
 | Devices | `ember-units/ember-server/src/devices/` | `devices` table → the server's gate; managed on the TCP listener only |
 | Computers by peer | `ember-units/ember-server/src/computers/` | `peer_json` column (migration 5); probes, exec relay and the shim bridge dial through the server's `Dialer` |
 | `Api` | `ember-units/ember-client/src/core/api.rs` | Same API and push socket over HTTP (`new`) or the transport (`over_transport`) |
@@ -129,9 +130,9 @@ The main server must be reachable from each device. UDP hole punching and the re
 remain open (#229, #10); the current paths are TCP and relay. The legacy iroh backend and its
 hub-provided relay are removed (#1163).
 
-Both daemons keep their TCP listener for local use (`ember-term`, the VS Code companion,
-loopback admin). Bearer tokens (node API) are kept as a second factor on top of the peer
-allow-list for now. Peers find each other beyond address hints through the hub (`FR-N2`,
+The server keeps its TCP listener for local use (programs on the same computer, loopback
+admin). The node has none: it takes only work over the transport, where the peer allow-list is
+its one check (`FR-X9h`). Peers find each other beyond address hints through the hub (`FR-N2`,
 `docs/design/HUB-INTEGRATION.md`): devices register under the user's GitHub account with the
 `ember_network::hub` module, and `ember_network::transport::HubDirectory` (an `AddressDirectory`) publishes and
 resolves signed address records at the hub's `/pkarr`. Tested against `ember_network::hub::fake::FakeHub`

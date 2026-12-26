@@ -62,6 +62,8 @@ done
 
 log() { printf '\n==> %s\n' "$*"; }
 die() { echo "error: $*" >&2; exit 1; }
+# retry_net: the retry rule for the steps that reach the network.
+. "$here/retry.sh"
 
 # Merge the overrides into a product.json in place, then verify it. Drops keys that point at
 # Microsoft-only services:
@@ -119,7 +121,7 @@ if [ "$TARGET" != "$HOST" ]; then
 fi
 # The smoke test runs the built server, so it must never be skipped quietly on a cross build.
 if [ "$SMOKE" = 1 ] && [ "$CROSS" = 1 ]; then
-  die "--smoke runs the built server, and a $TARGET build on a $HOST host cannot run it; build without --smoke and run .github/scripts/ose/smoke.sh <dir> on a $TARGET machine (test-ose.yml does that at the start of the Live checks)"
+  die "--smoke runs the built server, and a $TARGET build on a $HOST host cannot run it; build without --smoke and run .github/scripts/ose/smoke.sh <dir> on a $TARGET machine (test-ose.yml does that at the start of the cross-built target's live checks)"
 fi
 if [ "$PLAN" = 1 ]; then
   printf 'target=%s\nhost=%s\ncross=%s\nsmoke=%s\n' "$TARGET" "$HOST" "$CROSS" "$SMOKE"
@@ -168,9 +170,13 @@ else
   # Keep download caches (.build/node, .build/builtInExtensions) a CI cache may have restored.
   rm -rf "$WORK/.build-cache"
   [ -d "$SRC/.build" ] && mv "$SRC/.build" "$WORK/.build-cache"
-  rm -rf "$SRC"
+  # A clone that was cut off leaves a partial folder, so each attempt starts from none.
   # core.longpaths: the tree has paths beyond Windows' 260 characters (harmless elsewhere).
-  git -c core.longpaths=true clone --depth 1 --branch "$TAG" https://github.com/microsoft/vscode.git "$SRC"
+  clone_source() {
+    rm -rf "$SRC" &&
+      git -c core.longpaths=true clone --depth 1 --branch "$TAG" https://github.com/microsoft/vscode.git "$SRC"
+  }
+  retry_net "the microsoft/vscode clone" clone_source || die "could not fetch microsoft/vscode @ $TAG"
   git -C "$SRC" config core.longpaths true
   if [ -d "$WORK/.build-cache" ]; then mv "$WORK/.build-cache" "$SRC/.build"; fi
 fi
@@ -213,11 +219,9 @@ if [ "$SKIP_INSTALL" = 0 ]; then
     (cd "$SRC" && node build/npm/preinstall.ts)
   fi
   log "npm ci"
-  for attempt in 1 2 3; do
-    (cd "$SRC" && npm ci) && break
-    [ "$attempt" = 3 ] && die "npm ci failed 3 times"
-    echo "npm ci failed (attempt $attempt), retrying in 30s"; sleep 30
-  done
+  # npm ci downloads packages, prebuilt binaries and node-gyp's headers; it starts over cleanly.
+  install_modules() { (cd "$SRC" && npm ci); }
+  retry_net "npm ci" install_modules || die "npm ci did not finish"
 fi
 
 # --- 4. build ----------------------------------------------------------------------------------
@@ -273,17 +277,11 @@ else
   [ -x "$BUILT/$SERVER_BIN" ] || die "server launcher $SERVER_BIN missing from the build"
 fi
 
-# A cross build must not package host-arch binaries: the bundled node and every module node-gyp
-# compiled (build/Release/*.node) must contain the target arch.
+# A cross build must not package host-arch binaries: every Mach-O file in the tree (bundled node,
+# node-gyp output, prebuilt tools and prebuilds) must contain the target arch.
 if [ "$CROSS" = 1 ]; then
   log "check $TARGET binaries"
-  want_arch="${TARGET#*-}"
-  bad=0
-  while IFS= read -r bin; do
-    archs="$(lipo -archs "$bin" 2>/dev/null || true)"
-    case " $archs " in *" $want_arch "*) ;; *) echo "not $want_arch ($archs): ${bin#"$BUILT"/}"; bad=1 ;; esac
-  done < <({ echo "$BUILT/node"; find "$BUILT" -path '*/build/Release/*.node' -type f; })
-  [ "$bad" = 0 ] || die "the $TARGET build contains binaries for another arch"
+  "$here/check-arch.sh" "$BUILT" "${TARGET#*-}" || die "the $TARGET build contains binaries for another arch"
 fi
 
 # --- 5. package ----------------------------------------------------------------------------------

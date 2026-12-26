@@ -423,7 +423,7 @@ impl LanguageState {
     }
 
     /// A sheet filled with sample entries, for captures of a state no installed extension gives
-    /// (debug builds, `EMBER_EDITOR_LANG_SHEET`).
+    /// (review-capture builds, `EMBER_EDITOR_LANG_SHEET`).
     pub fn sample(kind: &str, uri: &UriComponents) -> Option<Sheet> {
         use serde_json::json;
         let range = json!({"startLineNumber": 3, "startColumn": 5, "endLineNumber": 3, "endColumn": 9});
@@ -986,12 +986,12 @@ pub mod view {
     }
 
     /// The capture hook: `EMBER_EDITOR_LANG_SHEET=completion|references|actions|rename|signature`
-    /// opens that state with sample entries once a file is open (debug builds only).
+    /// opens that state with sample entries once a file is open (review-capture builds only).
     fn capture_hook(s: &Shared) {
-        if !cfg!(debug_assertions) || SAMPLE_SHOWN.with(|shown| shown.get()) {
+        if SAMPLE_SHOWN.with(|shown| shown.get()) {
             return;
         }
-        let Ok(kind) = std::env::var("EMBER_EDITOR_LANG_SHEET") else { return };
+        let Some(kind) = crate::app::capture::env("EMBER_EDITOR_LANG_SHEET") else { return };
         let Some(uri) = current(s) else { return };
         SAMPLE_SHOWN.with(|shown| shown.set(true));
         let mut state = s.host.state.lock().unwrap();
@@ -1422,6 +1422,7 @@ mod tests {
         let press = |kind: PointerKind, button: u32, modifiers: u32, at: Option<Position>| CodePointer {
             event: PointerEvent::new(kind, 1, PointerType::Mouse, 0.0, 0.0, button, button, modifiers, 1, 0.0, 0.0, WheelDeltaMode::Pixel, 0),
             position: at,
+            gutter_line: None,
         };
         let at = Some(Position::new(4, 7));
         let primary = pointer_button::PRIMARY;

@@ -198,7 +198,7 @@ fn map_event(ev: &Event) -> Vec<Raw> {
 /// internal. Event paths are not canonicalized (a removed file has none); they are spelled below
 /// the canonical watched path, and the watcher does not follow symlinks.
 fn reportable(policy: &PathPolicy, path: &Path) -> bool {
-    policy.roots().iter().any(|r| path.starts_with(r)) && !policy.is_denied(path) && !git_ignored(path)
+    policy.in_roots(path) && !policy.is_denied(path) && !git_ignored(path)
 }
 
 struct WatchEntry {
@@ -291,7 +291,7 @@ impl TotalGuard {
     fn take(&mut self, cap: usize) -> bool {
         let ok = self
             .total
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < cap).then_some(n + 1))
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < cap).then_some(n + 1))
             .is_ok();
         if ok {
             self.held += 1;

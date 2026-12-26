@@ -88,11 +88,14 @@ pub const CANCEL: &str = "취소";
 pub const REGISTER_FAILED: &str = "등록하지 못했습니다";
 /// The skill row's access sheet intro (mockup `tlAccessBody`).
 pub const SKILL_INTRO: &str = "ember-server에 등록한 스킬입니다. 허용된 세션의 에이전트에만 전달하고, 노드 터미널로 중계하지 않습니다.";
-/// The recommended-skill spot of a CLI's access sheet. How the list is kept is not decided (owner
-/// 2026-11-30, #1242), so this is a static notice and never a list.
+/// The recommended-skill box of a CLI's access sheet (FR-S18b): the list the CLI's installer
+/// reported when it was registered.
 pub const REC_SKILLS_HEAD: &str = "추천 스킬";
-pub const REC_SKILLS_PILL: &str = "미정";
-pub const REC_SKILLS_NOTE: &str = "추천 스킬 목록: 관리 방식 미정 (#1242). CLI를 설치하면 함께 쓸 스킬을 여기에 보여 줍니다.";
+pub const REC_SKILLS_NOTE: &str = "이 CLI를 등록할 때 설치 도구가 알려 준 스킬입니다. 추천은 권한을 바꾸지 않고, 등록하기 전에는 아무것도 등록하지 않습니다.";
+/// The owner's one click on a recommendation that is not registered (FR-S18b).
+pub const REC_REGISTER: &str = "스킬 등록";
+/// The register sheet's line when a recommendation opened it (FR-S18b).
+pub const PREFILL_INTRO: &str = "추천 스킬을 등록합니다. 서버에 있는 그 스킬의 폴더를 정하고 등록을 누르면 등록됩니다.";
 /// The section title of a kind (mockup `TL_KIND`).
 pub fn kind_label(kind: ToolKind) -> &'static str {
     match kind {
@@ -124,6 +127,8 @@ pub fn sheet_subtitle(kind: ToolKind, e: &ToolEntry) -> String {
 /// name is registered on this server (a recommendation may name one that is not).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecSkill {
+    /// The id the installer reported; a skill registered from it keeps this id (FR-S18b).
+    pub id: String,
     pub name: String,
     pub registered: bool,
 }
@@ -135,10 +140,49 @@ pub fn rec_skills(c: &ToolsCatalog, e: &ToolEntry) -> Vec<RecSkill> {
     e.recommended_skills
         .iter()
         .map(|r| RecSkill {
+            id: r.id.clone(),
             name: if r.name.is_empty() { r.id.clone() } else { r.name.clone() },
             registered: skills.iter().any(|t| t.id == r.id || t.id == format!("{}-skill", r.id) || (!r.name.is_empty() && t.name == r.name)),
         })
         .collect()
+}
+
+/// A recommendation the owner chose to register (FR-S18b): the register sheet opens on Skill with
+/// its id and name, and the CLI it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillPrefill {
+    pub id: String,
+    pub name: String,
+    pub cli: String,
+}
+
+impl SkillPrefill {
+    /// The prefill for recommendation `rec` of the CLI row `cli`.
+    pub fn of(rec: &RecSkill, cli: &ToolEntry) -> SkillPrefill {
+        SkillPrefill { id: rec.id.clone(), name: rec.name.clone(), cli: tool_name(cli) }
+    }
+
+    /// The register sheet's head line for it: the skill's name and the CLI that recommended it.
+    pub fn line(&self) -> String {
+        format!("{} · {} {REC_SKILLS_HEAD}", self.name, self.cli)
+    }
+}
+
+/// What 등록 sends for a prefilled recommendation, or `None` while the folder is empty: the
+/// recommendation's id as both `id` and `command`, so the CLI's row then reads it as registered
+/// ([`rec_skills`]), its name, and the folder (FR-S18b).
+pub fn skill_registration(prefill: &SkillPrefill, path: &str) -> Option<crate::core::api::RegisterCli> {
+    let path = path.trim();
+    if path.is_empty() || prefill.id.is_empty() {
+        return None;
+    }
+    Some(crate::core::api::RegisterCli {
+        id: prefill.id.clone(),
+        name: if prefill.name.is_empty() { prefill.id.clone() } else { prefill.name.clone() },
+        command: prefill.id.clone(),
+        server_path: Some(path.to_string()),
+        kind_detail: "skill",
+    })
 }
 
 /// The access sheet's first line for a row: a skill has its own, otherwise the kind's.
@@ -579,6 +623,30 @@ pub struct ToolRow {
     pub glyph: Glyph,
 }
 
+/// The card's heading over an integration's latest agent uses (FR-S14c).
+pub const ACTIVITY_TITLE: &str = "최근 에이전트 사용";
+/// How many uses the card shows.
+pub const ACTIVITY_SHOWN: usize = 3;
+
+/// The card's word for a use's outcome.
+pub fn outcome_label(outcome: &str) -> &'static str {
+    match outcome {
+        "allowed" => "허용됨",
+        "held" => "확인 대기",
+        "refused" => "거부됨",
+        _ => "실패",
+    }
+}
+
+/// The card's lines for an integration's latest uses: `<tool> · <outcome> · <session name>`, at
+/// most [`ACTIVITY_SHOWN`], newest first as the server sends them; none when there are none.
+pub fn activity_lines(uses: &[crate::core::api::IntegrationUse], dir: &Directory) -> Vec<String> {
+    uses.iter()
+        .take(ACTIVITY_SHOWN)
+        .map(|u| format!("{} · {} · {}", u.tool, outcome_label(&u.outcome), dir.session_name(&u.session_id)))
+        .collect()
+}
+
 /// Whether a row is the GitHub integration (its id, or the GitHub status path).
 pub fn is_github(kind: ToolKind, e: &ToolEntry) -> bool {
     kind == ToolKind::Integration
@@ -948,22 +1016,22 @@ pub fn parse_sheet(v: Option<&str>) -> Option<SheetTarget> {
 }
 
 pub fn filter_from_env() -> Filter {
-    parse_filter(crate::app::ui::review::var("EMBER_CR_TOOLS_FILTER").ok().as_deref())
+    parse_filter(crate::app::capture::env("EMBER_CR_TOOLS_FILTER").as_deref())
 }
 
 pub fn sheet_from_env() -> Option<SheetTarget> {
-    parse_sheet(crate::app::ui::review::var("EMBER_CR_TOOLS_SHEET").ok().as_deref())
+    parse_sheet(crate::app::capture::env("EMBER_CR_TOOLS_SHEET").as_deref())
 }
 
 /// `EMBER_CR_TOOLS_READONLY=1` shows the view another member sees.
 pub fn read_only_from_env() -> bool {
-    crate::app::ui::review::var("EMBER_CR_TOOLS_READONLY").as_deref() == Ok("1")
+    crate::app::capture::is("EMBER_CR_TOOLS_READONLY", "1")
 }
 
 /// `EMBER_CR_SESSION_TOOLS=1` opens the conversation's 도구 접근 sheet (mockup
 /// `conversation.html#s1/tools`).
 pub fn session_sheet_from_env() -> bool {
-    crate::app::ui::review::var("EMBER_CR_SESSION_TOOLS").as_deref() == Ok("1")
+    crate::app::capture::is("EMBER_CR_SESSION_TOOLS", "1")
 }
 
 #[cfg(test)]
@@ -971,6 +1039,37 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use ToolMode::{Allow, Ask, Deny};
+
+    #[test]
+    fn fr_s14c_the_card_lists_the_latest_agent_uses() {
+        use crate::core::api::IntegrationUse;
+        let dir = Directory {
+            sessions: vec![Member { id: "s1".into(), name: "README 정리".into(), project: "p".into(), agent: "codex".into() }],
+            ..Default::default()
+        };
+        let u = |tool: &str, outcome: &str, session: &str| IntegrationUse {
+            session_id: session.into(),
+            tool: tool.into(),
+            outcome: outcome.into(),
+            at: 1,
+        };
+        assert!(activity_lines(&[], &dir).is_empty(), "no uses, no lines");
+        let uses = [
+            u("create_issue_comment", "refused", "s1"),
+            u("list_pull_requests", "allowed", "s1"),
+            u("list_pull_requests", "held", "gone"),
+            u("list_pull_requests", "failed", "s1"),
+        ];
+        assert_eq!(
+            activity_lines(&uses, &dir),
+            [
+                "create_issue_comment · 거부됨 · README 정리",
+                "list_pull_requests · 허용됨 · README 정리",
+                "list_pull_requests · 확인 대기 · gone",
+            ]
+        );
+        assert_eq!(outcome_label("failed"), "실패");
+    }
 
     fn map(v: &[(&str, ToolMode)]) -> BTreeMap<String, ToolMode> {
         v.iter().map(|(k, m)| (k.to_string(), *m)).collect()
@@ -1096,7 +1195,6 @@ mod tests {
         assert_eq!(sheet_subtitle(ToolKind::McpServer, &c.mcp_servers[0]), "MCP 서버");
         assert!(shows_rec_skills(ToolKind::Cli, &c.clis[0]) && !shows_rec_skills(ToolKind::Cli, &c.clis[1]));
         assert_eq!(entry_intro(ToolKind::Cli, &c.clis[1]), SKILL_INTRO);
-        assert!(REC_SKILLS_NOTE.contains("관리 방식 미정 (#1242)"));
         assert_eq!((ADD_LABEL, FIELD_COMMAND, FIELD_PATH, FIELD_SKILL_DIR), ("CLI 또는 Skill 등록", "명령 이름", "서버의 경로", "스킬 폴더 (SKILL.md)"));
     }
 
@@ -1110,6 +1208,29 @@ mod tests {
         assert_eq!((skill.id.as_str(), skill.name.as_str(), skill.kind_detail), ("pr-review-skill", "pr-review", "skill"));
         assert!(registration(false, "  ", "/x").is_none());
         assert!(registration(true, "", "").is_none());
+    }
+
+    #[test]
+    fn fr_s18b_a_prefilled_registration_keeps_the_recommendations_id() {
+        use crate::core::api::RecommendedSkill;
+        let gh = ToolEntry { recommended_skills: vec![RecommendedSkill { id: "pr-review".into(), name: "PR 리뷰".into() }], ..entry("gh", "gh", Allow, &[], &[], &[]) };
+        let c = catalog();
+        let rec = &rec_skills(&c, &gh)[0];
+        let prefill = SkillPrefill::of(rec, &gh);
+        assert_eq!(prefill, SkillPrefill { id: "pr-review".into(), name: "PR 리뷰".into(), cli: "gh".into() });
+        assert_eq!(prefill.line(), "PR 리뷰 · gh 추천 스킬");
+        // No folder yet: nothing is sent.
+        assert!(skill_registration(&prefill, "  ").is_none());
+        let body = skill_registration(&prefill, " /srv/skills/pr-review ").unwrap();
+        assert_eq!((body.id.as_str(), body.command.as_str(), body.name.as_str(), body.kind_detail), ("pr-review", "pr-review", "PR 리뷰", "skill"));
+        assert_eq!(body.server_path.as_deref(), Some("/srv/skills/pr-review"));
+        // Once registered with that id, the CLI's row reads the recommendation as registered.
+        let mut after = catalog();
+        after.clis.push(ToolEntry { kind_detail: Some("skill".into()), ..entry(&body.id, &body.name, Ask, &[], &[], &[]) });
+        assert!(rec_skills(&after, &gh)[0].registered);
+        // A recommendation with no name registers under its id.
+        let bare = SkillPrefill { id: "pdf".into(), name: String::new(), cli: "gh".into() };
+        assert_eq!(skill_registration(&bare, "/srv/skills/pdf").unwrap().name, "pdf");
     }
 
     fn chips_of(c: &ToolsCatalog) -> Vec<String> {
@@ -1379,9 +1500,9 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                RecSkill { name: "gh-pr".into(), registered: true },
-                RecSkill { name: "PR 리뷰".into(), registered: false },
-                RecSkill { name: "pdf".into(), registered: true },
+                RecSkill { id: "gh-pr".into(), name: "gh-pr".into(), registered: true },
+                RecSkill { id: "pr-review".into(), name: "PR 리뷰".into(), registered: false },
+                RecSkill { id: "pdf".into(), name: "pdf".into(), registered: true },
             ]
         );
         // A CLI is not a skill: one named like a recommendation does not count.
@@ -1393,6 +1514,30 @@ mod tests {
         let demo = crate::app::demo::tools_catalog();
         let demo_gh = demo.clis.iter().find(|t| t.id == "gh").unwrap();
         assert!(rec_skills(&demo, demo_gh).iter().any(|r| r.registered) && rec_skills(&demo, demo_gh).iter().any(|r| !r.registered));
+    }
+
+    #[test]
+    fn fr_s14c_a_registered_integration_whose_connection_is_gone_shows_off_and_is_not_counted() {
+        // The server states each registered integration from its connection (FR-S14c).
+        let mut c = catalog();
+        c.integrations.push(ToolEntry { state: Some("on".into()), ..entry("work-calendar", "Work calendar", Ask, &[], &[], &[]) });
+        c.integrations.push(ToolEntry { state: Some("off".into()), ..entry("team-slack", "Team Slack", Ask, &[], &[], &[]) });
+        let s = sections(&c, &dir(), Filter::All);
+        let card = |id: &str| s[0].rows.iter().find(|r| r.id == id).unwrap().pill;
+        assert_eq!(card("team-slack"), Some(("연결 안 됨", StateTone::Grey)));
+        assert_eq!(card("work-calendar"), Some(("연결됨", StateTone::Green)));
+        assert_eq!(section_line(&s[0]), "1개 연결 · 외부 신호가 팀원의 일이 됩니다");
+        let n = server_numbers(&c);
+        assert_eq!((n[0].0.as_str(), n[0].1.as_deref()), ("1", Some(c.integrations.len().to_string().as_str())));
+        // The built-in GitHub entry carries the state of its cached status: connected, it counts.
+        assert!(is_github(ToolKind::Integration, &c.integrations[0]));
+        c.integrations[0].state = Some("on".into());
+        let s = sections(&c, &dir(), Filter::All);
+        assert_eq!(section_line(&s[0]), "2개 연결 · 외부 신호가 팀원의 일이 됩니다");
+        assert_eq!(server_numbers(&c)[0].0, "2");
+        c.integrations[0].state = Some("warn".into());
+        let s = sections(&c, &dir(), Filter::All);
+        assert_eq!(section_line(&s[0]), "1개 연결 · 1개 주의 · 외부 신호가 팀원의 일이 됩니다");
     }
 
     #[test]
@@ -1475,7 +1620,7 @@ mod tests {
     #[test]
     fn nfr_l4_tools_text_has_no_em_dash_and_no_plain_da_endings() {
         let mut all: Vec<&str> = vec![
-            TITLE, SUBTITLE, RULE_NOTE, SHEET_RULE, SERVER_NOTE, RELAY_NOTE, SKILL_INTRO, ADD_LABEL, ADD_CLI_INTRO, ADD_SKILL_INTRO, REC_SKILLS_HEAD, REC_SKILLS_PILL, REC_SKILLS_NOTE, REGISTER_FAILED, ACCESS, DEFAULT_ROW, DEFAULT_HINT, PROJECTS_HEAD,
+            TITLE, SUBTITLE, RULE_NOTE, SHEET_RULE, SERVER_NOTE, RELAY_NOTE, SKILL_INTRO, ADD_LABEL, ADD_CLI_INTRO, ADD_SKILL_INTRO, REC_SKILLS_HEAD, REC_SKILLS_NOTE, REC_REGISTER, PREFILL_INTRO, REGISTER_FAILED, ACCESS, DEFAULT_ROW, DEFAULT_HINT, PROJECTS_HEAD,
             AGENTS_HEAD, AGENTS_HINT, SESSIONS_HEAD, SESSIONS_HINT, READ_ONLY_NOTE, EMPTY_SECTION, NO_SESSIONS, LOADING,
             LOAD_FAILED, SAVE_FAILED, SCOPE_TITLE, PROJECT_SCOPE_HINT, PROJECT_SCOPE_INTRO, SESSION_SCOPE_INTRO,
             SESSION_FOLLOWS, OPEN_IN_TOOLS, SESSION_OPEN, SESSION_TOOLS_BUTTON, ADD_TOOL, RULES, RUNS_ON_SERVER, REC_REGISTERED, REC_NOT_REGISTERED, REC_NONE,

@@ -492,7 +492,7 @@ mod status {
 
 // FR-L31 (D38): the window opens FullSize on macOS, the top bar is the title strip.
 mod title_strip {
-    use ember_client::app::ui::editor::{editor_error_padding, editor_page_size_style, editor_strip_padding};
+    use ember_client::app::ui::editor::{editor_page_size_style, editor_strip_padding};
 
     // #301, #320: the page is the viewport on every system, with no title bar height taken out.
     #[test]
@@ -511,12 +511,13 @@ mod title_strip {
         assert!(compact.contains("top:var(--toph);bottom:var(--sbh);"), "the left tool window overlay does not end at the status bar");
     }
 
-    // #301: the error message clears the title strip the window reports, not a fixed height.
+    // #409: the page's messages (a failed connection, a fallback) can hold an address or a path with
+    // no space to break at, so their text wraps inside the page instead of running out of it.
     #[test]
-    fn fr_l31_37_the_error_message_starts_below_the_reported_title_strip() {
-        assert_eq!(editor_error_padding(28.0), "padding:20px; padding-top:48px;");
-        assert_eq!(editor_error_padding(32.0), "padding:20px; padding-top:52px;");
-        assert_eq!(editor_error_padding(0.0), "padding:20px; padding-top:20px;");
+    fn fr_l31_37_a_long_word_in_a_page_message_wraps() {
+        let css = ember_client::app::ui::editor_workbench::page::config().stylesheets.join("\n");
+        let compact: String = css.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(compact.contains(".ed-emptyb,.ed-emptyp{overflow-wrap:anywhere;min-width:0}"));
     }
 
     // FR-L33: the top bar keeps exactly the reported controls clear, on both edges, per system.
@@ -540,12 +541,14 @@ mod title_strip {
     }
 
     #[test]
-    fn fr_l31_editor_window_opens_full_size_on_macos() {
+    fn fr_l31_editor_window_opens_full_size_on_every_desktop() {
         use compose_rust::schema::{Chrome, Window};
-        // The chrome the editor window is given is the shell's: FullSize on macOS, untouched elsewhere.
+        // The chrome the editor window is given is the shell's (FR-L33): FullSize on macOS,
+        // Windows and Linux, untouched where a window has no chrome to ask for.
         let given = ember_client::app::ui::cr::shell::window_chrome(Window::new()).chrome;
         let plain = Window::new().chrome;
-        assert_eq!(given, if cfg!(target_os = "macos") { Chrome::FullSize } else { plain });
+        let desktop = cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux"));
+        assert_eq!(given, if desktop { Chrome::FullSize } else { plain });
     }
 
     // #320: the window asks for a size report on every dp change, so the title strip's safe area
@@ -1331,6 +1334,56 @@ mod keyboard_navigation {
         assert!(notice.contains("dirty.rs"), "{notice}");
         assert!(notice.ends_with("니다.") || notice.ends_with("세요."), "{notice}");
     }
+}
+
+// FR-L31.2: the editor's source control rules against the demo git source, which takes the same op
+// names and bodies the project relay (FR-G4) does: grouping, stage and unstage per file (a rename
+// with its old path), the commit gate and the commit body.
+#[test]
+fn fr_l31_2_stage_unstage_and_commit_against_the_demo_repository() {
+    use ember_client::app::demo::DemoSource;
+    use ember_client::app::ui::editor_scm::{commit_gate, groups, op_paths, Group, ScmLoad, NEED_MESSAGE};
+    use ember_client::app::ui::vcs::{commit_body, git_result};
+    use ember_client::core::api::{GitCommitted, GitStatus};
+    use serde_json::json;
+
+    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let dir = tempfile::tempdir_in(scratch).unwrap();
+    let d = DemoSource::new(0, dir.path().to_path_buf());
+    let status = |d: &DemoSource| -> GitStatus { git_result(d.git("demo-project", "status", &json!({}))).unwrap() };
+
+    let g = groups(&status(&d));
+    // A file with staged and unstaged hunks is listed in both groups.
+    assert!(g.staged.iter().any(|e| e.path == "ember-units/ember-client/src/app/ui/vcs.rs" && e.letter == 'M'));
+    assert!(g.changes.iter().any(|e| e.path == "ember-units/ember-client/src/app/ui/vcs.rs" && e.letter == 'M'));
+    let docs = g.changes.iter().find(|e| e.path == "docs/GIT.md").unwrap().clone();
+    assert_eq!(docs.letter, 'U');
+
+    d.git("demo-project", "stage", &json!({ "paths": op_paths(&[docs]) })).unwrap();
+    let g = groups(&status(&d));
+    assert!(g.staged.iter().any(|e| e.path == "docs/GIT.md" && e.letter == 'A' && e.group == Group::Staged));
+    assert!(!g.changes.iter().any(|e| e.path == "docs/GIT.md"));
+
+    // A rename staged, then unstaged with its old path.
+    let renamed = g.changes.iter().find(|e| e.old_path.is_some()).unwrap().clone();
+    d.git("demo-project", "stage", &json!({ "paths": op_paths(std::slice::from_ref(&renamed)) })).unwrap();
+    let g = groups(&status(&d));
+    let staged_rename = g.staged.iter().find(|e| e.path == renamed.path).unwrap().clone();
+    assert_eq!(op_paths(std::slice::from_ref(&staged_rename)).len(), 2);
+    d.git("demo-project", "unstage", &json!({ "paths": op_paths(&[staged_rename]) })).unwrap();
+    assert!(groups(&status(&d)).changes.iter().any(|e| e.path == renamed.path));
+
+    // Commit what is staged; the committed file leaves the staged group and the branch is one ahead more.
+    let load = ScmLoad::Ready(status(&d));
+    let ahead = load.status().unwrap().ahead;
+    let req = commit_gate(&load, "Docs: Add GIT.md\n\nWhy.", false).unwrap();
+    let done: GitCommitted = git_result(d.git("demo-project", "commit", &commit_body(&req))).unwrap();
+    assert_eq!(done.sha.len(), 40);
+    let after = ScmLoad::Ready(status(&d));
+    assert!(!groups(after.status().unwrap()).staged.iter().any(|e| e.path == "docs/GIT.md"));
+    assert_eq!(after.status().unwrap().ahead, ahead + 1);
+    assert_eq!(commit_gate(&after, "\n  \n", false).unwrap_err(), NEED_MESSAGE);
 }
 
 // FR-L31.2 and #444: Diff gutter and editor source control tests.

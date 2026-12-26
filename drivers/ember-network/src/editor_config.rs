@@ -35,7 +35,7 @@ pub fn extension_spec(id: &str, version: Option<&str>) -> Result<String, String>
     };
     let nums: Vec<&str> = core.split('.').collect();
     let nums_ok = nums.len() == 3
-        && nums.iter().all(|n| !n.is_empty() && n.len() <= 9 && n.bytes().all(|b| b.is_ascii_digit()));
+        && nums.iter().all(|n| !n.is_empty() && n.len() <= 10 && n.bytes().all(|b| b.is_ascii_digit()));
     let rest_ok = rest.is_none_or(|r| {
         !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
     });
@@ -87,9 +87,9 @@ fn sha256_hex_ok(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// A VSIX the server sends a node with its settings (SPEC FR-W6 (3)): the extension id, the
-/// lower-case hex SHA-256 of the bytes and the bytes. The node stores it in the DarkPyonix
-/// manager (`PUT /api/editor/vsix/{sha256}`, core FR-M10).
+/// A VSIX file: the extension id, the lower-case hex SHA-256 of the bytes and the bytes. The server
+/// sends a node the ones its settings name before the settings (SPEC FR-W6 (3)), and the node
+/// stores them in the DarkPyonix manager (`PUT /api/editor/vsix/{sha256}`, core FR-M10).
 #[derive(Clone, PartialEq, Eq)]
 pub struct BundledVsix {
     pub id: String,
@@ -191,11 +191,6 @@ pub struct NodeEditorSettings {
     /// Further editor defaults, passed as the presets' `settings`.
     #[serde(default)]
     pub settings: Map<String, Value>,
-    /// The VSIX files sent with the settings (SPEC FR-W6 (3)). They travel on the work wire
-    /// only (`EditorSettingsRecord.vsix`), never in JSON: the node stores them in the manager
-    /// and keeps only the hashes its extensions name.
-    #[serde(skip)]
-    pub vsix: Vec<BundledVsix>,
 }
 
 /// Checks the parts of a record both the server and the node refuse: extension ids and versions,
@@ -246,15 +241,12 @@ fn check_parts(
 impl NodeEditorSettings {
     /// What a node checks in the settings the server sent: [`validate_parts`], except that an
     /// extension may name a stored VSIX (the server sets it, SPEC FR-W6), whose hash must be 64
-    /// lower-case hex digits; and every carried VSIX must match its hash.
+    /// lower-case hex digits.
     pub fn validate(&self) -> Result<(), String> {
         for e in &self.extensions {
             if e.vsix.as_deref().is_some_and(|h| !sha256_hex_ok(h)) {
                 return Err(format!("{}: vsix must be 64 lower-case hex digits", e.id));
             }
-        }
-        for v in &self.vsix {
-            v.verify()?;
         }
         check_parts(self.editor_server, self.script.as_deref(), &self.extensions, self.theme.as_deref())
     }
@@ -337,12 +329,44 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// One extension of the user's VS Code, as its node reports it (SPEC FR-L31.14b (3)): the id and
+/// version only, never the code, settings or install path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledExtension {
+    pub id: String,
+    pub version: String,
+}
+
+/// The ids and versions in VS Code's `~/.vscode/extensions/extensions.json` (an array of
+/// `{identifier: {id}, version, location, ...}`); every other field is dropped.
+pub fn parse_extensions_json(text: &str) -> serde_json::Result<Vec<InstalledExtension>> {
+    #[derive(Deserialize)]
+    struct Identifier {
+        id: String,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        identifier: Identifier,
+        version: String,
+    }
+    let entries: Vec<Entry> = serde_json::from_str(text)?;
+    Ok(entries.into_iter().map(|e| InstalledExtension { id: e.identifier.id, version: e.version }).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn ext(id: &str, version: Option<&str>, vsix: Option<&str>) -> EditorExtension {
         EditorExtension { id: id.into(), version: version.map(Into::into), vsix: vsix.map(Into::into) }
+    }
+
+    /// A version part goes up to VS Code's own limit, 2147483647: redhat.vscode-yaml on Open VSX is
+    /// 2.1.2026122208 (seen 2026-12-23).
+    #[test]
+    fn fr_w4_a_version_part_may_have_ten_digits() {
+        assert!(extension_spec("redhat.vscode-yaml", Some("2.1.2026122208")).is_ok());
+        assert!(extension_spec("a.b", Some("1.2.12345678901")).is_err());
     }
 
     #[test]
@@ -425,32 +449,11 @@ mod tests {
 
     #[test]
     fn fr_w6_node_settings_may_name_a_vsix_the_server_sent() {
-        let bundle = BundledVsix::from_bytes(THEME_EXTENSION, b"vsix".to_vec());
-        let mut s = NodeEditorSettings {
-            extensions: vec![ext(THEME_EXTENSION, None, Some(&bundle.sha256))],
-            vsix: vec![bundle.clone()],
-            ..Default::default()
-        };
+        let sha = "ab".repeat(32);
+        let mut s = NodeEditorSettings { extensions: vec![ext(THEME_EXTENSION, None, Some(&sha))], ..Default::default() };
         assert!(s.validate().is_ok());
-
         s.extensions[0].vsix = Some("XYZ".into());
         assert!(s.validate().is_err());
-
-        s.extensions[0].vsix = Some(bundle.sha256.clone());
-        s.vsix[0].data = b"other".to_vec();
-        assert!(s.validate().unwrap_err().contains("does not match"));
-    }
-
-    #[test]
-    fn fr_w6_vsix_never_travels_in_json() {
-        let s = NodeEditorSettings {
-            vsix: vec![BundledVsix::from_bytes("a.b", b"abc".to_vec())],
-            ..Default::default()
-        };
-        let json = serde_json::to_value(&s).unwrap();
-        assert!(json.get("vsix").is_none(), "{json}");
-        let back: NodeEditorSettings = serde_json::from_value(json).unwrap();
-        assert!(back.vsix.is_empty());
     }
 
     #[test]

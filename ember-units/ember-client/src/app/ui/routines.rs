@@ -20,7 +20,7 @@ use crate::core::wire::{
 };
 
 use super::home::{
-    DEFAULT_PROJECT, Harness, Selection, default_mode, default_option,
+    DEFAULT_PROJECT, Harness, ModelOption, PermMode, Selection, default_mode, default_option,
 };
 use super::shell::NavMenu;
 
@@ -345,9 +345,130 @@ pub struct Routine {
     pub prompt: String,
     pub enabled: bool,
     /// Project, model and effort, mode and computer, the same choices as the Home composer.
-    pub sel: Selection,
+    pub sel: RoutineSel,
     /// Session id when this routine continues an existing session (`ScheduleTarget::Continue`).
     pub continue_session: Option<String>,
+}
+
+/// A routine's agent: a known harness with its model and mode, or a stored kind the client
+/// does not know (FR-L25, #1393). An unknown agent has no model and no mode at all, so none
+/// can be shown, run or sent by mistake.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoutineAgent {
+    Known { option: ModelOption, mode: PermMode },
+    Unknown(String),
+}
+
+/// A routine's choices: [`Selection`] whose agent may be unknown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutineSel {
+    pub project: String,
+    pub agent: RoutineAgent,
+    /// Computer id; `None` is the main server.
+    pub computer: Option<String>,
+    pub chat_mode: crate::core::wire::ChatMode,
+}
+
+impl From<Selection> for RoutineSel {
+    fn from(s: Selection) -> RoutineSel {
+        RoutineSel {
+            project: s.project,
+            agent: RoutineAgent::Known { option: s.option, mode: s.mode },
+            computer: s.computer,
+            chat_mode: s.chat_mode,
+        }
+    }
+}
+
+impl RoutineSel {
+    /// The composer selection, `None` while the agent is unknown.
+    pub fn selection(&self) -> Option<Selection> {
+        match &self.agent {
+            RoutineAgent::Known { option, mode } => Some(Selection {
+                project: self.project.clone(),
+                option: *option,
+                mode: *mode,
+                computer: self.computer.clone(),
+                chat_mode: self.chat_mode,
+            }),
+            RoutineAgent::Unknown(_) => None,
+        }
+    }
+
+    pub fn option(&self) -> Option<ModelOption> {
+        match &self.agent {
+            RoutineAgent::Known { option, .. } => Some(*option),
+            RoutineAgent::Unknown(_) => None,
+        }
+    }
+
+    pub fn mode(&self) -> Option<PermMode> {
+        match &self.agent {
+            RoutineAgent::Known { mode, .. } => Some(*mode),
+            RoutineAgent::Unknown(_) => None,
+        }
+    }
+
+    pub fn harness(&self) -> Option<Harness> {
+        self.option().map(|o| o.harness)
+    }
+
+    /// Choosing a harness: as [`Selection::with_harness`]; an unknown agent takes the
+    /// harness's default model and mode.
+    pub fn with_harness(&self, h: Harness) -> RoutineSel {
+        match self.selection() {
+            Some(sel) => sel.with_harness(h).into(),
+            None => self.with_agent(default_option(h), default_mode(h)),
+        }
+    }
+
+    /// Choosing a picker row: as [`Selection::with_option`]; an unknown agent takes the row
+    /// and its harness's default mode.
+    pub fn with_option(&self, o: ModelOption) -> RoutineSel {
+        match self.selection() {
+            Some(sel) => sel.with_option(o).into(),
+            None => self.with_agent(o, default_mode(o.harness)),
+        }
+    }
+
+    /// Choosing a mode. An unknown agent has no mode to change.
+    pub fn with_mode(&self, m: PermMode) -> RoutineSel {
+        match self.selection() {
+            Some(sel) => sel.with_mode(m).into(),
+            None => self.clone(),
+        }
+    }
+
+    fn with_agent(&self, option: ModelOption, mode: PermMode) -> RoutineSel {
+        RoutineSel {
+            agent: RoutineAgent::Known { option, mode },
+            ..self.clone()
+        }
+    }
+}
+
+/// The name of an agent kind the client does not know.
+pub const UNKNOWN_AGENT: &str = "알 수 없는 에이전트";
+/// Shown when 지금 실행 is pressed on a routine whose agent is unknown.
+pub const UNKNOWN_AGENT_RUN_NOTICE: &str =
+    "알 수 없는 에이전트의 루틴은 실행할 수 없습니다. 편집에서 하네스를 고르셔야 합니다";
+
+/// `알 수 없는 에이전트 (<stored name>)`.
+pub fn unknown_agent_label(stored: &str) -> String {
+    format!("{UNKNOWN_AGENT} ({stored})")
+}
+
+/// The routine's agent as the screen names it: the harness, or the unknown-agent label.
+pub fn agent_label(r: &Routine) -> String {
+    match &r.sel.agent {
+        RoutineAgent::Unknown(stored) => unknown_agent_label(stored),
+        RoutineAgent::Known { option, .. } => option.harness.label().to_string(),
+    }
+}
+
+/// Whether the routine can run now: never while its agent is unknown.
+pub fn can_run(r: &Routine) -> bool {
+    r.sel.harness().is_some()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -700,16 +821,16 @@ pub fn schedule_description(trigger: Trigger, cron: &str, time_zone: &str, now: 
 pub fn model_choices(
     catalog: &[super::home::ModelOption],
     allowed: &[Harness],
-    current: Harness,
+    current: Option<Harness>,
     server: bool,
 ) -> Vec<super::home::ModelOption> {
     catalog
         .iter()
         .filter(|o| {
             if server {
-                o.harness == current
+                Some(o.harness) == current
             } else {
-                o.harness == current || allowed.contains(&o.harness)
+                Some(o.harness) == current || allowed.contains(&o.harness)
             }
         })
         .copied()
@@ -797,12 +918,13 @@ pub struct FormDraft {
     pub cron: String,
     pub time_zone: String,
     pub prompt: String,
-    pub sel: Selection,
+    pub sel: RoutineSel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormError {
     NameEmpty,
+    AgentUnknown,
     ScheduleInvalid,
     TimeZoneInvalid,
     EventEmpty,
@@ -821,6 +943,7 @@ impl FormError {
                 "저장소는 owner/name 또는 owner/name#branch 형식으로 입력하셔야 합니다"
             }
             FormError::PromptEmpty => "프롬프트를 입력하셔야 합니다",
+            FormError::AgentUnknown => "알 수 없는 에이전트입니다. 하네스를 고르셔야 합니다",
         }
     }
 }
@@ -840,7 +963,8 @@ impl FormDraft {
             sel: Selection {
                 project: project.into(),
                 ..base
-            },
+            }
+            .into(),
         }
     }
 
@@ -856,6 +980,12 @@ impl FormDraft {
             prompt: r.prompt.clone(),
             sel: r.sel.clone(),
         }
+    }
+
+    /// The user picked `h` in the model picker: it becomes the harness, and an unknown agent
+    /// is no longer unknown.
+    pub fn pick_harness(&mut self, h: Harness) {
+        self.sel = self.sel.with_harness(h);
     }
 
     /// Switching trigger replaces the text with that trigger's starting value.
@@ -905,6 +1035,9 @@ impl FormDraft {
                 out.push(FormError::EventInvalid)
             }
             _ => {}
+        }
+        if self.sel.harness().is_none() {
+            out.push(FormError::AgentUnknown);
         }
         if self.prompt.trim().is_empty() {
             out.push(FormError::PromptEmpty);
@@ -1186,9 +1319,14 @@ pub fn run_from_server(r: &ScheduleRun) -> Run {
 
 /// A server schedule as a routine. Model and mode are the harness defaults, since the server
 /// stores neither; the routine's name comes from `ScheduleTarget::New { title }` when present and
-/// non-empty, falling back to [`name_from_prompt`].
+/// non-empty, falling back to [`name_from_prompt`]. An agent kind the client does not know is
+/// kept as [`RoutineAgent::Unknown`] with no model or mode, never replaced by another harness
+/// (#1393).
 pub fn schedule_to_routine(s: &Schedule) -> Routine {
-    let harness = Harness::from_kind(&s.agent).unwrap_or(Harness::ClaudeCode);
+    let agent = match Harness::from_kind(&s.agent) {
+        Some(h) => RoutineAgent::Known { option: default_option(h), mode: default_mode(h) },
+        None => RoutineAgent::Unknown(s.agent.clone()),
+    };
     let (name, continue_session) = match &s.target {
         ScheduleTarget::New { title: Some(t) } if !t.trim().is_empty() => {
             (t.trim().to_string(), None)
@@ -1212,10 +1350,9 @@ pub fn schedule_to_routine(s: &Schedule) -> Routine {
         },
         prompt: s.prompt.clone(),
         enabled: !s.paused,
-        sel: Selection {
+        sel: RoutineSel {
             project: s.project.clone(),
-            option: default_option(harness),
-            mode: default_mode(harness),
+            agent,
             computer: s.computer_id.clone().filter(|c| c != "local"),
             chat_mode: crate::core::wire::ChatMode::Agent,
         },
@@ -1258,7 +1395,7 @@ pub fn draft_schedule_kind(d: &FormDraft) -> ScheduleKind {
 pub fn new_schedule(d: &FormDraft, cwd: &str) -> NewSchedule {
     NewSchedule {
         project: d.sel.project.clone(),
-        agent: Some(d.sel.option.harness.kind().to_string()),
+        agent: d.sel.harness().map(|h| h.kind().to_string()),
         account: None,
         computer: d.sel.computer.clone(),
         cwd: Some(cwd.to_string()),
@@ -1276,7 +1413,7 @@ pub fn new_schedule(d: &FormDraft, cwd: &str) -> NewSchedule {
 pub fn schedule_patch(d: &FormDraft) -> SchedulePatch {
     SchedulePatch {
         project: Some(d.sel.project.clone()),
-        agent: Some(d.sel.option.harness.kind().to_string()),
+        agent: d.sel.harness().map(|h| h.kind().to_string()),
         computer: Some(d.sel.computer.clone().unwrap_or_default()),
         cwd: None,
         target: Some(ScheduleTarget::New {
@@ -1291,8 +1428,14 @@ pub fn schedule_patch(d: &FormDraft) -> SchedulePatch {
 /// Whether the draft changes a field beyond prompt and schedule.
 pub fn changes_frozen_fields(d: &FormDraft, old: &Routine) -> bool {
     d.sel.project != old.sel.project
-        || d.sel.option.harness != old.sel.option.harness
+        || harness_changed(d, old)
         || d.sel.computer != old.sel.computer
+}
+
+/// Whether the draft sets a harness the stored routine does not have: a known harness picked
+/// for an unknown agent, or a different known harness. A draft still unknown sets none.
+fn harness_changed(d: &FormDraft, old: &Routine) -> bool {
+    d.sel.harness().is_some() && d.sel.harness() != old.sel.harness()
 }
 
 /// Shown while the server cannot be reached.
@@ -1321,8 +1464,9 @@ pub fn changed_patch(d: &FormDraft, old: &Routine) -> SchedulePatch {
     let cont = old.continue_session.is_some();
     SchedulePatch {
         project: (!cont && d.sel.project != old.sel.project).then(|| d.sel.project.clone()),
-        agent: (!cont && d.sel.option.harness != old.sel.option.harness)
-            .then(|| d.sel.option.harness.kind().to_string()),
+        agent: (!cont && harness_changed(d, old))
+            .then(|| d.sel.harness().map(|h| h.kind().to_string()))
+            .flatten(),
         computer: (!cont && d.sel.computer != old.sel.computer)
             .then(|| d.sel.computer.clone().unwrap_or_default()),
         cwd: None,
@@ -1347,13 +1491,15 @@ pub fn unsaved_fields(d: &FormDraft, old: &Routine) -> Vec<&'static str> {
     if cont && d.sel.project != old.sel.project {
         out.push("프로젝트");
     }
-    if cont && d.sel.option.harness != old.sel.option.harness {
+    if cont && harness_changed(d, old) {
         out.push("하네스");
     }
-    if d.sel.option != default_option(d.sel.option.harness) {
+    if d.sel.option().is_some_and(|o| o != default_option(o.harness)) {
         out.push("모델");
     }
-    if d.sel.mode != default_mode(d.sel.option.harness) {
+    if let (Some(o), Some(m)) = (d.sel.option(), d.sel.mode())
+        && m != default_mode(o.harness)
+    {
         out.push("권한 모드");
     }
     if cont && d.sel.computer != old.sel.computer {
@@ -1375,6 +1521,7 @@ pub fn not_saved_sentence(fields: &[&str]) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunRowText {
     pub status: &'static str,
+    pub flag: Option<&'static str>,
     pub ago: String,
     /// The run's time as the mockup's `.runtile` heads it: "오늘 09:00" (#848).
     pub when: String,
@@ -1398,9 +1545,10 @@ pub fn run_tile_sub(r: &Run, member: Option<&str>) -> String {
     }
 }
 
-pub fn run_row_text(r: &Run, now: Minutes) -> RunRowText {
+pub fn run_row_text(r: &Run, now: Minutes, simulated: bool) -> RunRowText {
     RunRowText {
         status: r.status.label(),
+        flag: simulated.then_some(SAMPLE_FLAG),
         ago: ago(now, r.at),
         when: format_next(r.at, now),
         sub: if r.session.is_some() { RUN_TILE_SESSION } else { RUN_TILE_NO_SESSION },
@@ -1421,11 +1569,34 @@ pub fn patch_is_empty(p: &SchedulePatch) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Running a routine now (FR-L25, #494)
+// Simulated run in the demo (FR-L25, #494)
 // ---------------------------------------------------------------------------------------------
 
-pub const RUN_BUSY: &str = "이 루틴은 이미 실행 중입니다";
+/// How long the simulated run shows "실행 중" before it finishes.
+pub const DEMO_RUN_MS: u64 = 2500;
+/// The id prefix the demo gives a session it creates; a run linked to one is a simulation.
+pub const DEMO_SESSION_PREFIX: &str = "demo-new-";
+pub const DEMO_RUN_STARTED: &str = "예시 실행을 시작했습니다. 데모에서 시뮬레이션하는 실행입니다";
+pub const DEMO_RUN_DONE: &str = "예시 실행이 끝났습니다. 예시 세션이 목록에 추가되었습니다";
+pub const DEMO_RUN_BUSY: &str = "이 루틴은 이미 실행 중입니다";
 pub const REMOTE_RUN_STARTED: &str = "루틴을 지금 실행했습니다";
+/// The flag shown beside a simulated run.
+pub const SAMPLE_FLAG: &str = "예시";
+
+/// Maps a demo routine's session id (`s1`..`s9` or `demo-s1`..`demo-s9` or `demo-new-*`) to the
+/// client session id in demo mode (`demo-s1`..`demo-s9`), or leaves real server session ids as-is.
+pub fn resolve_run_session_id(id: &str, demo_active: bool) -> String {
+    if demo_active
+        && id.starts_with('s')
+        && id.len() > 1
+        && id[1..].chars().all(|c| c.is_ascii_digit())
+    {
+        format!("demo-{id}")
+    } else {
+        id.to_string()
+    }
+}
+
 /// Applies the server's `POST /api/schedules/{id}/run` response (`ScheduleRun`) to `entry`:
 /// replaces the optimistic `Running` placeholder (if any) or inserts the server run at the top
 /// of the history, and returns the user-facing notice string.
@@ -1455,19 +1626,43 @@ pub fn has_running_remote_run(sample_mode: bool, online: bool, entries: &[Entry]
 }
 
 /// Whether 지금 실행 is busy for this routine: a run is in progress, either the optimistic
-/// placeholder that `begin_run` put first or a server run still `Running` (the runs
+/// placeholder that `begin_demo_run` put first or a server run still `Running` (the runs
 /// `has_running_remote_run` names). The button is disabled while this holds (FR-L25, #494).
 pub fn run_now_busy(e: &Entry) -> bool {
     e.runs.iter().any(|r| r.status == RunStatus::Running)
 }
 
+/// Whether the simulated run is allowed: only in demo mode, never with a server.
+pub fn demo_run_allowed(demo_active: bool, sample_entry: bool) -> bool {
+    demo_active && sample_entry
+}
+
+/// A run is a simulation while it is running in the demo, or when it links a demo session.
+pub fn run_is_simulated(r: &Run, demo_active: bool) -> bool {
+    demo_active
+        && (r.status == RunStatus::Running
+            || r.session.as_deref().is_some_and(|s| s.starts_with(DEMO_SESSION_PREFIX)))
+}
+
 /// Puts a "실행 중" run first in the history. Refuses when one is already running.
-pub fn begin_run(e: &mut Entry, now: Minutes) -> Result<(), &'static str> {
+pub fn begin_demo_run(e: &mut Entry, now: Minutes) -> Result<(), &'static str> {
     if e.runs.iter().any(|r| r.status == RunStatus::Running) {
-        return Err(RUN_BUSY);
+        return Err(DEMO_RUN_BUSY);
     }
     e.runs.insert(0, Run { at: now, status: RunStatus::Running, session: None });
     Ok(())
+}
+
+/// Turns the running run into a finished one that links `session`. `false` when none runs.
+pub fn finish_demo_run(e: &mut Entry, session: Option<String>) -> bool {
+    match e.runs.iter_mut().find(|r| r.status == RunStatus::Running) {
+        Some(r) => {
+            r.status = RunStatus::Done;
+            r.session = session;
+            true
+        }
+        None => false,
+    }
 }
 
 /// Removes an optimistic `RunStatus::Running` placeholder (`session: None`) from `e` when a
@@ -1483,6 +1678,11 @@ pub fn rollback_optimistic_run(e: &mut Entry) -> bool {
     } else {
         false
     }
+}
+
+/// The title of the sample session a simulated run creates.
+pub fn demo_session_title(routine_name: &str) -> String {
+    format!("{} ({SAMPLE_FLAG})", routine_name.trim())
 }
 
 #[cfg(test)]
@@ -1506,7 +1706,7 @@ mod tests {
             sel: Selection {
                 project: project.into(),
                 ..Selection::initial()
-            },
+            }.into(),
             continue_session: None,
         }
     }
@@ -1766,8 +1966,8 @@ mod tests {
         assert_eq!(d.trigger, Trigger::Time);
         assert_eq!(d.cron, "0 9 * * *");
         assert_eq!(d.sel.project, "ember");
-        assert_eq!(d.sel.option, default_option(Harness::ClaudeCode));
-        assert_eq!(d.sel.mode, default_mode(Harness::ClaudeCode));
+        assert_eq!(d.sel.option().unwrap(), default_option(Harness::ClaudeCode));
+        assert_eq!(d.sel.mode().unwrap(), default_mode(Harness::ClaudeCode));
         assert_eq!(d.sel.computer, None);
     }
 
@@ -1824,9 +2024,9 @@ mod tests {
     fn fr_l25_harness_change_moves_the_mode_like_the_composer() {
         let mut d = FormDraft::new("ember");
         d.sel = d.sel.with_mode(PermMode::Plan);
-        assert_eq!(d.sel.mode, PermMode::Plan);
+        assert_eq!(d.sel.mode().unwrap(), PermMode::Plan);
         d.sel = d.sel.with_harness(Harness::Codex);
-        assert_eq!(d.sel.mode, default_mode(Harness::Codex));
+        assert_eq!(d.sel.mode().unwrap(), default_mode(Harness::Codex));
     }
 
     #[test]
@@ -2167,7 +2367,7 @@ mod tests {
         assert_eq!(r.cron, "0 9 * * 1-5");
         assert!(r.enabled);
         assert_eq!(r.sel.project, "ember");
-        assert_eq!(r.sel.option.harness, Harness::Codex);
+        assert_eq!(r.sel.harness().unwrap(), Harness::Codex);
         assert_eq!(r.sel.computer, None, "local is the main server");
         assert_eq!(e.next_at, Some(2), "server ms become minutes");
         assert_eq!(e.runs.len(), 1);
@@ -2300,7 +2500,7 @@ mod tests {
         }
     }
 
-    // ---- edit patch and run now (#493, #494) ----------------------------------------------------
+    // ---- edit patch and simulated run (#493, #494) --------------------------------------------
 
     #[test]
     fn fr_l25_edit_patch_carries_only_changed_fields() {
@@ -2346,7 +2546,7 @@ mod tests {
         if let Some(other_opt) = crate::app::ui::home::model_catalog()
             .iter()
             .copied()
-            .find(|o| o.harness == old.sel.option.harness && *o != default_option(old.sel.option.harness))
+            .find(|o| o.harness == old.sel.harness().unwrap() && *o != default_option(old.sel.harness().unwrap()))
         {
             custom.sel = custom.sel.with_option(other_opt);
         }
@@ -2389,13 +2589,18 @@ mod tests {
     #[test]
     fn fr_l25_run_history_row_text_for_running_and_done() {
         let mut e = entry(routine("r1", "a", "ember", "0 9 * * *"), vec![run(10, RunStatus::Done)]);
-        begin_run(&mut e, 100).unwrap();
-        let running = run_row_text(&e.runs[0], 100);
+        begin_demo_run(&mut e, 100).unwrap();
+        let running = run_row_text(&e.runs[0], 100, true);
         assert_eq!(running.status, "실행 중");
+        assert_eq!(running.flag, Some("예시"));
         assert_eq!(running.ago, "방금 전");
         assert!(!running.opens_session);
-        let old = run_row_text(&e.runs[1], 103);
-        assert_eq!(old.status, RunStatus::Done.label());
+        finish_demo_run(&mut e, Some("demo-new-1".into()));
+        let done = run_row_text(&e.runs[0], 103, true);
+        assert_eq!(done.ago, "3분 전");
+        assert!(done.opens_session);
+        let old = run_row_text(&e.runs[1], 103, false);
+        assert_eq!(old.flag, None);
     }
 
     #[test]
@@ -2420,26 +2625,63 @@ mod tests {
     }
 
     #[test]
-    fn fr_l25_run_now_refuses_a_second_run_while_one_is_running() {
+    fn fr_l25_demo_run_goes_running_then_done_with_a_session() {
+        let mut e = entry(routine("r1", "a", "ember", "0 9 * * *"), vec![run(10, RunStatus::Done)]);
+        assert!(begin_demo_run(&mut e, 100).is_ok());
+        assert_eq!(e.runs.len(), 2);
+        assert_eq!(e.runs[0].status, RunStatus::Running);
+        assert_eq!(e.runs[0].at, 100);
+        assert!(run_is_simulated(&e.runs[0], true));
+        assert!(finish_demo_run(&mut e, Some("demo-new-1".into())));
+        assert_eq!(e.runs[0].status, RunStatus::Done);
+        assert_eq!(e.runs[0].session.as_deref(), Some("demo-new-1"));
+        assert!(run_is_simulated(&e.runs[0], true));
+        assert!(!run_is_simulated(&e.runs[1], true), "recorded history is not flagged");
+        assert!(!finish_demo_run(&mut e, None), "nothing is running any more");
+    }
+
+    #[test]
+    fn fr_l25_demo_run_refuses_a_second_run_while_one_is_running() {
         let mut e = entry(routine("r1", "a", "ember", "0 9 * * *"), vec![]);
-        begin_run(&mut e, 1).unwrap();
-        assert_eq!(begin_run(&mut e, 2), Err(RUN_BUSY));
+        begin_demo_run(&mut e, 1).unwrap();
+        assert_eq!(begin_demo_run(&mut e, 2), Err(DEMO_RUN_BUSY));
         assert_eq!(e.runs.len(), 1);
     }
 
     #[test]
-    fn fr_l25_run_now_sentences_are_plain() {
-        for s in [RUN_BUSY, REMOTE_RUN_STARTED] {
+    fn fr_l25_demo_run_is_never_reachable_outside_demo_mode() {
+        assert!(demo_run_allowed(true, true));
+        assert!(!demo_run_allowed(false, true));
+        assert!(!demo_run_allowed(true, false));
+        let r = Run { at: 1, status: RunStatus::Running, session: None };
+        assert!(!run_is_simulated(&r, false), "no flag, and no simulation, without the demo");
+    }
+
+    #[test]
+    fn fr_l25_demo_run_session_is_flagged_as_a_sample() {
+        assert_eq!(demo_session_title(" 아침 요약 "), "아침 요약 (예시)");
+        for s in [DEMO_RUN_STARTED, DEMO_RUN_DONE, DEMO_RUN_BUSY, REMOTE_RUN_STARTED] {
             assert!(!s.contains('\u{2014}'));
             assert!(s.ends_with("니다"), "{s}");
         }
+        assert!(DEMO_RUN_STARTED.contains("시뮬레이션"));
+    }
+
+    #[test]
+    fn fr_l25_resolve_run_session_id_maps_demo_ids_only_in_demo_mode() {
+        assert_eq!(resolve_run_session_id("s9", true), "demo-s9");
+        assert_eq!(resolve_run_session_id("s4", true), "demo-s4");
+        assert_eq!(resolve_run_session_id("demo-s9", true), "demo-s9");
+        assert_eq!(resolve_run_session_id("demo-new-1", true), "demo-new-1");
+        assert_eq!(resolve_run_session_id("s9", false), "s9");
+        assert_eq!(resolve_run_session_id("ses_1234", true), "ses_1234");
     }
 
     #[test]
     fn fr_l25_apply_server_run_started_replaces_optimistic_placeholder_and_tracks_running() {
         let mut e = entry(routine("sch1", "a", "ember", "0 9 * * *"), vec![run(10, RunStatus::Done)]);
         assert!(!has_running_remote_run(false, true, std::slice::from_ref(&e)));
-        begin_run(&mut e, 100).unwrap();
+        begin_demo_run(&mut e, 100).unwrap();
         assert!(has_running_remote_run(false, true, std::slice::from_ref(&e)));
         assert!(!has_running_remote_run(true, true, std::slice::from_ref(&e)));
         assert!(!has_running_remote_run(false, false, std::slice::from_ref(&e)));
@@ -2463,7 +2705,7 @@ mod tests {
     fn fr_l25_run_now_is_busy_from_the_optimistic_row_until_the_server_run_ends() {
         let mut e = entry(routine("sch1", "a", "ember", "0 9 * * *"), vec![run(10, RunStatus::Done)]);
         assert!(!run_now_busy(&e), "finished history leaves 지금 실행 enabled");
-        begin_run(&mut e, 100).unwrap();
+        begin_demo_run(&mut e, 100).unwrap();
         assert!(run_now_busy(&e), "the optimistic row disables 지금 실행 before the server answers");
         apply_server_run_started(&mut e, &server_run(wire::RunStatus::Running));
         assert!(run_now_busy(&e), "a server run still Running keeps it disabled");
@@ -2472,7 +2714,7 @@ mod tests {
         assert!(!run_now_busy(&e), "the run ended, so 지금 실행 is enabled again");
 
         let mut rolled = entry(routine("sch2", "b", "ember", "0 9 * * *"), vec![]);
-        begin_run(&mut rolled, 1).unwrap();
+        begin_demo_run(&mut rolled, 1).unwrap();
         assert!(rollback_optimistic_run(&mut rolled));
         assert!(!run_now_busy(&rolled), "a failed call rolls back and enables it again");
     }
@@ -2518,11 +2760,11 @@ mod tests {
     fn fr_l25_run_tile_heads_with_the_time_and_names_the_session() {
         let now = 20_000 * 1440 + 10 * 60;
         let with = Run { at: 20_000 * 1440 + 9 * 60, status: RunStatus::Done, session: Some("s1".into()) };
-        let t = run_row_text(&with, now);
+        let t = run_row_text(&with, now, false);
         assert_eq!(t.when, "오늘 09:00");
         assert_eq!(t.sub, RUN_TILE_SESSION);
         let without = Run { session: None, ..with };
-        assert_eq!(run_row_text(&without, now).sub, RUN_TILE_NO_SESSION);
+        assert_eq!(run_row_text(&without, now, false).sub, RUN_TILE_NO_SESSION);
     }
 
     #[test]
@@ -2700,5 +2942,66 @@ mod tests {
 
         // LOCAL_NOTE does not claim a sample-mode device routine was made offline.
         assert!(!LOCAL_NOTE.contains("오프라인"));
+    }
+
+    fn unknown_agent_schedule() -> Schedule {
+        let mut s = schedule(
+            ScheduleKind::Cron { expr: "0 9 * * *".into(), tz: "UTC".into() },
+            false,
+        );
+        s.agent = "mystery-agent".into();
+        s.target = ScheduleTarget::New { title: Some("야간 점검".into()) };
+        s
+    }
+
+    #[test]
+    fn fr_l25_unknown_agent_is_an_explicit_state_with_the_stored_name() {
+        let r = schedule_to_routine(&unknown_agent_schedule());
+        assert_eq!(r.sel.agent, RoutineAgent::Unknown("mystery-agent".into()));
+        assert_eq!(agent_label(&r), "알 수 없는 에이전트 (mystery-agent)");
+        assert!(!agent_label(&r).contains(Harness::ClaudeCode.label()));
+        assert!(!can_run(&r), "an unknown agent cannot run now");
+        let known = schedule_to_routine(&schedule(
+            ScheduleKind::Cron { expr: "0 9 * * *".into(), tz: "UTC".into() },
+            false,
+        ));
+        assert_eq!(known.sel.harness(), Some(Harness::Codex));
+        assert_eq!(agent_label(&known), Harness::Codex.label());
+        assert!(can_run(&known));
+    }
+
+    #[test]
+    fn fr_l25_unknown_agent_blocks_saving_until_a_known_harness_is_picked() {
+        let old = schedule_to_routine(&unknown_agent_schedule());
+        let mut d = FormDraft::from_routine(&old);
+        assert_eq!(d.sel.agent, RoutineAgent::Unknown("mystery-agent".into()));
+        assert!(d.errors().contains(&FormError::AgentUnknown));
+        assert!(FormError::AgentUnknown.message().contains("알 수 없는 에이전트"));
+        // A prompt edit that keeps the agent unknown never sends an agent.
+        d.prompt = "다른 프롬프트".into();
+        assert_eq!(changed_patch(&d, &old).agent, None);
+        // Picking a known harness ends the state and sends that harness with its defaults.
+        let picked = Harness::Gemini;
+        d.pick_harness(picked);
+        assert_eq!(d.sel.option(), Some(default_option(picked)));
+        assert!(!d.errors().contains(&FormError::AgentUnknown));
+        assert_eq!(changed_patch(&d, &old).agent.as_deref(), Some(picked.kind()));
+        assert_eq!(d.into_routine("x", true).sel.harness(), Some(picked));
+    }
+
+    #[test]
+    fn fr_l25_unknown_agent_holds_no_model_or_mode() {
+        let r = schedule_to_routine(&unknown_agent_schedule());
+        assert_eq!(r.sel.option(), None, "no stand-in model");
+        assert_eq!(r.sel.mode(), None, "no stand-in permission mode");
+        assert_eq!(r.sel.harness(), None);
+        assert_eq!(r.sel.selection(), None);
+        let d = FormDraft::from_routine(&r);
+        assert_eq!(d.sel.option(), None);
+        assert_eq!(d.sel.with_mode(PermMode::Plan).mode(), None, "a mode needs a harness");
+        // Project and computer still load.
+        assert_eq!(r.sel.project, "ember");
+        assert_eq!(r.sel.computer, None);
+        assert!(unsaved_fields(&d, &r).is_empty());
     }
 }

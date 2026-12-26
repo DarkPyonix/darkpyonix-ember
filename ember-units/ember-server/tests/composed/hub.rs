@@ -23,7 +23,8 @@ use ember_server::session::Sessions;
 use ember_server::store::Store;
 use ember_server::transport::ServerTransport;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{PeerGate, SecretKey, Transport};
+use ember_network::transport::{SecretKey, Transport};
+use ember_network::Network;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -120,13 +121,14 @@ async fn register_server(f: &Fixture) {
 }
 
 /// A real ember node on the fake network that admits only `server`.
-fn start_node(net: &MemNetwork, server: &Transport) -> (Transport, tempfile::TempDir) {
+fn start_node(net: &MemNetwork, server: &Transport) -> (Network, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let node = Node::new(NodeConfig::new(TOKEN, vec![root])).unwrap();
-    let t = net.transport();
-    tokio::spawn(ember_node::transport::serve(&t, node, PeerGate::allow_list([server.peer_id()])).unwrap());
-    (t, dir)
+    let network = Network::in_memory(net);
+    network.gate().allow(server.peer_id());
+    tokio::spawn(ember_node::work::serve(&network, node).unwrap());
+    (network, dir)
 }
 
 #[tokio::test]
@@ -177,6 +179,11 @@ async fn register_then_add_a_computer_from_the_hub_device_list() {
     let (st, status) = call(&f.app, Method::GET, &format!("/api/computers/{cid}"), None).await;
     assert_eq!(st, StatusCode::OK, "{status}");
     assert_eq!(status["reachable"], true, "{status}");
+
+    // FR-C2 (#1290): adding it again is refused with the typed code the client's sheet reads.
+    let (st, body) = call(&f.app, Method::POST, &format!("/api/hub/devices/{node_id}/computer"), Some(json!({}))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "peer_already_registered", "{body}");
 
     // The list now shows the computer; this server itself and unknown devices are refused.
     let (_, list) = call(&f.app, Method::GET, "/api/hub/devices", None).await;
@@ -243,6 +250,30 @@ async fn devices_allow_list_syncs_from_the_hub() {
     let (_, report) = call(&f.app, Method::POST, "/api/hub/sync-devices", None).await;
     assert_eq!(report["removed"], json!([laptop.to_string()]));
     assert!(!f.devices.gate().is_allowed(&laptop));
+}
+
+/// FR-S20: linking names the owner by the hub account's GitHub login; a name a person set
+/// survives the next check.
+#[tokio::test]
+async fn fr_s20_linking_names_the_owner_by_the_hub_accounts_login() {
+    use ember_server::owner::profile::{self, OwnerProfile, Source};
+    let f = fixture().await;
+    assert_eq!(profile::load(&f.store).unwrap(), OwnerProfile::default(), "no name before the link");
+    register_server(&f).await;
+    assert_eq!(
+        profile::load(&f.store).unwrap(),
+        OwnerProfile { name: Some("octocat".into()), source: Some(Source::Hub) },
+        "the link's own check names the owner"
+    );
+    profile::set_name(&f.store, "이름").unwrap().unwrap();
+    let (_, state) = call(&f.app, Method::POST, "/api/hub/check", None).await;
+    assert_eq!(state["state"], "active");
+    assert_eq!(profile::load(&f.store).unwrap().name.as_deref(), Some("이름"));
+    // The set name removed: the next check names the owner by the login again.
+    profile::clear_set_name(&f.store).unwrap();
+    let (_, state) = call(&f.app, Method::POST, "/api/hub/check", None).await;
+    assert_eq!(state["state"], "active");
+    assert_eq!(profile::load(&f.store).unwrap().source, Some(Source::Hub));
 }
 
 #[tokio::test]
@@ -401,6 +432,59 @@ async fn a_main_server_code_is_approved_in_the_browser_not_by_the_server() {
     assert!(!f.server_hub.status().unwrap().revoked, "a 403 is not a revocation");
 }
 
+/// FR-C2 (#1290): the refusals of linking and approving carry typed codes, which the client's
+/// add-computer sheet reads instead of the text.
+#[tokio::test]
+async fn fr_c2_hub_link_refusals_carry_typed_codes() {
+    let f = fixture().await;
+
+    // Not linked yet: a code cannot be looked up or decided.
+    let (st, body) = call(&f.app, Method::GET, "/api/hub/link-codes/BCDF-GHJK", None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "hub_not_linked", "{body}");
+    let (st, body) =
+        call(&f.app, Method::POST, "/api/hub/link-codes/BCDF-GHJK", Some(json!({ "approve": true }))).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "hub_not_linked", "{body}");
+
+    register_server(&f).await;
+    // Linking again while linked.
+    let (st, body) = call(&f.app, Method::POST, "/api/hub/link", Some(json!({ "name": "again" }))).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "already_linked", "{body}");
+
+    // A code nobody started is not found, whether it is looked up or decided.
+    let (st, body) = call(&f.app, Method::GET, "/api/hub/link-codes/BCDF-GHJK", None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "not_found", "{body}");
+    let (st, body) =
+        call(&f.app, Method::POST, "/api/hub/link-codes/BCDF-GHJK", Some(json!({ "approve": false }))).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "not_found", "{body}");
+
+    // A main server's code is approved in the browser only.
+    let link = DeviceLink::start(&f.hub.client(), &SecretKey::generate(), "second", Role::MainServer).await.unwrap();
+    let code = link.user_code().to_string();
+    let (st, info) = call(&f.app, Method::GET, &format!("/api/hub/link-codes/{code}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{info}");
+    assert_eq!(info["role"], "main_server");
+    let (st, body) =
+        call(&f.app, Method::POST, &format!("/api/hub/link-codes/{code}"), Some(json!({ "approve": true }))).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "browser_approval_required", "{body}");
+
+    // The hub removes this server: hub calls are gone, and linking again waits for re-admission.
+    assert!(f.hub.remove(&f.server_t.peer_id()));
+    let (st, _) = call(&f.app, Method::POST, "/api/hub/check", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, body) = call(&f.app, Method::GET, &format!("/api/hub/link-codes/{code}"), None).await;
+    assert_eq!(st, StatusCode::GONE, "{body}");
+    assert_eq!(body["code"], "hub_revoked", "{body}");
+    let (st, body) = call(&f.app, Method::POST, "/api/hub/link", Some(json!({ "name": "home" }))).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "readmit_required", "{body}");
+}
+
 #[tokio::test]
 async fn leaving_removes_the_server_on_the_hub() {
     let f = fixture().await;
@@ -488,4 +572,6 @@ async fn hub_off_answers_503() {
     let (st, body) = call(&app, Method::GET, "/api/hub", None).await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
     assert!(body["error"].as_str().unwrap().contains("EMBER_TRANSPORT"));
+    // FR-C2 (#1290): the client's sheet reads the typed code.
+    assert_eq!(body["code"], "hub_off", "{body}");
 }

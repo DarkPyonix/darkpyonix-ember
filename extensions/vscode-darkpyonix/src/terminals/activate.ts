@@ -1,36 +1,26 @@
-// Persistent terminals and debuggees (SPEC FR-P5, FR-P6; docs/design/TERMINALS.md §3): the part
-// that needs the `vscode` module. Both entries call it: the desktop/server entry
-// (src/extension.ts, Node extension host) and the web entry (src/web.ts, web worker extension
-// host). Patches nothing in VS Code.
+// Persistent terminals and debuggees (SPEC FR-P5, FR-P6, FR-P9; docs/design/TERMINALS.md §3): the
+// part that needs the `vscode` module. The Node entry (src/extension.ts) calls it in the workspace
+// extension host, which runs on the computer whose terminals these are: the terminals are
+// keepers of the core darkpyonix package there, made and listed with `darkpyonix term` and
+// attached over their socket or pipe. Patches nothing in VS Code.
 //
 // VS Code APIs used: window.registerTerminalProfileProvider + contributes.terminal.profiles
-// (the "Ember (persistent)" profile), Pseudoterminal (open / handleInput / setDimensions /
+// (the "DarkPyonix (persistent)" profile), Pseudoterminal (open / handleInput / setDimensions /
 // close, onDidWrite / onDidClose / onDidChangeName), window.createTerminal({ pty, isTransient })
-// to re-show sessions after a reopen, window.onDidCloseTerminal + TerminalExitReason to tell
-// "user closed the terminal" (kill) from "window went away" (detach), Terminal.processId to
-// recognise ember-term task terminals of this window, and workspace.getConfiguration().update
-// for terminal.integrated.defaultProfile.* / automationProfile.* (tasks run through the
-// ember-term binary, see the setup command). Debuggees: debug.registerDebugConfigurationProvider
-// ('*', { resolveDebugConfigurationWithSubstitutedVariables }), debug.onDidStart /
+// to re-show keepers after a reopen, window.onDidCloseTerminal + TerminalExitReason to tell
+// "user closed the terminal" (kill) from "window went away" (detach), and
+// workspace.getConfiguration().update for terminal.integrated.defaultProfile.* /
+// automationProfile.* (tasks run through `darkpyonix term run`, see the setup command).
+// Debuggees: debug.registerDebugConfigurationProvider ('*', {
+// resolveDebugConfigurationWithSubstitutedVariables }), debug.onDidStart /
 // onDidTerminateDebugSession and debug.startDebugging (re-attach).
 import * as vscode from "vscode";
 import {
-  DEFAULT_EMBER_TERM, EmberPty, PROFILE_ID, TermApi, deviceLabel, planAutoAttach, randomId, setupSettings,
-  type CreateBody, type FetchLike, type SocketCtor, type SocketLike, type TermInfo,
+  KeeperPty, PROFILE_ID, TAG, cliEnv, deviceLabel, planAutoAttach, randomId, readKeeper, setupSettings, titleOf,
+  type KeeperInfo, type NewTerm,
 } from "./core";
 import { DEBUG_TAG, launchDebuggee, planDebugLaunch, planReattach, reattachConfig, type DebugConfig } from "./debug";
-
-/** What the extension host offers the terminals module. */
-export interface TerminalsHost {
-  /** The window's origin in VS Code Web (same origin as /__terms); empty elsewhere. */
-  origin: string;
-  fetch?: FetchLike;
-  WebSocket?: SocketCtor;
-  /** Browser user agent, for the device label; empty in the Node extension host. */
-  userAgent: string;
-  /** Which `terminal.integrated.env.<os>` applies. */
-  os: "osx" | "linux";
-}
+import { TermCli, frameRelay, netKeeper } from "./keepers";
 
 const POLL_MS = 5000;
 const DISMISSED_KEY = "ember.terminals.dismissed";
@@ -42,113 +32,98 @@ export function deactivateTerminals(): void {
   deactivating = true;
 }
 
-const unavailable = (why: string): never => {
-  throw new Error(why);
-};
+/** Which `terminal.integrated.*.<os>` applies here. */
+function osKey(): "osx" | "linux" | "windows" {
+  return process.platform === "darwin" ? "osx" : process.platform === "win32" ? "windows" : "linux";
+}
 
-export function activateTerminals(context: vscode.ExtensionContext, host: TerminalsHost): void {
+export function activateTerminals(context: vscode.ExtensionContext): void {
   deactivating = false;
   const cfg = () => vscode.workspace.getConfiguration("ember.terminals");
   const dcfg = () => vscode.workspace.getConfiguration("ember.debug");
-  const baseUrl = cfg().get<string>("proxyUrl") || host.origin;
-  // Without an endpoint (desktop VS Code with no Ember, or a host without WebSocket) the profile
-  // and commands stay registered and say why they fail; polling and debug routing stay off, so
-  // ordinary debugging is untouched.
-  const available = !!baseUrl && !!host.fetch && !!host.WebSocket;
-  const api = new TermApi({
-    baseUrl,
-    fetch: baseUrl && host.fetch
-      ? host.fetch
-      : async () => unavailable("no /__terms endpoint here: set ember.terminals.proxyUrl"),
-    WebSocket: host.WebSocket ?? (class {
-      constructor() {
-        unavailable("this extension host has no WebSocket");
-      }
-    } as unknown as SocketCtor),
-  });
-  const device = deviceLabel(cfg().get<string>("device"), host.userAgent, vscode.env.machineId);
-  const shown = new Map<string, EmberPty>(); // session id -> EmberPty
+  const dpx = () => vscode.workspace.getConfiguration("darkpyonix");
+  const cliPath = () => dpx().get<string>("cliPath") || "darkpyonix";
+  const env = () => cliEnv(process.env, dpx().get<string>("home") || undefined);
+  const cli = new TermCli(cliPath, env);
+  // Windows: core checks the pipe server's account and relays the frames (PROTOCOL §3.2).
+  const connect = process.platform === "win32" ? frameRelay(cliPath, env) : netKeeper;
+  // The current editor server's `code` hook: each attach hands it to the keeper, so `code` in a
+  // terminal reaches this server even when the terminal is older than it (core FR-M11).
+  const cliHook = process.env.VSCODE_IPC_HOOK_CLI || undefined;
+  const device = deviceLabel(cfg().get<string>("device"), vscode.env.machineId);
+  const shown = new Map<string, KeeperPty>(); // term_id -> KeeperPty
   let pendingCreates = 0;
   let polling = false;
 
   const project = (): string | undefined => {
     const f = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
-    return f ? f.uri.path : undefined;
+    return f ? f.uri.fsPath : undefined;
   };
   const dismissed = () => new Set(context.workspaceState.get<string[]>(DISMISSED_KEY, []));
   const dismiss = (id: string) => {
     const list = context.workspaceState.get<string[]>(DISMISSED_KEY, []).filter((x) => x !== id).concat([id]).slice(-200);
     void context.workspaceState.update(DISMISSED_KEY, list);
   };
-  const notify = (msg: string) => void vscode.window.showWarningMessage(msg);
-  const ptyOf = (t: vscode.Terminal | undefined): EmberPty | null => {
+  const ptyOf = (t: vscode.Terminal | undefined): KeeperPty | null => {
     const p = t && (t.creationOptions as vscode.ExtensionTerminalOptions).pty;
-    return p instanceof EmberPty ? p : null;
+    return p instanceof KeeperPty ? p : null;
   };
 
-  function createBody(): CreateBody {
+  function newTerm(): NewTerm {
     const p = project();
     // terminal.integrated.env.* applies to ordinary terminals; pass it on (variables such as
     // ${workspaceFolder} are not resolved here).
-    const env: Record<string, string> = Object.assign({}, vscode.workspace.getConfiguration("terminal.integrated").get<Record<string, string>>(`env.${host.os}`) || {});
+    const env: Record<string, string> = Object.assign({}, vscode.workspace.getConfiguration("terminal.integrated").get<Record<string, string>>(`env.${osKey()}`) || {});
     if (p) env.EMBER_PROJECT = p;
-    return {
-      cwd: p,
-      project: p,
-      origin: "ide-vscode",
-      key: `vscode:${randomId()}`,
-      env,
-      tags: { "vscode.device": device, "vscode.companion": "1" },
-    };
+    return { cwd: p, project: p, env, tags: { [TAG.profile]: "1", [TAG.device]: device } };
   }
 
-  function makePty(opts: { create?: CreateBody; sessionId?: string; passive?: boolean }): EmberPty {
+  function makePty(opts: { create?: NewTerm; info?: KeeperInfo; passive?: boolean }): KeeperPty {
     if (opts.create) pendingCreates++;
-    return new EmberPty({
-      api,
-      device,
-      notify,
+    return new KeeperPty({
+      cli,
+      connect,
+      cliHook,
       ...opts,
       onSession: (p) => void shown.set(p.sessionId!, p),
       onCreateSettled: () => void pendingCreates--,
     });
   }
 
-  function showSession(info: TermInfo, { passive, focus }: { passive: boolean; focus: boolean | "preserve" }): void {
-    const existing = shown.get(info.id);
+  function showKeeper(info: KeeperInfo, { passive, focus }: { passive: boolean; focus: boolean | "preserve" }): void {
+    const existing = shown.get(info.term_id);
     if (existing) {
       const t = vscode.window.terminals.find((x) => ptyOf(x) === existing);
       if (t && focus) t.show();
       return;
     }
-    const pty = makePty({ sessionId: info.id, passive });
-    shown.set(info.id, pty);
-    const t = vscode.window.createTerminal({ name: info.title || "terminal", pty, isTransient: true });
+    const pty = makePty({ info, passive });
+    shown.set(info.term_id, pty);
+    const t = vscode.window.createTerminal({ name: titleOf(info), pty, isTransient: true });
     if (focus) t.show(focus === "preserve");
   }
 
   async function poll(): Promise<void> {
     const auto = cfg().get<boolean>("autoAttach");
     const offer = dcfg().get<boolean>("offerReattach");
-    if (!available || polling || pendingCreates > 0 || (!auto && !offer)) return;
+    if (polling || pendingCreates > 0 || (!auto && !offer)) return;
     polling = true;
     try {
-      const sessions = await api.list({ project: project() });
+      const keepers = await cli.list();
       if (auto) {
-        const pids = await Promise.all(vscode.window.terminals.map((t) => Promise.resolve(t.processId).catch(() => undefined)));
-        const localPids = new Set(pids.filter((x): x is number => typeof x === "number"));
-        const plan = planAutoAttach(sessions, { project: project(), shown, dismissed: dismissed(), localPids, now: Date.now() });
-        for (const s of plan) showSession(s, { passive: true, focus: false });
+        for (const k of planAutoAttach(keepers, { project: project(), shown, dismissed: dismissed(), now: Date.now() })) {
+          showKeeper(k, { passive: true, focus: false });
+        }
       }
       if (offer) {
         const attached = new Set([...debugSessions.values()].map((d) => d.debugId));
-        for (const s of planReattach(sessions, { project: project(), attached, offered: debugOffered })) {
-          debugOffered.add(s.tags![DEBUG_TAG.id]);
-          void offerReattach(s);
+        for (const k of planReattach(keepers, { project: project(), attached, offered: debugOffered })) {
+          debugOffered.add(k.tags![DEBUG_TAG.id]);
+          void offerReattach(k);
         }
       }
     } catch {
-      // The endpoint or the node is not reachable; try again next round.
+      // No `darkpyonix` here, or it failed: try again next round.
     } finally {
       polling = false;
     }
@@ -159,61 +134,57 @@ export function activateTerminals(context: vscode.ExtensionContext, host: Termin
   const debugSessions = new Map<string, { debugId: string; termId: string; name: string }>(); // DebugSession.id ->
   const debugOffered = new Set<string>(); // debug ids offered for re-attach (or started) in this window
 
-  async function snapshotText(id: string): Promise<string> {
-    const snap = await api.snapshot(id).catch(() => null);
-    return (snap && snap.text) || "";
-  }
-
-  async function reattach(session: TermInfo): Promise<boolean> {
-    const config = reattachConfig(session, await snapshotText(session.id));
+  async function reattach(keeper: KeeperInfo): Promise<boolean> {
+    const text = await readKeeper(connect, keeper, { timeoutMs: 5000 }).catch(() => "");
+    const config = reattachConfig(keeper, text);
     if (!config) {
-      void vscode.window.showWarningMessage(`Ember: could not find the debugger port of "${session.title}" in its terminal output.`);
+      void vscode.window.showWarningMessage(`DarkPyonix: could not find the debugger port of "${titleOf(keeper)}" in its terminal output.`);
       return false;
     }
     const folder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
-    showSession(session, { passive: false, focus: "preserve" });
+    showKeeper(keeper, { passive: false, focus: "preserve" });
     return vscode.debug.startDebugging(folder, config as vscode.DebugConfiguration);
   }
 
-  async function offerReattach(session: TermInfo): Promise<void> {
-    const name = session.tags?.[DEBUG_TAG.name] || session.title;
+  async function offerReattach(keeper: KeeperInfo): Promise<void> {
+    const name = keeper.tags?.[DEBUG_TAG.name] || titleOf(keeper);
     const choice = await vscode.window.showInformationMessage(
-      `Ember: "${name}" is still running from an earlier debug session. Re-attach the debugger?`,
+      `DarkPyonix: "${name}" is still running from an earlier debug session. Re-attach the debugger?`,
       "Re-attach",
       "Stop It",
     );
-    if (choice === "Re-attach") await reattach(session);
-    else if (choice === "Stop It") await api.kill(session.id).catch((e: Error) => vscode.window.showErrorMessage(`Ember: ${e.message}`));
+    if (choice === "Re-attach") await reattach(keeper);
+    else if (choice === "Stop It") await cli.kill(keeper.term_id).catch((e: Error) => vscode.window.showErrorMessage(`DarkPyonix: ${e.message}`));
   }
 
   async function afterDebugStop(d: { termId: string; name: string }): Promise<void> {
     if (deactivating) return; // the window is going away: the debuggee keeps running
     const mode = dcfg().get<string>("onStop");
     if (mode === "keep") return;
-    // The adapter often notices a debuggee's exit before node reports it.
+    // The adapter often notices a debuggee's exit before the keeper announces it.
     await new Promise((r) => setTimeout(r, 500));
-    const info = await api.get(d.termId).catch(() => null);
+    const info = (await cli.list().catch(() => [] as KeeperInfo[])).find((k) => k.term_id === d.termId);
     if (deactivating || !info || info.state !== "running") return;
     if (mode !== "kill") {
       const choice = await vscode.window.showInformationMessage(
-        `Ember: "${d.name}" keeps running in a persistent terminal after the debugger detached.`,
+        `DarkPyonix: "${d.name}" keeps running in a persistent terminal after the debugger detached.`,
         "Stop It",
         "Keep Running",
       );
       if (choice !== "Stop It") return;
     }
-    await api.kill(d.termId).catch(() => {});
+    await cli.kill(d.termId).catch(() => {});
   }
 
   async function resolveDebuggee(folder: vscode.WorkspaceFolder | undefined, config: vscode.DebugConfiguration): Promise<vscode.DebugConfiguration | undefined> {
-    if (!available) return config;
     const debugId = randomId();
     const plan = planDebugLaunch(config as DebugConfig, {
-      project: (folder && folder.uri.path) || project(),
+      project: (folder && folder.uri.fsPath) || project(),
       device,
       debugId,
       debugpyPath: dcfg().get<string>("debugpyPath") || undefined,
-      enabled: dcfg().get<boolean>("persistent"),
+      // The debuggee runs through a POSIX login shell (debug.ts loginShellArgv).
+      enabled: dcfg().get<boolean>("persistent") && process.platform !== "win32",
     });
     if (plan.skip !== undefined) return config;
     debugOffered.add(debugId);
@@ -221,22 +192,22 @@ export function activateTerminals(context: vscode.ExtensionContext, host: Termin
     let settled = false;
     try {
       return (await launchDebuggee(plan, {
-        api,
+        cli,
+        connect,
         debugId,
-        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-        show: (term) => {
+        show: (keeper) => {
           pendingCreates--;
           settled = true;
-          showSession(term, { passive: false, focus: "preserve" });
+          showKeeper(keeper, { passive: false, focus: "preserve" });
         },
       })) as vscode.DebugConfiguration;
     } catch (e) {
       if (!settled) {
-        // No session was started (ember node or the endpoint is not there): debug as usual.
-        void vscode.window.showWarningMessage(`Ember: "${config.name}" runs without a persistent terminal: ${(e as Error).message}`);
+        // No keeper was started (no `darkpyonix` here): debug as usual.
+        void vscode.window.showWarningMessage(`DarkPyonix: "${config.name}" runs without a persistent terminal: ${(e as Error).message}`);
         return config;
       }
-      void vscode.window.showErrorMessage(`Ember: could not start "${config.name}" in a persistent terminal: ${(e as Error).message}`);
+      void vscode.window.showErrorMessage(`DarkPyonix: could not start "${config.name}" in a persistent terminal: ${(e as Error).message}`);
       return undefined;
     } finally {
       if (!settled) pendingCreates--;
@@ -246,7 +217,7 @@ export function activateTerminals(context: vscode.ExtensionContext, host: Termin
   context.subscriptions.push(
     vscode.window.registerTerminalProfileProvider(PROFILE_ID, {
       provideTerminalProfile() {
-        return new vscode.TerminalProfile({ name: "ember", pty: makePty({ create: createBody() }), isTransient: true });
+        return new vscode.TerminalProfile({ name: "terminal", pty: makePty({ create: newTerm() }), isTransient: true });
       },
     }),
 
@@ -260,71 +231,49 @@ export function activateTerminals(context: vscode.ExtensionContext, host: Termin
         return;
       }
       dismiss(p.sessionId);
-      if (p.exited) api.remove(p.sessionId).catch(() => {});
-      else api.kill(p.sessionId).catch(() => {});
+      if (p.exited) cli.remove(p.sessionId).catch(() => {});
+      else cli.kill(p.sessionId).catch(() => {});
     }),
 
     vscode.commands.registerCommand("ember.terminals.new", () => {
-      const t = vscode.window.createTerminal({ name: "ember", pty: makePty({ create: createBody() }), isTransient: true });
+      const t = vscode.window.createTerminal({ name: "terminal", pty: makePty({ create: newTerm() }), isTransient: true });
       t.show();
     }),
 
     vscode.commands.registerCommand("ember.terminals.attach", async () => {
-      let sessions: TermInfo[];
+      let keepers: KeeperInfo[];
       try {
-        sessions = await api.list({});
+        keepers = await cli.list();
       } catch (e) {
-        void vscode.window.showErrorMessage(`Ember: could not list terminals: ${(e as Error).message}`);
+        void vscode.window.showErrorMessage(`DarkPyonix: could not list terminals: ${(e as Error).message}`);
         return;
       }
-      const items = sessions
-        .filter((s) => s.state === "running" || s.has_screen)
-        .reverse()
-        .map((s) => ({
-          label: s.title,
-          description: `${s.origin}${s.project ? " · " + s.project : ""}`,
-          detail:
-            `${s.state === "running" ? "running" : s.state}` +
-            ` · ${(s.clients || []).length} attached` +
-            (s.controller ? ` · controlled by ${s.controller.device}` : ""),
-          session: s,
-        }));
+      const items = keepers.map((k) => ({
+        label: titleOf(k),
+        description: `${k.cwd || ""}${k.project ? " · " + k.project : ""}`,
+        detail: `${k.state} · ${k.clients || 0} attached` + (k.tags?.[TAG.device] ? ` · from ${k.tags[TAG.device]}` : ""),
+        keeper: k,
+      }));
       const choice = await vscode.window.showQuickPick(items, { placeHolder: "Persistent terminals on this computer" });
-      if (choice) showSession(choice.session, { passive: false, focus: true });
-    }),
-
-    vscode.commands.registerCommand("ember.terminals.takeControl", () => {
-      const p = ptyOf(vscode.window.activeTerminal);
-      if (!p) return vscode.window.showInformationMessage("Ember: the active terminal is not a persistent terminal.");
-      p.takeControl();
-    }),
-
-    vscode.commands.registerCommand("ember.terminals.releaseControl", () => {
-      const p = ptyOf(vscode.window.activeTerminal);
-      if (p) p.releaseControl();
+      if (choice) showKeeper(choice.keeper, { passive: false, focus: true });
     }),
 
     vscode.commands.registerCommand("ember.terminals.kill", async () => {
       const p = ptyOf(vscode.window.activeTerminal);
       if (!p || !p.sessionId) return;
-      await api.kill(p.sessionId).catch((e: Error) => vscode.window.showErrorMessage(`Ember: ${e.message}`));
+      await cli.kill(p.sessionId).catch((e: Error) => vscode.window.showErrorMessage(`DarkPyonix: ${e.message}`));
     }),
 
     vscode.commands.registerCommand("ember.terminals.setup", async () => {
       const term = vscode.workspace.getConfiguration("terminal.integrated");
       const target = vscode.ConfigurationTarget.Global;
-      const path = await vscode.window.showInputBox({
-        prompt: "ember-term for tasks: a bare name is looked up on the VS Code server PATH (Ember puts it there); leave empty to skip",
-        value: cfg().get<string>("emberTermPath") || DEFAULT_EMBER_TERM,
-      });
-      if (path) await cfg().update("emberTermPath", path, target);
-      for (const [key, value] of setupSettings(path)) {
+      for (const [key, value] of setupSettings(cliPath())) {
         await term.update(key, value, target);
       }
       void vscode.window.showInformationMessage(
-        path
-          ? "Ember: new terminals and tasks now run in persistent sessions."
-          : "Ember: new terminals now run in persistent sessions (tasks unchanged).",
+        process.platform === "win32"
+          ? "DarkPyonix: new terminals now run in persistent terminals (tasks unchanged on Windows)."
+          : "DarkPyonix: new terminals and tasks now run in persistent terminals.",
       );
     }),
 
@@ -350,23 +299,23 @@ export function activateTerminals(context: vscode.ExtensionContext, host: Termin
     }),
 
     vscode.commands.registerCommand("ember.debug.reattach", async () => {
-      let sessions: TermInfo[];
+      let keepers: KeeperInfo[];
       try {
-        sessions = await api.list({ project: project(), running: true });
+        keepers = await cli.list();
       } catch (e) {
-        void vscode.window.showErrorMessage(`Ember: could not list terminals: ${(e as Error).message}`);
+        void vscode.window.showErrorMessage(`DarkPyonix: could not list terminals: ${(e as Error).message}`);
         return;
       }
       const attached = new Set([...debugSessions.values()].map((d) => d.debugId));
-      const items = planReattach(sessions, { project: project(), attached, offered: new Set() }).map((s) => ({
-        label: s.tags?.[DEBUG_TAG.name] || s.title,
-        description: s.tags?.[DEBUG_TAG.type],
-        detail: `started on ${s.tags?.["vscode.device"] || "another device"}`,
-        session: s,
+      const items = planReattach(keepers, { project: project(), attached, offered: new Set() }).map((k) => ({
+        label: k.tags?.[DEBUG_TAG.name] || titleOf(k),
+        description: k.tags?.[DEBUG_TAG.type],
+        detail: `started on ${k.tags?.[TAG.device] || "another device"}`,
+        keeper: k,
       }));
-      if (!items.length) return vscode.window.showInformationMessage("Ember: no running debuggee to re-attach to.");
+      if (!items.length) return vscode.window.showInformationMessage("DarkPyonix: no running debuggee to re-attach to.");
       const choice = await vscode.window.showQuickPick(items, { placeHolder: "Running debuggees in persistent terminals" });
-      if (choice) await reattach(choice.session);
+      if (choice) await reattach(choice.keeper);
     }),
 
     vscode.window.onDidChangeWindowState((s) => {
@@ -381,19 +330,3 @@ export function activateTerminals(context: vscode.ExtensionContext, host: Termin
   void poll();
 }
 
-/** The host globals, read without DOM typings (tsconfig has no "dom" lib). */
-export function hostGlobals(): { fetch?: FetchLike; WebSocket?: SocketCtor; origin: string; userAgent: string } {
-  const g = globalThis as unknown as {
-    fetch?: (...a: unknown[]) => Promise<unknown>;
-    WebSocket?: new (url: string) => SocketLike;
-    location?: { origin?: string };
-    navigator?: { userAgent?: string };
-  };
-  const origin = g.location && g.location.origin && g.location.origin !== "null" ? g.location.origin : "";
-  return {
-    fetch: g.fetch ? (g.fetch.bind(globalThis) as unknown as FetchLike) : undefined,
-    WebSocket: g.WebSocket as SocketCtor | undefined,
-    origin,
-    userAgent: (g.navigator && g.navigator.userAgent) || "",
-  };
-}

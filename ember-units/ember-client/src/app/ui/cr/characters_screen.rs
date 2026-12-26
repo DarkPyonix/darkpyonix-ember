@@ -14,7 +14,7 @@
 use compose_rust::runtime::{mutable_state_of, remember, MutableState};
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
-use compose_rust::{Alignment, IconRole};
+use compose_rust::Alignment;
 
 use super::characters::{draw, CharSpec, CharState, CharStyle};
 use super::components::{
@@ -170,7 +170,7 @@ fn StyleSection(index: usize, style: CharStyle, cols: usize) {
     }) };
 }
 
-/// Where a review capture starts the screen (`EMBER_CR_SCROLL` here, read in debug builds only).
+/// Where a review capture starts the screen (`EMBER_CR_SCROLL` here, read in review-capture builds only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureStart {
     /// The whole screen from the top.
@@ -226,15 +226,6 @@ pub fn capture_member(character: Option<&str>, team: &[crate::app::ui::character
     team.get(capture_member_index(character)?).map(|c| c.name.clone())
 }
 
-/// Review captures only: release builds ignore both variables.
-fn capture_env(name: &str) -> Option<String> {
-    if cfg!(debug_assertions) {
-        crate::app::ui::review::var(name).ok()
-    } else {
-        None
-    }
-}
-
 pub fn CharactersScreen() {
     let ui = shared_ui().clone();
     let p = ember_theme().palette;
@@ -284,8 +275,8 @@ pub fn CharactersScreen() {
         })
         .unwrap_or_default();
     let team = team_preview(&project_name, &members);
-    let capture_character = capture_env("EMBER_CR_CHARACTER");
-    let start = capture_start(capture_env("EMBER_CR_SCROLL").as_deref(), capture_character.as_deref());
+    let capture_character = crate::app::capture::env("EMBER_CR_CHARACTER");
+    let start = capture_start(crate::app::capture::env("EMBER_CR_SCROLL").as_deref(), capture_character.as_deref());
 
     // The team style starts as the project's own; a switch only previews until it is applied.
     let chosen = remember(|| mutable_state_of(None::<CharStyle>));
@@ -339,7 +330,7 @@ pub fn CharactersScreen() {
                 // Back to where it was opened from; no sidebar entry (D26).
                 { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                     let u = ui.clone();
-                    AppButton("뒤로", Some(IconRole::Back), ButtonKind::Default, true, true, false, move || u.close_characters());
+                    AppButton("뒤로", Some(crate::app::ui::cr::shell::ICON_BACK_SVG), ButtonKind::Default, true, true, false, move || u.close_characters());
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
                     if compact {
                         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(super::project::PHONE_MENU_ROOM)) };
@@ -687,7 +678,7 @@ mod tests {
     fn fr_l22_the_characters_screen_lists_the_catalog_and_marks_previews() {
         let _guard = crate::app::services::test_guard();
         let svc = crate::app::services::test_services();
-        svc.reset_fixtures();
+        svc.reset_demo();
         let text = rendered();
         for s in CharStyle::ALL {
             assert!(text.contains(s.label()), "missing {}", s.label());
@@ -909,7 +900,7 @@ mod tests {
         use compose_rust::EventPayload;
         let _guard = crate::app::services::test_guard();
         let svc = crate::app::services::test_services();
-        svc.reset_fixtures();
+        svc.reset_demo();
         shared_ui().open_characters("demo-project");
 
         let mut host = Host::new(|| Box::new(Recomposer::new(CharactersScreen)));
@@ -947,7 +938,7 @@ mod tests {
         use compose_rust::EventPayload;
         let _guard = crate::app::services::test_guard();
         let svc = crate::app::services::test_services();
-        svc.reset_fixtures();
+        svc.reset_demo();
         shared_ui().open_characters("demo-project");
 
         let mut host = Host::new(|| Box::new(Recomposer::new(CharactersScreen)));

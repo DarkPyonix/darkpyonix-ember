@@ -26,6 +26,20 @@ command = './scripts/build-android.sh --release --cargo-args=--locked'
   step = job.fetch('steps').find { |s| s['name'] == 'Build the APK' }
   check(step && step.fetch('run').include?(command), 'both jobs must use the release APK command')
 end
+mirror = '.github/scripts/gradle/maven-mirror.init.gradle.kts'
+init = File.read(mirror)
+check(init.include?('https://maven-central.storage-download.googleapis.com/maven2/') &&
+      init.include?('repo.maven.apache.org') &&
+      init.include?('pluginManagement.repositories') &&
+      init.include?('dependencyResolutionManagement.repositories'),
+      'the init script must point Maven Central at Google\'s mirror for plugins and dependencies')
+[dev, release].each do |job|
+  steps = job.fetch('steps')
+  install = steps.index { |s| s.fetch('run', '').include?("cp #{mirror} ~/.gradle/init.d/") }
+  build = steps.index { |s| s['name'] == 'Build the APK' }
+  check(install && build && install < build,
+        'both Android jobs must install the Maven Central mirror init script before the build')
+end
 steps = dev.fetch('steps')
 restore = steps.find { |s| s['id'] == 'gradle-cache' }
 check(restore && restore['uses'] == 'actions/cache/restore@v4' &&
@@ -46,5 +60,10 @@ check(dev.fetch('steps').any? { |s| s.fetch('run', '').include?('lib/arm64-v8a/l
 check(dispatch.fetch('test').fetch('uses') == './.github/workflows/test.yml' && !dispatch.key?('test_android'),
       'the normal development dispatch must run the APK job once through test.yml')
 
+keep = steps.find { |s| s['name'] == 'Keep the APK' }
+check(keep && keep['uses'] == 'actions/upload-artifact@v4' &&
+      keep.dig('with', 'name') == 'ember-android-arm64-apk' &&
+      keep.dig('with', 'path').end_with?('apk/debug/app-debug.apk'),
+      'the Android APK job keeps the APK as an artifact for device checks')
 puts 'ok: development CI uses the pinned Linux Android SDK/NDK and release APK command'
 RUBY

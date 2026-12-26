@@ -21,7 +21,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -217,15 +216,43 @@ pub fn save(path: &Path, windows: &OpenWindows) -> std::io::Result<()> {
     crate::app::atomic_file::write_atomic(path, &encode(windows))
 }
 
-/// One read-change-write of the record at a time in this process.
-fn file_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+/// The advisory lock file beside the record at `path`: `open-windows.json.lock`. The record
+/// itself is replaced by a rename on every write, so the lock lives in a file that stays.
+fn lock_file_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
+/// One read-change-write of the record at a time, across processes: the app and its VS Code
+/// helpers both change it (FR-P8 (3)). An exclusive `File::lock` (flock on Unix, LockFileEx on
+/// Windows) on a fresh handle of [`lock_file_path`], held until the returned file is dropped. A
+/// fresh handle per call also keeps two threads of one process apart, as the lock is per handle.
+/// `None` when `create` is off and the record's folder does not exist (nothing to change).
+fn lock_record(path: &Path, create: bool) -> std::io::Result<Option<std::fs::File>> {
+    let lock_path = lock_file_path(path);
+    if create && let Some(dir) = lock_path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = match options.open(&lock_path) {
+        Ok(file) => file,
+        Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    file.lock()?;
+    Ok(Some(file))
 }
 
 /// Records `entry` in the file at `path` (an open).
 pub fn record_in(path: &Path, entry: WindowEntry) -> std::io::Result<()> {
-    let _guard = file_lock();
+    let _lock = lock_record(path, true)?;
     let mut windows = load(path);
     windows.upsert(entry);
     save(path, &windows)
@@ -234,7 +261,9 @@ pub fn record_in(path: &Path, entry: WindowEntry) -> std::io::Result<()> {
 /// Removes the window `key` from the file at `path` (a close by the user). Nothing is written
 /// when it was not recorded.
 pub fn forget_in(path: &Path, key: &WindowKey) -> std::io::Result<()> {
-    let _guard = file_lock();
+    let Some(_lock) = lock_record(path, false)? else {
+        return Ok(());
+    };
     let mut windows = load(path);
     if windows.remove(key) {
         save(path, &windows)?;
@@ -247,22 +276,22 @@ pub fn now_ms() -> u64 {
     crate::app::clock::now_ms().max(0) as u64
 }
 
-/// Whether this process keeps the record: the desktop app (not Android or iOS, whose one
-/// window is the screen).
-pub fn records(platform: crate::app::config::AppPlatform) -> bool {
-    platform == crate::app::config::AppPlatform::Desktop
+/// Whether this process keeps the record: the desktop app with a server (not the demo, not
+/// Android or iOS, whose one window is the screen).
+pub fn records(platform: crate::app::config::AppPlatform, demo: bool) -> bool {
+    platform == crate::app::config::AppPlatform::Desktop && !demo
 }
 
 /// The record's path when this process keeps it.
 fn record_path() -> Option<PathBuf> {
     let s = crate::app::services::try_services()?;
-    if !records(s.config.platform) {
+    if !records(s.config.platform, s.demo.is_some()) {
         return None;
     }
     s.config.open_windows_path()
 }
 
-/// Records a window that opened. Nothing on a phone, or without a data folder.
+/// Records a window that opened. Nothing in the demo, on a phone, or without a data folder.
 pub fn record(entry: WindowEntry) {
     if let Some(path) = record_path()
         && let Err(e) = record_in(&path, entry)
@@ -288,11 +317,12 @@ pub struct ReopenContext {
     /// The desktop shell (not the `--vscode-window` helper or the gallery), on an OS with more
     /// than one window (not Android).
     pub desktop_shell: bool,
+    pub demo: bool,
 }
 
 impl ReopenContext {
     pub fn applies(self) -> bool {
-        self.desktop_shell
+        self.desktop_shell && !self.demo
     }
 }
 
@@ -310,7 +340,7 @@ pub enum Step {
 /// What the reopen does now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Plan {
-    /// Nothing to open, or not here (a phone, the helper).
+    /// Nothing to open, or not here (the demo, a phone, the helper).
     Nothing,
     /// Not connected yet: wait (bounded by [`CONNECT_WAIT`]).
     WaitForConnection,
@@ -545,7 +575,7 @@ async fn reopen(s: &'static crate::app::services::Services, path: PathBuf, conte
 /// that holds the single-instance lock. Called after the bridge started; returns at once.
 pub fn start(desktop_shell: bool) {
     let Some(s) = crate::app::services::try_services() else { return };
-    let context = ReopenContext { desktop_shell };
+    let context = ReopenContext { desktop_shell, demo: s.demo.is_some() };
     if !context.applies() {
         return;
     }

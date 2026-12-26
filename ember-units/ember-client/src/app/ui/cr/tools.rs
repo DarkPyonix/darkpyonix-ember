@@ -7,7 +7,8 @@
 //! and session. Only the owner edits; another member sees the sheet read-only. A CLI is marked as
 //! run on the server and relayed to the node terminal (FR-X8); a skill in the same kind is handed
 //! to the agent and never relayed (FR-S18). A CLI's sheet shows the recommended skills its
-//! registration reported, each marked registered or not (FR-S18a). The server sends no numbers for
+//! registration reported, each marked registered or not (FR-S18a); for the owner one that is not
+//! registered has 스킬 등록, which opens the register sheet prefilled with it (FR-S18b). The server sends no numbers for
 //! an integration other than GitHub, so those cards show their head, access and 접근 권한 only.
 //!
 //! Registering (owner only): 도구 추가 in the head and CLI 또는 Skill 등록 in the CLI & Skill
@@ -37,7 +38,7 @@
 
 use compose_rust::runtime::{launched_effect, mutable_state_of, remember, remember_with_key, MutableState};
 use compose_rust::ui::{Modifier, Role};
-use compose_rust::{Alignment, Color, IconRole, ShapeRole};
+use compose_rust::{Alignment, Color, ShapeRole};
 
 use super::channels::{Avatar, SegChip};
 use super::components::{
@@ -65,8 +66,17 @@ pub enum Load {
     Failed(String),
 }
 
-/// Read `GET /api/tools` into `state`.
-fn load(state: MutableState<Load>) {
+/// Demo mode (`crate::app::demo`): the only time the screen shows the sample catalog.
+fn is_demo() -> bool {
+    try_services().is_some_and(|s| s.demo.is_some())
+}
+
+/// Read `GET /api/tools` into `state`. Demo mode shows the demo's catalog.
+fn load(state: MutableState<Load>, sample: bool) {
+    if sample {
+        state.set(Load::Ready(crate::app::demo::tools_catalog()));
+        return;
+    }
     let Some(s) = try_services() else {
         state.set(Load::Failed(LOAD_FAILED.to_string()));
         return;
@@ -83,7 +93,7 @@ fn load(state: MutableState<Load>) {
 }
 
 fn load_who(who: MutableState<Option<crate::core::api::Whoami>>) {
-    let Some(s) = try_services() else {
+    let Some(s) = try_services().filter(|s| s.demo.is_none()) else {
         return;
     };
     run_shared(async move { s.whoami().await }, move |w| who.set(w));
@@ -103,7 +113,7 @@ fn send_edit(catalog: MutableState<Load>, error: MutableState<Option<String>>, t
     }
     let Some(s) = try_services() else {
         error.set(Some(SAVE_FAILED.to_string()));
-        load(catalog);
+        load(catalog, false);
         return;
     };
     run_shared(
@@ -120,7 +130,7 @@ fn send_edit(catalog: MutableState<Load>, error: MutableState<Option<String>>, t
                     super::notice::post(text.clone());
                 }
                 error.set(Some(format!("{SAVE_FAILED}: {text}")));
-                load(catalog);
+                load(catalog, false);
             }
         },
     );
@@ -158,26 +168,36 @@ pub fn member_of(r: &crate::core::wire::SessionRecord) -> Member {
 }
 
 /// The catalog for a list outside the Tools screen (the project settings, the session sheet and
-/// card): read once per mount.
+/// card): read once per mount, the demo's sample in demo mode.
 pub fn remember_catalog(key: &str) -> MutableState<Load> {
-    let catalog = remember_with_key(key.to_string(), || mutable_state_of(Load::Loading));
+    let sample = is_demo();
+    // In demo mode the demo's catalog is there at once, so the list never shows 불러오는 중.
+    let catalog = remember_with_key(key.to_string(), || {
+        mutable_state_of(if sample { Load::Ready(crate::app::demo::tools_catalog()) } else { Load::Loading })
+    });
     let c = catalog;
-    launched_effect(("tools-catalog", key.to_string()), move || async move { load(c) });
+    launched_effect(("tools-catalog", key.to_string()), move || async move {
+        if !sample {
+            load(c, false)
+        }
+    });
     catalog
 }
 
 /// Whether this app may edit tool access: the owner, as the editor settings decide.
 pub fn may_edit() -> bool {
+    let sample = is_demo();
     let who = remember(|| mutable_state_of(None::<crate::core::api::Whoami>));
     let w = who;
     launched_effect(("tools-who",), move || async move { load_who(w) });
     let ui = shared_ui().clone();
-    super::editor_settings::can_edit(&ui.owner_claim.get().state, who.get().as_ref()) && !read_only_from_env()
+    super::editor_settings::can_edit(sample, &ui.owner_claim.get().state, who.get().as_ref()) && !read_only_from_env()
 }
 
 /// 도구 (FR-L38): reads the catalog and who may edit, then draws [`ToolsScreenWith`].
 pub fn ToolsScreen() {
     let ui = shared_ui().clone();
+    let sample = is_demo();
     let catalog = remember_catalog("tools-screen");
     // The GitHub card is read at once when Tools mounts (`shell::choose` also asks when the menu
     // comes back to Tools, `SharedUi::set_menu`), FR-L35, #621.
@@ -188,7 +208,7 @@ pub fn ToolsScreen() {
         0u8
     });
     let editable = may_edit();
-    ToolsScreenWith(&ui, catalog, directory(), editable, false);
+    ToolsScreenWith(&ui, catalog, directory(), editable, sample);
 }
 
 /// The screen for a held catalog, a directory and whether this app may edit.
@@ -202,6 +222,7 @@ pub fn ToolsScreenWith(ui: &SharedUi, catalog: MutableState<Load>, dir: Director
     let sheet = remember(|| mutable_state_of(initial_sheet()));
     let error = remember(|| mutable_state_of(None::<String>));
     let add = remember(|| mutable_state_of(false));
+    let prefill = remember(|| mutable_state_of(None::<SkillPrefill>));
     let held = catalog.get();
     { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
         // `.main.tools`: 20 between blocks, 16 on a phone.
@@ -242,13 +263,14 @@ pub fn ToolsScreenWith(ui: &SharedUi, catalog: MutableState<Load>, dir: Director
         }) };
     }) };
     if add.get() && editable {
-        RegisterSheet(catalog, error, add, sample);
+        RegisterSheet(catalog, error, add, sample, prefill);
     }
     if let (Load::Ready(c), Some(target)) = (&held, sheet.get())
         && let Some(entry) = c.of(target.kind).iter().find(|t| t.id == target.id)
     {
         let recs = shows_rec_skills(target.kind, entry).then(|| rec_skills(c, entry));
-        AccessSheet(entry, &target, &dir, editable, sample, recs, catalog, error, sheet);
+        let register = editable.then_some(RecRegister { prefill, add, sheet });
+        AccessSheet(entry, &target, &dir, editable, sample, recs, register, catalog, error, sheet);
     }
 }
 
@@ -324,9 +346,9 @@ fn ToolTile(svg: &'static str, logo: bool, off: bool, size: f32) {
 /// Skill register sheet, the one kind the client can register (FR-S18a).
 fn AddToolButton(phone: bool, on_click: impl FnMut() + 'static) {
     if phone {
-        InkIconButton(IconRole::Add, on_click);
+        InkIconButton(crate::app::ui::cr::shell::ICON_PLUS_SVG, ADD_TOOL, on_click);
     } else {
-        AppButton(ADD_TOOL, Some(IconRole::Add), ButtonKind::Primary, false, true, false, on_click);
+        AppButton(ADD_TOOL, Some(crate::app::ui::cr::shell::ICON_PLUS_SVG), ButtonKind::Primary, false, true, false, on_click);
     }
 }
 
@@ -486,15 +508,48 @@ fn is_off(r: &ToolRow) -> bool {
     r.state.as_deref() == Some("off")
 }
 
-/// An integration other than GitHub: its head, its access chips and 접근 권한. The server sends no
-/// numbers, rules or timeline for these, so none is drawn.
+/// An integration other than GitHub: its head, its latest agent uses (FR-S14c), its access chips
+/// and 접근 권한. The server sends no numbers, rules or timeline for these, so none is drawn.
 fn IntCard(r: &ToolRow, dir: &Directory, sheet: MutableState<Option<SheetTarget>>) {
     let off = is_off(r);
+    let uses = remember_integration_uses(&r.id);
     IntFrame(off, || {
         IntHead(&r.name, glyph_svg(r.glyph), off, &detail_lines(r.detail.as_deref()), r.pill.map(|(t, tone)| (t, state_tone(tone))));
+        IntActivity(&activity_lines(&uses.get(), dir));
         AccessChips(r, dir, off);
         AccessButton(r, sheet);
     });
+}
+
+/// The integration's latest agent uses (`GET /api/tools/integrations/{id}/activity`), read once
+/// per mount; empty in demo mode and when the read fails (the card then shows none).
+fn remember_integration_uses(id: &str) -> MutableState<Vec<crate::core::api::IntegrationUse>> {
+    let uses = remember_with_key(format!("int-uses:{id}"), || mutable_state_of(Vec::new()));
+    let (u, id) = (uses, id.to_string());
+    launched_effect(("int-uses", id.clone()), move || async move {
+        let Some(s) = try_services().filter(|s| s.demo.is_none()) else {
+            return;
+        };
+        run_shared(
+            async move { s.client.api().integration_activity(&id).await.unwrap_or_default() },
+            move |got| u.set(got),
+        );
+    });
+    uses
+}
+
+/// 최근 에이전트 사용 with one muted line per use; nothing when there is none.
+fn IntActivity(lines: &[String]) {
+    if lines.is_empty() {
+        return;
+    }
+    let p = ember_theme().palette;
+    { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+        Label(ACTIVITY_TITLE, Fs::Xs, Weight::Semibold, None, Some(1));
+        for l in lines {
+            Label(l, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+        }
+    }) };
 }
 
 /// `.tl-list`: MCP servers or CLIs as rows of one card, a `line` between rows.
@@ -650,10 +705,13 @@ fn AccessButton(r: &ToolRow, sheet: MutableState<Option<SheetTarget>>) {
 // The GitHub card: the FR-L35 card, moved from the Home dashboard's 연동 area (FR-L38)
 // ---------------------------------------------------------------------------------------------
 
-/// The card's state: the capture hook's sample, or the live slot.
+/// The card's state: the capture hook's sample, the demo's sample, or the live slot.
 fn github_card_state() -> (Option<GithubState>, bool) {
-    if let Some(hook_sample) = github_sample_from_env() {
-        return (Some(hook_sample), true);
+    let hook_sample = github_sample_from_env();
+    let demo = is_demo();
+    let is_sample = demo || hook_sample.is_some();
+    if is_sample {
+        return (hook_sample.or_else(|| Some(crate::app::demo::github_state())), true);
     }
     let fetched = try_services().map(|s| s.ui.live.github.get());
     (fetched.and_then(|f| f.state().cloned()), false)
@@ -671,8 +729,8 @@ fn GithubRow(ui: &SharedUi, r: &ToolRow, dir: &Directory, sheet: MutableState<Op
 /// first repository with runs, the other repositories, the CI rule (`.int-rule`), and with
 /// `access` the access chips and the foot (접근 권한, and 규칙 opening 루틴, or 방법 보기 while it
 /// is not connected). The card reads `GET /api/integrations/github` through the live slot. Before
-/// the first answer, or when it failed, it says 준비 중입니다; a null number reads 알 수 없음. A
-/// capture sample's header carries (예시). No number is drawn that
+/// the first answer, or when it failed, it says 준비 중입니다; a null number reads 알 수 없음. In
+/// the demo the card shows a fixed sample and its header carries (예시). No number is drawn that
 /// the server did not send.
 pub fn GithubCardBody(ui: &SharedUi, card: &GithubCard, is_sample: bool, access: Option<(&ToolRow, &Directory, MutableState<Option<SheetTarget>>)>) {
     let p = ember_theme().palette;
@@ -753,7 +811,7 @@ pub fn GithubCardBody(ui: &SharedUi, card: &GithubCard, is_sample: bool, access:
 
 /// `.int-rule`: CI 실패, the arrow, 루틴이 받아 팀원에게 맡깁니다 on `surface-2`, with the note
 /// under it (FR-L23, #498, #759). The card's 규칙 opens the 루틴 screen; the server's CI watcher
-/// runs event routines only when connected to a server (never while offline).
+/// runs event routines only when connected to a server (never in demo mode or while offline).
 fn CiRuleRow() {
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().fill_max_width().background(paint(p.surface_2)).squircle(CORNER_SM).padding_xy(10.0, SP[1]), {
@@ -795,6 +853,7 @@ fn AccessSheet(
     editable: bool,
     sample: bool,
     recs: Option<Vec<RecSkill>>,
+    register: Option<RecRegister>,
     catalog: MutableState<Load>,
     error: MutableState<Option<String>>,
     sheet: MutableState<Option<SheetTarget>>,
@@ -809,7 +868,7 @@ fn AccessSheet(
     // before, as `components::sheet_presentation` decides).
     let phone = w.width_dp > 0.0 && w.width_dp <= PHONE_W;
     let body_h = super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, super::components::SHEET_HEADER_CHROME_H);
-    let on_press = press_handler(catalog, error, target.clone(), editable, false);
+    let on_press = press_handler(catalog, error, target.clone(), editable, sample);
     let (h, top) = if phone { (SP[3], SP[2]) } else { (SP[4], SP[3]) };
     // No shared title: the head is the mockup's `.sheet-h` with the tool's tile, two lines and the
     // state pill ([`SheetHead`]).
@@ -822,7 +881,7 @@ fn AccessSheet(
                 Label(entry_intro(target.kind, entry), Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
                 // A CLI's 추천 스킬 (FR-S18a): what its registration reported.
                 if let Some(recs) = &recs {
-                    RecSkillsBox(Some(recs.as_slice()));
+                    RecSkillsBox(Some(recs.as_slice()), Some(entry), register);
                 }
                 if !editable {
                     Label(READ_ONLY_NOTE, Fs::Sm, Weight::Medium, Some(paint(p.orange.strong)), Some(2));
@@ -907,11 +966,31 @@ fn SheetHeadWith(svg: &'static str, logo: bool, off: bool, title: &str, sub: &st
     }) };
 }
 
-/// `.tl-recsk`, a CLI's 추천 스킬 (FR-S18, FR-S18a): a dashed box on `surface-2` with the spark,
-/// the title and the 미정 pill (how the list is kept is still open, #1242), then with `recs` each
-/// recommended skill marked 등록됨 or 등록 안 됨 (or that there is none), and the note. The
-/// register sheet shows it without `recs`: nothing is reported before a CLI is registered.
-fn RecSkillsBox(recs: Option<&[RecSkill]>) {
+/// What a recommendation's 스킬 등록 sets (FR-S18b): the register sheet's prefill, the register
+/// sheet itself, and the access sheet it closes. Only the owner gets one.
+#[derive(Clone, Copy)]
+struct RecRegister {
+    prefill: MutableState<Option<SkillPrefill>>,
+    add: MutableState<bool>,
+    sheet: MutableState<Option<SheetTarget>>,
+}
+
+impl RecRegister {
+    /// Closes the access sheet and opens the register sheet on Skill with `prefill`. Nothing is
+    /// sent until the register sheet's 등록.
+    fn open(self, prefill: SkillPrefill) {
+        self.prefill.set(Some(prefill));
+        self.sheet.set(None);
+        self.add.set(true);
+    }
+}
+
+/// `.tl-recsk`, a CLI's 추천 스킬 (FR-S18a, FR-S18b): a dashed box on `surface-2` with the spark
+/// and the title, then with `recs` each recommended skill marked 등록됨 or 등록 안 됨 (or that
+/// there is none), and the note. For the owner (`register`), a recommendation that is not
+/// registered also has 스킬 등록, which opens the register sheet prefilled with it. The register
+/// sheet shows the box without `recs`: nothing is reported before a CLI is registered.
+fn RecSkillsBox(recs: Option<&[RecSkill]>, cli: Option<&ToolEntry>, register: Option<RecRegister>) {
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new()
             .fill_max_width()
@@ -922,7 +1001,6 @@ fn RecSkillsBox(recs: Option<&[RecSkill]>) {
         { use ::compose_rust::ui::Row; Row!(spacing = 6.0, alignment = Alignment::CenterStart, {
             NavIcon(ICON_SPARK_SVG, p.text.to_argb(), 16.0);
             Label(REC_SKILLS_HEAD, Fs::Md, Weight::Semibold, None, Some(1));
-            Pill(REC_SKILLS_PILL, PillTone::Orange, true);
         }) };
         match recs {
             Some([]) => Label(REC_NONE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None),
@@ -938,6 +1016,10 @@ fn RecSkillsBox(recs: Option<&[RecSkill]>) {
                                 Pill(REC_NOT_REGISTERED, PillTone::Grey, true);
                             }
                         }) };
+                        if let (false, Some(reg), Some(cli)) = (r.registered, register, cli) {
+                            let prefill = SkillPrefill::of(r, cli);
+                            AppButton(REC_REGISTER, None, ButtonKind::Default, true, true, false, move || reg.open(prefill.clone()));
+                        }
                     }
                 }) };
             }
@@ -950,16 +1032,23 @@ fn RecSkillsBox(recs: Option<&[RecSkill]>) {
 /// The register sheet (mockup `tlAddOpen`, `#cli/add`), owner only: the head with the CLI or
 /// skill tile, the CLI / Skill switch, the chosen kind's fields and line, for a CLI the 추천 스킬
 /// box, and 취소 and 등록. 등록 sends `POST /api/tools/clis` (FR-S18a) and reads the list again;
-/// while a field it needs is empty it sends nothing ([`registration`]).
-fn RegisterSheet(catalog: MutableState<Load>, error: MutableState<Option<String>>, open: MutableState<bool>, sample: bool) {
+/// while a field it needs is empty it sends nothing ([`registration`]). Opened from a
+/// recommendation (`prefill`, FR-S18b) it is the Skill form with the recommendation's name and
+/// CLI and no switch, and 등록 keeps the recommendation's id ([`skill_registration`]); 취소 or
+/// closing drops the prefill and sends nothing.
+fn RegisterSheet(catalog: MutableState<Load>, error: MutableState<Option<String>>, open: MutableState<bool>, sample: bool, prefill: MutableState<Option<SkillPrefill>>) {
     let p = ember_theme().palette;
     let skill = remember(|| mutable_state_of(false));
     let command = remember(|| mutable_state_of(String::new()));
     let path = remember(|| mutable_state_of(String::new()));
-    let is_skill = skill.get();
+    let pre = prefill.get();
+    let is_skill = pre.is_some() || skill.get();
     let close = {
-        let o = open;
-        move || o.set(false)
+        let (o, f) = (open, prefill);
+        move || {
+            f.set(None);
+            o.set(false);
+        }
     };
     let w = crate::app::ui::window_size::current_window_size();
     let phone = w.width_dp > 0.0 && w.width_dp <= PHONE_W;
@@ -982,32 +1071,44 @@ fn RegisterSheet(catalog: MutableState<Load>, error: MutableState<Option<String>
         { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(body_h), {
             // `.tl-add`: 12 between blocks.
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding_each(h, top, h, SP[6]), {
-                // `.seg.tl-tabs`: CLI or Skill.
-                { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[1], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = || {
-                    let s = skill;
-                    SegChip(PILL_CLI, !is_skill, move || s.set(false));
-                    let s = skill;
-                    SegChip(PILL_SKILL, is_skill, move || s.set(true));
-                }) };
-                if is_skill {
+                if let Some(pf) = &pre {
+                    // A recommendation's register (FR-S18b): its name and CLI, then the folder.
+                    Label(&pf.line(), Fs::Md, Weight::Semibold, None, Some(2));
+                    Label(PREFILL_INTRO, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
                     field(FIELD_SKILL_DIR, "~/.ember/skills/pr-review", path);
                     Label(ADD_SKILL_INTRO, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
                 } else {
-                    field(FIELD_COMMAND, "gh", command);
-                    field(FIELD_PATH, "/opt/homebrew/bin/gh", path);
-                    Label(ADD_CLI_INTRO, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
-                    RecSkillsBox(None);
+                    // `.seg.tl-tabs`: CLI or Skill.
+                    { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[1], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = || {
+                        let s = skill;
+                        SegChip(PILL_CLI, !is_skill, move || s.set(false));
+                        let s = skill;
+                        SegChip(PILL_SKILL, is_skill, move || s.set(true));
+                    }) };
+                    if is_skill {
+                        field(FIELD_SKILL_DIR, "~/.ember/skills/pr-review", path);
+                        Label(ADD_SKILL_INTRO, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+                    } else {
+                        field(FIELD_COMMAND, "gh", command);
+                        field(FIELD_PATH, "/opt/homebrew/bin/gh", path);
+                        Label(ADD_CLI_INTRO, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+                        RecSkillsBox(None, None, None);
+                    }
                 }
                 { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                    let o = open;
-                    AppButton(CANCEL, None, ButtonKind::Default, true, true, false, move || o.set(false));
-                    let (o, c, e) = (open, catalog, error);
+                    AppButton(CANCEL, None, ButtonKind::Default, true, true, false, close);
+                    let (c, e) = (catalog, error);
                     let (cmd, pth) = (command, path);
+                    let pf = pre.clone();
                     AppButton(REGISTER, None, ButtonKind::Primary, true, true, false, move || {
-                        if let Some(body) = registration(is_skill, &cmd.get_untracked(), &pth.get_untracked()) {
+                        let body = match &pf {
+                            Some(pf) => skill_registration(pf, &pth.get_untracked()),
+                            None => registration(is_skill, &cmd.get_untracked(), &pth.get_untracked()),
+                        };
+                        if let Some(body) = body {
                             register(c, e, body, sample);
-                            o.set(false);
+                            close();
                         }
                     });
                 }) };
@@ -1016,7 +1117,7 @@ fn RegisterSheet(catalog: MutableState<Load>, error: MutableState<Option<String>
     });
 }
 
-/// Send a registration, then read the list again. A sample catalog takes the row at once.
+/// Send a registration, then read the list again. The demo adds the row to its sample list.
 fn register(catalog: MutableState<Load>, error: MutableState<Option<String>>, body: crate::core::api::RegisterCli, sample: bool) {
     error.set(None);
     if sample {
@@ -1039,7 +1140,7 @@ fn register(catalog: MutableState<Load>, error: MutableState<Option<String>>, bo
     run_shared(
         async move { s.client.api().register_cli(&body).await.map_err(|e| (e.is_owner_required(), e.to_string())) },
         move |r| match r {
-            Ok(()) => load(catalog),
+            Ok(()) => load(catalog, false),
             Err((owner, text)) => {
                 if owner {
                     super::notice::post(text.clone());
@@ -1227,6 +1328,7 @@ fn AccessRow(lead: Lead<'_>, name: &str, t: &Tri, effective: Option<EffectiveMod
 /// screen; 도구 화면에서 보기 opens the Tools screen at that tool's sheet.
 pub fn ScopeAccessList(scope: &Scope, editable: bool) {
     let p = ember_theme().palette;
+    let sample = is_demo();
     let key = match scope {
         Scope::Project(id) => format!("project:{id}"),
         Scope::Session(s) => format!("session:{}", s.id),
@@ -1264,7 +1366,7 @@ pub fn ScopeAccessList(scope: &Scope, editable: bool) {
                     for (i, r) in rows.into_iter().enumerate() {
                         Divider(i);
                         let target = SheetTarget { kind, id: r.id.clone() };
-                        let on_press = press_handler(catalog, error, target.clone(), editable, false);
+                        let on_press = press_handler(catalog, error, target.clone(), editable, sample);
                         let shown = Tri { caption: r.caption.clone(), ..r.tri.clone() };
                         AccessRow(Lead::Tile(glyph_svg(r.glyph)), &r.name, &shown, r.effective, editable, phone, on_press);
                         let ui = shared_ui().clone();
@@ -1410,8 +1512,9 @@ mod tests {
         // and their version, and the section line counts both.
         assert!(text.contains("gh-pr") && text.contains(PILL_SKILL) && text.contains(PILL_CLI) && text.contains("2.62.0"));
         assert!(text.contains("CLI 5개 · Skill 2개"), "{text}");
-        // The GitHub row carries the FR-L35 card.
+        // The GitHub row carries the FR-L35 card, marked as a sample in the demo.
         assert!(text.contains(GITHUB_NAME));
+        assert!(text.contains("(예시)"));
         assert!(text.contains(CI_RULE_WHEN));
     }
 
@@ -1469,7 +1572,7 @@ mod tests {
         let target = SheetTarget { kind: ToolKind::Integration, id: entry.id.clone() };
         let err = remember(|| mutable_state_of(None::<String>));
         let sheet = remember(|| mutable_state_of(Some(target.clone())));
-        AccessSheet(&entry, &target, &sample_dir(), false, true, None, c, err, sheet);
+        AccessSheet(&entry, &target, &sample_dir(), false, true, None, None, c, err, sheet);
     }
 
     #[Composable]
@@ -1496,7 +1599,7 @@ mod tests {
         let err = remember(|| mutable_state_of(None::<String>));
         let sheet = remember(|| mutable_state_of(Some(target.clone())));
         let recs = shows_rec_skills(ToolKind::Cli, &entry).then(|| rec_skills(&held, &entry));
-        AccessSheet(&entry, &target, &sample_dir(), true, true, recs, c, err, sheet);
+        AccessSheet(&entry, &target, &sample_dir(), true, true, recs, None, c, err, sheet);
     }
 
     #[Composable]
@@ -1509,13 +1612,175 @@ mod tests {
         cli_sheet("pdf");
     }
 
+    #[Composable]
+    fn no_recs_probe() {
+        let held = crate::app::demo::tools_catalog();
+        let c = remember(|| mutable_state_of(Load::Ready(crate::app::demo::tools_catalog())));
+        let entry = held.clis.iter().find(|t| t.id == "gh").unwrap().clone();
+        let target = SheetTarget { kind: ToolKind::Cli, id: entry.id.clone() };
+        let err = remember(|| mutable_state_of(None::<String>));
+        let sheet = remember(|| mutable_state_of(Some(target.clone())));
+        AccessSheet(&entry, &target, &sample_dir(), true, true, Some(Vec::new()), None, c, err, sheet);
+    }
+
+    #[test]
+    fn fr_s18b_no_recommendations_shows_the_none_line() {
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        let text = text_of(no_recs_probe);
+        assert!(text.contains(REC_SKILLS_HEAD) && text.contains(REC_NONE), "{text}");
+        assert!(!text.contains(REC_REGISTER), "nothing to register: {text}");
+    }
+
+    /// The states of [`rec_register_probe`], read by the test after each frame.
+    type RegisterStates = (MutableState<Load>, MutableState<Option<SkillPrefill>>, MutableState<bool>, MutableState<Option<SheetTarget>>);
+
+    thread_local! {
+        static REGISTER_STATES: std::cell::RefCell<Option<RegisterStates>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// The tail of [`ToolsScreenWith`] for the owner: gh's access sheet with its recommendations,
+    /// and the register sheet once something opens it.
+    #[Composable]
+    fn rec_register_probe() {
+        let c = remember(|| mutable_state_of(Load::Ready(crate::app::demo::tools_catalog())));
+        let err = remember(|| mutable_state_of(None::<String>));
+        let sheet = remember(|| mutable_state_of(Some(SheetTarget { kind: ToolKind::Cli, id: "gh".into() })));
+        let add = remember(|| mutable_state_of(false));
+        let prefill = remember(|| mutable_state_of(None::<SkillPrefill>));
+        REGISTER_STATES.with(|s| *s.borrow_mut() = Some((c, prefill, add, sheet)));
+        if let (Load::Ready(held), Some(target)) = (c.get(), sheet.get()) {
+            let entry = held.clis.iter().find(|t| t.id == target.id).unwrap().clone();
+            let recs = Some(rec_skills(&held, &entry));
+            AccessSheet(&entry, &target, &sample_dir(), true, true, recs, Some(RecRegister { prefill, add, sheet }), c, err, sheet);
+        }
+        if add.get() {
+            RegisterSheet(c, err, add, true, prefill);
+        }
+    }
+
+    /// The texts on screen and the click handler of the nearest clickable ancestor of each text,
+    /// kept across frames (node ids stay the same).
+    #[derive(Default)]
+    struct Screen {
+        text: std::collections::HashMap<u32, String>,
+        parent: std::collections::HashMap<u32, u32>,
+        click: std::collections::HashMap<u32, u64>,
+    }
+
+    impl Screen {
+        fn read(&mut self, bytes: &[u8]) {
+            use compose_rust::protocol::{Mutation, PropertyValue};
+            use compose_rust::schema::PropertyKind;
+            for m in decode_batch(bytes).expect("decode") {
+                match m {
+                    Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) } => {
+                        self.text.insert(node_id, s.to_string());
+                    }
+                    Mutation::SetProp { node_id, property: PropertyKind::OnClick, value: PropertyValue::Integer(h) } => {
+                        self.click.insert(node_id, h as u64);
+                    }
+                    Mutation::Insert { parent_id, node_id, .. } => {
+                        self.parent.insert(node_id, parent_id);
+                    }
+                    Mutation::Remove { node_id } => {
+                        // The node and everything under it leave the screen.
+                        let gone: Vec<u32> = self
+                            .text
+                            .keys()
+                            .copied()
+                            .filter(|n| {
+                                let mut at = *n;
+                                loop {
+                                    if at == node_id {
+                                        return true;
+                                    }
+                                    match self.parent.get(&at) {
+                                        Some(up) => at = *up,
+                                        None => return false,
+                                    }
+                                }
+                            })
+                            .collect();
+                        for n in gone {
+                            self.text.remove(&n);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        fn has(&self, want: &str) -> bool {
+            self.text.values().any(|t| t == want)
+        }
+
+        fn click(&mut self, host: &mut Host, label: &str) {
+            let mut node = *self.text.iter().find(|(_, t)| t.as_str() == label).unwrap_or_else(|| panic!("no text {label}")).0;
+            let handler = loop {
+                if let Some(h) = self.click.get(&node) {
+                    break *h;
+                }
+                node = *self.parent.get(&node).unwrap_or_else(|| panic!("{label} has no clickable ancestor"));
+            };
+            let event = compose_rust::protocol::HostEvent::new(node, handler, compose_rust::EventPayload::Clicked);
+            let (bytes, _) = host.dispatch(event).expect("click");
+            self.read(bytes);
+        }
+    }
+
+    fn register_states() -> RegisterStates {
+        REGISTER_STATES.with(|s| (*s.borrow()).expect("composed"))
+    }
+
+    fn cli_rows(c: MutableState<Load>) -> usize {
+        match c.get_untracked() {
+            Load::Ready(c) => c.clis.len(),
+            _ => panic!("the catalog is loaded"),
+        }
+    }
+
+    #[test]
+    fn fr_s18b_register_click_opens_prefilled_form_and_waits_for_confirm() {
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        let mut host = Host::new(|| Box::new(Recomposer::new(rec_register_probe)));
+        let mut screen = Screen::default();
+        screen.read(host.rebuild().expect("rebuild"));
+        let (catalog, prefill, add, sheet) = register_states();
+        let rows = cli_rows(catalog);
+        // gh's recommendations: gh-pr is registered, PR 리뷰 is not and has the one 스킬 등록.
+        assert!(screen.has("gh-pr") && screen.has("PR 리뷰") && screen.has(REC_REGISTER));
+
+        screen.click(&mut host, REC_REGISTER);
+        screen.read(host.render_frame(1).expect("frame"));
+        let want = SkillPrefill { id: "pr-review".into(), name: "PR 리뷰".into(), cli: "gh".into() };
+        assert_eq!(prefill.get_untracked(), Some(want.clone()));
+        assert!(add.get_untracked() && sheet.get_untracked().is_none(), "the access sheet closes and the register sheet opens");
+        assert!(screen.has(&want.line()) && screen.has(PREFILL_INTRO) && screen.has(FIELD_SKILL_DIR), "the Skill form, prefilled");
+        assert!(!screen.has(PILL_CLI), "no CLI / Skill switch for a recommendation");
+        assert_eq!(cli_rows(catalog), rows, "opening the form registers nothing");
+
+        // 등록 with no folder sends nothing and keeps the form.
+        screen.click(&mut host, REGISTER);
+        screen.read(host.render_frame(2).expect("frame"));
+        assert_eq!(cli_rows(catalog), rows);
+        assert!(add.get_untracked() && prefill.get_untracked().is_some());
+
+        // 취소 drops the prefill and sends nothing.
+        screen.click(&mut host, CANCEL);
+        screen.read(host.render_frame(3).expect("frame"));
+        assert!(!add.get_untracked() && prefill.get_untracked().is_none());
+        assert_eq!(cli_rows(catalog), rows);
+    }
+
     #[test]
     fn fr_s18a_a_clis_sheet_shows_its_recommended_skills() {
         let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(gh_sheet_probe);
         // The head (mockup `tlDraw`) and the 추천 스킬 box with what gh's registration reported.
-        for want in ["CLI & Skill · 2.62.0 · 서버에서 실행", REC_SKILLS_HEAD, REC_SKILLS_PILL, REC_SKILLS_NOTE, "gh-pr", "PR 리뷰", REC_REGISTERED, REC_NOT_REGISTERED] {
+        for want in ["CLI & Skill · 2.62.0 · 서버에서 실행", REC_SKILLS_HEAD, REC_SKILLS_NOTE, "gh-pr", "PR 리뷰", REC_REGISTERED, REC_NOT_REGISTERED] {
             assert!(text.contains(want), "{want}: {text}");
         }
         assert!(text.contains(kind_intro(ToolKind::Cli)));
@@ -1530,7 +1795,8 @@ mod tests {
         let c = remember(|| mutable_state_of(Load::Ready(crate::app::demo::tools_catalog())));
         let err = remember(|| mutable_state_of(None::<String>));
         let open = remember(|| mutable_state_of(true));
-        RegisterSheet(c, err, open, true);
+        let prefill = remember(|| mutable_state_of(None::<SkillPrefill>));
+        RegisterSheet(c, err, open, true, prefill);
     }
 
     #[test]

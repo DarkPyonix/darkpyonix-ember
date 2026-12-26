@@ -77,9 +77,9 @@ pub struct ReviewSample {
     pub note: Option<String>,
 }
 
-/// SAMPLE DATA FOR REVIEW WINDOWS ONLY, compiled in debug builds only (release has no sample guests). Built relative to `now_ms` so the remaining times read
+/// SAMPLE DATA FOR REVIEW WINDOWS ONLY, compiled in review-capture builds only. Built relative to `now_ms` so the remaining times read
 /// plausibly. `door` is `off`, `warn`, `on` or anything else for "unknown".
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "review-capture"))]
 pub fn review_sample_data(now_ms: i64, door: &str) -> ReviewSample {
     const H: i64 = 3_600_000;
     let invite = |id: &str, expires: i64, used: Option<i64>, revoked: Option<i64>, name: Option<&str>| Invite {
@@ -134,19 +134,19 @@ pub fn review_sample_data(now_ms: i64, door: &str) -> ReviewSample {
 
 /// The sample, only when the review window asked for it: `EMBER_CR_ROUTE=channels` and
 /// `EMBER_CR_OWNER_SHEET=1`. The inputs are passed in so the gate is testable.
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "review-capture"))]
 pub fn review_sample_from(route: Option<&str>, sheet: Option<&str>, door: Option<&str>, now_ms: i64) -> Option<ReviewSample> {
     (route == Some("channels") && sheet == Some("1")).then(|| review_sample_data(now_ms, door.unwrap_or("unknown")))
 }
 
-#[cfg(not(debug_assertions))]
+#[cfg(not(any(test, feature = "review-capture")))]
 fn review_sample() -> Option<ReviewSample> {
     None
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "review-capture"))]
 fn review_sample() -> Option<ReviewSample> {
-    let get = |k: &str| crate::app::ui::review::var(k).ok();
+    let get = crate::app::capture::env;
     review_sample_from(
         get("EMBER_CR_ROUTE").as_deref(),
         get("EMBER_CR_OWNER_SHEET").as_deref(),
@@ -774,7 +774,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 mod review_tests {
     use super::*;
     use crate::app::ui::channel_owner::{allowance_badge, guest_rows, invite_rows};

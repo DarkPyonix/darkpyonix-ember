@@ -769,6 +769,7 @@ mod tests {
             id: id.into(),
             project: project.into(),
             agent: "claude-code".into(),
+            agent_unknown: false,
             cwd: format!("/w/{project}"),
             model: None,
             native_id: None,
@@ -782,6 +783,7 @@ mod tests {
             pinned: false,
             archived: false,
             chat_mode: crate::core::wire::ChatMode::Agent,
+            resumed: false,
         }
     }
 

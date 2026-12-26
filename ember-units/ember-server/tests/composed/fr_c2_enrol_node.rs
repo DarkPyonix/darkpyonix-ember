@@ -1152,7 +1152,8 @@ async fn fr_c2_enrolled_node_authenticates_and_is_listed_online() {
     use ember_server::computers::{self, Computers, Registry};
     use ember_server::session::Sessions;
     use ember_network::transport::mem::MemNetwork;
-    use ember_network::transport::{Dialer, PeerGate, SecretKey};
+    use ember_network::transport::{Dialer, SecretKey};
+    use ember_network::Network;
 
     let net = MemNetwork::new();
     // The server's identity key is its transport key (FR-C2j): the enrol service signs with it.
@@ -1256,12 +1257,12 @@ async fn fr_c2_enrolled_node_authenticates_and_is_listed_online() {
     let token = ember_node::config::token_from(None, Some(node_dir.path())).unwrap();
     let allowed = ember_node::transport::allowed_peers(Some(node_dir.path())).unwrap();
     assert_eq!(allowed, vec![server_t.peer_id()]);
-    let node_t = net.transport_with_key(node_key);
+    let node_t = Network::in_memory_with_key(&net, node_key);
     let mut cfg = NodeConfig::new(token, vec![node_dir.path().to_path_buf()]);
     cfg.state_dir = Some(node_dir.path().to_path_buf());
     let node = Node::new(cfg).unwrap();
-    let gate = PeerGate::allow_list(allowed);
-    let node_srv = tokio::spawn(ember_node::transport::serve(&node_t, node, gate).unwrap());
+    node_t.gate().set_allowed(allowed);
+    let node_srv = tokio::spawn(ember_node::work::serve(&node_t, node).unwrap());
 
     // 6. `GET /api/computers` and `GET /api/computers/{id}` list the transport-only node online!
     let (st, list) = app_req(&owner_app, "GET", "/api/computers", None).await;
@@ -1296,7 +1297,8 @@ async fn fr_c2_a_revoked_computer_needs_a_new_code() {
     use ember_server::computers::{self, Computers, Registry};
     use ember_server::session::Sessions;
     use ember_network::transport::mem::MemNetwork;
-    use ember_network::transport::{Dialer, PeerGate, SecretKey};
+    use ember_network::transport::{Dialer, SecretKey};
+    use ember_network::Network;
 
     let net = MemNetwork::new();
     // The server's identity key is its transport key (FR-C2j): the enrol service signs with it.
@@ -1424,10 +1426,11 @@ async fn fr_c2_a_revoked_computer_needs_a_new_code() {
     assert_ne!(out1.computer_id, out2.computer_id);
 
     // Start the node; the server reaches it over the transport by its peer id (no token, FR-X9h).
-    let node_t = net.transport_with_key(node_key.clone());
+    let node_t = Network::in_memory_with_key(&net, node_key.clone());
     let allowed = ember_node::transport::allowed_peers(Some(node_dir.path())).unwrap();
     let node = Node::new(NodeConfig::new(new_token, vec![node_dir.path().to_path_buf()])).unwrap();
-    let node_srv = tokio::spawn(ember_node::transport::serve(&node_t, node, PeerGate::allow_list(allowed)).unwrap());
+    node_t.gate().set_allowed(allowed);
+    let node_srv = tokio::spawn(ember_node::work::serve(&node_t, node).unwrap());
 
     let (st, status) = app_req(&owner_app, "GET", &format!("/api/computers/{}", out2.computer_id), None).await;
     assert_eq!(st, StatusCode::OK, "{status}");

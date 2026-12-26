@@ -73,6 +73,7 @@ fn describe(command: &HostCommand) -> String {
         HostCommand::SetIndentation { path, action } => format!("set indentation {path} {action:?}"),
         HostCommand::CreateFile { parent, name } => format!("create file {parent} {name}"),
         HostCommand::Rename { path, new_name } => format!("rename {path} {new_name}"),
+        HostCommand::CopyPaths { sources, dest_dir } => format!("copy {} -> {dest_dir}", sources.join(",")),
         HostCommand::MovePaths { sources, dest_dir } => format!("move {} -> {dest_dir}", sources.join(",")),
         HostCommand::Webview(event) => match event {
             crate::editor::webview::WebviewEvent::Ready { handle } => format!("webview ready {handle}"),
@@ -85,6 +86,7 @@ fn describe(command: &HostCommand) -> String {
             crate::editor::webview::WebviewEvent::Focus { handle, focused } => format!("webview focus {handle} {focused}"),
             _ => "webview other".to_string(),
         },
+        HostCommand::Reconnect => "reconnect".to_string(),
         _ => "other".to_string(),
     }
 }
@@ -232,6 +234,16 @@ impl Page {
         let page = self.find("class", "ed").expect("the page's key listener (.ed)");
         self.dom.key_down(page, Key::Character(key.to_lowercase()), Code::KeyS, modifiers);
         self.dom.render();
+    }
+}
+
+// The window does this when the shell stops composing it (`open_editors::unregister`): the
+// values kept per window (signals owned by this page's tree, such as the auto-save state of
+// `editor_states`) go with the tree. Without it a second page on the same thread (window 0 outside
+// a renderer) reads the first page's dropped signals.
+impl Drop for Page {
+    fn drop(&mut self) {
+        crate::app::open_editors::release(crate::app::open_editors::current());
     }
 }
 
@@ -654,7 +666,7 @@ fn fr_l31_26_the_status_bar_is_32_high_and_flush_with_the_page_bottom() {
         .filter_map(|id| {
             let node = doc.get_node(id)?;
             let name = node.element_data().map(|e| format!("{}{}.{}", if node.is_anonymous() { "anonymous " } else { "" }, e.name.local, page.attr(id, "class").unwrap_or_default()));
-            let l = node.final_layout;
+            let l = node.final_layout();
             Some(format!("{} at {},{} {}x{}", name.unwrap_or_else(|| "text".into()), l.location.x, l.location.y, l.size.width, l.size.height))
         })
         .collect();
@@ -680,12 +692,12 @@ fn fr_l31_26_the_status_bar_is_32_high_and_flush_with_the_page_bottom() {
 fn page_box(page: &Page, node: NodeId) -> (f32, f32, f32, f32) {
     let doc = page.dom.document();
     let n = doc.get_node(node).expect("the node");
-    let size = n.final_layout.size;
+    let size = n.final_layout().size;
     let (mut x, mut y, mut at) = (0.0, 0.0, Some(node));
     while let Some(id) = at {
         let Some(node) = doc.get_node(id) else { break };
-        x += node.final_layout.location.x;
-        y += node.final_layout.location.y;
+        x += node.final_layout().location.x;
+        y += node.final_layout().location.y;
         at = node.parent;
     }
     (x, y, size.width, size.height)
@@ -754,6 +766,63 @@ fn fr_l31_37_the_page_follows_the_viewport_when_it_grows_and_when_it_shrinks() {
         assert!(close(e.3, height), "at {width}x{height} the page is {} high", e.3);
         assert!(close(b.1 + b.3, height), "at {width}x{height} the status bar ends at {}", b.1 + b.3);
         assert!(close(b.0, 0.0) && close(b.2, width), "at {width}x{height} the status bar spans {} from {}", b.2, b.0);
+    }
+}
+
+// #1501: at 390 the traffic lights and the run configuration left the project name less room than
+// its text, which was drawn over the run menu, and the theme button fell out of the window.
+#[test]
+fn fr_l31_37_the_top_bar_draws_no_part_over_another_at_any_width() {
+    use compose_rust::protocol::HostEvent;
+    use compose_rust::{EventPayload, WindowHeightClass, WindowSizeClass};
+    let _guard = crate::app::services::test_guard();
+    for (width, leading) in [(390.0_f32, 0.0_f32), (390.0, 78.0), (560.0, 78.0), (768.0, 78.0), (1024.0, 78.0), (1440.0, 78.0)] {
+        // A toolkit Host resets the window's measurement when it is made, so it comes first.
+        let mut toolkit = compose_rust::Host::new(|| Box::new(compose_rust::Recomposer::new(toolkit_probe)));
+        toolkit.rebuild().expect("rebuild");
+        let mut page = Page::open_styled();
+        toolkit
+            .dispatch(HostEvent::new(0, 0, EventPayload::WindowSizeChanged {
+                    width_dp: width,
+                    height_dp: 844.0,
+                    class: WindowSizeClass::from_width_dp(width),
+                    height_class: WindowHeightClass::from_height_dp(844.0),
+                    safe_area_top: 28.0,
+                    safe_area_leading: leading,
+                    safe_area_trailing: 0.0,
+                    safe_area_bottom: 0.0,
+                }))
+            .expect("dispatch");
+        page.dom.virtual_dom_mut().process_events();
+        page.dom.render();
+        let _ = page.dom.layout(width, 844.0, 1.0);
+        let list = page.dom.display_list().expect("laid out");
+        let span = |id: NodeId| list.get(id).map(|e| (e.rect.x, e.rect.x + e.rect.width)).filter(|(a, b)| b > a);
+        let top = page.find("class", "ed-top").expect("the top bar");
+        let inside = |id: NodeId| std::iter::successors(Some(id), |&n| page.parent(n)).any(|n| n == top);
+        let is_button = |id: NodeId| page.dom.document().get_node(id).and_then(|n| n.element_data()).is_some_and(|e| &*e.name.local == "button");
+        let mut parts: Vec<(f32, f32, String)> = page
+            .all_where(|id| inside(id) && is_button(id))
+            .into_iter()
+            .filter_map(|id| span(id).map(|(a, b)| (a, b, page.attr(id, "aria-label").unwrap_or_default())))
+            .collect();
+        parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(parts.iter().any(|p| p.2.starts_with("테마")), "at {width} the theme button is shown: {parts:?}");
+        assert!(parts[0].0 >= leading, "at {width} the bar clears the window controls: {parts:?}");
+        for pair in parts.windows(2) {
+            assert!(pair[0].1 <= pair[1].0 + 0.5, "at {width} (controls {leading}) two parts overlap: {parts:?}");
+        }
+        assert!(parts.last().is_some_and(|p| p.1 <= width), "at {width} a part leaves the window: {parts:?}");
+
+        // A name is cut inside its button, never drawn past it.
+        let labels = page.all_where(|id| page.has_class(id, "ellipsis") && inside(id) && page.parent(id).is_some_and(is_button));
+        assert!(labels.len() >= 2, "the project and the branch names can be cut");
+        for label in labels {
+            let Some((a, b)) = span(label) else { continue };
+            let (from, to) = page.parent(label).and_then(span).expect("a shown label's button is shown");
+            assert!(from <= a && b <= to + 0.5, "at {width} a label {a}..{b} leaves its button {from}..{to}");
+        }
+        compose_rust::window::reset_window_size();
     }
 }
 
@@ -1089,6 +1158,47 @@ fn fr_l33_1_the_safe_area_arriving_after_the_first_render_moves_the_top_bar() {
     let expected = crate::app::ui::editor::editor_strip_padding(lights.leading, lights.trailing);
     assert_eq!(after, expected, "the top bar follows the reported safe area with the prompt up");
     assert!(page.find("aria-label", crate::app::ui::workspace_trust::PROMPT_TITLE).is_some(), "the prompt is still up");
+    compose_rust::window::reset_window_size();
+}
+
+#[test]
+fn fr_l33_1_a_zero_safe_area_in_full_screen_drops_the_top_bar_padding_and_it_comes_back() {
+    // #409: macOS full screen hides the traffic lights and the renderer reports a zero safe area;
+    // leaving it reports the footprint again. The editor's top bar follows each report.
+    use compose_rust::protocol::HostEvent;
+    use compose_rust::{EventPayload, WindowHeightClass, WindowSizeClass};
+    use crate::app::ui::safe_area::SafeArea;
+    let _guard = crate::app::services::test_guard();
+    // A toolkit Host resets the window's measurement when it is made, so it comes first.
+    let mut toolkit = compose_rust::Host::new(|| Box::new(compose_rust::Recomposer::new(toolkit_probe)));
+    toolkit.rebuild().expect("rebuild");
+    let mut page = Page::open();
+    let mut report = |page: &mut Page, area: SafeArea| -> String {
+        toolkit
+            .dispatch(HostEvent::new(0, 0, EventPayload::WindowSizeChanged {
+                    width_dp: 1440.0,
+                    height_dp: 900.0,
+                    class: WindowSizeClass::from_width_dp(1440.0),
+                    height_class: WindowHeightClass::from_height_dp(900.0),
+                    safe_area_top: area.top,
+                    safe_area_leading: area.leading,
+                    safe_area_trailing: area.trailing,
+                    safe_area_bottom: 0.0,
+                }))
+            .expect("dispatch");
+        page.dom.virtual_dom_mut().process_events();
+        page.dom.render();
+        let top = page.find("class", "ed-top").expect("the top bar");
+        page.attr(top, "style").unwrap_or_default()
+    };
+    let lights = SafeArea { top: 28.0, leading: 78.0, trailing: 0.0 };
+    let windowed = crate::app::ui::editor::editor_strip_padding(lights.leading, lights.trailing);
+    assert!(!windowed.is_empty(), "the lights' footprint pads the top bar");
+    assert_eq!(report(&mut page, lights), windowed, "windowed: the top bar clears the lights");
+    // Full screen: a zero report alone, at the same size.
+    assert_eq!(report(&mut page, SafeArea::default()), "", "full screen: no leading padding");
+    // Back to a window.
+    assert_eq!(report(&mut page, lights), windowed, "leaving full screen brings the padding back");
     compose_rust::window::reset_window_size();
 }
 
@@ -2087,7 +2197,7 @@ fn fr_l31_editor_chrome_is_evenly_spaced() {
         let t = page_box(&page, top);
         assert!(close(t.3, 36.0), "the top bar is 36 high at {width}x{height}: {t:?}");
         let doc = page.dom.document();
-        let kids: Vec<NodeId> = doc.get_node(top).expect("top").children.clone();
+        let kids: Vec<NodeId> = doc.get_node(top).expect("top").children.to_vec();
         let mut centred = 0;
         for k in kids {
             let b = page_box(&page, k);
@@ -2101,7 +2211,7 @@ fn fr_l31_editor_chrome_is_evenly_spaced() {
     }
     let tab = page.find_where("the bottom tab pill", |id| page.attr(id, "role").as_deref() == Some("tab") && page.attr(id, "aria-selected").as_deref() == Some("true") && doc_parent_has(&page, id, "ed-btabs")).expect("the selected bottom tab");
     let doc = page.dom.document();
-    let l = &doc.get_node(tab).expect("tab").final_layout;
+    let l = &doc.get_node(tab).expect("tab").final_layout();
     assert!(close(l.padding.left, l.padding.right), "equal side padding: {:?}", l.padding);
     assert!(close(l.padding.left, (l.size.height / 3.0).round()), "side padding {} is a third of the height {}", l.padding.left, l.size.height);
 }
@@ -2109,4 +2219,147 @@ fn fr_l31_editor_chrome_is_evenly_spaced() {
 fn doc_parent_has(page: &Page, id: NodeId, class: &str) -> bool {
     let parent = page.dom.document().get_node(id).and_then(|n| n.parent);
     parent.is_some_and(|p| page.has_class(p, class))
+}
+
+/// The page in `theme` whose first connection failed with `reason`, as the host leaves it.
+fn open_without_connection(theme: crate::app::ui::theme::ThemePref, reason: &str) -> Page {
+    crate::app::ui::coexist::shared_ui().theme_pref.set(theme);
+    let mut page = Page::open();
+    {
+        let host = page.host();
+        let mut state = host.state.lock().unwrap();
+        state.connected = false;
+        state.listings.clear();
+        state.connect_failed(reason);
+    }
+    page.redraw();
+    page
+}
+
+/// Whether `node` is `ancestor` or below it.
+fn is_inside(page: &Page, node: NodeId, ancestor: NodeId) -> bool {
+    let doc = page.dom.document();
+    let mut at = Some(node);
+    while let Some(id) = at {
+        if id == ancestor {
+            return true;
+        }
+        at = doc.get_node(id).and_then(|n| n.parent);
+    }
+    false
+}
+
+// FR-L31.6 (7) (#477): without a connection the window still draws its chrome (top bar, both
+// stripes, status bar) in the theme the app shows, and the message is an alert inside the code
+// area whose 다시 시도 asks the host to connect again.
+#[test]
+fn fr_l31_6_no_connection_keeps_the_chrome_and_the_theme() {
+    use crate::app::ui::theme::ThemePref;
+    let _guard = crate::app::services::test_guard();
+    let before = crate::app::ui::coexist::shared_ui().theme_pref.get_untracked();
+    for (theme, expected) in [(ThemePref::Dark, "dark"), (ThemePref::Light, "light")] {
+        let mut page = open_without_connection(theme, "refused");
+        let ed = page.find_where("the page grid (.ed)", |id| page.attr(id, "data-theme").is_some()).unwrap_or_else(|| panic!("{expected}: the page grid (.ed)"));
+        assert_eq!(page.attr(ed, "data-theme").as_deref(), Some(expected), "the page takes the app's theme");
+        for chrome in ["ed-top", "ed-stripe ed-stripe-l", "ed-stripe ed-stripe-r"] {
+            assert!(page.find("class", chrome).is_some(), "{expected}: no {chrome} without a connection");
+        }
+        assert!(page.find("aria-label", "상태 표시줄").is_some(), "{expected}: the status bar");
+        let main = page.find("aria-label", "편집기").expect("the code area");
+        let alert = page.find("data-ed", "no-connection").expect("the no-connection block");
+        assert!(is_inside(&page, alert, main), "the message is inside the code area");
+        assert_eq!(page.attr(alert, "role").as_deref(), Some("alert"));
+        assert_eq!(page.attr(alert, "class").as_deref(), Some("ed-empty"));
+        let text = page.dom.document().get_node(alert).expect("the block").text_content();
+        assert!(text.contains("서버에 연결할 수 없습니다") && text.contains("refused"), "{text}");
+        assert!(page.find("aria-label", "에디터 닫기").is_some());
+        page.sent();
+        page.click("aria-label", "다시 시도");
+        assert!(page.sent().contains(&"reconnect".to_string()), "다시 시도 asks the host to connect again");
+        page.host().state.lock().unwrap().reconnecting = true;
+        page.redraw();
+        assert!(page.find("aria-label", "연결하는 중입니다").is_some(), "a running retry says so");
+    }
+    // An empty endpoint has nothing to retry.
+    let mut page = open_without_connection(ThemePref::Light, "x");
+    *page.host().state.lock().unwrap() = crate::app::editor_host::HostState::missing_endpoint();
+    page.redraw();
+    assert!(page.find("data-ed", "no-connection").is_some());
+    assert!(page.find("aria-label", "다시 시도").is_none());
+    crate::app::ui::coexist::shared_ui().theme_pref.set(before);
+}
+
+// FR-E10 (#477): the unsupported-server fallback keeps the chrome and the theme too; the sentence
+// is an alert inside the code area, with 에디터 닫기.
+#[test]
+fn fr_e10_fallback_keeps_the_chrome_and_the_theme() {
+    use crate::app::ui::theme::ThemePref;
+    let _guard = crate::app::services::test_guard();
+    let before = crate::app::ui::coexist::shared_ui().theme_pref.get_untracked();
+    for (theme, expected) in [(ThemePref::Dark, "dark"), (ThemePref::Light, "light")] {
+        crate::app::ui::coexist::shared_ui().theme_pref.set(theme);
+        let mut page = Page::open();
+        page.host().state.lock().unwrap().fall_back(crate::editor::fallback::FallbackTarget {
+            fallback: crate::editor::Fallback::OpenInVsCode { server_commit: Some("0123456789abcdef".into()) },
+        });
+        page.redraw();
+        let ed = page.find_where("the page grid (.ed)", |id| page.attr(id, "data-theme").is_some()).expect("the page grid (.ed)");
+        assert_eq!(page.attr(ed, "data-theme").as_deref(), Some(expected));
+        for chrome in ["ed-top", "ed-stripe ed-stripe-l", "ed-stripe ed-stripe-r"] {
+            assert!(page.find("class", chrome).is_some(), "{expected}: no {chrome} on the fallback");
+        }
+        assert!(page.find("aria-label", "상태 표시줄").is_some());
+        let main = page.find("aria-label", "편집기").expect("the code area");
+        let alert = page.find("data-ed", "fallback").expect("the fallback block");
+        assert!(is_inside(&page, alert, main), "the sentence is inside the code area");
+        assert_eq!(page.attr(alert, "role").as_deref(), Some("alert"));
+        let text = page.dom.document().get_node(alert).expect("the block").text_content();
+        assert!(text.contains("0123456789ab"), "{text}");
+        assert!(page.find("aria-label", "에디터 닫기").is_some());
+    }
+    crate::app::ui::coexist::shared_ui().theme_pref.set(before);
+}
+
+// FR-L31.4 (#1490): with the project tree focused, ⇧⌘X opens 확장 as anywhere else in the window: the
+// tree takes C, X and V only without Shift and Alt, and leaves the files and its clipboard alone.
+#[test]
+fn fr_l31_4_the_tree_leaves_shift_and_alt_chords_to_the_window() {
+    use crate::app::ui::editor::{Side, ToolWindow};
+    use crate::app::ui::keymap::Keymap;
+    use dioxus_compose::html::prelude::dioxus_signals::WritableExt;
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open();
+    page.click_row();
+    let mut keymap = super::shared().keymap;
+    keymap.set(Keymap::VsCode);
+    page.redraw();
+    let _ = page.sent();
+
+    let (key, modifiers) = chord_event(&Keymap::VsCode.chord(Action::Extensions, Os::current()).expect("확장 has a chord"));
+    let tree = page.find("role", "tree").expect("project tree");
+    page.dom.key_down(tree, key, Code::KeyX, modifiers);
+    page.dom.render();
+    assert_eq!(super::shared().stripes.read().selected(Side::Left), Some(ToolWindow::Extensions), "확장 opened");
+    assert!(super::shared().tree_clipboard.read().is_none(), "the tree cut the selected file");
+
+    let mut page = Page::open();
+    page.click_row();
+    let tree = page.find("role", "tree").expect("project tree");
+    let main = if Os::current() == Os::Mac { Modifiers::META } else { Modifiers::CONTROL };
+    for extra in [Modifiers::SHIFT, Modifiers::ALT] {
+        for (c, code) in [("c", Code::KeyC), ("x", Code::KeyX)] {
+            page.dom.key_down(tree, Key::Character(c.into()), code, main | extra);
+            assert!(super::shared().tree_clipboard.read().is_none(), "{c} with {extra:?}");
+        }
+    }
+    page.dom.key_down(tree, Key::Character("c".into()), Code::KeyC, main);
+    assert!(super::shared().tree_clipboard.read().is_some(), "copy still works");
+    let _ = page.sent();
+    page.dom.key_down(tree, Key::Character("v".into()), Code::KeyV, main);
+    assert!(page.sent().iter().any(|c| c.starts_with("copy ")), "paste still works");
+    for extra in [Modifiers::SHIFT, Modifiers::ALT] {
+        page.dom.key_down(tree, Key::Character("v".into()), Code::KeyV, main | extra);
+        let sent = page.sent();
+        assert!(!sent.iter().any(|c| c.starts_with("copy ") || c.starts_with("move ")), "{extra:?}: {sent:?}");
+    }
 }

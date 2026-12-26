@@ -33,11 +33,8 @@ fn fr_n2_relay_comes_from_the_server_device_record() {
         signed_packet: String::new(),
     };
     let hub = HubConfig::new("https://api.darkpyonix.dev");
-    // EMBER_RELAY_URL is not set by this test; the explicit override is covered by relay_config.
-    if std::env::var_os(ember_network::transport::RELAY_URL_ENV).is_none() {
-        assert_eq!(hub.relay_config_for(Some(&record)), RelayConfig::Custom(vec![url]));
-        assert_eq!(hub.relay_config_for(None), RelayConfig::Default);
-    }
+    assert_eq!(hub.advertised_relay(Some(&record)), RelayConfig::Custom(vec![url]));
+    assert_eq!(hub.advertised_relay(None), RelayConfig::Default);
 }
 
 /// A letify endpoint publishing to `hub`, with the relay role when `relay_listen` is set.
@@ -79,9 +76,7 @@ async fn fr_n2_the_server_record_names_its_relay() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert_eq!(record.letify_relays(), vec![relay.clone()]);
-    if std::env::var_os(ember_network::transport::RELAY_URL_ENV).is_none() {
-        assert_eq!(HubConfig::new(hub.url()).relay_config_for(Some(&record)), RelayConfig::Custom(vec![relay]));
-    }
+    assert_eq!(HubConfig::new(hub.url()).advertised_relay(Some(&record)), RelayConfig::Custom(vec![relay]));
 
     // The computer's record names no relay: only the relay itself publishes one.
     let deadline = Instant::now() + Duration::from_secs(15);

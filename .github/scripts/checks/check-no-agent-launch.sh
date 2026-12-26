@@ -10,7 +10,7 @@
 #     EMBER_OMP_BIN, EMBER_GEMINI_BIN, EMBER_NODE_CODEX_BIN
 #   - the server's launch types and helpers: spawn_agent, AgentCommand, ClaudeCodeAdapter,
 #     CodexAdapter, AntigravityAdapter, AcpAdapter, codex_bin, codex_args
-#   - the "exec-server" string literal (the codex subcommand the node starts today)
+#   - the "exec-server" string literal (the codex subcommand that ran on the node until #1196)
 # Names inside JSON test data ("agent": "codex") are not launches and do not match.
 #
 # Known violations are listed in check-no-agent-launch.allow (one `path<TAB>count<TAB>#issue` per

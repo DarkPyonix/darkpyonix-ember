@@ -38,6 +38,8 @@ pub const BACK: &str = "뒤로";
 /// visible text, so these are their only names there.
 pub const VIEW_MULTI: &str = "멀티";
 pub const VIEW_SINGLE: &str = "싱글";
+/// The pane header button that opens its session in the single view (FR-L18.7).
+pub const PANE_ENLARGE: &str = "싱글 뷰로 크게";
 pub const VIEW_STATUS: &str = "상태";
 /// The scroll arrows of the project screen's computer strip (FR-L26, #671).
 pub const SCROLL_LEFT: &str = "왼쪽으로 스크롤";

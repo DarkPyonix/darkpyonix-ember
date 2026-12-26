@@ -840,8 +840,6 @@ dependencies = [
  "getrandom 0.3.4",
  "hex",
  "hkdf",
- "http",
- "http-body-util",
  "hyper",
  "hyper-util",
  "keyring",
@@ -852,11 +850,9 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "serde_urlencoded",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
- "tokio-tungstenite",
  "tracing",
  "x25519-dalek",
  "zeroize",
@@ -869,8 +865,6 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
- "axum",
- "base64 0.22.1",
  "ember-network",
  "ember-platform",
  "futures",
@@ -882,7 +876,6 @@ dependencies = [
  "ignore",
  "libc",
  "notify",
- "portable-pty",
  "reqwest",
  "serde",
  "serde_json",
@@ -910,6 +903,7 @@ dependencies = [
  "libc",
  "portable-pty",
  "serde",
+ "serde_json",
  "sha2 0.10.9",
  "sysinfo",
  "tokio",
@@ -931,6 +925,7 @@ dependencies = [
  "ember-network",
  "ember-node",
  "ember-platform",
+ "ember-server",
  "futures",
  "getrandom 0.3.4",
  "http-body-util",
@@ -940,6 +935,7 @@ dependencies = [
  "nfsserve",
  "reqwest",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -951,6 +947,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "windows-sys 0.61.2",
  "zeroize",
@@ -1105,6 +1102,15 @@ name = "fixedbitset"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
+
+[[package]]
+name = "flate2"
+version = "1.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
+dependencies = [
+ "zlib-rs",
+]
 
 [[package]]
 name = "fnv"
@@ -4600,10 +4606,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b"
 dependencies = [
  "crc32fast",
+ "flate2",
  "indexmap",
  "memchr",
  "typed-path",
 ]
+
+[[package]]
+name = "zlib-rs"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac"
 
 [[package]]
 name = "zmij"

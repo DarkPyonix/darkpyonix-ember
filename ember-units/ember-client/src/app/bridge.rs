@@ -187,6 +187,8 @@ async fn refresh_task(s: &'static Services, refresh: Arc<Notify>) {
 async fn refresh_once(s: &'static Services, first: bool, full: bool) {
     if full {
         refresh_slow(s, first).await;
+    } else if s.demo.is_some() {
+        // Demo only (#199): nothing to reload.
     } else if let Err(e) = s.client.load_projects().await {
         tracing::debug!("projects refresh failed: {e}");
     }
@@ -199,7 +201,7 @@ async fn refresh_once(s: &'static Services, first: bool, full: bool) {
 use std::sync::Mutex;
 
 use crate::app::ui::usage::Load;
-use crate::core::api::{UsagePeriod, UsageSummary};
+use crate::core::api::UsagePeriod;
 
 /// Projects whose day tile was asked for; the slow timer refreshes them.
 static WATCHED_PROJECTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -224,12 +226,13 @@ pub fn github_request_count() -> usize {
 }
 
 /// Ask for the GitHub card now (the Tools screen opened or shown again, FR-L35, #621; the card
-/// moved from Home to the Tools screen's GitHub row, FR-L38, #1181).
+/// moved from Home to the Tools screen's GitHub row, FR-L38, #1181). Not in the demo, which
+/// shows a sample.
 pub fn request_github_summary() {
     #[cfg(test)]
     GITHUB_REQUEST_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let s = services();
-    if crate::app::ui::github_card::github_sample_from_env().is_some() {
+    if s.demo.is_some() || crate::app::ui::github_card::github_sample_from_env().is_some() {
         return;
     }
     s.spawn(async move { fetch_github(services(), true).await });
@@ -239,7 +242,7 @@ pub fn request_github_summary() {
 /// server cache time (90 s). When `force = true` (Tools opened or shown again), the fetch runs at once,
 /// ignoring the cooldown. A failed call keeps the last answer.
 async fn fetch_github(s: &'static Services, force: bool) {
-    if crate::app::ui::github_card::github_sample_from_env().is_some() {
+    if s.demo.is_some() || crate::app::ui::github_card::github_sample_from_env().is_some() {
         return;
     }
     {
@@ -261,7 +264,8 @@ async fn fetch_github(s: &'static Services, force: bool) {
 
 /// Run the harness detection again (`POST /api/computers/local/harnesses/detect`, FR-A6.1) and
 /// say how it ended in `agents_rescan` (FR-L21). Nothing is reported before the answer arrived.
-/// The sentence returns to the idle button label after a few seconds.
+/// The demo re-reads its canned list and marks the sentence 예시. The sentence returns to
+/// the idle button label after a few seconds.
 pub fn rescan_agents() {
     use crate::app::ui::agents::{self as ag, Rescan};
     let s = services();
@@ -272,16 +276,24 @@ pub fn rescan_agents() {
     s.spawn(async move {
         let s = services();
         let before = s.ui.live.agents.get_untracked();
-        let got: Result<Vec<_>, ag::RescanFailure> = match s.client.api().detect_harnesses("local").await {
-            Ok(v) => Ok(ag::detect_to_agents(&v)),
-            Err(e) => {
-                tracing::debug!("harness detect failed: {e}");
-                Err(ag::rescan_failure(e.status(), e.code()))
+        let demo = s.demo.is_some();
+        let got: Result<Vec<_>, ag::RescanFailure> = if demo {
+            Ok(crate::app::demo::agents())
+        } else {
+            match s.client.api().detect_harnesses("local").await {
+                Ok(v) => Ok(ag::detect_to_agents(&v)),
+                Err(e) => {
+                    tracing::debug!("harness detect failed: {e}");
+                    Err(ag::rescan_failure(e.status(), e.code()))
+                }
             }
         };
-        let sentence = ag::rescan_sentence(&before, got.as_deref().map_err(|e| *e));
+        let mut sentence = ag::rescan_sentence(&before, got.as_deref().map_err(|e| *e));
+        if demo {
+            sentence.push_str(" (예시)");
+        }
         if let Ok(fresh) = got {
-            let at = ag::latest_detected_at(&fresh);
+            let at = if demo { Some(crate::app::demo::now_ms().max(0) as u64) } else { ag::latest_detected_at(&fresh) };
             if at.is_some() {
                 s.ui.live.agents_checked_ms.set(at);
             }
@@ -295,8 +307,9 @@ pub fn rescan_agents() {
     });
 }
 
-/// Ask for today's tokens of `project` (the Session status tile). Only the first call per
-/// project starts a request; the slow timer refreshes it.
+/// Ask for today's tokens of `project` (the Session status tile and its 팀원별 오늘 토큰 rows,
+/// from `days[].by_session`). Only the first call per project starts a request; the slow
+/// timer refreshes it.
 pub fn request_project_day(project: &str) {
     {
         let mut w = WATCHED_PROJECTS.lock().unwrap();
@@ -311,7 +324,7 @@ pub fn request_project_day(project: &str) {
 
 /// What to show after a fetch: the new data, or the failure unless older data is held (a
 /// refresh that fails keeps the last good figures and logs).
-fn settle(old: &Load<UsageSummary>, got: Result<UsageSummary, String>) -> Load<UsageSummary> {
+fn settle<T: Clone>(old: &Load<T>, got: Result<T, String>) -> Load<T> {
     match got {
         Ok(u) => Load::Ready(u),
         Err(e) if matches!(old, Load::Ready(_)) => {
@@ -322,8 +335,61 @@ fn settle(old: &Load<UsageSummary>, got: Result<UsageSummary, String>) -> Load<U
     }
 }
 
+/// Reads the owner's name (FR-L44.7): the demo source's on demo data, else the main server's.
+/// A failed read keeps what is shown (nothing, before the first answer).
+async fn fetch_owner_name(s: &'static Services) {
+    let got = match &s.demo {
+        Some(_) => Some(crate::app::demo::OWNER_NAME.to_string()),
+        None => match s.client.api().owner_profile().await {
+            Ok(p) => crate::app::account::owner_name(Some(&p)),
+            Err(e) => {
+                tracing::debug!("owner profile read failed: {e}");
+                return;
+            }
+        },
+    };
+    if s.ui.live.owner_name.get_untracked() != got {
+        s.ui.live.owner_name.set(got);
+    }
+}
+
+/// What a 저장 of the owner's name came to (FR-L44.7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameSave {
+    Saved,
+    /// The call needs the owner key; the carried text is the error for [`crate::app::ui::cr::notice`].
+    OwnerRequired(String),
+    Refused,
+    Failed,
+}
+
+/// Saves the owner's name on the main server and shows the saved name; `done` gets the outcome.
+pub fn save_owner_name(name: String, done: impl FnOnce(NameSave) + Send + 'static) {
+    let Some(s) = crate::app::services::try_services() else {
+        return;
+    };
+    s.spawn(async move {
+        let out = match s.client.api().set_owner_name(&name).await {
+            Ok(p) => {
+                s.ui.live.owner_name.set(crate::app::account::owner_name(Some(&p)));
+                NameSave::Saved
+            }
+            Err(e) if e.is_owner_required() => NameSave::OwnerRequired(e.to_string()),
+            Err(e) if e.is_invalid_name() => NameSave::Refused,
+            Err(e) => {
+                tracing::debug!("owner name save failed: {e}");
+                NameSave::Failed
+            }
+        };
+        done(out);
+    });
+}
+
 async fn fetch_usage_summary(s: &'static Services) {
-    let got = s.client.api().usage_summary(&UsagePeriod::Days(14), None).await.map_err(|e| e.to_string());
+    let got = match &s.demo {
+        Some(_) => Ok(crate::app::demo::usage_summary(crate::app::demo::now_ms())),
+        None => s.client.api().usage_summary(&UsagePeriod::Days(14), None).await.map_err(|e| e.to_string()),
+    };
     let old = s.ui.live.usage_summary.get_untracked();
     let new = settle(&old, got);
     if new != old {
@@ -331,9 +397,61 @@ async fn fetch_usage_summary(s: &'static Services) {
     }
 }
 
+/// Ask for each member's turns and tokens over the last 7 days in the device's zone now (Home's
+/// dashboard opened: the 팀원별 효율 tile and the 성공률 KPI, FR-L23.2). The slow timer keeps it
+/// current after that.
+pub fn request_members_usage() {
+    let Some(s) = crate::app::services::try_services() else {
+        return;
+    };
+    s.spawn(async move { fetch_members_usage(s).await });
+}
+
+/// Read `GET /api/usage/members?days=7&tz=<device zone>`. The demo answers from
+/// `demo::members_usage` over its own sessions, and the tile marks those figures 예시.
+async fn fetch_members_usage(s: &'static Services) {
+    use crate::app::ui::home::{local_time_zone, EFF_DAYS};
+    let got = match &s.demo {
+        Some(_) => {
+            let sessions: Vec<(String, String)> = s.client.read(|st| {
+                st.projects()
+                    .into_iter()
+                    .flat_map(|p| p.sessions)
+                    .filter_map(|id| st.session(&id).filter(|v| !v.record.archived).map(|v| (id.clone(), v.record.agent.clone())))
+                    .collect()
+            });
+            Ok(crate::app::demo::members_usage(crate::app::demo::now_ms(), &sessions))
+        }
+        None => s.client.api().usage_members(EFF_DAYS, &local_time_zone()).await.map_err(|e| e.to_string()),
+    };
+    let old = s.ui.live.members_usage.get_untracked();
+    let new = settle(&old, got);
+    if new != old {
+        s.ui.live.members_usage.set(new);
+    }
+}
+
 async fn fetch_project_day(s: &'static Services, project: &str) {
     let today = crate::app::ui::home::today_utc();
-    let got = s.client.api().usage_summary(&UsagePeriod::Day(today), Some(project)).await.map_err(|e| e.to_string());
+    let got = match &s.demo {
+        Some(_) => {
+            let sessions: Vec<(String, String)> = s.client.read(|st| {
+                st.projects()
+                    .into_iter()
+                    .filter(|p| p.name == project)
+                    .flat_map(|p| p.sessions)
+                    .filter_map(|id| st.session(&id).map(|v| (id.clone(), v.record.agent.clone())))
+                    .collect()
+            });
+            Ok(crate::app::demo::project_day(crate::app::demo::now_ms(), &sessions))
+        }
+        None => s
+            .client
+            .api()
+            .usage_summary(&UsagePeriod::Day(today), Some(project))
+            .await
+            .map_err(|e| e.to_string()),
+    };
     let old = s.ui.live.project_day.get_untracked().get(project).cloned().unwrap_or_default();
     let new = settle(&old, got);
     if new != old {
@@ -372,7 +490,10 @@ pub fn request_computer_load() {
 }
 
 async fn fetch_computer_load(s: &'static Services) {
-    let got = s.client.api().computer_load().await.map_err(|e| e.to_string());
+    let got = match &s.demo {
+        Some(_) => Ok(crate::app::demo::computer_load(crate::app::demo::now_ms().max(0) as u64)),
+        None => s.client.api().computer_load().await.map_err(|e| e.to_string()),
+    };
     let old = s.ui.live.computer_load.get_untracked();
     let new = match got {
         Ok(l) => Load::Ready(l),
@@ -404,7 +525,10 @@ pub fn request_subagents(session_id: &str) {
 }
 
 async fn fetch_subagents(s: &'static Services, id: &str) {
-    let got = s.client.api().subagents(id).await.map_err(|e| e.to_string());
+    let got = match &s.demo {
+        Some(_) => Ok(crate::app::demo::subagents(id)),
+        None => s.client.api().subagents(id).await.map_err(|e| e.to_string()),
+    };
     let old = s.ui.live.subagents.get_untracked().get(id).cloned().unwrap_or_default();
     let new = match got {
         Ok(v) => Load::Ready(v),
@@ -438,7 +562,7 @@ pub fn request_project_prs(project: &str) {
     services().spawn(async move { fetch_project_prs(services(), &project).await });
 }
 
-/// Read `git/prs` (open, FR-G8) for one project.
+/// Read `git/prs` (open, FR-G8) for one project; the demo's git source answers in the demo.
 async fn fetch_project_prs(s: &'static Services, project: &str) {
     use crate::app::ui::session::PrList;
     use crate::app::ui::vcs::{fetch_prs, PrFilter};
@@ -452,8 +576,47 @@ async fn fetch_project_prs(s: &'static Services, project: &str) {
     }
 }
 
+/// Projects whose timeline card was shown; the slow timer refreshes them (FR-L18.5).
+static WATCHED_TIMELINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Ask for a project's agent communication timeline now (the status view opened). Cheap to call
+/// on every composition; the slow timer keeps it current after that.
+pub fn request_project_timeline(project: &str) {
+    {
+        let mut w = WATCHED_TIMELINES.lock().unwrap_or_else(|e| e.into_inner());
+        if w.iter().any(|p| p == project) {
+            return;
+        }
+        w.push(project.to_string());
+    }
+    let project = project.to_string();
+    services().spawn(async move { fetch_project_timeline(services(), &project).await });
+}
+
+/// Read `GET /api/projects/{name}/timeline`; a failed refresh keeps a timeline already read.
+async fn fetch_project_timeline(s: &'static Services, project: &str) {
+    let got = s.client.api().project_timeline(project).await.map_err(|e| e.to_string());
+    let old = s.ui.live.project_timeline.get_untracked().get(project).cloned().unwrap_or_default();
+    let new = crate::app::ui::session::settle_timeline(&old, got);
+    if new != old {
+        s.ui.live.project_timeline.update(|m| {
+            m.insert(project.to_string(), new);
+        });
+    }
+}
+
+async fn fetch_projects_timelines(s: &'static Services) {
+    let projects = WATCHED_TIMELINES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for p in projects {
+        fetch_project_timeline(s, &p).await;
+    }
+}
+
 /// Every session's latest activity (FR-S17); the event pushes keep it after that.
 async fn fetch_activities(s: &'static Services) {
+    if s.demo.is_some() {
+        return;
+    }
     match s.client.api().session_activities().await {
         Ok(list) => {
             s.client.apply(Input::ActivitiesLoaded(list));
@@ -464,6 +627,9 @@ async fn fetch_activities(s: &'static Services) {
 
 /// Which computer each session runs on (FR-X7b), read with the computer list.
 async fn fetch_placements(s: &'static Services) {
+    if s.demo.is_some() {
+        return;
+    }
     match s.client.api().placements().await {
         Ok(p) => {
             s.client.apply(Input::PlacementsLoaded { default: p.default, sessions: p.sessions.into_iter().collect() });
@@ -495,6 +661,9 @@ async fn fetch_projects_prs(s: &'static Services) {
 /// each harness's settings, the profiles and the pickers' model list. A part that fails keeps
 /// what the screen had. Also called after the screen wrote a change.
 pub async fn refresh_agent_settings(s: &'static Services) {
+    if s.demo.is_some() {
+        return;
+    }
     let defaults = s.client.api().agent_defaults().await.ok();
     let settings = s.client.api().agent_settings().await.ok();
     let profiles = s.client.api().agent_profiles().await.ok();
@@ -517,6 +686,26 @@ pub async fn refresh_agent_settings(s: &'static Services) {
 }
 
 async fn refresh_slow(s: &'static Services, first: bool) {
+    // Demo only (#199): the same signals, filled from the demo source; no request is made.
+    if s.demo.is_some() {
+        let now = crate::app::demo::now_ms();
+        let acc = crate::app::demo::accounts();
+        let gpt = crate::app::demo::chatgpt_accounts(now);
+        let usg = crate::app::demo::usage(now);
+        let agt = crate::app::demo::agents();
+        s.ui.live.accounts.set(acc);
+        s.ui.live.chatgpt.set(gpt);
+        s.ui.live.usage.set(usg);
+        s.ui.live.agents.set(agt);
+        crate::app::ui::home::install_catalog(crate::app::ui::home::catalog_from_server(&crate::app::demo::agent_models()));
+        fetch_owner_name(s).await;
+        fetch_usage_summary(s).await;
+        fetch_members_usage(s).await;
+        fetch_project_days(s).await;
+        refresh_watched_metrics(s).await;
+        fetch_projects_prs(s).await;
+        return;
+    }
     // Computers: list at once without probing so the list renders before reachability is
     // known (FR-L3), then probe and update in place.
     if first
@@ -526,6 +715,7 @@ async fn refresh_slow(s: &'static Services, first: bool) {
             s.client.apply(Input::ComputersLoaded(merged));
         }
     // Every slow round: a switch or activity push missed while disconnected is caught here.
+    fetch_owner_name(s).await;
     fetch_placements(s).await;
     fetch_activities(s).await;
     refresh_watched_metrics(s).await;
@@ -544,15 +734,17 @@ async fn refresh_slow(s: &'static Services, first: bool) {
         Err(e) => tracing::debug!("usage refresh failed: {e}"),
     }
     fetch_usage_summary(s).await;
+    fetch_members_usage(s).await;
     if !first {
         fetch_github(s, false).await;
     }
     fetch_project_days(s).await;
     fetch_projects_prs(s).await;
+    fetch_projects_timelines(s).await;
     match s.client.agents().await {
         Ok(a) => {
             s.ui.live.agents_checked_ms
-                .set(Some(crate::app::ui::agents::latest_detected_at(&a).unwrap_or_else(|| crate::app::clock::now_ms().max(0) as u64)));
+                .set(Some(crate::app::ui::agents::latest_detected_at(&a).unwrap_or_else(|| crate::app::demo::now_ms().max(0) as u64)));
             s.ui.live.agents.set(a);
         }
         Err(e) => tracing::debug!("agents refresh failed: {e}"),

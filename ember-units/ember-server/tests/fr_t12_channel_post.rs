@@ -337,3 +337,233 @@ async fn fr_t12_instructions_name_channel_post() {
     assert!(text.contains("ember-a2a channel post <channel-id>"), "{text}");
     assert!(text.contains("not shown in the channel"), "{text}");
 }
+
+/// Real model turns calling `channel_post`, one per harness, recorded on 2026-12-05 (#1350).
+///
+/// Each harness was given the `ember-channels` server through its own extension point (Claude
+/// Code `--mcp-config`, Codex `-c mcp_servers.…` with `approval_mode="approve"`, agy
+/// `.agents/mcp_config.json`, ACP `session/new` `mcpServers` on `agy acp`) and one prompt holding
+/// a mention header. The server it talked to was a recorder answering with the same
+/// `initialize` and `tools/list` as `ember-a2a mcp`; `<harness>.frames.jsonl` is every frame the
+/// harness sent it, `<harness>.stream.jsonl` is what the harness printed. Local paths are
+/// rewritten to `/work/...` and `/home/user`.
+///
+/// The tests replay the recorded frames, in order, into the real `ember-a2a mcp` with a member's
+/// runtime token, so the harness's own handshake and call reach the real server and the post
+/// lands in the channel.
+mod recorded_turns {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    /// The channel id in the recorded prompt; the replay swaps it for the test channel's id.
+    const RECORDED_CHANNEL: &str = "6f1c2a9e-1b7d-4c55-9e0a-3f2b8d4c7a10";
+
+    fn fixture(name: &str) -> Vec<Value> {
+        let path = format!("{}/tests/fixtures/channel_post_turns/{name}", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        text.lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{path}: not JSON ({e}): {l}")))
+            .collect()
+    }
+
+    /// The one `tools/call` the harness sent: it names `channel_post`, passes only `channel` and
+    /// `text`, and uses the channel id from the mention header.
+    fn recorded_call(frames: &[Value]) -> &Value {
+        let calls: Vec<_> = frames.iter().filter(|f| f["method"] == "tools/call").collect();
+        assert_eq!(calls.len(), 1, "one call per turn: {calls:?}");
+        let p = &calls[0]["params"];
+        assert_eq!(p["name"], "channel_post", "{p}");
+        let args = p["arguments"].as_object().expect("arguments object");
+        let mut keys: Vec<_> = args.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["channel", "text"], "{p}");
+        assert_eq!(args["channel"], RECORDED_CHANNEL, "{p}");
+        assert!(!args["text"].as_str().unwrap().trim().is_empty());
+        let methods: Vec<_> = frames.iter().filter_map(|f| f["method"].as_str()).collect();
+        let at = |m: &str| methods.iter().position(|x| *x == m).unwrap_or_else(|| panic!("no {m} in {methods:?}"));
+        assert!(at("initialize") < at("tools/list") && at("tools/list") < at("tools/call"), "{methods:?}");
+        &p["arguments"]["text"]
+    }
+
+    /// Replay `frames` into the real `ember-a2a mcp` as `alpha`, mentioned in `review`; return the
+    /// answer to the `tools/call` and the channel log.
+    async fn replay(frames: &[Value]) -> (Value, Vec<Value>, String) {
+        let w = world().await;
+        w.mention(&w.alpha);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr: SocketAddr = listener.local_addr().unwrap();
+        let served = auth::protect(w.app.clone(), ServerAuth::new(w.server_token.clone(), addr, []));
+        tokio::spawn(async move { axum::serve(listener, served).await.unwrap() });
+        let token = w.token(&w.alpha);
+        let channel = w.channel.clone();
+        let frames: Vec<Value> = frames
+            .iter()
+            .map(|f| serde_json::from_str(&f.to_string().replace(RECORDED_CHANNEL, &channel)).unwrap())
+            .collect();
+        let url = format!("http://{addr}");
+        let answers = tokio::task::spawn_blocking(move || {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_ember-a2a"))
+                .arg("mcp")
+                .env("EMBER_URL", &url)
+                .env("EMBER_RUNTIME_TOKEN", &token)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            let mut out = BufReader::new(child.stdout.take().unwrap());
+            let mut answers = vec![];
+            for f in &frames {
+                writeln!(stdin, "{f}").unwrap();
+                stdin.flush().unwrap();
+                if f.get("id").is_some() {
+                    let mut line = String::new();
+                    out.read_line(&mut line).unwrap();
+                    let v: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"));
+                    assert_eq!(v["id"], f["id"], "answers come in order: {v}");
+                    answers.push((f["method"].as_str().unwrap().to_string(), v));
+                }
+            }
+            drop(stdin);
+            assert_eq!(child.wait().unwrap().code(), Some(0));
+            answers
+        })
+        .await
+        .unwrap();
+        for (method, v) in &answers {
+            match method.as_str() {
+                "initialize" => assert_eq!(v["result"]["serverInfo"]["name"], "ember-channels", "{v}"),
+                "tools/list" => assert_eq!(v["result"]["tools"][0]["name"], "channel_post", "{v}"),
+                "server/discover" => assert_eq!(v["error"]["code"], -32601, "{v}"),
+                _ => {}
+            }
+        }
+        let call = answers.into_iter().find(|(m, _)| m == "tools/call").expect("the call was answered").1;
+        let log = w.log().await;
+        (call, log, w.alpha.clone())
+    }
+
+    async fn assert_turn_posts(harness: &str) {
+        let frames = fixture(&format!("{harness}.frames.jsonl"));
+        let text = recorded_call(&frames).clone();
+        let (call, log, alpha) = replay(&frames).await;
+        assert!(call["result"]["isError"].is_null(), "{call}");
+        assert!(call["result"]["content"][0]["text"].as_str().unwrap().starts_with("Posted message "), "{call}");
+        let mine: Vec<_> = log.iter().filter(|m| m["from"] == alpha.as_str()).collect();
+        assert_eq!(mine.len(), 1, "{log:?}");
+        assert_eq!(mine[0]["text"], text);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn fr_t12_recorded_claude_code_turn_posts_through_the_real_server() {
+        let stream = fixture("claude.stream.jsonl");
+        let init = stream.iter().find(|l| l["type"] == "system" && l["mcp_servers"].is_array()).expect("init line");
+        assert_eq!(init["claude_code_version"], "2.1.337");
+        assert_eq!(init["mcp_servers"][0], json!({ "name": "ember-channels", "status": "connected", "source": "dynamic" }));
+        let uses: Vec<_> = stream
+            .iter()
+            .filter(|l| l["type"] == "assistant")
+            .flat_map(|l| l["message"]["content"].as_array().unwrap().iter())
+            .filter(|c| c["type"] == "tool_use" && c["name"] == "mcp__ember-channels__channel_post")
+            .collect();
+        assert_eq!(uses.len(), 1, "the model called the tool once by its MCP name");
+        let done = stream.iter().find(|l| l["type"] == "result").unwrap();
+        assert_eq!(done["is_error"], false);
+        let frames = fixture("claude.frames.jsonl");
+        assert_eq!(recorded_call(&frames), &uses[0]["input"]["text"]);
+        assert_turn_posts("claude").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn fr_t12_recorded_codex_turn_posts_through_the_real_server() {
+        let stream = fixture("codex.stream.jsonl");
+        let items: Vec<_> = stream
+            .iter()
+            .filter(|l| l["type"] == "item.completed" && l["item"]["type"] == "mcp_tool_call")
+            .map(|l| &l["item"])
+            .collect();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["server"], "ember-channels");
+        assert_eq!(items[0]["tool"], "channel_post");
+        assert_eq!(items[0]["status"], "completed");
+        assert!(items[0]["error"].is_null());
+        // approval_mode="approve" let the call run with no approval request: none is in the stream.
+        assert!(stream.iter().all(|l| !l.to_string().contains("elicitation")));
+        let frames = fixture("codex.frames.jsonl");
+        assert!(frames.iter().all(|f| f["method"] != "elicitation/create"));
+        assert_eq!(recorded_call(&frames), &items[0]["arguments"]["text"]);
+        assert_turn_posts("codex").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn fr_t12_recorded_agy_turn_posts_through_the_real_server() {
+        let stream = fixture("agy.stream.jsonl");
+        let done: Vec<_> = stream
+            .iter()
+            .map(|l| &l["step_update"])
+            .filter(|s| s["tool_name"] == "call_mcp_tool" && s["state"] == "DONE")
+            .collect();
+        assert_eq!(done.len(), 1);
+        let p = &done[0]["tool_info"]["parameters"];
+        // The call reaches agy's tools as `call_mcp_tool {ServerName, ToolName}`.
+        assert_eq!(p["ServerName"], "ember-channels");
+        assert_eq!(p["ToolName"], "channel_post");
+        assert!(done[0]["tool_info"]["output"].as_str().unwrap().starts_with("Posted message "));
+        let result = stream.iter().find(|l| l["event"] == "result").unwrap();
+        assert_eq!(result["result"]["status"], "SUCCESS");
+        let frames = fixture("agy.frames.jsonl");
+        assert_eq!(frames.iter().find(|f| f["method"] == "initialize").unwrap()["params"]["clientInfo"]["name"], "antigravity-client");
+        assert_eq!(recorded_call(&frames), &p["Arguments"]["text"]);
+        assert_turn_posts("agy").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn fr_t12_recorded_acp_turn_posts_through_the_real_server() {
+        let stream = fixture("acp.stream.jsonl");
+        // The session was opened with the server in the shape Ember's ACP adapter sends.
+        let new: Vec<_> = stream
+            .iter()
+            .filter(|l| l["dir"] == "client" && l["frame"]["method"] == "session/new")
+            .map(|l| &l["frame"])
+            .collect();
+        assert_eq!(new.len(), 1);
+        let server = &new[0]["params"]["mcpServers"][0];
+        assert_eq!(server["name"], "ember-channels");
+        assert!(server["args"].is_array() && server["env"].is_array(), "{server}");
+        let shape = fixture_shape();
+        let keys = |v: &Value| {
+            let mut k: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+            k.sort();
+            k
+        };
+        assert_eq!(keys(server), keys(&shape["params"]["mcpServers"][0]));
+        // The agent asked once before running the tool, naming server and tool.
+        let asks: Vec<_> = stream
+            .iter()
+            .filter(|l| l["dir"] == "agent" && l["frame"]["method"] == "session/request_permission")
+            .map(|l| &l["frame"]["params"]["toolCall"])
+            .collect();
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks[0]["name"], "mcp_ember-channels_channel_post");
+        let completed: Vec<_> = stream
+            .iter()
+            .map(|l| &l["frame"]["params"]["update"])
+            .filter(|u| u["sessionUpdate"] == "tool_call_update" && u["status"] == "completed")
+            .collect();
+        assert_eq!(completed.len(), 1);
+        assert_eq!(completed[0]["name"], "mcp_ember-channels_channel_post");
+        let end = stream.iter().find(|l| l["frame"]["result"]["stopReason"].is_string()).unwrap();
+        assert_eq!(end["frame"]["result"]["stopReason"], "end_turn");
+        let frames = fixture("acp.frames.jsonl");
+        assert_eq!(recorded_call(&frames), &completed[0]["args"]["text"]);
+        assert_turn_posts("acp").await;
+    }
+
+    fn fixture_shape() -> Value {
+        let path = format!("{}/tests/fixtures/acp/session_new_channel_post.json", env!("CARGO_MANIFEST_DIR"));
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+}

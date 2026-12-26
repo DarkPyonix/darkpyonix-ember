@@ -4,17 +4,18 @@ Status: **written, not yet run.** The script and this note were written without 
 process (no build was available and the session does not start servers); the first run by the
 leader is the first verification. Script: `ember-units/ember-server/scripts/real-server-smoke.sh`.
 
-This harness runs the actual app against an actual ember server and ember node on this Mac, with
-real agent sessions, so sessions, transcripts, approvals, restarts, A2A, channels and computers
-can be checked end to end.
+The demo (the app before a main server is chosen, FR-L44.1) shows the app with canned data and no server. This harness runs
+the actual app against an actual ember server and ember node on this Mac, with real agent
+sessions, so the parts the demo cannot show (sessions, transcripts, approvals, restarts, A2A,
+channels, computers) can be checked end to end.
 
 ## 1. What it starts
 
 | Process | Address | Data | Notes |
 |---|---|---|---|
-| `ember-server` | `127.0.0.1:18740` (`SMOKE_PORT`) | `<run>/server` (`EMBER_DATA_DIR`) | `EMBER_SCRIPTED_AGENT=1`, `EMBER_HUB_URL=off`, `EMBER_SERVER_RELAY=off`, `EMBER_TRANSPORT=1` with `EMBER_RELAY_URL=off`, no guest door, `TMPDIR=<run>/tmp`; its printed peer id is kept in `<run>/server-peer-id` |
-| `ember-node` | `127.0.0.1:18741` (`SMOKE_NODE_PORT`) | `<run>/node` (`EMBER_NODE_STATE_DIR`) | loopback listener on that address; transport always on (random TCP port, kept in `<run>/node-transport-port`), `EMBER_RELAY_URL=off`; the server's peer id in `<run>/node/allowed-peers`; roots `<run>/work` only, `EMBER_NODE_KEEP_PTY=0`; its printed peer id is kept in `<run>/node-peer-id` |
-| `ember-app` | | `<run>/app` (`EMBER_DATA_DIR`) | `EMBER_SERVER_URL` set, token from `<run>/app/server-token` |
+| `ember-server` | `127.0.0.1:18740` (`SMOKE_PORT`) | `<run>/server` (`EMBER_DATA_DIR`) | built with the feature `scripted-agent` (the scripted test agent), `EMBER_HUB_URL=off`, `EMBER_SERVER_RELAY=off`, `EMBER_TRANSPORT=1` with `EMBER_RELAY_URL=off`, no guest door, `TMPDIR=<run>/tmp`; its printed peer id is kept in `<run>/server-peer-id` |
+| `ember-node` | `127.0.0.1:18741` (`SMOKE_NODE_PORT`) | `<run>/node` (`EMBER_NODE_STATE_DIR`) | its letify transport listener on that address (`EMBER_NODE_TRANSPORT_LISTEN`, kept in `<run>/node-transport-port`); the node serves no HTTP; `EMBER_RELAY_URL=off`; the server's peer id in `<run>/node/allowed-peers`; roots `<run>/work` only; its printed peer id is kept in `<run>/node-peer-id` |
+| `ember-app` | | `<run>/app` (`EMBER_DATA_DIR`) | `EMBER_SERVER_URL` set (so no demo data), token from `<run>/app/server-token` |
 
 `<run>` is `<repo>/.scratch/real-server-smoke/live` for `up` and `.../check` for `check`
 (`SMOKE_DIR` moves both, but only to a place inside the repository, as `AGENTS.md` requires).
@@ -93,9 +94,8 @@ The server token stays in `<run>/server/server-token` (written by the server, 06
 copies the script makes: a curl header file (`<run>/secrets/auth.header`, used as `-H @file`)
 and the app's `<run>/app/server-token`. No token is put on a command line the script runs or
 printed. The computer registration carries no secret: no URL and no node token, only the node's
-peer id and transport address (`FR-X9h`). The node's loopback listener keeps its own token, which
-the node makes at start and writes to `<run>/node/local.json` (0600); the script does not need it,
-because the only call it makes there is the token-free `/health`.
+peer id and transport address (`FR-X9h`). The node has no loopback listener and no token the
+script would need: it serves only work over its transport.
 
 ## 4. `check`: what it proves without a model
 
@@ -158,7 +158,7 @@ run. `reset` deletes it.
 
 - Logs: `<run>/logs/server.log`, `node.log`, `app.log`.
 - `port N is held by pid P`: something else listens there. Set `SMOKE_PORT` / `SMOKE_NODE_PORT`.
-- The app shows sample sessions (`demo-s1` and the like): the client has no demo mode, so the app
-  binary is an old build; check the path it printed.
+- The app shows demo data: the script sets `EMBER_SERVER_URL`, so the app binary may be an
+  old build; check the path it printed.
 - A Claude Code session fails at its first message: run `claude --version` and check the login in
   a terminal; `EMBER_CLAUDE_BIN` picks another binary.

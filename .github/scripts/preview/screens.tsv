@@ -4,6 +4,9 @@
 # after load). A lone '-' means none. A '-' in the mockup page column means the mockup has no
 # state with a deterministic entry for that screen: the app is captured alone and no pair is made.
 home	home	-	home.html	-	-
+home-dash	home	EMBER_CR_DASH=open	home.html#dash	-	-
+home-pull	home	EMBER_CR_DASH=pull	home.html#pull	-	-
+account-setup	home	EMBER_CR_ACCOUNT_SHEET=1	home.html	-	var a=[].slice.call(document.querySelectorAll('[data-act=account]'));(a.filter(function(e){return e.offsetParent})[0]||a[0]).click()
 project-list	project	-	project.html	-	-
 project-detail	project-detail	-	project.html#ember	-	-
 project-sheet-new	project	EMBER_CR_PROJECT_SHEET=new	project.html	-	document.querySelector('[data-act=pnew]').click()
@@ -11,7 +14,7 @@ project-sheet-settings	project	EMBER_CR_PROJECT_SHEET=settings	project.html	-	do
 sessions-multi	session	EMBER_CR_SESSION_VIEW=multi	conversation.html#p:ember	ember-mock-view:ember=multi	-
 sessions-single	session	EMBER_CR_SESSION_VIEW=single	conversation.html#p:ember	ember-mock-view:ember=single	-
 sessions-status	session	EMBER_CR_SESSION_VIEW=status	conversation.html#p:ember	ember-mock-view:ember=status	-
-conversation-single	conversation	EMBER_CR_SESSION_VIEW=single EMBER_CR_SESSION=demo-s1	conversation.html#s1	-	-
+conversation-single	conversation	EMBER_CR_SESSION_VIEW=single	conversation.html#s1	-	-
 channels-list	channels	-	channels.html	-	-
 channels-room	channels	EMBER_CR_ROOM=0	channels.html#r1	-	-
 vcs-changes	vcs	EMBER_CR_VCS_SECTION=changes	vcs.html#ember/changes	-	-
@@ -37,3 +40,4 @@ search	search	-	-	-	-
 new-session	new-session	-	-	-	-
 tools	tools	-	tools.html	-	-
 tools-access	tools	EMBER_CR_TOOLS_SHEET=cli:gh	tools.html#cli:gh	-	-
+editor	editor	-	editor.html	-	-

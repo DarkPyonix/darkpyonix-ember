@@ -6,9 +6,11 @@ pub mod theme;
 pub mod components;
 pub mod a11y;
 pub mod compat;
+// A review window: compiled in review-capture builds only (FR-L37).
+#[cfg(any(test, feature = "review-capture"))]
 pub mod gallery;
-/// Test and preview builds only (`--cfg compose_rust_preview`): never in the shipping app.
-#[cfg(any(test, compose_rust_preview))]
+/// The `#[Preview]` entries. Unit tests only: the preview tool builds the crate's library tests.
+#[cfg(test)]
 pub mod previews;
 pub mod shell;
 pub mod launcher;
@@ -36,7 +38,11 @@ pub mod vcs;
 pub mod settings;
 pub mod device_scope;
 pub mod editor_settings;
+pub mod vscode_import;
+pub mod account;
+pub mod manager_forward;
 pub mod hub_pairing;
 pub mod this_device;
+pub mod key_problem;
 pub mod self_update;
 pub mod owner_claim;

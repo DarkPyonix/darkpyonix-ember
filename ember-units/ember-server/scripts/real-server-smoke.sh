@@ -19,7 +19,7 @@
 # Secrets: the server token stays in a 0600 file under the run directory. It is passed to curl as a
 # header file (`-H @file`), so it is never on a command line this script runs, and never printed.
 # The node is registered by its peer id (FR-X9h): the registration carries no URL and no token. The
-# node's loopback token is its own: it makes one at start and keeps it in its 0600 `local.json`.
+# node serves no HTTP: it takes work over its transport only.
 set -euo pipefail
 # Throwaway keys stay in the run directory, never in the login keychain (FR-S13: auto would
 # probe the OS keystore and could raise a prompt).
@@ -76,7 +76,7 @@ build_help() {
 
 Build them once (one build at a time, AGENTS.md), from $R:
 
-  (cd ember-units/ember-server && CARGO_BUILD_JOBS=2 cargo build --release --bins)   # ember-server, ember-shim, ember-a2a, ember-exec
+  (cd ember-units/ember-server && CARGO_BUILD_JOBS=2 cargo build --release --bins --features scripted-agent)   # ember-server (with the scripted test agent), ember-shim, ember-a2a, ember-exec
   (cd ember-units/ember-node   && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-node
   (cd ember-units/ember-client    && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-app
 
@@ -168,8 +168,9 @@ start_server() {
   alive "$RUN/server.pid" && { say "ember-server already running (pid $(cat "$RUN/server.pid"))"; return 0; }
   port_free "$PORT" "$RUN/server.pid"
   # Isolation: own data dir and TMPDIR (private MCP config files), no hub, no relay roles and no
-  # relay, no guest door. The transport is on (EMBER_TRANSPORT=1): the server reaches
-  # the node over it by peer id (FR-X9h). EMBER_SCRIPTED_AGENT=1 offers the no-model test agent.
+  # relay, no guest door, no demo data. The transport is on (EMBER_TRANSPORT=1): the server reaches
+  # the node over it by peer id (FR-X9h). The binary is built with the feature scripted-agent, which
+  # offers the no-model test agent (SPEC FR-D1).
   # Owner presence (FR-S12, #784) is left in its default, warn: this harness answers approvals
   # with curl and the server token alone and holds no owner key. The server logs each such call.
   # When enforce becomes the default, this harness needs EMBER_OWNER_PRESENCE=warn or a claim.
@@ -178,9 +179,9 @@ start_server() {
   local from; from="$(log_lines "$LOGS/server.log")"
   env -u EMBER_GUEST_LISTEN -u EMBER_SERVER_TOKEN -u EMBER_TRANSPORT_LISTEN \
     -u EMBER_ACP_AGENTS -u EMBER_ACP_AGENTS_FILE -u EMBER_HOSTED \
-    "${extra_env[@]}" \
+    ${extra_env[@]+"${extra_env[@]}"} \
     EMBER_OWNER_PRESENCE=warn EMBER_TRANSPORT=1 EMBER_RELAY_URL=off \
-    EMBER_DATA_DIR="$SD" EMBER_LISTEN="127.0.0.1:$PORT" EMBER_SCRIPTED_AGENT=1 \
+    EMBER_DATA_DIR="$SD" EMBER_LISTEN="127.0.0.1:$PORT" \
     EMBER_HUB_URL=off EMBER_SERVER_RELAY=off TMPDIR="$RUN/tmp" RUST_LOG="${RUST_LOG:-info}" \
     nohup "$SERVER_BIN" >>"$LOGS/server.log" 2>&1 &
   echo $! >"$RUN/server.pid"
@@ -202,22 +203,20 @@ start_node() {
   [ -s "$RUN/server-peer-id" ] || die "start the server first: the node needs its peer id"
   # FR-N3: the node takes work only from the peer ids in <state dir>/allowed-peers.
   cp "$RUN/server-peer-id" "$ND/allowed-peers"
-  # The node always runs its transport (FR-X9h). EMBER_NODE_LISTEN is its loopback listener for
-  # programs on this computer; the health check below uses it, and needs no token.
+  # The node always runs its transport (FR-X9h) and serves nothing else: its letify listener is
+  # bound at the node port (EMBER_NODE_TRANSPORT_LISTEN), the address it is registered with.
   local from; from="$(log_lines "$LOGS/node.log")"
-  env -u EMBER_NODE_TRANSPORT -u EMBER_NODE_SOCKS_LISTEN -u EMBER_NODE_TOKEN -u EMBER_NODE_ALLOWED_PEERS \
+  env -u EMBER_NODE_SOCKS_LISTEN -u EMBER_NODE_TOKEN -u EMBER_NODE_ALLOWED_PEERS \
     -u EMBER_LETIFY_ADVERTISE \
-    EMBER_NODE_LISTEN="127.0.0.1:$NODE_PORT" EMBER_RELAY_URL=off \
-    EMBER_NODE_ROOTS="$WORK" EMBER_NODE_STATE_DIR="$ND" EMBER_NODE_KEEP_PTY=0 EMBER_HUB_URL=off \
+    EMBER_NODE_TRANSPORT_LISTEN="127.0.0.1:$NODE_PORT" EMBER_RELAY_URL=off \
+    EMBER_NODE_ROOTS="$WORK" EMBER_NODE_STATE_DIR="$ND" EMBER_HUB_URL=off \
     TMPDIR="$RUN/tmp" RUST_LOG="${RUST_LOG:-info}" \
     nohup "$NODE_BIN" >>"$LOGS/node.log" 2>&1 &
   echo $! >"$RUN/node.pid"
-  wait_http "http://127.0.0.1:$NODE_PORT/health" "ember-node"
   printed_id "$LOGS/node.log" "$from" "ember node peer id: " >"$RUN/node-peer-id" \
     || die "the node printed no peer id; see $LOGS/node.log"
-  node_transport_port >"$RUN/node-transport-port" \
-    || die "could not find the node's transport port (lsof); see $LOGS/node.log"
-  say "ember-node on 127.0.0.1:$NODE_PORT, transport 127.0.0.1:$(cat "$RUN/node-transport-port") (pid $(cat "$RUN/node.pid"), roots $WORK, log $LOGS/node.log)"
+  echo "$NODE_PORT" >"$RUN/node-transport-port"
+  say "ember-node on transport 127.0.0.1:$NODE_PORT (pid $(cat "$RUN/node.pid"), roots $WORK, log $LOGS/node.log)"
 }
 
 # log_lines <file>: how many lines it has now (0 when missing), so a start reads only its own lines.
@@ -235,20 +234,10 @@ printed_id() {
   return 1
 }
 
-# node_transport_port: the node binds its letify TCP listener on a random port and, without a hub,
-# advertises no direct address, so the port is read from the node process's TCP listeners: the
-# one that is not its loopback HTTP listener.
-node_transport_port() {
-  local port
-  port="$(lsof -nP -a -p "$(cat "$RUN/node.pid")" -iTCP -sTCP:LISTEN -Fn 2>/dev/null \
-    | sed -n 's/^n.*:\([0-9][0-9]*\)$/\1/p' | grep -vx "$NODE_PORT" | head -1)"
-  [ -n "$port" ] && echo "$port"
-}
-
 start_app() {
   stop_pid "$RUN/app.pid" ember-app
-  # EMBER_SERVER_URL names the run's server. EMBER_DATA_DIR keeps the app's cache, prefs and
-  # token copy here instead of ~/Library/Application Support/ember.
+  # Real server mode: EMBER_SERVER_URL set, so the app is not on demo data (FR-L44.1). EMBER_DATA_DIR keeps the app's
+  # cache, prefs and token copy here instead of ~/Library/Application Support/ember.
   env -u EMBER_SERVER_TOKEN \
     EMBER_SERVER_URL="$BASE" EMBER_DATA_DIR="$AD" TMPDIR="$RUN/tmp" \
     nohup "$APP_BIN" >>"$LOGS/app.log" 2>&1 &
@@ -391,9 +380,9 @@ cmd_check() {
 
   # FR-L1 / FR-S1: project and sessions.
   api POST /api/projects "{\"name\":\"$P\"}"; expect "FR-L1 create project $P" "201|200"
-  api POST /api/sessions "{\"project\":\"$P\",\"agent\":\"scripted\",\"cwd\":\"$WORK/$P\",\"title\":\"alpha\"}"
+  api POST /api/sessions "{\"chat_mode\":\"agent\",\"project\":\"$P\",\"agent\":\"scripted\",\"cwd\":\"$WORK/$P\",\"title\":\"alpha\"}"
   expect "FR-S1 create session alpha (scripted)" 201; A="$(j '.id')"
-  api POST /api/sessions "{\"project\":\"$P\",\"agent\":\"scripted\",\"cwd\":\"$WORK/$P\",\"title\":\"beta\"}"
+  api POST /api/sessions "{\"chat_mode\":\"agent\",\"project\":\"$P\",\"agent\":\"scripted\",\"cwd\":\"$WORK/$P\",\"title\":\"beta\"}"
   expect "FR-S1 create session beta (scripted)" 201; B="$(j '.id')"
   api GET "/api/sessions?project=$P"
   n="$(j --arg a "$A" --arg b "$B" '[.[] | select(.id == $a or .id == $b)] | length')"
@@ -453,15 +442,21 @@ cmd_check() {
   settle "$B" || true
 
   # FR-S2 / FR-S3: the sessions and transcripts survive a server restart, and alpha resumes.
-  before="$(jq 'length' "$(events_of "$A")")"
+  before="$(jq -cS '.' "$(events_of "$A")")"
   stop_pid "$RUN/server.pid" ember-server >/dev/null
   start_server >/dev/null
   api GET "/api/sessions?project=$P"
   n="$(j --arg a "$A" --arg b "$B" '[.[] | select(.id == $a or .id == $b)] | length')"
   [ "$n" = 2 ] && ok "FR-S2 both sessions are listed after a server restart" || bad "FR-S2 both sessions are listed after a server restart" "found $n"
-  after="$(jq 'length' "$(events_of "$A")")"
-  [ "$after" = "$before" ] && ok "FR-S2 alpha's transcript is intact after the restart ($after events)" \
-    || bad "FR-S2 alpha's transcript is intact after the restart" "$before -> $after events"
+  # Every stored event is still there, unchanged. The server relaunches the agents that were live and
+  # stores one `resumed` event for each (FR-P8), sooner or later than this read.
+  after="$(jq -cS '.' "$(events_of "$A")")"
+  added="$(jq -cn --argjson before "$before" --argjson after "$after" \
+    'if $after[:($before | length)] == $before then [$after[($before | length):][].event.kind] else "changed" end')"
+  case "$added" in
+    '[]' | '["resumed"]') ok "FR-S2 alpha's transcript is intact after the restart" ;;
+    *) bad "FR-S2 alpha's transcript is intact after the restart" "events after the stored ones: $added" ;;
+  esac
   api POST "/api/sessions/$A/messages" '{"text":"after restart"}'; expect "FR-S2 alpha accepts a message after the restart" 202
   if wait_status "$A" waiting_for_approval; then ok "FR-S2 alpha resumes and runs a turn after the restart"; else bad "FR-S2 alpha resumes and runs a turn after the restart"; fi
   settle "$A" || true
@@ -477,11 +472,11 @@ cmd_check() {
     start_server >/dev/null
     local S1 S2 S3 m pid1 pid2 pid3
     mkdir -p "$WORK/$P/s1" "$WORK/$P/s2" "$WORK/$P/s3"
-    api POST /api/sessions "{\"project\":\"$P\",\"agent\":\"claude-code\",\"cwd\":\"$WORK/$P/s1\",\"title\":\"s8-one\"}"
+    api POST /api/sessions "{\"chat_mode\":\"agent\",\"project\":\"$P\",\"agent\":\"claude-code\",\"cwd\":\"$WORK/$P/s1\",\"title\":\"s8-one\"}"
     expect "FR-S8 create shim session s8-one" 201; S1="$(j '.id')"
-    api POST /api/sessions "{\"project\":\"$P\",\"agent\":\"claude-code\",\"cwd\":\"$WORK/$P/s2\",\"title\":\"s8-two\"}"
+    api POST /api/sessions "{\"chat_mode\":\"agent\",\"project\":\"$P\",\"agent\":\"claude-code\",\"cwd\":\"$WORK/$P/s2\",\"title\":\"s8-two\"}"
     expect "FR-S8 create shim session s8-two" 201; S2="$(j '.id')"
-    api POST /api/sessions "{\"project\":\"$P\",\"agent\":\"claude-code\",\"cwd\":\"$WORK/$P/s3\",\"title\":\"s8-three\"}"
+    api POST /api/sessions "{\"chat_mode\":\"agent\",\"project\":\"$P\",\"agent\":\"claude-code\",\"cwd\":\"$WORK/$P/s3\",\"title\":\"s8-three\"}"
     expect "FR-S8 create shim session s8-three" 201; S3="$(j '.id')"
     for sid in "$S1" "$S2" "$S3"; do
       api POST "/api/sessions/$sid/messages" '{"text":"go"}'
@@ -556,11 +551,11 @@ seed_live() {
   case "$CODE" in 201) say "registered smoke-node";; *) say "warning: registering smoke-node gave HTTP $CODE";; esac
   api POST /api/projects "{\"name\":\"$P\"}"
   case "$CODE" in 200|201) ;; *) die "creating project $P gave HTTP $CODE: $(head -c 300 "$RES")";; esac
-  api POST /api/sessions "{\"project\":\"$P\",\"agent\":\"claude-code\",\"model\":\"$MODEL\",\"cwd\":\"$WORK/$P\",\"title\":\"alpha\"}"
+  api POST /api/sessions "{\"chat_mode\":\"agent\",\"project\":\"$P\",\"agent\":\"claude-code\",\"model\":\"$MODEL\",\"cwd\":\"$WORK/$P\",\"title\":\"alpha\"}"
   [ "$CODE" = 201 ] || die "creating session alpha gave HTTP $CODE: $(head -c 300 "$RES")"; A="$(j '.id')"
-  api POST /api/sessions "{\"project\":\"$P\",\"agent\":\"claude-code\",\"model\":\"$MODEL\",\"cwd\":\"$WORK/$P\",\"title\":\"beta\"}"
+  api POST /api/sessions "{\"chat_mode\":\"agent\",\"project\":\"$P\",\"agent\":\"claude-code\",\"model\":\"$MODEL\",\"cwd\":\"$WORK/$P\",\"title\":\"beta\"}"
   [ "$CODE" = 201 ] || die "creating session beta gave HTTP $CODE: $(head -c 300 "$RES")"; B="$(j '.id')"
-  api POST /api/sessions "{\"project\":\"$P\",\"agent\":\"scripted\",\"cwd\":\"$WORK/$P\",\"title\":\"gamma\"}"
+  api POST /api/sessions "{\"chat_mode\":\"agent\",\"project\":\"$P\",\"agent\":\"scripted\",\"cwd\":\"$WORK/$P\",\"title\":\"gamma\"}"
   [ "$CODE" = 201 ] || die "creating session gamma gave HTTP $CODE: $(head -c 300 "$RES")"; C="$(j '.id')"
   api POST /api/channels "{\"project\":\"$P\",\"name\":\"smoke-room\",\"agents\":[\"$A\",\"$B\",\"$C\"]}"
   [ "$CODE" = 201 ] || say "warning: creating channel smoke-room gave HTTP $CODE"

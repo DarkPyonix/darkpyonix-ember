@@ -1,10 +1,17 @@
-//! Test and preview fixtures: sample projects, sessions, transcripts, usage, a sample git
-//! repository and the other data the screen tests and the `#[Preview]` entries draw with.
+//! The demo source (FR-L44.1, INTENT D69): the data ember-app serves itself until a main server
+//! is chosen.
 //!
-//! Built only for tests and preview builds (`cfg(any(test, compose_rust_preview))`); the app has
-//! no path to it. [`DemoSource`] fills a [`Client`]'s [`State`](crate::core::State) through
-//! [`Input`]s and changes that state for the actions a test drives, so a composed screen has
-//! something to show without a server.
+//! The app starts on it when no server is chosen (`config::main_server` gives
+//! `MainServer::Demo`) and leaves it when the user picks a server in 메인 서버 설정. No
+//! environment variable turns it on or off. [`crate::app::services::Services::demo`] holds the
+//! source for the run; [`is_active`] is what the screens ask.
+//!
+//! The source fills the same places the server fills: the client's [`State`](crate::core::State)
+//! through [`Input`]s (projects, sessions, computers, transcripts) and the bridge's live signals
+//! (accounts, ChatGPT plan account, usage, agents). Routines and agent settings already fall back
+//! to their local stores when no server answers. Actions that would reach the server (send a
+//! message, answer an approval, create or rename a session) change this state instead, so
+//! nothing waits for a server that is not there.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -13,7 +20,6 @@ use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
-use crate::app::clock::{day_string, now_ms};
 use crate::core::Client;
 use crate::core::state::{Computer, ConnectionState, Input, Reachability};
 use crate::core::wire::{
@@ -24,7 +30,7 @@ use crate::core::wire::{
 use crate::core::api::{Account, ChatGptAccount};
 use crate::core::wire::NewSession;
 
-/// The fixed id of the fixture ChatGPT plan account.
+/// The fixed id of the demo ChatGPT plan account.
 pub const CHATGPT_ID: &str = "demo-chatgpt-plan";
 /// How many days of usage the demo carries.
 pub const DAYS: i64 = 14;
@@ -36,6 +42,12 @@ const APPROVAL_ID: &str = "demo-approval-1";
 
 /// The toast for actions that need a server.
 pub const UNAVAILABLE: &str = "데모에서는 쓸 수 없습니다";
+
+/// The message to show instead of calling the server: `Some` in the demo, `None` otherwise.
+/// Pure, for tests.
+pub fn unavailable(demo_active: bool) -> Option<&'static str> {
+    demo_active.then_some(UNAVAILABLE)
+}
 
 /// The IDE list the demo serves itself (#218): Ember 에디터 opens the session's folder, the
 /// other two say they are not available. Pure, for tests.
@@ -87,27 +99,88 @@ pub fn ide_launch_with(
     }
 }
 
+/// The files of the mockup's project tree (`docs/design/mockup/editor.js` `ED_TREE` and
+/// `ED_FILES`), so the editor capture shows the tree and the text the mockup draws (FR-L37, #477).
+pub const MOCKUP_FILES: &[(&str, &str)] = &[
+    ("ember-units/ember-server/src/session_shim.rs", "use crate::router::Router;\nuse crate::session::{Session, SessionId};\n\n/// Attaches a session to the IDE router (#128).\npub struct SessionShim {\n    router: Router,\n    egress: Egress,\n}\n\nimpl SessionShim {\n    pub fn attach(&mut self, session: &Session) -> Result<()> {\n        let id = session.id().clone();\n        // Clone before the IDE router takes ownership (#128).\n        let handle = session.handle().clone();\n        self.router.insert(id.clone(), handle);\n        self.egress.watch(&id)?;\n        Ok(())\n    }\n\n    pub fn detach(&mut self, id: &SessionId) {\n        if let Some(h) = self.router.remove(id) {\n            h.close();\n        }\n        self.egress.stop(id);\n        tracing::debug!(%id, \"shim detached\");\n    }\n}\n"),
+    ("ember-units/ember-server/src/session.rs", "use std::collections::HashMap;\n\npub struct Router {\n    routes: HashMap<SessionId, Handle>,\n}\n\nimpl Router {\n    pub fn new() -> Self {\n        Self { routes: HashMap::new() }\n    }\n\n    pub fn insert(&mut self, id: SessionId, h: Handle) {\n        self.routes.insert(id, h);\n    }\n}\n"),
+    ("ember-units/ember-server/Cargo.toml", "[package]\nname = \"ember-server\"\nversion = \"0.4.0\"\nedition = \"2021\"\n\n[dependencies]\ntokio = { version = \"1\", features = [\"full\"] }\ntracing = \"0.1\"\n"),
+    ("docs/SPEC.md", "# Ember SPEC\n\n## FR-L28 Editor\n\nThe native editor opens files from the project worktree.\nStatus: draft (#151).\n"),
+    ("AGENTS.md", "# AGENTS.md\n\nGuidance for working in this repository.\n"),
+];
+
+/// The mockup tree's folders that hold no file of their own (`ED_TREE`, FR-L37).
+pub const MOCKUP_DIRS: &[&str] = &[".github", "ember-units/ember-server/tests", "ember-units/ember-client"];
+
+/// The mockup's open tabs, the first one current (`editor.js` `st.tabs`, FR-L37).
+pub const PREVIEW_TABS: &[&str] = &[
+    "ember-units/ember-server/src/session_shim.rs",
+    "ember-units/ember-server/src/session.rs",
+    "ember-units/ember-server/Cargo.toml",
+];
+
+/// What the editor preview route opens in the window (FR-L37 (b), (d)): absolute paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewEditor {
+    /// Full tabs in order; the first is current.
+    pub tabs: Vec<String>,
+    /// Explorer folders to expand, as 열린 파일 찾기 expands them.
+    pub expanded: Vec<String>,
+    /// The explorer row to select.
+    pub selected: String,
+    /// The caret in the current tab, 0-based line and column.
+    pub caret: (u32, u32),
+}
+
+/// [`PreviewEditor`] for the preview folder `folder`. Pure.
+pub fn preview_editor(folder: &str) -> PreviewEditor {
+    let root = folder.trim_end_matches('/');
+    PreviewEditor {
+        tabs: preview_tab_paths(folder),
+        expanded: PREVIEW_EXPANDED.iter().map(|d| format!("{root}/{d}")).collect(),
+        selected: format!("{root}/{PREVIEW_CURRENT}"),
+        caret: PREVIEW_CARET,
+    }
+}
+
+/// [`PREVIEW_TABS`] as the paths of a demo folder. Pure, for tests.
+pub fn preview_tab_paths(folder: &str) -> Vec<String> {
+    PREVIEW_TABS.iter().map(|p| format!("{}/{p}", folder.trim_end_matches('/'))).collect()
+}
+
 /// Seed missing files without replacing files edited in an earlier demo run.
 pub fn prepare_folder(data_dir: &Path, project: &str) -> io::Result<PathBuf> {
     let folder = data_dir
         .join("demo")
         .join(crate::app::config::safe_file_stem(project));
     std::fs::create_dir_all(folder.join("src"))?;
-    for (name, contents) in [
-        ("README.md", "# 데모 프로젝트\n\nEmber 편집기 예제입니다.\n"),
-        (
-            "Cargo.toml",
-            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-        ),
-        (
-            "src/main.rs",
-            "fn main() {\n    println!(\"안녕하세요!\");\n}\n",
-        ),
-        (
-            "package.json",
-            "{\n  \"name\": \"demo\",\n  \"version\": \"0.1.0\"\n}\n",
-        ),
-    ] {
+    seed_files(
+        &folder,
+        [
+            ("README.md", "# 데모 프로젝트\n\nEmber 편집기 예제입니다.\n"),
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            ),
+            (
+                "src/main.rs",
+                "fn main() {\n    println!(\"안녕하세요!\");\n}\n",
+            ),
+            (
+                "package.json",
+                "{\n  \"name\": \"demo\",\n  \"version\": \"0.1.0\"\n}\n",
+            ),
+        ],
+    )?;
+    Ok(folder)
+}
+
+/// Writes each file that does not exist yet; a file edited in an earlier run is kept.
+fn seed_files<'a>(folder: &Path, files: impl IntoIterator<Item = (&'a str, &'a str)>) -> io::Result<()> {
+    for (name, contents) in files {
+        if let Some(parent) = folder.join(name).parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -118,6 +191,75 @@ pub fn prepare_folder(data_dir: &Path, project: &str) -> io::Result<PathBuf> {
             Err(e) => return Err(e),
         }
     }
+    Ok(())
+}
+
+/// The project the editor preview route opens (FR-L37 (d)): the mockup's.
+pub const PREVIEW_PROJECT: &str = "darkpyonix-ember";
+/// The branch of the preview project's demo repository (FR-L37 (d)).
+pub const PREVIEW_BRANCH: &str = "feat/session-shim";
+/// The file the mockup has current, dirty and selected (FR-L37 (d)).
+pub const PREVIEW_CURRENT: &str = "ember-units/ember-server/src/session_shim.rs";
+/// The folders the mockup's explorer has expanded (FR-L37 (d)).
+pub const PREVIEW_EXPANDED: &[&str] = &["docs", "ember-units", "ember-units/ember-server", "ember-units/ember-server/src"];
+/// The mockup's caret, 0-based: line 15, column 22 (FR-L37 (d)).
+pub const PREVIEW_CARET: (u32, u32) = (14, 21);
+/// The mockup's changed files, as the demo repository's working-tree changes (FR-L37 (d)).
+pub const PREVIEW_CHANGED: &[&str] = &[PREVIEW_CURRENT, "ember-units/ember-server/src/session.rs", "docs/SPEC.md"];
+/// The demo profile's user settings: Code-OSS's git extension does not offer the parent folder's
+/// repository (FR-L37 (d)).
+pub const PREVIEW_USER_SETTINGS: &str = "{\n  \"git.openRepositoryInParentFolders\": \"never\"\n}\n";
+
+/// The line of the current file that is only in its unsaved buffer (FR-L37 (d)).
+const PREVIEW_UNSAVED_LINE: &str = "        tracing::debug!(%id, \"shim detached\");\n";
+
+/// The text a mockup file has on disk: the current file without its unsaved line. Pure.
+pub fn preview_disk_text(name: &str, contents: &str) -> String {
+    if name == PREVIEW_CURRENT { contents.replacen(PREVIEW_UNSAVED_LINE, "", 1) } else { contents.to_string() }
+}
+
+/// The preview project's folder, `<data>/demo/darkpyonix-ember`, with the mockup's tree (FR-L37 (b), (d)).
+pub fn prepare_preview_folder(data_dir: &Path) -> io::Result<PathBuf> {
+    let folder = data_dir.join("demo").join(crate::app::config::safe_file_stem(PREVIEW_PROJECT));
+    for dir in MOCKUP_DIRS {
+        std::fs::create_dir_all(folder.join(dir))?;
+    }
+    let disk: Vec<(&str, String)> = MOCKUP_FILES.iter().map(|(n, c)| (*n, preview_disk_text(n, c))).collect();
+    seed_files(&folder, disk.iter().map(|(n, c)| (*n, c.as_str())).chain([("README.md", "# darkpyonix-ember\n")]))?;
+    Ok(folder)
+}
+
+/// The hot exit backup a window closed with the current file unsaved leaves (FR-L31.6a), for the
+/// preview project in `folder` (FR-L37 (d)). Pure.
+pub fn preview_backup(folder: &str, now_ms: u64) -> crate::app::editor_backup::BackupFile {
+    use crate::app::editor_backup::{BackupEntry, BackupFile, BaseMark, BACKUP_VERSION};
+    let path = format!("{}/{PREVIEW_CURRENT}", folder.trim_end_matches('/'));
+    let text = MOCKUP_FILES.iter().find(|(n, _)| *n == PREVIEW_CURRENT).map(|(_, c)| *c).unwrap_or_default();
+    BackupFile {
+        version: BACKUP_VERSION,
+        written_at_ms: now_ms,
+        computer: String::new(),
+        project: PREVIEW_PROJECT.to_string(),
+        folder: folder.to_string(),
+        current: Some(path.clone()),
+        entries: vec![BackupEntry { path, text: text.to_string(), base: Some(BaseMark::of(&preview_disk_text(PREVIEW_CURRENT, text))) }],
+    }
+}
+
+/// Prepares everything the preview route opens (FR-L37 (d)): the folder, the backup of a finished
+/// window (pid 0, never a live one) and the demo profile's settings when it has none. Returns the folder.
+pub fn prepare_preview(data_dir: &Path) -> io::Result<PathBuf> {
+    use crate::app::editor_backup::{backup_dir, encode, window_file_name, BackupKey};
+    let folder = prepare_preview_folder(data_dir)?;
+    let folder_s = folder.to_string_lossy().into_owned();
+    let dir = backup_dir(data_dir);
+    std::fs::create_dir_all(&dir)?;
+    let key = BackupKey::new("", PREVIEW_PROJECT, &folder_s);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    std::fs::write(dir.join(window_file_name(&key, 0)), encode(&preview_backup(&folder_s, now)))?;
+    let user = data_dir.join("editor").join("User");
+    std::fs::create_dir_all(&user)?;
+    seed_files(&user, [("settings.json", PREVIEW_USER_SETTINGS)])?;
     Ok(folder)
 }
 
@@ -131,6 +273,65 @@ pub fn new_project_name(raw: &str, existing: &[String]) -> Result<String, &'stat
     } else {
         Ok(name.to_string())
     }
+}
+
+/// The demo source's owner name (FR-L44.7): what 홈 greets while the app runs on demo data. It
+/// is also the author of the demo's commits and pull requests.
+pub const OWNER_NAME: &str = "BREW";
+
+/// Whether the app runs on the demo source: no main server is chosen (FR-L44.1). False before
+/// the services are installed.
+pub fn is_active() -> bool {
+    #[cfg(test)]
+    if test_state::WITH_SERVER.with(|c| c.get()) {
+        return false;
+    }
+    crate::app::services::try_services().is_some_and(|s| s.demo.is_some())
+}
+
+/// Tests of what a screen shows with a main server chosen. The test services run on the demo
+/// source (FR-L44.1), so such a test says so for its own thread.
+#[cfg(test)]
+pub(crate) mod test_state {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static WITH_SERVER: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// While it lives, [`super::is_active`] answers false on this thread.
+    pub(crate) struct WithServer(());
+
+    pub(crate) fn with_server() -> WithServer {
+        WITH_SERVER.with(|c| c.set(true));
+        WithServer(())
+    }
+
+    impl Drop for WithServer {
+        fn drop(&mut self) {
+            WITH_SERVER.with(|c| c.set(false));
+        }
+    }
+}
+
+pub fn now_ms() -> i64 {
+    crate::app::clock::now_ms()
+}
+
+/// `YYYY-MM-DD` (UTC) of a time in milliseconds.
+pub fn day_string(ms: i64) -> String {
+    // Civil-from-days (Howard Hinnant's algorithm), so no date crate is needed.
+    let z = ms.div_euclid(DAY_MS) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 /// 14 days of usage for the demo account, today first, same rows as the server's demo seed.
@@ -175,6 +376,7 @@ pub fn tools_catalog() -> crate::core::api::ToolsCatalog {
         detail: Some(detail.into()),
         kind_detail: None,
         version: None,
+        web: None,
         recommended_skills: Vec::new(),
     };
     // A CLI as the server lists it (FR-S18a): its version apart from the path and login line.
@@ -252,6 +454,7 @@ pub fn usage_summary(now: i64) -> crate::core::api::UsageSummary {
                 cost_usd: None,
                 sessions: 2,
                 by_agent: vec![claude, codex],
+                by_session: Vec::new(),
             }
         })
         .collect();
@@ -267,8 +470,112 @@ pub fn usage_summary(now: i64) -> crate::core::api::UsageSummary {
         cost_usd: None,
         by_agent: Vec::new(),
         cost_note: Some("no price table".into()),
+        approvals_answered: 0,
+        approval_wait_median_ms: None,
         days,
     }
+}
+
+/// Today's tokens of one project for the demo (the Session status view): the project's
+/// sessions `(id, agent)` each with a sample count, and the day's totals and harness split
+/// summed from them, as the server's `day=` summary adds them up. The cost stays unknown.
+pub fn project_day(now: i64, sessions: &[(String, String)]) -> crate::core::api::UsageSummary {
+    use crate::core::api::{AgentUsageRow, SessionDayRow, UsageDayRow, UsageSummary};
+    const SAMPLE: [u64; 4] = [360_000, 210_000, 90_000, 40_000];
+    let mut by_session: Vec<SessionDayRow> = sessions
+        .iter()
+        .enumerate()
+        .map(|(i, (id, agent))| {
+            let total = SAMPLE[i % SAMPLE.len()];
+            SessionDayRow {
+                session_id: id.clone(),
+                agent: agent.clone(),
+                input_tokens: total * 4 / 5,
+                output_tokens: total - total * 4 / 5,
+                total_tokens: total,
+                turns: 3 + i as u64,
+                cost_usd: None,
+            }
+        })
+        .collect();
+    by_session.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens).then_with(|| a.session_id.cmp(&b.session_id)));
+    let mut by_agent: Vec<AgentUsageRow> = Vec::new();
+    for r in &by_session {
+        match by_agent.iter_mut().find(|a| a.agent == r.agent) {
+            Some(a) => {
+                a.input_tokens += r.input_tokens;
+                a.output_tokens += r.output_tokens;
+                a.total_tokens += r.total_tokens;
+                a.turns += r.turns;
+            }
+            None => by_agent.push(AgentUsageRow {
+                agent: r.agent.clone(),
+                input_tokens: r.input_tokens,
+                output_tokens: r.output_tokens,
+                total_tokens: r.total_tokens,
+                turns: r.turns,
+                cost_usd: None,
+            }),
+        }
+    }
+    let sum = |f: fn(&SessionDayRow) -> u64| by_session.iter().map(f).sum::<u64>();
+    let day = UsageDayRow {
+        day: day_string(now),
+        input_tokens: sum(|r| r.input_tokens),
+        output_tokens: sum(|r| r.output_tokens),
+        total_tokens: sum(|r| r.total_tokens),
+        turns: sum(|r| r.turns),
+        cost_usd: None,
+        sessions: by_session.len() as u64,
+        by_agent: by_agent.clone(),
+        by_session,
+    };
+    UsageSummary {
+        from: day.day.clone(),
+        to: day.day.clone(),
+        input_tokens: day.input_tokens,
+        output_tokens: day.output_tokens,
+        total_tokens: day.total_tokens,
+        turns: day.turns,
+        cost_usd: None,
+        by_agent,
+        cost_note: Some("no price table".into()),
+        days: vec![day],
+        approvals_answered: 0,
+        approval_wait_median_ms: None,
+    }
+}
+
+/// The 팀원별 효율 answer for the demo (FR-L23.2): the given sessions `(id, agent)`, each with
+/// sample turns and tokens in the shape `GET /api/usage/members` sends, most completed first.
+/// The figures follow the mockup's `homeStats.eff` (14, 11, 9, 8, 7 and 5 tasks); the sixth
+/// member's harness reported no usage, so its tokens per task read 알 수 없음. The tile marks the
+/// demo's figures 예시.
+pub fn members_usage(now: i64, sessions: &[(String, String)]) -> crate::core::api::MembersUsage {
+    use crate::core::api::{MemberUsageRow, MembersUsage};
+    // (completed, failed, interrupted, tokens per completed turn, reported)
+    const SAMPLE: [(u64, u64, u64, u64, bool); 6] = [
+        (14, 1, 2, 41_000, true),
+        (11, 1, 0, 32_000, true),
+        (9, 0, 1, 52_000, true),
+        (8, 1, 0, 38_000, true),
+        (7, 1, 3, 21_000, true),
+        (5, 1, 0, 0, false),
+    ];
+    let members = sessions
+        .iter()
+        .zip(SAMPLE)
+        .map(|((id, agent), (completed, failed, interrupted, per_task, reported))| MemberUsageRow {
+            session_id: id.clone(),
+            agent: agent.clone(),
+            completed,
+            failed,
+            interrupted,
+            total_tokens: completed * per_task,
+            reported,
+        })
+        .collect();
+    MembersUsage { from: day_string(now - 6 * DAY_MS), to: day_string(now), members }
 }
 
 /// A demo member's name; with `EMBER_CR_DEMO_LONG_NAMES=1` (review captures of a header that
@@ -290,7 +597,7 @@ pub fn second_team() -> crate::core::wire::TeamView {
         ("demo-s8", "이서연", "claude-code"),
         ("demo-s9", "오준서", "codex"),
     ];
-    let long = crate::app::ui::review::var("EMBER_CR_DEMO_LONG_NAMES").as_deref() == Ok("1");
+    let long = crate::app::capture::is("EMBER_CR_DEMO_LONG_NAMES", "1");
     TeamView {
         id: "demo-team-second".into(),
         project: "second-project".into(),
@@ -354,7 +661,7 @@ pub fn demo_routines() -> Vec<crate::app::ui::routines::Entry> {
                 mode: default_mode(Harness::ClaudeCode),
                 computer: Some("local".into()),
                 chat_mode: crate::core::wire::ChatMode::Agent,
-            },
+            }.into(),
             continue_session: None,
         },
         runs: vec![Run {
@@ -688,6 +995,7 @@ fn record(data_dir: &Path, r: DemoRecord<'_>) -> SessionRecord {
         id: id.into(),
         project: project.into(),
         agent: agent.into(),
+        agent_unknown: false,
         cwd: data_dir
             .join("demo")
             .join(crate::app::config::safe_file_stem(project))
@@ -705,6 +1013,7 @@ fn record(data_dir: &Path, r: DemoRecord<'_>) -> SessionRecord {
         pinned: false,
         archived: false,
         chat_mode: crate::core::wire::ChatMode::Agent,
+        resumed: false,
     }
 }
 
@@ -1270,7 +1579,7 @@ impl DemoSource {
             return Err(GitError::new(404, "not_a_repo", "not a git repository"));
         }
         let mut all = self.git.lock().unwrap();
-        all.entry(project.to_string()).or_insert_with(GitState::seed).run(op, body)
+        all.entry(project.to_string()).or_insert_with(|| GitState::for_project(project)).run(op, body)
     }
 
     /// The GitHub card's data (`GET /api/integrations/github`, FR-G13): two repositories, one
@@ -1684,6 +1993,35 @@ fn str_of<'a>(body: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 impl GitState {
+    /// The repository a project starts with: the preview project's is the mockup's (FR-L37 (d)).
+    fn for_project(project: &str) -> GitState {
+        if project == PREVIEW_PROJECT { GitState::preview() } else { GitState::seed() }
+    }
+
+    /// The mockup's repository (FR-L37 (d)): on `feat/session-shim`, 2 ahead, no merge, and the
+    /// mockup's changed files modified in the working tree (`editor.js` `ED_MOD`, `ED_GUT`).
+    fn preview() -> GitState {
+        let modified = |path: &str, unstaged: Vec<String>| DemoFile { path: path.into(), old_path: None, kind: Kind::Modified, staged: vec![], unstaged };
+        let up = format!("origin/{PREVIEW_BRANCH}");
+        GitState {
+            current: PREVIEW_BRANCH.into(),
+            branches: vec![
+                DemoBranch { name: PREVIEW_BRANCH.into(), upstream: Some(up), ahead: 2, behind: 0 },
+                DemoBranch { name: "develop".into(), upstream: Some("origin/develop".into()), ahead: 0, behind: 0 },
+                DemoBranch { name: "main".into(), upstream: Some("origin/main".into()), ahead: 0, behind: 0 },
+            ],
+            files: vec![
+                modified(PREVIEW_CURRENT, vec![hunk("@@ -11,4 +11,6 @@ impl SessionShim {", &["     pub fn attach(&mut self, session: &Session) -> Result<()> {", "         let id = session.id().clone();", "+        // Clone before the IDE router takes ownership (#128).", "+        let handle = session.handle().clone();", "-        self.router.insert(id.clone(), session.handle());", "+        self.router.insert(id.clone(), handle);", "         self.egress.watch(&id)?;"])]),
+                modified("ember-units/ember-server/src/session.rs", vec![hunk("@@ -11,3 +11,3 @@ impl Router {", &["-    pub fn insert(&mut self, id: SessionId, handle: Handle) {", "+    pub fn insert(&mut self, id: SessionId, h: Handle) {", "         self.routes.insert(id, h);", "     }"])]),
+                modified("docs/SPEC.md", vec![hunk("@@ -5,2 +5,2 @@", &[" The native editor opens files from the project worktree.", "-Status: draft.", "+Status: draft (#151)."])]),
+            ],
+            merging: false,
+            conflicts: Vec::new(),
+            stashes: Vec::new(),
+            ..GitState::seed()
+        }
+    }
+
     fn seed() -> GitState {
         let b = |name: &str, up: Option<&str>, ahead, behind| DemoBranch { name: name.into(), upstream: up.map(Into::into), ahead, behind };
         let f = |path: &str, old: Option<&str>, kind, staged: Vec<String>, unstaged: Vec<String>| DemoFile {
@@ -2520,6 +2858,84 @@ mod tests {
         assert!(folder.starts_with(data.path()));
     }
 
+    /// FR-L37 (#477): the preview folder holds the mockup's tree and text; the current file lacks
+    /// its unsaved line on disk. The other demo folders keep only their sample files.
+    #[test]
+    fn fr_l37_demo_folder_holds_the_mockup_tree() {
+        let data = tempfile::tempdir().unwrap();
+        let folder = prepare_preview_folder(data.path()).unwrap();
+        assert!(folder.ends_with("demo/darkpyonix-ember"));
+        for (name, contents) in MOCKUP_FILES {
+            let disk = std::fs::read_to_string(folder.join(name)).unwrap();
+            if *name == PREVIEW_CURRENT {
+                assert_eq!(disk.lines().count() + 1, contents.lines().count(), "one unsaved line");
+            } else {
+                assert_eq!(disk, *contents, "{name}");
+            }
+        }
+        for dir in MOCKUP_DIRS {
+            assert!(folder.join(dir).is_dir(), "missing {dir}");
+        }
+        for tab in PREVIEW_TABS {
+            assert!(MOCKUP_FILES.iter().any(|(n, _)| n == tab), "tab {tab} is a mockup file");
+        }
+        let sample = prepare_folder(data.path(), "demo-project").unwrap();
+        assert!(!sample.join(PREVIEW_CURRENT).exists(), "sample folders stay sample folders");
+    }
+
+    /// FR-L37 (d): the preview repository is the mockup's.
+    #[test]
+    fn fr_l37_preview_repository_is_on_the_mockup_branch_with_its_changes() {
+        let g = GitState::for_project(PREVIEW_PROJECT);
+        let b = g.branch();
+        assert_eq!((b.name.as_str(), b.ahead, b.behind), (PREVIEW_BRANCH, 2, 0));
+        assert!(!g.merging && g.conflicts.is_empty());
+        let paths: Vec<&str> = g.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, PREVIEW_CHANGED.to_vec());
+        assert!(g.files.iter().all(|f| f.kind == Kind::Modified && f.staged.is_empty() && !f.unstaged.is_empty()));
+        for f in &g.files {
+            for file in crate::app::ui::vcs::parse_unified(&f.diff(false)) {
+                for h in &file.hunks {
+                    let old = h.lines.iter().filter(|l| l.kind != crate::app::ui::vcs::LineKind::Add).count() as u32;
+                    let new = h.lines.iter().filter(|l| l.kind != crate::app::ui::vcs::LineKind::Del).count() as u32;
+                    assert_eq!((old, new), (h.old_len, h.new_len), "{}", f.path);
+                }
+            }
+        }
+        assert_eq!(GitState::for_project("demo-project").current, "feat/git-api", "other projects keep the seed");
+    }
+
+    /// FR-L37 (d): the backup a window closed with unsaved edits leaves makes the current tab dirty.
+    #[test]
+    fn fr_l37_preview_backup_makes_the_current_tab_dirty() {
+        use crate::app::editor_backup::{backup_dir, collect_for_key, BackupKey, BaseMark};
+        let data = tempfile::tempdir().unwrap();
+        let folder = prepare_preview(data.path()).unwrap();
+        let folder_s = folder.to_string_lossy().into_owned();
+        let key = BackupKey::new("", PREVIEW_PROJECT, &folder_s);
+        let got = collect_for_key(&backup_dir(data.path()), &key, 4242, 0, 30, |_| false).merged.expect("a backup to restore");
+        let path = format!("{folder_s}/{PREVIEW_CURRENT}");
+        assert_eq!(got.current.as_deref(), Some(path.as_str()));
+        let disk = std::fs::read_to_string(folder.join(PREVIEW_CURRENT)).unwrap();
+        assert_eq!(got.entries.len(), 1);
+        assert_eq!(got.entries[0].base, Some(BaseMark::of(&disk)), "edited from the disk text");
+        assert_ne!(got.entries[0].text, disk, "the buffer is unsaved");
+    }
+
+    /// FR-L37 (d): the demo profile sets Code-OSS's setting for the parent folder notice, and an
+    /// existing settings file is kept.
+    #[test]
+    fn fr_l37_preview_profile_turns_off_the_parent_folder_notice() {
+        let data = tempfile::tempdir().unwrap();
+        prepare_preview(data.path()).unwrap();
+        let file = data.path().join("editor/User/settings.json");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v["git.openRepositoryInParentFolders"], "never");
+        std::fs::write(&file, "{}").unwrap();
+        prepare_preview(data.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+    }
+
     #[test]
     fn fr_l31_demo_folder_creation_preserves_edits() {
         let data = tempfile::tempdir().unwrap();
@@ -2530,6 +2946,19 @@ mod tests {
             std::fs::read_to_string(folder.join("README.md")).unwrap(),
             "수정한 내용"
         );
+    }
+
+    #[test]
+    fn server_only_actions_are_blocked_only_in_the_demo() {
+        assert_eq!(super::unavailable(true), Some("데모에서는 쓸 수 없습니다"));
+        assert_eq!(super::unavailable(false), None);
+    }
+
+    #[test]
+    fn day_strings_are_utc_dates() {
+        assert_eq!(day_string(0), "1970-01-01");
+        assert_eq!(day_string(951_782_400_000), "2000-02-29");
+        assert_eq!(day_string(1_788_000_000_000), "2026-08-29");
     }
 
     #[test]
@@ -3393,54 +3822,5 @@ mod tests {
         );
         assert_eq!(links.routine_button_label(), "루틴 (1)");
         assert_eq!(links.channel_button_label(), "채널 (1)");
-    }
-
-    // FR-L31.2: the editor's source control rules against the fixture git source, which takes the same
-    // op names and bodies the project relay (FR-G4) does: grouping, stage and unstage per file (a rename
-    // with its old path), the commit gate and the commit body.
-    #[test]
-    fn fr_l31_2_stage_unstage_and_commit_against_the_fixture_repository() {
-        use crate::app::ui::editor_scm::{commit_gate, groups, op_paths, Group, ScmLoad, NEED_MESSAGE};
-        use crate::app::ui::vcs::commit_body;
-        use crate::core::api::{GitCommitted, GitStatus};
-        use serde_json::json;
-
-        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
-        std::fs::create_dir_all(&scratch).unwrap();
-        let dir = tempfile::tempdir_in(scratch).unwrap();
-        let d = DemoSource::new(0, dir.path().to_path_buf());
-        let status = |d: &DemoSource| -> GitStatus { serde_json::from_value(d.git("demo-project", "status", &json!({})).unwrap()).unwrap() };
-
-        let g = groups(&status(&d));
-        // A file with staged and unstaged hunks is listed in both groups.
-        assert!(g.staged.iter().any(|e| e.path == "ember-units/ember-client/src/app/ui/vcs.rs" && e.letter == 'M'));
-        assert!(g.changes.iter().any(|e| e.path == "ember-units/ember-client/src/app/ui/vcs.rs" && e.letter == 'M'));
-        let docs = g.changes.iter().find(|e| e.path == "docs/GIT.md").unwrap().clone();
-        assert_eq!(docs.letter, 'U');
-
-        d.git("demo-project", "stage", &json!({ "paths": op_paths(&[docs]) })).unwrap();
-        let g = groups(&status(&d));
-        assert!(g.staged.iter().any(|e| e.path == "docs/GIT.md" && e.letter == 'A' && e.group == Group::Staged));
-        assert!(!g.changes.iter().any(|e| e.path == "docs/GIT.md"));
-
-        // A rename staged, then unstaged with its old path.
-        let renamed = g.changes.iter().find(|e| e.old_path.is_some()).unwrap().clone();
-        d.git("demo-project", "stage", &json!({ "paths": op_paths(std::slice::from_ref(&renamed)) })).unwrap();
-        let g = groups(&status(&d));
-        let staged_rename = g.staged.iter().find(|e| e.path == renamed.path).unwrap().clone();
-        assert_eq!(op_paths(std::slice::from_ref(&staged_rename)).len(), 2);
-        d.git("demo-project", "unstage", &json!({ "paths": op_paths(&[staged_rename]) })).unwrap();
-        assert!(groups(&status(&d)).changes.iter().any(|e| e.path == renamed.path));
-
-        // Commit what is staged; the committed file leaves the staged group and the branch is one ahead more.
-        let load = ScmLoad::Ready(status(&d));
-        let ahead = load.status().unwrap().ahead;
-        let req = commit_gate(&load, "Docs: Add GIT.md\n\nWhy.", false).unwrap();
-        let done: GitCommitted = serde_json::from_value(d.git("demo-project", "commit", &commit_body(&req)).unwrap()).unwrap();
-        assert_eq!(done.sha.len(), 40);
-        let after = ScmLoad::Ready(status(&d));
-        assert!(!groups(after.status().unwrap()).staged.iter().any(|e| e.path == "docs/GIT.md"));
-        assert_eq!(after.status().unwrap().ahead, ahead + 1);
-        assert_eq!(commit_gate(&after, "\n  \n", false).unwrap_err(), NEED_MESSAGE);
     }
 }

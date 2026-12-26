@@ -35,6 +35,7 @@ const BRANCH: &str = "feat/card+one&two";
 /// it has whatever the filter, or a failure.
 #[derive(Clone, Default)]
 struct FakeGithub {
+    #[expect(clippy::type_complexity, reason = "each recorded query: path, parameters, authorization")]
     seen: Arc<Mutex<Vec<(String, HashMap<String, String>, String)>>>,
     down: bool,
 }

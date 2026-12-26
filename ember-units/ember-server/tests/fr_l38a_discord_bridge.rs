@@ -162,6 +162,7 @@ fn bridges(channel: &str) -> Value {
 }
 
 /// Accept the bridge's next gateway connection; returns it with the request path and query.
+#[expect(clippy::result_large_err, reason = "the handshake callback's error type is tungstenite's")]
 async fn accept(listener: &TcpListener) -> (WebSocketStream<TcpStream>, String) {
     let (stream, _) = tokio::time::timeout(WAIT, listener.accept()).await.expect("the bridge connects").unwrap();
     let seen = Arc::new(Mutex::new(String::new()));

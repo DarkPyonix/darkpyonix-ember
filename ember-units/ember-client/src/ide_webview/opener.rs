@@ -182,6 +182,9 @@ fn bridge_init_script(window_id: &str, chrome_mode: ChromeMode) -> String {
 /// Web proxy was deleted (#1184).
 pub const DETACH_JS: &str = include_str!("../../assets/ide-webview/detach.js");
 
+/// Tells the workbench that the window's buttons lie over the page (FR-L7, #1568).
+pub const WINDOW_CONTROLS_JS: &str = include_str!("../../assets/ide-webview/window-controls.js");
+
 /// The workbench settings defaults the window adds: VS Code's own drag-a-tab-out-of-the-window
 /// gesture would open a second window for the same gesture as tab detach. `detach.js` also
 /// guards at run time when a user turns it on.
@@ -231,15 +234,18 @@ pub fn workbench_defaults_script() -> String {
 }
 
 /// The window's initialization script, injected before page scripts run: the bridge shim of
-/// [`bridge_init_script`], the workbench defaults, then tab detach. The page is always the VS
+/// [`bridge_init_script`], the workbench defaults, tab detach, then [`WINDOW_CONTROLS_JS`] where
+/// `os` draws the buttons of an integrated window over the page (macOS). The page is always the VS
 /// Code target with no proxy in front of it (INTENT D55). Nothing that changes VS Code's own UI shapes: the VS Code
 /// target takes Ember's design only as its colour theme extension (INTENT D55).
-pub fn vscode_init_script(window_id: &str, chrome_mode: ChromeMode) -> String {
+pub fn vscode_init_script(window_id: &str, chrome_mode: ChromeMode, os: Os) -> String {
+    let buttons_over_page = os.is_macos() && chrome_mode == ChromeMode::Integrated;
     format!(
-        "{}\n;{}\n;{}\n",
+        "{}\n;{}\n;{}\n;{}\n",
         bridge_init_script(window_id, chrome_mode),
         workbench_defaults_script(),
-        DETACH_JS
+        DETACH_JS,
+        if buttons_over_page { WINDOW_CONTROLS_JS } else { "" }
     )
 }
 

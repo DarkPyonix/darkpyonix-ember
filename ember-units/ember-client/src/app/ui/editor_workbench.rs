@@ -1880,6 +1880,11 @@ pub mod page {
         let dark = theme_pref.resolve(crate::app::ui::theme::system_scheme()) == crate::app::ui::theme::Scheme::Dark;
         // The extension host follows the window's scheme, as Code-OSS's `MainThreadTheming` does (FR-L31.43).
         s.host.set_color_theme(dark);
+        // The session reads a log file only while 출력 shows it (FR-L31.35).
+        let output_open = sel.selected(Side::Bottom) == Some(ToolWindow::Output);
+        let chosen = s.selected_output_channel.read().clone();
+        let shown_output = output_open && s.bridge.borrow().output_channels().iter().any(|c| c.id == chosen);
+        s.host.set_shown_output(shown_output.then_some(chosen));
         // The code editor, a Compose widget, takes its colours from the toolkit's theme: its window's
         // (`shell::EditorWindow`), or the app's where one window shows everything (`shell::FollowTheme`).
         super::ICON_DARK.with(|d| d.set(dark));
@@ -4065,7 +4070,6 @@ pub mod page {
                             let cid = id.clone();
                             let mut sel = selected_sig;
                             let bridge = s.bridge.clone();
-                            let host = s.host.clone();
                             rsx! {
                                 button {
                                     key: "{id}",
@@ -4074,7 +4078,6 @@ pub mod page {
                                     onclick: move |_| {
                                         sel.set(cid.clone());
                                         bridge.borrow_mut().set_active_output_channel(cid.clone());
-                                        host.send(HostCommand::ActiveOutputChannel(Some(cid.clone())));
                                     },
                                     "{label}"
                                 }

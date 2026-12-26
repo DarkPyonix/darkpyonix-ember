@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind, AgentRun, Detected, StartRequest};
 use ember_server::events::{AgentEvent, ApprovalDecision, TurnOutcome};
-use ember_server::session::{Sessions, RELAUNCH_AT_ONCE};
+use ember_server::session::{Sessions, RELAUNCH_AT_ONCE, RELAUNCH_RETRY_FIRST};
 use ember_server::store::Store;
 use tokio::sync::mpsc;
 
@@ -210,6 +210,62 @@ async fn fr_p8_relaunch_starts_at_most_four_at_a_time_in_order() {
     assert_eq!(*order.lock().unwrap(), (0..9).map(|i| format!("/w/{i}")).collect::<Vec<_>>());
     let peak = running.lock().unwrap().1;
     assert!((1..=RELAUNCH_AT_ONCE).contains(&peak), "peak {peak}");
+}
+
+/// After a power cut the server is up before another computer: the sessions of that computer are
+/// tried again until it answers, one try per absent computer at a time, while the sessions on
+/// this computer do not wait. One stopped meanwhile stays stopped.
+#[tokio::test(start_paused = true)]
+async fn fr_p8_a_session_whose_computer_is_not_up_yet_is_relaunched_when_it_answers() {
+    use ember_server::computers::mount::MountError;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let new = |cwd: &str| {
+        let id = store.create_session("p", AgentKind::Scripted, cwd, None, "t").unwrap().id;
+        store.set_agent_live(&id).unwrap();
+        id
+    };
+    let (first, second, stopped, here) = (new("/away/1"), new("/away/2"), new("/away/3"), new("/here"));
+    let recording = Recording::default();
+    let starts = recording.starts.clone();
+    let sessions = Sessions::new(store.clone(), vec![Arc::new(recording) as Arc<dyn AgentAdapter>]);
+    let (up, tries) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    sessions.add_prepare_hook({
+        let (up, tries) = (up.clone(), tries.clone());
+        Arc::new(move |rec| {
+            let away = rec.cwd.starts_with("/away");
+            if away {
+                tries.fetch_add(1, Ordering::SeqCst);
+            }
+            let absent = away && !up.load(Ordering::SeqCst);
+            Box::pin(async move {
+                if absent {
+                    return Err(MountError::Unreachable { computer: "studio".into(), error: "no answer".into() }.into());
+                }
+                Ok(None)
+            })
+        })
+    });
+
+    let recovery = sessions.recover_after_restart(None).await.unwrap();
+    assert_eq!(recovery.relaunching.len(), 4);
+    wait_for("the first pass", || tries.load(Ordering::SeqCst) == 3 && starts.lock().unwrap().len() == 1).await;
+    assert!(sessions.is_live(&here).await, "a session on this computer does not wait for another");
+    sessions.release(&stopped).await.unwrap();
+
+    tokio::time::sleep(RELAUNCH_RETRY_FIRST + Duration::from_secs(1)).await;
+    assert_eq!(tries.load(Ordering::SeqCst), 4, "one try for the absent computer, not one per session");
+    assert!(!sessions.is_live(&first).await);
+
+    up.store(true, Ordering::SeqCst);
+    tokio::time::sleep(RELAUNCH_RETRY_FIRST * 2).await;
+    for id in [&first, &second] {
+        assert!(sessions.is_live(id).await, "{id} came back with its computer");
+        assert!(events_of(&store, id).iter().any(|e| matches!(e, AgentEvent::Resumed {})));
+    }
+    assert!(!sessions.is_live(&stopped).await, "an agent stopped while it waited stays stopped");
+    assert_eq!(starts.lock().unwrap().len(), 3);
 }
 
 /// The session record says `resumed` from the stored events: a `Resumed` event sets it and the

@@ -209,8 +209,8 @@ impl SharedUi {
             owner_claim: mutable_state_of(Default::default()),
             owner_claim_dismissed: mutable_state_of(None),
             account_open: mutable_state_of(account_sheet_hook(
-                cfg!(debug_assertions),
-                std::env::var("EMBER_CR_ACCOUNT_SHEET").ok().as_deref(),
+                crate::app::capture::ON,
+                crate::app::capture::env("EMBER_CR_ACCOUNT_SHEET").as_deref(),
             )),
             local_server: mutable_state_of(Default::default()),
             restarting: mutable_state_of(false),
@@ -435,7 +435,7 @@ pub fn shared_ui() -> &'static SharedUi {
 }
 
 /// `EMBER_CR_ACCOUNT_SHEET=1` starts with the account button's sheet open, for the review
-/// captures of `FR-L37` (메인 서버 설정 on demo data, 계정 with a server). Debug builds only.
+/// captures of `FR-L37` (메인 서버 설정 on demo data, 계정 with a server). Review-capture builds only.
 fn account_sheet_hook(debug: bool, value: Option<&str>) -> bool {
     debug && value == Some("1")
 }

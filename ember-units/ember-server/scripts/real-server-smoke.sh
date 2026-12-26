@@ -442,15 +442,21 @@ cmd_check() {
   settle "$B" || true
 
   # FR-S2 / FR-S3: the sessions and transcripts survive a server restart, and alpha resumes.
-  before="$(jq 'length' "$(events_of "$A")")"
+  before="$(jq -cS '.' "$(events_of "$A")")"
   stop_pid "$RUN/server.pid" ember-server >/dev/null
   start_server >/dev/null
   api GET "/api/sessions?project=$P"
   n="$(j --arg a "$A" --arg b "$B" '[.[] | select(.id == $a or .id == $b)] | length')"
   [ "$n" = 2 ] && ok "FR-S2 both sessions are listed after a server restart" || bad "FR-S2 both sessions are listed after a server restart" "found $n"
-  after="$(jq 'length' "$(events_of "$A")")"
-  [ "$after" = "$before" ] && ok "FR-S2 alpha's transcript is intact after the restart ($after events)" \
-    || bad "FR-S2 alpha's transcript is intact after the restart" "$before -> $after events"
+  # Every stored event is still there, unchanged. The server relaunches the agents that were live and
+  # stores one `resumed` event for each (FR-P8), sooner or later than this read.
+  after="$(jq -cS '.' "$(events_of "$A")")"
+  added="$(jq -cn --argjson before "$before" --argjson after "$after" \
+    'if $after[:($before | length)] == $before then [$after[($before | length):][].event.kind] else "changed" end')"
+  case "$added" in
+    '[]' | '["resumed"]') ok "FR-S2 alpha's transcript is intact after the restart" ;;
+    *) bad "FR-S2 alpha's transcript is intact after the restart" "events after the stored ones: $added" ;;
+  esac
   api POST "/api/sessions/$A/messages" '{"text":"after restart"}'; expect "FR-S2 alpha accepts a message after the restart" 202
   if wait_status "$A" waiting_for_approval; then ok "FR-S2 alpha resumes and runs a turn after the restart"; else bad "FR-S2 alpha resumes and runs a turn after the restart"; fi
   settle "$A" || true

@@ -198,12 +198,13 @@ impl Panel {
     /// Presses the panel's output area and returns the box the renderer is asked to focus.
     #[track_caller]
     fn press(&mut self) -> u32 {
-        let kinds = [PointerKind::Down, PointerKind::Up, PointerKind::Cancel];
+        // The page's stylesheets use `:hover`, so its root also hears the pointer enter and leave.
+        let kinds = [PointerKind::Enter, PointerKind::Leave, PointerKind::Down, PointerKind::Up, PointerKind::Cancel];
         let mask = kinds.iter().fold(0, |mask, kind| mask | 1 << (*kind as u32 - 1));
         let roots: Vec<u32> = self
             .handlers
             .iter()
-            .filter(|(_, held)| **held == (PropertyKind::PointerKinds, mask))
+            .filter(|(_, (property, held))| *property == PropertyKind::PointerKinds && held & mask == mask)
             .map(|((node, _), _)| *node)
             .collect();
         assert_eq!(roots.len(), 1, "the page's root takes the presses that move the focus");

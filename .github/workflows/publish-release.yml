@@ -28,8 +28,9 @@ concurrency:
 jobs:
   version:
     # The app shows ember-units/ember-client's crate version and its Velopack package carries the tag's, so a
-    # tag that differs fails here, before anything builds (NFR-R1, #880).
-    name: Tag matches the client version
+    # tag that differs fails here, before anything builds (NFR-R1, #880). So does a server or a node of
+    # another version.
+    name: Tag matches the versions
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -45,7 +46,7 @@ jobs:
           else
             tag="v$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' ember-units/ember-client/Cargo.toml | head -n 1)"
           fi
-          bash .github/scripts/release/check-tag-version.sh "$tag" ember-units/ember-client/Cargo.toml
+          bash .github/scripts/release/check-tag-version.sh "$tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   build:

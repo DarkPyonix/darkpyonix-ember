@@ -109,7 +109,7 @@ async fn fr_x1_without_a_mount_claude_code_on_another_computer_never_starts() {
     // Claude Code's shell tool runs on a node on every computer, this server's own included
     // (FR-L18.11), so the start back on this server needs its node and the shim's bridge.
     let sockets = ScratchSocketDir::new();
-    computers.set_runtime_dir(sockets.path().to_path_buf());
+    computers.set_socket_dir(sockets.path().to_path_buf());
     computers.set_local_start(Arc::new(|_calls| Ok(Arc::new(IdleLocal) as Arc<dyn LocalComputer>)));
     computers.install(&sessions);
     assert!(computers.mounts().is_none());

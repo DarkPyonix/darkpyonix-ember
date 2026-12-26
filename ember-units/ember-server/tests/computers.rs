@@ -501,8 +501,8 @@ async fn fr_x9i_claude_code_on_a_node_gets_the_shim_and_the_bridge_but_no_node_c
         Some("/opt/ember/bin/ember-exec".into()),
         Some(node_dialer),
     );
-    let runtime = tempfile::tempdir().unwrap();
-    c.set_runtime_dir(runtime.path().to_path_buf());
+    let sockets = ember_platform::test_support::ScratchSocketDir::new();
+    c.set_socket_dir(sockets.path().to_path_buf());
     let node = ember_network::transport::PeerAddr::new(net.transport().peer_id());
     let pi = c.register("pi", &node).unwrap();
     c.registry().set_session_computer("s-claude", &pi.id, Some(&env_for("pi")), None).unwrap();
@@ -511,7 +511,7 @@ async fn fr_x9i_claude_code_on_a_node_gets_the_shim_and_the_bridge_but_no_node_c
     c.configure_start(&record("s-claude", AgentKind::ClaudeCode), &mut req).unwrap();
     let env: BTreeMap<_, _> = req.env.iter().cloned().collect();
     assert_eq!(env["CLAUDE_CODE_SHELL_PREFIX"], "/opt/ember/bin/ember-exec");
-    assert!(env[computers::shim::ENV_BRIDGE].starts_with(&*runtime.path().to_string_lossy()), "{env:?}");
+    assert!(env[computers::shim::ENV_BRIDGE].starts_with(&*sockets.path().join("agent").to_string_lossy()), "{env:?}");
     assert_eq!(env[computers::shim::ENV_SECRET].len(), computers::bridge::SECRET_LEN);
     assert_eq!(env[computers::shim::ENV_REMOTE_SHELL], "/bin/zsh");
     // No node URL or token reaches the shim (FR-X9i criterion 4).

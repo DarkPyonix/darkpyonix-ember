@@ -88,7 +88,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           for b in ember-units/ember-server/target/release/ember-server ember-units/ember-server/target/release/ember-exec \
-                   ember-units/ember-server/target/release/ember-a2a ember-units/ember-node/target/release/ember-node; do
+                   ember-units/ember-server/target/release/ember-a2a ember-units/ember-server/target/release/ember-server-cli \
+                   ember-units/ember-node/target/release/ember-node ember-units/ember-node/target/release/ember-server-cli; do
             codesign --force --deep -s - "$b"
             codesign --verify --verbose "$b"
           done
@@ -98,25 +99,21 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           mkdir -p dist
-          # install-ose.sh and OSE_VERSION name and fetch the OSE release that matches this
-          # build (SPEC FR-W4 acceptance step 6, #83): both programs start OSE for the editor.
-          ose_release="ose-v$(tr -d '[:space:]' < .github/scripts/ose/VERSION)"
           pack() { # crate, program...
             crate="$1"; shift
             name="ember-${crate}-${TAG}-${TARGET}"
             mkdir -p "stage/$name"
             for p in "$@"; do cp "ember-units/ember-$crate/target/release/$p" "stage/$name/"; done
-            cp ember-units/ember-server/scripts/install-ose.sh "stage/$name/"
             # A Linux node requires bubblewrap for sandboxed exec work; install-bwrap.sh installs it.
             if [ "$crate" = node ] && [ "${TARGET#linux-}" != "$TARGET" ]; then
               cp ember-units/ember-node/scripts/install-bwrap.sh "stage/$name/"
             fi
-            echo "$ose_release" > "stage/$name/OSE_VERSION"
             tar -C stage -czf "dist/$name.tar.gz" "$name"
             (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi > "$name.tar.gz.sha256")
           }
-          pack server ember-server ember-exec ember-a2a
-          pack node ember-node
+          # ember-server-cli beside each program that runs a node: the shims of the server's CLIs.
+          pack server ember-server ember-exec ember-a2a ember-server-cli
+          pack node ember-node ember-server-cli
           ls -l dist
       - uses: actions/upload-artifact@v4
         with:
@@ -138,7 +135,8 @@ jobs:
     # DarkPyonix/compose-rust#777) for Setup.exe, the Velopack .dmg and .AppImage, the .nupkg
     # files and releases.<channel>.json, one channel per OS and architecture.
     # COMPOSE_RUST_REF is pinned to the commit that holds every packager above and the revision the
-    # client links; move it with the client's compose-rust pin. The job runs once the variable EMBER_CLIENT_RELEASE is "true"
+    # client links; check-release-workflow.sh fails when it is not the client's compose-rust pin. The
+    # job runs once the variable EMBER_CLIENT_RELEASE is "true"
     # ([OWNER ACTION REQUIRED] for that variable, the tag push and external distribution).
     name: Client app (${{ matrix.target }})
     needs: version
@@ -161,7 +159,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       # The compose-rust rev ember-units/ember-client links: its .deb, .rpm and Flatpak packagers
       # and the Velopack packager (with --msi) are in it.
-      COMPOSE_RUST_REF: 9171cd5c2abc04e448a135acc1183236d0860097
+      COMPOSE_RUST_REF: 05b54ec7d53330475ea97f5b0411f8901772f999
       FLATPAK_RUNTIME: "25.08"
       # Matches the velopack crate in drivers/ember-platform/Cargo.toml (feature `self-update`).
       VPK_VERSION: "1.2.161"
@@ -180,6 +178,9 @@ jobs:
       # above is built with the default features, so it links no webview (SPEC NFR-L2).
       - name: Build ember-ide-webview
         run: cd ember-units/ember-client && cargo build --release --locked --features ide-webview --bin ember-ide-webview
+      # The web screen window (SPEC FR-L41.4), alone with the toolkit's web view.
+      - name: Build ember-web-window
+        run: cd ember-units/ember-client && cargo build --release --locked --features web-window --bin ember-web-window
       # Windows' default main-thread stack is 1 MiB and the renderer overflowed it in v0.1.0 (#880).
       - name: The main thread stack is 64 MiB (Windows)
         if: runner.os == 'Windows'
@@ -199,6 +200,7 @@ jobs:
             --out stage
           for app in stage/*.app; do
             cp ember-units/ember-client/target/release/ember-ide-webview "$app/Contents/MacOS/ember-ide-webview"
+            cp ember-units/ember-client/target/release/ember-web-window "$app/Contents/MacOS/ember-web-window"
           done
           codesign --force --deep -s - stage/*.app
           codesign --verify --deep --verbose stage/*.app
@@ -209,7 +211,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path ember-units/ember-client/target/release/ember-app.exe, ember-units/ember-client/target/release/ember-ide-webview.exe -DestinationPath "dist/ember-app-${{ needs.version.outputs.tag }}-${{ matrix.target }}.zip"
+          Compress-Archive -Path ember-units/ember-client/target/release/ember-app.exe, ember-units/ember-client/target/release/ember-ide-webview.exe, ember-units/ember-client/target/release/ember-web-window.exe -DestinationPath "dist/ember-app-${{ needs.version.outputs.tag }}-${{ matrix.target }}.zip"
           # The .msix is the Store channel (P2): the packager needs the identity Partner Center
           # assigns ([windows.msix] identity_name and publisher in Dioxus.toml). Until that exists
           # the release has no .msix; Setup.exe from the Velopack step is the Windows installer.
@@ -228,6 +230,7 @@ jobs:
           mkdir -p dist stage/linux-payload
           cp ember-units/ember-client/target/release/ember-app stage/linux-payload/ember-app
           cp ember-units/ember-client/target/release/ember-ide-webview stage/linux-payload/ember-ide-webview
+          cp ember-units/ember-client/target/release/ember-web-window stage/linux-payload/ember-web-window
           compose-rust/scripts/packager-linux/appimage.sh \
             --dioxus-toml ember-units/ember-client/Dioxus.toml --exec ember-app \
             --payload stage/linux-payload \
@@ -521,7 +524,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Ember ${TAG#v}" \
-            --notes "ember-server and ember-node for macOS arm64, Linux x86_64 and Linux aarch64, and the client app when built, by run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. macOS builds are ad hoc signed, not notarized: clear quarantine with xattr -dr com.apple.quarantine. Setup.exe is unsigned. ${android} Installed with Setup.exe, the Velopack .dmg or the Velopack .AppImage, the app updates itself from this feed. The editor needs DarkPyonix OSE ${ose_release}: run ./install-ose.sh from the ember-server or ember-node folder (https://github.com/${GITHUB_REPOSITORY}/releases/tag/${ose_release}). See the install guide."
+            --notes "ember-server and ember-node for macOS arm64, Linux x86_64 and Linux aarch64, and the client app when built, by run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. macOS builds are ad hoc signed, not notarized: clear quarantine with xattr -dr com.apple.quarantine. Setup.exe is unsigned. ${android} Installed with Setup.exe, the Velopack .dmg or the Velopack .AppImage, the app updates itself from this feed. The editor needs DarkPyonix OSE ${ose_release}, which the DarkPyonix manager installs (darkpyonix editor install --runtime ose --release ${ose_release}; https://github.com/${GITHUB_REPOSITORY}/releases/tag/${ose_release}). See the install guide."
 
   dry-run:
     # Lists every packed file with size and sha256 and fails when a target or channel lacks one a

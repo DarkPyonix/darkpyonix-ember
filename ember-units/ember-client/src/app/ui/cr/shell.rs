@@ -814,7 +814,13 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
             );
             if open.get() {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(4.0)) };
-                { use ::compose_rust::ui::Box; Box!(modifier = with_shadows(Modifier::new(), theme.shadow_lg())
+                // The app's back closes the open menu first (FR-L36).
+                let o = open;
+                let on_back = move |event: compose_rust::BackRequested| {
+                    o.set(false);
+                    event.consume();
+                };
+                { use ::compose_rust::ui::Box; Box!(on_back_requested = Some(on_back), modifier = with_shadows(Modifier::new(), theme.shadow_lg())
                             .width(168.0)
                             .background(paint(p.surface))
                             .border(1.0, paint(p.line))
@@ -1271,6 +1277,8 @@ fn screen() {
 /// in this process (FR-L31); on Android the shell, or the newest editor in its place.
 #[Composable]
 pub fn ShellRoot() {
+    // Push pauses in the background and the transport saves power with the device (FR-L36).
+    crate::app::lifecycle::LifecycleEffects();
     let editor: fn() -> dioxus_compose::Element = crate::app::ui::editor_workbench::view::EditorRoot;
     if MULTI_WINDOW {
         ShellWindows(screen, editor);
@@ -1305,6 +1313,7 @@ pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Eleme
             report_size = true,
             chrome = chrome,
             {
+                ShellFocus();
                 main_screen();
             }
         );
@@ -1312,6 +1321,23 @@ pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Eleme
     for editor in editors {
         compose_rust::runtime::key(editor.key, || EditorWindow(editor.clone(), editor_app));
     }
+}
+
+/// Brings the shell's window forward each time [`crate::app::ui::coexist::SharedUi::shell_focus`]
+/// goes up. Composed inside that window.
+#[Composable]
+fn ShellFocus() {
+    let handle = compose_rust::windows::current_window();
+    let focus = shared_ui().shell_focus.get();
+    let first = remember(|| focus);
+    compose_rust::runtime::disposable_effect(focus, move || {
+        if focus != first
+            && let Some(handle) = handle
+        {
+            handle.focus();
+        }
+        compose_rust::runtime::on_dispose(|| {})
+    });
 }
 
 /// The opening size of an editor window: `EMBER_CR_SIZE=1100x400` opens a check window of that
@@ -1348,6 +1374,7 @@ pub fn EditorWindow(editor: crate::app::open_editors::OpenEditor, editor_app: fn
         report_size = true,
         chrome = chrome,
         theme = crate::app::ui::fonts::editor_theme(scheme),
+        on_focus_changed = Some(move |active: bool| crate::app::open_editors::set_active(key, active)),
         {
             EditorPane(editor.clone(), (w, h), editor_app);
         }
@@ -1870,6 +1897,35 @@ mod tests {
     fn phone_menu_probe() {
         let open = remember(|| mutable_state_of(true));
         PhoneMenu(open, || {});
+    }
+
+    /// The open menu hears back before the shell's root, closes and consumes it.
+    #[test]
+    fn fr_l36_back_closes_the_open_phone_menu() {
+        use compose_rust::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
+        use compose_rust::{BackSource, EventPayload, Host, PropertyKind, Recomposer};
+
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let (node, handler) = batch
+            .iter()
+            .find_map(|m| match m {
+                Mutation::SetProp { node_id, property: PropertyKind::OnBackRequested, value: PropertyValue::Integer(h) } => {
+                    Some((*node_id, *h as u64))
+                }
+                _ => None,
+            })
+            .expect("the open menu hears back");
+        let (bytes, consumed) = host
+            .dispatch(HostEvent::new(node, handler, EventPayload::BackRequested { source: BackSource::SystemBack }))
+            .expect("dispatch back");
+        assert_eq!(consumed, 1, "the menu consumes the back it acted on");
+        let after = decode_batch(bytes).expect("decode");
+        assert!(
+            after.iter().any(|m| matches!(m, Mutation::Remove { node_id } if *node_id == node)),
+            "back removes the menu: {after:?}"
+        );
     }
 
     /// The click handlers a batch sets, in the order the composition sent them.

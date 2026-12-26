@@ -35,8 +35,9 @@ Ember-specific additions:
   corrected.
 - VS Code questions are still tracked in `docs/IMPLEMENTATION.md` against upstream architectural
   facts.
-- Every Ember on-read migration made before 1.0 is deleted by 2026-12-31 (leader, 2026-11-29;
-  `docs/SPEC.md`, "Old data formats").
+- Every Ember on-read migration made before 1.0 is deleted by 2026-12-31, except one whose SPEC row
+  names a later date and the reason (leader, 2026-11-29 and 2026-12-26; `docs/SPEC.md`, "Old data
+  formats").
 
 ## Milestones
 

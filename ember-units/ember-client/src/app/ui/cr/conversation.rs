@@ -2185,9 +2185,17 @@ pub fn TranscriptRow(
                     );
                 }) };
         }
-        // The web card (PWA 창으로 열기) opens the PWA window, which waits on the toolkit WebView
-        // (FR-L41, #1243); until it lands the transcript keeps the screen and draws no row.
-        TranscriptItem::WebScreen { .. } => {}
+        TranscriptItem::WebScreen { screen, title, .. } => {
+            let why = remember(crate::app::web_window::unavailable);
+            super::apps::WebCard(
+                crate::app::web_window::Target {
+                    screen,
+                    title: crate::app::installed_apps::shown_title(&title).to_owned(),
+                    session: Some(sid.clone()),
+                },
+                why,
+            );
+        }
     }
 }
 

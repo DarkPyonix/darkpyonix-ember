@@ -229,20 +229,25 @@ fn numbers_in(json: &str, key: &str) -> Vec<i64> {
 
 impl Drop for CoreKeepers {
     /// Each keeper kills its own child (`term kill --signal SIGKILL`) and then ends (`term rm`),
-    /// so no process id that may have been reused is signalled. A keeper still listed after 10 s
-    /// is killed by its own pid (it answered the list, so the pid is its) and the test fails.
+    /// so no process id that may have been reused is signalled. Each of those commands is a Python
+    /// start of about 0.1 s, so 50 keepers take longer than 10 s one after another on a CI
+    /// machine: a few run at once, and the 10 s count from the last round that ended a keeper.
+    /// Keepers still listed when no more end are killed by their own pids (they answered the list,
+    /// so the pids are theirs) and the test fails.
     fn drop(&mut self) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        const AT_ONCE: usize = 4;
+        let mut fewest = usize::MAX;
+        let mut progress = std::time::Instant::now();
         loop {
             let left = self.ids();
             if left.is_empty() {
                 break;
             }
-            for id in &left {
-                self.try_term(&["kill", id, "--signal", "SIGKILL"]);
-                self.try_term(&["rm", id]);
+            if left.len() < fewest {
+                fewest = left.len();
+                progress = std::time::Instant::now();
             }
-            if std::time::Instant::now() >= deadline {
+            if progress.elapsed() >= std::time::Duration::from_secs(10) {
                 #[cfg(unix)]
                 for pid in numbers_in(&self.list_json(), "\"pid\":") {
                     // SAFETY: a keeper that just answered this fixture's list.
@@ -258,6 +263,17 @@ impl Drop for CoreKeepers {
                 }
                 break;
             }
+            let this = &*self;
+            std::thread::scope(|scope| {
+                for ids in left.chunks(left.len().div_ceil(AT_ONCE)) {
+                    scope.spawn(move || {
+                        for id in ids {
+                            this.try_term(&["kill", id, "--signal", "SIGKILL"]);
+                            this.try_term(&["rm", id]);
+                        }
+                    });
+                }
+            });
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
     }

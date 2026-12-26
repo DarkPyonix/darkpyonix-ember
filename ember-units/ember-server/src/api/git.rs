@@ -161,6 +161,7 @@ fn computer_of(computers: &Computers, store: &Store, rec: &SessionRecord) -> any
 }
 
 /// Send one git operation for `rec`'s folder; `Err` is the 5xx answer for the caller.
+#[expect(clippy::result_large_err, reason = "return the Axum error response directly without boxing it")]
 pub(super) async fn session_git(
     sessions: &Sessions,
     computers: &Computers,

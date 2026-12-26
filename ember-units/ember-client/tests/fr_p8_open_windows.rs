@@ -5,7 +5,7 @@
 //! windows themselves are not opened here (`app::ui::cr::shell` tests drive the editor windows).
 
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use ember_client::app::config::AppPlatform;
 use ember_client::app::ide::{closed_by_user, WindowEnd, WEBVIEW_USER_CLOSED_EXIT_CODE};

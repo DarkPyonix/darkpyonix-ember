@@ -814,7 +814,13 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
             );
             if open.get() {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(4.0)) };
-                { use ::compose_rust::ui::Box; Box!(modifier = with_shadows(Modifier::new(), theme.shadow_lg())
+                // The app's back closes the open menu first (FR-L36).
+                let o = open;
+                let on_back = move |event: compose_rust::BackRequested| {
+                    o.set(false);
+                    event.consume();
+                };
+                { use ::compose_rust::ui::Box; Box!(on_back_requested = Some(on_back), modifier = with_shadows(Modifier::new(), theme.shadow_lg())
                             .width(168.0)
                             .background(paint(p.surface))
                             .border(1.0, paint(p.line))
@@ -1271,6 +1277,8 @@ fn screen() {
 /// in this process (FR-L31); on Android the shell, or the newest editor in its place.
 #[Composable]
 pub fn ShellRoot() {
+    // Push pauses in the background and the transport saves power with the device (FR-L36).
+    crate::app::lifecycle::LifecycleEffects();
     let editor: fn() -> dioxus_compose::Element = crate::app::ui::editor_workbench::view::EditorRoot;
     if MULTI_WINDOW {
         ShellWindows(screen, editor);
@@ -1326,6 +1334,9 @@ pub fn editor_size() -> (f32, f32) {
     (f32::from(w), f32::from(h))
 }
 
+/// The opening size of a torn-off window (FR-B5): it holds one tab, with no tool windows.
+const TORN_OFF_SIZE: (f32, f32) = (820.0, 620.0);
+
 /// The title of an editor's window.
 pub fn editor_title(editor: &crate::app::open_editors::OpenEditor) -> String {
     format!("{} - Ember", editor.target.project)
@@ -1338,7 +1349,9 @@ pub fn EditorWindow(editor: crate::app::open_editors::OpenEditor, editor_app: fn
     use compose_rust::ui::Window;
     let key = editor.key;
     let title = editor_title(&editor);
-    let (w, h) = editor_size();
+    let torn = editor.auxiliary.is_some();
+    let (w, h) = if torn { TORN_OFF_SIZE } else { editor_size() };
+    let drag = editor.auxiliary.as_ref().and_then(|a| a.drag);
     let scheme = shared_ui().theme_pref.get().color_scheme();
     let chrome = crate::app::ui::safe_area::chrome_for(crate::app::ui::safe_area::current_platform());
     Window!(
@@ -1347,7 +1360,18 @@ pub fn EditorWindow(editor: crate::app::open_editors::OpenEditor, editor_app: fn
         size = (w, h),
         report_size = true,
         chrome = chrome,
+        drag_from_pointer = drag,
         theme = crate::app::ui::fonts::editor_theme(scheme),
+        // The platform could not open a torn-off window: its tab goes back to the main one.
+        on_unavailable = Some(move || {
+            if torn {
+                if let Some(window) = crate::app::open_editors::window_of(key) {
+                    crate::app::ui::editor_torn::give_back(window, true);
+                }
+                shared_ui().close_editor_key(key);
+            }
+        }),
+        on_focus_changed = Some(move |active: bool| crate::app::open_editors::set_active(key, active)),
         {
             EditorPane(editor.clone(), (w, h), editor_app);
         }
@@ -1392,7 +1416,17 @@ pub fn EditorPane(editor: crate::app::open_editors::OpenEditor, opened: (f32, f3
         compose_rust::runtime::on_dispose(|| {})
     });
     super::notice::NoticeHost(window);
-    dioxus_compose::DioxusView(editor_app, Modifier::new().fill_max_width().fill_max_height());
+    // The page fills the window, so a place in this box is the same place in the page.
+    {
+        use compose_rust::ui::Box;
+        Box!(
+            modifier = Modifier::new().fill_max_width().fill_max_height(),
+            on_window_drag_over = Some(move |over: compose_rust::windows::WindowDragOver| crate::app::ui::editor_torn::dragged_over(window, over)),
+            {
+                dioxus_compose::DioxusView(editor_app, Modifier::new().fill_max_width().fill_max_height());
+            }
+        );
+    }
 }
 
 /// Android's one window: the newest open editor fills it; closing it shows the shell again.
@@ -1870,6 +1904,35 @@ mod tests {
     fn phone_menu_probe() {
         let open = remember(|| mutable_state_of(true));
         PhoneMenu(open, || {});
+    }
+
+    /// The open menu hears back before the shell's root, closes and consumes it.
+    #[test]
+    fn fr_l36_back_closes_the_open_phone_menu() {
+        use compose_rust::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
+        use compose_rust::{BackSource, EventPayload, Host, PropertyKind, Recomposer};
+
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let (node, handler) = batch
+            .iter()
+            .find_map(|m| match m {
+                Mutation::SetProp { node_id, property: PropertyKind::OnBackRequested, value: PropertyValue::Integer(h) } => {
+                    Some((*node_id, *h as u64))
+                }
+                _ => None,
+            })
+            .expect("the open menu hears back");
+        let (bytes, consumed) = host
+            .dispatch(HostEvent::new(node, handler, EventPayload::BackRequested { source: BackSource::SystemBack }))
+            .expect("dispatch back");
+        assert_eq!(consumed, 1, "the menu consumes the back it acted on");
+        let after = decode_batch(bytes).expect("decode");
+        assert!(
+            after.iter().any(|m| matches!(m, Mutation::Remove { node_id } if *node_id == node)),
+            "back removes the menu: {after:?}"
+        );
     }
 
     /// The click handlers a batch sets, in the order the composition sent them.

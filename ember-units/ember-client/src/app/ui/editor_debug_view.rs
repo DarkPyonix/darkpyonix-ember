@@ -33,7 +33,7 @@ use serde_json::Value;
 
 use super::editor::ToolWindow;
 use super::editor_workbench::{
-    PendingGoto, Shared,
+    Shared,
     page::{icon, icon_tone},
 };
 use crate::app::editor_host::HostCommand;
@@ -1070,17 +1070,8 @@ fn goto(s: &Shared, uri: &UriComponents, line: u32) {
 /// of the editor, as Code-OSS opens a stack frame (`openStackFrame`).
 pub(crate) fn reveal(s: &Shared, uri: &UriComponents, line: u32, column: u32) {
     let path = uri.path.clone();
-    super::editor_workbench::page::open_tab_file(s, &path);
-    let mut next_goto_id = s.next_goto_id;
-    let id = *next_goto_id.read();
-    *next_goto_id.write() += 1;
-    let mut pending_goto = s.pending_goto;
-    pending_goto.set(Some(PendingGoto {
-        id,
-        path,
-        line: line.saturating_sub(1),
-        col: column.saturating_sub(1),
-    }));
+    let shown = super::editor_workbench::page::open_tab_file(s, &path);
+    shown.go_to(&path, line.saturating_sub(1), column.saturating_sub(1));
 }
 
 /// What a click in the window asks for.

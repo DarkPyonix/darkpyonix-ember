@@ -85,6 +85,9 @@ Known limits:
   `feat/session-shim` with the mockup's changed files, a dirty current tab (a hot exit backup), the
   mockup's expanded folders and caret, and `git.openRepositoryInParentFolders: never` in the demo
   profile (FR-L37 (d)).
+- `editor-terminal`: the same window with a sample screen in the terminal panel and its cursor
+  (`EMBER_EDITOR_TERMINAL=cursor`, FR-L31.21). `unfocused`, `composing` and `paste` show the other
+  states by hand. The mockup's terminal has no cursor of its own: app only.
 - A sheet that is opened by a click in the mockup (`project-sheet-*`, `files-share`,
   `vcs-pr-detail`) depends on that control being present at every width.
 
@@ -173,6 +176,9 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
   프로젝트는 `darkpyonix-ember`, 브랜치는 `feat/session-shim`이고, 목업의 변경 파일, 저장하지 않은 현재 탭(핫
   종료 백업), 목업의 펼친 폴더와 커서, 데모 프로필의 `git.openRepositoryInParentFolders: never`를 쓴다
   (FR-L37 (d)).
+- `editor-terminal`: 같은 창의 터미널 판에 예시 화면과 커서를 보여 준다
+  (`EMBER_EDITOR_TERMINAL=cursor`, FR-L31.21). 다른 상태는 `unfocused`, `composing`, `paste`로 직접 연다.
+  목업의 터미널에는 커서가 없으므로 앱만 캡처한다.
 - 목업에서 클릭으로 여는 시트(`project-sheet-*`, `files-share`, `vcs-pr-detail`)는 그 컨트롤이
   모든 폭에 있어야 열린다.
 

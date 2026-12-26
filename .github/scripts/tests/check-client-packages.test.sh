@@ -30,13 +30,14 @@ cat > "$work/pack.py" <<'P'
 import io, pathlib, stat, sys, tarfile, zipfile
 out, programs = pathlib.Path(sys.argv[1]), sys.argv[2:]
 out.mkdir()
-def zipped(name, folder, suffix="", before=b""):
+def zipped(name, folder, suffix="", before=b"", main="ember-app"):
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as z:
-        for p in programs:
+        for p in [main if p == "ember-app" else p for p in programs]:
             z.writestr(folder + p + suffix, "x")
     (out / name).write_bytes(before + data.getvalue())
-zipped("ember-app-v9.8.7-macos-arm64.app.zip", "Ember.app/Contents/MacOS/")
+zipped("ember-app-v9.8.7-macos-arm64.app.zip", "Ember.app/Contents/MacOS/", main="ember-client")
+zipped("dev.darkpyonix.ember-osx-arm64-Portable.zip", "Ember.app/Contents/MacOS/")
 zipped("ember-app-v9.8.7-windows-x86_64.zip", "", ".exe")
 zipped("Ember_9.8.7.0_x64.msix", "", ".exe")
 zipped("dev.darkpyonix.ember-win-x64-Portable.zip", "current/", ".exe")
@@ -69,7 +70,7 @@ check() { python3 "$script" 9.8.7 "$work/dist" >"$work/out" 2>"$work/err"; }
 
 pack ember-app ember-ide-webview ember-web-window
 check || fail "complete packages refused: $(cat "$work/err")"
-[ "$(grep -c '^ok: ' "$work/out")" = 14 ] || fail "not every package was opened: $(cat "$work/out")"
+[ "$(grep -c '^ok: ' "$work/out")" = 15 ] || fail "not every package was opened: $(cat "$work/out")"
 echo "ok    complete packages pass, each format opened"
 
 pack ember-app ember-web-window
@@ -77,7 +78,7 @@ if check; then fail "packages without ember-ide-webview passed"; fi
 for format in .app.zip .zip .msix Setup.exe .nupkg .msi .rpm .flatpak .pkg .dmg .deb .AppImage; do
     grep -Eq "^error: the ${format//./\\.} .* lacks ember-ide-webview\$" "$work/err" || fail "$format not named: $(cat "$work/err")"
 done
-[ "$(grep -c '^error: ' "$work/err")" = 14 ] || fail "$(cat "$work/err")"
+[ "$(grep -c '^error: ' "$work/err")" = 15 ] || fail "$(cat "$work/err")"
 echo "ok    each format that lacks a program fails by name"
 
 pack ember-app ember-ide-webview ember-web-window

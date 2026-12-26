@@ -9,29 +9,8 @@
 use reqwest::Method;
 use serde_json::{json, Value};
 
-use crate::api::integration_cards::{github_request, read_body};
-
-/// One tool of the set.
-pub(crate) struct Tool {
-    pub(crate) name: &'static str,
-    pub(crate) description: &'static str,
-    /// Changes something on GitHub: refused unless a project, agent or session level of the
-    /// integration's access allows it (the default alone never does).
-    pub(crate) write: bool,
-    input_schema: fn() -> Value,
-}
-
-impl Tool {
-    /// The tool as `tools/list` and `GET /api/a2a/integrations/{id}/tools` give it.
-    pub(crate) fn listing(&self) -> Value {
-        json!({
-            "name": self.name,
-            "description": self.description,
-            "write": self.write,
-            "inputSchema": (self.input_schema)(),
-        })
-    }
-}
+use super::tools::{answer, Failure, Tool};
+use crate::api::integration_cards::github_request;
 
 fn repo_properties() -> serde_json::Map<String, Value> {
     let mut props = serde_json::Map::new();
@@ -67,28 +46,6 @@ pub(crate) static TOOLS: [Tool; 2] = [
         input_schema: create_issue_comment_schema,
     },
 ];
-
-pub(crate) fn tool(name: &str) -> Option<&'static Tool> {
-    TOOLS.iter().find(|t| t.name == name)
-}
-
-/// Why a call did not give a result; each is a fixed sentence for the agent, never GitHub's text.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Failure {
-    Arguments,
-    Provider(u16),
-    Unreachable,
-}
-
-impl Failure {
-    pub(crate) fn sentence(&self) -> String {
-        match self {
-            Self::Arguments => "The arguments of this GitHub tool are missing or invalid.".into(),
-            Self::Provider(status) => format!("GitHub answered this call with HTTP {status}."),
-            Self::Unreachable => "Could not reach GitHub for this call.".into(),
-        }
-    }
-}
 
 /// An owner or repository name: letters, digits, `-`, `_`, `.`, at most 100, never `.` or `..`.
 fn segment<'a>(args: &'a Value, key: &str) -> Result<&'a str, Failure> {
@@ -133,13 +90,7 @@ pub(crate) async fn call(http: &reqwest::Client, api_url: &str, token: &str, too
     if let Some(body) = body {
         request = request.json(&body);
     }
-    let mut response = request.send().await.map_err(|_| Failure::Unreachable)?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(Failure::Provider(status.as_u16()));
-    }
-    let bytes = read_body(&mut response).await.ok_or(Failure::Unreachable)?;
-    serde_json::from_slice(&bytes).map_err(|_| Failure::Unreachable)
+    answer(request.send().await.map_err(|_| Failure::Unreachable)?).await
 }
 
 #[cfg(test)]
@@ -148,9 +99,7 @@ mod tests {
 
     #[test]
     fn fr_s14c_github_tools_mark_reads_and_writes() {
-        assert!(!tool("list_pull_requests").unwrap().write);
-        assert!(tool("create_issue_comment").unwrap().write);
-        assert!(tool("delete_repo").is_none());
+        assert_eq!(TOOLS.each_ref().map(|t| (t.name, t.write)), [("list_pull_requests", false), ("create_issue_comment", true)]);
     }
 
     #[test]

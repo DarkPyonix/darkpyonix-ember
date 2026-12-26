@@ -328,14 +328,11 @@ pub enum BaseRow {
 }
 
 /// The base side's rows (FR-L31.10): every working-tree row, with the base lines removed above it as
-/// rows of their own and the ones removed at the end after the last. A view zone follows a line, so
-/// lines removed above the first line have no zone and are not shown until compose-rust#1121.
+/// rows of their own and the ones removed at the end after the last.
 pub fn base_rows(alignment: &WorkingAlignment) -> Vec<BaseRow> {
     let mut out = Vec::with_capacity(alignment.rows.len());
     for (index, row) in alignment.rows.iter().enumerate() {
-        if index > 0 {
-            out.extend(row.deleted_above.iter().map(|(no, text)| BaseRow::Removed(*no, text.clone())));
-        }
+        out.extend(row.deleted_above.iter().map(|(no, text)| BaseRow::Removed(*no, text.clone())));
         out.push(BaseRow::Line { index, kind: row.kind, base: row.base.clone() });
     }
     out.extend(alignment.deleted_at_end.iter().map(|(no, text)| BaseRow::Removed(*no, text.clone())));
@@ -343,17 +340,22 @@ pub fn base_rows(alignment: &WorkingAlignment) -> Vec<BaseRow> {
 }
 
 /// The editor's view zones opposite the removed base lines (compose-rust#543): one zone after the
-/// working-tree line above them, as many rows high as lines were removed, so both sides keep the
-/// same rows. Nothing goes above the first line (see [`base_rows`]).
+/// working-tree line above them, or above the first line (compose-rust#1121), as many rows high as
+/// lines were removed, so both sides keep the same rows.
 pub fn diff_view_zones(alignment: &WorkingAlignment) -> compose_rust::code::ViewZones {
     use compose_rust::code::{ViewZone, ViewZones};
     let mut zones: Vec<ViewZone> = alignment
         .rows
         .iter()
         .enumerate()
-        .skip(1)
         .filter(|(_, row)| !row.deleted_above.is_empty())
-        .map(|(index, row)| ViewZone::new(index as u32 - 1, row.deleted_above.len() as f32))
+        .map(|(index, row)| {
+            let height = row.deleted_above.len() as f32;
+            match index.checked_sub(1) {
+                Some(above) => ViewZone::new(above as u32, height),
+                None => ViewZone::before_first_line(height),
+            }
+        })
         .collect();
     if !alignment.deleted_at_end.is_empty() && !alignment.rows.is_empty() {
         zones.push(ViewZone::new(alignment.rows.len() as u32 - 1, alignment.deleted_at_end.len() as f32));
@@ -1770,8 +1772,6 @@ pub mod view {
                                             super::RowKind::Added => ("background:var(--surface-2);", " "),
                                         };
                                         let (no, text) = base.map(|(n, t)| (n.to_string(), t)).unwrap_or_default();
-                                        // No view zone can precede a code editor's first line, so base lines
-                                        // removed above the first line are not shown.
                                         (bg, sign, no, text)
                                     }
                                     super::BaseRow::Removed(no, text) => ("background:var(--c-red-soft);", "-", no.to_string(), text),
@@ -2903,19 +2903,6 @@ mod tests {
         assert_eq!(m.markers, vec![DiffLineMarker { line: 1, kind: DiffLineKind::Modified }]);
     }
 
-    /// Lines removed above the first line are not shown today: no view zone can precede the first
-    /// line (compose-rust#1121, fix in compose-rust PR #1204), and the base side draws no stand-in
-    /// for them, no red rule and no hover list (#1385).
-    #[test]
-    fn fr_l31_10_lines_removed_above_the_first_line_are_not_shown() {
-        let source = include_str!("editor_scm.rs");
-        let production = &source[..source.find("mod tests {").unwrap()];
-        let body = &production[production.find("fn editable_body(").unwrap()..production.find("/// Shows the Git window").unwrap()];
-        assert!(!body.contains("var(--c-red);"), "no red rule on the first row");
-        assert!(!production.contains(concat!("fn deleted_lines", "_title")), "no hover list of removed lines");
-        assert!(!production.contains(concat!("TODO(", "compose-rust#")), "no toolkit marker in code");
-    }
-
     const PATCH_ONE_TWO: &str = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n";
 
     fn open_working_diff(st: &mut ScmState) {
@@ -3057,6 +3044,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![
+                BaseRow::Removed(1, "z".into()),
                 line(0, 2, "a"),
                 BaseRow::Removed(3, "b".into()),
                 line(1, 4, "c"),
@@ -3065,10 +3053,10 @@ mod tests {
             ]
         );
         let zones = diff_view_zones(&a).zones();
-        let placed: Vec<(u32, f32)> = zones.iter().map(|z| (z.after_line, z.height_lines)).collect();
-        assert_eq!(placed, vec![(0, 1.0), (2, 1.0)], "a zone after the line above each removed run, none above the first line");
-        // "z" (removed above the first line) is not shown until compose-rust#1121.
-        // Both sides hold the same number of rows below the first line.
+        let placed: Vec<(Option<u32>, f32)> =
+            zones.iter().map(|z| ((!z.is_before_first_line()).then_some(z.after_line), z.height_lines)).collect();
+        assert_eq!(placed, vec![(None, 1.0), (Some(0), 1.0), (Some(2), 1.0)], "a zone above the first line, and after the line above each other run");
+        // Both sides hold the same number of rows.
         let editor_rows = a.rows.len() as f32 + zones.iter().map(|z| z.height_lines).sum::<f32>();
         assert_eq!(rows.len() as f32, editor_rows);
         assert!(diff_view_zones(&align_working_rows("a\nb", "a\nb")).is_empty(), "no change sends no zones");

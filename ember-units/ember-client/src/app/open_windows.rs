@@ -50,6 +50,9 @@ pub enum WindowKind {
     Vscode,
     /// A JetBrains Gateway hand-off (`jetbrains-gateway://`).
     Gateway,
+    /// A web screen's window (`ember-web-window`, FR-L41.4). `folder` is the screen's id and
+    /// `project` its title; it has no computer, because the main server serves it.
+    Web,
 }
 
 impl WindowKind {
@@ -59,6 +62,7 @@ impl WindowKind {
             WindowKind::Ember => "Ember 에디터",
             WindowKind::Vscode => "VS Code",
             WindowKind::Gateway => "JetBrains Gateway",
+            WindowKind::Web => "웹 화면",
         }
     }
 }
@@ -113,6 +117,18 @@ impl WindowEntry {
             project: launch.project.clone(),
             folder: launch.folder.clone(),
             session: launch.session.clone(),
+            opened_at_ms: now_ms,
+        }
+    }
+
+    /// The entry of a web screen's window.
+    pub fn of_web(target: &crate::app::web_window::Target, now_ms: u64) -> Self {
+        Self {
+            kind: WindowKind::Web,
+            computer: String::new(),
+            project: target.title.clone(),
+            folder: target.screen.clone(),
+            session: target.session.clone().unwrap_or_default(),
             opened_at_ms: now_ms,
         }
     }
@@ -493,6 +509,10 @@ async fn launch(s: &'static crate::app::services::Services, entry: &WindowEntry)
                 IdeAction::Unavailable(why) => Err(LaunchError::Refused(why)),
                 other => Err(LaunchError::Refused(format!("unexpected Gateway action {other:?}"))),
             }
+        }
+        WindowKind::Web => {
+            let screen = api.web_screen(&entry.folder).await.map_err(|e| LaunchError::of_api(&e))?;
+            crate::app::web_window::open(crate::app::web_window::Target::of(&screen)).map_err(LaunchError::Local)
         }
     }
 }

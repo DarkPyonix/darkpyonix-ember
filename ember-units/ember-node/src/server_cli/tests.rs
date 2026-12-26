@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ember_network::work::{exec_event, output, ExecEvent, ExecOutput, ExitStatus, ServerCliCall};
+use ember_network::work::{exec_event, output, ExecEvent, ExecOutput, ExitStatus, Output, ServerCliCall};
 use ember_platform::test_support::ScratchSocketDir;
 use tokio::io::{duplex, split, DuplexStream};
 

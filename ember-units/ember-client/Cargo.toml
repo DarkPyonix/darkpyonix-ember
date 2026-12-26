@@ -1,6 +1,6 @@
 [package]
 name = "ember-client"
-version = "0.3.0"
+version = "0.3.1"
 # dioxus-compose is edition 2024 / Rust 1.88 (94ade333); this crate needs 1.89 for std File::lock (the window record lock, FR-P8).
 edition = "2024"
 rust-version = "1.89"
@@ -119,11 +119,11 @@ getrandom = "0.3"
 # Both are git revs, not crates.io versions: compose-rust 0.0.12 and dioxus-compose 0.0.1 are
 # published, but neither release contains the revs below (schema turn 3 came after them), and
 # dioxus-compose takes compose-rust by git, so this crate does too and the lock has one copy.
-# dioxus-compose 5d3fbe99 (2026-12-23, dioxus-compose#363); the compose-rust rev is the one that
-# dioxus-compose rev pins (a7d3dc24, where a dialog's surface moves with it, compose-rust#1267),
+# dioxus-compose c6591aaa (2026-12-26, dioxus-compose#371); the compose-rust rev is the one that
+# dioxus-compose rev pins (00ded5d3, where a right click in text no longer ends the macOS app, compose-rust#1297),
 # so the lock has one compose-rust.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "a7d3dc24d187dd5238459384f6e9cbdda4e9b1a6", default-features = false }
-dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "5d3fbe99cfeba9dc3b581995264b3c5f8a89f029" }
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "00ded5d3d78d264e81b0a70fc69f9c1b9a7172ac", default-features = false }
+dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "c6591aaaf8e262c692e359dab5e8e5457ff85348" }
 
 # The network driver, one crate (INTENT D58). Its transport, so the app can join a server as a
 # device (SPEC FR-N9, #856): its device key, the bind, and the dialer `Api::over_transport`

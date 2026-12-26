@@ -53,6 +53,7 @@ fn app() -> Element {
         div { style: "position:absolute; left:0; top:0; width:600px; height:400px; display:flex; flex-direction:column;",
             {super::page::terminal_body(&shared)}
         }
+        {super::page::paste_confirm_sheet(&shared)}
     }
 }
 
@@ -180,6 +181,19 @@ impl Panel {
         let end = Instant::now() + Duration::from_secs(10);
         while !self.drawn.contains(text) {
             assert!(Instant::now() < end, "{text:?} is not drawn");
+            std::thread::sleep(Duration::from_millis(5));
+            self.frame += 16_000_000;
+            let batch = self.host.render_frame(self.frame).expect("render").to_vec();
+            self.read(&batch);
+        }
+    }
+
+    /// Draws frames until the renderer is asked to focus `node`.
+    #[track_caller]
+    fn focus_until(&mut self, node: u32) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while self.focus.last() != Some(&node) {
+            assert!(Instant::now() < end, "the focus is asked for {:?}, not {node}", self.focus);
             std::thread::sleep(Duration::from_millis(5));
             self.frame += 16_000_000;
             let batch = self.host.render_frame(self.frame).expect("render").to_vec();
@@ -316,4 +330,45 @@ fn fr_l31_21_a_korean_composition_sends_only_the_committed_text() {
     panel.letter(terminal, "!");
     assert_eq!(panel.key(terminal, WireKey::Enter, "Enter", false), 1, "Return is the terminal's own");
     sent(&typed, "한!\r".as_bytes());
+}
+
+/// The text being composed is drawn as it changes, and is gone once the composition ended.
+#[test]
+fn fr_l31_21_the_composed_text_is_drawn_while_it_changes() {
+    let _guard = crate::app::services::test_guard();
+    let typed = shell();
+    let mut panel = Panel::open();
+    let terminal = panel.press();
+    panel.input_method(terminal, 0, "");
+    for text in ["ㅎ", "하", "한"] {
+        panel.drawn.clear();
+        panel.input_method(terminal, 1, text);
+        panel.draw_until(text);
+    }
+    assert!(typed.lock().unwrap().is_empty(), "nothing is sent while composing");
+    panel.input_method(terminal, 2, "한");
+    sent(&typed, "한".as_bytes());
+}
+
+/// The question takes the focus from the terminal, and each answer gives it back.
+#[test]
+fn fr_l31_21_every_answer_to_the_paste_question_focuses_the_terminal_again() {
+    let _guard = crate::app::services::test_guard();
+    let typed = shell();
+    let mut panel = Panel::open();
+    let terminal = panel.press();
+    assert!(super::page::terminal_has_focus());
+    // 붙여넣기, 한 줄로 붙여넣기, 취소.
+    for (button, sends) in [(0, "one\rtwo"), (1, "onetwo"), (2, "")] {
+        typed.lock().unwrap().clear();
+        panel.paste(terminal, "one\ntwo");
+        panel.draw_until("터미널에 텍스트 2줄을 붙여넣으시겠습니까?");
+        assert!(!super::page::terminal_has_focus(), "the question has the focus");
+        let (node, handler) = panel.clickable[button];
+        panel.focus.clear();
+        panel.send(node, handler, EventPayload::Clicked);
+        panel.focus_until(terminal);
+        assert!(super::page::terminal_has_focus());
+        sent(&typed, sends.as_bytes());
+    }
 }

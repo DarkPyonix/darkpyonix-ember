@@ -272,12 +272,24 @@ fn init(target: EditorTarget) {
         if crate::app::ui::editor_extensions::capture_hook().is_some() {
             initial.toggle(crate::app::ui::editor::ToolWindow::Extensions);
         }
+        // Capture hook: a sample screen in the terminal panel (FR-L31.21).
+        if crate::app::terminal_cursor::capture_sample().is_some() {
+            initial.show(crate::app::ui::editor::ToolWindow::Terminal);
+        }
         Signal::new_in_scope(initial, root)
     });
     let menu_open = use_hook(|| Signal::new_in_scope(false, root));
     let tab_menu = use_hook(|| Signal::new_in_scope(None::<(String, f64, f64)>, root));
     let close_confirm = use_hook(|| Signal::new_in_scope(None::<crate::app::ui::editor::CloseRequest>, root));
-    let term_paste_confirm = use_hook(|| Signal::new_in_scope(crate::app::terminal_input::PendingPaste::default(), root));
+    let term_paste_confirm = use_hook(|| {
+        let mut pending = crate::app::terminal_input::PendingPaste::default();
+        if let Some(question) = crate::app::terminal_cursor::capture_sample().and_then(|sample| sample.question) {
+            pending.ask(question.into());
+        }
+        Signal::new_in_scope(pending, root)
+    });
+    // The terminal's cursor is an outline while the window is not the active one (FR-L31.21).
+    use_hook(|| crate::app::open_editors::on_activity(move || crate::app::editor_host::redraw(revision)));
     let keymap = use_hook(|| Signal::new_in_scope(crate::app::services::services().ui.prefs.get_untracked().keymap, root));
     // The saved zoom (Code-OSS's window.zoomLevel) applies when the window opens (FR-L31.15).
     use_hook(|| dioxus_compose::current_window().set_zoom_level(crate::app::services::services().ui.prefs.get_untracked().editor_zoom_level));
@@ -2003,6 +2015,7 @@ pub mod page {
                                 onclick: move |_| close_palette(&palette_scrim_s) }
                         }
                         if let Some(request) = s.close_confirm.read().clone() { {close_confirm_sheet(&s, &request)} }
+                        {paste_confirm_sheet(&s)}
                         {crate::app::ui::editor_debug_tasks::prompt_sheet(&s)}
                         {crate::app::ui::workspace_trust::view::prompt(&s)}
                         {crate::app::ui::editor_notifications::view::layer(&s)}
@@ -3036,7 +3049,7 @@ pub mod page {
     /// Whether a modal is up: the trust prompt, the unsaved-changes sheet or an extension's modal
     /// message (#831). Code-OSS's modal dialogs block the workbench, so the ⋯ menu stays closed.
     fn modal_up(s: &Shared) -> bool {
-        crate::app::ui::workspace_trust::view::prompt_up(s) || s.close_confirm.peek().is_some() || s.notifications.borrow().modal().is_some() || s.debug.peek().task_prompt.is_some()
+        crate::app::ui::workspace_trust::view::prompt_up(s) || s.close_confirm.peek().is_some() || s.notifications.borrow().modal().is_some() || s.debug.peek().task_prompt.is_some() || s.term_paste_confirm.peek().is_open()
     }
 
     /// Where a keyboard-opened tab context menu (Shift+F10 / ContextMenu) anchors under the tab
@@ -3467,11 +3480,20 @@ pub mod page {
     pub(super) struct PanelView {
         pub banner: Option<String>,
         pub lines: Vec<String>,
+        /// The cursor's row and column on the screen, and its shape unless the program hides it.
+        pub cursor: (usize, usize),
+        pub cursor_shape: Option<terminal_stream::CursorShape>,
         pub notice: Option<String>,
     }
 
     pub(super) fn panel_view(state: &TerminalState) -> PanelView {
-        PanelView { banner: state.banner(), lines: state.lines.clone(), notice: state.notice() }
+        PanelView {
+            banner: state.banner(),
+            lines: state.lines.clone(),
+            cursor: state.cursor,
+            cursor_shape: state.cursor_shape,
+            notice: state.notice(),
+        }
     }
 
     /// The editor can attach only with both a server URL and a computer id.
@@ -3577,7 +3599,121 @@ pub mod page {
         }
     }
 
+    /// Whether the terminal panel has the keyboard focus in its page (FR-L31.21).
+    static TERMINAL_FOCUS: crate::app::open_editors::PerWindow<std::cell::Cell<bool>> = crate::app::open_editors::PerWindow::new(|| std::cell::Cell::new(false));
+
+    pub(super) fn terminal_has_focus() -> bool {
+        TERMINAL_FOCUS.with(std::cell::Cell::get)
+    }
+
+    /// Keeps whether the terminal has the focus, and draws the cursor again when that changed.
+    fn set_terminal_focus(mut revision: SyncSignal<u64>, focused: bool) {
+        if TERMINAL_FOCUS.with(|f| f.replace(focused)) != focused {
+            *revision.write() += 1;
+        }
+    }
+
+    /// The terminal's rows, with the cursor and the text being composed on the cursor's row
+    /// (FR-L31.21). `focused`: the keys typed now go to this terminal.
+    pub(super) fn screen_rows(view: &PanelView, focused: bool, composed: &str) -> Element {
+        use crate::app::terminal_cursor::cursor_row;
+        use crate::app::terminal_stream::CursorShape;
+        let (row, column) = view.cursor;
+        let at_cursor = view.cursor_shape.is_some() || !composed.is_empty();
+        // The screen's blank last rows are not among the lines; the cursor may be on one of them.
+        let rows = if at_cursor { view.lines.len().max(row + 1) } else { view.lines.len() };
+        let shape = match view.cursor_shape {
+            _ if !focused => "ed-tcur",
+            Some(CursorShape::Underline) => "ed-tcur underline",
+            Some(CursorShape::Bar) => "ed-tcur bar",
+            _ => "ed-tcur block",
+        };
+        let cell = crate::app::ui::term_fit::PANEL_CELL.width;
+        rsx! {
+            div { style: "white-space:pre;",
+                for i in 0..rows {
+                    {
+                        let line = view.lines.get(i).map_or("", String::as_str);
+                        if at_cursor && i == row {
+                            let cut = cursor_row(line, column, composed);
+                            let gap = cut.gap as f32 * cell;
+                            let width = cut.cells as f32 * cell;
+                            rsx! {
+                                div { key: "{i}", class: "tl ed-tcrow",
+                                    if !cut.before.is_empty() { span { "{cut.before}" } }
+                                    if composed.is_empty() {
+                                        span { class: "{shape}", style: "margin-left:{gap}px; width:{width}px;",
+                                            "{cut.at}"
+                                            if shape.ends_with("underline") || shape.ends_with("bar") { i {} }
+                                        }
+                                    } else {
+                                        span { class: "ed-tcomp", style: "margin-left:{gap}px;", "{cut.at}" }
+                                    }
+                                    if !cut.after.is_empty() { span { "{cut.after}" } }
+                                }
+                            }
+                        } else {
+                            rsx! { div { key: "{i}", class: "tl", "{line}" } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Answers the multi-line paste question and gives the focus back to the terminal.
+    fn answer_paste(s: &Shared, choice: crate::app::terminal_input::PasteChoice) {
+        use futures_util::FutureExt;
+        let mut confirm = s.term_paste_confirm;
+        let handle = terms::active_handle();
+        let snap = handle.as_ref().map(TerminalHandle::snapshot).unwrap_or_default();
+        let bytes = confirm.write().decide(choice, snap.bracketed_paste);
+        if let (Some(handle), Some(bytes)) = (handle, bytes)
+            && sends_input(&snap)
+        {
+            handle.send_input(&bytes);
+        }
+        if let Some(terminal) = TERM_MOUNT.with(|m| m.borrow().clone()) {
+            let _ = terminal.set_focus(true).now_or_never();
+        }
+    }
+
+    /// The multi-line paste question (FR-L31.21), a modal dialog of the window as Code-OSS's: the
+    /// terminal keeps its rows behind it. 붙여넣기 is the default and Escape is 취소.
+    pub(super) fn paste_confirm_sheet(s: &Shared) -> Element {
+        use crate::app::terminal_input::{multiline_warning_text, PasteChoice, WARN_CANCEL, WARN_PASTE, WARN_SINGLE_LINE};
+        let Some(question) = s.term_paste_confirm.read().text().map(multiline_warning_text) else { return rsx! {} };
+        let (paste_s, single_s, cancel_s, key_s) = (s.clone(), s.clone(), s.clone(), s.clone());
+        rsx! {
+            div { class: "modal", role: "presentation",
+                onkeydown: move |event| {
+                    if event.key() == Key::Escape {
+                        event.stop_propagation();
+                        answer_paste(&key_s, PasteChoice::Cancel);
+                    }
+                },
+                div { class: "card ed-confirm", role: "alertdialog", "aria-modal": "true", "aria-label": "여러 줄 붙여넣기 확인",
+                    div { class: "card-b",
+                        b { "{question}" }
+                        div { class: "ed-confirm-acts",
+                            button { class: "btn primary sm", autofocus: true, onclick: move |_| answer_paste(&paste_s, PasteChoice::Paste), "{WARN_PASTE}" }
+                            button { class: "btn sm", onclick: move |_| answer_paste(&single_s, PasteChoice::SingleLine), "{WARN_SINGLE_LINE}" }
+                            button { class: "btn sm", onclick: move |_| answer_paste(&cancel_s, PasteChoice::Cancel), "{WARN_CANCEL}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn terminal_body(s: &Shared) -> Element {
+        if let Some(sample) = crate::app::terminal_cursor::capture_sample() {
+            return rsx! {
+                div { class: "ed-term", role: "log", "aria-label": "터미널 출력",
+                    {screen_rows(&panel_view(&sample.state), sample.focused, sample.composed)}
+                }
+            };
+        }
         if !can_attach(&s.server_url, &s.computer) {
             // FR-L31.34: a notice is prose in the UI face (`.ed-note`); only terminal output is mono.
             return rsx! { div { class: "ed-note", role: "log", "aria-label": "터미널 출력", "터미널은 서버에 연결했을 때만 사용할 수 있습니다. 이 창에는 서버 주소나 컴퓨터가 없습니다." } };
@@ -3594,12 +3730,13 @@ pub mod page {
         };
         fit_terminal(s, &handle);
         let view = panel_view(&handle.snapshot());
+        let focused = terminal_has_focus() && crate::app::open_editors::is_active();
+        let composed = TERMINAL_IME.with(|ime| ime.borrow().preedit().to_owned());
         let key_handle = handle.clone();
         let ime_handle = handle.clone();
         let text_handle = handle.clone();
         let control_handle = handle.clone();
         let paste_confirm_key = s.term_paste_confirm;
-        let pending_paste_text = s.term_paste_confirm.read().text().map(str::to_owned);
         let offer_control = offers_take_control(&handle.snapshot());
         let offer_reconnect = handle.snapshot().needs_reconnect();
         let revision = s.revision;
@@ -3608,7 +3745,12 @@ pub mod page {
         rsx! {
             {strip}
             div { class: "ed-term", role: "log", "aria-label": "터미널 출력", tabindex: "0", style: "outline:none;",
-                onmounted: move |event| TERM_MOUNT.with(|m| *m.borrow_mut() = Some(event.data())),
+                onmounted: move |event| {
+                    TERM_MOUNT.with(|m| *m.borrow_mut() = Some(event.data()));
+                    set_terminal_focus(revision, false);
+                },
+                onfocus: move |_| set_terminal_focus(revision, true),
+                onblur: move |_| set_terminal_focus(revision, false),
                 onresize: move |_| {
                     let mut revision = revision;
                     *revision.write() += 1;
@@ -3682,9 +3824,16 @@ pub mod page {
                     }
                 },
                 oncompositionstart: move |_| TERMINAL_IME.with(|ime| ime.borrow_mut().start()),
-                oncompositionupdate: move |event| TERMINAL_IME.with(|ime| ime.borrow_mut().update(&event.data().data())),
+                // The text being composed is drawn at the cursor and not sent.
+                oncompositionupdate: move |event| {
+                    TERMINAL_IME.with(|ime| ime.borrow_mut().update(&event.data().data()));
+                    let mut revision = revision;
+                    *revision.write() += 1;
+                },
                 oncompositionend: move |event| {
                     let bytes = TERMINAL_IME.with(|ime| ime.borrow_mut().end(&event.data().data()));
+                    let mut revision = revision;
+                    *revision.write() += 1;
                     if !bytes.is_empty() && sends_input(&ime_handle.snapshot()) {
                         ime_handle.send_input(&bytes);
                     }
@@ -3698,47 +3847,7 @@ pub mod page {
                         }
                     }
                 }
-                if let Some(ref pending_text) = pending_paste_text {
-                    {
-                        let prompt_text = crate::app::terminal_input::multiline_warning_text(pending_text);
-                        let paste_h = handle.clone();
-                        let single_h = handle.clone();
-                        let mut confirm_paste = s.term_paste_confirm;
-                        let mut confirm_single = s.term_paste_confirm;
-                        let mut confirm_cancel = s.term_paste_confirm;
-                        rsx! {
-                            div { role: "alertdialog", "aria-label": "여러 줄 붙여넣기 확인",
-                                style: "display:flex; align-items:center; gap:var(--sp2); padding:var(--sp1) var(--sp3); margin-bottom:var(--sp2); background:var(--c-orange-soft); color:var(--text); border-radius:var(--r-sm);",
-                                div { style: "flex:1;", "{prompt_text}" }
-                                button { class: "ed-pj", style: "background:var(--c-orange); color:var(--ink-text); height:24px;",
-                                    onclick: move |_| {
-                                        let snap = paste_h.snapshot();
-                                        if let Some(bytes) = confirm_paste.write().decide(crate::app::terminal_input::PasteChoice::Paste, snap.bracketed_paste)
-                                            && sends_input(&snap) {
-                                                paste_h.send_input(&bytes);
-                                            }
-                                    }, "{crate::app::terminal_input::WARN_PASTE}" }
-                                button { class: "ed-pj", style: "border:1px solid var(--line); height:24px;",
-                                    onclick: move |_| {
-                                        let snap = single_h.snapshot();
-                                        if let Some(bytes) = confirm_single.write().decide(crate::app::terminal_input::PasteChoice::SingleLine, snap.bracketed_paste)
-                                            && sends_input(&snap) {
-                                                single_h.send_input(&bytes);
-                                            }
-                                    }, "{crate::app::terminal_input::WARN_SINGLE_LINE}" }
-                                button { class: "ed-pj", style: "border:1px solid var(--line); height:24px;",
-                                    onclick: move |_| {
-                                        let _ = confirm_cancel.write().decide(crate::app::terminal_input::PasteChoice::Cancel, false);
-                                    }, "{crate::app::terminal_input::WARN_CANCEL}" }
-                            }
-                        }
-                    }
-                }
-                div { style: "white-space:pre;",
-                    for (i, line) in view.lines.iter().enumerate() {
-                        div { key: "{i}", class: "tl", "{line}" }
-                    }
-                }
+                {screen_rows(&view, focused, &composed)}
                 if let Some(notice) = view.notice {
                     div { class: "tl", style: "padding-top:var(--sp2); color:var(--muted);", "{notice}" }
                 }
@@ -4046,6 +4155,10 @@ mod terminal_strip_tests;
 mod terminal_input_tests;
 
 #[cfg(test)]
+#[path = "editor_terminal_cursor_tests.rs"]
+mod terminal_cursor_tests;
+
+#[cfg(test)]
 #[path = "editor_workbench_glue_tests.rs"]
 mod glue_tests;
 
@@ -4140,8 +4253,7 @@ mod tests {
             term.contains("MultiLinePasteWarning::from_setting(") && term.contains("\"terminal.integrated.enableMultiLinePasteWarning\""),
             "paste chord follows the multi-line warning setting"
         );
-        assert!(term.contains("crate::app::terminal_input::multiline_warning_text("), "multi-line paste shows confirmation prompt");
-        assert!(term.contains("crate::app::terminal_input::WARN_PASTE") && term.contains("crate::app::terminal_input::WARN_CANCEL"));
+        assert!(!term.contains("alertdialog"), "the question is a dialog of the window and takes no row of the terminal");
         assert!(!term.contains("PASTE_UNAVAILABLE"), "stub paste notice is gone");
     }
 }

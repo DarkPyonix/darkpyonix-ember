@@ -1348,6 +1348,7 @@ pub fn EditorWindow(editor: crate::app::open_editors::OpenEditor, editor_app: fn
         report_size = true,
         chrome = chrome,
         theme = crate::app::ui::fonts::editor_theme(scheme),
+        on_focus_changed = Some(move |active: bool| crate::app::open_editors::set_active(key, active)),
         {
             EditorPane(editor.clone(), (w, h), editor_app);
         }

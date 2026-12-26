@@ -142,6 +142,9 @@ ember-network = { path = "../../drivers/ember-network", default-features = false
 # crates. `ide-webview` adds its `webview` feature.
 ember-platform = { path = "../../drivers/ember-platform", default-features = false, features = ["keychain", "login-item", "self-update"] }
 alacritty_terminal = { version = "0.26", default-features = false }
+# The cells of a character, as `alacritty_terminal` counts them (already in its tree): the row the
+# terminal's cursor is on is cut by cell (FR-L31.21).
+unicode-width = "0.2"
 base64 = "0.22"
 # The routine form validates and previews cron in the scheduler's IANA time zones. `clock`: the
 # device's own zone (`chrono::Local`), which the rooms' times and day dividers are shown in.

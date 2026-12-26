@@ -9,6 +9,7 @@
 
 #[path = "terminal_screen.rs"]
 mod screen;
+pub use screen::CursorShape;
 
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
@@ -483,6 +484,8 @@ pub struct TerminalState {
     pub lines: Vec<String>,
     /// Cursor as (row, column) on the visible screen.
     pub cursor: (usize, usize),
+    /// The cursor's shape; `None` while the program hides it and before a screen came (FR-L31.21).
+    pub cursor_shape: Option<CursorShape>,
     /// PTY size as (cols, rows), once known.
     pub size: (u16, u16),
     /// True while the program enabled bracketed paste (`ESC[?2004h`), so a paste is wrapped
@@ -761,6 +764,7 @@ impl TerminalSession {
     fn refresh(&mut self) {
         self.state.lines = screen_lines(&self.screen);
         self.state.cursor = self.screen.cursor();
+        self.state.cursor_shape = self.screen.cursor_shape();
         let (cols, rows) = self.screen.size();
         self.state.size = (cols, rows);
         self.state.bracketed_paste = self.screen.bracketed_paste();

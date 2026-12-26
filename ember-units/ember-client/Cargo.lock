@@ -1640,6 +1640,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trybuild",
+ "unicode-width",
  "uuid",
  "webpki-roots 1.0.12",
  "wry",

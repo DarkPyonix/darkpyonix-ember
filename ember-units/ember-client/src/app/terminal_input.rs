@@ -119,6 +119,7 @@ pub fn types_text(name: &str, ctrl: bool, alt: bool, meta: bool) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImeInput {
     composing: bool,
+    preedit: String,
 }
 
 impl ImeInput {
@@ -127,20 +128,28 @@ impl ImeInput {
         self.composing
     }
 
+    /// The text being composed, which the panel draws at the cursor; empty outside a composition.
+    pub fn preedit(&self) -> &str {
+        &self.preedit
+    }
+
     /// `compositionstart`: nothing is sent.
     pub fn start(&mut self) {
         self.composing = true;
+        self.preedit.clear();
     }
 
-    /// `compositionupdate` carries the preedit, which is never sent.
-    pub fn update(&mut self, _preedit: &str) {
+    /// `compositionupdate` carries the preedit, which is drawn and never sent.
+    pub fn update(&mut self, preedit: &str) {
         self.composing = true;
+        self.preedit = preedit.to_owned();
     }
 
     /// `compositionend` carries the committed text; its bytes are returned (empty when the
     /// composition was cancelled).
     pub fn end(&mut self, committed: &str) -> Vec<u8> {
         self.composing = false;
+        self.preedit.clear();
         text_bytes(committed)
     }
 
@@ -226,6 +235,19 @@ pub const PASTE_TOO_LONG: &str = "클립보드 텍스트가 너무 길어 붙여
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr_l31_21_the_composed_text_is_kept_until_the_composition_ends() {
+        let mut ime = ImeInput::default();
+        assert_eq!(ime.preedit(), "");
+        ime.start();
+        for text in ["ㅎ", "하", "한"] {
+            ime.update(text);
+            assert_eq!(ime.preedit(), text);
+        }
+        assert_eq!(ime.end("한"), "한".as_bytes());
+        assert_eq!(ime.preedit(), "");
+    }
 
     #[test]
     fn fr_l31_21_only_a_character_without_a_modifier_is_text() {

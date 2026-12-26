@@ -13,11 +13,12 @@
 #   MOCKUP_DIR     the mockup folder (home.html, vcs.html, ...): docs/design/mockup in this
 #                  repository, as the CI job "Screen previews" passes it (#222). Without it the
 #                  run writes the app captures only (no mockup renders, no pairs).
-#   EMBER_APP_BIN  the client binary (default: ember-units/ember-client/target/debug/ember-app). A debug build,
-#                  because the EMBER_CR_* review hooks exist in debug builds only.
+#   EMBER_APP_BIN  the client binary (default: ember-units/ember-client/target/debug/ember-app). Built with
+#                  --features review-capture: no other build reads the EMBER_CR_* review hooks.
 #   OUT_DIR        output folder (default: .scratch/preview).
-#   CHROME_BIN     Chrome or Chromium for the mockup (default: Playwright's cached Chromium,
-#                  then Google Chrome).
+#   CHROME_BIN     Chrome or Chromium for the mockup, not a headless shell (default: the
+#                  newest full Chromium Playwright installed, in PLAYWRIGHT_BROWSERS_PATH when
+#                  set, then Google Chrome).
 #   SETTLE_SECS    wait after the first frame before the capture (default 1.8).
 #   WINDOW_TIMEOUT seconds to wait for the app's first frame and window (default 20).
 #   PAIR_SCALE     pixels per point in the pair image and the mockup render (default 2).
@@ -46,7 +47,7 @@ ALL_SIZES="1440x900 1024x800 768x900 390x844"
 ALL_THEMES="light dark"
 
 die() { echo "error: $*" >&2; exit 2; }
-usage() { sed -n '2,35p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 only="" sizes="" themes="" list=0
 while [[ $# -gt 0 ]]; do
@@ -229,7 +230,10 @@ capture() {
         if grep -q "first frame drawn" "$log" 2>/dev/null; then STATUS="drawn"; break; fi
         sleep 0.2
     done
-    if [[ "$STATUS" != "app-exited" ]]; then
+    if [[ "$STATUS" == "drawn" ]] && ! grep -q "review hooks on" "$log"; then
+        # Built without --features review-capture: every row would show the home screen (FR-L37).
+        STATUS="no-review-hooks"
+    elif [[ "$STATUS" != "app-exited" ]]; then
         sleep "$SETTLE_SECS"
         wid="$(osascript -l JavaScript "$WINID" "$APP_PID" 2>/dev/null || true)"
         if [[ -z "$wid" ]]; then

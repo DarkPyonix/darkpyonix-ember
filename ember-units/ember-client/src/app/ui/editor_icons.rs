@@ -237,8 +237,8 @@ mod tests {
         let page = include_str!("editor_workbench.rs");
         for call in [
             // The top bar: pill chevrons, the find pill and the run button.
-            "\"{name}\" {icon_tone(\"chev-dn\", 12, \"muted\")}",
-            "{icon_tone(\"git\", 16, \"text\")} \"{branch}\" {icon_tone(\"chev-dn\", 12, \"muted\")}",
+            "span { class: \"ellipsis\", \"{name}\" } {icon_tone(\"chev-dn\", 12, \"muted\")}",
+            "{icon_tone(\"git\", 16, \"text\")} span { class: \"ellipsis\", \"{branch}\" } {icon_tone(\"chev-dn\", 12, \"muted\")}",
             "{icon_tone(\"search\", 16, \"muted\")}\n                    span { class: \"hide-md\"",
             // The stripes and the terminal tabs: the selected one is in the text colour.
             "{icon_tone(icon_name(w), 16, if selected { \"text\" } else { \"\" })}",

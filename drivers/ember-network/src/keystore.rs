@@ -1,7 +1,6 @@
 //! Secret keys in the OS keystore, with a file fallback (SPEC FR-S13, #784).
 //!
-//! `secret.key` (server), `transport.key` (server and node) and any other 32-byte device key go
-//! to the OS keystore where one is available: the macOS Keychain, the Windows Credential Manager
+//! `secret.key` (server), `transport.key` (server and node) and the app's `device.key` go to the OS keystore where one is available: the macOS Keychain, the Windows Credential Manager
 //! (DPAPI-protected) or a Linux Secret Service. Without one, the key stays in its file (mode
 //! 0600), as before. The residual risk of the file fallback is written in the install guide.
 //!
@@ -18,6 +17,10 @@
 //! the keystore, read back and compared, and only then is the file deleted and a
 //! `<file>.migrated` marker written. If the write or the read-back fails, the file stays and is
 //! used: a key is never lost.
+//!
+//! A key made straight in the keystore gets the same marker. With the marker there and no key
+//! from the keystore or a file, loading fails instead of making another key: a new key would be
+//! a new identity.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -112,29 +115,92 @@ pub enum Resolved {
     File,
 }
 
-/// The marker left beside a migrated key file.
+/// The marker beside a key file's path that says the keystore holds the key.
 pub fn migrated_marker(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".migrated");
     path.with_file_name(name)
 }
 
+fn write_marker(path: &Path, account: &str) -> anyhow::Result<()> {
+    let marker = migrated_marker(path);
+    let note = format!("moved to the OS keystore ({SERVICE} / {account})\n");
+    std::fs::write(&marker, note).with_context(|| format!("writing {}", marker.display()))
+}
+
+/// Why the keystore does not give a key it held.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    /// This run uses no keystore: none answered the probe, or `EMBER_KEYSTORE=file`.
+    NotInUse,
+    /// Reading failed, with the store's own words: locked, or access refused.
+    NoAnswer(String),
+    /// The store answers and has no such key.
+    Gone,
+}
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotInUse => f.write_str("is not in use"),
+            Self::NoAnswer(why) => write!(f, "does not answer ({why})"),
+            Self::Gone => f.write_str("no longer has it"),
+        }
+    }
+}
+
+/// The keystore held the key and does not give it now. [`resolve`] returns it (inside the
+/// `anyhow::Error`) instead of making a second key.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error(
+    "the key {} is in the OS keystore, which {why}. Unlock the keystore, allow this program to read it, \
+     or set EMBER_KEYSTORE back to auto. To give the key up and start with a new one, delete {}",
+    .path.display(),
+    .marker.display()
+)]
+pub struct KeyUnavailable {
+    /// The key file's path, which names the key.
+    pub path: PathBuf,
+    /// Deleting this file gives the key up.
+    pub marker: PathBuf,
+    pub why: Unavailable,
+}
+
+/// Fails when the keystore held the key for `path` and no file does: the caller must not make
+/// a new one.
+fn refuse_a_second_key(path: &Path, why: Unavailable) -> anyhow::Result<()> {
+    let marker = migrated_marker(path);
+    if path.exists() || !marker.exists() {
+        return Ok(());
+    }
+    Err(KeyUnavailable { path: path.to_path_buf(), marker, why }.into())
+}
+
 /// Resolve the key for the file `path` against `store`.
 ///
 /// `read_file` is the caller's existing file loader (it validates length and mode) and
 /// `generate` makes a fresh key. With no store, or on any store failure, this returns
-/// [`Resolved::File`] and the caller loads or creates the file as before.
+/// [`Resolved::File`] and the caller loads or creates the file as before. When the keystore
+/// held the key before and does not give it now, this is an error.
 pub fn resolve(
     store: Option<&dyn KeyStore>,
     path: &Path,
     read_file: impl FnOnce(&Path) -> anyhow::Result<Vec<u8>>,
     generate: impl FnOnce() -> Vec<u8>,
 ) -> anyhow::Result<Resolved> {
-    let Some(store) = store else { return Ok(Resolved::File) };
+    let Some(store) = store else {
+        refuse_a_second_key(path, Unavailable::NotInUse)?;
+        return Ok(Resolved::File);
+    };
+    // The account names the canonical directory, so the directory has to exist first.
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
     let account = account_for(path);
     let in_store = match store.get(&account) {
         Ok(v) => v,
         Err(e) => {
+            refuse_a_second_key(path, Unavailable::NoAnswer(format!("{e:#}")))?;
             tracing::warn!("keystore read of {account} failed, using the file: {e:#}");
             return Ok(Resolved::File);
         }
@@ -146,8 +212,13 @@ pub fn resolve(
                 path.display()
             );
         }
+        // A key made before every key got a marker.
+        if !migrated_marker(path).exists() {
+            write_marker(path, &account)?;
+        }
         return Ok(Resolved::Keystore(key));
     }
+    refuse_a_second_key(path, Unavailable::Gone)?;
     let (key, from_file) = if path.exists() {
         (read_file(path).with_context(|| format!("reading {}", path.display()))?, true)
     } else {
@@ -161,26 +232,35 @@ pub fn resolve(
         Ok(true) => {}
         Ok(false) => {
             tracing::warn!("keystore read-back of {account} did not match; keeping the file");
+            drop_entry(store, &account);
             return Ok(Resolved::File);
         }
         Err(e) => {
             tracing::warn!("keystore write of {account} failed, keeping the file: {e:#}");
+            drop_entry(store, &account);
             return Ok(Resolved::File);
         }
     }
+    write_marker(path, &account)?;
     if from_file {
-        let marker = migrated_marker(path);
-        let note = format!("moved to the OS keystore ({SERVICE} / {account})\n");
-        std::fs::write(&marker, note).with_context(|| format!("writing {}", marker.display()))?;
         std::fs::remove_file(path).with_context(|| format!("removing {}", path.display()))?;
         tracing::info!("moved {} to the OS keystore", path.display());
     }
     Ok(Resolved::Keystore(key))
 }
 
+/// Removes what a failed write may have left, because the next start would take an entry over the
+/// file.
+fn drop_entry(store: &dyn KeyStore, account: &str) {
+    if let Err(e) = store.delete(account) {
+        tracing::warn!("keystore entry {account} may be left over: {e:#}");
+    }
+}
+
 /// The OS keystore through the `keyring` crate (Keychain, Credential Manager, Secret Service).
 pub struct OsKeyStore;
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl KeyStore for OsKeyStore {
     fn available(&self) -> bool {
         match keyring::Entry::new(SERVICE, "probe").and_then(|e| e.get_secret()) {
@@ -209,6 +289,26 @@ impl KeyStore for OsKeyStore {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(e.into()),
         }
+    }
+}
+
+/// Android and iOS have no keystore here, so the key stays in the app's private storage.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl KeyStore for OsKeyStore {
+    fn available(&self) -> bool {
+        false
+    }
+
+    fn get(&self, _account: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        anyhow::bail!("this device has no OS keystore for Ember")
+    }
+
+    fn set(&self, _account: &str, _secret: &[u8]) -> anyhow::Result<()> {
+        anyhow::bail!("this device has no OS keystore for Ember")
+    }
+
+    fn delete(&self, _account: &str) -> anyhow::Result<()> {
+        anyhow::bail!("this device has no OS keystore for Ember")
     }
 }
 

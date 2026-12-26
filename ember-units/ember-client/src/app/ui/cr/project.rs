@@ -15,7 +15,7 @@
 use compose_rust::runtime::{launched_effect, mutable_state_of, remember, remember_with_key, MutableState};
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
-use compose_rust::{Alignment, ShapeRole};
+use compose_rust::{Alignment, ColorRole, Paint, ShapeRole};
 
 use crate::core::wire::Project;
 use crate::core::LauncherStatus;
@@ -180,7 +180,7 @@ pub(super) struct Ui {
     search_open: MutableState<bool>,
 }
 
-/// `EMBER_CR_PROJECT_SEARCH=open` starts with the inline search row open. Debug builds only.
+/// `EMBER_CR_PROJECT_SEARCH=open` starts with the inline search row open. Review-capture builds only.
 fn search_hook_open(debug: bool, value: Option<&str>) -> bool {
     debug && value == Some("open")
 }
@@ -188,16 +188,16 @@ fn search_hook_open(debug: bool, value: Option<&str>) -> bool {
 impl Ui {
     pub(super) fn new(boxes: &[ProjectBox], chips: &[ComputerChip]) -> Ui {
         let first = boxes.first().map(|b| b.id.clone());
-        let full = match std::env::var("EMBER_CR_PROJECT").ok() {
+        let full = match crate::app::capture::env("EMBER_CR_PROJECT") {
             Some(id) if !id.is_empty() => Some(id),
-            _ if std::env::var("EMBER_CR_ROUTE").as_deref() == Ok("project-detail") => first.clone(),
+            _ if crate::app::capture::is("EMBER_CR_ROUTE", "project-detail") => first.clone(),
             _ => None,
         };
-        let sheet = std::env::var("EMBER_CR_PROJECT_SHEET").ok();
-        let expand = std::env::var("EMBER_CR_PROJECT_EXPAND").as_deref() == Ok("1");
+        let sheet = crate::app::capture::env("EMBER_CR_PROJECT_SHEET");
+        let expand = crate::app::capture::is("EMBER_CR_PROJECT_EXPAND", "1");
         let search = search_hook_open(
-            cfg!(debug_assertions),
-            std::env::var("EMBER_CR_PROJECT_SEARCH").ok().as_deref(),
+            crate::app::capture::ON,
+            crate::app::capture::env("EMBER_CR_PROJECT_SEARCH").as_deref(),
         );
         Ui {
             settings: mutable_state_of(opens_settings(sheet.as_deref()).then(|| full.clone().or(first.clone())).flatten()),
@@ -248,7 +248,7 @@ pub fn ProjectScreen() {
         (boxes, chips)
     });
     // The open full view lives in the shared state, so the shell's back can return to the list.
-    // A fresh screen starts from the debug hook's choice, as it did when the state was local.
+    // A fresh screen starts from the review hook's choice, as it did when the state was local.
     let st = remember(|| {
         let st = Ui::new(&boxes, &chips);
         ui.project_full.set(st.full.get_untracked());
@@ -481,14 +481,11 @@ fn ComputerStrip(chips: &[ComputerChip], st: &Ui) {
         return;
     }
     let scroll = compose_rust::ui::remember_scroll_state();
-    // `ScrollState::viewport_size` (compose-rust#818, landed in #948) is after the current pin
-    // `e52fbd39`; adopt it at the next compose-rust bump in place of the window content width.
-    let viewport = content_width(crate::app::ui::window_size::current_window_size().width_dp, SP[6]);
     // Only the overflow is read here; each arrow reads the offset itself (#671).
     let arrows = strip_arrows_visible(scroll.max_offset());
     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().height(64.0), {
         if arrows {
-            StripArrow(ICON_ARROW_LEFT_SVG, super::a11y::SCROLL_LEFT, -1.0, &scroll, viewport);
+            StripArrow(ICON_ARROW_LEFT_SVG, super::a11y::SCROLL_LEFT, -1.0, &scroll);
         }
         { use ::compose_rust::ui::ScrollRow; ScrollRow!(scroll_state = &scroll, modifier = Modifier::new().weight(1.0).height(64.0), {
             for c in chips {
@@ -509,7 +506,7 @@ fn ComputerStrip(chips: &[ComputerChip], st: &Ui) {
             });
         }) };
         if arrows {
-            StripArrow(ICON_ARROW_RIGHT_SVG, super::a11y::SCROLL_RIGHT, 1.0, &scroll, viewport);
+            StripArrow(ICON_ARROW_RIGHT_SVG, super::a11y::SCROLL_RIGHT, 1.0, &scroll);
         }
     }) };
 }
@@ -531,7 +528,7 @@ const ICON_ARROW_RIGHT_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" wi
 /// assistive technology (`Modifier::label`, #671). Dimmed, inert and reported disabled at the end
 /// it points to: it reads the strip's `ScrollState` here, so a scroll composes it again, and a
 /// press reads the offset again and never a value kept from composition.
-fn StripArrow(svg: &'static str, label: &'static str, dir: f32, scroll: &cu::ScrollState, viewport: f32) {
+fn StripArrow(svg: &'static str, label: &'static str, dir: f32, scroll: &cu::ScrollState) {
     let p = ember_theme().palette;
     let enabled = strip_arrow_enabled(scroll.offset(), scroll.max_offset(), dir);
     let color = if enabled { p.text_2 } else { p.line };
@@ -543,6 +540,8 @@ fn StripArrow(svg: &'static str, label: &'static str, dir: f32, scroll: &cu::Scr
         move || {
             let (offset, max) = (s.offset(), s.max_offset());
             if strip_arrow_enabled(offset, max, dir) {
+                // One step is the strip's own visible width, as the renderer reported it.
+                let viewport = s.viewport_size();
                 s.animate_scroll_to(strip_scroll_target(offset, viewport, max + viewport, dir));
             }
         },
@@ -964,7 +963,7 @@ fn IdeMenu(b: &ProjectBox, ui: &SharedUi, compact: bool) {
     let session = b.members.first().map(|m| m.session_id.clone());
     let key = session.clone().unwrap_or_default();
     // `EMBER_CR_IDE_MENU=1` opens the chooser at the start, for review captures.
-    let open = remember_with_key(key.clone(), || mutable_state_of(std::env::var("EMBER_CR_IDE_MENU").as_deref() == Ok("1")));
+    let open = remember_with_key(key.clone(), || mutable_state_of(crate::app::capture::is("EMBER_CR_IDE_MENU", "1")));
     let ide = remember_with_key(key.clone(), || mutable_state_of(None::<Result<IdeLaunch, String>>));
     let computer = remember_with_key(key.clone(), || mutable_state_of(None::<String>));
     let started = remember_with_key(key, || mutable_state_of(false));
@@ -1484,9 +1483,9 @@ pub fn new_project_fields_stacked(window_width_dp: f32) -> bool {
 }
 
 /// The new-project sheet's review setting: `EMBER_CR_SHEET_SCROLL=end` scrolls its body to the
-/// end (debug builds only), so the end state can be captured as the settings sheet's can.
+/// end (review-capture builds only), so the end state can be captured as the settings sheet's can.
 fn new_sheet_review_end() -> bool {
-    let value = if cfg!(debug_assertions) { std::env::var("EMBER_CR_SHEET_SCROLL").ok() } else { None };
+    let value = crate::app::capture::env("EMBER_CR_SHEET_SCROLL");
     sheet_scroll_is_end(value.as_deref())
 }
 
@@ -1509,16 +1508,12 @@ pub(super) fn ScrollToOnce(scroll: cu::ScrollState, dp: f32) {
     compose_rust::runtime::launched_effect(dp.to_bits(), move || async move { scroll.scroll_to(dp) });
 }
 
-/// The settings sheet's review start, read in debug builds only.
+/// The settings sheet's review start.
 fn settings_sheet_review_scroll() -> Option<SheetScroll> {
-    let value = if cfg!(debug_assertions) {
-        sheet_scroll_value(
-            std::env::var("EMBER_CR_SHEET_SCROLL").ok().as_deref(),
-            std::env::var("EMBER_CR_PROJECT_SHEET").ok().as_deref(),
-        )
-    } else {
-        None
-    };
+    let value = sheet_scroll_value(
+        crate::app::capture::env("EMBER_CR_SHEET_SCROLL").as_deref(),
+        crate::app::capture::env("EMBER_CR_PROJECT_SHEET").as_deref(),
+    );
     sheet_scroll(value.as_deref())
 }
 
@@ -1993,7 +1988,7 @@ pub(super) fn SettingsSheet(
                             Label("팀원이 없습니다", Fs::Md, Weight::Regular, Some(paint(p.text_2)), Some(1));
                         }
                         let cols = crate::app::ui::project::leader_cols(window.width_dp);
-                        let review = if cfg!(debug_assertions) { std::env::var("EMBER_CR_LEADER").ok() } else { None };
+                        let review = crate::app::capture::env("EMBER_CR_LEADER");
                         { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                             for row in b.members.chunks(cols) {
                                 { use ::compose_rust::ui::Row; Row!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
@@ -2120,6 +2115,17 @@ const ICON_SERVER_SVG: &str = include_str!("../../../../assets/nav/server.svg");
 const ICON_PC_SVG: &str = include_str!("../../../../assets/nav/pc.svg");
 const ICON_GLOBE_SVG: &str = include_str!("../../../../assets/nav/globe.svg");
 
+/// Side of the box in a computer chip: the mockup's is the browser's own 13 px checkbox.
+const COMPUTER_CHECK_SIDE: f32 = 13.0;
+/// Its corner, which the browser draws smaller than any corner token.
+const COMPUTER_CHECK_RADIUS: f32 = 2.5;
+
+/// The box's outline: the fill's own blue when it is on, so no ring shows around it, and a
+/// dark grey when it is off.
+fn computer_check_outline(on: bool, p: &Palette) -> Paint {
+    if on { Paint::Role(ColorRole::Primary) } else { paint(p.text_2) }
+}
+
 fn ComputerCheck(c: &ComputerChip, on: bool, project: String) {
     let p = ember_theme().palette;
     let (_, tone) = reach_pill(c.reachability);
@@ -2128,7 +2134,7 @@ fn ComputerCheck(c: &ComputerChip, on: bool, project: String) {
     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().height(H_CTL).background(paint(bg)).border(1.0, paint(edge)).squircle(CORNER_SM), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
             let id = c.id.clone();
-            { use ::compose_rust::ui::Checkbox; Checkbox!(on, move |v| set_assignment(project.clone(), id.clone(), v), modifier = Modifier::new().size(16.0, 16.0).squircle(CORNER_2XS)) };
+            { use ::compose_rust::ui::Checkbox; Checkbox!(on, move |v| set_assignment(project.clone(), id.clone(), v), size = COMPUTER_CHECK_SIDE, outline_color = computer_check_outline(on, p), modifier = Modifier::new().size(16.0, 16.0).squircle(COMPUTER_CHECK_RADIUS)) };
             let icon = match crate::app::ui::project::computer_icon(c) {
                 crate::app::ui::project::ComputerIcon::Server => ICON_SERVER_SVG,
                 crate::app::ui::project::ComputerIcon::Pc => ICON_PC_SVG,
@@ -2141,7 +2147,7 @@ fn ComputerCheck(c: &ComputerChip, on: bool, project: String) {
         }) };
 }
 
-/// Review captures only (`EMBER_CR_LEADER`, debug builds): which card shows as chosen. Unset
+/// Review captures only (`EMBER_CR_LEADER`, review-capture builds): which card shows as chosen. Unset
 /// keeps the server's leader; `first` marks the first member; any other value marks the member of
 /// that name. It proves the chosen card's `sel` background, which the demo (no leader) never shows.
 fn review_leader(value: Option<&str>, members: &[Member], m: &Member) -> bool {
@@ -2390,7 +2396,7 @@ mod tests {
         assert!(review_leader(Some("first"), &all, &a) && !review_leader(Some("first"), &all, &b));
         assert!(!review_leader(Some("m-b"), &all, &a) && review_leader(Some("m-b"), &all, &b), "by name");
         let production = include_str!("project.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(production.contains("if cfg!(debug_assertions) { std::env::var(\"EMBER_CR_LEADER\")"), "debug builds only");
+        assert!(production.contains("crate::app::capture::env(\"EMBER_CR_LEADER\")"), "review-capture builds only");
     }
 
     #[test]
@@ -2623,8 +2629,8 @@ mod tests {
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
                 let scroll = cu::remember_scroll_state();
-                StripArrow(ICON_ARROW_LEFT_SVG, crate::app::ui::cr::a11y::SCROLL_LEFT, -1.0, &scroll, 500.0);
-                StripArrow(ICON_ARROW_RIGHT_SVG, crate::app::ui::cr::a11y::SCROLL_RIGHT, 1.0, &scroll, 500.0);
+                StripArrow(ICON_ARROW_LEFT_SVG, crate::app::ui::cr::a11y::SCROLL_LEFT, -1.0, &scroll);
+                StripArrow(ICON_ARROW_RIGHT_SVG, crate::app::ui::cr::a11y::SCROLL_RIGHT, 1.0, &scroll);
             }))
         });
         let all = texts(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
@@ -2661,6 +2667,9 @@ mod tests {
         assert!(!strip.contains("scroll.offset()"), "the strip keeps no offset from composition");
         // compose-rust#818 landed after pin e52fbd39; no stale TODO(compose-rust#818) remains.
         assert!(!strip.contains("TODO(compose-rust#818)"), "compose-rust#818 is closed");
+        // The step is the strip's viewport (compose-rust#818), read at the press, not the window.
+        assert!(arrow.contains("let viewport = s.viewport_size();"), "{arrow}");
+        assert!(!strip.contains("current_window_size()") && !arrow.contains("current_window_size()"));
         assert!(!strip.contains("TODO(compose-rust#817"), "the dash landed in v0.0.12");
         assert!(!strip.contains("TODO(compose-rust, #671)") && !arrow.contains("TODO("));
     }
@@ -3140,7 +3149,11 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(shapes.iter().any(|m| m.starts_with("Shape") && m.contains(&format!("{CORNER_2XS:?}"))), "{shapes:?}");
+        assert!(shapes.iter().any(|m| m.starts_with("Shape") && m.contains(&format!("{COMPUTER_CHECK_RADIUS:?}"))), "{shapes:?}");
+        // On, the outline is the fill's colour: a grey one shows as a ring around the blue.
+        let p = ember_theme().palette;
+        assert_eq!(computer_check_outline(true, p), Paint::Role(ColorRole::Primary));
+        assert_eq!(computer_check_outline(false, p), paint(p.text_2));
     }
 
     #[test]

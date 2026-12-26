@@ -330,7 +330,7 @@ pub fn ModelChip(session: &str, compact_label: bool) {
     let p = ember_theme().palette;
     let sid = session.to_string();
     let model_menu = remember_with_key(format!("{sid}:model"), || {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("model"))
+        mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_MENU", "model"))
     });
 
     let info = {
@@ -409,7 +409,7 @@ pub fn ModeChip(session: &str, _compact_label: bool) {
     let p = ember_theme().palette;
     let sid = session.to_string();
     let mode_menu = remember_with_key(format!("{sid}:mode"), || {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("mode"))
+        mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_MENU", "mode"))
     });
 
     let (agent, approve_all) = {
@@ -766,7 +766,7 @@ pub fn IdeMenu(session: &str) {
     });
     // `EMBER_CR_SESSION_MENU=ide` opens the chooser at start, for captures.
     let open = remember_with_key(sid.clone(), || {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("ide"))
+        mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_MENU", "ide"))
     });
     let is_phone = window.width_dp <= 560.0;
     let show_cur = window.width_dp >= 1280.0;
@@ -1559,7 +1559,7 @@ pub fn PaneComposer(session: &str, busy: bool, fit: PaneFit) {
 
 /// What a pane shows at its own measured width (FR-L18.7, #1362), following the mockup's
 /// `@container pane` rules in `session.css`: at 420 dp and below the header compacts (icon
-/// toggle, 24 dp avatar) and the composer drops the model and mode chips
+/// toggle, 24 dp avatar, no enlarge button) and the composer drops the model and mode chips
 /// (`.pane-c .pc-model{display:none}`); at 260 dp and below the avatar hides
 /// (`.pane-h .bot{display:none}`). A pane not measured yet (0 dp) takes the 420 rule and keeps
 /// its avatar.
@@ -1571,11 +1571,13 @@ pub struct PaneFit {
     pub avatar: bool,
     /// The icon toggle and the 24 dp avatar in place of the segment and the 28 dp avatar.
     pub compact_header: bool,
+    /// The button that opens the session in the single view.
+    pub enlarge: bool,
 }
 
 pub fn pane_fit(pane_w: f32) -> PaneFit {
     let compact_header = pane_header_uses_icon_toggle(pane_w);
-    PaneFit { chips: !compact_header, avatar: pane_w <= 0.0 || pane_w > 260.0, compact_header }
+    PaneFit { chips: !compact_header, avatar: pane_w <= 0.0 || pane_w > 260.0, compact_header, enlarge: !compact_header }
 }
 
 /// Whether the pane header shows the single icon toggle (`.ph-mode`) instead of the 대화/터미널
@@ -1764,17 +1766,20 @@ pub fn Pane(
                                 MiniSeg(cur_toggle, move |t| tg_seg.set(t));
                             }
 
-                            let enl = on_enlarge.clone();
-                            let id_enl = id.clone();
-                            Clickable(
-                                Modifier::new()
-                                    .size(28.0, 28.0)
-                                    .min_touch_target(super::vcs::ICON_TOUCH_TARGET)
-                                    .squircle(CORNER_SM),
-                                Alignment::Center,
-                                move || enl(id_enl.clone()),
-                                || NavIcon(ICON_EXPAND_SVG, p.muted.to_argb(), 14.0),
-                            );
+                            if fit.enlarge {
+                                let enl = on_enlarge.clone();
+                                let id_enl = id.clone();
+                                NamedClickable(
+                                    super::a11y::PANE_ENLARGE,
+                                    Modifier::new()
+                                        .size(28.0, 28.0)
+                                        .min_touch_target(super::vcs::ICON_TOUCH_TARGET)
+                                        .squircle(CORNER_SM),
+                                    Alignment::Center,
+                                    move || enl(id_enl.clone()),
+                                    || NavIcon(ICON_EXPAND_SVG, p.muted.to_argb(), 14.0),
+                                );
+                            }
 
                             let ui_close = ui.clone();
                             let proj_close = proj_owned.clone();
@@ -2502,7 +2507,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
     let window = current_window_size();
     let p = ember_theme().palette;
     let sid = session.to_string();
-    let env_info = std::env::var("EMBER_CR_SESSION_INFO").ok();
+    let env_info = crate::app::capture::env("EMBER_CR_SESSION_INFO");
     let info_open = remember_with_key(sid.clone(), || {
         mutable_state_of(env_info.as_deref() == Some("1"))
     });
@@ -3759,7 +3764,7 @@ pub fn StatusView(
 
     let page_scroll = cu::remember_scroll_state();
     let cards_size = compose_rust::runtime::remember_node_size();
-    if status_capture_at_cards(std::env::var("EMBER_CR_SCROLL").ok().as_deref()) {
+    if status_capture_at_cards(crate::app::capture::env("EMBER_CR_SCROLL").as_deref()) {
         ScrollToStatusCards(page_scroll.clone(), cards_size, status_page_pad(window.width_dp));
     }
     { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &page_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
@@ -4752,7 +4757,7 @@ pub fn SessionScreen(focus: Option<String>) {
     });
 
     let view = remember(|| {
-        if let Ok(env_v) = std::env::var("EMBER_CR_SESSION_VIEW")
+        if let Some(env_v) = crate::app::capture::env("EMBER_CR_SESSION_VIEW")
             && let Some(v) = SessionView::from_key(env_v.trim()) {
                 return mutable_state_of(v);
             }
@@ -4762,7 +4767,7 @@ pub fn SessionScreen(focus: Option<String>) {
     });
 
     let project = remember(|| {
-        if let Ok(env_p) = std::env::var("EMBER_CR_SESSION_PROJECT")
+        if let Some(env_p) = crate::app::capture::env("EMBER_CR_SESSION_PROJECT")
             && !env_p.trim().is_empty() {
                 return mutable_state_of(Some(env_p.trim().to_string()));
             }
@@ -4775,19 +4780,19 @@ pub fn SessionScreen(focus: Option<String>) {
 
     let query = remember(|| mutable_state_of(String::new()));
     let drawer = remember(|| {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_DRAWER").as_deref() == Ok("1"))
+        mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_DRAWER", "1"))
     });
     let drawer_focus = cu::use_focus_handle();
     let rail_collapsed = remember(|| mutable_state_of(false));
     let new_member_open = remember(|| {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_NEW_MEMBER").as_deref() == Ok("1"))
+        mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_NEW_MEMBER", "1"))
     });
     // `EMBER_CR_SESSION_MENU=project` opens the project menu at start, for captures.
-    let project_menu = remember(|| mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("project")));
+    let project_menu = remember(|| mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_MENU", "project")));
     let web_menu = remember(|| mutable_state_of(false));
     // 버전 관리 opens as a sheet over the conversation (FR-L18, #495); `EMBER_CR_SESSION_VCS=1`
     // opens it at start for captures.
-    let vcs_open = remember(|| mutable_state_of(std::env::var("EMBER_CR_SESSION_VCS").as_deref() == Ok("1")));
+    let vcs_open = remember(|| mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_VCS", "1")));
     let web_pages = remember(|| mutable_state_of(WebPagesLoad::Loading));
     // The 웹 페이지 menu's `computer · ip` line, read with the ports.
     let web_sub = remember(|| mutable_state_of(None::<String>));
@@ -4898,7 +4903,7 @@ pub fn SessionScreen(focus: Option<String>) {
     };
 
     // `EMBER_CR_SESSION_WEB=1` opens the 웹 페이지 list at start, for captures without clicks.
-    if std::env::var("EMBER_CR_SESSION_WEB").as_deref() == Ok("1") {
+    if crate::app::capture::is("EMBER_CR_SESSION_WEB", "1") {
         let open = open_web_menu.clone();
         launched_effect((), move || {
             let open = open.clone();
@@ -5587,7 +5592,7 @@ mod tests {
         assert!(src.contains("proj_mod.expanded(proj_open)"), "the control says whether the menu is open");
         assert!(src.contains("ProjectSwitchMenu(&project_menu, &boxes, &current, &project, &ui, control);"));
         assert!(src.contains("ProjectSwitchMenu(&project_menu, &boxes, &current, &project, &ui, || {});"), "the phone sheet");
-        assert!(src.contains("EMBER_CR_SESSION_MENU\").as_deref() == Ok(\"project\")"));
+        assert!(src.contains("EMBER_CR_SESSION_MENU\", \"project\")"));
         assert!(!src.contains("// Project picker OptionSheet"));
         for b in [&mode, &ide, &web, &model] {
             assert!(!b.contains("OptionSheet("), "no centred option sheet is left in {b:.40}");
@@ -5847,14 +5852,14 @@ mod tests {
             self.modifiers.iter().filter(|(n, _)| *n == id).map(|(_, m)| m.as_str()).collect()
         }
 
+        /// The live node named `name`, if there is one.
+        fn named(&self, name: &str) -> Option<u32> {
+            self.names.iter().filter(|(n, s)| s == name && self.parents.contains_key(n)).map(|(n, _)| *n).next_back()
+        }
+
         /// The live send button.
         fn send(&self) -> u32 {
-            self.names
-                .iter()
-                .filter(|(n, s)| s == super::super::a11y::SEND && self.parents.contains_key(n))
-                .map(|(n, _)| *n)
-                .next_back()
-                .expect("a send button in the composer")
+            self.named(super::super::a11y::SEND).expect("a send button in the composer")
         }
 
         /// The composer row and the child of it that holds the send button: the first ancestor
@@ -5919,6 +5924,25 @@ mod tests {
         let t = pane_at(902.0);
         let kids = t.children(t.composer_row().0);
         assert!(kids.len() > 2, "one pane to a row keeps the model and mode chips: {kids:?}");
+        crate::app::ui::window_size::set_opened_for_test(None);
+        compose_rust::window::reset_window_size();
+    }
+
+    /// FR-L18.7 (#1459): the mockup hides `.ph-focus` in a pane of 420 px and below.
+    #[test]
+    fn fr_l18_7_a_pane_at_420_dp_and_below_has_no_enlarge_button() {
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        let touch = format!("{:?}", compose_rust::schema::Modifier::MinTouchTarget { size: 44.0 });
+        for pane_w in [421.0, 445.0, 902.0] {
+            let t = pane_at(pane_w);
+            let enlarge = t.named(super::super::a11y::PANE_ENLARGE).unwrap_or_else(|| panic!("no enlarge button at {pane_w} dp"));
+            assert!(t.mods(enlarge).contains(&touch.as_str()), "{pane_w} dp: {:?}", t.mods(enlarge));
+        }
+        for pane_w in [420.0, 293.0, 217.0] {
+            assert_eq!(pane_at(pane_w).named(super::super::a11y::PANE_ENLARGE), None, "{pane_w} dp");
+        }
         crate::app::ui::window_size::set_opened_for_test(None);
         compose_rust::window::reset_window_size();
     }
@@ -6519,7 +6543,7 @@ mod tests {
     }
 
     /// FR-L34.3 (#1070): the phone IDE button (32x32), phone menu square (32x32), and the pane
-    /// header's grip (18x28), switch (28x28), enlarge (28x28) and close (28x28) buttons all emit
+    /// header's grip (18x28), switch (28x28) and close (28x28) buttons all emit
     /// `MinTouchTarget(44.0)` without growing their drawn dimensions.
     #[test]
     fn fr_l34_3_phone_ide_menu_and_pane_header_buttons_emit_44_dp_touch_target() {
@@ -6556,7 +6580,7 @@ mod tests {
         }
 
         // 3. Pane header buttons before the pane is measured (0 dp takes the 420 rule, so icon_toggle is true):
-        // grip (18x28) and switch, enlarge, close (each 28x28).
+        // grip (18x28) and switch, close (each 28x28). A pane this narrow has no enlarge button.
         let pane_sent = PaneTabSent::of(host_pane_phone);
         let grip = pane_sent.clicked.iter().copied().find(|&id| {
             let mods = pane_sent.mods(id);
@@ -6575,7 +6599,7 @@ mod tests {
                 mods.iter().any(|m| m == "Width(28.0)") && mods.iter().any(|m| m == "Height(28.0)")
             })
             .collect();
-        assert_eq!(square_btns.len(), 3, "expected switch, enlarge and close 28x28 buttons: {square_btns:?}");
+        assert_eq!(square_btns.len(), 2, "expected switch and close 28x28 buttons: {square_btns:?}");
         for id in square_btns {
             let mods = pane_sent.mods(id);
             assert!(mods.contains(&want_touch), "pane header 28x28 button {id} missing 44 dp touch target: {mods:?}");

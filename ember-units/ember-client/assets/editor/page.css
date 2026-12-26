@@ -47,6 +47,8 @@ html,body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font
 /* Below 900px the pill shrinks or is hidden (`editor.css` responsive rules), so the list is placed
    against the window instead. */
 @media (max-width:900px){.ed-menu.ed-pal{position:fixed;top:48px;left:12px;right:12px;width:auto}}
+/* FR-L31.37 (#477): without its label the pill is a glyph and the shortcut, and keeps their room. */
+@media (max-width:900px){.ed-findbox{flex:none}}
 @media (max-width:560px){.ed-findbox{margin-left:calc(var(--sp1) * -1)}}
 /* FR-L31.37 (#1501): a name shorter than its room is whole, a longer one is cut inside its button.
    The icons beside it keep their size. */

@@ -113,6 +113,7 @@ if git ls-files 2>/dev/null | grep -Eiq '\.(jks|keystore)$'; then
 fi
 [ "$(grep -c 'contents: write' "$f")" = 1 ] || { echo "error: $f: only the publish job may have contents: write" >&2; fail=1; }
 need 'cp ember-units/ember-node/scripts/install-bwrap\.sh "stage/\$name/"' 'Linux node archives must bundle install-bwrap.sh'
+need 'cp "ember-units/ember-server/service/\$service" "stage/\$name/"' 'server archives must bundle their service file (FR-S8)'
 for s in .github/scripts/release/check-tag-version.sh .github/scripts/release/check-program-archives.sh \
          .github/scripts/release/check-client-packages.py .github/scripts/release/pack-velopack.sh \
          .github/scripts/release/dry-run-summary.sh ember-units/ember-client/scripts/build-android.sh \

@@ -56,7 +56,7 @@ async fn fr_l18_11_a_local_claude_code_command_runs_on_the_local_node_and_is_rec
         ),
         Default::default(),
     );
-    c.set_runtime_dir(sockets.path().to_path_buf());
+    c.set_socket_dir(sockets.path().to_path_buf());
     let runs: Arc<Runs> = Runs::open_in_memory().unwrap();
     c.set_runs(runs.clone());
 

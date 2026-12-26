@@ -123,11 +123,11 @@ getrandom = "0.3"
 # Both are git revs, not crates.io versions: compose-rust 0.0.12 and dioxus-compose 0.0.1 are
 # published, but neither release contains the revs below (schema turn 3 came after them), and
 # dioxus-compose takes compose-rust by git, so this crate does too and the lock has one copy.
-# dioxus-compose 5d3fbe99 (2026-12-23, dioxus-compose#363); the compose-rust rev is the one that
-# dioxus-compose rev pins (a7d3dc24, where a dialog's surface moves with it, compose-rust#1267),
-# so the lock has one compose-rust.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "a7d3dc24d187dd5238459384f6e9cbdda4e9b1a6", default-features = false }
-dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "5d3fbe99cfeba9dc3b581995264b3c5f8a89f029" }
+# dioxus-compose e9475e9a (dioxus-compose#362, a press focuses a tabindex box, and #366, an input
+# method runs on one); the compose-rust rev is the one that dioxus-compose rev pins (05b54ec7,
+# where a focusable box takes text input, compose-rust#1155), so the lock has one compose-rust.
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "05b54ec7d53330475ea97f5b0411f8901772f999", default-features = false }
+dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "e9475e9a395aa1f15423ec304a7730f8b650d8fb" }
 
 # The network driver, one crate (INTENT D58). Its transport, so the app can join a server as a
 # device (SPEC FR-N9, #856): its device key, the bind, and the dialer `Api::over_transport`
@@ -142,6 +142,9 @@ ember-network = { path = "../../drivers/ember-network", default-features = false
 # crates. `ide-webview` adds its `webview` feature.
 ember-platform = { path = "../../drivers/ember-platform", default-features = false, features = ["keychain", "login-item", "self-update"] }
 alacritty_terminal = { version = "0.26", default-features = false }
+# The cells of a character, as `alacritty_terminal` counts them (already in its tree): the row the
+# terminal's cursor is on is cut by cell (FR-L31.21).
+unicode-width = "0.2"
 base64 = "0.22"
 # The routine form validates and previews cron in the scheduler's IANA time zones. `clock`: the
 # device's own zone (`chrono::Local`), which the rooms' times and day dividers are shown in.

@@ -37,7 +37,8 @@ use self::model::{TermCreateRequest, TermCreateResponse, TermInfo, TermListQuery
 use self::keeper::{Announce, Cli, NewKeeper};
 use self::session::{Session, TermRecord};
 
-/// Finished (exited or lost) sessions kept in the listing; older ones are forgotten.
+/// Finished (exited or lost) sessions kept in the listing; older ones are forgotten and
+/// their keepers ended.
 pub const MAX_FINISHED: usize = 100;
 /// Finished sessions whose screen is kept for re-attach (a task's output, FR-P5).
 pub const MAX_FINISHED_SCREENS: usize = 20;
@@ -66,28 +67,13 @@ pub struct Terms {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     /// The most running sessions [`Terms::create`] allows; `usize::MAX` (the default) is no cap.
     max_running: std::sync::atomic::AtomicUsize,
+    /// The finished sessions kept ([`Terms::set_max_finished`]).
+    max_finished: std::sync::atomic::AtomicUsize,
     shared: Arc<Shared>,
     /// The DarkPyonix CLI that starts and lists keepers.
     cli: Mutex<Cli>,
     /// When the keepers were last listed.
     scanned: Mutex<Option<Instant>>,
-}
-
-/// The default program: the user's shell, as a login shell on macOS (as VS Code does there).
-pub fn default_argv() -> Vec<String> {
-    if cfg!(windows) {
-        let shell = std::env::var("COMSPEC")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "powershell.exe".into());
-        return vec![shell];
-    }
-    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
-    if ember_platform::os::current().is_macos() {
-        vec![shell, "-l".into()]
-    } else {
-        vec![shell]
-    }
 }
 
 impl Terms {
@@ -99,6 +85,7 @@ impl Terms {
         let terms = Arc::new(Terms {
             sessions: Mutex::new(HashMap::new()),
             max_running: std::sync::atomic::AtomicUsize::new(usize::MAX),
+            max_finished: std::sync::atomic::AtomicUsize::new(MAX_FINISHED),
             shared: Arc::new(Shared { events }),
             cli: Mutex::new(cli),
             scanned: Mutex::new(None),
@@ -167,8 +154,10 @@ impl Terms {
         }
     }
 
-    /// Forget the oldest finished sessions beyond [`MAX_FINISHED`] and drop screens beyond
-    /// [`MAX_FINISHED_SCREENS`].
+    /// Forget the oldest finished sessions beyond [`Terms::set_max_finished`] and end their
+    /// keepers, and drop screens beyond [`MAX_FINISHED_SCREENS`]. A keeper left running would be
+    /// found and attached again by the next [`Terms::scan`], which restarts its idle time, so it
+    /// would never end.
     fn prune(&self) {
         let mut finished: Vec<(u64, Arc<Session>)> = self
             .sessions
@@ -178,9 +167,14 @@ impl Terms {
             .filter_map(|s| s.finished_ms().map(|t| (t, s.clone())))
             .collect();
         finished.sort_by_key(|f| std::cmp::Reverse(f.0));
+        let max = self.max_finished.load(std::sync::atomic::Ordering::SeqCst);
         for (i, (_, s)) in finished.iter().enumerate() {
-            if i >= MAX_FINISHED {
+            if i >= max {
                 self.sessions.lock().unwrap().remove(&s.id);
+                if let Err(e) = self.cli().remove(&s.id) {
+                    // Already gone, or the next scan finds it and the next round ends it.
+                    tracing::debug!(term = %s.id, "terminal keeper not removed: {e:#}");
+                }
             } else if i >= MAX_FINISHED_SCREENS {
                 s.drop_screen();
             }
@@ -191,6 +185,11 @@ impl Terms {
     /// local node sets one, so a client cannot start PTYs without bound.
     pub fn set_max_running(&self, max: usize) {
         self.max_running.store(max, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Keep at most `max` finished sessions ([`MAX_FINISHED`] unless a test sets fewer).
+    pub fn set_max_finished(&self, max: usize) {
+        self.max_finished.store(max, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Start a session (or return the running one with the same `key`). Fails with [`TermLimit`]
@@ -211,14 +210,11 @@ impl Terms {
         if req.env_clear {
             anyhow::bail!("a terminal cannot start from an empty environment: its keeper inherits the user's (FR-P9)");
         }
-        let argv = match &req.program {
-            Some(p) => ember_platform::exec::argv(p)?,
-            None => default_argv(),
-        };
+        let argv = req.program.as_ref().map(ember_platform::exec::argv).transpose()?;
         let size = req.size.filter(|s| s.rows > 0 && s.cols > 0).unwrap_or(DEFAULT_SIZE);
         let tags = keeper_tags(req);
         let announce = self.cli().create(&NewKeeper {
-            argv: &argv,
+            argv: argv.as_deref(),
             cwd: &cwd,
             size,
             project: req.project.as_deref(),
@@ -321,6 +317,7 @@ fn record_of(a: &Announce, adopted: bool) -> TermRecord {
     let now = now_ms();
     let created = a.started_at.as_deref().and_then(keeper::parse_utc_ms).unwrap_or(now);
     let exited = a.state == "exited";
+    let ended = a.exit.as_ref().and_then(|e| e.at.as_deref()).and_then(keeper::parse_utc_ms);
     let size = a.size.map(|s| PtySize { rows: s.rows, cols: s.cols }).filter(|s| s.rows > 0 && s.cols > 0);
     TermRecord {
         id: a.term_id.clone(),
@@ -333,11 +330,11 @@ fn record_of(a: &Announce, adopted: bool) -> TermRecord {
         tags,
         pid: if exited { None } else { a.child_pid },
         state: if exited { TermState::Exited } else { TermState::Running },
-        exit_code: a.exit.and_then(|e| e.code),
-        signal: a.exit.and_then(|e| e.signal),
+        exit_code: a.exit.as_ref().and_then(|e| e.code),
+        signal: a.exit.as_ref().and_then(|e| e.signal),
         size: size.unwrap_or(DEFAULT_SIZE),
         created_ms: created,
-        finished_ms: if exited { Some(now) } else { None },
+        finished_ms: exited.then(|| ended.unwrap_or(now)),
         last_activity_ms: now,
         adopted,
         session: tag(keeper::TAG_SESSION),

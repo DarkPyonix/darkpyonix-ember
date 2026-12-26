@@ -139,10 +139,7 @@ pub fn Character(
 }
 
 fn draw_with_modifier(spec: &CharSpec, modifier: Modifier) {
-    // The root fills the image box (SVG root sizes are pixels, so a dp number drew small on
-    // Android, compose-rust#677); the modifier sets the box.
-    let doc = svg(spec).replacen("width=\"100\" height=\"100\"", crate::app::ui::shell::FILL_BOX, 1);
-    let id = compose_rust::asset(AssetKind::Svg, doc_bytes(doc));
+    let id = compose_rust::asset(AssetKind::Svg, doc_bytes(svg(spec)));
     { use ::compose_rust::ui::Image; Image!(id, modifier = modifier) };
 }
 

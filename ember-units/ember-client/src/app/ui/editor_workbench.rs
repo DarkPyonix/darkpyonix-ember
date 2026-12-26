@@ -131,6 +131,8 @@ pub struct Shared {
     pub pending_goto: Signal<Option<PendingGoto>>,
     pub next_goto_id: Signal<u64>,
     pub last_goto_id: Rc<RefCell<u64>>,
+    /// The file whose editor takes the keyboard once it is on screen (FR-L31.29).
+    pub pending_focus: Rc<RefCell<Option<String>>>,
     pub problems_limit: Signal<usize>,
     pub selected_output_channel: Signal<String>,
     pub workbench_logs: Signal<Vec<String>>,
@@ -301,6 +303,7 @@ fn init(target: EditorTarget) {
     let pending_goto = use_hook(|| Signal::new_in_scope(None::<PendingGoto>, root));
     let next_goto_id = use_hook(|| Signal::new_in_scope(1u64, root));
     let last_goto_id = use_hook(|| Rc::new(RefCell::new(0u64)));
+    let pending_focus = use_hook(|| Rc::new(RefCell::new(None)));
     let problems_limit = use_hook(|| Signal::new_in_scope(crate::app::ui::editor::MAX_VISIBLE_PROBLEMS, root));
     let selected_output_channel = use_hook(|| Signal::new_in_scope("ember-workbench".to_string(), root));
     let workbench_logs = use_hook(|| Signal::new_in_scope(Vec::<String>::new(), root));
@@ -331,7 +334,7 @@ fn init(target: EditorTarget) {
     let extensions = use_hook(|| crate::app::ui::editor_extensions::Extensions::new(&target.computer, revision));
     let agent = use_hook(|| crate::app::ui::editor_agent::AgentTool::new(&target.project, &target.folder, revision));
     let vscode = crate::app::ide::VsCodeFallback::for_editor(&target);
-    SHARED.with(|s| *s.borrow_mut() = Some(Shared { extensions, agent, host, bridge, revision, debug, debug_view, tabs, directory, expanded, bottom_max, tree_sel, tree_multi_sel, tree_clipboard, tree_drag_src, prompt, prompt_text, prompt_at, palette_open, find, palette_mode, palette_query, palette_sel, picker_scroll, recent_files, theme, position, stripes, menu_open, tab_menu, close_confirm, term_paste_confirm, keymap, project_name: crate::app::ui::project::display_name(&target.project), project: target.project, folder: target.folder, vscode, server_url: target.server_url, computer: target.computer, uris, open_errors, editor_versions, last_find_cmd, pending_goto, next_goto_id, last_goto_id, problems_limit, selected_output_channel, workbench_logs, scm, notifications }));
+    SHARED.with(|s| *s.borrow_mut() = Some(Shared { extensions, agent, host, bridge, revision, debug, debug_view, tabs, directory, expanded, bottom_max, tree_sel, tree_multi_sel, tree_clipboard, tree_drag_src, prompt, prompt_text, prompt_at, palette_open, find, palette_mode, palette_query, palette_sel, picker_scroll, recent_files, theme, position, stripes, menu_open, tab_menu, close_confirm, term_paste_confirm, keymap, project_name: crate::app::ui::project::display_name(&target.project), project: target.project, folder: target.folder, vscode, server_url: target.server_url, computer: target.computer, uris, open_errors, editor_versions, last_find_cmd, pending_goto, next_goto_id, last_goto_id, pending_focus, problems_limit, selected_output_channel, workbench_logs, scm, notifications }));
     // The `editor` review route (FR-L37 (b), (d)): its tabs opened as a double click opens a file,
     // its folders expanded and its row selected as 열린 파일 찾기 does, and the caret placed as a
     // problem row's go-to places it.
@@ -518,6 +521,10 @@ fn editor_pane() -> Element {
                 pos_sig.set((goto.line as usize + 1, goto.col as usize + 1));
             }
         }
+    // FR-L31.29: a file chosen to be edited has the keyboard as soon as its editor is on screen.
+    if s.pending_focus.borrow_mut().take_if(|path| *path == doc.uri.path).is_some() {
+        handle.focus();
+    }
     // #895: a completion or code actions list asked for with the caret scrolled away has the
     // editor reveal the caret first (Code-OSS's `revealPosition`), then opens at its new rectangle.
     if crate::app::ui::editor_language::view::take_caret_reveal() {
@@ -1003,6 +1010,8 @@ pub mod page {
     /// preview it replaces is closed in the session.
     pub(crate) fn open_preview(s: &Shared, path: &str) {
         let mut tabs = s.tabs;
+        // The reader stays in the list, and an earlier file's editor no longer takes the keyboard.
+        s.pending_focus.borrow_mut().take();
         let replaced = tabs.write().open_preview(path);
         if let Some(old) = replaced {
             s.host.send(HostCommand::Close(old));
@@ -1020,6 +1029,13 @@ pub mod page {
         s.host.send(HostCommand::Focus(path.to_string()));
         let mut recent = s.recent_files;
         record_recent_file(&mut recent, path);
+        focus_editor(s, path);
+    }
+
+    /// Gives the editor of `path` the keyboard, now or once the file is open (FR-L31.29).
+    fn focus_editor(s: &Shared, path: &str) {
+        *s.pending_focus.borrow_mut() = Some(path.to_string());
+        crate::app::editor_host::redraw(s.revision);
     }
 
     fn record_recent_file(recent: &mut super::Signal<Vec<String>>, path: &str) {
@@ -1078,6 +1094,10 @@ pub mod page {
                 find_send(s, Some(crate::app::ui::find::Match { line: line0, start: col0, end: col0 }), Vec::new());
                 let mut pos_sig = s.position;
                 pos_sig.set((line, column.unwrap_or(1)));
+                let active = s.bridge.borrow().active_document().map(|d| d.uri.path.clone());
+                if let Some(path) = active {
+                    focus_editor(s, &path);
+                }
             }
             crate::app::ui::palette::Payload::ExtensionCommand(id) => {
                 s.host.send(HostCommand::ExecuteCommand(id));

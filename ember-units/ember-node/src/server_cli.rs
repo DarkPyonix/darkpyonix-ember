@@ -4,7 +4,7 @@
 //! server names the registered commands in the work that starts a process
 //! (`ExecStart.server_clis`, `TermCreate.server_clis`). For that work the node makes a directory
 //! of shims, one per name, each a link to the `ember-server-cli` binary, and puts it in front of
-//! the process's `PATH`, with a socket of that work's own in the same private directory
+//! the process's `PATH`, with a socket of that work's own in the per-user socket directory (`FR-D3a`)
 //! ([`ServerCliShims::prepare`]). A shim that runs connects to the socket and sends a
 //! `server_cli` call. The socket names the work: the node replaces the call's origin with its
 //! work id, sets its directory relative
@@ -33,9 +33,6 @@ pub use ember_network::work::server_cli::{refusal_exit_code, shim_hello, ENV_SOC
 
 /// The shim binary, installed beside `ember-node`.
 pub const SHIM_BIN: &str = "ember-server-cli";
-/// The socket's name in a work's shim directory (Unix).
-#[cfg(unix)]
-const SOCKET_NAME: &str = "s";
 
 /// Opens a stream to the server that sent the work, on the connection the work came in on.
 pub type OpenCall = Arc<dyn Fn() -> BoxFuture<'static, io::Result<BiStream>> + Send + Sync>;
@@ -56,11 +53,12 @@ pub fn opener(connection: Connection) -> OpenCall {
     })
 }
 
-/// The shims of the node whose state directory is `state_dir` ([`ServerCliShims::for_node`]).
+/// The shims of the node whose state directory is `state_dir` ([`ServerCliShims::for_node`]), with
+/// their sockets in `sockets`, else in the per-user socket directory.
 /// `shim_exe` is the installed `ember-server-cli` ([`shim_beside_current_exe`]). Without a state
 /// directory or that binary the node makes no shims, and a registered name runs on the node as
 /// any other command; the reason is logged.
-pub fn start(state_dir: Option<&Path>, shim_exe: Option<PathBuf>) -> Option<Arc<ServerCliShims>> {
+pub fn start(state_dir: Option<&Path>, sockets: Option<PathBuf>, shim_exe: Option<PathBuf>) -> Option<Arc<ServerCliShims>> {
     let Some(state_dir) = state_dir else {
         tracing::warn!("no state directory, so the CLIs registered on the server run on this node as any other command");
         return None;
@@ -69,7 +67,7 @@ pub fn start(state_dir: Option<&Path>, shim_exe: Option<PathBuf>) -> Option<Arc<
         tracing::warn!("{SHIM_BIN} is not installed beside this program, so the CLIs registered on the server run on this node as any other command");
         return None;
     };
-    Some(ServerCliShims::for_node(state_dir, shim_exe))
+    Some(ServerCliShims::for_node(state_dir, sockets, shim_exe))
 }
 
 /// Whether `name` can be a shim's file name: the command names ember-server registers
@@ -82,6 +80,8 @@ fn valid_name(name: &str) -> bool {
 
 struct Prepared {
     dir: PathBuf,
+    #[cfg(unix)]
+    socket: PathBuf,
     /// The loop accepting calls on the work's socket; aborting it closes the socket.
     accept: tokio::task::JoinHandle<()>,
 }
@@ -99,6 +99,9 @@ pub struct Origin {
 pub struct ServerCliShims {
     /// One directory of shims per work id under this one.
     root: PathBuf,
+    /// The socket directory; `None` is the per-user one (SPEC `FR-D3a`). Unread on Windows, whose
+    /// pipes have no directory.
+    sockets: Option<PathBuf>,
     /// The `ember-server-cli` binary each shim links to.
     shim_exe: PathBuf,
     /// Work id to its shim directory and the loop serving its socket.
@@ -107,15 +110,17 @@ pub struct ServerCliShims {
 
 impl ServerCliShims {
     /// `root` is a directory only the node's user can open (the node's state directory);
-    /// `shim_exe` is the installed `ember-server-cli`.
-    pub fn new(root: PathBuf, shim_exe: PathBuf) -> Arc<Self> {
-        Arc::new(Self { root, shim_exe, work: Mutex::new(HashMap::new()) })
+    /// `sockets` is the socket directory (`None`: the per-user one, SPEC `FR-D3a`), apart from
+    /// `root` because a state directory can be longer than a socket path may be; `shim_exe` is the
+    /// installed `ember-server-cli`.
+    pub fn new(root: PathBuf, sockets: Option<PathBuf>, shim_exe: PathBuf) -> Arc<Self> {
+        Arc::new(Self { root, sockets, shim_exe, work: Mutex::new(HashMap::new()) })
     }
 
-    /// The shims of the node whose state directory is `state_dir`: their directories, each with
-    /// its work's socket, under `<state dir>/server-cli`.
-    pub fn for_node(state_dir: &Path, shim_exe: PathBuf) -> Arc<Self> {
-        Self::new(state_dir.join("server-cli"), shim_exe)
+    /// The shims of the node whose state directory is `state_dir`: their directories are
+    /// under `<state dir>/server-cli`, their sockets in `sockets`.
+    pub fn for_node(state_dir: &Path, sockets: Option<PathBuf>, shim_exe: PathBuf) -> Arc<Self> {
+        Self::new(state_dir.join("server-cli"), sockets, shim_exe)
     }
 
     /// The variables to add to the environment of the process that `work_id` starts, so that
@@ -145,7 +150,7 @@ impl ServerCliShims {
             link_shim(&self.shim_exe, &dir, name)?;
         }
         let origin = Origin { work_id: work_id.to_vec(), project_root, open };
-        let (socket, accept) = match listen(&dir, work_id, origin) {
+        let (socket, accept) = match listen(self.sockets.as_deref(), &dir, work_id, origin) {
             Ok(bound) => bound,
             Err(error) => {
                 let _ = std::fs::remove_dir_all(&dir);
@@ -159,7 +164,12 @@ impl ServerCliShims {
             ("PATH".to_string(), path.to_string_lossy().into_owned()),
             (ENV_SOCKET.to_string(), socket.to_string_lossy().into_owned()),
         ]);
-        self.work.lock().unwrap().insert(work_id.to_vec(), Prepared { dir, accept });
+        self.work.lock().unwrap().insert(work_id.to_vec(), Prepared {
+            dir,
+            #[cfg(unix)]
+            socket,
+            accept,
+        });
         Ok(env)
     }
 
@@ -167,6 +177,10 @@ impl ServerCliShims {
     pub fn release(&self, work_id: &[u8]) {
         let Some(prepared) = self.work.lock().unwrap().remove(work_id) else { return };
         prepared.accept.abort();
+        #[cfg(unix)]
+        if let Err(error) = std::fs::remove_file(&prepared.socket) {
+            tracing::debug!(socket = %prepared.socket.display(), "server CLI socket not removed: {error}");
+        }
         if let Err(error) = std::fs::remove_dir_all(&prepared.dir) {
             tracing::debug!(dir = %prepared.dir.display(), "server CLI shims not removed: {error}");
         }
@@ -179,12 +193,23 @@ impl ServerCliShims {
 }
 
 /// Binds the socket of the work whose shim directory is `dir` and serves it on the current
-/// Tokio runtime: Unix, a socket of mode 0600 in that directory; Windows, a named pipe of a fresh
+/// Tokio runtime: Unix, a socket of mode 0600 in the socket directory `sockets` (`None`: the
+/// per-user one, SPEC `FR-D3a`), named after `dir`; Windows, a named pipe of a fresh
 /// name that only the node's user may open and that refuses remote clients. Returns what `EMBER_SERVER_CLI_SOCKET` names.
 #[cfg(unix)]
-fn listen(dir: &Path, _work_id: &[u8], origin: Origin) -> io::Result<(PathBuf, tokio::task::JoinHandle<()>)> {
+fn listen(
+    sockets: Option<&Path>,
+    dir: &Path,
+    _work_id: &[u8],
+    origin: Origin,
+) -> io::Result<(PathBuf, tokio::task::JoinHandle<()>)> {
+    use ember_platform::socket;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
-    let socket = dir.join(SOCKET_NAME);
+    let name = socket::short_name("cli", dir.as_os_str().as_bytes());
+    // Not in `agent/`: only processes the node starts call it, and a sandboxed agent that could
+    // reach the directory could call as another work (SPEC `FR-A11`).
+    let socket = socket::socket_path_or_default(sockets, &name).map_err(io::Error::other)?;
     let _ = std::fs::remove_file(&socket);
     let listener = tokio::net::UnixListener::bind(&socket)?;
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
@@ -209,7 +234,12 @@ fn listen(dir: &Path, _work_id: &[u8], origin: Origin) -> io::Result<(PathBuf, t
 }
 
 #[cfg(windows)]
-fn listen(_dir: &Path, work_id: &[u8], origin: Origin) -> io::Result<(PathBuf, tokio::task::JoinHandle<()>)> {
+fn listen(
+    _sockets: Option<&Path>,
+    _dir: &Path,
+    work_id: &[u8],
+    origin: Origin,
+) -> io::Result<(PathBuf, tokio::task::JoinHandle<()>)> {
     let security = ember_platform::pipe::PipeSecurity::current_user()?;
     let name = format!(r"\\.\pipe\ember-server-cli-{}-{}", hex::encode(work_id), uuid::Uuid::new_v4().simple());
     let mut server = security.create(&name, true)?;

@@ -46,11 +46,10 @@ async fn start() -> Fixture {
     let base = dir.path().canonicalize().unwrap();
     let root = base.join("root");
     std::fs::create_dir_all(&root).unwrap();
-    // Each work's socket is bound in `<shims dir>/<32 hex>/`: a short directory in the
-    // repository keeps it within `sun_path` under a deep `TMPDIR` (FR-D3a).
+    // The works' sockets go to a directory of this test, not the user's (FR-D3a).
     let sockets = ScratchSocketDir::new();
     let shims_dir = sockets.path().to_path_buf();
-    let shims = ServerCliShims::new(shims_dir.clone(), PathBuf::from(env!("CARGO_BIN_EXE_ember-server-cli")));
+    let shims = ServerCliShims::new(shims_dir.clone(), Some(shims_dir.clone()), PathBuf::from(env!("CARGO_BIN_EXE_ember-server-cli")));
     let node = Node::new(NodeConfig::new("test-token", vec![root.clone()])).unwrap().with_server_cli_shims(shims);
     let net = MemNetwork::new();
     let (node_t, server_t) = (Network::in_memory(&net), net.transport());

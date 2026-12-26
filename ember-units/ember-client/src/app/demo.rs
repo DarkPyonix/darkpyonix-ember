@@ -380,6 +380,9 @@ pub fn tools_catalog() -> crate::core::api::ToolsCatalog {
         web: None,
         recommended_skills: Vec::new(),
     };
+    // An integration that reads a calendar, a chat or a mailbox (FR-S14h): its default is 차단 and
+    // locked, as the server has it.
+    let private = |provider: &str, entry: ToolEntry| ToolEntry { provider: Some(provider.into()), ..entry };
     // A CLI as the server lists it (FR-S18a): its version apart from the path and login line.
     let cli = |id: &str, version: &str, state: &str, detail: &str, def: ToolMode, projects: Lv, agents: Lv, sessions: Lv| ToolEntry {
         version: Some(version.into()),
@@ -400,10 +403,10 @@ pub fn tools_catalog() -> crate::core::api::ToolsCatalog {
                 status_path: Some("/api/integrations/github".into()),
                 ..tool("github", "GitHub", "on", "DarkPyonix · 1분 전 동기화", Ask, &[(P1, Allow), (P2, Allow)], &[], &[("demo-s4", Ask), ("demo-s9", Deny)])
             },
-            tool("calendar", "Google 캘린더", "on", "ncmnd13 · 5분 전 동기화", Deny, &[(P1, Ask)], &[], &[("demo-s5", Allow)]),
-            tool("slack", "Slack", "on", "darkpyonix · 방금 동기화", Ask, &[(P1, Allow), (P2, Allow)], &[(CX, Ask)], &[]),
-            tool("discord", "Discord", "off", "연결 안 됨", Deny, &[], &[], &[]),
-            tool("mail", "Gmail", "warn", "me@example.com · 2일 전 동기화", Deny, &[(P2, Ask)], &[(CC, Ask)], &[("demo-s5", Allow)]),
+            private("calendar", tool("calendar", "Google 캘린더", "on", "ncmnd13 · 5분 전 동기화", Deny, &[(P1, Ask)], &[], &[("demo-s5", Allow)])),
+            private("slack", tool("slack", "Slack", "on", "darkpyonix · 방금 동기화", Deny, &[(P1, Allow), (P2, Allow)], &[(CX, Ask)], &[])),
+            private("discord", tool("discord", "Discord", "off", "연결 안 됨", Deny, &[], &[], &[])),
+            private("gmail", tool("mail", "Gmail", "warn", "me@example.com · 2일 전 동기화", Deny, &[(P2, Ask)], &[(CC, Ask)], &[("demo-s5", Allow)])),
             tool("linear", "Linear", "off", "연결 안 됨", Deny, &[], &[], &[]),
         ],
         mcp_servers: vec![

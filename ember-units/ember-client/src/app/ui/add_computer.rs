@@ -345,7 +345,7 @@ pub fn add_answer(r: &Result<AddedComputer, AddComputerError>, fallback: &str) -
     }
 }
 
-/// What a capture asks of the add-computer sheet (debug builds only).
+/// What a capture asks of the add-computer sheet (review-capture builds only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReviewMode {
     Off,

@@ -13,7 +13,7 @@ For each row of `.github/scripts/preview/screens.tsv`, at each size and theme, i
 
 1. renders the mockup page in headless Chromium at the same size and theme
    (`side_by_side.py render`, Playwright through `uv run --with playwright`);
-2. starts the debug client on demo data (a fresh `EMBER_DATA_DIR` and no server variable, FR-L44.1) with `EMBER_CR_SHELL`,
+2. starts the client, built with the `review-capture` feature, on demo data (a fresh `EMBER_DATA_DIR` and no server variable, FR-L44.1) with `EMBER_CR_SHELL`,
    `EMBER_CR_SIZE`, `EMBER_CR_ROUTE` and the row's other `EMBER_CR_*` hooks, waits for the first
    frame, and captures the window by its own window id (`window-id.js`);
 3. converts the capture to sRGB with `sips`, because a capture carries the display profile and
@@ -42,7 +42,7 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
 | Variable | Meaning | Default |
 |---|---|---|
 | `MOCKUP_DIR` | The mockup folder, `docs/design/mockup` in this repository. Without it, only the app is captured (no pairs, no `uv` needed). | none |
-| `EMBER_APP_BIN` | The client binary. A debug build, because the review hooks exist in debug builds only. | `ember-units/ember-client/target/debug/ember-app` |
+| `EMBER_APP_BIN` | The client binary, built with `cargo build --features review-capture`, because no other build reads the review hooks (FR-L37). | `ember-units/ember-client/target/debug/ember-app` |
 | `OUT_DIR` | Output folder. | `.scratch/preview/` |
 | `CHROME_BIN` | The browser that renders the mockup. A headless shell is refused: on macOS its screenshots do not finish (#1447). | The newest full Chromium Playwright installed (in `PLAYWRIGHT_BROWSERS_PATH` when it is set), then Google Chrome |
 
@@ -74,9 +74,9 @@ Known limits:
   and tokens, not content.
 - `monitor`: the mockup's values move every second, so its render is not the same between runs.
 - `search` and `new-session` have no mockup state with a deterministic entry: app only.
-- `account-setup`: `EMBER_CR_ACCOUNT_SHEET=1` (debug builds) starts with the account button's sheet
+- `account-setup`: `EMBER_CR_ACCOUNT_SHEET=1` starts with the account button's sheet
   open, which is 메인 서버 설정 on demo data (FR-L44.3); the mockup presses its account button.
-- `editor`: `EMBER_CR_ROUTE=editor` (debug builds, demo data) opens the Ember editor window alone
+- `editor`: `EMBER_CR_ROUTE=editor` (demo data) opens the Ember editor window alone
   on the demo project's sample folder, so the window found by the pid is the editor's. The demo
   has no editor server, so the editor shows
   its no-connection state, and the pair compares the chrome only (#477). The route stores trust for
@@ -105,7 +105,7 @@ a window capture (#222).
 
 1. 목업 페이지를 헤드리스 Chromium에서 같은 크기와 테마로 그린다
    (`side_by_side.py render`, `uv run --with playwright`로 Playwright를 쓴다).
-2. 디버그 클라이언트를 데모 데이터로(새 `EMBER_DATA_DIR`, 서버 변수 없음, FR-L44.1) `EMBER_CR_SHELL`,
+2. `review-capture` 기능으로 빌드한 클라이언트를 데모 데이터로(새 `EMBER_DATA_DIR`, 서버 변수 없음, FR-L44.1) `EMBER_CR_SHELL`,
    `EMBER_CR_SIZE`, `EMBER_CR_ROUTE`, 그리고 그 행의 다른 `EMBER_CR_*` 훅과 함께 띄우고, 첫
    프레임을 기다린 뒤 그 창을 자기 창 id로 캡처한다 (`window-id.js`).
 3. 캡처를 `sips`로 sRGB로 바꾼다. 캡처에는 디스플레이 프로필이 붙어 있어서, 바꾼 사본에서만
@@ -132,7 +132,7 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
 | 변수 | 뜻 | 기본값 |
 |---|---|---|
 | `MOCKUP_DIR` | 목업 폴더, 이 저장소의 `docs/design/mockup`. 주지 않으면 앱만 캡처한다(짝 이미지 없음, `uv` 불필요). | 없음 |
-| `EMBER_APP_BIN` | 클라이언트 바이너리. 리뷰 훅이 디버그 빌드에만 있으므로 디버그 빌드를 쓴다. | `ember-units/ember-client/target/debug/ember-app` |
+| `EMBER_APP_BIN` | 클라이언트 바이너리. `cargo build --features review-capture`로 빌드한다. 다른 빌드는 리뷰 훅을 읽지 않기 때문이다(FR-L37). | `ember-units/ember-client/target/debug/ember-app` |
 | `OUT_DIR` | 출력 폴더. | `.scratch/preview/` |
 | `CHROME_BIN` | 목업을 그리는 브라우저. headless shell은 받지 않는다. macOS에서는 화면을 찍다가 멈추기 때문이다(#1447). | Playwright가 받아 둔 가장 새 전체 Chromium(`PLAYWRIGHT_BROWSERS_PATH`가 있으면 그 폴더), 없으면 Google Chrome |
 
@@ -163,9 +163,9 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
   것이고 내용을 비교하는 것이 아니다.
 - `monitor`: 목업의 값이 1초마다 움직이므로 렌더가 실행마다 같지 않다.
 - `search`와 `new-session`은 목업에 결정적으로 들어갈 수 있는 상태가 없다. 앱만 캡처한다.
-- `account-setup`: `EMBER_CR_ACCOUNT_SHEET=1`(디버그 빌드)은 계정 버튼의 시트를 연 채로 시작한다. 데모
+- `account-setup`: `EMBER_CR_ACCOUNT_SHEET=1`은 계정 버튼의 시트를 연 채로 시작한다. 데모
   데이터에서는 메인 서버 설정이다 (FR-L44.3). 목업은 계정 버튼을 누른다.
-- `editor`: `EMBER_CR_ROUTE=editor`(디버그 빌드, 데모 데이터)는 셸 창 없이 데모 프로젝트의 예제 폴더로
+- `editor`: `EMBER_CR_ROUTE=editor`(데모 데이터)는 셸 창 없이 데모 프로젝트의 예제 폴더로
   Ember 에디터 창 하나만 연다. 그래서 pid로 찾은 창이 에디터 창이다. 데모에는 에디터 서버가 없으므로
   에디터는 연결 없음 상태를 보여 주고, 쌍은 크롬만
   비교한다 (#477). 이 경로는 신뢰 프롬프트의 신뢰 응답과 같은 방식으로 데모 폴더의 신뢰를 저장하고, 폴더에는

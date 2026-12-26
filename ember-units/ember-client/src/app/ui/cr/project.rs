@@ -180,7 +180,7 @@ pub(super) struct Ui {
     search_open: MutableState<bool>,
 }
 
-/// `EMBER_CR_PROJECT_SEARCH=open` starts with the inline search row open. Debug builds only.
+/// `EMBER_CR_PROJECT_SEARCH=open` starts with the inline search row open. Review-capture builds only.
 fn search_hook_open(debug: bool, value: Option<&str>) -> bool {
     debug && value == Some("open")
 }
@@ -188,16 +188,16 @@ fn search_hook_open(debug: bool, value: Option<&str>) -> bool {
 impl Ui {
     pub(super) fn new(boxes: &[ProjectBox], chips: &[ComputerChip]) -> Ui {
         let first = boxes.first().map(|b| b.id.clone());
-        let full = match std::env::var("EMBER_CR_PROJECT").ok() {
+        let full = match crate::app::capture::env("EMBER_CR_PROJECT") {
             Some(id) if !id.is_empty() => Some(id),
-            _ if std::env::var("EMBER_CR_ROUTE").as_deref() == Ok("project-detail") => first.clone(),
+            _ if crate::app::capture::is("EMBER_CR_ROUTE", "project-detail") => first.clone(),
             _ => None,
         };
-        let sheet = std::env::var("EMBER_CR_PROJECT_SHEET").ok();
-        let expand = std::env::var("EMBER_CR_PROJECT_EXPAND").as_deref() == Ok("1");
+        let sheet = crate::app::capture::env("EMBER_CR_PROJECT_SHEET");
+        let expand = crate::app::capture::is("EMBER_CR_PROJECT_EXPAND", "1");
         let search = search_hook_open(
-            cfg!(debug_assertions),
-            std::env::var("EMBER_CR_PROJECT_SEARCH").ok().as_deref(),
+            crate::app::capture::ON,
+            crate::app::capture::env("EMBER_CR_PROJECT_SEARCH").as_deref(),
         );
         Ui {
             settings: mutable_state_of(opens_settings(sheet.as_deref()).then(|| full.clone().or(first.clone())).flatten()),
@@ -248,7 +248,7 @@ pub fn ProjectScreen() {
         (boxes, chips)
     });
     // The open full view lives in the shared state, so the shell's back can return to the list.
-    // A fresh screen starts from the debug hook's choice, as it did when the state was local.
+    // A fresh screen starts from the review hook's choice, as it did when the state was local.
     let st = remember(|| {
         let st = Ui::new(&boxes, &chips);
         ui.project_full.set(st.full.get_untracked());
@@ -963,7 +963,7 @@ fn IdeMenu(b: &ProjectBox, ui: &SharedUi, compact: bool) {
     let session = b.members.first().map(|m| m.session_id.clone());
     let key = session.clone().unwrap_or_default();
     // `EMBER_CR_IDE_MENU=1` opens the chooser at the start, for review captures.
-    let open = remember_with_key(key.clone(), || mutable_state_of(std::env::var("EMBER_CR_IDE_MENU").as_deref() == Ok("1")));
+    let open = remember_with_key(key.clone(), || mutable_state_of(crate::app::capture::is("EMBER_CR_IDE_MENU", "1")));
     let ide = remember_with_key(key.clone(), || mutable_state_of(None::<Result<IdeLaunch, String>>));
     let computer = remember_with_key(key.clone(), || mutable_state_of(None::<String>));
     let started = remember_with_key(key, || mutable_state_of(false));
@@ -1483,9 +1483,9 @@ pub fn new_project_fields_stacked(window_width_dp: f32) -> bool {
 }
 
 /// The new-project sheet's review setting: `EMBER_CR_SHEET_SCROLL=end` scrolls its body to the
-/// end (debug builds only), so the end state can be captured as the settings sheet's can.
+/// end (review-capture builds only), so the end state can be captured as the settings sheet's can.
 fn new_sheet_review_end() -> bool {
-    let value = if cfg!(debug_assertions) { std::env::var("EMBER_CR_SHEET_SCROLL").ok() } else { None };
+    let value = crate::app::capture::env("EMBER_CR_SHEET_SCROLL");
     sheet_scroll_is_end(value.as_deref())
 }
 
@@ -1508,16 +1508,12 @@ pub(super) fn ScrollToOnce(scroll: cu::ScrollState, dp: f32) {
     compose_rust::runtime::launched_effect(dp.to_bits(), move || async move { scroll.scroll_to(dp) });
 }
 
-/// The settings sheet's review start, read in debug builds only.
+/// The settings sheet's review start.
 fn settings_sheet_review_scroll() -> Option<SheetScroll> {
-    let value = if cfg!(debug_assertions) {
-        sheet_scroll_value(
-            std::env::var("EMBER_CR_SHEET_SCROLL").ok().as_deref(),
-            std::env::var("EMBER_CR_PROJECT_SHEET").ok().as_deref(),
-        )
-    } else {
-        None
-    };
+    let value = sheet_scroll_value(
+        crate::app::capture::env("EMBER_CR_SHEET_SCROLL").as_deref(),
+        crate::app::capture::env("EMBER_CR_PROJECT_SHEET").as_deref(),
+    );
     sheet_scroll(value.as_deref())
 }
 
@@ -1992,7 +1988,7 @@ pub(super) fn SettingsSheet(
                             Label("팀원이 없습니다", Fs::Md, Weight::Regular, Some(paint(p.text_2)), Some(1));
                         }
                         let cols = crate::app::ui::project::leader_cols(window.width_dp);
-                        let review = if cfg!(debug_assertions) { std::env::var("EMBER_CR_LEADER").ok() } else { None };
+                        let review = crate::app::capture::env("EMBER_CR_LEADER");
                         { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                             for row in b.members.chunks(cols) {
                                 { use ::compose_rust::ui::Row; Row!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
@@ -2151,7 +2147,7 @@ fn ComputerCheck(c: &ComputerChip, on: bool, project: String) {
         }) };
 }
 
-/// Review captures only (`EMBER_CR_LEADER`, debug builds): which card shows as chosen. Unset
+/// Review captures only (`EMBER_CR_LEADER`, review-capture builds): which card shows as chosen. Unset
 /// keeps the server's leader; `first` marks the first member; any other value marks the member of
 /// that name. It proves the chosen card's `sel` background, which the demo (no leader) never shows.
 fn review_leader(value: Option<&str>, members: &[Member], m: &Member) -> bool {
@@ -2400,7 +2396,7 @@ mod tests {
         assert!(review_leader(Some("first"), &all, &a) && !review_leader(Some("first"), &all, &b));
         assert!(!review_leader(Some("m-b"), &all, &a) && review_leader(Some("m-b"), &all, &b), "by name");
         let production = include_str!("project.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(production.contains("if cfg!(debug_assertions) { std::env::var(\"EMBER_CR_LEADER\")"), "debug builds only");
+        assert!(production.contains("crate::app::capture::env(\"EMBER_CR_LEADER\")"), "review-capture builds only");
     }
 
     #[test]

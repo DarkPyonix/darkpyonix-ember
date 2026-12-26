@@ -317,7 +317,7 @@ pub fn ConversationActionsMenu(id: &str) {
     let s = services();
     let sid = id.to_string();
     let actions_menu = remember_with_key(format!("{sid}:actions_menu"), || {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("more"))
+        mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_MENU", "more"))
     });
 
     let info = {
@@ -422,7 +422,7 @@ pub fn SessionComputerMenu(id: &str, compact_trigger: bool) {
         mutable_state_of(None::<CurrentComputer>)
     });
     let computer_menu = remember_with_key(format!("{sid}:comp_menu"), || {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("computer"))
+        mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_MENU", "computer"))
     });
 
     {
@@ -842,13 +842,13 @@ pub fn ConversationView(id: &str, embedded: bool) {
     };
     // Review captures: `EMBER_CR_QUESTION=single|multi|secret|answered` adds a sample question.
     let (items, _keys) = match qv::debug_sample(
-        std::env::var("EMBER_CR_QUESTION").ok().as_deref(),
-        cfg!(debug_assertions),
+        crate::app::capture::env("EMBER_CR_QUESTION").as_deref(),
+        crate::app::capture::ON,
         s.client.read(|st| st.transcript(&sid).map_or(0, |t| t.last_seq)) + 1_000_000,
     ) {
         Some(extra) => {
             let (mut i, mut k) = (items, keys);
-            if qv::debug_first(std::env::var("EMBER_CR_QUESTION_FIRST").ok().as_deref(), cfg!(debug_assertions)) {
+            if qv::debug_first(crate::app::capture::env("EMBER_CR_QUESTION_FIRST").as_deref(), crate::app::capture::ON) {
                 k.insert(0, item_key(&extra));
                 i.insert(0, extra);
             } else {

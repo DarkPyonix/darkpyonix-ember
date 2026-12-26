@@ -116,12 +116,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/ose-build-retry.test.sh
 
-      - name: Node service units keep PTY keepers, script test (FR-P6)
+      - name: Service files keep terminals and agents, script test (FR-P6, FR-S8)
         if: ${{ !cancelled() }}
-        run: bash .github/scripts/tests/check-node-units.test.sh
-      - name: Node service units keep PTY keepers (FR-P6)
+        run: bash .github/scripts/tests/check-service-units.test.sh
+      - name: Service files keep terminals and agents (FR-P6, FR-S8)
         if: ${{ !cancelled() }}
-        run: bash .github/scripts/checks/check-node-units.sh
+        run: bash .github/scripts/checks/check-service-units.sh
 
       - name: Tab detach script (FR-B1, FR-B2)
         if: ${{ !cancelled() }}
@@ -144,6 +144,9 @@ jobs:
       - name: Release archives hold every program (#1544)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/check-program-archives.test.sh
+      - name: Release packages hold the window programs (#1562)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/check-client-packages.test.sh
       - name: Release dry run summary script (#880)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/dry-run-summary.test.sh

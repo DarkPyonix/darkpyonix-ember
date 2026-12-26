@@ -110,6 +110,12 @@ jobs:
             if [ "$crate" = node ] && [ "${TARGET#linux-}" != "$TARGET" ]; then
               cp ember-units/ember-node/scripts/install-bwrap.sh "stage/$name/"
             fi
+            # The service file that keeps the agents when the server stops (FR-S8, #1574).
+            if [ "$crate" = server ]; then
+              service=ember-server.service
+              [ "${TARGET#macos-}" = "$TARGET" ] || service=ember.server.plist
+              cp "ember-units/ember-server/service/$service" "stage/$name/"
+            fi
             tar -C stage -czf "dist/$name.tar.gz" "$name"
             (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi > "$name.tar.gz.sha256")
           }
@@ -343,6 +349,12 @@ jobs:
             ember-units/ember-client/target/release/ember-web-window${{ runner.os == 'Windows' && '.exe' || '' }}
         run: |
           PACK_VERSION="${TAG#v}" bash .github/scripts/release/pack-velopack.sh
+      # An installed Ember finds the programs it starts beside itself (NFR-R2 (6), #1562).
+      - name: Every package holds the programs ember-app starts
+        shell: bash
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: python .github/scripts/release/check-client-packages.py "${TAG#v}" dist
       - name: Checksums
         shell: bash
         run: |

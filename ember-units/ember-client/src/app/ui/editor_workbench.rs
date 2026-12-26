@@ -3607,7 +3607,7 @@ pub mod page {
     }
 
     /// Keeps whether the terminal has the focus, and draws the cursor again when that changed.
-    fn set_terminal_focus(mut revision: SyncSignal<u64>, focused: bool) {
+    fn set_terminal_focus(mut revision: dioxus_compose::prelude::SyncSignal<u64>, focused: bool) {
         if TERMINAL_FOCUS.with(|f| f.replace(focused)) != focused {
             *revision.write() += 1;
         }

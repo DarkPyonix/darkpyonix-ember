@@ -19,7 +19,8 @@ use ember_server::computers::{self, Computer, Computers, Registry};
 use ember_server::events::SessionStatus;
 use ember_server::store::SessionRecord;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{BiStream, Dialer, PeerGate, Transport};
+use ember_network::transport::{BiStream, Dialer, Transport};
+use ember_network::Network;
 
 const TOKEN: &str = "node-token";
 
@@ -38,7 +39,7 @@ struct Fx {
     /// A peer that accepts connections and streams for the work service but never answers.
     stuck: Computer,
     root: PathBuf,
-    _node_t: Transport,
+    _node_t: Network,
     _stuck_t: Transport,
     _held: Arc<Mutex<Vec<BiStream>>>,
     _net: MemNetwork,
@@ -59,11 +60,11 @@ async fn start() -> Fx {
     std::fs::create_dir_all(root.join("proj")).unwrap();
 
     let net = MemNetwork::new();
-    let (server_t, node_t, stuck_t) = (net.transport(), net.transport(), net.transport());
+    let (server_t, node_t, stuck_t) = (net.transport(), Network::in_memory(&net), net.transport());
 
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
-    let gate = PeerGate::allow_list([server_t.peer_id()]);
-    tokio::spawn(ember_node::work::serve(&node_t, node, gate).unwrap());
+    node_t.gate().allow(server_t.peer_id());
+    tokio::spawn(ember_node::work::serve(&node_t, node).unwrap());
 
     // Stalled peer: streams of the work service are accepted and kept open, nothing is ever
     // read or written.

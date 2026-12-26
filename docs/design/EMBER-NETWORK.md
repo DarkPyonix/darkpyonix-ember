@@ -23,19 +23,20 @@ server's API as HTTP over a transport stream, service `ember-server` (`FR-N9`).
 
 ## 2. What is missing
 
-Each unit loads a key, reads the environment, asks the hub, builds a `TransportConfig`, binds a
+ember-node is built on `Network` since step 2 (section 7). Before it, each unit, and today still the
+server and the client, loads a key, reads the environment, asks the hub, builds a `TransportConfig`, binds a
 `Transport` and makes a `Dialer` or a gate, in its own code and its own order:
 
 | Unit | Where |
 |---|---|
 | ember-server | `src/main.rs` (key, hub, resolve token, discovery, bind, hub watch), `src/transport.rs` (`config_with_hub`, `bind`, `ServerTransport`) |
-| ember-node | `src/transport.rs` (`bind`, allow-list), `src/hub.rs` (`hub_in_use`, `discovered_transport_config`) |
 | ember-client | `src/app/device_link.rs` (`load_key`, `transport_config`, `DeviceLink::bind`) |
 
 Three things follow:
 
 - The same rule is written more than once. "Use the hub when registered or when named explicitly"
-  is in the server's `main.rs`, its `config_with_hub` and the node's `hub_in_use`.
+  is in the server's `main.rs` and its `config_with_hub`; the node's copy is `ember_node::hub::enrolment`,
+  which only names the hub.
 - They drift apart. `FR-S13` puts device keys in the OS key store too. The server and the node do
   that (`keystore::load_transport_key`); the client's `load_key` reads a file only (#1496).
 - A unit's start-up cannot run on the in-memory network, because it binds letify itself. Tests
@@ -52,21 +53,22 @@ hands it to the unit. A unit's library code never builds one.
 pub struct Network { /* transport, dialer, gate, hub enrolment */ }
 
 pub struct NetworkConfig {
-    pub key: KeySource,                  // key store with a file fallback, or a given key
+    pub key: SecretKey,                  // loaded by the binary through the driver's key store
     pub listen: Option<SocketAddr>,
-    pub relay: RelayChoice,              // the relay order and the main server's relay role
-    pub hub: Option<HubEnrolment>,       // hub address and registration store
+    pub relay: Option<RelayConfig>,      // the configured relay; it wins over the hub's
+    pub letify: LetifyConfig,            // the backend's settings, the relay role included
+    pub hub: Option<HubEnrolment>,       // hub address, registration file, the main server's id
 }
 
 impl Network {
-    /// Production: loads the key, asks the hub, binds.
+    /// Production: asks the hub, binds. Only a binary's entry calls it.
     pub async fn start(config: NetworkConfig) -> Result<Network, NetworkError>;
     /// Tests: a peer of an in-memory network.
     pub fn in_memory(net: &MemNetwork) -> Network;
 
     pub fn peer_id(&self) -> PeerId;
     pub fn gate(&self) -> &PeerGate;     // allow, revoke; fed by the unit
-    pub fn listen(&self, service: &str) -> Result<Listener, NetworkError>; // admitted peers only
+    pub fn listen(&self, service: &str) -> Result<AdmittedListener, NetworkError>;
     pub async fn open(&self, peer: &PeerAddr, service: &str) -> Result<BiStream, NetworkError>;
     pub fn status(&self) -> watch::Receiver<NetworkStatus>; // online, relayed or direct, revoked
 }

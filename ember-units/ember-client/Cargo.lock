@@ -1605,7 +1605,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "ember-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alacritty_terminal",
  "axum",
@@ -1649,6 +1649,7 @@ dependencies = [
 name = "ember-network"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "async-trait",
  "axum",
  "base64 0.22.1",
@@ -1658,6 +1659,7 @@ dependencies = [
  "hex",
  "hyper",
  "hyper-util",
+ "keyring",
  "letify-link",
  "reqwest",
  "serde",

@@ -651,7 +651,7 @@ fn output_service_and_message_service_flow() {
     let reads = channel_reads(&fx);
     assert_eq!(reads.len(), 1);
     let (_, up) = serve_channel_read(&mut c, t0, reads[0].clone(), "git status output\n");
-    assert_eq!(up.expect("OutputChannels update after the clear")[0].text, "");
+    assert_eq!(up, None, "nothing was written after the clear");
 
     // Reveal makes it the active channel.
     let fx = c.handle(t0, request(6, "MainThreadOutputService", "$reveal", vec![json!("ember-output-1"), json!(false)]));
@@ -929,10 +929,46 @@ fn channel_list(fx: &[Effect]) -> Option<Vec<ember_client::editor::OutputChannel
     })
 }
 
+/// The window shows channel `id` in 출력, or no channel; the reads that starts.
+fn show_output(c: &mut SessionCore, at: Instant, id: Option<&str>) -> Vec<(UriComponents, ReadPurpose)> {
+    channel_reads(&c.handle(at, Input::ActiveOutputChannel { id: id.map(str::to_owned) }))
+}
+
+// FR-L31.35 (#1569): a log file is read only while the window shows it, and at once when it is shown.
+#[test]
+fn fr_l31_35_a_log_file_is_read_only_while_it_is_shown() {
+    let t0 = Instant::now();
+    let mut c = core(t0);
+    let fx = register_logger(&mut c, t0, 1, "json.log", "JSON Language Server", false);
+    assert!(channel_reads(&fx).is_empty(), "출력 does not show it");
+    assert_eq!(c.next_wake(), None, "and nothing wakes the session for it");
+
+    let read = show_output(&mut c, t0, Some("ember-logger-json.log")).remove(0);
+    let (_, up) = serve_channel_read(&mut c, t0, read, "one\n");
+    assert_eq!(up.unwrap()[0].text, "one\n");
+    assert!(c.next_wake().is_some());
+
+    // Closed, or another channel shown: the cycle ends.
+    show_output(&mut c, t0, None);
+    let t1 = t0 + Duration::from_millis(1100);
+    assert!(channel_reads(&c.handle(t1, Input::Tick)).is_empty());
+    assert_eq!(c.next_wake(), None);
+    // An extension that reveals the channel does not open 출력, so nothing is read for it either.
+    c.handle(t1, request(2, "MainThreadOutputService", "$reveal", vec![json!("ember-logger-json.log"), json!(false)]));
+    assert_eq!(c.next_wake(), None);
+
+    // Shown again: read at once, with what was written meanwhile, and followed again.
+    let read = show_output(&mut c, t1, Some("ember-logger-json.log")).remove(0);
+    let (_, up) = serve_channel_read(&mut c, t1, read, "one\ntwo\n");
+    assert_eq!(up.unwrap()[0].text, "one\ntwo\n");
+    assert_eq!(channel_reads(&c.handle(t1 + Duration::from_millis(1100), Input::Tick)).len(), 1);
+}
+
 #[test]
 fn fr_l31_16_a_registered_logger_becomes_an_output_channel_showing_its_file() {
     let t0 = Instant::now();
     let mut c = core(t0);
+    show_output(&mut c, t0, Some("ember-logger-json.log"));
     let fx = register_logger(&mut c, t0, 1, "json.log", "JSON Language Server", false);
     assert!(fx.contains(&Effect::Respond { req: 1, result: Ok(Reply::Empty) }), "{fx:#?}");
     let list = channel_list(&fx).expect("the channel list changes");
@@ -954,6 +990,7 @@ fn fr_l31_16_a_registered_logger_becomes_an_output_channel_showing_its_file() {
 fn fr_l31_16_a_log_channel_follows_its_file() {
     let t0 = Instant::now();
     let mut c = core(t0);
+    show_output(&mut c, t0, Some("ember-logger-json.log"));
     let fx = register_logger(&mut c, t0, 1, "json.log", "JSON Language Server", false);
     let read = channel_reads(&fx).remove(0);
     serve_channel_read(&mut c, t0, read, "one\n");
@@ -972,9 +1009,9 @@ fn fr_l31_16_a_log_channel_follows_its_file() {
 
     // A log channel the window does not show is not read.
     let fx = register_logger(&mut c, t1, 2, "other.log", "Other", false);
-    let read = channel_reads(&fx).remove(0);
+    assert!(channel_reads(&fx).is_empty());
+    let read = show_output(&mut c, t1, Some("ember-logger-other.log")).remove(0);
     serve_channel_read(&mut c, t1, read, "");
-    c.handle(t1, Input::ActiveOutputChannel { id: Some("ember-logger-other.log".into()) });
     let fx = c.handle(t1 + Duration::from_millis(1100), Input::Tick);
     let reads = channel_reads(&fx);
     assert_eq!(reads.len(), 1);
@@ -986,6 +1023,7 @@ fn fr_l31_16_a_log_channel_follows_its_file() {
 fn fr_l31_35_a_log_file_that_did_not_change_sends_the_window_nothing() {
     let t0 = Instant::now();
     let mut c = core(t0);
+    show_output(&mut c, t0, Some("ember-logger-json.log"));
     let fx = register_logger(&mut c, t0, 1, "json.log", "JSON Language Server", false);
     let read = channel_reads(&fx).remove(0);
     let (_, up) = serve_channel_read(&mut c, t0, read, "one\n");
@@ -1013,6 +1051,7 @@ fn fr_l31_35_a_log_file_that_did_not_change_sends_the_window_nothing() {
 fn fr_l31_16_deregister_and_visibility_of_a_logger() {
     let t0 = Instant::now();
     let mut c = core(t0);
+    show_output(&mut c, t0, Some("ember-logger-json.log"));
     let fx = register_logger(&mut c, t0, 1, "json.log", "JSON Language Server", false);
     let read = channel_reads(&fx).remove(0);
     serve_channel_read(&mut c, t0, read, "text\n");

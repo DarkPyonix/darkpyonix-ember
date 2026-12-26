@@ -87,6 +87,7 @@ fn describe(command: &HostCommand) -> String {
             _ => "webview other".to_string(),
         },
         HostCommand::Reconnect => "reconnect".to_string(),
+        HostCommand::ActiveOutputChannel(id) => format!("output {}", id.as_deref().unwrap_or("none")),
         _ => "other".to_string(),
     }
 }
@@ -1224,6 +1225,35 @@ fn fr_l31_35_output_channels_are_30px_pills() {
     let entry = list.get(workbench).expect("the channel's box");
     assert!(near(entry.rect.height, 30.0), "30px high: {:?}", entry.rect);
     assert!(entry.background.is_some() && entry.radii.is_some(), "the shown channel is a filled pill");
+}
+
+// FR-L31.35 (#1569): the session hears which channel 출력 shows, once per change, and hears that it
+// shows none when another tab is in front or the bottom window is closed.
+#[test]
+fn fr_l31_35_the_session_hears_which_channel_is_shown() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open();
+    let outputs = |page: &mut Page| page.sent().into_iter().filter(|c| c.starts_with("output ")).collect::<Vec<_>>();
+    let channel = crate::editor::output::OutputChannel::new("log-1", "JSON");
+    page.deliver(SessionUpdate::OutputChannels { channels: vec![channel], active_id: None });
+    page.show_bottom_tab("출력");
+    assert_eq!(outputs(&mut page), Vec::<String>::new(), "워크벤치 is Ember's own");
+
+    let group = page.find("aria-label", "출력 채널").expect("the channel switch");
+    let pill = page.all_where(|id| page.parent(id) == Some(group) && page.attr(id, "aria-pressed").as_deref() == Some("false"))[0];
+    page.dom.click_node(pill);
+    page.redraw();
+    assert_eq!(outputs(&mut page), ["output log-1"]);
+    page.redraw();
+    assert_eq!(outputs(&mut page), Vec::<String>::new());
+
+    page.show_bottom_tab("터미널");
+    page.redraw();
+    assert_eq!(outputs(&mut page), ["output none"]);
+    page.show_bottom_tab("출력");
+    page.redraw();
+    assert_eq!(outputs(&mut page), ["output log-1"], "the chosen channel is back");
+    assert_eq!(page.host().state.lock().unwrap().shown_output.as_deref(), Some("log-1"), "kept for the next connection");
 }
 
 // FR-L31.36 (#895, design review E11): with no tab open the editor panel has no tab strip (and no

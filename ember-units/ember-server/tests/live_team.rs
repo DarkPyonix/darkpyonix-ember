@@ -7,7 +7,7 @@
 //! `fr_t7_team_runner_judges_a_scripted_team` (CI, tier T0): the scripted agent stands in for
 //! both agents, and the test makes the teammate's calls itself with the teammate's own token, so
 //! the setup, the judging and the evidence file are proven without accounts. The real-agent tiers
-//! T1 and T2 are not built (V2, #82); SPEC FR-T7 records their CI wait (#1431).
+//! T1 and T2 are not built (V2, #82); SPEC FR-T7 records how they will run (#1431).
 //!
 //! Invariants judged today: I1 (leader and teammate), I2 (accounts apart), I3 (the teammate
 //! reported the marker only its computer has), I4 (its written file is on that computer's disk),

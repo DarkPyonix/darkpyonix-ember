@@ -1,6 +1,6 @@
 //! Codex adapter: a missing binary is reported as not installed. The end-to-end run and the
-//! model list against the real `codex` are `tests/live_codex.rs` (feature `live-cli`, SPEC FR-A2
-//! and FR-L20e waits).
+//! model list against the real `codex` are `tests/composed/live_codex.rs` (feature `live-cli`, SPEC FR-A2
+//! and FR-L20e release runs).
 
 use ember_server::agents::codex::CodexAdapter;
 use ember_server::agents::AgentAdapter;

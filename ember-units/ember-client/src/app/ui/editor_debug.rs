@@ -178,17 +178,13 @@ fn reveal_target<'a>(
     after.filter(|at| before != Some(*at))
 }
 
-/// The colour of a focused frame below the top one: Code-OSS's
-/// `editor.focusedStackFrameHighlightBackground` has no role of its own yet (compose-rust#1082),
-/// so it is the quiet fill of the top frame's accent.
-const FOCUSED_FRAME_TINT: ColorRole = ColorRole::TertiaryContainer;
 /// The focused frame's arrow, apart from the top frame's (Code-OSS `debugStackframeFocused`).
 const FOCUSED_FRAME_ARROW: ColorRole = ColorRole::Secondary;
 
 /// The document's own decorations with the stopped line's tint after them, so it covers a diff
-/// tint on the same line (the renderer draws the last line background sent). Code-OSS draws the
-/// line in `editor.stackFrameHighlightBackground`; here it is the role of the gutter's arrow. A
-/// frame the window focuses below the top one is tinted apart ([`FOCUSED_FRAME_TINT`]).
+/// tint on the same line (the renderer draws the last line background sent). The top frame's line
+/// is Code-OSS's `editor.stackFrameHighlightBackground`, and a frame the window focuses below it is
+/// `editor.focusedStackFrameHighlightBackground`.
 fn stopped_line_decorations(
     uri: &UriComponents,
     version: u32,
@@ -198,11 +194,11 @@ fn stopped_line_decorations(
     let top = view
         .stopped_line(uri)
         .and_then(|line| line.checked_sub(1))
-        .map(|line| Decoration::line_background(version, line, line, ColorRole::Tertiary));
+        .map(|line| Decoration::line_background(version, line, line, ColorRole::StackFrameHighlight));
     let focused = view
         .focused_line(uri)
         .and_then(|line| line.checked_sub(1))
-        .map(|line| Decoration::line_background(version, line, line, FOCUSED_FRAME_TINT));
+        .map(|line| Decoration::line_background(version, line, line, ColorRole::FocusedStackFrameHighlight));
     if top.is_none() && focused.is_none() {
         return existing;
     }

@@ -199,8 +199,8 @@ CREATE TABLE IF NOT EXISTS harness_settings (
 /// from before the table has no row and reads as `ask` with the agent's own effort.
 /// FR-S19 (#1244): the chat mode of a conversation. Sessions that exist before this migration
 /// are list-agent conversations, so the one on-read migration sets them to `agent`. Removal date
-/// 2026-12-31 (recorded in the SPEC row FR-S19): after it this backfill goes and the column is
-/// written by creation only.
+/// 2027-06-30 (recorded in the SPEC row FR-S19): until then a v0.1.x database, whose sessions have
+/// no chat mode, can still be read.
 pub(crate) const CHAT_MODE_MIGRATION: &str = "
 ALTER TABLE sessions ADD COLUMN chat_mode TEXT CHECK (chat_mode IN ('knowledge', 'agent'));
 UPDATE sessions SET chat_mode = 'agent';
@@ -303,6 +303,12 @@ const MIGRATIONS: &[&str] = &[
     crate::api::web::MIGRATION,
     crate::vscode_extensions::MIGRATION,
     crate::api::ide_markets::MIGRATION,
+    crate::api::integration_cards::GMAIL_SUMMARY_MIGRATION,
+    crate::api::integration_cards::slack::MIGRATION,
+    crate::api::integration_cards::discord_bridge::MIGRATION,
+    crate::session_prs::MIGRATION,
+    crate::session_start::MIGRATION,
+    crate::owner::preferences::MIGRATION,
 ];
 
 /// The position of a registered migration (tests locate migrations by position, never by length).

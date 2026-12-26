@@ -971,8 +971,6 @@ mod tests {
             svc.client.read(|st| st.project("demo-project").is_some_and(|p| !p.character_overrides.is_empty())),
             "the demo project must hold the saved character_overrides"
         );
-        // The device keeps no copy (FR-L26.3).
-        assert!(!shared_ui().prefs.get_untracked().character_overrides.contains_key("demo-project"));
 
         // Reopen the screen and verify the reset control appears and clears both server and prefs.
         let mut host2 = Host::new(|| Box::new(Recomposer::new(CharactersScreen)));

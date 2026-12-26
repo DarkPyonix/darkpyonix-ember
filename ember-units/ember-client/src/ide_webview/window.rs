@@ -102,7 +102,7 @@ fn spawn_window(
     let popup_origin = session_origin.to_owned();
     // The VS Code target has no proxy in front of the workbench (INTENT D55), so the window
     // injects tab detach and the workbench defaults itself.
-    let init_js = vscode_init_script(&cmd.window_id, chrome_mode);
+    let init_js = vscode_init_script(&cmd.window_id, chrome_mode, ember_platform::os::current());
 
     let builder = WebViewBuilder::with_web_context(web_context)
         .with_url(&cmd.url)

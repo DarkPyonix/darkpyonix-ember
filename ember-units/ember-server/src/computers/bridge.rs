@@ -3,7 +3,7 @@
 //! The shim runs as its own process per Bash call and has no transport identity (and must not:
 //! a node admits only the server's peer id, `FR-N3`, `FR-X9h`). It speaks work frames
 //! (`ember_network::work`) to this bridge instead, on a socket only the server's user can open:
-//! a Unix domain socket with mode 0600 in a 0700 folder of the runtime dir, or a named pipe whose
+//! a Unix domain socket with mode 0600 in the agents' part of the socket directory (`FR-D3a`), or a named pipe whose
 //! security descriptor lists only the server's user on Windows. Every connection first sends a
 //! secret; the bridge reads exactly that many bytes, compares them with the secrets it handed out
 //! ([`ExecBridge::grant`], one per agent launch, passed in the shim's environment after the agent
@@ -43,6 +43,8 @@ use ember_network::work::{self as wire, ProcessEnd, ProcessWork};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::api::tools::server_cli::ServerClis;
+#[cfg(unix)]
+use crate::computers::mount::AGENT_SOCKETS;
 
 /// What the bridge adds to the execs it relays: the server CLIs they are offered, when this
 /// server serves them, and the run record they are written to (FR-L18.11).
@@ -126,36 +128,39 @@ fn same_secret(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl ExecBridge {
-    /// Binds the bridge's socket under `runtime_dir` and starts accepting shim connections, which
-    /// it forwards through `dialer`, offering their execs to `offers`. Callable from synchronous
-    /// code inside a Tokio runtime (the session start hook).
+    /// Binds the bridge's socket and starts accepting shim connections, which it forwards
+    /// through `dialer`, offering their execs to `offers`. Callable from synchronous
+    /// code inside a Tokio runtime (the session start hook). On Unix the socket is
+    /// `agent/bridge-<8 hex>.sock` in the per-user socket directory, or in `sockets` when given
+    /// (tests give their own).
     pub fn start(
         dialer: Option<Dialer>,
-        runtime_dir: &Path,
+        sockets: Option<&Path>,
         clis: Option<Arc<ServerClis>>,
         runs: Option<Arc<crate::runs::Runs>>,
     ) -> anyhow::Result<ExecBridge> {
         let handle = tokio::runtime::Handle::try_current().context("the exec bridge needs a Tokio runtime")?;
         let grants: Grants = Arc::default();
         let offers = Offers { clis, runs };
-        Self::bind(handle, dialer, runtime_dir, grants, offers)
+        Self::bind(handle, dialer, sockets, grants, offers)
     }
 
     #[cfg(unix)]
     fn bind(
         handle: tokio::runtime::Handle,
         dialer: Option<Dialer>,
-        runtime_dir: &Path,
+        sockets: Option<&Path>,
         grants: Grants,
         offers: Offers,
     ) -> anyhow::Result<ExecBridge> {
         use std::os::unix::fs::PermissionsExt;
-        // A folder only this user can enter, so the socket is never reachable, even before its
-        // own mode is set.
-        let dir = runtime_dir.join("exec");
-        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-        let socket = dir.join(format!("bridge-{}.sock", random_hex(4)));
+        // The folder is one only this user can enter, so the socket is never reachable, even
+        // before its own mode is set.
+        let name = format!("bridge-{}.sock", random_hex(4));
+        let socket = match sockets {
+            Some(dir) => ember_platform::socket::socket_path_under_in(dir, AGENT_SOCKETS, &name)?,
+            None => ember_platform::socket::socket_path_under(AGENT_SOCKETS, &name)?,
+        };
         let listener = {
             let _guard = handle.enter();
             tokio::net::UnixListener::bind(&socket).with_context(|| format!("binding {}", socket.display()))?
@@ -184,7 +189,7 @@ impl ExecBridge {
     fn bind(
         _handle: tokio::runtime::Handle,
         _dialer: Option<Dialer>,
-        _runtime_dir: &Path,
+        _sockets: Option<&Path>,
         _grants: Grants,
         _offers: Offers,
     ) -> anyhow::Result<ExecBridge> {
@@ -195,7 +200,7 @@ impl ExecBridge {
     fn bind(
         handle: tokio::runtime::Handle,
         dialer: Option<Dialer>,
-        _runtime_dir: &Path,
+        _sockets: Option<&Path>,
         grants: Grants,
         offers: Offers,
     ) -> anyhow::Result<ExecBridge> {
@@ -509,6 +514,36 @@ impl ExecRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bridge's socket is in the agents' part of the socket directory, fits `sun_path`, is
+    /// private, and goes when the bridge is dropped (SPEC FR-D3a, #1550).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fr_d3a_bridge_socket_lives_in_the_socket_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        let sockets = ember_platform::test_support::ScratchSocketDir::new();
+        let bridge = ExecBridge::start(None, Some(sockets.path()), None, None).unwrap();
+        let path = std::path::PathBuf::from(bridge.address());
+        assert_eq!(path.parent(), Some(sockets.path().join(AGENT_SOCKETS).as_path()));
+        assert!(path.as_os_str().len() <= ember_platform::socket::max_path_len(), "{}", path.display());
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        drop(bridge);
+        assert!(!path.exists(), "dropping the bridge removes its socket");
+    }
+
+    /// A socket directory over the limit is refused with the path and the limit (SPEC FR-D3a).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fr_d3a_bridge_in_an_over_long_socket_dir_names_the_limit() {
+        let max = ember_platform::socket::max_path_len();
+        let long = std::path::PathBuf::from(format!("/{}", "s".repeat(max)));
+        let error = match ExecBridge::start(None, Some(&long), None, None) {
+            Ok(_) => panic!("an over-long socket path cannot be bound"),
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(error.contains(&format!("limit of {max} bytes")), "{error}");
+        assert!(!long.exists());
+    }
 
     #[test]
     fn fr_x9i_secrets_compare_whole() {

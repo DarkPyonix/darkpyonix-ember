@@ -169,7 +169,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       # The compose-rust rev ember-units/ember-client links: its .deb, .rpm and Flatpak packagers
       # and the Velopack packager (with --msi) are in it.
-      COMPOSE_RUST_REF: 00ded5d3d78d264e81b0a70fc69f9c1b9a7172ac
+      COMPOSE_RUST_REF: 4a9c49c808c8ecf3d1e2686c2ec708ee3d16e728
       FLATPAK_RUNTIME: "25.08"
       # Matches the velopack crate in drivers/ember-platform/Cargo.toml (feature `self-update`).
       VPK_VERSION: "1.2.161"
@@ -201,7 +201,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          for program in ember-app ember-ide-webview; do
+          for program in ember-app ember-ide-webview ember-web-window; do
             python .github/scripts/checks/pe-icon.py "ember-units/ember-client/target/release/$program.exe" ember-units/ember-client/assets/brand/app-icon.ico
           done
       - uses: actions/checkout@v5
@@ -336,6 +336,10 @@ jobs:
           CHANNEL: ${{ matrix.channel }}
           COMPOSE_RUST_DIR: compose-rust
           EXECUTABLE: ember-units/ember-client/target/release/ember-app${{ runner.os == 'Windows' && '.exe' || '' }}
+          # What ember-app starts from beside itself. Setup.exe, .msi, .dmg, .AppImage and every update carry it.
+          EXTRA_EXECUTABLES: |
+            ember-units/ember-client/target/release/ember-ide-webview${{ runner.os == 'Windows' && '.exe' || '' }}
+            ember-units/ember-client/target/release/ember-web-window${{ runner.os == 'Windows' && '.exe' || '' }}
         run: |
           PACK_VERSION="${TAG#v}" bash .github/scripts/release/pack-velopack.sh
       - name: Checksums

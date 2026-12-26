@@ -1107,7 +1107,7 @@ pub(crate) enum ViewAction {
     WatchesChanged,
 }
 
-fn act(s: &Shared, action: ViewAction) {
+pub(crate) fn act(s: &Shared, action: ViewAction) {
     match action {
         ViewAction::Debug(request) => {
             s.host.send(HostCommand::Debug(request));
@@ -1116,6 +1116,8 @@ fn act(s: &Shared, action: ViewAction) {
         ViewAction::EditBreakpoint { id, uri, line } => {
             super::editor_debug::edit_breakpoint(s, id);
             goto(s, &uri, line);
+            // The condition field takes the keyboard, not the file's editor.
+            s.pending_focus.borrow_mut().take();
         }
         ViewAction::OpenLaunch => open_launch_json(s, initial_launch_json(&[], &[])),
         ViewAction::FindDebuggers => show(s, ToolWindow::Extensions),

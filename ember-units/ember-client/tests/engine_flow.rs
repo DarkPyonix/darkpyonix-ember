@@ -780,7 +780,7 @@ fn fr_l31_16_output_channel_clear_and_replace_drop_text_before_till() {
     assert_eq!(cleared.as_deref(), Some(""));
     let read = channel_reads(&fx).remove(0);
     let (_, up) = serve_channel_read(&mut c, t0, read, "old1\nold2\nnew\nmore\n");
-    assert_eq!(up.unwrap()[0].text, "");
+    assert_eq!(up, None, "nothing was written after the clear");
     let fx = update_channel(&mut c, t0, 6, "ember-output-1", 1, None);
     let read = channel_reads(&fx).remove(0);
     let (_, up) = serve_channel_read(&mut c, t0, read, "old1\nold2\nnew\nmore\nfresh\n");
@@ -979,6 +979,34 @@ fn fr_l31_16_a_log_channel_follows_its_file() {
     let reads = channel_reads(&fx);
     assert_eq!(reads.len(), 1);
     assert_eq!(reads[0].0, serde_json::from_value(logger_uri("other.log")).unwrap());
+}
+
+// FR-L31.35 (#1569): each update draws the window again, and the timer reads the file every second.
+#[test]
+fn fr_l31_35_a_log_file_that_did_not_change_sends_the_window_nothing() {
+    let t0 = Instant::now();
+    let mut c = core(t0);
+    let fx = register_logger(&mut c, t0, 1, "json.log", "JSON Language Server", false);
+    let read = channel_reads(&fx).remove(0);
+    let (_, up) = serve_channel_read(&mut c, t0, read, "one\n");
+    assert_eq!(up.unwrap()[0].text, "one\n");
+
+    let mut at = t0;
+    let mut next = |c: &mut SessionCore, text: &str| {
+        at += Duration::from_millis(1100);
+        let fx = c.handle(at, Input::Tick);
+        let read = channel_reads(&fx).remove(0);
+        let (sent, _) = serve_channel_read(c, at, read, text);
+        (updates(&fx).len(), updates(&sent).len())
+    };
+    assert_eq!(next(&mut c, "one\n"), (0, 0));
+    assert_eq!(next(&mut c, "one\n"), (0, 0), "the timer goes on");
+    assert_eq!(next(&mut c, "one\ntwo\n"), (0, 1), "a new line is shown");
+
+    // More than a channel keeps: the end of the file is compared.
+    let long = "line\n".repeat(20_000);
+    assert_eq!(next(&mut c, &long), (0, 1));
+    assert_eq!(next(&mut c, &long), (0, 0));
 }
 
 #[test]

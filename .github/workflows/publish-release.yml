@@ -191,7 +191,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          for program in ember-app ember-ide-webview; do
+          for program in ember-app ember-ide-webview ember-web-window; do
             python .github/scripts/checks/pe-icon.py "ember-units/ember-client/target/release/$program.exe" ember-units/ember-client/assets/brand/app-icon.ico
           done
       - uses: actions/checkout@v5
@@ -327,7 +327,9 @@ jobs:
           COMPOSE_RUST_DIR: compose-rust
           EXECUTABLE: ember-units/ember-client/target/release/ember-app${{ runner.os == 'Windows' && '.exe' || '' }}
           # What ember-app starts from beside itself. Setup.exe, .msi, .dmg, .AppImage and every update carry it.
-          EXTRA_EXECUTABLES: ember-units/ember-client/target/release/ember-ide-webview${{ runner.os == 'Windows' && '.exe' || '' }}
+          EXTRA_EXECUTABLES: |
+            ember-units/ember-client/target/release/ember-ide-webview${{ runner.os == 'Windows' && '.exe' || '' }}
+            ember-units/ember-client/target/release/ember-web-window${{ runner.os == 'Windows' && '.exe' || '' }}
         run: |
           PACK_VERSION="${TAG#v}" bash .github/scripts/release/pack-velopack.sh
       - name: Checksums

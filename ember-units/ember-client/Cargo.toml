@@ -139,12 +139,12 @@ getrandom = "0.3"
 # Both are git revs, not crates.io versions: compose-rust 0.0.12 and dioxus-compose 0.0.1 are
 # published, but neither release contains the revs below (schema turn 3 came after them), and
 # dioxus-compose takes compose-rust by git, so this crate does too and the lock has one copy.
-# dioxus-compose 47befc53 (dioxus-compose#370, a position answer runs in the window that asked, so
-# the hover card opens in the editor's own window); the compose-rust rev is the one that
-# dioxus-compose rev pins (00ded5d3, where a right click in text no longer ends the macOS app,
-# compose-rust#1297), so the lock has one compose-rust.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "00ded5d3d78d264e81b0a70fc69f9c1b9a7172ac", default-features = false }
-dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "47befc537e9253016689e62112babe1c97699b3c" }
+# dioxus-compose 774da993 (a press reaches a list over a clear scrim, dioxus-compose#377, and
+# `CodeEditorHandle::focus`, dioxus-compose#378); the compose-rust rev is the one that dioxus-compose
+# rev pins (4a9c49c8, whose packager puts the app's other programs in every package,
+# compose-rust#1299), so the lock has one compose-rust.
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "4a9c49c808c8ecf3d1e2686c2ec708ee3d16e728", default-features = false }
+dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "774da993778096ebf083ecb1481e22a2772a3176" }
 
 # The network driver, one crate (INTENT D58). Its transport, so the app can join a server as a
 # device (SPEC FR-N9, #856): its device key, the bind, and the dialer `Api::over_transport`

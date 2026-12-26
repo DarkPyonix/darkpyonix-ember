@@ -170,7 +170,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       # The compose-rust rev ember-units/ember-client links: its .deb, .rpm and Flatpak packagers
       # and the Velopack packager (with --msi) are in it.
-      COMPOSE_RUST_REF: 00ded5d3d78d264e81b0a70fc69f9c1b9a7172ac
+      COMPOSE_RUST_REF: 4a9c49c808c8ecf3d1e2686c2ec708ee3d16e728
       FLATPAK_RUNTIME: "25.08"
       # Matches the velopack crate in drivers/ember-platform/Cargo.toml (feature `self-update`).
       VPK_VERSION: "1.2.161"

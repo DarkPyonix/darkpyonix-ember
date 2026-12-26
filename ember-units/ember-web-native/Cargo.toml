@@ -14,7 +14,7 @@ publish = false
 # `data:` URLs in `src` and CSS `url()` carry images as base64.
 base64 = "0.22"
 # The HTML parser (html5ever under it): the same tree a browser builds from the page.
-scraper = "0.20"
+scraper = "0.29"
 # The coverage report travels to the install sheet as JSON.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

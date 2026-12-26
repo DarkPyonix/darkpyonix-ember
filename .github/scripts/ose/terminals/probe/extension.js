@@ -4,9 +4,11 @@
 // In the workspace folder it reads and writes:
 //   .fr-p9-new                 present: run vscode-darkpyonix's `ember.terminals.new` once, then delete it
 //   .fr-p9-window-<session>    this window's terminals, rewritten when they change:
-//                              {"session": <vscode.env.sessionId>, "terminals": [<names>]}
-// so the harness can tell a reloaded window (a new session) from the one before.
+//                              {"session": <an id of this activation>, "terminals": [<names>]}
+// so the harness can tell a reloaded window (a new session) from the one before. The id is made
+// here, because `vscode.env.sessionId` is the same text in every browser window.
 const vscode = require("vscode");
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
@@ -16,7 +18,7 @@ exports.activate = async function (context) {
   const folder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
   if (!folder) return;
   const dir = folder.uri.fsPath;
-  const session = vscode.env.sessionId.replace(/[^A-Za-z0-9_-]/g, "_");
+  const session = crypto.randomUUID();
   const report = () => {
     const names = vscode.window.terminals.map((t) => t.name);
     fs.writeFileSync(path.join(dir, ".fr-p9-window-" + session), JSON.stringify({ session, terminals: names }));

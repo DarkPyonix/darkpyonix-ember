@@ -77,7 +77,6 @@ for scope in Machine User; do
 import json, sys
 json.dump({
     "extensions.verifySignature": False,
-    "security.workspace.trust.enabled": False,
     "darkpyonix.cliPath": sys.argv[2],
     "darkpyonix.home": sys.argv[3],
 }, open(sys.argv[1], "w"), indent=2)

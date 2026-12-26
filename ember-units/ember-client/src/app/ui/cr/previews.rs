@@ -6,8 +6,9 @@
 //! fixed timestamp, so a screen's relative times ("5분", a day divider, a usage week) are the
 //! same on every run. The hooks and the clock are set for the composing thread only.
 //!
-//! The `editor` row has no preview: it is a window of its own that holds a Dioxus tree, and a
-//! preview draws one compose-rust function. The side-by-side capture covers it.
+//! The rows on the `editor` route have no preview: they open the editor, a window of its own that
+//! holds a Dioxus tree, and a preview draws one compose-rust function. The side-by-side capture
+//! covers them.
 //!
 //! The module exists in the crate's unit tests only, which is what `compose-rust-preview` builds.
 //! The test below fails when a row of the table has no preview, or a preview opens a route or
@@ -34,8 +35,8 @@ pub struct ScreenPreview {
     pub render: fn(&PreviewContext),
 }
 
-/// The row that is an editor window, not a screen of the shell.
-const EDITOR_ROW: &str = "editor";
+/// The route whose rows are an editor window, not a screen of the shell.
+const EDITOR_ROUTE: &str = "editor";
 
 /// Every screen preview, in the table's order.
 pub const SCREENS: &[ScreenPreview] = &[
@@ -379,8 +380,8 @@ mod tests {
         let rows = table();
         assert!(!rows.is_empty(), "the screen table has rows");
         let source = include_str!("previews.rs");
-        assert!(rows.iter().any(|(n, _, _)| n == EDITOR_ROW), "the editor row is captured, not previewed");
-        for (name, route, hooks) in rows.iter().filter(|(n, _, _)| n != EDITOR_ROW) {
+        assert!(rows.iter().any(|(_, r, _)| r == EDITOR_ROUTE), "the editor rows are captured, not previewed");
+        for (name, route, hooks) in rows.iter().filter(|(_, r, _)| r != EDITOR_ROUTE) {
             let Some(p) = SCREENS.iter().find(|s| s.name == name) else {
                 panic!("the screen {name} has no preview: add a #[Preview] for it to SCREENS");
             };

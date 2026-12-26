@@ -94,7 +94,7 @@ fn sample_mode() -> bool {
         .is_some_and(|v| !v.trim().is_empty());
     !has_server
         && should_use_sample_entries(
-            std::env::var("EMBER_CR_ROUTE").ok().as_deref(),
+            crate::app::capture::env("EMBER_CR_ROUTE").as_deref(),
             crate::app::demo::is_active(),
         )
 }
@@ -164,25 +164,25 @@ fn demo_run(id: &str, entries_st: &MutableState<Vec<Entry>>, tick: &MutableState
     );
 }
 
-/// Capture-only hook, debug builds only: `EMBER_CR_ROUTINE_EDIT=1` opens the edit form of the
+/// Review-capture hook: `EMBER_CR_ROUTINE_EDIT=1` opens the edit form of the
 /// routine selected by `EMBER_CR_ROUTINE` at start.
 fn capture_edit_panel(selected: Option<&str>) -> Panel {
-    if cfg!(debug_assertions) && std::env::var("EMBER_CR_ROUTINE_EDIT").as_deref() == Ok("1")
+    if crate::app::capture::is("EMBER_CR_ROUTINE_EDIT", "1")
         && let Some(id) = selected {
             return Panel::Edit(id.to_string());
         }
     Panel::View
 }
 
-/// Capture-only hook, debug builds and demo mode only: `EMBER_CR_ROUTINE_RUN=running` (or `1`)
+/// Review-capture hook, on demo data only: `EMBER_CR_ROUTINE_RUN=running` (or `1`)
 /// starts the simulated run of the selected routine at start and holds the "실행 중" state
 /// without finishing, `=done` shows the finished entry. It needs no timer, so a screenshot
 /// always catches the state (`EMBER_CR_ROUTINE_RUN_AT` is therefore not needed).
 fn capture_demo_run(entries: &mut [Entry], selected: Option<&str>) {
-    if !cfg!(debug_assertions) || !demo_active() {
+    if !demo_active() {
         return;
     }
-    let mode = std::env::var("EMBER_CR_ROUTINE_RUN").unwrap_or_default();
+    let mode = crate::app::capture::env("EMBER_CR_ROUTINE_RUN").unwrap_or_default();
     if !matches!(mode.as_str(), "1" | "running" | "done") {
         return;
     }
@@ -728,8 +728,7 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
     let entries_for_preset = entries.clone();
     let entries_for_selected = entries.clone();
     let selected = remember_with_key(launch_tick, move || {
-        let preset = std::env::var("EMBER_CR_ROUTINE")
-            .ok()
+        let preset = crate::app::capture::env("EMBER_CR_ROUTINE")
             .filter(|v| !v.trim().is_empty())
             .and_then(|v| {
                 v.parse::<usize>()
@@ -4352,7 +4351,7 @@ mod tests {
         let _guard = crate::app::services::test_guard();
         assert!(crate::app::services::test_services().demo.is_some());
 
-        let prev_route = std::env::var("EMBER_CR_ROUTE").ok();
+        let prev_route = crate::app::capture::env("EMBER_CR_ROUTE");
         unsafe {
             std::env::remove_var("EMBER_CR_ROUTE");
         }

@@ -42,10 +42,10 @@ pub fn server_zone_label(server_time_zone: &str) -> String {
 pub fn zone_values(stored: Option<&str>) -> Vec<Option<String>> {
     let mut out: Vec<Option<String>> = vec![None];
     out.extend(ZONES.iter().map(|z| Some(z.to_string())));
-    if let Some(z) = stored {
-        if !ZONES.contains(&z) {
-            out.push(Some(z.to_string()));
-        }
+    if let Some(z) = stored
+        && !ZONES.contains(&z)
+    {
+        out.push(Some(z.to_string()));
     }
     out
 }

@@ -101,6 +101,7 @@ async fn fr_t3_codex_takes_a_message_into_the_running_turn_at_its_next_tool_roun
         effort: None,
         plugin_dirs: Vec::new(),
         skill_gate: None,
+        runs: None,
     };
     let mut run = adapter.start(req, tx).await.unwrap();
 

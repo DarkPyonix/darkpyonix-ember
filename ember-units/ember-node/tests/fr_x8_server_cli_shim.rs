@@ -79,7 +79,7 @@ fn fake_server() -> OpenCall {
 
 struct Node {
     _dir: tempfile::TempDir,
-    /// The shim directory, short so the work's socket fits `sun_path` under a deep `TMPDIR`.
+    /// The shim directory and the sockets.
     _sockets: ScratchSocketDir,
     /// The shims, whose work's socket stays bound while this lives.
     _shims: Arc<ServerCliShims>,
@@ -91,10 +91,9 @@ struct Node {
 async fn node(names: &[&str]) -> Node {
     let dir = tempfile::tempdir().unwrap();
     let shim = PathBuf::from(env!("CARGO_BIN_EXE_ember-server-cli"));
-    // Each work's socket is bound in `<shims dir>/<32 hex>/`: a short directory in the
-    // repository keeps it within `sun_path` under a deep `TMPDIR` (FR-D3a).
+    // The works' sockets go to a directory of this test, not the user's (FR-D3a).
     let sockets = ScratchSocketDir::new();
-    let shims = ServerCliShims::new(sockets.path().to_path_buf(), shim);
+    let shims = ServerCliShims::new(sockets.path().to_path_buf(), Some(sockets.path().to_path_buf()), shim);
     let project = dir.path().join("project");
     std::fs::create_dir_all(project.join("src")).unwrap();
     let project = std::fs::canonicalize(project).unwrap();

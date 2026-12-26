@@ -12,10 +12,13 @@ use async_trait::async_trait;
 use ember_network::node_proto::Health;
 use ember_network::transport::mem::MemNetwork;
 use ember_network::transport::{Dialer, PeerAddr, SecretKey};
+use ember_network::work::client::WorkClient;
+use ember_platform::test_support::ScratchSocketDir;
 use ember_platform::types::EnvInfo;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind, AgentRun, Detected, StartRequest};
-use ember_server::computers::{Computer, Computers, Connector, NodeApi, Registry};
+use ember_server::computers::shim::BridgeStreams;
+use ember_server::computers::{Computer, Computers, Connector, LocalComputer, NodeApi, Registry};
 use ember_server::events::AgentEvent;
 use ember_server::session::{NewSession, SessionError, Sessions};
 use ember_server::store::Store;
@@ -47,6 +50,19 @@ impl NodeApi for UpNode {
 
     async fn env(&self) -> anyhow::Result<EnvInfo> {
         Ok(self.0.clone())
+    }
+}
+
+/// This server's own node, whose work no test here sends.
+struct IdleLocal;
+
+impl LocalComputer for IdleLocal {
+    fn work(&self) -> WorkClient {
+        WorkClient::over_streams(BridgeStreams { address: String::new(), secret: String::new() })
+    }
+
+    fn allow_folder(&self, _folder: &Path) -> bool {
+        true
     }
 }
 
@@ -90,6 +106,11 @@ async fn fr_x1_without_a_mount_claude_code_on_another_computer_never_starts() {
         Some("/opt/ember/bin/ember-exec".into()),
         Some(Dialer::new(MemNetwork::new().transport())),
     );
+    // Claude Code's shell tool runs on a node on every computer, this server's own included
+    // (FR-L18.11), so the start back on this server needs its node and the shim's bridge.
+    let sockets = ScratchSocketDir::new();
+    computers.set_runtime_dir(sockets.path().to_path_buf());
+    computers.set_local_start(Arc::new(|_calls| Ok(Arc::new(IdleLocal) as Arc<dyn LocalComputer>)));
     computers.install(&sessions);
     assert!(computers.mounts().is_none());
 

@@ -140,11 +140,11 @@ pub(super) async fn put_vsix(node: &Node, put: wire::OseVsixPut, data: Vec<u8>) 
     }
     let client = match node.editor().source().client() {
         Ok(client) => client,
-        Err(error) => return manager_error(error),
+        Err(error) => return manager_error(node, OSE_RUNTIME, error),
     };
     match client.put_vsix(&vsix.sha256, vsix.data).await {
         Ok(()) => out(output::Kind::Done(wire::Done {})),
-        Err(error) => manager_error(error),
+        Err(error) => manager_error(node, OSE_RUNTIME, error),
     }
 }
 
@@ -286,7 +286,7 @@ pub(super) async fn tunnel(node: &Node, inputs: &mut Inputs, output: &mut Output
     let endpoint = match node.editor().source().resolve() {
         Ok(endpoint) => endpoint,
         Err(error) => {
-            let _ = output.send(&manager_error(error)).await;
+            let _ = output.send(&manager_error(node, OSE_RUNTIME, error)).await;
             return;
         }
     };

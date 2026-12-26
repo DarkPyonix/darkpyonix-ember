@@ -162,6 +162,7 @@ fn bridges(channel: &str) -> Value {
 }
 
 /// Accept the bridge's next gateway connection; returns it with the request path and query.
+#[expect(clippy::result_large_err, reason = "the handshake callback's error type is tungstenite's")]
 async fn accept(listener: &TcpListener) -> (WebSocketStream<TcpStream>, String) {
     let (stream, _) = tokio::time::timeout(WAIT, listener.accept()).await.expect("the bridge connects").unwrap();
     let seen = Arc::new(Mutex::new(String::new()));
@@ -280,7 +281,8 @@ async fn fr_l38a_gateway_identifies_heartbeats_imports_resumes_and_identifies_af
         "author": {"id": author, "username": "alice", "global_name": "Alice"}}});
     send(&mut ws, message(2, snowflake(60_000, 1), "999", "7", "another channel")).await;
     send(&mut ws, message(3, snowflake(60_000, 2), CHANNEL, BOT_USER, "Brew: our own")).await;
-    send(&mut ws, message(4, snowflake(60_000, 3), CHANNEL, "7", "hi from discord")).await;
+    let hi = message(4, snowflake(60_000, 3), CHANNEL, "7", "hi from discord");
+    send(&mut ws, hi.clone()).await;
     until("the gateway message reaches Ember", || !imported(&f.store, &f.channel).is_empty()).await;
     let got = imported(&f.store, &f.channel);
     assert_eq!(got.len(), 1, "other channels, the bot's own and old messages are not imported");
@@ -297,7 +299,7 @@ async fn fr_l38a_gateway_identifies_heartbeats_imports_resumes_and_identifies_af
     let resume = expect_op(&mut ws, 6).await;
     assert_eq!(resume["d"], json!({"token": BOT_TOKEN, "session_id": "s1", "seq": 4}));
     // A replayed event is not imported twice.
-    send(&mut ws, message(4, snowflake(60_000, 3), CHANNEL, "7", "hi from discord")).await;
+    send(&mut ws, hi).await;
     send(&mut ws, json!({"op": 0, "s": 5, "t": "RESUMED", "d": {}})).await;
 
     // 3. Invalid session, not resumable: a fresh connection from Get Gateway Bot identifies.
@@ -324,9 +326,11 @@ async fn fr_l38a_ember_messages_go_out_with_the_owner_name_and_a_refusal_retries
     assert_eq!(call(&f.app, "POST", &messages, Some(json!({"text": "before the bridge"}))).await.0, StatusCode::CREATED);
     assert_eq!(call(&f.app, "PUT", BRIDGES, Some(bridges(&f.channel))).await.0, StatusCode::OK);
 
-    assert_eq!(call(&f.app, "POST", &messages, Some(json!({"text": "hello @everyone"}))).await.0, StatusCode::CREATED);
+    // `@@` names no channel member (FR-T13 refuses an unknown `@name`), and Discord would read
+    // the `@everyone` in it.
+    assert_eq!(call(&f.app, "POST", &messages, Some(json!({"text": "hello @@everyone"}))).await.0, StatusCode::CREATED);
     until("the message reaches Discord", || posts(&f.mock).len() == 1).await;
-    assert_eq!(posts(&f.mock), vec!["Brew: hello @everyone"]);
+    assert_eq!(posts(&f.mock), vec!["Brew: hello @@everyone"]);
     assert_eq!(f.mock.lock().unwrap().posts[0]["allowed_mentions"], json!({"parse": []}));
 
     // Refused: the cursor stays, and the next message retries the first one first.
@@ -340,7 +344,7 @@ async fn fr_l38a_ember_messages_go_out_with_the_owner_name_and_a_refusal_retries
     f.mock.lock().unwrap().post_status = 200;
     assert_eq!(call(&f.app, "POST", &messages, Some(json!({"text": "second"}))).await.0, StatusCode::CREATED);
     until("both reach Discord", || posts(&f.mock).len() == 3).await;
-    assert_eq!(posts(&f.mock), vec!["Brew: hello @everyone", "Brew: first", "Brew: second"]);
+    assert_eq!(posts(&f.mock), vec!["Brew: hello @@everyone", "Brew: first", "Brew: second"]);
 
     // Rate limited: retried after Discord's retry_after without another message.
     f.mock.lock().unwrap().post_status = 429;

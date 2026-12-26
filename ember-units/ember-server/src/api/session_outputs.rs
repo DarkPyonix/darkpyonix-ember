@@ -97,6 +97,7 @@ fn github_connections(store: &Store) -> rusqlite::Result<Vec<String>> {
 
 /// The branch checked out in the session's folder; `None` on a detached HEAD or outside a
 /// repository. `Err` is the answer when the folder cannot be read.
+#[expect(clippy::result_large_err, reason = "return the Axum error response directly without boxing it")]
 async fn session_branch(s: &OutputsState, rec: &SessionRecord) -> Result<Option<String>, Response> {
     match session_git(&s.sessions, &s.computers, rec, GitOperation::Status, json!({})).await? {
         (200, body) => {

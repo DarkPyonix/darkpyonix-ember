@@ -35,6 +35,7 @@ const BRANCH: &str = "feat/card+one&two";
 /// it has whatever the filter, or a failure.
 #[derive(Clone, Default)]
 struct FakeGithub {
+    #[expect(clippy::type_complexity, reason = "each recorded query: path, parameters, authorization")]
     seen: Arc<Mutex<Vec<(String, HashMap<String, String>, String)>>>,
     down: bool,
 }
@@ -78,6 +79,8 @@ struct World {
     app: Router,
     sessions: Arc<Sessions>,
     github: FakeGithub,
+    /// Keeps the stub node reachable.
+    _mem: MemNet,
     _dir: tempfile::TempDir,
 }
 
@@ -120,7 +123,7 @@ async fn world(connected: bool, down: bool, repository: Option<&str>) -> World {
         let (status, answer) = call(&app, Method::POST, "/api/tools/integrations", body).await;
         assert_eq!(status, StatusCode::CREATED, "{answer}");
     }
-    let w = World { app, sessions, github, _dir: dir };
+    let w = World { app, sessions, github, _mem: mem, _dir: dir };
     w.session("/work/first");
     let computer = computers.registry().insert_peer("studio", &node.addr).unwrap();
     store.assign_computer("alpha", &computer.id).unwrap();

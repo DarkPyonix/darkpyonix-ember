@@ -16,6 +16,7 @@ use std::rc::Rc;
 use chrono::{NaiveDate, NaiveTime, Timelike};
 use compose_rust::runtime::{MutableState, mutable_state_of, remember_with_key};
 use compose_rust::ui as cu;
+use compose_rust::schema::MediaErrorCode;
 use compose_rust::ui::Modifier;
 use compose_rust::{
     Alignment, Arrangement, ContentScale, IconRole, ShapeRole, TextInputKind, TextOverflow, TypeRole,
@@ -35,20 +36,30 @@ use crate::app::a2ui::{
 use crate::app::services::services;
 use crate::core::transcript::TranscriptItem;
 
-/// What the toolkit cannot draw yet, and the compose-rust issue that tracks each. A placeholder
-/// names the type and the issue; remove a row when its issue ships and draw the real widget.
-pub const TOOLKIT_GAPS: &[(&str, u32)] = &[
-    ("Image.format", 1167),
-    ("Video", 1168),
-    ("AudioPlayer", 1168),
-];
+/// The placeholder text for a picture whose bytes are no format the toolkit draws.
+pub const IMAGE_UNSUPPORTED: &str = "Image: 지원하지 않는 그림 형식";
 
-/// The placeholder text for a component the toolkit cannot draw yet.
-pub fn gap_label(type_name: &str, gap: &str) -> String {
-    match TOOLKIT_GAPS.iter().find(|(name, _)| *name == gap) {
-        Some((_, issue)) => format!("{type_name}: 아직 지원되지 않음 (compose-rust#{issue})"),
-        None => format!("{type_name}: 아직 지원되지 않음"),
-    }
+/// Whether a player may open `url`: `http` and `https` only. The toolkit's player also opens
+/// `file:`, and a surface comes from an agent, so it must not reach this device's files.
+pub fn media_url_allowed(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(s, _)| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"))
+}
+
+/// The placeholder text for a Video or AudioPlayer whose URL is refused.
+pub fn media_refused(type_name: &str) -> String {
+    format!("{type_name}: http, https 주소만 재생할 수 있습니다")
+}
+
+/// The placeholder text for a Video or AudioPlayer whose player failed.
+pub fn media_failed(type_name: &str, code: MediaErrorCode) -> String {
+    let why = match code {
+        MediaErrorCode::Network => "주소에서 받지 못했습니다",
+        MediaErrorCode::Decode => "파일을 읽지 못했습니다",
+        MediaErrorCode::Unsupported => "이 기기에서 지원하지 않는 형식입니다",
+        MediaErrorCode::Unavailable => "이 기기에는 재생기가 없습니다",
+        MediaErrorCode::NotAllowed => "이 기기가 재생을 막았습니다",
+    };
+    format!("{type_name}: {why}")
 }
 
 /// The placeholder text for a type outside the basic catalog.
@@ -652,17 +663,6 @@ pub fn unknown_icon_label(name: &str) -> String {
     format!("Icon \"{name}\": 알 수 없는 아이콘")
 }
 
-/// Whether an image URL names a format the toolkit can draw (PNG, JPEG, SVG). A URL without
-/// an extension is tried.
-pub fn image_format_supported(url: &str) -> bool {
-    let path = url.split(['?', '#']).next().unwrap_or("");
-    let last = path.rsplit('/').next().unwrap_or("");
-    match last.rsplit_once('.') {
-        Some((_, ext)) => matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "svg"),
-        None => true,
-    }
-}
-
 const EPOCH: NaiveDate = match NaiveDate::from_ymd_opt(1970, 1, 1) {
     Some(d) => d,
     None => panic!("epoch"),
@@ -1018,12 +1018,9 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
         ComponentKind::Image => {
             let url = label_of("url");
             let description = label_of("description");
-            if !image_format_supported(&url) {
-                return placeholder(&gap_label("Image", "Image.format"));
-            }
             use crate::app::a2ui_assets::{asset_state, AssetState};
             match asset_state(&ctx.key, &url) {
-                AssetState::Unsupported(_) => placeholder(&gap_label("Image", "Image.format")),
+                AssetState::Unsupported => placeholder(IMAGE_UNSUPPORTED),
                 AssetState::Failed(why) => placeholder(&format!("Image: {why}")),
                 AssetState::Loading => {
                     let name = if description.is_empty() { url } else { description };
@@ -1057,8 +1054,29 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                 None => placeholder(&unknown_icon_label(&name)),
             }
         }
-        ComponentKind::Video => placeholder(&gap_label("Video", "Video")),
-        ComponentKind::AudioPlayer => placeholder(&gap_label("AudioPlayer", "AudioPlayer")),
+        ComponentKind::Video | ComponentKind::AudioPlayer => {
+            let video = c.kind == ComponentKind::Video;
+            let name = if video { "Video" } else { "AudioPlayer" };
+            let url = label_of("url");
+            if !media_url_allowed(&url) {
+                return placeholder(&media_refused(name));
+            }
+            // Kept by URL, so a surface that gets another one tries again.
+            let failed = remember_with_key(format!("{}/{}/{base:?}/media/{url}", ctx.key, c.id), || mutable_state_of(None::<MediaErrorCode>));
+            if let Some(code) = failed.get() {
+                return placeholder(&media_failed(name, code));
+            }
+            let on_error = move |failure: cu::MediaFailure| failed.set(Some(failure.code()));
+            if video {
+                let poster = label_of("posterUrl");
+                let poster = if poster.is_empty() { None } else { crate::app::a2ui_assets::poster_for(&ctx.key, &poster) };
+                { use ::compose_rust::ui::VideoPlayer; VideoPlayer!(url, modifier = Modifier::new().fill_max_width(), poster = poster, on_error = Some(on_error)) };
+            } else {
+                let description = label_of("description");
+                let description = if description.is_empty() { url.clone() } else { description };
+                { use ::compose_rust::ui::AudioPlayer; AudioPlayer!(url, modifier = Modifier::new().fill_max_width(), description = description.as_str(), on_error = Some(on_error)) };
+            }
+        }
         ComponentKind::Unknown(name) => placeholder(&unknown_label(name)),
     }
 }
@@ -1227,7 +1245,7 @@ mod tests {
                         self.text.insert(*node_id, s.to_string());
                     }
                     Mutation::SetProp { node_id, property, value: PropertyValue::Integer(h) }
-                        if matches!(property, PropertyKind::OnClick | PropertyKind::OnValueChange) =>
+                        if matches!(property, PropertyKind::OnClick | PropertyKind::OnValueChange | PropertyKind::OnMediaError) =>
                     {
                         self.handlers.push((*node_id, *property, *h as u64));
                     }
@@ -1301,20 +1319,22 @@ mod tests {
     fn fr_l43_a2_unmapped_is_a_placeholder_naming_its_type() {
         let _guard = crate::app::services::test_guard();
         let components = r#"[
-            {"id":"root","component":"Column","children":["v","a","i","x","img"]},
-            {"id":"v","component":"Video","url":"https://e/v.mp4"},
-            {"id":"a","component":"AudioPlayer","url":"https://e/a.mp3"},
+            {"id":"root","component":"Column","children":["i","x","img"]},
             {"id":"i","component":"Icon","name":"unicorn"},
             {"id":"x","component":"Chart"},
-            {"id":"img","component":"Image","url":"https://e/p.webp"}
+            {"id":"img","component":"Image","url":"data:,no-picture-at-all"}
         ]"#;
+        // The bytes are read on a worker when the services run.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while crate::app::a2ui_assets::asset_state("unmapped", "data:,no-picture-at-all") == crate::app::a2ui_assets::AssetState::Loading {
+            assert!(std::time::Instant::now() < until, "the picture never settled");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let (_host, tree) = host_for(&create(components, "{}"));
         for want in [
-            "Video: 아직 지원되지 않음 (compose-rust#1168)".to_string(),
-            "AudioPlayer: 아직 지원되지 않음 (compose-rust#1168)".to_string(),
             unknown_icon_label("unicorn"),
             unknown_label("Chart"),
-            "Image: 아직 지원되지 않음 (compose-rust#1167)".to_string(),
+            IMAGE_UNSUPPORTED.to_string(),
         ] {
             assert!(tree.has_text(&want), "no placeholder {want}");
         }
@@ -1362,13 +1382,42 @@ mod tests {
     }
 
     #[test]
-    fn fr_l43_a2_gap_issues_live_in_one_table() {
-        let src = include_str!("a2ui_view.rs");
-        let src = &src[..src.find("#[cfg(test)]").unwrap()];
-        assert_eq!(src.matches("compose-rust#{issue}").count(), 1);
-        for issue in ["1167", "1168"] {
-            assert_eq!(src.matches(issue).count(), TOOLKIT_GAPS.iter().filter(|(_, n)| n.to_string() == issue).count());
+    fn fr_l43_a2_video_and_audio_are_played_by_the_toolkit() {
+        let _guard = crate::app::services::test_guard();
+        let components = r#"[
+            {"id":"root","component":"Column","children":["v","a"]},
+            {"id":"v","component":"Video","url":"https://e/v.mp4"},
+            {"id":"a","component":"AudioPlayer","url":"https://e/a.mp3","description":"회의 녹음"}
+        ]"#;
+        let (mut host, tree) = host_for(&create(components, "{}"));
+        for want in ["VideoPlayer", "AudioPlayer"] {
+            assert!(tree.widgets.iter().any(|w| w == want), "no {want} in {:?}", tree.widgets);
         }
+        for want in ["https://e/v.mp4", "https://e/a.mp3", "회의 녹음"] {
+            assert!(tree.dump.contains(want), "{want} is not sent: {}", tree.dump);
+        }
+        // The last player composed is the audio one; a failure is said in its place.
+        let (node, handler) = tree.handler(PropertyKind::OnMediaError, None);
+        let error = EventPayload::MediaError { code: MediaErrorCode::Network, message: "refused" };
+        let (bytes, _) = host.dispatch(HostEvent::new(node, handler, error)).expect("fail");
+        let mut after = Tree::default();
+        after.take(&decode_batch(bytes).expect("decode"));
+        assert!(after.has_text(&media_failed("AudioPlayer", MediaErrorCode::Network)), "{}", after.dump);
+    }
+
+    /// The toolkit's player opens `file:` too, and a surface comes from an agent.
+    #[test]
+    fn fr_l43_a2_a_player_opens_no_local_file() {
+        let _guard = crate::app::services::test_guard();
+        for url in ["file:///etc/passwd", "FILE:///tmp/a.mp4", "/tmp/a.mp4", "data:video/mp4;base64,AAAA", ""] {
+            assert!(!media_url_allowed(url), "{url}");
+            for kind in ["Video", "AudioPlayer"] {
+                let (_host, tree) = host_for(&create(&format!(r#"[{{"id":"root","component":"{kind}","url":"{url}"}}]"#), "{}"));
+                assert!(tree.has_text(&media_refused(kind)), "{kind} {url}");
+                assert!(!tree.widgets.iter().any(|w| w == "VideoPlayer" || w == "AudioPlayer"), "{:?}", tree.widgets);
+            }
+        }
+        assert!(media_url_allowed("HTTPS://e/v.mp4") && media_url_allowed("http://e/v.mp4"));
     }
 
     #[test]
@@ -1678,6 +1727,5 @@ mod tests {
         assert_eq!(parse_date_time("1970-01-02T09:30:00Z"), (Some(1), Some(570)));
         assert_eq!(format_date_time(Some(1), Some(570)), "1970-01-02T09:30:00");
         assert_eq!(format_date_time(Some(1), None), "1970-01-02");
-        assert!(image_format_supported("https://e/a.PNG?x=1") && !image_format_supported("https://e/a.gif"));
     }
 }

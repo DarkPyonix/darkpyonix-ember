@@ -13,8 +13,9 @@
 //!    `compose_rust::asset::register_owned`, which keeps its registry per thread and so must run
 //!    there, and answers [`AssetState::Ready`].
 //!
-//! Only PNG, JPEG and SVG are asset kinds the renderer draws. Any other format is recorded as
-//! [`AssetState::Unsupported`] with its name, so the view shows a labelled placeholder.
+//! PNG, JPEG, WebP, GIF, AVIF and SVG are the pictures the renderer draws, told apart by
+//! `AssetKind::sniff`, never by the URL's name. Any other format is recorded as
+//! [`AssetState::Unsupported`], so the view shows a labelled placeholder.
 //!
 //! Every URL remembers which surfaces asked for it. A surface is named by its surface key,
 //! `"<session id>\u{1f}<surface id>"`, because two conversations can use the same surface id.
@@ -45,8 +46,8 @@ pub enum AssetState {
     Loading,
     /// Registered and drawable with `Image`.
     Ready(AssetId),
-    /// The bytes arrived but are a format the renderer cannot draw; the string names it.
-    Unsupported(String),
+    /// The bytes arrived but are no picture the renderer can draw.
+    Unsupported,
     /// The URL was refused or the fetch failed; the string says why.
     Failed(String),
 }
@@ -57,7 +58,7 @@ enum Slot {
     /// Fetched and sniffed on the worker, waiting for the UI thread to register it.
     Fetched(AssetKind, Vec<u8>),
     Ready(AssetId, AssetKind),
-    Unsupported(String),
+    Unsupported,
     Failed(String),
 }
 
@@ -81,6 +82,16 @@ pub fn asset_for(surface_key: &str, url: &str) -> Option<AssetId> {
         AssetState::Ready(id) => Some(id),
         _ => None,
     }
+}
+
+/// The asset for `url` as a video's poster, which the toolkit takes as a raster picture only:
+/// `None` until it is ready, and for an SVG.
+pub fn poster_for(surface_key: &str, url: &str) -> Option<AssetId> {
+    let id = asset_for(surface_key, url)?;
+    with_entries(|entries| match entries.get(url)?.slot {
+        Slot::Ready(_, kind) if kind != AssetKind::Svg => Some(id),
+        _ => None,
+    })
 }
 
 /// The state of `url` for `surface_key`, starting the fetch on the first call. Call it on the
@@ -117,7 +128,7 @@ pub fn asset_state(surface_key: &str, url: &str) -> AssetState {
         match &entry.slot {
             Slot::Loading | Slot::Fetched(..) => AssetState::Loading,
             Slot::Ready(id, _) => AssetState::Ready(*id),
-            Slot::Unsupported(what) => AssetState::Unsupported(what.clone()),
+            Slot::Unsupported => AssetState::Unsupported,
             Slot::Failed(why) => AssetState::Failed(why.clone()),
         }
     })
@@ -200,57 +211,11 @@ fn store(url: &str, slot: Slot) {
 fn settle(got: Result<Vec<u8>, String>) -> Slot {
     match got {
         Err(why) => Slot::Failed(why),
-        Ok(bytes) => match sniff(&bytes) {
-            Sniffed::Drawable(kind) => Slot::Fetched(kind, bytes),
-            Sniffed::Other(name) => Slot::Unsupported(unsupported(name)),
+        Ok(bytes) => match AssetKind::sniff(&bytes) {
+            Some(kind) => Slot::Fetched(kind, bytes),
+            None => Slot::Unsupported,
         },
     }
-}
-
-/// What the first bytes of a picture say it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Sniffed {
-    /// A format the renderer draws.
-    Drawable(AssetKind),
-    /// Anything else, named for the placeholder.
-    Other(&'static str),
-}
-
-/// The placeholder text for a format the renderer cannot draw. compose-rust registers PNG,
-/// JPEG and SVG only (compose-rust#1167 tracks the rest), and Ember does not transcode.
-fn unsupported(name: &str) -> String {
-    format!("{name} images cannot be drawn yet; only PNG, JPEG and SVG can")
-}
-
-fn sniff(bytes: &[u8]) -> Sniffed {
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
-    if bytes.starts_with(PNG) {
-        return Sniffed::Drawable(AssetKind::Png);
-    }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Sniffed::Drawable(AssetKind::Jpeg);
-    }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return Sniffed::Other("GIF");
-    }
-    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && bytes[8..12] == *b"WEBP" {
-        return Sniffed::Other("WebP");
-    }
-    if bytes.len() >= 12
-        && bytes[4..8] == *b"ftyp"
-        && (bytes[8..12] == *b"avif" || bytes[8..12] == *b"avis")
-    {
-        return Sniffed::Other("AVIF");
-    }
-    if bytes.starts_with(b"BM") {
-        return Sniffed::Other("BMP");
-    }
-    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(256)]).to_ascii_lowercase();
-    let head = head.trim_start();
-    if head.starts_with("<svg") || (head.starts_with("<?xml") && head.contains("<svg")) {
-        return Sniffed::Drawable(AssetKind::Svg);
-    }
-    Sniffed::Other("an unknown format")
 }
 
 /// The bytes of a `data:` URL, base64 or percent-encoded, within [`MAX_IMAGE_BYTES`].
@@ -338,23 +303,29 @@ mod tests {
     const PNG_HEAD: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 
     #[test]
-    fn fr_l43_a2_image_sniffs_png_jpeg_and_svg_by_magic_bytes() {
-        assert_eq!(sniff(PNG_HEAD), Sniffed::Drawable(AssetKind::Png));
-        assert_eq!(sniff(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10]), Sniffed::Drawable(AssetKind::Jpeg));
+    fn fr_l43_a2_image_kind_comes_from_the_bytes() {
+        let kind = |bytes: &[u8]| match settle(Ok(bytes.to_vec())) {
+            Slot::Fetched(kind, _) => Some(kind),
+            _ => None,
+        };
+        assert_eq!(kind(PNG_HEAD), Some(AssetKind::Png));
+        assert_eq!(kind(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10]), Some(AssetKind::Jpeg));
+        assert_eq!(kind(b"GIF89a\x01\0"), Some(AssetKind::Gif));
+        assert_eq!(kind(b"RIFF\x10\0\0\0WEBPVP8 "), Some(AssetKind::Webp));
+        assert_eq!(kind(b"\0\0\0\x10ftypavif\0\0\0\0"), Some(AssetKind::Avif));
+        assert_eq!(kind(b"<svg xmlns='http://www.w3.org/2000/svg'/>"), Some(AssetKind::Svg));
+        assert_eq!(kind(b"PNG but not really"), None);
     }
 
     #[test]
-    fn fr_l43_a2_image_names_formats_it_cannot_draw() {
-        assert_eq!(sniff(b"GIF89a\x01\0"), Sniffed::Other("GIF"));
-        assert_eq!(sniff(b"RIFF\x10\0\0\0WEBPVP8 "), Sniffed::Other("WebP"));
-        assert_eq!(sniff(b"\0\0\0\x1cftypavif\0\0"), Sniffed::Other("AVIF"));
-        assert_eq!(
-            sniff(b"<svg xmlns='http://www.w3.org/2000/svg'/>"),
-            Sniffed::Drawable(AssetKind::Svg)
-        );
-        assert_eq!(sniff(b"hello"), Sniffed::Other("an unknown format"));
-        // A file named .png is still judged by its bytes.
-        assert_eq!(sniff(b"PNG but not really"), Sniffed::Other("an unknown format"));
+    fn fr_l43_a2_a_poster_is_a_raster_picture() {
+        let gif = "data:,GIF89a%01%00poster";
+        assert_eq!(poster_for("s-poster", gif), asset_for("s-poster", gif));
+        assert!(poster_for("s-poster", gif).is_some());
+        let svg = "data:,<svg xmlns='http://www.w3.org/2000/svg' id='poster'/>";
+        assert!(asset_for("s-poster", svg).is_some());
+        assert_eq!(poster_for("s-poster", svg), None);
+        release_surface("s-poster");
     }
 
     #[test]
@@ -408,20 +379,20 @@ mod tests {
         assert_eq!(asset_for("s-refuse", "javascript:alert(1)"), None);
 
         use base64::Engine;
-        let gif = base64::engine::general_purpose::STANDARD.encode(b"GIF89a\x01\0\x01\0");
-        let url = format!("data:image/gif;base64,{gif}");
-        assert_eq!(asset_state("s-gif", &url), AssetState::Unsupported(unsupported("GIF")));
+        let bmp = base64::engine::general_purpose::STANDARD.encode(b"BM\x01\0\x01\0");
+        let url = format!("data:image/bmp;base64,{bmp}");
+        assert_eq!(asset_state("s-bmp", &url), AssetState::Unsupported);
 
         release_surface("s-refuse");
-        release_surface("s-gif");
+        release_surface("s-bmp");
         assert!(with_entries(|e| !e.contains_key(&url)));
     }
 
     #[test]
     fn fr_l43_a2_image_keeps_a_url_while_another_surface_uses_it() {
         let url = "data:,not-an-image-shared";
-        assert!(matches!(asset_state("s-one", url), AssetState::Unsupported(_)));
-        assert!(matches!(asset_state("s-two", url), AssetState::Unsupported(_)));
+        assert!(matches!(asset_state("s-one", url), AssetState::Unsupported));
+        assert!(matches!(asset_state("s-two", url), AssetState::Unsupported));
         release_surface("s-one");
         assert!(with_entries(|e| e.contains_key(url)));
         release_surface("s-two");
@@ -449,8 +420,8 @@ mod tests {
     fn fr_l43_a2_image_keys_surfaces_by_conversation_and_surface_id() {
         let url = "data:,two-conversations-one-surface-id";
         let (first, second) = ("conv-a\u{1f}form", "conv-b\u{1f}form");
-        assert!(matches!(asset_state(first, url), AssetState::Unsupported(_)));
-        assert!(matches!(asset_state(second, url), AssetState::Unsupported(_)));
+        assert!(matches!(asset_state(first, url), AssetState::Unsupported));
+        assert!(matches!(asset_state(second, url), AssetState::Unsupported));
         // Deleting `form` in one conversation leaves the other conversation's `form` drawing.
         release_surface(first);
         assert!(with_entries(|e| e.get(url).is_some_and(|entry| entry.surfaces.contains(second))));

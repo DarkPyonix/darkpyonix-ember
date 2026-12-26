@@ -2438,10 +2438,10 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
                                                         12.0,
                                                     );
                                                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                                    if card == InfoCard::Context {
-                                                        if let Some(h) = &header_ctx {
-                                                            Label(h, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                                                        }
+                                                    if card == InfoCard::Context
+                                                        && let Some(h) = &header_ctx
+                                                    {
+                                                        Label(h, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
                                                     }
                                                     if let Some(n) = header_out {
                                                         Label(&n.to_string(), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));

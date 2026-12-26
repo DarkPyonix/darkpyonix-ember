@@ -337,7 +337,7 @@ pub const PHONE_MENU_ROOM: f32 = 52.0;
 /// The theme toggle of the page header: a 40 px round button with a sun or a moon (Ember's SVG,
 /// the toolkit has no such glyph), named "테마 전환" (compose-rust v0.0.7, #372, #460).
 /// The icon of a header's theme button: the theme in use, sun in light and moon in dark, as the
-/// sidebar's 테마 row and the mockup's `updateThemeButtons` draw it (FR-L10.6).
+/// sidebar's 테마 row and the mockup's `updateThemeButtons` draw it (FR-L10.7).
 pub fn theme_icon(dark: bool) -> &'static str {
     if dark { shell::ICON_MOON_SVG } else { shell::ICON_SUN_SVG }
 }
@@ -2253,7 +2253,7 @@ fn DangerRowView(row: &crate::app::ui::project::DangerRow, enabled: bool, on_cli
 #[cfg(test)]
 mod tests {
     #[test]
-    fn fr_l10_6_the_header_theme_button_shows_the_theme_in_use() {
+    fn fr_l10_7_the_header_theme_button_shows_the_theme_in_use() {
         assert_eq!(super::theme_icon(false), super::shell::ICON_SUN_SVG);
         assert_eq!(super::theme_icon(true), super::shell::ICON_MOON_SVG);
         let src = include_str!("project.rs").split("#[cfg(test)]").next().unwrap();

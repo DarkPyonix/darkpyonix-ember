@@ -88,6 +88,13 @@ pub fn hover_card(hover: &crate::editor::hover::HoverPopup) -> Option<HoverCard>
     (!diagnostics.is_empty() || !contents.is_empty()).then_some(HoverCard { diagnostics, contents })
 }
 
+/// The name the code editor keeps a document's undo history under (FR-B5): its computer, folder and
+/// file, so the history follows the file to another window and is never another file's. A JSON
+/// array, because a path can hold any separator.
+pub fn document_key(computer: &str, folder: &str, uri: &crate::editor_conn::uri::UriComponents) -> String {
+    serde_json::json!([computer, folder, uri]).to_string()
+}
+
 /// Which position the card is anchored to: the start of the hovered range when a provider gave
 /// one (the word), else where the pointer rests; with the document generation.
 pub fn hover_key(generation: u64, hover: &crate::editor::hover::HoverPopup) -> (u64, u32, u32) {
@@ -2572,6 +2579,25 @@ mod tests {
     /// SPEC FR-E3 (#32 phase A step 7): the card lists diagnostics first, then the providers' text;
     /// it anchors at the hovered word's start when a range came back, else at the pointer; it goes
     /// under the line near the top of the window and above it lower down.
+    #[test]
+    fn fr_b5_a_documents_name_is_its_computer_folder_and_file() {
+        use crate::editor_conn::uri::UriComponents;
+        let file = |path: &str| UriComponents::remote("a", path);
+        let key = document_key("mac", "/p", &file("/p/a.rs"));
+        assert_eq!(key, document_key("mac", "/p", &file("/p/a.rs")), "the same file in another window");
+        let others = [
+            document_key("pi", "/p", &file("/p/a.rs")),
+            document_key("mac", "/", &file("/p/a.rs")),
+            document_key("mac", "/p", &file("/p/b.rs")),
+            document_key("mac", "/p", &UriComponents::new("git", "a", "/p/a.rs")),
+            document_key("mac\",\"/p", "", &file("/p/a.rs")),
+        ];
+        for (i, other) in others.iter().enumerate() {
+            assert_ne!(&key, other);
+            assert!(!others[..i].contains(other), "{other}");
+        }
+    }
+
     #[test]
     fn fr_e3_hover_card_text_anchor_and_placement() {
         assert_eq!(hover_card(&hover(None, &[], &["  ", ""])), None, "nothing to show");

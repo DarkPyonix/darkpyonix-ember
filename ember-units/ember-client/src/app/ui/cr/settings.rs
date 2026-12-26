@@ -369,30 +369,28 @@ mod tests {
     #[test]
     fn fr_l41_2_the_settings_sections_start_over_at_each_opening() {
         use compose_rust::runtime::MutableState;
-        let starts = Rc::new(Cell::new(0));
-        let switch: Rc<Cell<Option<MutableState<bool>>>> = Rc::new(Cell::new(None));
-        let mut host = Host::new({
-            let (starts, switch) = (starts.clone(), switch.clone());
-            move || {
-                let (starts, switch) = (starts.clone(), switch.clone());
-                Box::new(Recomposer::new(move || {
-                    let open = remember(|| mutable_state_of(false));
-                    switch.set(Some(open));
-                    let starts = starts.clone();
-                    PerOpening(open.get(), move || {
-                        remember(|| starts.set(starts.get() + 1));
-                    });
-                }))
-            }
+        // Of this test's thread, which composes: the Host takes a factory any thread may hold.
+        thread_local! {
+            static STARTS: Cell<i32> = const { Cell::new(0) };
+            static SWITCH: Cell<Option<MutableState<bool>>> = const { Cell::new(None) };
+        }
+        let mut host = Host::new(|| {
+            Box::new(Recomposer::new(|| {
+                let open = remember(|| mutable_state_of(false));
+                SWITCH.set(Some(open));
+                PerOpening(open.get(), || {
+                    remember(|| STARTS.set(STARTS.get() + 1));
+                });
+            }))
         });
         host.rebuild().expect("rebuild");
-        assert_eq!(starts.get(), 0, "nothing is composed before the first opening");
+        assert_eq!(STARTS.get(), 0, "nothing is composed before the first opening");
         let mut at = 0;
         for (open, want) in [(true, 1), (false, 1), (true, 2), (false, 2), (true, 3)] {
-            switch.get().expect("composed").set(open);
+            SWITCH.get().expect("composed").set(open);
             at += 16_000_000;
             host.render_frame(at).expect("render");
-            assert_eq!(starts.get(), want, "after open = {open}");
+            assert_eq!(STARTS.get(), want, "after open = {open}");
         }
     }
 

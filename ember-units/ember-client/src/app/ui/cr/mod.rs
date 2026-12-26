@@ -33,6 +33,7 @@ pub mod agents;
 pub mod tools;
 pub mod vcs;
 pub mod settings;
+pub mod apps;
 pub mod device_scope;
 pub mod editor_settings;
 pub mod vscode_import;

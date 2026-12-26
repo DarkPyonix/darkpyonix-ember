@@ -1,6 +1,6 @@
 [package]
 name = "ember-client"
-version = "0.3.1"
+version = "0.4.0"
 # dioxus-compose is edition 2024 / Rust 1.88 (94ade333); this crate needs 1.89 for std File::lock (the window record lock, FR-P8).
 edition = "2024"
 rust-version = "1.89"

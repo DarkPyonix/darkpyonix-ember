@@ -788,6 +788,8 @@ pub fn bottom_bar_shown(detail_open: bool) -> bool {
 
 /// The phone's top-right tool menu (`.phonemenu`): a 32 px round button at top 10 / right 12 that
 /// opens a popover with the theme switch, settings, and (in demo mode) platform toggle and demo reset.
+/// The toolkit's `Popover` (#1451): it opens and closes with the toolkit's motion, and the app's
+/// back (FR-L36), Escape and a press outside close it.
 pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: impl FnMut() + Clone + 'static) {
     let theme = ember_theme();
     let p = theme.palette;
@@ -800,72 +802,70 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
         { use ::compose_rust::ui::Column; Column!(alignment = Alignment::TopEnd, {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(10.0)) };
-            let o = open;
-            NamedClickable(
-                super::a11y::MENU,
-                with_shadows(Modifier::new(), theme.shadow_sm())
-                    .size(H_CTL, H_CTL)
-                    .background(paint(p.surface))
-                    .border(1.0, paint(p.line))
-                    .shape_role(compose_rust::ShapeRole::Full),
-                Alignment::Center,
-                move || o.set(!o.get_untracked()),
-                || NavIcon(ICON_MENU_SVG, p.text_2.to_argb(), 16.0),
-            );
-            if open.get() {
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(4.0)) };
-                // The app's back closes the open menu first (FR-L36).
-                let o = open;
-                let on_back = move |event: compose_rust::BackRequested| {
-                    o.set(false);
-                    event.consume();
-                };
-                { use ::compose_rust::ui::Box; Box!(on_back_requested = Some(on_back), modifier = with_shadows(Modifier::new(), theme.shadow_lg())
-                            .width(168.0)
-                            .background(paint(p.surface))
-                            .border(1.0, paint(p.line))
-                            .squircle(CORNER_MD)
-                            .padding(4.0), {
-                        { use ::compose_rust::ui::Column; Column!({
-                            // The account button of a phone (FR-L44.2; mockup `.pmenu-pop`).
-                            let o = open;
-                            menu_item(ICON_USER_SVG, &account_menu_label(), move || {
-                                o.set(false);
-                                crate::app::open_account_sheet();
-                            });
-                            let (u, o) = (ui.clone(), open);
-                            menu_item(theme_svg, "테마 전환", move || {
-                                u.set_theme_pref(u.theme_pref.get_untracked().next());
-                                o.set(false);
-                            });
-                            let (u, o) = (ui.clone(), open);
-                            menu_item(ICON_SEARCH_SVG, "검색", move || {
-                                o.set(false);
-                                open_search(&u);
-                            });
-                            let (o, mut s) = (open, on_settings.clone());
-                            menu_item(ICON_GEAR_SVG, "설정", move || {
-                                o.set(false);
-                                s();
-                            });
-                            if demo_tools {
-                                let (pl, o) = (plat_ios, open);
-                                menu_item(ICON_CPU_SVG, plat_label, move || {
-                                    pl.set(!pl.get_untracked());
-                                    o.set(false);
-                                });
-                                let o = open;
-                                menu_item(NavMenu::Routines.svg(), "데모 초기화", move || {
-                                    o.set(false);
-                                    if let Some(s) = crate::app::services::try_services()
-                                        && s.reset_demo() {
-                                            super::notice::post("데모를 초기 상태로 되돌렸습니다");
-                                        }
-                                });
-                            }
-                        }) };
-                    }) };
-            }
+            let (dismiss, toggle) = (open, open);
+            let anchor = move || {
+                NamedClickable(
+                    super::a11y::MENU,
+                    with_shadows(Modifier::new(), theme.shadow_sm())
+                        .size(H_CTL, H_CTL)
+                        .background(paint(p.surface))
+                        .border(1.0, paint(p.line))
+                        .shape_role(compose_rust::ShapeRole::Full),
+                    Alignment::Center,
+                    move || toggle.set(!toggle.get_untracked()),
+                    || NavIcon(ICON_MENU_SVG, p.text_2.to_argb(), 16.0),
+                );
+            };
+            // `elevation(0)`: the box casts its own shadow (as `PopoverMenu`).
+            let modifier = with_shadows(Modifier::new(), theme.shadow_lg())
+                .elevation(0.0)
+                .width(168.0)
+                .background(paint(p.surface))
+                .border(1.0, paint(p.line))
+                .squircle(CORNER_MD)
+                .padding(4.0)
+                .role(compose_rust::ui::Role::Menu)
+                .label(super::a11y::MENU);
+            { use ::compose_rust::ui::Popover; Popover!(open.get(), move || dismiss.set(false), placement = compose_rust::PopoverPlacement::Bottom, align = compose_rust::PopoverAlign::End, offset = 4.0, modifier = modifier, anchor = Some(anchor), {
+                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), {
+                    // The account button of a phone (FR-L44.2; mockup `.pmenu-pop`).
+                    let o = open;
+                    menu_item(ICON_USER_SVG, &account_menu_label(), move || {
+                        o.set(false);
+                        crate::app::open_account_sheet();
+                    });
+                    let (u, o) = (ui.clone(), open);
+                    menu_item(theme_svg, "테마 전환", move || {
+                        u.set_theme_pref(u.theme_pref.get_untracked().next());
+                        o.set(false);
+                    });
+                    let (u, o) = (ui.clone(), open);
+                    menu_item(ICON_SEARCH_SVG, "검색", move || {
+                        o.set(false);
+                        open_search(&u);
+                    });
+                    let (o, mut s) = (open, on_settings.clone());
+                    menu_item(ICON_GEAR_SVG, "설정", move || {
+                        o.set(false);
+                        s();
+                    });
+                    if demo_tools {
+                        let (pl, o) = (plat_ios, open);
+                        menu_item(ICON_CPU_SVG, plat_label, move || {
+                            pl.set(!pl.get_untracked());
+                            o.set(false);
+                        });
+                        let o = open;
+                        menu_item(NavMenu::Routines.svg(), "데모 초기화", move || {
+                            o.set(false);
+                            if let Some(s) = crate::app::services::try_services()
+                                && s.reset_demo() {
+                                    super::notice::post("데모를 초기 상태로 되돌렸습니다");
+                                }
+                        });
+                    }
+                }) };
+            }) };
         }) };
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
     }) };
@@ -882,7 +882,7 @@ pub fn account_menu_label() -> String {
 fn menu_item(svg: &'static str, label: &str, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     Clickable(
-        Modifier::new().fill_max_width().height(38.0).squircle(CORNER_SM),
+        Modifier::new().fill_max_width().height(38.0).squircle(CORNER_SM).role(compose_rust::ui::Role::MenuItem),
         Alignment::CenterStart,
         on_click,
         || {
@@ -1880,11 +1880,13 @@ mod tests {
         PhoneMenu(open, || {});
     }
 
-    /// The open menu hears back before the shell's root, closes and consumes it.
+    /// FR-L36, #1451: the menu is the toolkit's `Popover`, whose dismissal is what the app's back,
+    /// Escape and a press outside send, before the shell's root hears anything. It closes the menu,
+    /// and the box is not taken away at once, so the toolkit can play its closing motion.
     #[test]
     fn fr_l36_back_closes_the_open_phone_menu() {
         use compose_rust::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
-        use compose_rust::{BackSource, EventPayload, Host, PropertyKind, Recomposer};
+        use compose_rust::{EventPayload, Host, PropertyKind, Recomposer};
 
         let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
@@ -1892,21 +1894,23 @@ mod tests {
         let (node, handler) = batch
             .iter()
             .find_map(|m| match m {
-                Mutation::SetProp { node_id, property: PropertyKind::OnBackRequested, value: PropertyValue::Integer(h) } => {
+                Mutation::SetProp { node_id, property: PropertyKind::OnDismiss, value: PropertyValue::Integer(h) } => {
                     Some((*node_id, *h as u64))
                 }
                 _ => None,
             })
-            .expect("the open menu hears back");
-        let (bytes, consumed) = host
-            .dispatch(HostEvent::new(node, handler, EventPayload::BackRequested { source: BackSource::SystemBack }))
-            .expect("dispatch back");
-        assert_eq!(consumed, 1, "the menu consumes the back it acted on");
+            .expect("the open menu can be dismissed");
+        let is_open = |batch: &[Mutation<'_>]| {
+            batch.iter().rev().find_map(|m| match m {
+                Mutation::SetProp { node_id, property: PropertyKind::Open, value: PropertyValue::Bool(open) } if *node_id == node => Some(*open),
+                _ => None,
+            })
+        };
+        assert_eq!(is_open(&batch), Some(true));
+        let (bytes, _) = host.dispatch(HostEvent::new(node, handler, EventPayload::Clicked)).expect("dismiss");
         let after = decode_batch(bytes).expect("decode");
-        assert!(
-            after.iter().any(|m| matches!(m, Mutation::Remove { node_id } if *node_id == node)),
-            "back removes the menu: {after:?}"
-        );
+        assert_eq!(is_open(&after), Some(false), "the menu closes: {after:?}");
+        assert!(!after.iter().any(|m| matches!(m, Mutation::Remove { .. })), "nothing is removed: {after:?}");
     }
 
     /// The click handlers a batch sets, in the order the composition sent them.

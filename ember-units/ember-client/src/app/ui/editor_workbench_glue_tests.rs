@@ -271,6 +271,69 @@ fn fr_l31_the_save_chord_on_the_page_asks_the_session_to_save_the_active_documen
     assert!(sent.contains(&format!("save {FILE} generation 7 version 0")), "{sent:?}");
 }
 
+/// The nodes a batch made as code editors, and the nodes it asks the renderer to focus.
+fn editors_and_focus(batch: &[u8]) -> (Vec<u32>, Vec<u32>) {
+    use dioxus_compose::protocol::{Mutation, decode_batch};
+    let (mut editors, mut focus) = (Vec::new(), Vec::new());
+    for record in decode_batch(batch).expect("decode") {
+        match record {
+            Mutation::Create { node_id, widget: dioxus_compose::schema::WidgetKind::CodeEditor } => editors.push(node_id),
+            Mutation::RequestFocus { node_id } => focus.push(node_id),
+            _ => {}
+        }
+    }
+    (editors, focus)
+}
+
+// FR-L31.29 (#1548): a file opened as a full tab has the keyboard once its editor is on screen, though
+// the session opens it later; so does one that is already open. A preview leaves the keyboard in the list.
+#[test]
+fn fr_l31_29_a_file_opened_from_quick_open_has_the_keyboard() {
+    let _guard = crate::app::services::test_guard();
+    // The page of the window, on a host that answers when the test says so.
+    drop(Page::open());
+    let mut page = dioxus_compose::Host::html(app, super::page::config);
+    let mut batches = vec![page.rebuild().expect("rebuild").to_vec()];
+    let mut at = 0;
+    let mut draw = |page: &mut dioxus_compose::Host| {
+        let (mut editors, mut focus) = (Vec::new(), Vec::new());
+        // The pane is told its box by a first layout, and draws its editor in the next frame.
+        for _ in 0..4 {
+            at += 16_000_000;
+            batches.push(page.render_frame(at).expect("render").to_vec());
+        }
+        for batch in batches.drain(..) {
+            let (e, f) = editors_and_focus(&batch);
+            editors.extend(e);
+            focus.extend(f);
+        }
+        (editors, focus)
+    };
+    draw(&mut page);
+
+    let s = super::shared();
+    super::page::open_tab_file(&s, FILE);
+    let (editors, _) = draw(&mut page);
+    assert_eq!(editors, Vec::<u32>::new(), "the session has not opened the file yet");
+    s.host.state.lock().unwrap().updates.push(opened(7));
+    crate::app::editor_host::redraw(s.revision);
+    let (editors, focus) = draw(&mut page);
+    let [editor] = editors[..] else { panic!("one editor is drawn: {editors:?}") };
+    assert_eq!(focus, [editor]);
+
+    crate::app::editor_host::redraw(s.revision);
+    assert_eq!(draw(&mut page).1, Vec::<u32>::new(), "it is asked once");
+    super::page::open_tab_file(&s, FILE);
+    assert_eq!(draw(&mut page).1, [editor], "the file is already open");
+    super::page::open_preview(&s, FILE);
+    assert_eq!(draw(&mut page).1, Vec::<u32>::new(), "a preview leaves the keyboard where it is");
+
+    // FR-L31.42: 편집 on a breakpoint opens its file too, and the keyboard is for the condition field.
+    let edit = crate::app::ui::editor_debug_view::ViewAction::EditBreakpoint { id: "bp".into(), uri: uri(), line: 1 };
+    crate::app::ui::editor_debug_view::act(&s, edit);
+    assert_eq!(draw(&mut page).1, Vec::<u32>::new(), "the file's editor does not take the keyboard");
+}
+
 // FR-L31 (#618, item 2): a file that could not be opened shows why in the editor area; a click on its
 // row again clears the reason and asks again; Opened clears it and shows the editor.
 #[test]

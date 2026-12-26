@@ -554,7 +554,7 @@ fn BreakpointEditor(breakpoint: SourceBreakpoint, style: String, send: EventHand
                 close.call(());
             },
             label { "for": "debug-breakpoint-condition", "조건" }
-            input { id: "debug-breakpoint-condition", class: "ed-dbg-input", value: "{condition}", oninput: move |e| condition.set(e.value()) }
+            input { id: "debug-breakpoint-condition", class: "ed-dbg-input", autofocus: true, value: "{condition}", oninput: move |e| condition.set(e.value()) }
             label { "for": "debug-breakpoint-log", "로그 메시지" }
             input { id: "debug-breakpoint-log", class: "ed-dbg-input", value: "{log}", oninput: move |e| log.set(e.value()) }
             button { id: "debug-save-breakpoint", r#type: "submit", class: "ed-pj", "저장" }

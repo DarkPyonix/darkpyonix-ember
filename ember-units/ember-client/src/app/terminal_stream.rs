@@ -1569,7 +1569,7 @@ async fn run_http(
     let token = crate::core::token::token_allowed_for(base)
         .then(crate::core::token::server_token_from_env)
         .flatten();
-    let mut post = reqwest::Client::new().post(terms_url(base, computer)).json(&request);
+    let mut post = ember_network::http_client::client(base)?.post(terms_url(base, computer)).json(&request);
     if let Some(token) = &token {
         post = post.bearer_auth(token);
     }
@@ -1795,7 +1795,7 @@ async fn list_runs(reach: &TermReach, session: &str) -> Result<Vec<RunSummary>, 
             let token = crate::core::token::token_allowed_for(base)
                 .then(crate::core::token::server_token_from_env)
                 .flatten();
-            let mut get = reqwest::Client::new().get(runs_url(base, session));
+            let mut get = ember_network::http_client::client(base)?.get(runs_url(base, session));
             if let Some(token) = &token {
                 get = get.bearer_auth(token);
             }

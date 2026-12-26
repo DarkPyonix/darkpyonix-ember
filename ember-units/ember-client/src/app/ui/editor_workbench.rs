@@ -3463,7 +3463,7 @@ pub mod page {
     }
 
     /// The row to bring into view when `drawn` rows do not fit in a panel of `panel` rows.
-    pub(super) fn tail_row(drawn: usize, panel: usize) -> Option<usize> {
+    pub(in crate::app::ui) fn tail_row(drawn: usize, panel: usize) -> Option<usize> {
         (drawn > panel).then(|| drawn - 1)
     }
 

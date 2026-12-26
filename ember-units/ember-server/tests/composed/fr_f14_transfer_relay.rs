@@ -14,7 +14,8 @@ use ember_node::transfers::{Offer, Offered, ReceivePolicy};
 use ember_network::transfer::store::DeclaredFile;
 use ember_server::computers::{self, Computers, Registry};
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerGate, Transport};
+use ember_network::transport::Dialer;
+use ember_network::Network;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -28,7 +29,7 @@ struct Fx {
     node: Node,
     node_state: PathBuf,
     server_data: PathBuf,
-    _node_t: Transport,
+    _node_t: Network,
     _net: MemNetwork,
     _dir: tempfile::TempDir,
 }
@@ -83,11 +84,10 @@ async fn start_with(receive: ReceivePolicy) -> Fx {
     std::fs::create_dir_all(&server_data).unwrap();
 
     let net = MemNetwork::new();
-    let (server_t, node_t) = (net.transport(), net.transport());
+    let (server_t, node_t) = (net.transport(), Network::in_memory(&net));
     let node = Node::new(NodeConfig { state_dir: Some(node_state.clone()), receive, ..NodeConfig::new(TOKEN, vec![root]) }).unwrap();
-    let gate = PeerGate::allow_list([server_t.peer_id()]);
-    gate.attach(&node_t);
-    tokio::spawn(ember_node::work::serve(&node_t, node.clone(), gate).unwrap());
+    node_t.gate().allow(server_t.peer_id());
+    tokio::spawn(ember_node::work::serve(&node_t, node.clone()).unwrap());
 
     let dialer = Dialer::new(server_t);
     let computers = Computers::with_transport(

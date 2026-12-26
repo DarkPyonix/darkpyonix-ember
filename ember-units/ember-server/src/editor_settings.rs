@@ -24,8 +24,8 @@
 //! **The theme VSIX** (SPEC FR-W6 (2), (3)). `build.rs` packs `extensions/vscode-darkpyonix-theme`
 //! into a VSIX that this crate embeds ([`theme_vsix`]), so every build carries the same file.
 //! What a node is sent ([`node_settings`]) names the theme by that VSIX's SHA-256, and the
-//! `EditorSettingsPut` work carries the bytes with it ([`node_body`]); the node stores the file in
-//! its DarkPyonix manager, which installs it into `vsc` and `ose`. A record or overrides arriving
+//! file goes to the node before the settings when the node lacks it ([`deliver`]); the node stores it
+//! in its DarkPyonix manager, which installs it into `vsc` and `ose`. A record or overrides arriving
 //! through the API never carry a VSIX: a `vsix` field, at the top or in an extension, is 400.
 //!
 //! **Per computer.** A registered computer has [`EditorOverrides`]: the same fields, each absent
@@ -51,9 +51,9 @@ use axum::http::{Extensions, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use ember_network::work::{client::WorkError, RefusalCode};
+use ember_network::work::{client::{WorkClient, WorkError}, RefusalCode};
 use ember_network::editor_config::{
-    validate_parts, with_theme_extension, ApplyReport, BundledVsix, EditorExtension, EditorServer, NodeEditorSettings,
+    validate_parts, with_theme_extension, ApplyReport, BundledVsix, EditorExtension, EditorServer, FieldReport, NodeEditorSettings,
     THEME_EXTENSION,
 };
 use rusqlite::{params, OptionalExtension};
@@ -205,7 +205,7 @@ pub fn effective(server: &EditorSettings, o: &EditorOverrides) -> EditorSettings
 
 /// What a node keeps: the effective record without `default_ide` and the licence bookkeeping.
 /// The theme extension names the embedded VSIX by its SHA-256 (the VSIX fixes the version, so an
-/// owner's version for it is not sent); the bytes are not here ([`node_body`]).
+/// owner's version for it is not sent); the file goes before it ([`deliver`]).
 pub fn node_settings(e: &EditorSettings) -> NodeEditorSettings {
     let sha256 = &bundled_theme().sha256;
     let extensions = with_theme_extension(e.extensions.clone())
@@ -225,14 +225,48 @@ pub fn node_settings(e: &EditorSettings) -> NodeEditorSettings {
         extensions,
         theme: Some(e.theme.clone()),
         settings: e.settings.clone(),
-        vsix: Vec::new(),
     }
 }
 
-/// What a node is sent (`EditorSettingsPut`): [`node_settings`] with the theme VSIX's bytes
-/// (SPEC FR-W6 (3)).
-pub fn node_body(e: &EditorSettings) -> NodeEditorSettings {
-    NodeEditorSettings { vsix: vec![theme_vsix()], ..node_settings(e) }
+/// Sends `body` to a node (SPEC FR-W6 (3)): asks which of the VSIX files it names the node lacks,
+/// sends those, then the settings. A file that cannot be sent does not stop the settings: the node
+/// leaves that extension out, and the reason here joins the extensions field.
+async fn deliver(store: &Store, node: &WorkClient, body: &NodeEditorSettings) -> Result<ApplyReport, WorkError> {
+    let mut named: Vec<(&str, &str)> = Vec::new();
+    for x in &body.extensions {
+        if let Some(sha) = x.vsix.as_deref().filter(|sha| named.iter().all(|(_, s)| s != sha)) {
+            named.push((x.id.as_str(), sha));
+        }
+    }
+    let missing = node.missing_editor_vsix(named.iter().map(|(_, sha)| sha.to_string()).collect()).await?;
+    let mut unsent = Vec::new();
+    for (id, sha) in named.into_iter().filter(|(_, sha)| missing.iter().any(|m| m == sha)) {
+        let reason = match vsix_file(store, sha) {
+            Ok(Some(data)) => match node.put_editor_vsix(sha, &data).await {
+                Ok(()) => continue,
+                Err(WorkError::Refused { message, .. }) => message,
+                Err(error) => return Err(error),
+            },
+            Ok(None) => "메인 서버에 파일이 없습니다".to_string(),
+            Err(error) => format!("메인 서버에서 파일을 읽을 수 없습니다: {error:#}"),
+        };
+        unsent.push(format!("{id}의 VSIX를 보내지 못했습니다: {reason}"));
+    }
+    let mut report = node.put_editor_settings(body).await?;
+    if !unsent.is_empty() {
+        unsent.extend(report.fields.extensions.reason.take());
+        report.fields.extensions = FieldReport::failed(unsent.join("; "));
+    }
+    Ok(report)
+}
+
+/// The VSIX `sha256` names: the theme's of this build, else a confirmed GitHub extension's.
+fn vsix_file(store: &Store, sha256: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    let theme = bundled_theme();
+    if theme.sha256 == sha256 {
+        return Ok(Some(theme.data.clone()));
+    }
+    Ok(crate::vscode_extensions::stored_vsix(store, sha256)?.map(|v| v.data))
 }
 
 /// A record or overrides from the API carry no VSIX at the top; one in an extension is refused by
@@ -403,12 +437,18 @@ impl EditorSettingsService {
         let lock = self.lock_of(id);
         let _one = lock.lock().await;
         let body = match effective_for(&self.store, id) {
-            Ok(e) => node_body(&e),
+            Ok(e) => {
+                let mut body = node_settings(&e);
+                match crate::vscode_extensions::name_vsix(&self.store, &mut body) {
+                    Ok(()) => body,
+                    Err(e) => return ApplyReport::all_failed(format!("VS Code 확장 목록을 읽을 수 없습니다: {e:#}")),
+                }
+            }
             Err(e) => return ApplyReport::all_failed(format!("에디터 설정을 읽을 수 없습니다: {e:#}")),
         };
         let report = {
             match self.computers.work(id) {
-                Ok(node) => match tokio::time::timeout(NODE_APPLY_TIMEOUT, node.put_editor_settings(&body)).await {
+                Ok(node) => match tokio::time::timeout(NODE_APPLY_TIMEOUT, deliver(&self.store, &node, &body)).await {
                     Ok(Ok(report)) => report,
                     Ok(Err(WorkError::Refused { code: RefusalCode::UnknownKind, .. })) => ApplyReport::all_failed(
                         "이 컴퓨터의 ember-node가 에디터 설정을 받지 못합니다. ember-node를 업데이트해야 합니다",
@@ -447,6 +487,35 @@ impl EditorSettingsService {
                 tracing::warn!(computer = id, "registered outside a runtime: editor settings not applied");
             }
         }));
+    }
+
+    /// Adds the extensions resolved from the user's VS Code (SPEC FR-L31.14b (3)) that the server
+    /// record does not have yet, by id, and applies to every computer whose record changed. It only
+    /// adds: an extension the owner removed comes back at the next read of the VS Code list.
+    pub fn add_extensions(self: &Arc<Self>, list: &[EditorExtension]) -> anyhow::Result<()> {
+        let prev = load(&self.store)?;
+        let mut new = prev.clone();
+        for x in list {
+            if !new.extensions.iter().any(|e| e.id.eq_ignore_ascii_case(&x.id)) {
+                new.extensions.push(EditorExtension { id: x.id.clone(), version: x.version.clone(), vsix: None });
+            }
+        }
+        if new.extensions == prev.extensions {
+            return Ok(());
+        }
+        validate(&new).map_err(anyhow::Error::msg)?;
+        let mut before = Vec::new();
+        for id in self.all_ids()? {
+            let o = if id == LOCAL { EditorOverrides::default() } else { overrides(&self.store, &id)? };
+            before.push((id, o));
+        }
+        save(&self.store, &new)?;
+        for (id, o) in before {
+            if node_settings(&effective(&prev, &o)) != node_settings(&effective(&new, &o)) {
+                self.apply_in_background(&id);
+            }
+        }
+        Ok(())
     }
 
     /// [`Self::apply_to`] in the background.
@@ -588,6 +657,10 @@ async fn put_server(State(s): State<Arc<EditorSettingsService>>, req: Request) -
     }
     if let Err(e) = save(&s.store, &new) {
         return internal(e);
+    }
+    // An extension the VS Code resolution added and the owner removed stays out (FR-L31.14b (3)).
+    if let Err(e) = crate::vscode_extensions::record_removals(&s.store, &prev.extensions, &new.extensions, &caller_name(&ext)) {
+        tracing::warn!("VS Code extension removals not recorded: {e:#}");
     }
     for (id, o) in before {
         if node_settings(&effective(&prev, &o)) != node_settings(&effective(&new, &o)) {
@@ -811,26 +884,20 @@ mod tests {
         assert_eq!(effective_for(&store, "c1").unwrap().extensions, [ext(THEME_EXTENSION, None)]);
     }
 
-    /// SPEC FR-W6 (3): what a node is sent names the theme by the embedded VSIX's SHA-256 (an
-    /// owner's version for it is not sent) and carries the bytes; what the node keeps has the
-    /// name only.
+    /// SPEC FR-W6 (3): what a node is sent names the theme by the embedded VSIX's SHA-256; an
+    /// owner's version for it is not sent.
     #[test]
-    fn fr_w6_a_node_is_sent_the_theme_vsix() {
-        let v = theme_vsix();
-        let named = EditorExtension { id: THEME_EXTENSION.into(), version: None, vsix: Some(v.sha256.clone()) };
-        let kept = node_settings(&EditorSettings::default());
-        assert_eq!(kept.extensions, std::slice::from_ref(&named));
-        assert!(kept.vsix.is_empty());
-        let sent = node_body(&EditorSettings::default());
-        assert_eq!(sent.vsix, std::slice::from_ref(&v));
-        assert_eq!(sent.extensions, kept.extensions);
+    fn fr_w6_a_node_is_sent_the_theme_by_hash() {
+        let named = EditorExtension { id: THEME_EXTENSION.into(), version: None, vsix: Some(theme_vsix().sha256) };
+        let sent = node_settings(&EditorSettings::default());
+        assert_eq!(sent.extensions, std::slice::from_ref(&named));
         assert!(sent.validate().is_ok(), "{:?}", sent.validate());
 
         let pinned = EditorSettings {
             extensions: vec![ext("redhat.vscode-yaml", None), ext("darkpyonix.VSCODE-darkpyonix-theme", Some("0.0.1"))],
             ..EditorSettings::default()
         };
-        assert_eq!(node_body(&pinned).extensions, [named, ext("redhat.vscode-yaml", None)]);
+        assert_eq!(node_settings(&pinned).extensions, [named, ext("redhat.vscode-yaml", None)]);
     }
 
     /// SPEC FR-W6 (2): a record from the API never carries a VSIX: not in an extension

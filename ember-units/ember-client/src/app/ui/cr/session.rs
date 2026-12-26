@@ -251,7 +251,7 @@ pub fn launch_ide_shared(
                 },
             )
         }
-        IdeAction::EmberPlaceholder => {
+        IdeAction::OpenEmberEditor => {
             let c = crate::app::ide::editor_connection(launch.as_ref());
             // The relay route alone is enough to reach the OSE (FR-N9.1).
             if c.endpoint.as_deref().is_none_or(str::is_empty) && c.relay.as_deref().is_none_or(str::is_empty) {

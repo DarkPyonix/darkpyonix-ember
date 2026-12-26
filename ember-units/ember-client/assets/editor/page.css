@@ -47,7 +47,21 @@ html,body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font
 /* Below 900px the pill shrinks or is hidden (`editor.css` responsive rules), so the list is placed
    against the window instead. */
 @media (max-width:900px){.ed-menu.ed-pal{position:fixed;top:48px;left:12px;right:12px;width:auto}}
-@media (max-width:560px){.ed-findbox{margin-left:calc(var(--sp2) * -1)}}
+@media (max-width:560px){.ed-findbox{margin-left:calc(var(--sp1) * -1)}}
+/* FR-L31.37 (#1501): a name shorter than its room is whole, a longer one is cut inside its button.
+   The icons beside it keep their size. */
+.ed-pj .ellipsis{min-width:0}
+.ed-pj>.i,.ed-runname>.i,.ed-top>.logo{flex:none}
+.ed-runname{display:inline-flex;align-items:center;gap:6px;min-width:0}
+/* A narrow bar: the run configuration is its chevron alone (the mockup shows no name there), and its
+   list ends at the button's side, so it stays in the window. */
+@media (max-width:560px){
+ .ed-top{gap:var(--sp1)}
+ .ed-top>.ed-pj{padding:0 var(--sp2)}
+ .ed-runname{display:none}
+ .ed-debug-picker>.ed-pj{flex:none;padding:0 var(--sp2)}
+ .ed-debug-picker>.ed-debug-popup{left:auto;right:0}
+}
 /* FR-L31.32 (#895, design review E7): the 커밋 window's rows. The mockup has no editor 커밋 window,
    so the rows take the nearest mockup rules: full-width rows (`vcs.css:59,64-66`), the 20px soft
    status badge (`vcs.css:73-77`) and the 18px square check (`vcs.css:68-69`). The list and its

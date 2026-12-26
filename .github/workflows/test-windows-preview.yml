@@ -10,25 +10,24 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # The release renderer used only when compose-rust's renderer-dev has none for the pinned
-  # schema (fetch-renderer.ps1 picks the renderer by the schema hash of the rev in Cargo.lock).
-  COMPOSE_RUST_RENDERER_VERSION: v0.0.12
 
 jobs:
   preview:
-    name: Build the preview zip
+    name: Build the Windows preview zip (windows-2022)
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.101.0
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
             ember-units/ember-client
+      # The renderer compose-rust's renderer-dev publishes for the schema hash and renderer/
+      # tree of the compose-rust rev in Cargo.lock.
       - name: Fetch the renderer
         shell: pwsh
-        run: ./.github/scripts/preview/fetch-renderer.ps1 -Version $env:COMPOSE_RUST_RENDERER_VERSION -Out "$env:RUNNER_TEMP\renderer" -CargoLock ember-units/ember-client/Cargo.lock
+        run: ./.github/scripts/preview/fetch-renderer.ps1 -Out "$env:RUNNER_TEMP\renderer" -CargoLock ember-units/ember-client/Cargo.lock
       - name: Build ember-app
         env:
           COMPOSE_RUST_RENDERER_DIR: ${{ runner.temp }}\renderer

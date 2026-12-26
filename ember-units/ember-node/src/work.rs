@@ -20,8 +20,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ember_network::transport::{PeerGate, Transport};
 use ember_network::work as wire;
+use ember_network::Network;
 use ember_network::work::{input, output, work, RefusalCode};
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -62,32 +62,22 @@ impl Default for WorkTimes {
     }
 }
 
-/// Starts listening on [`ember_network::work::SERVICE`] now and returns the future that takes work from
-/// peers `gate` admits, until it is dropped or the transport closes. `transport` is unused
-/// beyond the listen.
-pub fn serve(
-    transport: &Transport,
-    node: Node,
-    gate: PeerGate,
-) -> io::Result<impl Future<Output = ()> + Send + 'static> {
-    serve_with(transport, node, gate, WorkTimes::default())
+/// Starts listening on [`ember_network::work::SERVICE`] now and returns the future that takes work
+/// from the peers the network's gate admits, until it is dropped or the network closes.
+pub fn serve(network: &Network, node: Node) -> io::Result<impl Future<Output = ()> + Send + 'static> {
+    serve_with(network, node, WorkTimes::default())
 }
 
 /// As [`serve`], with the times work outlives its stream (tests shorten them).
 pub fn serve_with(
-    transport: &Transport,
+    network: &Network,
     node: Node,
-    gate: PeerGate,
     times: WorkTimes,
 ) -> io::Result<impl Future<Output = ()> + Send + 'static> {
-    let mut listener = transport.listen(wire::SERVICE).map_err(io::Error::other)?;
+    let mut listener = network.listen(wire::SERVICE).map_err(io::Error::other)?;
     let handler = handler_with(node, times);
-    // A backend that enforces admission below the gate is told about every allow and revoke.
-    gate.attach(transport);
     Ok(async move {
         while let Some(conn) = listener.accept().await {
-            // A peer that is not on the allow-list is closed here, before any frame is read.
-            let Some(conn) = gate.admit(conn) else { continue };
             let handler = handler.clone();
             tokio::spawn(async move {
                 while let Ok(stream) = conn.accept_bi().await {
@@ -100,7 +90,7 @@ pub fn serve_with(
 
 /// This node as a [`wire::WorkHandler`]: what a binary that composes the server and the node in
 /// one process hands the server (SPEC `FR-D1` process structure), and what [`serve`] carries
-/// over the transport.
+/// over the network.
 pub fn handler(node: Node) -> Arc<dyn wire::WorkHandler> {
     handler_with(node, WorkTimes::default())
 }
@@ -242,6 +232,14 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
         work::Kind::TransferWrite(write) => {
             let answer = match files::receive(&work::Kind::TransferWrite(write.clone()), &mut inputs).await {
                 Ok(data) => once(&works, id, transfers::write(&node, write, data)).await,
+                Err(refusal) => *refusal,
+            };
+            let _ = out.send(&answer).await;
+        }
+        // A VSIX takes its bytes first, then is stored once per work id (FR-L31.14a (4)).
+        work::Kind::OseVsixPut(put) => {
+            let answer = match files::receive(&work::Kind::OseVsixPut(put.clone()), &mut inputs).await {
+                Ok(data) => once(&works, id, ose::put_vsix(&node, put, data)).await,
                 Err(refusal) => *refusal,
             };
             let _ = out.send(&answer).await;
@@ -421,6 +419,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
                 },
                 os_name,
                 os_version,
+                ose_version: if describe.editor { ose::version(node).await } else { None },
             }))
         }
         work::Kind::ListPorts(_) => out(output::Kind::PortList(list_ports(node).await)),
@@ -442,6 +441,13 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
             let report = node.editor_settings().apply(node.editor().source(), settings).await;
             out(output::Kind::EditorApplyResult(wire::editor_settings::encode_report(&report)))
         }
+        work::Kind::EditorVsixMissing(asked) => ose::missing_vsix(node, asked).await,
+        work::Kind::VscodeExtensionsRead(_) => match read_vscode_extensions(vscode_extensions_json().as_deref()) {
+            Ok(list) => out(output::Kind::VscodeExtensions(wire::VscodeExtensionList {
+                extensions: list.into_iter().map(|e| wire::VscodeExtension { id: e.id, version: e.version }).collect(),
+            })),
+            Err(error) => wire::refused(RefusalCode::Internal, error),
+        },
         work::Kind::OseLaunch(request) => ose::launch(node, request).await,
         work::Kind::OseExtensionInstall(request) => ose::install(node, request).await,
         work::Kind::OseExtensionRemove(request) => ose::remove(node, &request.id).await,
@@ -551,6 +557,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
         | work::Kind::FsPwrite(_)
         | work::Kind::FsWatch(_)
         | work::Kind::NodeEvents(_)
+        | work::Kind::OseVsixPut(_)
         | work::Kind::TransferWrite(_) => unreachable!("streaming kinds are handled apart"),
         // A server CLI call goes from the node to the server (FR-X8), never the other way.
         work::Kind::ServerCli(_) => {
@@ -1685,5 +1692,45 @@ mod kept_work_tests {
         assert_eq!(held, table.bytes);
         assert!(table.bytes <= KEPT_BYTES, "kept {} bytes", table.bytes);
         assert!(table.map.len() < 1024);
+    }
+}
+
+/// VS Code's list of installed extensions in the user's home (SPEC FR-L31.14b (3)).
+fn vscode_extensions_json() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join(".vscode").join("extensions").join("extensions.json"))
+}
+
+/// The ids and versions in `path`; no file (VS Code not installed, or no home) is an empty list.
+fn read_vscode_extensions(path: Option<&std::path::Path>) -> Result<Vec<ember_network::editor_config::InstalledExtension>, String> {
+    let Some(path) = path else { return Ok(vec![]) };
+    match std::fs::read_to_string(path) {
+        Ok(text) => ember_network::editor_config::parse_extensions_json(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+#[cfg(test)]
+mod vscode_extensions_tests {
+    use super::*;
+
+    #[test]
+    fn fr_l31_14b_a_node_without_vs_code_reports_an_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_vscode_extensions(Some(&dir.path().join("extensions.json"))).unwrap().is_empty());
+        assert!(read_vscode_extensions(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn fr_l31_14b_a_node_reads_only_ids_and_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("extensions.json");
+        std::fs::write(&p, r#"[{"identifier":{"id":"a.b"},"version":"1.0.0","location":{"path":"/secret"}}]"#).unwrap();
+        let list = read_vscode_extensions(Some(&p)).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].id.as_str(), list[0].version.as_str()), ("a.b", "1.0.0"));
     }
 }

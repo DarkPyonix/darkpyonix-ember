@@ -49,10 +49,13 @@ pub mod git;
 pub mod harnesses;
 pub mod ide;
 pub mod ide_extensions;
+pub mod ide_markets;
+pub mod market_vsix;
 pub mod integration_cards;
 pub mod integrations;
 pub mod origin;
 pub mod tools;
+pub mod web;
 
 use std::path::PathBuf;
 use std::sync::Arc;

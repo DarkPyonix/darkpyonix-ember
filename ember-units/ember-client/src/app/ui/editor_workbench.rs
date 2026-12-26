@@ -630,7 +630,7 @@ pub mod page {
                 include_str!("../../../assets/editor/editor.css").to_string(),
                 include_str!("../../../assets/editor/page.css").to_string(),
             ],
-            images: Some(Box::new(crate::app::ui::editor_icons::IconResolver::default())),
+            resources: Some(Box::new(crate::app::ui::editor_icons::IconResolver::default())),
             ..HtmlConfig::default()
         }
     }
@@ -2113,8 +2113,8 @@ pub mod page {
         rsx! {
             header { class: "ed-top", style: "{strip_pad}",
                 img { class: "logo logo-img", src: "icon:mark", width: "28", height: "28", alt: "Ember" }
-                button { class: "ed-pj", title: "{project_tip}", "aria-label": "{project_tip}", onclick: move |_| stripes.write().toggle(ToolWindow::Project), "{name}" {icon_tone("chev-dn", 12, "muted")} }
-                button { class: "ed-pj", title: "브랜치", "aria-label": "브랜치", onclick: move |_| crate::app::ui::editor_scm::view::show_git(&git_s), {icon_tone("git", 16, "text")} "{branch}" {icon_tone("chev-dn", 12, "muted")} }
+                button { class: "ed-pj", title: "{project_tip}", "aria-label": "{project_tip}", onclick: move |_| stripes.write().toggle(ToolWindow::Project), span { class: "ellipsis", "{name}" } {icon_tone("chev-dn", 12, "muted")} }
+                button { class: "ed-pj", title: "브랜치", "aria-label": "브랜치", onclick: move |_| crate::app::ui::editor_scm::view::show_git(&git_s), {icon_tone("git", 16, "text")} span { class: "ellipsis", "{branch}" } {icon_tone("chev-dn", 12, "muted")} }
                 div { class: "spacer" }
                 // FR-L31.29: the pill and the quick open list it opens share one box, so the list is
                 // placed against the pill.
@@ -2698,7 +2698,9 @@ pub mod page {
                         }
                         let m = event.modifiers();
                         let cmd = m.contains(Modifiers::META) || m.contains(Modifiers::CONTROL);
-                        if cmd {
+                        // Copy, cut and paste are Cmd or Ctrl alone; with Shift or Alt the chord is
+                        // the window's, such as ⇧⌘X for 확장 (#1490).
+                        if cmd && !m.intersects(Modifiers::SHIFT | Modifiers::ALT) {
                             match event.key() {
                                 Key::Character(ref c) if c.eq_ignore_ascii_case("c") => {
                                     event.stop_propagation();
@@ -2762,7 +2764,7 @@ pub mod page {
                                 }
                                 _ => {}
                             }
-                        } else if matches!(event.key(), Key::Delete | Key::Backspace) {
+                        } else if !cmd && matches!(event.key(), Key::Delete | Key::Backspace) {
                             let sel = tree_multi_sel.read();
                             let items = if sel.is_empty() {
                                 selected.clone().into_iter().collect::<Vec<_>>()
@@ -2780,6 +2782,9 @@ pub mod page {
                                     prompt.set(Some(TreePrompt::DeleteMany { items: pruned }));
                                 }
                             }
+                            return;
+                        }
+                        if cmd || m.contains(Modifiers::ALT) {
                             return;
                         }
                         let key_str = key_name(&event.key());

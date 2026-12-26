@@ -299,6 +299,10 @@ const MIGRATIONS: &[&str] = &[
     crate::mcp::schema::HTTP_MIGRATION,
     crate::timeline::EVENTS_AT_INDEX_MIGRATION,
     crate::api::integration_cards::GITHUB_MIGRATION,
+    crate::api::tools::CLI_WEB_MIGRATION,
+    crate::api::web::MIGRATION,
+    crate::vscode_extensions::MIGRATION,
+    crate::api::ide_markets::MIGRATION,
 ];
 
 /// The position of a registered migration (tests locate migrations by position, never by length).

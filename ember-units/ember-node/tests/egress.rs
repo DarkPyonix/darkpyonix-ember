@@ -4,10 +4,11 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use ember_node::api::Node;
-use ember_network::transport::{mem::MemNetwork, Dialer, PeerGate, Transport};
+use ember_network::transport::{mem::MemNetwork, Dialer};
 use ember_network::work::{client::{PipeIo, WorkClient}, RefusalCode};
 use ember_node::config::NodeConfig;
 use ember_network::work::socks5::{client_connect, reply, Target};
+use ember_network::Network;
 use ember_node::egress::EgressPolicy;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -15,7 +16,7 @@ const TOKEN: &str = "egress-token";
 
 struct Fixture {
     work: WorkClient,
-    _node: Transport,
+    _node: Network,
     _net: MemNetwork,
 }
 
@@ -25,10 +26,9 @@ async fn node(policy: EgressPolicy) -> Fixture {
     cfg.egress = policy;
     let node = Node::new(cfg).unwrap();
     let net = MemNetwork::new();
-    let (remote, server) = (net.transport(), net.transport());
-    let gate = PeerGate::allow_list([server.peer_id()]);
-    gate.attach(&remote);
-    tokio::spawn(ember_node::work::serve(&remote, node, gate).unwrap());
+    let (remote, server) = (Network::in_memory(&net), net.transport());
+    remote.gate().allow(server.peer_id());
+    tokio::spawn(ember_node::work::serve(&remote, node).unwrap());
     let work = WorkClient::new(Dialer::new(server), remote.peer_id());
     Fixture { work, _node: remote, _net: net }
 }

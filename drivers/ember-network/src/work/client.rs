@@ -284,11 +284,22 @@ impl WorkClient {
     /// The node's description with its environment (`Describe { environment: true }`, SPEC
     /// `FR-X9n`), asked anew on every call and never kept: the node probes its toolchains for it.
     pub async fn environment(&self) -> Result<NodeDescription> {
-        let work = Work { kind: Some(work::Kind::Describe(Describe { environment: true })), ..Default::default() };
+        let work = Work { kind: Some(work::Kind::Describe(Describe { environment: true, editor: false })), ..Default::default() };
         let mut stream = self.open(work, Compression::None).await?;
         match stream.read().await? {
             output::Kind::Description(description) if description.environment.is_some() => Ok(description),
             other => Err(WorkError::Protocol(format!("expected a description with the environment, got {other:?}"))),
+        }
+    }
+
+    /// The node's description with its OSE's version (`Describe { editor: true }`, SPEC
+    /// `FR-L31.14a` (4)), asked anew on every call and never kept: the node asks its manager.
+    pub async fn with_editor(&self) -> Result<NodeDescription> {
+        let work = Work { kind: Some(work::Kind::Describe(Describe { environment: false, editor: true })), ..Default::default() };
+        let mut stream = self.open(work, Compression::None).await?;
+        match stream.read().await? {
+            output::Kind::Description(description) => Ok(description),
+            other => Err(WorkError::Protocol(format!("expected a description, got {other:?}"))),
         }
     }
 
@@ -362,6 +373,18 @@ impl WorkClient {
         match self.start(work::Kind::EditorSettingsPut(record)).await?.read().await? {
             output::Kind::EditorApplyResult(report) => super::editor_settings::decode_report(report).map_err(WorkError::Protocol),
             _ => Err(WorkError::Protocol("expected an editor apply report".into())),
+        }
+    }
+
+    /// The ids and versions of the user's VS Code extensions on the node (SPEC FR-L31.14b (3)).
+    pub async fn vscode_extensions(&self) -> Result<Vec<crate::editor_config::InstalledExtension>> {
+        match self.start(work::Kind::VscodeExtensionsRead(Empty {})).await?.read().await? {
+            output::Kind::VscodeExtensions(list) => Ok(list
+                .extensions
+                .into_iter()
+                .map(|e| crate::editor_config::InstalledExtension { id: e.id, version: e.version })
+                .collect()),
+            _ => Err(WorkError::Protocol("expected a VS Code extension list".into())),
         }
     }
 

@@ -38,6 +38,9 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+url = "2"
+# An extension's engine range (SPEC FR-L31.14a (4)); already in Cargo.lock.
+semver = "1"
 tokio = { version = "1", features = ["full"] }
 # In-process node for the local computer (git relay, FR-G4).
 tower = { version = "0.5", features = ["util"] }
@@ -46,11 +49,15 @@ tokio-tungstenite = "0.29"
 # The guest door's own HTTP/1 server (header-read timeout, which axum::serve lacks): both are
 # already in the tree through axum, no new crate. Features checked in the registry sources
 # (hyper 1.11.1, hyper-util 0.1.21): `server-graceful` is hyper-util's graceful shutdown helper.
-hyper = { version = "1", features = ["server", "http1"] }
+# `client`: the web screen proxy (FR-S21) speaks HTTP/1.1 to a page's server over a loopback or
+# node egress stream.
+hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["server", "server-graceful", "tokio", "http1"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 sha2 = "0.10"
+# Reads package.json of a VSIX a user market sent (SPEC FR-L31.14a (4)).
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1"
 # Project mount, macOS server: loopback NFSv3 server (BSD-3-Clause). See src/computers/mount.rs.
@@ -93,7 +100,7 @@ scripted-agent = []
 # The tests that drive a real agent CLI with credentials CI does not have (SPEC FR-D6): no code
 # effect. Each such test is built only with this feature and records its SPEC wait on the line
 # above its `cfg` (`check-no-ignored-tests.sh`): `tests/live_claude_code.rs`, `tests/live_codex.rs`,
-# `tests/acp_omp.rs`, `tests/acp_gemini.rs` and `tests/live_antigravity.rs`.
+# `tests/live_codex_steer.rs` (needs the CLI, no credentials), `tests/acp_omp.rs`, `tests/acp_gemini.rs` and `tests/live_antigravity.rs`.
 live-cli = []
 # The letify transport backend (SPEC FR-N5; the only backend since #1163). Already on through ember-network's default features (INTENT D36).
 letify = ["ember-network/letify"]
@@ -188,6 +195,12 @@ required-features = ["local-node"]
 [[test]]
 name = "fr_x7_metrics_relay"
 path = "tests/composed/fr_x7_metrics_relay.rs"
+required-features = ["local-node"]
+
+# FR-S21: a real node on the in-memory transport (tests/composed/mem_node), so the node's crate.
+[[test]]
+name = "fr_s21_web_screens"
+path = "tests/composed/fr_s21_web_screens.rs"
 required-features = ["local-node"]
 
 [[test]]

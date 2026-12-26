@@ -5,8 +5,12 @@ on:
 
 jobs:
   build:
-    name: Build and test
+    name: Build and test the IntelliJ plugin (ubuntu-latest)
     runs-on: ubuntu-latest
+    # Gradle retries each refused download itself (6 tries, from a 5 s backoff, doubling) in
+    # every Gradle step of the job, as the Android job does (#1461).
+    env:
+      GRADLE_OPTS: -Dorg.gradle.internal.repository.max.retries=6 -Dorg.gradle.internal.repository.initial.backoff=5000
     defaults:
       run:
         working-directory: extensions/intellij-darkpyonix
@@ -16,7 +20,31 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Check the IntelliJ plugin workflow
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/tests/intellij-ci.test.sh"
+      # Maven Central throttles busy runners: the dd-plist 1.30 fetch failed this job twice in two
+      # days (#1461). Every Maven Central request of the build goes to Google's mirror of it
+      # instead; the IntelliJ Platform repositories and the plugin portal are left as they are.
+      - name: Use Google's Maven Central mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp "$GITHUB_WORKSPACE/.github/scripts/gradle/maven-mirror.init.gradle.kts" ~/.gradle/init.d/
+      # GitHub reads a cache only from the run's own ref and the default branch (main), and main
+      # never runs this job, so the first run on a branch starts cold: the mirror above is what
+      # keeps that cold build working. This cache serves the later runs and re-runs on the same
+      # branch, which gradle/actions/setup-gradle did not: it writes its cache on the default
+      # branch only. The key follows what decides the downloads: the Gradle scripts, the platform
+      # and plugin versions in gradle.properties, and the wrapper's Gradle version; the restore
+      # key takes the branch's older entry when one of them changed between runs.
+      - id: gradle-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-intellij-${{ hashFiles('extensions/intellij-darkpyonix/*.gradle.kts', 'extensions/intellij-darkpyonix/gradle.properties', 'extensions/intellij-darkpyonix/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-intellij-
       # The real-manager test (core issue #22) runs against a manager built from a pinned
       # core commit; bump the pinned ref on purpose when the contract moves.
       - name: Check out the darkpyonix core
@@ -25,7 +53,7 @@ jobs:
           repository: DarkPyonix/darkpyonix
           ref: 1de32bed50cfd510a21bb096f5a27284d958ea9d
           path: .core
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.101.0
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .core/darkpyonix/manager
@@ -42,6 +70,16 @@ jobs:
         run: ./gradlew --no-daemon test
       - name: Verify plugin structure
         run: ./gradlew --no-daemon verifyPluginStructure
+      # Saved even when a step failed, so a re-run after a refused download starts from what
+      # this attempt fetched.
+      - name: Keep the Gradle downloads
+        if: always() && steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

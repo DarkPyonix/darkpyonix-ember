@@ -88,7 +88,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           for b in ember-units/ember-server/target/release/ember-server ember-units/ember-server/target/release/ember-exec \
-                   ember-units/ember-server/target/release/ember-a2a ember-units/ember-node/target/release/ember-node; do
+                   ember-units/ember-server/target/release/ember-a2a ember-units/ember-server/target/release/ember-server-cli \
+                   ember-units/ember-node/target/release/ember-node ember-units/ember-node/target/release/ember-server-cli; do
             codesign --force --deep -s - "$b"
             codesign --verify --verbose "$b"
           done
@@ -98,25 +99,21 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           mkdir -p dist
-          # install-ose.sh and OSE_VERSION name and fetch the OSE release that matches this
-          # build (SPEC FR-W4 acceptance step 6, #83): both programs start OSE for the editor.
-          ose_release="ose-v$(tr -d '[:space:]' < .github/scripts/ose/VERSION)"
           pack() { # crate, program...
             crate="$1"; shift
             name="ember-${crate}-${TAG}-${TARGET}"
             mkdir -p "stage/$name"
             for p in "$@"; do cp "ember-units/ember-$crate/target/release/$p" "stage/$name/"; done
-            cp ember-units/ember-server/scripts/install-ose.sh "stage/$name/"
             # A Linux node requires bubblewrap for sandboxed exec work; install-bwrap.sh installs it.
             if [ "$crate" = node ] && [ "${TARGET#linux-}" != "$TARGET" ]; then
               cp ember-units/ember-node/scripts/install-bwrap.sh "stage/$name/"
             fi
-            echo "$ose_release" > "stage/$name/OSE_VERSION"
             tar -C stage -czf "dist/$name.tar.gz" "$name"
             (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi > "$name.tar.gz.sha256")
           }
-          pack server ember-server ember-exec ember-a2a
-          pack node ember-node
+          # ember-server-cli beside each program that runs a node: the shims of the server's CLIs.
+          pack server ember-server ember-exec ember-a2a ember-server-cli
+          pack node ember-node ember-server-cli
           ls -l dist
       - uses: actions/upload-artifact@v4
         with:
@@ -527,7 +524,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Ember ${TAG#v}" \
-            --notes "ember-server and ember-node for macOS arm64, Linux x86_64 and Linux aarch64, and the client app when built, by run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. macOS builds are ad hoc signed, not notarized: clear quarantine with xattr -dr com.apple.quarantine. Setup.exe is unsigned. ${android} Installed with Setup.exe, the Velopack .dmg or the Velopack .AppImage, the app updates itself from this feed. The editor needs DarkPyonix OSE ${ose_release}: run ./install-ose.sh from the ember-server or ember-node folder (https://github.com/${GITHUB_REPOSITORY}/releases/tag/${ose_release}). See the install guide."
+            --notes "ember-server and ember-node for macOS arm64, Linux x86_64 and Linux aarch64, and the client app when built, by run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. macOS builds are ad hoc signed, not notarized: clear quarantine with xattr -dr com.apple.quarantine. Setup.exe is unsigned. ${android} Installed with Setup.exe, the Velopack .dmg or the Velopack .AppImage, the app updates itself from this feed. The editor needs DarkPyonix OSE ${ose_release}, which the DarkPyonix manager installs (darkpyonix editor install --runtime ose --release ${ose_release}; https://github.com/${GITHUB_REPOSITORY}/releases/tag/${ose_release}). See the install guide."
 
   dry-run:
     # Lists every packed file with size and sha256 and fails when a target or channel lacks one a

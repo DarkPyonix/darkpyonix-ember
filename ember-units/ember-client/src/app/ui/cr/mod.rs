@@ -39,6 +39,7 @@ pub mod editor_settings;
 pub mod vscode_import;
 pub mod account;
 pub mod manager_forward;
+pub mod owner_preferences;
 pub mod hub_pairing;
 pub mod this_device;
 pub mod key_problem;

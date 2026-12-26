@@ -100,9 +100,6 @@ jobs:
       - name: OSE release fetch script (FR-W4)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/fetch-ose-artifact.test.sh
-      - name: OSE install fetches the matching release (FR-W4)
-        if: ${{ !cancelled() }}
-        run: bash .github/scripts/tests/install-ose.test.sh
       - name: OSE build and run runners (#1300)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/ose-runner-matrix.test.sh

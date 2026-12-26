@@ -1039,7 +1039,10 @@ async fn fr_w4c_picking_vscode_on_an_unavailable_computer_is_an_error() {
         post_json(&s.app, &format!("/api/sessions/{sid_on_managed}/ide/vscode?computer={}", missing.id), "").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["code"], ide::OSE_NOT_INSTALLED, "{body}");
-    assert_eq!(body["error"], "the ose editor server is not installed", "{body}");
+    // The manager's own text and the step that installs it (FR-W4 step 6).
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("the ose editor server is not installed"), "{body}");
+    assert!(error.contains("darkpyonix editor install --runtime ose"), "{body}");
 
     // A node that serves work but does not recognise OSE launch.
     let (old_addr, calls) = start_recording_node(&s, NodeAnswer::WithoutOseWork).await;

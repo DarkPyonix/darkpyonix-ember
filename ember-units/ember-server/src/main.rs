@@ -334,8 +334,6 @@ async fn serve_main() -> anyhow::Result<()> {
         shim,
         dialer.clone(),
     );
-    // The ember-exec shim's bridge socket lives in the runtime dir (FR-X9i, FR-A11).
-    computers.set_runtime_dir(ember_server::runtime_dir::runtime_dir(&data_dir));
     computers.set_runs(runs.clone());
     // The CLIs registered in the Tools section run here when a node's terminal or command calls
     // them: every process the server starts on a computer is offered them, and the calls

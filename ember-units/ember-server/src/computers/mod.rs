@@ -1011,9 +1011,9 @@ pub struct Computers {
     dialer: Option<Dialer>,
     /// The `ember-exec` shim's channel to nodes (FR-X9i), started on first use.
     bridge: Mutex<Option<bridge::ExecBridge>>,
-    /// Where the bridge's socket goes ([`Computers::set_runtime_dir`]); `None`: the runtime dir of
-    /// the data dir the environment names.
-    runtime_dir: Mutex<Option<PathBuf>>,
+    /// Where the bridge's socket goes ([`Computers::set_socket_dir`]); `None`: the per-user socket
+    /// directory.
+    socket_dir: Mutex<Option<PathBuf>>,
     /// Browser egress listeners (loopback SOCKS5 → node work), by computer id.
     egress: Mutex<HashMap<String, egress::EgressListener>>,
     /// Manager forwards the owner opened (loopback port to a node's DarkPyonix manager, FR-X12a),
@@ -1108,7 +1108,7 @@ impl Computers {
             mounts: std::sync::OnceLock::new(),
             dialer,
             bridge: Mutex::new(None),
-            runtime_dir: Mutex::new(None),
+            socket_dir: Mutex::new(None),
             egress: Mutex::new(HashMap::new()),
             manager_forwards: Mutex::new(HashMap::new()),
             debounce: std::sync::atomic::AtomicU32::new(fallback_env().0),
@@ -1406,10 +1406,10 @@ impl Computers {
         Ok(())
     }
 
-    /// The runtime dir (FR-A11) the shim bridge's socket goes in (FR-X9i). Without it, the runtime
-    /// dir of the data dir the environment names.
-    pub fn set_runtime_dir(&self, dir: PathBuf) {
-        *self.runtime_dir.lock().unwrap() = Some(dir);
+    /// Puts the shim bridge's socket (FR-X9i) in `dir` instead of the per-user socket directory
+    /// (FR-D3a). Tests give their own.
+    pub fn set_socket_dir(&self, dir: PathBuf) {
+        *self.socket_dir.lock().unwrap() = Some(dir);
     }
 
     /// Records the commands run for sessions' agents in `runs` from now on (FR-L18.11).
@@ -1815,12 +1815,10 @@ impl Computers {
         let mut bridge = self.bridge.lock().unwrap();
         if bridge.is_none() {
             let dialer = self.dialer.clone();
-            let dir = self.runtime_dir.lock().unwrap().clone().unwrap_or_else(|| {
-                crate::runtime_dir::runtime_dir(&crate::runtime_dir::data_dir_from_vars(|name| std::env::var_os(name)))
-            });
+            let sockets = self.socket_dir.lock().unwrap().clone();
             *bridge = Some(bridge::ExecBridge::start(
                 dialer,
-                &dir,
+                sockets.as_deref(),
                 self.server_clis.get().cloned(),
                 self.runs.get().cloned(),
             )?);
@@ -2690,7 +2688,7 @@ mod tests {
             Some(st.dialer.clone()),
         );
         let sockets = ember_platform::test_support::ScratchSocketDir::new();
-        c.set_runtime_dir(sockets.path().to_path_buf());
+        c.set_socket_dir(sockets.path().to_path_buf());
         c.enable_mounts(f.mounts.clone(), Some(sockets.path())).unwrap();
         let node = PeerAddr::new(ember_network::transport::SecretKey::generate().peer_id());
         let pi = c.register("pi", &node).unwrap();
@@ -2727,7 +2725,7 @@ mod tests {
             Some(st.dialer.clone()),
         );
         let sockets = ember_platform::test_support::ScratchSocketDir::new();
-        c.set_runtime_dir(sockets.path().to_path_buf());
+        c.set_socket_dir(sockets.path().to_path_buf());
         c.enable_mounts(f.mounts.clone(), Some(sockets.path())).unwrap();
         let node = PeerAddr::new(ember_network::transport::SecretKey::generate().peer_id());
         let pi = c.register("pi", &node).unwrap();

@@ -2576,9 +2576,6 @@ mod tests {
         }
     }
 
-    /// SPEC FR-E3 (#32 phase A step 7): the card lists diagnostics first, then the providers' text;
-    /// it anchors at the hovered word's start when a range came back, else at the pointer; it goes
-    /// under the line near the top of the window and above it lower down.
     #[test]
     fn fr_b5_a_documents_name_is_its_computer_folder_and_file() {
         use crate::editor_conn::uri::UriComponents;
@@ -2598,6 +2595,9 @@ mod tests {
         }
     }
 
+    /// SPEC FR-E3 (#32 phase A step 7): the card lists diagnostics first, then the providers' text;
+    /// it anchors at the hovered word's start when a range came back, else at the pointer; it goes
+    /// under the line near the top of the window and above it lower down.
     #[test]
     fn fr_e3_hover_card_text_anchor_and_placement() {
         assert_eq!(hover_card(&hover(None, &[], &["  ", ""])), None, "nothing to show");

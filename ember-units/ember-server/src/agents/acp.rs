@@ -779,6 +779,8 @@ where
         host: Arc::new(Host::new(cwd.clone(), setup.computer, setup.runs)),
         replaying: AtomicBool::new(false),
         closing: AtomicBool::new(false),
+        exited: AtomicBool::new(false),
+        ended: tokio::sync::watch::channel(false).0,
         turn_active: AtomicBool::new(false),
         cancel_requested: AtomicBool::new(false),
         events: events.clone(),
@@ -1310,6 +1312,11 @@ struct Conn {
     replaying: AtomicBool,
     /// Set by `shutdown`, so the reader does not report the exit as an error.
     closing: AtomicBool,
+    /// Set by the reader at the end of the output: no request can be answered any more.
+    exited: AtomicBool,
+    /// `true` once the agent closed its output and everything it caused was emitted: by the
+    /// reader when no turn runs, else by the prompt loop after it ended the turn.
+    ended: tokio::sync::watch::Sender<bool>,
     /// A `session/prompt` is in flight.
     turn_active: AtomicBool,
     /// `session/cancel` was sent for the current turn.
@@ -1343,6 +1350,11 @@ impl Conn {
         if let Err(e) = self.write(&msg).await {
             self.pending.lock().unwrap().remove(&id);
             return Err(RpcError::internal(format!("{e:#}")));
+        }
+        // Under a shim a write to an ended agent succeeds. The reader sets `exited` before it
+        // clears `pending`, so a request entered after that is dropped here.
+        if self.exited.load(Ordering::SeqCst) {
+            self.pending.lock().unwrap().remove(&id);
         }
         let reply = match timeout {
             Some(t) => match tokio::time::timeout(t, rx).await {
@@ -1438,11 +1450,15 @@ async fn read_loop<R: AsyncRead + Unpin + Send + 'static>(conn: Arc<Conn>, reade
         }
     }
     // EOF: fail outstanding requests (a running turn then fails in the prompt loop).
+    conn.exited.store(true, Ordering::SeqCst);
     conn.pending.lock().unwrap().clear();
     conn.approvals.lock().unwrap().clear();
     conn.host.kill_all();
-    if !conn.closing.load(Ordering::SeqCst) && !conn.turn_active.load(Ordering::SeqCst) {
-        let _ = conn.events.send(AgentEvent::Error { message: "the ACP agent exited".into() }).await;
+    if !conn.turn_active.load(Ordering::SeqCst) {
+        if !conn.closing.load(Ordering::SeqCst) {
+            let _ = conn.events.send(AgentEvent::Error { message: "the ACP agent exited".into() }).await;
+        }
+        conn.ended.send_replace(true);
     }
 }
 
@@ -1547,6 +1563,11 @@ async fn prompt_loop(
         }
         conn.emit(out).await;
         conn.turn_active.store(false, Ordering::SeqCst);
+        // The reader saw this turn running and left the end to it.
+        if conn.exited.load(Ordering::SeqCst) {
+            conn.ended.send_replace(true);
+            return;
+        }
         if closing {
             return;
         }
@@ -2349,6 +2370,10 @@ impl AgentRun for AcpRun {
             let _ = handle.shutdown(EXIT_GRACE).await;
         }
         Ok(())
+    }
+
+    fn ended(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        Some(self.conn.ended.subscribe())
     }
 }
 

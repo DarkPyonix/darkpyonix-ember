@@ -87,6 +87,15 @@ pub mod metrics;
 /// The node's side as values, and the framed adapter that carries it over a stream.
 pub mod handler;
 
+/// The server's hook on the work that starts a process.
+pub mod process;
+
+/// The shim of a CLI registered on the server (SPEC FR-X8).
+#[cfg(feature = "node-proto")]
+pub mod server_cli;
+
+pub use process::{ProcessEnd, ProcessHook, ProcessWork};
+
 pub use handler::{serve_stream, Inputs, Outputs, WorkHandler};
 
 /// A fake node for unit tests (SPEC FR-D1).

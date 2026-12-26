@@ -1,8 +1,7 @@
 # Previews: app next to mockup (SPEC FR-L37)
 
-Status: **written, not run** (#222). The mockup-pair script exists. The `#[Preview]` entries are
-not built: they wait for the compose-rust preview API (compose-rust FR-54, compose-rust issue
-#357).
+Status (#222): CI runs the mockup-pair script. The `#[Preview]` entries are
+written; exporting them to PNG in CI is not built (compose-rust#1183).
 
 ## English
 
@@ -91,13 +90,20 @@ Known limits:
 - A sheet that is opened by a click in the mockup (`project-sheet-*`, `files-share`,
   `vcs-pr-detail`) depends on that control being present at every width.
 
-### `#[Preview]` entries: not built
+### `#[Preview]` entries
 
-compose-rust v0.0.11 has no preview API: no `#[Preview]` macro and no preview binary. FR-54
-exists only as a draft (compose-rust issue #357). Until it lands, there is no preview function
-per screen state and no fixed clock. When it lands, each row of the table becomes
-a `#[Preview]` entry and the script takes the app image from the preview render instead of from
-a window capture (#222).
+Each row of the table is also a `#[Preview]` function in
+`ember-units/ember-client/src/app/ui/cr/previews.rs`, at the four sizes in light and dark. It opens
+the row's route and hooks on demo data and holds the clock at the preview context's time, so the
+same preview draws the same frame on every run. The functions exist in the crate's unit tests only,
+because `compose-rust-preview` builds those. A new row of the table needs a new function: a unit
+test fails without it.
+
+The rows on the `editor` route (`editor`, `editor-terminal`) have none. The editor is a window of its own that holds a Dioxus tree, and a preview
+draws one compose-rust function.
+
+Not built: a CI job that exports the entries to PNG. The toolkit's own export does not run in CI yet
+(compose-rust#1183), so the pair script keeps taking the app image from a window capture (#222).
 
 ## 한국어
 
@@ -182,9 +188,16 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
 - 목업에서 클릭으로 여는 시트(`project-sheet-*`, `files-share`, `vcs-pr-detail`)는 그 컨트롤이
   모든 폭에 있어야 열린다.
 
-### `#[Preview]` 항목: 만들지 않았다
+### `#[Preview]` 항목
 
-compose-rust v0.0.11에는 미리보기 API가 없다. `#[Preview]` 매크로도, 미리보기 바이너리도 없다.
-FR-54는 초안으로만 있다 (compose-rust 이슈 #357). 그것이 들어오기 전에는 화면 상태마다의 미리보기
-함수와 고정된 시계가 없다. 들어오면 표의 각 행이 `#[Preview]` 항목이 되고, 스크립트는
-앱 이미지를 창 캡처 대신 미리보기 렌더에서 가져온다 (#222).
+표의 각 행은 `ember-units/ember-client/src/app/ui/cr/previews.rs`의 `#[Preview]` 함수이기도 하다. 크기 네
+가지와 라이트, 다크로 그린다. 그 행의 경로와 훅을 데모 데이터로 열고, 시계를 미리보기가 준 시각에
+멈춰 둔다. 그래서 같은 미리보기는 언제 그려도 같은 화면이다. 이 함수들은 크레이트의 단위 시험에만
+있다. `compose-rust-preview`가 그것을 빌드하기 때문이다. 표에 행을 더하면 함수도 더해야 한다. 없으면
+단위 시험이 실패한다.
+
+경로가 `editor`인 행(`editor`, `editor-terminal`)에는 함수가 없다. 에디터는 Dioxus 트리를 담은 별도의 창이고, 미리보기는 compose-rust 함수
+하나를 그리기 때문이다.
+
+아직 없는 것: 이 항목들을 CI에서 PNG로 내보내는 작업. 툴킷의 내보내기가 아직 CI에서 돌지 않아서
+(compose-rust#1183), 짝 스크립트는 계속 창 캡처에서 앱 이미지를 가져온다 (#222).

@@ -135,7 +135,7 @@ impl LocalNode {
         // The server CLIs' shims, only when the server serves their calls.
         if calls.is_some() {
             let shim = opts.server_cli_shim.clone().or_else(ember_node::server_cli::shim_beside_current_exe);
-            if let Some(shims) = ember_node::server_cli::start(opts.state_dir.as_deref(), shim) {
+            if let Some(shims) = ember_node::server_cli::start(opts.state_dir.as_deref(), opts.socket_dir.clone(), shim) {
                 node = node.with_server_cli_shims(shims);
             }
         }

@@ -28,11 +28,10 @@ fn opener() -> (OpenCall, tokio::sync::mpsc::Receiver<DuplexStream>) {
 }
 
 /// Shims under `root`, and an opener for the work they prepare whose streams reach `server`.
-/// `root` is a [`ScratchSocketDir`], because each work's socket is bound in `<root>/<32 hex>/`
-/// and a temp dir under a deep `TMPDIR` makes that path longer than `sun_path` (FR-D3a).
+/// `root` is a [`ScratchSocketDir`] and holds the sockets too (FR-D3a).
 fn shims(root: &Path) -> (Arc<ServerCliShims>, OpenCall, tokio::sync::mpsc::Receiver<DuplexStream>) {
     let (open, server) = opener();
-    let shims = ServerCliShims::new(root.to_path_buf(), PathBuf::from("/bin/echo"));
+    let shims = ServerCliShims::new(root.to_path_buf(), Some(root.to_path_buf()), PathBuf::from("/bin/echo"));
     (shims, open, server)
 }
 
@@ -69,12 +68,12 @@ async fn fr_x8_prepare_puts_one_shim_per_registered_name_in_front_of_path() {
     let env = shims.prepare(&WORK, &clis(&["gh", "gcloud", "../evil"]), Some(OsString::from("/usr/bin:/bin")), open.clone()).unwrap();
     let shim_dir = dir.path().join(hex::encode(WORK));
     assert_eq!(env["PATH"], format!("{}:/usr/bin:/bin", shim_dir.display()));
-    assert_eq!(env[ENV_SOCKET], shim_dir.join(SOCKET_NAME).display().to_string(), "the work's own socket");
+    assert!(Path::new(&env[ENV_SOCKET]).exists(), "the work's own socket");
     assert!(!env.keys().any(|name| name.contains("TOKEN")), "no token variable: {env:?}");
     for name in ["gh", "gcloud"] {
         assert_eq!(std::fs::read_link(shim_dir.join(name)).unwrap(), PathBuf::from("/bin/echo"));
     }
-    assert_eq!(std::fs::read_dir(&shim_dir).unwrap().count(), 3, "two shims and the socket; an invalid name gets no shim");
+    assert_eq!(std::fs::read_dir(&shim_dir).unwrap().count(), 2, "two shims; an invalid name gets no shim");
     assert!(shims.is_prepared(&WORK));
 
     shims.release(&WORK);
@@ -143,7 +142,8 @@ async fn fr_x8_a_shim_that_goes_away_cancels_the_call() {
     tokio::time::timeout(Duration::from_secs(5), relay).await.unwrap().unwrap();
 }
 
-/// The work's socket sits in its shim directory, both reachable by the node's user alone, and
+/// The work's socket sits in the socket directory, outside the part agents reach (FR-A11), it and
+/// the work's shim directory are reachable by the node's user alone, and
 /// both are gone once the work is released; a call on it reaches the server with that work.
 #[tokio::test]
 async fn fr_x8_a_works_socket_is_owner_only_and_gone_after_release() {
@@ -153,7 +153,7 @@ async fn fr_x8_a_works_socket_is_owner_only_and_gone_after_release() {
     let env = shims.prepare(&WORK, &clis(&["gh"]), None, open).unwrap();
     let socket = PathBuf::from(&env[ENV_SOCKET]);
     let shim_dir = dir.path().join(hex::encode(WORK));
-    assert_eq!(socket.parent(), Some(shim_dir.as_path()), "the socket is in the work's shim directory");
+    assert_eq!(socket.parent(), Some(dir.path()), "the socket is outside `agent/`");
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert!(std::fs::metadata(&socket).unwrap().file_type().is_socket());
     assert_eq!(mode(&socket), 0o600, "the socket is owner-only");
@@ -173,6 +173,23 @@ async fn fr_x8_a_works_socket_is_owner_only_and_gone_after_release() {
     assert!(!socket.exists() && !shim_dir.exists(), "the socket and its directory are gone");
     tokio::task::yield_now().await;
     assert!(tokio::net::UnixStream::connect(&socket).await.is_err(), "nothing accepts on it any more");
+}
+
+/// A state directory longer than a socket path may be still gets its shims and socket: the socket
+/// is in the socket directory (FR-D3a), and two works have two.
+#[tokio::test]
+async fn fr_d3a_a_deep_state_directory_still_gets_its_sockets() {
+    let dir = ScratchSocketDir::new();
+    let state = dir.path().join("d".repeat(120));
+    let (open, _server) = opener();
+    let shims = ServerCliShims::for_node(&state, Some(dir.path().to_path_buf()), PathBuf::from("/bin/echo"));
+    let first = shims.prepare(&WORK, &clis(&["gh"]), None, open.clone()).unwrap();
+    let second = shims.prepare(&[8; 16], &clis(&["gh"]), None, open).unwrap();
+    assert_ne!(first[ENV_SOCKET], second[ENV_SOCKET]);
+    for env in [&first, &second] {
+        assert!(tokio::net::UnixStream::connect(&env[ENV_SOCKET]).await.is_ok());
+    }
+    assert!(state.join("server-cli").join(hex::encode(WORK)).join("gh").is_symlink());
 }
 
 #[test]

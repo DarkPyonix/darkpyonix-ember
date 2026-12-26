@@ -890,16 +890,11 @@ pub mod view {
         let path = location.uri.path.clone();
         let target = location.target();
         let end = if target.end.line == target.start.line { target.end.col } else { target.start.col };
-        let shown = s.window_for(&path);
-        let mut tabs = shown.tabs;
+        let mut tabs = s.tabs;
         tabs.write().open(&path);
         s.open_errors.borrow_mut().remove(&path);
         s.host.send(HostCommand::Open(path.clone()));
         s.host.send(HostCommand::Focus(path.clone()));
-        if shown.window != s.window {
-            shown.go_to(&path, target.start.line, target.start.col);
-            return;
-        }
         crate::app::ui::editor_search::view::schedule_reveal(&path, Match { line: target.start.line, start: target.start.col, end });
         redraw(s);
     }

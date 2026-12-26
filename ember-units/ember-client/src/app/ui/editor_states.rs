@@ -543,12 +543,13 @@ pub mod view {
             let tabs: Vec<(String, Option<TabBuffer>)> = {
                 let bridge = s.bridge.borrow();
                 let uris = s.uris.borrow();
-                s.windows()
-                    .iter()
-                    .flat_map(|w| w.tabs.read().paths().into_iter().map(str::to_owned).collect::<Vec<_>>())
+                s.tabs
+                    .read()
+                    .paths()
+                    .into_iter()
                     .map(|p| {
-                        let buffer = uris.get(&p).and_then(|u| bridge.document(u)).map(|d| TabBuffer { dirty: d.dirty, text: d.text.clone(), base: d.disk_base.clone() });
-                        (p, buffer)
+                        let buffer = uris.get(p).and_then(|u| bridge.document(u)).map(|d| TabBuffer { dirty: d.dirty, text: d.text.clone(), base: d.disk_base.clone() });
+                        (p.to_owned(), buffer)
                     })
                     .collect()
             };

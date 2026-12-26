@@ -5,6 +5,10 @@
 //! ([`crate::transport::http`]), so clients want one long-lived transport connection per peer and many
 //! cheap streams on it. [`Dialer`] is that: [`Dialer::open_bi`] returns a new stream on the
 //! cached connection, dialing (or re-dialing) as needed.
+//!
+//! The peer may open streams back on a connection this side dialed (a node's calls to the server
+//! that dialed it). They are taken only for a service that has a handler
+//! ([`Dialer::accept_incoming`]), which gets each such stream with the peer that opened it.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,6 +17,9 @@ use std::sync::{Arc, Mutex};
 use crate::transport::{BiStream, Connection, PeerAddr, PeerId, Result, Transport};
 
 type Key = (PeerId, String);
+
+/// Takes the streams a peer opens on a connection dialed for one service, with the peer's id.
+pub type IncomingStreams = Arc<dyn Fn(PeerId, BiStream) + Send + Sync>;
 
 /// Cached outgoing connections over one [`Transport`]. Cheap to clone; clones share the cache.
 #[derive(Clone)]
@@ -25,6 +32,8 @@ pub struct Dialer {
 struct DialerInner {
     conns: Mutex<HashMap<Key, (u64, Connection)>>,
     next_id: AtomicU64,
+    /// The handler of the streams peers open, by service.
+    incoming: Mutex<HashMap<String, IncomingStreams>>,
 }
 
 impl Drop for DialerInner {
@@ -53,6 +62,25 @@ impl Dialer {
         &self.transport
     }
 
+    /// Hands every stream a peer opens on a connection dialed for `service` to `handler`, on the
+    /// connections cached now and on every one dialed later. A later call replaces the handler
+    /// for connections dialed after it.
+    pub fn accept_incoming(&self, service: &str, handler: IncomingStreams) {
+        self.inner.incoming.lock().unwrap().insert(service.to_string(), handler.clone());
+        let open: Vec<Connection> = self
+            .inner
+            .conns
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((_, s), _)| s == service)
+            .map(|(_, (_, c))| c.clone())
+            .collect();
+        for conn in open {
+            accept_on(conn, handler.clone());
+        }
+    }
+
     /// The cached connection to `addr.peer` for `service`, dialing if there is none.
     ///
     /// Two concurrent first calls may both dial; the later one wins the cache slot and the
@@ -68,6 +96,10 @@ impl Dialer {
         let conn = self.transport.connect(addr.clone(), service).await?;
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         self.inner.conns.lock().unwrap().insert(key.clone(), (id, conn.clone()));
+        let handler = self.inner.incoming.lock().unwrap().get(service).cloned();
+        if let Some(handler) = handler {
+            accept_on(conn.clone(), handler);
+        }
         // Drop the cache entry when the connection ends, so the next call re-dials.
         let weak = Arc::downgrade(&self.inner);
         let watched = conn.clone();
@@ -118,4 +150,14 @@ impl Dialer {
             c.close(0, "disconnect");
         }
     }
+}
+
+/// Hands the streams the peer opens on `conn` to `handler` until the connection ends.
+fn accept_on(conn: Connection, handler: IncomingStreams) {
+    tokio::spawn(async move {
+        let peer = conn.peer();
+        while let Ok(stream) = conn.accept_bi().await {
+            handler(peer, stream);
+        }
+    });
 }

@@ -589,6 +589,104 @@ async fn fr_p9_a_keeper_made_outside_ember_is_in_the_nodes_list() {
     .await;
 }
 
+/// FR-P9, #1238: a keeper the VS Code extension made (its New command tags `vscode.profile=1`, a
+/// task `vscode.mode=task`) carries no `ember.origin`, and the node lists it as `ide-vscode`, so the
+/// client's list shows the origin IDE (FR-P6).
+#[tokio::test]
+async fn fr_p9_a_vscode_keeper_is_listed_as_ide_vscode() {
+    let f = start().await;
+    within(async {
+        let root = f.root.display().to_string();
+        let mut ids = Vec::new();
+        for tag in ["vscode.profile=1", "vscode.mode=task"] {
+            let made: serde_json::Value = serde_json::from_str(
+                f.keepers.term(&["new", "--cwd", &root, "--project", &root, "--tag", tag, "--", "/bin/sh"]).trim(),
+            )
+            .unwrap();
+            ids.push(made["term_id"].as_str().unwrap().to_string());
+        }
+        for id in &ids {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            let t = loop {
+                let all = f.client.term_list(TermList::default()).await.unwrap();
+                if let Some(t) = all.into_iter().find(|t| &t.id == id) {
+                    break t;
+                }
+                assert!(std::time::Instant::now() < deadline, "the node never listed keeper {id}");
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            };
+            assert_eq!(t.origin(), TermOrigin::IdeVscode, "keeper {id} has a vscode.* tag");
+            f.client.term_kill(id, None).await.unwrap();
+            wait_state(&f.client, id, TermState::Exited).await;
+        }
+    })
+    .await;
+}
+
+/// FR-L18.10 (1)-(3): a create records the Ember session it serves; the node reports it and
+/// lists only that session's terminals for `TermList.session`.
+#[tokio::test]
+async fn fr_l18_10_a_terminal_records_its_session_lists_and_filters_by_it() {
+    let f = start().await;
+    within(async {
+        let mut a = req(&f.root, &["sleep", "30"]);
+        a.origin = TermOrigin::Agent as i32;
+        a.session = Some("s-alice".into());
+        let mut b = req(&f.root, &["sleep", "30"]);
+        b.origin = TermOrigin::Agent as i32;
+        b.session = Some("s-bob".into());
+        let none = req(&f.root, &["sleep", "30"]);
+        let a = f.client.term_create(a).await.unwrap().term.unwrap();
+        let b = f.client.term_create(b).await.unwrap().term.unwrap();
+        let none = f.client.term_create(none).await.unwrap().term.unwrap();
+        assert_eq!(a.session.as_deref(), Some("s-alice"), "the create answer reports the session");
+        assert_eq!(f.client.term_get(&b.id).await.unwrap().session.as_deref(), Some("s-bob"));
+        assert_eq!(none.session, None, "a creator that names no session leaves it out");
+
+        let alice = f.client.term_list(TermList { session: Some("s-alice".into()), ..Default::default() }).await.unwrap();
+        assert_eq!(alice.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec![a.id.as_str()]);
+        let bob = f
+            .client
+            .term_list(TermList { session: Some("s-bob".into()), origin: Some(TermOrigin::Agent as i32), running: Some(true), ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(bob.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec![b.id.as_str()]);
+        let nobody = f.client.term_list(TermList { session: Some("s-carol".into()), ..Default::default() }).await.unwrap();
+        assert!(nobody.is_empty(), "{nobody:?}");
+        let all = f.client.term_list(TermList::default()).await.unwrap();
+        assert_eq!(all.len(), 3, "no session filter lists every terminal");
+
+        for id in [a.id, b.id, none.id] {
+            f.client.term_kill(&id, Some(9)).await.unwrap();
+        }
+    })
+    .await;
+}
+
+/// FR-L18.10 (1): the session id lives in the keeper, so a node started again reports it and
+/// filters by it.
+#[tokio::test]
+async fn fr_l18_10_the_session_survives_a_node_restart() {
+    let f = start().await;
+    within(async {
+        let mut r = req(&f.root, &["/bin/sh"]);
+        r.origin = TermOrigin::Agent as i32;
+        r.session = Some("s-alice".into());
+        let t = f.client.term_create(r).await.unwrap().term.unwrap();
+
+        let (c2, _node2) = TermServer::start(config(&f.root, &f.state), &f.keepers).await;
+        let t2 = c2.term_get(&t.id).await.unwrap();
+        assert!(t2.adopted);
+        assert_eq!(t2.session.as_deref(), Some("s-alice"), "the session comes back from the keeper's tags");
+        let listed = c2.term_list(TermList { session: Some("s-alice".into()), ..Default::default() }).await.unwrap();
+        assert_eq!(listed.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec![t.id.as_str()]);
+
+        c2.term_kill(&t.id, Some(9)).await.unwrap();
+        wait_state(&c2, &t.id, TermState::Exited).await;
+    })
+    .await;
+}
+
 /// #474: a node with a running-session cap refuses one more create with `Conflict`; a keyed
 /// create of a running session still answers it, and killing one frees a slot.
 #[cfg(unix)]
@@ -617,4 +715,66 @@ async fn fr_p1_terms_running_session_cap_refuses_one_more() {
         assert!(freed, "a killed session frees its slot");
     })
     .await;
+}
+
+/// A finished session the node forgets has its keeper ended too: a keeper left running is found
+/// again by the next listing, and the attach restarts the idle time after which it ends.
+#[tokio::test]
+async fn fr_p9_forgotten_finished_sessions_leave_no_keeper() {
+    within(async {
+        let f = start().await;
+        only_the_newest_finished_keeper_stays(&f.client, &f.node, &f.root, &f.keepers).await;
+    })
+    .await;
+}
+
+/// The node ends a keeper at the address it attached to, so a keeper that `darkpyonix term rm`
+/// does not find (it looks by multicast, and a slow keeper answers too late) ends all the same.
+#[cfg(unix)]
+#[tokio::test]
+async fn fr_p9_a_keeper_term_rm_does_not_find_is_ended() {
+    use std::os::unix::fs::PermissionsExt;
+    within(async {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let (root, state, bin) = (base.join("root"), base.join("s"), base.join("darkpyonix"));
+        std::fs::create_dir_all(&root).unwrap();
+        let keepers = CoreKeepers::new();
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1 $2\" = 'term rm' ]; then echo \"no terminal $3 answers discovery\" >&2; exit 1; fi\nexec '{}' \"$@\"\n",
+            keepers.bin().display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (client, node) = TermServer::start_with(config(&root, &state), &bin).await;
+        only_the_newest_finished_keeper_stays(&client, &node, &root, &keepers).await;
+
+        let id = client.term_list(TermList::default()).await.unwrap().remove(0).id;
+        client.term_remove(&id).await.unwrap();
+        assert!(!keepers.ids().contains(&id), "removing a finished session returns once its keeper has gone");
+    })
+    .await;
+}
+
+/// With room for one finished session, three that finish leave the newest and its keeper only.
+async fn only_the_newest_finished_keeper_stays(client: &WorkClient, node: &TermServer, root: &Path, keepers: &CoreKeepers) {
+    node.terms().set_max_finished(1);
+    let mut made = Vec::new();
+    for _ in 0..3 {
+        let id = client.term_create(req(root, &["/bin/sh", "-c", "exit 0"])).await.unwrap().term.unwrap().id;
+        wait_state(client, &id, TermState::Exited).await;
+        made.push(id);
+    }
+    let last = made[2].clone();
+    let end = std::time::Instant::now() + Duration::from_secs(45);
+    loop {
+        let left = keepers.ids();
+        if left == [last.clone()] {
+            break;
+        }
+        assert!(std::time::Instant::now() < end, "made {made:?}, but these keepers still run: {left:?}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let kept = client.term_get(&last).await.unwrap();
+    assert_eq!((kept.state(), kept.id), (TermState::Exited, last), "the newest finished session stays");
 }

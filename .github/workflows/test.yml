@@ -127,6 +127,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: node --test ember-units/ember-client/tests/js/detach.test.js
 
+      - name: VS Code window buttons script (FR-L7)
+        if: ${{ !cancelled() }}
+        run: node --test ember-units/ember-client/tests/js/window-controls.test.js
+
       - name: Bench matrix summarizer (NFR-N1)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/bench/tests/summarize-matrix.test.sh

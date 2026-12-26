@@ -8,6 +8,7 @@ use crate::bridge::{
 };
 
 use crate::ide_webview::cli::{resolve_detached_url, ChromeMode, DARKPYONIX_BG_HEX};
+use ember_platform::os::Os;
 
 /// A validated request to create a sibling native window in the event loop.
 #[derive(Debug, Clone, PartialEq)]
@@ -376,8 +377,8 @@ mod tests {
         .expect("parse") else {
             panic!("expected Run");
         };
-        let script = vscode_init_script(&cfg.window_id, cfg.chrome_mode);
-        assert_eq!(script, vscode_init_script("win-1", ChromeMode::Integrated));
+        let script = vscode_init_script(&cfg.window_id, cfg.chrome_mode, Os::MacOs);
+        assert_eq!(script, vscode_init_script("win-1", ChromeMode::Integrated, Os::MacOs));
         assert!(script.contains(DETACH_JS), "detach.js is injected whole");
         assert!(script.contains("tab_detach") && script.contains("__emberBridge"));
         assert!(script.contains(HANDLER_NAME), "the bridge shim comes first");
@@ -390,6 +391,17 @@ mod tests {
         // No proxy overlay: neither its files nor its CSS hooks nor any stylesheet.
         for overlay in ["__overlay", "overlay.css", "data-xmo", "xmo-", "insertRule", "createElement('style')", "<link", "<style"] {
             assert!(!script.contains(overlay), "the init script must not carry {overlay:?}");
+        }
+    }
+
+    /// SPEC FR-L7 (#1568): the page hears of the window's buttons only where they lie over it.
+    #[test]
+    fn fr_l7_only_the_macos_integrated_window_has_buttons_over_the_page() {
+        for os in [Os::MacOs, Os::Windows, Os::Linux] {
+            for chrome in [ChromeMode::Integrated, ChromeMode::Native] {
+                let over = os == Os::MacOs && chrome == ChromeMode::Integrated;
+                assert_eq!(vscode_init_script("win-1", chrome, os).contains(WINDOW_CONTROLS_JS), over, "{os:?} {chrome:?}");
+            }
         }
     }
 

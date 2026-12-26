@@ -21,6 +21,7 @@ const TERM: &str = "t1";
 
 /// Records what it was offered and what ended; offers `gh` in `/work/app` for every work.
 #[derive(Default)]
+#[expect(clippy::type_complexity, reason = "one tuple per offer: work id, shell, working folder")]
 struct Hook {
     offered: Mutex<Vec<(Vec<u8>, String, Option<String>)>>,
     ended: Mutex<Vec<Vec<u8>>>,

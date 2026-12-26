@@ -26,9 +26,10 @@ use crate::editor::registry::{InlineMeta, RegistryCall};
 use crate::editor::replies::session_reply;
 use crate::editor::trust::TrustAnswer;
 
-/// How often the log channel the window shows is read again (none while it shows none). Log files are written by the
+/// How often the log channel the window shows is read again. Log files are written by the
 /// extension host, which sends no `$update` for them, and the editor watches the workspace folder
-/// only, so a log file outside it has no change event to wait for.
+/// only, so a log file outside it has no change event to wait for. While no log channel is shown,
+/// nothing is read.
 const LOG_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The workbench commands Ember's main thread runs itself, which `$getCommands` lists beside the

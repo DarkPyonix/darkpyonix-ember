@@ -23,7 +23,8 @@ use ember_server::session::Sessions;
 use ember_server::store::Store;
 use ember_server::transport::ServerTransport;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{PeerGate, SecretKey, Transport};
+use ember_network::transport::{SecretKey, Transport};
+use ember_network::Network;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -120,13 +121,14 @@ async fn register_server(f: &Fixture) {
 }
 
 /// A real ember node on the fake network that admits only `server`.
-fn start_node(net: &MemNetwork, server: &Transport) -> (Transport, tempfile::TempDir) {
+fn start_node(net: &MemNetwork, server: &Transport) -> (Network, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let node = Node::new(NodeConfig::new(TOKEN, vec![root])).unwrap();
-    let t = net.transport();
-    tokio::spawn(ember_node::work::serve(&t, node, PeerGate::allow_list([server.peer_id()])).unwrap());
-    (t, dir)
+    let network = Network::in_memory(net);
+    network.gate().allow(server.peer_id());
+    tokio::spawn(ember_node::work::serve(&network, node).unwrap());
+    (network, dir)
 }
 
 #[tokio::test]

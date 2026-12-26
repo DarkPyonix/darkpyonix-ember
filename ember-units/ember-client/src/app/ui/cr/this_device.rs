@@ -71,7 +71,7 @@ pub fn ManualSection(enabled: bool) {
                     });
                     Label(ADD_HINT, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(3));
                 }
-                Err(t) => Label(t, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(2)),
+                Err(t) => Label(t, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(3)),
             }
         }) };
     });

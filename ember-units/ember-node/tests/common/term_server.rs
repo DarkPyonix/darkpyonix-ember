@@ -2,8 +2,9 @@
 //! reached as terminal work (SPEC FR-X9b) over the in-memory transport, as the server reaches it.
 
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerGate};
+use ember_network::transport::Dialer;
 use ember_network::work::client::WorkClient;
+use ember_network::Network;
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_node::term::model::TermListQuery;
@@ -24,10 +25,9 @@ impl TermServer {
     pub async fn start(config: NodeConfig, keepers: &CoreKeepers) -> (WorkClient, Self) {
         let node = Node::new(config).unwrap().with_darkpyonix_bin(keepers.bin());
         let net = MemNetwork::new();
-        let (node_t, server_t) = (net.transport(), net.transport());
-        let gate = PeerGate::allow_list([server_t.peer_id()]);
-        gate.attach(&node_t);
-        let server = tokio::spawn(ember_node::work::serve(&node_t, node.clone(), gate).unwrap());
+        let (node_t, server_t) = (Network::in_memory(&net), net.transport());
+        node_t.gate().allow(server_t.peer_id());
+        let server = tokio::spawn(ember_node::work::serve(&node_t, node.clone()).unwrap());
         let client = WorkClient::new(Dialer::new(server_t), node_t.peer_id());
         (client, Self { node, server, _net: net })
     }

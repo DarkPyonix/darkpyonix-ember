@@ -921,7 +921,7 @@ pub async fn run(opts: Options, io: &mut dyn EnrolIo) -> anyhow::Result<Outcome>
             obj.insert("addrs".into(), json!([a.to_string()]));
         }
         if opts.transport {
-            let key = ember_network::node_proto::keystore::load_transport_key(&opts.state_dir.join(crate::transport::KEY_FILE))
+            let key = ember_network::keystore::load_transport_key(&opts.state_dir.join(crate::transport::KEY_FILE))
                 .map_err(|e| anyhow!("cannot load the transport key: {e}"))?;
             let id = key.peer_id().to_string();
             own_fingerprint = ember_network::transport::fingerprint_hex(&id);

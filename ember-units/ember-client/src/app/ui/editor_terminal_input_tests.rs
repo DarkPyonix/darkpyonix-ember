@@ -20,6 +20,7 @@ use dioxus_compose::schema::{EventPayload, Key as WireKey, Modifier, PointerKind
 use serde_json::json;
 
 use crate::app::editor_host::EditorHost;
+use crate::app::terminal_input::{WARN_CANCEL, WARN_PASTE, WARN_SINGLE_LINE};
 use crate::app::ui::editor::EditorTarget;
 
 const FOLDER: &str = "/w";
@@ -128,7 +129,11 @@ struct Panel {
     frame: u64,
     handlers: BTreeMap<(u32, u32), (PropertyKind, u64)>,
     drawn: String,
-    clickable: Vec<(u32, u64)>,
+    /// The click handler of each node that takes clicks.
+    clickable: BTreeMap<u32, u64>,
+    parents: BTreeMap<u32, u32>,
+    /// The text or the accessible name of a node.
+    names: Vec<(u32, String)>,
     focus: Vec<u32>,
     clipboard: Vec<u32>,
     _window: Window,
@@ -144,7 +149,9 @@ impl Panel {
             frame: 0,
             handlers: BTreeMap::new(),
             drawn: String::new(),
-            clickable: Vec::new(),
+            clickable: BTreeMap::new(),
+            parents: BTreeMap::new(),
+            names: Vec::new(),
             focus: Vec::new(),
             clipboard: Vec::new(),
             _window: Window,
@@ -158,6 +165,12 @@ impl Panel {
         for record in decode_batch(batch).expect("decode") {
             self.drawn.push_str(&format!("{record:?}\n"));
             match record {
+                Mutation::Insert { parent_id, node_id, .. } => {
+                    self.parents.insert(node_id, parent_id);
+                }
+                Mutation::SetProp { node_id, property: PropertyKind::Text | PropertyKind::AccessibleName, value: PropertyValue::String(name) } => {
+                    self.names.push((node_id, name.to_owned()));
+                }
                 Mutation::SetProp { node_id, property, value } => {
                     let slot = (node_id, property as u32);
                     match value {
@@ -166,7 +179,7 @@ impl Panel {
                     };
                 }
                 Mutation::SetModifier { node_id, modifier: Modifier::Clickable { handler_id }, .. } => {
-                    self.clickable.push((node_id, handler_id));
+                    self.clickable.insert(node_id, handler_id);
                 }
                 Mutation::RequestFocus { node_id } => self.focus.push(node_id),
                 Mutation::ReadClipboard { request } => self.clipboard.push(request),
@@ -199,6 +212,19 @@ impl Panel {
             let batch = self.host.render_frame(self.frame).expect("render").to_vec();
             self.read(&batch);
         }
+    }
+
+    /// Clicks the button named `name`, drawn since the last paste. A button is found by its name and
+    /// not by its place: a node whose modifiers move, as when it takes the focus, is told to the
+    /// renderer again.
+    #[track_caller]
+    fn click(&mut self, name: &str) {
+        let button = self.names.iter().filter(|(_, n)| n == name).find_map(|(node, _)| {
+            std::iter::successors(Some(*node), |node| self.parents.get(node).copied())
+                .find_map(|node| self.clickable.get(&node).map(|handler| (node, *handler)))
+        });
+        let (node, handler) = button.unwrap_or_else(|| panic!("no button is named {name}"));
+        self.send(node, handler, EventPayload::Clicked);
     }
 
     /// Sends a report and returns the page's answer: 1 when it used the event.
@@ -277,6 +303,7 @@ impl Panel {
         let request = self.clipboard[0];
         self.drawn.clear();
         self.clickable.clear();
+        self.names.clear();
         let status = dioxus_compose::clipboard::read_status::TEXT;
         self.send(0, 0, EventPayload::ClipboardText { request, status, len: text.len() as u32, text });
     }
@@ -307,8 +334,7 @@ fn fr_l31_21_a_paste_reaches_the_shell_and_several_lines_ask_first() {
     panel.paste(terminal, "one\ntwo");
     panel.draw_until("터미널에 텍스트 2줄을 붙여넣으시겠습니까?");
     sent(&typed, "echo 한글".as_bytes());
-    let (node, handler) = *panel.clickable.first().expect("the question's first button, 붙여넣기");
-    panel.send(node, handler, EventPayload::Clicked);
+    panel.click(WARN_PASTE);
     sent(&typed, "echo 한글one\rtwo".as_bytes());
 }
 
@@ -358,15 +384,13 @@ fn fr_l31_21_every_answer_to_the_paste_question_focuses_the_terminal_again() {
     let mut panel = Panel::open();
     let terminal = panel.press();
     assert!(super::page::terminal_has_focus());
-    // 붙여넣기, 한 줄로 붙여넣기, 취소.
-    for (button, sends) in [(0, "one\rtwo"), (1, "onetwo"), (2, "")] {
+    for (button, sends) in [(WARN_PASTE, "one\rtwo"), (WARN_SINGLE_LINE, "onetwo"), (WARN_CANCEL, "")] {
         typed.lock().unwrap().clear();
         panel.paste(terminal, "one\ntwo");
         panel.draw_until("터미널에 텍스트 2줄을 붙여넣으시겠습니까?");
         assert!(!super::page::terminal_has_focus(), "the question has the focus");
-        let (node, handler) = panel.clickable[button];
         panel.focus.clear();
-        panel.send(node, handler, EventPayload::Clicked);
+        panel.click(button);
         panel.focus_until(terminal);
         assert!(super::page::terminal_has_focus());
         sent(&typed, sends.as_bytes());

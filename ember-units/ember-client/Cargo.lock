@@ -754,7 +754,7 @@ dependencies = [
 [[package]]
 name = "compose-rust"
 version = "0.0.12"
-source = "git+https://github.com/DarkPyonix/compose-rust?rev=05b54ec7d53330475ea97f5b0411f8901772f999#05b54ec7d53330475ea97f5b0411f8901772f999"
+source = "git+https://github.com/DarkPyonix/compose-rust?rev=00ded5d3d78d264e81b0a70fc69f9c1b9a7172ac#00ded5d3d78d264e81b0a70fc69f9c1b9a7172ac"
 dependencies = [
  "compose-rust-macros",
  "jni",
@@ -766,7 +766,7 @@ dependencies = [
 [[package]]
 name = "compose-rust-macros"
 version = "0.0.12"
-source = "git+https://github.com/DarkPyonix/compose-rust?rev=05b54ec7d53330475ea97f5b0411f8901772f999#05b54ec7d53330475ea97f5b0411f8901772f999"
+source = "git+https://github.com/DarkPyonix/compose-rust?rev=00ded5d3d78d264e81b0a70fc69f9c1b9a7172ac#00ded5d3d78d264e81b0a70fc69f9c1b9a7172ac"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1300,7 +1300,7 @@ dependencies = [
 [[package]]
 name = "dioxus-compose"
 version = "0.0.1"
-source = "git+https://github.com/DarkPyonix/dioxus-compose?rev=e9475e9a395aa1f15423ec304a7730f8b650d8fb#e9475e9a395aa1f15423ec304a7730f8b650d8fb"
+source = "git+https://github.com/DarkPyonix/dioxus-compose?rev=47befc537e9253016689e62112babe1c97699b3c#47befc537e9253016689e62112babe1c97699b3c"
 dependencies = [
  "blitz-dom",
  "blitz-html",

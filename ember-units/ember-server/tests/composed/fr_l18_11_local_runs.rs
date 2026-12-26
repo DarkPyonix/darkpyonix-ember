@@ -70,10 +70,10 @@ async fn fr_l18_11_a_local_claude_code_command_runs_on_the_local_node_and_is_rec
         secret: env[computers::shim::ENV_SECRET].clone(),
     };
 
-    // What the shim sends for Claude Code's `eval 'echo local-$((6*7))'`.
+    // What the shim sends, in its default shell, for Claude Code's `eval 'echo local-$((6*7))'`.
     let string = computers::shim::remote_command("source s 2>/dev/null || true && eval 'echo local-$((6*7))'");
     let start = ExecStart {
-        program: Some(exec_start::Program::Argv(Argv { args: vec!["/bin/sh".into(), "-l".into(), "-c".into(), string] })),
+        program: Some(exec_start::Program::Argv(Argv { args: vec!["bash".into(), "-l".into(), "-c".into(), string] })),
         cwd: std::env::var("HOME").expect("HOME is set"),
         ..Default::default()
     };

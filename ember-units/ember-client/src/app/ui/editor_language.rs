@@ -423,7 +423,7 @@ impl LanguageState {
     }
 
     /// A sheet filled with sample entries, for captures of a state no installed extension gives
-    /// (debug builds, `EMBER_EDITOR_LANG_SHEET`).
+    /// (review-capture builds, `EMBER_EDITOR_LANG_SHEET`).
     pub fn sample(kind: &str, uri: &UriComponents) -> Option<Sheet> {
         use serde_json::json;
         let range = json!({"startLineNumber": 3, "startColumn": 5, "endLineNumber": 3, "endColumn": 9});
@@ -721,7 +721,7 @@ pub mod view {
         if AWAIT_CARET.with(|cell| cell.take()).is_some() {
             redraw(s);
         }
-        if s.host.state.lock().unwrap().language.signature.is_some() {
+        if s.host.state.lock().unwrap().language.signature.is_some() || crate::app::ui::editor_debug::breakpoint_editor_open(s) {
             redraw(s);
         }
     }
@@ -738,7 +738,7 @@ pub mod view {
     }
 
     /// The editor pane's box from the last layout, or None before it was laid out.
-    fn pane_box() -> Option<super::PaneBox> {
+    pub(crate) fn pane_box() -> Option<super::PaneBox> {
         use futures_util::FutureExt;
         PANE_MOUNT.with(|cell| {
             let r = cell.borrow().as_ref()?.get_client_rect().now_or_never()?.ok()?;
@@ -986,12 +986,12 @@ pub mod view {
     }
 
     /// The capture hook: `EMBER_EDITOR_LANG_SHEET=completion|references|actions|rename|signature`
-    /// opens that state with sample entries once a file is open (debug builds only).
+    /// opens that state with sample entries once a file is open (review-capture builds only).
     fn capture_hook(s: &Shared) {
-        if !cfg!(debug_assertions) || SAMPLE_SHOWN.with(|shown| shown.get()) {
+        if SAMPLE_SHOWN.with(|shown| shown.get()) {
             return;
         }
-        let Ok(kind) = std::env::var("EMBER_EDITOR_LANG_SHEET") else { return };
+        let Some(kind) = crate::app::capture::env("EMBER_EDITOR_LANG_SHEET") else { return };
         let Some(uri) = current(s) else { return };
         SAMPLE_SHOWN.with(|shown| shown.set(true));
         let mut state = s.host.state.lock().unwrap();

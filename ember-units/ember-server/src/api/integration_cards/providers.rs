@@ -12,6 +12,11 @@ const READ_DEADLINE: Duration = Duration::from_secs(8);
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_CALENDAR_PAGES: usize = 8;
 
+pub(super) mod gmail_summary;
+pub(super) mod google;
+
+use google::{GoogleApi, GoogleAuth};
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Provider {
@@ -24,6 +29,24 @@ pub(crate) enum Provider {
 }
 
 impl Provider {
+    /// Whether an agent reads private text that others wrote through this provider, a calendar, a
+    /// chat or a mailbox. Its tools, reads included, stay closed until the owner opens them at the
+    /// project, agent or session level (FR-S14h).
+    pub(crate) const fn closed_by_default(self) -> bool {
+        !matches!(self, Self::Github)
+    }
+
+    /// The provider's name in a sentence for the agent.
+    pub(crate) const fn title(self) -> &'static str {
+        match self {
+            Self::Calendar => "Google Calendar",
+            Self::Slack => "Slack",
+            Self::Discord => "Discord",
+            Self::Gmail => "Gmail",
+            Self::Github => "GitHub",
+        }
+    }
+
     pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Calendar => "calendar",
@@ -40,7 +63,7 @@ impl Provider {
 #[serde(tag = "provider", rename_all = "lowercase", deny_unknown_fields)]
 pub(super) enum ProvisionedConnection {
     Calendar {
-        token: ProviderToken,
+        refresh: GoogleAuth,
         calendar_id: String,
         #[serde(deserialize_with = "parse_time_zone")]
         time_zone: Tz,
@@ -49,6 +72,10 @@ pub(super) enum ProvisionedConnection {
         token: ProviderToken,
         #[serde(default)]
         channels: Vec<String>,
+        /// Where approvals are posted and who may answer them (FR-S14d); without it the
+        /// connection posts no approvals.
+        #[serde(default)]
+        approvals: Option<SlackApprovals>,
     },
     Discord {
         token: ProviderToken,
@@ -57,7 +84,9 @@ pub(super) enum ProvisionedConnection {
         channel_ids: Vec<String>,
     },
     Gmail {
-        token: ProviderToken,
+        refresh: GoogleAuth,
+        #[serde(default)]
+        weekly_summary: Option<gmail_summary::WeeklySummary>,
     },
     Github {
         token: ProviderToken,
@@ -66,6 +95,29 @@ pub(super) enum ProvisionedConnection {
         #[serde(default = "github_api_url", deserialize_with = "parse_api_url")]
         api_url: String,
     },
+}
+
+/// What the server calls a provider with for an agent's tool (FR-S14c, FR-S14h).
+pub(crate) enum AgentConnection<'a> {
+    Github { api_url: &'a str, token: &'a str },
+    Calendar { google: GoogleAccount<'a>, calendar_id: &'a str },
+    Slack { api: &'a Url, token: &'a str },
+    Discord { api: &'a str, auth: HeaderValue, guild_id: &'a str, channel_ids: &'a [String] },
+    Gmail { google: GoogleAccount<'a> },
+}
+
+/// A Google connection's credential with the addresses it is used at.
+#[derive(Clone, Copy)]
+pub(crate) struct GoogleAccount<'a> {
+    auth: &'a GoogleAuth,
+    pub(crate) api: &'a GoogleApi,
+}
+
+impl GoogleAccount<'_> {
+    /// [`GoogleAuth::send`] at this account's addresses.
+    pub(crate) async fn send(&self, client: &Client, request: impl Fn() -> RequestBuilder) -> Result<reqwest::Response, State> {
+        self.auth.send(client, self.api, request).await
+    }
 }
 
 /// GitHub's REST API root.
@@ -110,6 +162,17 @@ pub(crate) fn github_request(
         .header(AUTHORIZATION, auth))
 }
 
+/// The approval part of a Slack connection (FR-S14d): a Socket Mode app-level token (`xapp-`,
+/// scope `connections:write`), the channel ID approvals are posted to, and the Slack user IDs that
+/// may answer them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SlackApprovals {
+    pub(super) app_token: ProviderToken,
+    pub(super) channel: String,
+    pub(super) approvers: Vec<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
 pub(super) struct ProviderToken(Zeroizing<String>);
@@ -127,7 +190,7 @@ impl TryFrom<String> for ProviderToken {
 }
 
 impl ProviderToken {
-    fn as_str(&self) -> &str {
+    pub(super) fn as_str(&self) -> &str {
         self.0.as_str()
     }
 }
@@ -139,6 +202,14 @@ fn parse_time_zone<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<
 }
 
 impl ProvisionedConnection {
+    /// The bot token and the provisioned channel ids of a Discord connection.
+    pub(super) fn discord(&self) -> Option<(&ProviderToken, &[String])> {
+        match self {
+            Self::Discord { token, channel_ids, .. } => Some((token, channel_ids)),
+            _ => None,
+        }
+    }
+
     pub(super) fn provider(&self) -> Provider {
         match self {
             Self::Calendar { .. } => Provider::Calendar,
@@ -147,6 +218,21 @@ impl ProvisionedConnection {
             Self::Gmail { .. } => Provider::Gmail,
             Self::Github { .. } => Provider::Github,
         }
+    }
+
+    /// The connection as an agent's tools use it. `None` for a Discord token that is no header value.
+    pub(super) fn agent<'a>(&'a self, slack_api: &'a Url, discord_api: &'a str, google: &'a GoogleApi) -> Option<AgentConnection<'a>> {
+        Some(match self {
+            Self::Github { token, api_url } => AgentConnection::Github { api_url, token: token.as_str() },
+            Self::Calendar { refresh, calendar_id, .. } => {
+                AgentConnection::Calendar { google: GoogleAccount { auth: refresh, api: google }, calendar_id }
+            }
+            Self::Slack { token, .. } => AgentConnection::Slack { api: slack_api, token: token.as_str() },
+            Self::Discord { token, guild_id, channel_ids } => {
+                AgentConnection::Discord { api: discord_api, auth: discord_auth(token.as_str())?, guild_id, channel_ids }
+            }
+            Self::Gmail { refresh, .. } => AgentConnection::Gmail { google: GoogleAccount { auth: refresh, api: google } },
+        })
     }
 
     /// The API root and token of a GitHub connection; `None` for any other provider.
@@ -160,7 +246,7 @@ impl ProvisionedConnection {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum State {
+pub(crate) enum State {
     Connected,
     Disconnected,
     ReauthRequired,
@@ -178,6 +264,17 @@ pub(in crate::api) struct Metrics {
     channels: Option<Vec<String>>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     calendar: Option<CalendarMetrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<gmail_summary::SummaryCard>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    slack: Option<SlackActivity>,
+}
+
+/// What Ember recorded doing through a Slack connection (FR-S14d), never read from Slack.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub(in crate::api) struct SlackActivity {
+    pub(in crate::api) notifications_delivered: u64,
+    pub(in crate::api) approvals_completed: u64,
 }
 
 impl Metrics {
@@ -189,7 +286,21 @@ impl Metrics {
             account: None,
             channels: None,
             calendar: None,
+            summary: None,
+            slack: None,
         }
+    }
+
+    pub(in crate::api) fn with_slack_activity(self, activity: SlackActivity) -> Self {
+        Self {
+            slack: Some(activity),
+            ..self
+        }
+    }
+
+    /// Adds the Gmail weekly summary's schedule and history (FR-S14g), read from Ember's records.
+    pub(in crate::api) fn with_summary(self, summary: Option<gmail_summary::SummaryCard>) -> Self {
+        Self { summary, ..self }
     }
 
     pub(super) fn disconnected(provider: Provider) -> Self {
@@ -205,8 +316,18 @@ impl Metrics {
     }
 }
 
-pub(super) async fn metrics(client: &Client, connection: &ProvisionedConnection) -> Metrics {
-    let result = tokio::time::timeout(READ_DEADLINE, read_connection(client, connection)).await;
+pub(super) async fn metrics(
+    client: &Client,
+    slack_api: &Url,
+    discord_api: &str,
+    google: &GoogleApi,
+    connection: &ProvisionedConnection,
+) -> Metrics {
+    let result = tokio::time::timeout(
+        READ_DEADLINE,
+        read_connection(client, slack_api, discord_api, google, connection),
+    )
+    .await;
     match result {
         Ok(Ok(metrics)) => metrics,
         Ok(Err(state)) => Metrics::status(connection.provider(), state, Utc::now()),
@@ -216,21 +337,22 @@ pub(super) async fn metrics(client: &Client, connection: &ProvisionedConnection)
 
 async fn read_connection(
     client: &Client,
+    slack_api: &Url,
+    discord_api: &str,
+    google: &GoogleApi,
     connection: &ProvisionedConnection,
 ) -> Result<Metrics, State> {
     match connection {
         ProvisionedConnection::Calendar {
-            token,
+            refresh,
             calendar_id,
             time_zone,
-        } => calendar_metrics(client, token.as_str(), calendar_id, *time_zone).await,
-        ProvisionedConnection::Slack { token, channels } => {
-            let auth: SlackAuth = read_json(
-                client
-                    .post("https://slack.com/api/auth.test")
-                    .bearer_auth(token.as_str()),
-            )
-            .await?;
+        } => calendar_metrics(client, google, refresh, calendar_id, *time_zone).await,
+        ProvisionedConnection::Slack {
+            token, channels, ..
+        } => {
+            let url = slack_api.join("auth.test").map_err(|_| State::Unavailable)?;
+            let auth: SlackAuth = read_json(client.post(url).bearer_auth(token.as_str())).await?;
             Ok(Metrics::account(
                 Provider::Slack,
                 auth.workspace()?,
@@ -241,15 +363,14 @@ async fn read_connection(
             token,
             guild_id,
             channel_ids,
-        } => discord_metrics(client, token.as_str(), guild_id, channel_ids).await,
-        ProvisionedConnection::Gmail { token } => {
-            let profile: GmailProfile = read_json(
+        } => discord_metrics(client, discord_api, token.as_str(), guild_id, channel_ids).await,
+        ProvisionedConnection::Gmail { refresh, .. } => {
+            let request = || {
                 client
-                    .get("https://gmail.googleapis.com/gmail/v1/users/me/profile")
+                    .get(format!("{}/users/me/profile", google.gmail))
                     .query(&[("fields", "emailAddress")])
-                    .bearer_auth(token.as_str()),
-            )
-            .await?;
+            };
+            let profile: GmailProfile = read_answer(refresh.send(client, google, request).await?).await?;
             Ok(Metrics::account(
                 Provider::Gmail,
                 profile.email_address,
@@ -285,8 +406,12 @@ pub(crate) async fn read_body(response: &mut reqwest::Response) -> Option<Vec<u8
     Some(body)
 }
 
-async fn read_json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, State> {
-    let mut response = request.send().await.map_err(|_| State::Unavailable)?;
+pub(super) async fn read_json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, State> {
+    read_answer(request.send().await.map_err(|_| State::Unavailable)?).await
+}
+
+/// The JSON of a provider's answer, or the state its failure leaves the connection in.
+async fn read_answer<T: DeserializeOwned>(mut response: reqwest::Response) -> Result<T, State> {
     match response.status() {
         StatusCode::UNAUTHORIZED => return Err(State::ReauthRequired),
         status if !status.is_success() => return Err(State::Unavailable),
@@ -309,11 +434,19 @@ impl SlackAuth {
             return self.team.ok_or(State::Unavailable);
         }
         match self.error.as_deref() {
-            Some("invalid_auth" | "account_inactive" | "token_revoked" | "token_expired") => {
-                Err(State::ReauthRequired)
-            }
-            _ => Err(State::Unavailable),
+            Some(error) => Err(slack_error_state(error)),
+            None => Err(State::Unavailable),
         }
+    }
+}
+
+/// The state a Slack Web API error leaves the connection in.
+pub(crate) fn slack_error_state(error: &str) -> State {
+    match error {
+        "invalid_auth" | "account_inactive" | "token_revoked" | "token_expired" => {
+            State::ReauthRequired
+        }
+        _ => State::Unavailable,
     }
 }
 
@@ -330,6 +463,7 @@ struct DiscordChannel {
 
 async fn discord_metrics(
     client: &Client,
+    discord_api: &str,
     token: &str,
     guild_id: &str,
     channel_ids: &[String],
@@ -337,24 +471,9 @@ async fn discord_metrics(
     if guild_id.is_empty() || !guild_id.bytes().all(|b| b.is_ascii_digit()) {
         return Err(State::Unavailable);
     }
-    let url = format!("https://discord.com/api/v10/guilds/{guild_id}");
-    let mut auth =
-        HeaderValue::from_str(&format!("Bot {token}")).map_err(|_| State::Unavailable)?;
-    auth.set_sensitive(true);
-    let request = |url: &str| {
-        client
-            .get(url)
-            .header(
-                USER_AGENT,
-                concat!(
-                    "DiscordBot (https://github.com/DarkPyonix/darkpyonix-ember, ",
-                    env!("CARGO_PKG_VERSION"),
-                    ")"
-                ),
-            )
-            .header(CONTENT_TYPE, "application/json")
-            .header(AUTHORIZATION, auth.clone())
-    };
+    let url = format!("{discord_api}/guilds/{guild_id}");
+    let auth = discord_auth(token).ok_or(State::Unavailable)?;
+    let request = |url: &str| discord_request(client.get(url), &auth);
     let guild: DiscordGuild = read_json(request(&url)).await?;
     let channels = if channel_ids.is_empty() {
         Vec::new()
@@ -367,6 +486,28 @@ async fn discord_metrics(
         guild.name,
         Some(channels),
     ))
+}
+
+/// The `Authorization: Bot <token>` header, marked sensitive so it is never logged.
+pub(super) fn discord_auth(token: &str) -> Option<HeaderValue> {
+    let mut auth = HeaderValue::from_str(&format!("Bot {token}")).ok()?;
+    auth.set_sensitive(true);
+    Some(auth)
+}
+
+/// The headers Discord asks every bot request to carry (User-Agent `DiscordBot (url, version)`).
+pub(crate) fn discord_request(request: RequestBuilder, auth: &HeaderValue) -> RequestBuilder {
+    request
+        .header(
+            USER_AGENT,
+            concat!(
+                "DiscordBot (https://github.com/DarkPyonix/darkpyonix-ember, ",
+                env!("CARGO_PKG_VERSION"),
+                ")"
+            ),
+        )
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, auth.clone())
 }
 
 fn configured_channels(configured: &[String], channels: Vec<DiscordChannel>) -> Vec<String> {
@@ -548,7 +689,7 @@ impl CalendarDay {
     }
 }
 
-fn day_start(date: NaiveDate, time_zone: Tz) -> Option<DateTime<Tz>> {
+pub(super) fn day_start(date: NaiveDate, time_zone: Tz) -> Option<DateTime<Tz>> {
     let midnight = date.and_hms_opt(0, 0, 0)?;
     // A calendar's civil day starts at its first valid local instant, even if DST skips midnight.
     (0..=24 * 60).find_map(|minute| {
@@ -594,11 +735,12 @@ fn timestamp(date_time: DateTime<Tz>) -> String {
 
 async fn calendar_metrics(
     client: &Client,
-    token: &str,
+    google: &GoogleApi,
+    refresh: &GoogleAuth,
     calendar_id: &str,
     time_zone: Tz,
 ) -> Result<Metrics, State> {
-    let mut url = Url::parse("https://www.googleapis.com/calendar/v3/calendars")
+    let mut url = Url::parse(&format!("{}/calendars", google.calendar))
         .map_err(|_| State::Unavailable)?;
     url.path_segments_mut()
         .map_err(|_| State::Unavailable)?
@@ -621,11 +763,14 @@ async fn calendar_metrics(
     let mut account = None;
     let mut events = Vec::new();
     for _ in 0..MAX_CALENDAR_PAGES {
-        let mut request = client.get(url.clone()).bearer_auth(token).query(&query);
-        if let Some(token) = &page_token {
-            request = request.query(&[("pageToken", token)]);
-        }
-        let page: CalendarPage = read_json(request).await?;
+        let request = || {
+            let request = client.get(url.clone()).query(&query);
+            match &page_token {
+                Some(token) => request.query(&[("pageToken", token)]),
+                None => request,
+            }
+        };
+        let page: CalendarPage = read_answer(refresh.send(client, google, request).await?).await?;
         account = account.or(page.summary);
         events.extend(page.items);
         page_token = page.next_page_token;

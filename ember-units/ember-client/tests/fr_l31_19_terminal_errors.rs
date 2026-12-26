@@ -85,3 +85,30 @@ async fn fr_l31_22_a_reattached_terminal_retries_a_dropped_stream() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
 }
+
+/// FR-L31.20: a stream attached again after a drop is given the size the panel has now.
+#[tokio::test]
+async fn fr_l31_20_a_reattached_terminal_keeps_the_panels_size() {
+    use axum::extract::ws::{Message, WebSocketUpgrade};
+    let (tx, mut hellos) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+    let router = axum::Router::new().route(
+        "/api/computers/local/terms/t1/attach",
+        axum::routing::get(move |ws: WebSocketUpgrade| async move {
+            ws.on_upgrade(move |mut socket| async move {
+                // The hello, then the stream ends.
+                if let Some(Ok(Message::Text(hello))) = socket.recv().await {
+                    let _ = tx.send(serde_json::from_str(&hello).unwrap());
+                }
+            })
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let handle = ember_client::app::terminal_stream::attach_existing(&base, "local", "t1", None);
+    let mut next = async || tokio::time::timeout(std::time::Duration::from_secs(10), hellos.recv()).await.expect("an attach").unwrap();
+    next().await;
+    handle.resize(100, 7);
+    let again = next().await;
+    assert_eq!(again["size"], serde_json::json!({ "rows": 7, "cols": 100 }));
+}

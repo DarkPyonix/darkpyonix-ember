@@ -16,7 +16,7 @@ use crate::app::model::Tone;
 
 /// The scheme asked for by `EMBER_CR_GALLERY`, or `None` when the gallery is off.
 pub fn requested() -> Option<ThemePref> {
-    match std::env::var("EMBER_CR_GALLERY").ok()?.as_str() {
+    match crate::app::capture::env("EMBER_CR_GALLERY")?.as_str() {
         "" | "0" => None,
         "dark" => Some(ThemePref::Dark),
         _ => Some(ThemePref::Light),
@@ -40,6 +40,7 @@ fn section(title: &str, content: impl FnOnce()) {
 
 #[Composable]
 pub fn gallery() {
+    super::shell::FollowTheme();
     let theme = ember_theme();
     let p = theme.palette;
     let sheet_open = remember(|| mutable_state_of(false));

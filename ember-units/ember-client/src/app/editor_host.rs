@@ -431,6 +431,34 @@ async fn ensure_launch_json(session: &crate::editor::EditorSession, folder: &str
     Ok(path)
 }
 
+/// `target` with a new launch of its folder, for another try after a lost or failed connection. The
+/// node keeps a launch in memory, so the relay route of the one the window was opened with is
+/// unknown (404) once the server was started again; the listing starts or reuses the folder's
+/// OSE and names a new one. Without a relay route or a session (the demo), when the server does
+/// not answer, or when the session's folder is another one now, the target stays as it is and the
+/// connection itself says what is wrong.
+async fn relaunched(api: &crate::core::api::Api, target: EditorTarget) -> EditorTarget {
+    if target.relay.trim().is_empty() || target.session.trim().is_empty() {
+        return target;
+    }
+    let computer = (!target.computer.is_empty()).then_some(target.computer.as_str());
+    let listing = match api.ide_targets(&target.session, computer).await {
+        Ok(listing) => listing,
+        Err(error) => {
+            tracing::warn!(%error, "no new editor launch for the reconnect");
+            return target;
+        }
+    };
+    let new = crate::app::ide::editor_connection(Some(&Ok(listing)));
+    let Some(relay) = new.relay.filter(|_| new.folder == target.folder) else { return target };
+    EditorTarget {
+        relay,
+        ose_path: new.ose_path.unwrap_or_default(),
+        ticket: new.ticket.unwrap_or_default(),
+        ..target
+    }
+}
+
 /// While the connection is lost: wait for 다시 연결. Other commands have no session to go to and are
 /// dropped. False when the window is gone.
 async fn wait_for_reconnect(rx: &mut mpsc::UnboundedReceiver<HostCommand>, shared: &Arc<Mutex<HostState>>, revision: SyncSignal<u64>) -> bool {
@@ -485,6 +513,7 @@ impl EditorHost {
                 redraw(revision);
                 return;
             }
+            let mut target = target;
             let root = target.folder.clone();
             // A lost connection ends the session (`EditorSession` does not resume its sockets); 다시 연결
             // starts a new one and the window puts its tabs and buffers back (FR-L31.6).
@@ -492,7 +521,11 @@ impl EditorHost {
             // 다시 시도 tries again as a first connection (FR-L31.6 (7)); after it, a failure is a lost
             // connection (FR-L31.6 (4)).
             let mut ever_connected = false;
+            let mut again = false;
             loop {
+                if std::mem::replace(&mut again, true) {
+                    target = relaunched(crate::app::services::services().client.api(), target).await;
+                }
                 let mut config = session_config_for(&target, storage_hubs());
                 config.app_language = "ko".into();
                 // The answer given since the window opened holds across a reconnect (FR-L31.18, FR-L31.6).
@@ -901,6 +934,45 @@ impl EditorHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FR-L31.6 (4): the server was started again and no longer knows the launch the window was
+    /// opened with, so 다시 연결 asks for the folder's launch again.
+    #[tokio::test]
+    async fn fr_l31_6_another_try_asks_for_a_new_launch() {
+        let listing = |folder: &str| {
+            serde_json::json!({
+                "session": "s1", "project": "p", "folder": folder, "default_ide": "ember",
+                "computer": { "name": "c", "local": true },
+                "targets": [{ "kind": "ember", "available": true, "launch": {
+                    "session": "s1", "project": "p", "computer": "local", "folder": folder,
+                    "ose": { "relay": "/api/computers/local/ide/relay/new", "path": "/ide/ose/", "ticket": "t2" },
+                }}],
+            })
+        };
+        let (here, moved) = (listing("/w"), listing("/elsewhere"));
+        let router = axum::Router::new()
+            .route("/api/sessions/s1/ide", axum::routing::get(move || async move { axum::Json(here) }))
+            .route("/api/sessions/s2/ide", axum::routing::get(move || async move { axum::Json(moved) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = crate::core::api::Api::with_token(&format!("http://{}", listener.local_addr().unwrap()), None).unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        let old = EditorTarget {
+            project: "p".into(), folder: "/w".into(), computer: "local".into(), session: "s1".into(),
+            relay: "/api/computers/local/ide/relay/old".into(), ose_path: "/ide/ose/".into(), ticket: "t1".into(),
+            ..Default::default()
+        };
+        let new = relaunched(&api, old.clone()).await;
+        assert_eq!((new.relay.as_str(), new.ticket.as_str()), ("/api/computers/local/ide/relay/new", "t2"));
+        assert_eq!(EditorTarget { relay: old.relay.clone(), ticket: old.ticket.clone(), ..new }, old, "nothing else changes");
+        for kept in [
+            EditorTarget { session: "s2".into(), ..old.clone() },
+            EditorTarget { session: "gone".into(), ..old.clone() },
+            EditorTarget { session: String::new(), ..old.clone() },
+            EditorTarget { relay: String::new(), ..old },
+        ] {
+            assert_eq!(relaunched(&api, kept.clone()).await, kept);
+        }
+    }
 
     fn lost(reason: &str) -> SessionUpdate {
         SessionUpdate::ConnectionLost { reason: reason.into() }

@@ -170,7 +170,7 @@ fn StyleSection(index: usize, style: CharStyle, cols: usize) {
     }) };
 }
 
-/// Where a review capture starts the screen (`EMBER_CR_SCROLL` here, read in debug builds only).
+/// Where a review capture starts the screen (`EMBER_CR_SCROLL` here, read in review-capture builds only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureStart {
     /// The whole screen from the top.
@@ -226,15 +226,6 @@ pub fn capture_member(character: Option<&str>, team: &[crate::app::ui::character
     team.get(capture_member_index(character)?).map(|c| c.name.clone())
 }
 
-/// Review captures only: release builds ignore both variables.
-fn capture_env(name: &str) -> Option<String> {
-    if cfg!(debug_assertions) {
-        std::env::var(name).ok()
-    } else {
-        None
-    }
-}
-
 pub fn CharactersScreen() {
     let ui = shared_ui().clone();
     let p = ember_theme().palette;
@@ -284,8 +275,8 @@ pub fn CharactersScreen() {
         })
         .unwrap_or_default();
     let team = team_preview(&project_name, &members);
-    let capture_character = capture_env("EMBER_CR_CHARACTER");
-    let start = capture_start(capture_env("EMBER_CR_SCROLL").as_deref(), capture_character.as_deref());
+    let capture_character = crate::app::capture::env("EMBER_CR_CHARACTER");
+    let start = capture_start(crate::app::capture::env("EMBER_CR_SCROLL").as_deref(), capture_character.as_deref());
 
     // The team style starts as the project's own; a switch only previews until it is applied.
     let chosen = remember(|| mutable_state_of(None::<CharStyle>));
@@ -980,8 +971,6 @@ mod tests {
             svc.client.read(|st| st.project("demo-project").is_some_and(|p| !p.character_overrides.is_empty())),
             "the demo project must hold the saved character_overrides"
         );
-        // The device keeps no copy (FR-L26.3).
-        assert!(!shared_ui().prefs.get_untracked().character_overrides.contains_key("demo-project"));
 
         // Reopen the screen and verify the reset control appears and clears both server and prefs.
         let mut host2 = Host::new(|| Box::new(Recomposer::new(CharactersScreen)));

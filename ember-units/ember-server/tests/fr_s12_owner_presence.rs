@@ -460,8 +460,9 @@ fn scan_routes() -> BTreeSet<(String, String)> {
     walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
     let mut out = BTreeSet::new();
     for file in files {
-        // The classification table itself and its tests are data, not registrations.
-        if file.ends_with("owner/routes.rs") {
+        // The classification table is data, and a unit test module (`tests.rs`) registers the
+        // routes of its mock servers, not of this server.
+        if file.ends_with("owner/routes.rs") || file.ends_with("tests.rs") {
             continue;
         }
         let text = std::fs::read_to_string(&file).unwrap();
@@ -1141,11 +1142,16 @@ mod door {
         use std::os::unix::fs::PermissionsExt;
         let f = fx();
         let path = socket_path(f.dir.path());
-        // A file left behind: nothing answers on it.
-        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        // A file left behind: nothing answers on it. The socket is bound and never listens, so a
+        // connection is refused even while a copy of its descriptor is open. A dropped listener
+        // answers for as long as a child another test is starting holds a copy (between fork and
+        // exec, #1455); keeping this one open is that moment, made to last.
+        let left = tokio::net::UnixSocket::new_stream().unwrap();
+        left.bind(&path).unwrap();
         assert!(path.exists());
         let (cfg, _) = config(Confirm::Strict, vec![], 1);
         let door = OwnerDoor::bind(f.dir.path(), f.owner.clone(), cfg).unwrap();
+        drop(left);
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let (cfg, _) = config(Confirm::Strict, vec![], 1);
         let second = OwnerDoor::bind(f.dir.path(), f.owner.clone(), cfg);

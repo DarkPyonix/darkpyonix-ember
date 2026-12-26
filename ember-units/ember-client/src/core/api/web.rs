@@ -1,9 +1,10 @@
 //! Web screens (FR-S21, #1243): the pages the PWA window (FR-L41) opens, on [`Api`]. Shapes
-//! mirror the server's `GET /api/web` records. The window itself waits on the toolkit WebView;
-//! [`Api::web_resource`] is the call its `ember-web://` scheme handler makes, so the page never
-//! holds a server credential.
+//! mirror the server's `GET /api/web` records. [`Api::web_request`] is the call the window's
+//! `ember-web://` scheme handler makes (FR-L41.4), so the page never holds a server credential.
 
-use http::{header, Method, StatusCode};
+use std::sync::OnceLock;
+
+use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use serde::{Deserialize, Serialize};
@@ -48,21 +49,45 @@ pub struct CliWeb {
     pub screen: Option<String>,
 }
 
-/// A page resource as the server answered it: any status, the page's own errors included, is
-/// the page's answer and goes to the window as it is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WebResource {
-    pub status: u16,
-    pub content_type: Option<String>,
+/// One request of a screen's page (FR-L41.4 (2)). `path` is the page's own, still percent-encoded
+/// as the page sent it, and may carry a query string.
+#[derive(Debug, Clone)]
+pub struct WebRequest {
+    pub method: Method,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
     pub body: Bytes,
 }
 
-/// Why fetching a page resource failed.
+impl WebRequest {
+    /// A `GET` of `path` with no headers.
+    pub fn get(path: impl Into<String>) -> WebRequest {
+        WebRequest { method: Method::GET, path: path.into(), headers: Vec::new(), body: Bytes::new() }
+    }
+}
+
+/// The server's answer to a [`WebRequest`]: any status, the page's own errors and its redirects
+/// included, is the page's answer. A redirect is not followed here (FR-L41.4 (2)).
+#[derive(Debug, Clone)]
+pub struct WebAnswer {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: Bytes,
+}
+
+impl WebAnswer {
+    /// A header's value as text.
+    pub fn header(&self, name: HeaderName) -> Option<&str> {
+        self.headers.get(name).and_then(|v| v.to_str().ok())
+    }
+}
+
+/// Why a page's request was not answered.
 #[derive(Debug, thiserror::Error)]
-pub enum WebResourceError {
-    /// The path has a `.` or `..` part. A URL resolves those before it is sent, so the request
-    /// would leave the screen for another `/api` route with the client's credential; nothing is
-    /// sent.
+pub enum WebRequestError {
+    /// The path has a `.` or `..` part, or a character a URL drops or turns into `/`. A URL
+    /// resolves those before it is sent, so the request would leave the screen for another
+    /// `/api` route with the client's credential; nothing is sent.
     #[error("the path leaves its web screen")]
     Refused,
     #[error(transparent)]
@@ -93,24 +118,93 @@ impl WebSnapshotError {
     }
 }
 
-/// Path of `GET /web/{id}/{path}` (below `/api`): each part of `path` encoded, a leading `/`
-/// dropped, the query string kept as it is. `None` when a part is `.` or `..`.
-pub(crate) fn web_resource_path(id: &str, path: &str) -> Option<String> {
-    let (path, query) = match path.split_once('?') {
-        Some((p, q)) => (p, Some(q)),
-        None => (path, None),
-    };
+/// The bytes of `part` with `%XX` decoded; a bad escape stays as it is.
+fn decoded(part: &str) -> Vec<u8> {
+    let b = part.as_bytes();
+    let hex = |c: Option<&u8>| c.and_then(|c| (*c as char).to_digit(16));
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], hex(b.get(i + 1)), hex(b.get(i + 2))) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// `path` with `%XX` decoded, as a file path; `None` when it is not UTF-8.
+pub fn decode_web_path(path: &str) -> Option<String> {
+    String::from_utf8(decoded(path)).ok()
+}
+
+/// Path of `/web/{id}/{path}` (below `/api`) for a page's own `path`, which keeps the encoding
+/// and the query the page gave it. `None` when the path would not stay below the screen: a part
+/// that is `.` or `..`, encoded or not, or a character that is not visible ASCII, `\` or `#`.
+pub(crate) fn web_request_path(id: &str, path: &str) -> Option<String> {
     let path = path.strip_prefix('/').unwrap_or(path);
-    if path.split('/').any(|p| p == "." || p == "..") {
+    if path.bytes().any(|b| !b.is_ascii_graphic() || b == b'\\' || b == b'#') {
         return None;
     }
-    let parts: Vec<String> = path.split('/').map(seg).collect();
-    let mut out = format!("/web/{}/{}", seg(id), parts.join("/"));
-    if let Some(q) = query {
-        out.push('?');
-        out.push_str(q);
+    let parts = path.split_once('?').map_or(path, |(p, _)| p);
+    if parts.split('/').any(|p| matches!(decoded(p).as_slice(), b"." | b"..")) {
+        return None;
     }
-    Some(out)
+    Some(format!("/web/{}/{path}", seg(id)))
+}
+
+/// Headers a page's request does not carry to the server (FR-L41.4 (2)): credentials, what names
+/// the page's origin, and those of one connection. `Accept-Encoding` too, because the page's
+/// scheme answers bytes as they are and nothing would decode them.
+const NOT_SENT: &[&str] = &[
+    "authorization",
+    "cookie",
+    "host",
+    "origin",
+    "referer",
+    crate::core::owner::OWNER_HEADER,
+    "accept-encoding",
+    "content-length",
+    "connection",
+    "keep-alive",
+    "proxy-authorization",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
+/// The page's headers that go to the server. One that is no valid header is left out.
+fn sent_headers(headers: &[(String, String)]) -> HeaderMap {
+    let mut out = HeaderMap::new();
+    for (name, value) in headers {
+        let (Ok(name), Ok(value)) = (HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_str(value)) else { continue };
+        if !NOT_SENT.iter().any(|n| name.as_str().eq_ignore_ascii_case(n)) {
+            out.append(name, value);
+        }
+    }
+    out
+}
+
+/// The HTTP client of page requests, which follows no redirect: a page's server chooses the
+/// target, and following it would read any other `/api` route with the client's credential. A
+/// server on this computer has its own client, which uses no proxy (FR-S11, #1537).
+fn page_client(base: &str) -> ApiResult<&'static reqwest::Client> {
+    static LOOPBACK: OnceLock<reqwest::Client> = OnceLock::new();
+    static OTHER: OnceLock<reqwest::Client> = OnceLock::new();
+    let cell = if ember_network::http_client::is_loopback(base) { &LOOPBACK } else { &OTHER };
+    if let Some(client) = cell.get() {
+        return Ok(client);
+    }
+    let client = ember_network::http_client::builder(base).redirect(reqwest::redirect::Policy::none()).build()?;
+    Ok(cell.get_or_init(|| client))
 }
 
 impl Api {
@@ -130,13 +224,13 @@ impl Api {
         Ok(())
     }
 
-    /// One resource of a screen's page (`GET /api/web/{id}/{path}`), with the client's own
-    /// credential: the call the PWA window's `ember-web://` scheme handler makes. `path` may
-    /// carry a query string. Every status the server answers is returned, not raised.
-    pub async fn web_resource(&self, id: &str, path: &str) -> Result<WebResource, WebResourceError> {
-        let path = web_resource_path(id, path).ok_or(WebResourceError::Refused)?;
-        let (status, content_type, body) = self.get_typed(&path).await?;
-        Ok(WebResource { status: status.as_u16(), content_type, body })
+    /// One request of a screen's page (`/api/web/{id}/{path}`), with the client's own credential:
+    /// the call the window's `ember-web://` scheme handler makes. Every status the server answers
+    /// is returned, not raised, and a redirect is returned, not followed.
+    pub async fn web_request(&self, id: &str, request: WebRequest) -> Result<WebAnswer, WebRequestError> {
+        let path = web_request_path(id, &request.path).ok_or(WebRequestError::Refused)?;
+        let headers = sent_headers(&request.headers);
+        Ok(self.send_page(request.method, &path, headers, request.body).await?)
     }
 
     /// A `files` screen's folder as a tar (`GET /api/web-snapshots/{id}`), for the offline-page
@@ -149,44 +243,42 @@ impl Api {
         Ok(Self::check(raw).map_err(WebSnapshotError::from_api)?.body)
     }
 
-    /// `GET <path>` (below `/api`) answered with its status, `Content-Type` and body, whatever
-    /// the status.
-    async fn get_typed(&self, path: &str) -> ApiResult<(StatusCode, Option<String>, Bytes)> {
-        let content_type = |h: &http::HeaderMap| h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_string);
+    async fn send_page(&self, method: Method, path: &str, headers: HeaderMap, body: Bytes) -> ApiResult<WebAnswer> {
         match &self.reach {
-            Reach::Http(http) => {
+            Reach::Http(_) => {
+                let client = page_client(&self.base)?;
                 let url = format!("{}/api{path}", self.base);
-                let request = |auth: Option<header::HeaderMap>| {
-                    let mut req = http.get(&url);
-                    if let Some(headers) = auth {
-                        req = req.headers(headers);
-                    }
-                    req.send()
+                let request = |auth: Option<HeaderMap>| {
+                    client
+                        .request(method.clone(), &url)
+                        .headers(headers.clone())
+                        .headers(auth.unwrap_or_default())
+                        .body(body.clone())
+                        .send()
                 };
                 let mut res = request(self.auth_headers()).await?;
                 // A rotated server token (#369): re-read it once and retry when it changed.
                 if res.status() == StatusCode::UNAUTHORIZED && self.reload_token() {
                     res = request(self.auth_headers()).await?;
                 }
-                let status = res.status();
-                let ty = content_type(res.headers());
-                Ok((status, ty, res.bytes().await?))
+                let (status, headers) = (res.status(), res.headers().clone());
+                Ok(WebAnswer { status, headers, body: res.bytes().await? })
             }
             Reach::Peer { dialer, addr } => {
                 let stream = dialer.open_bi(addr, SERVER_SERVICE).await.map_err(peer_err)?;
                 let mut sender =
                     ember_network::transport::http::http1_handshake::<Full<Bytes>>(stream).await.map_err(peer_err)?;
-                let req = hyper::Request::builder()
-                    .method(Method::GET)
+                let mut req = hyper::Request::builder()
+                    .method(method)
                     .uri(format!("http://{PEER_HOST}/api{path}"))
-                    .header(header::HOST, PEER_HOST)
-                    .body(Full::default())
+                    .body(Full::new(body))
                     .map_err(peer_err)?;
+                *req.headers_mut() = headers;
+                req.headers_mut().insert(header::HOST, HeaderValue::from_static(PEER_HOST));
                 let resp = sender.send_request(req).await.map_err(peer_err)?;
-                let status = resp.status();
-                let ty = content_type(resp.headers());
-                let body = resp.into_body().collect().await.map_err(peer_err)?.to_bytes();
-                Ok((status, ty, body))
+                let (parts, body) = resp.into_parts();
+                let body = body.collect().await.map_err(peer_err)?.to_bytes();
+                Ok(WebAnswer { status: parts.status, headers: parts.headers, body })
             }
         }
     }
@@ -196,15 +288,38 @@ impl Api {
 mod tests {
     use super::*;
 
+    /// SPEC FR-L41.4 (2): a page's path keeps its own encoding and query, and one that would leave
+    /// the screen, encoded or not, is refused.
     #[test]
-    fn fr_s20_resource_path_encodes_parts_and_keeps_the_query() {
-        assert_eq!(web_resource_path("w1", "index.html").as_deref(), Some("/web/w1/index.html"));
-        assert_eq!(web_resource_path("w1", "/a b/c.js?v=1&x=2").as_deref(), Some("/web/w1/a%20b/c.js?v=1&x=2"));
-        assert_eq!(web_resource_path("w 1", "").as_deref(), Some("/web/w%201/"));
-        assert_eq!(web_resource_path("w1", "%2e%2e/x").as_deref(), Some("/web/w1/%252e%252e/x"));
-        for bad in ["..", "../x", "a/../b", "./a", "a/.", "a/..?q=1"] {
-            assert_eq!(web_resource_path("w1", bad), None, "{bad}");
+    fn fr_l41_4_request_path_stays_below_its_screen() {
+        assert_eq!(web_request_path("w1", "index.html").as_deref(), Some("/web/w1/index.html"));
+        assert_eq!(web_request_path("w1", "/a%20b/c@2.js?v=1&x=../y").as_deref(), Some("/web/w1/a%20b/c@2.js?v=1&x=../y"));
+        assert_eq!(web_request_path("w 1", "").as_deref(), Some("/web/w%201/"));
+        assert_eq!(web_request_path("w1", "a%2F..%2Fb").as_deref(), Some("/web/w1/a%2F..%2Fb"));
+        for bad in
+            ["..", "../x", "a/../b", "./a", "a/.", "a/..?q=1", "%2e%2e/x", ".%2E/x", "%2E", "a\\..\\b", "a\t/b", "a b", "x#y", "가"]
+        {
+            assert_eq!(web_request_path("w1", bad), None, "{bad:?}");
         }
+    }
+
+    /// SPEC FR-L41.4 (2): the page's credentials and origin do not reach the server.
+    #[test]
+    fn fr_l41_4_request_headers_leave_credentials_out() {
+        let h = |n: &str, v: &str| (n.to_string(), v.to_string());
+        let sent = sent_headers(&[
+            h("Accept", "text/html"),
+            h("Authorization", "Bearer page"),
+            h("Cookie", "a=b"),
+            h("Origin", "ember-web://w1"),
+            h("Referer", "ember-web://w1/"),
+            h("X-Ember-Owner", "key"),
+            h("Connection", "upgrade"),
+            h("X-CSRF", "1"),
+            h("bad name", "x"),
+        ]);
+        let names: Vec<&str> = sent.keys().map(|n| n.as_str()).collect();
+        assert_eq!(names, ["accept", "x-csrf"]);
     }
 
     #[test]

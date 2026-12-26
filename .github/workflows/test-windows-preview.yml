@@ -25,6 +25,9 @@ jobs:
             ember-units/ember-client
       # The renderer compose-rust's renderer-dev publishes for the schema hash and renderer/
       # tree of the compose-rust rev in Cargo.lock.
+      - name: The renderer download tries again after a 503
+        shell: pwsh
+        run: ./.github/scripts/tests/fetch-renderer.test.ps1
       - name: Fetch the renderer
         shell: pwsh
         run: ./.github/scripts/preview/fetch-renderer.ps1 -Out "$env:RUNNER_TEMP\renderer" -CargoLock ember-units/ember-client/Cargo.lock

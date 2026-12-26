@@ -52,7 +52,10 @@ use crate::app::ui::question::{self as qv, QuestionDraft};
 use crate::app::ui::tool_card;
 use crate::app::ui::Route;
 
-use super::compat::{Badge, Banner, CodeText, MessageText, Spinner, StatusIndicator};
+use super::a2ui_view::A2uiTurns;
+use super::compat::{
+    Badge, Banner, CodeText, MessageTextIn, Spinner, StatusIndicator, with_stream_cursor,
+};
 use super::components::{
     AppButton, BackButton, ButtonKind, Clickable, EmberCard, EmberField, FieldOptions,
     Label, NameThenPill, NamedClickable, Pill, PillTone, PopKind, PopMenu, PopRow, PopoverMenu,
@@ -317,7 +320,7 @@ pub fn ConversationActionsMenu(id: &str) {
     let s = services();
     let sid = id.to_string();
     let actions_menu = remember_with_key(format!("{sid}:actions_menu"), || {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("more"))
+        mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_MENU", "more"))
     });
 
     let info = {
@@ -422,7 +425,7 @@ pub fn SessionComputerMenu(id: &str, compact_trigger: bool) {
         mutable_state_of(None::<CurrentComputer>)
     });
     let computer_menu = remember_with_key(format!("{sid}:comp_menu"), || {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("computer"))
+        mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_MENU", "computer"))
     });
 
     {
@@ -842,13 +845,13 @@ pub fn ConversationView(id: &str, embedded: bool) {
     };
     // Review captures: `EMBER_CR_QUESTION=single|multi|secret|answered` adds a sample question.
     let (items, _keys) = match qv::debug_sample(
-        std::env::var("EMBER_CR_QUESTION").ok().as_deref(),
-        cfg!(debug_assertions),
+        crate::app::capture::env("EMBER_CR_QUESTION").as_deref(),
+        crate::app::capture::ON,
         s.client.read(|st| st.transcript(&sid).map_or(0, |t| t.last_seq)) + 1_000_000,
     ) {
         Some(extra) => {
             let (mut i, mut k) = (items, keys);
-            if qv::debug_first(std::env::var("EMBER_CR_QUESTION_FIRST").ok().as_deref(), cfg!(debug_assertions)) {
+            if qv::debug_first(crate::app::capture::env("EMBER_CR_QUESTION_FIRST").as_deref(), crate::app::capture::ON) {
                 k.insert(0, item_key(&extra));
                 i.insert(0, extra);
             } else {
@@ -859,6 +862,8 @@ pub fn ConversationView(id: &str, embedded: bool) {
         }
         None => (items, keys),
     };
+    // The conversation's A2UI surfaces, rebuilt from its messages whenever the transcript changes.
+    let a2ui = A2uiTurns::for_view(&sid, &items);
     let count = items.len();
 
     // ---- fork (FR-S5) --------------------------------------------------------------------------
@@ -1105,6 +1110,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                     }) };
                             } else {
                                 let items_row = group_shell_calls(&items);
+                                let a2ui_row = a2ui.clone();
                                 let sid_row = sid.clone();
                                 let agent_row = agent.clone();
                                 let exp_row = expanded;
@@ -1124,6 +1130,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                                         &ans_row,
                                                         computer_row.as_deref(),
                                                         false,
+                                                        &a2ui_row,
                                                     );
                                                 }
                                                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(12.0)) };
@@ -1781,6 +1788,7 @@ pub fn ShellGroupRow(
                             &ans_children,
                             computer_owned.as_deref(),
                             pane,
+                            &A2uiTurns::default(),
                         );
                     }
                 }) };
@@ -1791,6 +1799,9 @@ pub fn ShellGroupRow(
 
 /// Render one [`ConversationDisplayItem`]: either a single transcript row or a collapsible
 /// group of consecutive shell calls (FR-L5, #1075).
+///
+/// `a2ui` is the conversation's A2UI surfaces, so a message's `a2ui` block draws its surface.
+#[allow(clippy::too_many_arguments)]
 pub fn TranscriptDisplayRow(
     session: &str,
     agent: &str,
@@ -1799,10 +1810,11 @@ pub fn TranscriptDisplayRow(
     answering: &MutableState<HashSet<String>>,
     computer: Option<&str>,
     pane: bool,
+    a2ui: &A2uiTurns,
 ) {
     match item {
         ConversationDisplayItem::Single(inner) => {
-            TranscriptRow(session, agent, inner, expanded, answering, computer, pane);
+            TranscriptRow(session, agent, inner, expanded, answering, computer, pane, a2ui);
         }
         ConversationDisplayItem::ShellGroup(calls) => {
             ShellGroupRow(session, agent, calls, expanded, answering, computer, pane);
@@ -1811,6 +1823,7 @@ pub fn TranscriptDisplayRow(
 }
 
 /// One transcript entry (FR-L5..FR-L7, FR-S5).
+#[allow(clippy::too_many_arguments)]
 pub fn TranscriptRow(
     session: &str,
     _agent: &str,
@@ -1819,33 +1832,32 @@ pub fn TranscriptRow(
     answering: &MutableState<HashSet<String>>,
     computer: Option<&str>,
     pane: bool,
+    a2ui: &A2uiTurns,
 ) {
     let theme = ember_theme();
     let p = theme.palette;
     let sid = session.to_string();
 
     match item.clone() {
-        TranscriptItem::User { text, .. } => {
+        TranscriptItem::User { seq, text } => {
+            let a2ui = a2ui.clone();
             { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterEnd, modifier = Modifier::new().fill_max_width(), content = move || {
                     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
                                 .background(paint(p.hover))
                                 .corner_radius(CORNER_BUBBLE)
                                 .padding(10.0), content = move || {
-                            MessageText(&text, None);
+                            MessageTextIn(&text, None, Some((&a2ui, seq)));
                         }) };
                 }) };
         }
         TranscriptItem::Assistant {
-            text, streaming, ..
+            seq, text, streaming,
         } => {
+            let a2ui = a2ui.clone();
             { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().padding(2.0), content = move || {
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], content = move || {
-                            let shown = if streaming {
-                                format!("{text}\u{2589}")
-                            } else {
-                                text.clone()
-                            };
-                            MessageText(&shown, None);
+                            let shown = if streaming { with_stream_cursor(&text) } else { text.clone() };
+                            MessageTextIn(&shown, None, Some((&a2ui, seq)));
                             if streaming {
                                 Spinner(10.0);
                             }
@@ -2173,9 +2185,17 @@ pub fn TranscriptRow(
                     );
                 }) };
         }
-        // The web card (PWA 창으로 열기) opens the PWA window, which waits on the toolkit WebView
-        // (FR-L41, #1243); until it lands the transcript keeps the screen and draws no row.
-        TranscriptItem::WebScreen { .. } => {}
+        TranscriptItem::WebScreen { screen, title, .. } => {
+            let why = remember(crate::app::web_window::unavailable);
+            super::apps::WebCard(
+                crate::app::web_window::Target {
+                    screen,
+                    title: crate::app::installed_apps::shown_title(&title).to_owned(),
+                    session: Some(sid.clone()),
+                },
+                why,
+            );
+        }
     }
 }
 
@@ -2574,7 +2594,7 @@ mod tests {
     fn row_of(item: TranscriptItem, computer: Option<&str>, pane: bool) {
         let expanded = remember(|| mutable_state_of(HashSet::<String>::new()));
         let answering = remember(|| mutable_state_of(HashSet::<String>::new()));
-        TranscriptRow("demo-s1", "claude", &item, &expanded, &answering, computer, pane);
+        TranscriptRow("demo-s1", "claude", &item, &expanded, &answering, computer, pane, &A2uiTurns::default());
     }
 
     fn edit_item() -> TranscriptItem {
@@ -2964,7 +2984,7 @@ mod tests {
         let grouped = group_shell_calls(&items);
         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = move || {
             for item in grouped.iter() {
-                TranscriptDisplayRow("demo-s1", "claude", item, &expanded, &answering, None, false);
+                TranscriptDisplayRow("demo-s1", "claude", item, &expanded, &answering, None, false, &A2uiTurns::default());
             }
         }) };
     }

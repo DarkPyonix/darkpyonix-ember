@@ -38,6 +38,7 @@ pub use crate::app::ui::session::{
     token_value_text, token_width_pct, vendor_accent, InfoCard, KanbanColumn, PANE_H, PaneMove, PaneTab,
     PaneToggle, ProjectPanes, SIDE_LIST_W, SOON, Section, SessionView, SideListMode, UI_STRINGS,
     add_pane, can_move, close_pane, current_mode, environment_rows, ide_choices, kanban, SessionBranch,
+    ChangesCard, ContextCard, OutputRow, OutputsCard,
     kanban_column, lease_plan, mode_chip_label, mode_chip_warns, mode_rows, model_chip_label,
     move_pane, multi_view_paged, swipe_pane_width, SWIPE_GAP, reorder_pane, resolve_project, side_list_mode,
     side_sections, single_target, toolbar_fold_level, toolbar_width, view_chips_below,
@@ -330,7 +331,7 @@ pub fn ModelChip(session: &str, compact_label: bool) {
     let p = ember_theme().palette;
     let sid = session.to_string();
     let model_menu = remember_with_key(format!("{sid}:model"), || {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("model"))
+        mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_MENU", "model"))
     });
 
     let info = {
@@ -409,7 +410,7 @@ pub fn ModeChip(session: &str, _compact_label: bool) {
     let p = ember_theme().palette;
     let sid = session.to_string();
     let mode_menu = remember_with_key(format!("{sid}:mode"), || {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("mode"))
+        mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_MENU", "mode"))
     });
 
     let (agent, approve_all) = {
@@ -766,7 +767,7 @@ pub fn IdeMenu(session: &str) {
     });
     // `EMBER_CR_SESSION_MENU=ide` opens the chooser at start, for captures.
     let open = remember_with_key(sid.clone(), || {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("ide"))
+        mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_MENU", "ide"))
     });
     let is_phone = window.width_dp <= 560.0;
     let show_cur = window.width_dp >= 1280.0;
@@ -1320,6 +1321,7 @@ pub fn PaneTranscript(session: &str, agent: &str) {
                     }) };
             } else {
                 let items_c = crate::app::ui::conversation::group_shell_calls(&items);
+                let a2ui_c = super::a2ui_view::A2uiTurns::for_view(&sid, &items);
                 let sid_c = sid.clone();
                 let agent_c = agent_name.clone();
                 let exp_c = expanded;
@@ -1328,7 +1330,7 @@ pub fn PaneTranscript(session: &str, agent: &str) {
                 { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
                         { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(SP[1]), content = move || {
                                 for item in items_c.iter() {
-                                    TranscriptDisplayRow(&sid_c, &agent_c, item, &exp_c, &ans_c, computer_c.as_deref(), true);
+                                    TranscriptDisplayRow(&sid_c, &agent_c, item, &exp_c, &ans_c, computer_c.as_deref(), true, &a2ui_c);
                                 }
                                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(12.0)) };
                             }) };
@@ -1345,39 +1347,21 @@ pub fn PaneTranscript(session: &str, agent: &str) {
 /// New output is followed with the toolkit's scroll state, as the transcript is
 /// (compose-rust#385, `FollowNewest`): the pane opens at its newest line and stays there unless
 /// the reader scrolled up.
-/// Outside the demo it attaches as a read-only viewer to the project's one running agent terminal on
-/// the session's computer, and detaches when the pane leaves the screen (the terminal keeps running).
+/// Outside the demo it shows the member session's newest agent run, read-only, from the server's
+/// run record (FR-L18.11), and stops reading when the pane leaves the screen.
 pub fn PaneTerminal(member: &Member, project: &str) {
-    use crate::app::terminal_stream::{start_view_with, TermReach, TerminalHandle};
+    use crate::app::terminal_stream::{start_run_view, TermReach, TerminalHandle};
     use crate::app::ui::term_pane::{self as tp, TermRole, TermView};
     let p = ember_theme().palette;
     let demo = services().demo.is_some();
     let sid = member.session_id.clone();
-    let computer = remember_with_key(sid.clone(), || mutable_state_of(None::<String>));
     let revision = remember_with_key(sid.clone(), || mutable_state_of(0u64));
     let handle = remember_with_key(sid.clone(), || Rc::new(RefCell::new(None::<TerminalHandle>)));
     if !demo {
-        {
-            let (sid, computer) = (sid.clone(), computer);
-            launched_effect(sid.clone(), move || async move {
-                let (s_id, c_st) = (sid.clone(), computer);
-                run_shared(
-                    async move { services().client.api().session_computer(&s_id).await.map_err(|e| e.to_string()) },
-                    move |r: Result<CurrentComputer, String>| {
-                        if let Ok(c) = r {
-                            c_st.set(Some(c.computer.id));
-                        }
-                    },
-                );
-            });
-        }
-        let computer_id = computer.get();
-        let (handle_start, project_start) = (handle.clone(), project.to_string());
-        disposable_effect((sid.clone(), computer_id.clone()), move || {
-            if let Some(id) = &computer_id {
-                // Over the transport when the server is a peer (FR-N9, #867), else over HTTP as before.
-                *handle_start.borrow_mut() = Some(start_view_with(TermReach::of_app(), id, &project_start, None));
-            }
+        let (handle_start, sid_start) = (handle.clone(), sid.clone());
+        disposable_effect(sid.clone(), move || {
+            // Over the transport when the server is a peer (FR-N9, #867), else over HTTP.
+            *handle_start.borrow_mut() = Some(start_run_view(TermReach::of_app(), &sid_start, None));
             let handle_stop = handle_start.clone();
             on_dispose(move || {
                 if let Some(h) = handle_stop.borrow_mut().take() {
@@ -1400,13 +1384,11 @@ pub fn PaneTerminal(member: &Member, project: &str) {
     let _ = revision.get();
     let attached = handle.borrow().clone();
     let state = attached.as_ref().map(TerminalHandle::snapshot);
-    let pick = attached.as_ref().and_then(TerminalHandle::pick);
+    let no_run = attached.as_ref().is_some_and(TerminalHandle::no_run);
     let view = if demo {
         tp::view_for_member(true, None, &member.agent, &member.agent, project, &member.task)
-    } else if computer.get().is_none() {
-        TermView::Connecting
     } else {
-        tp::view_for_attached(state.as_ref(), pick.as_ref())
+        tp::view_for_run(state.as_ref(), no_run)
     };
     let note = |text: &str| {
         let text = text.to_string();
@@ -1559,7 +1541,7 @@ pub fn PaneComposer(session: &str, busy: bool, fit: PaneFit) {
 
 /// What a pane shows at its own measured width (FR-L18.7, #1362), following the mockup's
 /// `@container pane` rules in `session.css`: at 420 dp and below the header compacts (icon
-/// toggle, 24 dp avatar) and the composer drops the model and mode chips
+/// toggle, 24 dp avatar, no enlarge button) and the composer drops the model and mode chips
 /// (`.pane-c .pc-model{display:none}`); at 260 dp and below the avatar hides
 /// (`.pane-h .bot{display:none}`). A pane not measured yet (0 dp) takes the 420 rule and keeps
 /// its avatar.
@@ -1571,11 +1553,13 @@ pub struct PaneFit {
     pub avatar: bool,
     /// The icon toggle and the 24 dp avatar in place of the segment and the 28 dp avatar.
     pub compact_header: bool,
+    /// The button that opens the session in the single view.
+    pub enlarge: bool,
 }
 
 pub fn pane_fit(pane_w: f32) -> PaneFit {
     let compact_header = pane_header_uses_icon_toggle(pane_w);
-    PaneFit { chips: !compact_header, avatar: pane_w <= 0.0 || pane_w > 260.0, compact_header }
+    PaneFit { chips: !compact_header, avatar: pane_w <= 0.0 || pane_w > 260.0, compact_header, enlarge: !compact_header }
 }
 
 /// Whether the pane header shows the single icon toggle (`.ph-mode`) instead of the 대화/터미널
@@ -1764,17 +1748,20 @@ pub fn Pane(
                                 MiniSeg(cur_toggle, move |t| tg_seg.set(t));
                             }
 
-                            let enl = on_enlarge.clone();
-                            let id_enl = id.clone();
-                            Clickable(
-                                Modifier::new()
-                                    .size(28.0, 28.0)
-                                    .min_touch_target(super::vcs::ICON_TOUCH_TARGET)
-                                    .squircle(CORNER_SM),
-                                Alignment::Center,
-                                move || enl(id_enl.clone()),
-                                || NavIcon(ICON_EXPAND_SVG, p.muted.to_argb(), 14.0),
-                            );
+                            if fit.enlarge {
+                                let enl = on_enlarge.clone();
+                                let id_enl = id.clone();
+                                NamedClickable(
+                                    super::a11y::PANE_ENLARGE,
+                                    Modifier::new()
+                                        .size(28.0, 28.0)
+                                        .min_touch_target(super::vcs::ICON_TOUCH_TARGET)
+                                        .squircle(CORNER_SM),
+                                    Alignment::Center,
+                                    move || enl(id_enl.clone()),
+                                    || NavIcon(ICON_EXPAND_SVG, p.muted.to_argb(), 14.0),
+                                );
+                            }
 
                             let ui_close = ui.clone();
                             let proj_close = proj_owned.clone();
@@ -2293,6 +2280,9 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
     let branch = remember_with_key(sid.clone(), || mutable_state_of(SessionBranch::Loading));
     let collapsed = remember_with_key(sid.clone(), || mutable_state_of(HashSet::<usize>::new()));
     let is_demo = services().demo.is_some();
+    let context = remember_with_key(sid.clone(), || mutable_state_of(ContextCard::Loading));
+    let outputs = remember_with_key(sid.clone(), || mutable_state_of(OutputsCard::Loading));
+    let changes = remember_with_key(sid.clone(), || mutable_state_of(ChangesCard::Loading));
 
     {
         let sid_load = sid.clone();
@@ -2351,6 +2341,29 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
             );
         });
     }
+    // FR-L18.12 to FR-L18.14: the 컨텍스트, 결과물 and 변경 사항 cards, read when the panel opens and again
+    // when the session's status changes (each turn's end), only from the server's answers.
+    {
+        let status_key = rec.as_ref().map(|r| format!("{:?}", r.status)).unwrap_or_default();
+        let (sid_load, ctx_st, out_st, chg_st) = (sid.clone(), context, outputs, changes);
+        launched_effect((sid.clone(), status_key), move || async move {
+            let s_ctx = sid_load.clone();
+            run_shared(
+                async move { services().client.api().session_context(&s_ctx).await },
+                move |r| ctx_st.set(ContextCard::from_result(r)),
+            );
+            let s_out = sid_load.clone();
+            run_shared(
+                async move { services().client.api().session_outputs(&s_out).await },
+                move |r| out_st.set(OutputsCard::from_result(r)),
+            );
+            let s_chg = sid_load;
+            run_shared(
+                async move { services().client.api().session_changes(&s_chg).await },
+                move |r| chg_st.set(ChangesCard::from_result(r)),
+            );
+        });
+    }
     let comp_now = computer.get();
     let repository = rec
         .as_ref()
@@ -2388,6 +2401,12 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
                         let md_c = model_str.clone();
                         let comp_c = comp_str.clone();
                         let title_text = card.label();
+                        let ctx_now = context.get();
+                        let out_now = outputs.get();
+                        let chg_now = changes.get();
+                        let header_ctx = ctx_now.lines().map(|(head, _)| head);
+                        let header_out = if card == InfoCard::Outputs { out_now.count() } else { None };
+                        let header_chg = if card == InfoCard::Changes { chg_now.totals() } else { None };
 
                         EmberCard(false, true, None, Some(SP[2]), None, move || {
                             { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new().fill_max_width(), content = move || {
@@ -2420,6 +2439,18 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
                                                         12.0,
                                                     );
                                                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                                                    if card == InfoCard::Context
+                                                        && let Some(h) = &header_ctx
+                                                    {
+                                                        Label(h, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                                                    }
+                                                    if let Some(n) = header_out {
+                                                        Label(&n.to_string(), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                                                    }
+                                                    if let Some((add, del)) = &header_chg {
+                                                        Label(add, Fs::Xs, Weight::Medium, Some(paint(p.green.strong)), Some(1));
+                                                        Label(del, Fs::Xs, Weight::Medium, Some(paint(p.red.strong)), Some(1));
+                                                    }
                                                 }) };
                                         },
                                     );
@@ -2487,6 +2518,45 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
                                                     Label(SOON, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
                                                 }
                                             }
+                                            InfoCard::Context => match (ctx_now.note(), ctx_now.lines(), ctx_now.fraction()) {
+                                                (Some(note), _, _) => Label(note, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(2)),
+                                                (None, Some((head, figures)), Some(fraction)) => {
+                                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), content = move || {
+                                                            Label(&head, Fs::Sm, Weight::Semibold, None, Some(1));
+                                                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                                                            Label(&figures, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                                                        }) };
+                                                    TrackBar(fraction * 100.0, 6.0, p.blue.strong);
+                                                }
+                                                _ => {}
+                                            },
+                                            InfoCard::Outputs => match &out_now {
+                                                OutputsCard::Loading => Label(crate::app::ui::session::PANEL_LOADING, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1)),
+                                                OutputsCard::Note(note) => Label(note, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(2)),
+                                                OutputsCard::Ready(rows) => {
+                                                    for r in rows.iter() {
+                                                        OutputLine(r);
+                                                    }
+                                                }
+                                            },
+                                            InfoCard::Changes => match &chg_now {
+                                                ChangesCard::Loading => Label(crate::app::ui::session::PANEL_LOADING, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1)),
+                                                ChangesCard::Note(note) => Label(note, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(2)),
+                                                ChangesCard::Ready { rows, .. } => {
+                                                    for r in rows.iter() {
+                                                        let row = r.clone();
+                                                        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), content = move || {
+                                                                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), {
+                                                                    Label(&row.path, Fs::Sm, Weight::Regular, None, Some(1));
+                                                                }) };
+                                                                if let Some((add, del)) = row.counts {
+                                                                    Label(&format!("+{add}"), Fs::Xs, Weight::Medium, Some(paint(p.green.strong)), Some(1));
+                                                                    Label(&format!("-{del}"), Fs::Xs, Weight::Medium, Some(paint(p.red.strong)), Some(1));
+                                                                }
+                                                            }) };
+                                                    }
+                                                }
+                                            },
                                         }
                                     }
                                 }) };
@@ -2496,13 +2566,45 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
         }) };
 }
 
+/// One pull request of the 결과물 card; a press opens its page in the browser.
+fn OutputLine(row: &OutputRow) {
+    let p = ember_theme().palette;
+    let content = {
+        let row = row.clone();
+        move || {
+            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), {
+                    NavIcon(ICON_GIT_SVG, p.muted.to_argb(), 16.0);
+                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), {
+                        Label(&row.text, Fs::Sm, Weight::Regular, None, Some(1));
+                    }) };
+                    if let Some(state) = row.state {
+                        Label(state, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    }
+                }) };
+        }
+    };
+    match row.url.clone() {
+        Some(url) => Clickable(
+            Modifier::new().fill_max_width(),
+            Alignment::CenterStart,
+            move || {
+                if ember_platform::open::url(&url).is_err() {
+                    notice::post("브라우저를 열지 못했습니다");
+                }
+            },
+            content,
+        ),
+        None => content(),
+    }
+}
+
 /// One member's conversation with the right panel (inline on expanded, a sheet elsewhere).
 pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clone + 'static) {
     let ui = shared_ui().clone();
     let window = current_window_size();
     let p = ember_theme().palette;
     let sid = session.to_string();
-    let env_info = std::env::var("EMBER_CR_SESSION_INFO").ok();
+    let env_info = crate::app::capture::env("EMBER_CR_SESSION_INFO");
     let info_open = remember_with_key(sid.clone(), || {
         mutable_state_of(env_info.as_deref() == Some("1"))
     });
@@ -3759,7 +3861,7 @@ pub fn StatusView(
 
     let page_scroll = cu::remember_scroll_state();
     let cards_size = compose_rust::runtime::remember_node_size();
-    if status_capture_at_cards(std::env::var("EMBER_CR_SCROLL").ok().as_deref()) {
+    if status_capture_at_cards(crate::app::capture::env("EMBER_CR_SCROLL").as_deref()) {
         ScrollToStatusCards(page_scroll.clone(), cards_size, status_page_pad(window.width_dp));
     }
     { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &page_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
@@ -4065,6 +4167,7 @@ fn WebMenu(
         .collect();
     let port_input = remember(|| mutable_state_of(String::new()));
     let load_now = load.clone();
+    let here = host.is_some_and(|h| h.local);
     let host_direct = host.cloned();
     let port_submit = port_input;
     let dismiss_direct = on_dismiss.clone();
@@ -4075,12 +4178,15 @@ fn WebMenu(
         });
         match url {
             Ok(url) => {
-                if ember_platform::open::url(&url).is_err() {
-                    notice::post("브라우저를 열지 못했습니다");
-                } else {
-                    port_submit.set(String::new());
-                    let mut d = dismiss_direct.clone();
-                    d();
+                let here = host_direct.as_ref().is_some_and(|h| h.local);
+                match crate::app::rivet::open_page(&url, here) {
+                    Err(crate::app::rivet::OpenError::Refused(r)) => notice::post(r.reason()),
+                    Err(crate::app::rivet::OpenError::Failed(_)) => notice::post("브라우저를 열지 못했습니다"),
+                    Ok(_) => {
+                        port_submit.set(String::new());
+                        let mut d = dismiss_direct.clone();
+                        d();
+                    }
                 }
             }
             Err(msg) => notice::post(msg),
@@ -4147,17 +4253,17 @@ fn WebMenu(
         },
         on_dismiss,
         move |idx| match web_tap(&load_now, idx) {
-            WebTap::Open(url) => {
-                if ember_platform::open::url(&url).is_err() {
-                    notice::post("브라우저를 열지 못했습니다");
-                }
-            }
+            WebTap::Open(url) => match crate::app::rivet::open_page(&url, here) {
+                Err(crate::app::rivet::OpenError::Refused(r)) => notice::post(r.reason()),
+                Err(crate::app::rivet::OpenError::Failed(_)) => notice::post("브라우저를 열지 못했습니다"),
+                Ok(_) => {}
+            },
             // An address that is a guess: open it, and say it may not open (FR-L18, #519).
             WebTap::OpenSaying(url, text) => {
-                if ember_platform::open::url(&url).is_err() {
-                    notice::post("브라우저를 열지 못했습니다");
-                } else {
-                    notice::post(text);
+                match crate::app::rivet::open_page(&url, here) {
+                    Err(crate::app::rivet::OpenError::Refused(r)) => notice::post(r.reason()),
+                    Err(crate::app::rivet::OpenError::Failed(_)) => notice::post("브라우저를 열지 못했습니다"),
+                    Ok(_) => notice::post(text),
                 }
             }
             WebTap::Say(text) => notice::post(text),
@@ -4748,7 +4854,7 @@ pub fn SessionScreen(focus: Option<String>) {
     });
 
     let view = remember(|| {
-        if let Ok(env_v) = std::env::var("EMBER_CR_SESSION_VIEW")
+        if let Some(env_v) = crate::app::capture::env("EMBER_CR_SESSION_VIEW")
             && let Some(v) = SessionView::from_key(env_v.trim()) {
                 return mutable_state_of(v);
             }
@@ -4758,7 +4864,7 @@ pub fn SessionScreen(focus: Option<String>) {
     });
 
     let project = remember(|| {
-        if let Ok(env_p) = std::env::var("EMBER_CR_SESSION_PROJECT")
+        if let Some(env_p) = crate::app::capture::env("EMBER_CR_SESSION_PROJECT")
             && !env_p.trim().is_empty() {
                 return mutable_state_of(Some(env_p.trim().to_string()));
             }
@@ -4771,19 +4877,19 @@ pub fn SessionScreen(focus: Option<String>) {
 
     let query = remember(|| mutable_state_of(String::new()));
     let drawer = remember(|| {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_DRAWER").as_deref() == Ok("1"))
+        mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_DRAWER", "1"))
     });
     let drawer_focus = cu::use_focus_handle();
     let rail_collapsed = remember(|| mutable_state_of(false));
     let new_member_open = remember(|| {
-        mutable_state_of(std::env::var("EMBER_CR_SESSION_NEW_MEMBER").as_deref() == Ok("1"))
+        mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_NEW_MEMBER", "1"))
     });
     // `EMBER_CR_SESSION_MENU=project` opens the project menu at start, for captures.
-    let project_menu = remember(|| mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("project")));
+    let project_menu = remember(|| mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_MENU", "project")));
     let web_menu = remember(|| mutable_state_of(false));
     // 버전 관리 opens as a sheet over the conversation (FR-L18, #495); `EMBER_CR_SESSION_VCS=1`
     // opens it at start for captures.
-    let vcs_open = remember(|| mutable_state_of(std::env::var("EMBER_CR_SESSION_VCS").as_deref() == Ok("1")));
+    let vcs_open = remember(|| mutable_state_of(crate::app::capture::is("EMBER_CR_SESSION_VCS", "1")));
     let web_pages = remember(|| mutable_state_of(WebPagesLoad::Loading));
     // The 웹 페이지 menu's `computer · ip` line, read with the ports.
     let web_sub = remember(|| mutable_state_of(None::<String>));
@@ -4894,7 +5000,7 @@ pub fn SessionScreen(focus: Option<String>) {
     };
 
     // `EMBER_CR_SESSION_WEB=1` opens the 웹 페이지 list at start, for captures without clicks.
-    if std::env::var("EMBER_CR_SESSION_WEB").as_deref() == Ok("1") {
+    if crate::app::capture::is("EMBER_CR_SESSION_WEB", "1") {
         let open = open_web_menu.clone();
         launched_effect((), move || {
             let open = open.clone();
@@ -5583,7 +5689,7 @@ mod tests {
         assert!(src.contains("proj_mod.expanded(proj_open)"), "the control says whether the menu is open");
         assert!(src.contains("ProjectSwitchMenu(&project_menu, &boxes, &current, &project, &ui, control);"));
         assert!(src.contains("ProjectSwitchMenu(&project_menu, &boxes, &current, &project, &ui, || {});"), "the phone sheet");
-        assert!(src.contains("EMBER_CR_SESSION_MENU\").as_deref() == Ok(\"project\")"));
+        assert!(src.contains("EMBER_CR_SESSION_MENU\", \"project\")"));
         assert!(!src.contains("// Project picker OptionSheet"));
         for b in [&mode, &ide, &web, &model] {
             assert!(!b.contains("OptionSheet("), "no centred option sheet is left in {b:.40}");
@@ -5843,14 +5949,14 @@ mod tests {
             self.modifiers.iter().filter(|(n, _)| *n == id).map(|(_, m)| m.as_str()).collect()
         }
 
+        /// The live node named `name`, if there is one.
+        fn named(&self, name: &str) -> Option<u32> {
+            self.names.iter().filter(|(n, s)| s == name && self.parents.contains_key(n)).map(|(n, _)| *n).next_back()
+        }
+
         /// The live send button.
         fn send(&self) -> u32 {
-            self.names
-                .iter()
-                .filter(|(n, s)| s == super::super::a11y::SEND && self.parents.contains_key(n))
-                .map(|(n, _)| *n)
-                .next_back()
-                .expect("a send button in the composer")
+            self.named(super::super::a11y::SEND).expect("a send button in the composer")
         }
 
         /// The composer row and the child of it that holds the send button: the first ancestor
@@ -5915,6 +6021,25 @@ mod tests {
         let t = pane_at(902.0);
         let kids = t.children(t.composer_row().0);
         assert!(kids.len() > 2, "one pane to a row keeps the model and mode chips: {kids:?}");
+        crate::app::ui::window_size::set_opened_for_test(None);
+        compose_rust::window::reset_window_size();
+    }
+
+    /// FR-L18.7 (#1459): the mockup hides `.ph-focus` in a pane of 420 px and below.
+    #[test]
+    fn fr_l18_7_a_pane_at_420_dp_and_below_has_no_enlarge_button() {
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        let touch = format!("{:?}", compose_rust::schema::Modifier::MinTouchTarget { size: 44.0 });
+        for pane_w in [421.0, 445.0, 902.0] {
+            let t = pane_at(pane_w);
+            let enlarge = t.named(super::super::a11y::PANE_ENLARGE).unwrap_or_else(|| panic!("no enlarge button at {pane_w} dp"));
+            assert!(t.mods(enlarge).contains(&touch.as_str()), "{pane_w} dp: {:?}", t.mods(enlarge));
+        }
+        for pane_w in [420.0, 293.0, 217.0] {
+            assert_eq!(pane_at(pane_w).named(super::super::a11y::PANE_ENLARGE), None, "{pane_w} dp");
+        }
         crate::app::ui::window_size::set_opened_for_test(None);
         compose_rust::window::reset_window_size();
     }
@@ -6515,7 +6640,7 @@ mod tests {
     }
 
     /// FR-L34.3 (#1070): the phone IDE button (32x32), phone menu square (32x32), and the pane
-    /// header's grip (18x28), switch (28x28), enlarge (28x28) and close (28x28) buttons all emit
+    /// header's grip (18x28), switch (28x28) and close (28x28) buttons all emit
     /// `MinTouchTarget(44.0)` without growing their drawn dimensions.
     #[test]
     fn fr_l34_3_phone_ide_menu_and_pane_header_buttons_emit_44_dp_touch_target() {
@@ -6552,7 +6677,7 @@ mod tests {
         }
 
         // 3. Pane header buttons before the pane is measured (0 dp takes the 420 rule, so icon_toggle is true):
-        // grip (18x28) and switch, enlarge, close (each 28x28).
+        // grip (18x28) and switch, close (each 28x28). A pane this narrow has no enlarge button.
         let pane_sent = PaneTabSent::of(host_pane_phone);
         let grip = pane_sent.clicked.iter().copied().find(|&id| {
             let mods = pane_sent.mods(id);
@@ -6571,7 +6696,7 @@ mod tests {
                 mods.iter().any(|m| m == "Width(28.0)") && mods.iter().any(|m| m == "Height(28.0)")
             })
             .collect();
-        assert_eq!(square_btns.len(), 3, "expected switch, enlarge and close 28x28 buttons: {square_btns:?}");
+        assert_eq!(square_btns.len(), 2, "expected switch and close 28x28 buttons: {square_btns:?}");
         for id in square_btns {
             let mods = pane_sent.mods(id);
             assert!(mods.contains(&want_touch), "pane header 28x28 button {id} missing 44 dp touch target: {mods:?}");

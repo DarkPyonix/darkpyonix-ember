@@ -23,7 +23,12 @@ pub struct TermServer {
 impl TermServer {
     /// A node whose `darkpyonix` is `keepers'`, serving work to the returned client only.
     pub async fn start(config: NodeConfig, keepers: &CoreKeepers) -> (WorkClient, Self) {
-        let node = Node::new(config).unwrap().with_darkpyonix_bin(keepers.bin());
+        Self::start_with(config, keepers.bin()).await
+    }
+
+    /// [`TermServer::start`] with the `darkpyonix` given.
+    pub async fn start_with(config: NodeConfig, darkpyonix: &std::path::Path) -> (WorkClient, Self) {
+        let node = Node::new(config).unwrap().with_darkpyonix_bin(darkpyonix);
         let net = MemNetwork::new();
         let (node_t, server_t) = (Network::in_memory(&net), net.transport());
         node_t.gate().allow(server_t.peer_id());

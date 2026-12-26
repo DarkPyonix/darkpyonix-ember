@@ -27,6 +27,9 @@ pub use network::HubEnrolment;
 #[cfg(feature = "letify")]
 pub use network::NetworkConfig;
 
+#[cfg(any(feature = "hub", feature = "letify"))]
+pub mod http_client;
+
 #[cfg(feature = "hub")]
 pub mod hub;
 

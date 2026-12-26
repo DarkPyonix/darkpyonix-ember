@@ -149,6 +149,8 @@ pub struct SharedUi {
     /// The latest message for the user in the shell's window, posted from any thread (see
     /// `cr::notice`).
     pub notice: MutableState<Option<(u64, String)>>,
+    /// Goes up when the shell's window is to come forward (FR-L41.4 (5)).
+    pub shell_focus: MutableState<u32>,
     /// The latest message of each editor window, by window id: a notice an editor posts shows in
     /// that editor's window (see `cr::notice`).
     pub editor_notices: MutableState<std::collections::HashMap<u32, (u64, String)>>,
@@ -203,14 +205,15 @@ impl SharedUi {
             editors: mutable_state_of(Vec::new()),
             theme_pref: mutable_state_of(theme),
             notice: mutable_state_of(None),
+            shell_focus: mutable_state_of(0),
             editor_notices: mutable_state_of(Default::default()),
             detail_open: mutable_state_of(false),
             characters: mutable_state_of(None),
             owner_claim: mutable_state_of(Default::default()),
             owner_claim_dismissed: mutable_state_of(None),
             account_open: mutable_state_of(account_sheet_hook(
-                cfg!(debug_assertions),
-                std::env::var("EMBER_CR_ACCOUNT_SHEET").ok().as_deref(),
+                crate::app::capture::ON,
+                crate::app::capture::env("EMBER_CR_ACCOUNT_SHEET").as_deref(),
             )),
             local_server: mutable_state_of(Default::default()),
             restarting: mutable_state_of(false),
@@ -253,6 +256,12 @@ impl SharedUi {
 
     pub fn open_conversation(&self, id: &str) {
         self.go(Route::Conversation(id.to_string()));
+    }
+
+    /// Opens a conversation and brings the shell's window forward (FR-L41.4 (5)).
+    pub fn bring_conversation(&self, id: &str) {
+        self.open_conversation(id);
+        self.shell_focus.update(|n| *n += 1);
     }
 
     pub fn set_menu(&self, menu: NavMenu) {
@@ -412,7 +421,7 @@ pub fn shared_ui() -> &'static SharedUi {
 }
 
 /// `EMBER_CR_ACCOUNT_SHEET=1` starts with the account button's sheet open, for the review
-/// captures of `FR-L37` (메인 서버 설정 on demo data, 계정 with a server). Debug builds only.
+/// captures of `FR-L37` (메인 서버 설정 on demo data, 계정 with a server). Review-capture builds only.
 fn account_sheet_hook(debug: bool, value: Option<&str>) -> bool {
     debug && value == Some("1")
 }

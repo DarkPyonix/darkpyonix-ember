@@ -271,6 +271,69 @@ fn fr_l31_the_save_chord_on_the_page_asks_the_session_to_save_the_active_documen
     assert!(sent.contains(&format!("save {FILE} generation 7 version 0")), "{sent:?}");
 }
 
+/// The nodes a batch made as code editors, and the nodes it asks the renderer to focus.
+fn editors_and_focus(batch: &[u8]) -> (Vec<u32>, Vec<u32>) {
+    use dioxus_compose::protocol::{Mutation, decode_batch};
+    let (mut editors, mut focus) = (Vec::new(), Vec::new());
+    for record in decode_batch(batch).expect("decode") {
+        match record {
+            Mutation::Create { node_id, widget: dioxus_compose::schema::WidgetKind::CodeEditor } => editors.push(node_id),
+            Mutation::RequestFocus { node_id } => focus.push(node_id),
+            _ => {}
+        }
+    }
+    (editors, focus)
+}
+
+// FR-L31.29 (#1548): a file opened as a full tab has the keyboard once its editor is on screen, though
+// the session opens it later; so does one that is already open. A preview leaves the keyboard in the list.
+#[test]
+fn fr_l31_29_a_file_opened_from_quick_open_has_the_keyboard() {
+    let _guard = crate::app::services::test_guard();
+    // The page of the window, on a host that answers when the test says so.
+    drop(Page::open());
+    let mut page = dioxus_compose::Host::html(app, super::page::config);
+    let mut batches = vec![page.rebuild().expect("rebuild").to_vec()];
+    let mut at = 0;
+    let mut draw = |page: &mut dioxus_compose::Host| {
+        let (mut editors, mut focus) = (Vec::new(), Vec::new());
+        // The pane is told its box by a first layout, and draws its editor in the next frame.
+        for _ in 0..4 {
+            at += 16_000_000;
+            batches.push(page.render_frame(at).expect("render").to_vec());
+        }
+        for batch in batches.drain(..) {
+            let (e, f) = editors_and_focus(&batch);
+            editors.extend(e);
+            focus.extend(f);
+        }
+        (editors, focus)
+    };
+    draw(&mut page);
+
+    let s = super::shared();
+    super::page::open_tab_file(&s, FILE);
+    let (editors, _) = draw(&mut page);
+    assert_eq!(editors, Vec::<u32>::new(), "the session has not opened the file yet");
+    s.host.state.lock().unwrap().updates.push(opened(7));
+    crate::app::editor_host::redraw(s.revision);
+    let (editors, focus) = draw(&mut page);
+    let [editor] = editors[..] else { panic!("one editor is drawn: {editors:?}") };
+    assert_eq!(focus, [editor]);
+
+    crate::app::editor_host::redraw(s.revision);
+    assert_eq!(draw(&mut page).1, Vec::<u32>::new(), "it is asked once");
+    super::page::open_tab_file(&s, FILE);
+    assert_eq!(draw(&mut page).1, [editor], "the file is already open");
+    super::page::open_preview(&s, FILE);
+    assert_eq!(draw(&mut page).1, Vec::<u32>::new(), "a preview leaves the keyboard where it is");
+
+    // FR-L31.42: 편집 on a breakpoint opens its file too, and the keyboard is for the condition field.
+    let edit = crate::app::ui::editor_debug_view::ViewAction::EditBreakpoint { id: "bp".into(), uri: uri(), line: 1 };
+    crate::app::ui::editor_debug_view::act(&s, edit);
+    assert_eq!(draw(&mut page).1, Vec::<u32>::new(), "the file's editor does not take the keyboard");
+}
+
 // FR-L31 (#618, item 2): a file that could not be opened shows why in the editor area; a click on its
 // row again clears the reason and asks again; Opened clears it and shows the editor.
 #[test]
@@ -776,7 +839,7 @@ fn fr_l31_37_the_top_bar_draws_no_part_over_another_at_any_width() {
     use compose_rust::protocol::HostEvent;
     use compose_rust::{EventPayload, WindowHeightClass, WindowSizeClass};
     let _guard = crate::app::services::test_guard();
-    for (width, leading) in [(390.0_f32, 0.0_f32), (390.0, 78.0), (560.0, 78.0), (768.0, 78.0), (1024.0, 78.0), (1440.0, 78.0)] {
+    for (width, leading) in [(390.0_f32, 0.0_f32), (390.0, 78.0), (560.0, 78.0), (600.0, 78.0), (768.0, 78.0), (900.0, 78.0), (1024.0, 78.0), (1440.0, 78.0)] {
         // A toolkit Host resets the window's measurement when it is made, so it comes first.
         let mut toolkit = compose_rust::Host::new(|| Box::new(compose_rust::Recomposer::new(toolkit_probe)));
         toolkit.rebuild().expect("rebuild");
@@ -813,6 +876,14 @@ fn fr_l31_37_the_top_bar_draws_no_part_over_another_at_any_width() {
             assert!(pair[0].1 <= pair[1].0 + 0.5, "at {width} (controls {leading}) two parts overlap: {parts:?}");
         }
         assert!(parts.last().is_some_and(|p| p.1 <= width), "at {width} a part leaves the window: {parts:?}");
+
+        // The find pill holds its shortcut: a crowded bar shortens the names, not the pill.
+        let hint = page.all_where(|id| page.has_class(id, "ed-sc") && page.parent(id).is_some_and(|p| page.has_class(p, "ed-find")));
+        assert_eq!(hint.len(), 1, "the find pill has one shortcut");
+        if let Some((a, b)) = span(hint[0]) {
+            let (from, to) = page.parent(hint[0]).and_then(span).expect("a shown shortcut's pill is shown");
+            assert!(from <= a && b <= to, "at {width} the shortcut {a}..{b} leaves the find pill {from}..{to}");
+        }
 
         // A name is cut inside its button, never drawn past it.
         let labels = page.all_where(|id| page.has_class(id, "ellipsis") && inside(id) && page.parent(id).is_some_and(is_button));
@@ -880,7 +951,78 @@ fn fr_l31_29_quick_open_hangs_under_the_find_pill_in_one_frame() {
     assert!(near(query.2, list.2 - 2.0), "the query row spans the popover inside its border: query {query:?}, list {list:?}");
 }
 
+/// FR-L31.29 (#1548): the pieces of a name whose letters match the query are one item of the row,
+/// so the name reads as one word.
+#[test]
+fn fr_l31_29_matched_letters_stay_in_the_name() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open_styled();
+    let files = [format!("{ROOT}/head.py")];
+    super::shared().host.state.lock().unwrap().file_items = std::sync::Arc::new(crate::app::ui::palette::file_items(ROOT, &files));
+    let pill = page.find("class", "ed-find").expect("the find pill");
+    page.dom.click_node(pill);
+    page.dom.render();
+    let list = page.find_where("the quick open list", |id| page.attr(id, "role").as_deref() == Some("dialog")).expect("quick open");
+    let field = page
+        .all_where(|id| page.dom.document().get_node(id).and_then(|n| n.element_data()).is_some_and(|e| &*e.name.local == "input"))
+        .into_iter()
+        .find(|&id| page.inside(id, list))
+        .expect("the query field");
+    page.dom.input(field, "a.py");
+    page.dom.render();
+    let hits = page.all_where(|id| page.inside(id, list) && page.attr(id, "style").is_some_and(|s| s.contains("--fw-semibold")));
+    assert!(hits.len() >= 2, "head.py matches a.py in two places: {}", page.text());
+    for hit in hits {
+        let name = page.parent(hit).expect("inside the name");
+        assert!(page.has_class(name, "ed-palname"), "a matched piece is inside the name");
+        assert_eq!(page.parent(name).and_then(|row| page.attr(row, "role")).as_deref(), Some("option"));
+    }
+}
+
+/// FR-L31.25 (#1551): a session with a title and a last message takes the height of its lines in
+/// the 에이전트 window, so the next session starts under it.
+#[test]
+fn fr_l31_25_a_session_row_is_as_high_as_its_lines() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open_styled();
+    let session = |id: &str| crate::app::ui::editor_agent::AgentSession {
+        id: id.into(),
+        title: "창 확인".into(),
+        member: id.into(),
+        role: "리뷰".into(),
+        agent: "codex".into(),
+        status: "완료".into(),
+        status_badge: "ok".into(),
+        preview: "마지막 메시지".into(),
+        turns: vec![],
+    };
+    super::shared().agent.state.lock().unwrap().sessions = vec![session("one"), session("two")];
+    let stripe = page
+        .find_where("the 에이전트 stripe button", |id| {
+            page.attr(id, "aria-pressed").is_some() && page.attr(id, "title").is_some_and(|t| t.starts_with("에이전트"))
+        })
+        .expect("the 에이전트 stripe button");
+    page.dom.click_node(stripe);
+    page.dom.render();
+    let list = page.find("aria-label", "팀원 세션 목록").expect("the sessions");
+    let rows = page.all_where(|id| page.has_class(id, "ed-prow") && page.parent(id) == Some(list));
+    assert!(rows.len() >= 2, "{}", page.text());
+    let row_boxes = page.boxes(&rows.iter().map(|&id| ("a session", id)).collect::<Vec<_>>());
+    for pair in row_boxes.windows(2) {
+        assert!(pair[1].1 >= pair[0].1 + pair[0].3 - 0.5, "rows overlap: {row_boxes:?}");
+    }
+    for row in &row_boxes {
+        // Three lines and the row's own padding do not fit in the 30 px of a one-line row.
+        assert!(row.3 > 45.0, "a row is as high as its lines: {row_boxes:?}");
+    }
+}
+
 impl Page {
+    /// Whether `node` is under `ancestor`.
+    fn inside(&self, node: NodeId, ancestor: NodeId) -> bool {
+        std::iter::successors(self.parent(node), |&id| self.parent(id)).any(|id| id == ancestor)
+    }
+
     /// Every element in the page that `matches`, in document order.
     fn all_where(&self, matches: impl Fn(NodeId) -> bool) -> Vec<NodeId> {
         let mut found: Vec<NodeId> = self.connected().into_iter().filter(|&id| matches(id)).collect();

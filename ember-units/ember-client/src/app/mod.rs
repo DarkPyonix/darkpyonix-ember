@@ -4,6 +4,7 @@
 //! the only "browser" this app ever involves is the user's own, which it asks the OS to open
 //! for VS Code Web. `tests/no_webview.rs` and `.github/scripts/checks/check-no-webview.sh` enforce it.
 //!
+//! - [`a2ui`]: A2UI surfaces sent in a conversation, parsed and kept without UI code (FR-L43).
 //! - [`config`]: server URL and data paths.
 //! - [`device_link`]: the app as a device of a server over the transport (FR-N9, #856).
 //! - [`key_problem`]: why the app cannot get its device key at start (FR-S13).
@@ -16,13 +17,19 @@
 //!   (FR-L31).
 //! - [`open_windows`]: the record of the open IDE and editor windows, opened again at the next
 //!   start, and the single-instance lock (FR-P8 (3)).
+//! - [`clock`]: the time the screens read, which a preview holds still (FR-L37).
 //! - [`login_start`]: starting the app at login (FR-P8 (4b)).
+//! - [`installed_apps`]: the web-screen apps installed from the 앱 list (FR-L41.2, #1243).
 //! - [`self_update`]: the Velopack startup hook and the update check (NFR-R2, #880).
 //! - [`ui`]: the screens.
 
+pub mod a2ui;
+pub mod a2ui_assets;
 pub mod android;
 pub mod atomic_file;
 pub mod bridge;
+pub mod capture;
+pub mod clock;
 pub mod config;
 pub mod demo;
 pub mod device_link;
@@ -31,6 +38,8 @@ pub mod export;
 pub mod fs_watch;
 pub mod hub_pairing;
 pub mod editor_backup;
+pub mod installed_apps;
+pub mod lifecycle;
 pub mod login_start;
 pub mod editor_host;
 pub mod editor_reach;
@@ -42,13 +51,16 @@ pub mod open_editors;
 pub mod open_windows;
 pub mod owner_claim;
 pub mod prefs;
+pub mod rivet;
 pub mod self_update;
 pub mod services;
+pub mod terminal_cursor;
 pub mod terminal_input;
 pub mod terminal_reconnect;
 pub mod terminal_list;
 pub mod terminal_stream;
 pub mod ui;
+pub mod web_window;
 
 use std::sync::{Arc, Mutex};
 
@@ -96,7 +108,7 @@ pub fn launch() {
 /// Shows why there is no device key (FR-S13) and ends the process with that window. 다시 시도
 /// starts the app again, so the keystore is asked again. The VS Code window's helper (`stand_in`)
 /// waits for the new process and ends as it did, because the shell watches the helper.
-fn show_key_problem(problem: KeyProblem, stand_in: bool) -> ! {
+pub(crate) fn show_key_problem(problem: KeyProblem, stand_in: bool) -> ! {
     tracing::error!("device key: {}", problem.detail);
     if !ui::cr::key_problem::launch(problem) {
         std::process::exit(2);
@@ -116,6 +128,14 @@ fn show_key_problem(problem: KeyProblem, stand_in: bool) -> ! {
 /// it once: the desktop `main` through [`launch`], and the Android entry (`android`, FR-L36).
 /// Without this device's key nothing is installed, and the entry point shows the reason (FR-S13).
 pub(crate) fn prepare(platform: config::AppPlatform) -> Result<(), KeyProblem> {
+    // The VS Code window's helper only dials the relay with the client's `Api` (INTENT D55).
+    prepare_as(platform, ide::parse_vscode_window_args(std::env::args()).is_some())
+}
+
+/// [`prepare`] for a process beside the shell (`helper`): the same server and credential, with no
+/// push connection, no sync and no cache writer of its own. The web screen window is one
+/// (FR-L41.4 (1)).
+pub(crate) fn prepare_as(platform: config::AppPlatform, helper: bool) -> Result<(), KeyProblem> {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("EMBER_LOG").unwrap_or_else(|_| {
@@ -123,6 +143,10 @@ pub(crate) fn prepare(platform: config::AppPlatform) -> Result<(), KeyProblem> {
             }),
         )
         .try_init();
+    // The preview script refuses a build whose log lacks this line (FR-L37).
+    if capture::ON {
+        tracing::info!("review hooks on");
+    }
 
     // This device's key is kept in the OS keystore where one answers (FR-S13).
     ember_network::keystore::install_from_env()
@@ -211,17 +235,14 @@ pub(crate) fn prepare(platform: config::AppPlatform) -> Result<(), KeyProblem> {
         tracing::info!("demo mode: serving demo data, no server contacted");
         source
     });
-    // The VS Code window's helper only dials the relay with the client's `Api`: no push
-    // connection, no sync and no cache writer beside the shell's (INTENT D55).
-    let vscode_helper = ide::parse_vscode_window_args(std::env::args()).is_some();
-    if demo.is_none() && !vscode_helper {
+    if demo.is_none() && !helper {
         // Push connection, resync worker and cache writer (they need the runtime's context).
         let _guard = rt.enter();
         client.start();
     }
 
     let shared_ui = ui::coexist::SharedUi::new(initial_prefs.clone());
-    let check = link.as_ref().filter(|_| demo.is_none() && !vscode_helper).map(|l| l.api());
+    let check = link.as_ref().filter(|_| demo.is_none() && !helper).map(|l| l.api());
     install(Services {
         config,
         rt,
@@ -285,30 +306,31 @@ pub fn server_fixed_by_env() -> bool {
 /// The desktop windows: the component gallery or the shell, whose process also holds every
 /// editor window (FR-L31).
 fn open_window() {
+    // Phase 1 review window (#220): the compose-rust components, no app (FR-L37).
+    #[cfg(any(test, feature = "review-capture"))]
     if let Some(pref) = ui::cr::gallery::requested() {
-        // Phase 1 review window (#220): the compose-rust components, no app.
         if claims_owner(Launch::Gallery) {
             start_owner_claim();
         }
         ui::cr::gallery::launch(pref);
-    } else {
-        // Default launch (#220 phase 8): start the background bridge and open the compose-rust
-        // shell. `EMBER_CR_SHELL` still overrides the initial theme preference when set.
-        bridge::start_shared();
-        if claims_owner(Launch::Shell) {
-            start_owner_claim();
-        }
-        start_self_update();
-        // After the update check started: it says whether the installer installed this build,
-        // and only such a build is started at login (FR-P8 (4b)).
-        login_start::apply(services().initial_prefs.start_at_login);
-        // The windows of the last run open again once the server answers (FR-P8 (3)); only the
-        // desktop shell with more than one window does it, and only the app holding the
-        // single-instance lock.
-        open_windows::start(reopens(Launch::Shell, ui::cr::shell::MULTI_WINDOW));
-        let pref = ui::cr::shell::requested().unwrap_or_else(|| services().initial_prefs.theme);
-        ui::cr::shell::launch(pref);
+        return;
     }
+    // Default launch (#220 phase 8): start the background bridge and open the compose-rust
+    // shell. `EMBER_CR_SHELL` still overrides the initial theme preference when set.
+    bridge::start_shared();
+    if claims_owner(Launch::Shell) {
+        start_owner_claim();
+    }
+    start_self_update();
+    // After the update check started: it says whether the installer installed this build,
+    // and only such a build is started at login (FR-P8 (4b)).
+    login_start::apply(services().initial_prefs.start_at_login);
+    // The windows of the last run open again once the server answers (FR-P8 (3)); only the
+    // desktop shell with more than one window does it, and only the app holding the
+    // single-instance lock.
+    open_windows::start(reopens(Launch::Shell, ui::cr::shell::MULTI_WINDOW));
+    let pref = ui::cr::shell::requested().unwrap_or_else(|| services().initial_prefs.theme);
+    ui::cr::shell::launch(pref);
 }
 
 /// Which desktop window a process opens.
@@ -316,7 +338,8 @@ fn open_window() {
 enum Launch {
     /// The compose-rust shell, with the editor windows it opens.
     Shell,
-    /// The component gallery (review captures, no app).
+    /// The component gallery (review-capture builds only, no app).
+    #[cfg(any(test, feature = "review-capture"))]
     Gallery,
 }
 
@@ -465,6 +488,7 @@ fn flush_and_stop() -> i32 {
     // else here needs them.
     editor_backup::flush_on_exit();
     open_windows::release();
+    web_window::windows().let_go();
     let s = services();
     // A save still on the wire finishes (bounded) before the process ends and cuts it off.
     if !s.rt.block_on(crate::editor::writes::wait_settled(crate::editor::session::SHUTDOWN_WRITE_WAIT)) {
@@ -587,7 +611,8 @@ mod launch_tests {
         let source = include_str!("mod.rs").split("#[cfg(test)]").next().unwrap();
         let shell = source.split("bridge::start_shared();").nth(1).unwrap();
         assert!(shell.contains("open_windows::start(reopens(Launch::Shell, ui::cr::shell::MULTI_WINDOW));"));
-        let gallery = source.split("fn open_window()").nth(1).unwrap().split("} else {").next().unwrap();
+        let gallery = source.split("fn open_window()").nth(1).unwrap().split("return;").next().unwrap();
+        assert!(gallery.contains("feature = \"review-capture\""), "review-capture builds only (FR-L37)");
         assert!(!gallery.contains("open_windows::start"), "the gallery reopens nothing");
     }
 

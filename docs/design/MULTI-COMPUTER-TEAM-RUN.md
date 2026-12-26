@@ -2,7 +2,7 @@
 
 Status: **the server side is built and the T0 runner judges I1 to I7 in CI
 (`ember-units/ember-server/tests/live_team.rs`). The real-agent tiers are not built (G3, V2 of
-`docs/design/POST-1-0-REAL-TEAMS.md`; their CI wait is recorded under SPEC FR-T7, #1431), so a real
+`docs/design/POST-1-0-REAL-TEAMS.md`; SPEC FR-T7 records how they will run, #1431), so a real
 two-computer, two-account run still follows the manual steps in section 3. It is not yet verified
 and requires the owner (G4). This document keeps only what the runner does not do.**
 
@@ -16,8 +16,8 @@ tool calls run on its assigned computer and under its assigned account.
 ## 0. The runner
 
 The manual steps below are to become one command (`docs/design/POST-1-0-REAL-TEAMS.md` 4.2).
-That real-agent runner (tiers T1 and T2) is not built: it is V2 (#82), and its CI wait is
-recorded under SPEC FR-T7 (#1431).
+That real-agent runner (tiers T1 and T2) is not built: it is V2 (#82), and SPEC FR-T7
+records how it will run (#1431).
 
 What the runner does (tier T0, in CI, `fr_t7_team_runner_judges_a_scripted_team`): a scripted
 team copies a marker only "computer B" has, mails it to the leader and closes its task. Midway,

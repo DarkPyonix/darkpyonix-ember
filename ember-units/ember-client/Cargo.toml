@@ -1,6 +1,6 @@
 [package]
 name = "ember-client"
-version = "0.3.1"
+version = "0.4.0"
 # dioxus-compose is edition 2024 / Rust 1.88 (94ade333); this crate needs 1.89 for std File::lock (the window record lock, FR-P8).
 edition = "2024"
 rust-version = "1.89"
@@ -21,6 +21,7 @@ exclude = ["tests/fixtures/**"]
 #   src/gateway/      the loopback gateway to the OSE relay (formerly ember-gateway)
 #   src/bridge/       the IDE window's versioned messages (formerly ember-bridge)
 #   src/cli/          the CLI endpoint (FR-D5)
+#   src/web_window/   the web screen window; its view is behind the feature `web-window`
 #   src/ide_webview/  feature `ide-webview`: the standalone IDE window host (formerly
 #                     ember-ide-webview)
 #
@@ -48,6 +49,12 @@ path = "src/bin/ember.rs"
 name = "ember-ide-webview"
 path = "src/bin/ember-ide-webview.rs"
 required-features = ["ide-webview"]
+
+# The web screen window (SPEC FR-L41.4), the only binary that links the toolkit's web view.
+[[bin]]
+name = "ember-web-window"
+path = "src/bin/ember-web-window.rs"
+required-features = ["web-window"]
 
 # The window tests that must end a process the way the app ends it (FR-L31.1, FR-P8 (3)). Its own
 # `main` runs each case's child half in a fresh process of this binary, so no lib test is an
@@ -86,6 +93,11 @@ path = "tests/fr_l31_42_live_debug.rs"
 required-features = ["live-ose"]
 
 [[test]]
+name = "fr_p9_ose_terminals"
+path = "tests/fr_p9_ose_terminals.rs"
+required-features = ["live-ose"]
+
+[[test]]
 name = "textmate_real_grammars"
 path = "tests/textmate_real_grammars.rs"
 required-features = ["live-ose"]
@@ -102,10 +114,18 @@ tls = ["dep:tokio-rustls", "dep:webpki-roots"]
 # `tests/no_webview.rs` check the default features). The three `tracing-subscriber` features are
 # that crate's defaults, which the host's logger had as its own crate.
 ide-webview = ["dep:wry", "dep:tao", "ember-platform/webview", "tracing-subscriber/smallvec", "tracing-subscriber/tracing-log", "tracing-subscriber/std"]
+# The web screen window (`src/web_window/view.rs`, the `ember-web-window` binary, SPEC FR-L41.4).
+# Off by default (SPEC NFR-L2): it builds the toolkit with the renderer that links the platform's
+# web view, so the launcher is never built with it.
+web-window = ["dioxus-compose/webview"]
 # `live-ose`: no code effect in the library. It selects the test targets above that need a real OSE
 # build and the two NFR-W1 clients of `.github/scripts/ose/regress.sh` in
 # `tests/nfr_w1_extension_regression.rs`, so that no test is `#[ignore]`d.
 live-ose = []
+# The review hooks (`app::capture`, SPEC FR-L37): `EMBER_CR_*` and the editor's capture variables
+# open a screen, sheet or scroll position at start. Only the preview pipeline
+# (`.github/scripts/preview/`, `test-previews.yml`) builds with it; any other build reads none.
+review-capture = []
 
 [dependencies]
 # Random bytes for the gateway's tokens.
@@ -119,11 +139,12 @@ getrandom = "0.3"
 # Both are git revs, not crates.io versions: compose-rust 0.0.12 and dioxus-compose 0.0.1 are
 # published, but neither release contains the revs below (schema turn 3 came after them), and
 # dioxus-compose takes compose-rust by git, so this crate does too and the lock has one copy.
-# dioxus-compose c6591aaa (2026-12-26, dioxus-compose#371); the compose-rust rev is the one that
-# dioxus-compose rev pins (00ded5d3, where a right click in text no longer ends the macOS app, compose-rust#1297),
-# so the lock has one compose-rust.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "00ded5d3d78d264e81b0a70fc69f9c1b9a7172ac", default-features = false }
-dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "c6591aaaf8e262c692e359dab5e8e5457ff85348" }
+# dioxus-compose 774da993 (a press reaches a list over a clear scrim, dioxus-compose#377, and
+# `CodeEditorHandle::focus`, dioxus-compose#378); the compose-rust rev is the one that dioxus-compose
+# rev pins (4a9c49c8, whose packager puts the app's other programs in every package,
+# compose-rust#1299), so the lock has one compose-rust.
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "4a9c49c808c8ecf3d1e2686c2ec708ee3d16e728", default-features = false }
+dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "774da993778096ebf083ecb1481e22a2772a3176" }
 
 # The network driver, one crate (INTENT D58). Its transport, so the app can join a server as a
 # device (SPEC FR-N9, #856): its device key, the bind, and the dialer `Api::over_transport`
@@ -134,10 +155,14 @@ dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "
 ember-network = { path = "../../drivers/ember-network", default-features = false, features = ["http", "letify", "hub", "keystore"] }
 # The platform driver (SPEC FR-D3): the OS value the UI branches on, the URL handler, the
 # non-blocking token open, the OS keychain (`keychain`), starting at login (`login-item`, FR-P8)
-# and Velopack's installer (`self-update`, NFR-R2). Not its `host` feature: the client does not link the PTY and process
+# Velopack's installer (`self-update`, NFR-R2) and the installed web-screen apps (`app-entry`,
+# FR-L41.2). Not its `host` feature: the client does not link the PTY and process
 # crates. `ide-webview` adds its `webview` feature.
-ember-platform = { path = "../../drivers/ember-platform", default-features = false, features = ["keychain", "login-item", "self-update"] }
+ember-platform = { path = "../../drivers/ember-platform", default-features = false, features = ["keychain", "login-item", "self-update", "app-entry"] }
 alacritty_terminal = { version = "0.26", default-features = false }
+# The cells of a character, as `alacritty_terminal` counts them (already in its tree): the row the
+# terminal's cursor is on is cut by cell (FR-L31.21).
+unicode-width = "0.2"
 base64 = "0.22"
 # The routine form validates and previews cron in the scheduler's IANA time zones. `clock`: the
 # device's own zone (`chrono::Local`), which the rooms' times and day dividers are shown in.
@@ -164,6 +189,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs", "m
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The A2UI `regex` client function in conversation surfaces (FR-L43).
+regex = "1"
+# The pattern tree behind the `regex` dialect's backtracking checks; the version `regex` uses.
+regex-syntax = "0.8"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }

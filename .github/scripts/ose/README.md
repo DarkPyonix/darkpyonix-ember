@@ -20,6 +20,7 @@ design reaches VS Code only as the colour theme (`FR-W6`).
 | `check-product.sh` | Fails if a `product.json` is not on Open VSX, has telemetry on, or names a Microsoft marketplace/update/telemetry endpoint. |
 | `regress.sh` | Extension regression (NFR-W1, #84): installs `regression/extensions.json` from Open VSX at the pinned versions, parses extension host logs, compares with `regression/expected.json`. Activation needs a client (`OSE_REGRESS_CLIENT`); `--self-test` runs offline. See [Extension regression](#extension-regression). |
 | `smoke.sh` | Starts a packaged build and checks: workbench served, Open VSX search, extension install. |
+| `terminals.sh`, `terminals/` | Persistent terminals end to end (SPEC FR-P9 acceptance (6), #1238): with only the core DarkPyonix manager running, a terminal the built-in `vscode-darkpyonix` opens in the browser workbench (headless Chromium through Playwright; `terminals/window.mjs` and the test probe `terminals/probe/`) is a keeper that survives a window reload and an editor server restart; then the Ember client lists it as `ide-vscode` and kills it (`ember-client` test `fr_p9_ose_terminals`). Job "Persistent terminals (<target>)" of `test-ose.yml`. |
 
 Builds run in GitHub Actions (`.github/workflows/test-ose.yml`), never on a developer machine:
 `build.sh` refuses to run unless `CI=true` (or `OSE_ALLOW_LOCAL_BUILD=1`). `build.sh
@@ -44,13 +45,12 @@ that run's archives, checks them against their checksums and publishes a GitHub 
 archives and `SHA256SUMS`, so the release holds exactly the files the build produced. A release
 does not expire, unlike the 14-day workflow artifacts.
 
-An Ember install gets its OSE from that release (FR-W4 acceptance step 6, #83). The `ember-server`
-and `ember-node` archives of an Ember release carry `install-ose.sh` and an `OSE_VERSION` file with
-the matching tag (`ose-v<the tag in VERSION>`); running `./install-ose.sh` beside them downloads
-the archive for the machine with curl, checks it against the release's `SHA256SUMS`, unpacks it into
-`~/.local/share` and prints the launcher path. The OSE manager finds it there without
-`EMBER_OSE_SERVER`. When no OSE is found, the IDE target's reason and the extension routes say so and
-name this step. In a checkout, `ember-units/ember-server/scripts/install-ose.sh` reads `.github/scripts/ose/VERSION`.
+An Ember install gets its OSE from that release through the DarkPyonix manager (FR-W4 acceptance
+step 6, #83): the node pins the release in `OSE_RELEASE` (`ember-units/ember-node/src/editor_manager.rs`,
+`ose-v<the tag in VERSION>`; change both together) and has the manager run `darkpyonix editor install
+--runtime ose --release <OSE_RELEASE>`, which checks the archive against the release's `SHA256SUMS`.
+When the manager has no OSE, the IDE target's reason and the extension routes say `OSE is not
+installed on this computer` and name that command.
 
 Old "OSE build" runs with no jobs (2026-11-06 to 11-14, all `pull_request` on `release`): the
 release-sync pull requests (#964 and earlier) were opened by `github-actions[bot]`, and the

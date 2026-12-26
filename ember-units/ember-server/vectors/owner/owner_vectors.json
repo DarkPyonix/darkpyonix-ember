@@ -895,6 +895,16 @@
       "class": "owner"
     },
     {
+      "method": "GET",
+      "template": "/api/owner/preferences",
+      "class": "owner"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/owner/preferences",
+      "class": "owner"
+    },
+    {
       "method": "DELETE",
       "template": "/api/owner/profile",
       "class": "owner"
@@ -1090,8 +1100,18 @@
       "class": "token"
     },
     {
+      "method": "GET",
+      "template": "/api/sessions/{id}/changes",
+      "class": "token"
+    },
+    {
       "method": "PUT",
       "template": "/api/sessions/{id}/computer",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/context",
       "class": "token"
     },
     {
@@ -1145,8 +1165,23 @@
       "class": "token"
     },
     {
+      "method": "GET",
+      "template": "/api/sessions/{id}/outputs",
+      "class": "token"
+    },
+    {
       "method": "POST",
       "template": "/api/sessions/{id}/questions/{question_id}/answer",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/runs",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/runs/{run}/attach",
       "class": "token"
     },
     {
@@ -1228,6 +1263,16 @@
       "method": "GET",
       "template": "/api/tools/integrations/{id}/metrics",
       "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/tools/integrations/{id}/discord/bridges",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/tools/integrations/{id}/discord/bridges",
+      "class": "owner"
     },
     {
       "method": "PUT",

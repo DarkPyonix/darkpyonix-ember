@@ -68,7 +68,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 
-# The letify connection layer, pinned to the crates.io release 3.0.7 (INTENT D36, punching):
+# The letify connection layer, pinned to the crates.io release 3.1.0 (INTENT D36, punching):
 # RelayOffer messages, RelayPairing, canonical Session::peer, close_when_revoked, QAD TCP
 # dial-back, the public punch driver (letify_link::driver) that runs every punch, and with the
 # `signal` feature the client of letify's signalling Worker (letify_link::signal), an auxiliary

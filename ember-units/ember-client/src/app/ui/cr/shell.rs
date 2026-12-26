@@ -788,6 +788,8 @@ pub fn bottom_bar_shown(detail_open: bool) -> bool {
 
 /// The phone's top-right tool menu (`.phonemenu`): a 32 px round button at top 10 / right 12 that
 /// opens a popover with the theme switch, settings, and (in demo mode) platform toggle and demo reset.
+/// The toolkit's `Popover` (#1451): it opens and closes with the toolkit's motion, and the app's
+/// back (FR-L36), Escape and a press outside close it.
 pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: impl FnMut() + Clone + 'static) {
     let theme = ember_theme();
     let p = theme.palette;
@@ -800,66 +802,70 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
         { use ::compose_rust::ui::Column; Column!(alignment = Alignment::TopEnd, {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(10.0)) };
-            let o = open;
-            NamedClickable(
-                super::a11y::MENU,
-                with_shadows(Modifier::new(), theme.shadow_sm())
-                    .size(H_CTL, H_CTL)
-                    .background(paint(p.surface))
-                    .border(1.0, paint(p.line))
-                    .shape_role(compose_rust::ShapeRole::Full),
-                Alignment::Center,
-                move || o.set(!o.get_untracked()),
-                || NavIcon(ICON_MENU_SVG, p.text_2.to_argb(), 16.0),
-            );
-            if open.get() {
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(4.0)) };
-                { use ::compose_rust::ui::Box; Box!(modifier = with_shadows(Modifier::new(), theme.shadow_lg())
-                            .width(168.0)
-                            .background(paint(p.surface))
-                            .border(1.0, paint(p.line))
-                            .squircle(CORNER_MD)
-                            .padding(4.0), {
-                        { use ::compose_rust::ui::Column; Column!({
-                            // The account button of a phone (FR-L44.2; mockup `.pmenu-pop`).
-                            let o = open;
-                            menu_item(ICON_USER_SVG, &account_menu_label(), move || {
-                                o.set(false);
-                                crate::app::open_account_sheet();
-                            });
-                            let (u, o) = (ui.clone(), open);
-                            menu_item(theme_svg, "테마 전환", move || {
-                                u.set_theme_pref(u.theme_pref.get_untracked().next());
-                                o.set(false);
-                            });
-                            let (u, o) = (ui.clone(), open);
-                            menu_item(ICON_SEARCH_SVG, "검색", move || {
-                                o.set(false);
-                                open_search(&u);
-                            });
-                            let (o, mut s) = (open, on_settings.clone());
-                            menu_item(ICON_GEAR_SVG, "설정", move || {
-                                o.set(false);
-                                s();
-                            });
-                            if demo_tools {
-                                let (pl, o) = (plat_ios, open);
-                                menu_item(ICON_CPU_SVG, plat_label, move || {
-                                    pl.set(!pl.get_untracked());
-                                    o.set(false);
-                                });
-                                let o = open;
-                                menu_item(NavMenu::Routines.svg(), "데모 초기화", move || {
-                                    o.set(false);
-                                    if let Some(s) = crate::app::services::try_services()
-                                        && s.reset_demo() {
-                                            super::notice::post("데모를 초기 상태로 되돌렸습니다");
-                                        }
-                                });
-                            }
-                        }) };
-                    }) };
-            }
+            let (dismiss, toggle) = (open, open);
+            let anchor = move || {
+                NamedClickable(
+                    super::a11y::MENU,
+                    with_shadows(Modifier::new(), theme.shadow_sm())
+                        .size(H_CTL, H_CTL)
+                        .background(paint(p.surface))
+                        .border(1.0, paint(p.line))
+                        .shape_role(compose_rust::ShapeRole::Full),
+                    Alignment::Center,
+                    move || toggle.set(!toggle.get_untracked()),
+                    || NavIcon(ICON_MENU_SVG, p.text_2.to_argb(), 16.0),
+                );
+            };
+            // `elevation(0)`: the box casts its own shadow (as `PopoverMenu`).
+            let modifier = with_shadows(Modifier::new(), theme.shadow_lg())
+                .elevation(0.0)
+                .width(168.0)
+                .background(paint(p.surface))
+                .border(1.0, paint(p.line))
+                .squircle(CORNER_MD)
+                .padding(4.0)
+                .role(compose_rust::ui::Role::Menu)
+                .label(super::a11y::MENU);
+            { use ::compose_rust::ui::Popover; Popover!(open.get(), move || dismiss.set(false), placement = compose_rust::PopoverPlacement::Bottom, align = compose_rust::PopoverAlign::End, offset = 4.0, modifier = modifier, anchor = Some(anchor), {
+                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), {
+                    // The account button of a phone (FR-L44.2; mockup `.pmenu-pop`).
+                    let o = open;
+                    menu_item(ICON_USER_SVG, &account_menu_label(), move || {
+                        o.set(false);
+                        crate::app::open_account_sheet();
+                    });
+                    let (u, o) = (ui.clone(), open);
+                    menu_item(theme_svg, "테마 전환", move || {
+                        u.set_theme_pref(u.theme_pref.get_untracked().next());
+                        o.set(false);
+                    });
+                    let (u, o) = (ui.clone(), open);
+                    menu_item(ICON_SEARCH_SVG, "검색", move || {
+                        o.set(false);
+                        open_search(&u);
+                    });
+                    let (o, mut s) = (open, on_settings.clone());
+                    menu_item(ICON_GEAR_SVG, "설정", move || {
+                        o.set(false);
+                        s();
+                    });
+                    if demo_tools {
+                        let (pl, o) = (plat_ios, open);
+                        menu_item(ICON_CPU_SVG, plat_label, move || {
+                            pl.set(!pl.get_untracked());
+                            o.set(false);
+                        });
+                        let o = open;
+                        menu_item(NavMenu::Routines.svg(), "데모 초기화", move || {
+                            o.set(false);
+                            if let Some(s) = crate::app::services::try_services()
+                                && s.reset_demo() {
+                                    super::notice::post("데모를 초기 상태로 되돌렸습니다");
+                                }
+                        });
+                    }
+                }) };
+            }) };
         }) };
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
     }) };
@@ -876,7 +882,7 @@ pub fn account_menu_label() -> String {
 fn menu_item(svg: &'static str, label: &str, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     Clickable(
-        Modifier::new().fill_max_width().height(38.0).squircle(CORNER_SM),
+        Modifier::new().fill_max_width().height(38.0).squircle(CORNER_SM).role(compose_rust::ui::Role::MenuItem),
         Alignment::CenterStart,
         on_click,
         || {
@@ -1044,7 +1050,7 @@ pub fn shell() {
 
 /// The scheme asked for by `EMBER_CR_SHELL` (`light`, `dark`, or `1`), or `None` when off.
 pub fn requested() -> Option<ThemePref> {
-    match std::env::var("EMBER_CR_SHELL").ok()?.as_str() {
+    match crate::app::capture::env("EMBER_CR_SHELL")?.as_str() {
         "" | "0" => None,
         "dark" => Some(ThemePref::Dark),
         _ => Some(ThemePref::Light),
@@ -1053,8 +1059,7 @@ pub fn requested() -> Option<ThemePref> {
 
 /// `EMBER_CR_SIZE=1440x900`: the window's opening size, for capturing at 1440, 1024, 768, 390.
 fn requested_size() -> (u16, u16) {
-    std::env::var("EMBER_CR_SIZE")
-        .ok()
+    crate::app::capture::env("EMBER_CR_SIZE")
         .and_then(|v| {
             let (w, h) = v.split_once('x')?;
             Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
@@ -1111,9 +1116,30 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
     if ember_platform::os::current() != ember_platform::os::Os::Android {
         crate::app::ui::window_size::record_opened(f32::from(w), f32::from(h));
     }
-    // `EMBER_CR_ROUTE` opens a screen directly, for review captures.
+    // `EMBER_CR_ROUTE` opens a screen directly, for review captures (`app::capture`).
+    let content = open_route(crate::app::capture::env("EMBER_CR_ROUTE").as_deref());
+    let _ = SCREEN.set(content);
+    let builder = compose_rust::LaunchBuilder::new()
+        .with_theme(crate::app::ui::fonts::app_theme(scheme))
+        .with_window(crate::app::ui::cr::shell::window_chrome(Window::new().with_title("Ember").with_size(w, h)));
+    // The editors are windows of this process beside the shell's (FR-L31). Android has one
+    // window, the screen, and shows an open editor in it instead.
+    let builder = if MULTI_WINDOW {
+        // The process ends with its last window on every system, macOS included, so the exit
+        // path (prefs, cache, the editors' backups) runs as it did with one window.
+        builder.windows().on_last_window_closed(compose_rust::schema::LastWindowClosed::Exit)
+    } else {
+        builder
+    };
+    (builder, ShellRoot)
+}
+
+/// The main window's screen for a route name of `EMBER_CR_ROUTE` (`home`, `vcs`, `channels`, ...),
+/// with the shared UI moved to it: a screen of its own for `monitor` and `launcher-row`, the shell
+/// for every other name. The review captures open it at launch, a preview for its screen row.
+pub fn open_route(route: Option<&str>) -> fn() {
     let ui = shared_ui();
-    let content: fn() = match std::env::var("EMBER_CR_ROUTE").ok().as_deref() {
+    match route {
         Some("search") => {
             ui.go(Route::Search);
             shell
@@ -1122,7 +1148,9 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
             ui.open_new_session(None);
             shell
         }
+        #[cfg(any(test, feature = "review-capture"))]
         Some("launcher-row") => super::launcher::rows_preview,
+        #[cfg(any(test, feature = "review-capture"))]
         Some("monitor") => super::monitor::preview,
         Some("channels") => {
             ui.set_menu(NavMenu::Channels);
@@ -1168,9 +1196,9 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
             shell
         }
         // FR-L37 (#477): the editor window alone, on the demo's sample project, for captures
-        // beside `editor.html`. Debug builds with demo data only.
+        // beside `editor.html`. Review-capture builds with demo data only.
         Some("editor") => {
-            if let Some(c) = preview_editor_connection(Some("editor"), cfg!(debug_assertions), preview_demo_session()) {
+            if let Some(c) = preview_editor_connection(Some("editor"), crate::app::capture::ON, preview_demo_session()) {
                 // Trust granted as the prompt's 신뢰 stores it, and the mockup's tabs (FR-L37 (a), (b)).
                 ui.update_prefs(|p| preview_trust(&mut p.workspace_trust, &c));
                 *PREVIEW.lock().unwrap() = Some(crate::app::demo::preview_editor(&c.folder));
@@ -1180,29 +1208,14 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
             shell
         }
         Some("conversation") => {
-            let sid = std::env::var("EMBER_CR_SESSION")
-                .ok()
+            let sid = crate::app::capture::env("EMBER_CR_SESSION")
                 .filter(|v| !v.trim().is_empty())
                 .unwrap_or_else(|| "demo-s1".to_string());
             ui.open_conversation(&sid);
             shell
         }
         _ => shell,
-    };
-    let _ = SCREEN.set(content);
-    let builder = compose_rust::LaunchBuilder::new()
-        .with_theme(crate::app::ui::fonts::app_theme(scheme))
-        .with_window(crate::app::ui::cr::shell::window_chrome(Window::new().with_title("Ember").with_size(w, h)));
-    // The editors are windows of this process beside the shell's (FR-L31). Android has one
-    // window, the screen, and shows an open editor in it instead.
-    let builder = if MULTI_WINDOW {
-        // The process ends with its last window on every system, macOS included, so the exit
-        // path (prefs, cache, the editors' backups) runs as it did with one window.
-        builder.windows().on_last_window_closed(compose_rust::schema::LastWindowClosed::Exit)
-    } else {
-        builder
-    };
-    (builder, ShellRoot)
+    }
 }
 
 /// The demo session whose project folder the `editor` review route opens (FR-L37).
@@ -1271,11 +1284,25 @@ fn screen() {
 /// in this process (FR-L31); on Android the shell, or the newest editor in its place.
 #[Composable]
 pub fn ShellRoot() {
+    // Push pauses in the background and the transport saves power with the device (FR-L36).
+    crate::app::lifecycle::LifecycleEffects();
+    FollowTheme();
     let editor: fn() -> dioxus_compose::Element = crate::app::ui::editor_workbench::view::EditorRoot;
     if MULTI_WINDOW {
         ShellWindows(screen, editor);
     } else {
         SingleWindowRoot(screen, editor);
+    }
+}
+
+/// The toolkit's theme follows the chosen one (NFR-L3, #1541): the colours its own widgets take
+/// (a field's text and frame, a separator's line) change with Ember's palette while the app runs.
+#[Composable]
+pub fn FollowTheme() {
+    let scheme = shared_ui().theme_pref.get().color_scheme();
+    let theme = compose_rust::theme::current_theme();
+    if theme.color_scheme != scheme {
+        compose_rust::theme::set_theme(theme.with_color_scheme(scheme));
     }
 }
 
@@ -1305,6 +1332,7 @@ pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Eleme
             report_size = true,
             chrome = chrome,
             {
+                ShellFocus();
                 main_screen();
             }
         );
@@ -1314,11 +1342,27 @@ pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Eleme
     }
 }
 
+/// Brings the shell's window forward each time [`crate::app::ui::coexist::SharedUi::shell_focus`]
+/// goes up. Composed inside that window.
+#[Composable]
+fn ShellFocus() {
+    let handle = compose_rust::windows::current_window();
+    let focus = shared_ui().shell_focus.get();
+    let first = remember(|| focus);
+    compose_rust::runtime::disposable_effect(focus, move || {
+        if focus != first
+            && let Some(handle) = handle
+        {
+            handle.focus();
+        }
+        compose_rust::runtime::on_dispose(|| {})
+    });
+}
+
 /// The opening size of an editor window: `EMBER_CR_SIZE=1100x400` opens a check window of that
 /// size beside the owner's, else 1280 x 820.
 pub fn editor_size() -> (f32, f32) {
-    let (w, h): (u16, u16) = std::env::var("EMBER_CR_SIZE")
-        .ok()
+    let (w, h): (u16, u16) = crate::app::capture::env("EMBER_CR_SIZE")
         .and_then(|v| {
             let (w, h) = v.split_once('x')?;
             Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
@@ -1349,6 +1393,7 @@ pub fn EditorWindow(editor: crate::app::open_editors::OpenEditor, editor_app: fn
         report_size = true,
         chrome = chrome,
         theme = crate::app::ui::fonts::editor_theme(scheme),
+        on_focus_changed = Some(move |active: bool| crate::app::open_editors::set_active(key, active)),
         {
             EditorPane(editor.clone(), (w, h), editor_app);
         }
@@ -1412,9 +1457,9 @@ pub fn SingleWindowRoot(main_screen: fn(), editor_app: fn() -> dioxus_compose::E
 #[cfg(test)]
 mod tests {
     /// FR-L37 (#477): `EMBER_CR_ROUTE=editor` opens the demo session's editor on its sample
-    /// folder, in a debug build with demo data only.
+    /// folder, in a review-capture build with demo data only.
     #[test]
-    fn fr_l37_editor_route_opens_the_demo_editor_in_debug_builds_only() {
+    fn fr_l37_editor_route_opens_the_demo_editor_in_capture_builds_only() {
         let demo = || Some(("demo-project".to_string(), "/data/demo/demo-project".to_string()));
         let c = super::preview_editor_connection(Some("editor"), true, demo()).expect("the demo editor");
         assert_eq!(
@@ -1873,6 +1918,39 @@ mod tests {
         PhoneMenu(open, || {});
     }
 
+    /// FR-L36, #1451: the menu is the toolkit's `Popover`, whose dismissal is what the app's back,
+    /// Escape and a press outside send, before the shell's root hears anything. It closes the menu,
+    /// and the box is not taken away at once, so the toolkit can play its closing motion.
+    #[test]
+    fn fr_l36_back_closes_the_open_phone_menu() {
+        use compose_rust::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
+        use compose_rust::{EventPayload, Host, PropertyKind, Recomposer};
+
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let (node, handler) = batch
+            .iter()
+            .find_map(|m| match m {
+                Mutation::SetProp { node_id, property: PropertyKind::OnDismiss, value: PropertyValue::Integer(h) } => {
+                    Some((*node_id, *h as u64))
+                }
+                _ => None,
+            })
+            .expect("the open menu can be dismissed");
+        let is_open = |batch: &[Mutation<'_>]| {
+            batch.iter().rev().find_map(|m| match m {
+                Mutation::SetProp { node_id, property: PropertyKind::Open, value: PropertyValue::Bool(open) } if *node_id == node => Some(*open),
+                _ => None,
+            })
+        };
+        assert_eq!(is_open(&batch), Some(true));
+        let (bytes, _) = host.dispatch(HostEvent::new(node, handler, EventPayload::Clicked)).expect("dismiss");
+        let after = decode_batch(bytes).expect("decode");
+        assert_eq!(is_open(&after), Some(false), "the menu closes: {after:?}");
+        assert!(!after.iter().any(|m| matches!(m, Mutation::Remove { .. })), "nothing is removed: {after:?}");
+    }
+
     /// The click handlers a batch sets, in the order the composition sent them.
     fn click_handlers(batch: &[compose_rust::protocol::Mutation<'_>]) -> Vec<(u32, u64)> {
         use compose_rust::protocol::{Mutation, PropertyValue};
@@ -2260,19 +2338,36 @@ mod tests {
 
     #[test]
     fn fr_l28_shell_composes_settings_sheet_and_every_screen() {
-        use compose_rust::protocol::decode_batch;
-        use compose_rust::{Host, Recomposer};
+        use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
+        use compose_rust::{EventPayload, Host, PropertyKind, Recomposer};
 
         let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         let mut host = Host::new(|| Box::new(Recomposer::new(shell)));
-        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let (button, handler) = {
+            let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+            // The sheet reads its lists at each opening, so nothing of it is there before (#1549).
+            assert!(!has_text(&batch, "화면 테마"));
+            batch
+                .iter()
+                .find_map(|m| match m {
+                    Mutation::SetProp { node_id, property: PropertyKind::OnClick, value: PropertyValue::Integer(h) } => batch
+                        .iter()
+                        .any(|n| matches!(n, Mutation::SetProp { node_id: named, property: PropertyKind::AccessibleName, value: PropertyValue::String(name) } if named == node_id && *name == a11y::SETTINGS))
+                        .then_some((*node_id, *h as u64)),
+                    _ => None,
+                })
+                .expect("the sidebar's 설정 button")
+        };
+        let (bytes, _) = host.dispatch(HostEvent::new(button, handler, EventPayload::Clicked)).expect("press 설정");
+        let batch = decode_batch(bytes).expect("decode");
         // The shell mounts SettingsSheet (with theme, keymap and archived toggle) instead of the
         // old "준비 중입니다" placeholder. No device-wide default IDE (FR-W7b: per project).
-        assert!(has_text(&batch, "설정"));
         assert!(has_text(&batch, "화면 테마"));
         assert!(has_text(&batch, "에디터 단축키"));
         assert!(!has_text(&batch, "기본 IDE"));
         assert!(has_text(&batch, "보관된 세션 표시"));
+        crate::app::ui::window_size::set_opened_for_test(None);
     }
 
     #[Composable]
@@ -2501,6 +2596,47 @@ mod tests {
         assert_eq!(crate::app::open_editors::window_of(b), None);
         compose_rust::window::reset_window_size();
     }
+
+    /// Changing the theme while the app runs tells the toolkit too, both ways and once, with the
+    /// app's palette kept (#1541).
+    #[test]
+    fn nfr_l3_the_toolkit_theme_follows_a_switch_while_running() {
+        use compose_rust::protocol::{decode_batch, Mutation};
+        use compose_rust::schema::ColorScheme;
+        let _guard = crate::app::services::test_guard();
+        let ui = shared_ui();
+        let before = ui.theme_pref.get_untracked();
+        ui.theme_pref.set(ThemePref::Light);
+        let mut host = compose_rust::Host::with_theme(
+            || Box::new(compose_rust::Recomposer::new(FollowTheme)),
+            crate::app::ui::fonts::app_theme(ColorScheme::Light),
+        );
+        host.rebuild().expect("rebuild");
+        let mut at = 0;
+        let mut sent = |host: &mut compose_rust::Host| -> Vec<(ColorScheme, bool)> {
+            at += 16_000_000;
+            decode_batch(host.render_frame(at).expect("render"))
+                .expect("decode")
+                .iter()
+                .filter_map(|m| match m {
+                    Mutation::SetTheme(theme) => Some((theme.color_scheme, theme.palette.is_some())),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(sent(&mut host), [], "nothing to say at the theme it started with");
+        for (pref, scheme) in [
+            (ThemePref::Dark, ColorScheme::Dark),
+            (ThemePref::Light, ColorScheme::Light),
+            (ThemePref::System, ColorScheme::FollowSystem),
+        ] {
+            ui.theme_pref.set(pref);
+            assert_eq!(sent(&mut host), [(scheme, true)], "{pref:?}");
+            assert_eq!(sent(&mut host), [], "{pref:?}: said once");
+        }
+        ui.theme_pref.set(before);
+    }
+
     /// Closing the shell's window while an editor is open closes the shell's window only: the
     /// editor's window stays, as it did when each editor was a process of its own. The process
     /// then ends with whichever window closes last (`LastWindowClosed::Exit`, which runs the

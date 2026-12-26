@@ -99,7 +99,7 @@ same preview draws the same frame on every run. The functions exist in the crate
 because `compose-rust-preview` builds those. A new row of the table needs a new function: a unit
 test fails without it.
 
-The `editor` row has none. The editor is a window of its own that holds a Dioxus tree, and a preview
+The rows on the `editor` route (`editor`, `editor-terminal`) have none. The editor is a window of its own that holds a Dioxus tree, and a preview
 draws one compose-rust function.
 
 Not built: a CI job that exports the entries to PNG. The toolkit's own export does not run in CI yet
@@ -196,7 +196,7 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
 있다. `compose-rust-preview`가 그것을 빌드하기 때문이다. 표에 행을 더하면 함수도 더해야 한다. 없으면
 단위 시험이 실패한다.
 
-`editor` 행에는 함수가 없다. 에디터는 Dioxus 트리를 담은 별도의 창이고, 미리보기는 compose-rust 함수
+경로가 `editor`인 행(`editor`, `editor-terminal`)에는 함수가 없다. 에디터는 Dioxus 트리를 담은 별도의 창이고, 미리보기는 compose-rust 함수
 하나를 그리기 때문이다.
 
 아직 없는 것: 이 항목들을 CI에서 PNG로 내보내는 작업. 툴킷의 내보내기가 아직 CI에서 돌지 않아서

@@ -35,6 +35,7 @@ use super::components::{
     FieldOptions, Label, NamedClickable, PickChip, Pill, PillTone, PopExtra, PopKind, PopMenu, PopRow, PopoverMenuWith,
 };
 use super::notice;
+use super::drawn_picture::DrawnPicture;
 use super::shell::{self, NavIcon};
 use super::theme::*;
 use crate::app::model;
@@ -279,7 +280,7 @@ pub fn note_tone(index: usize, counts: &StatusCounts, failed: u64) -> PillTone {
 pub fn ring_image(size: f32, stroke: f32, parts: &[(u32, f32)]) {
     let p = ember_theme().palette;
     let doc = ring_svg(size, stroke, p.track.to_argb(), parts);
-    { use ::compose_rust::ui::Image; Image!(compose_rust::asset(compose_rust::AssetKind::Svg, shell::leak_doc(doc)), modifier = Modifier::new().size(size, size)) };
+    DrawnPicture(&doc, Modifier::new().size(size, size));
 }
 
 /// `n` equal columns of `items`, `gap` apart; the last line is padded with empty columns.
@@ -667,7 +668,7 @@ fn DashGrip(ui: &SharedUi, state: DashPull) {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(top.max(0.0))) };
             let ready = state.ready();
             { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().alpha((state.progress() * 2.5).min(1.0)), {
-                // The ring is quantized to 1/40 so a pull leaks at most 41 ring documents.
+                // The ring is quantized to 1/40, so a pull draws at most 41 of them.
                 let fill = (state.progress() * 40.0).round() / 40.0;
                 ring_image(18.0, 3.0, &[(p.text.to_argb(), fill)]);
                 Label(
@@ -711,7 +712,6 @@ fn DashGrip(ui: &SharedUi, state: DashPull) {
 /// `.hm-plogo` (FR-L39): at 560 dp and below there is no app bar, so the mark sits at the top
 /// left of Home, above the dashboard layer, and opens or closes it.
 fn PhoneLogo(ui: &SharedUi) {
-    let mark = super::shell::leak_doc(crate::app::ui::shell::brand_mark_doc(ember_theme().scheme == Scheme::Dark));
     let u = ui.clone();
     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().padding(SP[2]), {
         super::components::NamedClickable(
@@ -719,9 +719,7 @@ fn PhoneLogo(ui: &SharedUi) {
             Modifier::new().size(36.0, 36.0).squircle(CORNER_SM),
             Alignment::Center,
             move || u.dash.set(u.dash.get_untracked().on_logo()),
-            move || {
-                { use ::compose_rust::ui::Image; Image!(compose_rust::asset(compose_rust::AssetKind::Svg, mark), modifier = Modifier::new().size(24.0, 24.0)) };
-            },
+            || shell::BrandMark(24.0, 24.0),
         );
     }) };
 }
@@ -1730,7 +1728,7 @@ pub fn hero_bot_svg(vendor: &str, status: &str, _px: f32, p: &Palette) -> String
 
 fn HeroBot(vendor: &str, status: &str, px: f32) {
     let doc = hero_bot_svg(vendor, status, px, ember_theme().palette);
-    { use ::compose_rust::ui::Image; Image!(compose_rust::asset(compose_rust::AssetKind::Svg, shell::leak_doc(doc)), modifier = Modifier::new().size(px, px)) };
+    DrawnPicture(&doc, Modifier::new().size(px, px));
 }
 
 /// How wide a composer chip is.

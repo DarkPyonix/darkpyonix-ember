@@ -538,7 +538,7 @@ fn SvgGraph(doc: String) {
     if doc.is_empty() {
         return;
     }
-    { use ::compose_rust::ui::Image; Image!(compose_rust::asset(compose_rust::AssetKind::Svg, super::shell::leak_doc(doc)), modifier = Modifier::new().fill_max_width().height(GRAPH_HEIGHT)) };
+    super::drawn_picture::DrawnPicture(&doc, Modifier::new().fill_max_width().height(GRAPH_HEIGHT));
 }
 
 /// `.mon-big`: the number at 40/600 (32/600 on a phone), its unit at 15/500 `muted`, and an

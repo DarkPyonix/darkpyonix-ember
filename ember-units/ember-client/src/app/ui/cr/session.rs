@@ -26,7 +26,7 @@ use compose_rust::runtime::{
 use crate::app::ui::window_size::current_window_size;
 use compose_rust::ui as cu;
 use compose_rust::ui::{Modifier, Side};
-use compose_rust::{Alignment, AssetKind, Color, IconRole, PointerKinds, ShapeRole, Snap, SpaceRole, TypeRole};
+use compose_rust::{Alignment, Color, IconRole, PointerKinds, ShapeRole, Snap, SpaceRole, TypeRole};
 
 use crate::core::LauncherStatus;
 
@@ -65,10 +65,11 @@ use super::components::{
 use super::conversation::{
     ConversationView, ICON_SEND_SVG, ICON_TERMINAL_SVG, TranscriptDisplayRow,
 };
+use super::drawn_picture::DrawnPicture;
 use super::notice;
 use super::shell::{
     ICON_CHEVRON_DOWN_SVG, ICON_CLOSE_SVG, ICON_CPU_SVG, ICON_PLUS_SVG, ICON_USERS_SVG, NavIcon,
-    RedBadge, leak_doc,
+    RedBadge,
 };
 use super::theme::*;
 
@@ -3064,6 +3065,23 @@ fn tl_plot_svg(t: &crate::core::api::ProjectTimeline, w: f32, active: Option<usi
     s
 }
 
+/// The legend's 대기 mark: a hatched bar.
+fn wait_swatch_svg(p: &Palette) -> String {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="18" height="10" viewBox="0 0 18 10" fill="none"><defs><pattern id="ws" width="5" height="5" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse"><line x1="0" y1="0" x2="0" y2="5" stroke="{}" stroke-width="1.5" stroke-opacity="0.6"/></pattern></defs><rect x="0.5" y="0.5" width="17" height="9" rx="2.5" fill="url(#ws)" stroke="{}" stroke-width="1" stroke-opacity="0.65"/></svg>"#,
+        hex_rgb(p.blue.strong),
+        hex_rgb(p.blue.strong)
+    )
+}
+
+/// The legend's 핸드오프 mark: an L-shaped line.
+fn hand_swatch_svg(p: &Palette) -> String {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M1.5 1V6.5C1.5 7.6 2.4 8.5 3.5 8.5H9" stroke="{}" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
+        hex_rgb(p.text_2)
+    )
+}
+
 /// The agent-to-agent communication timeline (`.tlcard` in the mockup), drawn from the server's
 /// timeline of the project (FR-L18.5); playback steps through its hand-offs.
 fn TimelineCard(project: &str, members: &[Member]) {
@@ -3131,20 +3149,6 @@ fn TimelineCard(project: &str, members: &[Member]) {
     let plot_w = plot_room.measured().width_dp;
     let plot_h = (rows.len().max(1) as f32) * (TL_LANE_H as f32);
     let plot_svg = tl_plot_svg(&data, plot_w, active_event, p);
-    let plot_id = compose_rust::asset(AssetKind::Svg, leak_doc(plot_svg));
-
-    let wait_swatch_svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="18" height="10" viewBox="0 0 18 10" fill="none"><defs><pattern id="ws" width="5" height="5" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse"><line x1="0" y1="0" x2="0" y2="5" stroke="{}" stroke-width="1.5" stroke-opacity="0.6"/></pattern></defs><rect x="0.5" y="0.5" width="17" height="9" rx="2.5" fill="url(#ws)" stroke="{}" stroke-width="1" stroke-opacity="0.65"/></svg>"#,
-        hex_rgb(p.blue.strong),
-        hex_rgb(p.blue.strong)
-    );
-    let wait_swatch_id = compose_rust::asset(AssetKind::Svg, leak_doc(wait_swatch_svg));
-
-    let hand_swatch_svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M1.5 1V6.5C1.5 7.6 2.4 8.5 3.5 8.5H9" stroke="{}" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
-        hex_rgb(p.text_2)
-    );
-    let hand_swatch_id = compose_rust::asset(AssetKind::Svg, leak_doc(hand_swatch_svg));
 
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
                 .fill_max_width()
@@ -3191,9 +3195,11 @@ fn TimelineCard(project: &str, members: &[Member]) {
                     }
                     let rows = rows.clone();
                     let axis = axis.clone();
+                    let plot_svg = plot_svg.clone();
                     let proj_owned = proj_owned.clone();
                     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = move || {
                             let rows = rows.clone();
+                            let plot_svg = plot_svg.clone();
                             let proj_owned = proj_owned.clone();
                             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, modifier = Modifier::new().fill_max_width().height(plot_h), content = move || {
                                     // Left labels column (.tl-labs)
@@ -3235,12 +3241,13 @@ fn TimelineCard(project: &str, members: &[Member]) {
                                             .fill_max_height()
                                             .background(paint(p.line))) };
                                     // Right Gantt plot area (.tl-lanes + .tl-h + .tl-grid)
+                                    let plot_svg = plot_svg.clone();
                                     { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new()
                                                 .weight(1.0)
                                                 .fill_max_height()
                                                 .observe_size_every_dp(plot_room.token()), content = move || {
                                             if plot_w > 0.0 {
-                                                { use ::compose_rust::ui::Image; Image!(plot_id, modifier = Modifier::new().size(plot_w, plot_h)) };
+                                                DrawnPicture(&plot_svg, Modifier::new().size(plot_w, plot_h));
                                             }
                                         }) };
                                 }) };
@@ -3392,7 +3399,7 @@ fn TimelineCard(project: &str, members: &[Member]) {
                                             }) };
                                         // 3. 대기 (hatched)
                                         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, content = move || {
-                                                { use ::compose_rust::ui::Image; Image!(wait_swatch_id, modifier = Modifier::new().size(18.0, 10.0)) };
+                                                DrawnPicture(&wait_swatch_svg(p), Modifier::new().size(18.0, 10.0));
                                                 Label(
                                                     "대기",
                                                     Fs::Xs,
@@ -3403,7 +3410,7 @@ fn TimelineCard(project: &str, members: &[Member]) {
                                             }) };
                                         // 4. 핸드오프 (L-shaped)
                                         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, content = move || {
-                                                { use ::compose_rust::ui::Image; Image!(hand_swatch_id, modifier = Modifier::new().size(10.0, 10.0)) };
+                                                DrawnPicture(&hand_swatch_svg(p), Modifier::new().size(10.0, 10.0));
                                                 Label(
                                                     "핸드오프",
                                                     Fs::Xs,
@@ -7083,7 +7090,10 @@ mod tests {
             held.after(host.dispatch(event).expect("dispatch").0)
         };
         let first = at(300.0);
-        let last = (1..=100).map(|n| at(300.0 + n as f32)).last().unwrap();
+        let mut last = first;
+        for n in 1..=100_u16 {
+            last = at(300.0 + f32::from(n));
+        }
         timelines.update(|m| {
             m.remove(PROJECT);
         });

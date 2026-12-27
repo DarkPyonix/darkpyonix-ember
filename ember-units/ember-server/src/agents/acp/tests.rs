@@ -1307,3 +1307,124 @@ async fn fr_t12_acp_channel_server_reaches_session_new() {
     assert_eq!(last_message(&events), "mcp=ember-channels");
     run.shutdown().await.unwrap();
 }
+
+/// A command a [`FakeComputer`] was given: its argv and working folder.
+type Ran = (Vec<String>, String);
+
+/// A computer that holds one file in memory and pretends to run commands; it records the kind of
+/// each unit of work, and each command with its working folder.
+#[derive(Default)]
+struct FakeComputer {
+    file: Arc<Mutex<(String, Vec<u8>)>>,
+    works: Arc<Mutex<Vec<&'static str>>>,
+    execs: Arc<Mutex<Vec<Ran>>>,
+}
+
+impl wire::WorkHandler for FakeComputer {
+    fn handle(
+        &self,
+        work: wire::Work,
+        mut inputs: wire::Inputs,
+        mut outputs: wire::Outputs,
+    ) -> futures::future::BoxFuture<'static, ()> {
+        use wire::{exec_event, exec_input, input, output, work::Kind};
+        let (file, execs) = (self.file.clone(), self.execs.clone());
+        let kind = work.kind.expect("a kind of work");
+        self.works.lock().unwrap().push(wire::work_name(&kind));
+        Box::pin(async move {
+            let out = |kind| wire::Output { kind: Some(kind) };
+            let event = |kind| out(output::Kind::Exec(wire::ExecEvent { kind: Some(kind) }));
+            match kind {
+                Kind::FsRead(read) => {
+                    let (path, data) = file.lock().unwrap().clone();
+                    assert_eq!(read.path, path);
+                    let len = data.len() as u64;
+                    let head = wire::FileReadHead { path, size: len, len, eof: true, ..Default::default() };
+                    let _ = outputs.send(&out(output::Kind::FileRead(head))).await;
+                    let _ = outputs.send(&out(output::Kind::FileChunk(wire::FileChunk { offset: 0, data }))).await;
+                }
+                Kind::FsWrite(write) => {
+                    let mut data = Vec::new();
+                    while (data.len() as u64) < write.size {
+                        let Some(Ok(wire::Input { kind: Some(input::Kind::FileChunk(chunk)) })) = inputs.recv().await else {
+                            panic!("expected a file chunk");
+                        };
+                        data.extend(chunk.data);
+                    }
+                    *file.lock().unwrap() = (write.path.clone(), data);
+                    let written = wire::FileWritten { path: write.path, size: write.size, sha256: String::new() };
+                    let _ = outputs.send(&out(output::Kind::FileWritten(written))).await;
+                }
+                Kind::Exec(start) => {
+                    let Some(wire::exec_start::Program::Argv(argv)) = start.program else { panic!("expected an argv") };
+                    let ends_alone = argv.args[0] == "sh";
+                    execs.lock().unwrap().push((argv.args, start.cwd));
+                    let _ = outputs.send(&event(exec_event::Kind::Started(7))).await;
+                    let status = if ends_alone {
+                        let stdout = wire::ExecOutput { offset: 0, data: b"from the computer".to_vec() };
+                        let _ = outputs.send(&event(exec_event::Kind::Stdout(stdout))).await;
+                        wire::ExitStatus { code: Some(5), signal: None }
+                    } else {
+                        // Runs until it is killed.
+                        loop {
+                            let Some(Ok(given)) = inputs.recv().await else { return };
+                            if let Some(input::Kind::Exec(wire::ExecInput { kind: Some(exec_input::Kind::Kill(_)) })) = given.kind {
+                                break wire::ExitStatus { code: None, signal: Some(15) };
+                            }
+                        }
+                    };
+                    let _ = outputs.send(&event(exec_event::Kind::Exit(status))).await;
+                }
+                other => panic!("unexpected work {}", wire::work_name(&other)),
+            }
+        })
+    }
+}
+
+/// A session on a computer: what it runs on, and the session.
+async fn session_on(computer: FakeComputer, cwd: &Path) -> (AcpRun, Events) {
+    let remote = crate::agents::RemoteComputer { work: WorkClient::in_process(Arc::new(computer)) };
+    let (run, mut rx) = start(FakeOptions::default(), Setup { computer: Some(remote), ..setup(cwd) }).await.unwrap();
+    assert_eq!(next(&mut rx).await, AgentEvent::NativeSession { native_id: "fake-session-1".into() });
+    (run, rx)
+}
+
+/// INTENT Q6, FR-A3: the file exists only on the session's computer.
+#[tokio::test]
+async fn fr_a3_acp_file_requests_go_to_the_sessions_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.txt");
+    let computer = FakeComputer::default();
+    let (file, works) = (computer.file.clone(), computer.works.clone());
+    *file.lock().unwrap() = (path.display().to_string(), b"alpha\n".to_vec());
+    let (mut run, mut rx) = session_on(computer, dir.path()).await;
+    let events = turn(&mut run, &mut rx, &format!("edit {}", path.display()), ApprovalDecision::AllowOnce).await;
+    assert_eq!(last_message(&events), "chosen allow-once");
+    assert_eq!(*file.lock().unwrap(), (path.display().to_string(), b"alpha\nbeta\n".to_vec()));
+    assert_eq!(*works.lock().unwrap(), ["fs_read", "fs_write"]);
+    assert!(!path.exists(), "nothing is written on this server");
+    run.shutdown().await.unwrap();
+}
+
+/// INTENT Q6, FR-A3: the output and the exit code are the computer's (the real `sh` would exit 3).
+#[tokio::test]
+async fn fr_a3_acp_terminal_requests_go_to_the_sessions_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    let computer = FakeComputer::default();
+    let execs = computer.execs.clone();
+    let (mut run, mut rx) = session_on(computer, dir.path()).await;
+    let events = turn(&mut run, &mut rx, "run", ApprovalDecision::AllowOnce).await;
+    assert_eq!(last_message(&events), "exit 5 output from the computer");
+    let events = turn(&mut run, &mut rx, "kill", ApprovalDecision::AllowOnce).await;
+    assert_eq!(last_message(&events), "signal SIGTERM");
+    let cwd = std::path::absolute(dir.path()).unwrap().display().to_string();
+    let argv = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        *execs.lock().unwrap(),
+        [
+            (argv(&["sh", "-c", "printf out; printf err 1>&2; exit 3"]), cwd.clone()),
+            (argv(&["sleep", "30"]), cwd),
+        ]
+    );
+    run.shutdown().await.unwrap();
+}

@@ -2989,6 +2989,147 @@ fn nfr_l3_a_torn_off_page_shows_the_apps_theme() {
     ui.theme_pref.set(before);
 }
 
+impl TwoWindows {
+    /// Moves the tab of `path` from the main window to the torn-off one.
+    fn tear(&self, path: &str) {
+        let tab = { let mut tabs = super::shared().tabs; let tab = tabs.write().take(path); tab.expect("the tab") };
+        let mut tabs = self.torn.tabs;
+        tabs.write().put(tab, 9);
+    }
+
+    /// The language features take `update`, as the host gives it to them.
+    fn language(&mut self, update: crate::editor::language::LanguageUpdate) {
+        self.page.host().state.lock().unwrap().language.apply(&SessionUpdate::Language(update));
+        self.page.redraw();
+    }
+
+    /// Runs `check` on the torn-off window's page as it is now.
+    fn torn_shows<R>(&self, check: impl FnOnce(&Page) -> R) -> R {
+        let main = super::shared();
+        // The page runs in window 0 here, so the two states change places while it is drawn.
+        super::SHARED.with_in(TORN, |s| *s.borrow_mut() = Some(main.clone()));
+        let page = torn_page(&self.torn);
+        super::SHARED.with_in(TORN, |s| *s.borrow_mut() = Some(self.torn.clone()));
+        super::SHARED.with(|s| *s.borrow_mut() = Some(main));
+        check(&page)
+    }
+}
+
+fn place(path: &str) -> crate::editor::language::Location {
+    let uri = serde_json::to_value(UriComponents::remote("test", path)).expect("a uri");
+    crate::editor::language::Location::from_json(&serde_json::json!({
+        "uri": uri, "range": {"startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2}
+    }))
+    .expect("a location")
+}
+
+fn references_in(path: &str) -> crate::editor::language::LanguageUpdate {
+    crate::editor::language::LanguageUpdate::Locations {
+        uri: UriComponents::remote("test", path),
+        feature: crate::editor::language::Feature::References,
+        origin: Default::default(),
+        locations: vec![place("/w/a.rs"), place("/w/b.rs")],
+    }
+}
+
+// FR-B5: a list asked for in a torn-off window opens there only. In the main window it would take
+// the keyboard from the code and cover the page.
+#[test]
+fn fr_b5_a_list_asked_for_in_a_torn_off_window_opens_there_only() {
+    let _guard = crate::app::services::test_guard();
+    let mut w = TwoWindows::open();
+    w.tear("/w/b.rs");
+    w.language(references_in("/w/b.rs"));
+    assert_eq!(w.page.find("role", "dialog"), None, "the main window shows no list");
+    assert!(w.torn_shows(|page| page.find("role", "dialog").is_some()));
+}
+
+#[test]
+fn fr_b5_a_list_asked_for_in_the_main_window_opens_there_only() {
+    let _guard = crate::app::services::test_guard();
+    let mut w = TwoWindows::open();
+    w.tear("/w/b.rs");
+    w.language(references_in("/w/a.rs"));
+    assert!(w.page.find("role", "dialog").is_some());
+    assert_eq!(w.torn_shows(|page| page.find("role", "dialog")), None, "the torn-off window shows no list");
+}
+
+#[test]
+fn fr_b5_the_parameter_hint_and_its_escape_belong_to_the_window_of_its_file() {
+    use crate::app::ui::editor_language::{view::dismiss_hint, LanguageState};
+    let _guard = crate::app::services::test_guard();
+    let mut w = TwoWindows::open();
+    w.tear("/w/b.rs");
+    w.language(crate::editor::language::LanguageUpdate::SignatureHelp {
+        uri: UriComponents::remote("test", "/w/b.rs"),
+        help: LanguageState::sample_signature(),
+    });
+    assert_eq!(w.page.find("aria-label", "매개변수 정보"), None, "the main window shows no hint");
+    assert!(w.torn_shows(|page| page.find("aria-label", "매개변수 정보").is_some()));
+    assert!(!dismiss_hint(&super::shared()), "Escape in the main window leaves the other window's hint");
+    assert!(dismiss_hint(&w.torn));
+}
+
+#[test]
+fn fr_b5_a_definition_opens_in_the_window_it_was_asked_from() {
+    let _guard = crate::app::services::test_guard();
+    let mut w = TwoWindows::open();
+    w.tear("/w/b.rs");
+    w.language(crate::editor::language::LanguageUpdate::Locations {
+        uri: UriComponents::remote("test", "/w/b.rs"),
+        feature: crate::editor::language::Feature::Definition,
+        origin: Default::default(),
+        locations: vec![place("/w/new.rs")],
+    });
+    assert_eq!(w.torn_tabs(), ["/w/b.rs", "/w/new.rs"]);
+    assert_eq!(tab_order(), ["/w/a.rs", "/w/c.rs"]);
+}
+
+// FR-L31.42, FR-B5: the answer to a debug hover comes to the main window's page, which applies the
+// session's updates, and goes from there to the window whose pointer asked.
+#[test]
+fn fr_l31_42_a_torn_off_window_shows_the_debug_hover_of_its_file() {
+    use crate::app::ui::editor_debug_hover::view;
+    use crate::editor::debugger::{DebugRequest, DebugUpdate, EvalResult, FrameInfo, SessionInfo, SessionState};
+    let _guard = crate::app::services::test_guard();
+    let mut w = TwoWindows::open();
+    w.tear("/w/b.rs");
+    let file = UriComponents::remote("test", "/w/b.rs");
+    let session = SessionInfo {
+        id: "s".into(),
+        name: "test".into(),
+        debug_type: "lldb".into(),
+        request: "launch".into(),
+        parent: None,
+        state: SessionState::Stopped { reason: "breakpoint".into(), thread_id: Some(1), description: None, text: None },
+        thread_id: Some(1),
+        frame_id: Some(10),
+        can_set_variables: false,
+        no_debug: false,
+    };
+    w.page.deliver(SessionUpdate::Debug(DebugUpdate::Sessions { sessions: vec![session], active: Some("s".into()) }));
+    let frame = FrameInfo { id: 10, name: "main".into(), uri: Some(file.clone()), source_name: None, line: 1, column: 1, hint: None };
+    w.page.deliver(SessionUpdate::Debug(DebugUpdate::CallStack { session: "s".into(), thread_id: 1, frames: vec![frame], total_frames: Some(1) }));
+    w.page.sent();
+
+    let rest = crate::editor::widget::HoverPhase::Rest;
+    assert!(view::code_hover(&w.torn, &file, 0, crate::editor::WidgetPos::new(0, 0), rest), "the debug hover takes the rest");
+    let mut asked = None;
+    while let Ok(command) = w.page.commands.try_recv() {
+        if let HostCommand::Debug(DebugRequest::Hover { id, .. }) = command {
+            asked = Some(id);
+        }
+    }
+    let result = Ok(EvalResult { result: "42".into(), type_name: None, variables_reference: 0 });
+    w.page.deliver(SessionUpdate::Debug(DebugUpdate::Evaluated { id: asked.expect("a hover request"), session: "s".into(), result }));
+    for window in [0, TORN] {
+        view::placed(window, compose_rust::code::CodeRect::new(40.0, 60.0, 2.0, 18.0));
+    }
+    w.page.redraw();
+    assert_eq!(w.page.find("id", "debug-hover"), None, "the main window's pointer asked for nothing");
+    assert!(w.torn_shows(|page| page.find("id", "debug-hover").is_some() && page.text().contains("42")));
+}
+
 #[test]
 fn fr_b5_a_drag_past_the_strip_moves_the_tab_to_a_window_under_the_pointer() {
     let _guard = crate::app::services::test_guard();

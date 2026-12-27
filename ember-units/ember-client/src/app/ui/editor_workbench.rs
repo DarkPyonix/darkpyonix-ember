@@ -197,6 +197,13 @@ impl Shared {
         crate::app::open_editors::windows_of_editor(self.window).into_iter().filter_map(shared_in).collect()
     }
 
+    /// The window that has the tab of `path`, or the main one when none has.
+    pub(crate) fn window_of(&self, path: &str) -> Shared {
+        let windows = self.windows();
+        let holds = |w: &&Shared| w.tabs.peek().paths().contains(&path);
+        windows.iter().find(holds).or(windows.first()).unwrap_or(self).clone()
+    }
+
     /// The window to show `path` in: the one that has its tab, brought to the front, else this one.
     /// A file has one tab in the whole editor (FR-B5).
     pub(crate) fn window_for(&self, path: &str) -> Shared {
@@ -1242,7 +1249,7 @@ pub mod page {
                 find_send(s, Some(crate::app::ui::find::Match { line: line0, start: col0, end: col0 }), Vec::new());
                 let mut pos_sig = s.position;
                 pos_sig.set((line, column.unwrap_or(1)));
-                let active = s.bridge.borrow().active_document().map(|d| d.uri.path.clone());
+                let active = s.current_document(&s.bridge.borrow()).map(|d| d.uri.path.clone());
                 if let Some(path) = active {
                     focus_editor(s, &path);
                 }
@@ -1968,6 +1975,7 @@ pub mod page {
                     if let Some(request) = s.close_confirm.read().clone() { {close_confirm_sheet(&s, &request)} }
                     {crate::app::ui::editor_language::view::overlay(&s)}
                     {hover_card(&s)}
+                    {crate::app::ui::editor_debug_hover::view::card(&s)}
                 }
                 {status_bar(&s, &agent_state, &branch, current.as_deref().filter(|_| active.is_some()), line, col, active.unwrap_or(4))}
             }
@@ -4689,6 +4697,7 @@ mod tests {
             assert!(entries.contains(&Entry::Group(Submenu::Code)));
         }
         // The menu opens under its tab, and stays inside the strip at its right edge.
+        use crate::app::ui::editor_windows::Rect as DragRect;
         let strip = DragRect::new(330.0, 36.0, 1230.0, 76.0);
         assert_eq!(page::keyboard_tab_menu_anchor(strip, DragRect::new(338.0, 41.0, 430.0, 71.0)), (338.0, 71.0));
         assert_eq!(page::keyboard_tab_menu_anchor(strip, DragRect::new(1150.0, 41.0, 1222.0, 71.0)), (1010.0, 71.0));

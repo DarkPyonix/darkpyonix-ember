@@ -604,7 +604,7 @@ Rejected: messages as the only channel between sessions.
 **Decision.** [user, 2026-10-25: "Ember 스펙에 파일 전송 기능도 추가하는걸로 하자. 파일 메뉴도 UI에 추가해줘. ... 이 기능을 통해 연결된 모든 사용자 장비에 대해서 파일 전송이 가능해지는거지. 모바일까지도. airdrop 처럼 쓸 수 있게 하는거야!"] Ember has a file transfer feature and a Files menu in the UI. Any file can go between any two of the user's connected devices, mobile included, with an AirDrop-like feel: pick a device, send, the other side accepts.
 
 - **Transport** *[leader 승인 2026-12-28]*: files travel over the existing peer-to-peer tunnel and its relay fallback (D8, `FR-N1`, `FR-N5`), as another stream on the same transport. No new network path, no new account system.
-- **Devices** *[provisional]*: "the user's devices" are the computers and clients registered under the user's GitHub account on the hub (`FR-N2`). Another person's device is out of scope here.
+- **Devices** *[user, 2026-10-25: "연결된 모든 사용자 장비"; leader 승인 2026-12-28]*: "the user's devices" are every device the user's server admits with full scope (`FR-N8`) and every computer registered on it, whether they came through the hub account or were added by hand. The server's device list says who is the user's, not the GitHub account: a device added without the hub is the user's too. A device with a narrower scope sends nothing. Another person's device is out of scope here.
 - **Receiving** *[provisional]*: a transfer needs the receiver's consent. Received files land in a known folder and are listed with a transfer history in the Files menu.
 - **Reliability** *[leader 승인 2026-12-28]*: large files stream in chunks and resume after a dropped connection.
 - **Mobile** *[provisional]*: the phone and tablet clients take part through the OS share sheet.
@@ -615,7 +615,7 @@ Rejected: messages as the only channel between sessions.
 
 **Decisions of 2026-11-06** *[provisional, 2026-11-06 supervisor]*, issue #487:
 
-- **Who may offer**: only between the user's own devices registered under the same GitHub account (`FR-N2`). Rejected: offering to other accounts, to guests, or to unregistered devices, because each needs a trust model this version does not have.
+- **Who may offer** *[leader 승인 2026-12-28]*: the user's own devices, as above: admitted by the server with full scope. Rejected: offering from guests, from devices with a narrower scope, or from devices the server has not admitted, because each needs a trust model this version does not have.
 - **Size limit**: 4 GiB per transfer by default, configurable per device, applied to the sum of an offer and checked at the offer before any byte moves (`FR-F10`). Rejected: unlimited transfers, which let one device fill another's disk.
 - **File names**: only the basename is accepted. Control characters, path separators (`/` and `\`) and a leading dot are removed or replaced; an empty result gets a generated name. A folder offer keeps relative paths, every component goes through the same cleaning, and `..` never escapes (`FR-F9`). Rejected: trusting the sender's path, which is the classic path traversal.
 - **Storage**: `FR-F8` keeps the downloads folder as the target; the first version writes to a received-files folder under the device's data folder, and a user-chosen location is a follow-up. A clash never overwrites. Rejected: writing to downloads in the first version, since it needs per-OS pickers and permissions.
@@ -1154,7 +1154,9 @@ What trust does not protect. Under D37 agents and terminals run with the full au
 
 **Decision.** [provisional, `docs/design/POST-1-0-MOBILE-NO-NODE.md` section 2, Q-M1, Q-M4..Q-M8, Q-M10, Q-M11 decided by the leader 2026-11-20; 1.0 work by the owner's decision of 2026-11-22, #80] The phone's online "Open IDE → VS Code" mode uses D37's device key and the server's relay to the editor server that the computer's DarkPyonix manager runs (D55): a small Rust gateway in the app process (`FR-W5b`) joins loopback connections to relay streams, so Node runs only on the computer. The Ember 에디터 on a phone goes the vscode.dev way first (`FR-W5j`). The phone's IDE screen is not built (#80). This fills the D10 mobile-without-Node decision [user] for the online case; it does not change it.
 
-**Rejected** *[provisional]*. A `serve-web` protocol server on the phone (an internal protocol that changes with each commit, and an extension-host connection that E4 forbids us to answer). Reaching `ide_url` from a phone (that URL has no transport relay, and the proxy's own login would overlap the device key of D37). Node file operations as the editor's file path (a second path unlike the desktop editor's, with no language features, short of D38). Language servers run by the node for the editor core (the editor talks to OSE's extension host directly, D9a and D42, so language features come from extensions).
+Reading and writing files through the server without the editor server was rejected here at first; the owner chose it for the Ember 에디터 on the phone, and `FR-W5j` has it.
+
+**Rejected** *[provisional]*. A `serve-web` protocol server on the phone (an internal protocol that changes with each commit, and an extension-host connection that E4 forbids us to answer). Reaching `ide_url` from a phone (that URL has no transport relay, and the proxy's own login would overlap the device key of D37). Language servers run by the node for the editor core (the editor talks to OSE's extension host directly, D9a and D42, so language features come from extensions).
 
 **Why.** The relay, the stream type and the device key exist and are tested on the desktop. What is new is a small gateway crate and one Android Activity.
 

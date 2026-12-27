@@ -14,8 +14,9 @@
 //!   The address field takes it in one paste ([`split_relay`], [`PeerSetting::parse`]), also
 //!   when a terminal wrapped it over several lines; the peer id and the relay alone reach the
 //!   server, with no direct address and no hub.
-//! - **Connection**: [`DeviceLink::bind`] binds the transport with the device key and hands out
-//!   an [`Api`] over it ([`DeviceLink::api`]); the `Api` keeps the transport alive.
+//! - **Connection**: the app starts its network from [`network_config`] with the device key, and a
+//!   [`DeviceLink`] hands out an [`Api`] over it ([`DeviceLink::api`]); the `Api` keeps the network
+//!   running (`FR-D2`).
 //! - **Refusals**: [`refusal_text`] turns a refused or failed call into one Korean sentence.
 //!
 //! No UI here; the 설정 section (`ui/cr/settings.rs`) draws it.
@@ -27,7 +28,8 @@ use std::sync::OnceLock;
 use crate::app::key_problem::{self, KeyProblem};
 use crate::core::api::{Api, ApiError};
 use ember_network::keystore::{self, KeyStore};
-use ember_network::transport::{Dialer, PeerAddr, PeerId, RelayConfig, SecretKey, Transport, TransportConfig, TransportError};
+use ember_network::transport::{PeerAddr, PeerId, RelayConfig, SecretKey};
+use ember_network::{Network, NetworkConfig};
 
 /// The device key's file name in the app's data directory.
 pub const KEY_FILE: &str = "device.key";
@@ -103,7 +105,7 @@ pub fn split_relay(text: &str) -> (String, Option<String>) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerSetting {
     pub addr: PeerAddr,
-    /// `None` keeps the relay `TransportConfig::from_env` reads (`EMBER_RELAY_URL`, or the
+    /// `None` keeps the relay `NetworkConfig::from_env` reads (`EMBER_RELAY_URL`, or the
     /// backend's default).
     pub relay: Option<RelayConfig>,
 }
@@ -252,48 +254,37 @@ pub fn this_device(data_dir: Option<&Path>) -> Result<PeerId, String> {
     .clone()
 }
 
-/// The transport configuration for `setting`: the environment's (`TransportConfig::from_env`:
-/// backend, relay, letify settings), with the setting's relay when it names one.
-pub fn transport_config(key: SecretKey, setting: &PeerSetting) -> TransportConfig {
-    let mut cfg = TransportConfig::from_env(key);
+/// How the app starts its network for `setting`: the environment's settings
+/// ([`NetworkConfig::from_env`]: relay, letify settings), with the setting's relay when it names one.
+pub fn network_config(key: SecretKey, setting: &PeerSetting) -> NetworkConfig {
+    let mut config = NetworkConfig::from_env(key);
     if let Some(relay) = &setting.relay {
-        cfg.relay = relay.clone();
+        config.relay = Some(relay.clone());
     }
-    cfg
+    config
 }
 
-/// The bound transport and where the server is. Clones of [`DeviceLink::api`] keep the
-/// transport alive.
+/// This device's network and where the server is. Clones of [`DeviceLink::api`] keep the network
+/// running.
 #[derive(Debug, Clone)]
 pub struct DeviceLink {
-    pub dialer: Dialer,
+    pub network: Network,
     pub server: PeerAddr,
 }
 
 impl DeviceLink {
-    /// A link over an already bound transport (the in-memory one in tests).
-    pub fn new(transport: Transport, server: PeerAddr) -> DeviceLink {
-        DeviceLink { dialer: Dialer::new(transport), server }
-    }
-
-    /// Binds the transport with `key` for `setting`.
-    pub async fn bind(key: SecretKey, setting: &PeerSetting) -> Result<DeviceLink, TransportError> {
-        Self::bind_with(transport_config(key, setting), setting.addr.clone()).await
-    }
-
-    /// Binds the transport with `config` (tests shorten its timeouts).
-    pub async fn bind_with(config: TransportConfig, server: PeerAddr) -> Result<DeviceLink, TransportError> {
-        Ok(Self::new(Transport::bind(config).await?, server))
+    pub fn new(network: Network, server: PeerAddr) -> DeviceLink {
+        DeviceLink { network, server }
     }
 
     /// This device's peer id.
     pub fn peer_id(&self) -> PeerId {
-        self.dialer.transport().peer_id()
+        self.network.peer_id()
     }
 
     /// The server's API over the transport, for `Client::with_api`.
     pub fn api(&self) -> Api {
-        Api::over_transport(self.dialer.clone(), self.server.clone())
+        Api::over_transport(self.network.clone(), self.server.clone())
     }
 }
 
@@ -573,16 +564,16 @@ mod tests {
     }
 
     #[test]
-    fn fr_n9_transport_config_uses_the_device_key_and_the_saved_relay() {
+    fn fr_n9_network_config_uses_the_device_key_and_the_saved_relay() {
         let key = SecretKey::from_bytes([9; 32]);
         let peer = id();
         let url = format!("letify://{peer}@relay.example:7443");
         let s = PeerSetting::parse(&peer.to_string(), Some(&url)).unwrap();
-        let cfg = transport_config(key.clone(), &s);
-        assert_eq!(cfg.secret_key.peer_id(), key.peer_id());
-        assert_eq!(cfg.relay, RelayConfig::Custom(vec![url]));
+        let cfg = network_config(key.clone(), &s);
+        assert_eq!(cfg.key.peer_id(), key.peer_id());
+        assert_eq!(cfg.relay, Some(RelayConfig::Custom(vec![url])));
         let s = PeerSetting { relay: Some(RelayConfig::Disabled), ..s };
-        assert_eq!(transport_config(key, &s).relay, RelayConfig::Disabled);
+        assert_eq!(network_config(key, &s).relay, Some(RelayConfig::Disabled));
     }
 
     #[test]

@@ -90,6 +90,16 @@ fn ms_of(secs: i64, nsecs: i64) -> Option<u64> {
 }
 
 #[cfg(unix)]
+fn ino_of(m: &Metadata) -> Option<u64> {
+    Some(m.ino())
+}
+
+#[cfg(not(unix))]
+fn ino_of(_: &Metadata) -> Option<u64> {
+    None
+}
+
+#[cfg(unix)]
 fn stat_of(path: PathBuf, m: &Metadata) -> Stat {
     Stat {
         kind: kind_of(m.file_type()),
@@ -97,7 +107,7 @@ fn stat_of(path: PathBuf, m: &Metadata) -> Stat {
         mtime_ms: mtime_ms(m),
         mode: m.permissions().mode(),
         readonly: m.permissions().readonly(),
-        ino: Some(m.ino()),
+        ino: ino_of(m),
         nlink: Some(m.nlink()),
         atime_ms: ms_of(m.atime(), m.atime_nsec()),
         ctime_ms: ms_of(m.ctime(), m.ctime_nsec()),
@@ -123,7 +133,7 @@ fn stat_of(path: PathBuf, m: &Metadata) -> Stat {
         mtime_ms: mtime_ms(m),
         mode,
         readonly,
-        ino: None,
+        ino: ino_of(m),
         nlink: None,
         atime_ms,
         ctime_ms,
@@ -811,6 +821,7 @@ pub fn read(policy: &PathPolicy, req: &ReadRequest) -> Result<ReadResponse, FsEr
         None
     };
     Ok(ReadResponse {
+        ino: ino_of(&m),
         eof: req.offset + data.len() as u64 >= size,
         path: p,
         size,

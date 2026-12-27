@@ -29,7 +29,7 @@ projfs = ["dep:tokio", "dep:windows-sys", "windows-sys/Win32_Storage_ProjectedFi
 keychain = ["dep:keyring"]
 # Installing and updating the desktop app with Velopack (SPEC NFR-R2); Android and iOS are not
 # installed by Velopack and say so. ember-client takes it.
-self-update = ["dep:velopack"]
+self-update = ["dep:velopack", "dep:objc2-foundation"]
 # The native parts of the standalone IDE window (title bar, the webview's parent). Only
 # ember-client's `ide-webview` feature turns it on (SPEC NFR-L2: no webview by default).
 webview = ["dep:tao", "dep:wry"]
@@ -73,6 +73,10 @@ fuser = { version = "0.18", optional = true }
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 velopack = { version = "1.2.161", optional = true }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"], optional = true }
+
+# The folder macOS gives for replacing an app on the app's own disk (`self_update`, SPEC NFR-R2 (7)).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSPathUtilities", "NSString", "NSURL"], optional = true }
 
 # The console of the `console` module on Windows (SPEC FR-X8), the `Run` value of `login_item`
 # (FR-P8 (4b)), and the sandbox of

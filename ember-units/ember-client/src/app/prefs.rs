@@ -575,6 +575,7 @@ mod tests {
         assert!(p.debug_store("mac", "/w").is_empty(), "older files keep nothing");
         let changed = p.update_debug_store("mac", "/w/", |d| {
             d.breakpoints.breakpoints.push(StoredBreakpoint {
+                id: None,
                 path: "/w/a.py".into(),
                 line_number: 3,
                 column: None,
@@ -582,6 +583,7 @@ mod tests {
                 condition: Some("x > 1".into()),
                 hit_condition: Some("2".into()),
                 log_message: Some("x={x}".into()),
+                triggered_by: None,
             });
             d.breakpoints.exception_breakpoints.push(StoredExceptionBreakpoint {
                 filter: "raised".into(),

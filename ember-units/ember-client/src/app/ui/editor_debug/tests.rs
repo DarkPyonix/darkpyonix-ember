@@ -29,6 +29,8 @@ fn breakpoint() -> SourceBreakpoint {
         condition: Some("count > 0".into()),
         hit_condition: Some("3".into()),
         log_message: None,
+        triggered_by: None,
+        triggered_in: Vec::new(),
         enabled: true,
         verified: false,
         adapter_line: None,
@@ -400,6 +402,8 @@ fn fr_l31_42_the_gutter_marks_the_stopped_line_and_unverified_breakpoints() {
         ..Default::default()
     };
     assert_eq!(glyphs(&view)[1], '●', "no session: the user's mark");
+    view.breakpoints[0].triggered_by = Some("other".into());
+    assert_eq!(glyphs(&view)[1], '◇', "it waits for another one");
     view = DebugView {
         breakpoints: vec![plain.clone()],
         ..showing(running_session())
@@ -445,7 +449,7 @@ thread_local! {
 }
 
 fn breakpoint_editor() -> Element {
-    rsx! { BreakpointEditor { breakpoint: breakpoint(), style: "", send: record, close: |_| CLOSES.set(CLOSES.get() + 1) } }
+    rsx! { BreakpointEditor { breakpoint: BreakpointDraft::of(&breakpoint(), &[breakpoint()]), folder: "/work", style: "", send: record, close: |_| CLOSES.set(CLOSES.get() + 1) } }
 }
 
 #[test]
@@ -453,8 +457,10 @@ fn fr_l31_42_breakpoint_editor_saves_conditions_and_log_messages() {
     let mut dom = HtmlDom::new(breakpoint_editor);
     dom.layout(1000.0, 600.0, 1.0);
     let condition = dom.element_by_id("debug-breakpoint-condition").expect("the editor is open as it shows");
+    let hit = dom.element_by_id("debug-breakpoint-hit").unwrap();
     let log = dom.element_by_id("debug-breakpoint-log").unwrap();
     dom.input(condition, "count == 2");
+    dom.input(hit, "> 4");
     dom.input(log, "count = {count}");
     CLOSES.set(0);
     click(&mut dom, "debug-save-breakpoint");
@@ -463,8 +469,9 @@ fn fr_l31_42_breakpoint_editor_saves_conditions_and_log_messages() {
         [DebugRequest::EditBreakpoint {
             id: "bp".into(),
             condition: Some("count == 2".into()),
-            hit_condition: Some("3".into()),
+            hit_condition: Some("> 4".into()),
             log_message: Some("count = {count}".into()),
+            triggered_by: None,
             enabled: true,
         }]
     );
@@ -484,12 +491,12 @@ fn fr_l31_42_breakpoint_editor_opens_with_the_keyboard_in_the_condition() {
 fn fr_l31_42_breakpoint_editor_fields_have_the_themes_colours() {
     let mut dom = HtmlDom::new(breakpoint_editor);
     dom.layout(1000.0, 600.0, 1.0);
-    for id in ["debug-breakpoint-condition", "debug-breakpoint-log"] {
+    for id in ["debug-breakpoint-condition", "debug-breakpoint-hit", "debug-breakpoint-log"] {
         assert!(dom.element_by_id(id).is_some(), "{id}");
     }
     // The class whose rule sets ground and ink from the theme's tokens (#1542).
     let source = include_str!("../editor_debug.rs");
-    for id in ["condition", "log"] {
+    for id in ["condition", "hit", "log"] {
         assert!(source.contains(&format!("input {{ id: \"debug-breakpoint-{id}\", class: \"ed-dbg-input\"")), "{id}");
     }
     let css = include_str!("../../../../assets/editor/editor.css");
@@ -503,10 +510,10 @@ fn fr_l31_42_breakpoint_editor_stands_at_its_line() {
     let line = |x: f32, y: f32| Some(CodeRect::new(x, y, 1.0, 22.0));
     // Under the line.
     let style = breakpoint_editor_style(line(360.0, 200.0), pane);
-    assert_eq!(style, "position:fixed; left:360px; top:222px; bottom:auto; max-height:260px;");
+    assert_eq!(style, "position:fixed; left:360px; top:222px; bottom:auto; max-height:400px;");
     // Above it near the bottom of the pane.
     let style = breakpoint_editor_style(line(360.0, 640.0), pane);
-    assert_eq!(style, "position:fixed; left:360px; top:auto; bottom:calc(100vh - 640px); max-height:260px;");
+    assert_eq!(style, "position:fixed; left:360px; top:auto; bottom:calc(100vh - 640px); max-height:400px;");
     // Scrolled sideways, it stays in the pane.
     assert!(breakpoint_editor_style(line(-500.0, 200.0), pane).contains("left:300px;"));
     assert!(breakpoint_editor_style(line(2000.0, 200.0), pane).contains("left:860px;"));
@@ -525,11 +532,256 @@ fn fr_l31_42_breakpoint_editor_opens_only_when_asked_not_on_the_caret_line() {
     // The caret on line 2, the breakpoint's line, opens nothing (#1158): nothing asked for it.
     assert_eq!(controls.editing_target(&uri()), None);
     // Edit Breakpoint asks for it, for this breakpoint only, in its own file only.
-    controls.editing = Some("bp".into());
-    assert_eq!(controls.editing_target(&uri()).map(|bp| bp.id.as_str()), Some("bp"));
+    controls.editing = Some(Editing::Breakpoint("bp".into()));
+    assert_eq!(controls.editing_target(&uri()), Some(BreakpointDraft::of(&breakpoint(), &[])));
     assert_eq!(controls.editing_target(&UriComponents::remote("sample", "/work/other.py")), None);
-    controls.editing = Some("gone".into());
+    controls.editing = Some(Editing::Breakpoint("gone".into()));
     assert_eq!(controls.editing_target(&uri()), None);
+}
+
+#[test]
+fn fr_l31_42_escape_closes_the_breakpoint_editor() {
+    use dioxus_compose::html::prelude::dioxus_elements::{Code, Modifiers};
+    let mut dom = HtmlDom::new(breakpoint_editor);
+    dom.layout(1000.0, 600.0, 1.0);
+    let condition = dom.element_by_id("debug-breakpoint-condition").unwrap();
+    dom.input(condition, "count == 2");
+    CLOSES.set(0);
+    dom.key_down(condition, Key::Escape, Code::Escape, Modifiers::empty());
+    assert_eq!(CLOSES.get(), 1);
+    assert!(requests().is_empty(), "nothing is saved");
+}
+
+fn new_logpoint_editor() -> Element {
+    rsx! { BreakpointEditor { breakpoint: BreakpointDraft::new(&uri(), 1, Field::Log, &[]), folder: "/work", style: "", send: record, close: |_| {} } }
+}
+
+#[test]
+fn fr_l31_42_a_new_breakpoint_is_added_when_its_editor_is_saved() {
+    let mut dom = HtmlDom::new(new_logpoint_editor);
+    dom.layout(1000.0, 600.0, 1.0);
+    let log = dom.element_by_id("debug-breakpoint-log");
+    assert!(log.is_some());
+    assert_eq!(dom.focused(), log, "a logpoint starts in its message");
+    dom.input(log.unwrap(), "here");
+    assert!(requests().is_empty(), "nothing is added before 저장");
+    click(&mut dom, "debug-save-breakpoint");
+    assert_eq!(
+        requests(),
+        [DebugRequest::AddBreakpoint {
+            uri: uri(),
+            line: 1,
+            column: None,
+            condition: None,
+            hit_condition: None,
+            log_message: Some("here".into()),
+            triggered_by: None,
+        }]
+    );
+}
+
+#[test]
+fn fr_l31_42_a_new_breakpoint_has_its_editor_in_its_own_file_only() {
+    let controls = DebugControls {
+        editing: Some(Editing::New { uri: uri(), line: 5, first: Field::Condition }),
+        ..Default::default()
+    };
+    assert_eq!(controls.editing_target(&uri()), Some(BreakpointDraft::new(&uri(), 5, Field::Condition, &[])));
+    assert_eq!(controls.editing_target(&UriComponents::remote("sample", "/work/other.py")), None);
+}
+
+#[test]
+fn fr_l31_42_a_secondary_press_asks_for_the_menu_over_the_gutter_only() {
+    use compose_rust::{PointerEvent, PointerType, WheelDeltaMode};
+    let at = |kind, gutter_line| CodePointer {
+        event: PointerEvent::new(kind, 1, PointerType::Mouse, 0.0, 0.0, 2, 0, 0, 0, 0.0, 0.0, WheelDeltaMode::Pixel, 0),
+        position: None,
+        gutter_line,
+    };
+    assert_eq!(gutter_menu_line(&at(PointerKind::ContextMenu, Some(0))), Some(1), "lines are counted from 1");
+    assert_eq!(gutter_menu_line(&at(PointerKind::ContextMenu, None)), None, "over the text");
+    assert_eq!(gutter_menu_line(&at(PointerKind::Down, Some(0))), None, "a press toggles, on its own path");
+}
+
+fn labels(rows: &[GutterRow]) -> Vec<String> {
+    let label = |row: &GutterRow| match row {
+        GutterRow::Item(label, _) => label.clone(),
+        GutterRow::Group(label, items) => {
+            format!("{label}: {}", items.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>().join(", "))
+        }
+        GutterRow::Separator => "-".to_owned(),
+    };
+    rows.iter().map(label).collect()
+}
+
+#[test]
+fn fr_l31_42_the_gutter_menu_offers_what_its_line_can_do() {
+    let mut view = DebugView { breakpoints: vec![breakpoint()], ..Default::default() };
+    let at = |view: &DebugView, line| labels(&gutter_menu_rows(view, &uri(), line));
+    assert_eq!(at(&view, 1), ["중단점 추가", "조건부 중단점 추가", "로그포인트 추가", "트리거된 중단점 추가"]);
+    assert_eq!(at(&view, 2), ["중단점 제거", "중단점 편집", "중단점 사용 안 함"]);
+    // Turning it off keeps the rest of it.
+    assert_eq!(
+        gutter_menu_rows(&view, &uri(), 2)[2],
+        GutterRow::Item(
+            "중단점 사용 안 함".into(),
+            GutterChoice::Send(DebugRequest::EditBreakpoint {
+                id: "bp".into(),
+                condition: Some("count > 0".into()),
+                hit_condition: Some("3".into()),
+                log_message: None,
+                triggered_by: None,
+                enabled: false,
+            })
+        )
+    );
+    view.breakpoints[0].enabled = false;
+    assert_eq!(at(&view, 2)[2], "중단점 사용");
+    view.breakpoints[0].log_message = Some("here".into());
+    assert_eq!(at(&view, 2), ["로그포인트 제거", "로그포인트 편집", "로그포인트 사용"]);
+}
+
+#[test]
+fn fr_l31_42_the_gutter_menu_runs_to_the_line_while_the_session_is_stopped() {
+    let stopped = showing(stopped_session());
+    let rows = gutter_menu_rows(&stopped, &uri(), 4);
+    assert_eq!(labels(&rows)[4..], ["-", "줄까지 실행"]);
+    let run = DebugRequest::RunToLine { uri: uri(), line: 4 };
+    assert_eq!(rows[5], GutterRow::Item("줄까지 실행".into(), GutterChoice::Send(run)));
+    assert_eq!(gutter_menu_rows(&showing(running_session()), &uri(), 4).len(), 4);
+}
+
+#[test]
+fn fr_l31_42_the_gutter_menu_lists_each_breakpoint_of_a_line_that_has_several() {
+    let inline = |id: &str, column, enabled| SourceBreakpoint { id: id.into(), column: Some(column), enabled, ..breakpoint() };
+    let view = DebugView {
+        breakpoints: vec![inline("b", 12, false), inline("a", 5, true), breakpoint()],
+        ..Default::default()
+    };
+    let rows = gutter_menu_rows(&view, &uri(), 2);
+    assert_eq!(
+        labels(&rows),
+        [
+            "중단점 제거: 줄 중단점 제거, 5열의 인라인 중단점 제거, 12열의 인라인 중단점 제거",
+            "중단점 편집: 줄 중단점 편집, 5열의 인라인 중단점 편집, 12열의 인라인 중단점 편집",
+            "중단점 사용/사용 안 함: 줄 중단점 사용 안 함, 5열의 인라인 중단점 사용 안 함, 12열의 인라인 중단점 사용",
+        ]
+    );
+    let GutterRow::Group(_, items) = &rows[0] else { panic!("a submenu") };
+    assert_eq!(items[1].1, GutterChoice::Send(DebugRequest::RemoveBreakpoint { id: "a".into() }));
+}
+
+thread_local! {
+    static CHOICES: RefCell<Vec<GutterChoice>> = const { RefCell::new(Vec::new()) };
+}
+
+fn gutter_menu_of_two() -> Element {
+    let other = SourceBreakpoint { id: "other".into(), column: Some(5), ..breakpoint() };
+    let view = DebugView { breakpoints: vec![breakpoint(), other], ..Default::default() };
+    let rows = gutter_menu_rows(&view, &uri(), 2);
+    rsx! {
+        GutterMenu { line: 2, rows, x: 10.0, y: 10.0, pane: None,
+            choose: |choice| CHOICES.with_borrow_mut(|choices| choices.push(choice)), close: |_| {} }
+    }
+}
+
+#[test]
+fn fr_l31_42_the_gutter_menu_opens_a_submenu_and_acts_on_the_chosen_breakpoint() {
+    let mut dom = HtmlDom::new(gutter_menu_of_two);
+    dom.layout(1000.0, 600.0, 1.0);
+    assert!(dom.element_by_id("debug-gutter-submenu").is_none());
+    click(&mut dom, "debug-gutter-menu-1");
+    assert!(CHOICES.with_borrow(Vec::is_empty), "opening a submenu chooses nothing");
+    click(&mut dom, "debug-gutter-submenu-1");
+    assert_eq!(CHOICES.with_borrow_mut(std::mem::take), [GutterChoice::Edit(Editing::Breakpoint("other".into()))]);
+    // The same row closes it.
+    click(&mut dom, "debug-gutter-menu-1");
+    assert!(dom.element_by_id("debug-gutter-submenu").is_none());
+}
+
+#[test]
+fn fr_l31_42_the_gutter_menu_stays_inside_the_code_area() {
+    let pane = Some(PaneBox { x: 300.0, y: 100.0, width: 800.0, height: 600.0 });
+    let rows = gutter_menu_rows(&DebugView::default(), &uri(), 1);
+    assert_eq!(gutter_menu_place(310.0, 200.0, &rows, pane), (310.0, 200.0));
+    // Four rows of 34 px, 4 px of padding and the borders.
+    assert_eq!(gutter_menu_place(1090.0, 690.0, &rows, pane), (860.0, 554.0));
+    assert_eq!(gutter_menu_style((860.0, 554.0)), "position:fixed; left:860px; top:554px; right:auto; width:240px;");
+    // A submenu is level with its row, right of the menu or, without room there, left of it.
+    assert_eq!(gutter_submenu_place((310.0, 200.0), &rows, 2, 3, pane), (550.0, 268.0));
+    assert_eq!(gutter_submenu_place((860.0, 200.0), &rows, 2, 3, pane), (620.0, 268.0));
+}
+
+/// Two files with a breakpoint each and a logpoint, which nothing can wait for.
+fn others() -> Vec<SourceBreakpoint> {
+    let at = |id: &str, path: &str, line| SourceBreakpoint {
+        id: id.into(),
+        uri: UriComponents::remote("sample", path),
+        line,
+        condition: None,
+        hit_condition: None,
+        ..breakpoint()
+    };
+    let log = SourceBreakpoint { log_message: Some("here".into()), ..at("log", "/work/main.py", 9) };
+    vec![at("t1", "/work/lib/util.py", 7), log, at("t2", "/elsewhere/x.py", 1)]
+}
+
+fn triggered_editor() -> Element {
+    let draft = BreakpointDraft::new(&uri(), 4, Field::Trigger, &others());
+    rsx! { BreakpointEditor { breakpoint: draft, folder: "/work/", style: "", send: record, close: |_| {} } }
+}
+
+#[test]
+fn fr_l31_42_the_breakpoint_editor_lists_what_a_breakpoint_can_wait_for() {
+    let mut dom = HtmlDom::new(triggered_editor);
+    dom.layout(1000.0, 600.0, 1.0);
+    let first = dom.element_by_id("debug-breakpoint-trigger-1");
+    assert!(first.is_some());
+    assert_eq!(dom.focused(), first, "the first one is chosen and has the keyboard");
+    assert!(dom.element_by_id("debug-breakpoint-trigger-3").is_none(), "a logpoint is no choice");
+    assert!(dom.element_by_id("debug-breakpoint-condition").is_none(), "it waits, and has nothing else");
+    click(&mut dom, "debug-breakpoint-trigger-2");
+    click(&mut dom, "debug-save-breakpoint");
+    let added = |triggered_by| DebugRequest::AddBreakpoint {
+        uri: uri(),
+        line: 4,
+        column: None,
+        condition: None,
+        hit_condition: None,
+        log_message: None,
+        triggered_by,
+    };
+    assert_eq!(requests(), [added(Some("t2".into()))]);
+    // 없음 brings the other fields back.
+    click(&mut dom, "debug-breakpoint-trigger-0");
+    assert!(dom.element_by_id("debug-breakpoint-condition").is_some());
+    click(&mut dom, "debug-save-breakpoint");
+    assert_eq!(requests(), [added(None)]);
+    let names: Vec<String> = TriggerChoice::all(&others(), None).iter().map(|t| t.label("/work/")).collect();
+    assert_eq!(names, ["lib/util.py:7", "/elsewhere/x.py:1"]);
+}
+
+#[test]
+fn fr_l31_42_the_breakpoint_editor_saves_a_trigger_without_the_other_fields() {
+    let draft = BreakpointDraft::of(&breakpoint(), &others());
+    assert_eq!(draft.triggers.len(), 2);
+    let DebugRequest::EditBreakpoint { condition, hit_condition, log_message, triggered_by, .. } =
+        draft.save("x > 1", "2", "here", Some("t1".into()))
+    else {
+        panic!("an edit")
+    };
+    assert_eq!((condition, hit_condition, log_message, triggered_by.as_deref()), (None, None, None, Some("t1")));
+}
+
+#[test]
+fn fr_l31_42_the_breakpoint_editor_opens_in_the_field_its_breakpoint_uses() {
+    let plain = SourceBreakpoint { condition: None, hit_condition: None, ..breakpoint() };
+    let first = |bp: SourceBreakpoint| BreakpointDraft::of(&bp, &[]).first;
+    assert_eq!(first(plain.clone()), Field::Condition);
+    assert_eq!(first(breakpoint()), Field::Condition, "a condition and a hit count");
+    assert_eq!(first(SourceBreakpoint { hit_condition: Some("3".into()), ..plain.clone() }), Field::HitCount);
+    assert_eq!(first(SourceBreakpoint { log_message: Some("x".into()), ..plain.clone() }), Field::Log);
+    assert_eq!(first(SourceBreakpoint { triggered_by: Some("t1".into()), ..plain }), Field::Trigger);
 }
 
 fn stopped_at(line: u32, column: u32) -> StoppedLocation {
@@ -625,6 +877,62 @@ fn fr_l31_42_the_code_editor_passes_f5_and_shift_f5_on() {
     assert_eq!(vscode(&unbound, Key::F5, "", false), None, "removed in keybindings.json");
     let moved = [rule("f8", "workbench.action.debug.start")];
     assert_eq!(vscode(&moved, Key::F8, "", false), Some(Action::Debug), "bound in keybindings.json");
+}
+
+// F9 (`editor.debug.action.toggleBreakpoint`), and Ctrl+F8 or ⌘F8 in the JetBrains keymap (#1556).
+#[test]
+fn fr_l31_42_the_toggle_breakpoint_key_works_in_the_code_editor_under_both_keymaps() {
+    use compose_rust::Key;
+    let toggle = Some(Action::ToggleBreakpoint);
+    for os in [Os::Mac, Os::Other] {
+        let (ctrl, meta) = (os == Os::Other, os == Os::Mac);
+        let press = |keymap, rules: &[KeybindingRule], key, ctrl, meta| {
+            code_key_action(keymap, os, rules, key, "", ctrl, false, false, meta)
+        };
+        assert_eq!(press(Keymap::VsCode, &[], Key::F9, false, false), toggle, "{os:?}");
+        assert_eq!(press(Keymap::JetBrains, &[], Key::F8, ctrl, meta), toggle, "{os:?}");
+        assert_eq!(press(Keymap::JetBrains, &[], Key::F9, false, false), None, "{os:?}");
+
+        let rule = |key: &str, command: &str| KeybindingRule {
+            key: key.into(),
+            command: command.into(),
+            when: None,
+            args: None,
+        };
+        let moved = [
+            rule("f9", "-editor.debug.action.toggleBreakpoint"),
+            rule("f8", "editor.debug.action.toggleBreakpoint"),
+        ];
+        assert_eq!(press(Keymap::VsCode, &moved, Key::F9, false, false), None, "{os:?} removed");
+        assert_eq!(press(Keymap::VsCode, &moved, Key::F8, false, false), toggle, "{os:?} moved");
+    }
+}
+
+// The key asks for what a press in the gutter of the caret's line asks for, so it adds the
+// breakpoint and takes it away again as the gutter does.
+#[test]
+fn fr_l31_42_the_toggle_breakpoint_key_asks_what_the_gutter_of_the_carets_line_asks() {
+    let gutter = toggle_from_gutter(&uri(), BREAKPOINT_ACTION | 3);
+    assert!(gutter.is_some());
+    assert_eq!(toggle_at(Some(uri()), 3), gutter);
+    assert_eq!(toggle_at(None, 3), None, "no file is shown");
+}
+
+// Only the code editor's key: elsewhere the page leaves it alone, and the palette lists it.
+#[test]
+fn fr_l31_42_toggle_breakpoint_is_in_the_palette_and_its_key_is_the_code_editors() {
+    use crate::app::ui::palette::{Payload, action_items};
+    for action in Action::ALL {
+        assert_eq!(action.key_needs_code_focus(), action == Action::ToggleBreakpoint, "{action:?}");
+    }
+    for (keymap, hint) in [(Keymap::VsCode, "F9"), (Keymap::JetBrains, "Ctrl+F8")] {
+        let items = action_items(keymap, Os::Other);
+        let row = items
+            .iter()
+            .find(|item| matches!(item.payload, Payload::Action(Action::ToggleBreakpoint)))
+            .expect("a palette row");
+        assert_eq!((row.title.as_str(), row.hint.as_str(), row.enabled), ("중단점 설정/해제", hint, true));
+    }
 }
 
 // Ctrl+F5 (`workbench.action.debug.run`): the chosen configuration with `noDebug`, also while a

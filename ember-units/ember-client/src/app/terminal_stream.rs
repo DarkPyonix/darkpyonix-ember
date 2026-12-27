@@ -9,7 +9,7 @@
 
 #[path = "terminal_screen.rs"]
 mod screen;
-pub use screen::CursorShape;
+pub use screen::{CursorShape, CursorStyle};
 
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
@@ -477,8 +477,9 @@ pub struct TerminalState {
     pub lines: Vec<String>,
     /// Cursor as (row, column) on the visible screen.
     pub cursor: (usize, usize),
-    /// The cursor's shape; `None` while the program hides it and before a screen came (FR-L31.21).
-    pub cursor_shape: Option<CursorShape>,
+    /// What the program asked for the cursor; `None` while it hides it and before a screen came
+    /// (FR-L31.21).
+    pub cursor_style: Option<CursorStyle>,
     /// PTY size as (cols, rows), once known.
     pub size: (u16, u16),
     /// True while the program enabled bracketed paste (`ESC[?2004h`), so a paste is wrapped
@@ -757,7 +758,7 @@ impl TerminalSession {
     fn refresh(&mut self) {
         self.state.lines = screen_lines(&self.screen);
         self.state.cursor = self.screen.cursor();
-        self.state.cursor_shape = self.screen.cursor_shape();
+        self.state.cursor_style = self.screen.cursor_style();
         let (cols, rows) = self.screen.size();
         self.state.size = (cols, rows);
         self.state.bracketed_paste = self.screen.bracketed_paste();
@@ -2292,9 +2293,9 @@ mod tests {
 
     fn peer_api() -> (ember_network::transport::mem::MemNetwork, crate::core::api::Api) {
         let net = ember_network::transport::mem::MemNetwork::new();
-        let (device, server) = (net.transport(), net.transport());
+        let (device, server) = (ember_network::Network::in_memory(&net), ember_network::Network::in_memory(&net));
         let api = crate::core::api::Api::over_transport(
-            ember_network::transport::Dialer::new(device),
+            device,
             ember_network::transport::PeerAddr::new(server.peer_id()),
         );
         (net, api)

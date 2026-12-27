@@ -34,7 +34,12 @@ ASCII 소문자, 숫자, 하이픈, 밑줄을 포함할 수 있으며 길이는 
   "team-slack": {
     "provider": "slack",
     "token": "REPLACE_WITH_SLACK_TOKEN",
-    "channels": ["#ember-dev", "#alerts"]
+    "channels": ["#ember-dev", "#alerts"],
+    "approvals": {
+      "app_token": "REPLACE_WITH_SLACK_APP_LEVEL_TOKEN",
+      "channel": "C0123456789",
+      "approvers": ["U0123456789"]
+    }
   },
   "team-discord": {
     "provider": "discord",
@@ -101,6 +106,9 @@ name. The card alone needs less, as below.
   card reports timed meetings and Google Focus time blocks within today's local date. [Google Calendar Events list](https://developers.google.com/workspace/calendar/api/v3/reference/events/list)
 - Slack uses a workspace bot or user token. The card checks the workspace via `auth.test` and
   shows the optional channel names from the connection settings. [Slack auth.test](https://docs.slack.dev/reference/methods/auth.test/)
+  The optional `approvals` posts approval requests to `channel` (an ID) and takes answers from the
+  member IDs in `approvers`. It needs Socket Mode, Interactivity and an app-level token with
+  `connections:write`, and a Slack app of its own.
 - Discord uses a bot token. Invite the bot to the configured guild. The card shows that guild and
   resolves the optional channel IDs against its live channel list. [Discord Guild API](https://docs.discord.com/developers/resources/guild)
 - Gmail uses a Google refresh token with the scope `https://www.googleapis.com/auth/gmail.metadata` to read
@@ -116,7 +124,8 @@ name. The card alone needs less, as below.
 The owner registers the connection through `POST /api/tools/integrations`. For example, send the
 following body to register `work-calendar`. The server includes the new row and its metrics path in
 `GET /api/tools`. GitHub already has an entry backed by the server's existing GitHub integration.
-Slack activity, Discord delivery, and Gmail summary delivery are tracked in #1270, #1272, and #1271.
+The app does the same in 도구, 연동 추가. The [guide](https://darkpyonix.dev/darkpyonix-ember/en/integrations.html)
+walks through Gmail, Slack and Discord. No provider has been tried with a real account yet.
 
 ## 서비스별 설정
 
@@ -162,6 +171,9 @@ Google이 갱신 토큰을 거절하면 카드에 "다시 연결 필요"가 표�
   Google 집중 시간 일정을 표시합니다. [Google Calendar Events list](https://developers.google.com/workspace/calendar/api/v3/reference/events/list)
 - Slack은 워크스페이스의 봇 또는 사용자 토큰을 사용합니다. 카드는 `auth.test` 로
   워크스페이스를 확인하고, 연동 설정에 채널 이름을 지정한 경우 함께 표시합니다. [Slack auth.test](https://docs.slack.dev/reference/methods/auth.test/)
+  `approvals` 를 지정하면 승인 요청을 `channel` (채널 ID)에 올리고 `approvers` 에 적은 멤버 ID의 답만
+  받습니다. Socket Mode와 Interactivity, `connections:write` 권한의 앱 수준 토큰, 전용 Slack 앱이
+  필요합니다.
 - Discord는 봇 토큰을 사용합니다. 설정한 서버에 봇을 초대합니다. 카드는 해당 서버를 표시하고,
   채널 ID를 지정한 경우 현재 채널 목록에서 이름을 확인합니다. [Discord Guild API](https://docs.discord.com/developers/resources/guild)
 - Gmail은 `https://www.googleapis.com/auth/gmail.metadata` 범위가 있는 Google 갱신 토큰으로
@@ -174,8 +186,10 @@ Google이 갱신 토큰을 거절하면 카드에 "다시 연결 필요"가 표�
 
 소유자는 `POST /api/tools/integrations` 로 연동을 등록합니다. 아래 요청 본문은
 `work-calendar` 를 등록하는 예입니다. 새 항목과 지표 조회 경로는 `GET /api/tools` 에
-표시됩니다. GitHub 항목에는 서버의 기존 GitHub 연동을 사용합니다. Slack 활동 집계, Discord 메시지
-전달, Gmail 요약 발송은 각각 #1270, #1272, #1271에서 진행합니다.
+표시됩니다. GitHub 항목에는 서버의 기존 GitHub 연동을 사용합니다. 앱의 도구 화면에서
+연동 추가로도 등록할 수 있습니다. Gmail, Slack, Discord를 연결하는 순서는
+[가이드](https://darkpyonix.dev/darkpyonix-ember/ko/integrations.html)에 있습니다. 아직 어느 서비스도 실제 계정으로는
+확인하지 않았습니다.
 
 ```json
 {

@@ -128,10 +128,10 @@ pub fn open_search(ui: &SharedUi) {
 // ---------------------------------------------------------------------------------------------
 
 /// Leaked tinted icon bytes keyed by (icon, size, colour).
-type IconCache = HashMap<(usize, i32, u32), &'static [u8]>;
+type IconCache = HashMap<(usize, u32), &'static [u8]>;
 
 thread_local! {
-    /// Tinted icon documents by (icon, size, colour). The toolkit takes `'static` bytes, so each
+    /// Tinted icon documents by (icon, colour). The toolkit takes `'static` bytes, so each
     /// distinct icon is leaked once and then reused.
     static ICONS: RefCell<IconCache> = RefCell::new(HashMap::new());
 }
@@ -149,13 +149,13 @@ pub fn leak_doc(doc: String) -> &'static [u8] {
     })
 }
 
-fn icon_bytes(svg: &'static str, size: f32, argb: u32) -> &'static [u8] {
+fn icon_bytes(svg: &'static str, argb: u32) -> &'static [u8] {
     ICONS.with(|cache| {
         *cache
             .borrow_mut()
-            .entry((svg.as_ptr() as usize, size.round() as i32, argb))
+            .entry((svg.as_ptr() as usize, argb))
             .or_insert_with(|| {
-                Box::leak(tinted_svg(svg, size, argb).into_bytes().into_boxed_slice())
+                Box::leak(tinted_svg(svg, argb).into_bytes().into_boxed_slice())
             })
     })
 }
@@ -163,7 +163,7 @@ fn icon_bytes(svg: &'static str, size: f32, argb: u32) -> &'static [u8] {
 /// A stroke icon from the app's own SVG set, tinted to `argb` (the toolkit's `IconRole` set has
 /// no such glyphs).
 pub fn NavIcon(svg: &'static str, argb: u32, size: f32) {
-    let id = compose_rust::asset(AssetKind::Svg, icon_bytes(svg, size, argb));
+    let id = compose_rust::asset(AssetKind::Svg, icon_bytes(svg, argb));
     { use ::compose_rust::ui::Image; Image!(id, modifier = Modifier::new().size(size, size)) };
 }
 
@@ -1371,6 +1371,9 @@ pub fn editor_size() -> (f32, f32) {
     (f32::from(w), f32::from(h))
 }
 
+/// The opening size of a torn-off window (FR-B5): it holds one tab, with no tool windows.
+const TORN_OFF_SIZE: (f32, f32) = (820.0, 620.0);
+
 /// The title of an editor's window.
 pub fn editor_title(editor: &crate::app::open_editors::OpenEditor) -> String {
     format!("{} - Ember", editor.target.project)
@@ -1383,7 +1386,9 @@ pub fn EditorWindow(editor: crate::app::open_editors::OpenEditor, editor_app: fn
     use compose_rust::ui::Window;
     let key = editor.key;
     let title = editor_title(&editor);
-    let (w, h) = editor_size();
+    let torn = editor.auxiliary.is_some();
+    let (w, h) = if torn { TORN_OFF_SIZE } else { editor_size() };
+    let drag = editor.auxiliary.as_ref().and_then(|a| a.drag);
     let scheme = shared_ui().theme_pref.get().color_scheme();
     let chrome = crate::app::ui::safe_area::chrome_for(crate::app::ui::safe_area::current_platform());
     Window!(
@@ -1392,7 +1397,17 @@ pub fn EditorWindow(editor: crate::app::open_editors::OpenEditor, editor_app: fn
         size = (w, h),
         report_size = true,
         chrome = chrome,
+        drag_from_pointer = drag,
         theme = crate::app::ui::fonts::editor_theme(scheme),
+        // The platform could not open a torn-off window: its tab goes back to the main one.
+        on_unavailable = Some(move || {
+            if torn {
+                if let Some(window) = crate::app::open_editors::window_of(key) {
+                    crate::app::ui::editor_torn::give_back(window, true);
+                }
+                shared_ui().close_editor_key(key);
+            }
+        }),
         on_focus_changed = Some(move |active: bool| crate::app::open_editors::set_active(key, active)),
         {
             EditorPane(editor.clone(), (w, h), editor_app);
@@ -1427,6 +1442,13 @@ pub fn EditorPane(editor: crate::app::open_editors::OpenEditor, opened: (f32, f3
             });
         })
     });
+    // The page is a Dioxus tree, which does not follow the app's theme by itself (NFR-L3).
+    let theme = shared_ui().theme_pref.get();
+    let scheme = theme.resolve(followed_system_scheme());
+    compose_rust::runtime::disposable_effect((theme, scheme), move || {
+        open_editors::look_changed(window);
+        compose_rust::runtime::on_dispose(|| {})
+    });
     // Opening the same editor again brings its window to the front.
     let focus = editor.focus;
     compose_rust::runtime::disposable_effect(focus, move || {
@@ -1438,7 +1460,17 @@ pub fn EditorPane(editor: crate::app::open_editors::OpenEditor, opened: (f32, f3
         compose_rust::runtime::on_dispose(|| {})
     });
     super::notice::NoticeHost(window);
-    dioxus_compose::DioxusView(editor_app, Modifier::new().fill_max_width().fill_max_height());
+    // The page fills the window, so a place in this box is the same place in the page.
+    {
+        use compose_rust::ui::Box;
+        Box!(
+            modifier = Modifier::new().fill_max_width().fill_max_height(),
+            on_window_drag_over = Some(move |over: compose_rust::windows::WindowDragOver| crate::app::ui::editor_torn::dragged_over(window, over)),
+            {
+                dioxus_compose::DioxusView(editor_app, Modifier::new().fill_max_width().fill_max_height());
+            }
+        );
+    }
 }
 
 /// Android's one window: the newest open editor fills it; closing it shows the shell again.
@@ -1616,10 +1648,10 @@ mod tests {
 
     #[test]
     fn fr_l28_icon_documents_are_cached_per_icon_size_and_colour() {
-        let a = icon_bytes(NavMenu::Home.svg(), 18.0, 0xff112233);
-        let b = icon_bytes(NavMenu::Home.svg(), 18.0, 0xff112233);
+        let a = icon_bytes(NavMenu::Home.svg(), 0xff112233);
+        let b = icon_bytes(NavMenu::Home.svg(), 0xff112233);
         assert!(std::ptr::eq(a, b));
-        let c = icon_bytes(NavMenu::Home.svg(), 18.0, 0xff445566);
+        let c = icon_bytes(NavMenu::Home.svg(), 0xff445566);
         assert!(!std::ptr::eq(a, c));
     }
 
@@ -2594,6 +2626,75 @@ mod tests {
         ui.close_editor_key(b);
         let _ = host.render_frame(64_000_000).expect("render");
         assert_eq!(crate::app::open_editors::window_of(b), None);
+        compose_rust::window::reset_window_size();
+    }
+
+    thread_local! {
+        /// The windows whose page was asked to draw again.
+        static DRAWN: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// An editor's tree that notes when its window is asked to draw again.
+    fn drawing_probe() -> dioxus_compose::Element {
+        use dioxus_compose::prelude::*;
+        let window = crate::app::open_editors::current();
+        use_hook(|| crate::app::open_editors::on_window_change(move || DRAWN.with_borrow_mut(|d| d.push(window))));
+        rsx! { Text { text: "editor" } }
+    }
+
+    /// A change of the theme draws the page of every open editor window again, wherever it was made,
+    /// and so does a change of the system's appearance while the theme is 시스템 (#1585).
+    #[test]
+    fn nfr_l3_a_theme_change_reaches_every_open_editor_window() {
+        use compose_rust::protocol::HostEvent;
+        use compose_rust::{EventPayload, SystemColorScheme};
+        fn root() {
+            ShellWindows(blank_screen, drawing_probe);
+        }
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        compose_rust::theme::reset_system_color_scheme();
+        let ui = shared_ui();
+        let before = ui.theme_pref.get_untracked();
+        ui.theme_pref.set(ThemePref::Light);
+        let mut host = compose_rust::Host::new(dioxus_compose::composition_runtime(root));
+        host.set_window(Window::new().with_windows());
+        host.rebuild().expect("rebuild");
+        let keys = ["alpha", "beta"].map(|project| {
+            ui.open_editor_target(crate::app::ui::editor::EditorTarget { project: project.into(), folder: format!("/{project}"), ..Default::default() })
+        });
+        host.render_frame(16_000_000).expect("render");
+        let mut all = keys.map(|key| crate::app::open_editors::window_of(key).expect("the window is registered")).to_vec();
+        all.sort_unstable();
+        let mut at = 16_000_000;
+        let mut drawn = |host: &mut compose_rust::Host| {
+            at += 16_000_000;
+            host.render_frame(at).expect("render");
+            let mut drawn = DRAWN.with_borrow_mut(std::mem::take);
+            drawn.sort_unstable();
+            drawn
+        };
+        let report = |host: &mut compose_rust::Host, scheme| {
+            host.dispatch(HostEvent::new(0, 0, EventPayload::ColorSchemeChanged(scheme))).expect("report");
+        };
+        drawn(&mut host);
+        assert!(drawn(&mut host).is_empty(), "nothing changed");
+        for theme in [ThemePref::Dark, ThemePref::Light, ThemePref::System] {
+            ui.set_theme_pref(theme);
+            assert_eq!(drawn(&mut host), all, "{theme:?}");
+        }
+        report(&mut host, SystemColorScheme::Dark);
+        assert_eq!(drawn(&mut host), all, "the system turned dark");
+        ui.set_theme_pref(ThemePref::Light);
+        drawn(&mut host);
+        report(&mut host, SystemColorScheme::Light);
+        assert!(drawn(&mut host).is_empty(), "a chosen theme does not follow the system");
+        for key in keys {
+            ui.close_editor_key(key);
+        }
+        host.render_frame(at + 16_000_000).expect("render");
+        ui.set_theme_pref(before);
+        compose_rust::theme::reset_system_color_scheme();
         compose_rust::window::reset_window_size();
     }
 

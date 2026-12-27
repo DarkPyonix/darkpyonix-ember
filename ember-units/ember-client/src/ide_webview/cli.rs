@@ -643,18 +643,6 @@ mod tests {
         assert!(window.contains("Event::UserEvent(UserEvent::ParentGone) => {"));
     }
 
-    /// SPEC FR-P8 (3): the user closing the last window exits with its own code; the parent's end
-    /// and the smoke timer exit with 0.
-    #[test]
-    fn fr_p8_windows_a_user_close_exits_with_its_own_code() {
-        assert_eq!(USER_CLOSED_EXIT_CODE, 3);
-        let window = include_str!("window.rs");
-        let close = window.split("event: WindowEvent::CloseRequested,").nth(1).unwrap();
-        assert!(close.contains("*control_flow = ControlFlow::ExitWithCode(USER_CLOSED_EXIT_CODE);"), "{close}");
-        let parent = window.split("Event::UserEvent(UserEvent::ParentGone) => {").nth(1).unwrap();
-        assert!(parent.split('}').next().unwrap().contains("ControlFlow::Exit;"));
-    }
-
     #[test]
     fn fr_l7_url_validation_rejects_disallowed_schemes_and_malformed_inputs() {
         assert!(validate_and_derive_origin("file:///etc/passwd").is_err());

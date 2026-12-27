@@ -1,6 +1,6 @@
 [package]
 name = "ember-client"
-version = "0.4.0"
+version = "0.5.0"
 # dioxus-compose is edition 2024 / Rust 1.88 (94ade333); this crate needs 1.89 for std File::lock (the window record lock, FR-P8).
 edition = "2024"
 rust-version = "1.89"
@@ -68,6 +68,11 @@ harness = false
 # built only with the `live-ose` feature, so the normal `cargo test` neither builds nor ignores
 # them; the live checks of `.github/workflows/test-ose.yml` runs them with `--features live-ose`.
 [[test]]
+name = "fr_w5b_two_windows"
+path = "tests/fr_w5b_two_windows.rs"
+required-features = ["live-windows"]
+
+[[test]]
 name = "live_ose"
 path = "tests/live_ose.rs"
 required-features = ["live-ose"]
@@ -122,6 +127,9 @@ web-window = ["dioxus-compose/webview"]
 # build and the two NFR-W1 clients of `.github/scripts/ose/regress.sh` in
 # `tests/nfr_w1_extension_regression.rs`, so that no test is `#[ignore]`d.
 live-ose = []
+# `live-windows`: selects the test target that opens real IDE windows, so it needs a display.
+# `.github/workflows/test-window-cookies.yml` runs it on Windows.
+live-windows = ["ide-webview"]
 # The review hooks (`app::capture`, SPEC FR-L37): `EMBER_CR_*` and the editor's capture variables
 # open a screen, sheet or scroll position at start. Only the preview pipeline
 # (`.github/scripts/preview/`, `test-previews.yml`) builds with it; any other build reads none.
@@ -139,12 +147,12 @@ getrandom = "0.3"
 # Both are git revs, not crates.io versions: compose-rust 0.0.12 and dioxus-compose 0.0.1 are
 # published, but neither release contains the revs below (schema turn 3 came after them), and
 # dioxus-compose takes compose-rust by git, so this crate does too and the lock has one copy.
-# dioxus-compose 774da993 (a press reaches a list over a clear scrim, dioxus-compose#377, and
-# `CodeEditorHandle::focus`, dioxus-compose#378); the compose-rust rev is the one that dioxus-compose
-# rev pins (4a9c49c8, whose packager puts the app's other programs in every package,
-# compose-rust#1299), so the lock has one compose-rust.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "4a9c49c808c8ecf3d1e2686c2ec708ee3d16e728", default-features = false }
-dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "774da993778096ebf083ecb1481e22a2772a3176" }
+# dioxus-compose bc73309b (the row under a resting pointer is the hovered one after a scroll,
+# dioxus-compose#391); the compose-rust rev is the one that dioxus-compose rev pins (4beeed85: a
+# picture, a long word or a deep SVG never ends the app, compose-rust#1333), so the lock has one
+# compose-rust.
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "38db6d9dd668b6d0577dacb845faeee88bb3cfcb", default-features = false }
+dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "c52c71ae61b39c3c72fc4a0d0a9d4f9a90f62c07" }
 
 # The network driver, one crate (INTENT D58). Its transport, so the app can join a server as a
 # device (SPEC FR-N9, #856): its device key, the bind, and the dialer `Api::over_transport`

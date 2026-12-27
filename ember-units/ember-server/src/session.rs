@@ -432,6 +432,9 @@ pub struct Sessions {
     /// Sessions whose interrupted turn is being drained from the agent that outlived the
     /// previous server (FR-S8). While a session is here no agent is started for it.
     draining: std::sync::Mutex<HashSet<String>>,
+    /// The tasks that store what the agents send: the event pumps and the background drains.
+    /// `None` once [`Sessions::stop`] ended them.
+    recorders: std::sync::Mutex<Option<tokio::task::JoinSet<()>>>,
     /// Approvals Ember raised itself and waits for, by approval id (FR-S14).
     held: std::sync::Mutex<HashMap<String, HeldApproval>>,
 }
@@ -464,6 +467,7 @@ impl Sessions {
             questions_taken: std::sync::Mutex::new(HashSet::new()),
             mem_limits: std::sync::Mutex::new(HashMap::new()),
             draining: std::sync::Mutex::new(HashSet::new()),
+            recorders: std::sync::Mutex::new(Some(tokio::task::JoinSet::new())),
             held: std::sync::Mutex::new(HashMap::new()),
         })
     }
@@ -936,8 +940,34 @@ impl Sessions {
         Ok(())
     }
 
+    /// Stop storing what the agents send, for a server that stops (FR-S8, #1592). The server calls
+    /// it before it closes anything: from then on the loss of a connection to an agent is the
+    /// server's own doing and must not be stored as the agent's end. Output not stored by now is
+    /// not acknowledged either, so the next server gets it again. Returns once every such task has
+    /// ended; no agent starts after that.
+    pub async fn stop(&self) {
+        let recorders = self.recorders.lock().unwrap().take();
+        if let Some(mut recorders) = recorders {
+            recorders.shutdown().await;
+        }
+    }
+
+    /// Run `task`, which stores what an agent sends, until it ends or the server stops
+    /// ([`Sessions::stop`]). `false`: the server stops already and the task does not run.
+    fn spawn_recorder(&self, task: impl std::future::Future<Output = ()> + Send + 'static) -> bool {
+        let mut recorders = self.recorders.lock().unwrap();
+        let Some(recorders) = recorders.as_mut() else { return false };
+        // The set keeps a task that ended until it is asked for.
+        while recorders.try_join_next().is_some() {}
+        recorders.spawn(task);
+        true
+    }
+
     /// The running agent for `id`, starting or natively resuming it if needed.
     async fn ensure_live(self: &Arc<Self>, id: &str) -> Result<LiveRun, SessionError> {
+        if self.recorders.lock().unwrap().is_none() {
+            return Err(SessionError::Other(anyhow::anyhow!("the server is stopping")));
+        }
         // The old agent is still writing the interrupted turn (FR-S8): a start now would stop
         // it or run a second agent beside it.
         if self.is_draining(id) {
@@ -1088,7 +1118,7 @@ impl Sessions {
         let this = self.clone();
         let sid = id.to_string();
         let agent = rec.agent;
-        tokio::spawn(async move {
+        let pump = async move {
             loop {
                 // Everything sent so far is stored when nothing waits in the channel and no
                 // event is being handled: that is when the agent's output may be acknowledged.
@@ -1180,7 +1210,10 @@ impl Sessions {
                 this.run_ended(&sid);
             }
             let _ = settled_tx.send(true);
-        });
+        };
+        if !self.spawn_recorder(pump) {
+            return Err(SessionError::Other(anyhow::anyhow!("the server is stopping")));
+        }
         Ok(run)
     }
 
@@ -1706,7 +1739,7 @@ impl Sessions {
             let (rejoinable, drainable) = self.surviving_agents(rt).await;
             for (id, adapter) in drainable {
                 let (this, rt, session) = (self.clone(), rt.clone(), id.clone());
-                tokio::spawn(async move { this.drain_one(&rt, &session, adapter).await });
+                self.spawn_recorder(async move { this.drain_one(&rt, &session, adapter).await });
                 draining.push(id);
             }
             rejoined = self.rejoin_all(rejoinable).await;

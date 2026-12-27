@@ -810,7 +810,7 @@ pub mod view {
             run(s, action);
             return;
         }
-        // F5 and Shift+F5 (FR-L31.42): the code editor keeps keys it does not pass on, so the
+        // F5, Shift+F5, Ctrl+F5 and F9 (FR-L31.42): the code editor keeps keys it does not pass on, so the
         // page's key handler would never see them while the code has focus.
         crate::app::ui::editor_debug::code_key(s, event);
     }
@@ -890,11 +890,16 @@ pub mod view {
         let path = location.uri.path.clone();
         let target = location.target();
         let end = if target.end.line == target.start.line { target.end.col } else { target.start.col };
-        let mut tabs = s.tabs;
+        let shown = s.window_for(&path);
+        let mut tabs = shown.tabs;
         tabs.write().open(&path);
         s.open_errors.borrow_mut().remove(&path);
         s.host.send(HostCommand::Open(path.clone()));
         s.host.send(HostCommand::Focus(path.clone()));
+        if shown.window != s.window {
+            shown.go_to(&path, target.start.line, target.start.col);
+            return;
+        }
         crate::app::ui::editor_search::view::schedule_reveal(&path, Match { line: target.start.line, start: target.start.col, end });
         redraw(s);
     }

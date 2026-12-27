@@ -158,7 +158,7 @@ async fn fixture() -> Fixture {
 const BRIDGES: &str = "/api/tools/integrations/team-discord/discord/bridges";
 
 fn bridges(channel: &str) -> Value {
-    json!({"owner_name": "Brew", "bridges": [{"discord_channel_id": CHANNEL, "channel": channel}]})
+    json!({"bridges": [{"discord_channel_id": CHANNEL, "channel": channel}]})
 }
 
 /// Accept the bridge's next gateway connection; returns it with the request path and query.
@@ -221,20 +221,20 @@ fn imported(store: &Store, channel: &str) -> Vec<ember_server::channels::Message
 async fn fr_l38a_owner_bridges_only_provisioned_discord_channels_to_existing_ember_channels() {
     let f = fixture().await;
     for body in [
-        json!({"owner_name": "Brew", "bridges": [{"discord_channel_id": "222", "channel": f.channel}]}),
-        json!({"owner_name": "Brew", "bridges": [{"discord_channel_id": CHANNEL, "channel": "missing"}]}),
-        json!({"owner_name": "Brew", "bridges": [{"discord_channel_id": CHANNEL, "channel": f.channel}, {"discord_channel_id": CHANNEL, "channel": f.channel}]}),
-        json!({"owner_name": " ", "bridges": [{"discord_channel_id": CHANNEL, "channel": f.channel}]}),
+        json!({"bridges": [{"discord_channel_id": "222", "channel": f.channel}]}),
+        json!({"bridges": [{"discord_channel_id": CHANNEL, "channel": "missing"}]}),
+        json!({"bridges": [{"discord_channel_id": CHANNEL, "channel": f.channel}, {"discord_channel_id": CHANNEL, "channel": f.channel}]}),
     ] {
         assert_eq!(call(&f.app, "PUT", BRIDGES, Some(body)).await.0, StatusCode::BAD_REQUEST);
     }
-    assert_eq!(call(&f.app, "PUT", BRIDGES, Some(json!({"bridges": []}))).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    let own_name = json!({"owner_name": "Brew", "bridges": []});
+    assert_eq!(call(&f.app, "PUT", BRIDGES, Some(own_name)).await.0, StatusCode::UNPROCESSABLE_ENTITY, "the bridge takes no name of its own");
     assert_eq!(call(&f.app, "GET", "/api/tools/integrations/missing/discord/bridges", None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(call(&f.app, "POST", "/api/tools/integrations/team-discord/discord/sync", None).await.0, StatusCode::NOT_FOUND, "there is no sync route");
 
     let (status, listing) = call(&f.app, "PUT", BRIDGES, Some(bridges(&f.channel))).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(listing["owner_name"], "Brew");
+    assert_eq!(listing.get("owner_name"), None);
     assert_eq!(listing["bridges"][0]["discord_channel_id"], CHANNEL);
     assert_eq!(listing["bridges"][0]["channel"], f.channel.as_str());
     assert_eq!(listing["outcomes"], json!([]));
@@ -326,6 +326,7 @@ async fn fr_l38a_ember_messages_go_out_with_the_owner_name_and_a_refusal_retries
     assert_eq!(call(&f.app, "POST", &messages, Some(json!({"text": "before the bridge"}))).await.0, StatusCode::CREATED);
     assert_eq!(call(&f.app, "PUT", BRIDGES, Some(bridges(&f.channel))).await.0, StatusCode::OK);
 
+    ember_server::owner::profile::set_name(&f.store, "Brew").unwrap().unwrap();
     // `@@` names no channel member (FR-T13 refuses an unknown `@name`), and Discord would read
     // the `@everyone` in it.
     assert_eq!(call(&f.app, "POST", &messages, Some(json!({"text": "hello @@everyone"}))).await.0, StatusCode::CREATED);
@@ -357,4 +358,14 @@ async fn fr_l38a_ember_messages_go_out_with_the_owner_name_and_a_refusal_retries
     f.mock.lock().unwrap().post_status = 200;
     until("the rate-limited message is retried", || posts(&f.mock).len() == 4).await;
     assert_eq!(posts(&f.mock)[3], "Brew: third");
+
+    // The name is read for each message: a changed one is used at once, and without one the
+    // message still goes out.
+    ember_server::owner::profile::set_name(&f.store, "New name").unwrap().unwrap();
+    assert_eq!(call(&f.app, "POST", &messages, Some(json!({"text": "fourth"}))).await.0, StatusCode::CREATED);
+    until("the fourth reaches Discord", || posts(&f.mock).len() == 5).await;
+    ember_server::owner::profile::clear_set_name(&f.store).unwrap();
+    assert_eq!(call(&f.app, "POST", &messages, Some(json!({"text": "fifth"}))).await.0, StatusCode::CREATED);
+    until("the fifth reaches Discord", || posts(&f.mock).len() == 6).await;
+    assert_eq!(posts(&f.mock)[4..], ["New name: fourth", "Owner: fifth"]);
 }

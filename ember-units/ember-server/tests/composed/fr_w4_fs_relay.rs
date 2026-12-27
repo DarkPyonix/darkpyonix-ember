@@ -127,7 +127,7 @@ async fn fx() -> Fx {
     let mem = MemNet::new();
     let served = mem.serve(node);
     let peer = served.addr.peer.to_string();
-    let work = WorkClient::new(mem.dialer(), served.addr.clone());
+    let work = mem.server.work(served.addr.clone());
 
     let store = Arc::new(Store::open_in_memory().unwrap());
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];

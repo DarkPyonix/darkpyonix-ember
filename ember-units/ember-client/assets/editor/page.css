@@ -4,6 +4,8 @@ html,body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font
 /* The top bar is the window's title strip under FullSize: a drag region, with its controls cut out. */
 .ed-top{-webkit-app-region:drag}
 .ed-top button,.ed-top .ed-menu{-webkit-app-region:no-drag}
+/* FR-L31.5: a press on a tab is the tab's, for a click or a drag of the tab, and never moves the window. */
+.ed-tabs .ed-tab{-webkit-app-region:no-drag}
 /* FR-L31.5 tabs: the mockup draws no preview or pinned tab, so these follow Code-OSS on the mockup's tokens.
    A pinned tab keeps its pin button visible where the close button is. A preview tab keeps the mockup's
    upright label (FR-L31.30): set in italics, as Code-OSS does, its last letter was cut ("README.ma"). */
@@ -102,6 +104,8 @@ html,body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font
 .ed-progress-bit{width:30%;height:100%;background:var(--c-blue);animation:ed-progress 1.5s linear infinite}
 @keyframes ed-progress{from{transform:translateX(-100%)}to{transform:translateX(333%)}}
 @media (prefers-reduced-motion:reduce){.ed-progress-bit{animation:none}}
+/* Where a dragged tab would land (FR-L31.5). The margins take back its width and one gap, so no tab moves. */
+.ed-drop{flex:none;width:2px;height:20px;margin:0 calc((var(--sp1) + 2px) / -2);border-radius:1px;background:var(--c-blue)}
 /* FR-L31.21: the terminal's cursor, as Code-OSS draws it: a filled block in the text's colour with the
    panel's behind the letter, and its outline while the keys go elsewhere. The row that has it is laid
    out in pieces (`terminal_cursor::cursor_row`). */
@@ -112,5 +116,11 @@ html,body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font
 .ed-tcur.underline,.ed-tcur.bar{outline:none}
 .ed-tcur>i{position:absolute;left:0;bottom:0;background:var(--text)}
 .ed-tcur.underline>i{width:100%;height:1px}
-.ed-tcur.bar>i{width:1px;height:100%}
+.ed-tcur.bar>i{height:100%}
+/* A blinking cursor is shown and hidden for 600 ms each; the letter under a block stays. */
+.ed-tcur.block.blink{animation:ed-tblink-block 1.2s step-end infinite}
+.ed-tcur.blink>i{animation:ed-tblink-mark 1.2s step-end infinite}
+@keyframes ed-tblink-block{0%{background:var(--text);color:var(--surface)}50%{background:transparent;color:var(--text)}}
+@keyframes ed-tblink-mark{0%{opacity:1}50%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.ed-tcur.block.blink,.ed-tcur.blink>i{animation:none}}
 .ed-tcomp{text-decoration-line:underline}

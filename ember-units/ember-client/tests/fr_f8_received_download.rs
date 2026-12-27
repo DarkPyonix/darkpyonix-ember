@@ -6,7 +6,6 @@ use std::path::Path;
 
 use ember_client::core::api::{received_part_path, Api};
 use ember_client::core::transfers::ReceivedFileError;
-use ember_network::transport::Dialer;
 
 #[path = "server_bin/mod.rs"]
 mod server_bin;
@@ -64,7 +63,7 @@ async fn received_download_over_the_transport() {
     put(&server.data_dir, "notes.pdf", &bytes);
     let device = server_bin::letify_device().await;
     server.add_device(&device.peer_id(), "phone").await;
-    let api = Api::over_transport(Dialer::new(device), server.transport_peer().await);
+    let api = Api::over_transport(device, server.transport_peer().await);
 
     let dest = cache.path().join("notes.pdf");
     let n = api.download_received_file("notes.pdf", &dest, |_, _| {}).await.unwrap();

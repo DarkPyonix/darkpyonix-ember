@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use ember_network::hub::fake::FakeHub;
-use ember_network::hub::{HubConfig, Role};
+use ember_network::hub::{HubConfig, RegistrationStore, Role};
 use ember_node::hub;
 use ember_network::transport::mem::MemNetwork;
 use ember_network::transport::SecretKey;
@@ -61,7 +61,7 @@ async fn register_stores_a_private_registration_and_enrols_the_network() {
     // The node's network then uses that hub with that registration. Not enrolled to a server yet.
     let enrolment = hub::enrolment(dir.path()).unwrap().expect("a registered node uses its hub");
     assert_eq!(enrolment.hub.url, reg.hub_url);
-    assert_eq!(enrolment.registration.expect("the registration file").path(), file.path());
+    assert_eq!(enrolment.registration.expect("the registration file").load().unwrap().unwrap(), reg);
     assert_eq!(enrolment.main_server, None);
     // The node reported its app with its own token (FR-H10).
     let app = fake.devices().into_iter().find(|d| d.endpoint_id == key.peer_id()).unwrap().app.expect("app");
@@ -227,4 +227,33 @@ async fn fr_n2_an_enrolled_node_names_its_main_server_to_the_network() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(main_server(dir.path()), Some(server));
+}
+
+/// FR-D2, FR-N2: the hub says that it removed this node while the node's network fetches a resolve
+/// token. `hub.json` records it at once, before any watch runs, and the next start does not use
+/// the registration.
+#[tokio::test]
+async fn fr_d2_a_removal_seen_while_joining_the_hub_is_written_to_hub_json() {
+    let fake = FakeHub::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let key = SecretKey::generate();
+    let token = fake.register(key.peer_id(), "node", Role::Computer);
+    let file = hub::registration_file(dir.path());
+    file.save(&ember_network::hub::Registration {
+        hub_url: fake.url().to_string(),
+        device: fake.devices().into_iter().find(|d| d.endpoint_id == key.peer_id()).unwrap(),
+        device_token: token,
+        resolve_token: None,
+        registered_at: ember_network::hub::now_secs(),
+        revoked_at: None,
+    })
+    .unwrap();
+    let enrolment = hub::enrolment(dir.path()).unwrap().expect("a registered node uses its hub");
+    assert!(fake.remove(&key.peer_id()));
+
+    let network = Network::in_memory_with_key(&MemNetwork::new(), key);
+    network.join_hub(&enrolment).await.unwrap();
+    assert!(file.load().unwrap().unwrap().is_revoked(), "recorded in hub.json");
+    let next = hub::enrolment(dir.path()).unwrap();
+    assert!(next.is_none_or(|e| e.registration.is_none()), "the next start does not use it");
 }

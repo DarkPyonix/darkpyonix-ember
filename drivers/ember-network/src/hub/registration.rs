@@ -31,7 +31,7 @@ pub struct Registration {
     pub device_token: String,
     /// `dpr_...`: the read-only token for `GET /pkarr/{key}?token=` (NFR-H2), the only token
     /// that may go in a URL. `None` for a registration made before the hub issued them; fetch
-    /// one with [`ensure_resolve_token`].
+    /// one with [`active_registration`].
     #[serde(default)]
     pub resolve_token: Option<String>,
     pub registered_at: i64,
@@ -83,6 +83,38 @@ impl fmt::Debug for Registration {
     }
 }
 
+/// Where a unit keeps its registration. The driver reads and updates it; how it is stored (a file,
+/// a sealed database row) is the unit's.
+pub trait RegistrationStore: fmt::Debug + Send + Sync {
+    /// The stored registration; `None` if there is none.
+    fn load(&self) -> std::io::Result<Option<Registration>>;
+    fn save(&self, reg: &Registration) -> std::io::Result<()>;
+    /// Records that the hub removed the device: the registration stays, with `revoked_at` set.
+    fn mark_revoked(&self) -> std::io::Result<Option<Registration>>;
+}
+
+/// The registration in `store`, unless there is none or the hub removed the device. One from before
+/// the hub issued resolve tokens gets one, which is stored; when the hub answers that it removed the
+/// device, that is recorded and there is no registration to use. Without a token the registration
+/// still counts; peers are then not resolved through the hub (logged).
+pub async fn active_registration(store: &dyn RegistrationStore) -> std::io::Result<Option<Registration>> {
+    let Some(mut reg) = store.load()?.filter(|r| !r.is_revoked()) else { return Ok(None) };
+    match ensure_resolve_token(&mut reg).await {
+        Ok(true) => {
+            if let Err(e) = store.save(&reg) {
+                tracing::warn!("cannot store the hub resolve token: {e}");
+            }
+        }
+        Ok(false) => {}
+        Err(e) if e.is_revocation() => {
+            store.mark_revoked()?;
+            return Ok(None);
+        }
+        Err(e) => tracing::warn!("could not get a hub resolve token (resolving peers through the hub is off): {e}"),
+    }
+    Ok(Some(reg))
+}
+
 /// A registration kept in a file (ember node: `<state dir>/hub.json`), mode 0600, replaced
 /// atomically.
 #[derive(Debug, Clone)]
@@ -104,9 +136,20 @@ impl RegistrationFile {
         &self.path
     }
 
-    /// The stored registration; `None` if there is none. A file readable by group or others is
-    /// tightened to 0600 first.
-    pub fn load(&self) -> std::io::Result<Option<Registration>> {
+    /// Forgets the registration (local only; the hub still lists the device until it is removed
+    /// there).
+    pub fn remove(&self) -> std::io::Result<bool> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl RegistrationStore for RegistrationFile {
+    /// A file readable by group or others is tightened to 0600 first.
+    fn load(&self) -> std::io::Result<Option<Registration>> {
         let data = match std::fs::read(&self.path) {
             Ok(d) => d,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -125,7 +168,7 @@ impl RegistrationFile {
     }
 
     /// Writes `reg` (0600, through a temporary file and a rename).
-    pub fn save(&self, reg: &Registration) -> std::io::Result<()> {
+    fn save(&self, reg: &Registration) -> std::io::Result<()> {
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
@@ -144,41 +187,13 @@ impl RegistrationFile {
         std::fs::rename(&tmp, &self.path)
     }
 
-    /// The registration, unless there is none or the hub removed the device. One from before the
-    /// hub issued resolve tokens gets one, which is stored. Without a token the registration still
-    /// counts; peers are then not resolved through the hub (logged).
-    pub async fn active_with_resolve_token(&self) -> std::io::Result<Option<Registration>> {
-        let Some(mut reg) = self.load()?.filter(|r| !r.is_revoked()) else { return Ok(None) };
-        match ensure_resolve_token(&mut reg).await {
-            Ok(true) => {
-                if let Err(e) = self.save(&reg) {
-                    tracing::warn!("cannot store the hub resolve token: {e}");
-                }
-            }
-            Ok(false) => {}
-            Err(e) => tracing::warn!("could not get a hub resolve token (resolving peers through the hub is off): {e}"),
-        }
-        Ok(Some(reg))
-    }
-
-    /// Records that the hub removed the device (keeps the file, sets `revoked_at`).
-    pub fn mark_revoked(&self) -> std::io::Result<Option<Registration>> {
+    fn mark_revoked(&self) -> std::io::Result<Option<Registration>> {
         let Some(mut reg) = self.load()? else { return Ok(None) };
         if reg.revoked_at.is_none() {
             reg.revoked_at = Some(now_secs());
             self.save(&reg)?;
         }
         Ok(Some(reg))
-    }
-
-    /// Forgets the registration (local only; the hub still lists the device until it is removed
-    /// there).
-    pub fn remove(&self) -> std::io::Result<bool> {
-        match std::fs::remove_file(&self.path) {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e),
-        }
     }
 }
 
@@ -220,7 +235,7 @@ impl RegistrationState {
 /// Gives `reg` a resolve token if it has none (`POST /me/resolve-token` with the device
 /// token); `Ok(true)` when one was issued (the caller saves the registration). A registration
 /// that has one is left alone: issuing a new one revokes the old.
-pub async fn ensure_resolve_token(reg: &mut Registration) -> Result<bool, HubError> {
+async fn ensure_resolve_token(reg: &mut Registration) -> Result<bool, HubError> {
     if reg.resolve_token.is_some() || reg.is_revoked() {
         return Ok(false);
     }

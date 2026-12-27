@@ -275,9 +275,12 @@ impl Helper {
     }
 
     fn start_with(dir: &Path, flags: &[&str], stdin: Stdio) -> Self {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ember-app"));
-        for (name, _) in std::env::vars_os().filter(|(n, _)| n.to_string_lossy().starts_with("EMBER_")) {
-            cmd.env_remove(name);
+        let mut cmd = ember_platform::test_support::ember_program(env!("CARGO_BIN_EXE_ember-app"));
+        for (name, _) in std::env::vars_os() {
+            // `ember_program` set this one.
+            if name.to_string_lossy().starts_with("EMBER_") && name != "EMBER_KEYSTORE" {
+                cmd.env_remove(name);
+            }
         }
         let child = cmd
             .args([VSCODE_WINDOW_ARG, "--relay-path", "/api/computers/node-a/ide/relay/l1"])
@@ -286,7 +289,6 @@ impl Helper {
             .args(flags)
             .env(VSCODE_WINDOW_TICKET_ENV, "tk-v1")
             .env("EMBER_DATA_DIR", dir)
-            .env("EMBER_KEYSTORE", "file")
             .env("EMBER_SERVER_URL", "http://127.0.0.1:9")
             .env("EMBER_IDE_WEBVIEW_BIN", std::env::current_exe().unwrap())
             .env(CHILD, P8_WINDOW)

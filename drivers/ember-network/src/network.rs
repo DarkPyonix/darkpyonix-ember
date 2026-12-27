@@ -18,7 +18,7 @@ use crate::hub::{active_registration, AddressRecord, HubConfig, Registration, Re
 use crate::transport::mem::MemNetwork;
 #[cfg(feature = "http")]
 use crate::transport::http::HttpListener;
-use crate::transport::{BiStream, Connection, Dialer, IncomingStreams, Listener, PeerAddr, PeerGate, PeerId, Result, SecretKey, Transport};
+use crate::transport::{BiStream, Connection, Dialer, IncomingStreams, Listener, PeerAddr, PeerGate, PeerId, PowerState, Result, SecretKey, Transport};
 #[cfg(feature = "hub")]
 use crate::transport::HubDirectory;
 #[cfg(any(feature = "letify", feature = "hub"))]
@@ -246,6 +246,18 @@ impl Network {
     /// Waits until the relay is reached. `false` on timeout or without a relay.
     pub async fn wait_online(&self, timeout: Duration) -> bool {
         self.transport.wait_online(timeout).await
+    }
+
+    /// The app went to the background, came back, or the device saves power: a backend that keeps a
+    /// session alive slows its keepalives.
+    pub fn set_power_state(&self, state: PowerState) {
+        self.transport.set_power_state(state);
+    }
+
+    /// Re-establishes the paths now, after the app returned to the foreground or the device's
+    /// network changed. Open connections survive.
+    pub fn resume_now(&self) {
+        self.transport.resume_now();
     }
 
     /// Uses the hub from now on, e.g. right after the device registered.

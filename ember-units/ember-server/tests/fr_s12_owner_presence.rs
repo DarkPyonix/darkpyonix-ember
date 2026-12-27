@@ -791,7 +791,7 @@ mod door {
     async fn fr_s12_the_server_program_guards_both_doors() {
         use super::transport_door::call_at;
         use ember_network::transport::{Dialer, RelayConfig, SecretKey, Transport, TransportConfig};
-        use ember_platform::test_support::ScratchSocketDir;
+        use ember_platform::test_support::{ember_program, ScratchSocketDir};
         use ember_server::test_hooks::TransportInfo;
 
         let dir = ScratchSocketDir::new();
@@ -819,11 +819,10 @@ mod door {
             (a.local_addr().unwrap(), b.local_addr().unwrap())
         };
         let base = format!("http://{http_addr}");
-        let _server = tokio::process::Command::new(env!("CARGO_BIN_EXE_ember-server"))
+        let _server = tokio::process::Command::from(ember_program(env!("CARGO_BIN_EXE_ember-server")))
             .env("EMBER_DATA_DIR", &data)
             .env("EMBER_SOCKET_DIR", sockets.path())
             .env("EMBER_LISTEN", http_addr.to_string())
-            .env("EMBER_KEYSTORE", "file")
             .env("EMBER_TEST_HOOKS", "1")
             .env("EMBER_OWNER_PRESENCE", "enforce")
             // The transport on loopback alone: no relay and no hub is contacted.

@@ -389,6 +389,9 @@ pub fn open_vscode_launch(launch: &crate::core::api::VsCodeLaunch, relay: IdeRel
         release_vscode_window(&watched);
         match status {
             Ok(status) if closed_by_user(status.code()) => tracing::info!("the user closed the VS Code window"),
+            Ok(status) if status.code() == Some(WINDOW_ALREADY_OPEN_EXIT_CODE) => {
+                tracing::info!("the VS Code window is already open in a helper of an earlier run");
+            }
             Ok(status) => tracing::info!(%status, "the VS Code window ended without a user close; it stays recorded"),
             Err(e) => tracing::warn!("could not wait for the VS Code window: {e}"),
         }
@@ -404,6 +407,10 @@ pub fn open_vscode_launch(launch: &crate::core::api::VsCodeLaunch, relay: IdeRel
 /// `cli::USER_CLOSED_EXIT_CODE`; this crate does not link the window crate, so the value is
 /// repeated here). The `--vscode-window` helper exits with it too.
 pub const WEBVIEW_USER_CLOSED_EXIT_CODE: i32 = 3;
+
+/// The exit code of a `--vscode-window` helper whose window another helper already shows
+/// (FR-P8 (3)): it opened nothing, and the window stays recorded.
+pub const WINDOW_ALREADY_OPEN_EXIT_CODE: i32 = 4;
 
 /// Whether a window process's exit `code` says the user closed it (not a quit, a crash or the
 /// end of its parent).

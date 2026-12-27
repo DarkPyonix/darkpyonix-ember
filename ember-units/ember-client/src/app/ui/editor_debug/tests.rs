@@ -614,6 +614,8 @@ fn fr_l31_42_the_gutter_menu_offers_what_its_line_can_do() {
     );
     view.breakpoints[0].enabled = false;
     assert_eq!(labels(&view, 2)[2], "중단점 사용");
+    view.breakpoints[0].log_message = Some("here".into());
+    assert_eq!(labels(&view, 2), ["로그포인트 제거", "로그포인트 편집", "로그포인트 사용"]);
 }
 
 #[test]

@@ -530,20 +530,28 @@ pub(crate) fn gutter_menu_shown(s: &Shared) -> Option<u32> {
 fn gutter_menu_items(view: &DebugView, uri: &UriComponents, line: u32) -> Vec<(&'static str, GutterChoice)> {
     // The one whose mark the gutter draws.
     match view.breakpoints_in(uri).filter(|bp| bp.line == line).last() {
-        Some(bp) => vec![
-            ("중단점 제거", GutterChoice::Send(DebugRequest::RemoveBreakpoint { id: bp.id.clone() })),
-            ("중단점 편집", GutterChoice::Edit(Editing::Breakpoint(bp.id.clone()))),
-            (
-                if bp.enabled { "중단점 사용 안 함" } else { "중단점 사용" },
-                GutterChoice::Send(DebugRequest::EditBreakpoint {
-                    id: bp.id.clone(),
-                    condition: bp.condition.clone(),
-                    hit_condition: bp.hit_condition.clone(),
-                    log_message: bp.log_message.clone(),
-                    enabled: !bp.enabled,
-                }),
-            ),
-        ],
+        // Code-OSS names a breakpoint with a log message a logpoint.
+        Some(bp) => {
+            let [remove, edit, disable, enable] = if bp.log_message.is_some() {
+                ["로그포인트 제거", "로그포인트 편집", "로그포인트 사용 안 함", "로그포인트 사용"]
+            } else {
+                ["중단점 제거", "중단점 편집", "중단점 사용 안 함", "중단점 사용"]
+            };
+            vec![
+                (remove, GutterChoice::Send(DebugRequest::RemoveBreakpoint { id: bp.id.clone() })),
+                (edit, GutterChoice::Edit(Editing::Breakpoint(bp.id.clone()))),
+                (
+                    if bp.enabled { disable } else { enable },
+                    GutterChoice::Send(DebugRequest::EditBreakpoint {
+                        id: bp.id.clone(),
+                        condition: bp.condition.clone(),
+                        hit_condition: bp.hit_condition.clone(),
+                        log_message: bp.log_message.clone(),
+                        enabled: !bp.enabled,
+                    }),
+                ),
+            ]
+        }
         None => {
             let new = |log| GutterChoice::Edit(Editing::New { uri: uri.clone(), line, log });
             let plain = BreakpointDraft::new(uri, line, false).save(String::new(), String::new());

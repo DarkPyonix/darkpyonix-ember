@@ -103,6 +103,8 @@ fn fr_l31_17_a_saved_settings_file_is_recognised_by_path_and_scheme() {
     assert_eq!(saved(UriComponents::remote("h", "/w/p/src/settings.json")), None);
     // A file on the server with the path of the user's file is not the user's file.
     assert_eq!(saved(UriComponents::remote("h", "/data/ember/editor/User/settings.json")), None);
+    // The workspace's file, changed by another program.
+    assert_eq!(saved_settings_file(&st, &SessionUpdate::WorkspaceSettingsChanged), Some(SettingsFile::Workspace));
     // Another update is not a save.
     assert_eq!(saved_settings_file(&st, &SessionUpdate::Closed { uri: UriComponents::remote("h", "/w/p/.vscode/settings.json") }), None);
 

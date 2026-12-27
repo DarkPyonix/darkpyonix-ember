@@ -275,10 +275,15 @@ pub fn file_tab_path(settings: &SettingsState, file: SettingsFile) -> Option<Str
     }
 }
 
-/// Which settings file a saved document is, if any. The user's files are told from a server file of
-/// the same path by their scheme.
+/// Which settings file `update` says to read again, if any: the one a saved document is, or the
+/// workspace's when it changed on the server. The user's files are told from a server file of the
+/// same path by their scheme.
 pub fn saved_settings_file(settings: &SettingsState, update: &SessionUpdate) -> Option<SettingsFile> {
-    let SessionUpdate::Saved { uri } = update else { return None };
+    let uri = match update {
+        SessionUpdate::Saved { uri } => uri,
+        SessionUpdate::WorkspaceSettingsChanged => return Some(SettingsFile::Workspace),
+        _ => return None,
+    };
     let local = uri.scheme == crate::editor::settings::SCHEME_USER_DATA;
     let is = |path: &Option<String>| path.as_deref() == Some(uri.path.as_str());
     if local && is(&settings.user_path) {
@@ -292,7 +297,7 @@ pub fn saved_settings_file(settings: &SettingsState, update: &SessionUpdate) -> 
     }
 }
 
-/// After a settings file was saved as a document: read it again and apply it.
+/// After a settings file was saved as a document or changed on the server: read it again and apply it.
 pub async fn reload_after_save(session: &EditorSession, shared: &Arc<Mutex<HostState>>, files: &UserFiles, file: SettingsFile) {
     match file {
         SettingsFile::User => {

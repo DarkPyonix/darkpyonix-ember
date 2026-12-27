@@ -149,7 +149,7 @@ getrandom = "0.3"
 # does not depend on where this checkout sits relative to the toolkit checkout (a worktree is
 # three levels deeper than the main checkout). To build against a local checkout, see README.md
 # ("Local dioxus-compose"). The crate's build script fetches the renderer for its version; set
-# DIOXUS_COMPOSE_RENDERER_DIR to use a renderer you built yourself.
+# COMPOSE_RUST_RENDERER_DIR to use a renderer you built yourself.
 # Both are git revs, not crates.io versions: compose-rust 0.0.12 and dioxus-compose 0.0.1 are
 # published, but neither release contains the revs below (schema turn 3 came after them), and
 # dioxus-compose takes compose-rust by git, so this crate does too and the lock has one copy.

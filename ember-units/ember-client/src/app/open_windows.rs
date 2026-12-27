@@ -15,6 +15,8 @@
 //!   session or computer the server no longer knows (404), or a refusal, drops the window with one
 //!   notice; a refused token opens nothing and says so once. A JetBrains Gateway hand-off is
 //!   opened once and then forgotten (the app cannot see that window close).
+//! - **One helper per window.** A VS Code window's helper can outlive the app. It holds a file
+//!   lock of its window while it runs ([`hold_window`]), so a later start opens no second one.
 //! - **One process.** `<data folder>/instance.lock` holds the pid of the running app and is
 //!   touched while it runs, like the editor's live markers (`editor_backup::marker_is_live`); a
 //!   second app finds it fresh and reopens nothing, and a lock left by a killed app goes stale.
@@ -32,6 +34,8 @@ use crate::core::state::{Computer, ConnectionState, Reachability};
 pub const OPEN_WINDOWS_VERSION: u32 = 1;
 /// The record's file name in the data folder.
 pub const OPEN_WINDOWS_FILE: &str = "open-windows.json";
+/// The folder beside the record with one lock file per window that has a helper process.
+pub const WINDOW_LOCKS_DIR: &str = "open-windows.d";
 /// The single-instance lock's file name in the data folder.
 pub const INSTANCE_LOCK_FILE: &str = "instance.lock";
 /// How long the reopen waits for the server connection before it gives up for this run (the
@@ -285,6 +289,52 @@ pub fn forget_in(path: &Path, key: &WindowKey) -> std::io::Result<()> {
         save(path, &windows)?;
     }
     Ok(())
+}
+
+/// The lock file of the window `key` beside the record at `path`. The name is a digest, because a
+/// folder is not a file name.
+fn window_lock_path(path: &Path, key: &WindowKey) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let text = format!("{:?}\0{}\0{}\0{}", key.kind, key.computer, key.project, key.folder);
+    let name: String = Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    path.with_file_name(WINDOW_LOCKS_DIR).join(format!("{name}.lock"))
+}
+
+/// Takes the window `key` for the process that shows it, until the returned file is dropped or
+/// the process ends for any reason. `None` when another process shows it (FR-P8 (3)).
+pub fn hold_window_in(path: &Path, key: &WindowKey) -> std::io::Result<Option<std::fs::File>> {
+    let lock_path = window_lock_path(path, key);
+    if let Some(dir) = lock_path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock_path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// What [`hold_window`] found.
+pub enum WindowHold {
+    /// This process shows the window. The file is the lock; there is none when this process keeps
+    /// no record or the lock could not be taken.
+    Mine(Option<std::fs::File>),
+    /// Another process shows it.
+    Elsewhere,
+}
+
+/// [`hold_window_in`] beside this app's record.
+pub fn hold_window(key: &WindowKey) -> WindowHold {
+    let Some(path) = record_path() else { return WindowHold::Mine(None) };
+    match hold_window_in(&path, key) {
+        Ok(Some(file)) => WindowHold::Mine(Some(file)),
+        Ok(None) => WindowHold::Elsewhere,
+        Err(e) => {
+            tracing::warn!("could not lock the window beside {}: {e}", path.display());
+            WindowHold::Mine(None)
+        }
+    }
 }
 
 /// Milliseconds since the Unix epoch.

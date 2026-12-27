@@ -38,11 +38,13 @@ crate-type = ["rlib", "cdylib"]
 [[bin]]
 name = "ember-app"
 path = "src/bin/ember-app.rs"
+required-features = ["ui"]
 
 # The CLI endpoint (INTENT D58, SPEC FR-D5); its logic is `src/cli/`.
 [[bin]]
 name = "ember"
 path = "src/bin/ember.rs"
+required-features = ["ui"]
 
 # The standalone IDE window host, the only binary that links a webview.
 [[bin]]
@@ -108,7 +110,11 @@ path = "tests/textmate_real_grammars.rs"
 required-features = ["live-ose"]
 
 [features]
-default = ["tls"]
+default = ["tls", "ui"]
+# The UI toolkit and every module but `src/bridge/` and `src/ide_webview/`. The IDE window host
+# uses only those two, so the release builds `ember-ide-webview` without the default features, and
+# the toolkit's renderer is not in that program (#1563).
+ui = ["dep:compose-rust", "dep:dioxus-compose"]
 # `tls` (FR-S11, #1048): the core's wss sockets to an `https` server (rustls with ring, webpki
 # roots, as the app's terminal relay, FR-L31.19). The app always needs it (the push and file
 # watch sockets reach an https server over wss), so it is a default feature.
@@ -122,7 +128,7 @@ ide-webview = ["dep:wry", "dep:tao", "ember-platform/webview", "tracing-subscrib
 # The web screen window (`src/web_window/view.rs`, the `ember-web-window` binary, SPEC FR-L41.4).
 # Off by default (SPEC NFR-L2): it builds the toolkit with the renderer that links the platform's
 # web view, so the launcher is never built with it.
-web-window = ["dioxus-compose/webview"]
+web-window = ["ui", "dioxus-compose/webview"]
 # `live-ose`: no code effect in the library. It selects the test targets above that need a real OSE
 # build and the two NFR-W1 clients of `.github/scripts/ose/regress.sh` in
 # `tests/nfr_w1_extension_regression.rs`, so that no test is `#[ignore]`d.
@@ -151,8 +157,8 @@ getrandom = "0.3"
 # dioxus-compose#391); the compose-rust rev is the one that dioxus-compose rev pins (4beeed85: a
 # picture, a long word or a deep SVG never ends the app, compose-rust#1333), so the lock has one
 # compose-rust.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "38db6d9dd668b6d0577dacb845faeee88bb3cfcb", default-features = false }
-dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "c52c71ae61b39c3c72fc4a0d0a9d4f9a90f62c07" }
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "38db6d9dd668b6d0577dacb845faeee88bb3cfcb", default-features = false, optional = true }
+dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "c52c71ae61b39c3c72fc4a0d0a9d4f9a90f62c07", optional = true }
 
 # The network driver, one crate (INTENT D58). Its transport, so the app can join a server as a
 # device (SPEC FR-N9, #856): its device key, the bind, and the dialer `Api::over_transport`

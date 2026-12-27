@@ -174,6 +174,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash .github/scripts/checks/check-no-webview.sh
 
+      - name: No UI toolkit in the IDE window program (NFR-R1, #1563)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-ide-window-no-toolkit.sh
+
       - name: Editor-conn pin matches OSE (rpc_ids.rs at the .github/scripts/ose/VERSION tag)
         if: ${{ !cancelled() }}
         run: |
@@ -338,7 +342,10 @@ jobs:
           # The web screen window (`web-window`, SPEC FR-L41.4) shares this build.
           run cargo clippy --locked --all-targets --features ide-webview,web-window -- -D warnings
           run cargo test --locked --features ide-webview,web-window --lib --test fr_l41_4_web_window -- ide_webview fr_p8_windows
-          run cargo build --locked --features ide-webview,web-window --bin ember-ide-webview --bin ember-web-window
+          run cargo build --locked --features web-window --bin ember-web-window
+          # As the release builds it: without the UI toolkit (SPEC NFR-R1, #1563).
+          run cargo clippy --locked --lib --bin ember-ide-webview --no-default-features --features ide-webview -- -D warnings
+          run cargo build --locked --no-default-features --features ide-webview --bin ember-ide-webview
 
   crates:
     name: Test the server, node, platform, network and web-native crates (ubuntu-latest)
@@ -581,8 +588,11 @@ jobs:
       - name: cargo test (Oniguruma link test)
         run: cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test onig_link
       # The IDE window host links the WebView2 loader, which needs advapi32 on MSVC (#1165).
-      - name: cargo build (ide-webview and web-window binaries, client)
-        run: cargo build --locked --manifest-path ember-units/ember-client/Cargo.toml --features ide-webview,web-window --bin ember-ide-webview --bin ember-web-window
+      # Each window program is built with the features the release builds it with (#1563).
+      - name: cargo build (web-window binary, client)
+        run: cargo build --locked --manifest-path ember-units/ember-client/Cargo.toml --features web-window --bin ember-web-window
+      - name: cargo build (ide-webview binary without the UI toolkit, client)
+        run: cargo build --locked --manifest-path ember-units/ember-client/Cargo.toml --no-default-features --features ide-webview --bin ember-ide-webview
       # FR-X9l on Windows: the restricted-token sandbox's planning, the setup detection and the
       # runs (a denied write fails, an allowed one lands, broad write grants do not reach the
       # command, missing read-only paths get placeholders, network-off and deny-read are refused

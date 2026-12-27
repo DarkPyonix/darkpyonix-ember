@@ -205,8 +205,8 @@ pub struct ApprovalText {
 }
 
 pub const ALLOW_ONCE: &str = "한 번 허용";
-/// Mockup `session.js`: the always button names its scope.
-pub const ALLOW_ALWAYS: &str = "이 프로젝트에서 항상 허용";
+/// The always button names its scope: the answer holds for this session (FR-A5).
+pub const ALLOW_ALWAYS: &str = "이 세션에서 항상 허용";
 pub const DENY: &str = "거부";
 /// The computer word when the session's computer is not known yet.
 pub const THIS_COMPUTER: &str = "이 컴퓨터";
@@ -372,7 +372,7 @@ mod tests {
         let t = approval_text(None, "shell", &json!({"command": ["bash", "-lc", "ls -la"]}));
         assert_eq!(t.title, "이 컴퓨터에서 명령을 실행할까요?");
         assert_eq!(t.body, "ls -la");
-        assert_eq!(ALLOW_ALWAYS, "이 프로젝트에서 항상 허용");
+        assert_eq!(ALLOW_ALWAYS, "이 세션에서 항상 허용");
     }
 
     #[test]

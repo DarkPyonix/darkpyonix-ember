@@ -3043,7 +3043,7 @@ fn tl_plot_svg(t: &crate::core::api::ProjectTimeline, w: f32, active: Option<usi
         let Some((from, to)) = handoff_lanes(t, i) else {
             continue;
         };
-        let hx = timeline_x(t, h.at, pw as f32).clamp(4.0, (pw as f32) - 4.0);
+        let hx = timeline_x(t, h.at, pw as f32).min((pw as f32) - 4.0).max(4.0);
         let center = |lane: usize| (lane as f32) * (TL_LANE_H as f32) + (TL_LANE_H as f32) * 0.5;
         let (ya, yb) = (center(from), center(to));
         let (y0, y1) = if ya <= yb { (ya + 9.0, yb - 9.0) } else { (ya - 9.0, yb + 9.0) };

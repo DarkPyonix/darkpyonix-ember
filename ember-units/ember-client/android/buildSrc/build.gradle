@@ -1,0 +1,5 @@
+// Builds ember-package.gradle into the Gradle plugin of that name. Gradle compiles buildSrc by itself
+// before the project; the plugin below comes with Gradle, so nothing is downloaded.
+plugins {
+    id 'groovy-gradle-plugin'
+}

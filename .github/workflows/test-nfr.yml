@@ -1,0 +1,148 @@
+# Measures what test.yml does not. ci.yml calls it when its input `nfr` is on, which is off by
+# default: NFR-L1 was far above its line when last measured (2026-11-23).
+#
+#   NFR-L1  start and idle memory of the client on Linux, macOS and Windows: a release ember-app
+#           against a fresh release ember-server per run (.github/scripts/measure/nfr-l1.py). It
+#           prints one `NFR-L1 os=.. cold_start_ms=.. idle_mb=.. ..` line and fails above 56 MB, except on Linux: the
+#           runner draws with Mesa's software GL, which alone takes about 40 MB (compose-rust NFR-3).
+#   NFR-P1, NFR-X1, NFR-N1  the measurements of the feature `measure` (SPEC FR-D6) on macOS and
+#           Windows. test.yml runs the same ones on Linux as a gate.
+#
+# Every job writes its numbers to the job summary and to an artifact.
+name: NFR measurements
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_BUILD_JOBS: "2"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Metric lines worth keeping from a harness's output.
+  METRIC_RE: '^(NFRMETRIC|NFR-[A-Z0-9]+ |perf |[0-9]+,[0-9]+,[0-9]+$)'
+
+jobs:
+  nfr-l1:
+    name: NFR-L1 launcher cold start and memory (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Self-test .github/scripts/measure/nfr-l1.py
+        shell: bash
+        run: python3 -I .github/scripts/measure/tests/test_nfr_l1.py || python -I .github/scripts/measure/tests/test_nfr_l1.py
+      - uses: dtolnay/rust-toolchain@1.101.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            ember-units/ember-client
+            ember-units/ember-server
+      - name: Linux libraries (renderer build, X server, software GL)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxext-dev libgl1-mesa-dev libfontconfig1-dev libfreetype-dev xvfb libgl1-mesa-dri
+      - name: Fetch the renderer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/scripts/preview/fetch-renderer.ps1 -Out "$env:RUNNER_TEMP\renderer" -CargoLock ember-units/ember-client/Cargo.lock
+      - name: Build ember-app (release)
+        shell: bash
+        env:
+          COMPOSE_RUST_RENDERER_DIR: ${{ runner.temp }}\renderer
+        run: |
+          if [ "$RUNNER_OS" != Windows ]; then unset COMPOSE_RUST_RENDERER_DIR; fi
+          cd ember-units/ember-client && cargo build --release --locked --bin ember-app
+      # The measurement starts a fresh real server per run (no projects), not a demo mode (#1366).
+      - name: Build ember-server (release)
+        shell: bash
+        run: cd ember-units/ember-server && cargo build --release --locked --bin ember-server
+      - name: Measure NFR-L1 (gate 56 MB, none on Linux)
+        shell: bash
+        env:
+          NFR_L1_GATE_MB: ${{ runner.os != 'Linux' && '56' || '' }}
+        run: |
+          app=ember-units/ember-client/target/release/ember-app
+          server=ember-units/ember-server/target/release/ember-server
+          if [ "$RUNNER_OS" = Windows ]; then app="$app.exe"; server="$server.exe"; fi
+          py=python3; command -v python3 > /dev/null || py=python
+          if [ "$RUNNER_OS" = Linux ]; then
+            # Headless: a virtual X server, with Mesa's software GL for the renderer.
+            xvfb-run -a -s "-screen 0 1280x800x24" $py .github/scripts/measure/nfr-l1.py --app "$app" --server-bin "$server" | tee nfr.out
+          else
+            $py .github/scripts/measure/nfr-l1.py --app "$app" --server-bin "$server" | tee nfr.out
+          fi
+      - name: Summary
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          { echo "### NFR-L1 (${{ matrix.os }})"; echo '```'; grep -E '^(NFR-L1|run )' nfr.out || echo "no measurement"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the numbers
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nfr-l1-${{ matrix.os }}
+          path: nfr.out
+          if-no-files-found: warn
+          retention-days: 30
+
+  nfr-harness:
+    name: NFR-${{ matrix.id }} ${{ matrix.what }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+        id: [P1, X1, N1]
+        include:
+          - { id: P1, what: terminal session cost, dir: ember-units/ember-node, test: term_nfr }
+          - { id: X1, what: node memory, dir: ember-units/ember-node, test: memory }
+          - { id: N1, what: transport loopback, dir: drivers/ember-network, test: letify_perf }
+    env:
+      # The core commit whose terminal keepers the terminal measurement runs, as in test.yml.
+      CORE_REF: d683058958438afb27bbe77e71e80f5bf955f90a
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        if: matrix.id == 'P1'
+        with:
+          repository: DarkPyonix/darkpyonix
+          ref: ${{ env.CORE_REF }}
+          path: .scratch/core
+      - name: Core checkout for the terminal keepers
+        if: matrix.id == 'P1'
+        shell: bash
+        run: |
+          test -f .scratch/core/darkpyonix/kernel/_term.py || { echo "core $CORE_REF has no terminal keeper" >&2; exit 1; }
+          core="$PWD/.scratch/core"
+          if [ "$RUNNER_OS" = Windows ]; then core="$(cygpath -w "$core")"; fi
+          echo "DARKPYONIX_CORE=$core" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@1.101.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ matrix.dir }}
+      - name: Run the measurement (release)
+        shell: bash
+        working-directory: ${{ matrix.dir }}
+        run: |
+          set -o pipefail
+          cargo test --locked --release --features measure --test ${{ matrix.test }} -- --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/harness.out"
+      - name: Collect the metric lines
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          grep -E "$METRIC_RE" "$RUNNER_TEMP/harness.out" > "nfr-${{ matrix.id }}.out" || echo "no metric lines" > "nfr-${{ matrix.id }}.out"
+          { echo "### NFR-${{ matrix.id }} (${{ matrix.os }})"; echo '```'; cat "nfr-${{ matrix.id }}.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the numbers
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nfr-${{ matrix.id }}-${{ matrix.os }}
+          path: nfr-${{ matrix.id }}.out
+          retention-days: 30

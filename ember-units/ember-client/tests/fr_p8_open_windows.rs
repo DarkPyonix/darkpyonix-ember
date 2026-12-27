@@ -5,13 +5,12 @@
 //! windows themselves are not opened here (`app::ui::cr::shell` tests drive the editor windows).
 
 use std::path::Path;
-use std::time::{Duration, SystemTime};
 
 use ember_client::app::config::AppPlatform;
 use ember_client::app::ide::{closed_by_user, WindowEnd, WEBVIEW_USER_CLOSED_EXIT_CODE};
 use ember_client::app::open_windows::{
-    after_launch, decode, encode, failed_notice, forget_in, hold_window_in, load, record_in, records, release_lock, reopen_plan, save, touch_lock, try_lock, AfterLaunch,
-    LaunchError, LockOutcome, OpenWindows, Plan, ReadError, ReopenContext, Step, WindowEntry, WindowKey, WindowKind, COMPUTER_GONE, INSTANCE_LOCK_FILE,
+    after_launch, decode, encode, failed_notice, forget_in, hold_instance, hold_window_in, load, record_in, records, reopen_plan, save, AfterLaunch,
+    LaunchError, OpenWindows, Plan, ReadError, ReopenContext, Step, WindowEntry, WindowKey, WindowKind, COMPUTER_GONE, INSTANCE_LOCK_FILE,
     OPEN_WINDOWS_FILE, OPEN_WINDOWS_VERSION, UNAUTHORIZED_NOTICE,
 };
 use ember_client::app::ui::editor::EditorTarget;
@@ -360,32 +359,18 @@ fn fr_p8_windows_vscode_user_close_is_its_own_exit_code() {
     assert_eq!(WindowEnd::Ended.exit_code(), 0);
 }
 
-/// One app reopens: the first takes the lock, a second finds it fresh and does not; a lock
-/// nobody touched (a killed app) or one that does not read is taken over; only its holder
-/// touches or releases it.
+/// One app reopens: a second finds the lock held and does not. The lock goes with its holder, and
+/// what an older version left in the file means nothing (#1613).
 #[test]
 fn fr_p8_windows_single_instance_lock() {
     let dir = scratch();
-    let now = SystemTime::now();
-    assert_eq!(try_lock(dir.path(), 100, now).unwrap(), LockOutcome::Acquired);
-    assert_eq!(std::fs::read_to_string(dir.path().join(INSTANCE_LOCK_FILE)).unwrap(), "100");
-    assert_eq!(try_lock(dir.path(), 100, now).unwrap(), LockOutcome::Acquired, "its own lock");
-    assert_eq!(try_lock(dir.path(), 200, now).unwrap(), LockOutcome::HeldBy(100));
-    // Touching keeps it; another pid does not take it over by touching.
-    touch_lock(dir.path(), 200).unwrap();
-    assert_eq!(std::fs::read_to_string(dir.path().join(INSTANCE_LOCK_FILE)).unwrap(), "100");
-    // A minute without a touch: the app was killed, and the next one takes it.
-    let later = now + Duration::from_secs(60);
-    assert_eq!(try_lock(dir.path(), 200, later).unwrap(), LockOutcome::Acquired);
-    assert_eq!(std::fs::read_to_string(dir.path().join(INSTANCE_LOCK_FILE)).unwrap(), "200");
-    // Only the holder releases it.
-    release_lock(dir.path(), 100);
-    assert!(dir.path().join(INSTANCE_LOCK_FILE).exists());
-    release_lock(dir.path(), 200);
-    assert!(!dir.path().join(INSTANCE_LOCK_FILE).exists());
-    // A lock that does not read is taken over.
-    std::fs::write(dir.path().join(INSTANCE_LOCK_FILE), "garbage").unwrap();
-    assert_eq!(try_lock(dir.path(), 300, now).unwrap(), LockOutcome::Acquired);
+    // An older version wrote its number there. A program that runs has that number now: this one.
+    std::fs::write(dir.path().join(INSTANCE_LOCK_FILE), std::process::id().to_string()).unwrap();
+    let first = hold_instance(dir.path()).unwrap();
+    assert!(first.is_some(), "a fresh file that nobody holds is taken at once");
+    assert!(hold_instance(dir.path()).unwrap().is_none(), "another app holds it");
+    drop(first);
+    assert!(hold_instance(dir.path()).unwrap().is_some());
 }
 
 /// The app and its VS Code helpers are separate processes that both rewrite the record, so each

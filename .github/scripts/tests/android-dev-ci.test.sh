@@ -55,8 +55,10 @@ build = steps.find { |s| s['name'] == 'Build the APK' }
 check(build.dig('env', 'GRADLE_OPTS').to_s.include?('org.gradle.internal.repository.max.retries=') &&
       build.fetch('run').include?('Received status code (429|5[0-9][0-9])|Too Many Requests'),
       'the Android APK build retries downloads in Gradle and the build on a rate limit')
-check(dev.fetch('steps').any? { |s| s.fetch('run', '').include?('lib/arm64-v8a/libmain.so') },
-      'the Android APK job must verify the packaged arm64 library')
+[dev, release].each do |job|
+  check(job.fetch('steps').any? { |s| s.fetch('run', '').include?('.github/scripts/release/check-apk.py "$') },
+        'both Android jobs must check the packed APK (check-apk.py)')
+end
 check(dispatch.fetch('test').fetch('uses') == './.github/workflows/test.yml' && !dispatch.key?('test_android'),
       'the normal development dispatch must run the APK job once through test.yml')
 

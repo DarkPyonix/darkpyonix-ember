@@ -9,8 +9,8 @@
 //! session layer evaluates it in the `hover` context or looks it up in the frame's scopes, and a
 //! structured value opens as a tree whose children load as it expands (`variablesReference`).
 //! Where there is no expression, or it has no value there, the language hover shows, as
-//! `showHover` falls back to `showEditorHover`. Alt (Option on macOS) switches a shown debug
-//! hover to the language hover (#84561), and the card says so. A key other than Ctrl, Cmd and
+//! `showHover` falls back to `showEditorHover`. While Alt (Option on macOS) is held the language
+//! hover shows instead (#84561), and the card says so. A key other than Ctrl, Cmd and
 //! Alt, or a press in the editor, hides it (`onKeyDown`, `onEditorMouseDown`). The card stays
 //! while the pointer moves onto it (`editor.hover.sticky`), and goes `editor.hover.hidingDelay`
 //! (300 ms) after the pointer left the expression for somewhere else.
@@ -18,6 +18,7 @@
 //! The pure part is [`DebugHover`]; [`view`] holds one per window and draws its card.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use compose_rust::code::{CodeRange, Decoration};
@@ -34,6 +35,8 @@ use crate::editor_conn::uri::UriComponents;
 
 /// Hover ids start here, apart from those of the Run and Debug window (`1 << 40`).
 const HOVER_EVAL_BASE: u64 = 1 << 41;
+/// The next hover's id: one count for every window, because an answer names only the id.
+static NEXT_HOVER: AtomicU64 = AtomicU64::new(HOVER_EVAL_BASE);
 /// Code-OSS's `editor.hover.hidingDelay` default: how long a card waits after the pointer left
 /// its expression before it goes, so the pointer can reach it.
 pub(crate) const HIDING_DELAY: Duration = Duration::from_millis(300);
@@ -89,8 +92,11 @@ pub(crate) enum RestStep {
     /// The debug hover asks for the value; the language hover is hidden meanwhile
     /// (`preventDefaultEditorHover`).
     Debug(Box<DebugRequest>),
-    /// The same expression is shown or asked for already (`ShowDebugHoverResult.NOT_CHANGED`).
+    /// The same expression is shown or asked for already (`ShowDebugHoverResult.NOT_CHANGED`),
+    /// or the pointer has not moved since the last rest.
     Keep,
+    /// Alt was let go: the language hover goes, and the pointer's next place shows the next hover.
+    Nothing,
 }
 
 /// What the answer to a hover does.
@@ -139,19 +145,18 @@ pub(crate) struct CardModel {
 /// The debug hover of one window.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DebugHover {
-    next: u64,
     pending: Option<(u64, HoverTarget)>,
     shown: Option<Shown>,
-    /// Alt was pressed over this pointer: the language hover shows there until the pointer rests
-    /// somewhere else. Code-OSS waits for the key's release instead, which the code editor does
-    /// not report (a toolkit gap, see the module's notes in SPEC FR-L31.42).
-    alt_at: Option<(UriComponents, WidgetPos)>,
+    /// Where the pointer rested last (`hoverPosition`), and whether Alt was held then
+    /// (`altPressed`). The code editor says a rest again when the keys held change.
+    rested: Option<(UriComponents, WidgetPos)>,
+    alt: bool,
     on_card: bool,
     left_at: Option<Instant>,
 }
 
 impl DebugHover {
-    /// The pointer rests at `pos` of `uri`, whose line is `line_text`.
+    /// The pointer rests at `pos` of `uri`, whose line is `line_text`, with Alt held or not.
     pub fn rest(
         &mut self,
         view: &DebugView,
@@ -159,20 +164,26 @@ impl DebugHover {
         line_text: &str,
         pos: WidgetPos,
         decoration: u64,
+        alt: bool,
     ) -> RestStep {
         self.left_at = None;
-        if let Some((at_uri, at)) = &self.alt_at {
-            if at_uri == uri && *at == pos {
-                return RestStep::Language;
-            }
-            self.alt_at = None;
-        }
+        let again = self.rested.take().is_some_and(|(at_uri, at)| at_uri == *uri && at == pos);
+        let alt_before = std::mem::replace(&mut self.alt, alt);
         // Only while a thread is stopped, and only in the file of the focused frame
         // (`showHover`: `sf.source.uri` is the model's).
         let Some(focus) = view.focused_location().filter(|f| same_resource(&f.uri, uri)) else {
             self.hide();
             return RestStep::Language;
         };
+        self.rested = Some((uri.clone(), pos));
+        if alt {
+            let shown = self.shown.is_some();
+            self.hide();
+            return if shown || !again { RestStep::Language } else { RestStep::Keep };
+        }
+        if again {
+            return if alt_before { RestStep::Nothing } else { RestStep::Keep };
+        }
         // The word rule's expression; the session core asks a language extension's
         // `EvaluatableExpressionProvider` first, so a rest with none still asks.
         let found = expression_at(line_text, pos.col + 1);
@@ -204,8 +215,7 @@ impl DebugHover {
         if same_shown || same_pending {
             return RestStep::Keep;
         }
-        self.next += 1;
-        let id = HOVER_EVAL_BASE + self.next;
+        let id = NEXT_HOVER.fetch_add(1, Ordering::Relaxed);
         let request = DebugRequest::Hover {
             id,
             session: target.session.clone(),
@@ -314,23 +324,10 @@ impl DebugHover {
         })
     }
 
-    /// Alt went down: a shown debug hover gives way to the language hover at its pointer, which
-    /// is returned (`altListener`). A hover still being asked for is dropped.
-    pub fn alt_pressed(&mut self) -> Option<HoverTarget> {
-        let target = self
-            .shown
-            .as_ref()
-            .map(|s| s.target.clone())
-            .or_else(|| self.pending.as_ref().map(|(_, t)| t.clone()))?;
-        let was_shown = self.shown.is_some();
-        self.alt_at = Some((target.uri.clone(), target.pointer));
-        self.hide();
-        was_shown.then_some(target)
-    }
-
     /// The pointer left the expression (`CodeHover` `Leave`): the card goes after
     /// [`HIDING_DELAY`] unless the pointer is on it.
     pub fn leave(&mut self, now: Instant) {
+        self.rested = None;
         if self.shown.is_some() || self.pending.is_some() {
             self.left_at = Some(now);
         }
@@ -438,15 +435,10 @@ impl DebugHover {
     }
 }
 
-/// Whether a key is Alt alone, as the focused code editor offers it (`on_key_preview`).
-pub(crate) fn is_alt_alone(key: compose_rust::Key, text: &str, alt: bool) -> bool {
-    alt && key == compose_rust::Key::Other && text.is_empty()
-}
-
 /// Whether a key leaves the hover up: Ctrl or Cmd alone (the stop key of `onKeyDown`), or Alt,
-/// which switches it instead.
-pub(crate) fn keeps_hover(key: compose_rust::Key, text: &str, ctrl: bool, alt: bool, meta: bool) -> bool {
-    key == compose_rust::Key::Other && text.is_empty() && (ctrl || alt || meta)
+/// whose rest switches it. The code editor names a modifier key in `text`, as the DOM does.
+pub(crate) fn keeps_hover(key: compose_rust::Key, text: &str) -> bool {
+    key == compose_rust::Key::Other && matches!(text, "Control" | "Alt" | "Meta")
 }
 
 /// The card's tip (Code-OSS `quickTip`).
@@ -539,6 +531,12 @@ pub(crate) mod view {
     static ASKED: crate::app::open_editors::PerWindow<RefCell<Option<(String, u32, u32)>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
     static RECT: crate::app::open_editors::PerWindow<Cell<Option<compose_rust::code::CodeRect>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
 
+    /// Runs `f` with the hover of the window `s` is the state of. The main window's page takes the
+    /// debugger's answers for every window of the editor (FR-B5), so it is not always the caller's.
+    fn hover<R>(s: &Shared, f: impl FnOnce(&mut DebugHover) -> R) -> R {
+        HOVER.with_in(s.window, |cell| f(&mut cell.borrow_mut()))
+    }
+
     fn redraw(s: &Shared) {
         let mut revision = s.revision;
         *revision.write() += 1;
@@ -562,9 +560,9 @@ pub(crate) mod view {
 
     /// The code editor's hover event. Returns `true` when the debug hover took it, so the
     /// language hover does not see it.
-    pub fn code_hover(s: &Shared, uri: &UriComponents, decoration: u64, pos: WidgetPos, phase: HoverPhase) -> bool {
+    pub fn code_hover(s: &Shared, uri: &UriComponents, decoration: u64, pos: WidgetPos, phase: HoverPhase, alt: bool) -> bool {
         if phase == HoverPhase::Leave {
-            HOVER.with_borrow_mut(|h| h.leave(Instant::now()));
+            hover(s, |h| h.leave(Instant::now()));
             // Wake the window when the card's time is up.
             let revision = s.revision;
             crate::app::services::services().rt.spawn(async move {
@@ -579,13 +577,17 @@ pub(crate) mod view {
             doc.text.split('\n').nth(pos.line as usize).unwrap_or("").to_owned()
         };
         let view = s.bridge.borrow().debug().clone();
-        let step = HOVER.with_borrow_mut(|h| h.rest(&view, uri, &line_text, pos, decoration));
+        let step = hover(s, |h| h.rest(&view, uri, &line_text, pos, decoration, alt));
         match step {
             RestStep::Language => {
                 redraw(s);
                 false
             }
             RestStep::Keep => true,
+            RestStep::Nothing => {
+                language(s, uri, decoration, pos, HoverPhase::Leave);
+                true
+            }
             RestStep::Debug(request) => {
                 // `preventDefaultEditorHover`: the language hover goes while the value is asked for.
                 language(s, uri, decoration, pos, HoverPhase::Leave);
@@ -595,11 +597,17 @@ pub(crate) mod view {
         }
     }
 
-    /// A debug update, after the bridge took it.
+    /// A debug update, after the bridge took it: each window of the editor looks for its own hover.
     pub fn on_debug(s: &Shared, update: &DebugUpdate) {
+        for window in s.windows() {
+            answer(&window, update);
+        }
+    }
+
+    fn answer(s: &Shared, update: &DebugUpdate) {
         let changed = match update {
             DebugUpdate::Evaluated { id, result, .. } => {
-                match HOVER.with_borrow_mut(|h| h.evaluated(*id, result)) {
+                match hover(s, |h| h.evaluated(*id, result)) {
                     AnswerStep::Ignore => false,
                     AnswerStep::Show(children) => {
                         if let Some(request) = children {
@@ -614,17 +622,17 @@ pub(crate) mod view {
                 }
             }
             DebugUpdate::HoverExpression { id, expression, start_line, start_column, end_line, end_column } => {
-                HOVER.with_borrow_mut(|h| {
+                hover(s, |h| {
                     h.expression_given(*id, expression, (*start_line, *start_column), (*end_line, *end_column))
                 });
                 false
             }
             DebugUpdate::Variables { session, reference, variables, error } => {
-                HOVER.with_borrow_mut(|h| h.variables(session, *reference, variables, error.as_ref()))
+                hover(s, |h| h.variables(session, *reference, variables, error.as_ref()))
             }
             DebugUpdate::Sessions { .. } | DebugUpdate::CallStack { .. } => {
                 let view = s.bridge.borrow().debug().clone();
-                HOVER.with_borrow_mut(|h| {
+                hover(s, |h| {
                     let before = h.visible(Instant::now()).is_some();
                     h.follow(&view);
                     before != h.visible(Instant::now()).is_some()
@@ -638,73 +646,72 @@ pub(crate) mod view {
     }
 
     pub fn hide(s: &Shared) {
-        let was = HOVER.with_borrow(|h| h.visible(Instant::now()).is_some());
-        HOVER.with_borrow_mut(|h| h.hide());
+        let was = hover(s, |h| h.visible(Instant::now()).is_some());
+        hover(s, |h| h.hide());
         if was {
             redraw(s);
         }
     }
 
-    /// A key the focused code editor offers: Alt switches to the language hover, Ctrl and Cmd
-    /// keep the hover, any other key hides it. The key goes on either way.
+    /// A key the focused code editor offers: Ctrl, Cmd and Alt keep the hover, any other key hides
+    /// it. The key goes on either way.
     pub fn code_key(s: &Shared, event: &compose_rust::KeyEvent) {
-        if super::is_alt_alone(event.key(), event.text(), event.alt_key()) {
-            if let Some(target) = HOVER.with_borrow_mut(|h| h.alt_pressed()) {
-                show_language(s, &target);
-            }
-            redraw(s);
-            return;
-        }
-        if !super::keeps_hover(event.key(), event.text(), event.ctrl_key(), event.alt_key(), event.meta_key()) {
+        if !super::keeps_hover(event.key(), event.text()) {
             hide(s);
         }
     }
 
-    /// [`DebugHover::highlight`] of this window's hover.
-    pub fn highlight(uri: &UriComponents, version: u32) -> Option<Decoration> {
-        HOVER.with_borrow(|h| h.highlight(uri, version, Instant::now()))
+    /// [`DebugHover::highlight`] of the window's hover.
+    pub fn highlight(s: &Shared, uri: &UriComponents, version: u32) -> Option<Decoration> {
+        hover(s, |h| h.highlight(uri, version, Instant::now()))
     }
 
     /// Ask the editor where the card's expression is drawn, once per card.
     pub fn place(s: &Shared, uri: &UriComponents, handle: &dioxus_compose::CodeEditorHandle) {
-        let at = HOVER.with_borrow(|h| {
+        let at = hover(s, |h| {
             h.visible(Instant::now()).filter(|t| t.uri == *uri).map(|t| (uri.key(), t.line, t.start))
         });
         let Some(at) = at else {
-            ASKED.with_borrow_mut(|a| *a = None);
+            ASKED.with_in(s.window, |a| *a.borrow_mut() = None);
             return;
         };
-        if ASKED.with_borrow(|a| a.as_ref() == Some(&at)) {
+        if ASKED.with_in(s.window, |a| a.borrow().as_ref() == Some(&at)) {
             return;
         }
-        ASKED.with_borrow_mut(|a| *a = Some(at.clone()));
-        RECT.with(|r| r.set(None));
-        let revision = s.revision;
+        ASKED.with_in(s.window, |a| *a.borrow_mut() = Some(at.clone()));
+        RECT.with_in(s.window, |r| r.set(None));
+        let (revision, window) = (s.revision, s.window);
         handle.query_position_rect(compose_rust::code::Position::new(at.1, at.2), move |rect| {
-            RECT.with(|r| r.set(rect));
+            RECT.with_in(window, |r| r.set(rect));
             let mut revision = revision;
             *revision.write() += 1;
         });
     }
 
+    /// Where the editor of `window` drew the card's expression, for a test without a renderer.
+    #[cfg(test)]
+    pub fn placed(window: u32, rect: compose_rust::code::CodeRect) {
+        RECT.with_in(window, |r| r.set(Some(rect)));
+    }
+
     /// The card over the editor, while a value is shown and its place is known.
     pub fn card(s: &Shared) -> Element {
-        let Some(model) = HOVER.with_borrow(|h| h.card(Instant::now())) else { return rsx! {} };
-        let Some(rect) = RECT.with(|r| r.get()) else { return rsx! {} };
+        let Some(model) = hover(s, |h| h.card(Instant::now())) else { return rsx! {} };
+        let Some(rect) = RECT.with_in(s.window, |r| r.get()) else { return rsx! {} };
         let height = crate::app::ui::window_size::current_window_size().height_dp;
         let style = crate::app::ui::editor::hover_card_style(rect, height);
         let mac = crate::app::ui::keymap::Os::current() == crate::app::ui::keymap::Os::Mac;
-        let (toggle_s, leave_s) = (s.clone(), s.clone());
+        let (toggle_s, enter_s, leave_s) = (s.clone(), s.clone(), s.clone());
         rsx! {
             DebugHoverCard { model, style, mac,
                 toggle: move |row| {
-                    let request = HOVER.with_borrow_mut(|h| h.toggle(&row));
+                    let request = hover(&toggle_s, |h| h.toggle(&row));
                     if let Some(request) = request { send(&toggle_s, request); }
                     redraw(&toggle_s);
                 },
-                enter: move |_| HOVER.with_borrow_mut(|h| h.enter_card()),
+                enter: move |_| hover(&enter_s, |h| h.enter_card()),
                 leave: move |_| {
-                    HOVER.with_borrow_mut(|h| h.leave_card(Instant::now()));
+                    hover(&leave_s, |h| h.leave_card(Instant::now()));
                     let revision = leave_s.revision;
                     crate::app::services::services().rt.spawn(async move {
                         tokio::time::sleep(HIDING_DELAY + std::time::Duration::from_millis(20)).await;

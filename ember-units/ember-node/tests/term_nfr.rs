@@ -22,6 +22,8 @@ use ember_node::config::NodeConfig;
 #[path = "common/term_server.rs"]
 mod term_server;
 use term_server::{CoreKeepers, TermServer};
+#[path = "common/proc_stats.rs"]
+mod proc_stats;
 
 const TOKEN: &str = "test-token";
 const SESSIONS: usize = 50;
@@ -41,7 +43,7 @@ struct Fixture {
 
 async fn start() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = plain(dir.path().canonicalize().unwrap());
     let root = base.join("root");
     let state = base.join("s");
     std::fs::create_dir_all(&root).unwrap();
@@ -51,11 +53,30 @@ async fn start() -> Fixture {
     Fixture { client, root, _node: node, _dir: dir, _keepers: keepers }
 }
 
+/// The shell a session runs: `/bin/sh` on Unix; on Windows the node's default shell (`COMSPEC`),
+/// which `None` selects.
+fn shell() -> Option<term_create::Program> {
+    (!cfg!(windows)).then(|| term_create::Program::Argv(Argv { args: vec!["/bin/sh".to_string()] }))
+}
+
+/// A path without the `\\?\` prefix `canonicalize` adds on Windows, which `cmd.exe` refuses as a
+/// working directory.
+fn plain(path: PathBuf) -> PathBuf {
+    let text = path.display().to_string();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if cfg!(windows) => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
+/// What a terminal reads as Enter: `\r` under ConPTY, and a Unix tty maps it to a newline too.
+const ENTER: &str = "\r";
+
 fn req(root: &Path) -> TermCreate {
     let mut env = std::collections::HashMap::new();
     env.insert("PS1".to_string(), "$ ".to_string());
     TermCreate {
-        program: Some(term_create::Program::Argv(Argv { args: vec!["/bin/sh".to_string()] })),
+        program: shell(),
         cwd: root.display().to_string(),
         env,
         size: Some(PtySize { rows: 24, cols: 80 }),
@@ -76,14 +97,9 @@ fn hello(id: &str) -> TermAttach {
     }
 }
 
-/// Resident set size of this process in bytes (`ps` works on Linux and macOS; it reports KiB).
+/// Resident set size of this process in bytes (the working set on Windows).
 fn rss_bytes() -> u64 {
-    let out = std::process::Command::new("ps")
-        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
-        .output()
-        .expect("run ps");
-    let kib: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().expect("parse ps rss");
-    kib * 1024
+    proc_stats::own().rss_kib * 1024
 }
 
 #[tokio::test]
@@ -113,7 +129,7 @@ async fn attach_to_snapshot_is_under_500_ms_on_the_in_memory_transport() {
     let t = f.client.term_create(req(&f.root)).await.unwrap().term.unwrap();
     // A screen with something on it, so the snapshot is not trivially empty.
     let mut a = f.client.term_attach(hello(&t.id)).await.unwrap();
-    a.sender().input(b"echo nfr-ready\n").await.unwrap();
+    a.sender().input(format!("echo nfr-ready{ENTER}").as_bytes()).await.unwrap();
     let mut out = String::new();
     while !out.contains("nfr-ready") {
         match a.recv().await.unwrap() {

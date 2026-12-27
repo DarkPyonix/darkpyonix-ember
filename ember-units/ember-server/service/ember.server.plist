@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd agent for ember-server (SPEC FR-S8). Install, from the unpacked server archive:
+    mkdir -p ~/.local/lib ~/Library/LaunchAgents
+    ln -sfn "$PWD" ~/.local/lib/ember-server   (an update points this link at the new folder)
+    cp ember.server.plist ~/Library/LaunchAgents/dev.darkpyonix.ember.server.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.darkpyonix.ember.server.plist
+  The login shell gives the server your PATH, where the agent CLIs are; EMBER_* settings go into
+  ~/.zprofile. The log, with the code of the first owner claim: ~/Library/Logs/ember-server.log
+  AbandonProcessGroup: stopping the job does not end what is left of its process group (the shims
+  and their agents).
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>dev.darkpyonix.ember.server</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/zsh</string>
+        <string>-lc</string>
+        <string>exec "$HOME/.local/lib/ember-server/ember-server" &gt;&gt; "$HOME/Library/Logs/ember-server.log" 2&gt;&amp;1</string>
+    </array>
+    <key>AbandonProcessGroup</key>
+    <true/>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+</dict>
+</plist>

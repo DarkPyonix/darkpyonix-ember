@@ -547,3 +547,51 @@ fn fr_l31_17_server_settings_file_that_does_not_parse_reports_why() {
     let (_, error) = ember_client::editor::session::server_layer_from_bytes(b"{ \"editor.tabSize\": ");
     assert!(error.is_some(), "a parse error must come back");
 }
+
+/// A broken settings file gives what Code-OSS reads of it. The values were recorded by running the
+/// `visit` of Code-OSS 1.139.1's `json.ts` with the visitor of its `ConfigurationModelParser`.
+#[test]
+fn fr_l31_17_a_broken_settings_file_gives_what_code_oss_reads_of_it() {
+    let conflict = "{\n<<<<<<< HEAD\n  \"a\": 1,\n=======\n  \"a\": 2,\n>>>>>>> x\n  \"b\": 3\n}";
+    for (text, expected) in [
+        (r#"{ "a": 1, "b": "#, json!({ "a": 1 })),
+        (r#"{ "a": 1, "b": }"#, json!({ "a": 1 })),
+        (r#"{ "a": 1 "b": 2 }"#, json!({ "a": 1, "b": 2 })),
+        (r#"{ "a": tru, "b": 2 }"#, json!({ "b": 2 })),
+        (r#"{ "a": 1, b: 2, "c": 3 }"#, json!({ "a": 1, "c": 3 })),
+        (r#"{ "a": [1, 2, "b": 3 }"#, json!({ "a": [1, 2, "b"] })),
+        (r#"{ "a": { "x": 1, "b": 2 "#, json!({ "a": { "x": 1, "b": 2 } })),
+        ("{ \"a\": \"open\n, \"b\": 2 }", json!({ "a": "open", "b": 2 })),
+        (r#"{ "a": 1 } }"#, json!({ "a": 1 })),
+        (r#"{ "a": 01, "b": 1., "c": 2e, "d": -, "e": -3 }"#, json!({ "a": 0, "b": 0, "c": 2, "e": -3 })),
+        (r#"{ "a": "\q\u00e9\u12", "b": "\ud83d\ude00" }"#, json!({ "a": "\u{e9}", "b": "\u{1f600}" })),
+        (r#"{ , "a": 1 }"#, json!({ "a": 1 })),
+        (r#"{ "a" 1, "b": 2 }"#, json!({ "b": 2 })),
+        (r#"{ "a": 1, /* open "b": 2 }"#, json!({ "a": 1 })),
+        (r#"{ "a": 1, "a": }"#, json!({ "a": 1 })),
+        (r#"{ "a": [1, , 2], "b": 1 }"#, json!({ "a": [1, 2], "b": 1 })),
+        (r#"{ "a": / 1, "b": 2 }"#, json!({ "a": 1, "b": 2 })),
+        ("<<<<<<< HEAD\n{ \"a\": 1 }", json!({ "a": 1 })),
+        (conflict, json!({ "a": 2, "b": 3 })),
+        (r#"{ b: { "x": 1 }, "c": 2 }"#, json!({})),
+        // Not an object: no setting in it.
+        (r#""a": 1"#, json!({})),
+        ("[1, 2]", json!({})),
+    ] {
+        let (layer, error) = ember_client::editor::session::server_layer_from_bytes(text.as_bytes());
+        let read: serde_json::Map<String, serde_json::Value> = layer.values.into_iter().collect();
+        assert_eq!(serde_json::Value::Object(read), expected, "{text}");
+        assert!(error.is_some(), "{text}: the reason comes back too");
+    }
+    let (layer, _) = ember_client::editor::session::server_layer_from_bytes(br#"{ "[rust]": { "a": 2 , "b": 3 }"#);
+    assert_eq!(layer.overrides[0].identifiers, vec!["rust".to_owned()]);
+    assert_eq!(layer.overrides[0].values, vec![("a".to_owned(), json!(2)), ("b".to_owned(), json!(3))]);
+}
+
+/// A file made to nest without end is read as empty instead of ending the app.
+#[test]
+fn fr_l31_17_a_settings_file_nested_too_deep_is_empty() {
+    let text = format!("{{ \"a\": {}", "[".repeat(200_000));
+    let (layer, error) = ember_client::editor::session::server_layer_from_bytes(text.as_bytes());
+    assert!(layer.values.is_empty() && error.is_some());
+}

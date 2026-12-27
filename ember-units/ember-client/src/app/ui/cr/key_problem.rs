@@ -4,10 +4,10 @@
 
 #![allow(non_snake_case)]
 
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use compose_rust::runtime::{Composable, MutableState, disposable_effect, mutable_state_of, on_dispose, remember};
+use compose_rust::runtime::{Composable, MutableState, mutable_state_of, remember};
 use compose_rust::schema::Window;
 use compose_rust::ui::Modifier;
 
@@ -73,15 +73,8 @@ pub fn KeyProblemRoot() {
 /// its argument to false.
 pub(super) fn question_window(screen: impl Fn(MutableState<bool>) + Clone + 'static) {
     use compose_rust::ui::Window;
-    // The appearance is reported after the first composition, and nothing else redraws this window
-    // (reading `system_scheme` does not subscribe).
-    let reports = remember(|| mutable_state_of(0u32));
-    disposable_effect((), move || {
-        let subscription =
-            compose_rust::subscribe_system_color_scheme(Arc::new(move || reports.update(|n| *n += 1)));
-        on_dispose(move || drop(subscription))
-    });
-    reports.get();
+    // The appearance is reported after the first composition, and nothing else redraws this window.
+    followed_system_scheme();
     let open = remember(|| mutable_state_of(true));
     if !open.get() {
         return;

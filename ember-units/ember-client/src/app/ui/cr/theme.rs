@@ -15,6 +15,7 @@
 //! Layered card and sheet shadow tokens follow the mockup (#214).
 
 use compose_rust::{Color, Paint};
+use compose_rust::runtime::{disposable_effect, mutable_state_of, on_dispose, remember};
 use compose_rust::ui::{Modifier, Shadow};
 
 // `Scheme` and `ThemePref` are plain enums that `SharedUi` and `Prefs` already hold, so the
@@ -29,6 +30,19 @@ pub fn system_scheme() -> Scheme {
         Some(compose_rust::SystemColorScheme::Dark) => Scheme::Dark,
         _ => Scheme::Light,
     }
+}
+
+/// [`system_scheme`] for a composable that nothing else recomposes: it composes again when the
+/// system's appearance changes.
+pub fn followed_system_scheme() -> Scheme {
+    let reports = remember(|| mutable_state_of(0u32));
+    disposable_effect((), move || {
+        let subscription =
+            compose_rust::subscribe_system_color_scheme(std::sync::Arc::new(move || reports.update(|n| *n += 1)));
+        on_dispose(move || drop(subscription))
+    });
+    reports.get();
+    system_scheme()
 }
 
 /// One colour and its soft background pair (the data palette).
@@ -59,6 +73,21 @@ pub struct Palette {
     pub grey: Accent,
     pub red: Accent,
     pub green: Accent,
+}
+
+impl Palette {
+    /// Every colour of the scheme. Taken apart field by field, so a new token cannot be left out.
+    pub const fn colours(&self) -> [Color; 24] {
+        let Palette {
+            bg, surface, surface_2, line, text, text_2, muted, hover, sel, ink, ink_text, track,
+            blue, orange, sky, grey, red, green,
+        } = *self;
+        [
+            bg, surface, surface_2, line, text, text_2, muted, hover, sel, ink, ink_text, track,
+            blue.strong, blue.soft, orange.strong, orange.soft, sky.strong, sky.soft,
+            grey.strong, grey.soft, red.strong, red.soft, green.strong, green.soft,
+        ]
+    }
 }
 
 const fn accent(strong: u32, soft: u32) -> Accent {

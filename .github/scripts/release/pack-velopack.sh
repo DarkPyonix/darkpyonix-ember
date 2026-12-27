@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Packs the client app with Velopack for one OS and architecture (SPEC NFR-R1, NFR-R2, #880),
 # through compose-rust's scripts/package-velopack.py, and copies what the release needs into
-# OUT_DIR: Setup.exe (Windows), the .dmg and portable .zip (macOS), the .AppImage (Linux), every
+# OUT_DIR: Setup.exe (Windows), Ember-<version>-macos-arm64.dmg (macOS), the .AppImage (Linux), every
 # .nupkg of the channel and releases.<channel>.json; on Windows (channel win-*) also the .msi.
 #
 # The call to compose-rust's script is in this one place, with the inputs at the top. Run from the repository root by the `client` job of publish-release.yml.
@@ -72,7 +72,13 @@ shopt -s nullglob
 copied=0
 for f in "$out"/*.nupkg "$out/releases.$CHANNEL.json" "$out"/*-Setup.exe "$out"/*-Portable.zip \
          "$out"/*.AppImage "$out"/*.dmg "$out"/*.msi; do
-    cp "$f" "$OUT_DIR/"
+    name="$(basename "$f")"
+    # macOS has one download for a person, under a name they can recognise (NFR-R1, #1629).
+    case "$CHANNEL/$name" in
+        osx-*/*-Portable.zip) continue ;;
+        osx-*/*.dmg) name="$PACK_TITLE-$PACK_VERSION-macos-${CHANNEL#osx-}.dmg" ;;
+    esac
+    cp "$f" "$OUT_DIR/$name"
     copied=$((copied + 1))
 done
 [ -f "$OUT_DIR/releases.$CHANNEL.json" ] || { echo "error: vpk wrote no releases.$CHANNEL.json" >&2; exit 1; }

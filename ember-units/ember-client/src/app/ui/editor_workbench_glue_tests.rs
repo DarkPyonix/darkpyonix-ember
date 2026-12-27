@@ -3074,6 +3074,10 @@ fn fr_b5_a_file_open_in_another_window_is_shown_there() {
     // FR-L31.29: the keyboard is asked for in the window that shows the file, not in this one.
     assert_eq!(w.torn.pending_focus.borrow().as_deref(), Some("/w/b.rs"));
     assert_eq!(super::shared().pending_focus.borrow().as_deref(), None);
+    // FR-L31.42: 편집 on a breakpoint of that file leaves the keyboard to the condition field.
+    let edit = crate::app::ui::editor_debug_view::ViewAction::EditBreakpoint { id: "bp".into(), uri: UriComponents::remote("test", "/w/b.rs"), line: 1 };
+    crate::app::ui::editor_debug_view::act(&super::shared(), edit);
+    assert_eq!(w.torn.pending_focus.borrow().as_deref(), None, "the file's editor does not take the keyboard");
     assert_eq!(tab_order(), ["/w/a.rs", "/w/c.rs"], "one tab per file in the whole editor");
 }
 

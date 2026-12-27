@@ -341,7 +341,7 @@ jobs:
           # Clippy with the feature too, so the IDE window host's code cannot rot (#30).
           # The web screen window (`web-window`, SPEC FR-L41.4) shares this build.
           run cargo clippy --locked --all-targets --features ide-webview,web-window -- -D warnings
-          run cargo test --locked --features ide-webview,web-window --lib -- ide_webview
+          run cargo test --locked --features ide-webview,web-window --lib --test fr_l41_4_web_window -- ide_webview fr_p8_windows
           run cargo build --locked --features web-window --bin ember-web-window
           # As the release builds it: without the UI toolkit (SPEC NFR-R1, #1563).
           run cargo clippy --locked --lib --bin ember-ide-webview --no-default-features --features ide-webview -- -D warnings

@@ -15,6 +15,8 @@ use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
 use compose_rust::schema::{EventPayload, PropertyKind, Window};
 use ember_client::app;
 use ember_client::app::ide::{VSCODE_WINDOW_ARG, VSCODE_WINDOW_TICKET_ENV, WEBVIEW_USER_CLOSED_EXIT_CODE, WINDOW_ALREADY_OPEN_EXIT_CODE};
+use ember_client::app::key_problem::{Cause, KeyProblem};
+use ember_client::app::question::{ask_with, read_question, Answer, Question, ASK_ARG};
 use ember_client::app::editor_backup::{hold_marker, live_marker_name, marker_is_live, BackupKey};
 use ember_client::app::open_windows::{hold_instance, load, record_in, WindowEntry, WindowKind, OPEN_WINDOWS_FILE};
 
@@ -32,6 +34,8 @@ const L31_1_CHILD: &str = "fr_l31_1_child_closes_an_editor_then_its_last_window"
 const P8_WINDOW: &str = "fr_p8_windows_child_stands_in_for_the_vscode_window";
 const P8_CHILD: &str = "fr_p8_windows_child_opens_two_closes_one_then_exits";
 
+/// Answers the question it reads, in place of a window with buttons.
+const P8_ANSWER: &str = "fr_p8_windows_child_answers_the_question";
 /// Holds what a running app holds, until it is killed.
 const P8_RUNNING: &str = "fr_p8_windows_child_runs_until_it_is_killed";
 /// A program that app started, which stays when the app is killed.
@@ -45,6 +49,7 @@ const CASES: &[Case] = &[
     ("fr_p8_windows_a_window_left_open_is_not_opened_twice", fr_p8_windows_a_window_left_open_is_not_opened_twice),
     ("fr_p8_windows_a_window_opens_again_on_its_port", fr_p8_windows_a_window_opens_again_on_its_port),
     ("fr_p8_windows_a_window_ends_with_the_app_once_its_text_is_kept", fr_p8_windows_a_window_ends_with_the_app_once_its_text_is_kept),
+    ("fr_p8_windows_a_question_is_gone_once_it_is_answered", fr_p8_windows_a_question_is_gone_once_it_is_answered),
     ("fr_p8_windows_a_killed_app_is_finished_at_once", fr_p8_windows_a_killed_app_is_finished_at_once),
 ];
 
@@ -55,6 +60,7 @@ fn main() {
             L31_1_CHILD => fr_l31_1_child_closes_an_editor_then_its_last_window(dir),
             P8_CHILD => fr_p8_windows_child_opens_two_closes_one_then_exits(dir),
             P8_WINDOW => fr_p8_windows_child_stands_in_for_the_vscode_window(dir),
+            P8_ANSWER => fr_p8_windows_child_answers_the_question(dir),
             P8_RUNNING => fr_p8_windows_child_runs_until_it_is_killed(dir),
             P8_OUTLIVES => fr_p8_windows_child_outlives_its_app(dir),
             other => panic!("no child half named {other}"),
@@ -448,6 +454,44 @@ fn fr_p8_windows_a_window_ends_with_the_app_once_its_text_is_kept() {
     std::fs::write(dir.join(TEXT_KEPT), "").unwrap();
     assert_eq!(helper.wait_end(dir, 1).code(), Some(0), "not a user's close");
     assert_eq!(load(&record).windows, [entry], "it opens again at the next start");
+}
+
+/// The file whose lock the question's process holds while it runs.
+const ASKING: &str = "asking";
+
+fn fr_p8_windows_child_answers_the_question(dir: PathBuf) {
+    let asking = std::fs::File::create(dir.join(ASKING)).unwrap();
+    asking.try_lock().expect("one question at a time");
+    std::process::exit(match read_question(std::io::stdin().lock()).unwrap() {
+        Question::PortTaken(1) => Answer::Retry.exit_code(),
+        Question::PortTaken(2) => Answer::AnyPort.exit_code(),
+        Question::PortTaken(_) => 101,
+        Question::Key(problem) if problem == locked_key() => Answer::Retry.exit_code(),
+        Question::Key(_) => Answer::Leave.exit_code(),
+    });
+}
+
+fn locked_key() -> KeyProblem {
+    KeyProblem { cause: Cause::Refused, detail: "잠김: \"키\"".into(), marker: Some("/data/device key".into()) }
+}
+
+/// FR-P8 (3), #1612: a question reaches the process that shows it as it was asked, its answer comes
+/// back, and that process has ended by then, so nothing of it stays while the VS Code window is
+/// open. A question that ended without an answer is an error, not a choice.
+fn fr_p8_windows_a_question_is_gone_once_it_is_answered() {
+    let dir = scratch_dir();
+    let ask = |question: Question| {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.arg(ASK_ARG).env(CHILD, P8_ANSWER).env(CHILD_DIR, dir.path());
+        let answer = ask_with(command, &question);
+        std::fs::File::open(dir.path().join(ASKING)).unwrap().try_lock().expect("the question's process has ended");
+        answer
+    };
+    assert_eq!(ask(Question::PortTaken(1)).unwrap(), Answer::Retry);
+    assert_eq!(ask(Question::PortTaken(2)).unwrap(), Answer::AnyPort);
+    assert_eq!(ask(Question::Key(locked_key())).unwrap(), Answer::Retry);
+    assert_eq!(ask(Question::Key(KeyProblem { marker: None, ..locked_key() })).unwrap(), Answer::Leave);
+    assert!(ask(Question::PortTaken(3)).is_err());
 }
 
 /// What the child of the next test writes once it holds its locks.

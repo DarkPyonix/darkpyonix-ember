@@ -5,7 +5,7 @@
 # - A doc example fenced ```ignore (or ```rust,ignore) always fails: cargo test reports it as
 #   ignored; an example that is not code is fenced ```text.
 # - `#[ignore` passes only as a recorded wait: its reason starts `SPEC <ID> wait:`.
-# - A test behind the feature `live-cli` (a real agent CLI, ember-server; run before each release by
+# - A test behind the feature `live-cli` (a real agent CLI, ember-server; run by the owner with
 #   .github/scripts/release/live-cli.sh) passes only when the nearest non-blank line above its
 #   `#[cfg(feature = "live-cli")]` or `#![cfg(feature = "live-cli")]` is a comment
 #   `// SPEC <ID> release run: <reason>`.

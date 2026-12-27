@@ -1009,6 +1009,12 @@ struct Driver {
     user_files: Vec<String>,
 }
 
+/// [`Driver::user_file`] for a session whose settings files have the keys `allowed`.
+fn allowed_user_file(allowed: &[String], uri: &UriComponents) -> Option<Result<std::path::PathBuf, String>> {
+    let path = crate::editor::settings::user_data_path(uri)?;
+    Some(if allowed.contains(&uri.key()) { Ok(path) } else { Err(USER_FILE_REFUSED.to_owned()) })
+}
+
 /// Reads one of the caller's settings files on the client machine. A file that is not there yet
 /// reads as empty, so `settings.json` opens before anything was ever written to it.
 async fn read_user_file(path: std::path::PathBuf) -> Result<Vec<u8>, String> {
@@ -1488,8 +1494,7 @@ impl Driver {
     /// The local file behind a `vscode-userdata:` URI: `Some(Ok(path))` for one of the caller's
     /// settings files, `Some(Err(..))` for any other file of that scheme, `None` for a server URI.
     fn user_file(&self, uri: &UriComponents) -> Option<Result<std::path::PathBuf, String>> {
-        let path = crate::editor::settings::user_data_path(uri)?;
-        Some(if self.user_files.contains(&uri.key()) { Ok(path) } else { Err(USER_FILE_REFUSED.to_owned()) })
+        allowed_user_file(&self.user_files, uri)
     }
 
     /// Replace one scope, tell the extension host what changed, and give the core the new settings.
@@ -1801,5 +1806,36 @@ impl Driver {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod user_file_tests {
+    use super::*;
+    use crate::editor::settings::user_data_uri;
+
+    /// FR-L31.17 (3): reads and writes of `vscode-userdata:` reach the user's two files and no other.
+    #[test]
+    fn fr_l31_17_only_the_two_user_files_are_reached_on_this_machine() {
+        let dir = std::path::Path::new("/data/ember/editor/User");
+        let files = [dir.join("settings.json"), dir.join("keybindings.json")];
+        let allowed: Vec<String> = files.iter().map(|f| user_data_uri(f).key()).collect();
+        for file in files {
+            assert_eq!(allowed_user_file(&allowed, &user_data_uri(&file)), Some(Ok(file)));
+        }
+        for other in [
+            "/data/ember/editor/User/tasks.json",
+            "/data/ember/editor/User/settings.json/",
+            "/data/ember/editor/User/../User/settings.json",
+            "/data/ember/prefs.json",
+            "/data/ember/device.key",
+            "/etc/passwd",
+        ] {
+            let uri = user_data_uri(std::path::Path::new(other));
+            assert_eq!(allowed_user_file(&allowed, &uri), Some(Err(USER_FILE_REFUSED.to_owned())), "{other}");
+        }
+        // A server file of the same path is the server's.
+        assert_eq!(allowed_user_file(&allowed, &UriComponents::remote("h", "/data/ember/editor/User/settings.json")), None);
+        assert_eq!(allowed_user_file(&[], &user_data_uri(&dir.join("settings.json"))), Some(Err(USER_FILE_REFUSED.to_owned())));
     }
 }

@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ember_client::gateway::{Gateway, RelayTarget, COOKIE_NAME};
+use ember_client::gateway::{cookie_name, Gateway, RelayTarget};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -88,7 +88,7 @@ async fn fr_w5b_a_request_without_the_token_is_403_and_opens_no_relay() {
     let heads = [
         "GET /?folder=%2Fw HTTP/1.1\r\nHost: x\r\n\r\n".to_owned(),
         "GET /?folder=%2Fw&egw=wrong HTTP/1.1\r\nHost: x\r\n\r\n".to_owned(),
-        format!("GET / HTTP/1.1\r\nHost: x\r\nCookie: {COOKIE_NAME}=wrong\r\n\r\n"),
+        format!("GET / HTTP/1.1\r\nHost: x\r\nCookie: {}=wrong\r\n\r\n", cookie_name(gw.addr().port())),
     ];
     for head in heads {
         let mut tcp = TcpStream::connect(gw.addr()).await.unwrap();
@@ -112,7 +112,7 @@ async fn fr_w5b_the_query_token_is_answered_with_a_302_and_the_cookie() {
     assert!(answer.starts_with("HTTP/1.1 302 "), "{answer}");
     assert!(answer.contains("\r\nLocation: /?folder=%2Fwork%2Frepo\r\n"), "{answer}");
     assert!(
-        answer.contains(&format!("\r\nSet-Cookie: ember-gw={}; HttpOnly; SameSite=Strict; Path=/\r\n", gw.token())),
+        answer.contains(&format!("\r\nSet-Cookie: ember-gw-{}={}; HttpOnly; SameSite=Strict; Path=/\r\n", gw.addr().port(), gw.token())),
         "{answer}"
     );
     assert!(seen.upgrades.lock().unwrap().is_empty(), "the redirect is the gateway's own answer");
@@ -125,8 +125,9 @@ async fn fr_w5b_with_the_cookie_head_and_body_reach_the_relay_and_the_answer_com
     let gw = gateway(&base).await;
     let mut tcp = TcpStream::connect(gw.addr()).await.unwrap();
     let request = format!(
-        "POST /upload HTTP/1.1\r\nHost: {}\r\nCookie: theme=dark; {COOKIE_NAME}={}\r\nContent-Length: 11\r\n\r\nhello world",
+        "POST /upload HTTP/1.1\r\nHost: {}\r\nCookie: theme=dark; {}={}\r\nContent-Length: 11\r\n\r\nhello world",
         gw.addr(),
+        cookie_name(gw.addr().port()),
         gw.token()
     );
     tcp.write_all(request.as_bytes()).await.unwrap();
@@ -148,8 +149,9 @@ async fn fr_w5b_the_managers_cookies_pass_through_unchanged() {
     let mut tcp = TcpStream::connect(gw.addr()).await.unwrap();
     let body = "HTTP/1.1 302 Found\r\nLocation: /ide/ose/?folder=%2Fw\r\nSet-Cookie: dpx-editor=tk; HttpOnly; Path=/ide/ose/\r\n\r\n";
     let request = format!(
-        "POST /ide/ose/?folder=%2Fw&dpx-ticket=tk HTTP/1.1\r\nHost: {}\r\nCookie: dpx-editor=tk; {COOKIE_NAME}={}\r\nContent-Length: {}\r\n\r\n{body}",
+        "POST /ide/ose/?folder=%2Fw&dpx-ticket=tk HTTP/1.1\r\nHost: {}\r\nCookie: dpx-editor=tk; {}={}\r\nContent-Length: {}\r\n\r\n{body}",
         gw.addr(),
+        cookie_name(gw.addr().port()),
         gw.token(),
         body.len()
     );
@@ -164,7 +166,7 @@ async fn fr_w5b_the_managers_cookies_pass_through_unchanged() {
 async fn fr_w5b_one_tcp_connection_is_one_relay_stream() {
     let (base, seen) = fake_relay().await;
     let gw = gateway(&base).await;
-    let head = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: x\r\nCookie: {COOKIE_NAME}={}\r\n\r\n", gw.token());
+    let head = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: x\r\nCookie: {}={}\r\n\r\n", cookie_name(gw.addr().port()), gw.token());
 
     // Two requests on one keep-alive connection share its one stream.
     let mut a = TcpStream::connect(gw.addr()).await.unwrap();
@@ -202,4 +204,27 @@ async fn fr_w5b_a_head_over_the_limit_is_refused() {
     let answer = read_all(&mut tcp).await;
     assert!(answer.starts_with("HTTP/1.1 431 "), "{answer}");
     assert!(seen.upgrades.lock().unwrap().is_empty());
+}
+
+/// SPEC FR-W5b (#1599): two gateways whose windows share one cookie store. The browser sends both
+/// cookies to both ports, and each gateway takes only its own.
+#[tokio::test]
+async fn fr_w5b_each_gateway_has_its_own_cookie() {
+    let (base, _seen) = fake_relay().await;
+    let (one, two) = (gateway(&base).await, gateway(&base).await);
+    let cookie = |gw: &Gateway| format!("{}={}", cookie_name(gw.addr().port()), gw.token());
+    assert_ne!(cookie_name(one.addr().port()), cookie_name(two.addr().port()));
+
+    let both = format!("GET /x HTTP/1.1\r\nHost: x\r\nCookie: {}; {}\r\n\r\n", cookie(&one), cookie(&two));
+    for gw in [&one, &two] {
+        let mut tcp = TcpStream::connect(gw.addr()).await.unwrap();
+        tcp.write_all(both.as_bytes()).await.unwrap();
+        let mut back = vec![0u8; both.len()];
+        tokio::time::timeout(Duration::from_secs(5), tcp.read_exact(&mut back)).await.expect("the echo comes back").unwrap();
+        assert_eq!(back, both.as_bytes());
+    }
+
+    let mut tcp = TcpStream::connect(one.addr()).await.unwrap();
+    tcp.write_all(format!("GET /x HTTP/1.1\r\nHost: x\r\nCookie: {}\r\n\r\n", cookie(&two)).as_bytes()).await.unwrap();
+    assert!(read_all(&mut tcp).await.starts_with("HTTP/1.1 403 "), "the other window's cookie opens nothing here");
 }

@@ -43,8 +43,9 @@ use ember_server::guest_door::GuestDoor;
 use ember_server::session::Sessions;
 use ember_server::store::Store;
 use ember_server::transport::{self as server_transport, SERVER_SERVICE};
+use ember_network::Network;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{BiStream, Dialer, PeerAddr, Transport};
+use ember_network::transport::{BiStream, Dialer, PeerAddr};
 use futures::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -361,7 +362,7 @@ async fn fr_w4c_ide_launch_for_node_computer_calls_node_and_returns_server_relay
 
 /// A WebSocket to `path` on its own stream of the device's connection (FR-N7: the device key is
 /// the credential, no header).
-async fn device_ws(device: &Dialer, server: &Transport, path: &str) -> Result<DeviceWs, String> {
+async fn device_ws(device: &Dialer, server: &Network, path: &str) -> Result<DeviceWs, String> {
     let stream = tokio::time::timeout(WAIT, device.open_bi(&PeerAddr::new(server.peer_id()), SERVER_SERVICE))
         .await
         .map_err(|_| "open_bi timed out".to_string())?
@@ -414,8 +415,8 @@ async fn fr_w4c_server_ide_relay_bridges_to_node_and_ends_on_device_revoke() {
     // The server's routes over the transport, behind the device gate.
     let net = MemNetwork::new();
     let devices = Devices::open(s.store.clone()).unwrap();
-    let server_t: Transport = net.transport();
-    tokio::spawn(server_transport::serve(&server_t, s.app.clone(), devices.gate().clone()).unwrap());
+    let server_t = Network::in_memory(&net);
+    tokio::spawn(server_transport::serve(&server_t, s.app.clone(), &devices).unwrap());
     let (phone_t, laptop_t) = (net.transport(), net.transport());
     devices.add(phone_t.peer_id(), "phone").unwrap();
     devices.add(laptop_t.peer_id(), "laptop").unwrap();
@@ -730,7 +731,7 @@ async fn fr_w4c_relay_of_a_registered_computer_needs_a_full_scope_device() {
     // The transport door as `main.rs` serves it: with the device scopes.
     let net = MemNetwork::new();
     let devices = Devices::open(s.store.clone()).unwrap();
-    let server_t: Transport = net.transport();
+    let server_t = Network::in_memory(&net);
     tokio::spawn(server_transport::serve_scoped(&server_t, s.app.clone(), devices.clone()).unwrap());
     let device = |name: &str, scope: Scope| {
         let t = net.transport();

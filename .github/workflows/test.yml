@@ -92,6 +92,12 @@ jobs:
       - name: Unit isolation, no ignored tests self-test
         if: ${{ !cancelled() }}
         run: bash .github/scripts/checks/check-no-ignored-tests.sh --self-test
+      - name: Tests keep Ember's keys in files (FR-S13)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-test-keystore.sh
+      - name: Tests keep Ember's keys in files self-test
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-test-keystore.sh --self-test
 
       - name: Real agent CLI release run script (FR-D6)
         if: ${{ !cancelled() }}
@@ -443,9 +449,12 @@ jobs:
           # A root node's sandbox namespace maps only root, so it searches another user's
           # directory through its other bits alone (FR-X9l). Grant search (x only) to others on
           # each ancestor of the workspace that lacks it, so the test's .scratch is reachable.
+          # bubblewrap 0.12.0 and 0.13.0 also read those directories (#1557).
+          bits=x
+          case "$(bwrap --version)" in *" 0.12.0" | *" 0.13.0") bits=rx ;; esac
           d="$GITHUB_WORKSPACE"
           while [ "$d" != / ]; do
-            [ -n "$(find "$d" -maxdepth 0 ! -perm -o=x)" ] && sudo chmod o+x "$d"
+            [ -n "$(find "$d" -maxdepth 0 ! -perm -o=$bits)" ] && sudo chmod "o+$bits" "$d"
             d="$(dirname "$d")"
           done
           sudo env "PATH=$PATH" EMBER_TEST_AS_ROOT=1 "$bin" fr_x9l_linux_root --nocapture
@@ -491,6 +500,11 @@ jobs:
         run: cargo clippy --locked --manifest-path drivers/ember-platform/Cargo.toml --all-targets -- -D warnings
       - name: cargo test (Seatbelt sandbox enforcer)
         run: "cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml sandbox::"
+      # An update beside an app on another disk (NFR-R2 (7), #1598): the folder comes from macOS.
+      - name: cargo clippy (ember-platform, self-update feature)
+        run: cargo clippy --locked --manifest-path drivers/ember-platform/Cargo.toml --features self-update --all-targets -- -D warnings
+      - name: cargo test (ember-platform, self-update feature)
+        run: cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml --features self-update --lib self_update
       # onig_sys compiles the C library with `cc`; Linux is covered by the client job. The test is
       # one of the client crate's (INTENT D58), so this builds that whole crate. Compose publishes
       # no Intel Mac renderer, so the crate links its mock renderer here, as the darwin-x64 OSE

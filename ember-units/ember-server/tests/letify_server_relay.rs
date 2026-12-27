@@ -2,7 +2,8 @@
 //! observer without further configuration.
 
 use ember_server::transport::{with_main_server_roles, DEFAULT_RELAY_PORT};
-use ember_network::transport::{BackendKind, LetifyConfig, ObserverAddr, SecretKey, Transport, TransportConfig};
+use ember_network::transport::{LetifyConfig, ObserverAddr, SecretKey};
+use ember_network::{Network, NetworkConfig};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -11,13 +12,11 @@ fn fr_n2_default_relay_port_is_7443() {
 }
 
 #[test]
-fn fr_n2_roles_respect_explicit_settings_and_other_backends() {
+fn fr_n2_roles_respect_explicit_settings() {
     let explicit = "127.0.0.1:9".parse().unwrap();
-    let mut cfg = TransportConfig::new(SecretKey::generate()).backend(BackendKind::Letify);
-    cfg.letify.relay_listen = Some(explicit);
-    let cfg = with_main_server_roles(cfg, 0);
-    assert_eq!(cfg.letify.relay_listen, Some(explicit), "an explicit relay address is kept");
-    assert!(cfg.letify.qad_listen.is_some(), "the observer is filled in");
+    let letify = with_main_server_roles(LetifyConfig { relay_listen: Some(explicit), ..LetifyConfig::default() }, 0);
+    assert_eq!(letify.relay_listen, Some(explicit), "an explicit relay address is kept");
+    assert!(letify.qad_listen.is_some(), "the observer is filled in");
 }
 
 /// A port that is free for both TCP and UDP on 0.0.0.0 at this moment (it can still be taken before
@@ -42,11 +41,12 @@ async fn fr_n2_server_bind_automatically_runs_relay_and_qad() {
     let mut bound = None;
     for _ in 0..8 {
         let port = free_tcp_and_udp_port();
-        let cfg = TransportConfig::new(SecretKey::generate())
-            .backend(BackendKind::Letify)
-            .bind_addr("127.0.0.1:0".parse().unwrap());
-        assert!(cfg.letify.relay_listen.is_none(), "no explicit relay listen address");
-        match Transport::bind(with_main_server_roles(cfg, port)).await {
+        let config = NetworkConfig {
+            listen: Some("127.0.0.1:0".parse().unwrap()),
+            letify: with_main_server_roles(LetifyConfig::default(), port),
+            ..NetworkConfig::new(SecretKey::generate())
+        };
+        match Network::start(config).await {
             Ok(t) => {
                 bound = Some((t, port));
                 break;
@@ -62,15 +62,14 @@ async fn fr_n2_server_bind_automatically_runs_relay_and_qad() {
         addr.relays.iter().any(|r| r.starts_with("letify://")),
         "the server publishes itself as a letify relay: {addr:?}"
     );
-    let device = Transport::bind(
-        TransportConfig::new(SecretKey::generate())
-            .backend(BackendKind::Letify)
-            .bind_addr("0.0.0.0:0".parse().unwrap())
-            .letify(LetifyConfig {
-                observer: Some(ObserverAddr { addr: qad, node: Some(t.peer_id()) }),
-                ..LetifyConfig::default()
-            }),
-    )
+    let device = Network::start(NetworkConfig {
+        listen: Some("0.0.0.0:0".parse().unwrap()),
+        letify: LetifyConfig {
+            observer: Some(ObserverAddr { addr: qad, node: Some(t.peer_id()) }),
+            ..LetifyConfig::default()
+        },
+        ..NetworkConfig::new(SecretKey::generate())
+    })
     .await
     .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);

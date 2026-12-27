@@ -65,9 +65,9 @@ darkpyonix.dev 허브를 쓰면 일회용 코드로 컴퓨터를 GitHub 계정�
 
 ## 🚦 현황
 
-Ember 는 아직 릴리스가 없습니다. 아래 표는
-[가이드 개요](https://darkpyonix.dev/darkpyonix-ember/ko/index.html)에 기록된 대로 2026-10-03 기준
-`develop` 의 코드와 맞습니다.
+Ember 는 [초기 릴리스](https://github.com/DarkPyonix/darkpyonix-ember/releases/latest)가 나와 있습니다. 설치와
+업데이트는 [설치 안내](https://darkpyonix.dev/darkpyonix-ember/ko/install.html)에 있습니다. 아래 표는
+[가이드 개요](https://darkpyonix.dev/darkpyonix-ember/ko/index.html)를 따릅니다.
 
 | 영역 | 상태 | 비고 |
 | ---- | ---- | ---- |
@@ -79,15 +79,16 @@ Ember 는 아직 릴리스가 없습니다. 아래 표는
 | 프로젝트 마운트 | 부분 | 작성했지만 실제 Mac mini 나 Raspberry Pi 에서 돌려 보지 않았습니다([#6](https://github.com/DarkPyonix/darkpyonix-ember/issues/6)). |
 | P2P 전송 | 부분 | 메모리 내 네트워크에서 테스트했고, 실제 네트워크 측정은 남아 있습니다([#10](https://github.com/DarkPyonix/darkpyonix-ember/issues/10)). |
 | darkpyonix.dev 허브 | 부분 | 가짜 허브로 테스트했습니다. 허브 주소는 아직 정하는 중입니다([#62](https://github.com/DarkPyonix/darkpyonix-ember/issues/62)). |
-| 네이티브 클라이언트 | 부분 | HTTP 로 `ember-server` 에 붙어 동작합니다. 실제 화면에서 레이아웃을 확인하지 않았고, 휴대폰 클라이언트는 없습니다([#9](https://github.com/DarkPyonix/darkpyonix-ember/issues/9)). |
+| 네이티브 클라이언트 | 부분 | HTTP 로 `ember-server` 에 붙어 동작합니다. macOS 에서 확인했습니다. Windows, Linux, Android 는 확인이 더 필요하고, iOS 클라이언트는 없습니다([#9](https://github.com/DarkPyonix/darkpyonix-ember/issues/9)). |
 | Open IDE | 부분 | 대화에서 VS Code 와 JetBrains Gateway 를 엽니다. Ember 자체 에디터는 계획입니다([#32](https://github.com/DarkPyonix/darkpyonix-ember/issues/32)). |
 | 영구 터미널 | 부분 | [#26](https://github.com/DarkPyonix/darkpyonix-ember/issues/26) |
 | 원격 브라우저 | 부분 | [#12](https://github.com/DarkPyonix/darkpyonix-ember/issues/12) |
-| 릴리스와 설치 프로그램 | 계획 | 지금은 모든 프로그램을 cargo 로 빌드합니다([#72](https://github.com/DarkPyonix/darkpyonix-ember/issues/72)). |
+| Gmail, Slack, Discord | 부분 | 대역 서버로 시험했고, 실제 계정으로는 아직 확인하지 않았습니다([가이드](https://darkpyonix.dev/darkpyonix-ember/ko/integrations.html)). |
+| 릴리스와 설치 프로그램 | 부분 | 서버와 노드는 macOS 와 Linux 용, 앱은 macOS, Windows, Linux, Android 용이 있습니다. macOS 와 Windows 파일에는 정식 서명이 없습니다. |
 
 ---
 
-## 🚀 빌드와 실행
+## 🚀 소스에서 빌드와 실행
 
 `ember-units/` 와 `drivers/` 아래의 각 크레이트는 자체 `Cargo.lock` 을 가진 별도 cargo 프로젝트입니다. 그래서 크레이트
 폴더 안에서 빌드합니다. 작업은 `develop` 에 들어갑니다.

@@ -16,13 +16,21 @@ stand_in rpm 'for f; do :; done; sed "s|^|/usr/bin/|" "$f"'
 stand_in pkgutil 'for f; do :; done; sed "s|^|./Ember.app/Contents/MacOS/|" "$f"'
 stand_in hdiutil '[ "$1" = attach ] || exit 0
 at="${5:?}/Ember.app/Contents/MacOS"; mkdir -p "$at"; while read -r p; do : > "$at/$p"; done < "$2"'
-stand_in flatpak 'at="$(dirname "$0")/../flatpak"
+# The packager puts the programs in lib/ember-app and a link to ember-app in bin.
+# As the real one: an app that is installed already is refused, and a bundle needs its runtime
+# unless --no-deps. The release job has the app installed, because building the Flatpak does that.
+stand_in flatpak 'at="${FLATPAK_USER_DIR:-$(dirname "$0")/../flatpak}/app"
 case "$*" in
-  *uninstall*) ;;
-  *install*) for f; do :; done; rm -rf "$at"; mkdir -p "$at/files/lib/ember-app"
+  *uninstall*) rm -rf "$at" ;;
+  *install*) [ ! -d "$at" ] || { echo "Error: already installed" >&2; exit 1; }
+     case "$*" in *--no-deps*) ;; *) echo "error: requires the runtime" >&2; exit 1 ;; esac
+     for f; do :; done; mkdir -p "$at/files/lib/ember-app" "$at/files/bin"
+     ln -s ../lib/ember-app/ember-app "$at/files/bin/ember-app"
      while read -r p; do : > "$at/files/lib/ember-app/$p"; done < "$f" ;;
   *--show-location*) echo "$at" ;;
 esac'
+mkdir -p "$work/flatpak/app/files/lib/ember-app"
+: > "$work/flatpak/app/files/lib/ember-app/built-here"
 export PATH="$work/bin:$PATH"
 
 # pack <folder> <program>...: every format of version 9.8.7, holding the programs.
@@ -71,6 +79,7 @@ check() { python3 "$script" 9.8.7 "$work/dist" >"$work/out" 2>"$work/err"; }
 pack ember-app ember-ide-webview ember-web-window
 check || fail "complete packages refused: $(cat "$work/err")"
 [ "$(grep -c '^ok: ' "$work/out")" = 15 ] || fail "not every package was opened: $(cat "$work/out")"
+[ -f "$work/flatpak/app/files/lib/ember-app/built-here" ] || fail "the check removed the installed app"
 echo "ok    complete packages pass, each format opened"
 
 pack ember-app ember-web-window

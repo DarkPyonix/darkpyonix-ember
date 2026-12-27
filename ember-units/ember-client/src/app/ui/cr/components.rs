@@ -1042,6 +1042,26 @@ pub fn Txt(
     ) };
 }
 
+/// Body text a person reads, such as an answer: [`Txt`] at the body role, whose word too long for
+/// its line breaks between its letters when `wrap_anywhere` is on (compose-rust#1334).
+pub fn BodyTxt(text: &str, color: Option<Paint>, weight: Option<f32>, wrap_anywhere: bool) {
+    let palette = ember_theme().palette;
+    let (fs, font_weight, _) = type_role_style(TypeRole::Body);
+    let color = color.map_or_else(|| paint(palette.text), |c| resolve_paint(c, palette));
+    let overflow_wrap = if wrap_anywhere { Some(OverflowWrap::Anywhere) } else { None };
+    { use ::compose_rust::ui::Text; Text!(
+        text,
+        word_break = WordBreak::KeepAll,
+        font_size = fs.size(),
+        line_height = fs.line_height(),
+        font_weight = font_weight.value(),
+        letter_spacing = fs.letter_spacing(),
+        color = color,
+        overflow_wrap = overflow_wrap,
+        modifier = with_weight(Modifier::new(), weight),
+    ) };
+}
+
 // ---------------------------------------------------------------------------------------------
 // Text field
 // ---------------------------------------------------------------------------------------------

@@ -274,7 +274,7 @@ impl TransferManager {
             return false;
         };
         if let Some(devs) = &self.devices {
-            if devs.gate().is_allowed(&peer) {
+            if devs.scope_of(&peer).is_some() {
                 return true;
             }
         }

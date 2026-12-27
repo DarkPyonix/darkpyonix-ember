@@ -114,7 +114,7 @@ pub enum HostCommand {
     ColorTheme(bool),
     /// Answer extension message `id` with the chosen button's handle, or `undefined` (FR-L31.16).
     AnswerMessage { id: u64, handle: Option<i64> },
-    /// The output channel the window shows (FR-L31.16).
+    /// The output channel 출력 shows now, or none (FR-L31.35).
     ActiveOutputChannel(Option<String>),
     /// Read the project's `.vscode/tasks.json` for the 실행 window (FR-L31.16).
     LoadTasks,
@@ -196,6 +196,8 @@ pub struct HostState {
     /// The window's resolved colour scheme, `true` dark, once the page has drawn (FR-L31.43); a
     /// connection starts the extension host with it.
     pub color_theme_dark: Option<bool>,
+    /// The extension's channel 출력 shows (FR-L31.35); a connection starts with it.
+    pub shown_output: Option<String>,
     /// The server is a Code-OSS commit this editor does not support (or one it cannot read), so the
     /// window does not connect and offers VS Code instead (SPEC FR-E10, #32). Never set for a
     /// network or auth error, which stay [`HostState::error`].
@@ -605,6 +607,11 @@ impl EditorHost {
                 if !kept.is_empty() {
                     let _ = session.debug(crate::editor::debugger::DebugRequest::RestoreBreakpoints(kept));
                 }
+                // The channel 출력 shows holds across a reconnect (FR-L31.35).
+                let shown_output = shared.lock().unwrap().shown_output.clone();
+                if shown_output.is_some() {
+                    let _ = session.set_active_output_channel(shown_output);
+                }
                 redraw(revision);
                 let mut index_task: Option<tokio::task::JoinHandle<()>> = None;
                 // The newest search the window asked for: a debounced one that is no longer it is dropped.
@@ -910,6 +917,20 @@ impl EditorHost {
         let changed = crate::app::editor_host::note_color_theme(&mut self.state.lock().unwrap().color_theme_dark, dark);
         if changed {
             self.send(HostCommand::ColorTheme(dark));
+        }
+    }
+
+    /// The page shows output channel `id`, or none (FR-L31.35). A change is remembered for the next
+    /// connection and sent to the session; the same channel again sends nothing.
+    pub fn set_shown_output(&self, id: Option<String>) {
+        let changed = {
+            let mut state = self.state.lock().unwrap();
+            let changed = state.shown_output != id;
+            state.shown_output.clone_from(&id);
+            changed
+        };
+        if changed {
+            self.send(HostCommand::ActiveOutputChannel(id));
         }
     }
 }

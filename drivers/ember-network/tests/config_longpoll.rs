@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use ember_network::hub::fake::FakeHub;
 use ember_network::hub::{
-    check_registration, ensure_resolve_token, watch_registration_with, DeviceApp, DeviceWatcher, DevicesPoll,
-    HubConfig, HubError, HubInfo, Registration, RegistrationState, RelaySource, Role,
+    active_registration, check_registration, watch_registration_with, DeviceApp, DeviceWatcher, DevicesPoll, HubConfig,
+    HubError, HubInfo, Registration, RegistrationFile, RegistrationState, RegistrationStore, RelaySource, Role,
 };
 use ember_network::transport::{RelayConfig, SecretKey};
 
@@ -248,18 +248,21 @@ async fn resolve_tokens_only_in_urls_and_issued_for_old_registrations() {
 
     // A registration from before resolve tokens gets one with its device token; the old one
     // stops working.
-    let mut reg = Registration {
+    let dir = tempfile::tempdir().unwrap();
+    let file = RegistrationFile::in_dir(dir.path());
+    file.save(&Registration {
         hub_url: hub.url().to_string(),
         device: hub.devices().into_iter().find(|d| d.endpoint_id == peer).unwrap(),
         device_token,
         resolve_token: None,
         registered_at: ember_network::hub::now_secs(),
         revoked_at: None,
-    };
-    assert!(ensure_resolve_token(&mut reg).await.unwrap());
-    let fresh = reg.directory_token().unwrap();
+    })
+    .unwrap();
+    let token = async || active_registration(&file).await.unwrap().and_then(|r| r.directory_token()).unwrap();
+    let fresh = token().await;
     assert_ne!(fresh, resolve);
-    assert!(!ensure_resolve_token(&mut reg).await.unwrap(), "kept when present");
+    assert_eq!(token().await, fresh, "stored, and kept when present");
     assert_eq!(http.get(format!("{pkarr}?token={resolve}")).send().await.unwrap().status(), 401);
     assert_eq!(http.get(format!("{pkarr}?token={fresh}")).send().await.unwrap().status(), 404);
 }

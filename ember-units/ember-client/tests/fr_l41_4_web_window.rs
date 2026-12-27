@@ -48,6 +48,23 @@ fn ask(path: &str, document: bool) -> PageRequest {
     PageRequest { method: "GET".into(), url: format!("{}{path}", page_url("w1")), headers: vec![], body: vec![], document }
 }
 
+/// SPEC FR-P8 (3) (#1612): both programs that ask in another process of their own take that
+/// process's argument. An unreadable question ends it before any window.
+#[cfg(feature = "web-window")]
+#[test]
+fn fr_p8_windows_each_program_that_asks_takes_the_question() {
+    for program in [env!("CARGO_BIN_EXE_ember-app"), env!("CARGO_BIN_EXE_ember-web-window")] {
+        let out = std::process::Command::new(program)
+            .arg(ember_client::app::question::ASK_ARG)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{program}: {said}");
+        assert!(said.contains("the question cannot be read"), "{program}: {said}");
+    }
+}
+
 /// SPEC FR-L41.4 (2): the page is the server's answer, without its cookies.
 #[tokio::test]
 async fn fr_l41_4_the_page_is_the_servers_answer() {

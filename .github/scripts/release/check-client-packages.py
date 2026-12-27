@@ -105,7 +105,6 @@ def in_flatpak(path: pathlib.Path) -> list[str]:
 # The first ending that fits a file's name.
 FORMATS = {
     "Setup.exe": in_zip,
-    ".app.zip": in_zip,
     ".zip": in_zip,
     ".msix": in_zip,
     ".nupkg": in_zip,
@@ -120,18 +119,17 @@ FORMATS = {
 
 
 def lacking(names: list[str]) -> set[str]:
-    """The programs that are not in the folder that holds ember-app. compose-rust's macOS packager
-    names it after the crate instead (`ember-client`), so that name counts as ember-app there."""
-    crate = tomllib.loads((CLIENT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["name"]
-    folders: dict[str, set[str]] = {}
+    """The programs that are not in the folder that holds ember-app, and in a macOS app the updater:
+    without it the app never updates itself (NFR-R1, #1629)."""
+    folders: dict[PurePosixPath, set[str]] = {}
     for name in names:
         path = PurePosixPath(name.replace("\\", "/"))
-        program = path.name.removesuffix(".exe")
-        if program == crate and path.parent.match("*.app/Contents/MacOS"):
-            program = "ember-app"
-        folders.setdefault(str(path.parent), set()).add(program)
-    beside = next((held for held in folders.values() if "ember-app" in held), set())
-    return programs() - beside
+        folders.setdefault(path.parent, set()).add(path.name.removesuffix(".exe"))
+    folder = next((at for at, held in folders.items() if "ember-app" in held), None)
+    if folder is None:
+        return programs()
+    needed = programs() | ({"UpdateMac"} if folder.match("Contents/MacOS") else set())
+    return needed - folders[folder]
 
 
 def main(version: str, folder: pathlib.Path) -> int:

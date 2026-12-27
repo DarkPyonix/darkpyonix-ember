@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# SPEC FR-D6 (#1426): the tests that drive the real agent CLIs, run before each release on the Mac
-# where the CLIs are signed in. No account credential goes into GitHub, so CI only compiles them.
+# SPEC FR-D6 (#1426): the tests that drive the real agent CLIs, run by the owner on the Mac where
+# the CLIs are signed in. A release before 1.0 does not wait for them. No account credential goes into GitHub, so CI only compiles them.
 #
 # THIS SPENDS ACCOUNT USAGE: every test but live_codex_steer asks a real model.
 #
 # Usage: live-cli.sh [--list | --check] [<test> ...]
-#   (none)    every test; this is the run a release needs
+#   (none)    every test
 #   <test>    only the tests named; the summary says that it is a partial run
 #   --list    the tests, one a line: <test> TAB <CLI> TAB <variable that names another binary>
 #   --check   only looks for the CLIs and prints their versions; builds and spends nothing

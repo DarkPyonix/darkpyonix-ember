@@ -4,7 +4,7 @@ One crate (INTENT D58): the modules under `src/` are the client core (`core`), t
 conversation UI (`app`), the editor core (`editor`, `editor_conn`), the OSE gateway (`gateway`),
 the IDE window bridge (`bridge`) and, behind the `ide-webview` feature, the standalone IDE
 window host (`ide_webview`). The binaries are `ember-app` (the GUI endpoint, this page) and
-`ember-ide-webview` (`cargo build --features ide-webview --bin ember-ide-webview`). The CLI
+`ember-ide-webview` (`cargo build --no-default-features --features ide-webview --bin ember-ide-webview`). The CLI
 endpoint is not built yet.
 
 The launcher and conversation UI, written in Rust on
@@ -71,6 +71,7 @@ compose-rust writes no Activity over Ember's own, and with the Gradle daemon off
 | Piece | What |
 |---|---|
 | `android/MainActivity.kt` | The Activity (named by `android_main_activity` in `Dioxus.toml`). It sets `EMBER_DATA_DIR` to the application's files directory, passes the launch settings of a debug run, and reports the battery saver to the client. It has no back code: the renderer turns the system back into the toolkit's `BackRequested` on the shell's root (`src/app/ui/back.rs`). Its package (`dev.dioxus.main`) and the library name (`libmain.so`) are dx's; the application id is `dev.darkpyonix.ember` |
+| `android/buildSrc/` | The Gradle plugin `ember-package`, named by `gradle_plugins` in `Dioxus.toml`: the version code and the one processor (#1625). The build script copies it into the generated project |
 | `src/app/android.rs` | The entry point and the JNI function behind the battery-saver report |
 | `src/app/ui/back.rs` | The back order: sheet, detail view, 홈, then leave the app |
 
@@ -155,8 +156,9 @@ runner) and then runs `assembleRelease`, with R8 kept from removing anything by
 `android/proguard-keep.pro` (which also tells R8 to ignore errorprone's reference to
 `javax.lang.model`) and lint switched off by `android/lint.xml`, which the script copies into the
 generated module first (lint crashed on the first signed build, run 43874185801); without it, `--release` builds the Rust library optimised and the
-APK debug-signed under `outputs/apk/debug`. Every APK has `versionCode` 1 (dx writes it) and the
-crate version as `versionName`.
+APK debug-signed under `outputs/apk/debug`. The
+crate version is the `versionName`, and the Gradle plugin in `android/buildSrc` computes the
+`versionCode` from it (0.5.1 is 5001, 1.0.0 is 1000000) and keeps only the arm64-v8a libraries.
 
 ## Tests
 

@@ -325,6 +325,88 @@ async fn live_fr_l31_24_external_change_under_ws_root() {
     assert_eq!(text, DOC_TEXT_EXTERNAL);
 }
 
+/// Writes `text` to the workspace's settings file (`None` deletes it) and hands the session's updates
+/// to the settings as the editor window's host does, until `done` holds.
+async fn settings_file_becomes(
+    text: Option<&str>,
+    path: &Path,
+    session: &EditorSession,
+    rx: &mut mpsc::UnboundedReceiver<SessionUpdate>,
+    host: &std::sync::Arc<std::sync::Mutex<ember_client::app::editor_host::HostState>>,
+    done: impl Fn(&ember_client::app::ui::editor_settings::SettingsState) -> bool,
+) {
+    use ember_client::app::ui::editor_settings::{reload_after_save, saved_settings_file, UserFiles};
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        // Again every 3 seconds: the watcher may not be up for the first write.
+        match text {
+            Some(text) => std::fs::write(path, text).unwrap(),
+            None => drop(std::fs::remove_file(path)),
+        }
+        let until = tokio::time::Instant::now() + Duration::from_secs(3);
+        while let Ok(update) = tokio::time::timeout_at(until, rx.recv()).await {
+            let update = update.expect("the session ended");
+            if let SessionUpdate::ConnectionLost { reason } = &update {
+                panic!("connection lost: {reason}");
+            }
+            let file = saved_settings_file(&host.lock().unwrap().settings, &update);
+            if let Some(file) = file {
+                reload_after_save(session, host, &UserFiles::in_dir(None), file).await;
+            }
+            if done(&host.lock().unwrap().settings) {
+                return;
+            }
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the settings did not follow the file: {text:?}");
+    }
+}
+
+/// FR-L31.17 (#1614): `.vscode/settings.json` changed by another program takes effect in the open
+/// session. A text that does not parse gives what can be read of it, and a deleted file empties them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_fr_l31_17_workspace_settings_changed_outside() {
+    use ember_client::app::editor_host::HostState;
+    use ember_client::app::ui::editor_settings::{start_state, UserFiles};
+    let Some(bin) = std::env::var_os("EMBER_OSE_SERVER").map(PathBuf::from) else {
+        eprintln!("[live-session] EMBER_OSE_SERVER not set; skipping");
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("ember-settings-{}", uuid_short()));
+    std::fs::create_dir_all(root.join("ws").join(".vscode")).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
+    let ws = root.join("ws");
+    let file = ws.join(".vscode").join("settings.json");
+    std::fs::write(&file, "{ \"editor.tabSize\": 3 }\n").unwrap();
+
+    let mut server = Server::start(&bin, &root);
+    let addr = format!("127.0.0.1:{}", server.port);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while tokio::net::TcpStream::connect(&addr).await.is_err() {
+        assert!(Instant::now() < deadline, "server not listening on {addr}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let mut config = SessionConfig::new(addr, ws.to_str().unwrap());
+    config.server_settings = true;
+    let (session, mut rx) = tokio::time::timeout(Duration::from_secs(120), EditorSession::connect_tcp(config))
+        .await
+        .expect("connect timed out")
+        .unwrap_or_else(|e| panic!("connect: {e}"));
+    let settings = start_state(&session, &UserFiles::in_dir(None), None);
+    assert_eq!(settings.editor(None).tab_size, 3, "read at connect");
+    let default = HostState::default().settings.editor(None).tab_size;
+    assert_ne!(default, 7);
+    let host = std::sync::Arc::new(std::sync::Mutex::new(HostState { settings, ..HostState::default() }));
+
+    settings_file_becomes(Some("{ \"editor.tabSize\": 7 }\n"), &file, &session, &mut rx, &host, |s| s.editor(None).tab_size == 7).await;
+    settings_file_becomes(Some("{ \"editor.tabSize\": 5, \"files.autoSave\": \n"), &file, &session, &mut rx, &host, |s| s.workspace_error.is_some()).await;
+    assert_eq!(host.lock().unwrap().settings.editor(None).tab_size, 5, "what can be read of a broken file counts");
+    settings_file_becomes(None, &file, &session, &mut rx, &host, |s| s.workspace_error.is_none()).await;
+    assert_eq!(host.lock().unwrap().settings.editor(None).tab_size, default, "nothing is left of a deleted file");
+
+    session.shutdown().await;
+    server.stop();
+}
+
 fn uuid_short() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..8].to_owned()
 }

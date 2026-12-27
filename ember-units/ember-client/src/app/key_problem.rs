@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use ember_network::keystore::{KeyUnavailable, Mode, Unavailable};
+use serde::{Deserialize, Serialize};
 
 pub const TITLE: &str = "기기 키를 읽지 못했습니다";
 /// What the key is for, so the reason below makes sense.
@@ -14,7 +15,7 @@ pub const QUIT: &str = "끝내기";
 pub const REOPEN: &str = "앱을 완전히 닫은 뒤 다시 여세요.";
 
 /// What stands between the app and its key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Cause {
     /// The keystore is locked, refused access or does not answer.
     Refused,
@@ -26,7 +27,7 @@ pub enum Cause {
     Other,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyProblem {
     pub cause: Cause,
     /// The error as the driver words it, for a report.

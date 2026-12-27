@@ -1,0 +1,20 @@
+// What Ember sets in the Android package that dx has no setting for (SPEC FR-L36 (2), #1625).
+//
+// dx 0.7.10 writes `versionCode = 1` into every project and packs the native libraries of every
+// dependency for every processor they come in. Dioxus.toml names this plugin (gradle_plugins), and
+// finalizeDsl runs after the project's own build file, so these values are the ones that count.
+// .github/scripts/release/check-apk.py reads the result from the APK and holds the same rule.
+
+def versionCodeOf = { String version ->
+    def parts = version ==~ /\d+\.\d+\.\d+/ ? version.split(/\./)*.toInteger() : null
+    if (parts == null || parts[1] > 999 || parts[2] > 999) {
+        throw new GradleException("No Android version code for version ${version}: it takes three numbers, the last two up to 999")
+    }
+    parts[0] * 1000000 + parts[1] * 1000 + parts[2]
+}
+
+androidComponents.finalizeDsl({ dsl ->
+    dsl.defaultConfig.versionCode = versionCodeOf(dsl.defaultConfig.versionName)
+    // The app is built for this one (scripts/build-android.sh).
+    dsl.defaultConfig.ndk.abiFilters.add('arm64-v8a')
+} as Action<Object>)

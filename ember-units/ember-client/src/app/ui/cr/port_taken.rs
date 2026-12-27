@@ -4,7 +4,8 @@
 
 #![allow(non_snake_case)]
 
-use std::sync::atomic::{AtomicU8, AtomicU16, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU16, Ordering};
 
 use compose_rust::runtime::Composable;
 use compose_rust::ui::Modifier;
@@ -12,6 +13,7 @@ use compose_rust::ui::Modifier;
 use super::components::{AppButton, ButtonKind, Label, WrapLabel};
 use super::key_problem::{TOP_PADDING, question_builder, question_window};
 use super::theme::*;
+use crate::app::question::Answer;
 
 const TITLE: &str = "VS Code 창을 열 수 없습니다";
 const REASON: &str = "다른 프로그램이 이 창이 쓰던 포트를 쓰고 있습니다.";
@@ -19,44 +21,31 @@ const ADVICE: &str = "저장하지 않은 글이 있었다면 이 포트로 열�
 const RETRY: &str = "다시 시도";
 const ANY_PORT: &str = "그냥 열기";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum Choice {
-    /// The question was closed.
-    Leave = 0,
-    Retry = 1,
-    AnyPort = 2,
-}
-
 static PORT: AtomicU16 = AtomicU16::new(0);
-static CHOICE: AtomicU8 = AtomicU8::new(Choice::Leave as u8);
+static ANSWER: Mutex<Answer> = Mutex::new(Answer::Leave);
 
-fn choice() -> Choice {
-    match CHOICE.load(Ordering::SeqCst) {
-        1 => Choice::Retry,
-        2 => Choice::AnyPort,
-        _ => Choice::Leave,
-    }
+fn answer() -> std::sync::MutexGuard<'static, Answer> {
+    ANSWER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Opens the question and returns the answer when its window is closed.
-pub fn launch(port: u16) -> Choice {
+pub fn launch(port: u16) -> Answer {
     PORT.store(port, Ordering::SeqCst);
     question_builder().launch(PortTakenRoot);
-    choice()
+    *answer()
 }
 
 #[Composable]
 pub fn PortTakenRoot() {
     question_window(|open| {
-        PortTakenScreen(PORT.load(Ordering::SeqCst), move |choice: Choice| {
-            CHOICE.store(choice as u8, Ordering::SeqCst);
+        PortTakenScreen(PORT.load(Ordering::SeqCst), move |given: Answer| {
+            *answer() = given;
             open.set(false);
         });
     });
 }
 
-fn PortTakenScreen(port: u16, on_choice: impl FnMut(Choice) + Clone + 'static) {
+fn PortTakenScreen(port: u16, on_answer: impl FnMut(Answer) + Clone + 'static) {
     let p = ember_theme().palette;
     let detail = format!("127.0.0.1:{port}");
     { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_size().background(paint(p.bg)).padding(24.0), {
@@ -65,10 +54,10 @@ fn PortTakenScreen(port: u16, on_choice: impl FnMut(Choice) + Clone + 'static) {
             Label(TITLE, Fs::Xl, Weight::Semibold, Some(paint(p.text)), None);
             Label(REASON, Fs::Md, Weight::Medium, Some(paint(p.text)), None);
             WrapLabel(ADVICE, Fs::Sm, Weight::Regular, Some(paint(p.text)), None);
-            let (mut again, mut any) = (on_choice.clone(), on_choice);
+            let (mut again, mut any) = (on_answer.clone(), on_answer);
             { use ::compose_rust::ui::Row; Row!(spacing = SP[2], {
-                AppButton(RETRY, None, ButtonKind::Primary, false, true, false, move || again(Choice::Retry));
-                AppButton(ANY_PORT, None, ButtonKind::Default, false, true, false, move || any(Choice::AnyPort));
+                AppButton(RETRY, None, ButtonKind::Primary, false, true, false, move || again(Answer::Retry));
+                AppButton(ANY_PORT, None, ButtonKind::Default, false, true, false, move || any(Answer::AnyPort));
             }) };
             WrapLabel(&detail, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
         }) };
@@ -88,8 +77,8 @@ mod tests {
     fn fr_p8_windows_the_question_about_a_taken_port_gives_the_answer() {
         let _guard = crate::app::services::test_guard();
         PORT.store(23_456, Ordering::SeqCst);
-        for (button, answer) in [(0, Choice::Retry), (1, Choice::AnyPort)] {
-            CHOICE.store(Choice::Leave as u8, Ordering::SeqCst);
+        for (button, answer) in [(0, Answer::Retry), (1, Answer::AnyPort)] {
+            *super::answer() = Answer::Leave;
             let mut host = Host::new(|| Box::new(Recomposer::new(PortTakenRoot)));
             host.set_window(Window::new().with_windows());
             let first = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
@@ -107,10 +96,10 @@ mod tests {
                 })
                 .collect();
             assert_eq!(clicks.len(), 2, "다시 시도 and 그냥 열기");
-            assert_eq!(choice(), Choice::Leave, "closing the window alone opens nothing");
+            assert_eq!(*super::answer(), Answer::Leave, "closing the window alone opens nothing");
             let (node, handler) = clicks[button];
             host.dispatch(HostEvent::new(node, handler, EventPayload::Clicked)).expect("click");
-            assert_eq!(choice(), answer);
+            assert_eq!(*super::answer(), answer);
         }
     }
 }

@@ -50,7 +50,7 @@ if [ "$client" = "true" ]; then
         set -f; globs=($extra); set +f
         for g in ${globs[@]+"${globs[@]}"}; do has "$d" "$g" "client output for $target"; done
     done <<LIST
-macos-arm64 osx-arm64 *.dmg ember-app-$tag-macos-arm64.dmg ember-app-$tag-macos-arm64.app.zip
+macos-arm64 osx-arm64 Ember-${tag#v}-macos-arm64.dmg
 windows-x86_64 win-x64 *-Setup.exe ember-app-$tag-windows-x86_64.zip *.msi
 linux-x86_64 linux-x64 *.AppImage ember-app-$tag-linux-x86_64.deb ember-app-$tag-linux-x86_64.rpm ember-app-$tag-linux-x86_64.flatpak
 linux-aarch64 linux-arm64 *.AppImage ember-app-$tag-linux-aarch64.deb ember-app-$tag-linux-aarch64.rpm

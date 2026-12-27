@@ -192,7 +192,7 @@ fn nfr_l2_webview_crates_are_optional_and_off_by_default() {
         .lines()
         .filter(|l| !l.trim_start().starts_with('#') && (l.contains("compose/webview") || l.contains("compose-rust/webview")))
         .collect();
-    assert_eq!(on, ["web-window = [\"dioxus-compose/webview\"]"]);
+    assert_eq!(on, ["web-window = [\"ui\", \"dioxus-compose/webview\"]"]);
     assert!(manifest.contains("required-features = [\"web-window\"]"), "the ember-web-window binary needs its feature");
     assert!(manifest.contains("required-features = [\"ide-webview\"]"), "the ember-ide-webview binary needs its feature");
 }

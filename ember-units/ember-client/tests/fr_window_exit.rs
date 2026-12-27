@@ -331,7 +331,7 @@ fn fr_p8_windows_a_window_left_open_is_not_opened_twice() {
     let second = Helper::start(dir).wait_end(dir, 1);
     assert_eq!(second.code(), Some(WINDOW_ALREADY_OPEN_EXIT_CODE));
     assert_eq!(opened(dir), 1, "the second helper opened no window");
-    assert_eq!(load(&record).windows, [entry.clone()], "the open window stays recorded");
+    assert_eq!(load(&record).windows, std::slice::from_ref(&entry), "the open window stays recorded");
     assert!(left_open.0.try_wait().unwrap().is_none(), "the first window is still open");
 
     left_open.kill();

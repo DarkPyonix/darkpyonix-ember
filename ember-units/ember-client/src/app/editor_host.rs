@@ -186,9 +186,9 @@ pub struct HostState {
     pub extensions: crate::app::ui::editor_extensions::ExtensionScan,
     /// The debuggers the running extensions contribute, for creating `launch.json` (FR-L31.42).
     pub debuggers: Vec<crate::editor::debugger::launch::DebuggerContribution>,
-    /// The text of the lines other breakpoints are on, by breakpoint id, for the ones whose file is
-    /// not open (FR-L31.42): `None` when it could not be read. One that is not here is being read.
-    pub breakpoint_lines: std::collections::HashMap<String, Option<String>>,
+    /// The text last read of the lines other breakpoints are on, by breakpoint id and line, for the
+    /// ones whose file is not open (FR-L31.42): `None` when it could not be read.
+    pub breakpoint_lines: std::collections::HashMap<(String, u32), Option<String>>,
     /// The problem matchers of tasks: Code-OSS's and the running extensions' (FR-L31.42); `None`
     /// before the first connection, when only the built-ins are known.
     pub problem_matchers: Option<std::sync::Arc<crate::editor::problem_matcher::Registry>>,
@@ -349,7 +349,10 @@ async fn read_breakpoint_lines(reader: crate::editor::SourceReader, asked: Vec<B
     }
     for (uri, lines) in files {
         let text = reader.read(&uri).await.ok();
-        let read = lines.into_iter().map(|(id, line)| (id, text.as_deref().and_then(|text| source_line(text, line))));
+        let read = lines.into_iter().map(|(id, line)| {
+            let source = text.as_deref().and_then(|text| source_line(text, line));
+            ((id, line), source)
+        });
         shared.lock().unwrap().breakpoint_lines.extend(read);
         redraw(revision);
     }

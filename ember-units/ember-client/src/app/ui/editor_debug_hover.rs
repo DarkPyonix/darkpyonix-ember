@@ -169,13 +169,13 @@ impl DebugHover {
         self.left_at = None;
         let again = self.rested.take().is_some_and(|(at_uri, at)| at_uri == *uri && at == pos);
         let alt_before = std::mem::replace(&mut self.alt, alt);
+        self.rested = Some((uri.clone(), pos));
         // Only while a thread is stopped, and only in the file of the focused frame
         // (`showHover`: `sf.source.uri` is the model's).
         let Some(focus) = view.focused_location().filter(|f| same_resource(&f.uri, uri)) else {
             self.hide();
-            return RestStep::Language;
+            return if again { RestStep::Keep } else { RestStep::Language };
         };
-        self.rested = Some((uri.clone(), pos));
         if alt {
             let shown = self.shown.is_some();
             self.hide();

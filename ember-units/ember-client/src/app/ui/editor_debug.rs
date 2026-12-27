@@ -19,7 +19,8 @@
 //! [`super::editor_debug_hover`].
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use compose_rust::PointerKind;
 use compose_rust::code::{CodePointer, CodeRect, Decoration, Decorations, GutterDecoration, GutterDecorations};
@@ -121,6 +122,18 @@ fn lines_to_read(triggers: &[TriggerChoice], open: &HashMap<String, Option<Strin
         .iter()
         .filter(|t| !open.contains_key(&t.id))
         .map(|t| BreakpointLine { id: t.id.clone(), uri: t.uri.clone(), line: t.line })
+        .collect()
+}
+
+/// What is known of the lines `asked`: their text in `read`, by breakpoint and line, and `None` for
+/// the others while there is no connection to read them over. One that is left out is being read.
+fn read_lines(asked: &[BreakpointLine], read: &HashMap<(String, u32), Option<String>>, connected: bool) -> HashMap<String, Option<String>> {
+    asked
+        .iter()
+        .filter_map(|a| {
+            let text = read.get(&(a.id.clone(), a.line)).cloned();
+            text.or_else(|| (!connected).then_some(None)).map(|text| (a.id.clone(), text))
+        })
         .collect()
 }
 
@@ -970,18 +983,24 @@ fn RunPicker(
 /// message, or the breakpoint it waits for. It is open from the moment it shows: it shows only when
 /// asked for (FR-L31.42, #1158).
 ///
-/// `lines` is the text of the lines it can wait for, by breakpoint; `load` asks for them once.
+/// `lines` is the text of the lines it can wait for, by breakpoint. Each of `to_read` is given to
+/// `read` once while the editor is open, also one that joins the list later.
 #[component]
 fn BreakpointEditor(
     breakpoint: BreakpointDraft,
     folder: String,
     style: String,
     lines: HashMap<String, Option<String>>,
-    load: EventHandler<()>,
+    to_read: Vec<BreakpointLine>,
+    read: EventHandler<Vec<BreakpointLine>>,
     send: EventHandler<DebugRequest>,
     close: EventHandler<()>,
 ) -> Element {
-    use_hook(|| load.call(()));
+    let asked = use_hook(|| Rc::new(RefCell::new(HashSet::new())));
+    let new: Vec<BreakpointLine> = to_read.into_iter().filter(|l| asked.borrow_mut().insert((l.id.clone(), l.line))).collect();
+    if !new.is_empty() {
+        read.call(new);
+    }
     let field = |text: &Option<String>| {
         let text = text.clone().unwrap_or_default();
         use_hook(|| Signal::new(text))
@@ -1246,23 +1265,25 @@ pub(crate) fn breakpoint_editor(s: &Shared, path: &str) -> Element {
         let line = |t: &TriggerChoice| bridge.document(&t.uri).map(|doc| (t.id.clone(), source_line(&doc.text, t.line)));
         breakpoint.triggers.iter().filter_map(line).collect()
     };
-    let asked = lines_to_read(&breakpoint.triggers, &open);
-    let mut lines = host.state.lock().unwrap().breakpoint_lines.clone();
-    lines.extend(open);
-    let reader = s.host.clone();
+    let mut to_read = lines_to_read(&breakpoint.triggers, &open);
+    let mut lines = open;
+    {
+        let state = host.state.lock().unwrap();
+        lines.extend(read_lines(&to_read, &state.breakpoint_lines, state.connected));
+        // Without a connection nothing answers. They are read once it is back.
+        if !state.connected {
+            to_read.clear();
+        }
+    }
+    let (reader, revision) = (s.host.clone(), s.revision);
     rsx! {
-        BreakpointEditor { key: "{id}", breakpoint, folder: s.folder.clone(), style, lines,
-            load: move |_| {
-                let mut state = reader.state.lock().unwrap();
-                state.breakpoint_lines.clear();
-                if asked.is_empty() {
-                    return;
-                }
-                if state.connected {
-                    drop(state);
-                    reader.send(HostCommand::ReadBreakpointLines(asked.clone()));
-                } else {
-                    state.breakpoint_lines.extend(asked.iter().map(|a| (a.id.clone(), None)));
+        BreakpointEditor { key: "{id}", breakpoint, folder: s.folder.clone(), style, lines, to_read,
+            read: move |asked: Vec<BreakpointLine>| {
+                let none = asked.iter().map(|a| ((a.id.clone(), a.line), None)).collect::<Vec<_>>();
+                if !reader.send(HostCommand::ReadBreakpointLines(asked)) {
+                    // The session has ended, so nothing will answer.
+                    reader.state.lock().unwrap().breakpoint_lines.extend(none);
+                    crate::app::editor_host::redraw(revision);
                 }
             },
             send: move |request| { host.send(HostCommand::Debug(request)); },

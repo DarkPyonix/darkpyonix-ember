@@ -6994,6 +6994,42 @@ mod tests {
         assert_eq!((svg.matches("<rect").count(), svg.matches("<circle").count()), (0, 0));
     }
 
+    /// The picture is as wide as the room it is given, so it is neither scaled nor centred: the
+    /// line of "now" and an open span both end at the room's right edge.
+    #[test]
+    fn fr_l18_5_the_plot_ends_at_now_in_any_room() {
+        let p = super::ember_theme().palette;
+        let t = fr_l18_5_fixture();
+        for room in [150.0_f32, 303.0, 434.0, 471.0, 1024.0] {
+            let svg = super::tl_plot_svg(&t, room, None, p);
+            assert!(svg.contains(&format!(r#"width="{room}" height="112" viewBox="0 0 {room} 112""#)), "{room}: {svg}");
+            let now = format!(r#"<line x1="{:.1}" y1="0""#, room - 0.5);
+            assert!(svg.contains(&now), "the line of now is at the end of {room}");
+            let open = format!(r#"<rect x="{:.1}" y="73" width="{:.1}""#, room / 2.0, room / 2.0);
+            assert!(svg.contains(&open), "the open span runs to the end of {room}: {svg}");
+        }
+    }
+
+    /// The picture's room and the ticks' room are the same: no padding around either, the picture
+    /// is drawn at the measured width, and each tick starts its own quarter.
+    #[test]
+    fn fr_l18_5_the_plot_and_its_ticks_share_one_room() {
+        let src = include_str!("session.rs").split("mod tests {").next().unwrap();
+        let card = src.split("fn TimelineCard(").nth(1).unwrap().split("\nfn ").next().unwrap();
+        let plot = card.split("// Right Gantt plot area").nth(1).unwrap().split("// Time axis row").next().unwrap();
+        assert!(plot.contains(".observe_size_every_dp(plot_room.token())"), "the room is measured");
+        assert!(!plot.contains(".padding"), "a padding makes the room smaller than the picture");
+        assert!(card.contains("let plot_w = plot_room.measured().width_dp;"), "the picture takes the measured width");
+        let ticks = card.split("// Time axis row").nth(1).unwrap().split("// 3. Footer").next().unwrap();
+        assert!(!ticks.contains(".padding(SP[0])"), "the ticks' room is as wide as the picture's");
+        assert_eq!(super::tl_tick_quarters(&["-60분", "-45분", "-30분", "-15분", "지금"].map(String::from)), [
+            ("-60분".to_string(), None),
+            ("-45분".to_string(), None),
+            ("-30분".to_string(), None),
+            ("-15분".to_string(), Some("지금".to_string())),
+        ]);
+    }
+
     #[test]
     fn fr_l18_5_the_card_draws_no_made_up_lanes() {
         let src = include_str!("session.rs").split("mod tests {").next().unwrap();

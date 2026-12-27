@@ -24,10 +24,10 @@ use ember_server::devices::Devices;
 use ember_server::events::SessionStatus;
 use ember_server::session::Sessions;
 use ember_server::store::{SessionRecord, Store};
-use ember_server::transport::{self as server_transport, ServerTransport, SERVER_SERVICE};
+use ember_server::transport::{self as server_transport, SERVER_SERVICE};
 use ember_network::transport::http::http1_handshake;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerAddr, Transport};
+use ember_network::transport::{Dialer, PeerAddr};
 use ember_network::Network;
 use http_body_util::{BodyExt, Full};
 use serde_json::{json, Value};
@@ -67,7 +67,7 @@ struct NodeFixture {
 }
 
 /// A real ember node on `net` that admits only `server`.
-fn start_node(net: &MemNetwork, server: &Transport) -> NodeFixture {
+fn start_node(net: &MemNetwork, server: &Network) -> NodeFixture {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
@@ -82,26 +82,25 @@ fn start_node(net: &MemNetwork, server: &Transport) -> NodeFixture {
 struct ServerFixture {
     sessions: Arc<Sessions>,
     computers: Arc<Computers>,
-    st: ServerTransport,
+    network: Network,
     /// The socket directory, where the shim bridge's socket goes.
     sockets: ember_platform::test_support::ScratchSocketDir,
 }
 
-fn start_server(server_t: Transport) -> ServerFixture {
+fn start_server(network: Network) -> ServerFixture {
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
     let store = Arc::new(Store::open_in_memory().unwrap());
     let sessions = Sessions::new(store.clone(), adapters);
-    let st = ServerTransport::new(server_t);
     let computers = Computers::with_transport(
         Registry::new(store),
-        computers::connector(Some(st.dialer.clone())),
+        computers::connector(Some(network.clone())),
         Some("/opt/ember/bin/ember-exec".into()),
-        Some(st.dialer.clone()),
+        Some(network.clone()),
     );
     computers.install(&sessions);
     let sockets = ember_platform::test_support::ScratchSocketDir::new();
     computers.set_socket_dir(sockets.path().to_path_buf());
-    ServerFixture { sessions, computers, st, sockets }
+    ServerFixture { sessions, computers, network, sockets }
 }
 
 fn record(id: &str, agent: AgentKind) -> SessionRecord {
@@ -143,7 +142,7 @@ fn term_req(root: &Path) -> TermCreate {
 #[tokio::test]
 async fn node_registered_by_peer_is_reached_over_the_transport() {
     let net = MemNetwork::new();
-    let server_t = net.transport();
+    let server_t = Network::in_memory(&net);
     let n = start_node(&net, &server_t);
     let s = start_server(server_t.clone());
     let app = computers::api::router(s.computers.clone(), s.sessions.clone());
@@ -181,7 +180,7 @@ async fn node_registered_by_peer_is_reached_over_the_transport() {
 
     // A command over the work wire, through the work client the server uses (FR-X9b).
     let c = s.computers.registry().get(&gpu_id).unwrap().unwrap();
-    let work = computers::work_client(&c, Some(&s.st.dialer)).unwrap();
+    let work = computers::work_client(&c, Some(&s.network)).unwrap();
     let (stdout, status) = within(run(&work, "echo from-$((6*7))", &n.root)).await;
     assert_eq!(stdout, b"from-42\n");
     assert_eq!(status.code, Some(0));
@@ -272,7 +271,7 @@ async fn fr_x9i_bridge_socket_is_private_and_refuses_a_wrong_secret() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let net = MemNetwork::new();
-    let server_t = net.transport();
+    let server_t = Network::in_memory(&net);
     let n = start_node(&net, &server_t);
     let s = start_server(server_t.clone());
     let gpu = s.computers.register("gpu", &PeerAddr::new(n.node_t.peer_id())).unwrap();
@@ -320,11 +319,11 @@ async fn fr_x9i_bridge_socket_is_private_and_refuses_a_wrong_secret() {
 #[tokio::test]
 async fn node_refuses_a_revoked_server() {
     let net = MemNetwork::new();
-    let server_t = net.transport();
+    let server_t = Network::in_memory(&net);
     let n = start_node(&net, &server_t);
     let s = start_server(server_t.clone());
     let gpu = s.computers.register("gpu", &PeerAddr::new(n.node_t.peer_id())).unwrap();
-    assert_eq!(s.st.dialer.transport().peer_id(), server_t.peer_id());
+    assert_eq!(s.network.peer_id(), server_t.peer_id());
     let work = s.computers.work(&gpu.id).unwrap();
     within(work.describe_now()).await.unwrap();
 
@@ -349,7 +348,7 @@ async fn fr_x9h_registering_needs_a_transport() {
 }
 
 /// GET `/api/health` over the server's transport service, as a device.
-async fn device_health(device: &Dialer, server: &Transport) -> Result<Value, String> {
+async fn device_health(device: &Dialer, server: &Network) -> Result<Value, String> {
     let fut = async {
         let stream = device
             .open_bi(&PeerAddr::new(server.peer_id()), SERVER_SERVICE)
@@ -375,7 +374,7 @@ async fn server_api_over_the_transport_admits_only_devices() {
     let devices = Devices::open(store.clone()).unwrap();
     let sessions = Sessions::new(store, vec![Arc::new(ScriptedAdapter) as Arc<dyn AgentAdapter>]);
     let app = ember_server::api::router(sessions);
-    tokio::spawn(server_transport::serve(&server_t, app, devices.gate().clone()).unwrap());
+    tokio::spawn(server_transport::serve(&server_t, app, &devices).unwrap());
 
     let phone = Dialer::new(phone_t.clone());
     // Not yet a device: refused at accept.
@@ -409,7 +408,7 @@ async fn fr_a12_codex_uses_exec_and_file_work_without_a_node_http_service() {
     use tokio_tungstenite::tungstenite::Message;
 
     let net = MemNetwork::new();
-    let server_t = net.transport();
+    let server_t = Network::in_memory(&net);
     let node_t = Network::in_memory(&net);
     let server = start_server(server_t.clone());
     let root = tempfile::tempdir().unwrap();

@@ -628,17 +628,18 @@ fn fr_s12_main_wires_both_doors() {
 mod transport_door {
     use super::*;
     use ember_server::transport::{self as server_transport, SERVER_SERVICE};
+    use ember_network::Network;
     use ember_network::transport::http::http1_handshake;
     use ember_network::transport::mem::MemNetwork;
-    use ember_network::transport::{Dialer, PeerAddr, Transport};
+    use ember_network::transport::{Dialer, PeerAddr};
     use http_body_util::Full;
 
     /// The transport door as `main.rs` serves it: the shared app, without the devices router.
-    fn serve(net: &MemNetwork) -> (Transport, Arc<Devices>) {
+    fn serve(net: &MemNetwork) -> (Network, Arc<Devices>) {
         let store = Arc::new(Store::open_in_memory().unwrap());
         let sessions = Sessions::new(store.clone(), vec![Arc::new(ScriptedAdapter) as Arc<dyn AgentAdapter>]);
         let devices = Devices::open(store).unwrap();
-        let server_t = net.transport();
+        let server_t = Network::in_memory(net);
         let app = ember_server::api::router(sessions);
         tokio::spawn(server_transport::serve_scoped(&server_t, app, devices.clone()).unwrap());
         (server_t, devices)
@@ -651,7 +652,7 @@ mod transport_door {
         Dialer::new(t)
     }
 
-    async fn call(device: &Dialer, server: &Transport, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+    async fn call(device: &Dialer, server: &Network, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
         let fut = async {
             let stream = device.open_bi(&PeerAddr::new(server.peer_id()), SERVER_SERVICE).await.unwrap();
             let mut http = http1_handshake::<Full<hyper::body::Bytes>>(stream).await.unwrap();

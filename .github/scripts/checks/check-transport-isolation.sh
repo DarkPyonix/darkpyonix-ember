@@ -30,15 +30,16 @@ if [ "${1:-}" = "--self-test" ]; then
   mkdir -p "$repo/.scratch"
   tmp="$(mktemp -d "$repo/.scratch/selftest-d2.XXXXXX")"
   trap '[ -n "${tmp:-}" ] && [ -d "$tmp" ] && rm -rf "$tmp"' EXIT
-  for t in ok bad-driver bad-unit bad-platform bad-bind bad-config bad-start; do
+  for t in ok bad-driver bad-unit bad-platform bad-bind bad-config bad-start bad-server; do
     mkdir -p "$tmp/$t/drivers/ember-network/src/transport" "$tmp/$t/drivers/ember-network/src/hub" \
              "$tmp/$t/drivers/ember-network/tests" "$tmp/$t/drivers/ember-platform/src" \
-             "$tmp/$t/ember-units/ember-node/src"
+             "$tmp/$t/ember-units/ember-node/src" "$tmp/$t/ember-units/ember-server/src"
     echo 'use letify_link::Link;' > "$tmp/$t/drivers/ember-network/src/transport/mod.rs"
     printf '[dependencies]\nletify-link = "1"\n' > "$tmp/$t/drivers/ember-network/Cargo.toml"
     printf '[features]\nletify = ["ember-network/letify"]\n' > "$tmp/$t/ember-units/ember-node/Cargo.toml"
     echo 'fn main() {}' > "$tmp/$t/ember-units/ember-node/src/lib.rs"
     echo 'fn main() { Network::start(config); }' > "$tmp/$t/ember-units/ember-node/src/main.rs"
+    echo 'fn main() { Network::start(config); }' > "$tmp/$t/ember-units/ember-server/src/main.rs"
   done
   echo 'use letify_link::Link;' > "$tmp/bad-driver/drivers/ember-network/src/hub/mod.rs"
   printf '[dependencies]\nletify-link = "1"\n' > "$tmp/bad-unit/ember-units/ember-node/Cargo.toml"
@@ -46,9 +47,10 @@ if [ "${1:-}" = "--self-test" ]; then
   echo 'fn own() { Transport::bind(config); }' > "$tmp/bad-bind/ember-units/ember-node/src/lib.rs"
   echo 'use ember_network::transport::TransportConfig;' > "$tmp/bad-config/ember-units/ember-node/src/main.rs"
   echo 'fn own() { Network::start(config); }' > "$tmp/bad-start/ember-units/ember-node/src/lib.rs"
+  echo 'fn own() { Transport::bind(config); }' > "$tmp/bad-server/ember-units/ember-server/src/lib.rs"
   CHECK_ROOT="$tmp/ok" bash "${BASH_SOURCE[0]}" >/dev/null \
     || { echo "self-test FAILED: the clean tree was rejected" >&2; exit 1; }
-  for t in bad-driver bad-unit bad-platform bad-bind bad-config bad-start; do
+  for t in bad-driver bad-unit bad-platform bad-bind bad-config bad-start bad-server; do
     if CHECK_ROOT="$tmp/$t" bash "${BASH_SOURCE[0]}" >/dev/null 2>&1; then
       echo "self-test FAILED: the planted violation in $t was not detected" >&2
       exit 1
@@ -64,7 +66,7 @@ cd "$root"
 transport=./drivers/ember-network/src/transport
 network_manifest=./drivers/ember-network/Cargo.toml
 network_tests=./drivers/ember-network/tests
-network_units=(./ember-units/ember-node)
+network_units=(./ember-units/ember-node ./ember-units/ember-server)
 
 hits="$(
   find . \

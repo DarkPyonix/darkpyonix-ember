@@ -578,12 +578,12 @@ async fn fr_c2_status_route_carries_registered_by_only_while_awaiting_and_only_w
 /// A real `Computers` with a transport dialer on the in-memory network.
 fn computers_with_transport(store: &Arc<Store>) -> Arc<Computers> {
     let net = ember_network::transport::mem::MemNetwork::new();
-    let st = ember_server::transport::ServerTransport::new(net.transport());
+    let network = ember_network::Network::in_memory(&net);
     Computers::with_transport(
         Registry::new(store.clone()),
-        ember_server::computers::connector(Some(st.dialer.clone())),
+        ember_server::computers::connector(Some(network.clone())),
         None,
-        Some(st.dialer.clone()),
+        Some(network.clone()),
     )
 }
 

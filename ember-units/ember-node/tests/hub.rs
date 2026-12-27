@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use ember_network::hub::fake::FakeHub;
-use ember_network::hub::{HubConfig, Role};
+use ember_network::hub::{HubConfig, RegistrationStore, Role};
 use ember_node::hub;
 use ember_network::transport::mem::MemNetwork;
 use ember_network::transport::SecretKey;

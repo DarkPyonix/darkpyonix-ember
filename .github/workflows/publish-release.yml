@@ -146,8 +146,7 @@ jobs:
           retention-days: ${{ github.event_name == 'workflow_dispatch' && '3' || '' }}
 
   client:
-    # The packagers are compose-rust's, at COMPOSE_RUST_REF: macOS .app and .dmg
-    # (scripts/packager-macos/package-macos), Linux .AppImage (scripts/packager-linux/appimage.sh),
+    # The packagers are compose-rust's, at COMPOSE_RUST_REF: Linux .AppImage (scripts/packager-linux/appimage.sh),
     # .deb and .rpm (the packager-linux command, then dpkg-deb and rpmbuild) and a Flatpak bundle
     # (scripts/packager-linux/flatpak.sh, x86_64 only: Flathub builds the other architectures from
     # the same manifest), Windows .msix (scripts/packager-windows/Cargo.toml) and .msi (Velopack's
@@ -172,7 +171,7 @@ jobs:
       fail-fast: ${{ github.event_name != 'workflow_dispatch' }}
       matrix:
         include:
-          - { os: macos-15, target: macos-arm64, formats: "app dmg", channel: osx-arm64 }
+          - { os: macos-15, target: macos-arm64, formats: "dmg", channel: osx-arm64 }
           - { os: windows-2022, target: windows-x86_64, formats: "zip msix msi", channel: win-x64 }
           - { os: ubuntu-24.04, target: linux-x86_64, formats: "AppImage deb rpm flatpak", channel: linux-x64 }
           - { os: ubuntu-24.04-arm, target: linux-aarch64, formats: "AppImage deb rpm", channel: linux-arm64 }
@@ -241,21 +240,6 @@ jobs:
           rm -rf ember-units/ember-client/target/release/{deps,build,.fingerprint,examples,incremental}
           ls -l ember-units/ember-client/target/release/{ember-app,ember-ide-webview,ember-web-window}
           df -h /
-      - name: Package the client (macOS .app and .dmg)
-        if: runner.os == 'macOS'
-        run: |
-          mkdir -p dist
-          python3 compose-rust/scripts/packager-macos/package-macos app \
-            --manifest-dir ember-units/ember-client --executable ember-units/ember-client/target/release/ember-app \
-            --out stage
-          for app in stage/*.app; do
-            cp ember-units/ember-client/target/release/ember-ide-webview "$app/Contents/MacOS/ember-ide-webview"
-            cp ember-units/ember-client/target/release/ember-web-window "$app/Contents/MacOS/ember-web-window"
-          done
-          codesign --force --deep -s - stage/*.app
-          codesign --verify --deep --verbose stage/*.app
-          python3 compose-rust/scripts/packager-macos/package-macos dmg --app stage/*.app --out "dist/ember-app-${{ needs.version.outputs.tag }}-${{ matrix.target }}.dmg"
-          ditto -c -k --keepParent stage/*.app "dist/ember-app-${{ needs.version.outputs.tag }}-${{ matrix.target }}.app.zip"
       - name: Package the client (Windows .zip and .msix)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -413,7 +397,8 @@ jobs:
     # desktop client job. Signed with the release keystore when the four EMBER_ANDROID_* secrets
     # are set ([OWNER ACTION REQUIRED] to create them); otherwise debug-signed with the runner's
     # debug key, which is not kept between runs, so such an APK does not install over the last.
-    # dx 0.7.10 writes versionCode 1 into every APK and the crate version as versionName.
+    # dx 0.7.10 writes the crate version as versionName; Ember's Gradle plugin computes the version
+    # code from it (ember-units/ember-client/android/buildSrc, #1625).
     name: Client app (android-arm64)
     needs: version
     if: vars.EMBER_CLIENT_RELEASE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.client)
@@ -520,9 +505,8 @@ jobs:
           out=ember-units/ember-client/target/dx/ember-app/release/android/app/app/build/outputs/apk
           if [ "$KEYSTORE" = true ]; then apk="$out/release/app-release.apk"; else apk="$out/debug/app-debug.apk"; fi
           [ -f "$apk" ] || { echo "::error::no APK at $apk; found:" >&2; find "$out" -name '*.apk' >&2 || true; exit 1; }
-          # The name claims arm64-v8a, so the library must be there (compose-rust's sample check).
-          unzip -Z1 "$apk" | grep -qx 'lib/arm64-v8a/libmain.so' \
-            || { echo "::error::$apk has no lib/arm64-v8a/libmain.so" >&2; exit 1; }
+          # The version code, and libraries for arm64-v8a only, the app among them (#1625).
+          python3 .github/scripts/release/check-apk.py "${TAG#v}" "$apk"
           bt="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
           certs="$("$bt/apksigner" verify --print-certs "$apk")"
           echo "$certs"

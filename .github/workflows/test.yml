@@ -153,6 +153,12 @@ jobs:
       - name: Release packages hold the window programs (#1562)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/check-client-packages.test.sh
+      - name: Which Velopack files a release gets (#1629)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/pack-velopack.test.sh
+      - name: Android package check script (#1625)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/check-apk.test.sh
       - name: Release dry run summary script (#880)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/dry-run-summary.test.sh
@@ -724,7 +730,8 @@ jobs:
           set -euo pipefail
           apk=ember-units/ember-client/target/dx/ember-app/release/android/app/app/build/outputs/apk/debug/app-debug.apk
           test -s "$apk"
-          unzip -Z1 "$apk" | grep -x 'lib/arm64-v8a/libmain.so'
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' ember-units/ember-client/Cargo.toml | head -n 1)"
+          python3 .github/scripts/release/check-apk.py "$version" "$apk"
           ls -lh "$apk"
       # The APK is kept for a week so the build can be installed on a phone over adb for the
       # device checks (it is debug-signed, so it accepts the launch settings of a debug run).

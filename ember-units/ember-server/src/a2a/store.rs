@@ -977,6 +977,23 @@ mod tests {
         assert_eq!(pending, vec!["a".to_string(), "c".to_string()]);
     }
 
+    fn columns(conn: &Connection, table: &str) -> Vec<String> {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})")).unwrap();
+        let names = stmt.query_map([], |r| r.get::<_, String>(1)).unwrap();
+        names.collect::<rusqlite::Result<_>>().unwrap()
+    }
+
+    /// FR-T2a: a new database is made in today's shape. The migration is for old databases only.
+    #[test]
+    fn fr_t2a_a_new_message_table_has_every_column() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let messages = columns(&conn, "a2a_messages");
+        for name in MESSAGE_COLUMNS.split(',').map(str::trim) {
+            assert!(messages.iter().any(|c| c == name), "a2a_messages has no {name}: {messages:?}");
+        }
+    }
+
     #[test]
     fn migration_adds_the_origin_columns_to_an_old_database_and_is_idempotent() {
         let dir = std::env::temp_dir().join(format!("ember-a2a-mig-{}", uuid::Uuid::new_v4().simple()));

@@ -17,16 +17,26 @@
 //!   (off by default), its `ember-web-window` binary, which links the toolkit's web view.
 //! - [`cli`]: the CLI endpoint (SPEC `FR-D5`); `src/bin/ember.rs` is one call into it.
 //!
+//! Everything but [`bridge`] and `ide_webview` is behind the default feature `ui`, which holds the
+//! UI toolkit: the IDE window host uses nothing else, and is released without it.
+//!
 //! This file declares modules only. The module named `core` hides the standard `core` crate
 //! here, so code at this level would have to write `::core::`.
 
+#[cfg(feature = "ui")]
 pub mod app;
 pub mod bridge;
+#[cfg(feature = "ui")]
 pub mod cli;
+#[cfg(feature = "ui")]
 pub mod core;
+#[cfg(feature = "ui")]
 pub mod editor;
+#[cfg(feature = "ui")]
 pub mod editor_conn;
+#[cfg(feature = "ui")]
 pub mod gateway;
+#[cfg(feature = "ui")]
 pub mod web_window;
 
 #[cfg(feature = "ide-webview")]

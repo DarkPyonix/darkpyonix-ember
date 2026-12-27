@@ -178,16 +178,14 @@ async fn read_server_layer(fs: &RemoteFs, uri: &UriComponents) -> (SettingsLayer
     (layer, error)
 }
 
-/// The scope a server settings file's bytes hold, and why it is empty when they are not UTF-8 or do
-/// not parse (`None` for a file that parses).
+/// The scope a server settings file's bytes hold, and why that is not all of the file: it does not
+/// parse, or is not UTF-8, which reads as empty (`None` for a file that parses).
 pub fn server_layer_from_bytes(bytes: &[u8]) -> (SettingsLayer, Option<String>) {
     let Ok((text, _bom)) = crate::editor::document::decode(bytes) else {
         return (SettingsLayer::default(), Some("UTF-8 텍스트가 아닙니다".to_string()));
     };
-    match crate::editor::settings::parse_layer(&text) {
-        Ok(layer) => (layer, None),
-        Err(e) => (SettingsLayer::default(), Some(e.to_string())),
-    }
+    let (layer, error) = crate::editor::settings::read_layer(&text);
+    (layer, error.map(|e| e.to_string()))
 }
 
 /// Whether a file-channel error says the file is not there.
@@ -951,7 +949,7 @@ impl Drop for EditorSession {
 
 /// How long after the last change of the workspace's settings file it is read again: Code-OSS's
 /// delay (`configuration.ts`), so a file that is replaced (deleted, then written) is read once.
-const SETTINGS_CHANGE_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+const SETTINGS_CHANGE_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
 
 struct Driver {
     core: SessionCore,

@@ -195,6 +195,18 @@ pub fn parse_layer(text: &str) -> Result<SettingsLayer, JsoncError> {
     layer_from_value(&parse_jsonc(text)?)
 }
 
+/// One scope from the text of a settings file, whatever it holds: what can be read of it as Code-OSS
+/// reads it, and why that is not all of it when the text does not parse.
+pub fn read_layer(text: &str) -> (SettingsLayer, Option<JsoncError>) {
+    match parse_layer(text) {
+        Ok(layer) => (layer, None),
+        Err(error) => {
+            let readable = Value::Object(crate::editor::broken_json::read_object(text));
+            (layer_from_value(&readable).unwrap_or_default(), Some(error))
+        }
+    }
+}
+
 // ---- scopes -----------------------------------------------------------------------------------
 
 /// Where a setting is written. Ordered from the weakest to the strongest.

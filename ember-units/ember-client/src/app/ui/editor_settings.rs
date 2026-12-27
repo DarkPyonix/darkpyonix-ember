@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crate::editor::settings::{
-    parse_keybindings, parse_layer, set_setting, user_data_uri, ExcludeMatcher, KeybindingRule, SettingKind, SettingSchema,
+    parse_keybindings, read_layer, set_setting, user_data_uri, ExcludeMatcher, KeybindingRule, SettingKind, SettingSchema,
     SettingsLayer, SettingsScope, SettingsScopes,
 };
 use crate::editor::{EditorSession, EditorSettings, ServerSettingsFile, SessionUpdate};
@@ -134,15 +134,15 @@ impl SettingsState {
     }
 }
 
-/// The user scope as read from this machine before the session connects, and why it is empty when
-/// the file does not parse.
+/// The user scope as read from this machine before the session connects, and why it is not all of the
+/// file when that does not parse.
 pub fn read_user_layer(files: &UserFiles) -> (SettingsLayer, Option<String>) {
     let Some(path) = &files.settings else { return (SettingsLayer::default(), None) };
     match read_local(path) {
-        Ok(text) => match parse_layer(&text) {
-            Ok(layer) => (layer, None),
-            Err(e) => (SettingsLayer::default(), Some(parse_error_text("settings.json", &e))),
-        },
+        Ok(text) => {
+            let (layer, error) = read_layer(&text);
+            (layer, error.map(|e| parse_error_text("settings.json", &e)))
+        }
         Err(e) => (SettingsLayer::default(), Some(parse_error_text("settings.json", &e))),
     }
 }
@@ -176,21 +176,16 @@ pub fn start_state(session: &EditorSession, files: &UserFiles, user_error: Optio
     }
 }
 
-/// Take a new text of one scope's file: a text that parses replaces the scope in the session (which
-/// tells the extension host) and in the state; one that does not keeps the last good scope and
-/// records why.
+/// Take a new text of one scope's file: it replaces the scope in the session (which tells the
+/// extension host) and in the state. Of a text that does not parse, what can be read counts, and the
+/// state records why.
 fn take_scope_text(session: &EditorSession, shared: &Arc<Mutex<HostState>>, scope: SettingsScope, text: &str) {
-    let parsed = parse_layer(text);
+    let (layer, error) = read_layer(text);
     let mut state = shared.lock().unwrap();
     let settings = &mut state.settings;
-    let error = match parsed {
-        Ok(layer) => {
-            let _ = session.set_settings(scope, layer.clone());
-            *settings.scopes.layer_mut(scope) = layer;
-            None
-        }
-        Err(e) => Some(parse_error_text(if scope == SettingsScope::User { "settings.json" } else { ".vscode/settings.json" }, &e)),
-    };
+    let _ = session.set_settings(scope, layer.clone());
+    *settings.scopes.layer_mut(scope) = layer;
+    let error = error.map(|e| parse_error_text(if scope == SettingsScope::User { "settings.json" } else { ".vscode/settings.json" }, &e));
     match scope {
         SettingsScope::User => settings.user_error = error,
         SettingsScope::Workspace => settings.workspace_error = error,
@@ -304,12 +299,19 @@ pub async fn reload_after_save(session: &EditorSession, shared: &Arc<Mutex<HostS
             let Some(path) = &files.settings else { return };
             match read_local(path) {
                 Ok(text) => take_scope_text(session, shared, SettingsScope::User, &text),
-                Err(e) => shared.lock().unwrap().settings.user_error = Some(parse_error_text("settings.json", &e)),
+                Err(e) => {
+                    // As in Code-OSS, a file that cannot be read sets nothing.
+                    take_scope_text(session, shared, SettingsScope::User, "");
+                    shared.lock().unwrap().settings.user_error = Some(parse_error_text("settings.json", &e));
+                }
             }
         }
         SettingsFile::Workspace => match session.read_server_settings(ServerSettingsFile::Workspace).await {
             Ok(text) => take_scope_text(session, shared, SettingsScope::Workspace, &text.unwrap_or_default()),
-            Err(e) => shared.lock().unwrap().settings.workspace_error = Some(parse_error_text(".vscode/settings.json", &e)),
+            Err(e) => {
+                take_scope_text(session, shared, SettingsScope::Workspace, "");
+                shared.lock().unwrap().settings.workspace_error = Some(parse_error_text(".vscode/settings.json", &e));
+            }
         },
         SettingsFile::Keybindings => {
             let (rules, error) = read_keybindings(files);

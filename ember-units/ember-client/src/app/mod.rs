@@ -220,7 +220,7 @@ pub(crate) fn prepare(platform: config::AppPlatform) -> Result<(), KeyProblem> {
 /// [`prepare`] for a process beside the shell (`helper`): the same server and credential, with no
 /// push connection, no sync and no cache writer of its own. The web screen window is one
 /// (FR-L41.4 (1)).
-pub(crate) fn prepare_as(platform: config::AppPlatform, helper: bool) -> Result<(), KeyProblem> {
+pub fn prepare_as(platform: config::AppPlatform, helper: bool) -> Result<(), KeyProblem> {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("EMBER_LOG").unwrap_or_else(|_| {

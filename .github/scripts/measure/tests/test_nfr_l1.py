@@ -86,12 +86,12 @@ class EndToEnd(unittest.TestCase):
     def test_never_draws_fails(self):
         self.assertEqual(self.run_main(self.fake("echo hello\n")), 1)
 
-    def test_client_gets_the_server_url_token_and_a_data_dir(self):
+    def test_client_gets_the_server_and_keeps_its_data_and_key_apart(self):
         app = self.fake(
             '[ -d "$EMBER_DATA_DIR" ] || exit 3\n'
             'case "$EMBER_SERVER_URL" in http://127.0.0.1:*) ;; *) exit 4 ;; esac\n'
             '[ "$EMBER_SERVER_TOKEN" = tok ] || exit 5\n'
-            '[ -z "$EMBER_DEMO_DATA" ] || exit 6\n' + DRAWN)
+            '[ "$EMBER_KEYSTORE" = file ] || exit 6\n' + DRAWN)
         self.assertEqual(self.run_main(app), 0)
 
     def test_draws_reports(self):

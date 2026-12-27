@@ -24,8 +24,8 @@ The line goes to stdout and to $GITHUB_STEP_SUMMARY when set. The metrics differ
 numbers are recorded per OS and not compared across OSes.
 
 Exit status: 1 when the app exits early or never draws a frame, or when idle_mb is above
---gate-mb (or NFR_L1_GATE_MB; 0 or unset only reports). test-nfr.yml sets it to 56, NFR-L1's line
-(red is the truth, see compose-rust#939).
+--gate-mb (or NFR_L1_GATE_MB; 0 or unset only reports). test-nfr.yml sets it to 56, NFR-L1's line,
+on macOS and Windows.
 
 Usage: nfr-l1.py --app <path to ember-app> --server-bin <ember-server, or EMBER_SERVER_BIN> [--runs 5] [--idle-secs 5] [--timeout 60] [--gate-mb 56]
 On headless Linux run it under `xvfb-run -a`. Reads the standard library only.
@@ -159,7 +159,9 @@ def one_run(app, server_bin, idle_secs, timeout, index):
     log = open(log_path, "wb")
     try:
         server, url, token, sockets = start_server(server_bin, root)
-        env = dict(os.environ, EMBER_SERVER_URL=url, EMBER_SERVER_TOKEN=token, EMBER_DATA_DIR=data)
+        # The client too keeps its key in a file, not in the keystore of whoever measures (FR-S13).
+        env = dict(os.environ, EMBER_SERVER_URL=url, EMBER_SERVER_TOKEN=token, EMBER_DATA_DIR=data,
+                   EMBER_KEYSTORE="file")
         started = time.monotonic()
         proc = subprocess.Popen([app], env=env, stdout=log, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL)
@@ -225,8 +227,7 @@ def main(argv=None):
         with open(summary, "a") as f:
             f.write("```\n%s\n```\n" % line)
     if args.gate_mb and idle > args.gate_mb:
-        print("error: idle_mb %.2f is above the %.0f MB gate (NFR-L1; the toolkit memory work is "
-              "tracked in compose-rust#939)" % (idle, args.gate_mb), file=sys.stderr)
+        print("error: idle_mb %.2f is above the %.0f MB gate (NFR-L1)" % (idle, args.gate_mb), file=sys.stderr)
         return 1
     return 0
 

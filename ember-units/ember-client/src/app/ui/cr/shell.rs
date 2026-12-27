@@ -2597,6 +2597,75 @@ mod tests {
         compose_rust::window::reset_window_size();
     }
 
+    thread_local! {
+        /// The windows whose page was asked to draw again.
+        static DRAWN: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// An editor's tree that notes when its window is asked to draw again.
+    fn drawing_probe() -> dioxus_compose::Element {
+        use dioxus_compose::prelude::*;
+        let window = crate::app::open_editors::current();
+        use_hook(|| crate::app::open_editors::on_activity(move || DRAWN.with_borrow_mut(|d| d.push(window))));
+        rsx! { Text { text: "editor" } }
+    }
+
+    /// A change of the theme draws the page of every open editor window again, wherever it was made,
+    /// and so does a change of the system's appearance while the theme is 시스템 (#1585).
+    #[test]
+    fn nfr_l3_a_theme_change_reaches_every_open_editor_window() {
+        use compose_rust::protocol::HostEvent;
+        use compose_rust::{EventPayload, SystemColorScheme};
+        fn root() {
+            ShellWindows(blank_screen, drawing_probe);
+        }
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        compose_rust::theme::reset_system_color_scheme();
+        let ui = shared_ui();
+        let before = ui.theme_pref.get_untracked();
+        ui.theme_pref.set(ThemePref::Light);
+        let mut host = compose_rust::Host::new(dioxus_compose::composition_runtime(root));
+        host.set_window(Window::new().with_windows());
+        host.rebuild().expect("rebuild");
+        let keys = ["alpha", "beta"].map(|project| {
+            ui.open_editor_target(crate::app::ui::editor::EditorTarget { project: project.into(), folder: format!("/{project}"), ..Default::default() })
+        });
+        host.render_frame(16_000_000).expect("render");
+        let mut all = keys.map(|key| crate::app::open_editors::window_of(key).expect("the window is registered")).to_vec();
+        all.sort_unstable();
+        let mut at = 16_000_000;
+        let mut drawn = |host: &mut compose_rust::Host| {
+            at += 16_000_000;
+            host.render_frame(at).expect("render");
+            let mut drawn = DRAWN.with_borrow_mut(std::mem::take);
+            drawn.sort_unstable();
+            drawn
+        };
+        let report = |host: &mut compose_rust::Host, scheme| {
+            host.dispatch(HostEvent::new(0, 0, EventPayload::ColorSchemeChanged(scheme))).expect("report");
+        };
+        drawn(&mut host);
+        assert!(drawn(&mut host).is_empty(), "nothing changed");
+        for theme in [ThemePref::Dark, ThemePref::Light, ThemePref::System] {
+            ui.set_theme_pref(theme);
+            assert_eq!(drawn(&mut host), all, "{theme:?}");
+        }
+        report(&mut host, SystemColorScheme::Dark);
+        assert_eq!(drawn(&mut host), all, "the system turned dark");
+        ui.set_theme_pref(ThemePref::Light);
+        drawn(&mut host);
+        report(&mut host, SystemColorScheme::Light);
+        assert!(drawn(&mut host).is_empty(), "a chosen theme does not follow the system");
+        for key in keys {
+            ui.close_editor_key(key);
+        }
+        host.render_frame(at + 16_000_000).expect("render");
+        ui.set_theme_pref(before);
+        compose_rust::theme::reset_system_color_scheme();
+        compose_rust::window::reset_window_size();
+    }
+
     /// Changing the theme while the app runs tells the toolkit too, both ways and once, with the
     /// app's palette kept (#1541).
     #[test]

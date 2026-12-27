@@ -146,8 +146,7 @@ jobs:
           retention-days: ${{ github.event_name == 'workflow_dispatch' && '3' || '' }}
 
   client:
-    # The packagers are compose-rust's, at COMPOSE_RUST_REF: macOS .app and .dmg
-    # (scripts/packager-macos/package-macos), Linux .AppImage (scripts/packager-linux/appimage.sh),
+    # The packagers are compose-rust's, at COMPOSE_RUST_REF: Linux .AppImage (scripts/packager-linux/appimage.sh),
     # .deb and .rpm (the packager-linux command, then dpkg-deb and rpmbuild) and a Flatpak bundle
     # (scripts/packager-linux/flatpak.sh, x86_64 only: Flathub builds the other architectures from
     # the same manifest), Windows .msix (scripts/packager-windows/Cargo.toml) and .msi (Velopack's
@@ -172,7 +171,7 @@ jobs:
       fail-fast: ${{ github.event_name != 'workflow_dispatch' }}
       matrix:
         include:
-          - { os: macos-15, target: macos-arm64, formats: "app dmg", channel: osx-arm64 }
+          - { os: macos-15, target: macos-arm64, formats: "dmg", channel: osx-arm64 }
           - { os: windows-2022, target: windows-x86_64, formats: "zip msix msi", channel: win-x64 }
           - { os: ubuntu-24.04, target: linux-x86_64, formats: "AppImage deb rpm flatpak", channel: linux-x64 }
           - { os: ubuntu-24.04-arm, target: linux-aarch64, formats: "AppImage deb rpm", channel: linux-arm64 }
@@ -241,21 +240,6 @@ jobs:
           rm -rf ember-units/ember-client/target/release/{deps,build,.fingerprint,examples,incremental}
           ls -l ember-units/ember-client/target/release/{ember-app,ember-ide-webview,ember-web-window}
           df -h /
-      - name: Package the client (macOS .app and .dmg)
-        if: runner.os == 'macOS'
-        run: |
-          mkdir -p dist
-          python3 compose-rust/scripts/packager-macos/package-macos app \
-            --manifest-dir ember-units/ember-client --executable ember-units/ember-client/target/release/ember-app \
-            --out stage
-          for app in stage/*.app; do
-            cp ember-units/ember-client/target/release/ember-ide-webview "$app/Contents/MacOS/ember-ide-webview"
-            cp ember-units/ember-client/target/release/ember-web-window "$app/Contents/MacOS/ember-web-window"
-          done
-          codesign --force --deep -s - stage/*.app
-          codesign --verify --deep --verbose stage/*.app
-          python3 compose-rust/scripts/packager-macos/package-macos dmg --app stage/*.app --out "dist/ember-app-${{ needs.version.outputs.tag }}-${{ matrix.target }}.dmg"
-          ditto -c -k --keepParent stage/*.app "dist/ember-app-${{ needs.version.outputs.tag }}-${{ matrix.target }}.app.zip"
       - name: Package the client (Windows .zip and .msix)
         if: runner.os == 'Windows'
         shell: pwsh

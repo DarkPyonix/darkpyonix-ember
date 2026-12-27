@@ -13,7 +13,6 @@ need 'macos-arm64' 'macOS arm64 target missing'
 need 'linux-x86_64' 'Linux x86_64 target missing'
 need 'SHA256SUMS' 'SHA256SUMS missing'
 need '--verify-tag' 'release must verify the tag'
-need 'codesign --force --deep -s -' 'ad hoc signing step missing'
 need '^ *bash "\$check" server .* --start$' 'the packed server must be checked and started (check-program-archives.sh, FR-S8, #1544)'
 need '^ *bash "\$check" node ' 'the packed node must be checked (check-program-archives.sh, #1544)'
 need '^ *run: python \.github/scripts/release/check-client-packages\.py "\$\{TAG#v\}" dist$' 'every client package must be opened (check-client-packages.py, #1562)'
@@ -32,8 +31,7 @@ need 'ember-app' 'client binary ember-app missing'
 [ -f ember-units/ember-client/Dioxus.toml ] || { echo 'error: ember-units/ember-client/Dioxus.toml missing' >&2; fail=1; }
 need '^  client:' 'client app job missing'
 need 'EMBER_CLIENT_RELEASE' 'client job must be gated by EMBER_CLIENT_RELEASE'
-for fmt in 'app dmg' 'zip msix msi' 'AppImage deb rpm flatpak' 'AppImage deb rpm'; do need "formats: \"$fmt\"" "client format list '$fmt' missing"; done
-need 'scripts/packager-macos/package-macos' 'macOS packager path missing'
+for fmt in 'dmg' 'zip msix msi' 'AppImage deb rpm flatpak' 'AppImage deb rpm'; do need "formats: \"$fmt\"" "client format list '$fmt' missing"; done
 need 'scripts/packager-windows/Cargo\.toml' 'Windows packager path missing'
 need 'scripts/packager-linux/appimage\.sh' 'Linux packager path missing'
 need 'dist/\*\.dmg' 'release must upload .dmg'
@@ -98,7 +96,7 @@ client_if="$(sed -n '/^  client:/,/^  [a-z-]*:$/p' "$f" | grep -m1 '^    if:' ||
     || { echo "error: $f: the Android job must run under the client job's condition" >&2; fail=1; }
 grep -q 'proguard-keep\.pro' ember-units/ember-client/Dioxus.toml 2>/dev/null \
     || { echo 'error: ember-units/ember-client/Dioxus.toml must name android/proguard-keep.pro (R8 in a signed build)' >&2; fail=1; }
-# The app icon (#1206): Dioxus.toml names the brand icon as a 1024 px PNG (macOS .app and .dmg,
+# The app icon (#1206): Dioxus.toml names the brand icon as a 1024 px PNG (macOS .dmg,
 # Linux) and an .ico (Windows Setup.exe), and both files exist, so every packager reads the same
 # icon from the manifest and no step rasterises the SVG on its own.
 for icon in assets/brand/app-icon.png assets/brand/app-icon.ico; do

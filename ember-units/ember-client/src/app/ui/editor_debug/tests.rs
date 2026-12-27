@@ -625,14 +625,14 @@ fn fr_l31_42_the_gutter_menu_offers_what_its_line_can_do() {
         gutter_menu_rows(&view, &uri(), 2)[2],
         GutterRow::Item(
             "중단점 사용 안 함".into(),
-            GutterChoice::Send(DebugRequest::EditBreakpoint {
+            GutterChoice::Send(Box::new(DebugRequest::EditBreakpoint {
                 id: "bp".into(),
                 condition: Some("count > 0".into()),
                 hit_condition: Some("3".into()),
                 log_message: None,
                 triggered_by: None,
                 enabled: false,
-            })
+            }))
         )
     );
     view.breakpoints[0].enabled = false;
@@ -647,7 +647,7 @@ fn fr_l31_42_the_gutter_menu_runs_to_the_line_while_the_session_is_stopped() {
     let rows = gutter_menu_rows(&stopped, &uri(), 4);
     assert_eq!(labels(&rows)[4..], ["-", "줄까지 실행"]);
     let run = DebugRequest::RunToLine { uri: uri(), line: 4 };
-    assert_eq!(rows[5], GutterRow::Item("줄까지 실행".into(), GutterChoice::Send(run)));
+    assert_eq!(rows[5], GutterRow::Item("줄까지 실행".into(), GutterChoice::Send(Box::new(run))));
     assert_eq!(gutter_menu_rows(&showing(running_session()), &uri(), 4).len(), 4);
 }
 
@@ -668,7 +668,7 @@ fn fr_l31_42_the_gutter_menu_lists_each_breakpoint_of_a_line_that_has_several() 
         ]
     );
     let GutterRow::Group(_, items) = &rows[0] else { panic!("a submenu") };
-    assert_eq!(items[1].1, GutterChoice::Send(DebugRequest::RemoveBreakpoint { id: "a".into() }));
+    assert_eq!(items[1].1, GutterChoice::Send(Box::new(DebugRequest::RemoveBreakpoint { id: "a".into() })));
 }
 
 thread_local! {

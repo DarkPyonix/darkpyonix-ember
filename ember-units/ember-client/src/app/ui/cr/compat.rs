@@ -430,7 +430,8 @@ pub fn Banner(text: &str, tone: Tone) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use compose_rust::protocol::{decode_batch, Mutation, PropertyKind, PropertyValue};
+    use compose_rust::protocol::{decode_batch, Mutation, PropertyValue};
+    use compose_rust::schema::PropertyKind;
     use compose_rust::{Host, Recomposer};
 
     #[test]

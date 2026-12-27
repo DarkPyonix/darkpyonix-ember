@@ -2966,7 +2966,7 @@ fn fr_l31_42_a_torn_off_window_shows_the_debug_hover_of_its_file() {
     w.page.sent();
 
     let rest = crate::editor::widget::HoverPhase::Rest;
-    assert!(view::code_hover(&w.torn, &file, 0, crate::editor::WidgetPos::new(0, 0), rest), "the debug hover takes the rest");
+    assert!(view::code_hover(&w.torn, &file, 0, crate::editor::WidgetPos::new(0, 0), rest, false), "the debug hover takes the rest");
     let mut asked = None;
     while let Ok(command) = w.page.commands.try_recv() {
         if let HostCommand::Debug(DebugRequest::Hover { id, .. }) = command {
@@ -2981,6 +2981,13 @@ fn fr_l31_42_a_torn_off_window_shows_the_debug_hover_of_its_file() {
     w.page.redraw();
     assert_eq!(w.page.find("id", "debug-hover"), None, "the main window's pointer asked for nothing");
     assert!(w.torn_shows(|page| page.find("id", "debug-hover").is_some() && page.text().contains("42")));
+
+    // Alt: the key alone leaves the card, and the rest the editor says again with it takes it away.
+    let alt = compose_rust::KeyEvent::new(compose_rust::Key::Other, false, false, true, false).with_details(false, 0xE2, "Alt");
+    view::code_key(&w.torn, &alt);
+    assert!(w.torn_shows(|page| page.find("id", "debug-hover").is_some()));
+    assert!(!view::code_hover(&w.torn, &file, 0, crate::editor::WidgetPos::new(0, 0), rest, true), "the language hover takes it");
+    assert_eq!(w.torn_shows(|page| page.find("id", "debug-hover")), None);
 }
 
 #[test]

@@ -407,6 +407,15 @@ cargo build --release --locked
       <code>bwrap</code>. Without a working <code>bwrap</code> the node refuses sandboxed commands
       with <code>SANDBOX_UNAVAILABLE</code> and the reason.
     </p>
+    <p>
+      <strong>Update Linux nodes and servers to 0.4.0 or later.</strong> When Codex runs a command
+      with the network off, the command has its own empty network and can make connected pairs
+      between its own processes. In 0.2.0 to 0.3.1 such a command could also connect to programs on
+      the same computer through their local (Unix) sockets, where file permissions let it. Since
+      0.4.0 it cannot. A command that needs a local socket of its own fails with the network off, as
+      on macOS: Python 3.14's default <code>multiprocessing</code> and its <code>Manager</code> are
+      examples.
+    </p>
     <div class="tablewrap">
       <table>
         <thead><tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">Meaning</th></tr></thead>

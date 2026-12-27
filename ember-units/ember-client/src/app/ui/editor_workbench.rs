@@ -670,6 +670,7 @@ fn editor_pane() -> Element {
     let hover_s = s.clone(); let hover_uri = uri.clone();
     let click_s = s.clone(); let click_uri = uri.clone();
     let fold_s = s.clone(); let fold_uri = uri.clone();
+    let pointer_uri = uri.clone();
     let selection_s = s.clone(); let selection_uri = uri;
     let key_s = s.clone(); let pointer_s = s.clone(); let caret_s = s.clone();
     let syntax_spans = crate::app::ui::editor::syntax_spans_at(&doc.syntax, doc.widget_version_of(doc.syntax.version));
@@ -692,8 +693,13 @@ fn editor_pane() -> Element {
         // FR-L31.13: the language chords from the focused code (compose-rust#554), Cmd/Ctrl+click to a
         // definition (compose-rust#555) and the caret a list opens under (compose-rust#553).
         on_key_preview: move |e: compose_rust::KeyEvent| crate::app::ui::editor_language::view::code_key(&key_s, &e),
-        pointer_kinds: Some(compose_rust::PointerKinds::DOWN),
-        on_code_pointer: move |e: compose_rust::code::CodePointer| crate::app::ui::editor_language::view::code_pointer(&pointer_s, &e),
+        // FR-L31.42: a menu request over the gutter opens the breakpoint menu (compose-rust#1169).
+        pointer_kinds: Some(compose_rust::PointerKinds::DOWN | compose_rust::PointerKinds::CONTEXT_MENU),
+        on_code_pointer: move |e: compose_rust::code::CodePointer| {
+            if !super::editor_debug::gutter_pointer(&pointer_s, &pointer_uri, &e) {
+                crate::app::ui::editor_language::view::code_pointer(&pointer_s, &e);
+            }
+        },
         on_caret_rect: move |e: compose_rust::code::CaretRect| crate::app::ui::editor_language::view::set_caret_rect(&caret_s, e.rect),
         on_change: move |e: compose_rust::code::CodeChange| { keep_edited_tab(&change_s, &change_uri.path); let event = change_s.bridge.borrow_mut().on_code_changed(&change_uri, e.version, WidgetRange::new(pos(e.range.start), pos(e.range.end)), e.text); if let Some((_, _, WidgetEvent::CodeChanged { version, .. })) = &event { change_s.editor_versions.borrow_mut().insert(generation, *version); } send(&change_s, event); crate::app::ui::editor_states::view::edited(&change_s, &change_uri.path); },
         on_save: move |e: compose_rust::code::SaveRequest| { if !crate::app::ui::editor_states::view::manual_save_allowed(&save_s, &save_uri.path) { return; } let event = save_s.bridge.borrow().on_save_requested(&save_uri, e.version); send(&save_s, event); save_s.scm.refresh(); },
@@ -1892,7 +1898,7 @@ pub mod page {
 
     /// The page of a torn-off window (FR-B5): a title row, the tab strip, the editor and the status bar.
     /// The main window's page applies the session's updates; this one draws after it.
-    fn torn_off_page() -> Element {
+    pub(super) fn torn_off_page() -> Element {
         let s = shared();
         let window_safe = dioxus_compose::use_window_safe_area();
         let safe = crate::app::ui::safe_area::safe_area_from_toolkit(window_safe.top, window_safe.leading, window_safe.trailing);
@@ -1935,6 +1941,7 @@ pub mod page {
                     if let Some(path) = current.as_deref() {
                         {breadcrumbs(&s, path)}
                         {crate::app::ui::editor_debug::breakpoint_editor(&s, path)}
+                        {crate::app::ui::editor_debug::gutter_menu(&s, path)}
                     }
                     {crate::app::ui::editor_states::view::banners(&s, current.as_deref())}
                     if *s.find.open.read() && active.is_some() { {find_bar(&s)} }
@@ -2208,6 +2215,7 @@ pub mod page {
                             {breadcrumbs(&s, path)}
                             if !diff_shown && !conflict_shown && !compare_shown {
                                 {crate::app::ui::editor_debug::breakpoint_editor(&s, path)}
+                                {crate::app::ui::editor_debug::gutter_menu(&s, path)}
                             }
                         }
                         {crate::app::ui::editor_states::view::banners(&s, current.as_deref())}

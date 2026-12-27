@@ -334,6 +334,99 @@ fn fr_l31_29_a_file_opened_from_quick_open_has_the_keyboard() {
     assert_eq!(draw(&mut page).1, Vec::<u32>::new(), "the file's editor does not take the keyboard");
 }
 
+// FR-L31.42 (#1158): a menu request the renderer reports over the gutter opens the breakpoint menu for
+// that line; the same request over the text does not.
+#[test]
+fn fr_l31_42_a_secondary_press_in_the_gutter_opens_the_menu_of_its_line() {
+    use dioxus_compose::protocol::{HostEvent, Mutation, PropertyValue, decode_batch, encode_event};
+    use dioxus_compose::schema::{EventPayload, PointerKind, PointerType, PropertyKind, WheelDeltaMode};
+    let _guard = crate::app::services::test_guard();
+    drop(Page::open());
+    let mut page = dioxus_compose::Host::html(app, super::page::config);
+    page.rebuild().expect("rebuild");
+    let s = super::shared();
+    super::page::open_tab_file(&s, FILE);
+    s.host.state.lock().unwrap().updates.push(opened(7));
+    crate::app::editor_host::redraw(s.revision);
+    let (mut handler, mut kinds) = (None, None);
+    for frame in 1..=6_u64 {
+        let batch = page.render_frame(frame * 16_000_000).expect("render").to_vec();
+        for record in decode_batch(&batch).expect("decode") {
+            match record {
+                Mutation::SetProp { node_id, property: PropertyKind::OnCodePointer, value: PropertyValue::Integer(id) } => {
+                    handler = Some((node_id, id as u64));
+                }
+                Mutation::SetProp { node_id, property: PropertyKind::PointerKinds, value: PropertyValue::Integer(mask) } => {
+                    kinds = Some((node_id, mask));
+                }
+                _ => {}
+            }
+        }
+    }
+    let (editor, handler) = handler.expect("the code editor hears the pointer");
+    let menu = i64::from(compose_rust::PointerKinds::CONTEXT_MENU.bits());
+    assert!(kinds.is_some_and(|(node, mask)| node == editor && mask & menu != 0), "and its menu requests: {kinds:?}");
+
+    let mut press = |gutter_line: Option<u32>| {
+        let payload = EventPayload::CodePointer {
+            kind: PointerKind::ContextMenu, pointer_id: 1, pointer_type: PointerType::Mouse, x: 4.0, y: 12.0,
+            buttons: 2, button: 0, modifiers: 0, click_count: 0, delta_x: 0.0, delta_y: 0.0,
+            delta_mode: WheelDeltaMode::Pixel, timestamp_nanos: 0, position: None, gutter_line,
+        };
+        let mut bytes = Vec::new();
+        encode_event(&HostEvent::new(editor, handler, payload), &mut bytes).unwrap();
+        page.dispatch_event(&bytes).unwrap();
+        crate::app::ui::editor_debug::gutter_menu_shown(&s)
+    };
+    assert_eq!(press(None), None, "over the text");
+    assert_eq!(press(Some(0)), Some(1));
+}
+
+// FR-L31.42 (#1158): the menu in the page. 조건부 중단점 추가 opens the empty editor and closes the menu,
+// and only 저장 sends the breakpoint.
+#[test]
+fn fr_l31_42_the_gutter_menu_adds_a_conditional_breakpoint_when_its_editor_is_saved() {
+    use crate::editor::debugger::DebugRequest;
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open();
+    page.click_row();
+    page.deliver(opened(7));
+    let s = super::shared();
+    crate::app::ui::editor_debug::open_gutter_menu(&s, &uri(), 1, 10.0, 10.0);
+    page.redraw();
+    page.sent();
+    page.click("id", "debug-gutter-menu-1");
+    assert_eq!(page.find("id", "debug-gutter-menu"), None, "a choice closes the menu");
+    let condition = page.find("id", "debug-breakpoint-condition").expect("the editor is open");
+    page.dom.input(condition, "x > 1");
+    page.dom.render();
+    let added = |page: &mut Page| {
+        let mut out = Vec::new();
+        while let Ok(command) = page.commands.try_recv() {
+            if let HostCommand::Debug(request @ DebugRequest::AddBreakpoint { .. }) = command {
+                out.push(request);
+            }
+        }
+        out
+    };
+    assert!(added(&mut page).is_empty(), "nothing is added before 저장");
+    page.click("id", "debug-save-breakpoint");
+    assert_eq!(
+        added(&mut page),
+        [DebugRequest::AddBreakpoint {
+            uri: uri(),
+            line: 1,
+            column: None,
+            condition: Some("x > 1".into()),
+            hit_condition: None,
+            log_message: None,
+            triggered_by: None,
+        }]
+    );
+    assert_eq!(page.find("id", "debug-breakpoint-editor"), None, "저장 closes the editor");
+    assert_eq!(s.pending_focus.borrow().as_deref(), Some(FILE), "the code editor has the keyboard again");
+}
+
 // FR-L31 (#618, item 2): a file that could not be opened shows why in the editor area; a click on its
 // row again clears the reason and asks again; Opened clears it and shows the editor.
 #[test]
@@ -2747,6 +2840,30 @@ impl Drop for TwoWindows {
         crate::app::open_editors::unregister(TORN);
         crate::app::open_editors::unregister(0);
     }
+}
+
+/// The torn-off window's page, drawn with the state it has.
+fn torn_page(torn: &super::Shared) -> Page {
+    super::SHARED.with(|s| *s.borrow_mut() = Some(torn.clone()));
+    let mut dom = HtmlDom::new(super::page::torn_off_page);
+    dom.render();
+    Page { dom, commands: EditorHost::fake().1 }
+}
+
+// FR-L31.42, FR-B5: the menu beside the line numbers opens in the window that shows the file.
+#[test]
+fn fr_l31_42_a_torn_off_window_shows_the_breakpoint_menu_of_its_file() {
+    let _guard = crate::app::services::test_guard();
+    let mut w = TwoWindows::open();
+    let main = super::shared();
+    let moved = { let mut tabs = main.tabs; let tab = tabs.write().take("/w/b.rs"); tab.expect("b.rs") };
+    { let mut tabs = w.torn.tabs; tabs.write().put(moved, 0); }
+    crate::app::ui::editor_debug::open_gutter_menu(&w.torn, &UriComponents::remote("test", "/w/b.rs"), 1, 10.0, 10.0);
+    w.page.redraw();
+    assert_eq!(w.page.find("id", "debug-gutter-menu"), None, "the main window does not show that file");
+    let torn = torn_page(&w.torn);
+    super::SHARED.with(|s| *s.borrow_mut() = Some(main));
+    assert!(torn.find("id", "debug-gutter-menu").is_some());
 }
 
 #[test]

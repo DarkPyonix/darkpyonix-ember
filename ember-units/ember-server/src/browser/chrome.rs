@@ -1,5 +1,6 @@
 //! Finding and launching Chrome/Chromium with a persistent profile and an egress proxy.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -106,6 +107,11 @@ pub fn check_proxy(proxy: &str) -> anyhow::Result<()> {
 }
 
 pub fn chrome_args(o: &LaunchOptions) -> Vec<String> {
+    chrome_args_from(o, |name| std::env::var_os(name))
+}
+
+/// As [`chrome_args`] with the variables read through `get`.
+fn chrome_args_from(o: &LaunchOptions, get: impl Fn(&str) -> Option<OsString>) -> Vec<String> {
     let mut args: Vec<String> = vec![
         format!("--user-data-dir={}", o.profile_dir.display()),
         "--remote-debugging-port=0".into(),
@@ -127,7 +133,7 @@ pub fn chrome_args(o: &LaunchOptions) -> Vec<String> {
         args.push("--disable-gpu".into());
         args.push("--disable-dev-shm-usage".into());
     }
-    if should_disable_sandbox() {
+    if should_disable_sandbox(get) {
         static WARNED: std::sync::Once = std::sync::Once::new();
         WARNED.call_once(|| {
             tracing::warn!(
@@ -149,22 +155,25 @@ pub fn chrome_args(o: &LaunchOptions) -> Vec<String> {
 /// Default time to wait for Chrome to write `DevToolsActivePort` on launch.
 pub const DEFAULT_LAUNCH_TIMEOUT: Duration = Duration::from_secs(60);
 
-fn should_disable_sandbox() -> bool {
-    std::env::var_os("EMBER_CHROME_NO_SANDBOX")
+fn should_disable_sandbox(get: impl Fn(&str) -> Option<OsString>) -> bool {
+    get("EMBER_CHROME_NO_SANDBOX")
         .is_some_and(|v| matches!(v.to_string_lossy().trim(), "1" | "true" | "yes"))
 }
 
 /// Time to wait for Chrome to write `DevToolsActivePort` on launch.
 pub fn launch_timeout() -> Duration {
-    if let Some(ms) = std::env::var("EMBER_CHROME_LAUNCH_TIMEOUT_MS")
-        .ok()
+    launch_timeout_from(|name| std::env::var(name).ok())
+}
+
+/// As [`launch_timeout`] with the variables read through `get`.
+fn launch_timeout_from(get: impl Fn(&str) -> Option<String>) -> Duration {
+    if let Some(ms) = get("EMBER_CHROME_LAUNCH_TIMEOUT_MS")
         .and_then(|s| s.trim().parse::<u64>().ok())
         .filter(|&ms| ms > 0)
     {
         return Duration::from_millis(ms);
     }
-    if let Some(secs) = std::env::var("EMBER_CHROME_LAUNCH_TIMEOUT_SECS")
-        .ok()
+    if let Some(secs) = get("EMBER_CHROME_LAUNCH_TIMEOUT_SECS")
         .and_then(|s| s.trim().parse::<u64>().ok())
         .filter(|&secs| secs > 0)
     {
@@ -324,6 +333,42 @@ mod tests {
         assert!(a.contains(&"--headless=new".to_string()));
         assert!(a.contains(&"--disable-gpu".to_string()));
         assert!(a.contains(&"--disable-dev-shm-usage".to_string()));
+    }
+
+    #[test]
+    fn fr_r1_the_sandbox_goes_only_on_the_explicit_opt_in() {
+        let o = LaunchOptions {
+            chrome: "chrome".into(),
+            profile_dir: "/p".into(),
+            proxy: None,
+            headless: true,
+            window: (800, 600),
+        };
+        let no_sandbox = |vars: &[(&str, &str)]| {
+            let get = |name: &str| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| OsString::from(v));
+            chrome_args_from(&o, get).contains(&"--no-sandbox".to_string())
+        };
+        assert!(!no_sandbox(&[]));
+        assert!(!no_sandbox(&[("CI", "true")]), "CI alone never turns the sandbox off");
+        for value in ["1", "true", "yes"] {
+            assert!(no_sandbox(&[("EMBER_CHROME_NO_SANDBOX", value)]), "{value}");
+        }
+        for value in ["", "0", "false"] {
+            assert!(!no_sandbox(&[("EMBER_CHROME_NO_SANDBOX", value), ("CI", "true")]), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn fr_r1_the_start_timeout_is_read_from_its_variables() {
+        const MS: &str = "EMBER_CHROME_LAUNCH_TIMEOUT_MS";
+        const SECS: &str = "EMBER_CHROME_LAUNCH_TIMEOUT_SECS";
+        let timeout = |vars: &[(&str, &str)]| {
+            launch_timeout_from(|name| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string()))
+        };
+        assert_eq!(timeout(&[]), Duration::from_secs(60));
+        assert_eq!(timeout(&[(MS, "1500")]), Duration::from_millis(1500));
+        assert_eq!(timeout(&[(SECS, "90")]), Duration::from_secs(90));
+        assert_eq!(timeout(&[(MS, "0"), (SECS, "soon")]), Duration::from_secs(60), "unusable values are ignored");
     }
 
     #[cfg(unix)]

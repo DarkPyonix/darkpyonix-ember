@@ -7098,7 +7098,7 @@ mod tests {
             m.remove(PROJECT);
         });
         assert!(first >= 1, "the timeline is a picture");
-        assert!(last <= first + 1, "{first} pictures at first, {last} after 100 widths");
+        assert_eq!(last, first, "pictures after 100 widths and at first");
     }
 
     fn fr_l18_5_lane_label_pair() {

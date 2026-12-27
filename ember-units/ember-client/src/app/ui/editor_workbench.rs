@@ -198,6 +198,13 @@ impl Shared {
         crate::app::open_editors::windows_of_editor(self.window).into_iter().filter_map(shared_in).collect()
     }
 
+    /// The window that has the tab of `path`, or the main one when none has.
+    pub(crate) fn window_of(&self, path: &str) -> Shared {
+        let windows = self.windows();
+        let holds = |w: &&Shared| w.tabs.peek().paths().contains(&path);
+        windows.iter().find(holds).or(windows.first()).unwrap_or(self).clone()
+    }
+
     /// The window to show `path` in: the one that has its tab, brought to the front, else this one.
     /// A file has one tab in the whole editor (FR-B5).
     pub(crate) fn window_for(&self, path: &str) -> Shared {
@@ -1966,6 +1973,7 @@ pub mod page {
                     if let Some(request) = s.close_confirm.read().clone() { {close_confirm_sheet(&s, &request)} }
                     {crate::app::ui::editor_language::view::overlay(&s)}
                     {hover_card(&s)}
+                    {crate::app::ui::editor_debug_hover::view::card(&s)}
                 }
                 {status_bar(&s, &agent_state, &branch, current.as_deref().filter(|_| active.is_some()), line, col, active.unwrap_or(4))}
             }

@@ -12,7 +12,7 @@ use wry::{PageLoadEvent, WebContext, WebView, WebViewBuilder};
 
 use crate::ide_webview::cli::{
     classify_navigation, timing_line, window_title_for_page, ChromeMode, Config, NavigationDecision,
-    TIMING_ENV, USER_CLOSED_EXIT_CODE, DARKPYONIX_BG_RGBA, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
+    TIMING_ENV, DARKPYONIX_BG_RGBA, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
     MIN_WINDOW_WIDTH,
 };
 use crate::ide_webview::closing::{self, Closings, OnClose, Why};
@@ -193,8 +193,7 @@ fn ask_page_repeatedly(proxy: &EventLoopProxy<UserEvent>, logical_id: &str, atte
     });
 }
 
-/// Closes the window and tells its siblings. The exit when it was the last one: the user's own code
-/// (FR-P8 (3)), so the app forgets the window, or 0 with the app, so it is kept.
+/// Closes the window and tells its siblings. The exit when it was the last one ([`Why::exit_code`]).
 fn close_window(
     registry: &mut WindowRegistry<ManagedWindow>,
     tao_to_logical: &mut HashMap<WindowId, String>,
@@ -219,10 +218,7 @@ fn close_window(
             "closed IDE window"
         );
     }
-    registry.is_empty().then_some(match why {
-        Why::User => ControlFlow::ExitWithCode(USER_CLOSED_EXIT_CODE),
-        Why::App => ControlFlow::Exit,
-    })
+    registry.is_empty().then(|| ControlFlow::ExitWithCode(why.exit_code()))
 }
 
 pub fn run(config: Config) -> Result<(), String> {

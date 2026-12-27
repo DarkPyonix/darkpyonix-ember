@@ -113,10 +113,9 @@ hashes (`src/transfer/`). Each receiving unit keeps its own manager on top
 pending list and the history. No transfer code has to move.
 
 A file for a computer goes from the client to the server, and the server forwards it as transfer
-work (`FR-F6`, `FR-F14`, `FR-X9d`). The driver also holds a direct device-to-device protocol
-(`transfer::session`, service `ember-transfer/1`). No unit uses it and no `FR-F` row needs it:
-`FR-F6` sends through the server, and INTENT D24 rejected a node that receives directly from the
-sending device. Its removal is proposed in its own PR.
+work (`FR-F6`, `FR-F14`, `FR-X9d`). The driver has no direct device-to-device
+protocol: `FR-F6` sends through the server, and INTENT D24 rejected a node that receives directly from
+the sending device. The unused one was removed (#1498).
 
 ## 7. Steps
 
@@ -131,7 +130,8 @@ Each step is one PR that deletes the code it replaces (AGENTS.md "No legacy or i
 | 5 | The widened check | its `--self-test` |
 | 6 | Remove the unused direct transfer protocol (any time; no other step waits for it) | the `fr_f*` tests |
 
-Steps 2 to 4 change no wire and no stored key.
+All six steps have landed: 1, 2 and the node's part of 5 with #1500, 6 with #1498, 3 with #1581, and 4
+with #1582, each with its unit's part of 5. Steps 2 to 4 change no wire and no stored key.
 
 ## 8. Decided
 

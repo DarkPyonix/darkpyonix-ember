@@ -21,22 +21,17 @@ still starts its own network. File transfer stays in this driver (section 6).
 The node serves no HTTP. It accepts one service, `ember-work` (`FR-X9h`). The client reaches the
 server's API as HTTP over a transport stream, service `ember-server` (`FR-N9`).
 
-## 2. What is missing
+## 2. What the units had before
 
-ember-node is built on `Network` since step 2 and ember-server since step 3 (section 7). The client
-still loads a key, reads the environment, builds a `TransportConfig`, binds a `Transport` and makes
-a `Dialer` in its own code:
+Until #1172 each unit loaded a key, read the environment, built a `TransportConfig`, bound a
+`Transport` and made a `Dialer` in its own code. Two things followed, and both are why `Network`
+exists:
 
-| Unit | Where |
-|---|---|
-| ember-client | `src/app/device_link.rs` (`load_key`, `transport_config`, `DeviceLink::bind`) |
+- The units drifted apart: the relay order and the hub token were decided in three places.
+- A unit's start-up could not run on the in-memory network, because it bound letify itself. Tests
+  built the parts around it instead, so the start-up path was the untested one.
 
-Two things follow:
-
-- The units drift apart. `FR-S13` puts device keys in the OS key store too. The server and the node do
-  that (`keystore::load_transport_key`); the client's `load_key` reads a file only (#1496).
-- A unit's start-up cannot run on the in-memory network, because it binds letify itself. Tests
-  build the parts around it instead, so the start-up path is the untested one.
+All three units are built on `Network` now (section 7).
 
 ## 3. What a unit is given
 
@@ -103,7 +98,8 @@ What each unit does with it:
 ## 5. Checks (`FR-D2` (1) and (2))
 
 1. `check-transport-isolation.sh` also fails when a unit's `src/` names `Transport::bind` or
-   `TransportConfig`. Only a unit's binary entry may name `Network::start`.
+   `TransportConfig`. Only a unit's entry may name `Network::start`: `src/main.rs`, and in ember-client
+   `src/app/mod.rs`, where the desktop and the phone apps all start (a phone app has no `main`).
 2. Each unit has a start-up test on `Network::in_memory`: the server and a node exchange one unit
    of work, and a client makes one API call. A peer the gate does not admit is refused in both.
 3. `--self-test` plants one violation of each kind, as the check does today.
@@ -131,7 +127,7 @@ Each step is one PR that deletes the code it replaces (AGENTS.md "No legacy or i
 | 1 | SPEC: `FR-D2` names `Network`, the gate rule and the checks of section 5 | document checks |
 | 2 | `Network` in the driver, with the hub and relay rules moved out of the units, and ember-node on it. `ember-node/src/transport.rs` keeps the allow-list; `hub.rs` keeps its commands | the node's start-up test in memory; the existing `fr_n*` and `fr_x9*` tests |
 | 3 | ember-server on it. The network block of `main.rs`, `config_with_hub`, `bind` and `ServerTransport` go | the server's start-up test; `fr_n7_*`, `fr_n9_*` |
-| 4 | ember-client on it. `DeviceLink::bind` goes. The device key's move into the key store is its own issue (#1496) | `fr_n9_*` |
+| 4 | ember-client on it. `DeviceLink::bind` goes; the app starts the network in `src/app/mod.rs` | `fr_n9_*` |
 | 5 | The widened check | its `--self-test` |
 | 6 | Remove the unused direct transfer protocol (any time; no other step waits for it) | the `fr_f*` tests |
 

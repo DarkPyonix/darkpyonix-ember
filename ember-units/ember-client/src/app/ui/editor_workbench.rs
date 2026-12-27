@@ -1930,7 +1930,7 @@ pub mod page {
         let name = s.project_name.clone();
         let (key_s, scrim_s) = (s.clone(), s.clone());
         rsx! {
-            div { class: "ed no-left no-bottom", "data-theme": if dark { "dark" } else { "light" }, tabindex: "-1", style: "{style}",
+            div { class: "ed no-left no-bottom", "data-theme": if dark { "dark" } else { "light" }, tabindex: "-1", autofocus: true, style: "{style}",
                 onkeydown: move |event| page_key(&key_s, &event),
                 header { class: "ed-top", style: "{strip_pad}",
                     span { class: "ellipsis muted", "{name}" }

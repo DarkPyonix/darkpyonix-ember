@@ -1423,7 +1423,8 @@ mod tests {
             let line = manifest.lines().find(|l| l.starts_with(&format!("{dep} = "))).expect("declared");
             assert!(line.contains("optional = true"), "{line}");
         }
-        assert!(manifest.contains("default = [\"tls\"]"), "ide-webview is not a default feature");
+        let default = manifest.lines().find(|l| l.starts_with("default = ")).expect("the default features");
+        assert!(!default.contains("ide-webview"), "ide-webview is not a default feature: {default}");
         assert!(manifest.contains("required-features = [\"ide-webview\"]"));
     }
 

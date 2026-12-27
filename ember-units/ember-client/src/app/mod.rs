@@ -193,7 +193,7 @@ fn run_helper_again(flag: Option<&str>) -> ! {
 }
 
 /// The process of [`question::ask`]: shows the question it reads and ends with the answer.
-fn show_question() -> ! {
+pub(crate) fn show_question() -> ! {
     use question::{Answer, Question};
     let answer = match question::read_question(std::io::stdin().lock()) {
         Ok(Question::PortTaken(port)) => ui::cr::port_taken::launch(port),
@@ -201,7 +201,7 @@ fn show_question() -> ! {
             if ui::cr::key_problem::launch(problem) { Answer::Retry } else { Answer::Leave }
         }
         Err(e) => {
-            eprintln!("ember-app: {}: {e}", question::ASK_ARG);
+            eprintln!("the question cannot be read: {e}");
             std::process::exit(2);
         }
     };

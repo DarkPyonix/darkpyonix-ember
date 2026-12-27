@@ -5300,6 +5300,8 @@ mod tests {
     #[test]
     fn nfr_l6_a_folded_card_stays_folded_when_the_panel_opens_again() {
         use crate::app::ui::cr::session::{SingleView, PANEL_TOGGLE_NAME};
+        // A row of the 환경 card in the demo data that the test services hold.
+        const BRANCH: &str = "feat/shim-wiring";
         let _guard = crate::app::services::test_guard();
         for (w, h, sheet) in [(390.0, 844.0, true), (1440.0, 900.0, false)] {
             crate::app::ui::window_size::set_opened_for_test(Some((w, h)));
@@ -5308,9 +5310,9 @@ mod tests {
                 assert!(!mh.has_text("환경"), "the sheet starts closed");
                 mh.click_named(PANEL_TOGGLE_NAME);
             }
-            assert!(mh.has_text("환경") && mh.has_text("작업 폴더"), "the cards start open at {w}");
+            assert!(mh.has_text("환경") && mh.has_text(BRANCH), "the cards start open at {w}");
             mh.click_text("환경");
-            assert!(!mh.has_text("작업 폴더"), "환경 is folded at {w}");
+            assert!(!mh.has_text(BRANCH), "환경 is folded at {w}");
             if sheet {
                 mh.press_escape();
             } else {
@@ -5319,9 +5321,9 @@ mod tests {
             assert!(!mh.has_text("환경"), "nothing of the closed panel is built at {w}");
             mh.click_named(PANEL_TOGGLE_NAME);
             assert!(mh.has_text("환경"), "the panel is back at {w}");
-            assert!(!mh.has_text("작업 폴더"), "환경 is still folded at {w}");
+            assert!(!mh.has_text(BRANCH), "환경 is still folded at {w}");
             mh.click_text("환경");
-            assert!(mh.has_text("작업 폴더"), "and unfolds at {w}");
+            assert!(mh.has_text(BRANCH), "and unfolds at {w}");
         }
         crate::app::ui::window_size::set_opened_for_test(None);
     }

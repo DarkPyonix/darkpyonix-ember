@@ -260,6 +260,7 @@ fn outputs() -> Vec<output::Kind> {
             offset: 4096,
             len: 100,
             eof: false,
+            ino: Some(77),
         }),
         output::Kind::FileChunk(FileChunk { offset: 4096, data: vec![0, 1, 2, 255] }),
         output::Kind::FileWritten(FileWritten { path: "/work/app/main.rs".into(), size: 12, sha256: "01".repeat(32) }),

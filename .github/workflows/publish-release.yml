@@ -220,8 +220,6 @@ jobs:
           rm -rf ember-units/ember-client/target/release/{deps,build,.fingerprint,examples,incremental}
           ls -l ember-units/ember-client/target/release/{ember-app,ember-ide-webview,ember-web-window}
           df -h /
-          # Both images, the .dmg below and Velopack's, get a size of their own.
-          echo "$PWD/.github/scripts/release/macos" >> "$GITHUB_PATH"
       - name: Package the client (macOS .app and .dmg)
         if: runner.os == 'macOS'
         run: |

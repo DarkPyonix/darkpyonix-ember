@@ -136,7 +136,20 @@ thread_local! {
     static ICONS: RefCell<IconCache> = RefCell::new(HashMap::new());
 }
 
+/// Whether an icon may be drawn in `argb`: a colour of either palette or its warning text, the
+/// mark's, or white (on an avatar). Each icon is kept per colour, so the colours must be few (NFR-L5).
+fn is_icon_colour(argb: u32) -> bool {
+    let of = |p: &Palette| {
+        let (_, warning) = super::compat::tone_colors(model::Tone::Warning, p);
+        p.colours().iter().chain([&warning]).any(|c| c.to_argb() == argb)
+    };
+    of(&LIGHT)
+        || of(&DARK)
+        || [brand_mark_argb(false), brand_mark_argb(true), 0xffff_ffff].contains(&argb)
+}
+
 fn icon_bytes(svg: &'static str, argb: u32) -> &'static [u8] {
+    debug_assert!(is_icon_colour(argb), "an icon in {argb:#010x}, which is no colour of the theme");
     ICONS.with(|cache| {
         *cache
             .borrow_mut()
@@ -1603,11 +1616,27 @@ mod tests {
 
     #[test]
     fn fr_l28_icon_documents_are_cached_per_icon_size_and_colour() {
-        let a = icon_bytes(NavMenu::Home.svg(), 0xff112233);
-        let b = icon_bytes(NavMenu::Home.svg(), 0xff112233);
+        let a = icon_bytes(NavMenu::Home.svg(), LIGHT.text.to_argb());
+        let b = icon_bytes(NavMenu::Home.svg(), LIGHT.text.to_argb());
         assert!(std::ptr::eq(a, b));
-        let c = icon_bytes(NavMenu::Home.svg(), 0xff445566);
+        let c = icon_bytes(NavMenu::Home.svg(), DARK.text.to_argb());
         assert!(!std::ptr::eq(a, c));
+    }
+
+    /// #1627: an icon is kept once per theme, however often the theme changes.
+    #[test]
+    fn nfr_l5_100_theme_changes_leave_an_icon_once_per_theme() {
+        fn icon(n: usize) {
+            let p = if n % 2 == 0 { LIGHT } else { DARK };
+            NavIcon(NavMenu::Home.svg(), p.text.to_argb(), 18.0);
+        }
+        assert_eq!(super::super::picture_count::over_100_steps(icon), (1, 2));
+    }
+
+    #[test]
+    #[should_panic(expected = "no colour of the theme")]
+    fn nfr_l5_an_icon_takes_no_colour_outside_the_theme() {
+        icon_bytes(NavMenu::Home.svg(), 0xff11_2233);
     }
 
     #[Composable]

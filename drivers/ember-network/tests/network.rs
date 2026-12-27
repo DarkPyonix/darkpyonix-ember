@@ -94,3 +94,20 @@ async fn fr_d2_one_listener_per_service_and_a_given_key() {
     drop(first);
     unit.listen(SERVICE).unwrap();
 }
+
+/// FR-D2: a peer that is removed loses the connection opened to it. Adding a peer to open
+/// connections to does not admit it.
+#[tokio::test]
+async fn fr_d2_removing_a_peer_closes_the_connection_opened_to_it() {
+    let net = MemNetwork::new();
+    let (unit, peer) = (Network::in_memory(&net), Network::in_memory(&net));
+    peer.gate().allow(unit.peer_id());
+    echo(&peer);
+    let addr = PeerAddr::new(peer.peer_id());
+    unit.add_peer(&addr);
+    assert!(!unit.gate().is_allowed(&peer.peer_id()));
+
+    let conn = within(unit.connection(&addr, SERVICE)).await.unwrap();
+    unit.remove_peer(&peer.peer_id());
+    within(conn.closed()).await;
+}

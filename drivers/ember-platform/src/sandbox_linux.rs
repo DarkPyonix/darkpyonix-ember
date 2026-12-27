@@ -81,6 +81,9 @@ pub struct Host {
     pub registry: Option<PathBuf>,
     /// The node runs as root: the command gets [`UNPRIVILEGED_ID`] inside its user namespace.
     pub root: bool,
+    /// The installed bubblewrap opens the folders above a bound path for reading
+    /// ([`reads_parent_folders`]). Asked only on a root node.
+    pub reads_parents: bool,
 }
 
 /// The uid and gid a root node's command runs as inside its user namespace (`nobody`). The
@@ -98,21 +101,44 @@ fn user_namespace(args: &mut Vec<String>, root: bool) {
     }
 }
 
-/// The first existing directory above `path` that a root node's namespace cannot search. Its
+/// Whether the bubblewrap that prints `version` (`bwrap --version`) opens every folder above a
+/// bound path for reading, so that searching it is not enough. Older ones only call `stat`, and
+/// 0.13.1 opens them with `O_PATH`.
+pub fn reads_parent_folders(version: &str) -> bool {
+    matches!(version.split_whitespace().last(), Some("0.12.0" | "0.13.0"))
+}
+
+/// What a root node's sandbox may not do with a directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Missing {
+    Search,
+    Read,
+}
+
+/// The first existing directory above `path` that a root node's namespace cannot search, or with
+/// `read` cannot read. Its
 /// uid and gid (65534) map to root and nothing else is mapped, so its capabilities do not apply
 /// to files of other owners: bubblewrap resolves each bind as that uid, and only the owner bits
 /// of a root directory, the group bits of a group-root one or the other bits help.
-fn unsearchable_ancestor(path: &Path) -> Option<PathBuf> {
+fn blocked_ancestor(path: &Path, read: bool) -> Option<(PathBuf, Missing)> {
     use std::os::unix::fs::MetadataExt;
     path.ancestors().skip(1).filter_map(|dir| std::fs::metadata(dir).ok().map(|m| (dir, m))).find_map(|(dir, meta)| {
-        let bit = if meta.uid() == 0 {
-            0o100
+        let shift = if meta.uid() == 0 {
+            6
         } else if meta.gid() == 0 {
-            0o010
+            3
         } else {
-            0o001
+            0
         };
-        (meta.mode() & bit == 0).then(|| dir.to_path_buf())
+        let bits = meta.mode() >> shift;
+        let missing = if bits & 0o1 == 0 {
+            Missing::Search
+        } else if read && bits & 0o4 == 0 {
+            Missing::Read
+        } else {
+            return None;
+        };
+        Some((dir.to_path_buf(), missing))
     })
 }
 
@@ -193,6 +219,7 @@ impl Host {
             registry: state_dir.map(registry_in),
             // SAFETY: geteuid has no preconditions.
             root: unsafe { libc::geteuid() } == 0,
+            reads_parents: false,
         }
     }
 }
@@ -242,13 +269,19 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) ->
     if host.root {
         let state = host.registry.as_deref().and_then(Path::parent);
         for path in entries.keys().map(PathBuf::as_path).chain([cwd]).chain(state) {
-            if let Some(dir) = unsearchable_ancestor(path) {
-                return Err(refuse(format!(
-                    "this node runs as root and its sandbox cannot search {} (needed for {}): inside the user namespace only \
-                     root is mapped, so a directory of another user must be searchable by its other bits",
-                    dir.display(),
-                    path.display()
-                )));
+            if let Some((dir, missing)) = blocked_ancestor(path, host.reads_parents) {
+                let (dir, path) = (dir.display(), path.display());
+                return Err(refuse(match missing {
+                    Missing::Search => format!(
+                        "this node runs as root and its sandbox cannot search {dir} (needed for {path}): inside the user namespace only \
+                         root is mapped, so a directory of another user must be searchable by its other bits"
+                    ),
+                    Missing::Read => format!(
+                        "this node runs as root and its sandbox cannot read {dir} (needed for {path}): bubblewrap 0.12.0 and 0.13.0 read \
+                         every folder above a path, so a directory of another user must be readable by its other bits; \
+                         bubblewrap 0.13.1 or newer does not need this"
+                    ),
+                }));
             }
         }
     }
@@ -908,6 +941,7 @@ fn name_matches(toks: &[Tok], name: &[char]) -> bool {
 /// The Linux [`SandboxEnforcer`]: bubblewrap, found and checked once.
 pub struct Bubblewrap {
     found: OnceLock<Result<PathBuf, String>>,
+    reads_parents: OnceLock<bool>,
 }
 
 /// The enforcer [`crate::sandbox::enforcer`] answers on Linux.
@@ -915,7 +949,7 @@ pub static BUBBLEWRAP: Bubblewrap = Bubblewrap::new();
 
 impl Bubblewrap {
     pub const fn new() -> Bubblewrap {
-        Bubblewrap { found: OnceLock::new() }
+        Bubblewrap { found: OnceLock::new(), reads_parents: OnceLock::new() }
     }
 
     /// The checked `bwrap` program, or why there is none.
@@ -929,6 +963,17 @@ impl Bubblewrap {
             })
             .as_deref()
             .map_err(|reason| refuse(reason.clone()))
+    }
+
+    /// [`reads_parent_folders`] of the installed program. False when it does not tell: then a run
+    /// that needs the read bit fails with bubblewrap's own words.
+    fn reads_parents(&self) -> bool {
+        *self.reads_parents.get_or_init(|| {
+            self.program().is_ok_and(|bwrap| {
+                let out = std::process::Command::new(bwrap).arg("--version").stdin(std::process::Stdio::null()).output();
+                out.is_ok_and(|out| reads_parent_folders(&String::from_utf8_lossy(&out.stdout)))
+            })
+        })
     }
 }
 
@@ -949,7 +994,8 @@ impl SandboxEnforcer for Bubblewrap {
             Program::Argv(v) => v.clone(),
             Program::Shell(s) => vec!["/bin/sh".into(), "-c".into(), s.clone()],
         };
-        let host = Host::probe(run.state_dir);
+        let mut host = Host::probe(run.state_dir);
+        host.reads_parents = host.root && self.reads_parents();
         // Made before the arguments, so a registry inside a writable path is bound read-only.
         if let Some(registry) = host.registry.as_deref() {
             create_registry(registry)
@@ -1665,7 +1711,7 @@ mod tests {
     fn fr_x9l_linux_wsl_views_are_hidden() {
         let (_d, root) = scratch();
         let sandbox = Sandbox { read_all: true, paths: vec![], network: true, deny_read_globs: vec![] };
-        let host = Host { tmpdir: None, wsl_interop: true, wslg_duplicate_root: true, registry: None, root: false };
+        let host = Host { tmpdir: None, wsl_interop: true, wslg_duplicate_root: true, registry: None, ..Host::default() };
         let args = bwrap_args(&sandbox, &root, &host, false).unwrap().unwrap().args;
         assert!(find_seq(&args, &["--tmpfs", WSL_INTEROP_DIR]).is_some(), "{args:?}");
         assert!(find_seq(&args, &["--perms", "000", "--tmpfs", WSLG_DISTRO_ROOT]).is_some(), "{args:?}");
@@ -2025,6 +2071,40 @@ mod tests {
         let full = bwrap_args(&offline, &proj, &root_host, false).unwrap().unwrap().args;
         assert!(find_seq(&full, &["--unshare-user", "--uid", "65534", "--gid", "65534"]).is_some(), "{full:?}");
         assert!(find_seq(&full, &["--cap-drop", "ALL"]).is_some());
+    }
+
+    /// #1557: only bubblewrap 0.12.0 and 0.13.0 read the folders above a path, so only with them is
+    /// a folder that can be entered but not read refused, and the notice names the way out.
+    #[test]
+    fn fr_x9l_linux_root_node_asks_for_the_read_bit_only_where_bubblewrap_needs_it() {
+        for (version, reads) in [
+            ("bubblewrap 0.9.0\n", false),
+            ("bubblewrap 0.11.2\n", false),
+            ("bubblewrap 0.12.0\n", true),
+            ("bubblewrap 0.13.0\n", true),
+            ("bubblewrap 0.13.1\n", false),
+            ("bubblewrap 0.14.0\n", false),
+            ("", false),
+        ] {
+            assert_eq!(reads_parent_folders(version), reads, "{version:?}");
+        }
+
+        use std::os::unix::fs::PermissionsExt;
+        let (_d, root) = scratch();
+        let home = root.join("home");
+        let proj = home.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        // Every class has the same bits, so it does not matter who runs the test.
+        let missing = |mode: u32, read: bool| {
+            std::fs::set_permissions(&home, PermissionsExt::from_mode(mode)).unwrap();
+            let found = blocked_ancestor(&proj, read).filter(|(dir, _)| *dir == home).map(|(_, missing)| missing);
+            std::fs::set_permissions(&home, PermissionsExt::from_mode(0o755)).unwrap();
+            found
+        };
+        assert_eq!(missing(0o111, false), None);
+        assert_eq!(missing(0o111, true), Some(Missing::Read));
+        assert_eq!(missing(0o444, true), Some(Missing::Search));
+        assert_eq!(missing(0o555, true), None);
     }
 
     #[test]

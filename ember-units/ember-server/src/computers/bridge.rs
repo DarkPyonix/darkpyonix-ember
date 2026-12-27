@@ -37,7 +37,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
-use ember_network::transport::{Dialer, PeerAddr, PeerId};
+use ember_network::transport::{PeerAddr, PeerId};
+use ember_network::Network;
 use ember_network::work::client::WorkClient;
 use ember_network::work::{self as wire, ProcessEnd, ProcessWork};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -129,12 +130,12 @@ fn same_secret(a: &[u8], b: &[u8]) -> bool {
 
 impl ExecBridge {
     /// Binds the bridge's socket and starts accepting shim connections, which it forwards
-    /// through `dialer`, offering their execs to `offers`. Callable from synchronous
+    /// through `network`, offering their execs to `offers`. Callable from synchronous
     /// code inside a Tokio runtime (the session start hook). On Unix the socket is
     /// `agent/bridge-<8 hex>.sock` in the per-user socket directory, or in `sockets` when given
     /// (tests give their own).
     pub fn start(
-        dialer: Option<Dialer>,
+        network: Option<Network>,
         sockets: Option<&Path>,
         clis: Option<Arc<ServerClis>>,
         runs: Option<Arc<crate::runs::Runs>>,
@@ -142,13 +143,13 @@ impl ExecBridge {
         let handle = tokio::runtime::Handle::try_current().context("the exec bridge needs a Tokio runtime")?;
         let grants: Grants = Arc::default();
         let offers = Offers { clis, runs };
-        Self::bind(handle, dialer, sockets, grants, offers)
+        Self::bind(handle, network, sockets, grants, offers)
     }
 
     #[cfg(unix)]
     fn bind(
         handle: tokio::runtime::Handle,
-        dialer: Option<Dialer>,
+        network: Option<Network>,
         sockets: Option<&Path>,
         grants: Grants,
         offers: Offers,
@@ -172,7 +173,7 @@ impl ExecBridge {
                 loop {
                     match listener.accept().await {
                         Ok((conn, _)) => {
-                            tokio::spawn(serve_conn(conn, grants.clone(), dialer.clone(), offers.clone()));
+                            tokio::spawn(serve_conn(conn, grants.clone(), network.clone(), offers.clone()));
                         }
                         Err(e) => {
                             tracing::warn!("exec bridge accept failed: {e}");
@@ -188,7 +189,7 @@ impl ExecBridge {
     #[cfg(not(any(unix, windows)))]
     fn bind(
         _handle: tokio::runtime::Handle,
-        _dialer: Option<Dialer>,
+        _network: Option<Network>,
         _sockets: Option<&Path>,
         _grants: Grants,
         _offers: Offers,
@@ -199,7 +200,7 @@ impl ExecBridge {
     #[cfg(windows)]
     fn bind(
         handle: tokio::runtime::Handle,
-        dialer: Option<Dialer>,
+        network: Option<Network>,
         _sockets: Option<&Path>,
         grants: Grants,
         offers: Offers,
@@ -231,7 +232,7 @@ impl ExecBridge {
                     let this = std::mem::replace(&mut server, next);
                     match connected {
                         Ok(()) => {
-                            tokio::spawn(serve_conn(this, grants.clone(), dialer.clone(), offers.clone()));
+                            tokio::spawn(serve_conn(this, grants.clone(), network.clone(), offers.clone()));
                         }
                         Err(e) => tracing::warn!("exec bridge: pipe connect failed: {e}"),
                     }
@@ -304,14 +305,14 @@ trait NodeIo: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> NodeIo for T {}
 
 /// Opens a stream to `target`'s work service.
-async fn open_node(target: &BridgeTarget, dialer: Option<&Dialer>) -> Option<Box<dyn NodeIo>> {
+async fn open_node(target: &BridgeTarget, network: Option<&Network>) -> Option<Box<dyn NodeIo>> {
     match target {
         BridgeTarget::Peer(peer) => {
-            let Some(dialer) = dialer else {
+            let Some(network) = network else {
                 tracing::warn!(peer = %peer.peer.fmt_short(), "exec bridge: this server has no transport");
                 return None;
             };
-            match dialer.open_bi(peer, ember_network::work::SERVICE).await {
+            match network.open(peer, ember_network::work::SERVICE).await {
                 Ok(stream) => Some(Box::new(stream)),
                 Err(e) => {
                     tracing::warn!(peer = %peer.peer.fmt_short(), "exec bridge: {e}");
@@ -332,7 +333,7 @@ async fn open_node(target: &BridgeTarget, dialer: Option<&Dialer>) -> Option<Box
 /// One shim connection: the secret, the `Work` (offered the server CLIs), then a relay to the
 /// node's work service, which ends when either side closes. The node's frames are read whole
 /// and sent on unchanged; an exec's are also copied into its run (FR-L18.11).
-async fn serve_conn<S>(mut conn: S, grants: Grants, dialer: Option<Dialer>, offers: Offers)
+async fn serve_conn<S>(mut conn: S, grants: Grants, network: Option<Network>, offers: Offers)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -358,7 +359,7 @@ where
     };
     let _ending = offer(&mut work, &grant, &offers);
     let mut record = ExecRecord::start(&work, &grant, &offers);
-    let Some(mut stream) = open_node(&grant.target, dialer.as_ref()).await else { return };
+    let Some(mut stream) = open_node(&grant.target, network.as_ref()).await else { return };
     let sent = async {
         wire::write_frame(&mut stream, &work).await.map_err(std::io::Error::other)?;
         stream.flush().await

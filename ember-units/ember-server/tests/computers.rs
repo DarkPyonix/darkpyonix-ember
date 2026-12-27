@@ -11,7 +11,8 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use ember_network::node_proto::Health;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerAddr, SecretKey};
+use ember_network::transport::{PeerAddr, SecretKey};
+use ember_network::Network;
 use ember_platform::types::EnvInfo;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind, AgentRun, Detected, StartRequest};
@@ -44,10 +45,10 @@ fn env_for(host: &str) -> EnvInfo {
     }
 }
 
-/// A transport dialer on a network of its own: registration needs a transport (FR-X9h); the
+/// A server's network of its own: registration needs one (FR-X9h); the
 /// fakes answer every call, so nothing is dialed.
-fn dialer() -> Dialer {
-    Dialer::new(MemNetwork::new().transport())
+fn network() -> Network {
+    Network::in_memory(&MemNetwork::new())
 }
 
 /// A fresh peer id to register a computer by.
@@ -122,7 +123,7 @@ fn fixture() -> Fixture {
         Registry::new(store),
         fake_connector(),
         Some("/opt/ember/bin/ember-exec".into()),
-        Some(dialer()),
+        Some(network()),
     );
     computers.install(&sessions);
     Fixture { sessions, computers, starts }
@@ -224,7 +225,7 @@ fn hash_fixture(states: BTreeMap<(String, String), FileState>) -> (Fixture, Call
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(Capturing { starts: starts.clone() })];
     let store = Arc::new(Store::open_in_memory().unwrap());
     let sessions = Sessions::new(store.clone(), adapters);
-    let computers = Computers::with_transport(Registry::new(store), connector, None, Some(dialer()));
+    let computers = Computers::with_transport(Registry::new(store), connector, None, Some(network()));
     computers.install(&sessions);
     (Fixture { sessions, computers, starts }, calls)
 }
@@ -494,12 +495,11 @@ fn record(id: &str, agent: AgentKind) -> SessionRecord {
 #[tokio::test]
 async fn fr_x9i_claude_code_on_a_node_gets_the_shim_and_the_bridge_but_no_node_credentials() {
     let net = ember_network::transport::mem::MemNetwork::new();
-    let node_dialer = ember_network::transport::Dialer::new(net.transport());
     let c = Computers::with_transport(
         Registry::open_in_memory().unwrap(),
         fake_connector(),
         Some("/opt/ember/bin/ember-exec".into()),
-        Some(node_dialer),
+        Some(Network::in_memory(&net)),
     );
     let sockets = ember_platform::test_support::ScratchSocketDir::new();
     c.set_socket_dir(sockets.path().to_path_buf());
@@ -529,7 +529,7 @@ async fn fr_x9i_claude_code_on_a_node_gets_the_shim_and_the_bridge_but_no_node_c
     assert!(instr.contains("hostname pi"), "{instr}");
 
     // Without a shim the start fails rather than silently running Bash on the server.
-    let no_shim = Computers::with_transport(Registry::open_in_memory().unwrap(), fake_connector(), None, Some(dialer()));
+    let no_shim = Computers::with_transport(Registry::open_in_memory().unwrap(), fake_connector(), None, Some(network()));
     let pi2 = no_shim.register("pi", &peer()).unwrap();
     no_shim.registry().set_session_computer("s", &pi2.id, Some(&env_for("pi")), None).unwrap();
     let mut req = StartRequest::default();
@@ -797,7 +797,7 @@ fn flaky_fixture() -> (Fixture, Arc<Mutex<Vec<String>>>) {
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(Capturing { starts: starts.clone() })];
     let store = Arc::new(Store::open_in_memory().unwrap());
     let sessions = Sessions::new(store.clone(), adapters);
-    let computers = Computers::with_transport(Registry::new(store), connector, None, Some(dialer()));
+    let computers = Computers::with_transport(Registry::new(store), connector, None, Some(network()));
     computers.install(&sessions);
     computers.set_debounce(1);
     (Fixture { sessions, computers, starts }, down)
@@ -1013,7 +1013,7 @@ async fn fr_x9l_each_codex_session_gets_an_executor_of_its_own_which_its_next_la
         Registry::open_in_memory().unwrap(),
         fake_connector(),
         None,
-        Some(Dialer::new(net.transport())),
+        Some(Network::in_memory(&net)),
     );
     let node = PeerAddr::new(net.transport().peer_id());
     let pi = c.register("pi", &node).unwrap();

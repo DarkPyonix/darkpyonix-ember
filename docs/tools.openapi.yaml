@@ -103,8 +103,8 @@ paths:
         '401': {description: Authentication required}
         '404': {description: Unknown or non-Discord integration}
     put:
-      summary: Replace a Discord integration's owner name and bridges (FR-L38a)
-      description: A bridge set again unchanged keeps its cursors; a new bridge starts now and copies no history. Setting bridges connects the integration's Discord Gateway.
+      summary: Replace a Discord integration's bridges (FR-L38a)
+      description: A bridge set again unchanged keeps its cursors; a new bridge starts now and copies no history. Setting bridges connects the integration's Discord Gateway. The owner's messages carry the name of GET /api/owner/profile, or Owner while there is none.
       security: [{bearer: []}]
       requestBody:
         required: true
@@ -113,9 +113,8 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [owner_name, bridges]
+              required: [bridges]
               properties:
-                owner_name: {type: string, minLength: 1, maxLength: 100, description: The name the owner's Ember messages carry on Discord}
                 bridges:
                   type: array
                   items:
@@ -131,7 +130,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/DiscordBridges'}
-        '400': {description: Invalid owner name, Discord channel not provisioned or repeated, or Ember channel not found}
+        '400': {description: Discord channel not provisioned or repeated, or Ember channel not found}
         '401': {description: Authentication required}
         '403': {description: Owner privileges required}
         '404': {description: Unknown or non-Discord integration}
@@ -142,9 +141,8 @@ components:
   schemas:
     DiscordBridges:
       type: object
-      required: [owner_name, bridges, outcomes]
+      required: [bridges, outcomes]
       properties:
-        owner_name: {type: [string, 'null']}
         bridges:
           type: array
           items:

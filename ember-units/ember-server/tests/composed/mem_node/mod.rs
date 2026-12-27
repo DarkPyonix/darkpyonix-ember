@@ -1,5 +1,5 @@
 //! A server and real ember nodes on the in-memory transport (SPEC FR-X9h): every computer in
-//! these tests is registered by its peer id and reached through the server's dialer, never by an
+//! these tests is registered by its peer id and reached over the server's network, never by an
 //! HTTP URL: a node serves only work (FR-X9a).
 #![allow(dead_code)]
 
@@ -7,17 +7,16 @@ use std::future::Future;
 use std::sync::Arc;
 
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerAddr, SecretKey, Transport};
+use ember_network::transport::{PeerAddr, SecretKey};
 use ember_network::Network;
 use ember_node::api::Node;
 use ember_server::computers::{self, Computers, Registry};
-use ember_server::transport::ServerTransport;
 
-/// One in-memory network with this test's server transport on it. It keeps every node's network
+/// One in-memory network with this test's server on it. It keeps every node's network
 /// it served open for as long as it lives, so a test keeps the `MemNet` (not each `MemNode`).
 pub struct MemNet {
     pub net: MemNetwork,
-    pub st: ServerTransport,
+    pub server: Network,
     served: std::sync::Mutex<Vec<Network>>,
 }
 
@@ -30,27 +29,18 @@ impl Default for MemNet {
 impl MemNet {
     pub fn new() -> MemNet {
         let net = MemNetwork::new();
-        let st = ServerTransport::new(net.transport());
-        MemNet { net, st, served: std::sync::Mutex::new(Vec::new()) }
+        let server = Network::in_memory(&net);
+        MemNet { net, server, served: std::sync::Mutex::new(Vec::new()) }
     }
 
-    pub fn dialer(&self) -> Dialer {
-        self.st.dialer.clone()
-    }
-
-    /// The server's own transport.
-    pub fn server(&self) -> &Transport {
-        &self.st.transport
-    }
-
-    /// The connector a server with this transport uses.
+    /// The connector this server uses.
     pub fn connector(&self) -> computers::Connector {
-        computers::connector(Some(self.dialer()))
+        computers::connector(Some(self.server.clone()))
     }
 
-    /// `Computers` over `registry` that reach nodes through this server's dialer.
+    /// `Computers` over `registry` that reach nodes over this server's network.
     pub fn computers(&self, registry: Registry) -> Arc<Computers> {
-        Computers::with_transport(registry, self.connector(), None, Some(self.dialer()))
+        Computers::with_transport(registry, self.connector(), None, Some(self.server.clone()))
     }
 
     /// Serves `node`'s work wire on a new transport of this network that admits only this server.
@@ -129,7 +119,7 @@ impl MemNet {
     /// `MemNet`, for a stand-in node that answers a service itself.
     pub fn stand_in(&self) -> MemNode {
         let network = Network::in_memory(&self.net);
-        network.gate().allow(self.st.transport.peer_id());
+        network.gate().allow(self.server.peer_id());
         self.served.lock().unwrap().push(network.clone());
         MemNode { addr: PeerAddr::new(network.peer_id()), network }
     }

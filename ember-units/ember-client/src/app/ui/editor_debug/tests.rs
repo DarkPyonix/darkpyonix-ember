@@ -627,6 +627,62 @@ fn fr_l31_42_the_code_editor_passes_f5_and_shift_f5_on() {
     assert_eq!(vscode(&moved, Key::F8, "", false), Some(Action::Debug), "bound in keybindings.json");
 }
 
+// F9 (`editor.debug.action.toggleBreakpoint`), and Ctrl+F8 or ⌘F8 in the JetBrains keymap (#1556).
+#[test]
+fn fr_l31_42_the_toggle_breakpoint_key_works_in_the_code_editor_under_both_keymaps() {
+    use compose_rust::Key;
+    let toggle = Some(Action::ToggleBreakpoint);
+    for os in [Os::Mac, Os::Other] {
+        let (ctrl, meta) = (os == Os::Other, os == Os::Mac);
+        let press = |keymap, rules: &[KeybindingRule], key, ctrl, meta| {
+            code_key_action(keymap, os, rules, key, "", ctrl, false, false, meta)
+        };
+        assert_eq!(press(Keymap::VsCode, &[], Key::F9, false, false), toggle, "{os:?}");
+        assert_eq!(press(Keymap::JetBrains, &[], Key::F8, ctrl, meta), toggle, "{os:?}");
+        assert_eq!(press(Keymap::JetBrains, &[], Key::F9, false, false), None, "{os:?}");
+
+        let rule = |key: &str, command: &str| KeybindingRule {
+            key: key.into(),
+            command: command.into(),
+            when: None,
+            args: None,
+        };
+        let moved = [
+            rule("f9", "-editor.debug.action.toggleBreakpoint"),
+            rule("f8", "editor.debug.action.toggleBreakpoint"),
+        ];
+        assert_eq!(press(Keymap::VsCode, &moved, Key::F9, false, false), None, "{os:?} removed");
+        assert_eq!(press(Keymap::VsCode, &moved, Key::F8, false, false), toggle, "{os:?} moved");
+    }
+}
+
+// The key asks for what a press in the gutter of the caret's line asks for, so it adds the
+// breakpoint and takes it away again as the gutter does.
+#[test]
+fn fr_l31_42_the_toggle_breakpoint_key_asks_what_the_gutter_of_the_carets_line_asks() {
+    let gutter = toggle_from_gutter(&uri(), BREAKPOINT_ACTION | 3);
+    assert!(gutter.is_some());
+    assert_eq!(toggle_at(Some(uri()), 3), gutter);
+    assert_eq!(toggle_at(None, 3), None, "no file is shown");
+}
+
+// Only the code editor's key: elsewhere the page leaves it alone, and the palette lists it.
+#[test]
+fn fr_l31_42_toggle_breakpoint_is_in_the_palette_and_its_key_is_the_code_editors() {
+    use crate::app::ui::palette::{Payload, action_items};
+    for action in Action::ALL {
+        assert_eq!(action.key_needs_code_focus(), action == Action::ToggleBreakpoint, "{action:?}");
+    }
+    for (keymap, hint) in [(Keymap::VsCode, "F9"), (Keymap::JetBrains, "Ctrl+F8")] {
+        let items = action_items(keymap, Os::Other);
+        let row = items
+            .iter()
+            .find(|item| matches!(item.payload, Payload::Action(Action::ToggleBreakpoint)))
+            .expect("a palette row");
+        assert_eq!((row.title.as_str(), row.hint.as_str(), row.enabled), ("중단점 설정/해제", hint, true));
+    }
+}
+
 // Ctrl+F5 (`workbench.action.debug.run`): the chosen configuration with `noDebug`, also while a
 // session runs or is stopped, as Code-OSS starts another session.
 #[test]

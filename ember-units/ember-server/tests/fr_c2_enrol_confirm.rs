@@ -643,3 +643,35 @@ async fn fr_c2_post_computers_with_a_duplicate_peer_is_400_and_the_real_confirm_
     assert_eq!(b["status"], "awaiting_confirmation");
     assert_eq!(b["registered_by"], "peer");
 }
+
+/// The probe after a confirm runs beside it: a node that is off is registered all the same.
+#[tokio::test]
+async fn fr_c2c_a_node_that_is_off_does_not_fail_the_confirm() {
+    // The network outlives the probe, so the dial fails because the node is not on it.
+    let net = ember_network::transport::mem::MemNetwork::new();
+    let network = ember_network::Network::in_memory(&net);
+    let mut computers: Option<Arc<Computers>> = None;
+    let f = fx_with(|store| {
+        let c = Computers::with_transport(
+            Registry::new(store.clone()),
+            ember_server::computers::connector(Some(network.clone())),
+            None,
+            Some(network.clone()),
+        );
+        computers = Some(c.clone());
+        Arc::new(ComputersRegistrar::new(c))
+    });
+    let computers = computers.unwrap();
+    let (i, peer) = peer_node(None);
+    let eid = redeem_info(&f, "off-box", &i);
+    let fp = ember_network::transport::fingerprint_hex(&peer).unwrap();
+    let h = format!("Bearer {}", f.token);
+    let (st, body, text) =
+        call(&f.app, Method::POST, &path(&eid, "/confirm"), Some(&h), Some(json!({ "expect_fingerprint": fp }))).await;
+    assert_eq!(st, StatusCode::OK, "{text}");
+    assert_eq!(body["name"], "off-box");
+
+    let status = computers.status(body["computer_id"].as_str().unwrap()).await.unwrap();
+    assert_eq!(status.reachable, Some(false), "the node is off");
+    assert_eq!(computers.registry().list().unwrap().len(), 1, "the failed probe takes nothing back");
+}

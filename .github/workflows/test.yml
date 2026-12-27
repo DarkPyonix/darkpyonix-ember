@@ -17,7 +17,7 @@
 #   client         cargo clippy and test of ember-units/ember-client, the `ide-webview` feature
 #                  and its binary
 #   crates         cargo clippy and test of ember-server (also with `live-cli`, whose tests
-#                  compile here and run before each release, SPEC FR-D6), ember-node, ember-platform,
+#                  compile here and are run by the owner, SPEC FR-D6), ember-node, ember-platform,
 #                  ember-network and ember-web-native (FR-L41.1), one after another, and the
 #                  release `measure` gates (node: FR-X5, NFR-P1; network: NFR-N1)
 #   macos          the editor core links Oniguruma (a C library) on macOS, and the platform

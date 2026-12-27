@@ -16,6 +16,7 @@ stand_in rpm 'for f; do :; done; sed "s|^|/usr/bin/|" "$f"'
 stand_in pkgutil 'for f; do :; done; sed "s|^|./Ember.app/Contents/MacOS/|" "$f"'
 stand_in hdiutil '[ "$1" = attach ] || exit 0
 at="${5:?}/Ember.app/Contents/MacOS"; mkdir -p "$at"; while read -r p; do : > "$at/$p"; done < "$2"'
+# The packager puts the programs in lib/ember-app and a link to ember-app in bin.
 # As the real one: an app that is installed already is refused, and a bundle needs its runtime
 # unless --no-deps. The release job has the app installed, because building the Flatpak does that.
 stand_in flatpak 'at="${FLATPAK_USER_DIR:-$(dirname "$0")/../flatpak}/app"
@@ -23,7 +24,8 @@ case "$*" in
   *uninstall*) rm -rf "$at" ;;
   *install*) [ ! -d "$at" ] || { echo "Error: already installed" >&2; exit 1; }
      case "$*" in *--no-deps*) ;; *) echo "error: requires the runtime" >&2; exit 1 ;; esac
-     for f; do :; done; mkdir -p "$at/files/lib/ember-app"
+     for f; do :; done; mkdir -p "$at/files/lib/ember-app" "$at/files/bin"
+     ln -s ../lib/ember-app/ember-app "$at/files/bin/ember-app"
      while read -r p; do : > "$at/files/lib/ember-app/$p"; done < "$f" ;;
   *--show-location*) echo "$at" ;;
 esac'

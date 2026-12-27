@@ -334,7 +334,7 @@ async fn node_refuses_a_revoked_server() {
     assert_eq!(status.reachable, Some(false));
 
     // Another server (unknown peer) is refused too.
-    let other = start_server(net.transport());
+    let other = start_server(Network::in_memory(&net));
     let gpu = other.computers.register("gpu", &PeerAddr::new(n.node_t.peer_id())).unwrap();
     assert!(within(other.computers.work(&gpu.id).unwrap().describe_now()).await.is_err());
 }
@@ -369,7 +369,7 @@ async fn device_health(device: &Dialer, server: &Network) -> Result<Value, Strin
 #[tokio::test]
 async fn server_api_over_the_transport_admits_only_devices() {
     let net = MemNetwork::new();
-    let (server_t, phone_t, stranger_t) = (net.transport(), net.transport(), net.transport());
+    let (server_t, phone_t, stranger_t) = (Network::in_memory(&net), net.transport(), net.transport());
     let store = Arc::new(Store::open_in_memory().unwrap());
     let devices = Devices::open(store.clone()).unwrap();
     let sessions = Sessions::new(store, vec![Arc::new(ScriptedAdapter) as Arc<dyn AgentAdapter>]);

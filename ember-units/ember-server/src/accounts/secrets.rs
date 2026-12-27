@@ -263,6 +263,10 @@ pub fn list_providers(store: &Store) -> anyhow::Result<Vec<ApiProvider>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+pub(crate) fn provider_exists(conn: &rusqlite::Connection, id: &str) -> anyhow::Result<bool> {
+    Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM api_providers WHERE id = ?1)", params![id], |r| r.get(0))?)
+}
+
 pub fn delete_provider(store: &Store, id: &str) -> anyhow::Result<bool> {
     Ok(store
         .conn()

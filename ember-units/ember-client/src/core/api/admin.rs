@@ -445,6 +445,9 @@ pub struct ServerProfile {
     pub policy: String,
     pub on_fail: String,
     pub proxy: Option<String>,
+    /// The API-key provider whose key the proxy takes, by id (FR-U6).
+    #[serde(default)]
+    pub proxy_provider: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -1575,13 +1578,14 @@ mod tests {
 
         let p: ServerProfile = serde_json::from_value(json!({
             "id": "pf-1", "name": "업무용", "harness": "codex", "mode": "auto", "accounts": ["a", "b"],
-            "threshold": 90, "policy": "most_left", "on_fail": "next_account", "proxy": null
+            "threshold": 90, "policy": "most_left", "on_fail": "next_account", "proxy": "http://127.0.0.1:4000", "proxy_provider": "pv-1"
         }))
         .unwrap();
         assert_eq!(p.id, "pf-1");
         let body = serde_json::to_value(&p).unwrap();
         assert!(body.get("id").is_none(), "the id is the path, never the body: {body}");
         assert_eq!(body["policy"], "most_left");
+        assert_eq!(body["proxy_provider"], "pv-1", "a change made here keeps the proxy's key");
 
         let m: AgentModelsResponse = serde_json::from_value(json!({ "agents": [
             { "agent": "codex", "models": [], "modes": ["ask", "edits", "bypass"], "error": "codex model/list timed out" },

@@ -13,6 +13,8 @@
 
 #![allow(non_snake_case)]
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Mutex;
 
 use compose_rust::drawing::DrawList;
@@ -224,6 +226,19 @@ impl ProfileEditor {
                 f(p);
             }
         });
+    }
+
+    /// Takes the proxy address as typed. An empty field changes nothing: the switch turns the
+    /// proxy off, and a proxy turned off while the field had the focus stays off.
+    fn set_proxy(&self, typed: &str) {
+        let v = typed.trim().to_string();
+        if !v.is_empty() {
+            self.apply(move |p| {
+                if p.proxy.is_some() {
+                    p.proxy = Some(v);
+                }
+            });
+        }
     }
 }
 
@@ -2212,6 +2227,7 @@ fn ProfileCard(
         store: *store,
         id,
     };
+    let typed_proxy = remember(|| Rc::new(RefCell::new(String::new())));
 
     // The header owns copies of what it shows: the rows below move parts of the profile into
     // their handlers.
@@ -2423,16 +2439,13 @@ fn ProfileCard(
                 let has_proxy = p.proxy.is_some();
                 SettingRow(
                     "모델 프록시",
-                    "하네스의 API 주소를 프록시로 돌려 다른 출처의 모델을 씁니다. 프록시 서버는 Ember에 들어 있지 않습니다.",
+                    "하네스의 API 주소를 프록시로 돌려 다른 출처의 모델을 씁니다. 에이전트가 다음에 시작할 때부터 적용됩니다. 프록시 서버는 Ember에 들어 있지 않습니다.",
                     move || {
                         if is_proxy {
                             MockSwitch("모델 프록시", has_proxy, true, move |on| {
                                 ed_proxy.apply(move |p| {
-                                    p.proxy = if on {
-                                        Some("http://127.0.0.1:4000".to_string())
-                                    } else {
-                                        None
-                                    };
+                                    p.proxy = on.then(|| "http://127.0.0.1:4000".to_string());
+                                    p.proxy_provider = None;
                                 });
                             });
                         } else {
@@ -2442,7 +2455,10 @@ fn ProfileCard(
                 );
 
                 if is_proxy && has_proxy {
+                    // Kept when the field is left: a half-typed address is one an agent could start with.
                     let ed_purl = ed.clone();
+                    let (typed_change, typed_submit, typed_lost) = (typed_proxy.clone(), typed_proxy.clone(), typed_proxy.clone());
+                    let ed_submit = ed.clone();
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
                         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                             Label("프록시 주소", Fs::Xs, Weight::Regular, Some(paint(theme.palette.muted)), None);
@@ -2451,9 +2467,10 @@ fn ProfileCard(
                                 fill_max_width: true,
                                 placeholder: proxy_hint,
                                 on_value_change: Some(Box::new(move |v: String| {
-                                    let v = v.trim().to_string();
-                                    ed_purl.apply(move |p| p.proxy = (!v.is_empty()).then_some(v));
+                                    *typed_change.borrow_mut() = v;
                                 })),
+                                on_submit: Some(Box::new(move |_| ed_submit.set_proxy(&typed_submit.borrow()))),
+                                on_focus_lost: Some(Box::new(move || ed_purl.set_proxy(&typed_lost.borrow()))),
                                 ..Default::default()
                             });
                         }) };
@@ -2812,6 +2829,7 @@ pub fn sample_store() -> AgentStore {
         policy: Routing::Order,
         on_fail: OnFail::NextAccount,
         proxy: None,
+        proxy_provider: None,
     };
     let mut store = AgentStore::new();
     // The sample's settings: nothing stored, so every harness shows its default (shim on).
@@ -2988,6 +3006,7 @@ mod tests {
             policy: Routing::Order,
             on_fail: OnFail::NextAccount,
             proxy: None,
+            proxy_provider: None,
         }
     }
 
@@ -4140,6 +4159,55 @@ mod tests {
             effective_default(AgentHarness::Antigravity, None, &ps),
             None
         );
+    }
+
+    #[test]
+    fn fr_u6_the_proxy_address_is_kept_when_the_field_is_left() {
+        use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
+        use compose_rust::{EventPayload, PropertyKind};
+        let _guard = crate::app::services::test_guard();
+        let kept: Rc<RefCell<Option<MutableState<AgentStore>>>> = Rc::default();
+        let out = kept.clone();
+        let mut host = Host::new(move || {
+            let out = out.clone();
+            Box::new(Recomposer::new(move || {
+                let p = Profile { proxy: Some("http://127.0.0.1:4000".into()), ..profile_of("pf-1", AgentHarness::Codex) };
+                let first = p.clone();
+                let store = remember(move || {
+                    let mut s = AgentStore::default();
+                    s.profiles = vec![first];
+                    mutable_state_of(s)
+                });
+                *out.borrow_mut() = Some(store);
+                ProfileCard(p, true, &AgentsLive::default(), &store, false);
+            }))
+        });
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let handlers = |want: PropertyKind| -> Vec<(u32, u64)> {
+            batch
+                .iter()
+                .filter_map(|m| match m {
+                    Mutation::SetProp { node_id, property, value: PropertyValue::Integer(h) } if *property == want => Some((*node_id, *h as u64)),
+                    _ => None,
+                })
+                .collect()
+        };
+        // The address field is the one that takes a submit; the name field takes none.
+        let fields = handlers(PropertyKind::OnSubmit);
+        assert_eq!(fields.len(), 1, "{fields:?}");
+        let field = fields[0].0;
+        let handler = |want: PropertyKind| handlers(want).into_iter().find(|(node, _)| *node == field).map(|(_, h)| h);
+        let change = handler(PropertyKind::OnValueChange).expect("typing is heard");
+        let lost = handler(PropertyKind::OnFocusLost).expect("leaving is heard");
+        let proxy = || kept.borrow().as_ref().unwrap().get().profiles[0].proxy.clone().unwrap();
+
+        host.dispatch(HostEvent::new(field, lost, EventPayload::FocusLost)).expect("blur");
+        assert_eq!(proxy(), "http://127.0.0.1:4000", "nothing was typed");
+        host.dispatch(HostEvent::new(field, change, EventPayload::TextChanged("http://proxy"))).expect("type");
+        assert_eq!(proxy(), "http://127.0.0.1:4000", "a half-typed address is not stored");
+        host.dispatch(HostEvent::new(field, change, EventPayload::TextChanged(" http://proxy.example.com "))).expect("type");
+        host.dispatch(HostEvent::new(field, lost, EventPayload::FocusLost)).expect("blur");
+        assert_eq!(proxy(), "http://proxy.example.com");
     }
 
     #[test]

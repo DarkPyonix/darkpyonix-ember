@@ -26,6 +26,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::profiles;
 use super::secrets::{self, ApiProvider};
 use super::{Account, AccountError, Accounts, LoginInstructions};
 use crate::agents::AgentKind;
@@ -244,6 +245,13 @@ async fn delete_provider(
     State(a): State<Arc<Accounts>>,
     Path(id): Path<String>,
 ) -> ApiResult<impl IntoResponse> {
+    let users = profiles::using_provider(a.store(), &id)?;
+    if !users.is_empty() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("provider {id} holds the model proxy key of {}", users.join(", ")),
+        ));
+    }
     if secrets::delete_provider(a.store(), &id)? {
         Ok(StatusCode::NO_CONTENT)
     } else {

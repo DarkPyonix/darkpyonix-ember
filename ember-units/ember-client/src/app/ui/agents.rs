@@ -355,9 +355,10 @@ pub struct Profile {
     pub threshold: u8,
     pub policy: Routing,
     pub on_fail: OnFail,
-    /// The optional model proxy (FR-U6): a free-text endpoint label. `None` is the harness's
-    /// own provider.
+    /// The base URL of the model proxy (FR-U6). `None` is the harness's own provider.
     pub proxy: Option<String>,
+    /// The API-key provider whose key the proxy takes, by id. It goes with the proxy.
+    pub proxy_provider: Option<String>,
 }
 
 /// What the client knows of one account for routing: remaining usage is `None` because the
@@ -573,6 +574,7 @@ pub fn new_profile(profiles: &[Profile], harness: AgentHarness, account: &str) -
         policy: Routing::Order,
         on_fail: OnFail::Wait,
         proxy: None,
+        proxy_provider: None,
     }
 }
 
@@ -1050,6 +1052,7 @@ pub fn profile_to_server(p: &Profile) -> Option<crate::core::api::ServerProfile>
         }
         .into(),
         proxy: p.proxy.clone(),
+        proxy_provider: p.proxy_provider.clone(),
     })
 }
 
@@ -1079,6 +1082,7 @@ pub fn profile_from_server(p: &crate::core::api::ServerProfile) -> Option<Profil
             _ => return None,
         },
         proxy: p.proxy.clone(),
+        proxy_provider: p.proxy_provider.clone(),
     })
 }
 
@@ -1713,6 +1717,7 @@ mod tests {
             policy: Routing::Order,
             on_fail: OnFail::NextAccount,
             proxy: None,
+            proxy_provider: None,
         }
     }
 
@@ -2583,6 +2588,7 @@ mod tests {
             policy: Routing::MostLeft,
             on_fail: OnFail::NextAccount,
             proxy: None,
+            proxy_provider: None,
         }
     }
 

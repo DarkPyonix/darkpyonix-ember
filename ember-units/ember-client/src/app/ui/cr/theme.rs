@@ -15,6 +15,7 @@
 //! Layered card and sheet shadow tokens follow the mockup (#214).
 
 use compose_rust::{Color, Paint};
+use compose_rust::runtime::{disposable_effect, mutable_state_of, on_dispose, remember};
 use compose_rust::ui::{Modifier, Shadow};
 
 // `Scheme` and `ThemePref` are plain enums that `SharedUi` and `Prefs` already hold, so the
@@ -29,6 +30,19 @@ pub fn system_scheme() -> Scheme {
         Some(compose_rust::SystemColorScheme::Dark) => Scheme::Dark,
         _ => Scheme::Light,
     }
+}
+
+/// [`system_scheme`] for a composable that nothing else recomposes: it composes again when the
+/// system's appearance changes.
+pub fn followed_system_scheme() -> Scheme {
+    let reports = remember(|| mutable_state_of(0u32));
+    disposable_effect((), move || {
+        let subscription =
+            compose_rust::subscribe_system_color_scheme(std::sync::Arc::new(move || reports.update(|n| *n += 1)));
+        on_dispose(move || drop(subscription))
+    });
+    reports.get();
+    system_scheme()
 }
 
 /// One colour and its soft background pair (the data palette).

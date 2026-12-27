@@ -1427,6 +1427,13 @@ pub fn EditorPane(editor: crate::app::open_editors::OpenEditor, opened: (f32, f3
             });
         })
     });
+    // The page is a Dioxus tree, which does not follow the app's theme by itself (NFR-L3).
+    let theme = shared_ui().theme_pref.get();
+    let scheme = theme.resolve(followed_system_scheme());
+    compose_rust::runtime::disposable_effect((theme, scheme), move || {
+        open_editors::look_changed(window);
+        compose_rust::runtime::on_dispose(|| {})
+    });
     // Opening the same editor again brings its window to the front.
     let focus = editor.focus;
     compose_rust::runtime::disposable_effect(focus, move || {
@@ -2606,7 +2613,7 @@ mod tests {
     fn drawing_probe() -> dioxus_compose::Element {
         use dioxus_compose::prelude::*;
         let window = crate::app::open_editors::current();
-        use_hook(|| crate::app::open_editors::on_activity(move || DRAWN.with_borrow_mut(|d| d.push(window))));
+        use_hook(|| crate::app::open_editors::on_window_change(move || DRAWN.with_borrow_mut(|d| d.push(window))));
         rsx! { Text { text: "editor" } }
     }
 

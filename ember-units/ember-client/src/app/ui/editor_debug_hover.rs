@@ -687,6 +687,12 @@ pub(crate) mod view {
         });
     }
 
+    /// Where the editor of `window` drew the card's expression, for a test without a renderer.
+    #[cfg(test)]
+    pub fn placed(window: u32, rect: compose_rust::code::CodeRect) {
+        RECT.with_in(window, |r| r.set(Some(rect)));
+    }
+
     /// The card over the editor, while a value is shown and its place is known.
     pub fn card(s: &Shared) -> Element {
         let Some(model) = HOVER.with_borrow(|h| h.card(Instant::now())) else { return rsx! {} };

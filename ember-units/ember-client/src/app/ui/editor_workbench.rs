@@ -1941,6 +1941,7 @@ pub mod page {
                     if let Some(path) = current.as_deref() {
                         {breadcrumbs(&s, path)}
                         {crate::app::ui::editor_debug::breakpoint_editor(&s, path)}
+                        {crate::app::ui::editor_debug::gutter_menu(&s, path)}
                     }
                     {crate::app::ui::editor_states::view::banners(&s, current.as_deref())}
                     if *s.find.open.read() && active.is_some() { {find_bar(&s)} }

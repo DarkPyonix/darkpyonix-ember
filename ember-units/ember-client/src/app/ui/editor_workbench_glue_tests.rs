@@ -420,6 +420,7 @@ fn fr_l31_42_the_gutter_menu_adds_a_conditional_breakpoint_when_its_editor_is_sa
             condition: Some("x > 1".into()),
             hit_condition: None,
             log_message: None,
+            triggered_by: None,
         }]
     );
     assert_eq!(page.find("id", "debug-breakpoint-editor"), None, "저장 closes the editor");

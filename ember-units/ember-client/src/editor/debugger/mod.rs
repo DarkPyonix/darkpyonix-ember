@@ -77,6 +77,10 @@ use launch::{config_name, parse_launch_json, LaunchFile, VarContext, LAUNCH_JSON
 /// (`rawDebugSession.shutdown` waits 500 ms).
 pub const DISCONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// How long Run to Line waits for an adapter to verify its breakpoint
+/// (`debugService.addAndValidateBreakpoints`).
+pub const VERIFY_TIMEOUT: Duration = Duration::from_secs(2);
+
 // ---- what the window reads --------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
@@ -484,14 +488,23 @@ pub enum DebugRequest {
         condition: Option<String>,
         hit_condition: Option<String>,
         log_message: Option<String>,
+        /// The id of the breakpoint it waits for.
+        triggered_by: Option<String>,
     },
-    /// Replace the condition, hit condition, log message and enabled flag of a breakpoint.
+    /// Replace the condition, hit condition, log message, trigger and enabled flag of a
+    /// breakpoint.
     EditBreakpoint {
         id: String,
         condition: Option<String>,
         hit_condition: Option<String>,
         log_message: Option<String>,
+        triggered_by: Option<String>,
         enabled: bool,
+    },
+    /// Continue the shown stopped session to `line` of `uri` (`debugService.runTo`).
+    RunToLine {
+        uri: UriComponents,
+        line: u32,
     },
     RemoveBreakpoint {
         id: String,
@@ -839,6 +852,9 @@ struct Session {
     compound: Option<u64>,
     /// The parent restarts and stops this session (`lifecycleManagedByParent`).
     managed_by_parent: bool,
+    /// The last stop was at a breakpoint the adapter did not name: the place of its top frame
+    /// tells which.
+    find_hit: bool,
 }
 
 impl Session {
@@ -878,6 +894,19 @@ pub struct DebugState {
     chains: HashMap<u64, Chain>,
     /// Compound roots whose sessions were stopped together already (`DebugCompoundRoot.stopped`).
     stopped_compounds: HashSet<u64>,
+    run_to: Option<RunTo>,
+}
+
+/// A [`DebugRequest::RunToLine`] on its way to a line that had no breakpoint.
+#[derive(Debug)]
+struct RunTo {
+    session: String,
+    thread_id: i64,
+    /// The breakpoint added for it, removed when the session next stops or ends.
+    breakpoint: String,
+    /// The thread goes on when an adapter has verified the breakpoint, or at this time; `None`
+    /// once it was told to.
+    wait_until: Option<Instant>,
 }
 
 /// One [`DebugRequest::ProvideConfigurations`]: the activations, then every provider of the type,
@@ -1048,7 +1077,7 @@ fn send_file(
     initial: bool,
     out: &mut Vec<Out>,
 ) {
-    let enabled = bps.enabled_in(uri);
+    let enabled = bps.enabled_in(uri, &s.id);
     let args = set_breakpoints_args(uri, &enabled);
     let ids: Vec<String> = enabled.iter().map(|b| b.id.clone()).collect();
     send_dap(
@@ -1143,6 +1172,7 @@ impl DebugState {
             hovers: HashMap::new(),
             chains: HashMap::new(),
             stopped_compounds: HashSet::new(),
+            run_to: None,
         }
     }
 
@@ -1478,12 +1508,12 @@ impl DebugState {
                 })),
             },
             DebugRequest::ToggleBreakpoint { uri, line } => {
-                let (id, added, touched) = self.breakpoints.toggle(&uri, line);
+                let (ids, added, touched) = self.breakpoints.toggle(&uri, line);
                 let mut delta = BreakpointsDelta::default();
                 if added {
-                    delta.added.extend(self.breakpoints.dto(&id));
+                    delta.added.extend(ids.iter().filter_map(|id| self.breakpoints.dto(id)));
                 } else {
-                    delta.removed.push(id);
+                    delta.removed = ids;
                 }
                 self.breakpoints_changed(delta, touched, &mut out);
             }
@@ -1494,6 +1524,7 @@ impl DebugState {
                 condition,
                 hit_condition,
                 log_message,
+                triggered_by,
             } => {
                 let id = self.breakpoints.add_source(
                     None,
@@ -1505,6 +1536,7 @@ impl DebugState {
                     log_message,
                     true,
                 );
+                self.breakpoints.set_trigger(&id, triggered_by);
                 let mut delta = BreakpointsDelta::default();
                 delta.added.extend(self.breakpoints.dto(&id));
                 self.breakpoints_changed(
@@ -1521,26 +1553,23 @@ impl DebugState {
                 condition,
                 hit_condition,
                 log_message,
+                triggered_by,
                 enabled,
             } => {
-                if let Some(touched) =
-                    self.breakpoints
-                        .edit(&id, condition, hit_condition, log_message, enabled)
-                {
-                    let mut delta = BreakpointsDelta::default();
-                    delta.changed.extend(self.breakpoints.dto(&id));
-                    self.breakpoints_changed(delta, touched, &mut out);
+                let edited = self.breakpoints.edit(
+                    &id,
+                    condition,
+                    hit_condition,
+                    log_message,
+                    triggered_by,
+                    enabled,
+                );
+                if let Some(touched) = edited {
+                    self.breakpoints_changed(BreakpointsDelta::default(), touched, &mut out);
                 }
             }
-            DebugRequest::RemoveBreakpoint { id } => {
-                if let Some(touched) = self.breakpoints.remove(&id) {
-                    let delta = BreakpointsDelta {
-                        removed: vec![id],
-                        ..Default::default()
-                    };
-                    self.breakpoints_changed(delta, touched, &mut out);
-                }
-            }
+            DebugRequest::RemoveBreakpoint { id } => self.remove_breakpoint(id, &mut out),
+            DebugRequest::RunToLine { uri, line } => self.run_to_line(uri, line, &mut out),
             DebugRequest::AddFunctionBreakpoint { name } => {
                 let id = self
                     .breakpoints
@@ -1734,14 +1763,108 @@ impl DebugState {
 
     // ---- breakpoint changes -------------------------------------------------------------------
 
+    fn remove_breakpoint(&mut self, id: String, out: &mut Vec<Out>) {
+        if let Some(touched) = self.breakpoints.remove(&id) {
+            let delta = BreakpointsDelta {
+                removed: vec![id],
+                ..Default::default()
+            };
+            self.breakpoints_changed(delta, touched, out);
+        }
+    }
+
+    // ---- Run to Line (`debugService.runTo`) -----------------------------------------------------
+
+    fn run_to_line(&mut self, uri: UriComponents, line: u32, out: &mut Vec<Out>) {
+        let Some(i) = self.active.as_deref().and_then(|a| self.idx(a)) else {
+            return;
+        };
+        let s = &self.sessions[i];
+        let SessionState::Stopped { thread_id, .. } = &s.state else {
+            return;
+        };
+        let Some(thread_id) = s.thread_id.or(*thread_id) else {
+            return;
+        };
+        let session = s.id.clone();
+        // One that still waits gives way to this one.
+        self.drop_run_to(out);
+        if self.breakpoints.is_on(&uri, line) {
+            self.thread_command(&session, "continue", thread_id, true, out);
+            return;
+        }
+        let id = self
+            .breakpoints
+            .add_source(None, uri.clone(), line, None, None, None, None, true);
+        self.run_to = Some(RunTo {
+            session,
+            thread_id,
+            breakpoint: id.clone(),
+            wait_until: Some(self.now + VERIFY_TIMEOUT),
+        });
+        let mut delta = BreakpointsDelta::default();
+        delta.added.extend(self.breakpoints.dto(&id));
+        let touched = Touched {
+            files: vec![uri],
+            ..Default::default()
+        };
+        self.breakpoints_changed(delta, touched, out);
+    }
+
+    /// Continue the thread of a Run to Line whose breakpoint an adapter has verified, or whose
+    /// wait is over. A session that went on by itself is left alone.
+    fn go_on_to_line(&mut self, out: &mut Vec<Out>) {
+        let now = self.now;
+        let Some(run) = self.run_to.as_mut() else { return };
+        let verified = self
+            .breakpoints
+            .find_source(&run.breakpoint)
+            .is_some_and(|b| b.verified);
+        if !run.wait_until.is_some_and(|at| verified || at <= now) {
+            return;
+        }
+        run.wait_until = None;
+        let (session, thread_id) = (run.session.clone(), run.thread_id);
+        let stopped = self
+            .idx(&session)
+            .is_some_and(|i| matches!(self.sessions[i].state, SessionState::Stopped { .. }));
+        if stopped {
+            self.thread_command(&session, "continue", thread_id, true, out);
+        }
+    }
+
+    /// Remove the breakpoint of a Run to Line.
+    fn drop_run_to(&mut self, out: &mut Vec<Out>) {
+        if let Some(run) = self.run_to.take() {
+            self.remove_breakpoint(run.breakpoint, out);
+        }
+    }
+
+    /// Session `sid` stopped or ended: a Run to Line in it is over.
+    fn end_run_to(&mut self, sid: &str, out: &mut Vec<Out>) {
+        if self.run_to.as_ref().is_some_and(|run| run.session == sid) {
+            self.drop_run_to(out);
+        }
+    }
+
+    /// Session `sid` hit the breakpoints `hit`: send it the ones that waited for them.
+    fn send_triggered(&mut self, sid: &str, hit: &[String], out: &mut Vec<Out>) {
+        let Some(i) = self.idx(sid) else { return };
+        for file in self.breakpoints.trigger(sid, hit) {
+            send_file(&mut self.sessions[i], &self.breakpoints, &file, false, out);
+        }
+    }
+
     /// A change of the registry: tell the window, the extension host and the running sessions.
     fn breakpoints_changed(
         &mut self,
-        delta: BreakpointsDelta,
+        mut delta: BreakpointsDelta,
         touched: Touched,
         out: &mut Vec<Out>,
     ) {
         self.emit_breakpoints(out);
+        let changed = touched.changed.iter();
+        delta.changed.extend(changed.filter_map(|id| self.breakpoints.dto(id)));
         if !delta.is_empty() {
             out.push(Out::Rpc(wire::accept_breakpoints_delta(&delta)));
         }
@@ -2205,6 +2328,7 @@ impl DebugState {
             ending: None,
             compound: st.origin.compound,
             managed_by_parent: st.origin.managed_by_parent,
+            find_hit: false,
         });
         if self.active.is_none() || st.origin.parent.is_none() {
             self.active = Some(id.clone());
@@ -2425,6 +2549,9 @@ impl DebugState {
                 if s.state == SessionState::Terminated || s.ending.is_some() {
                     return;
                 }
+                for file in self.breakpoints.untrigger(&session) {
+                    send_file(s, &self.breakpoints, &file, false, out);
+                }
                 let args = json!({ "arguments": s.configuration.clone() });
                 send_dap(s, "restart", args, Dap::Other, out);
             }
@@ -2605,6 +2732,20 @@ impl DebugState {
         out
     }
 
+    /// The file and place of the top frame of a `stackTrace` answer.
+    fn top_frame_place(&self, body: &Value) -> Option<(UriComponents, breakpoints::FramePlace)> {
+        let frame = body.get("stackFrames")?.get(0)?;
+        let uri = self.uri_of(frame.get("source"))?;
+        let (line, column) = (u32_of(frame, "line")?, u32_of(frame, "column")?);
+        let place = breakpoints::FramePlace {
+            line,
+            column,
+            end_line: u32_of(frame, "endLine").unwrap_or(line),
+            end_column: u32_of(frame, "endColumn").unwrap_or(column),
+        };
+        Some((uri, place))
+    }
+
     fn parse_frames(&self, body: &Value) -> Vec<FrameInfo> {
         let Some(frames) = body.get("stackFrames").and_then(Value::as_array) else {
             return Vec::new();
@@ -2691,6 +2832,7 @@ impl DebugState {
                     let answers = body.get("breakpoints").cloned().unwrap_or(Value::Null);
                     self.breakpoints.apply_source_response(&ids, &answers);
                     self.emit_breakpoints(out);
+                    self.go_on_to_line(out);
                 }
                 if initial {
                     self.initial_request_answered(sid, out);
@@ -2770,11 +2912,13 @@ impl DebugState {
                     return;
                 }
                 let frames = self.parse_frames(&body);
+                let top = self.top_frame_place(&body);
                 let Some(i) = self.idx(sid) else { return };
                 let s = &mut self.sessions[i];
                 if s.stop_epoch != epoch {
                     return; // the thread ran on since this was asked
                 }
+                let find_hit = std::mem::take(&mut s.find_hit);
                 s.thread_id = Some(thread_id);
                 s.frame_id = frames.first().map(|f| f.id);
                 if let Some(top) = frames.first() {
@@ -2798,6 +2942,10 @@ impl DebugState {
                     frames,
                     total_frames,
                 }));
+                if find_hit && let Some((uri, place)) = top {
+                    let hit = self.breakpoints.at_frame(&uri, place);
+                    self.send_triggered(sid, &hit, out);
+                }
                 self.emit_sessions(out);
             }
             Dap::Scopes { frame_id } => {
@@ -2970,12 +3118,24 @@ impl DebugState {
                 };
                 s.thread_id = thread_id;
                 s.frame_id = None;
+                let hit: Option<Vec<i64>> = body
+                    .get("hitBreakpointIds")
+                    .and_then(Value::as_array)
+                    .map(|ids| ids.iter().filter_map(Value::as_i64).collect());
+                s.find_hit = hit.is_none() && str_of(&body, "reason").as_deref() == Some("breakpoint");
+                // First of all, so that a quick Continue does not pass the breakpoints that waited.
+                if let Some(hit) = hit {
+                    let hit = self.breakpoints.with_adapter_ids(&hit);
+                    self.send_triggered(sid, &hit, out);
+                }
+                let s = &mut self.sessions[i];
                 send_dap(s, "threads", Value::Null, Dap::Threads, out);
                 match thread_id {
                     Some(t) => request_stack(s, t, out),
                     None => s.stack_after_threads = true,
                 }
                 self.emit_sessions(out);
+                self.end_run_to(sid, out);
             }
             "continued" => {
                 let s = &mut self.sessions[i];
@@ -3014,6 +3174,7 @@ impl DebugState {
                 if let Some(raw) = body.get("breakpoint")
                     && self.breakpoints.apply_event(&reason, raw) {
                         self.emit_breakpoints(out);
+                        self.go_on_to_line(out);
                     }
             }
             "capabilities" => {
@@ -3348,6 +3509,7 @@ impl DebugState {
         s.state = SessionState::Terminated;
         s.pending.clear();
         self.hovers.retain(|_, h| h.session != sid);
+        self.breakpoints.untrigger(sid);
         let notify = std::mem::take(&mut s.notify);
         let ending = s.ending.take();
         let (handle, da_started) = (s.handle, s.da_started);
@@ -3380,6 +3542,7 @@ impl DebugState {
         }
         // The ended session is in the list once, so the window can show how it ended.
         self.emit_sessions(out);
+        self.end_run_to(sid, out);
         self.sessions.retain(|c| c.id != sid);
         if was_active {
             let next = self
@@ -3430,6 +3593,7 @@ impl DebugState {
         for id in due {
             self.finish_session(&id, &mut out);
         }
+        self.go_on_to_line(&mut out);
         out
     }
 
@@ -3437,6 +3601,7 @@ impl DebugState {
         self.sessions
             .iter()
             .filter_map(|s| s.ending.as_ref().map(|e| e.deadline))
+            .chain(self.run_to.as_ref().and_then(|run| run.wait_until))
             .min()
     }
 

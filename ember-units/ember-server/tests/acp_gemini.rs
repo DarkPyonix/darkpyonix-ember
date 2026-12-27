@@ -20,7 +20,7 @@
 //! The raw `initialize` answer (capabilities, `authMethods` ids) is not printed by the adapter;
 //! run with `RUST_LOG=acp=debug` to see the agent's stderr, and read the answer from a proxy
 //! script if the `authMethods` id `gemini-api-key` needs confirming.
-// SPEC FR-A10g wait: `GEMINI_API_KEY` for a CI runner (#1429).
+// SPEC FR-A10g release run: `GEMINI_API_KEY` or a sign-in (#1426).
 #![cfg(feature = "live-cli")]
 
 use std::time::Duration;

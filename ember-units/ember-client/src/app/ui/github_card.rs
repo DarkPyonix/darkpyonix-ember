@@ -218,8 +218,8 @@ pub fn github_sample_hook_with(value: Option<&str>, active: bool) -> Option<Gith
 /// Read the `EMBER_CR_GITHUB` environment variable for capture hooks.
 pub fn github_sample_from_env() -> Option<GithubState> {
     github_sample_hook_with(
-        std::env::var("EMBER_CR_GITHUB").ok().as_deref(),
-        cfg!(debug_assertions),
+        crate::app::capture::env("EMBER_CR_GITHUB").as_deref(),
+        crate::app::capture::ON,
     )
 }
 

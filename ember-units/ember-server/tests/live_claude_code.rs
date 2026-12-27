@@ -3,7 +3,7 @@
 //! CI does not have, so it is built only with the feature `live-cli`:
 //! `cargo test --locked --features live-cli --test live_claude_code -- --nocapture`
 //! (`EMBER_CLAUDE_BIN` picks the binary).
-// SPEC FR-A2 wait: the Anthropic credential for a CI runner (#1426).
+// SPEC FR-A2 release run: an Anthropic login (#1426).
 #![cfg(feature = "live-cli")]
 
 use std::time::Duration;
@@ -103,6 +103,7 @@ async fn real_claude_read_edit_run_then_resume() {
         remote: None,
         mcp_servers: Vec::new(),
         computer: None,
+        runs: None,
         fork_from: None,
         mem_limit_mb: None,
         allowed_tools: Vec::new(),

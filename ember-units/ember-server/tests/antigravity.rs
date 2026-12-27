@@ -1,6 +1,6 @@
 //! Antigravity adapter: process and approval-hook plumbing against a fake CLI (the hook really
 //! goes through `curl` to the hook route). The end-to-end run against the real `agy` is
-//! `tests/live_antigravity.rs` (feature `live-cli`, SPEC FR-A2 wait).
+//! `tests/live_antigravity.rs` (feature `live-cli`, SPEC FR-A2 release run).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

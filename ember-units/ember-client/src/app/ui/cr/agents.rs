@@ -283,10 +283,10 @@ fn effective_profiles(store: &AgentStore) -> Vec<Profile> {
 
 /// The main Agents screen, called from the shell.
 pub fn AgentsScreen() {
-    // `EMBER_CR_AGENTS_LIVE=1` (debug builds, with `EMBER_CR_ROUTE=agents`) opens the screen on
+    // `EMBER_CR_AGENTS_LIVE=1` (review-capture builds, with `EMBER_CR_ROUTE=agents`) opens the screen on
     // the real data path, so a capture can show the honest empty state with no server.
-    let live_path = cfg!(debug_assertions) && std::env::var("EMBER_CR_AGENTS_LIVE").as_deref() == Ok("1");
-    let is_sample = std::env::var("EMBER_CR_ROUTE").as_deref() == Ok("agents") && !live_path;
+    let live_path = crate::app::capture::is("EMBER_CR_AGENTS_LIVE", "1");
+    let is_sample = crate::app::capture::is("EMBER_CR_ROUTE", "agents") && !live_path;
     let (live, computers, bars, usage_load) = if is_sample {
         (sample_live(), sample_computers(), sample_bars(), Load::Ready(crate::app::demo::usage_summary(crate::app::demo::now_ms())))
     } else if let Some(s) = crate::app::services::try_services() {
@@ -321,8 +321,7 @@ pub fn AgentsScreen() {
         (AgentsLive::default(), Vec::new(), Vec::new(), Load::Loading)
     };
 
-    let initial_section = std::env::var("EMBER_CR_AGENTS_SECTION")
-        .ok()
+    let initial_section = crate::app::capture::env("EMBER_CR_AGENTS_SECTION")
         .map(|sec| resolve_section(&sec))
         .unwrap_or_else(|| match crate::app::ui::agents::sheet_hook() {
             Some(crate::app::ui::agents::SheetHook::Harness | crate::app::ui::agents::SheetHook::Account) => Section::Models,

@@ -160,7 +160,7 @@ async fn fx(node: impl FnOnce(&mut FakeNode)) -> Fx {
     let mut n = FakeNode { seen: seen.clone(), old: false, os: "macos", arch: "aarch64" };
     node(&mut n);
     let computers = Computers::new(Registry::new(store), default_connector());
-    computers.set_local_start(Arc::new(move || Ok(Arc::new(Local(n.clone())) as Arc<dyn LocalComputer>)));
+    computers.set_local_start(Arc::new(move |_calls| Ok(Arc::new(Local(n.clone())) as Arc<dyn LocalComputer>)));
     let app = ide_extensions::router(computers, markets);
     Fx { app, market, seen, id, db, _dir: dir }
 }

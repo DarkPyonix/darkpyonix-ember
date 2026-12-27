@@ -145,6 +145,8 @@ async fn serve_main() -> anyhow::Result<()> {
         return ember_server::owner::cli::run(&args, &data_dir).await;
     }
     let store = Arc::new(Store::open(&data_dir.join("ember.db"))?);
+    // An agent's runs (FR-L18.11): runs left running by the last server are marked interrupted.
+    let runs = ember_server::runs::Runs::open(&data_dir.join("runs.db"))?;
     // Agents never see the data dir or the OSE data root (FR-A11): OS sandbox where available,
     // Ember's own file handlers and Claude Code's deny rules otherwise.
     {
@@ -303,12 +305,15 @@ async fn serve_main() -> anyhow::Result<()> {
     let browser_egress_store: Arc<dyn ember_server::browser::EgressStore> = store.clone();
     let store_for_mcp = store.clone();
     let store_for_tools = store.clone();
+    let store_for_server_clis = store.clone();
     let store_for_channels = store.clone();
     let store_for_guest = store.clone();
     let store_for_editor = store.clone();
     let store_for_vscode_extensions = store.clone();
     let store_for_markets = store.clone();
     let store_for_owner_profile = store.clone();
+    let store_for_summaries = store.clone();
+    let store_for_preferences = store.clone();
     // One `Enrol` for the whole process: the owner's routes (mint, confirm, deny) and the enrol door
     // (redeem, poll, from step C3a) share its failure windows and its pending-token map, which live per instance.
     let enrol = computers::enrol::Enrol::with_server_key(store.clone(), server_key, transport_on);
@@ -329,8 +334,21 @@ async fn serve_main() -> anyhow::Result<()> {
         shim,
         dialer.clone(),
     );
-    // The ember-exec shim's bridge socket lives in the runtime dir (FR-X9i, FR-A11).
-    computers.set_runtime_dir(ember_server::runtime_dir::runtime_dir(&data_dir));
+    computers.set_runs(runs.clone());
+    // The CLIs registered in the Tools section run here when a node's terminal or command calls
+    // them: every process the server starts on a computer is offered them, and the calls
+    // come back on the work connections, or in this process from the local node.
+    {
+        use ember_server::api::tools::server_cli::{Approvals, CallOrigins, MountedProjects, ServerClis};
+        let approvals: Arc<dyn Approvals> = Arc::new(sessions.clone());
+        let clis = ServerClis::new(
+            store_for_server_clis,
+            Arc::new(CallOrigins::default()),
+            approvals,
+            Arc::new(MountedProjects::new(&computers)),
+        );
+        computers.serve_server_clis(Arc::new(clis));
+    }
     // The local computer is this binary's own node, handed to the server (SPEC FR-D1 process
     // structure, the one exception). Its terminals are core terminal keepers, which outlive this
     // process (FR-P9); the node finds them again when it starts.
@@ -661,9 +679,26 @@ async fn serve_main() -> anyhow::Result<()> {
     let integration_calls = ember_server::integrations::calls::router(a2a.clone(), sessions.clone(), integrations);
     let skill_calls = ember_server::skills::calls_router(a2a.clone(), sessions.clone(), mcp.clone());
     let github_status = ember_server::api::integrations::GithubStatus::default();
+    // The Gmail weekly summary (FR-S14g) sends from the same connections in the background.
+    let _weekly_summaries = ember_server::api::integration_cards::spawn_weekly_summaries(
+        provisioning.clone(),
+        store_for_summaries,
+    );
+    // Slack approvals through Socket Mode (FR-S14d).
+    ember_server::api::integration_cards::slack::start(store_for_tools.clone(), provisioning.clone(), sessions.clone());
+    // The Discord bridge (FR-L38a) uses the same connections.
+    let discord_bridge = ember_server::api::integration_cards::discord_bridge::DiscordBridge::new(
+        store_for_tools.clone(),
+        sessions.clone(),
+        provisioning.clone(),
+    );
+    discord_bridge.clone().start();
+    // FR-L18.14: every new session's start commit, for its 변경 사항 card.
+    ember_server::api::git::record_start_commits(sessions.clone(), computers.clone());
     let app = ember_server::api::router(sessions.clone())
         .merge(computers::api::router(computers.clone(), sessions.clone()))
         .merge(computers::terms::router(computers.clone()))
+        .merge(ember_server::runs::router(runs.clone(), sessions.clone()))
         .merge(computers::metrics::router(computers.clone()))
         .merge(computers::fs::router(computers.clone()))
         .merge(computers::transfers::router(computers.clone()))
@@ -671,6 +706,7 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(computers::manager_forward::router(computers.clone()))
         .merge(ember_server::api::harnesses::router(sessions.clone(), computers.clone()))
         .merge(ember_server::api::git::router(sessions.clone(), computers.clone()))
+        .merge(ember_server::api::session_outputs::router(sessions.clone(), computers.clone(), provisioning.clone()))
         .merge(ember_server::api::integrations::router(sessions.clone(), computers.clone(), github_status.clone()))
         .merge(ember_server::api::ide::router_with_computers(sessions.clone(), ide, computers.clone()))
         .merge({
@@ -691,16 +727,19 @@ async fn serve_main() -> anyhow::Result<()> {
         ))
         .merge(ember_server::editor_settings::router(editor_settings))
         .merge(ember_server::owner::profile::router(store_for_owner_profile))
+        // FR-S27: the owner's time zone and language.
+        .merge(ember_server::owner::preferences::router(store_for_preferences))
         .merge(ember_server::schedules::api::agent_router(scheduler.clone(), a2a.clone()))
         .merge(ember_server::schedules::api::router(scheduler))
         .merge(ember_server::api::tools::router_with_integrations(
-            store_for_tools,
+            store_for_tools.clone(),
             mcp.clone(),
-            provisioning,
+            provisioning.clone(),
             github_status,
         ))
         // FR-S21: web screens; the agent route checks the runtime token itself.
         .merge(ember_server::api::web::router(sessions.clone(), computers.clone(), a2a.clone()))
+        .merge(discord_bridge.router())
         .merge(ember_server::mcp::api::router(mcp))
         .merge(ember_server::channels::api::router_with_a2a_door(store_for_channels, sessions.clone(), &data_dir, a2a.clone(), guest_door.clone()))
         .merge(ember_server::jobs::api::router(session_jobs, a2a.clone()))

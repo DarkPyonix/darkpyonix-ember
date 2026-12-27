@@ -51,7 +51,7 @@ pub const DENIED_ACCESS: &str = "Ember's Tools access does not allow this MCP to
 /// Denied by the person who answered the approval (`code: person`).
 pub const DENIED_PERSON: &str = "The person declined this MCP tool call in Ember.";
 /// The integration's server-held connection is missing (`code: not_connected`, FR-S14c).
-pub const NOT_CONNECTED: &str = "Not connected: ask the owner to connect GitHub on the server.";
+pub const NOT_CONNECTED: &str = "Not connected: ask the owner to connect this integration on the server.";
 /// The server is gone, off or out of scope, or the session's agent run ended (`code: unavailable`).
 pub const UNAVAILABLE: &str = "This MCP server is not available to this session in Ember.";
 /// The server could not be asked.

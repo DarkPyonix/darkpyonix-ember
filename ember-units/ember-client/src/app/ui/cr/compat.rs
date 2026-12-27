@@ -13,7 +13,9 @@ use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, Color, ColorRole, Paint, ShapeRole, SpaceRole, TextOverflow, TypeRole};
 use crate::core::LauncherStatus;
 
-use super::components::{resolve_paint, Label, Txt};
+use super::a2ui_view::{A2uiBlock, A2uiTurns};
+use super::components::{resolve_paint, BodyTxt, Label, Txt, WrapLabel};
+use crate::app::a2ui::is_a2ui_lang;
 use super::theme::*;
 use super::theme::Palette;
 use crate::app::model::Tone;
@@ -123,7 +125,8 @@ pub fn StatusPill(status: LauncherStatus) {
 pub enum MdBlock {
     Paragraph(String),
     Heading { level: u8, text: String },
-    Code { lang: Option<String>, code: String },
+    /// `closed` is false for a fence the text has not closed yet (a reply still streaming in).
+    Code { lang: Option<String>, code: String, closed: bool },
     ListItem { marker: String, text: String },
     Blockquote(String),
 }
@@ -237,7 +240,7 @@ pub fn parse_markdown_blocks(text: &str) -> Vec<MdBlock> {
                 continue;
             }
         if let Some(done) = fence.take() {
-            blocks.push(MdBlock::Code { lang: done.lang, code: done.lines.join("\n") });
+            blocks.push(MdBlock::Code { lang: done.lang, code: done.lines.join("\n"), closed: true });
             continue;
         }
 
@@ -279,11 +282,26 @@ pub fn parse_markdown_blocks(text: &str) -> Vec<MdBlock> {
     }
 
     if let Some(done) = fence {
-        blocks.push(MdBlock::Code { lang: done.lang, code: done.lines.join("\n") });
+        blocks.push(MdBlock::Code { lang: done.lang, code: done.lines.join("\n"), closed: false });
     }
     flush_para(&mut blocks, &mut para_lines);
     flush_quote(&mut blocks, &mut quote_lines);
     blocks
+}
+
+/// The glyph drawn after a reply that is still arriving.
+pub const STREAM_CURSOR: char = '\u{2589}';
+
+/// `text` with the streaming cursor after it. After a fence line the cursor goes on a line of
+/// its own: glued to a closing fence it would make the fence a code line and keep a finished
+/// block open, and glued to an opening fence it would change the block's language.
+pub fn with_stream_cursor(text: &str) -> String {
+    let last = text.lines().last().unwrap_or("").trim_start();
+    if !text.ends_with('\n') && (last.starts_with("```") || last.starts_with("~~~")) {
+        format!("{text}\n{STREAM_CURSOR}")
+    } else {
+        format!("{text}{STREAM_CURSOR}")
+    }
 }
 
 /// Conversation text rendered as structured Markdown blocks (FR-L5).
@@ -292,15 +310,25 @@ pub fn parse_markdown_blocks(text: &str) -> Vec<MdBlock> {
 /// Blocks are paragraphs, headings, list items and fenced code; a code block is [`CodeText`]
 /// under its language label, in the mono face and not coloured, as the mockup draws it (FR-L5).
 pub fn MessageText(text: &str, ink: Option<ColorRole>) {
+    MessageTextIn(text, ink, None);
+}
+
+/// [`MessageText`] for a message of a conversation: with the conversation's A2UI surfaces and
+/// the message's seq, an `a2ui` block draws its surface instead of its code, and a word too long
+/// for its line breaks inside it. Without a conversation (the text of an A2UI surface, which is
+/// often a label) a word stays whole.
+pub fn MessageTextIn(text: &str, ink: Option<ColorRole>, a2ui: Option<(&A2uiTurns, i64)>) {
     let blocks = parse_markdown_blocks(text);
+    let long_words = a2ui.is_some();
+    let mut a2ui_index = 0usize;
     let paint_ink = ink.map(Paint::Role);
     { use ::compose_rust::ui::SelectionContainer; SelectionContainer!({
         match blocks.as_slice() {
             [] => {
-                Txt(text, TypeRole::Body, paint_ink, None, None, None, None);
+                BodyTxt(text, paint_ink, None, long_words);
             }
             [MdBlock::Paragraph(body)] => {
-                Txt(body, TypeRole::Body, paint_ink, None, None, None, None);
+                BodyTxt(body, paint_ink, None, long_words);
             }
             _ => {
                 let p = ember_theme().palette;
@@ -309,7 +337,7 @@ pub fn MessageText(text: &str, ink: Option<ColorRole>) {
                     for block in &blocks {
                         match block {
                             MdBlock::Paragraph(body) => {
-                                Txt(body, TypeRole::Body, paint_ink, None, None, None, None);
+                                BodyTxt(body, paint_ink, None, long_words);
                             }
                             MdBlock::Heading { level, text: heading } => {
                                 let fs = match level {
@@ -317,10 +345,18 @@ pub fn MessageText(text: &str, ink: Option<ColorRole>) {
                                     2 => Fs::Md,
                                     _ => Fs::Sm,
                                 };
-                                Label(heading, fs, Weight::Semibold, heading_color, None);
+                                if long_words {
+                                    WrapLabel(heading, fs, Weight::Semibold, heading_color, None);
+                                } else {
+                                    Label(heading, fs, Weight::Semibold, heading_color, None);
+                                }
                             }
-                            MdBlock::Code { lang, code } => {
-                                if let Some(lang) = lang.as_deref().filter(|l| !l.is_empty()) {
+                            MdBlock::Code { lang, code, closed } => {
+                                let is_a2ui = lang.as_deref().is_some_and(is_a2ui_lang);
+                                if is_a2ui && let Some((turns, seq)) = a2ui {
+                                    A2uiBlock(turns, seq, a2ui_index, *closed);
+                                    a2ui_index += 1;
+                                } else if let Some(lang) = lang.as_deref().filter(|l| !l.is_empty()) {
                                     { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().fill_max_width(), {
                                         Label(lang, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
                                         CodeText(code, None, false);
@@ -332,7 +368,7 @@ pub fn MessageText(text: &str, ink: Option<ColorRole>) {
                             MdBlock::ListItem { marker, text: item } => {
                                 { use ::compose_rust::ui::Row; Row!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                                     Txt(marker, TypeRole::Body, paint_ink, None, None, None, None);
-                                    Txt(item, TypeRole::Body, paint_ink, None, None, Some(1.0), None);
+                                    BodyTxt(item, paint_ink, Some(1.0), long_words);
                                 }) };
                             }
                             MdBlock::Blockquote(quote) => {
@@ -342,7 +378,7 @@ pub fn MessageText(text: &str, ink: Option<ColorRole>) {
                                         .min_height(18.0)
                                         .background(paint(p.muted))
                                         .shape_role(ShapeRole::Full)) };
-                                    Txt(quote, TypeRole::Body, Some(paint(p.muted)), None, None, Some(1.0), None);
+                                    BodyTxt(quote, Some(paint(p.muted)), Some(1.0), long_words);
                                 }) };
                             }
                         }
@@ -395,6 +431,7 @@ pub fn Banner(text: &str, tone: Tone) {
 mod tests {
     use super::*;
     use compose_rust::protocol::{decode_batch, Mutation, PropertyValue};
+    use compose_rust::schema::PropertyKind;
     use compose_rust::{Host, Recomposer};
 
     #[test]
@@ -433,6 +470,43 @@ mod tests {
         let production = &src[..src.find("#[cfg(test)]").unwrap()];
         assert!(!production.contains(concat!("fn Split", "Pane(")));
         assert!(!production.contains(concat!("TODO(compose-rust#", "27)")));
+    }
+
+    #[test]
+    fn fr_l43_a2_an_a2ui_block_still_arriving_shows_a_quiet_line() {
+        fn open_block() {
+            let turns = A2uiTurns::default();
+            MessageTextIn("보세요\n```a2ui\n{\"version\":\"1.0\"", None, Some((&turns, 1)));
+        }
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| Box::new(Recomposer::new(open_block)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let has = |t: &str| batch.iter().any(|m| matches!(m, Mutation::SetProp { value: PropertyValue::String(s), .. } if *s == t));
+        assert!(has(super::super::a2ui_view::RECEIVING), "{batch:?}");
+        assert!(!has("{\"version\":\"1.0\""), "an open block is not drawn as code");
+    }
+
+    #[test]
+    fn fr_l43_a2_the_streaming_cursor_does_not_reopen_a_closed_block() {
+        let closed = with_stream_cursor("보세요\n```a2ui\n{}\n```");
+        assert!(
+            parse_markdown_blocks(&closed).iter().any(|b| matches!(b, MdBlock::Code { closed: true, .. })),
+            "{closed:?}"
+        );
+        let opening = with_stream_cursor("```a2ui");
+        assert!(matches!(
+            parse_markdown_blocks(&opening).as_slice(),
+            [MdBlock::Code { lang: Some(lang), closed: false, .. }] if lang == "a2ui"
+        ));
+        assert_eq!(with_stream_cursor("hello"), format!("hello{STREAM_CURSOR}"));
+    }
+
+    #[test]
+    fn fr_l43_a2_a_block_without_a_conversation_stays_code() {
+        assert!(matches!(
+            parse_markdown_blocks("```a2ui\n{}\n```").as_slice(),
+            [MdBlock::Code { closed: true, .. }]
+        ));
     }
 
     #[test]
@@ -498,8 +572,8 @@ mod tests {
         assert_eq!(
             parse_markdown_blocks(closed),
             vec![
-                MdBlock::Code { lang: Some("rust".to_string()), code: "fn main() {}".to_string() },
-                MdBlock::Code { lang: Some("sh".to_string()), code: "echo hi".to_string() },
+                MdBlock::Code { lang: Some("rust".to_string()), code: "fn main() {}".to_string(), closed: true },
+                MdBlock::Code { lang: Some("sh".to_string()), code: "echo hi".to_string(), closed: true },
             ]
         );
 
@@ -510,6 +584,7 @@ mod tests {
             vec![MdBlock::Code {
                 lang: Some("python".to_string()),
                 code: "x = 1\ny = 2".to_string(),
+                closed: false,
             }]
         );
     }
@@ -538,12 +613,47 @@ mod tests {
             vec![
                 MdBlock::Heading { level: 1, text: "Summary".to_string() },
                 MdBlock::Paragraph("Intro line.".to_string()),
-                MdBlock::Code { lang: Some("rust".to_string()), code: "let n = 42;".to_string() },
+                MdBlock::Code { lang: Some("rust".to_string()), code: "let n = 42;".to_string(), closed: true },
                 MdBlock::ListItem { marker: "•".to_string(), text: "check build".to_string() },
                 MdBlock::ListItem { marker: "•".to_string(), text: "ship fix".to_string() },
                 MdBlock::Blockquote("verified on ci".to_string()),
             ]
         );
+    }
+
+    /// SPEC FR-L5 (compose-rust#1334): every text of a message breaks a word too long for its
+    /// line; fenced code, its language and a list's marker do not, nor does an A2UI surface's text.
+    #[test]
+    fn fr_l5_a_long_word_breaks_inside_its_line_in_a_message() {
+        const MD: &str = "# head\n\nsee `code` here\n\n|cell|b|\n|-|-|\n\n- item\n\n> quote\n\n```rust\nfenced\n```";
+        fn breaking(content: fn()) -> Vec<(String, bool)> {
+            let mut host = Host::new(move || Box::new(Recomposer::new(content)));
+            let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+            batch
+                .iter()
+                .filter_map(|m| match m {
+                    Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) } => Some((node_id, s)),
+                    _ => None,
+                })
+                .map(|(node, s)| {
+                    let on = batch.iter().any(
+                        |m| matches!(m, Mutation::SetProp { node_id, property: PropertyKind::OverflowWrap, .. } if node_id == node),
+                    );
+                    (s.to_string(), on)
+                })
+                .collect()
+        }
+        let in_message = breaking(|| MessageTextIn(MD, None, Some((&A2uiTurns::default(), 1))));
+        let on = |part: &str| in_message.iter().find(|(s, _)| s.contains(part)).unwrap_or_else(|| panic!("{part}: {in_message:?}")).1;
+        for part in ["head", "code", "cell", "item", "quote"] {
+            assert!(on(part), "{part} breaks inside its line: {in_message:?}");
+        }
+        for part in ["fenced", "rust", "\u{2022}"] {
+            assert!(!on(part), "{part} stays whole: {in_message:?}");
+        }
+        let one = breaking(|| MessageTextIn("one", None, Some((&A2uiTurns::default(), 1))));
+        assert_eq!(one, [("one".to_string(), true)], "a message of one paragraph too");
+        assert!(breaking(|| MessageText(MD, None)).iter().all(|(_, on)| !on), "a surface's labels stay whole");
     }
 
     #[test]

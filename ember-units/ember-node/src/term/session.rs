@@ -125,6 +125,8 @@ pub struct Session {
     /// session, or one adopted or reloaded after a node restart), so an offset from another
     /// count is never taken for one of this.
     epoch: u64,
+    /// The keeper's socket or pipe.
+    control: String,
     inner: Mutex<Inner>,
     shared: Arc<Shared>,
 }
@@ -146,6 +148,7 @@ impl Session {
         let session = Arc::new(Session {
             id: rec.id.clone(),
             epoch: new_epoch(),
+            control: control.to_string(),
             inner: Mutex::new(Inner {
                 rec,
                 screen: Some(screen),
@@ -210,6 +213,11 @@ impl Session {
     /// Close the keeper connection without ending anything (a session found twice).
     pub fn close(&self) {
         self.inner.lock().unwrap().link = None;
+    }
+
+    /// End the keeper of this finished session; returns once it has gone.
+    pub fn remove_keeper(&self) -> std::io::Result<()> {
+        keeper::remove(&self.control)
     }
 
     /// Release memory of a finished session's model (keeps the record).

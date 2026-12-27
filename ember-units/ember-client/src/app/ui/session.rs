@@ -11,11 +11,11 @@
 //! functions and types at the top of this file, tested without a renderer. The components
 //! below draw them. Dragging a pane to swap or split (FR-L18.2) is `pane_drag`.
 //!
-//! The Terminal toggle attaches read-only to the project's one running agent terminal
-//! (`term_pane`, `terminal_stream::pick_agent_terminal`). The node's terminal list does not yet
-//! record which session started a terminal (#1404), so with two or more agent terminals the pane
-//! names none. The single view's right panel draws only the cards whose data the server serves
-//! (환경, 도구 접근); 컨텍스트, 결과물 and 변경 사항 come with their server APIs (#1403, FR-L18.6).
+//! The Terminal toggle shows the member session's newest agent run, read-only, from the server's
+//! run record (`term_pane`, `terminal_stream::start_run_view`, FR-L18.11, #1404), and says so when
+//! the session has no run yet. The single view's right panel draws only the cards whose data the
+//! server serves (환경, 도구 접근); 컨텍스트, 결과물 and 변경 사항 come with their server APIs
+//! (#1403, FR-L18.6).
 //! The status view's timeline is drawn from the server's timeline API (FR-L18.5, #1391), the PR
 //! card from `git/prs` (FR-L18.4) and the 웹 페이지 list from the node's ports.
 
@@ -342,6 +342,13 @@ pub const UI_STRINGS: &[&str] = &[
     crate::app::ui::home::ATTACH_INVALID,
     crate::app::ui::home::ATTACH_HINT,
     SOON,
+    PANEL_LOADING,
+    PANEL_FAILED,
+    CONTEXT_NOT_REPORTED_BY_HARNESS,
+    CONTEXT_NOT_REPORTED_YET,
+    CHANGES_EMPTY,
+    CHANGES_NOT_REPO,
+    CHANGES_NO_BASE,
     crate::app::ui::agents::NOT_CHOSEN,
     crate::app::ui::agents::NO_ACCOUNTS,
     crate::app::ui::agents::ADD_ACCOUNT_FIRST,
@@ -1208,37 +1215,14 @@ pub fn can_move(order: &[String], id: &str, dir: PaneMove) -> bool {
 /// the first edit pins the layout as rows, which a drag can then swap and split. The rows are
 /// the layout at every width above 560 dp (FR-L18.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "SavedPaneTab")]
 pub struct PaneTab {
     pub name: String,
     #[serde(default)]
     pub rows: Option<Vec<Vec<String>>>,
 }
 
-/// A tab as the prefs file holds it. Before FR-L18.2 a tab saved one flat `members` list; it is
-/// read once as rows of `AUTO_PER_ROW` and written back as `rows`. The `members` field is read
-/// until the removal date in SPEC FR-L18.2 (2026-12-31).
-#[derive(Deserialize)]
-struct SavedPaneTab {
-    name: String,
-    #[serde(default)]
-    rows: Option<Vec<Vec<String>>>,
-    #[serde(default)]
-    members: Option<Vec<String>>,
-}
-
-/// Panes to a row of an automatic tab, and of an old flat list read as rows (the two the
-/// expanded layout showed before FR-L18.2).
+/// Panes to a row of an automatic tab while that fits in 3 rows.
 pub const AUTO_PER_ROW: usize = 2;
-
-impl From<SavedPaneTab> for PaneTab {
-    fn from(saved: SavedPaneTab) -> PaneTab {
-        let rows = saved
-            .rows
-            .or_else(|| saved.members.map(|m| chunk_rows(&m, AUTO_PER_ROW)));
-        PaneTab { name: saved.name, rows }
-    }
-}
 
 impl PaneTab {
     pub fn all(name: impl Into<String>) -> PaneTab {
@@ -1540,24 +1524,199 @@ impl PaneToggle {
     }
 }
 
-/// The four cards of the single view's right panel.
+/// The cards of the single view's right panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InfoCard {
     Environment,
     /// The session's 도구 접근 (FR-L38, owner 2026-11-29): its effective tool access and the sheet
     /// that sets its own level.
     Tools,
+    /// The context use the harness reported (FR-L18.12).
+    Context,
+    /// The pull requests the session made (FR-L18.13).
+    Outputs,
+    /// The files changed since the session's start commit (FR-L18.14).
+    Changes,
 }
 
 impl InfoCard {
-    /// Only cards the server has data for (FR-L18.6); 컨텍스트, 결과물 and 변경 사항 wait for
-    /// their server APIs (#1403) and are not drawn.
-    pub const ALL: [InfoCard; 2] = [InfoCard::Environment, InfoCard::Tools];
+    /// Only cards the server has data for (FR-L18.6), in the mockup's order.
+    pub const ALL: [InfoCard; 5] =
+        [InfoCard::Environment, InfoCard::Tools, InfoCard::Context, InfoCard::Outputs, InfoCard::Changes];
 
     pub fn label(self) -> &'static str {
         match self {
             InfoCard::Environment => "환경",
             InfoCard::Tools => "도구 접근",
+            InfoCard::Context => "컨텍스트",
+            InfoCard::Outputs => "결과물",
+            InfoCard::Changes => "변경 사항",
+        }
+    }
+}
+
+/// The right panel's loading line (FR-L18.12 to FR-L18.14).
+pub const PANEL_LOADING: &str = "불러오는 중입니다";
+/// The right panel's failure line; the cause goes to the debug log only.
+pub const PANEL_FAILED: &str = "불러오지 못했습니다";
+pub const CONTEXT_NOT_REPORTED_BY_HARNESS: &str = "이 에이전트는 컨텍스트 사용량을 알려 주지 않습니다";
+pub const CONTEXT_NOT_REPORTED_YET: &str = "아직 보고된 컨텍스트 사용량이 없습니다";
+pub const OUTPUTS_EMPTY: &str = "아직 결과물이 없습니다";
+pub const CHANGES_EMPTY: &str = "변경된 파일이 없습니다";
+pub const CHANGES_NOT_REPO: &str = "git 저장소가 아닙니다";
+pub const CHANGES_NO_BASE: &str = "세션 시작 시점의 커밋이 없어 비교할 수 없습니다";
+
+/// The 컨텍스트 card (FR-L18.12), drawn only from `GET /sessions/{id}/context`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ContextCard {
+    Loading,
+    /// A line instead of figures: the harness does not report it, or has not yet.
+    Note(&'static str),
+    Ready { used: u64, window: u64 },
+    Failed,
+}
+
+impl ContextCard {
+    pub fn from_result(r: Result<crate::core::api::SessionContext, crate::core::api::ApiError>) -> Self {
+        match r {
+            Ok(c) => match (c.supported, c.used_tokens, c.window_tokens) {
+                (true, Some(used), Some(window)) if window > 0 => ContextCard::Ready { used, window },
+                (true, _, _) => ContextCard::Failed,
+                (false, _, _) if c.reason.as_deref() == Some("not_reported_yet") => ContextCard::Note(CONTEXT_NOT_REPORTED_YET),
+                (false, _, _) => ContextCard::Note(CONTEXT_NOT_REPORTED_BY_HARNESS),
+            },
+            Err(e) => {
+                tracing::debug!("session context: {e}");
+                ContextCard::Failed
+            }
+        }
+    }
+
+    /// The bar's filled fraction, 0 to 1.
+    pub fn fraction(&self) -> Option<f32> {
+        match self {
+            ContextCard::Ready { used, window } => Some((*used as f64 / *window as f64).min(1.0) as f32),
+            _ => None,
+        }
+    }
+
+    /// The headline (`27.3% 사용됨`) and the figures (`27k / 200k`), as the mockup's `ctx-top`.
+    pub fn lines(&self) -> Option<(String, String)> {
+        let ContextCard::Ready { used, window } = self else {
+            return None;
+        };
+        let pct = *used as f64 * 100.0 / *window as f64;
+        let k = |n: u64| (n as f64 / 1000.0).round() as u64;
+        let cap = if *window >= 1_000_000 { "1M".to_string() } else { format!("{}k", k(*window)) };
+        Some((format!("{pct:.1}% 사용됨"), format!("{}k / {cap}", k(*used))))
+    }
+
+    /// The line drawn instead of figures, if any.
+    pub fn note(&self) -> Option<&'static str> {
+        match self {
+            ContextCard::Loading => Some(PANEL_LOADING),
+            ContextCard::Note(t) => Some(t),
+            ContextCard::Failed => Some(PANEL_FAILED),
+            ContextCard::Ready { .. } => None,
+        }
+    }
+}
+
+/// One row of the 결과물 card: `#7 title`, the state when it is known, and the page a press opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputRow {
+    pub text: String,
+    pub state: Option<&'static str>,
+    /// `None` when the server's address is not a web page's, so the row takes no press.
+    pub url: Option<String>,
+}
+
+/// The 결과물 card (FR-L18.13), drawn only from `GET /sessions/{id}/outputs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputsCard {
+    Loading,
+    Note(&'static str),
+    Ready(Vec<OutputRow>),
+}
+
+impl OutputsCard {
+    pub fn from_result(r: Result<crate::core::api::SessionOutputs, crate::core::api::ApiError>) -> Self {
+        match r {
+            Ok(o) if o.outputs.is_empty() => OutputsCard::Note(OUTPUTS_EMPTY),
+            Ok(o) => OutputsCard::Ready(
+                o.outputs
+                    .into_iter()
+                    .map(|pr| OutputRow {
+                        text: format!("#{} {}", pr.number, pr.title),
+                        state: match pr.state.as_deref() {
+                            Some("open") => Some("열림"),
+                            Some("closed") => Some("닫힘"),
+                            Some("merged") => Some("병합됨"),
+                            _ => None,
+                        },
+                        url: (pr.url.starts_with("https://") || pr.url.starts_with("http://")).then_some(pr.url),
+                    })
+                    .collect(),
+            ),
+            Err(e) => {
+                tracing::debug!("session outputs: {e}");
+                OutputsCard::Note(PANEL_FAILED)
+            }
+        }
+    }
+
+    /// The header's number of rows; none while it is not known.
+    pub fn count(&self) -> Option<usize> {
+        match self {
+            OutputsCard::Ready(rows) => Some(rows.len()),
+            OutputsCard::Note(OUTPUTS_EMPTY) => Some(0),
+            _ => None,
+        }
+    }
+}
+
+/// One row of the 변경 사항 card: the path and `+a -d`, empty for a file without counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeRow {
+    pub path: String,
+    pub counts: Option<(u64, u64)>,
+}
+
+/// The 변경 사항 card (FR-L18.14), drawn only from `GET /sessions/{id}/changes`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangesCard {
+    Loading,
+    Note(&'static str),
+    Ready { rows: Vec<ChangeRow>, additions: u64, deletions: u64 },
+}
+
+impl ChangesCard {
+    pub fn from_result(r: Result<crate::core::api::SessionChanges, crate::core::api::ApiError>) -> Self {
+        match r {
+            Ok(c) if c.files.is_empty() => ChangesCard::Note(CHANGES_EMPTY),
+            Ok(c) => ChangesCard::Ready {
+                rows: c
+                    .files
+                    .into_iter()
+                    .map(|f| ChangeRow { counts: f.additions.zip(f.deletions), path: f.path })
+                    .collect(),
+                additions: c.additions,
+                deletions: c.deletions,
+            },
+            Err(e) if e.code() == Some("not_a_repo") => ChangesCard::Note(CHANGES_NOT_REPO),
+            Err(e) if matches!(e.code(), Some("no_start_commit" | "start_commit_gone")) => ChangesCard::Note(CHANGES_NO_BASE),
+            Err(e) => {
+                tracing::debug!("session changes: {e}");
+                ChangesCard::Note(PANEL_FAILED)
+            }
+        }
+    }
+
+    /// The header's totals (`+12 -3`), only for a list.
+    pub fn totals(&self) -> Option<(String, String)> {
+        match self {
+            ChangesCard::Ready { additions, deletions, .. } => Some((format!("+{additions}"), format!("-{deletions}"))),
+            _ => None,
         }
     }
 }
@@ -2774,17 +2933,15 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_2_a_flat_members_list_is_read_once_as_rows() {
-        let old: PaneTab = serde_json::from_str(r#"{"name":"탭 1","members":["a","b","c"]}"#).unwrap();
-        assert_eq!(old.rows, Some(vec![strings(&["a", "b"]), strings(&["c"])]));
-        let saved = serde_json::to_string(&old).unwrap();
-        assert!(!saved.contains("members"), "written back as rows: {saved}");
-        let again: PaneTab = serde_json::from_str(&saved).unwrap();
-        assert_eq!(again, old);
-        let auto: PaneTab = serde_json::from_str(r#"{"name":"탭 1"}"#).unwrap();
-        assert_eq!(auto.rows, None, "an automatic tab stays automatic");
-        let both: PaneTab = serde_json::from_str(r#"{"name":"t","rows":[["x"]],"members":["a"]}"#).unwrap();
-        assert_eq!(both.rows, Some(vec![strings(&["x"])]), "rows win over the old list");
+    fn fr_l18_2_saved_rows_and_automatic_tabs_round_trip() {
+        let pinned = PaneTab { name: "탭 1".into(), rows: Some(vec![strings(&["a", "b"]), strings(&["c"])]) };
+        let auto = PaneTab::all("탭 2");
+        for tab in [pinned, auto] {
+            let saved = serde_json::to_string(&tab).unwrap();
+            assert_eq!(serde_json::from_str::<PaneTab>(&saved).unwrap(), tab);
+        }
+        let without_rows: PaneTab = serde_json::from_str(r#"{"name":"탭 1"}"#).unwrap();
+        assert_eq!(without_rows.rows, None, "a tab without rows is automatic");
     }
 
     #[test]
@@ -2913,7 +3070,89 @@ mod tests {
         // FR-L38: 도구 접근 sits after 환경, as the mockup's right panel (`rpSec("tools")`).
         // FR-L18.6: no card is drawn without its server API (#1403).
         let l: Vec<_> = InfoCard::ALL.iter().map(|c| c.label()).collect();
-        assert_eq!(l, ["환경", "도구 접근"]);
+        assert_eq!(l, ["환경", "도구 접근", "컨텍스트", "결과물", "변경 사항"]);
+    }
+
+    fn api_status(status: u16, code: &str) -> crate::core::api::ApiError {
+        crate::core::api::ApiError::Status { status, message: "raw text".into(), code: Some(code.into()) }
+    }
+
+    #[test]
+    fn fr_l18_12_context_card_states() {
+        use crate::core::api::SessionContext;
+        let ready = ContextCard::from_result(Ok(SessionContext {
+            supported: true,
+            used_tokens: Some(27_260),
+            window_tokens: Some(200_000),
+            ..Default::default()
+        }));
+        assert_eq!(ready, ContextCard::Ready { used: 27_260, window: 200_000 });
+        assert_eq!(ready.lines(), Some(("13.6% 사용됨".to_string(), "27k / 200k".to_string())));
+        assert!((ready.fraction().unwrap() - 0.1363).abs() < 0.001);
+        assert_eq!(ready.note(), None);
+        let big = ContextCard::Ready { used: 500_000, window: 1_000_000 };
+        assert_eq!(big.lines().unwrap().1, "500k / 1M");
+        let harness = ContextCard::from_result(Ok(SessionContext { reason: Some("harness".into()), ..Default::default() }));
+        assert_eq!(harness.note(), Some(CONTEXT_NOT_REPORTED_BY_HARNESS));
+        let not_yet = ContextCard::from_result(Ok(SessionContext { reason: Some("not_reported_yet".into()), ..Default::default() }));
+        assert_eq!(not_yet.note(), Some(CONTEXT_NOT_REPORTED_YET));
+        assert_eq!(ContextCard::Loading.note(), Some(PANEL_LOADING));
+        let failed = ContextCard::from_result(Err(api_status(500, "internal")));
+        assert_eq!(failed.note(), Some(PANEL_FAILED), "never the error's text");
+        // A supported answer without both figures is not drawn as a guess.
+        let partial = ContextCard::from_result(Ok(SessionContext { supported: true, used_tokens: Some(1), ..Default::default() }));
+        assert_eq!(partial, ContextCard::Failed);
+    }
+
+    #[test]
+    fn fr_l18_13_outputs_card_states() {
+        use crate::core::api::{SessionOutput, SessionOutputs};
+        let pr = |number, state: Option<&str>, url: &str| SessionOutput {
+            number,
+            title: "Add a card".into(),
+            url: url.into(),
+            state: state.map(Into::into),
+            ..Default::default()
+        };
+        let page = "https://github.com/o/r/pull/7";
+        let list = OutputsCard::from_result(Ok(SessionOutputs {
+            outputs: vec![pr(9, Some("open"), page), pr(8, Some("merged"), page), pr(7, Some("closed"), page), pr(6, None, "file:///etc")],
+            ..Default::default()
+        }));
+        assert_eq!(list.count(), Some(4));
+        let OutputsCard::Ready(rows) = &list else { panic!("{list:?}") };
+        assert_eq!(rows[0], OutputRow { text: "#9 Add a card".into(), state: Some("열림"), url: Some(page.into()) });
+        assert_eq!((rows[1].state, rows[2].state, rows[3].state), (Some("병합됨"), Some("닫힘"), None));
+        assert_eq!(rows[3].url, None, "only a web page is opened");
+        let empty = OutputsCard::from_result(Ok(SessionOutputs::default()));
+        assert_eq!((&empty, empty.count()), (&OutputsCard::Note(OUTPUTS_EMPTY), Some(0)));
+        let failed = OutputsCard::from_result(Err(api_status(502, "github_unavailable")));
+        assert_eq!((&failed, failed.count()), (&OutputsCard::Note(PANEL_FAILED), None), "never the error's text");
+        assert_eq!(OutputsCard::Loading.count(), None);
+    }
+
+    #[test]
+    fn fr_l18_14_changes_card_states() {
+        use crate::core::api::{SessionChange, SessionChanges};
+        let list = ChangesCard::from_result(Ok(SessionChanges {
+            files: vec![
+                SessionChange { path: "a.rs".into(), status: "modified".into(), additions: Some(2), deletions: Some(1), ..Default::default() },
+                SessionChange { path: "logo.png".into(), status: "added".into(), ..Default::default() },
+            ],
+            additions: 2,
+            deletions: 1,
+            ..Default::default()
+        }));
+        let ChangesCard::Ready { rows, .. } = &list else { panic!("{list:?}") };
+        assert_eq!(rows[0], ChangeRow { path: "a.rs".into(), counts: Some((2, 1)) });
+        assert_eq!(rows[1], ChangeRow { path: "logo.png".into(), counts: None });
+        assert_eq!(list.totals(), Some(("+2".to_string(), "-1".to_string())));
+        assert_eq!(ChangesCard::from_result(Ok(SessionChanges::default())), ChangesCard::Note(CHANGES_EMPTY));
+        assert_eq!(ChangesCard::from_result(Err(api_status(404, "not_a_repo"))), ChangesCard::Note(CHANGES_NOT_REPO));
+        assert_eq!(ChangesCard::from_result(Err(api_status(409, "no_start_commit"))), ChangesCard::Note(CHANGES_NO_BASE));
+        assert_eq!(ChangesCard::from_result(Err(api_status(409, "start_commit_gone"))), ChangesCard::Note(CHANGES_NO_BASE));
+        assert_eq!(ChangesCard::from_result(Err(api_status(502, "bad_gateway"))), ChangesCard::Note(PANEL_FAILED));
+        assert_eq!(ChangesCard::Loading.totals(), None);
     }
 
     #[test]

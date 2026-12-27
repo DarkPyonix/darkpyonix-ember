@@ -5,13 +5,24 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context;
+use reqwest::Url;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+pub mod discord_bridge;
 mod providers;
+pub mod slack;
+pub(crate) use providers::gmail_summary::MIGRATION as GMAIL_SUMMARY_MIGRATION;
 pub(super) use providers::Metrics;
-pub(crate) use providers::{github_request, read_body, Provider};
+pub(crate) use providers::gmail_summary::plain_mail;
+pub(crate) use providers::{
+    discord_request, github_request, read_body, slack_error_state, AgentConnection, GoogleAccount, Provider, State as ConnectionState,
+};
+
+/// The Slack Web API every Slack connection talks to unless [`Provisioning::with_slack_api`] says
+/// otherwise.
+const SLACK_API: &str = "https://slack.com/api/";
 
 pub(crate) const MIGRATION: &str = "
 CREATE TABLE tool_integrations (
@@ -46,11 +57,27 @@ CREATE TABLE tool_integration_activity (
 CREATE INDEX tool_integration_activity_by_integration ON tool_integration_activity (integration, seq);
 ";
 
+/// Starts the Gmail weekly summary scheduler (SPEC FR-S14g) when a Gmail connection has a
+/// schedule. `None` when nothing is scheduled.
+pub fn spawn_weekly_summaries(
+    provisioning: std::sync::Arc<Provisioning>,
+    store: std::sync::Arc<crate::store::Store>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    providers::gmail_summary::spawn(provisioning, store)
+}
+
 /// The credential file belongs to the operator, and is never passed to an agent or node.
 pub struct Provisioning {
     connections: BTreeMap<String, providers::ProvisionedConnection>,
     http: reqwest::Client,
+    slack_api: Url,
+    /// Discord's REST base, `https://discord.com/api/v10` outside tests.
+    discord_api: String,
+    google: providers::google::GoogleApi,
 }
+
+/// Discord's REST API version 10, the version the Discord calls are written against.
+pub const DISCORD_API: &str = "https://discord.com/api/v10";
 
 impl Provisioning {
     pub fn from_data_dir(data_dir: &Path) -> anyhow::Result<Self> {
@@ -67,10 +94,15 @@ impl Provisioning {
     }
 
     pub fn from_json(text: &str) -> anyhow::Result<Self> {
+        Self::from_json_with_discord_api(text, DISCORD_API)
+    }
+
+    /// As [`Self::from_json`], with Discord's REST base at `discord_api` (tests use a mock server).
+    pub fn from_json_with_discord_api(text: &str, discord_api: &str) -> anyhow::Result<Self> {
         let connections: BTreeMap<String, providers::ProvisionedConnection> =
             serde_json::from_str(text).map_err(|err| {
                 anyhow::anyhow!(
-                    "Invalid integration provisioning JSON at line {}, column {}",
+                    "Invalid integration-connections.json at line {}, column {} (its format is in docs/tools-integrations.md)",
                     err.line(),
                     err.column()
                 )
@@ -84,7 +116,30 @@ impl Provisioning {
             .connect_timeout(Duration::from_secs(3))
             .timeout(Duration::from_secs(10))
             .build()?;
-        Ok(Self { connections, http })
+        Ok(Self {
+            connections,
+            http,
+            slack_api: Url::parse(SLACK_API)?,
+            discord_api: discord_api.trim_end_matches('/').to_owned(),
+            google: Default::default(),
+        })
+    }
+
+    /// Send every Slack Web API call to `base` (it ends in `/`, like `https://slack.com/api/`).
+    pub fn with_slack_api(self, base: Url) -> Self {
+        Self {
+            slack_api: base,
+            ..self
+        }
+    }
+
+    /// Send every Google call to `base`: its token endpoint at `/token`, the Calendar API at
+    /// `/calendar/v3` and the Gmail API at `/gmail/v1`.
+    pub fn with_google_api(self, base: &str) -> Self {
+        Self {
+            google: providers::google::GoogleApi::at(base),
+            ..self
+        }
     }
 
     pub(super) fn contains(&self, alias: &str, provider: Provider) -> bool {
@@ -99,6 +154,12 @@ impl Provisioning {
         self.connections.get(alias)?.github()
     }
 
+    /// The connection `row` names, for an agent's tools; `None` when the server no longer holds it.
+    pub(crate) fn agent_connection(&self, row: &RegisteredIntegration) -> Option<AgentConnection<'_>> {
+        let connection = self.connections.get(&row.connection).filter(|c| c.provider() == row.provider)?;
+        connection.agent(&self.slack_api, &self.discord_api, &self.google)
+    }
+
     /// The client every provider call uses: no redirects, short timeouts.
     pub(crate) fn http(&self) -> &reqwest::Client {
         &self.http
@@ -107,7 +168,7 @@ impl Provisioning {
     pub(super) async fn metrics(&self, row: RegisteredIntegration) -> Metrics {
         match self.connections.get(&row.connection) {
             Some(connection) if connection.provider() == row.provider => {
-                providers::metrics(&self.http, connection).await
+                providers::metrics(&self.http, &self.slack_api, &self.discord_api, &self.google, connection).await
             }
             _ => Metrics::disconnected(row.provider),
         }

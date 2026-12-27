@@ -128,10 +128,10 @@ impl AddUi {
         }
     }
 
-    /// The debug review hook (`EMBER_CR_PROJECT_SHEET=add-computer|add-peer|add-hub|add-hub-link|add-hub-approve|enrol-name|enrol-waiting|enrol-confirm|enrol-confirm-peer|enrol-joined`).
+    /// The review hook (`EMBER_CR_PROJECT_SHEET=add-computer|add-peer|add-hub|add-hub-link|add-hub-approve|enrol-name|enrol-waiting|enrol-confirm|enrol-confirm-peer|enrol-joined`).
     pub fn for_review() -> AddUi {
-        let sheet = std::env::var("EMBER_CR_PROJECT_SHEET").ok();
-        let debug = cfg!(debug_assertions);
+        let sheet = crate::app::capture::env("EMBER_CR_PROJECT_SHEET");
+        let debug = crate::app::capture::ON;
         let mode = review_mode(sheet.as_deref(), debug);
         let stage = flow::review_stage(sheet.as_deref(), debug);
         let mut ui = AddUi::new();

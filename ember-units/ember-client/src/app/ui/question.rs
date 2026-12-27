@@ -274,7 +274,7 @@ pub fn needs_you_label((approvals, questions): (usize, usize)) -> Option<String>
 pub const DEBUG_SAMPLE_ID: &str = "demo-question-debug";
 
 /// `EMBER_CR_QUESTION=single|multi|secret|answered`: a sample question item for review
-/// captures, in debug builds only. Marked 예시 and never sent anywhere.
+/// captures, in review-capture builds only. Marked 예시 and never sent anywhere.
 /// `EMBER_CR_QUESTION_FIRST=1` puts the sample before the approvals, so a narrow capture shows it.
 pub fn debug_first(value: Option<&str>, debug_build: bool) -> bool {
     debug_build && value == Some("1")

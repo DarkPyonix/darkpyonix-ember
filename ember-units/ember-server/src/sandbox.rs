@@ -194,7 +194,7 @@ pub fn allowed_for(env: &[(String, String)], denied: &[PathBuf]) -> Vec<PathBuf>
         .collect();
     let ctl_dirs = env
         .iter()
-        .filter(|(k, _)| k == crate::computers::mount::ENV_CTL)
+        .filter(|(k, _)| k == crate::computers::mount::ENV_CTL || k == crate::computers::shim::ENV_BRIDGE)
         .filter_map(|(_, v)| Path::new(v).parent().map(Path::to_path_buf))
         .filter(under_denied);
     for dir in ctl_dirs {
@@ -432,6 +432,14 @@ mod tests {
         ];
         assert_eq!(allowed_for(&env, &[p("/s/ember-1")]), vec![p("/s/ember-1/agent")]);
         assert!(allowed_for(&env, &[p("/h/.ember")]).is_empty(), "nothing to carve out of another dir");
+    }
+
+    /// The exec bridge's socket is in the same folder, and an agent on this server has the bridge
+    /// but no mount (#1550).
+    #[test]
+    fn fr_d3a_bridge_socket_dir_is_carved_out_of_the_socket_dir() {
+        let env = vec![(crate::computers::shim::ENV_BRIDGE.to_string(), "/s/ember-1/agent/bridge-01234567.sock".to_string())];
+        assert_eq!(allowed_for(&env, &[p("/s/ember-1")]), vec![p("/s/ember-1/agent")]);
     }
 
     #[test]

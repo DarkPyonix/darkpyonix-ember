@@ -616,6 +616,28 @@ fn fr_l31_42_debug_console_evaluates_input() {
     );
 }
 
+/// A new line brings the console's end into view, unless the person scrolled up to read.
+#[test]
+fn fr_l31_42_debug_console_follows_new_lines_until_scrolled_up() {
+    let mut f = ConsoleFollow::default();
+    assert!(!f.drew(None), "an empty console has nowhere to go");
+    assert!(f.drew(Some((1, 3))));
+    assert!(!f.drew(Some((1, 3))), "a render without a new line leaves the scroll alone");
+    assert!(f.drew(Some((1, 9))), "output joined to the last line");
+    // The content grew under a console at rest: not a scroll by the person.
+    f.scrolled(0.0, 100.0, 100.0);
+    f.scrolled(0.0, 100.0, 122.0);
+    assert!(f.drew(Some((2, 1))));
+    f.scrolled(22.0, 100.0, 122.0);
+    f.scrolled(5.0, 100.0, 122.0);
+    assert!(!f.drew(Some((3, 1))), "scrolled up");
+    f.evaluated();
+    assert!(f.drew(Some((4, 1))), "an evaluation shows its answer");
+    f.scrolled(1.0, 100.0, 140.0);
+    f.scrolled(40.0, 100.0, 140.0);
+    assert!(f.drew(Some((5, 1))), "back at the end");
+}
+
 /// A stopped view with `x = 41` and a read-only `y` in Locals, the adapter able to set variables
 /// when `can_set` is.
 fn variables_view(can_set: bool) -> DebugView {

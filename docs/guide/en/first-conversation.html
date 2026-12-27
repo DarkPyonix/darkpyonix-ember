@@ -38,6 +38,7 @@
         <li><a href="terminals.html">Persistent terminals</a></li>
         <li><a href="browser.html">Remote browser</a></li>
         <li><a href="agents.html">Agents</a></li>
+        <li><a href="integrations.html">Integrations</a></li>
         <li><a href="troubleshooting.html">Troubleshooting</a></li>
       </ul>
       <h2>On this page</h2>
@@ -189,7 +190,8 @@
       (300 seconds by default). Your next message starts the agent again with its own resume
       (<code>--resume</code> for Claude Code, a thread resume for Codex), so the agent keeps its
       context. A session open in a client is kept alive. If the main server restarts during a
-      turn, that session is marked idle and resumes the same way.
+      turn, the agent keeps running and the new server picks it up again
+      (<a href="install.html#server-update">Updating or restarting the server</a>).
     </p>
 
     <h2 id="organise">Keeping sessions in order</h2>

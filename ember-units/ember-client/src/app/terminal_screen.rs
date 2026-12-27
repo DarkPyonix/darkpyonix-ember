@@ -15,7 +15,7 @@ use alacritty_terminal::grid::{Dimensions, GridCell, Row};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, StdSyncHandler};
+use alacritty_terminal::vte::ansi::{Color, CursorShape as EmulatorShape, NamedColor, Processor, StdSyncHandler};
 
 pub const SCROLLBACK_LINES: usize = 10_000;
 /// Byte cap on the encoded scrollback, so a session printing very long coloured lines stays
@@ -43,6 +43,14 @@ impl Dimensions for Size {
     fn columns(&self) -> usize {
         self.cols
     }
+}
+
+/// The shape a program gives the cursor (DECSCUSR); a block unless it asks for another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorShape {
+    Block,
+    Underline,
+    Bar,
 }
 
 pub struct Screen {
@@ -146,6 +154,19 @@ impl Screen {
     pub fn cursor(&self) -> (usize, usize) {
         let p = self.term.grid().cursor.point;
         (p.line.0.max(0) as usize, p.column.0)
+    }
+
+    /// The cursor's shape, or `None` while the program hides it (`ESC[?25l`).
+    pub fn cursor_shape(&self) -> Option<CursorShape> {
+        if !self.term.mode().contains(TermMode::SHOW_CURSOR) {
+            return None;
+        }
+        match self.term.cursor_style().shape {
+            EmulatorShape::Block | EmulatorShape::HollowBlock => Some(CursorShape::Block),
+            EmulatorShape::Underline => Some(CursorShape::Underline),
+            EmulatorShape::Beam => Some(CursorShape::Bar),
+            EmulatorShape::Hidden => None,
+        }
     }
 
     /// True while the program asked for bracketed paste (DECSET 2004, `ESC[?2004h`).
@@ -293,6 +314,22 @@ mod tests {
         a.feed(b"$ echo hi\r\nhi\r\n$ partial");
         assert_eq!(a.cursor(), (2, 9));
         assert!(a.text().starts_with("$ echo hi\nhi\n$ partial\n"));
+    }
+
+    #[test]
+    fn fr_l31_21_the_cursor_is_hidden_and_shaped_as_the_program_asks() {
+        let mut a = Screen::new(20, 5);
+        assert_eq!(a.cursor_shape(), Some(CursorShape::Block));
+        for (bytes, shape) in [
+            (&b"\x1b[?25l"[..], None),
+            (b"\x1b[?25h", Some(CursorShape::Block)),
+            (b"\x1b[4 q", Some(CursorShape::Underline)),
+            (b"\x1b[6 q", Some(CursorShape::Bar)),
+            (b"\x1b[2 q", Some(CursorShape::Block)),
+        ] {
+            a.feed(bytes);
+            assert_eq!(a.cursor_shape(), shape, "{bytes:?}");
+        }
     }
 
     #[test]

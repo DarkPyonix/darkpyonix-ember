@@ -14,6 +14,7 @@ cat > "$work/bin/stub" <<'EOF'
 set -euo pipefail
 case "${0##*/}" in
     ember-app)
+        [[ "${PREVIEW_TEST_NO_HOOKS:-0}" == 1 ]] || echo 'review hooks on'
         echo 'first frame drawn'
         exec sleep 20
         ;;
@@ -75,6 +76,16 @@ if [[ "$status" != 1 ]]; then
     exit 1
 fi
 echo 'ok: a failed join still writes the index and logs and exits 1'
+
+# A client built without the review hooks shows the same screen for every row, so it fails (FR-L37).
+status=0
+PREVIEW_TEST_NO_HOOKS=1 run_preview "$work/plain" 0 > "$work/plain.log" 2>&1 || status=$?
+grep -Fq 'no-review-hooks' "$work/plain.log"
+if [[ "$status" != 3 ]]; then
+    echo "expected a client without review hooks to exit 3, got $status" >&2
+    exit 1
+fi
+echo 'ok: a client built without review-capture fails the run'
 
 # The mockup renderer picks a full Chromium and never the headless shell, whose screenshots do
 # not finish on macOS (#1447).

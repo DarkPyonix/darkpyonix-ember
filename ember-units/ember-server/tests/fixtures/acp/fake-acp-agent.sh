@@ -5,6 +5,8 @@
 # With FAKE_TOOLS=1 (#310) it announces tool call t1 before the ticks and, after them, moves t1 to
 # in_progress, announces and completes t2, then completes t1.
 if [ "$1" = "--version" ]; then echo "fake-acp 9.9.9"; exit 0; fi
+# One line per start, for a test that ends the agent from outside (FR-S6).
+echo $$ >> agent.pids
 read -r l
 echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{}}}'
 read -r l

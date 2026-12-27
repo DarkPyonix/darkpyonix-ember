@@ -69,15 +69,18 @@ const MAX_WALK_DEPTH: usize = 64;
 const MAX_WALK_DIRECTORIES: usize = 10_000;
 const MAX_WALK_ENTRIES: usize = 100_000;
 
-/// Codex's executor for one computer. Dropping it stops accepting connections.
+/// Codex's executor for one session on one computer. Dropping it stops accepting connections
+/// and ends every open connection, cancelling the processes it started.
 pub struct CodexExecutor {
     url: String,
     task: tokio::task::JoinHandle<()>,
+    stop: tokio::sync::watch::Sender<bool>,
 }
 
 impl Drop for CodexExecutor {
     fn drop(&mut self) {
         self.task.abort();
+        let _ = self.stop.send(true);
     }
 }
 
@@ -85,7 +88,12 @@ impl CodexExecutor {
     /// Bind a loopback listener and serve Codex's executor protocol, carrying it out on the node
     /// `work` reaches. `env` is the node's recorded environment (FR-X3), for `environment/info`.
     /// Callable from synchronous code that runs inside a Tokio runtime (the session start hook).
-    pub fn start(work: WorkClient, env: Option<EnvInfo>) -> anyhow::Result<CodexExecutor> {
+    /// Every `process/start` is recorded in `runs` as a run of the session (FR-L18.11).
+    pub fn start(
+        work: WorkClient,
+        env: Option<EnvInfo>,
+        runs: Option<crate::runs::RunRecorder>,
+    ) -> anyhow::Result<CodexExecutor> {
         let handle = tokio::runtime::Handle::try_current().context("Codex's executor needs a Tokio runtime")?;
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         std_listener.set_nonblocking(true)?;
@@ -97,7 +105,8 @@ impl CodexExecutor {
             let _guard = handle.enter();
             tokio::net::TcpListener::from_std(std_listener)?
         };
-        let node = Arc::new(NodeSide { work, env });
+        let node = Arc::new(NodeSide { work, env, runs });
+        let (stop, stopped) = tokio::sync::watch::channel(false);
         let task = handle.spawn(async move {
             loop {
                 let stream = match listener.accept().await {
@@ -110,14 +119,15 @@ impl CodexExecutor {
                 };
                 let path = path.clone();
                 let node = node.clone();
+                let stopped = stopped.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = serve(stream, path, node).await {
+                    if let Err(e) = serve(stream, path, node, stopped).await {
                         tracing::debug!("Codex executor connection ended: {e:#}");
                     }
                 });
             }
         });
-        Ok(CodexExecutor { url, task })
+        Ok(CodexExecutor { url, task, stop })
     }
 
     pub fn url(&self) -> &str {
@@ -129,11 +139,20 @@ impl CodexExecutor {
 struct NodeSide {
     work: WorkClient,
     env: Option<EnvInfo>,
+    /// Records each process as a run of the session (FR-L18.11).
+    runs: Option<crate::runs::RunRecorder>,
 }
 
 // The handshake callback's signature is fixed by tungstenite, error type included.
 #[allow(clippy::result_large_err)]
-async fn serve(stream: TcpStream, path: String, node: Arc<NodeSide>) -> anyhow::Result<()> {
+/// Serve one connection until codex closes it or the executor stops (`stopped` turns true or its
+/// sender is gone); either way the processes the connection started are cancelled.
+async fn serve(
+    stream: TcpStream,
+    path: String,
+    node: Arc<NodeSide>,
+    mut stopped: tokio::sync::watch::Receiver<bool>,
+) -> anyhow::Result<()> {
     let check = move |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
         if req.uri().path() == path {
             Ok(resp)
@@ -162,7 +181,11 @@ async fn serve(stream: TcpStream, path: String, node: Arc<NodeSide>) -> anyhow::
         handles: Mutex::new(HashMap::new()),
     });
     let ended = loop {
-        let text = match source.next().await {
+        let next = tokio::select! {
+            next = source.next() => next,
+            _ = stopped.wait_for(|stop| *stop) => break Ok(()),
+        };
+        let text = match next {
             None => break Ok(()),
             Some(Err(e)) => break Err(anyhow::Error::from(e)),
             Some(Ok(Message::Text(t))) => t.as_str().to_owned(),
@@ -688,6 +711,7 @@ impl Connection {
             set: policy.set,
         });
         let sandboxed = sandbox.is_some();
+        let (command, run_cwd) = (p.argv.clone(), cwd.clone());
         let start = ExecStart {
             program: Some(exec_start::Program::Argv(Argv { args: p.argv })),
             cwd,
@@ -706,8 +730,10 @@ impl Connection {
         if !stdin_open {
             let _ = sender.close_stdin().await;
         }
+        let run = self.node.runs.as_ref().map(|runs| runs.start(command, &run_cwd));
         let process = Arc::new(Process {
             sender,
+            run,
             tty: p.tty,
             state: Mutex::new(ProcessState { next_seq: 1, stdin_open, ..Default::default() }),
             changed: Notify::new(),
@@ -730,18 +756,24 @@ impl Connection {
     /// Carries the node's exec events to codex until the exit, then forgets the process after
     /// [`CLOSED_RETENTION`].
     async fn pump(self: Arc<Self>, id: String, process: Arc<Process>, mut events: ExecEvents) {
-        let (code, failure) = loop {
+        let (code, failure, status) = loop {
             match events.recv().await {
                 Ok(Some(exec_event::Kind::Stdout(o))) => self.output(&id, &process, false, o.data),
                 Ok(Some(exec_event::Kind::Stderr(o))) => self.output(&id, &process, true, o.data),
                 Ok(Some(exec_event::Kind::Started(_))) => {}
-                Ok(Some(exec_event::Kind::Exit(status))) => break (exit_code(&status), None),
-                Ok(Some(exec_event::Kind::Error(message))) => break (-1, Some(message)),
-                Ok(None) if process.terminated() => break (137, None),
-                Ok(None) => break (-1, Some("the node ended the command's stream without an exit".into())),
-                Err(e) => break (-1, Some(e.to_string())),
+                Ok(Some(exec_event::Kind::Exit(status))) => break (exit_code(&status), None, Some(status)),
+                Ok(Some(exec_event::Kind::Error(message))) => break (-1, Some(message), None),
+                Ok(None) if process.terminated() => break (137, None, None),
+                Ok(None) => break (-1, Some("the node ended the command's stream without an exit".into()), None),
+                Err(e) => break (-1, Some(e.to_string()), None),
             }
         };
+        if let Some(run) = &process.run {
+            match &status {
+                Some(status) => run.exit(status.code, status.signal),
+                None => run.exit(None, None),
+            }
+        }
         let seq = process.record(|st| {
             st.exit_code = Some(code);
             st.failure = failure;
@@ -768,6 +800,9 @@ impl Connection {
             "stdout"
         };
         let chunk = BASE64.encode(&data);
+        if let Some(run) = &process.run {
+            run.output(&data);
+        }
         let seq = process.record(|st| {
             st.retained += data.len();
             st.chunks.push_back(Chunk { seq: st.next_seq, stream, data });
@@ -1173,6 +1208,8 @@ fn exit_code(status: &ExitStatus) -> i32 {
 
 struct Process {
     sender: ExecSender,
+    /// Its run record (FR-L18.11).
+    run: Option<crate::runs::RunWriter>,
     tty: bool,
     state: Mutex<ProcessState>,
     changed: Notify,
@@ -1534,7 +1571,7 @@ mod tests {
 
     fn executor(node: &Arc<MemNode>) -> CodexExecutor {
         let work = WorkClient::in_process(Arc::new(MemHandler(node.clone())));
-        CodexExecutor::start(work, None).unwrap()
+        CodexExecutor::start(work, None, None).unwrap()
     }
 
     #[test]
@@ -1623,6 +1660,48 @@ mod tests {
         assert_eq!(read["result"]["closed"], true);
     }
 
+    /// FR-L18.11: a `process/start` is recorded as one run of the session, with its output and
+    /// exit; what codex reads is unchanged.
+    #[tokio::test]
+    async fn fr_l18_11_a_process_start_records_one_run() {
+        let node = Arc::new(MemNode::default());
+        let runs = crate::runs::Runs::open_in_memory().unwrap();
+        let work = WorkClient::in_process(Arc::new(MemHandler(node.clone())));
+        let executor = CodexExecutor::start(work, None, Some(runs.recorder("s1"))).unwrap();
+        let mut ws = connect(&executor).await;
+        let mut seen = Vec::new();
+        let start = json!({ "processId": "p", "argv": ["true"], "cwd": "file:///tmp", "env": {}, "tty": false });
+        let started = request(&mut ws, 1, "process/start", start, &mut seen).await;
+        assert!(started.get("error").is_none(), "{started}");
+        let exited = next(&mut ws).await;
+        assert_eq!(exited["method"], "process/exited", "{exited}");
+        assert_eq!(exited["params"]["exitCode"], 0);
+        let list = runs.list("s1").unwrap();
+        assert_eq!(list.len(), 1, "{list:?}");
+        assert_eq!(list[0].command, vec!["true"]);
+        assert_eq!((list[0].cwd.as_str(), list[0].exit_code), ("/tmp", Some(0)));
+        assert_eq!(list[0].state, crate::runs::RunState::Exited);
+    }
+
+    #[tokio::test]
+    async fn fr_x9l_a_stopped_executor_ends_its_open_connections() {
+        let node = Arc::new(MemNode::default());
+        let executor = executor(&node);
+        let mut ws = connect(&executor).await;
+        let mut seen = Vec::new();
+        let start = json!({ "processId": "p1", "argv": ["cat"], "cwd": "file:///tmp", "env": {}, "tty": false, "pipeStdin": true });
+        let started = request(&mut ws, 1, "process/start", start, &mut seen).await;
+        assert!(started.get("error").is_none(), "{started}");
+        drop(executor);
+        // The connection ends (its processes are cancelled as on a close by codex).
+        loop {
+            match within(ws.next()).await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                Some(Ok(_)) => continue,
+            }
+        }
+    }
+
     #[tokio::test]
     async fn fr_x9l_a_process_without_piped_stdin_exits_through_exited_then_closed() {
         let node = Arc::new(MemNode::default());
@@ -1700,7 +1779,7 @@ mod tests {
             roots: Vec::new(),
             toolchains: Default::default(),
         };
-        CodexExecutor::start(work, Some(env)).unwrap()
+        CodexExecutor::start(work, Some(env), None).unwrap()
     }
 
     fn sent_exec(node: &MemNode) -> Option<ExecStart> {

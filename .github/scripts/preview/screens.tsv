@@ -41,3 +41,4 @@ new-session	new-session	-	-	-	-
 tools	tools	-	tools.html	-	-
 tools-access	tools	EMBER_CR_TOOLS_SHEET=cli:gh	tools.html#cli:gh	-	-
 editor	editor	-	editor.html	-	-
+editor-terminal	editor	EMBER_EDITOR_TERMINAL=cursor	-	-	-

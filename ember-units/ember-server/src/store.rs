@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 
 use crate::agents::AgentKind;
@@ -199,8 +199,8 @@ CREATE TABLE IF NOT EXISTS harness_settings (
 /// from before the table has no row and reads as `ask` with the agent's own effort.
 /// FR-S19 (#1244): the chat mode of a conversation. Sessions that exist before this migration
 /// are list-agent conversations, so the one on-read migration sets them to `agent`. Removal date
-/// 2026-12-31 (recorded in the SPEC row FR-S19): after it this backfill goes and the column is
-/// written by creation only.
+/// 2027-06-30 (recorded in the SPEC row FR-S19): until then a v0.1.x database, whose sessions have
+/// no chat mode, can still be read.
 pub(crate) const CHAT_MODE_MIGRATION: &str = "
 ALTER TABLE sessions ADD COLUMN chat_mode TEXT CHECK (chat_mode IN ('knowledge', 'agent'));
 UPDATE sessions SET chat_mode = 'agent';
@@ -303,6 +303,12 @@ const MIGRATIONS: &[&str] = &[
     crate::api::web::MIGRATION,
     crate::vscode_extensions::MIGRATION,
     crate::api::ide_markets::MIGRATION,
+    crate::api::integration_cards::GMAIL_SUMMARY_MIGRATION,
+    crate::api::integration_cards::slack::MIGRATION,
+    crate::api::integration_cards::discord_bridge::MIGRATION,
+    crate::session_prs::MIGRATION,
+    crate::session_start::MIGRATION,
+    crate::owner::preferences::MIGRATION,
 ];
 
 /// The position of a registered migration (tests locate migrations by position, never by length).
@@ -418,6 +424,9 @@ fn current_turn_prompt_events_conn(
 impl Store {
     pub fn open(path: &Path) -> anyhow::Result<Store> {
         let mut conn = Connection::open(path)?;
+        // The file has a second connection (`a2a::store`). A transaction that reads before it takes
+        // the write lock fails at once when the other one writes; one that begins with the lock waits.
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
         conn.execute_batch("PRAGMA journal_mode = WAL;")?;
         migrate(&mut conn)?;
         Ok(Store { conn: Mutex::new(conn), tool_access: tokio::sync::watch::channel(0).0 })
@@ -947,6 +956,24 @@ mod tests {
         let tail = store.events_after(&id, 1).unwrap();
         assert_eq!(tail.len(), 2);
         assert_eq!(tail[0].event, AgentEvent::UserMessage { text: "hi".into() });
+    }
+
+    // FR-S8 (#1573): the server opens its database twice. A write of one connection waits for the other's.
+    #[test]
+    fn fr_s8_an_event_is_stored_while_another_connection_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ember.db");
+        let store = Store::open(&path).unwrap();
+        let session = store.create_session("p", AgentKind::Scripted, "/tmp", None, "t").unwrap();
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE; INSERT INTO projects (name, created_at) VALUES ('q', 1);").unwrap();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            other.execute_batch("COMMIT;").unwrap();
+        });
+        let stored = store.append(&session.id, &AgentEvent::UserMessage { text: "one".into() });
+        writer.join().unwrap();
+        assert_eq!(stored.expect("the event waits for its turn").0.seq, 1);
     }
 
     #[test]

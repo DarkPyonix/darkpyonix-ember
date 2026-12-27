@@ -21,7 +21,7 @@
 //! - **Address observation**: the main server runs a `QadResponder`; other endpoints ask it for
 //!   their public address and publish it in their record.
 //! - **Hole punching** (EM-11, #10): letify-link's public punch driver (`letify_link::driver`,
-//!   3.0.6) runs every punch, TCP simultaneous open first and UDP beside it; [`punching`] routes
+//!   3.1.0) runs every punch, TCP simultaneous open first and UDP beside it; [`punching`] routes
 //!   its rendezvous messages and puts the punched path into the peer's session. An endpoint with
 //!   a rendezvous adds a punch candidate to every dial except one to the main server, and answers
 //!   the punch offers of the peers it admits. Its public IP comes from the configured observer,

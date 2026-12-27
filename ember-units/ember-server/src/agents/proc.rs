@@ -251,7 +251,9 @@ pub struct AgentProc {
 
 pub enum ProcHandle {
     Direct(Child),
-    Shim { client: Arc<ShimClient>, exited: watch::Receiver<bool> },
+    /// `exited`: the agent ended. `gone`: the connection to the shim closed, after which nothing
+    /// can attach to that shim.
+    Shim { client: Arc<ShimClient>, exited: watch::Receiver<bool>, gone: watch::Receiver<bool> },
 }
 
 /// After [`ProcHandle::shutdown`] sent `KILL`, how long it waits for the shim to report the
@@ -269,7 +271,7 @@ impl ProcHandle {
                 }
                 Err(_) => child.kill().await?,
             },
-            ProcHandle::Shim { client, mut exited } => {
+            ProcHandle::Shim { client, mut exited, mut gone } => {
                 let _ = client.close_stdin().await;
                 if tokio::time::timeout(grace, exited.wait_for(|v| *v)).await.is_err() {
                     client.kill().await?;
@@ -285,6 +287,14 @@ impl ProcHandle {
                 // The session is over and the agent has ended (or its shim connection is gone):
                 // acknowledge everything, so the shim exits now. The adapter reads no more output.
                 let _ = client.ack(u64::MAX).await;
+                // A start that follows at once must not attach to this shim (#1543).
+                if tokio::time::timeout(KILL_END_WAIT, gone.wait_for(|v| *v)).await.is_err() {
+                    tracing::warn!(
+                        target: "ember::shim",
+                        session = %client.session,
+                        "the shim did not leave within {KILL_END_WAIT:?} of the acknowledgement"
+                    );
+                }
             }
         }
         Ok(())
@@ -565,6 +575,7 @@ fn bridge(
     let mut events = std::mem::replace(&mut client.events, tokio::sync::mpsc::channel(1).1);
     let client = Arc::new(client);
     let (exited_tx, exited_rx) = watch::channel(false);
+    let (gone_tx, gone_rx) = watch::channel(false);
 
     // stdout: shim events -> ShimReader. When the reader is gone the relay stops forwarding but
     // keeps reading, only to learn the agent's end for [`ProcHandle::shutdown`] (#923). It ends
@@ -587,9 +598,13 @@ fn bridge(
                 forward = false;
             }
             if ended.is_some() {
-                return;
+                break;
             }
         }
+        // Nothing follows the end; the channel closes with the connection to the shim.
+        drop(chunk_tx);
+        while events.recv().await.is_some() {}
+        let _ = gone_tx.send(true);
     });
     {
         let (client, rt, session) = (client.clone(), rt.clone(), session.clone());
@@ -654,7 +669,7 @@ fn bridge(
         stderr: None,
         pid,
         reattached,
-        handle: ProcHandle::Shim { client, exited: exited_rx },
+        handle: ProcHandle::Shim { client, exited: exited_rx, gone: gone_rx },
     }
 }
 

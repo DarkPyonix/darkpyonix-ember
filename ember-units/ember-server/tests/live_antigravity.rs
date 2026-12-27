@@ -4,7 +4,7 @@
 //! `cargo test --locked --features live-cli --test live_antigravity -- --nocapture`
 //! (`EMBER_AGY_BIN` picks the binary, `EMBER_E2E_AGY_MODEL` the model; default
 //! `gemini-3.8-flash-low`).
-// SPEC FR-A2 wait: a signed-in Antigravity account for a CI runner (#1430).
+// SPEC FR-A2 release run: a signed-in Antigravity account (#1426).
 #![cfg(feature = "live-cli")]
 
 use std::sync::Arc;

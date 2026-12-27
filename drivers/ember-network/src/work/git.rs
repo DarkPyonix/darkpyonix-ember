@@ -47,6 +47,8 @@ pub const OPERATIONS: &[(&str, GitOperation)] = &[
     ("resolve", GitOperation::Resolve),
     ("blame", GitOperation::Blame),
     ("github", GitOperation::Github),
+    ("head", GitOperation::Head),
+    ("numstat", GitOperation::Numstat),
 ];
 
 impl GitOperation {

@@ -1042,6 +1042,26 @@ pub fn Txt(
     ) };
 }
 
+/// Body text a person reads, such as an answer: [`Txt`] at the body role, whose word too long for
+/// its line breaks between its letters when `wrap_anywhere` is on (compose-rust#1334).
+pub fn BodyTxt(text: &str, color: Option<Paint>, weight: Option<f32>, wrap_anywhere: bool) {
+    let palette = ember_theme().palette;
+    let (fs, font_weight, _) = type_role_style(TypeRole::Body);
+    let color = color.map_or_else(|| paint(palette.text), |c| resolve_paint(c, palette));
+    let overflow_wrap = if wrap_anywhere { Some(OverflowWrap::Anywhere) } else { None };
+    { use ::compose_rust::ui::Text; Text!(
+        text,
+        word_break = WordBreak::KeepAll,
+        font_size = fs.size(),
+        line_height = fs.line_height(),
+        font_weight = font_weight.value(),
+        letter_spacing = fs.letter_spacing(),
+        color = color,
+        overflow_wrap = overflow_wrap,
+        modifier = with_weight(Modifier::new(), weight),
+    ) };
+}
+
 // ---------------------------------------------------------------------------------------------
 // Text field
 // ---------------------------------------------------------------------------------------------
@@ -1097,6 +1117,12 @@ pub struct FieldOptions {
     /// Text that can be selected and copied but not edited, read as not editable by assistive
     /// technology (`TextField`'s `read_only`, compose-rust#826).
     pub read_only: bool,
+    /// Draws each character as a mask character, refuses copy and cut and is announced as a
+    /// password field (`TextField`'s `obscured`).
+    pub obscured: bool,
+    /// The soft keyboard the field asks for; the number kinds also keep out what is not a number
+    /// (`TextField`'s `input_kind`).
+    pub input_kind: compose_rust::TextInputKind,
     /// The field is a combobox to assistive technology (`Role::ComboBox`, compose-rust#942 in
     /// the pin), the search over a list box of options.
     pub combobox: bool,
@@ -1293,6 +1319,8 @@ fn FieldNode(o: FieldOptions, modifier: Modifier) {
         letter_spacing = fs.letter_spacing(),
         bare = o.bare,
         read_only = o.read_only,
+        obscured = o.obscured,
+        input_kind = o.input_kind,
         on_submit = o.on_submit,
         on_focus_gained = o.on_focus_gained,
         on_focus_lost = o.on_focus_lost,

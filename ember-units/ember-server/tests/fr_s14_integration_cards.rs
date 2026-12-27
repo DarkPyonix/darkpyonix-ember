@@ -20,7 +20,8 @@ const TOKEN: &str = "server-test-token";
 const CREDENTIAL: &str = "provider-test-credential";
 const PROVISIONED: &str = r#"{
     "office-private": {
-        "provider": "calendar", "token": "provider-test-credential",
+        "provider": "calendar",
+        "refresh": {"client_id": "client", "client_secret": "provider-test-credential", "refresh_token": "provider-test-credential"},
         "calendar_id": "primary", "time_zone": "Asia/Seoul"
     }
 }"#;
@@ -206,7 +207,8 @@ async fn fr_s14c_catalogue_states_registered_integrations_from_their_connection(
     let db = dir.path().join("ember.db");
     let provisioned = r#"{
         "office-private": {
-            "provider": "calendar", "token": "provider-test-credential",
+            "provider": "calendar",
+        "refresh": {"client_id": "client", "client_secret": "provider-test-credential", "refresh_token": "provider-test-credential"},
             "calendar_id": "primary", "time_zone": "Asia/Seoul"
         },
         "team-chat": {"provider": "slack", "token": "provider-test-credential", "channels": []}
@@ -223,7 +225,8 @@ async fn fr_s14c_catalogue_states_registered_integrations_from_their_connection(
     // The calendar's connection stays; the Slack one is gone from the provisioning file.
     let only_calendar = r#"{
         "office-private": {
-            "provider": "calendar", "token": "provider-test-credential",
+            "provider": "calendar",
+        "refresh": {"client_id": "client", "client_secret": "provider-test-credential", "refresh_token": "provider-test-credential"},
             "calendar_id": "primary", "time_zone": "Asia/Seoul"
         }
     }"#;

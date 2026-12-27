@@ -20,9 +20,34 @@ $repo = 'https://github.com/DarkPyonix/compose-rust'
 $tmp = Join-Path $env:RUNNER_TEMP 'renderer-dl'
 New-Item -ItemType Directory -Force $tmp, $Out | Out-Null
 
+# A web request, tried up to 5 times, 2, 4, 8 and 16 s apart, while the server answers 429 or
+# 5xx or does not answer (raw.githubusercontent.com answers 503 now and then). Any other answer,
+# such as 404 for a renderer that is not published, is an error at once.
+function Invoke-Download([hashtable]$request) {
+  for ($try = 1; ; $try++) {
+    try {
+      return Invoke-WebRequest @request
+    } catch {
+      $status = Get-Status $_
+      $passing = ($status -eq 0) -or ($status -eq 429) -or ($status -ge 500)
+      if (-not $passing -or $try -ge 5) { throw }
+      $wait = [math]::Pow(2, $try)
+      Write-Host "$($request.Uri): $($_.Exception.Message) Trying again in $wait s."
+      Start-Sleep -Seconds $wait
+    }
+  }
+}
+
+# The HTTP status of a failed request; 0 when the server did not answer.
+function Get-Status($failure) {
+  $response = $failure.Exception.PSObject.Properties['Response']
+  if ($null -eq $response -or $null -eq $response.Value) { return 0 }
+  return [int]$response.Value.StatusCode
+}
+
 function Get-Asset([string]$base, [string]$name) {
-  Invoke-WebRequest "$base/$name" -OutFile "$tmp\$name"
-  Invoke-WebRequest "$base/$name.sha256" -OutFile "$tmp\$name.sha256"
+  Invoke-Download @{ Uri = "$base/$name"; OutFile = "$tmp\$name" }
+  Invoke-Download @{ Uri = "$base/$name.sha256"; OutFile = "$tmp\$name.sha256" }
   $want = ((Get-Content "$tmp\$name.sha256" -Raw).Trim() -split '\s+')[0].ToLower()
   $got = (Get-FileHash "$tmp\$name" -Algorithm SHA256).Hash.ToLower()
   if ($want -ne $got) { throw "checksum mismatch for ${name}: want $want, got $got" }
@@ -30,7 +55,7 @@ function Get-Asset([string]$base, [string]$name) {
 }
 
 function Get-PinnedFile([string]$rev, [string]$path) {
-  return ([string](Invoke-WebRequest "https://raw.githubusercontent.com/DarkPyonix/compose-rust/$rev/$path").Content).Trim().ToLower()
+  return ([string](Invoke-Download @{ Uri = "https://raw.githubusercontent.com/DarkPyonix/compose-rust/$rev/$path" }).Content).Trim().ToLower()
 }
 
 $lock = Get-Content $CargoLock -Raw
@@ -48,7 +73,7 @@ $name = "compose-rust-renderer-schema-$schema-$($tree.Substring(0, 12))-windows-
 try {
   $archive = Get-Asset "$repo/releases/download/renderer-dev" $name
 } catch {
-  if ($_.Exception.Message -like 'checksum mismatch*') { throw }
+  if ((Get-Status $_) -ne 404) { throw }
   throw "renderer-dev has no $name (schema $schema, renderer tree $tree, compose-rust $rev). Pin a compose-rust revision that develop has published, or run compose-rust's Publish schema renderer for it."
 }
 Write-Host "renderer: renderer-dev $name"

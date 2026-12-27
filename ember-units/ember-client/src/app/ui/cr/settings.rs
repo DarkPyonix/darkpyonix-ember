@@ -1,11 +1,15 @@
 //! compose-rust settings sheet (#220 phase 8): theme preference (FR-L28), editor keymap and
 //! shortcut reference (FR-L30), archived-session visibility (FR-L9), starting at login (FR-P8
-//! (4b)), the editor server settings for the owner (FR-W7), updates (NFR-R2), and
+//! (4b)), the installed web-screen apps (FR-L41.2), the owner's time zone and language on the
+//! server (FR-S27), the editor server settings for the owner (FR-W7), updates (NFR-R2), and
 //! server/data paths.
 
 #![allow(non_snake_case)]
 
-use compose_rust::runtime::{mutable_state_of, remember};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use compose_rust::runtime::{key, mutable_state_of, remember};
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, ShapeRole, TypeRole};
 
@@ -54,7 +58,21 @@ pub fn shortcut_rows(keymap: Keymap, os: Os) -> Vec<ShortcutRow> {
         .collect()
 }
 
-/// The settings modal (`EmberSheet`), composed with `open` and `on_dismiss`.
+/// `content` composed anew each time `open` turns true: what it remembers and loads starts over,
+/// so a list read at an earlier opening is read again (#1549). It stays as it was while closed, for
+/// the sheet's way out, and nothing is composed before the first opening.
+fn PerOpening(open: bool, content: impl FnOnce()) {
+    let seen = remember(|| Rc::new(Cell::new((false, 0u32))));
+    let (was_open, openings) = seen.get();
+    let openings = if open && !was_open { openings + 1 } else { openings };
+    seen.set((open, openings));
+    if openings > 0 {
+        key(openings, content);
+    }
+}
+
+/// The settings modal (`EmberSheet`), composed with `open` and `on_dismiss`. Its sections read
+/// their lists at each opening.
 pub fn SettingsSheet(open: bool, on_dismiss: impl FnMut() + Clone + 'static) {
     let close_footer = on_dismiss.clone();
     // FR-L32: the body scrolls between the fixed title row and 닫기 (#1484).
@@ -62,7 +80,7 @@ pub fn SettingsSheet(open: bool, on_dismiss: impl FnMut() + Clone + 'static) {
     let body_h = super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, super::components::SHEET_HEADER_CHROME_H + super::components::SHEET_FOOTER_H);
     let body_scroll = compose_rust::ui::remember_scroll_state();
     EmberSheet("설정", open, on_dismiss, None, move || {
-        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &body_scroll, modifier = Modifier::new().fill_max_width().max_height(body_h), content = SettingsContent) };
+        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &body_scroll, modifier = Modifier::new().fill_max_width().max_height(body_h), content = move || PerOpening(open, SettingsContent)) };
         SheetFooter(move || {
             let dismiss = close_footer.clone();
             AppButton("닫기", None, ButtonKind::Default, true, true, false, dismiss);
@@ -175,7 +193,23 @@ pub fn SettingsContent() {
                         crate::app::login_start::apply(on);
                     });
                 });
+
+                // Installed web-screen apps (FR-L41.2): the desktop app only; a phone installs
+                // through its own path (FR-L41 (5)).
+                { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
+                SectionBlock(
+                    crate::app::installed_apps::TITLE,
+                    crate::app::installed_apps::SUBTITLE,
+                    super::apps::AppsSection,
+                );
             }
+
+            // The owner's time zone and language on the server (FR-S27), under the login switch
+            // as in the mockup's settings sheet.
+            { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
+            { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
+                super::owner_preferences::OwnerPreferencesRows();
+            }) };
 
             { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
 
@@ -330,6 +364,36 @@ mod tests {
         assert!(jb_mac.iter().all(|r| !r.chord.is_empty()));
     }
 
+    /// FR-L41.2 (#1549): the sheet's content starts over at each opening, so the 앱 list shows an
+    /// app installed since the last one. Before the first opening nothing loads.
+    #[test]
+    fn fr_l41_2_the_settings_sections_start_over_at_each_opening() {
+        use compose_rust::runtime::MutableState;
+        // Of this test's thread, which composes: the Host takes a factory any thread may hold.
+        thread_local! {
+            static STARTS: Cell<i32> = const { Cell::new(0) };
+            static SWITCH: Cell<Option<MutableState<bool>>> = const { Cell::new(None) };
+        }
+        let mut host = Host::new(|| {
+            Box::new(Recomposer::new(|| {
+                let open = remember(|| mutable_state_of(false));
+                SWITCH.set(Some(open));
+                PerOpening(open.get(), || {
+                    remember(|| STARTS.set(STARTS.get() + 1));
+                });
+            }))
+        });
+        host.rebuild().expect("rebuild");
+        assert_eq!(STARTS.get(), 0, "nothing is composed before the first opening");
+        let mut at = 0;
+        for (open, want) in [(true, 1), (false, 1), (true, 2), (false, 2), (true, 3)] {
+            SWITCH.get().expect("composed").set(open);
+            at += 16_000_000;
+            host.render_frame(at).expect("render");
+            assert_eq!(STARTS.get(), want, "after open = {open}");
+        }
+    }
+
     #[test]
     fn fr_l28_fr_l30_settings_sheet_composes_and_updates_prefs() {
         let _guard = crate::app::services::test_guard();
@@ -374,6 +438,13 @@ mod tests {
         }
         // FR-W7b, INTENT D56: no device-wide default IDE; the chooser remembers per project and
         // the server's editor settings hold the default (FR-W7).
+        // FR-S27: the demo is the owner, so the sheet has the time zone and language rows.
+        {
+            use crate::app::ui::cr::owner_preferences as prefs;
+            for want in [prefs::TZ_TITLE, prefs::TZ_HINT, "서버 시간대 (Asia/Seoul)", prefs::LANG_TITLE, prefs::LANG_HINT, "한국어", "English"] {
+                assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
+            }
+        }
         for gone in ["기본 IDE", "매번 선택", "JetBrains Gateway"] {
             assert!(!all.iter().any(|t| t == gone), "{gone} is not in the settings: {all:?}");
         }
@@ -546,7 +617,7 @@ mod tests {
         let raw = host.rebuild().expect("rebuild").to_vec();
         let batch = decode_batch(&raw).expect("decode");
         let all = texts(&batch);
-        for want in [START_TITLE, START_SUBTITLE, START_AT_LOGIN] {
+        for want in [START_TITLE, START_SUBTITLE, START_AT_LOGIN, crate::app::installed_apps::TITLE, crate::app::installed_apps::SUBTITLE] {
             assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
         }
         assert!(!all.iter().any(|t| t == "꺼짐"), "both switches are on: {all:?}");
@@ -573,7 +644,7 @@ mod tests {
         let production = &source[..source.find("#[cfg(test)]").unwrap()];
         let sheet = &production[production.find("pub fn SettingsSheet(").unwrap()..production.find("pub fn SettingsContent(").unwrap()];
         assert!(sheet.contains("sheet_body_max_height(w.width_dp, w.height_dp, false, super::components::SHEET_HEADER_CHROME_H + super::components::SHEET_FOOTER_H)"));
-        let scroll = sheet.find("ScrollColumn!(scroll_state = &body_scroll, modifier = Modifier::new().fill_max_width().max_height(body_h), content = SettingsContent)").expect("the body scrolls");
+        let scroll = sheet.find("ScrollColumn!(scroll_state = &body_scroll, modifier = Modifier::new().fill_max_width().max_height(body_h), content = move || PerOpening(open, SettingsContent))").expect("the body scrolls");
         let footer = sheet.find("SheetFooter(").expect("the footer");
         assert!(scroll < footer, "닫기 follows the scroll column, outside it");
     }

@@ -11,6 +11,7 @@ set -euo pipefail
 COMPOSE_RUST_DIR="${COMPOSE_RUST_DIR:-compose-rust}"          # the compose-rust checkout
 PROJECT_DIR="${PROJECT_DIR:-ember-units/ember-client}"                       # Cargo.toml and Dioxus.toml (app id dev.darkpyonix.ember)
 EXECUTABLE="${EXECUTABLE:?EXECUTABLE: the built ember-app binary}"
+EXTRA_EXECUTABLES="${EXTRA_EXECUTABLES:?EXTRA_EXECUTABLES: the programs ember-app starts from beside itself, one path a line}"
 PACK_VERSION="${PACK_VERSION:?PACK_VERSION: the tag without the v}"
 PACK_TITLE="${PACK_TITLE:-Ember}"
 # One channel per OS and architecture: Velopack's defaults (osx, win, linux) collide when two
@@ -53,6 +54,10 @@ args=(
     --output-dir "$out"
 )
 [ -n "$ICON" ] && args+=(--icon "$ICON")
+while IFS= read -r extra; do
+    [ -n "$extra" ] || continue
+    args+=(--extra-executable "$extra")
+done <<<"$EXTRA_EXECUTABLES"
 # The .msi is a Windows format (vpk pack --msi).
 case "$CHANNEL" in win-*) args+=(--msi) ;; esac
 # package-velopack.py expects a delta whenever --delta-dir is given, so only with a previous feed.

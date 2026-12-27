@@ -141,10 +141,7 @@ impl ProjectSummary {
 // ---- time --------------------------------------------------------------------------------------
 
 pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    crate::app::clock::now_ms()
 }
 
 /// `방금`, `5분`, `3시간`, `2일`, `5주`; timestamps are unix milliseconds.

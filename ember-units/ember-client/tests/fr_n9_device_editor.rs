@@ -34,9 +34,32 @@ const WAIT: Duration = Duration::from_secs(30);
 /// The start of the manager's launch request (`POST /api/editor/{runtime}/launch`).
 const LAUNCH_REQUEST: &[u8] = b"POST /api/editor/";
 
-/// A fake DARKPYONIX manager: a connection that starts with the launch request gets a launch
-/// with [`TICKET`] at `/ide/ose/`; every other connection (a relay) has its bytes appended to the
-/// returned log and echoed back.
+/// The node's question at its start, whether the manager has an OSE (`GET /api/editor`, FR-W4
+/// step 6).
+const STATUS_REQUEST: &[u8] = b"GET /api/editor HTTP/1.1\r\n";
+
+/// The answer to a request of the node itself, which carries the manager's token; `None` for
+/// anything else, so a request without the token counts as relay bytes and fails the tests.
+/// The status names an installed OSE, so the node installs none.
+fn manager_answer(request: &[u8]) -> Option<String> {
+    let body = if request.starts_with(LAUNCH_REQUEST) {
+        format!("{{\"ticket\":\"{TICKET}\",\"path\":\"/ide/ose/\"}}")
+    } else if request.starts_with(STATUS_REQUEST) {
+        serde_json::json!({ "runtimes": [{ "runtime": "ose", "state": "running", "path": "/ide/ose/" }], "default_runtime": "ose", "autostart": true })
+            .to_string()
+    } else {
+        return None;
+    };
+    let head = String::from_utf8_lossy(request);
+    let has_token = head.lines().filter_map(|l| l.split_once(':')).any(|(name, value)| {
+        name.eq_ignore_ascii_case("authorization") && value.trim() == format!("Bearer {REAL_TOKEN}")
+    });
+    has_token.then_some(body)
+}
+
+/// A fake DARKPYONIX manager: the node's own requests ([`manager_answer`]) get a launch with
+/// [`TICKET`] at `/ide/ose/` or the editor status; every other connection (a relay) has its bytes
+/// appended to the returned log and echoed back.
 async fn start_recording_manager() -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -51,17 +74,16 @@ async fn start_recording_manager() -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
                 loop {
                     match s.read(&mut buf).await {
                         Ok(0) | Err(_) => break,
-                        Ok(n) if first && buf[..n].starts_with(LAUNCH_REQUEST) => {
-                            let body = format!("{{\"ticket\":\"{TICKET}\",\"path\":\"/ide/ose/\"}}");
-                            let answer = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                                body.len()
-                            );
-                            let _ = s.write_all(answer.as_bytes()).await;
-                            let _ = s.shutdown().await;
-                            break;
-                        }
                         Ok(n) => {
+                            if let Some(body) = manager_answer(&buf[..n]).filter(|_| first) {
+                                let answer = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                    body.len()
+                                );
+                                let _ = s.write_all(answer.as_bytes()).await;
+                                let _ = s.shutdown().await;
+                                break;
+                            }
                             first = false;
                             log.lock().unwrap().extend_from_slice(&buf[..n]);
                             if s.write_all(&buf[..n]).await.is_err() {
@@ -109,7 +131,8 @@ async fn launch() -> Option<Launch> {
     assert_eq!(v["ose"]["ticket"], serde_json::json!(TICKET), "{v}");
     let relay = v["ose"]["relay"].as_str().expect("a relay path").to_string();
     assert!(relay.starts_with("/api/computers/local/ide/relay/"), "{relay}");
-    assert!(log.lock().unwrap().is_empty(), "the launch request is not a relay");
+    let seen = String::from_utf8_lossy(&log.lock().unwrap()).into_owned();
+    assert!(seen.is_empty(), "the node's own requests are not a relay: {seen}");
     Some(Launch { server, relay, log })
 }
 

@@ -1,6 +1,7 @@
 //! The claim door on Windows: a named pipe (SPEC `FR-S12`; INTENT D37 "Owner presence", #815).
 //!
-//! The pipe is `\\.\pipe\ember-owner-<hash>` ([`crate::owner::pipe_name`]). Its security
+//! The pipe is `\\.\pipe\ember-owner-<hash>` ([`crate::owner::pipe_name`]), made with
+//! `ember_platform::pipe::PipeSecurity`. Its security
 //! descriptor has one access entry, the server's user (SDDL `D:P(A;;GA;;;<user SID>)`, a
 //! protected DACL, so nothing is inherited), and it refuses remote clients
 //! (`PIPE_REJECT_REMOTE_CLIENTS`, tokio's default, set here again on purpose). The first
@@ -29,19 +30,19 @@ use std::ptr::null_mut;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use ember_platform::pipe::PipeSecurity;
+use tokio::net::windows::named_pipe::NamedPipeServer;
 use tokio::sync::watch;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, HANDLE, HLOCAL,
     INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSidToSidW, GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
     EqualSid, GetTokenInformation, TokenUser, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+    TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -137,18 +138,7 @@ fn my_user() -> io::Result<TokenUserBuf> {
     user_of(unsafe { GetCurrentProcess() })
 }
 
-/// The SID of the user this process runs as, as a string (`S-1-5-21-...`).
-pub fn current_user_sid() -> io::Result<String> {
-    let me = my_user()?;
-    let mut s: *mut u16 = null_mut();
-    // SAFETY: `me.sid()` is a valid SID; `s` is LocalFree'd below.
-    if unsafe { ConvertSidToStringSidW(me.sid(), &mut s) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let _free = Local(s.cast());
-    // SAFETY: ConvertSidToStringSidW wrote a NUL-terminated string.
-    Ok(unsafe { from_wide(s) })
-}
+pub use ember_platform::pipe::current_user_sid;
 
 /// True when `sid` names the user this process runs as. `sid` is a SID string as SDDL writes
 /// it: `S-1-5-21-...`, or a two-letter alias, because Windows prints a well-known account by
@@ -275,51 +265,6 @@ pub fn pipe_exists(name: &str) -> bool {
     // SAFETY: no preconditions.
     let err = unsafe { GetLastError() };
     err != ERROR_FILE_NOT_FOUND
-}
-
-/// The pipe's security descriptor: the current user only. Kept for the life of the door, as
-/// every instance is created with it.
-pub(crate) struct PipeSecurity(PSECURITY_DESCRIPTOR);
-
-// SAFETY: the descriptor is read only, by CreateNamedPipeW, after it is built.
-unsafe impl Send for PipeSecurity {}
-// SAFETY: as above.
-unsafe impl Sync for PipeSecurity {}
-
-impl PipeSecurity {
-    pub(crate) fn current_user() -> io::Result<PipeSecurity> {
-        // P: protected, nothing inherited. One entry: generic all for this user.
-        let sddl = wide(&format!("D:P(A;;GA;;;{})", current_user_sid()?));
-        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
-        // SAFETY: `sddl` is NUL-terminated; `sd` is LocalFree'd in Drop.
-        if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, null_mut()) }
-            == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(PipeSecurity(sd))
-    }
-
-    /// One pipe instance. `first`: fail if the pipe exists already.
-    pub(crate) fn create(&self, name: &str, first: bool) -> io::Result<NamedPipeServer> {
-        let mut sa = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: self.0,
-            bInheritHandle: 0,
-        };
-        let mut opts = ServerOptions::new();
-        opts.first_pipe_instance(first).reject_remote_clients(true);
-        // SAFETY: `sa` is a valid SECURITY_ATTRIBUTES for the call, and its descriptor lives
-        // in `self`.
-        unsafe { opts.create_with_security_attributes_raw(name, (&mut sa as *mut SECURITY_ATTRIBUTES).cast::<c_void>()) }
-    }
-}
-
-impl Drop for PipeSecurity {
-    fn drop(&mut self) {
-        // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
-        unsafe { LocalFree(self.0 as HLOCAL) };
-    }
 }
 
 /// The bound claim pipe. Dropping it closes the pipe and voids every key.

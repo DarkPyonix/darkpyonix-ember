@@ -392,7 +392,8 @@ impl ManagerClient {
     pub fn new(endpoint: ManagerEndpoint) -> Result<Self, ManagerError> {
         let endpoint = validate(endpoint)?;
         // No redirects: a manager answer is its own, and the token must not follow a redirect.
-        let http = reqwest::Client::builder()
+        // Nor does it go through a proxy to a manager on this computer (FR-S11, #1537).
+        let http = ember_network::http_client::builder(&endpoint.url)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
             .build()

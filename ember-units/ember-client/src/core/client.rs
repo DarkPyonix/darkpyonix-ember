@@ -188,8 +188,9 @@ impl Client {
         self.inner.push_mode.send_replace(PushMode::Paused);
     }
 
-    /// The device started or stopped saving power (Android's battery saver, reported by the
-    /// Activity, #229). While it does, the transport sends no keepalives.
+    /// The device started or stopped saving power (Android's battery saver, iOS's Low Power
+    /// Mode, as the toolkit reports them, #229, #1077). While it does, the transport sends no
+    /// keepalives.
     pub fn set_device_saves_power(&self, on: bool) {
         self.set_power(|p| p.device_saves_power = on);
     }

@@ -5,7 +5,7 @@
 //! idle, and every event it emits is stored before it is pushed, so clients can come and go
 //! without affecting the turn.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -171,6 +171,20 @@ struct LiveRun {
     /// Distinguishes successive processes of one session, so an exiting pump only removes its
     /// own entry and never a newer process started after a release.
     generation: u64,
+    /// `true` once the pump of an ended run stored its last event and took it off the live list
+    /// (FR-S6). The channel closes before that, so a closed channel means: wait for this.
+    settled: watch::Receiver<bool>,
+}
+
+/// Resolves when the process behind a run has ended; never for a run without that signal.
+async fn process_end(ended: &mut Option<watch::Receiver<bool>>) {
+    match ended {
+        // An error means the reader is gone, which is the same end.
+        Some(ended) => {
+            let _ = ended.wait_for(|e| *e).await;
+        }
+        None => std::future::pending().await,
+    }
 }
 
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -929,7 +943,20 @@ impl Sessions {
         if self.is_draining(id) {
             return Err(SessionError::Busy(id.into()));
         }
-        let mut live = self.live.lock().await;
+        // The agent ended by itself (FR-S6, #1543): its run is put away before a new one starts,
+        // so its last events are stored before anything of the new run.
+        let mut live = loop {
+            let mut live = self.live.lock().await;
+            let over = live.get(id).filter(|l| l.events.is_closed()).map(|l| l.settled.clone());
+            let Some(mut settled) = over else { break live };
+            if *settled.borrow() || settled.has_changed().is_err() {
+                // The pump is gone and left the run behind.
+                live.remove(id);
+                break live;
+            }
+            drop(live);
+            let _ = settled.wait_for(|s| *s).await;
+        };
         // A dead shim cannot accept another message. Discard its adapter so the next start
         // removes stale shim files and resumes from the stored native session id.
         if crate::agents::proc::shim_died(id) {
@@ -975,6 +1002,7 @@ impl Sessions {
             remote: None,
             mcp_servers: Vec::new(),
             computer: None,
+            runs: None,
             fork_from: None,
             mem_limit_mb: self.mem_limit_mb(rec.agent),
             allowed_tools: Vec::new(),
@@ -1045,7 +1073,9 @@ impl Sessions {
             run.restore_pending_questions(questions).await;
         }
         let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let run = LiveRun { run: Arc::new(Mutex::new(run)), events: tx, generation };
+        let mut ended = run.ended();
+        let (settled_tx, settled) = watch::channel(false);
+        let run = LiveRun { run: Arc::new(Mutex::new(run)), events: tx, generation, settled };
         live.insert(id.to_string(), run.clone());
         // FR-P8: kept until the agent is stopped on purpose, so a reboot relaunches it.
         if let Err(e) = self.store.set_agent_live(id) {
@@ -1053,6 +1083,8 @@ impl Sessions {
         }
 
         // Pump: store then push every event, until the agent's channel closes.
+        // Weak: a run holds a sender of this channel, so the pump must not keep the run.
+        let ended_run = Arc::downgrade(&run.run);
         let this = self.clone();
         let sid = id.to_string();
         let agent = rec.agent;
@@ -1068,6 +1100,12 @@ impl Sessions {
                     },
                     // The agent's reader moved on, with the channel already drained.
                     _ = gate.notified() => continue,
+                    // The process ended by itself (FR-S6): take no more, store what is there.
+                    _ = process_end(&mut ended) => {
+                        ended = None;
+                        rx.close();
+                        continue;
+                    }
                 };
                 // A resumed agent re-announces the native id we already have; skip the duplicate.
                 if let AgentEvent::NativeSession { native_id } = &event {
@@ -1125,14 +1163,39 @@ impl Sessions {
             // The channel is closed and drained: all of it is stored.
             gate.commit_ready();
             crate::agents::proc::release_commit_of(&sid, &gate);
+            // Reaps the process, or sees the shim off, before the next run may start.
+            if let Some(run) = ended_run.upgrade() {
+                let stopped = run.lock().await.shutdown().await;
+                if let Err(e) = stopped {
+                    tracing::warn!(session = %sid, "putting away an ended agent: {e:#}");
+                }
+            }
             let mut live = this.live.lock().await;
             if live.get(&sid).is_some_and(|l| l.generation == generation) {
+                if let Err(e) = this.end_open_turn(&sid) {
+                    tracing::error!(session = %sid, "ending the turn of an ended agent: {e:#}");
+                }
                 live.remove(&sid);
                 // Still under the lock: a newer run cannot have started.
                 this.run_ended(&sid);
             }
+            let _ = settled_tx.send(true);
         });
         Ok(run)
+    }
+
+    /// The agent of `id` is gone and all its events are stored: a turn that is still open, such
+    /// as one whose message arrived while the process was ending, will get no end of its own.
+    fn end_open_turn(&self, id: &str) -> anyhow::Result<()> {
+        let open = self
+            .store
+            .session(id)?
+            .is_some_and(|s| matches!(s.status, SessionStatus::Running | SessionStatus::WaitingForApproval));
+        if open {
+            self.record(id, &AgentEvent::Error { message: "the agent exited before it finished the turn".into() })?;
+            self.record(id, &AgentEvent::TurnEnded { outcome: crate::events::TurnOutcome::Failed })?;
+        }
+        Ok(())
     }
 
     /// Prompts of `id` that were asked and not answered or withdrawn by a turn end: `(approval id,
@@ -1141,6 +1204,12 @@ impl Sessions {
     fn pending_approvals(&self, id: &str) -> anyhow::Result<Vec<(String, String, serde_json::Value, bool)>> {
         let events = self.store.current_turn_prompt_events(id)?;
         Ok(pending_approvals_of(events))
+    }
+
+    /// Whether approval `approval_id` of session `id` waits for an answer (FR-S14c checks it before
+    /// a Slack message offers it and before a Slack button answers it).
+    pub fn approval_pending(&self, id: &str, approval_id: &str) -> anyhow::Result<bool> {
+        Ok(self.pending_approvals(id)?.iter().any(|(a, _, _, _)| a == approval_id))
     }
 
     /// Questions of `id` that were asked and not answered, skipped or withdrawn by a turn end:
@@ -1237,21 +1306,23 @@ impl Sessions {
 
     pub async fn send(self: &Arc<Self>, id: &str, text: &str) -> Result<(), SessionError> {
         self.touch(id);
-        let live = self.ensure_live(id).await?;
+        let mut live = self.ensure_live(id).await?;
         let hooks: Vec<MessageHook> = self.message_hooks.lock().unwrap().clone();
         // A fork's copied conversation goes first, once (FR-S5).
         let mut notes: Vec<String> = self.store.take_fork_seed(id)?.into_iter().collect();
         notes.extend(hooks.iter().filter_map(|h| h(id)));
-        for note in &notes {
-            live.events
-                .send(AgentEvent::SystemNotice { text: note.clone() })
-                .await
-                .map_err(|_| anyhow::anyhow!("agent for session {id} has exited"))?;
+        let mut records: Vec<AgentEvent> =
+            notes.iter().map(|note| AgentEvent::SystemNotice { text: note.clone() }).collect();
+        records.push(AgentEvent::UserMessage { text: text.to_string() });
+        for mut event in records {
+            // A run that ended since takes nothing: the event goes to the run that replaces it.
+            loop {
+                let sent = live.events.send(event).await;
+                let Err(mpsc::error::SendError(back)) = sent else { break };
+                event = back;
+                live = self.ensure_live(id).await?;
+            }
         }
-        live.events
-            .send(AgentEvent::UserMessage { text: text.to_string() })
-            .await
-            .map_err(|_| anyhow::anyhow!("agent for session {id} has exited"))?;
         // The agent sees the notes first, then the user's words; the store keeps them apart.
         let agent_text = if notes.is_empty() {
             text.to_string()
@@ -1682,31 +1753,97 @@ impl Sessions {
     /// FR-P8: start the agents of `ids` again with their harness and native resume id, at most
     /// [`RELAUNCH_AT_ONCE`] at a time and in the given order (mid-turn sessions first, as
     /// [`Store::live_agent_sessions`] orders them). Each one that starts stores
-    /// [`AgentEvent::Resumed`]. Returns the sessions that started.
+    /// [`AgentEvent::Resumed`]. A session whose computer does not answer yet is tried again until
+    /// it does: the server is often up before the other computers. Returns the sessions that
+    /// started, once none waits for its computer any more.
     pub async fn relaunch(self: &Arc<Self>, ids: Vec<String>) -> Vec<String> {
+        let (mut started, mut waiting) = self.relaunch_once(ids).await;
+        let mut wait = RELAUNCH_RETRY_FIRST;
+        while !waiting.is_empty() {
+            tracing::info!("{} agent(s) wait for their computer; next try in {} s", waiting.len(), wait.as_secs());
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(RELAUNCH_RETRY_MAX);
+            for (computer, ids) in std::mem::take(&mut waiting) {
+                let mut ids = self.still_to_relaunch(ids).await;
+                if ids.is_empty() {
+                    continue;
+                }
+                // One session finds out whether the computer answers; the rest follow it then.
+                let rest = ids.split_off(1);
+                let (up, absent) = self.relaunch_once(ids).await;
+                started.extend(up);
+                if absent.is_empty() {
+                    let (up, absent) = self.relaunch_once(rest).await;
+                    started.extend(up);
+                    for (computer, ids) in absent {
+                        waiting.entry(computer).or_default().extend(ids);
+                    }
+                } else {
+                    let ids = absent.into_values().flatten().chain(rest);
+                    waiting.entry(computer).or_default().extend(ids);
+                }
+            }
+        }
+        started
+    }
+
+    /// One start of each of `ids`: the sessions that started, and by computer name those whose
+    /// computer does not answer.
+    async fn relaunch_once(self: &Arc<Self>, ids: Vec<String>) -> (Vec<String>, BTreeMap<String, Vec<String>>) {
+        use crate::computers::mount::MountError;
         use futures::StreamExt;
-        let started: Vec<Option<String>> = futures::stream::iter(ids)
+        let results: Vec<(String, Result<LiveRun, SessionError>)> = futures::stream::iter(ids)
             .map(|id| {
                 let this = self.clone();
                 async move {
-                    match this.ensure_live(&id).await {
-                        Ok(_) => {
-                            if let Err(e) = this.record(&id, &AgentEvent::Resumed {}) {
-                                tracing::warn!(session = %id, "could not store the resume: {e:#}");
-                            }
-                            Some(id)
-                        }
-                        Err(e) => {
-                            tracing::warn!(session = %id, "could not relaunch its agent: {e:#}");
-                            None
+                    let run = this.ensure_live(&id).await;
+                    if run.is_ok() {
+                        if let Err(e) = this.record(&id, &AgentEvent::Resumed {}) {
+                            tracing::warn!(session = %id, "could not store the resume: {e:#}");
                         }
                     }
+                    (id, run)
                 }
             })
             .buffered(RELAUNCH_AT_ONCE)
             .collect()
             .await;
-        started.into_iter().flatten().collect()
+        let (mut started, mut absent) = (Vec::new(), BTreeMap::<String, Vec<String>>::new());
+        for (id, run) in results {
+            let e = match run {
+                Ok(_) => {
+                    started.push(id);
+                    continue;
+                }
+                Err(e) => e,
+            };
+            let computer = match &e {
+                SessionError::Other(e) => match e.downcast_ref::<MountError>() {
+                    Some(MountError::Unreachable { computer, .. }) => Some(computer.clone()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match computer {
+                Some(computer) => absent.entry(computer).or_default().push(id),
+                None => tracing::warn!(session = %id, "could not relaunch its agent: {e:#}"),
+            }
+        }
+        (started, absent)
+    }
+
+    /// Those of `ids` that still wait for their relaunch: not started by a message meanwhile, not
+    /// stopped on purpose and not deleted.
+    async fn still_to_relaunch(&self, ids: Vec<String>) -> Vec<String> {
+        let noted = match self.store.live_agent_sessions() {
+            Ok(noted) => noted,
+            Err(e) => {
+                tracing::warn!("could not read the live agents: {e:#}");
+                return ids;
+            }
+        };
+        let live = self.live.lock().await;
+        ids.into_iter().filter(|id| noted.contains(id) && !live.contains_key(id)).collect()
     }
 
     /// Whether the interrupted turn of `id` is still being drained after a server restart
@@ -1862,6 +1999,12 @@ pub struct Recovery {
 
 /// FR-P8: how many agents start at once when a server start relaunches them.
 pub const RELAUNCH_AT_ONCE: usize = 4;
+
+/// FR-P8: the wait before a session whose computer did not answer is tried again; it doubles up
+/// to [`RELAUNCH_RETRY_MAX`].
+pub const RELAUNCH_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(5);
+/// FR-P8: the longest wait between two tries.
+pub const RELAUNCH_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The approvals still pending in `events` (oldest first): asked, not resolved, and not withdrawn
 /// by a turn end. `needs_person` is the stored flag, so it survives a server restart (FR-S8, FR-A5).

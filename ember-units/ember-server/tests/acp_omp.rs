@@ -6,7 +6,7 @@
 //! it is built only with the feature `live-cli`:
 //! `cargo test --locked --features live-cli --test acp_omp -- --nocapture`
 //! (`EMBER_OMP_BIN` picks the binary, `EMBER_E2E_OMP_MODEL` the model; default: omp's own).
-// SPEC FR-A2 wait: a model provider's key for omp on a CI runner (#1428).
+// SPEC FR-A2 release run: a model provider set up for omp (#1426).
 #![cfg(feature = "live-cli")]
 
 use std::time::Duration;

@@ -1012,6 +1012,7 @@ impl AgyRun {
             events: self.events.clone(), state: self.state.clone(),
             approvals: self.approvals.clone(), home: self.home.clone(),
             root: self.new_root.then(|| self.root.clone()), seq,
+            commands: CommandRuns::new(self.req.runs.clone(), &self.req.cwd),
         };
         self.turn_task = Some(tokio::spawn(turn.run(proc)));
     }
@@ -1212,7 +1213,48 @@ struct Turn {
     /// The session root, while its conversation id still has to be recorded.
     root: Option<PathBuf>,
     seq: u64,
+    commands: CommandRuns,
 }
+
+/// The run record of agy's own shell tool (FR-L18.11). agy runs the command itself and reports its
+/// output only when it is over, so a run is recorded whole at that moment, with no exit code (agy
+/// reports none). A command the approval hook denied never ran and is not recorded.
+struct CommandRuns {
+    runs: Option<crate::runs::RunRecorder>,
+    cwd: String,
+    /// Announced commands by call id, until their result.
+    announced: HashMap<String, String>,
+}
+
+impl CommandRuns {
+    fn new(runs: Option<crate::runs::RunRecorder>, cwd: &Path) -> CommandRuns {
+        CommandRuns { runs, cwd: cwd.display().to_string(), announced: HashMap::new() }
+    }
+
+    fn see(&mut self, event: &AgentEvent) {
+        let Some(runs) = &self.runs else { return };
+        match event {
+            AgentEvent::ToolCall { call_id, name, input } if name == "run_command" => {
+                let command = input["CommandLine"].as_str().unwrap_or_default().to_string();
+                self.announced.insert(call_id.clone(), command);
+            }
+            AgentEvent::ToolResult { call_id, output, is_error } => {
+                let Some(command) = self.announced.remove(call_id) else { return };
+                if *is_error && HOOK_BLOCKED.iter().any(|start| output.starts_with(start)) {
+                    return;
+                }
+                let run = runs.start(vec![command], &self.cwd);
+                run.output(output.as_bytes());
+                run.exit(None, None);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// How agy words the result of a tool its `PreToolUse` hook denied, or blocked by failing (both
+/// recorded on 1.2.16): the tool did not run.
+const HOOK_BLOCKED: [&str; 2] = ["tool call denied by pre-tool hook", "JSON hook "];
 
 impl Turn {
     async fn run(mut self, proc: AgentProc) {
@@ -1253,6 +1295,7 @@ impl Turn {
                                 }
                             }
                         }
+                        self.commands.see(&event);
                         if self.events.send(event).await.is_err() {
                             return;
                         }
@@ -1655,6 +1698,31 @@ mod tests {
         for (output, is_error) in results {
             assert_eq!((output, is_error), ("touch: marker: Operation not permitted\r\n", false));
         }
+    }
+
+    /// FR-L18.11: agy's own commands are runs of the session, recorded with their output when agy
+    /// reports it; a command the hook denied never ran and is no run.
+    #[test]
+    fn fr_l18_11_a_finished_command_is_one_run_and_a_denied_one_is_none() {
+        let runs = crate::runs::Runs::open_in_memory().unwrap();
+        let see = |session: &str, fixture: &str| {
+            let mut commands = CommandRuns::new(Some(runs.recorder(session)), Path::new("/work/project"));
+            for p in parse_all(fixture) {
+                if let Parsed::Event(event) = p {
+                    commands.see(&event);
+                }
+            }
+            runs.list(session).unwrap()
+        };
+        let ran = see("ran", OUTPUT_1_2_16);
+        assert!(!ran.is_empty());
+        for run in &ran {
+            assert_eq!(run.command, ["touch marker"]);
+            assert_eq!((run.state, run.exit_code), (crate::runs::RunState::Exited, None));
+            assert_eq!(serde_json::to_value(run).unwrap()["cwd"], "/work/project");
+        }
+        assert!(see("denied", DENIED_1_2_16).is_empty());
+        assert!(see("hook-failed", HOOK_FAILED_1_2_16).is_empty());
     }
 
     // The following lines are hand-written (not recorded).

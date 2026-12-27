@@ -104,7 +104,7 @@ impl LocalComputer for Local {
 fn service(store: &Arc<Store>, node: &FakeNode) -> EditorSettingsService {
     let computers = Computers::new(Registry::new(store.clone()), default_connector());
     let node = node.clone();
-    computers.set_local_start(Arc::new(move || Ok(Arc::new(Local(node.clone())) as Arc<dyn LocalComputer>)));
+    computers.set_local_start(Arc::new(move |_calls| Ok(Arc::new(Local(node.clone())) as Arc<dyn LocalComputer>)));
     EditorSettingsService::new(store.clone(), computers)
 }
 

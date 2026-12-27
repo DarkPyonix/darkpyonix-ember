@@ -83,8 +83,8 @@ struct ServerFixture {
     sessions: Arc<Sessions>,
     computers: Arc<Computers>,
     st: ServerTransport,
-    /// The runtime dir, where the shim bridge's socket goes.
-    runtime: tempfile::TempDir,
+    /// The socket directory, where the shim bridge's socket goes.
+    sockets: ember_platform::test_support::ScratchSocketDir,
 }
 
 fn start_server(server_t: Transport) -> ServerFixture {
@@ -99,9 +99,9 @@ fn start_server(server_t: Transport) -> ServerFixture {
         Some(st.dialer.clone()),
     );
     computers.install(&sessions);
-    let runtime = tempfile::tempdir().unwrap();
-    computers.set_runtime_dir(runtime.path().to_path_buf());
-    ServerFixture { sessions, computers, st, runtime }
+    let sockets = ember_platform::test_support::ScratchSocketDir::new();
+    computers.set_socket_dir(sockets.path().to_path_buf());
+    ServerFixture { sessions, computers, st, sockets }
 }
 
 fn record(id: &str, agent: AgentKind) -> SessionRecord {
@@ -282,7 +282,7 @@ async fn fr_x9i_bridge_socket_is_private_and_refuses_a_wrong_secret() {
     let env: BTreeMap<_, _> = req.env.iter().cloned().collect();
     assert_no_node_credentials(&env);
     let socket = PathBuf::from(&env[computers::shim::ENV_BRIDGE]);
-    assert!(socket.starts_with(s.runtime.path()), "{} is not in the runtime dir", socket.display());
+    assert!(socket.starts_with(s.sockets.path()), "{} is not in the socket directory", socket.display());
 
     // Mode 0600, in a folder only the server's user can enter.
     let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;

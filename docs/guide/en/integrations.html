@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Integrations · Ember guide</title>
+<meta name="description" content="Connect Gmail, Slack and Discord to Ember: the permissions each one needs, the server's connection file, and what agents may do.">
+<link rel="alternate" hreflang="en" href="integrations.html">
+<link rel="alternate" hreflang="ko" href="../ko/integrations.html">
+<link rel="alternate" hreflang="x-default" href="integrations.html">
+<link rel="stylesheet" href="../assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("dxc-theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="./"><span class="dot" aria-hidden="true"></span>Ember <small>guide</small></a>
+  <span class="spacer"></span>
+  <button id="navtoggle" class="ghost" type="button" aria-expanded="false" aria-controls="sidebar">Menu</button>
+  <nav class="langswitch" aria-label="Language">
+    <a href="integrations.html" aria-current="true" hreflang="en">EN</a>
+    <a href="../ko/integrations.html" hreflang="ko">KO</a>
+  </nav>
+  <button id="themetoggle" class="ghost" type="button" data-dark="Dark" data-light="Light" aria-pressed="false">Dark</button>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="sidebar">
+    <nav aria-label="Guide">
+      <h2>Guide</h2>
+      <ul>
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="install.html">Install</a></li>
+        <li><a href="first-conversation.html">Your first conversation</a></li>
+        <li><a href="computers.html">Computers and the hub</a></li>
+        <li><a href="ide.html">Opening an IDE</a></li>
+        <li><a href="terminals.html">Persistent terminals</a></li>
+        <li><a href="browser.html">Remote browser</a></li>
+        <li><a href="agents.html">Agents</a></li>
+        <li><a href="integrations.html" aria-current="page">Integrations</a></li>
+        <li><a href="troubleshooting.html">Troubleshooting</a></li>
+      </ul>
+      <h2>On this page</h2>
+      <ul>
+        <li><a href="#status">What has been checked</a></li>
+        <li><a href="#file">The connection file</a></li>
+        <li><a href="#register">Register and allow</a></li>
+        <li><a href="#slack">Slack</a></li>
+        <li><a href="#discord">Discord</a></li>
+        <li><a href="#gmail">Gmail</a></li>
+        <li><a href="#problems">When it does not work</a></li>
+      </ul>
+    </nav>
+  </aside>
+
+  <main id="main">
+    <p class="eyebrow">Integrations</p>
+    <h1>Gmail, Slack and Discord</h1>
+    <p class="lede">
+      An integration lets your agents read and send messages, and lets Ember tell you things outside
+      the app. You create the account's app or bot yourself, put its token on the main server, and
+      choose which project, agent or session may use it.
+    </p>
+
+    <h2 id="status">What has been checked</h2>
+    <div class="warn">
+      <span class="label">Not yet tried with a real account</span>
+      <p>
+        <span class="pill partial">Partial</span> Ember's side of every integration is tested against
+        stand-in servers, not against Gmail, Slack or Discord. The steps on those services' own pages
+        below follow their documentation and nobody has walked through them with Ember yet, so a name
+        on a page can differ. If a step does not match what you see, please
+        <a href="https://github.com/DarkPyonix/darkpyonix-ember/issues">open an issue</a>.
+      </p>
+    </div>
+
+    <h2 id="file">The connection file</h2>
+    <p>
+      Tokens live only on the main server, in <code>integration-connections.json</code> in the data
+      directory (<code>~/.ember</code> unless you set <code>EMBER_DATA_DIR</code>). Each entry has a
+      name you choose, such as <code>team-slack</code>: lowercase letters, digits, <code>-</code> and
+      <code>_</code>. The sections below show the entry for each service.
+    </p>
+    <figure class="codeblock" data-copy="Copy" data-copied="Copied">
+      <figcaption>~/.ember/integration-connections.json</figcaption>
+<pre><code>{
+  "team-slack": { "provider": "slack", "token": "xoxb-..." },
+  "team-discord": { "provider": "discord", "token": "...", "guild_id": "123456789012345678" }
+}</code></pre>
+    </figure>
+    <p>The file must be readable by you alone, or the server does not start:</p>
+    <figure class="codeblock" data-copy="Copy" data-copied="Copied">
+      <figcaption>shell, on the main server</figcaption>
+<pre><code>chmod 600 ~/.ember/integration-connections.json</code></pre>
+    </figure>
+    <p>
+      The server reads the file when it starts, so restart <code>ember-server</code> after each change.
+      Do not commit this file or paste it into a conversation. The whole format, with Google Calendar
+      and GitHub, is in <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/docs/tools-integrations.md">docs/tools-integrations.md</a>.
+    </p>
+
+    <h2 id="register">Register and allow</h2>
+    <ol>
+      <li>Open <strong>도구</strong> (Tools) in the app and choose <strong>연동 추가</strong> (add an integration).</li>
+      <li>Pick the service, give it a name, and type the entry's name from the file in <strong>서버의 연결 이름</strong> (the server's connection name). Then choose <strong>등록</strong> (register). The app may ask for the code on the server's console first (<a href="install.html#owner-presence">owner presence</a>).</li>
+      <li>Allow it where you want it: the project's <strong>도구 접근</strong> (tool access) section, an agent, or one session. <strong>허용</strong> allows, <strong>요청 시 확인</strong> asks you at each use, and <strong>차단</strong> blocks.</li>
+    </ol>
+    <p>
+      Until you do step 3, agents can use none of these three services. That includes reading, because
+      a mailbox or a chat holds what other people wrote. The strictest setting wins: a session cannot
+      loosen what its project blocks. A change applies to an agent's next call, and an integration
+      registered while an agent runs reaches it when the agent next starts.
+    </p>
+
+    <h2 id="slack">Slack <span class="pill partial">Partial</span></h2>
+    <p>
+      An agent can list public channels, read a channel's messages and send a message. Slack can also
+      show an agent's approval request with 한 번 허용 (allow once) and 거부 (deny) buttons.
+    </p>
+    <ol>
+      <li>At <a href="https://api.slack.com/apps">api.slack.com/apps</a>, create an app from scratch in your workspace.</li>
+      <li>Under OAuth &amp; Permissions, add the bot token scopes in the table, install the app to the workspace and copy the bot token (<code>xoxb-</code>).</li>
+      <li>Invite the bot to each channel it should read or write: <code>/invite @your-app</code>.</li>
+      <li>For approvals only: switch on Socket Mode and Interactivity, and create an app-level token (<code>xapp-</code>) with <code>connections:write</code>.</li>
+    </ol>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th scope="col">Permission</th><th scope="col">For</th></tr></thead>
+        <tbody>
+          <tr><td><code>channels:read</code></td><td>Listing public channels</td></tr>
+          <tr><td><code>channels:history</code></td><td>Reading a channel's messages</td></tr>
+          <tr><td><code>chat:write</code></td><td>Sending messages and approval requests</td></tr>
+          <tr><td><code>connections:write</code> (app-level token)</td><td>Receiving button presses; approvals only</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <figure class="codeblock" data-copy="Copy" data-copied="Copied">
+      <figcaption>entry in integration-connections.json</figcaption>
+<pre><code>"team-slack": {
+  "provider": "slack",
+  "token": "xoxb-...",
+  "channels": ["#ember-dev"],
+  "approvals": {
+    "app_token": "xapp-...",
+    "channel": "C0123456789",
+    "approvers": ["U0123456789"]
+  }
+}</code></pre>
+    </figure>
+    <p>
+      Leave <code>approvals</code> out if you do not want them. <code>channel</code> is the ID of the
+      channel requests go to, and <code>approvers</code> lists the member IDs that may answer; anyone
+      else who presses a button is refused. The request in that channel shows the project, the
+      session's title and the tool, so choose a channel whose members may see that. Use one Slack app
+      per entry with approvals. No address or open port is needed, because the server connects out to
+      Slack.
+    </p>
+
+    <h2 id="discord">Discord <span class="pill partial">Partial</span></h2>
+    <p>
+      An agent can list a server's text channels, read messages and send a message. You can also join
+      a Discord channel to an Ember channel, so messages appear in both.
+    </p>
+    <ol>
+      <li>In the <a href="https://discord.com/developers/applications">Discord developer portal</a>, create an application, open Bot and copy the bot's token.</li>
+      <li>On the same page switch on <strong>Message Content Intent</strong>. Without it the text of messages arrives empty or the connection is refused.</li>
+      <li>Under OAuth2, make an invite link with the scope <code>bot</code> and the permissions View Channels, Read Message History and Send Messages. Open it and add the bot to your server.</li>
+      <li>In Discord's settings switch on Developer Mode. Then a right click on the server or a channel copies its ID.</li>
+    </ol>
+    <figure class="codeblock" data-copy="Copy" data-copied="Copied">
+      <figcaption>entry in integration-connections.json</figcaption>
+<pre><code>"team-discord": {
+  "provider": "discord",
+  "token": "...",
+  "guild_id": "123456789012345678",
+  "channel_ids": ["123456789012345679"]
+}</code></pre>
+    </figure>
+    <p>
+      <code>channel_ids</code> limits Ember to those channels, for agents too. Leave it out and agents
+      can use every text channel the bot sees. Joining channels needs it.
+    </p>
+    <h3 id="discord-bridge">Join a Discord channel to an Ember channel</h3>
+    <p>
+      The app has no screen for this yet. Run the command below on the main server, with the
+      integration's id (<code>GET /api/tools</code> lists it) in place of the first <code>team-discord</code>.
+      <code>owner_name</code> is the name your own messages carry on Discord.
+    </p>
+    <figure class="codeblock" data-copy="Copy" data-copied="Copied">
+      <figcaption>shell, on the main server</figcaption>
+<pre><code>ember-server owner call PUT /api/tools/integrations/team-discord/discord/bridges \
+  '{"owner_name": "Kim", "bridges": [{"discord_channel_id": "123456789012345679", "channel": "general"}]}'</code></pre>
+    </figure>
+    <p>
+      The command replaces every pair set before, so list them all. Earlier messages are not copied.
+      Attachments, edits and deletions are not carried over. Messages from Discord reach no agent.
+    </p>
+
+    <h2 id="gmail">Gmail <span class="pill partial">Partial</span></h2>
+    <p>
+      An agent can search the mailbox, read one mail's text and send a mail to one address. Ember can
+      also mail you a weekly usage summary.
+    </p>
+    <ol>
+      <li>In the <a href="https://console.cloud.google.com/">Google Cloud console</a>, create a project, enable the Gmail API and set up the OAuth consent screen. Set its publishing status to "In production": while it is "Testing", Google ends the access after 7 days.</li>
+      <li>Create an OAuth client of the type "Web application" with the redirect URI <code>https://developers.google.com/oauthplayground</code>.</li>
+      <li>In the <a href="https://developers.google.com/oauthplayground">OAuth 2.0 Playground</a>, open the settings, choose "Use your own OAuth credentials" and enter that client. Authorize the permissions you need from the table, then exchange the code for tokens. Google may warn that it has not verified the app; it is your own.</li>
+      <li>Put the client ID, the client secret and the refresh token in the file.</li>
+    </ol>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th scope="col">Permission</th><th scope="col">For</th></tr></thead>
+        <tbody>
+          <tr><td><code>https://www.googleapis.com/auth/gmail.readonly</code></td><td>Agents searching and reading mail</td></tr>
+          <tr><td><code>https://www.googleapis.com/auth/gmail.send</code></td><td>Agents sending mail, and the weekly summary</td></tr>
+          <tr><td><code>https://www.googleapis.com/auth/gmail.metadata</code></td><td>Enough for the card in 도구 when agents do not read mail</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <figure class="codeblock" data-copy="Copy" data-copied="Copied">
+      <figcaption>entry in integration-connections.json</figcaption>
+<pre><code>"reports-gmail": {
+  "provider": "gmail",
+  "refresh": {
+    "client_id": "...",
+    "client_secret": "...",
+    "refresh_token": "..."
+  },
+  "weekly_summary": { "to": "you@example.com", "weekday": "mon", "hour": 9 }
+}</code></pre>
+    </figure>
+    <p>
+      Leave <code>weekly_summary</code> out if you do not want the mail. Its day and hour follow the
+      time zone in your Ember preferences.
+    </p>
+    <div class="note">
+      <span class="label">Coming from 0.3.1 or earlier</span>
+      <p>
+        A Gmail or Google Calendar entry that still has <code>token</code> stops the server at start,
+        with "Invalid integration-connections.json". Replace <code>token</code> with
+        <code>refresh</code> as above before you start 0.4.0.
+      </p>
+    </div>
+
+    <h2 id="problems">When it does not work</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th scope="col">What you see</th><th scope="col">What to do</th></tr></thead>
+        <tbody>
+          <tr><td>The server stops with "Invalid integration-connections.json at line &hellip;"</td><td>Fix that line. An unknown field is refused too.</td></tr>
+          <tr><td>연결 안 됨 (not connected) on the card</td><td>The file has no entry with that connection name. Check the spelling, then restart the server.</td></tr>
+          <tr><td>다시 연결 필요 (connect again)</td><td>The service refused the token. For Gmail repeat steps 3 and 4; for Slack and Discord copy the token again. Then restart the server.</td></tr>
+          <tr><td>The agent says it may not use the tool</td><td>Set 허용 or 요청 시 확인 in the project, agent or session. Check that none of the three is 차단.</td></tr>
+          <tr><td>Slack: an agent cannot read or write a channel</td><td>Invite the bot to that channel.</td></tr>
+          <tr><td>Discord: messages arrive empty or not at all</td><td>Switch on Message Content Intent, then restart the server.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <nav class="pagenav" aria-label="Pagination">
+      <a class="prev" href="agents.html"><span>Previous</span>&larr; Agents</a>
+      <a class="next" href="troubleshooting.html"><span>Next</span>Troubleshooting &rarr;</a>
+    </nav>
+  </main>
+</div>
+
+<footer class="site">
+  <div class="inner">
+    <span>Ember &middot; Apache License 2.0</span>
+    <span><a class="footer-repo" href="https://github.com/DarkPyonix/darkpyonix-ember">GitHub</a> &middot; <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/docs/SPEC.md">SPEC.md</a> &middot; <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/docs/INTENT.md">INTENT.md</a></span>
+    <span>Guide last reviewed against the repository on 2026-12-27</span>
+  </div>
+</footer>
+
+<script src="../assets/guide.js" defer></script>
+</body>
+</html>

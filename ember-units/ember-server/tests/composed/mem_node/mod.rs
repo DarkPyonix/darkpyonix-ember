@@ -191,6 +191,7 @@ pub fn git_reply(status: u16, value: serde_json::Value) -> ember_network::work::
         204 => Result::Done(Done {}),
         error => {
             let code = match error {
+                404 if value["code"] == "not_a_repo" => GitFailureCode::NotARepo,
                 404 => GitFailureCode::NotFound,
                 409 => GitFailureCode::Conflict,
                 500 => GitFailureCode::Internal,

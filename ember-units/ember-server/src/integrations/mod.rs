@@ -1,6 +1,6 @@
-//! Integrations as a session's agent tools (SPEC FR-S14c, #1371, INTENT D68).
+//! Integrations as a session's agent tools (SPEC FR-S14c, FR-S14h, #1371, INTENT D68).
 //!
-//! Each registered GitHub integration (`tool_integrations`, FR-S14) is attached to every agent at
+//! Each registered integration (`tool_integrations`, FR-S14) is attached to every agent at
 //! its start as one MCP tool set, `ember-<integration id>`, run by the
 //! Ember MCP gateway in its integration mode (`ember-a2a mcp gateway --integration <id>`,
 //! [`crate::mcp::gateway`]). The gateway starts no server of its own: it lists the tools and
@@ -10,16 +10,21 @@
 //! When the server no longer holds the integration's connection, its calls answer
 //! `not_connected`; the session computer's `gh` login is never a fallback (INTENT D68).
 //!
-//! GitHub is the one provider with tools ([`github`]); the other providers' connections feed
-//! their cards only.
+//! Each provider's tools are in its module ([`github`], [`calendar`], [`slack`], [`discord`],
+//! [`gmail`]) on the frame in [`tools`].
 
+mod calendar;
 pub mod calls;
+mod discord;
 mod github;
+mod gmail;
+mod slack;
+mod tools;
 
 use std::sync::Arc;
 
 use crate::agents::{McpServer, StartRequest};
-use crate::api::integration_cards::{self, Provider, Provisioning, RegisteredIntegration};
+use crate::api::integration_cards::{self, AgentConnection, Provisioning, RegisteredIntegration};
 use crate::mcp::{gateway, GatewayEnv};
 use crate::session::{Sessions, StartConfigHook};
 use crate::store::{SessionRecord, Store};
@@ -45,34 +50,23 @@ impl AgentIntegrations {
         sessions.add_start_config_hook(self.start_config_hook());
     }
 
-    /// Whether `entry` has tools for agents: a GitHub integration. It stays offered when its
-    /// connection is gone, so the agent hears `not_connected` instead of losing the tool set.
-    fn offered(&self, entry: &RegisteredIntegration) -> bool {
-        entry.provider == Provider::Github
+    /// `entry`'s connection when the server holds it.
+    fn connection(&self, entry: &RegisteredIntegration) -> Option<AgentConnection<'_>> {
+        self.provisioning.agent_connection(entry)
     }
 
-    /// The API root and token of `entry`'s connection when the server holds it.
-    fn connection(&self, entry: &RegisteredIntegration) -> Option<(&str, &str)> {
-        self.provisioning.github(&entry.connection)
-    }
-
-    /// The registered integration `id` when it is offered to agents.
+    /// The registered integration `id`. It stays offered when its connection is gone, so the agent
+    /// hears `not_connected` instead of losing the tool set.
     pub(crate) fn find(&self, id: &str) -> anyhow::Result<Option<RegisteredIntegration>> {
-        let entry = integration_cards::get(&self.store.conn(), id)?;
-        Ok(entry.filter(|e| self.offered(e)))
+        Ok(integration_cards::get(&self.store.conn(), id)?)
     }
 
-    fn offered_all(&self) -> anyhow::Result<Vec<RegisteredIntegration>> {
-        let all = integration_cards::list(&self.store.conn())?;
-        Ok(all.into_iter().filter(|e| self.offered(e)).collect())
-    }
-
-    /// The tool sets a session starts with: each offered integration behind the gateway, with only
+    /// The tool sets a session starts with: each registered integration behind the gateway, with only
     /// the gateway's `EMBER_URL` and `EMBER_RUNTIME_TOKEN` in its environment. Its access is not
     /// read here: the server applies it at each call, so a change reaches the running agent.
     fn servers(&self, gateway: &GatewayEnv) -> anyhow::Result<Vec<McpServer>> {
-        Ok(self
-            .offered_all()?
+        let entries = integration_cards::list(&self.store.conn())?;
+        Ok(entries
             .into_iter()
             .map(|e| McpServer {
                 name: tool_set_name(&e.id),

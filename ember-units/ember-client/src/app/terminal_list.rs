@@ -6,6 +6,8 @@
 //! terminals again and reattaches to them instead of starting a fresh shell. The model is pure,
 //! so the list, kill and reattach rules are testable without a server.
 
+use ember_network::http_client;
+
 use crate::app::terminal_stream::{
     below_api, check_relay, peer_call, peer_json, server_token, session_key, terms_list_url, terms_url, ClientError,
     PtySize, TermCreateRequest, TermCreateResponse, TermInfo, TermOrigin, TermReach,
@@ -256,13 +258,13 @@ fn authed(req: reqwest::RequestBuilder, base: &str) -> reqwest::RequestBuilder {
 pub async fn list(base: &str, computer: &str, project: &str) -> Result<Vec<TermInfo>, ClientError> {
     check_relay(base)?;
     let url = terms_list_url(base, computer, project, Some(EDITOR_ORIGIN), true);
-    Ok(authed(reqwest::Client::new().get(url), base).send().await?.error_for_status()?.json().await?)
+    Ok(authed(http_client::client(base)?.get(url), base).send().await?.error_for_status()?.json().await?)
 }
 
 /// Create (or re-adopt by key) an editor terminal.
 pub async fn create(base: &str, computer: &str, folder: &str, project: &str, key: String) -> Result<TermInfo, ClientError> {
     check_relay(base)?;
-    let req = authed(reqwest::Client::new().post(terms_url(base, computer)), base).json(&create_request(folder, project, key));
+    let req = authed(http_client::client(base)?.post(terms_url(base, computer)), base).json(&create_request(folder, project, key));
     let created: TermCreateResponse = req.send().await?.error_for_status()?.json().await?;
     Ok(created.term)
 }
@@ -271,8 +273,8 @@ pub async fn create(base: &str, computer: &str, folder: &str, project: &str, key
 /// removal while the process is still exiting; the running-only list hides it either way.
 pub async fn kill(base: &str, computer: &str, term_id: &str) -> Result<(), ClientError> {
     check_relay(base)?;
-    authed(reqwest::Client::new().post(kill_url(base, computer, term_id)), base).send().await?.error_for_status()?;
-    let _ = authed(reqwest::Client::new().delete(remove_url(base, computer, term_id)), base).send().await;
+    authed(http_client::client(base)?.post(kill_url(base, computer, term_id)), base).send().await?.error_for_status()?;
+    let _ = authed(http_client::client(base)?.delete(remove_url(base, computer, term_id)), base).send().await;
     Ok(())
 }
 

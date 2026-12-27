@@ -438,8 +438,9 @@ pub mod view {
         "display:flex; flex-direction:column; height:100%; min-height:0; min-width:0; overflow:hidden; background:var(--surface);";
     const LIST_BOX: &str =
         "flex:0 0 auto; max-height:220px; overflow-y:auto; overflow-x:hidden; padding:var(--sp1); border-bottom:1px solid var(--line);";
+    /// A session's row: as high as its lines, where `.ed-prow` is one line high.
     const ROW_STYLE: &str =
-        "display:flex; align-items:flex-start; gap:var(--sp2); padding:var(--sp2); border-radius:var(--r-sm); cursor:pointer; width:100%; min-width:0; box-sizing:border-box;";
+        "display:flex; height:auto; min-height:var(--row); align-items:flex-start; gap:var(--sp2); padding:var(--sp2); border-radius:var(--r-sm); cursor:pointer; width:100%; min-width:0; box-sizing:border-box;";
     const TRANSCRIPT_BOX: &str =
         "flex:1; min-height:80px; overflow-y:auto; overflow-x:hidden; padding:var(--sp2); display:flex; flex-direction:column; gap:var(--sp2); background:var(--surface-2);";
     const COMPOSER_BOX: &str =

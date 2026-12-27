@@ -11,8 +11,10 @@
 //! - [`bridge`]: the versioned messages between an IDE window's page and its host (SPEC
 //!   FR-B1..B4).
 //! - `ide_webview` (feature `ide-webview`, off by default): the standalone IDE window host and
-//!   its `ember-ide-webview` binary. It is the only part that links a webview (SPEC NFR-L2).
+//!   its `ember-ide-webview` binary. The launcher links neither webview (SPEC NFR-L2).
 //!
+//! - [`web_window`]: the web screen window (SPEC FR-L41.4) and, behind the feature `web-window`
+//!   (off by default), its `ember-web-window` binary, which links the toolkit's web view.
 //! - [`cli`]: the CLI endpoint (SPEC `FR-D5`); `src/bin/ember.rs` is one call into it.
 //!
 //! This file declares modules only. The module named `core` hides the standard `core` crate
@@ -25,6 +27,7 @@ pub mod core;
 pub mod editor;
 pub mod editor_conn;
 pub mod gateway;
+pub mod web_window;
 
 #[cfg(feature = "ide-webview")]
 pub mod ide_webview;

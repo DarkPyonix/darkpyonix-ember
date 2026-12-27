@@ -585,6 +585,21 @@ fn passed(headers: &HeaderMap, also: &[&str]) -> HeaderMap {
     out
 }
 
+/// A redirect to the page's own server (`http://127.0.0.1:<port>/...`, the `Host` the proxy sends,
+/// or `localhost`) made relative: the client knows the page by its screen, not by its port.
+fn own_location(headers: &mut HeaderMap, port: u16) {
+    let Some(target) = headers.get(header::LOCATION).and_then(|v| v.to_str().ok()) else { return };
+    let path = ["127.0.0.1", "localhost"].iter().find_map(|host| {
+        let rest = target.strip_prefix(&format!("http://{host}:{port}"))?;
+        (rest.is_empty() || rest.starts_with(['/', '?', '#'])).then_some(rest)
+    });
+    let Some(path) = path else { return };
+    let path = if path.starts_with('/') { path.to_owned() } else { format!("/{path}") };
+    if let Ok(value) = HeaderValue::from_str(&path) {
+        headers.insert(header::LOCATION, value);
+    }
+}
+
 /// Send `req` to the page's server on `io` as `target` and return its answer.
 async fn proxy<IO>(io: IO, port: u16, target: &str, req: Request) -> Result<Response, WebError>
 where
@@ -609,6 +624,7 @@ where
     let answer = sender.send_request(out).await.map_err(unreachable)?;
     let (mut parts, body) = answer.into_parts();
     parts.headers = passed(&parts.headers, &[]);
+    own_location(&mut parts.headers, port);
     // The page's server may answer HTTP/1.0; the client's connection is ours.
     parts.version = Version::HTTP_11;
     Ok(Response::from_parts(parts, Body::new(body)))
@@ -688,6 +704,26 @@ mod tests {
     use axum::http::HeaderName;
 
     use super::*;
+
+    /// SPEC FR-S21, FR-L41.4 (2): a redirect to the CLI's own address is relative for the client,
+    /// and any other target stays as the CLI wrote it.
+    #[test]
+    fn fr_l41_4_a_redirect_to_the_clis_own_address_is_relative() {
+        for (target, want) in [
+            ("http://127.0.0.1:8888/lab?x=1", "/lab?x=1"),
+            ("http://localhost:8888", "/"),
+            ("http://127.0.0.1:8888?x=1", "/?x=1"),
+            ("http://127.0.0.1:88880/lab", "http://127.0.0.1:88880/lab"),
+            ("http://127.0.0.1:8888@evil/", "http://127.0.0.1:8888@evil/"),
+            ("https://example.com/", "https://example.com/"),
+            ("login", "login"),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::LOCATION, HeaderValue::from_static(target));
+            own_location(&mut headers, 8888);
+            assert_eq!(headers[header::LOCATION], want, "{target}");
+        }
+    }
 
     #[test]
     fn fr_s20_paths_compare_by_segment() {

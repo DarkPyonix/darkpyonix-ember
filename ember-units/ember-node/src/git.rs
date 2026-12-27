@@ -17,6 +17,8 @@
 pub mod git_blame;
 #[path = "git_branches.rs"]
 pub mod git_branches;
+#[path = "git_changes.rs"]
+pub mod git_changes;
 #[path = "git_commit.rs"]
 pub mod git_commit;
 #[path = "git_github.rs"]

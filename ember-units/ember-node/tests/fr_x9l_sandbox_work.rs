@@ -16,6 +16,21 @@ use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_node::work as node_work;
 
+/// This test program is its own supervisor, as ember-node is: started as `<this> __sandbox-run
+/// ...`, it does that work before the test harness reads the arguments.
+#[cfg(target_os = "linux")]
+#[used]
+#[link_section = ".init_array"]
+static SUPERVISOR: extern "C" fn() = {
+    extern "C" fn supervise() {
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(String::as_str) == Some(ember_platform::sandbox::SUPERVISOR_SUBCOMMAND) {
+            std::process::exit(ember_platform::sandbox::supervisor_main(&args[2..]));
+        }
+    }
+    supervise
+};
+
 struct Fixture {
     client: WorkClient,
     root: PathBuf,

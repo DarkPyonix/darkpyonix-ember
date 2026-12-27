@@ -118,6 +118,12 @@ pub fn parse(args: &[String]) -> Result<Call, String> {
     }
 }
 
+/// The client of the owner call. Its server is on this computer whatever address it listens on,
+/// and the request carries the server token and the owner key, so it uses no proxy (FR-S11, #1537).
+pub fn http_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder().no_proxy().build()
+}
+
 /// Runs `ember-server owner <args>` against the server whose data folder is `data_dir`.
 #[cfg(not(any(unix, windows)))]
 pub async fn run(_args: &[String], _data_dir: &std::path::Path) -> anyhow::Result<()> {
@@ -156,7 +162,7 @@ pub async fn run(args: &[String], data_dir: &std::path::Path) -> anyhow::Result<
     owner.set_sensitive(true);
     drop(key);
     let method = reqwest::Method::from_bytes(call.method.as_bytes())?;
-    let mut req = reqwest::Client::new()
+    let mut req = http_client()?
         .request(method, format!("http://{addr}{}", call.path))
         .bearer_auth(&token)
         .header(super::OWNER_HEADER, owner);

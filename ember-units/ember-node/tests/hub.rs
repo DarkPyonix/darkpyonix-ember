@@ -61,7 +61,7 @@ async fn register_stores_a_private_registration_and_enrols_the_network() {
     // The node's network then uses that hub with that registration. Not enrolled to a server yet.
     let enrolment = hub::enrolment(dir.path()).unwrap().expect("a registered node uses its hub");
     assert_eq!(enrolment.hub.url, reg.hub_url);
-    assert_eq!(enrolment.registration.expect("the registration file").path(), file.path());
+    assert_eq!(enrolment.registration.expect("the registration file").load().unwrap().unwrap(), reg);
     assert_eq!(enrolment.main_server, None);
     // The node reported its app with its own token (FR-H10).
     let app = fake.devices().into_iter().find(|d| d.endpoint_id == key.peer_id()).unwrap().app.expect("app");

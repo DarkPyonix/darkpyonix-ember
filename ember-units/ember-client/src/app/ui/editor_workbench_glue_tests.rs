@@ -64,6 +64,10 @@ fn describe(command: &HostCommand) -> String {
         HostCommand::Close(path) => format!("close {path}"),
         HostCommand::Focus(path) => format!("focus {path}"),
         HostCommand::List(path) => format!("list {path}"),
+        HostCommand::ReadBreakpointLines(asked) => {
+            let lines: Vec<String> = asked.iter().map(|a| format!("{}:{}", a.uri.path, a.line)).collect();
+            format!("read lines {}", lines.join(","))
+        }
         HostCommand::Widget(uri, generation, WidgetEvent::CodeSaveRequested { version }) => {
             format!("save {} generation {generation} version {version}", uri.path)
         }
@@ -87,10 +91,6 @@ fn describe(command: &HostCommand) -> String {
             _ => "webview other".to_string(),
         },
         HostCommand::Reconnect => "reconnect".to_string(),
-        HostCommand::ReadBreakpointLines(asked) => {
-            let lines: Vec<String> = asked.iter().map(|a| format!("{}:{}", a.uri.path, a.line)).collect();
-            format!("read lines {}", lines.join(","))
-        }
         _ => "other".to_string(),
     }
 }

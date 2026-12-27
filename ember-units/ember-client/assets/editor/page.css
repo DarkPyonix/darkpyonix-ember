@@ -112,5 +112,11 @@ html,body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font
 .ed-tcur.underline,.ed-tcur.bar{outline:none}
 .ed-tcur>i{position:absolute;left:0;bottom:0;background:var(--text)}
 .ed-tcur.underline>i{width:100%;height:1px}
-.ed-tcur.bar>i{width:1px;height:100%}
+.ed-tcur.bar>i{height:100%}
+/* A blinking cursor is shown and hidden for 600 ms each; the letter under a block stays. */
+.ed-tcur.block.blink{animation:ed-tblink-block 1.2s step-end infinite}
+.ed-tcur.blink>i{animation:ed-tblink-mark 1.2s step-end infinite}
+@keyframes ed-tblink-block{0%{background:var(--text);color:var(--surface)}50%{background:transparent;color:var(--text)}}
+@keyframes ed-tblink-mark{0%{opacity:1}50%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.ed-tcur.block.blink,.ed-tcur.blink>i{animation:none}}
 .ed-tcomp{text-decoration-line:underline}

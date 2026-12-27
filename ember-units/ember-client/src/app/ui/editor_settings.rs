@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crate::editor::settings::{
-    parse_keybindings, read_layer, set_setting, user_data_uri, ExcludeMatcher, KeybindingRule, SettingKind, SettingSchema,
+    read_layer, readable_keybindings, set_setting, user_data_uri, ExcludeMatcher, KeybindingRule, SettingKind, SettingSchema,
     SettingsLayer, SettingsScope, SettingsScopes,
 };
 use crate::editor::{EditorSession, EditorSettings, ServerSettingsFile, SessionUpdate};
@@ -150,8 +150,11 @@ pub fn read_user_layer(files: &UserFiles) -> (SettingsLayer, Option<String>) {
 /// The user's key bindings as read from this machine.
 pub fn read_keybindings(files: &UserFiles) -> (Vec<KeybindingRule>, Option<String>) {
     let Some(path) = &files.keybindings else { return (Vec::new(), None) };
-    match read_local(path).and_then(|text| parse_keybindings(&text).map_err(|e| e.to_string())) {
-        Ok(rules) => (rules, None),
+    match read_local(path) {
+        Ok(text) => {
+            let (rules, error) = readable_keybindings(&text);
+            (rules, error.map(|e| parse_error_text("keybindings.json", &e)))
+        }
         Err(e) => (Vec::new(), Some(parse_error_text("keybindings.json", &e))),
     }
 }
@@ -316,10 +319,7 @@ pub async fn reload_after_save(session: &EditorSession, shared: &Arc<Mutex<HostS
         SettingsFile::Keybindings => {
             let (rules, error) = read_keybindings(files);
             let mut state = shared.lock().unwrap();
-            // A file that does not parse keeps the last good bindings.
-            if error.is_none() {
-                state.settings.keybindings = Arc::new(rules);
-            }
+            state.settings.keybindings = Arc::new(rules);
             state.settings.keybindings_error = error;
             state.settings.revision += 1;
         }

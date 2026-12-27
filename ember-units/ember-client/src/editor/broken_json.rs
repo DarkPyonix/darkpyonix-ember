@@ -1,11 +1,11 @@
-//! Reads what can be read of a JSON text that does not parse, as Code-OSS reads a settings file
-//! (FR-L31.17): `visit` of `base/common/json.ts` at 1.139.1 with the visitor of
-//! `ConfigurationModelParser` (`configurationModels.ts`). The steps below follow `visit`, because
+//! Reads what can be read of a JSON text that does not parse, as Code-OSS reads a settings or
+//! keybindings file (FR-L31.17): `visit` of `base/common/json.ts` at 1.139.1 with the visitor of its
+//! `parse`, which `ConfigurationModelParser` (`configurationModels.ts`) repeats. The steps follow `visit`, because
 //! which properties survive a mistake depends on where it goes on reading.
 
 use serde_json::{Map, Number, Value};
 
-/// How deep objects and arrays may nest, serde_json's own limit. A deeper text reads as empty.
+/// How deep objects and arrays may nest, serde_json's own limit. A deeper text holds no value.
 const MAX_DEPTH: usize = 128;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -24,14 +24,12 @@ enum Token {
     End,
 }
 
-/// The object `text` holds, without the parts that cannot be read. Empty when it holds none.
-pub fn read_object(text: &str) -> Map<String, Value> {
+/// The value `text` holds, without the parts that cannot be read. `None` when it holds none.
+pub fn read(text: &str) -> Option<Value> {
     let mut reader = Reader { chars: text.chars().collect(), pos: 0, token: Token::End, depth: 0, too_deep: false };
     reader.advance();
-    match reader.value() {
-        Some(Value::Object(object)) if !reader.too_deep => object,
-        _ => Map::new(),
-    }
+    let value = reader.value();
+    if reader.too_deep { None } else { value }
 }
 
 struct Reader {

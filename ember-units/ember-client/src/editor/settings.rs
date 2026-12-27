@@ -201,8 +201,8 @@ pub fn read_layer(text: &str) -> (SettingsLayer, Option<JsoncError>) {
     match parse_layer(text) {
         Ok(layer) => (layer, None),
         Err(error) => {
-            let readable = Value::Object(crate::editor::broken_json::read_object(text));
-            (layer_from_value(&readable).unwrap_or_default(), Some(error))
+            let readable = crate::editor::broken_json::read(text).and_then(|value| layer_from_value(&value).ok());
+            (readable.unwrap_or_default(), Some(error))
         }
     }
 }
@@ -1062,11 +1062,27 @@ pub fn parse_keybindings(text: &str) -> Result<Vec<KeybindingRule>, JsoncError> 
         return Ok(Vec::new());
     }
     let root = parse_jsonc(text)?;
-    let Some(list) = root.as_array() else {
-        return Err(JsoncError { line: 1, column: 1, message: "keybindings.json must hold one JSON array".into() });
-    };
-    Ok(list
-        .iter()
+    match root.as_array() {
+        Some(list) => Ok(rules_from(list)),
+        None => Err(JsoncError { line: 1, column: 1, message: "keybindings.json must hold one JSON array".into() }),
+    }
+}
+
+/// The bindings of a `keybindings.json`, whatever it holds: the entries that can be read as
+/// Code-OSS reads them, and why those are not all of it when the text does not parse.
+pub fn readable_keybindings(text: &str) -> (Vec<KeybindingRule>, Option<JsoncError>) {
+    match parse_keybindings(text) {
+        Ok(rules) => (rules, None),
+        Err(error) => {
+            let readable = crate::editor::broken_json::read(text);
+            (readable.as_ref().and_then(Value::as_array).map(|list| rules_from(list)).unwrap_or_default(), Some(error))
+        }
+    }
+}
+
+/// The entries with a key and a command.
+fn rules_from(list: &[Value]) -> Vec<KeybindingRule> {
+    list.iter()
         .filter_map(|entry| {
             let key = entry.get("key")?.as_str()?.trim();
             let command = entry.get("command")?.as_str()?.trim();
@@ -1080,7 +1096,7 @@ pub fn parse_keybindings(text: &str) -> Result<Vec<KeybindingRule>, JsoncError> 
                 args: entry.get("args").cloned(),
             })
         })
-        .collect())
+        .collect()
 }
 
 // ---- settings files on the client machine -------------------------------------------------------

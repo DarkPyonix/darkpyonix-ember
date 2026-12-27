@@ -222,7 +222,7 @@ struct GutterMenuAt {
 /// What an item of that menu does.
 #[derive(Debug, Clone, PartialEq)]
 enum GutterChoice {
-    Send(DebugRequest),
+    Send(Box<DebugRequest>),
     Edit(Editing),
 }
 
@@ -629,15 +629,15 @@ pub(crate) fn gutter_menu_shown(s: &Shared) -> Option<u32> {
 fn gutter_menu_rows(view: &DebugView, uri: &UriComponents, line: u32) -> Vec<GutterRow> {
     let mut there: Vec<&SourceBreakpoint> = view.breakpoints_in(uri).filter(|bp| bp.line == line).collect();
     there.sort_by_key(|bp| bp.column);
-    let remove = |bp: &SourceBreakpoint| GutterChoice::Send(DebugRequest::RemoveBreakpoint { id: bp.id.clone() });
+    let remove = |bp: &SourceBreakpoint| GutterChoice::Send(Box::new(DebugRequest::RemoveBreakpoint { id: bp.id.clone() }));
     let edit = |bp: &SourceBreakpoint| GutterChoice::Edit(Editing::Breakpoint(bp.id.clone()));
-    let turn = |bp: &SourceBreakpoint| GutterChoice::Send(turned(bp));
+    let turn = |bp: &SourceBreakpoint| GutterChoice::Send(Box::new(turned(bp)));
     let mut rows = match there[..] {
         [] => {
             let new = |first| GutterChoice::Edit(Editing::New { uri: uri.clone(), line, first });
             let plain = BreakpointDraft::new(uri, line, Field::Condition, &[]).save("", "", "", None);
             vec![
-                GutterRow::Item("중단점 추가".into(), GutterChoice::Send(plain)),
+                GutterRow::Item("중단점 추가".into(), GutterChoice::Send(Box::new(plain))),
                 GutterRow::Item("조건부 중단점 추가".into(), new(Field::Condition)),
                 GutterRow::Item("로그포인트 추가".into(), new(Field::Log)),
                 GutterRow::Item("트리거된 중단점 추가".into(), new(Field::Trigger)),
@@ -670,7 +670,7 @@ fn gutter_menu_rows(view: &DebugView, uri: &UriComponents, line: u32) -> Vec<Gut
     };
     if view.active_session().is_some_and(|s| matches!(s.state, SessionState::Stopped { .. })) {
         rows.push(GutterRow::Separator);
-        rows.push(GutterRow::Item("줄까지 실행".into(), GutterChoice::Send(DebugRequest::RunToLine { uri: uri.clone(), line })));
+        rows.push(GutterRow::Item("줄까지 실행".into(), GutterChoice::Send(Box::new(DebugRequest::RunToLine { uri: uri.clone(), line }))));
     }
     rows
 }
@@ -797,7 +797,7 @@ pub(crate) fn gutter_menu(s: &Shared, path: &str) -> Element {
                 match choice {
                     GutterChoice::Send(request) => {
                         *chosen.borrow_mut() = Some(chosen_path.clone());
-                        host.send(HostCommand::Debug(request));
+                        host.send(HostCommand::Debug(*request));
                     }
                     GutterChoice::Edit(editing) => debug.write().editing = Some(editing),
                 }

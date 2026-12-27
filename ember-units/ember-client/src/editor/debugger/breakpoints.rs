@@ -858,8 +858,8 @@ mod tests {
         let (mut bps, trigger, waits) = waiting();
         let told = |bps: &Breakpoints, session: &str| bps.enabled_in(&uri("/w/n.py"), session).len();
         assert_eq!(told(&bps, "s"), 0);
-        assert!(bps.trigger("s", &[waits.clone()]).is_empty(), "nothing waits for that one");
-        assert_eq!(bps.trigger("s", &[trigger.clone()]), [uri("/w/n.py")]);
+        assert!(bps.trigger("s", std::slice::from_ref(&waits)).is_empty(), "nothing waits for that one");
+        assert_eq!(bps.trigger("s", std::slice::from_ref(&trigger)), [uri("/w/n.py")]);
         assert_eq!((told(&bps, "s"), told(&bps, "other")), (1, 0));
         assert!(bps.trigger("s", &[trigger]).is_empty(), "it is sent once");
         assert_eq!(bps.untrigger("s"), [uri("/w/n.py")]);
@@ -891,7 +891,7 @@ mod tests {
         let (mut bps, trigger, waits) = waiting();
         let touched = bps.remove(&trigger).unwrap();
         assert_eq!(touched.files, [uri("/w/m.py"), uri("/w/n.py")]);
-        assert_eq!(touched.changed, [waits.clone()]);
+        assert_eq!(touched.changed, std::slice::from_ref(&waits));
         assert_eq!(bps.find_source(&waits).unwrap().triggered_by, None);
         assert_eq!(bps.enabled_in(&uri("/w/n.py"), "s").len(), 1);
     }
@@ -902,7 +902,7 @@ mod tests {
         let a = bps.add_source(None, uri("/w/m.py"), 1, None, None, None, None, true);
         let b = bps.add_source(None, uri("/w/m.py"), 3, Some(9), None, None, None, true);
         bps.apply_source_response(&[a.clone(), b.clone()], &json!([{"verified": true, "line": 2, "id": 7}, {"verified": true, "line": 3, "id": 8}]));
-        assert_eq!(bps.with_adapter_ids(&[8, 99]), [b.clone()]);
+        assert_eq!(bps.with_adapter_ids(&[8, 99]), std::slice::from_ref(&b));
         let frame = |line, column, end_column| FramePlace { line, column, end_line: line, end_column };
         assert_eq!(bps.at_frame(&uri("/w/m.py"), frame(2, 1, 1)), [a], "the line the adapter moved it to");
         assert!(bps.at_frame(&uri("/w/m.py"), frame(1, 1, 1)).is_empty());

@@ -1073,6 +1073,55 @@ async fn fr_s8_recovery_drains_a_running_acp_session_in_the_background_and_guard
     clear_runtime();
 }
 
+/// #1592: a server that stops while it still drains a turn stops neither the agent nor the turn; the
+/// server after it drains the same turn to its end.
+#[tokio::test]
+async fn fr_s8_a_server_that_stops_during_a_drain_leaves_it_to_the_next_one() {
+    let _g = LOCK.lock().await;
+    std::env::remove_var("EMBER_SESSION_SHIM");
+    let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
+    let _guard = ShimGuard::new(&[shims.path()]);
+    let work = tempfile::tempdir().unwrap();
+    let store = install(shims.path(), sockets.path());
+    let kind = AcpAdapter::new(acp_recovery_config()).unwrap().kind();
+    let id = store.create_session("p", kind, work.path().to_str().unwrap(), None, "t").unwrap().id;
+    let adapters = || vec![Arc::new(AcpAdapter::new(acp_recovery_config()).unwrap()) as Arc<dyn AgentAdapter>];
+
+    {
+        let (store, id, adapters) = (store.clone(), id.clone(), adapters());
+        run_server1(async move {
+            let sessions = Sessions::new(store.clone(), adapters);
+            sessions.send(&id, "go").await.unwrap();
+            wait_for("a delta", || {
+                events_of(&store, &id).iter().any(|e| matches!(e, AgentEvent::AssistantDelta { .. }))
+            })
+            .await;
+            sessions.stop().await;
+        });
+    }
+    let pid = scan(shims.path()).into_iter().find(|m| m.session == id).expect("the shim survives").agent_pid;
+    let rt = runtime(shims.path(), sockets.path(), &store);
+
+    let second = Sessions::new(store.clone(), adapters());
+    assert_eq!(second.recover_after_restart(Some(&rt)).await.unwrap().draining, vec![id.clone()]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    second.stop().await;
+    assert!(!ended(&store, &id), "the turn is still open");
+    assert_eq!(status_of(&store, &id), SessionStatus::Running);
+    assert!(pid_alive(pid), "the agent runs on");
+
+    let third = Sessions::new(store.clone(), adapters());
+    assert_eq!(third.recover_after_restart(Some(&rt)).await.unwrap().draining, vec![id.clone()]);
+    wait_for("the turn to end", || ended(&store, &id)).await;
+    let events = events_of(&store, &id);
+    assert!(events.contains(&AgentEvent::TurnEnded { outcome: TurnOutcome::Completed }), "{events:?}");
+    assert!(!events.iter().any(|e| matches!(e, AgentEvent::Error { .. })), "{events:?}");
+    wait_for("the drain to end", || !third.is_draining(&id)).await;
+    wait_for("the surviving agent to be stopped", || !pid_alive(pid)).await;
+    clear_runtime();
+}
+
 /// #310: a session whose agent is rejoined keeps the status it had at the crash (here it waits
 /// on an approval), and in the same start a mid-turn session with no live shim is marked idle.
 #[tokio::test]

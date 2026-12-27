@@ -362,7 +362,7 @@ async fn settings_file_becomes(
 }
 
 /// FR-L31.17 (#1614): `.vscode/settings.json` changed by another program takes effect in the open
-/// session. A text that does not parse keeps the last good settings, and a deleted file empties them.
+/// session. A text that does not parse gives what can be read of it, and a deleted file empties them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_fr_l31_17_workspace_settings_changed_outside() {
     use ember_client::app::editor_host::HostState;
@@ -398,8 +398,8 @@ async fn live_fr_l31_17_workspace_settings_changed_outside() {
     let host = std::sync::Arc::new(std::sync::Mutex::new(HostState { settings, ..HostState::default() }));
 
     settings_file_becomes(Some("{ \"editor.tabSize\": 7 }\n"), &file, &session, &mut rx, &host, |s| s.editor(None).tab_size == 7).await;
-    settings_file_becomes(Some("{ \"editor.tabSize\": \n"), &file, &session, &mut rx, &host, |s| s.workspace_error.is_some()).await;
-    assert_eq!(host.lock().unwrap().settings.editor(None).tab_size, 7, "the last good settings stay");
+    settings_file_becomes(Some("{ \"editor.tabSize\": 5, \"files.autoSave\": \n"), &file, &session, &mut rx, &host, |s| s.workspace_error.is_some()).await;
+    assert_eq!(host.lock().unwrap().settings.editor(None).tab_size, 5, "what can be read of a broken file counts");
     settings_file_becomes(None, &file, &session, &mut rx, &host, |s| s.workspace_error.is_none()).await;
     assert_eq!(host.lock().unwrap().settings.editor(None).tab_size, default, "nothing is left of a deleted file");
 

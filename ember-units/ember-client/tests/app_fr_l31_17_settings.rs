@@ -65,9 +65,9 @@ fn fr_l31_17_user_files_are_read_from_disk_and_a_broken_one_is_reported() {
     assert_eq!(rules.len(), 1);
     assert_eq!(error, None);
 
-    std::fs::write(files.settings.as_ref().unwrap(), "{ \"editor.tabSize\": }").unwrap();
+    std::fs::write(files.settings.as_ref().unwrap(), "{ \"editor.tabSize\": 3, \"files.autoSave\": }").unwrap();
     let (layer, error) = read_user_layer(&files);
-    assert_eq!(layer, SettingsLayer::default());
+    assert_eq!(layer.values, vec![("editor.tabSize".to_owned(), json!(3))], "what can be read counts");
     assert!(error.unwrap().starts_with("settings.json을(를) 읽을 수 없습니다"));
     std::fs::write(files.keybindings.as_ref().unwrap(), "{}").unwrap();
     let (rules, error) = read_keybindings(&files);

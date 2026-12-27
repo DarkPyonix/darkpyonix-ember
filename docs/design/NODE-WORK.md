@@ -223,7 +223,8 @@ resized, control, refused, clients, title, exit, error). The messages are in
 
 Replaces `/fs/*`. `FsStat`, `FsLstat`, `FsList`, `FsReadlink`, `FsMkdir`,
 `FsRemove`, `FsRename`, `FsSymlink`, `FsSetattr`, `FsGlob` and `FsGrep` are unary. `FsRead`
-answers a `FileReadHead` and then `FileChunk` frames with exactly the bytes it names. `FsWrite`
+answers a `FileReadHead` (size, modification time and inode of the file read, so a caller that reads a
+file in ranges can tell that it changed) and then `FileChunk` frames with exactly the bytes it names. `FsWrite`
 and `FsPwrite` name their size and take the bytes as `FileChunk` inputs; the node acts once all
 of them arrived. The three data kinds open bulk streams and compress chunk by chunk. A refused
 file operation carries the portable `errno`, and a failed `FsWrite` precondition is

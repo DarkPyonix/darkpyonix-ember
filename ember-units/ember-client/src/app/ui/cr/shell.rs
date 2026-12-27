@@ -128,10 +128,10 @@ pub fn open_search(ui: &SharedUi) {
 // ---------------------------------------------------------------------------------------------
 
 /// Leaked tinted icon bytes keyed by (icon, size, colour).
-type IconCache = HashMap<(usize, i32, u32), &'static [u8]>;
+type IconCache = HashMap<(usize, u32), &'static [u8]>;
 
 thread_local! {
-    /// Tinted icon documents by (icon, size, colour). The toolkit takes `'static` bytes, so each
+    /// Tinted icon documents by (icon, colour). The toolkit takes `'static` bytes, so each
     /// distinct icon is leaked once and then reused.
     static ICONS: RefCell<IconCache> = RefCell::new(HashMap::new());
 }
@@ -149,13 +149,13 @@ pub fn leak_doc(doc: String) -> &'static [u8] {
     })
 }
 
-fn icon_bytes(svg: &'static str, size: f32, argb: u32) -> &'static [u8] {
+fn icon_bytes(svg: &'static str, argb: u32) -> &'static [u8] {
     ICONS.with(|cache| {
         *cache
             .borrow_mut()
-            .entry((svg.as_ptr() as usize, size.round() as i32, argb))
+            .entry((svg.as_ptr() as usize, argb))
             .or_insert_with(|| {
-                Box::leak(tinted_svg(svg, size, argb).into_bytes().into_boxed_slice())
+                Box::leak(tinted_svg(svg, argb).into_bytes().into_boxed_slice())
             })
     })
 }
@@ -163,7 +163,7 @@ fn icon_bytes(svg: &'static str, size: f32, argb: u32) -> &'static [u8] {
 /// A stroke icon from the app's own SVG set, tinted to `argb` (the toolkit's `IconRole` set has
 /// no such glyphs).
 pub fn NavIcon(svg: &'static str, argb: u32, size: f32) {
-    let id = compose_rust::asset(AssetKind::Svg, icon_bytes(svg, size, argb));
+    let id = compose_rust::asset(AssetKind::Svg, icon_bytes(svg, argb));
     { use ::compose_rust::ui::Image; Image!(id, modifier = Modifier::new().size(size, size)) };
 }
 
@@ -1616,10 +1616,10 @@ mod tests {
 
     #[test]
     fn fr_l28_icon_documents_are_cached_per_icon_size_and_colour() {
-        let a = icon_bytes(NavMenu::Home.svg(), 18.0, 0xff112233);
-        let b = icon_bytes(NavMenu::Home.svg(), 18.0, 0xff112233);
+        let a = icon_bytes(NavMenu::Home.svg(), 0xff112233);
+        let b = icon_bytes(NavMenu::Home.svg(), 0xff112233);
         assert!(std::ptr::eq(a, b));
-        let c = icon_bytes(NavMenu::Home.svg(), 18.0, 0xff445566);
+        let c = icon_bytes(NavMenu::Home.svg(), 0xff445566);
         assert!(!std::ptr::eq(a, c));
     }
 

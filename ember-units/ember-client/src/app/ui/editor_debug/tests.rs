@@ -450,7 +450,7 @@ thread_local! {
 }
 
 fn breakpoint_editor() -> Element {
-    rsx! { BreakpointEditor { breakpoint: BreakpointDraft::of(&breakpoint(), &[breakpoint()]), folder: "/work", style: "", lines: HashMap::new(), load: |_| {}, send: record, close: |_| CLOSES.set(CLOSES.get() + 1) } }
+    rsx! { BreakpointEditor { breakpoint: BreakpointDraft::of(&breakpoint(), &[breakpoint()]), folder: "/work", style: "", lines: HashMap::new(), to_read: Vec::new(), read: |_| {}, send: record, close: |_| CLOSES.set(CLOSES.get() + 1) } }
 }
 
 #[test]
@@ -554,7 +554,7 @@ fn fr_l31_42_escape_closes_the_breakpoint_editor() {
 }
 
 fn new_logpoint_editor() -> Element {
-    rsx! { BreakpointEditor { breakpoint: BreakpointDraft::new(&uri(), 1, Field::Log, &[]), folder: "/work", style: "", lines: HashMap::new(), load: |_| {}, send: record, close: |_| {} } }
+    rsx! { BreakpointEditor { breakpoint: BreakpointDraft::new(&uri(), 1, Field::Log, &[]), folder: "/work", style: "", lines: HashMap::new(), to_read: Vec::new(), read: |_| {}, send: record, close: |_| {} } }
 }
 
 #[test]
@@ -727,11 +727,16 @@ fn others() -> Vec<SourceBreakpoint> {
     vec![at("t1", "/work/lib/util.py", 7), log, at("t2", "/elsewhere/x.py", 1)]
 }
 
+/// The line of the second one, whose file is not open.
+fn second_line() -> Vec<BreakpointLine> {
+    vec![BreakpointLine { id: "t2".into(), uri: UriComponents::remote("sample", "/elsewhere/x.py"), line: 1 }]
+}
+
 fn triggered_editor() -> Element {
     let draft = BreakpointDraft::new(&uri(), 4, Field::Trigger, &others());
     // The text of the first is there, and the second is still being read.
     let lines = HashMap::from([("t1".to_owned(), Some("return a + b".to_owned()))]);
-    rsx! { BreakpointEditor { breakpoint: draft, folder: "/work/", style: "", lines, load: |_| LOADS.set(LOADS.get() + 1), send: record, close: |_| {} } }
+    rsx! { BreakpointEditor { breakpoint: draft, folder: "/work/", style: "", lines, to_read: second_line(), read: |_| LOADS.set(LOADS.get() + 1), send: record, close: |_| {} } }
 }
 
 #[test]
@@ -791,8 +796,20 @@ fn fr_l31_42_only_the_lines_of_files_that_are_not_open_are_read() {
     let open = HashMap::from([("t1".to_owned(), Some("return a + b".to_owned()))]);
     assert_eq!(
         lines_to_read(&triggers, &open),
-        [BreakpointLine { id: "t2".into(), uri: UriComponents::remote("sample", "/elsewhere/x.py"), line: 1 }]
+        second_line()
     );
+}
+
+#[test]
+fn fr_l31_42_a_line_is_being_read_only_while_there_is_a_connection() {
+    let asked = second_line();
+    let read = |text: Option<&str>, line| HashMap::from([(("t2".to_owned(), line), text.map(str::to_owned))]);
+    let known = |read, connected| read_lines(&asked, &read, connected).get("t2").cloned();
+    assert_eq!(known(HashMap::new(), true), None, "it is being read");
+    assert_eq!(known(HashMap::new(), false), Some(None), "nothing will answer");
+    assert_eq!(known(read(Some("import x"), 1), false), Some(Some("import x".to_owned())));
+    assert_eq!(known(read(None, 1), true), Some(None), "it could not be read");
+    assert_eq!(known(read(Some("the line it was on before"), 9), true), None);
 }
 
 #[test]

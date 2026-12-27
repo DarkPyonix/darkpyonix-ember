@@ -271,3 +271,15 @@ fn fr_l31_42_debug_hover_card_expands_a_row_on_click() {
     assert_eq!(tip(true), "Option 키를 누르면 편집기 언어 호버로 바뀝니다");
     assert_eq!(tip(false), "Alt 키를 누르면 편집기 언어 호버로 바뀝니다");
 }
+
+// FR-B5: each window has a hover of its own, and the answers name only the request.
+#[test]
+fn fr_l31_42_the_hovers_of_two_windows_never_share_an_id() {
+    let at = WidgetPos::new(1, 16);
+    let (mut one, mut other) = (DebugHover::default(), DebugHover::default());
+    let first = hover_id(&one.rest(&stopped(), &uri(), LINE, at, 7));
+    let second = hover_id(&other.rest(&stopped(), &uri(), LINE, at, 7));
+    assert_ne!(first, second);
+    assert_eq!(other.evaluated(first, &value("1", 0)), AnswerStep::Ignore);
+    assert_eq!(other.evaluated(second, &value("2", 0)), AnswerStep::Show(None));
+}

@@ -413,7 +413,7 @@ pub(crate) fn decorations(
 ) -> Decorations {
     let tinted = stopped_line_decorations(uri, version, &s.debug.read().view, existing);
     // The debug hover's expression (Code-OSS `hoverHighlight`).
-    match super::editor_debug_hover::view::highlight(uri, version) {
+    match super::editor_debug_hover::view::highlight(s, uri, version) {
         Some(hover) => Decorations::new(tinted.decorations().into_iter().chain([hover])),
         None => tinted,
     }

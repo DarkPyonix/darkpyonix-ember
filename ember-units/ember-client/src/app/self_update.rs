@@ -16,12 +16,17 @@
 //! channel the installed package was built with. [`FEED_ENV`] overrides it with another URL
 //! or a local directory.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use serde::{Deserialize, Serialize};
+
 /// Where the packages and `releases.<channel>.json` live: the newest GitHub release.
 pub const DEFAULT_FEED: &str = "https://github.com/DarkPyonix/darkpyonix-ember/releases/latest/download";
+
+/// The newest release's page, for a person who replaces the app by hand (NFR-R2 (8)).
+pub const RELEASE_PAGE: &str = "https://github.com/DarkPyonix/darkpyonix-ember/releases/latest";
 
 /// Overrides [`DEFAULT_FEED`]: an `http(s)://` URL, or a local directory holding a feed.
 pub const FEED_ENV: &str = "EMBER_UPDATE_FEED";
@@ -57,7 +62,11 @@ pub fn feed_from_env() -> Feed {
 pub enum Stage {
     Check,
     Download,
+    /// The hand-over to the updater failed after the app had saved and closed its parts.
     Apply,
+    /// The update was not put in place: it could not be prepared, or an earlier run handed it over
+    /// and this start is still the old version.
+    Install,
 }
 
 /// Where the update stands. Versions are the feed's strings.
@@ -98,8 +107,45 @@ pub trait UpdateBackend: Send + Sync + 'static {
     fn check(&self) -> Result<Found, String>;
     /// Downloads the release the last [`UpdateBackend::check`] found.
     fn download(&self) -> Result<(), String>;
-    /// Applies the downloaded release and restarts the app. Does not return on success.
+    /// Makes the downloaded release ready to replace the app, before anything is saved or closed.
+    /// Answers the folder it made for that, if it needed one (NFR-R2 (7)).
+    fn prepare(&self) -> Result<Option<PathBuf>, String>;
+    /// Applies the prepared release and restarts the app. Does not return on success.
     fn apply_and_restart(&self) -> Result<(), String>;
+}
+
+/// An update the app handed over to the updater, which works after the app has ended
+/// (NFR-R2 (8)).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Attempt {
+    /// The version that handed it over.
+    from: String,
+    /// The version that is to come.
+    to: String,
+    /// The folder [`UpdateBackend::prepare`] made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<PathBuf>,
+}
+
+impl Attempt {
+    fn write(&self, path: &Path) -> std::io::Result<()> {
+        crate::app::atomic_file::write_atomic(path, &serde_json::to_vec(self)?)
+    }
+
+    /// Reads the record at `path`, then removes it and the folder it names.
+    fn take(path: &Path) -> Option<Attempt> {
+        let bytes = std::fs::read(path).ok()?;
+        if let Err(e) = std::fs::remove_file(path) {
+            tracing::warn!("the record of the last update stays: {e}");
+        }
+        let attempt = serde_json::from_slice::<Attempt>(&bytes)
+            .inspect_err(|e| tracing::warn!("the record of the last update is unreadable: {e}"))
+            .ok()?;
+        if let Some(folder) = &attempt.folder {
+            ember_platform::self_update::remove_copy(folder);
+        }
+        Some(attempt)
+    }
 }
 
 /// The state machine. One check (with its download) runs at a time.
@@ -107,15 +153,44 @@ pub struct Updater {
     backend: Option<Arc<dyn UpdateBackend>>,
     state: Mutex<UpdateState>,
     busy: AtomicBool,
+    /// Where an [`Attempt`] is recorded; `None` without a data folder.
+    attempt: Option<PathBuf>,
     on_change: Box<dyn Fn(&UpdateState) + Send + Sync>,
 }
 
 impl Updater {
-    /// `backend` is `None` for a build Velopack did not install. `on_change` hears every new
-    /// state, from whatever thread made it.
-    pub fn new(backend: Option<Arc<dyn UpdateBackend>>, on_change: impl Fn(&UpdateState) + Send + Sync + 'static) -> Self {
+    /// `backend` is `None` for a build Velopack did not install. `attempt` is the file an update
+    /// is recorded in when it is handed over. `on_change` hears every new state, from whatever
+    /// thread made it.
+    pub fn new(
+        backend: Option<Arc<dyn UpdateBackend>>,
+        attempt: Option<PathBuf>,
+        on_change: impl Fn(&UpdateState) + Send + Sync + 'static,
+    ) -> Self {
         let state = if backend.is_some() { UpdateState::Idle } else { UpdateState::NotInstalled };
-        Updater { backend, state: Mutex::new(state), busy: AtomicBool::new(false), on_change: Box::new(on_change) }
+        Updater {
+            backend,
+            state: Mutex::new(state),
+            busy: AtomicBool::new(false),
+            attempt,
+            on_change: Box::new(on_change),
+        }
+    }
+
+    /// Clears the record of an update an earlier run handed over. True, with
+    /// [`Stage::Install`] shown, when `running` is still the version that handed it over.
+    pub fn last_update_failed(&self, running: &str) -> bool {
+        if self.backend.is_none() {
+            return false;
+        }
+        let Some(attempt) = self.attempt.as_deref().and_then(Attempt::take) else { return false };
+        if attempt.from != running {
+            return false;
+        }
+        let reason = format!("still {running} after the update to {}", attempt.to);
+        tracing::warn!(stage = "install", "self-update was not installed: {reason}");
+        self.set(UpdateState::Failed { stage: Stage::Install, reason });
+        true
     }
 
     /// The current state.
@@ -179,24 +254,51 @@ impl Updater {
         true
     }
 
-    /// Applies a downloaded update and restarts. `before` runs first (the app saves its
-    /// preferences and cache). Returns only when nothing was ready or applying failed.
+    /// Applies a downloaded update and restarts. The update is prepared first; then `before` runs
+    /// (the app saves its preferences and cache), and the hand-over is recorded for the next start.
+    /// Returns only when nothing was ready or a step failed.
     pub fn apply(&self, before: impl FnOnce()) -> bool {
         let Some(backend) = self.backend.clone() else { return false };
-        if !matches!(self.state(), UpdateState::Ready(_)) {
-            return false;
-        }
+        let UpdateState::Ready(to) = self.state() else { return false };
         // A second click while the first one saves and applies does nothing.
         if self.busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
             return false;
         }
-        before();
-        if let Err(reason) = backend.apply_and_restart() {
-            tracing::warn!(stage = "apply", "self-update apply failed: {reason}");
-            self.set(UpdateState::Failed { stage: Stage::Apply, reason });
+        let failed = match backend.prepare() {
+            Ok(folder) => {
+                before();
+                self.hand_over(&*backend, Attempt { from: RUNNING_VERSION.to_string(), to, folder })
+                    .map_err(|reason| (Stage::Apply, reason))
+            }
+            Err(reason) => Err((Stage::Install, reason)),
+        };
+        if let Err((stage, reason)) = failed {
+            tracing::warn!(?stage, "self-update apply failed: {reason}");
+            self.set(UpdateState::Failed { stage, reason });
         }
         self.busy.store(false, Ordering::Release);
         false
+    }
+
+    /// Records `attempt` and starts the updater. Returns only when that failed, with the record
+    /// and its folder removed.
+    fn hand_over(&self, backend: &dyn UpdateBackend, attempt: Attempt) -> Result<(), String> {
+        if let Some(path) = &self.attempt {
+            // The update goes on without the record: only the word about a failure is lost.
+            if let Err(e) = attempt.write(path) {
+                tracing::warn!("the update is not recorded: {e}");
+            }
+        }
+        let done = backend.apply_and_restart();
+        if done.is_err() {
+            if let Some(path) = &self.attempt {
+                let _ = std::fs::remove_file(path);
+            }
+            if let Some(folder) = &attempt.folder {
+                ember_platform::self_update::remove_copy(folder);
+            }
+        }
+        done
     }
 }
 
@@ -208,6 +310,7 @@ pub const SUBTITLE: &str = "설치된 Ember는 GitHub 릴리스에서 새 버전
 pub const VERSION_LABEL: &str = "현재 버전";
 pub const CHECK_LABEL: &str = "업데이트 확인";
 pub const RESTART_LABEL: &str = "업데이트 후 다시 시작";
+pub const DOWNLOAD_PAGE_LABEL: &str = "다운로드 페이지";
 
 /// The line for a state.
 pub fn state_text(state: &UpdateState) -> String {
@@ -230,7 +333,25 @@ pub fn state_text(state: &UpdateState) -> String {
         UpdateState::Failed { stage: Stage::Apply, .. } => {
             "업데이트를 적용하지 못했습니다. 앱을 닫았다가 다시 열어 주세요.".to_string()
         }
+        UpdateState::Failed { stage: Stage::Install, .. } => {
+            "업데이트를 설치하지 못했습니다. 다운로드 페이지에서 새 버전을 받아 앱을 교체해 주세요.".to_string()
+        }
     }
+}
+
+/// The message shown wherever the user is, for a state they would not look for in 설정.
+pub fn notice_text(state: &UpdateState) -> Option<&'static str> {
+    match state {
+        UpdateState::Failed { stage: Stage::Install, .. } => {
+            Some("업데이트를 설치하지 못했습니다. 설정의 업데이트에서 새 버전을 직접 받을 수 있습니다.")
+        }
+        _ => None,
+    }
+}
+
+/// 다운로드 페이지 shows only when the app could not replace itself.
+pub fn can_download_by_hand(state: &UpdateState) -> bool {
+    matches!(state, UpdateState::Failed { stage: Stage::Install, .. })
 }
 
 /// 업데이트 확인 is offered unless the build is not installed, a check or download runs, or
@@ -300,24 +421,33 @@ impl UpdateBackend for ember_platform::self_update::Installer {
         ember_platform::self_update::Installer::download(self)
     }
 
+    fn prepare(&self) -> Result<Option<PathBuf>, String> {
+        ember_platform::self_update::Installer::prepare(self)
+    }
+
     fn apply_and_restart(&self) -> Result<(), String> {
         ember_platform::self_update::Installer::apply_and_restart(self)
     }
 }
 
 /// Installs the app's updater with `backend` and checks once on `rt`'s blocking pool
-/// (NFR-R2 (3)); `on_change` hears every state. A second call does nothing.
+/// (NFR-R2 (3)); `on_change` hears every state. A start that finds the last update not installed
+/// says so and leaves the check to the user, because its result would hide that (NFR-R2 (8)). A
+/// second call does nothing.
 pub fn start(
     rt: &tokio::runtime::Handle,
     backend: Option<Arc<dyn UpdateBackend>>,
+    attempt: Option<PathBuf>,
     on_change: impl Fn(&UpdateState) + Send + Sync + 'static,
 ) {
-    let updater = Arc::new(Updater::new(backend, on_change));
+    let updater = Arc::new(Updater::new(backend, attempt, on_change));
     (updater.on_change)(&updater.state());
-    if UPDATER.set(updater).is_err() {
+    if UPDATER.set(updater.clone()).is_err() {
         return;
     }
-    request_check(rt);
+    if !updater.last_update_failed(RUNNING_VERSION) {
+        request_check(rt);
+    }
 }
 
 /// Starts a check on `rt`'s blocking pool, never on the UI thread. Ignored while one runs or
@@ -350,7 +480,11 @@ mod tests {
     struct Fake {
         check: Result<Found, String>,
         download: Result<(), String>,
+        prepare: Result<Option<PathBuf>, String>,
         apply: Result<(), String>,
+        /// Read when the update is handed over, as the updater's next start would find it.
+        record: Option<PathBuf>,
+        recorded: Mutex<Option<Attempt>>,
         gate: Mutex<Option<mpsc::Receiver<()>>>,
         entered: Mutex<Option<mpsc::Sender<()>>>,
         calls: Mutex<Vec<&'static str>>,
@@ -361,7 +495,10 @@ mod tests {
             Fake {
                 check,
                 download,
+                prepare: Ok(None),
                 apply: Err("테스트".into()),
+                record: None,
+                recorded: Mutex::new(None),
                 gate: Mutex::new(None),
                 entered: Mutex::new(None),
                 calls: Mutex::new(Vec::new()),
@@ -387,8 +524,15 @@ mod tests {
             self.calls.lock().unwrap().push("download");
             self.download.clone()
         }
+        fn prepare(&self) -> Result<Option<PathBuf>, String> {
+            self.calls.lock().unwrap().push("prepare");
+            self.prepare.clone()
+        }
         fn apply_and_restart(&self) -> Result<(), String> {
             self.calls.lock().unwrap().push("apply");
+            if let Some(path) = &self.record {
+                *self.recorded.lock().unwrap() = serde_json::from_slice(&std::fs::read(path).unwrap()).ok();
+            }
             self.apply.clone()
         }
     }
@@ -398,7 +542,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
         let backend = fake.map(|f| f as Arc<dyn UpdateBackend>);
-        (Updater::new(backend, move |s| log.lock().unwrap().push(s.clone())), seen)
+        (Updater::new(backend, None, move |s| log.lock().unwrap().push(s.clone())), seen)
     }
 
     #[test]
@@ -500,8 +644,104 @@ mod tests {
         assert!(u.check_now());
         assert!(!u.apply(move || s.store(true, Ordering::SeqCst)));
         assert!(saved.load(Ordering::SeqCst), "prefs and cache are saved before applying");
-        assert_eq!(fake.calls(), vec!["check", "download", "apply"]);
+        assert_eq!(fake.calls(), vec!["check", "download", "prepare", "apply"]);
         assert_eq!(u.state(), UpdateState::Failed { stage: Stage::Apply, reason: "테스트".into() });
+    }
+
+    /// An updater with an update ready and its record in `dir`.
+    fn ready_in(dir: &Path, fake: Fake) -> (Updater, Arc<Fake>, PathBuf) {
+        let record = dir.join("update-attempt.json");
+        let fake = Arc::new(Fake { record: Some(record.clone()), ..fake });
+        let u = Updater::new(Some(fake.clone()), Some(record.clone()), |_| {});
+        assert!(u.check_now());
+        assert_eq!(u.state(), UpdateState::Ready("9.9.9".into()));
+        (u, fake, record)
+    }
+
+    fn pending() -> Fake {
+        Fake::new(Ok(Found::Pending("9.9.9".into())), Ok(()))
+    }
+
+    /// The folder a platform's `prepare` makes, with the package in it.
+    fn copy_in(dir: &Path) -> PathBuf {
+        let folder = dir.join("system-made").join("ember-update");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("ember-full.nupkg"), b"package").unwrap();
+        folder
+    }
+
+    #[test]
+    fn nfr_r2_an_update_that_cannot_be_prepared_closes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (u, fake, record) = ready_in(dir.path(), Fake { prepare: Err("read-only disk".into()), ..pending() });
+        u.apply(|| panic!("nothing is saved or closed for an update that cannot be installed"));
+        assert_eq!(fake.calls(), vec!["check", "prepare"]);
+        assert_eq!(u.state(), UpdateState::Failed { stage: Stage::Install, reason: "read-only disk".into() });
+        assert!(!record.exists());
+        assert!(u.check_now(), "the user can try again");
+    }
+
+    #[test]
+    fn nfr_r2_an_update_is_recorded_before_it_is_handed_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = copy_in(dir.path());
+        let (u, fake, record) = ready_in(dir.path(), Fake { prepare: Ok(Some(folder.clone())), apply: Ok(()), ..pending() });
+        u.apply(|| {});
+        let want = Attempt { from: RUNNING_VERSION.into(), to: "9.9.9".into(), folder: Some(folder.clone()) };
+        assert_eq!(*fake.recorded.lock().unwrap(), Some(want));
+        assert!(record.exists() && folder.exists(), "both stay for the updater and the next start");
+    }
+
+    #[test]
+    fn nfr_r2_an_update_that_was_not_handed_over_leaves_no_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = copy_in(dir.path());
+        let (u, _, record) = ready_in(dir.path(), Fake { prepare: Ok(Some(folder.clone())), ..pending() });
+        u.apply(|| {});
+        assert!(matches!(u.state(), UpdateState::Failed { stage: Stage::Apply, .. }));
+        assert!(!record.exists() && !folder.exists());
+    }
+
+    #[test]
+    fn nfr_r2_the_next_start_says_that_an_update_was_not_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join("update-attempt.json");
+        let start = |running: &str| {
+            let u = Updater::new(Some(Arc::new(pending())), Some(record.clone()), |_| {});
+            (u.last_update_failed(running), u.state())
+        };
+        assert_eq!(start("0.5.0"), (false, UpdateState::Idle), "no update was handed over");
+
+        let folder = copy_in(dir.path());
+        let attempt = Attempt { from: "0.5.0".into(), to: "0.6.0".into(), folder: Some(folder.clone()) };
+        attempt.write(&record).unwrap();
+        let (failed, state) = start("0.5.0");
+        assert!(failed);
+        assert!(matches!(state, UpdateState::Failed { stage: Stage::Install, .. }), "{state:?}");
+        assert!(notice_text(&state).is_some() && can_download_by_hand(&state) && can_check(&state));
+        assert!(!record.exists() && !folder.exists());
+        assert_eq!(start("0.5.0"), (false, UpdateState::Idle), "it is said once");
+
+        // The new version runs: nothing to say, and the copy goes.
+        let folder = copy_in(dir.path());
+        attempt.write(&record).unwrap();
+        assert_eq!(start("0.6.0"), (false, UpdateState::Idle));
+        assert!(!record.exists() && !folder.exists());
+
+        std::fs::write(&record, b"{").unwrap();
+        assert_eq!(start("0.5.0"), (false, UpdateState::Idle), "an unreadable record says nothing");
+        assert!(!record.exists());
+    }
+
+    #[test]
+    fn nfr_r2_only_an_update_not_installed_is_said_outside_the_settings() {
+        for stage in [Stage::Check, Stage::Download, Stage::Apply] {
+            let state = UpdateState::Failed { stage, reason: "x".into() };
+            assert_eq!(notice_text(&state), None, "{state:?}");
+            assert!(!can_download_by_hand(&state), "{state:?}");
+        }
+        assert_eq!(notice_text(&UpdateState::Ready("0.2.0".into())), None);
+        assert!(DEFAULT_FEED.starts_with(RELEASE_PAGE), "the page and the feed are one release");
     }
 
     #[test]
@@ -544,6 +784,12 @@ mod tests {
                 true,
                 false,
             ),
+            (
+                UpdateState::Failed { stage: Stage::Install, reason: "x".into() },
+                "업데이트를 설치하지 못했습니다. 다운로드 페이지에서 새 버전을 받아 앱을 교체해 주세요.",
+                true,
+                false,
+            ),
         ];
         for (state, text, check, restart) in rows {
             assert_eq!(state_text(&state), text, "{state:?}");
@@ -559,6 +805,7 @@ mod tests {
             (Stage::Check, "ureq: connection refused (os error 61)"),
             (Stage::Download, "Checksum did not match for package"),
             (Stage::Apply, "Velopack Error: Access is denied"),
+            (Stage::Install, "Velopack Error: Cross-device link (os error 18)"),
         ];
         for (stage, reason) in raw_errors {
             let text = state_text(&UpdateState::Failed { stage, reason: reason.into() });
@@ -579,6 +826,7 @@ mod tests {
             UpdateState::Failed { stage: Stage::Check, reason: "raw".into() },
             UpdateState::Failed { stage: Stage::Download, reason: "raw".into() },
             UpdateState::Failed { stage: Stage::Apply, reason: "raw".into() },
+            UpdateState::Failed { stage: Stage::Install, reason: "raw".into() },
         ];
         for state in all_states {
             let text = state_text(&state);

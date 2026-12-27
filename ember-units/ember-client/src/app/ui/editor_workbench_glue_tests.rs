@@ -2957,6 +2957,19 @@ fn fr_l31_42_a_torn_off_window_shows_the_breakpoint_menu_of_its_file() {
     assert!(torn.find("id", "debug-gutter-menu").is_some());
 }
 
+// FR-L31.29, FR-B5 (#1567): so has a torn-off window.
+#[test]
+fn fr_l31_29_a_torn_off_window_has_the_keyboard_before_any_press() {
+    let _guard = crate::app::services::test_guard();
+    let w = TwoWindows::open();
+    let main = super::shared();
+    let mut torn = torn_page(&w.torn);
+    torn.press_chord(None, Action::Find, Code::KeyP);
+    let opened = *w.torn.palette_open.peek();
+    super::SHARED.with(|s| *s.borrow_mut() = Some(main));
+    assert!(opened, "the chord reaches the page");
+}
+
 // NFR-L3 (#1585): a torn-off window's page shows the app's theme when it is drawn again.
 #[test]
 fn nfr_l3_a_torn_off_page_shows_the_apps_theme() {

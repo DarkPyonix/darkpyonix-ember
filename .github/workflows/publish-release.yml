@@ -187,7 +187,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       # The compose-rust rev ember-units/ember-client links: its .deb, .rpm and Flatpak packagers
       # and the Velopack packager (with --msi) are in it.
-      COMPOSE_RUST_REF: 38db6d9dd668b6d0577dacb845faeee88bb3cfcb
+      COMPOSE_RUST_REF: d36e79359ba06c6540d574ea3cb9971d7ed9cd6d
       FLATPAK_RUNTIME: "25.08"
       # Matches the velopack crate in drivers/ember-platform/Cargo.toml (feature `self-update`).
       VPK_VERSION: "1.2.161"
@@ -285,12 +285,14 @@ jobs:
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends rpm
           export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
-          cargo build --release --locked --manifest-path compose-rust/Cargo.toml -p packager-linux
+          # The .deb names the packages its programs' libraries come from, by the names of the system
+          # it is laid out on: the container's, which newer systems know too (SPEC NFR-R3).
+          "$OLDEST_LINUX" cargo build --release --locked --manifest-path compose-rust/Cargo.toml -p packager-linux
           packager="$PWD/compose-rust/target/release/packager-linux"
           common=(--dioxus-toml ember-units/ember-client/Dioxus.toml --exec ember-app
                   --icon ember-units/ember-client/assets/brand/app-icon-512.png
                   --version "${TAG#v}" --payload stage/linux-payload)
-          "$packager" deb "${common[@]}" --out stage/deb
+          "$OLDEST_LINUX" "$packager" deb "${common[@]}" --out stage/deb
           # xz, not zstd: older dpkg and the package checks read it.
           dpkg-deb --root-owner-group -Zxz --build stage/deb "dist/ember-app-$TAG-$TARGET.deb"
           dpkg-deb --info "dist/ember-app-$TAG-$TARGET.deb"

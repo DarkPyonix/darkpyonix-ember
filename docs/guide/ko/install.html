@@ -445,8 +445,8 @@ EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
     </figure>
     <p>
       클라이언트는 dioxus-compose를 git으로, 한 커밋에 고정해 의존하며, dioxus-compose의 빌드가 그에
-      맞는 Compose 렌더러를 받아 옵니다. 받아 오지 못하면 dioxus-compose에서 렌더러를 직접 빌드하고
-      <code>DIOXUS_COMPOSE_RENDERER_DIR</code> 를 그 절대 경로로 설정합니다. 이 변수가 가장 먼저
+      맞는 Compose 렌더러를 받아 옵니다. 받아 오지 못하면 compose-rust에서 렌더러를 직접 빌드하고
+      <code>COMPOSE_RUST_RENDERER_DIR</code> 를 그 절대 경로로 설정합니다. 이 변수가 가장 먼저
       확인되며, 설정되어 있으면 아무것도 내려받지 않습니다.
     </p>
     <div class="tablewrap">
@@ -456,7 +456,7 @@ EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
           <tr><td><code>EMBER_SERVER_URL</code></td><td><code>http://127.0.0.1:8740</code></td><td>메인 서버.</td></tr>
           <tr><td><code>EMBER_DATA_DIR</code></td><td><code>&lt;OS 데이터 디렉터리&gt;/ember</code></td><td>클라이언트의 캐시(<code>client-cache.json</code>), 설정(<code>prefs.json</code>), <code>exports/</code>. OS 데이터 디렉터리는 macOS에서 <code>~/Library/Application Support</code>, Linux에서 <code>~/.local/share</code> 입니다.</td></tr>
           <tr><td><code>EMBER_LOG</code></td><td><code>warn,ember_client::app=info,ember_client::core=info</code></td><td>로그 필터.</td></tr>
-          <tr><td><code>DIOXUS_COMPOSE_RENDERER_DIR</code></td><td>내려받음</td><td>직접 빌드한 렌더러를 씁니다.</td></tr>
+          <tr><td><code>COMPOSE_RUST_RENDERER_DIR</code></td><td>내려받음</td><td>직접 빌드한 렌더러를 씁니다.</td></tr>
         </tbody>
       </table>
     </div>

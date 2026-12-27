@@ -461,7 +461,9 @@ fn fr_p8_windows_child_runs_until_it_is_killed(dir: PathBuf) {
     let _window = hold_marker(&dir, &BackupKey::new("local", "alpha", "/a"), 7).unwrap();
     // A program the app started outlives it, as the VS Code window's helper can. It must not keep
     // the app's locks.
-    Command::new(std::env::current_exe().unwrap()).env(CHILD, P8_OUTLIVES).env(CHILD_DIR, &dir).stdin(Stdio::null()).spawn().unwrap();
+    let _outlives = Helper(
+        Command::new(std::env::current_exe().unwrap()).env(CHILD, P8_OUTLIVES).env(CHILD_DIR, &dir).stdin(Stdio::null()).spawn().unwrap(),
+    );
     std::fs::write(dir.join(HOLDS), b"").unwrap();
     loop {
         std::thread::sleep(Duration::from_secs(60));

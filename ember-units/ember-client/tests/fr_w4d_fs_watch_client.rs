@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use ember_client::core::api::Api;
 use ember_client::core::fs_watch::{FsChangeKind, FsWatch, FsWatchMessage};
-use ember_network::transport::{BackendKind, Dialer, LetifyConfig, SecretKey, Transport, TransportConfig};
+use ember_network::transport::{LetifyConfig, SecretKey};
+use ember_network::{Network, NetworkConfig};
 
 #[path = "server_bin/mod.rs"]
 mod server_bin;
@@ -73,9 +74,11 @@ async fn fr_w4d_client_watches_over_http() {
 async fn fr_w4d_client_watches_over_the_transport() {
     let Some(f) = fx(server_bin::Options { transport: true, ..Default::default() }).await else { return };
     let letify = LetifyConfig { connect_timeout: Duration::from_secs(5), ..LetifyConfig::default() };
-    let device = Transport::bind(
-        TransportConfig::new(SecretKey::generate()).backend(BackendKind::Letify).letify(letify).bind_addr("127.0.0.1:0".parse().unwrap()),
-    )
+    let device = Network::start(NetworkConfig {
+        listen: Some("127.0.0.1:0".parse().unwrap()),
+        letify,
+        ..NetworkConfig::new(SecretKey::generate())
+    })
     .await
     .unwrap();
     let r = f
@@ -86,6 +89,6 @@ async fn fr_w4d_client_watches_over_the_transport() {
         .await
         .unwrap();
     assert_eq!(r.status(), 201, "{}", r.text().await.unwrap_or_default());
-    let api = Api::over_transport(Dialer::new(device), f.server.transport_peer().await);
+    let api = Api::over_transport(device, f.server.transport_peer().await);
     exercise(&api, &f).await;
 }

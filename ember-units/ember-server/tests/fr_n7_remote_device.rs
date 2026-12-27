@@ -17,6 +17,7 @@ use ember_server::devices::Devices;
 use ember_server::session::Sessions;
 use ember_server::store::Store;
 use ember_server::transport::{self as server_transport, SERVER_SERVICE};
+use ember_network::Network;
 use ember_network::transport::http::http1_handshake;
 use ember_network::transport::mem::MemNetwork;
 use ember_network::transport::{Dialer, PeerAddr, Transport};
@@ -35,17 +36,17 @@ fn router() -> (axum::Router, Arc<Store>) {
 }
 
 /// A server on `net` that serves the plain router to the devices in the returned allow-list.
-fn serve_server(net: &MemNetwork) -> (Transport, Arc<Devices>) {
+fn serve_server(net: &MemNetwork) -> (Network, Arc<Devices>) {
     let (app, store) = router();
     let devices = Devices::open(store).unwrap();
-    let server_t = net.transport();
-    tokio::spawn(server_transport::serve(&server_t, app, devices.gate().clone()).unwrap());
+    let server_t = Network::in_memory(net);
+    tokio::spawn(server_transport::serve(&server_t, app, &devices).unwrap());
     (server_t, devices)
 }
 
 /// GET `path` through the transport as a device. No `Authorization` header is sent: the device
 /// key is the credential. `Err` when there is no connection or no answer.
-async fn device_get(device: &Dialer, server: &Transport, path: &str) -> Result<(StatusCode, Vec<u8>), String> {
+async fn device_get(device: &Dialer, server: &Network, path: &str) -> Result<(StatusCode, Vec<u8>), String> {
     let fut = async {
         let stream = device
             .open_bi(&PeerAddr::new(server.peer_id()), SERVER_SERVICE)
@@ -126,8 +127,8 @@ async fn fr_n7_local_door_needs_the_token_and_the_transport_door_does_not() {
     let net = MemNetwork::new();
     let (app, store) = router();
     let devices = Devices::open(store).unwrap();
-    let server_t = net.transport();
-    tokio::spawn(server_transport::serve(&server_t, app.clone(), devices.gate().clone()).unwrap());
+    let server_t = Network::in_memory(&net);
+    tokio::spawn(server_transport::serve(&server_t, app.clone(), &devices).unwrap());
     let (addr, token, _dir) = serve_local(app).await;
 
     // Local TCP: 401 without the token, also with a wrong one; 200 with the right one.
@@ -173,29 +174,29 @@ async fn fr_n7_revoked_device_is_dropped_within_one_heartbeat_and_cannot_call_ag
 /// fail.
 #[tokio::test(flavor = "multi_thread")]
 async fn fr_n7_letify_localhost_route_call_and_revocation() {
-    use ember_network::transport::{BackendKind, LetifyConfig, MemoryDirectory, SecretKey, TransportConfig};
+    use ember_network::transport::{LetifyConfig, SecretKey, TransportConfig};
+    use ember_network::NetworkConfig;
 
-    let dir = MemoryDirectory::new();
-    let bind_letify = |dir: &MemoryDirectory| {
-        let cfg = TransportConfig::new(SecretKey::generate())
-            .backend(BackendKind::Letify)
-            .bind_addr("127.0.0.1:0".parse().unwrap())
-            .directory(Arc::new(dir.clone()))
-            .letify(LetifyConfig {
-                connect_timeout: Duration::from_secs(3),
-                ..LetifyConfig::default()
-            });
-        Transport::bind(cfg)
+    let loopback = "127.0.0.1:0".parse().unwrap();
+    let letify = || LetifyConfig { connect_timeout: Duration::from_secs(3), ..LetifyConfig::default() };
+    let server_t = Network::start(NetworkConfig {
+        listen: Some(loopback),
+        letify: letify(),
+        ..NetworkConfig::new(SecretKey::generate())
+    })
+    .await
+    .unwrap();
+    // A device that has the server's address (FR-N9).
+    let device = || async {
+        let config = TransportConfig::new(SecretKey::generate()).bind_addr(loopback).letify(letify());
+        let device = Transport::bind(config).await.unwrap();
+        device.add_peer_addr(server_t.local_addr());
+        device
     };
-    let (server_t, phone_t, stranger_t) = (
-        bind_letify(&dir).await.unwrap(),
-        bind_letify(&dir).await.unwrap(),
-        bind_letify(&dir).await.unwrap(),
-    );
+    let (phone_t, stranger_t) = (device().await, device().await);
     let (app, store) = router();
     let devices = Devices::open(store).unwrap();
-    devices.gate().attach(&server_t);
-    let task = tokio::spawn(server_transport::serve(&server_t, app, devices.gate().clone()).unwrap());
+    let task = tokio::spawn(server_transport::serve(&server_t, app, &devices).unwrap());
 
     devices.add(phone_t.peer_id(), "phone").unwrap();
     let phone = Dialer::new(phone_t.clone());
@@ -231,10 +232,10 @@ async fn fr_n7_letify_localhost_route_call_and_revocation() {
 use ember_server::devices::Scope;
 
 /// A server whose transport door enforces device scopes, as `main.rs` serves it.
-fn serve_scoped_server(net: &MemNetwork) -> (Transport, Arc<Devices>) {
+fn serve_scoped_server(net: &MemNetwork) -> (Network, Arc<Devices>) {
     let (app, store) = router();
     let devices = Devices::open(store).unwrap();
-    let server_t = net.transport();
+    let server_t = Network::in_memory(net);
     tokio::spawn(server_transport::serve_scoped(&server_t, app, devices.clone()).unwrap());
     (server_t, devices)
 }
@@ -251,7 +252,7 @@ fn device_with(net: &MemNetwork, devices: &Devices, scope: Scope) -> (Dialer, em
 /// `method path` with an optional JSON body through the transport as a device.
 async fn device_call(
     device: &Dialer,
-    server: &Transport,
+    server: &Network,
     method: &str,
     path: &str,
     body: Option<serde_json::Value>,

@@ -51,7 +51,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
-use ember_network::transport::Dialer;
+use ember_network::Network;
 
 use super::node_path::{NodePath, NodePathError};
 use super::Computer;
@@ -467,12 +467,12 @@ pub fn mounter_for(settings: &MountSettings) -> Arc<dyn Mounter> {
 pub type NodeFsConnector = Arc<dyn Fn(&Computer, Duration) -> anyhow::Result<Arc<dyn NodeFs>> + Send + Sync>;
 
 /// A computer's files as file work ([`WorkFs`], FR-X9j) on its work client
-/// ([`super::work_client`]): over the transport through `dialer` (FR-X9h), with every call
+/// ([`super::work_client`]): over `network` (FR-X9h), with every call
 /// bounded by the deadline. Use [`super::Computers::node_fs`] to get one with the server's own
-/// dialer.
-pub fn node_fs(dialer: Option<Dialer>) -> NodeFsConnector {
+/// network.
+pub fn node_fs(network: Option<Network>) -> NodeFsConnector {
     Arc::new(move |c: &Computer, timeout: Duration| -> anyhow::Result<Arc<dyn NodeFs>> {
-        Ok(Arc::new(WorkFs::new(super::work_client(c, dialer.as_ref())?, timeout)))
+        Ok(Arc::new(WorkFs::new(super::work_client(c, network.as_ref())?, timeout)))
     })
 }
 

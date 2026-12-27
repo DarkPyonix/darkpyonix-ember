@@ -7,7 +7,7 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 /// The variable naming the server binary.
@@ -72,7 +72,13 @@ pub fn binary() -> Option<PathBuf> {
 /// Starts the server, or `None` when [`binary`] gives none. Use as
 /// `let Some(server) = server_bin::start(Options::default()).await else { return };`.
 pub async fn start(opts: Options) -> Option<Server> {
-    let bin = binary()?;
+    start_on(opts, free_port).await
+}
+
+/// [`start`] on the ports `port` gives: the HTTP one, then the transport's. Another program can take
+/// a port before the server binds it; then the server ends, and it is started again on new ones.
+pub async fn start_on(opts: Options, mut port: impl FnMut() -> u16) -> Option<Server> {
+    binary()?;
     let dir = ember_platform::test_support::ScratchSocketDir::new();
     let sockets = ember_platform::test_support::ScratchSocketDir::new();
     let keepers = opts.darkpyonix.is_none().then(ember_platform::test_support::CoreKeepers::new);
@@ -83,25 +89,57 @@ pub async fn start(opts: Options) -> Option<Server> {
     if let Some(token) = &opts.token {
         write_token(&data_dir, token);
     }
-    let addr: SocketAddr = opts.listen.unwrap_or_else(|| format!("127.0.0.1:{}", free_port()).parse().unwrap());
-    let mut cmd = Command::new(&bin);
-    cmd.env("EMBER_DATA_DIR", &data_dir)
-        .env(ember_platform::test_support::ScratchSocketDir::ENV, sockets.path())
-        .env("HOME", &home)
+    let mut attempt = 1;
+    let (child, addr, transport, stdout, token) = loop {
+        let addr = opts.listen.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], port())));
+        let transport = opts.transport.then(|| SocketAddr::from(([127, 0, 0, 1], port())));
+        let (mut child, stdout, stderr) = spawn(&opts, addr, transport, &data_dir, &home, sockets.path(), &darkpyonix);
+        match wait_ready(&mut child, addr, &data_dir).await {
+            Ok(token) => break (child, addr, transport, stdout, token),
+            Err(status) => {
+                let said = stderr.join().unwrap();
+                assert!(said.contains(&port_taken()) && attempt < 5, "ember-server ended at start ({status}): {said}");
+                attempt += 1;
+            }
+        }
+    };
+    Some(Server { child, addr, url: format!("http://{addr}"), token, transport, data_dir, stdout, _dir: dir, sockets, darkpyonix, _keepers: keepers })
+}
+
+/// What this system says when a port is taken, as the server prints it.
+fn port_taken() -> String {
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    std::net::TcpListener::bind(held.local_addr().unwrap()).unwrap_err().to_string()
+}
+
+/// Starts the binary for [`start_on`]. The thread passes its standard error on and answers all of it
+/// when the binary has ended.
+fn spawn(
+    opts: &Options,
+    addr: SocketAddr,
+    transport: Option<SocketAddr>,
+    data_dir: &Path,
+    home: &Path,
+    sockets: &Path,
+    darkpyonix: &Path,
+) -> (Child, std::sync::Arc<std::sync::Mutex<Vec<String>>>, std::thread::JoinHandle<String>) {
+    use std::io::BufRead;
+    let bin = binary().expect("checked by start_on");
+    let mut cmd = ember_platform::test_support::ember_program(&bin);
+    cmd.env("EMBER_DATA_DIR", data_dir)
+        .env(ember_platform::test_support::ScratchSocketDir::ENV, sockets)
+        .env("HOME", home)
         .env("EMBER_LISTEN", addr.to_string())
-                .env("EMBER_TEST_HOOKS", "1")
+        .env("EMBER_TEST_HOOKS", "1")
         .env("EMBER_SESSION_SHIM", "off")
         .env("EMBER_OWNER_PRESENCE", "warn")
-        .env("DARKPYONIX_BIN", &darkpyonix)
-        .env("EMBER_KEYSTORE", "file")
+        .env("DARKPYONIX_BIN", darkpyonix)
         .stdin(Stdio::null())
         .stdout(if opts.stdout { Stdio::piped() } else { Stdio::null() })
-        .stderr(Stdio::inherit());
-    let transport = opts.transport.then(|| {
-        let t: SocketAddr = format!("127.0.0.1:{}", free_port()).parse().unwrap();
+        .stderr(Stdio::piped());
+    if let Some(t) = transport {
         cmd.env("EMBER_TRANSPORT", "1").env("EMBER_TRANSPORT_LISTEN", t.to_string());
-        t
-    });
+    }
     for (k, v) in &opts.env {
         cmd.env(k, v);
     }
@@ -110,14 +148,22 @@ pub async fn start(opts: Options) -> Option<Server> {
     if let Some(out) = child.stdout.take() {
         let lines = stdout.clone();
         std::thread::spawn(move || {
-            use std::io::BufRead;
             for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
                 lines.lock().unwrap().push(line);
             }
         });
     }
-    let token = wait_ready(addr, &data_dir).await;
-    Some(Server { child, addr, url: format!("http://{addr}"), token, transport, data_dir, stdout, _dir: dir, sockets, darkpyonix, _keepers: keepers })
+    let err = child.stderr.take().unwrap();
+    let stderr = std::thread::spawn(move || {
+        let mut said = String::new();
+        for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+            eprintln!("{line}");
+            said.push_str(&line);
+            said.push('\n');
+        }
+        said
+    });
+    (child, stdout, stderr)
 }
 
 /// Writes `token` as the server's token file, mode 0600 as the server keeps it.
@@ -132,20 +178,29 @@ fn write_token(data_dir: &Path, token: &str) {
     }
 }
 
-fn free_port() -> u16 {
+/// A port that was free a moment ago.
+pub fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
-/// Waits until the server answers on `addr` and its token file exists; answers the token.
-async fn wait_ready(addr: SocketAddr, data_dir: &Path) -> String {
+/// Waits until the server answers on `addr` and its token file exists; answers the token, or how the
+/// server ended before that.
+async fn wait_ready(child: &mut Child, addr: SocketAddr, data_dir: &Path) -> Result<String, ExitStatus> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Err(status);
+        }
         let token = std::fs::read_to_string(data_dir.join("server-token")).ok().map(|t| t.trim().to_string());
         if let Some(token) = token.filter(|t| !t.is_empty())
             && tokio::net::TcpStream::connect(addr).await.is_ok() {
-                return token;
+                return Ok(token);
             }
-        assert!(Instant::now() < deadline, "ember-server did not start on {addr} within 30 s");
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("ember-server did not start on {addr} within 30 s");
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -226,22 +281,24 @@ pub fn transport_options() -> Options {
     }
 }
 
-/// A device's own letify endpoint on loopback with a fresh key and no relay; dials give up after
+/// A device's own network on loopback with a fresh key and no relay; dials give up after
 /// two seconds, so a refused handshake fails well inside a test's timeouts.
-pub async fn letify_device() -> ember_network::transport::Transport {
+pub async fn letify_device() -> ember_network::Network {
     letify_device_with(ember_network::transport::SecretKey::generate()).await
 }
 
 /// [`letify_device`] with `key`.
-pub async fn letify_device_with(key: ember_network::transport::SecretKey) -> ember_network::transport::Transport {
-    use ember_network::transport::{BackendKind, LetifyConfig, RelayConfig, Transport, TransportConfig};
+pub async fn letify_device_with(key: ember_network::transport::SecretKey) -> ember_network::Network {
+    use ember_network::transport::{LetifyConfig, RelayConfig};
+    use ember_network::{Network, NetworkConfig};
     let letify = LetifyConfig { connect_timeout: Duration::from_secs(2), ..LetifyConfig::default() };
-    let config = TransportConfig::new(key)
-        .backend(BackendKind::Letify)
-        .letify(letify)
-        .relay(RelayConfig::Disabled)
-        .bind_addr("127.0.0.1:0".parse().unwrap());
-    Transport::bind(config).await.unwrap()
+    let config = NetworkConfig {
+        listen: Some("127.0.0.1:0".parse().unwrap()),
+        relay: Some(RelayConfig::Disabled),
+        letify,
+        ..NetworkConfig::new(key)
+    };
+    Network::start(config).await.unwrap()
 }
 
 impl Server {
@@ -308,7 +365,7 @@ impl Server {
     /// waits until it answers.
     async fn respawn(&mut self, opts: &Options) {
         let bin = binary().expect("a binary, since the server ran");
-        let mut cmd = Command::new(&bin);
+        let mut cmd = ember_platform::test_support::ember_program(&bin);
         cmd.env("EMBER_DATA_DIR", &self.data_dir)
         .env(ember_platform::test_support::ScratchSocketDir::ENV, self.sockets.path())
             .env("HOME", self.home())
@@ -335,6 +392,9 @@ impl Server {
                 && r.status().is_success() {
                     break;
                 }
+            if let Some(status) = self.child.try_wait().unwrap() {
+                panic!("ember-server ended at its restart on {} ({status})", self.addr);
+            }
             assert!(Instant::now() < deadline, "ember-server did not restart on {} within 30 s", self.addr);
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -419,7 +479,7 @@ pub async fn start_node(server: ember_network::transport::PeerId) -> Option<Node
     let sockets = ember_platform::test_support::ScratchSocketDir::new();
     let keepers = ember_platform::test_support::CoreKeepers::new();
     std::fs::create_dir_all(&home).unwrap();
-    let mut child = Command::new(&bin)
+    let mut child = ember_platform::test_support::ember_program(&bin)
         .env("HOME", &home)
         .env(ember_platform::test_support::ScratchSocketDir::ENV, sockets.path())
         .env("EMBER_NODE_ROOTS", &home)
@@ -428,7 +488,6 @@ pub async fn start_node(server: ember_network::transport::PeerId) -> Option<Node
         .env("EMBER_NODE_TRANSPORT_LISTEN", format!("127.0.0.1:{}", free_port()))
         .env("EMBER_RELAY_URL", "none")
         .env("DARKPYONIX_BIN", keepers.bin())
-        .env("EMBER_KEYSTORE", "file")
         .env("EMBER_HUB_URL", "off")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

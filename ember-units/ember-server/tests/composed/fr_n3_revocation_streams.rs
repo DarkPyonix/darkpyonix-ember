@@ -41,9 +41,10 @@ use ember_server::devices::Devices;
 use ember_server::session::{Push, Sessions};
 use ember_server::store::Store;
 use ember_server::transport::{self as server_transport, SERVER_SERVICE};
+use ember_network::Network;
 use ember_network::transport::http::http1_handshake;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{BiStream, Dialer, PeerAddr, Transport};
+use ember_network::transport::{BiStream, Dialer, PeerAddr};
 use futures::{SinkExt, StreamExt};
 use http_body_util::{BodyExt, Full};
 use serde_json::{json, Value};
@@ -61,7 +62,7 @@ type DeviceWs = WebSocketStream<BiStream>;
 
 struct Fx {
     net: MemNetwork,
-    server_t: Transport,
+    server_t: Network,
     devices: Arc<Devices>,
     sessions: Arc<Sessions>,
     /// The same router the transport serves, for local calls (the local door).
@@ -88,12 +89,12 @@ fn fixture(computers: Option<Arc<Computers>>) -> Fx {
         app = app.merge(computers::terms::router(c));
     }
     let devices = Devices::open(store).unwrap();
-    let server_t = net.transport();
-    tokio::spawn(server_transport::serve(&server_t, app.clone(), devices.gate().clone()).unwrap());
+    let server_t = Network::in_memory(&net);
+    tokio::spawn(server_transport::serve(&server_t, app.clone(), &devices).unwrap());
     Fx { net, server_t, devices, sessions, app }
 }
 
-async fn open_stream(device: &Dialer, server: &Transport) -> Result<BiStream, String> {
+async fn open_stream(device: &Dialer, server: &Network) -> Result<BiStream, String> {
     tokio::time::timeout(WAIT, device.open_bi(&PeerAddr::new(server.peer_id()), SERVER_SERVICE))
         .await
         .map_err(|_| "open_bi timed out".to_string())?
@@ -102,7 +103,7 @@ async fn open_stream(device: &Dialer, server: &Transport) -> Result<BiStream, St
 
 /// A WebSocket to `path` on its own stream of the device's connection. No header: the device key
 /// is the credential (FR-N7).
-async fn device_ws(device: &Dialer, server: &Transport, path: &str) -> Result<DeviceWs, String> {
+async fn device_ws(device: &Dialer, server: &Network, path: &str) -> Result<DeviceWs, String> {
     let stream = open_stream(device, server).await?;
     let url = format!("ws://ember-server{path}");
     tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::client_async(url, stream))
@@ -185,7 +186,7 @@ async fn fr_n3_revoked_device_push_stream_closes_within_one_heartbeat() {
 
     let mut push = device_ws(&phone, &f.server_t, "/api/push").await.expect("admitted device opens the push socket");
     assert_push_flows(&mut push, &f).await;
-    wait_live(|| f.devices.gate().live_connections(&phone_t.peer_id()), 1).await;
+    wait_live(|| f.server_t.gate().live_connections(&phone_t.peer_id()), 1).await;
 
     let started = Instant::now();
     assert_eq!(f.devices.remove(&phone_t.peer_id()).unwrap(), 1);
@@ -240,7 +241,7 @@ async fn fr_n3_in_flight_http_request_fails_within_one_heartbeat() {
     });
     // Let the request reach the handler.
     tokio::time::sleep(Duration::from_millis(300)).await;
-    wait_live(|| f.devices.gate().live_connections(&phone_t.peer_id()), 1).await;
+    wait_live(|| f.server_t.gate().live_connections(&phone_t.peer_id()), 1).await;
 
     let started = Instant::now();
     f.devices.remove(&phone_t.peer_id()).unwrap();
@@ -308,7 +309,7 @@ async fn start_node() -> NodeFx {
     let keepers = CoreKeepers::new();
     let mem = MemNet::new();
     let addr = mem.serve(Node::new(NodeConfig::new(NODE_TOKEN, vec![root.clone()])).unwrap().with_darkpyonix_bin(keepers.bin())).addr;
-    let direct = WorkClient::new(mem.dialer(), addr.clone());
+    let direct = mem.server.work(addr.clone());
     NodeFx { mem, addr, direct, root, _dir: dir, _keepers: keepers }
 }
 
@@ -372,7 +373,7 @@ async fn fr_n3_revoked_device_terminal_attach_closes_and_the_terminal_keeps_runn
     let first = next_text(&mut ws, Duration::from_secs(10)).await.expect("no frame").expect("ended");
     assert!(first.contains("attached"), "{first}");
     assert_eq!(node.direct.term_get(&tid).await.unwrap().clients.len(), 1);
-    wait_live(|| f.devices.gate().live_connections(&phone_t.peer_id()), 1).await;
+    wait_live(|| f.server_t.gate().live_connections(&phone_t.peer_id()), 1).await;
     // The shell's snapshot and prompt follow the attached frame at an unpredictable moment; read
     // them out first, or one of them is taken for a frame sent after the revoke.
     drain(&mut ws).await;

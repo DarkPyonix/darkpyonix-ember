@@ -46,6 +46,11 @@ on:
         type: boolean
         required: false
         default: true
+      window_cookies:
+        description: "Window cookies: two VS Code windows at once on Windows"
+        type: boolean
+        required: false
+        default: true
       browser_loop:
         description: "Run only the 50-repeat tests/browser.rs matrix (#344)"
         type: boolean
@@ -103,6 +108,12 @@ jobs:
     uses: ./.github/workflows/test-previews.yml
     secrets: inherit
 
+  test_window_cookies:
+    name: Run the window cookies test
+    if: ${{ !inputs.browser_loop && inputs.window_cookies }}
+    uses: ./.github/workflows/test-window-cookies.yml
+    secrets: inherit
+
   test_browser_loop:
     name: Run the browser loop test
     if: ${{ inputs.browser_loop }}
@@ -115,7 +126,7 @@ jobs:
   result:
     name: Report the checks result
     if: always()
-    needs: [test, test_ose, test_windows_preview, test_vscode_extension, test_intellij_plugin, test_previews, test_browser_loop]
+    needs: [test, test_ose, test_windows_preview, test_vscode_extension, test_intellij_plugin, test_previews, test_window_cookies, test_browser_loop]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

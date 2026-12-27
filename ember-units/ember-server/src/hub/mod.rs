@@ -5,11 +5,10 @@
 //!   identity join the user's GitHub account as its `main_server`; the person approves the user
 //!   code in a browser; a background task polls, then stores the device token **sealed** with
 //!   the server's `secret.key` (the FR-U5 scheme, AAD `ember/hub-device-token/v1:<endpoint>`) in
-//!   `hub_registration` (store migration 8), and switches the running transport to the hub's
-//!   directory and relay.
-//! - **Discovery.** [`ServerHub::discover`] reads the hub's `GET /config` (relay URLs, pkarr
-//!   URL, link page, API version); a hub without it (`404`) keeps the derived
-//!   `https://relay.<host>` and `<hub>/pkarr`.
+//!   `hub_registration` (store migration 8), and the running network joins the hub
+//!   ([`Network::join_hub`]).
+//! - **Directory and relay.** The driver asks the hub and chooses (SPEC `FR-D2`). This module names
+//!   the hub and the registration ([`ServerHub::enrolment`]) and shows what the hub answered.
 //! - **Revocation.** [`ServerHub::check`] (and the watcher from [`ServerHub::spawn_watch`]) asks
 //!   the hub; `401 {code: device_removed}` (or a bare `401` from a hub older than the error
 //!   codes) means the hub removed this server. That is recorded (`revoked_at`), shown in
@@ -32,10 +31,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use ember_network::hub::{
-    check_registration, ensure_resolve_token, Device, DeviceApp, DeviceLink, DeviceWatcher, HubClient, HubConfig,
-    HubError, LinkCodeInfo, LinkError, PendingLink, Registration, RegistrationState, Role,
+    check_registration, Device, DeviceApp, DeviceLink, DeviceWatcher, HubClient, HubConfig,
+    HubError, LinkCodeInfo, LinkError, PendingLink, Registration, RegistrationState, RegistrationStore, Role,
 };
-use ember_network::transport::{PeerAddr, PeerId, SecretKey, Transport};
+use ember_network::transport::{PeerAddr, PeerId, SecretKey};
+use ember_network::{HubEnrolment, Network};
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 use tokio::task::JoinHandle;
@@ -162,12 +162,12 @@ struct LinkState {
 
 /// The server's hub integration. Shared as `Arc`.
 pub struct ServerHub {
-    /// Replaced by [`ServerHub::discover`].
-    config: Mutex<HubConfig>,
+    /// The hub as configured. What it says about itself is in the network ([`ServerHub::config`]).
+    config: HubConfig,
     store: Arc<Store>,
     accounts: Arc<Accounts>,
     key: SecretKey,
-    transport: OnceLock<Transport>,
+    network: OnceLock<Network>,
     devices: Arc<Devices>,
     sync_devices: AtomicBool,
     link: Mutex<LinkState>,
@@ -175,9 +175,8 @@ pub struct ServerHub {
 }
 
 impl ServerHub {
-    /// `key` is the server's transport key (its identity on the hub). Attach the bound
-    /// transport with [`ServerHub::attach_transport`] (it needs [`ServerHub::directory_token`] to be
-    /// bound first).
+    /// `key` is the server's transport key (its identity on the hub). The network is attached
+    /// once it runs ([`ServerHub::attach_network`]), because it starts with [`ServerHub::enrolment`].
     pub fn new(
         config: HubConfig,
         store: Arc<Store>,
@@ -187,11 +186,11 @@ impl ServerHub {
     ) -> Arc<ServerHub> {
         let sync = matches!(std::env::var(SYNC_DEVICES_ENV).as_deref(), Ok("1" | "on" | "true" | "yes"));
         Arc::new(ServerHub {
-            config: Mutex::new(config),
+            config,
             store,
             accounts,
             key,
-            transport: OnceLock::new(),
+            network: OnceLock::new(),
             devices,
             sync_devices: AtomicBool::new(sync),
             link: Mutex::new(LinkState::default()),
@@ -204,27 +203,25 @@ impl ServerHub {
         Arc::get_mut(self).expect("set_poll_interval before sharing").poll_interval = Some(interval);
     }
 
-    /// The server's transport: switched to the hub's directory and relay when registration
-    /// completes, and warmed with address hints. Set once.
-    pub fn attach_transport(&self, transport: Transport) {
-        if self.transport.set(transport).is_err() {
-            tracing::warn!("hub: a transport was already attached");
+    /// The server's network, which joins the hub when a registration completes. Set once.
+    pub fn attach_network(&self, network: Network) {
+        if self.network.set(network).is_err() {
+            tracing::warn!("hub: a network was already attached");
         }
     }
 
-    /// The hub configuration (after [`ServerHub::discover`], with what the hub advertised).
-    pub fn config(&self) -> HubConfig {
-        self.config.lock().unwrap().clone()
+    /// How the server's network uses this hub.
+    pub fn enrolment(self: &Arc<Self>) -> HubEnrolment {
+        HubEnrolment {
+            hub: self.config.clone(),
+            registration: Some(Arc::new(StoredRegistration(self.clone()))),
+            main_server: None,
+        }
     }
 
-    /// Asks the hub for its relays and directory (`GET /config`) and keeps them;
-    /// a hub without the endpoint, or one that cannot be reached, leaves the derived values.
-    /// Called at start when the server is registered (or the hub was named explicitly) and when
-    /// a registration completes, so an unregistered server does not contact the hub.
-    pub async fn discover(&self) -> HubConfig {
-        let discovered = self.config().discover().await;
-        *self.config.lock().unwrap() = discovered.clone();
-        discovered
+    /// The hub configuration, with what the hub said about itself once the network uses it.
+    pub fn config(&self) -> HubConfig {
+        self.network.get().and_then(Network::hub).unwrap_or_else(|| self.config.clone())
     }
 
     pub fn peer_id(&self) -> PeerId {
@@ -339,8 +336,8 @@ impl ServerHub {
         self.store
             .conn()
             .execute("UPDATE hub_registration SET revoked_at = ?1 WHERE id = 1 AND revoked_at IS NULL", params![now])?;
-        if let Some(t) = self.transport.get() {
-            t.set_directory_token(None);
+        if let Some(network) = self.network.get() {
+            network.leave_hub();
         }
         tracing::warn!(
             hub = %self.config().url,
@@ -367,8 +364,8 @@ impl ServerHub {
                 Err(e) => return Err(HubApiError::Hub(e)),
             }
         }
-        if let Some(t) = self.transport.get() {
-            t.set_directory_token(None);
+        if let Some(network) = self.network.get() {
+            network.leave_hub();
         }
         Ok(self.store.conn().execute("DELETE FROM hub_registration WHERE id = 1", [])? > 0)
     }
@@ -381,32 +378,6 @@ impl ServerHub {
     /// Whether an active (not revoked) registration is stored.
     pub fn is_registered(&self) -> bool {
         self.registration().ok().flatten().is_some_and(|r| !r.is_revoked())
-    }
-
-    /// The active registration's **resolve token** (`dpr_`), for the transport's hub directory
-    /// (the only token that may go in the resolver URL, NFR-H2).
-    pub fn directory_token(&self) -> Option<String> {
-        self.registration().ok().flatten().and_then(|r| r.directory_token())
-    }
-
-    /// Fetches a resolve token for a registration that has none (made before the hub issued
-    /// them), and stores it. Logs and returns `None` when the hub cannot be asked.
-    pub async fn ensure_resolve_token(&self) -> Option<String> {
-        let mut reg = self.registration().ok().flatten().filter(|r| !r.is_revoked())?;
-        match ensure_resolve_token(&mut reg).await {
-            Ok(true) => {
-                if let Err(e) = self.save_registration(&reg) {
-                    tracing::warn!("could not store the hub resolve token: {e}");
-                }
-            }
-            Ok(false) => {}
-            Err(e) if e.is_revocation() => {
-                let _ = self.mark_revoked();
-                return None;
-            }
-            Err(e) => tracing::warn!("could not get a hub resolve token (resolving peers through the hub is off): {e}"),
-        }
-        reg.resolve_token
     }
 
     /// Reports this server's app on the hub (`PATCH /devices/{own id} {app}`, FR-H10): after
@@ -588,13 +559,9 @@ impl ServerHub {
         state.pending.take().is_some()
     }
 
-    async fn complete(&self, mut reg: Registration) -> Result<(), HubApiError> {
-        // A hub older than resolve tokens did not send one with the claim.
-        if let Err(e) = ensure_resolve_token(&mut reg).await {
-            tracing::warn!("could not get a hub resolve token: {e}");
-        }
-        // Persist the registration and its device token before `discover()` calls the hub over the
-        // network, so a stop or hang during discovery cannot leave the hub with a registered main
+    async fn complete(self: &Arc<Self>, reg: Registration) -> Result<(), HubApiError> {
+        // Persist the registration and its device token before the network asks the hub, so a stop
+        // or hang there cannot leave the hub with a registered main
         // server while this server has no stored token.
         self.save_registration(&reg)?;
         tracing::info!(name = %reg.device.name, hub = %reg.hub_url, "registered with the hub as main server");
@@ -604,13 +571,10 @@ impl ServerHub {
         if let Err(e) = self.check().await {
             tracing::debug!("hub registration check after linking failed: {e}");
         }
-        // Now that the server is registered, discover the hub's relay, directory and long-poll support.
-        let config = self.discover().await;
-        if let Some(t) = self.transport.get() {
-            t.enable_hub(config.directory_with_watch(reg.directory_token(), reg.active_token()))
-                .map_err(|e| anyhow::anyhow!("enabling the hub directory: {e}"))?;
-            if let Err(e) = t.set_relays(config.relay_config()).await {
-                tracing::warn!("could not switch to the hub's relay: {e}");
+        // The network resolves peers through the hub from now on, and uses its relay.
+        if let Some(network) = self.network.get() {
+            if let Err(e) = network.join_hub(&self.enrolment()).await {
+                tracing::warn!("the network could not join the hub: {e}");
             }
         }
         if self.sync_devices.load(Ordering::Relaxed) {
@@ -643,7 +607,7 @@ impl ServerHub {
 
     /// Watches the registration (and syncs devices when that is on). Stops once revoked.
     ///
-    /// When the hub advertises the device-list long-poll (after [`ServerHub::discover`]), a held
+    /// When the hub advertises the device-list long-poll (known once the network uses the hub), a held
     /// `GET /devices?wait=` both notices this server's removal and delivers device-list
     /// changes as they happen; otherwise `GET /me` (and the list, when syncing) every
     /// `period`.
@@ -767,9 +731,9 @@ impl ServerHub {
             HubApiError::NotFound(_) => HubApiError::NotFound(format!("device {id} is not in this hub account")),
             e => e,
         })?;
-        // Warm the transport with the published record (a hint; the hub resolver has the same).
-        if let (Some(t), Ok(rec)) = (self.transport.get(), client.addresses(&id).await) {
-            t.add_peer_addr(rec.to_peer_addr());
+        // Warm the network with the published record (a hint; the hub resolver has the same).
+        if let (Some(network), Ok(rec)) = (self.network.get(), client.addresses(&id).await) {
+            network.hint(&rec.to_peer_addr());
         }
         let name = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&device.name);
         Ok(computers.register(name, &PeerAddr::new(id))?)
@@ -833,6 +797,31 @@ impl ServerHub {
             tracing::info!(added = report.added.len(), removed = report.removed.len(), "devices synced from the hub");
         }
         Ok(report)
+    }
+}
+
+/// The server's registration as the network driver reads and updates it: the sealed row of
+/// `hub_registration`.
+struct StoredRegistration(Arc<ServerHub>);
+
+impl std::fmt::Debug for StoredRegistration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StoredRegistration")
+    }
+}
+
+impl RegistrationStore for StoredRegistration {
+    fn load(&self) -> std::io::Result<Option<Registration>> {
+        self.0.registration().map_err(std::io::Error::other)
+    }
+
+    fn save(&self, reg: &Registration) -> std::io::Result<()> {
+        self.0.save_registration(reg).map_err(std::io::Error::other)
+    }
+
+    fn mark_revoked(&self) -> std::io::Result<Option<Registration>> {
+        self.0.mark_revoked().map_err(std::io::Error::other)?;
+        self.load()
     }
 }
 

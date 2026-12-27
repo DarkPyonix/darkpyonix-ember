@@ -3,7 +3,7 @@
 //! A *computer* is an ember node (`ember-units/ember-node/`) this server reaches by its transport
 //! peer id ([`ember_network::transport::PeerAddr`], SPEC `FR-N1`, `FR-X9h`), with any transport
 //! addresses given at registration as direct-dial hints. Every call to a node goes through the
-//! server's transport dialer ([`crate::transport`]); no computer is reached by an HTTP URL, and
+//! server's network ([`crate::transport`]); no computer is reached by an HTTP URL, and
 //! the node admits the server only if the server's peer id is on its allow-list (`FR-N3`). The
 //! server itself is the implicit computer [`LOCAL`]. Each session has a *current computer*; a
 //! session that was never switched has none recorded and behaves exactly as before (local, no
@@ -45,7 +45,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use ember_network::node_proto::Health;
 use ember_platform::types::EnvInfo;
-use ember_network::transport::{Dialer, PeerAddr};
+use ember_network::transport::PeerAddr;
+use ember_network::Network;
 use ember_network::work::client::WorkClient;
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
@@ -853,9 +854,9 @@ pub fn peer_addr(c: &Computer) -> anyhow::Result<PeerAddr> {
     })
 }
 
-/// The server's dialer, or the error that this server has no transport to reach `c` with.
-fn need_dialer<'a>(c: &Computer, dialer: Option<&'a Dialer>) -> anyhow::Result<&'a Dialer> {
-    dialer.ok_or_else(|| {
+/// The server's network, or the error that this server has no transport to reach `c` with.
+fn need_network<'a>(c: &Computer, network: Option<&'a Network>) -> anyhow::Result<&'a Network> {
+    network.ok_or_else(|| {
         anyhow::anyhow!(
             "computer {} is reached over the transport, but this server has none (set {}=1)",
             c.name,
@@ -866,9 +867,9 @@ fn need_dialer<'a>(c: &Computer, dialer: Option<&'a Dialer>) -> anyhow::Result<&
 
 /// The work client of `c` (FR-X9b): its work wire over the server's transport (FR-X9h). Without
 /// a transport no computer is reachable.
-pub fn work_client(c: &Computer, dialer: Option<&Dialer>) -> anyhow::Result<WorkClient> {
+pub fn work_client(c: &Computer, network: Option<&Network>) -> anyhow::Result<WorkClient> {
     let peer = peer_addr(c)?;
-    Ok(WorkClient::new(need_dialer(c, dialer)?.clone(), peer))
+    Ok(need_network(c, network)?.work(peer))
 }
 
 /// The real connector without a transport: [`LocalNode`] (roots = `$HOME`) for this server; every
@@ -877,12 +878,12 @@ pub fn default_connector() -> Connector {
     connector(None)
 }
 
-/// The real connector: [`RemoteNode`] for nodes (the transport through `dialer`),
+/// The real connector: [`RemoteNode`] for nodes (over `network`),
 /// [`LocalNode`] (roots = `$HOME`) for this server.
-pub fn connector(dialer: Option<Dialer>) -> Connector {
+pub fn connector(network: Option<Network>) -> Connector {
     Arc::new(move |c: Option<&Computer>| -> anyhow::Result<Arc<dyn NodeApi>> {
         match c {
-            Some(c) => Ok(Arc::new(RemoteNode { work: work_client(c, dialer.as_ref())? })),
+            Some(c) => Ok(Arc::new(RemoteNode { work: work_client(c, network.as_ref())? })),
             None => Ok(Arc::new(LocalNode {
                 roots: std::env::var_os("HOME").map(PathBuf::from).into_iter().collect(),
             })),
@@ -1006,9 +1007,9 @@ pub struct Computers {
     /// Project mounts for Claude Code's file tools, when enabled ([`Computers::enable_mounts`]).
     /// The project mounts and the `ember-exec` shim's control socket (none on Windows).
     mounts: std::sync::OnceLock<(Arc<mount::ProjectMounts>, Option<mount::CtlSocket>)>,
-    /// The server's transport dialer, through which every computer is reached (`None`: no
+    /// The server's network, through which every computer is reached (`None`: no
     /// transport, so no computer is reachable).
-    dialer: Option<Dialer>,
+    network: Option<Network>,
     /// The `ember-exec` shim's channel to nodes (FR-X9i), started on first use.
     bridge: Mutex<Option<bridge::ExecBridge>>,
     /// Where the bridge's socket goes ([`Computers::set_socket_dir`]); `None`: the per-user socket
@@ -1080,24 +1081,17 @@ impl Computers {
         Self::with_transport(registry, connector, shim, None)
     }
 
-    /// With the server's transport dialer, so registered computers can be reached: every node
-    /// client, the relay and the shim bridge dial through it. `connector` should be [`connector`]`(dialer)` (or a fake).
+    /// With the server's network, so registered computers can be reached: every node
+    /// client, the relay and the shim bridge go through it. `connector` should be [`connector`]`(network)` (or a fake).
     pub fn with_transport(
         registry: Registry,
         connector: Connector,
         shim: Option<PathBuf>,
-        dialer: Option<Dialer>,
+        network: Option<Network>,
     ) -> Arc<Computers> {
-        if let Some(d) = &dialer {
-            if let Ok(existing) = registry.list() {
-                for c in existing {
-                    if let Some(addr) = &c.peer {
-                        d.transport().allow_peer(addr.peer);
-                        if !addr.is_empty() {
-                            d.transport().add_peer_addr(addr.clone());
-                        }
-                    }
-                }
+        if let Some(network) = &network {
+            for addr in registry.list().unwrap_or_default().iter().filter_map(|c| c.peer.as_ref()) {
+                network.add_peer(addr);
             }
         }
         Arc::new(Computers {
@@ -1106,7 +1100,7 @@ impl Computers {
             shim,
             codex_executors: Mutex::new(HashMap::new()),
             mounts: std::sync::OnceLock::new(),
-            dialer,
+            network,
             bridge: Mutex::new(None),
             socket_dir: Mutex::new(None),
             egress: Mutex::new(HashMap::new()),
@@ -1127,11 +1121,11 @@ impl Computers {
 
     /// Serve the CLIs registered on this server to the nodes: every work client of a
     /// computer carries their process hook from now on, the `ember-exec` bridge offers them, the
-    /// streams nodes open on the work connections this server dialed are their calls, and the
+    /// streams nodes open on the work connections this server opened are their calls, and the
     /// local node calls them in this process. Call it once, before the first work is sent.
     pub fn serve_server_clis(self: &Arc<Self>, clis: Arc<crate::api::tools::server_cli::ServerClis>) {
-        if let Some(dialer) = &self.dialer {
-            dialer.accept_incoming(ember_network::work::SERVICE, clis.incoming(Arc::downgrade(self)));
+        if let Some(network) = &self.network {
+            network.accept_incoming(ember_network::work::SERVICE, clis.incoming(Arc::downgrade(self)));
         }
         if self.server_clis.set(clis).is_err() {
             tracing::warn!("the server CLIs were already served");
@@ -1201,16 +1195,16 @@ impl Computers {
         }
     }
 
-    /// The transport dialer, if this server has a transport.
-    pub fn dialer(&self) -> Option<&Dialer> {
-        self.dialer.as_ref()
+    /// This server's network, if it has one.
+    pub fn network(&self) -> Option<&Network> {
+        self.network.as_ref()
     }
 
-    /// The project mount's way to reach a computer's files: its work client (the transport
-    /// through this server's dialer, FR-X9j), with the mount's per-request deadline. For
+    /// The project mount's way to reach a computer's files: its work client (over
+    /// this server's network, FR-X9j), with the mount's per-request deadline. For
     /// [`mount::ProjectMounts::from_env`].
     pub fn node_fs(&self) -> mount::NodeFsConnector {
-        mount::node_fs(self.dialer.clone())
+        mount::node_fs(self.network.clone())
     }
 
     /// Hands this server the start of this machine's node (SPEC FR-D1 process structure): the
@@ -1280,7 +1274,7 @@ impl Computers {
                 return Ok(self.hooked(&c.id, client.clone()));
             }
         }
-        let client = work_client(&c, self.dialer.as_ref())?;
+        let client = work_client(&c, self.network.as_ref())?;
         works.insert(c.id.clone(), (peer, client.clone()));
         Ok(self.hooked(&c.id, client))
     }
@@ -1366,17 +1360,14 @@ impl Computers {
         if peer.direct.len() > MAX_ADDRS {
             return Err(ComputerError::BadRequest(format!("at most {MAX_ADDRS} transport addresses")));
         }
-        let Some(dialer) = &self.dialer else {
+        let Some(network) = &self.network else {
             return Err(ComputerError::BadRequest(format!(
                 "{NO_TRANSPORT}; set {}=1 to register computers",
                 crate::transport::ENABLE_ENV
             )));
         };
         let c = self.registry.insert_peer(name, peer)?;
-        dialer.transport().allow_peer(peer.peer);
-        if !peer.is_empty() {
-            dialer.transport().add_peer_addr(peer.clone());
-        }
+        network.add_peer(peer);
         self.registered(&c.id);
         Ok(c)
     }
@@ -1390,10 +1381,9 @@ impl Computers {
         if !self.registry.remove(id)? {
             return Err(ComputerError::NotFound(id.to_string()));
         }
-        if let (Some(c), Some(dialer)) = (existing, &self.dialer) {
+        if let (Some(c), Some(network)) = (existing, &self.network) {
             if let Some(peer) = &c.peer {
-                dialer.disconnect(&peer.peer);
-                dialer.transport().revoke_peer(peer.peer);
+                network.remove_peer(&peer.peer);
             }
         }
         self.codex_executors.lock().unwrap().retain(|_, (computer, _)| computer != id);
@@ -1428,7 +1418,7 @@ impl Computers {
         if let Some(l) = listeners.get(&c.id) {
             return Ok(Some(l.proxy_url()));
         }
-        let l = egress::EgressListener::start(work_client(&c, self.dialer.as_ref())?)?;
+        let l = egress::EgressListener::start(work_client(&c, self.network.as_ref())?)?;
         let url = l.proxy_url();
         tracing::info!(computer = %c.name, "browser egress listener on {url}");
         listeners.insert(c.id.clone(), l);
@@ -1809,15 +1799,15 @@ impl Computers {
     /// The bridge's address and a fresh secret for `session`'s launch that reaches `target`,
     /// starting the bridge on first use (FR-X9i). The session's earlier secret is void.
     fn bridge_grant(&self, session: &str, computer_id: &str, target: bridge::BridgeTarget) -> anyhow::Result<(String, String)> {
-        if matches!(target, bridge::BridgeTarget::Peer(_)) && self.dialer.is_none() {
+        if matches!(target, bridge::BridgeTarget::Peer(_)) && self.network.is_none() {
             anyhow::bail!("computer {computer_id} is reached over the transport, but this server has none");
         }
         let mut bridge = self.bridge.lock().unwrap();
         if bridge.is_none() {
-            let dialer = self.dialer.clone();
+            let network = self.network.clone();
             let sockets = self.socket_dir.lock().unwrap().clone();
             *bridge = Some(bridge::ExecBridge::start(
-                dialer,
+                network,
                 sockets.as_deref(),
                 self.server_clis.get().cloned(),
                 self.runs.get().cloned(),
@@ -2219,9 +2209,9 @@ mod tests {
     #[tokio::test]
     async fn fr_x9j_work_client_is_kept_per_computer_until_removed() {
         let net = ember_network::transport::mem::MemNetwork::new();
-        let dialer = Dialer::new(net.transport());
+        let network = Network::in_memory(&net);
         let computers =
-            Computers::with_transport(Registry::open_in_memory().unwrap(), connector(Some(dialer.clone())), None, Some(dialer));
+            Computers::with_transport(Registry::open_in_memory().unwrap(), connector(Some(network.clone())), None, Some(network));
         let node = net.transport();
         let c = computers.register("pi", &PeerAddr::new(node.peer_id())).unwrap();
         computers.work(&c.id).unwrap();
@@ -2680,12 +2670,12 @@ mod tests {
         let f = mount::tests::fx_with(false, true);
         let proj = f.base.join("proj");
         let net = ember_network::transport::mem::MemNetwork::new();
-        let st = crate::transport::ServerTransport::new(net.transport());
+        let network = Network::in_memory(&net);
         let c = Computers::with_transport(
             Registry::open_in_memory().unwrap(),
             default_connector(),
             Some("/x/ember-exec".into()),
-            Some(st.dialer.clone()),
+            Some(network.clone()),
         );
         let sockets = ember_platform::test_support::ScratchSocketDir::new();
         c.set_socket_dir(sockets.path().to_path_buf());
@@ -2717,12 +2707,12 @@ mod tests {
         let proj = f.base.join("proj");
         // FR-X9h: the node is reached over the transport (here the in-memory one).
         let net = ember_network::transport::mem::MemNetwork::new();
-        let st = crate::transport::ServerTransport::new(net.transport());
+        let network = Network::in_memory(&net);
         let c = Computers::with_transport(
             Registry::open_in_memory().unwrap(),
             default_connector(),
             Some("/x/ember-exec".into()),
-            Some(st.dialer.clone()),
+            Some(network.clone()),
         );
         let sockets = ember_platform::test_support::ScratchSocketDir::new();
         c.set_socket_dir(sockets.path().to_path_buf());
@@ -2769,8 +2759,8 @@ mod tests {
         // The same path exists on this server: without the refusal the agent would edit it here.
         let proj = dir.path().join("proj");
         std::fs::create_dir(&proj).unwrap();
-        let dialer = Dialer::new(ember_network::transport::mem::MemNetwork::new().transport());
-        let c = Computers::with_transport(Registry::open_in_memory().unwrap(), default_connector(), Some("/x/ember-exec".into()), Some(dialer));
+        let network = Network::in_memory(&ember_network::transport::mem::MemNetwork::new());
+        let c = Computers::with_transport(Registry::open_in_memory().unwrap(), default_connector(), Some("/x/ember-exec".into()), Some(network));
         assert!(c.mounts().is_none());
         let pi = c.register("pi", &PeerAddr::new(ember_network::transport::SecretKey::generate().peer_id())).unwrap();
         let acp = AgentKind::Acp(crate::agents::AcpName::register("fr-x1-acp").unwrap());

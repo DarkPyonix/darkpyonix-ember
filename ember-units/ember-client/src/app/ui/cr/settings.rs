@@ -472,7 +472,7 @@ mod tests {
 
     #[test]
     fn nfr_r2_settings_show_the_version_and_the_update_state() {
-        use crate::app::self_update::UpdateState;
+        use crate::app::self_update::{Stage, UpdateState};
         let _guard = crate::app::services::test_guard();
         let ui = shared_ui();
         let before = ui.self_update.get_untracked();
@@ -500,6 +500,12 @@ mod tests {
         let next = texts(&decode_batch(host.render_frame(16_000_000).expect("render")).expect("decode"));
         assert!(next.iter().any(|t| t == "업데이트 후 다시 시작"), "{next:?}");
         assert!(next.iter().any(|t| t == "새 버전 9.9.9을(를) 내려받았습니다. 다시 시작하면 적용됩니다."), "{next:?}");
+        assert!(!next.iter().any(|t| t == "다운로드 페이지"), "{next:?}");
+
+        ui.self_update.set(UpdateState::Failed { stage: Stage::Install, reason: "x".into() });
+        let next = texts(&decode_batch(host.render_frame(32_000_000).expect("render")).expect("decode"));
+        assert!(next.iter().any(|t| t == "다운로드 페이지"), "{next:?}");
+        assert!(next.iter().any(|t| t.starts_with("업데이트를 설치하지 못했습니다.")), "{next:?}");
 
         ui.self_update.set(before);
     }

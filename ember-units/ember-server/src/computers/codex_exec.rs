@@ -36,8 +36,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use ember_network::work::client::{ExecEvents, ExecSender, WorkClient, WorkError};
 use ember_network::work::{
-    exec_event, exec_start, sandbox_path, Argv, EnvInherit, ExecStart, ExitStatus, FileKind, FileStat, FsMkdir, FsRead,
-    FsWrite, PtySize, RefusalCode, Sandbox, SandboxAccess, SandboxPath, SpecialPath, MAX_READ,
+    exec_event, exec_start, sandbox_path, Argv, EnvInherit, ExecStart, ExitStatus, FileKind, FileReadHead, FileStat,
+    FsMkdir, FsRead, FsWrite, PtySize, RefusalCode, Sandbox, SandboxAccess, SandboxPath, SpecialPath, MAX_READ,
 };
 use ember_platform::types::EnvInfo;
 use futures::{SinkExt, StreamExt};
@@ -547,8 +547,45 @@ struct Connection {
     out: mpsc::UnboundedSender<Value>,
     session_id: String,
     processes: Mutex<HashMap<String, Arc<Process>>>,
-    /// `fs/open` handles: the path each reads and the scope it was opened in.
-    handles: Mutex<HashMap<String, (String, Option<Sandbox>)>>,
+    /// The `fs/open` handles.
+    handles: Mutex<HashMap<String, OpenFile>>,
+}
+
+/// What an `fs/open` handle reads: the node keeps no file open between two works.
+#[derive(Clone)]
+struct OpenFile {
+    path: String,
+    /// The scope it was opened in; every block is read in it.
+    scope: Option<Sandbox>,
+    opened: FileVersion,
+}
+
+/// Tells whether two reads were of the same, unchanged file.
+#[derive(Debug, Clone, Copy)]
+struct FileVersion {
+    size: u64,
+    mtime_ms: Option<u64>,
+    /// `None` from a Windows node, or a node that does not send it with a read.
+    ino: Option<u64>,
+}
+
+impl FileVersion {
+    fn of_stat(stat: &FileStat) -> Self {
+        Self { size: stat.size, mtime_ms: stat.mtime_ms, ino: stat.ino }
+    }
+
+    fn of_read(head: &FileReadHead) -> Self {
+        Self { size: head.size, mtime_ms: head.mtime_ms, ino: head.ino }
+    }
+
+    /// An error that names `path` unless `now` is still this version.
+    fn check(&self, now: FileVersion, path: &str) -> Result<(), RpcError> {
+        let replaced = matches!((self.ino, now.ino), (Some(was), Some(is)) if was != is);
+        if replaced || self.size != now.size || self.mtime_ms != now.mtime_ms {
+            return Err(RpcError::new(INTERNAL_ERROR, format!("{path} changed while it was read; read it again from the start")));
+        }
+        Ok(())
+    }
 }
 
 impl Connection {
@@ -1014,7 +1051,8 @@ impl Connection {
                 if kind(&stat) != FileKind::File {
                     return Err(RpcError::new(INVALID_REQUEST, format!("{path} is not a regular file")));
                 }
-                self.handles.lock().unwrap().insert(p.handle_id.clone(), (path, scope));
+                let file = OpenFile { path, scope, opened: FileVersion::of_stat(&stat) };
+                self.handles.lock().unwrap().insert(p.handle_id.clone(), file);
                 Ok(json!({ "handleId": p.handle_id }))
             }
             other => Err(RpcError::new(METHOD_NOT_FOUND, format!("Ember's executor does not serve `{other}`"))),
@@ -1023,16 +1061,16 @@ impl Connection {
 
     async fn fs_read_block(&self, params: Value) -> RpcResult {
         let p: ReadBlockParams = params_of(params)?;
-        let (path, scope) = self
+        let file = self
             .handles
             .lock()
             .unwrap()
             .get(&p.handle_id)
             .cloned()
             .ok_or_else(|| RpcError::new(INVALID_REQUEST, format!("unknown file handle {}", p.handle_id)))?;
-        let read = FsRead { path, offset: p.offset, len: Some(p.len as u64), hash: false };
-        // A block is read in the scope the handle was opened in.
-        let read = self.node.work.scoped(scope).fs_read(read).await.map_err(work_error)?;
+        let read = FsRead { path: file.path.clone(), offset: p.offset, len: Some(p.len as u64), hash: false };
+        let read = self.node.work.scoped(file.scope).fs_read(read).await.map_err(work_error)?;
+        file.opened.check(FileVersion::of_read(&read.head), &file.path)?;
         Ok(json!({ "chunk": BASE64.encode(&read.data), "eof": read.head.eof }))
     }
 }
@@ -1042,12 +1080,15 @@ fn is_missing(e: &WorkError) -> bool {
     e.code() == Some(RefusalCode::NotFound) || e.errno() == Some("ENOENT")
 }
 
-/// The whole file, read in ranges of at most [`MAX_READ`].
+/// The whole file, read in ranges of at most [`MAX_READ`]; an error when it changed between two.
 async fn read_whole(work: &WorkClient, path: &str) -> Result<Vec<u8>, RpcError> {
     let mut data = Vec::new();
+    let mut first: Option<FileVersion> = None;
     loop {
         let read = FsRead { path: path.to_string(), offset: data.len() as u64, len: Some(MAX_READ), hash: false };
         let read = work.fs_read(read).await.map_err(work_error)?;
+        let now = FileVersion::of_read(&read.head);
+        first.get_or_insert(now).check(now, path)?;
         let empty = read.data.is_empty();
         data.extend_from_slice(&read.data);
         if read.head.eof || empty {
@@ -1425,7 +1466,7 @@ struct DiscoverRoot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_network::work::{fake::FakeWork, input, output, work, DirEntry, DirListing, FileChunk, FileReadHead, FileWritten, Inputs, Output, Outputs, Work, WorkHandler};
+    use ember_network::work::{fake::FakeWork, input, output, work, DirEntry, DirListing, FileChunk, FileWritten, Inputs, Output, Outputs, Work, WorkHandler};
     use futures::future::BoxFuture;
     use tokio_tungstenite::tungstenite::Error as WsError;
 
@@ -1462,6 +1503,10 @@ mod tests {
     struct MemNode {
         files: Mutex<HashMap<String, Vec<u8>>>,
         sent: Mutex<Vec<Work>>,
+        /// The next read is answered, then its file has this content instead.
+        after_read: Mutex<Option<Vec<u8>>>,
+        /// How often each file was replaced: its inode, and its time in seconds, follow from it.
+        replaced: Mutex<HashMap<String, u64>>,
     }
 
     fn out(kind: output::Kind) -> Output {
@@ -1479,6 +1524,10 @@ mod tests {
     impl MemNode {
         fn get(&self, path: &str) -> Option<Vec<u8>> {
             self.files.lock().unwrap().get(path).cloned()
+        }
+
+        fn replaced(&self, path: &str) -> u64 {
+            self.replaced.lock().unwrap().get(path).copied().unwrap_or(0)
         }
 
         fn put(&self, path: String, data: Vec<u8>) {
@@ -1534,14 +1583,21 @@ mod tests {
                         };
                         let start = (r.offset as usize).min(data.len());
                         let end = data.len().min(start + r.len.unwrap_or(MAX_READ) as usize);
+                        let path = r.path.clone();
                         let head = FileReadHead {
                             path: r.path,
+                            mtime_ms: Some(1_000 * (1 + node.replaced(&path))),
+                            ino: Some(node.replaced(&path)),
                             size: data.len() as u64,
                             offset: r.offset,
                             len: (end - start) as u64,
                             eof: end == data.len(),
                             ..Default::default()
                         };
+                        if let Some(next) = node.after_read.lock().unwrap().take() {
+                            node.put(path.clone(), next);
+                            *node.replaced.lock().unwrap().entry(path).or_default() += 1;
+                        }
                         let _ = outputs.send(&out(output::Kind::FileRead(head))).await;
                         if end > start {
                             let chunk = FileChunk { offset: r.offset, data: data[start..end].to_vec() };
@@ -1551,7 +1607,11 @@ mod tests {
                     }
                     Some(work::Kind::FsStat(ember_network::work::FsStat { path }))
                     | Some(work::Kind::FsLstat(ember_network::work::FsLstat { path })) => match node.get(&path) {
-                        Some(d) => out(output::Kind::FileStat(file_stat(&path, FileKind::File, d.len() as u64))),
+                        Some(d) => {
+                            let stat = file_stat(&path, FileKind::File, d.len() as u64);
+                            let n = node.replaced(&path);
+                            out(output::Kind::FileStat(FileStat { mtime_ms: Some(1_000 * (1 + n)), ino: Some(n), ..stat }))
+                        }
                         None => missing(&path),
                     },
                     Some(work::Kind::FsList(l)) => {
@@ -1750,6 +1810,70 @@ mod tests {
         // force: a missing file is fine.
         let forced = request(&mut ws, 7, "fs/remove", json!({ "path": file }), &mut seen).await;
         assert_eq!(forced["result"], json!({}), "{forced}");
+    }
+
+    #[tokio::test]
+    async fn fr_x9l_a_file_that_changes_between_two_blocks_is_an_error_not_a_mix() {
+        let node = Arc::new(MemNode::default());
+        node.put("/home/pi/a".into(), b"old-old-".to_vec());
+        let executor = executor(&node);
+        let mut ws = connect(&executor).await;
+        let mut seen = Vec::new();
+        let open = json!({ "handleId": "h1", "path": "file:///home/pi/a" });
+        let block = |offset: u64| json!({ "handleId": "h1", "offset": offset, "len": 4 });
+
+        // Unchanged: the blocks are the file.
+        request(&mut ws, 1, "fs/open", open.clone(), &mut seen).await;
+        let first = request(&mut ws, 2, "fs/readBlock", block(0), &mut seen).await;
+        assert_eq!(first["result"], json!({ "chunk": BASE64.encode("old-"), "eof": false }), "{first}");
+        let last = request(&mut ws, 3, "fs/readBlock", block(4), &mut seen).await;
+        assert_eq!(last["result"], json!({ "chunk": BASE64.encode("old-"), "eof": true }), "{last}");
+
+        // Replaced by a file of the same size after the first block.
+        *node.after_read.lock().unwrap() = Some(b"new-new-".to_vec());
+        let first = request(&mut ws, 4, "fs/readBlock", block(0), &mut seen).await;
+        assert_eq!(first["result"]["chunk"], BASE64.encode("old-"), "{first}");
+        let mixed = request(&mut ws, 5, "fs/readBlock", block(4), &mut seen).await;
+        assert_eq!(mixed["error"]["code"], INTERNAL_ERROR, "{mixed}");
+        let message = mixed["error"]["message"].as_str().unwrap();
+        assert!(message.contains("/home/pi/a") && message.contains("changed while it was read"), "{message}");
+
+        // Opened again: the new content.
+        request(&mut ws, 6, "fs/open", open, &mut seen).await;
+        let again = request(&mut ws, 7, "fs/readBlock", block(4), &mut seen).await;
+        assert_eq!(again["result"]["chunk"], BASE64.encode("new-"), "{again}");
+    }
+
+    #[tokio::test]
+    async fn fr_x9l_a_file_that_changes_between_two_ranges_of_a_whole_read_is_an_error() {
+        let node = Arc::new(MemNode::default());
+        let size = MAX_READ as usize + 1;
+        node.put("/home/pi/big".into(), vec![b'o'; size]);
+        let work = WorkClient::in_process(Arc::new(MemHandler(node.clone())));
+        assert_eq!(read_whole(&work, "/home/pi/big").await.unwrap().len(), size);
+
+        *node.after_read.lock().unwrap() = Some(vec![b'n'; size]);
+        let error = read_whole(&work, "/home/pi/big").await.unwrap_err();
+        assert_eq!(error.code, INTERNAL_ERROR);
+        assert!(error.message.contains("changed while it was read"), "{}", error.message);
+        // The next read is of the new file, whole.
+        assert!(read_whole(&work, "/home/pi/big").await.unwrap().iter().all(|b| *b == b'n'));
+    }
+
+    /// The size, the time and the inode each tell a change; a node that sends no inode with a read
+    /// is compared by the other two.
+    #[test]
+    fn fr_x9l_a_file_version_differs_by_size_time_or_inode() {
+        let was = FileVersion { size: 5, mtime_ms: Some(1), ino: Some(7) };
+        assert!(was.check(was, "/a").is_ok());
+        assert!(was.check(FileVersion { ino: None, ..was }, "/a").is_ok());
+        for now in [
+            FileVersion { size: 6, ..was },
+            FileVersion { mtime_ms: Some(2), ..was },
+            FileVersion { ino: Some(8), ..was },
+        ] {
+            assert!(was.check(now, "/a").is_err(), "{now:?}");
+        }
     }
 
     #[tokio::test]

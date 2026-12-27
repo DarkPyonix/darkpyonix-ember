@@ -441,7 +441,7 @@ EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
     </figure>
     <p>
       클라이언트는 dioxus-compose를 git으로, 한 커밋에 고정해 의존하며, dioxus-compose의 빌드가 그에
-      맞는 Compose 렌더러를 받아 옵니다. 받아 오지 못하면 dioxus-compose에서 렌더러를 직접 빌드하고
+      맞는 Compose 렌더러를 받아 옵니다. 받아 오지 못하면 compose-rust에서 렌더러를 직접 빌드하고
       <code>COMPOSE_RUST_RENDERER_DIR</code> 를 그 절대 경로로 설정합니다. 이 변수가 가장 먼저
       확인되며, 설정되어 있으면 아무것도 내려받지 않습니다.
     </p>

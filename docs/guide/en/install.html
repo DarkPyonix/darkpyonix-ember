@@ -448,8 +448,7 @@ EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
     </figure>
     <p>
       The client depends on dioxus-compose by git, pinned to one commit, and dioxus-compose's build
-      fetches the matching Compose renderer. If it cannot get one, build the renderer from
-      dioxus-compose yourself and set <code>COMPOSE_RUST_RENDERER_DIR</code> to its absolute
+      fetches the matching Compose renderer. If it cannot get one, build the renderer from compose-rust yourself and set <code>COMPOSE_RUST_RENDERER_DIR</code> to its absolute
       path. That variable is checked first, and nothing is downloaded when it is set.
     </p>
     <div class="tablewrap">

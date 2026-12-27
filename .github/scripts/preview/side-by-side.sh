@@ -53,7 +53,7 @@ ALL_SIZES="1440x900 1024x800 768x900 390x844"
 ALL_THEMES="light dark"
 
 die() { echo "error: $*" >&2; exit 2; }
-usage() { sed -n '2,43p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,42p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 only="" sizes="" themes="" rows="all" list=0
 while [[ $# -gt 0 ]]; do

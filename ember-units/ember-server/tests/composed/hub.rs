@@ -17,12 +17,16 @@ use ember_server::accounts::Accounts;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
 use ember_server::computers::{self, Computers, Registry};
-use ember_server::devices::Devices;
+use ember_server::auth::{self, ServerAuth};
+use ember_server::devices::{Devices, Scope};
 use ember_server::hub::ServerHub;
+use ember_server::owner::{Claimant, Owner, Presence, OWNER_HEADER};
 use ember_server::session::Sessions;
 use ember_server::store::Store;
+use ember_server::transport::{self as server_transport, SERVER_SERVICE};
+use ember_network::transport::http::http1_handshake;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::SecretKey;
+use ember_network::transport::{Dialer, PeerAddr, SecretKey};
 use ember_network::Network;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -92,9 +96,14 @@ async fn register_server(f: &Fixture) {
     assert_eq!(st, StatusCode::ACCEPTED, "{pending}");
     let code = pending["user_code"].as_str().unwrap().to_string();
     assert!(pending["verification_uri_complete"].as_str().unwrap().ends_with(&code));
-    // Shown in the status while waiting.
+    // The status tells every reader that the server waits and until when, and nothing else: with
+    // the code, a reader could approve the server into an account of its own (FR-N2).
     let (_, status) = call(&f.app, Method::GET, "/api/hub", None).await;
-    assert_eq!(status["pending"]["user_code"], code);
+    assert_eq!(status["pending"], json!({ "expires_at": pending["expires_at"] }));
+    assert!(!status.to_string().contains(&code), "{status}");
+    // The owner reads the same code again.
+    let (st, again) = call(&f.app, Method::GET, "/api/hub/link", None).await;
+    assert_eq!((st, &again), (StatusCode::OK, &pending));
     assert_eq!(status["registered"], false);
 
     // The person approves it in the browser.
@@ -107,6 +116,8 @@ async fn register_server(f: &Fixture) {
             assert_eq!(status["device"]["role"], "main_server");
             assert_eq!(status["device"]["name"], "home server");
             assert!(status["pending"].is_null());
+            let (st, none) = call(&f.app, Method::GET, "/api/hub/link", None).await;
+            assert_eq!((st, &none["code"]), (StatusCode::NOT_FOUND, &json!("not_found")), "{none}");
             break;
         }
         assert!(status["last_error"].is_null(), "after {:?}: {status}", approved.elapsed());
@@ -500,6 +511,80 @@ async fn leaving_removes_the_server_on_the_hub() {
     let (st, _) = call(&f.app, Method::DELETE, "/api/hub/registration?local=1", None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
     assert!(f.hub.devices().iter().any(|d| d.endpoint_id == f.server_t.peer_id()));
+}
+
+/// An answer's status and its whole body as text, to search it for a value that must not be there.
+async fn text(resp: axum::response::Response) -> (StatusCode, String) {
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// FR-N2, FR-N8, FR-S12: whoever approves a pending code chooses the account the server joins, so
+/// the code reaches the owner alone. No admitted device gets it whatever its scope, and neither
+/// does a local program that holds only the server token.
+#[tokio::test]
+async fn fr_n2_only_the_owner_reads_a_pending_links_code() {
+    let f = fixture().await;
+    let (st, pending) = call(&f.app, Method::POST, "/api/hub/link", Some(json!({ "name": "home" }))).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{pending}");
+    let code = pending["user_code"].as_str().unwrap().to_string();
+    let reads = ["/api/hub", "/api/hub/link", "/api/hub/devices"];
+
+    // The transport door serves the shared routes, as `main.rs` does.
+    let shared = ember_server::hub::api::router(Some(f.server_hub.clone()), f.computers.clone());
+    tokio::spawn(server_transport::serve_scoped(&f.server_t, shared, f.devices.clone()).unwrap());
+    for scope in [Scope::ReadOnly, Scope::ChatOnly, Scope::Full] {
+        let t = f.net.transport();
+        let peer = t.peer_id();
+        f.devices.add(peer, "phone").unwrap();
+        f.devices.set_scope(&peer, scope).unwrap();
+        let device = Dialer::new(t);
+        for path in reads {
+            let stream = device.open_bi(&PeerAddr::new(f.server_t.peer_id()), SERVER_SERVICE).await.unwrap();
+            let mut http = http1_handshake::<Body>(stream).await.unwrap();
+            let req = Request::builder().uri(format!("http://ember-server{path}")).body(Body::empty()).unwrap();
+            let (st, body) = text(http.send_request(req).await.unwrap().map(Body::new)).await;
+            assert!(!body.contains(&code), "{scope:?} {path}: {body}");
+            match path {
+                "/api/hub/link" => assert!(!st.is_success(), "{scope:?} {path}: {st} {body}"),
+                "/api/hub" if scope != Scope::ChatOnly => assert_eq!(st, StatusCode::OK, "{scope:?}: {body}"),
+                _ => {}
+            }
+        }
+    }
+
+    // The local listener: the server token, then the token with a live owner key.
+    let dir = tempfile::tempdir().unwrap();
+    let token = auth::load_or_create_token(dir.path()).unwrap();
+    let owner = Owner::new(Presence::Enforce);
+    let local = auth::protect_with_owner(
+        f.app.clone(),
+        ServerAuth::new(token.clone(), "127.0.0.1:8740".parse().unwrap(), []),
+        owner.clone(),
+    );
+    let get = |path: &str, key: Option<&str>| {
+        let mut req = Request::builder()
+            .uri(path)
+            .header("host", "127.0.0.1:8740")
+            .header("authorization", format!("Bearer {token}"));
+        if let Some(k) = key {
+            req = req.header(OWNER_HEADER, k);
+        }
+        local.clone().oneshot(req.body(Body::empty()).unwrap())
+    };
+    for path in reads {
+        let (st, body) = text(get(path, None).await.unwrap()).await;
+        assert!(!body.contains(&code), "token only, {path}: {body}");
+        if path == "/api/hub/link" {
+            assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+            assert!(body.contains("owner_required"), "{body}");
+        }
+    }
+    let key = owner.grant(owner.next_claim(), Claimant { pid: 1, exe: "app".into(), name: "test".into() });
+    let (st, body) = text(get("/api/hub/link", Some(&key)).await.unwrap()).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), pending);
 }
 
 #[tokio::test]

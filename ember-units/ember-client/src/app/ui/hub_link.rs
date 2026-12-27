@@ -134,7 +134,8 @@ pub enum LinkState {
     NotLinked,
     /// The last link ended without a registration (denied, expired, or failed on the way).
     LinkEnded,
-    Waiting(LinkWaiting),
+    /// A link waits for approval; the code is read when the owner asks for it.
+    Waiting,
     /// Registered; `name` is the hub's name for this server (cleaned, may be empty).
     Linked { name: String },
     /// The hub removed this server.
@@ -146,10 +147,10 @@ pub enum LinkState {
 /// The state of a finished `hub_status()` call. A registration wins over a pending link, and a
 /// pending link over a removal (a removed server that links again stays removed until the new
 /// link completes).
-pub fn link_state(r: Result<HubLinkStatus, HubLinkError>, sample: bool) -> LinkState {
+pub fn link_state(r: Result<HubLinkStatus, HubLinkError>) -> LinkState {
     match r {
         Ok(st) if st.registered => LinkState::Linked { name: linked_name(&st) },
-        Ok(HubLinkStatus { pending: Some(p), .. }) => LinkState::Waiting(link_waiting(&p, sample)),
+        Ok(HubLinkStatus { pending: Some(_), .. }) => LinkState::Waiting,
         Ok(st) if st.revoked => LinkState::Revoked,
         Ok(st) if st.last_error.is_some() => LinkState::LinkEnded,
         Ok(_) => LinkState::NotLinked,
@@ -171,7 +172,7 @@ pub fn link_pill(s: &LinkState) -> Option<(&'static str, PillTone)> {
         LinkState::Loading | LinkState::Failed(_) => None,
         LinkState::HubOff => Some(("허브 꺼짐", PillTone::Grey)),
         LinkState::NotLinked | LinkState::LinkEnded => Some(("연결 안 됨", PillTone::Grey)),
-        LinkState::Waiting(_) => Some(("승인 대기", PillTone::Sky)),
+        LinkState::Waiting => Some(("승인 대기", PillTone::Sky)),
         LinkState::Linked { .. } => Some(("연결됨", PillTone::Green)),
         LinkState::Revoked => Some(("허브에서 제거됨", PillTone::Red)),
     }
@@ -184,7 +185,7 @@ pub fn link_line(s: &LinkState) -> String {
         LinkState::HubOff => LINK_OFF_LINE.to_string(),
         LinkState::NotLinked => NOT_LINKED_LINE.to_string(),
         LinkState::LinkEnded => LINK_ENDED.to_string(),
-        LinkState::Waiting(_) => WAITING_STATE.to_string(),
+        LinkState::Waiting => WAITING_STATE.to_string(),
         LinkState::Linked { name } if name.is_empty() => LINKED_STATE.to_string(),
         LinkState::Linked { name } => format!("{LINKED_STATE} ({name})"),
         LinkState::Revoked => REVOKED_LINE.to_string(),
@@ -239,22 +240,29 @@ pub fn link_started(r: &Result<HubPendingLink, HubLinkError>) -> Result<HubView,
     }
 }
 
+/// The view after 코드 보기 read the waiting link: the code and the address, or the sentence. A link
+/// that ended meanwhile is the ended step.
+pub fn link_shown(r: &Result<HubPendingLink, HubLinkError>) -> Result<HubView, &'static str> {
+    match r {
+        Err(HubLinkError::CodeNotFound) => Ok(HubView::LinkEnded(LINK_ENDED)),
+        r => link_started(r),
+    }
+}
+
+/// True when a poll shows that the server waits for another link than the one on screen (it
+/// started over): the status holds no code, so the new one is read from the owner route.
+pub fn link_replaced(r: &Result<HubLinkStatus, HubLinkError>, cur: &LinkWaiting) -> bool {
+    matches!(r, Ok(HubLinkStatus { registered: false, pending: Some(p), .. })
+        if p.expires_at.saturating_mul(1000) != cur.expires_ms)
+}
+
 /// The view after a status poll while the link waits, or `None` to keep waiting. A registration
 /// ends the wait; a link that is gone ends it with its reason; the time passing ends it as
 /// expired. A failed poll keeps waiting (the next one may answer), unless the hub is off.
 pub fn view_after_poll(r: &Result<HubLinkStatus, HubLinkError>, cur: &LinkWaiting, now_ms: i64) -> Option<HubView> {
     match r {
         Ok(st) if st.registered => Some(HubView::Linked { name: linked_name(st) }),
-        Ok(HubLinkStatus { pending: Some(p), .. }) => {
-            let next = link_waiting(p, cur.sample);
-            if now_ms >= cur.expires_ms && now_ms >= next.expires_ms {
-                Some(HubView::LinkEnded(LINK_EXPIRED))
-            } else if next.user_code != cur.user_code || next.url != cur.url {
-                Some(HubView::LinkWaiting(next))
-            } else {
-                None
-            }
-        }
+        Ok(HubLinkStatus { pending: Some(_), .. }) => view_after_tick(cur, now_ms),
         Ok(st) if st.last_error.is_some() => Some(HubView::LinkEnded(LINK_ENDED)),
         Ok(_) => Some(HubView::LinkEnded(LINK_CANCELLED)),
         Err(HubLinkError::HubOff) => Some(HubView::LinkEnded(ERR_HUB_OFF)),
@@ -403,7 +411,7 @@ pub fn demo_request(code: &str) -> CodeRequestRows {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::api::{ApiError, HubLinkedDevice};
+    use crate::core::api::{ApiError, HubLinkedDevice, HubPendingWait};
 
     fn pending(code: &str, expires_at: i64) -> HubPendingLink {
         HubPendingLink {
@@ -421,28 +429,21 @@ mod tests {
             device: Some(HubLinkedDevice { name: "mini\u{202E}".into(), role: "main_server".into() }),
             ..Default::default()
         };
-        assert_eq!(link_state(Ok(linked), false), LinkState::Linked { name: "mini".into() });
-        let waiting = HubLinkStatus { pending: Some(pending("BCDF-GHJK", 100)), revoked: true, ..Default::default() };
-        match link_state(Ok(waiting), false) {
-            LinkState::Waiting(w) => {
-                assert_eq!((w.user_code.as_str(), w.expires_ms), ("BCDF-GHJK", 100_000));
-                assert_eq!(w.url, "https://darkpyonix.dev/link?code=BCDF-GHJK");
-                assert!(!w.sample);
-            }
-            s => panic!("{s:?}"),
-        }
-        assert_eq!(link_state(Ok(HubLinkStatus { revoked: true, ..Default::default() }), false), LinkState::Revoked);
+        assert_eq!(link_state(Ok(linked)), LinkState::Linked { name: "mini".into() });
+        let waiting = HubLinkStatus { pending: Some(HubPendingWait { expires_at: 100 }), revoked: true, ..Default::default() };
+        assert_eq!(link_state(Ok(waiting)), LinkState::Waiting);
+        assert_eq!(link_state(Ok(HubLinkStatus { revoked: true, ..Default::default() })), LinkState::Revoked);
         let ended = HubLinkStatus { last_error: Some("the link was denied".into()), ..Default::default() };
-        assert_eq!(link_state(Ok(ended), false), LinkState::LinkEnded);
-        assert_eq!(link_state(Ok(HubLinkStatus::default()), false), LinkState::NotLinked);
-        assert_eq!(link_state(Err(HubLinkError::HubOff), false), LinkState::HubOff);
-        assert_eq!(link_state(Err(HubLinkError::Api(ApiError::Peer("raw".into()))), false), LinkState::Failed(STATE_FAILED));
-        assert_eq!(link_state(Err(HubLinkError::HubUnreachable), false), LinkState::Failed(ERR_HUB_UNREACHABLE));
+        assert_eq!(link_state(Ok(ended)), LinkState::LinkEnded);
+        assert_eq!(link_state(Ok(HubLinkStatus::default())), LinkState::NotLinked);
+        assert_eq!(link_state(Err(HubLinkError::HubOff)), LinkState::HubOff);
+        assert_eq!(link_state(Err(HubLinkError::Api(ApiError::Peer("raw".into())))), LinkState::Failed(STATE_FAILED));
+        assert_eq!(link_state(Err(HubLinkError::HubUnreachable)), LinkState::Failed(ERR_HUB_UNREACHABLE));
 
         // The actions follow the state: link when not linked, ended or removed; approve when linked.
         assert!(can_link(&LinkState::NotLinked) && can_link(&LinkState::LinkEnded) && can_link(&LinkState::Revoked));
         assert!(!can_link(&LinkState::Linked { name: String::new() }) && !can_link(&LinkState::HubOff));
-        assert!(!can_link(&LinkState::Waiting(demo_waiting(0))));
+        assert!(!can_link(&LinkState::Waiting));
         assert!(can_approve(&LinkState::Linked { name: String::new() }));
         assert!(!can_approve(&LinkState::NotLinked) && !can_approve(&LinkState::Revoked));
         assert_eq!(link_pill(&LinkState::Linked { name: String::new() }).map(|p| p.0), Some("연결됨"));
@@ -463,13 +464,21 @@ mod tests {
             Ok(HubView::LinkWaiting(w)) => w,
             v => panic!("{v:?}"),
         };
-        assert_eq!(w.user_code, "BCDF-GHJK");
+        assert_eq!((w.user_code.as_str(), w.expires_ms), ("BCDF-GHJK", 1_000_000));
+        assert_eq!(w.url, "https://darkpyonix.dev/link?code=BCDF-GHJK");
+        assert!(!w.sample);
+        // 코드 보기 reads the same link from the owner route; one that is gone is the ended step.
+        assert_eq!(link_shown(&Ok(pending("BCDF-GHJK", 1_000))), Ok(HubView::LinkWaiting(w.clone())));
+        assert_eq!(link_shown(&Err(HubLinkError::CodeNotFound)), Ok(HubView::LinkEnded(LINK_ENDED)));
+        assert_eq!(link_shown(&Err(HubLinkError::LocalOnly)), Err(ERR_LOCAL_ONLY));
         assert_eq!(link_started(&Err(HubLinkError::AlreadyLinked)), Err(ERR_ALREADY_LINKED));
         assert_eq!(link_started(&Err(HubLinkError::ReadmitRequired)), Err(ERR_READMIT));
 
         // Polls: still waiting changes nothing; registered ends it; a gone link names its reason.
-        let still = HubLinkStatus { pending: Some(pending("BCDF-GHJK", 1_000)), ..Default::default() };
-        assert_eq!(view_after_poll(&Ok(still), &w, 10_000), None);
+        let waits = |expires_at| HubLinkStatus { pending: Some(HubPendingWait { expires_at }), ..Default::default() };
+        assert_eq!(view_after_poll(&Ok(waits(1_000)), &w, 10_000), None);
+        assert_eq!(view_after_poll(&Ok(waits(1_000)), &w, 1_000_000), Some(HubView::LinkEnded(LINK_EXPIRED)));
+        assert!(!link_replaced(&Ok(waits(1_000)), &w));
         let linked = HubLinkStatus {
             registered: true,
             device: Some(HubLinkedDevice { name: "mini".into(), role: "main_server".into() }),
@@ -479,9 +488,12 @@ mod tests {
         let denied = HubLinkStatus { last_error: Some("the link was denied".into()), ..Default::default() };
         assert_eq!(view_after_poll(&Ok(denied), &w, 10_000), Some(HubView::LinkEnded(LINK_ENDED)));
         assert_eq!(view_after_poll(&Ok(HubLinkStatus::default()), &w, 10_000), Some(HubView::LinkEnded(LINK_CANCELLED)));
-        // A new code (the server started over) replaces the shown one.
-        let other = HubLinkStatus { pending: Some(pending("ZXCV-BNMK", 2_000)), ..Default::default() };
-        assert!(matches!(view_after_poll(&Ok(other), &w, 10_000), Some(HubView::LinkWaiting(n)) if n.user_code == "ZXCV-BNMK"));
+        // Another link (the server started over) is seen by its other expiry, and only then is its
+        // code read.
+        assert!(link_replaced(&Ok(waits(2_000)), &w));
+        assert!(!link_replaced(&Ok(HubLinkStatus { registered: true, ..waits(2_000) }), &w));
+        assert!(!link_replaced(&Ok(HubLinkStatus::default()), &w));
+        assert!(!link_replaced(&Err(HubLinkError::HubUnreachable), &w));
         // A failed poll keeps waiting until the time passes; the hub turning off ends it.
         let failed: Result<HubLinkStatus, HubLinkError> = Err(HubLinkError::HubUnreachable);
         assert_eq!(view_after_poll(&failed, &w, 10_000), None);

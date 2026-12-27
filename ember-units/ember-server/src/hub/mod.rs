@@ -95,7 +95,8 @@ impl From<rusqlite::Error> for HubApiError {
     }
 }
 
-/// A pending link, as shown to the user.
+/// A pending link with its code, as shown to the owner. Whoever approves the code decides which
+/// account this server joins, so only owner routes answer it.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct PendingView {
     pub user_code: String,
@@ -113,6 +114,13 @@ impl From<&PendingLink> for PendingView {
             expires_at: p.expires_at,
         }
     }
+}
+
+/// A pending link in [`HubStatus`], which every reader gets: that the server waits, and until when.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PendingWait {
+    /// Unix seconds.
+    pub expires_at: i64,
 }
 
 /// `GET /api/hub`.
@@ -134,7 +142,8 @@ pub struct HubStatus {
     pub registered_at: Option<i64>,
     pub revoked: bool,
     pub revoked_at: Option<i64>,
-    pub pending: Option<PendingView>,
+    /// A link waits for approval. The code is in [`ServerHub::pending_link`] only.
+    pub pending: Option<PendingWait>,
     /// Why the last link attempt failed.
     pub last_error: Option<String>,
     pub sync_devices: bool,
@@ -457,7 +466,7 @@ impl ServerHub {
             registered_at: reg.as_ref().map(|r| r.registered_at),
             revoked: reg.as_ref().is_some_and(|r| r.is_revoked()),
             revoked_at: reg.as_ref().and_then(|r| r.revoked_at),
-            pending: link.pending.clone(),
+            pending: link.pending.as_ref().map(|p| PendingWait { expires_at: p.expires_at }),
             last_error: link.last_error.clone(),
             sync_devices: self.sync_devices.load(Ordering::Relaxed),
         })
@@ -547,6 +556,11 @@ impl ServerHub {
             state.task = Some(task);
         }
         view
+    }
+
+    /// The link this server waits for, with its code: for the owner only.
+    pub fn pending_link(&self) -> Option<PendingView> {
+        self.link.lock().unwrap().pending.clone()
     }
 
     /// Stops waiting for a pending link.

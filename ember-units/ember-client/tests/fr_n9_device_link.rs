@@ -376,7 +376,13 @@ async fn answer_health(stream: &mut ember_network::transport::BiStream) {
         }
         request.push(byte[0]);
     }
-    assert!(request.starts_with(b"GET /api/health "), "{}", String::from_utf8_lossy(&request));
+    // The app names the server in the request line (`GET http://ember-server/...`), as it always has
+    // over the transport; a server takes that form and the bare path alike.
+    let request = String::from_utf8(request).unwrap();
+    let mut line = request.split(' ');
+    let (method, target) = (line.next().unwrap(), line.next().unwrap());
+    let path = target.strip_prefix("http://ember-server").unwrap_or(target);
+    assert_eq!((method, path), ("GET", "/api/health"), "{request}");
     let body = r#"{"ok":true}"#;
     let head = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n", body.len());
     let _ = stream.write_all(head.as_bytes()).await;

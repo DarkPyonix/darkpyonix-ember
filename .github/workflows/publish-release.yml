@@ -110,6 +110,12 @@ jobs:
             if [ "$crate" = node ] && [ "${TARGET#linux-}" != "$TARGET" ]; then
               cp ember-units/ember-node/scripts/install-bwrap.sh "stage/$name/"
             fi
+            # The service file that keeps the agents when the server stops (FR-S8, #1574).
+            if [ "$crate" = server ]; then
+              service=ember-server.service
+              [ "${TARGET#macos-}" = "$TARGET" ] || service=ember.server.plist
+              cp "ember-units/ember-server/service/$service" "stage/$name/"
+            fi
             tar -C stage -czf "dist/$name.tar.gz" "$name"
             (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi > "$name.tar.gz.sha256")
           }

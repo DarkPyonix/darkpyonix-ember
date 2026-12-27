@@ -445,7 +445,7 @@ thread_local! {
 }
 
 fn breakpoint_editor() -> Element {
-    rsx! { BreakpointEditor { breakpoint: breakpoint(), style: "", send: record, close: |_| CLOSES.set(CLOSES.get() + 1) } }
+    rsx! { BreakpointEditor { breakpoint: BreakpointDraft::of(&breakpoint()), style: "", send: record, close: |_| CLOSES.set(CLOSES.get() + 1) } }
 }
 
 #[test]
@@ -525,11 +525,104 @@ fn fr_l31_42_breakpoint_editor_opens_only_when_asked_not_on_the_caret_line() {
     // The caret on line 2, the breakpoint's line, opens nothing (#1158): nothing asked for it.
     assert_eq!(controls.editing_target(&uri()), None);
     // Edit Breakpoint asks for it, for this breakpoint only, in its own file only.
-    controls.editing = Some("bp".into());
-    assert_eq!(controls.editing_target(&uri()).map(|bp| bp.id.as_str()), Some("bp"));
+    controls.editing = Some(Editing::Breakpoint("bp".into()));
+    assert_eq!(controls.editing_target(&uri()), Some(BreakpointDraft::of(&breakpoint())));
     assert_eq!(controls.editing_target(&UriComponents::remote("sample", "/work/other.py")), None);
-    controls.editing = Some("gone".into());
+    controls.editing = Some(Editing::Breakpoint("gone".into()));
     assert_eq!(controls.editing_target(&uri()), None);
+}
+
+#[test]
+fn fr_l31_42_escape_closes_the_breakpoint_editor() {
+    use dioxus_compose::html::prelude::dioxus_elements::{Code, Modifiers};
+    let mut dom = HtmlDom::new(breakpoint_editor);
+    dom.layout(1000.0, 600.0, 1.0);
+    let condition = dom.element_by_id("debug-breakpoint-condition").unwrap();
+    dom.input(condition, "count == 2");
+    CLOSES.set(0);
+    dom.key_down(condition, Key::Escape, Code::Escape, Modifiers::empty());
+    assert_eq!(CLOSES.get(), 1);
+    assert!(requests().is_empty(), "nothing is saved");
+}
+
+fn new_logpoint_editor() -> Element {
+    rsx! { BreakpointEditor { breakpoint: BreakpointDraft::new(&uri(), 1, true), style: "", send: record, close: |_| {} } }
+}
+
+#[test]
+fn fr_l31_42_a_new_breakpoint_is_added_when_its_editor_is_saved() {
+    let mut dom = HtmlDom::new(new_logpoint_editor);
+    dom.layout(1000.0, 600.0, 1.0);
+    let log = dom.element_by_id("debug-breakpoint-log");
+    assert!(log.is_some());
+    assert_eq!(dom.focused(), log, "a logpoint starts in its message");
+    dom.input(log.unwrap(), "here");
+    assert!(requests().is_empty(), "nothing is added before 저장");
+    click(&mut dom, "debug-save-breakpoint");
+    assert_eq!(
+        requests(),
+        [DebugRequest::AddBreakpoint {
+            uri: uri(),
+            line: 1,
+            column: None,
+            condition: None,
+            hit_condition: None,
+            log_message: Some("here".into()),
+        }]
+    );
+}
+
+#[test]
+fn fr_l31_42_a_new_breakpoint_has_its_editor_in_its_own_file_only() {
+    let controls = DebugControls {
+        editing: Some(Editing::New { uri: uri(), line: 5, log: false }),
+        ..Default::default()
+    };
+    assert_eq!(controls.editing_target(&uri()), Some(BreakpointDraft::new(&uri(), 5, false)));
+    assert_eq!(controls.editing_target(&UriComponents::remote("sample", "/work/other.py")), None);
+}
+
+#[test]
+fn fr_l31_42_a_secondary_press_asks_for_the_menu_over_the_gutter_only() {
+    use compose_rust::{PointerEvent, PointerType, WheelDeltaMode};
+    let at = |kind, gutter_line| CodePointer {
+        event: PointerEvent::new(kind, 1, PointerType::Mouse, 0.0, 0.0, 2, 0, 0, 0, 0.0, 0.0, WheelDeltaMode::Pixel, 0),
+        position: None,
+        gutter_line,
+    };
+    assert_eq!(gutter_menu_line(&at(PointerKind::ContextMenu, Some(0))), Some(1), "lines are counted from 1");
+    assert_eq!(gutter_menu_line(&at(PointerKind::ContextMenu, None)), None, "over the text");
+    assert_eq!(gutter_menu_line(&at(PointerKind::Down, Some(0))), None, "a press toggles, on its own path");
+}
+
+#[test]
+fn fr_l31_42_the_gutter_menu_offers_what_its_line_can_do() {
+    let labels = |view: &DebugView, line| gutter_menu_items(view, &uri(), line).into_iter().map(|(label, _)| label).collect::<Vec<_>>();
+    let mut view = DebugView { breakpoints: vec![breakpoint()], ..Default::default() };
+    assert_eq!(labels(&view, 1), ["중단점 추가", "조건부 중단점 추가", "로그포인트 추가"]);
+    assert_eq!(labels(&view, 2), ["중단점 제거", "중단점 편집", "중단점 사용 안 함"]);
+    // Turning it off keeps its condition and hit count.
+    assert_eq!(
+        gutter_menu_items(&view, &uri(), 2)[2].1,
+        GutterChoice::Send(DebugRequest::EditBreakpoint {
+            id: "bp".into(),
+            condition: Some("count > 0".into()),
+            hit_condition: Some("3".into()),
+            log_message: None,
+            enabled: false,
+        })
+    );
+    view.breakpoints[0].enabled = false;
+    assert_eq!(labels(&view, 2)[2], "중단점 사용");
+    view.breakpoints[0].log_message = Some("here".into());
+    assert_eq!(labels(&view, 2), ["로그포인트 제거", "로그포인트 편집", "로그포인트 사용"]);
+}
+
+#[test]
+fn fr_l31_42_the_gutter_menu_stays_inside_the_code_area() {
+    let pane = Some(PaneBox { x: 300.0, y: 100.0, width: 800.0, height: 600.0 });
+    assert!(gutter_menu_style(310.0, 200.0, pane).contains("left:310px; top:200px;"));
+    assert!(gutter_menu_style(1090.0, 690.0, pane).contains("left:860px; top:586px;"));
 }
 
 fn stopped_at(line: u32, column: u32) -> StoppedLocation {

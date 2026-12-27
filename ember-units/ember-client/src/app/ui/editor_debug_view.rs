@@ -33,7 +33,7 @@ use serde_json::Value;
 
 use super::editor::ToolWindow;
 use super::editor_workbench::{
-    PendingGoto, Shared,
+    Shared,
     page::{icon, icon_tone},
 };
 use crate::app::editor_host::HostCommand;
@@ -1062,25 +1062,18 @@ fn open_launch_json(s: &Shared, text: String) {
     s.host.send(HostCommand::OpenLaunchJson { text });
 }
 
-fn goto(s: &Shared, uri: &UriComponents, line: u32) {
-    reveal(s, uri, line, 1);
+fn goto(s: &Shared, uri: &UriComponents, line: u32) -> Shared {
+    reveal(s, uri, line, 1)
 }
 
 /// Open `uri`, put the caret at the 1-based `line` and `column` and scroll it into the middle
 /// of the editor, as Code-OSS opens a stack frame (`openStackFrame`).
-pub(crate) fn reveal(s: &Shared, uri: &UriComponents, line: u32, column: u32) {
+/// Returns the window that shows it.
+pub(crate) fn reveal(s: &Shared, uri: &UriComponents, line: u32, column: u32) -> Shared {
     let path = uri.path.clone();
-    super::editor_workbench::page::open_tab_file(s, &path);
-    let mut next_goto_id = s.next_goto_id;
-    let id = *next_goto_id.read();
-    *next_goto_id.write() += 1;
-    let mut pending_goto = s.pending_goto;
-    pending_goto.set(Some(PendingGoto {
-        id,
-        path,
-        line: line.saturating_sub(1),
-        col: column.saturating_sub(1),
-    }));
+    let shown = super::editor_workbench::page::open_tab_file(s, &path);
+    shown.go_to(&path, line.saturating_sub(1), column.saturating_sub(1));
+    shown
 }
 
 /// What a click in the window asks for.
@@ -1112,12 +1105,12 @@ pub(crate) fn act(s: &Shared, action: ViewAction) {
         ViewAction::Debug(request) => {
             s.host.send(HostCommand::Debug(request));
         }
-        ViewAction::Goto { uri, line } => goto(s, &uri, line),
+        ViewAction::Goto { uri, line } => { goto(s, &uri, line); }
         ViewAction::EditBreakpoint { id, uri, line } => {
             super::editor_debug::edit_breakpoint(s, id);
-            goto(s, &uri, line);
+            let shown = goto(s, &uri, line);
             // The condition field takes the keyboard, not the file's editor.
-            s.pending_focus.borrow_mut().take();
+            shown.pending_focus.borrow_mut().take();
         }
         ViewAction::OpenLaunch => open_launch_json(s, initial_launch_json(&[], &[])),
         ViewAction::FindDebuggers => show(s, ToolWindow::Extensions),

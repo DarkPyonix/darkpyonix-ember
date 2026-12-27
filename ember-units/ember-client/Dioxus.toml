@@ -16,6 +16,9 @@ android_main_activity = "android/MainActivity.kt"
 # and renaming off rather than guess which classes JNI needs.
 [android]
 proguard_rules = ["android/proguard-keep.pro"]
+# The version code and the one processor the app is built for (FR-L36, #1625). The plugin is
+# android/buildSrc, which scripts/build-android.sh puts into the generated project.
+gradle_plugins = ["ember-package"]
 
 [bundle]
 identifier = "dev.darkpyonix.ember"

@@ -80,7 +80,7 @@ need 'name: Client app \(android-arm64\)' 'Android job must be named "Client app
 need 'scripts/build-android\.sh --release --cargo-args=--locked' 'Android job must build with build-android.sh --release and --locked'
 need 'DX_VERSION: "[0-9]+\.[0-9]+\.[0-9]+"' 'dioxus-cli version must be pinned'
 need 'targets: aarch64-linux-android' 'Android job needs the aarch64-linux-android target'
-need 'lib/arm64-v8a/libmain\.so' 'Android job must check the APK holds lib/arm64-v8a/libmain.so'
+need '^ *python3 \.github/scripts/release/check-apk\.py "\$\{TAG#v\}" "\$apk"$' 'Android job must check the version code and the libraries of the APK (check-apk.py)'
 need 'apksigner" verify --print-certs' 'Android job must report how the APK is signed'
 need 'ember-app-\$TAG-android-arm64\.apk' 'APK must be named ember-app-<tag>-android-arm64.apk'
 need 'name: dpx-ember-app-android-arm64' 'Android artifact dpx-ember-app-android-arm64 missing'

@@ -7001,6 +7001,15 @@ mod tests {
         }
     }
 
+    /// The first frame is drawn before the room is measured, and a narrow window leaves little.
+    #[test]
+    fn fr_l18_5_a_room_of_no_width_does_not_end_the_app() {
+        let p = super::ember_theme().palette;
+        for room in [0.0_f32, 1.0, 5.0, 8.0] {
+            assert!(super::tl_plot_svg(&fr_l18_5_fixture(), room, Some(0), p).ends_with("</svg>"), "{room}");
+        }
+    }
+
     /// The picture's room and the ticks' room are the same: no padding around either, the picture
     /// is drawn at the measured width, and each tick starts its own quarter.
     #[test]

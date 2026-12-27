@@ -48,5 +48,6 @@ pub mod owner_preferences;
 pub mod hub_pairing;
 pub mod this_device;
 pub mod key_problem;
+pub mod port_taken;
 pub mod self_update;
 pub mod owner_claim;

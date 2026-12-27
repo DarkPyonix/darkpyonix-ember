@@ -7,7 +7,7 @@
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use compose_rust::runtime::{Composable, disposable_effect, mutable_state_of, on_dispose, remember};
+use compose_rust::runtime::{Composable, MutableState, disposable_effect, mutable_state_of, on_dispose, remember};
 use compose_rust::schema::Window;
 use compose_rust::ui::Modifier;
 
@@ -18,7 +18,7 @@ use crate::app::key_problem::{KeyProblem, LEAD, QUIT, REOPEN, RETRY, TITLE};
 
 /// The window's size, and the room its own title bar controls take at the top.
 const SIZE: (u16, u16) = (560, 520);
-const TOP_PADDING: f32 = 48.0;
+pub(super) const TOP_PADDING: f32 = 48.0;
 
 static PROBLEM: OnceLock<KeyProblem> = OnceLock::new();
 static RETRY_ASKED: AtomicBool = AtomicBool::new(false);
@@ -34,27 +34,45 @@ pub fn launch(problem: KeyProblem) -> bool {
 /// problem, the first.
 pub fn launch_parts(problem: KeyProblem) -> (compose_rust::LaunchBuilder, fn()) {
     let _ = PROBLEM.set(problem);
+    (question_builder(), KeyProblemRoot)
+}
+
+/// The builder of a process whose only window is a [`question_window`].
+pub(super) fn question_builder() -> compose_rust::LaunchBuilder {
     let builder = compose_rust::LaunchBuilder::new()
         .with_theme(crate::app::ui::fonts::app_theme(ThemePref::default().color_scheme()))
         .with_window(window_chrome(Window::new().with_title("Ember").with_size(SIZE.0, SIZE.1)));
-    let builder = if MULTI_WINDOW {
+    if MULTI_WINDOW {
         builder.windows().on_last_window_closed(compose_rust::schema::LastWindowClosed::Exit)
     } else {
         builder
-    };
-    (builder, KeyProblemRoot)
+    }
 }
 
 /// On a desktop a window that its buttons close; on Android the one screen, with no buttons,
 /// because the OS starts apps there.
 #[Composable]
 pub fn KeyProblemRoot() {
-    use compose_rust::ui::Window;
     let Some(problem) = PROBLEM.get() else { return };
     if !MULTI_WINDOW {
         KeyProblemScreen(problem, None::<fn(bool)>);
         return;
     }
+    question_window(move |open| {
+        KeyProblemScreen(
+            problem,
+            Some(move |retry: bool| {
+                RETRY_ASKED.store(retry, Ordering::SeqCst);
+                open.set(false);
+            }),
+        );
+    });
+}
+
+/// A window of its own for one question of a process without a shell. `screen` closes it by setting
+/// its argument to false.
+pub(super) fn question_window(screen: impl Fn(MutableState<bool>) + Clone + 'static) {
+    use compose_rust::ui::Window;
     // The appearance is reported after the first composition, and nothing else redraws this window
     // (reading `system_scheme` does not subscribe).
     let reports = remember(|| mutable_state_of(0u32));
@@ -75,13 +93,7 @@ pub fn KeyProblemRoot() {
         size = (f32::from(SIZE.0), f32::from(SIZE.1)),
         chrome = chrome,
         {
-            KeyProblemScreen(
-                problem,
-                Some(move |retry: bool| {
-                    RETRY_ASKED.store(retry, Ordering::SeqCst);
-                    open.set(false);
-                }),
-            );
+            screen(open);
         }
     );
 }

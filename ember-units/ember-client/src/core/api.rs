@@ -2212,14 +2212,13 @@ impl Api {
         self.get(&target.prefix()).await
     }
 
-    /// Offers files as device `from`. With `peer_id` the receiver requires a registered device.
+    /// Offers files as device `from`, the name shown. Which device sends is the connection's.
     pub async fn offer_transfer(
         &self,
         from: &str,
-        peer_id: Option<&str>,
         files: &[crate::core::transfers::DeclaredFile],
     ) -> ApiResult<crate::core::transfers::OfferCreated> {
-        self.offer_transfer_at(&TransferTarget::Server, from, peer_id, files).await
+        self.offer_transfer_at(&TransferTarget::Server, from, files).await
     }
 
     /// [`Api::offer_transfer`] to `target`.
@@ -2227,10 +2226,9 @@ impl Api {
         &self,
         target: &TransferTarget,
         from: &str,
-        peer_id: Option<&str>,
         files: &[crate::core::transfers::DeclaredFile],
     ) -> ApiResult<crate::core::transfers::OfferCreated> {
-        let body = json!({ "from": from, "peer_id": peer_id, "files": files });
+        let body = json!({ "from": from, "files": files });
         Self::decode(self.post(&format!("{}/offers", target.prefix()), body).await?)
     }
 

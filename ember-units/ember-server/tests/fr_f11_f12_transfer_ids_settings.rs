@@ -30,6 +30,21 @@ async fn call_json(app: &axum::Router, method: &str, uri: &str, body: Option<Val
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
+/// An offer from `peer`, as the transport delivers it: the peer is the connection's.
+async fn offer_from(app: &axum::Router, peer: PeerId, body: Value) -> (StatusCode, Value) {
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/api/transfers/offers")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+        .unwrap();
+    req.extensions_mut().insert(axum::extract::ConnectInfo(peer));
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
 fn app_over(dir: &std::path::Path, peer: PeerId) -> axum::Router {
     let store = Arc::new(Store::open_in_memory().unwrap());
     let devices = Devices::open(store).unwrap();
@@ -38,12 +53,7 @@ fn app_over(dir: &std::path::Path, peer: PeerId) -> axum::Router {
 }
 
 async fn offer_and_accept(app: &axum::Router, peer: PeerId) -> (String, Value) {
-    let (st, created) = call_json(
-        app,
-        "POST",
-        "/api/transfers/offers",
-        Some(json!({ "from": "Phone", "peer_id": peer.to_string(), "files": [{ "name": "a.txt", "size": 20 }] })),
-    )
+    let (st, created) = offer_from(app, peer, json!({ "from": "Phone", "files": [{ "name": "a.txt", "size": 20 }] }))
     .await;
     assert_eq!(st, StatusCode::CREATED, "{created}");
     let id = created["id"].as_str().unwrap().to_string();

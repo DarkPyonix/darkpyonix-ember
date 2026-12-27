@@ -177,6 +177,12 @@ pub struct Caller {
     pub scope: Scope,
 }
 
+/// The device a request came from: the peer id the transport authenticated. `None` on the local
+/// listener. A peer id in a request body is only a claim and is never used for this.
+pub fn connected_peer(ext: &axum::http::Extensions) -> Option<PeerId> {
+    ext.get::<ConnectInfo<PeerId>>().map(|c| c.0)
+}
+
 /// `GET /api/whoami` (FR-N8): which door the call came through, the caller's peer id over the
 /// transport, and its scope. The local listener (behind the server token) is `local` and `full`.
 /// A transport router served without [`enforce`] gives every admitted device `full`.

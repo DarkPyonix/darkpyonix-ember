@@ -128,7 +128,7 @@ def lacking(names: list[str]) -> set[str]:
     folder = next((at for at, held in folders.items() if "ember-app" in held), None)
     if folder is None:
         return programs()
-    needed = programs() | ({"UpdateMac"} if folder.match("*.app/Contents/MacOS") else set())
+    needed = programs() | ({"UpdateMac"} if folder.match("Contents/MacOS") else set())
     return needed - folders[folder]
 
 

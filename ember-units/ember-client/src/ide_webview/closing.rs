@@ -9,6 +9,8 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use crate::ide_webview::cli::USER_CLOSED_EXIT_CODE;
+
 /// Answers `true` when the page may close.
 pub const ASK_PAGE_JS: &str = "window.dispatchEvent(new Event('beforeunload', { cancelable: true }))";
 /// How often the page is asked, and for how long.
@@ -25,6 +27,17 @@ pub enum Why {
     User,
     /// The app ended.
     App,
+}
+
+impl Why {
+    /// What the program ends with when this closes its last window (SPEC FR-P8 (3)): the user's own
+    /// code, so the app forgets the window, or 0 with the app, so it is kept.
+    pub fn exit_code(self) -> i32 {
+        match self {
+            Why::User => USER_CLOSED_EXIT_CODE,
+            Why::App => 0,
+        }
+    }
 }
 
 /// What a wish to close leads to.
@@ -173,6 +186,25 @@ mod tests {
         let OnClose::Ask(late) = c.request("b", Why::App) else { panic!() };
         c.give_up("b", late);
         assert_eq!(c.close("b"), Why::App);
+    }
+
+    /// SPEC FR-P8 (3): the app reads a user's close from the exit code, and the app's own end is no such
+    /// close. Each way a close is decided ends with the code of who asked for it.
+    #[test]
+    fn fr_p8_windows_a_user_close_exits_with_its_own_code() {
+        let user = crate::app::ide::WEBVIEW_USER_CLOSED_EXIT_CODE;
+        let mut c = Closings::default();
+        // The page lets it go.
+        c.request("a", Why::User);
+        assert_eq!(c.close("a").exit_code(), user);
+        // The page did not answer, and the user closes it anyway.
+        let OnClose::Ask(attempt) = c.request("a", Why::User) else { panic!() };
+        c.give_up("a", attempt);
+        assert_eq!(c.request("a", Why::User), OnClose::CloseNow);
+        assert_eq!(c.close("a").exit_code(), user);
+        // The app ended.
+        c.request("a", Why::App);
+        assert_eq!(c.close("a").exit_code(), 0);
     }
 
     #[test]

@@ -765,6 +765,11 @@ pub mod page {
             crate::app::ui::editor_debug::run_without_debugging(s);
             return;
         }
+        // F9: Toggle Breakpoint (`editor.debug.action.toggleBreakpoint`).
+        if action == Action::ToggleBreakpoint {
+            crate::app::ui::editor_debug::toggle_at_caret(s);
+            return;
+        }
         if action == Action::Ask {
             let mut stripes = s.stripes;
             if !stripes.read().is_selected(ToolWindow::Agent) {
@@ -1927,6 +1932,8 @@ pub mod page {
                     match page_key_resolution(&key_s, keymap, &name, m) {
                         crate::app::ui::editor_settings::KeyResolution::Default
                         | crate::app::ui::editor_settings::KeyResolution::Unbound => {}
+                        // The code editor takes this key itself while it has the keyboard.
+                        crate::app::ui::editor_settings::KeyResolution::Action(action) if action.key_needs_code_focus() => {}
                         crate::app::ui::editor_settings::KeyResolution::Action(action) => {
                             event.prevent_default();
                             run_action(&key_s, action);

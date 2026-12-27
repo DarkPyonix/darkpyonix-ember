@@ -135,7 +135,10 @@ try {
   console.log("[ose-autosave] passed");
 } finally {
   await browser?.close();
+  const ended = new Promise((done) => server.once("exit", done));
   try {
     process.kill(-server.pid, "SIGTERM");
+    await Promise.race([ended, sleep(10000)]);
+    process.kill(-server.pid, "SIGKILL");
   } catch {}
 }

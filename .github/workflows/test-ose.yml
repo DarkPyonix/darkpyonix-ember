@@ -16,6 +16,8 @@
 # Persistent terminals (SPEC FR-P9 acceptance (6), #1238): on each live target, with only the core
 # DarkPyonix manager running, a terminal opened in the OSE editor survives a window reload and an
 # editor server restart, then the Ember client lists it and kills it (.github/scripts/ose/terminals.sh).
+# The same job checks that a VS Code window's restored text is not saved while the folder's settings
+# are late (SPEC FR-P8, #1618; .github/scripts/ose/autosave.sh).
 name: OSE build
 
 on:
@@ -343,6 +345,10 @@ jobs:
 
       - name: Terminal survives a window reload and an editor server restart; the client lists and kills it
         run: .github/scripts/ose/terminals.sh "${{ steps.ose.outputs.dir }}" "$DPX_BIN"
+
+      - name: Restored text is not saved while the folder's settings are late (FR-P8, #1618)
+        if: ${{ !cancelled() && steps.ose.outcome == 'success' }}
+        run: .github/scripts/ose/autosave.sh "${{ steps.ose.outputs.dir }}"
 
       - name: No keeper or editor left running
         if: ${{ !cancelled() }}

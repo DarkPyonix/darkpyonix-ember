@@ -183,8 +183,10 @@ pub const DETACH_JS: &str = include_str!("../../assets/ide-webview/detach.js");
 
 /// The workbench settings defaults the window adds: VS Code's own drag-a-tab-out-of-the-window
 /// gesture would open a second window for the same gesture as tab detach. `detach.js` also
-/// guards at run time when a user turns it on.
-pub const WORKBENCH_DEFAULTS_JSON: &str = r#"{"workbench.editor.dragToOpenWindow":false}"#;
+/// guards at run time when a user turns it on. Auto save is off by default, as in the desktop
+/// program (FR-P8 (3), #1618): in a browser it is on, and restored text would be saved before the
+/// folder's settings are read.
+pub const WORKBENCH_DEFAULTS_JSON: &str = r#"{"files.autoSave":"off","workbench.editor.dragToOpenWindow":false}"#;
 
 const DEFAULTS_JS: &str = include_str!("../../assets/ide-webview/defaults.js");
 
@@ -350,6 +352,7 @@ mod tests {
         assert!(script.contains(HANDLER_NAME), "the bridge shim comes first");
         assert!(script.find("window.ipc.postMessage") < script.find("tab_detach"));
         assert!(script.contains("\"workbench.editor.dragToOpenWindow\":false"));
+        assert!(script.contains("\"files.autoSave\":\"off\""), "FR-P8 (3), #1618");
         assert!(script.contains("vscode-workbench-web-configuration"));
         assert!(script.contains("configurationDefaults"));
         assert!(script.contains("hasOwnProperty.call(cur, k)"), "a default already given is kept");

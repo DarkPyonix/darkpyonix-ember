@@ -453,6 +453,8 @@ impl Book {
                     o.state = TransferState::Queued;
                     if !o.resumable {
                         o.done = 0;
+                        // Read again: the old hash and size are of a file that may have changed.
+                        o.prepared = None;
                     }
                     Plan::Restart(o.local_id.clone())
                 }
@@ -1112,6 +1114,31 @@ mod tests {
         let o = b.outgoing_mut(&id).unwrap();
         assert!(!o.resumable);
         assert_eq!(o.done, 0);
+    }
+
+    /// FR-X9d (3): the retry of a send whose file changed offers the file as it is now. With the
+    /// old size and hash it would be refused every time.
+    #[test]
+    fn fr_x9d_a_changed_file_is_read_again_and_an_interrupted_one_is_not() {
+        let prepared = |b: &mut Book, id: &str| {
+            b.outgoing_mut(id).unwrap().prepared = Some(vec![LocalFile {
+                path: PathBuf::from("a.txt"),
+                declared: wire::DeclaredFile { name: "a.txt".into(), size: 1000, sha256: None },
+                modified: None,
+            }]);
+        };
+        let (mut b, id) = sending_book();
+        prepared(&mut b, &id);
+        b.finish_send(&id, &Err(TransferError::Changed("a.txt".into())));
+        assert_eq!(b.plan_control(&id, TransferAction::Retry), Plan::Restart(id.clone()));
+        let o = b.outgoing_mut(&id).unwrap();
+        assert!(o.prepared.is_none() && !o.resumable && o.done == 0);
+
+        let (mut b, id) = sending_book();
+        prepared(&mut b, &id);
+        b.finish_send(&id, &Err(TransferError::Connection));
+        assert_eq!(b.plan_control(&id, TransferAction::Retry), Plan::Restart(id.clone()));
+        assert!(b.outgoing_mut(&id).unwrap().prepared.is_some(), "a resume keeps what it offered");
     }
 
     #[test]

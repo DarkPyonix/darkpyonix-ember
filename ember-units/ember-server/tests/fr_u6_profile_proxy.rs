@@ -265,3 +265,23 @@ async fn fr_u6_a_proxy_key_no_profile_names_any_more_is_deleted() {
     put("pf-1", None).await;
     assert_eq!(kept(), [shared], "a key made for something else stays");
 }
+
+#[tokio::test]
+async fn fr_u6_the_profiles_whose_proxy_does_not_answer_are_listed() {
+    let f = fx(AgentKind::ClaudeCode);
+    let account = f.account("a");
+    // One address answers, with a refusal; the other had a listener that is gone.
+    let live = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = format!("http://{}", live.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(live, axum::Router::new()).await });
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let down = format!("http://{}", gone.local_addr().unwrap());
+    drop(gone);
+    f.profile("up", &account, Some(&up), None);
+    f.profile("down", &account, Some(&down), None);
+    f.profile("off", &account, None, None);
+    let (st, body) = f.call(Method::GET, "/api/agents/unreachable-proxies").await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let got: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(got, serde_json::json!({ "profiles": [{ "id": "down", "name": "down", "proxy": down }] }));
+}

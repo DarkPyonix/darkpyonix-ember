@@ -69,6 +69,28 @@ paths:
                     type: array
                     items: {$ref: '#/components/schemas/Profile'}
         '401': {$ref: '#/components/responses/AuthenticationRequired'}
+  /api/agents/unreachable-proxies:
+    get:
+      summary: Ask the model proxy of every profile and list the profiles whose proxy does not answer
+      responses:
+        '200':
+          description: Profiles whose proxy cannot be reached from the server
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [profiles]
+                properties:
+                  profiles:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, proxy]
+                      properties:
+                        id: {type: string}
+                        name: {type: string}
+                        proxy: {type: string}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
   /api/agents/profiles/{id}:
     parameters:
       - name: id

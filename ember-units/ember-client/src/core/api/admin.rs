@@ -450,6 +450,19 @@ pub struct ServerProfile {
     pub proxy_provider: Option<String>,
 }
 
+/// A profile whose model proxy the server cannot reach.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DownProxy {
+    pub id: String,
+    pub name: String,
+    pub proxy: String,
+}
+
+#[derive(Deserialize)]
+struct DownProxies {
+    profiles: Vec<DownProxy>,
+}
+
 #[derive(Deserialize)]
 struct CreatedProvider {
     id: String,
@@ -859,6 +872,12 @@ impl Api {
     pub async fn put_agent_profile(&self, profile: &ServerProfile) -> ApiResult<ServerProfile> {
         let path = format!("/agents/profiles/{}", seg(&profile.id));
         self.call_json(Method::PUT, &path, Some(Self::to_body(profile)?)).await
+    }
+
+    /// `GET /api/agents/unreachable-proxies`: the profiles whose model proxy does not answer (FR-U6).
+    pub async fn unreachable_proxies(&self) -> ApiResult<Vec<DownProxy>> {
+        let r: DownProxies = self.call_json(Method::GET, "/agents/unreachable-proxies", None).await?;
+        Ok(r.profiles)
     }
 
     /// `POST /api/providers`: seals the key of a profile's model proxy on the server (FR-U6) and

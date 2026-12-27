@@ -180,6 +180,7 @@ fn push_changes(before: &AgentStore, after: &AgentStore) {
                 }
             }
             crate::app::bridge::refresh_agent_settings(s).await;
+            crate::app::bridge::check_proxies(s);
             failed
         },
         |failed| {

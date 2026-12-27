@@ -77,6 +77,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("DELETE", "/api/agents/profiles/{id}", Owner),
     ("PUT", "/api/agents/profiles/{id}", Owner),
     ("GET", "/api/agents/settings", Token),
+    ("GET", "/api/agents/unreachable-proxies", Token),
     ("PUT", "/api/agents/{agent}/settings", Owner),
     ("GET", "/api/browsers", Token),
     ("DELETE", "/api/browsers/{project}", Token),

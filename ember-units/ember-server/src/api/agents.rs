@@ -10,6 +10,7 @@
 //! | GET    | `/api/agents/profiles` | → `{profiles: [Profile]}` (FR-L20d) |
 //! | PUT    | `/api/agents/profiles/{id}` | `ProfileBody` → `Profile`; shape 422, bad value 400, harness change of a default 409 |
 //! | DELETE | `/api/agents/profiles/{id}` | → 204; unknown 404, a harness default 409 |
+//! | GET    | `/api/agents/unreachable-proxies` | → `{profiles: [{id, name, proxy}]}`: the profiles whose model proxy does not answer (FR-U6) |
 //! | GET    | `/api/agents/models` | → `{agents: [{agent, models: [{id, name, efforts, default_effort}], modes, error?}]}` (FR-L20e) |
 
 use std::sync::Arc;
@@ -40,6 +41,7 @@ pub fn routes() -> Router<Arc<Sessions>> {
         .route("/api/agents/defaults", get(get_agent_defaults).put(put_agent_defaults))
         .route("/api/agents/models", get(get_models))
         .route("/api/agents/profiles", get(list_profiles))
+        .route("/api/agents/unreachable-proxies", get(unreachable_proxies))
         .route("/api/agents/profiles/{id}", put(put_profile).delete(delete_profile))
         .route("/api/agents/{agent}/settings", put(put_agent_settings))
 }
@@ -299,6 +301,35 @@ async fn put_agent_defaults(
 /// `GET /api/agents/profiles` (FR-L20d).
 async fn list_profiles(State(s): State<Arc<Sessions>>) -> ApiResult<impl IntoResponse> {
     Ok(Json(json!({ "profiles": profiles::list(s.store())? })))
+}
+
+/// How long a model proxy may take to answer before it counts as unreachable.
+const PROXY_ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// `GET /api/agents/unreachable-proxies` (FR-U6): asks every profile's model proxy now, from this
+/// computer, because the agents run here. Any answer counts, a refusal too: it says that something
+/// serves the address. No key is sent.
+async fn unreachable_proxies(State(s): State<Arc<Sessions>>) -> ApiResult<impl IntoResponse> {
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(PROXY_ANSWER_TIMEOUT)
+        .build()
+        .map_err(anyhow::Error::from)?;
+    let mut asked = Vec::new();
+    for p in profiles::list(s.store())? {
+        let Some(proxy) = p.body.proxy else { continue };
+        let request = http.get(proxy.trim()).send();
+        asked.push((json!({ "id": p.id, "name": p.body.name, "proxy": proxy }), tokio::spawn(request)));
+    }
+    let mut down = Vec::new();
+    for (profile, answer) in asked {
+        let answer = answer.await.map_err(anyhow::Error::from)?;
+        // A builder error is an address no agent can use either.
+        if answer.is_err_and(|e| e.is_connect() || e.is_timeout() || e.is_builder()) {
+            down.push(profile);
+        }
+    }
+    Ok(Json(json!({ "profiles": down })))
 }
 
 /// `PUT /api/agents/profiles/{id}`: create or replace (FR-L20d). A profile that is some harness's

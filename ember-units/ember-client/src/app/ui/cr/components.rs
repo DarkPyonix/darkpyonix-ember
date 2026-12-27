@@ -4999,6 +4999,7 @@ mod tests {
         on_dismiss: Option<u64>,
         on_click: Option<u64>,
         text: Option<String>,
+        name: Option<String>,
     }
 
     struct ModalHost {
@@ -5047,6 +5048,7 @@ mod tests {
                                 on_dismiss: None,
                                 on_click: None,
                                 text: None,
+                                name: None,
                             },
                         );
                     }
@@ -5077,6 +5079,11 @@ mod tests {
                     Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) } => {
                         if let Some(n) = self.nodes.get_mut(&node_id) {
                             n.text = Some(s.to_string());
+                        }
+                    }
+                    Mutation::SetProp { node_id, property: PropertyKind::AccessibleName, value: PropertyValue::String(s) } => {
+                        if let Some(n) = self.nodes.get_mut(&node_id) {
+                            n.name = Some(s.to_string());
                         }
                     }
                     _ => {}
@@ -5149,6 +5156,25 @@ mod tests {
 
         fn rebuild(&mut self) {
             let bytes = self.host.rebuild().expect("rebuild").to_vec();
+            self.apply(&bytes);
+        }
+
+        fn has_text(&self, want: &str) -> bool {
+            self.nodes.values().any(|n| n.text.as_deref() == Some(want))
+        }
+
+        /// Presses the button with this accessible name.
+        fn click_named(&mut self, name: &str) {
+            let (node_id, handler_id) = self
+                .nodes
+                .values()
+                .find_map(|n| Some((n.id, n.on_click.filter(|_| n.name.as_deref() == Some(name))?)))
+                .unwrap_or_else(|| panic!("no button named {name}"));
+            let (bytes, _) = self
+                .host
+                .dispatch(HostEvent::new(node_id, handler_id, EventPayload::Clicked))
+                .expect("click");
+            let bytes = bytes.to_vec();
             self.apply(&bytes);
         }
 
@@ -5264,6 +5290,38 @@ mod tests {
                 mh.apply(&bytes);
                 assert_eq!(mh.nodes.len(), closed, "nothing stays behind at {w}");
             }
+        }
+        crate::app::ui::window_size::set_opened_for_test(None);
+    }
+
+    /// NFR-L6 [leader, 2026-12-28]: what the user chose in a sheet is there when it opens again:
+    /// a folded card of 세션 정보 stays folded and the other cards stay open. The wide panel
+    /// keeps it the same way when it is hidden and shown.
+    #[test]
+    fn nfr_l6_a_folded_card_stays_folded_when_the_panel_opens_again() {
+        use crate::app::ui::cr::session::{SingleView, PANEL_TOGGLE_NAME};
+        let _guard = crate::app::services::test_guard();
+        for (w, h, sheet) in [(390.0, 844.0, true), (1440.0, 900.0, false)] {
+            crate::app::ui::window_size::set_opened_for_test(Some((w, h)));
+            let mut mh = ModalHost::new(|| SingleView("demo-s1", None, || {}));
+            if sheet {
+                assert!(!mh.has_text("환경"), "the sheet starts closed");
+                mh.click_named(PANEL_TOGGLE_NAME);
+            }
+            assert!(mh.has_text("환경") && mh.has_text("작업 폴더"), "the cards start open at {w}");
+            mh.click_text("환경");
+            assert!(!mh.has_text("작업 폴더"), "환경 is folded at {w}");
+            if sheet {
+                mh.press_escape();
+            } else {
+                mh.click_named(PANEL_TOGGLE_NAME);
+            }
+            assert!(!mh.has_text("환경"), "nothing of the closed panel is built at {w}");
+            mh.click_named(PANEL_TOGGLE_NAME);
+            assert!(mh.has_text("환경"), "the panel is back at {w}");
+            assert!(!mh.has_text("작업 폴더"), "환경 is still folded at {w}");
+            mh.click_text("환경");
+            assert!(mh.has_text("작업 폴더"), "and unfolds at {w}");
         }
         crate::app::ui::window_size::set_opened_for_test(None);
     }

@@ -4,7 +4,8 @@
 //! - Header: title, project, agent, account, model, status, the session's current computer
 //!   (with a switch menu, FR-X3) and "IDE 열기" (Ember / VS Code / Gateway, FR-L7).
 //! - Transcript in a `LazyColumn` ([`super::transcript_list`]), keyed by event sequence so a
-//!   streaming reply growing at the bottom does not disturb the rows above: user and assistant messages, collapsible tool-call
+//!   streaming reply growing at the bottom does not disturb the rows above; only the rows in
+//!   sight are built (NFR-L7): user and assistant messages, collapsible tool-call
 //!   cards with their results, approval cards (allow once / always / deny), turn-ended and
 //!   error rows.
 //! - Composer: Enter sends, Shift+Enter is a new line. While the agent is busy a message is
@@ -2476,7 +2477,23 @@ mod tests {
         services().open_session("demo-s1");
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(host_conversation_s1)));
-        let mut all = texts(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
+        let first = host.rebuild().expect("rebuild").to_vec();
+        let first = decode_batch(&first).expect("decode");
+        let mut all = texts(&first);
+        // The renderer asks for the rows it can show; the list builds none before that (NFR-L7).
+        let (list, handler) = first
+            .iter()
+            .find_map(|m| match m {
+                Mutation::SetProp { node_id, property: compose_rust::PropertyKind::OnRangeRequested, value: PropertyValue::Integer(h) } => {
+                    Some((*node_id, *h as u64))
+                }
+                _ => None,
+            })
+            .expect("the transcript's list");
+        let (bytes, _) = host
+            .dispatch(HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: 200 }))
+            .expect("range");
+        all.extend(texts(&decode_batch(bytes).expect("decode")));
         let event = HostEvent::new(0, 0, EventPayload::WindowSizeChanged {
                 width_dp: 1440.0,
                 height_dp: 900.0,

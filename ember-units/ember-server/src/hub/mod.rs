@@ -41,7 +41,7 @@ use serde::Serialize;
 use tokio::task::JoinHandle;
 
 use crate::accounts::Accounts;
-use crate::computers::{Computer, ComputerError, Computers};
+use crate::computers::{url_for_clients, Computer, ComputerError, Computers};
 use crate::devices::{DeviceError, Devices, SyncReport};
 use crate::store::Store;
 
@@ -450,15 +450,15 @@ impl ServerHub {
         let config = self.config();
         let link = self.link.lock().unwrap();
         Ok(HubStatus {
-            hub_url: config.url.clone(),
-            relay_url: config.relay_url.clone(),
-            relay_urls: config.relay_urls(),
+            hub_url: url_for_clients(&config.url),
+            relay_url: config.relay_url.as_deref().map(url_for_clients),
+            relay_urls: config.relay_urls().iter().map(|u| url_for_clients(u)).collect(),
             relay_source: match config.relay_source {
                 ember_network::hub::RelaySource::Derived => "derived",
                 ember_network::hub::RelaySource::Explicit => "explicit",
                 ember_network::hub::RelaySource::Hub => "hub",
             },
-            pkarr_url: config.pkarr_url(),
+            pkarr_url: url_for_clients(&config.pkarr_url()),
             long_poll: config.supports_devices_wait(),
             endpoint_id: self.peer_id(),
             registered: reg.as_ref().is_some_and(|r| !r.is_revoked()),

@@ -87,12 +87,15 @@ fn segments(path: &str) -> Option<Vec<&str>> {
 
 /// Routes no narrow scope reaches, whatever the method: tokens, device management, shells,
 /// the IDE (a code-running editor), file contents (fs and received files, `FR-F8`), the
-/// browser's view, input and CDP, ChatGPT sign-in.
+/// browser's view, input and CDP, ChatGPT sign-in, a computer's editor settings (the owner's
+/// start script and free-form settings, which can hold credentials; the server's own record is
+/// outside every narrow scope's families).
 fn never_narrow(segs: &[&str]) -> bool {
     matches!(
         segs,
         ["server-token", ..] | ["devices", ..] | ["chatgpt", ..]
             | ["computers", _, "terms", ..] | ["a2a", "terminal", ..]
+            | ["computers", _, "editor", ..]
             | ["computers", _, "ide", ..] | ["computers", _, "fs", ..] | ["sessions", _, "ide", ..]
             | ["transfers", "received", ..]
             | ["browsers", _, "view" | "input" | "cdp" | "agent-config", ..]
@@ -221,6 +224,9 @@ mod tests {
         assert!(!r.allows(&Method::GET, "/api/devices"));
         assert!(!r.allows(&Method::GET, "/api/sessions/../devices"));
         assert!(!r.allows(&Method::GET, "/auth/callback"));
+        for path in ["/api/editor/settings", "/api/computers/local/editor/settings"] {
+            assert!(!r.allows(&Method::GET, path) && !Scope::ChatOnly.allows(&Method::GET, path), "{path}");
+        }
     }
 
     /// FR-L18.5: the timeline is an owner route, so a narrow device scope never reads it.

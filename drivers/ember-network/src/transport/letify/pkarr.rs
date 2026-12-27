@@ -280,6 +280,11 @@ impl fmt::Debug for HttpPkarrStore {
 }
 
 #[async_trait]
+/// A failed address book request. Its URL is left out: a fetch carries the resolve token in it.
+fn request_failed(what: &str, e: reqwest::Error) -> TransportError {
+    TransportError::Stream(format!("pkarr {what}: {}", e.without_url()))
+}
+
 impl PkarrStore for HttpPkarrStore {
     async fn put(&self, key: PeerId, payload: Vec<u8>) -> Result<()> {
         let resp = self
@@ -288,7 +293,7 @@ impl PkarrStore for HttpPkarrStore {
             .body(payload)
             .send()
             .await
-            .map_err(|e| TransportError::Stream(format!("pkarr publish: {e}")))?;
+            .map_err(|e| request_failed("publish", e))?;
         let status = resp.status();
         if status.is_success() {
             Ok(())
@@ -303,7 +308,7 @@ impl PkarrStore for HttpPkarrStore {
         if let Some(t) = token {
             req = req.query(&[("token", t)]);
         }
-        let resp = req.send().await.map_err(|e| TransportError::Stream(format!("pkarr fetch: {e}")))?;
+        let resp = req.send().await.map_err(|e| request_failed("fetch", e))?;
         let status = resp.status();
         if status == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
@@ -311,7 +316,7 @@ impl PkarrStore for HttpPkarrStore {
         if !status.is_success() {
             return Err(TransportError::Stream(format!("pkarr fetch refused: {status}")));
         }
-        let bytes = resp.bytes().await.map_err(|e| TransportError::Stream(format!("pkarr fetch: {e}")))?;
+        let bytes = resp.bytes().await.map_err(|e| request_failed("fetch", e))?;
         Ok(Some(bytes.to_vec()))
     }
 
@@ -349,13 +354,13 @@ impl PkarrStore for HttpPkarrStore {
             .timeout(wait + Duration::from_secs(10))
             .send()
             .await
-            .map_err(|e| TransportError::Stream(format!("pkarr watch: {e}")))?;
+            .map_err(|e| request_failed("watch", e))?;
         let status = resp.status();
         let lookup = |name: &str| names.iter().find(|(n, _)| n == name).map(|(_, k)| *k);
         match status.as_u16() {
             204 => Ok(WatchOutcome::Unchanged),
             200 => {
-                let bytes = resp.bytes().await.map_err(|e| TransportError::Stream(format!("pkarr watch: {e}")))?;
+                let bytes = resp.bytes().await.map_err(|e| request_failed("watch", e))?;
                 let body: WatchBody = serde_json::from_slice(&bytes)
                     .map_err(|e| TransportError::Stream(format!("pkarr watch: bad body: {e}")))?;
                 let mut out = Vec::new();

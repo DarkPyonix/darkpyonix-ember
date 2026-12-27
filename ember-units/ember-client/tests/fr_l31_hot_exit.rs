@@ -523,6 +523,24 @@ fn fr_l31_6_b7_older_builds_shared_file_is_taken_over_and_the_same_path_keeps_th
     assert_eq!(merge_backups(Vec::new()), None);
 }
 
+/// The number of a killed window can belong to another program by now, or to this window's own
+/// process. Neither makes the killed window count as running: its text comes back (#1613).
+#[test]
+fn fr_l31_6_b7_a_killed_windows_text_comes_back_when_its_number_is_used_again() {
+    let dir = scratch();
+    // This test's process has the number and runs, but it is not that window.
+    let used_again = std::process::id();
+    window_writes(dir.path(), used_again, "/w/x.rs", "x edited\n", NOW);
+    drop(hold_marker(dir.path(), &key(), used_again).unwrap());
+    let is_live = |pid| marker_is_live(&dir.path().join(live_marker_name(&key(), pid)));
+    for own in [used_again + 1, used_again] {
+        let held = hold_marker(dir.path(), &key(), own).unwrap();
+        let found = collect_for_key(dir.path(), &key(), own, NOW + 10, DEFAULT_BACKUP_DAYS, is_live);
+        assert_eq!(found.merged.expect("the text is read").entries[0].text, "x edited\n");
+        drop(held);
+    }
+}
+
 /// A window runs while its marker is held, however old the marker is, and is finished the moment
 /// it is let go (#1613).
 #[test]

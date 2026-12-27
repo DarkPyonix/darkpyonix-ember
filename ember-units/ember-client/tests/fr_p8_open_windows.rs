@@ -364,7 +364,8 @@ fn fr_p8_windows_vscode_user_close_is_its_own_exit_code() {
 #[test]
 fn fr_p8_windows_single_instance_lock() {
     let dir = scratch();
-    std::fs::write(dir.path().join(INSTANCE_LOCK_FILE), "100").unwrap();
+    // An older version wrote its number there. A program that runs has that number now: this one.
+    std::fs::write(dir.path().join(INSTANCE_LOCK_FILE), std::process::id().to_string()).unwrap();
     let first = hold_instance(dir.path()).unwrap();
     assert!(first.is_some(), "a fresh file that nobody holds is taken at once");
     assert!(hold_instance(dir.path()).unwrap().is_none(), "another app holds it");

@@ -169,6 +169,24 @@ async fn fr_x9j_read_by_offset_and_length_with_and_without_the_hash() {
     assert!(past.data.is_empty() && past.head.eof);
 }
 
+/// A read names the inode its bytes come from, as a stat does, so a reader of several ranges sees
+/// that the file was replaced by one with the same size and time (#1547).
+#[tokio::test]
+async fn fr_x9j_a_read_names_the_inode_of_the_file_it_read() {
+    let f = start().await;
+    std::fs::write(f.root.join("a.txt"), b"hello").unwrap();
+    let stat = within(f.client.fs_stat(f.path("a.txt"))).await.unwrap();
+    let first = within(f.client.fs_read(read_req(f.path("a.txt"), 0, Some(2), false))).await.unwrap().head;
+    assert_eq!((first.ino, first.size, first.mtime_ms), (stat.ino, stat.size, stat.mtime_ms));
+    assert!(first.ino.is_some());
+
+    std::fs::write(f.root.join("b.txt"), b"HELLO").unwrap();
+    std::fs::rename(f.root.join("b.txt"), f.root.join("a.txt")).unwrap();
+    let second = within(f.client.fs_read(read_req(f.path("a.txt"), 2, None, false))).await.unwrap().head;
+    assert_eq!(second.size, first.size);
+    assert_ne!(second.ino, first.ino);
+}
+
 #[tokio::test]
 async fn fr_x9j_write_with_expect_absent_and_with_a_hash() {
     let f = start().await;

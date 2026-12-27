@@ -4,14 +4,10 @@ use std::net::{SocketAddr, TcpListener};
 use std::time::Duration;
 
 use ember_node::api::Node;
-use ember_network::work::client::WorkClient;
 use ember_network::work::{FsRead, FsWrite, SERVICE};
 use ember_node::config::NodeConfig;
-use ember_server::transport::{with_main_server_roles, ServerTransport};
-use ember_network::transport::{
-    BackendKind, LetifyConfig, MemorySignalHub, PathState, PeerGate, RelayConfig, SecretKey,
-    Transport, TransportConfig,
-};
+use ember_server::transport::with_main_server_roles;
+use ember_network::transport::{LetifyConfig, MemorySignalHub, PathState, RelayConfig, SecretKey};
 use ember_network::{Network, NetworkConfig};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -22,17 +18,19 @@ async fn fr_n2_client_node_traffic_relayed_through_main_server() {
     let node_id = node_key.peer_id();
     let client_id = client_key.peer_id();
 
-    let server_config = TransportConfig::new(SecretKey::generate())
-        .backend(BackendKind::Letify)
-        .bind_addr("127.0.0.1:0".parse().unwrap())
-        .letify(LetifyConfig {
-            relay_listen: Some("127.0.0.1:0".parse().unwrap()),
-            qad_listen: Some("127.0.0.1:0".parse().unwrap()),
-            ..LetifyConfig::default()
-        });
-    let server = Transport::bind(with_main_server_roles(server_config, 0)).await.unwrap();
-    let relay_gate = PeerGate::allow_list([node_id, client_id]);
-    relay_gate.attach(&server);
+    let relay_role = LetifyConfig {
+        relay_listen: Some("127.0.0.1:0".parse().unwrap()),
+        qad_listen: Some("127.0.0.1:0".parse().unwrap()),
+        ..LetifyConfig::default()
+    };
+    let server = Network::start(NetworkConfig {
+        listen: Some("127.0.0.1:0".parse().unwrap()),
+        letify: with_main_server_roles(relay_role, 0),
+        ..NetworkConfig::new(SecretKey::generate())
+    })
+    .await
+    .unwrap();
+    server.gate().set_allowed([node_id, client_id]);
     let relay_url = server.local_addr().relays.into_iter().next().expect("main server relay URL");
 
     // Reserve both advertised ports without accepting connections, blocking direct sessions.
@@ -54,13 +52,12 @@ async fn fr_n2_client_node_traffic_relayed_through_main_server() {
     .await
     .unwrap();
     let client_letify = letify(&client_key, blocked_client.local_addr().unwrap());
-    let client_transport = Transport::bind(
-        TransportConfig::new(client_key)
-            .backend(BackendKind::Letify)
-            .bind_addr("127.0.0.1:0".parse().unwrap())
-            .relay(relay)
-            .letify(client_letify),
-    )
+    let client = Network::start(NetworkConfig {
+        listen: Some("127.0.0.1:0".parse().unwrap()),
+        relay: Some(relay),
+        letify: client_letify,
+        ..NetworkConfig::new(client_key)
+    })
     .await
     .unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -69,9 +66,8 @@ async fn fr_n2_client_node_traffic_relayed_through_main_server() {
     node_network.gate().allow(client_id);
     let work_task = tokio::spawn(ember_node::work::serve(&node_network, node).unwrap());
 
-    let dialer = ServerTransport::new(client_transport.clone()).dialer;
     let addr = node_network.local_addr();
-    let work = WorkClient::new(dialer.clone(), addr.clone());
+    let work = client.work(addr.clone());
     tokio::time::timeout(Duration::from_secs(30), async {
         assert_eq!(work.describe_now().await.unwrap().os, std::env::consts::OS);
         // 2 MiB of file data over the work wire's bulk streams (FR-X9j, FR-X9g).
@@ -79,13 +75,13 @@ async fn fr_n2_client_node_traffic_relayed_through_main_server() {
         let data = vec![42u8; 2 << 20];
         work.fs_write(FsWrite { path: path.clone(), ..Default::default() }, &data).await.unwrap();
         assert_eq!(work.fs_read(FsRead { path, offset: 0, len: None, hash: false }).await.unwrap().data, data);
-        let conn = dialer.connection(&addr, SERVICE).await.unwrap();
+        let conn = client.connection(&addr, SERVICE).await.unwrap();
         assert!(matches!(conn.path_state(), PathState::Relayed { .. }), "expected relayed path, got {}", conn.path_state());
     })
     .await
     .expect("relayed node operations timed out");
 
-    client_transport.close().await;
+    client.close().await;
     node_network.close().await;
     server.close().await;
     work_task.abort();

@@ -12,7 +12,8 @@ use crate::core::transfers::TransferTarget;
 use std::fmt;
 use std::sync::Arc;
 
-use ember_network::transport::{Dialer, PeerAddr, PowerState};
+use ember_network::transport::{PeerAddr, PowerState};
+use ember_network::Network;
 use http::{header, Method, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
@@ -1095,7 +1096,7 @@ pub type PushSocket = WebSocketStream<Box<dyn PushIo>>;
 #[derive(Debug, Clone)]
 enum Reach {
     Http(reqwest::Client),
-    Peer { dialer: Dialer, addr: PeerAddr },
+    Peer { network: Network, addr: PeerAddr },
 }
 
 /// A main server's HTTP API. Cheap to clone.
@@ -1187,11 +1188,10 @@ impl Api {
         })
     }
 
-    /// The server reached over the transport at `addr` (dialed through `dialer`, which holds
-    /// this device's identity).
-    pub fn over_transport(dialer: Dialer, addr: impl Into<PeerAddr>) -> Api {
+    /// The server reached over the transport at `addr`, through this device's `network`.
+    pub fn over_transport(network: Network, addr: impl Into<PeerAddr>) -> Api {
         let addr = addr.into();
-        Api { base: format!("peer:{}", addr.peer), reach: Reach::Peer { dialer, addr }, auth: Arc::default(), source: TokenSource::Fixed, owner: Arc::default() }
+        Api { base: format!("peer:{}", addr.peer), reach: Reach::Peer { network, addr }, auth: Arc::default(), source: TokenSource::Fixed, owner: Arc::default() }
     }
 
     /// The base URL, or `peer:<id>` over the transport.
@@ -1211,16 +1211,16 @@ impl Api {
     /// keeps a session alive slows its keepalives in the background; over plain
     /// HTTP this does nothing.
     pub fn set_power_state(&self, state: PowerState) {
-        if let Reach::Peer { dialer, .. } = &self.reach {
-            dialer.transport().set_power_state(state);
+        if let Reach::Peer { network, .. } = &self.reach {
+            network.set_power_state(state);
         }
     }
 
     /// Re-establishes the transport's paths now (the app returned to the foreground, or the
     /// network changed). Open connections survive. Does nothing over plain HTTP.
     pub fn resume_transport(&self) {
-        if let Reach::Peer { dialer, .. } = &self.reach {
-            dialer.transport().resume_now();
+        if let Reach::Peer { network, .. } = &self.reach {
+            network.resume_now();
         }
     }
 
@@ -1257,8 +1257,8 @@ impl Api {
                 }
                 Ok(raw)
             }
-            Reach::Peer { dialer, addr } => {
-                let stream = dialer.open_bi(addr, SERVER_SERVICE).await.map_err(peer_err)?;
+            Reach::Peer { network, addr } => {
+                let stream = network.open(addr, SERVER_SERVICE).await.map_err(peer_err)?;
                 let mut sender =
                     ember_network::transport::http::http1_handshake::<Full<Bytes>>(stream).await.map_err(peer_err)?;
                 let mut req = hyper::Request::builder()
@@ -1455,7 +1455,7 @@ impl Api {
         let url = self.push_url();
         let io: Box<dyn PushIo> = match &self.reach {
             Reach::Http(_) => socket_io(&url).await?,
-            Reach::Peer { dialer, addr } => Box::new(dialer.open_bi(addr, SERVER_SERVICE).await.map_err(peer_err)?),
+            Reach::Peer { network, addr } => Box::new(network.open(addr, SERVER_SERVICE).await.map_err(peer_err)?),
         };
         let request = self.push_request(&url)?;
         // A refused upgrade keeps its status: a 401 is `Unauthorized` (FR-S11, #982).
@@ -1470,10 +1470,10 @@ impl Api {
     /// `scope_denied` is [`ApiError::is_scope_denied`]; a failed dial is [`ApiError::Peer`]. Over
     /// plain HTTP this is refused ([`ApiError::Push`]): the caller has its own TLS path there.
     pub async fn open_peer_socket(&self, path: &str) -> ApiResult<PushSocket> {
-        let Reach::Peer { dialer, addr } = &self.reach else {
+        let Reach::Peer { network, addr } = &self.reach else {
             return Err(ApiError::Push(format!("{}: not reached over the transport", self.base)));
         };
-        let io: Box<dyn PushIo> = Box::new(dialer.open_bi(addr, SERVER_SERVICE).await.map_err(peer_err)?);
+        let io: Box<dyn PushIo> = Box::new(network.open(addr, SERVER_SERVICE).await.map_err(peer_err)?);
         let request = self.push_request(&self.socket_url(path))?;
         let (ws, _) = tokio_tungstenite::client_async(request, io).await.map_err(socket_error)?;
         Ok(ws)
@@ -2423,8 +2423,8 @@ impl Api {
                 let len = res.content_length();
                 Ok((Download::Http(res), len))
             }
-            Reach::Peer { dialer, addr } => {
-                let stream = dialer.open_bi(addr, SERVER_SERVICE).await.map_err(peer_err)?;
+            Reach::Peer { network, addr } => {
+                let stream = network.open(addr, SERVER_SERVICE).await.map_err(peer_err)?;
                 let mut sender =
                     ember_network::transport::http::http1_handshake::<Full<Bytes>>(stream).await.map_err(peer_err)?;
                 let req = hyper::Request::builder()
@@ -3556,8 +3556,8 @@ mod tests {
         assert_eq!(api.socket_url("/push"), api.push_url());
         assert_eq!(api.socket_url("/computers/c/terms/t/attach"), "ws://h:1/api/computers/c/terms/t/attach");
         let net = ember_network::transport::mem::MemNetwork::new();
-        let (device, server) = (net.transport(), net.transport());
-        let peer = Api::over_transport(Dialer::new(device), PeerAddr::new(server.peer_id()));
+        let (device, server) = (Network::in_memory(&net), Network::in_memory(&net));
+        let peer = Api::over_transport(device, PeerAddr::new(server.peer_id()));
         assert_eq!(peer.socket_url("/computers/c/terms/t/attach"), format!("ws://{PEER_HOST}/api/computers/c/terms/t/attach"));
         // No token header on the transport (the device key is the credential).
         assert!(peer.push_request(&peer.socket_url("/push")).unwrap().headers().get(header::AUTHORIZATION).is_none());

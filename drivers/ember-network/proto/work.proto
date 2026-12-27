@@ -792,6 +792,9 @@ message FileReadHead {
   uint64 len = 6;
   // The range reaches the end of the file.
   bool eof = 7;
+  // Unset where the OS has none (Windows). With size and mtime_ms it tells a reader of several
+  // ranges that the file was replaced between them.
+  optional uint64 ino = 8;
 }
 
 // Bytes of a file at an offset.

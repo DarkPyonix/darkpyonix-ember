@@ -3,11 +3,14 @@
 
 #![cfg(unix)]
 
+mod shim_guard;
+
 use std::path::Path;
 use std::time::Duration;
 
-use ember_platform::test_support::ScratchSocketDir;
+use ember_platform::test_support::{ember_program, ScratchSocketDir};
 use serde_json::{json, Value};
+use shim_guard::ShimGuard;
 
 #[tokio::test]
 async fn fr_d3a_an_agent_starts_with_a_data_dir_over_the_socket_limit() {
@@ -16,17 +19,18 @@ async fn fr_d3a_an_agent_starts_with_a_data_dir_over_the_socket_limit() {
     let home = dir.path().join("home");
     std::fs::create_dir_all(home.join("proj")).unwrap();
     let data = dir.path().join("d".repeat(ember_platform::socket::max_path_len()));
+    // The agent outlives the server (FR-S8), so its end is this test's to see to.
+    let _guard = ShimGuard::new(&[&data.join("shims")]);
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let base = format!("http://127.0.0.1:{port}");
     let agent = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/fake-claude.sh");
-    let _server = tokio::process::Command::new(env!("CARGO_BIN_EXE_ember-server"))
+    let _server = tokio::process::Command::from(ember_program(env!("CARGO_BIN_EXE_ember-server")))
         .current_dir(dir.path())
         .env("HOME", &home)
         .env("EMBER_DATA_DIR", &data)
         .env(ScratchSocketDir::ENV, sockets.path())
         .env("EMBER_LISTEN", format!("127.0.0.1:{port}"))
         .env("EMBER_TRANSPORT", "0")
-        .env("EMBER_KEYSTORE", "file")
         .env("EMBER_CLAUDE_BIN", &agent)
         .kill_on_drop(true)
         .spawn()
@@ -68,4 +72,10 @@ async fn fr_d3a_an_agent_starts_with_a_data_dir_over_the_socket_limit() {
             .unwrap_or(0)
     };
     assert_eq!(bridges(), 1, "the exec bridge listens in the socket directory");
+
+    // The agent ends when it can read nothing more; the guard sees that nothing is left.
+    let shims = ember_server::session_shim::scan(&data.join("shims"));
+    assert_eq!(shims.len(), 1, "{shims:?}");
+    // SAFETY: a plain signal to the shim this test's server started.
+    unsafe { libc::kill(shims[0].shim_pid as libc::pid_t, libc::SIGKILL) };
 }

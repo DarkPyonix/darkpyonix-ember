@@ -7,13 +7,15 @@
 //! printed and left on disk. The child runs on the process's main thread, as the window loop does.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
 use compose_rust::schema::{EventPayload, PropertyKind, Window};
 use ember_client::app;
-use ember_client::app::open_windows::{load, WindowKind, OPEN_WINDOWS_FILE};
+use ember_client::app::ide::{VSCODE_WINDOW_ARG, VSCODE_WINDOW_TICKET_ENV, WEBVIEW_USER_CLOSED_EXIT_CODE, WINDOW_ALREADY_OPEN_EXIT_CODE};
+use ember_client::app::open_windows::{load, record_in, WindowEntry, WindowKind, OPEN_WINDOWS_FILE};
 
 /// Names the child half to run, in the child process.
 const CHILD: &str = "EMBER_TEST_WINDOW_CHILD";
@@ -25,6 +27,8 @@ const STILL_RUNNING: &str = "still running after the editor closed";
 const P8_CLOSED: &str = "the user's close is recorded";
 
 const L31_1_CHILD: &str = "fr_l31_1_child_closes_an_editor_then_its_last_window";
+/// Stands in for `ember-ide-webview` under a real `ember-app --vscode-window` helper.
+const P8_WINDOW: &str = "fr_p8_windows_child_stands_in_for_the_vscode_window";
 const P8_CHILD: &str = "fr_p8_windows_child_opens_two_closes_one_then_exits";
 
 type Case = (&'static str, fn());
@@ -32,6 +36,9 @@ type Case = (&'static str, fn());
 const CASES: &[Case] = &[
     ("fr_l31_1_closing_an_editor_keeps_the_app_and_the_last_window_runs_shutdown", fr_l31_1_closing_an_editor_keeps_the_app_and_the_last_window_runs_shutdown),
     ("fr_p8_windows_open_writes_user_close_removes_and_exit_keeps", fr_p8_windows_open_writes_user_close_removes_and_exit_keeps),
+    ("fr_p8_windows_a_window_left_open_is_not_opened_twice", fr_p8_windows_a_window_left_open_is_not_opened_twice),
+    ("fr_p8_windows_a_window_opens_again_on_its_port", fr_p8_windows_a_window_opens_again_on_its_port),
+    ("fr_p8_windows_a_window_ends_with_the_app_once_its_text_is_kept", fr_p8_windows_a_window_ends_with_the_app_once_its_text_is_kept),
 ];
 
 fn main() {
@@ -40,6 +47,7 @@ fn main() {
         match child.as_str() {
             L31_1_CHILD => fr_l31_1_child_closes_an_editor_then_its_last_window(dir),
             P8_CHILD => fr_p8_windows_child_opens_two_closes_one_then_exits(dir),
+            P8_WINDOW => fr_p8_windows_child_stands_in_for_the_vscode_window(dir),
             other => panic!("no child half named {other}"),
         }
         unreachable!("a child half ends its process");
@@ -210,4 +218,225 @@ fn fr_p8_windows_open_writes_user_close_removes_and_exit_keeps() {
     let record = load(&dir.path().join(OPEN_WINDOWS_FILE));
     let left: Vec<(&str, &str)> = record.windows.iter().map(|e| (e.project.as_str(), e.session.as_str())).collect();
     assert_eq!(left, [("beta", "s-b")], "the exit kept the window that was open");
+}
+
+/// One line per VS Code window that opened, in the data folder.
+const OPENED: &str = "opened-windows.txt";
+/// The user closes the open window once this file is there.
+const USER_CLOSES: &str = "user-closes";
+/// The page address of each window that opened, a line each.
+const URLS: &str = "window-urls.txt";
+/// What the helper told its window, a line each.
+const TOLD: &str = "window-messages.txt";
+/// The stand-in's unsaved text is kept once this file is there, so it may end with the app.
+const TEXT_KEPT: &str = "text-kept";
+/// How long a helper has to open its window or to end.
+const HELPER_TIME: Duration = Duration::from_secs(60);
+
+/// The window's half: it says that it opened, then stays until the user closes it or its helper
+/// ends (the helper holds the other end of its stdin), as `ember-ide-webview` does. After the end
+/// of the app it goes once its text is kept.
+fn fr_p8_windows_child_stands_in_for_the_vscode_window(dir: PathBuf) {
+    use std::io::{BufRead, Write};
+    let append = |name: &str, line: &str| {
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(name)).unwrap();
+        writeln!(file, "{line}").unwrap();
+    };
+    append(URLS, &std::env::var("EMBER_IDE_WEBVIEW_URL").expect("the window's page"));
+    let mut opened = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(OPENED)).unwrap();
+    writeln!(opened, "{}", std::process::id()).unwrap();
+    let told = dir.join(TOLD);
+    let kept = dir.join(TEXT_KEPT);
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&told).unwrap();
+            writeln!(file, "{line}").unwrap();
+            while line == "app-ended" && !kept.exists() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if line == "app-ended" {
+                break;
+            }
+        }
+        std::process::exit(0);
+    });
+    while !dir.join(USER_CLOSES).exists() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::process::exit(WEBVIEW_USER_CLOSED_EXIT_CODE);
+}
+
+/// A real `ember-app --vscode-window` process on one window, ended with the test.
+struct Helper(Child);
+
+impl Helper {
+    fn start(dir: &Path) -> Self {
+        Self::start_with(dir, &[], Stdio::null())
+    }
+
+    fn start_with(dir: &Path, flags: &[&str], stdin: Stdio) -> Self {
+        let mut cmd = ember_platform::test_support::ember_program(env!("CARGO_BIN_EXE_ember-app"));
+        for (name, _) in std::env::vars_os() {
+            // `ember_program` set this one.
+            if name.to_string_lossy().starts_with("EMBER_") && name != "EMBER_KEYSTORE" {
+                cmd.env_remove(name);
+            }
+        }
+        let child = cmd
+            .args([VSCODE_WINDOW_ARG, "--relay-path", "/api/computers/node-a/ide/relay/l1"])
+            .args(["--server-url", "http://127.0.0.1:9", "--ose-path", "/ide/ose/"])
+            .args(["--computer", "node-a", "--project", "alpha", "--folder", "/a"])
+            .args(flags)
+            .env(VSCODE_WINDOW_TICKET_ENV, "tk-v1")
+            .env("EMBER_DATA_DIR", dir)
+            .env("EMBER_SERVER_URL", "http://127.0.0.1:9")
+            .env("EMBER_IDE_WEBVIEW_BIN", std::env::current_exe().unwrap())
+            .env(CHILD, P8_WINDOW)
+            .env(CHILD_DIR, dir)
+            .stdin(stdin)
+            .spawn()
+            .unwrap();
+        Helper(child)
+    }
+
+    /// Waits until `windows` windows have opened in all.
+    fn wait_opened(&mut self, dir: &Path, windows: usize) {
+        let started = Instant::now();
+        while opened(dir) < windows {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                panic!("the helper ended with {status} and opened no window");
+            }
+            assert!(started.elapsed() < HELPER_TIME, "the helper opened no window");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Waits for its end; opening one more window than `windows` fails at once.
+    fn wait_end(&mut self, dir: &Path, windows: usize) -> ExitStatus {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                return status;
+            }
+            assert!(opened(dir) <= windows, "the helper opened a second window");
+            assert!(started.elapsed() < HELPER_TIME, "the helper did not end");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn kill(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// How many windows opened so far.
+fn opened(dir: &Path) -> usize {
+    std::fs::read_to_string(dir.join(OPENED)).map_or(0, |s| s.lines().count())
+}
+
+/// FR-P8 (3), #1578: a helper left by an earlier run shows the window, so a second helper of the
+/// same window opens nothing, says so with its exit code and leaves the record as it was. A helper
+/// that was killed blocks nothing, and a user's close still forgets the window.
+fn fr_p8_windows_a_window_left_open_is_not_opened_twice() {
+    let dir = scratch_dir();
+    let dir = dir.path();
+    let record = dir.join(OPEN_WINDOWS_FILE);
+    let entry = WindowEntry {
+        kind: WindowKind::Vscode,
+        computer: "node-a".into(),
+        project: "alpha".into(),
+        folder: "/a".into(),
+        session: "s-a".into(),
+        opened_at_ms: 1,
+    };
+    record_in(&record, entry.clone()).unwrap();
+
+    let mut left_open = Helper::start(dir);
+    left_open.wait_opened(dir, 1);
+    let second = Helper::start(dir).wait_end(dir, 1);
+    assert_eq!(second.code(), Some(WINDOW_ALREADY_OPEN_EXIT_CODE));
+    assert_eq!(opened(dir), 1, "the second helper opened no window");
+    assert_eq!(load(&record).windows, std::slice::from_ref(&entry), "the open window stays recorded");
+    assert!(left_open.0.try_wait().unwrap().is_none(), "the first window is still open");
+    wait_told(dir, &["show"]);
+
+    left_open.kill();
+    let mut again = Helper::start(dir);
+    again.wait_opened(dir, 2);
+    assert_eq!(load(&record).windows, [entry], "a killed helper forgets nothing");
+    std::fs::write(dir.join(USER_CLOSES), "").unwrap();
+    assert_eq!(again.wait_end(dir, 2).code(), Some(WEBVIEW_USER_CLOSED_EXIT_CODE));
+    assert!(load(&record).windows.is_empty(), "the user's close forgets the window");
+}
+
+fn lines(dir: &Path, name: &str) -> Vec<String> {
+    std::fs::read_to_string(dir.join(name)).unwrap_or_default().lines().map(str::to_owned).collect()
+}
+
+/// Waits until the window was told exactly `messages`.
+fn wait_told(dir: &Path, messages: &[&str]) {
+    let started = Instant::now();
+    while lines(dir, TOLD) != messages {
+        assert!(started.elapsed() < HELPER_TIME, "the window was told {:?}, not {messages:?}", lines(dir, TOLD));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// FR-P8 (3), #1579: the backup of unsaved text belongs to the window's address, so a window comes
+/// back on the same one, after a crash and after a user's close.
+fn fr_p8_windows_a_window_opens_again_on_its_port() {
+    let dir = scratch_dir();
+    let dir = dir.path();
+    let mut first = Helper::start(dir);
+    first.wait_opened(dir, 1);
+    first.kill();
+    let mut second = Helper::start(dir);
+    second.wait_opened(dir, 2);
+    std::fs::write(dir.join(USER_CLOSES), "").unwrap();
+    assert_eq!(second.wait_end(dir, 2).code(), Some(WEBVIEW_USER_CLOSED_EXIT_CODE));
+    std::fs::remove_file(dir.join(USER_CLOSES)).unwrap();
+    let mut third = Helper::start(dir);
+    third.wait_opened(dir, 3);
+
+    let origins: Vec<String> = lines(dir, URLS).iter().map(|url| url.split("/ide/").next().unwrap().to_owned()).collect();
+    assert_eq!(origins.len(), 3, "{origins:?}");
+    assert!(origins.iter().all(|o| *o == origins[0]), "one window, one origin: {origins:?}");
+    let port: u16 = origins[0].strip_prefix("http://127.0.0.1:").unwrap().parse().unwrap();
+    assert!(app::window_port::PORTS.contains(&port), "{port}");
+}
+
+/// FR-P8 (3), #1579: when the app ends for any reason, its helper tells the window and waits. The
+/// window goes once its text is kept, and stays recorded for the next start.
+fn fr_p8_windows_a_window_ends_with_the_app_once_its_text_is_kept() {
+    let dir = scratch_dir();
+    let dir = dir.path();
+    let record = dir.join(OPEN_WINDOWS_FILE);
+    let entry = WindowEntry {
+        kind: WindowKind::Vscode,
+        computer: "node-a".into(),
+        project: "alpha".into(),
+        folder: "/a".into(),
+        session: "s-a".into(),
+        opened_at_ms: 1,
+    };
+    record_in(&record, entry.clone()).unwrap();
+    let mut helper = Helper::start_with(dir, &["--end-with-app"], Stdio::piped());
+    helper.wait_opened(dir, 1);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(lines(dir, TOLD), Vec::<String>::new(), "nothing is said while the app runs");
+
+    drop(helper.0.stdin.take());
+    wait_told(dir, &["app-ended"]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(helper.0.try_wait().unwrap().is_none(), "the window stays while its text is not kept");
+    std::fs::write(dir.join(TEXT_KEPT), "").unwrap();
+    assert_eq!(helper.wait_end(dir, 1).code(), Some(0), "not a user's close");
+    assert_eq!(load(&record).windows, [entry], "it opens again at the next start");
 }

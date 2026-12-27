@@ -176,7 +176,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       # The compose-rust rev ember-units/ember-client links: its .deb, .rpm and Flatpak packagers
       # and the Velopack packager (with --msi) are in it.
-      COMPOSE_RUST_REF: 4a9c49c808c8ecf3d1e2686c2ec708ee3d16e728
+      COMPOSE_RUST_REF: 38db6d9dd668b6d0577dacb845faeee88bb3cfcb
       FLATPAK_RUNTIME: "25.08"
       # Matches the velopack crate in drivers/ember-platform/Cargo.toml (feature `self-update`).
       VPK_VERSION: "1.2.161"
@@ -216,6 +216,16 @@ jobs:
           repository: DarkPyonix/compose-rust
           ref: ${{ env.COMPOSE_RUST_REF }}
           path: compose-rust
+      # The packaging needs the built programs and the space, not what they were built from. The disk
+      # before and after stands in the log, for a run that ends with a full one (NFR-R2, #880).
+      - name: Room for the packages (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          df -h /
+          du -sh ember-units/ember-client/target
+          rm -rf ember-units/ember-client/target/release/{deps,build,.fingerprint,examples,incremental}
+          ls -l ember-units/ember-client/target/release/{ember-app,ember-ide-webview,ember-web-window}
+          df -h /
       - name: Package the client (macOS .app and .dmg)
         if: runner.os == 'macOS'
         run: |

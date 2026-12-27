@@ -12,7 +12,7 @@
 //!   file; ember server seals the token in its database).
 //! - [`check_registration`] / [`watch_registration`] / [`watch_registration_with`]: notice that
 //!   the hub removed this device (`401 device_removed`), by long-poll when the hub offers it.
-//! - [`ensure_resolve_token`]: the read-only `dpr_` token the address resolver puts in its URL
+//! - [`active_registration`]: the read-only `dpr_` token the address resolver puts in its URL
 //!   (device tokens are refused in URLs, NFR-H2).
 //! - [`DeviceWatcher`]: follow the account's device list (`ETag` + `?wait=` long-poll, or a
 //!   timed conditional poll as the fallback).
@@ -40,9 +40,8 @@ pub use client::{DevicesPoll, HubClient, HubError, CODE_DEVICE_REMOVED, CODE_INV
 pub use config::{HubConfig, RelaySource, DEFAULT_HUB_URL, HUB_RELAY_URL_ENV, HUB_URL_ENV};
 pub use link::{link_message, DeviceLink, LinkError, LinkPoll};
 pub use registration::{
-    check_registration, ensure_resolve_token, now_secs, watch_registration, watch_registration_with, Registration,
-    RegistrationFile,
-    RegistrationState, REGISTRATION_FILE,
+    active_registration, check_registration, now_secs, watch_registration, watch_registration_with, Registration,
+    RegistrationFile, RegistrationState, RegistrationStore, REGISTRATION_FILE,
 };
 pub use types::{
     service_label, AddressRecord, ClaimOutcome, Device, DeviceApp, HubInfo, LinkCodeInfo, LinkInfo, LinkRequest,

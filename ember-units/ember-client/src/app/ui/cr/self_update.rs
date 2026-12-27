@@ -1,6 +1,6 @@
 //! The "업데이트" section of the settings sheet (SPEC NFR-R2, #880): the running version, where
 //! the update check stands, 업데이트 확인, and 업데이트 후 다시 시작 once an update is
-//! downloaded. Logic and texts in `crate::app::self_update`.
+//! downloaded, or 다운로드 페이지 when the app could not replace itself. Logic and texts in `crate::app::self_update`.
 
 #![allow(non_snake_case)]
 
@@ -10,8 +10,8 @@ use compose_rust::{Alignment, TypeRole};
 use super::components::{AppButton, ButtonKind, InsetPanel, Label, Txt};
 use super::theme::*;
 use crate::app::self_update::{
-    self, can_check, can_restart, state_text, UpdateState, CHECK_LABEL, RESTART_LABEL, RUNNING_VERSION,
-    VERSION_LABEL,
+    self, can_check, can_download_by_hand, can_restart, state_text, UpdateState, CHECK_LABEL, DOWNLOAD_PAGE_LABEL,
+    RELEASE_PAGE, RESTART_LABEL, RUNNING_VERSION, VERSION_LABEL,
 };
 use crate::app::services::try_services;
 use crate::app::ui::coexist::shared_ui;
@@ -47,6 +47,18 @@ pub fn SelfUpdateSection() {
                 self_update::request_apply(|| {
                     let _ = crate::app::shutdown();
                 });
+            });
+        }
+        if can_download_by_hand(&state) {
+            AppButton(DOWNLOAD_PAGE_LABEL, None, ButtonKind::Primary, true, true, false, || {
+                if let Some(s) = try_services() {
+                    s.rt.handle().spawn_blocking(|| {
+                        if let Err(e) = ember_platform::open::url(RELEASE_PAGE) {
+                            tracing::warn!("the download page did not open: {e}");
+                            super::notice::post("다운로드 페이지를 열지 못했습니다.");
+                        }
+                    });
+                }
             });
         }
     }) };

@@ -244,8 +244,8 @@ fn code_key_name(key: compose_rust::Key, text: &str) -> &str {
 }
 
 /// The debug action a key offered by the focused code editor (`on_key_preview`) asks for:
-/// [`Action::Debug`] or [`Action::Stop`] (F5 and Shift+F5 in the VS Code keymap), read from the
-/// keymap and then the user's keybindings.json as the page's key handler reads them. Code-OSS
+/// [`Action::Debug`], [`Action::Stop`], [`Action::RunConfig`] or [`Action::ToggleBreakpoint`] (F5,
+/// Shift+F5, Ctrl+F5 and F9 in the VS Code keymap), read from the keymap and then the user's keybindings.json as the page's key handler reads them. Code-OSS
 /// binds both in every editor context, so they work while typing. Any other action is left to
 /// the code editor and the page.
 #[allow(clippy::too_many_arguments)]
@@ -275,10 +275,10 @@ pub(crate) fn code_key_action(
             KeyResolution::Unbound | KeyResolution::Command(_) => None,
         }
     };
-    action.filter(|a| matches!(a, Action::Debug | Action::Stop | Action::RunConfig))
+    action.filter(|a| matches!(a, Action::Debug | Action::Stop | Action::RunConfig | Action::ToggleBreakpoint))
 }
 
-/// The focused code editor's key, when it is F5 or Shift+F5: consumed and run as the page's key
+/// The focused code editor's key, when [`code_key_action`] knows it: consumed and run as the page's key
 /// handler runs it. Returns whether it was.
 pub(crate) fn code_key(s: &Shared, event: &compose_rust::KeyEvent) -> bool {
     let keymap = *s.keymap.peek();
@@ -298,6 +298,7 @@ pub(crate) fn code_key(s: &Shared, event: &compose_rust::KeyEvent) -> bool {
         Some(Action::Debug) => start_or_continue(s),
         Some(Action::Stop) => stop(s),
         Some(Action::RunConfig) => run_without_debugging(s),
+        Some(Action::ToggleBreakpoint) => toggle_at_caret(s),
         _ => return false,
     }
     event.consume();
@@ -658,6 +659,28 @@ pub(crate) fn stop(s: &Shared) {
         }
         None => super::editor_tasks::view::stop(s),
     }
+}
+
+/// The request that toggles the breakpoint on the caret's line, counted from 1 as the status bar
+/// and the gutter count it. `None` when no file is shown.
+fn toggle_at(uri: Option<UriComponents>, caret_line: usize) -> Option<DebugRequest> {
+    Some(DebugRequest::ToggleBreakpoint { uri: uri?, line: u32::try_from(caret_line).ok()? })
+}
+
+/// F9 from the keymap (`Action::ToggleBreakpoint`, `editor.debug.action.toggleBreakpoint`): add a
+/// breakpoint on the caret's line of the shown file, or remove the one there, as its gutter does.
+pub(crate) fn toggle_at_caret(s: &Shared) {
+    let path = s.tabs.peek().current_path().map(str::to_owned);
+    let uri = path.and_then(|path| s.uris.borrow().get(&path).cloned());
+    let Some(request) = toggle_at(uri, s.position.peek().0) else {
+        crate::app::ui::cr::notice::post("중단점을 넣을 파일이 열려 있지 않습니다.");
+        return;
+    };
+    if !s.host.state.lock().unwrap().connected {
+        crate::app::ui::cr::notice::post("서버에 연결되어 있지 않아 중단점을 바꿀 수 없습니다.");
+        return;
+    }
+    s.host.send(HostCommand::Debug(request));
 }
 
 /// Open the condition and log-message editor of breakpoint `id` (Code-OSS Edit Breakpoint).

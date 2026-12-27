@@ -30,8 +30,9 @@ use ember_node::editor_manager::{EditorRelays, ManagerEndpoint, ManagerSource};
 use ember_server::session::Sessions;
 use ember_server::store::Store;
 use ember_server::transport::{self as server_transport, SERVER_SERVICE};
+use ember_network::Network;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{BiStream, Dialer, PeerAddr, Transport};
+use ember_network::transport::{BiStream, Dialer, PeerAddr};
 use futures::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use serde_json::Value;
@@ -643,15 +644,15 @@ async fn fr_n3_ide_relay_ends_on_revoke() {
         local_with(&store, &ose),
     ));
     let devices = Devices::open(store).unwrap();
-    let server_t: Transport = net.transport();
-    tokio::spawn(server_transport::serve(&server_t, app, devices.gate().clone()).unwrap());
+    let server_t = Network::in_memory(&net);
+    tokio::spawn(server_transport::serve(&server_t, app, &devices).unwrap());
 
     let (phone_t, laptop_t) = (net.transport(), net.transport());
     devices.add(phone_t.peer_id(), "phone").unwrap();
     devices.add(laptop_t.peer_id(), "laptop").unwrap();
     let (phone, laptop) = (Dialer::new(phone_t.clone()), Dialer::new(laptop_t.clone()));
 
-    let open_device_ws = |dialer: &Dialer, server: &Transport, path: &str| {
+    let open_device_ws = |dialer: &Dialer, server: &Network, path: &str| {
         let dialer = dialer.clone();
         let peer = PeerAddr::new(server.peer_id());
         let url = format!("ws://ember-server{path}");

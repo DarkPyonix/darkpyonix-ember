@@ -309,6 +309,7 @@ const MIGRATIONS: &[&str] = &[
     crate::session_prs::MIGRATION,
     crate::session_start::MIGRATION,
     crate::owner::preferences::MIGRATION,
+    crate::api::integration_cards::discord_bridge::OWNER_NAME_MIGRATION,
 ];
 
 /// The position of a registered migration (tests locate migrations by position, never by length).

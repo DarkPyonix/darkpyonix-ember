@@ -264,8 +264,8 @@ impl Api {
                 let (status, headers) = (res.status(), res.headers().clone());
                 Ok(WebAnswer { status, headers, body: res.bytes().await? })
             }
-            Reach::Peer { dialer, addr } => {
-                let stream = dialer.open_bi(addr, SERVER_SERVICE).await.map_err(peer_err)?;
+            Reach::Peer { network, addr } => {
+                let stream = network.open(addr, SERVER_SERVICE).await.map_err(peer_err)?;
                 let mut sender =
                     ember_network::transport::http::http1_handshake::<Full<Bytes>>(stream).await.map_err(peer_err)?;
                 let mut req = hyper::Request::builder()

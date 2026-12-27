@@ -185,16 +185,6 @@ impl HubConfig {
         self.directory(token).watch(self.pkarr_watch(device_token))
     }
 
-    /// [`HubConfig::transport_config`] with [`HubConfig::directory_with_watch`].
-    pub fn transport_config_with_watch(
-        &self,
-        key: SecretKey,
-        token: Option<String>,
-        device_token: Option<String>,
-    ) -> TransportConfig {
-        TransportConfig::from_env(key).relay(self.relay_config()).hub(self.directory_with_watch(token, device_token))
-    }
-
     /// A transport configuration for a device of this hub: the hub's relay and its address
     /// directory. `token` is the device token once registered.
     pub fn transport_config(&self, key: SecretKey, token: Option<String>) -> TransportConfig {

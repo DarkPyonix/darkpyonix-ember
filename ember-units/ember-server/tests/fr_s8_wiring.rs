@@ -20,7 +20,7 @@ use ember_server::agents::proc::{
     clear_runtime, install_runtime, mem_limit_bytes, release_commit, require_commit, spawn_agent, AgentCommand,
     ProcHandle, ShimRuntime, SESSION_ENV,
 };
-use ember_server::agents::{AgentAdapter, AgentKind, StartRequest};
+use ember_server::agents::{AgentAdapter, AgentKind, AgentRun, Detected, StartRequest};
 use ember_server::events::{AgentEvent, ApprovalDecision, SessionStatus, TurnOutcome};
 use ember_server::session::{SessionError, Sessions};
 use ember_server::session_shim::{pid_alive, scan};
@@ -1073,6 +1073,55 @@ async fn fr_s8_recovery_drains_a_running_acp_session_in_the_background_and_guard
     clear_runtime();
 }
 
+/// #1592: a server that stops while it still drains a turn stops neither the agent nor the turn; the
+/// server after it drains the same turn to its end.
+#[tokio::test]
+async fn fr_s8_a_server_that_stops_during_a_drain_leaves_it_to_the_next_one() {
+    let _g = LOCK.lock().await;
+    std::env::remove_var("EMBER_SESSION_SHIM");
+    let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
+    let _guard = ShimGuard::new(&[shims.path()]);
+    let work = tempfile::tempdir().unwrap();
+    let store = install(shims.path(), sockets.path());
+    let kind = AcpAdapter::new(acp_recovery_config()).unwrap().kind();
+    let id = store.create_session("p", kind, work.path().to_str().unwrap(), None, "t").unwrap().id;
+    let adapters = || vec![Arc::new(AcpAdapter::new(acp_recovery_config()).unwrap()) as Arc<dyn AgentAdapter>];
+
+    {
+        let (store, id, adapters) = (store.clone(), id.clone(), adapters());
+        run_server1(async move {
+            let sessions = Sessions::new(store.clone(), adapters);
+            sessions.send(&id, "go").await.unwrap();
+            wait_for("a delta", || {
+                events_of(&store, &id).iter().any(|e| matches!(e, AgentEvent::AssistantDelta { .. }))
+            })
+            .await;
+            sessions.stop().await;
+        });
+    }
+    let pid = scan(shims.path()).into_iter().find(|m| m.session == id).expect("the shim survives").agent_pid;
+    let rt = runtime(shims.path(), sockets.path(), &store);
+
+    let second = Sessions::new(store.clone(), adapters());
+    assert_eq!(second.recover_after_restart(Some(&rt)).await.unwrap().draining, vec![id.clone()]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    second.stop().await;
+    assert!(!ended(&store, &id), "the turn is still open");
+    assert_eq!(status_of(&store, &id), SessionStatus::Running);
+    assert!(pid_alive(pid), "the agent runs on");
+
+    let third = Sessions::new(store.clone(), adapters());
+    assert_eq!(third.recover_after_restart(Some(&rt)).await.unwrap().draining, vec![id.clone()]);
+    wait_for("the turn to end", || ended(&store, &id)).await;
+    let events = events_of(&store, &id);
+    assert!(events.contains(&AgentEvent::TurnEnded { outcome: TurnOutcome::Completed }), "{events:?}");
+    assert!(!events.iter().any(|e| matches!(e, AgentEvent::Error { .. })), "{events:?}");
+    wait_for("the drain to end", || !third.is_draining(&id)).await;
+    wait_for("the surviving agent to be stopped", || !pid_alive(pid)).await;
+    clear_runtime();
+}
+
 /// #310: a session whose agent is rejoined keeps the status it had at the crash (here it waits
 /// on an approval), and in the same start a mid-turn session with no live shim is marked idle.
 #[tokio::test]
@@ -1128,6 +1177,138 @@ async fn fr_s8_recovery_keeps_a_rejoined_session_mid_turn_and_marks_an_orphan_id
         .await
         .expect("the approval taken over from the old server can be answered");
     wait_for("the turn to end", || ended(&store, &id)).await;
+    sessions.release(&id).await.unwrap();
+    clear_runtime();
+}
+
+/// Claude Code whose connection to the shim lives on `reader`, a runtime of its own: shutting that
+/// runtime down closes the connection while the session's event pump still runs. A stopping server
+/// does the same whenever its runtime happens to drop the connection first (#1592).
+#[cfg(unix)]
+struct ReaderApart {
+    inner: Arc<ClaudeCodeAdapter>,
+    reader: tokio::runtime::Handle,
+}
+
+#[cfg(unix)]
+#[async_trait::async_trait]
+impl AgentAdapter for ReaderApart {
+    fn kind(&self) -> AgentKind {
+        self.inner.kind()
+    }
+
+    async fn detect(&self) -> Detected {
+        self.inner.detect().await
+    }
+
+    async fn start(&self, req: StartRequest, events: mpsc::Sender<AgentEvent>) -> anyhow::Result<Box<dyn AgentRun>> {
+        let inner = self.inner.clone();
+        self.reader.spawn(async move { inner.start(req, events).await }).await?
+    }
+}
+
+/// A runtime that async code may drop, also when an assertion fails.
+#[cfg(unix)]
+struct ReaderRuntime(Option<tokio::runtime::Runtime>);
+
+#[cfg(unix)]
+impl Drop for ReaderRuntime {
+    fn drop(&mut self) {
+        if let Some(rt) = self.0.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
+/// Server 1 with a session that waits for an approval in the middle of its turn. It loses the
+/// connection to the agent, after [`Sessions::stop`] when `stop` is set, and is dropped. Returns
+/// once nothing of it runs any more.
+#[cfg(unix)]
+fn server1_loses_the_connection(store: &Arc<Store>, bin: &Path, id: &str, stop: bool) {
+    let (store, bin, id) = (store.clone(), bin.to_path_buf(), id.to_string());
+    run_server1(async move {
+        let reader = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let handle = reader.handle().clone();
+        let reader = ReaderRuntime(Some(reader));
+        let adapter = ReaderApart { inner: Arc::new(ClaudeCodeAdapter::new(bin)), reader: handle };
+        let sessions = Sessions::new(store.clone(), vec![Arc::new(adapter) as Arc<dyn AgentAdapter>]);
+        sessions.send(&id, "hello").await.unwrap();
+        wait_for("the approval request", || {
+            events_of(&store, &id).iter().any(|e| matches!(e, AgentEvent::ApprovalRequested { .. }))
+        })
+        .await;
+        wait_for("a stored offset", || store.shim_offset(&id).unwrap() > 0).await;
+        if stop {
+            sessions.stop().await;
+        }
+        drop(reader);
+        if stop {
+            // Longer than the pump needs to store an end; the test below sees it do so.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(sessions.send(&id, "too late").await.is_err(), "a stopped server starts no agent");
+        } else {
+            wait_for("the end of the turn", || ended(&store, &id)).await;
+        }
+    });
+}
+
+/// #1592, the cause: the pump takes the loss of the connection for the end of the agent. While the
+/// server runs that is right, because it can hear nothing of that agent any more.
+#[cfg(unix)]
+#[tokio::test]
+async fn fr_s8_a_connection_lost_while_the_server_runs_ends_the_turn_as_failed() {
+    let _g = LOCK.lock().await;
+    std::env::remove_var("EMBER_SESSION_SHIM");
+    let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
+    let _guard = ShimGuard::new(&[shims.path()]);
+    let work = tempfile::tempdir().unwrap();
+    let store = install(shims.path(), sockets.path());
+    let bin = crate_dir().join("tests/fixtures/claude/fake-claude-approval.sh");
+    let id = store.create_session("p", AgentKind::ClaudeCode, work.path().to_str().unwrap(), None, "t").unwrap().id;
+
+    server1_loses_the_connection(&store, &bin, &id, false);
+    assert_eq!(status_of(&store, &id), SessionStatus::Failed);
+    assert!(events_of(&store, &id).contains(&AgentEvent::TurnEnded { outcome: TurnOutcome::Failed }));
+
+    // The agent itself is still there: a new server takes it over and ends it.
+    let sessions =
+        Sessions::new(store.clone(), vec![Arc::new(ClaudeCodeAdapter::new(bin)) as Arc<dyn AgentAdapter>]);
+    assert_eq!(sessions.rejoin_shims(&runtime(shims.path(), sockets.path(), &store)).await, vec![id.clone()]);
+    sessions.release(&id).await.unwrap();
+    clear_runtime();
+}
+
+/// #1592: a server that stops leaves the turn open, whichever of its parts closes first. The next
+/// server shows the session as it was, and the same agent ends the turn and takes the next message.
+#[cfg(unix)]
+#[tokio::test]
+async fn fr_s8_a_stopping_server_leaves_the_turn_open_for_the_next_one() {
+    let _g = LOCK.lock().await;
+    std::env::remove_var("EMBER_SESSION_SHIM");
+    let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
+    let _guard = ShimGuard::new(&[shims.path()]);
+    let work = tempfile::tempdir().unwrap();
+    let store = install(shims.path(), sockets.path());
+    let bin = crate_dir().join("tests/fixtures/claude/fake-claude-approval.sh");
+    let id = store.create_session("p", AgentKind::ClaudeCode, work.path().to_str().unwrap(), None, "t").unwrap().id;
+
+    server1_loses_the_connection(&store, &bin, &id, true);
+    let left = events_of(&store, &id);
+    assert!(!left.iter().any(|e| matches!(e, AgentEvent::TurnEnded { .. } | AgentEvent::Error { .. })), "{left:?}");
+    assert_eq!(status_of(&store, &id), SessionStatus::WaitingForApproval);
+
+    let sessions =
+        Sessions::new(store.clone(), vec![Arc::new(ClaudeCodeAdapter::new(bin)) as Arc<dyn AgentAdapter>]);
+    let recovery = sessions.recover_after_restart(Some(&runtime(shims.path(), sockets.path(), &store))).await.unwrap();
+    assert_eq!(recovery.rejoined, vec![id.clone()]);
+    assert_eq!(status_of(&store, &id), SessionStatus::WaitingForApproval);
+    sessions.answer(&id, "r1", ApprovalDecision::AllowOnce).await.expect("the approval can still be answered");
+    wait_for("the turn to end", || ended(&store, &id)).await;
+    let ends: Vec<_> =
+        events_of(&store, &id).into_iter().filter(|e| matches!(e, AgentEvent::TurnEnded { .. })).collect();
+    assert_eq!(ends, vec![AgentEvent::TurnEnded { outcome: TurnOutcome::Completed }], "one end, and it is the agent's");
     sessions.release(&id).await.unwrap();
     clear_runtime();
 }

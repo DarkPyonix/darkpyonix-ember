@@ -92,6 +92,12 @@ jobs:
       - name: Unit isolation, no ignored tests self-test
         if: ${{ !cancelled() }}
         run: bash .github/scripts/checks/check-no-ignored-tests.sh --self-test
+      - name: Tests keep Ember's keys in files (FR-S13)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-test-keystore.sh
+      - name: Tests keep Ember's keys in files self-test
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-test-keystore.sh --self-test
 
       - name: Real agent CLI release run script (FR-D6)
         if: ${{ !cancelled() }}
@@ -443,9 +449,12 @@ jobs:
           # A root node's sandbox namespace maps only root, so it searches another user's
           # directory through its other bits alone (FR-X9l). Grant search (x only) to others on
           # each ancestor of the workspace that lacks it, so the test's .scratch is reachable.
+          # bubblewrap 0.12.0 and 0.13.0 also read those directories (#1557).
+          bits=x
+          case "$(bwrap --version)" in *" 0.12.0" | *" 0.13.0") bits=rx ;; esac
           d="$GITHUB_WORKSPACE"
           while [ "$d" != / ]; do
-            [ -n "$(find "$d" -maxdepth 0 ! -perm -o=x)" ] && sudo chmod o+x "$d"
+            [ -n "$(find "$d" -maxdepth 0 ! -perm -o=$bits)" ] && sudo chmod "o+$bits" "$d"
             d="$(dirname "$d")"
           done
           sudo env "PATH=$PATH" EMBER_TEST_AS_ROOT=1 "$bin" fr_x9l_linux_root --nocapture

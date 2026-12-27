@@ -1,6 +1,6 @@
 //! Test support (feature `test-support`, SPEC FR-D3a, FR-P9): a short socket directory inside the
 //! repository, so no test binds a socket under `/tmp` or the product default, and real core terminal
-//! keepers ([`CoreKeepers`]) in one. Units turn the
+//! keepers ([`CoreKeepers`]) in one, and the one way a test starts Ember's programs ([`ember_program`]). Units turn the
 //! feature on in their dev-dependencies only.
 
 use std::path::{Path, PathBuf};
@@ -80,6 +80,16 @@ fn private_builder() -> std::fs::DirBuilder {
         b.mode(0o700);
     }
     b
+}
+
+/// The command every test starts ember-server, ember-node or ember-app with: the program keeps its
+/// keys in files in its own data directory. Without this it would put them into the OS keystore of
+/// the person who runs the tests (SPEC FR-S13). `check-test-keystore.sh` fails a test that starts
+/// one of them in another way. For tokio: `tokio::process::Command::from(ember_program(bin))`.
+pub fn ember_program(bin: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut command = std::process::Command::new(bin);
+    command.env("EMBER_KEYSTORE", "file");
+    command
 }
 
 /// Real terminal keepers of the core darkpyonix package (SPEC FR-P9), for tests of anything that
@@ -281,6 +291,13 @@ impl Drop for CoreKeepers {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fr_s13_a_test_starts_embers_programs_with_their_keys_in_files() {
+        let command = super::ember_program("ember-server");
+        let set = command.get_envs().find(|(name, _)| *name == "EMBER_KEYSTORE");
+        assert_eq!(set.and_then(|(_, value)| value), Some(std::ffi::OsStr::new("file")));
+    }
+
     #[test]
     fn fr_p9_ids_and_pids_are_read_from_a_keeper_list() {
         let json = r#"[{"term_id": "a1", "pid": 12, "child_pid": 34}, {"term_id":"b2", "pid":56, "child_pid": null}]"#;

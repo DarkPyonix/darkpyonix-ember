@@ -224,6 +224,7 @@ pub(super) async fn read(node: &Node, read: wire::FsRead) -> Result<(wire::FileR
                 offset: r.offset,
                 len: r.data.len() as u64,
                 eof: r.eof,
+                ino: r.ino,
             };
             Ok((head, r.data))
         }

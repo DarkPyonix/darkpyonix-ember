@@ -9,7 +9,90 @@
 
 use unicode_width::UnicodeWidthChar;
 
-use crate::app::terminal_stream::{CursorShape, TerminalState};
+use crate::app::terminal_stream::{CursorShape, CursorStyle, TerminalState};
+
+/// How the cursor looks while the terminal does not have the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Inactive {
+    Outline,
+    Shape(CursorShape),
+    Hidden,
+}
+
+/// The settings of the cursor, with Code-OSS's defaults (`terminalConfiguration.ts`):
+/// `terminal.integrated.cursorStyle`, `.cursorStyleInactive`, `.cursorWidth` and `.cursorBlinking`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorSettings {
+    pub style: CursorShape,
+    pub inactive: Inactive,
+    /// The width of a line cursor, in pixels.
+    pub width: u32,
+    pub blinking: bool,
+}
+
+impl Default for CursorSettings {
+    fn default() -> Self {
+        Self { style: CursorShape::Block, inactive: Inactive::Outline, width: 1, blinking: false }
+    }
+}
+
+impl CursorSettings {
+    /// Reads the settings through `value`. One that is missing or holds something else is the default.
+    pub fn read(value: impl Fn(&str) -> Option<serde_json::Value>) -> Self {
+        let default = Self::default();
+        let shape = |v: &serde_json::Value| match v.as_str()? {
+            "block" => Some(CursorShape::Block),
+            "line" => Some(CursorShape::Bar),
+            "underline" => Some(CursorShape::Underline),
+            _ => None,
+        };
+        let inactive = value("terminal.integrated.cursorStyleInactive");
+        Self {
+            style: value("terminal.integrated.cursorStyle").as_ref().and_then(shape).unwrap_or(default.style),
+            inactive: match inactive.as_ref().and_then(serde_json::Value::as_str) {
+                Some("none") => Inactive::Hidden,
+                _ => inactive.as_ref().and_then(shape).map_or(default.inactive, Inactive::Shape),
+            },
+            // xterm.js takes whole pixels, at least one.
+            width: value("terminal.integrated.cursorWidth")
+                .and_then(|v| v.as_f64())
+                .filter(|w| *w >= 1.0)
+                .map_or(default.width, |w| w as u32),
+            blinking: value("terminal.integrated.cursorBlinking").and_then(|v| v.as_bool()).unwrap_or(default.blinking),
+        }
+    }
+}
+
+/// The cursor as the panel draws it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DrawnCursor {
+    /// `None` is the outline of a block.
+    pub shape: Option<CursorShape>,
+    /// The width of a bar, in pixels.
+    pub width: u32,
+    pub blinking: bool,
+}
+
+/// How the cursor is drawn, or `None` when it is not. While the terminal has the keyboard, what the
+/// program asked for goes before the settings, as in xterm.js; without it only `cursorStyleInactive`
+/// counts and nothing blinks.
+pub fn drawn_cursor(asked: Option<CursorStyle>, focused: bool, settings: &CursorSettings) -> Option<DrawnCursor> {
+    let asked = asked?;
+    let width = settings.width;
+    if focused {
+        return Some(DrawnCursor {
+            shape: Some(asked.shape.unwrap_or(settings.style)),
+            width,
+            blinking: asked.blinking.unwrap_or(settings.blinking),
+        });
+    }
+    let shape = match settings.inactive {
+        Inactive::Outline => None,
+        Inactive::Shape(shape) => Some(shape),
+        Inactive::Hidden => return None,
+    };
+    Some(DrawnCursor { shape, width, blinking: false })
+}
 
 /// The cursor's row in pieces, left to right.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -81,7 +164,7 @@ pub fn sample(value: Option<&str>) -> Option<Sample> {
         _ => return None,
     };
     let lines = ["$ cargo test -p ember-client", "test result: ok. 12 passed; 0 failed", "$ echo 한"].map(str::to_owned);
-    let state = TerminalState { cursor: (2, 9), cursor_shape: Some(CursorShape::Block), lines: lines.to_vec(), ..Default::default() };
+    let state = TerminalState { cursor: (2, 9), cursor_style: Some(CursorStyle::default()), lines: lines.to_vec(), ..Default::default() };
     Some(Sample { state, focused, composed, question })
 }
 
@@ -96,6 +179,53 @@ mod tests {
 
     fn row(before: &str, gap: usize, at: &str, cells: usize, after: &str) -> CursorRow {
         CursorRow { before: before.into(), gap, at: at.into(), cells, after: after.into() }
+    }
+
+    #[test]
+    fn fr_l31_21_the_cursor_settings_are_read_with_code_oss_defaults() {
+        use serde_json::json;
+        let read = |settings: serde_json::Value| CursorSettings::read(|key| settings.get(key).cloned());
+        let default = CursorSettings::default();
+        assert_eq!(read(json!({})), default);
+        assert_eq!(
+            read(json!({
+                "terminal.integrated.cursorStyle": "line",
+                "terminal.integrated.cursorStyleInactive": "underline",
+                "terminal.integrated.cursorWidth": 3,
+                "terminal.integrated.cursorBlinking": true,
+            })),
+            CursorSettings { style: CursorShape::Bar, inactive: Inactive::Shape(CursorShape::Underline), width: 3, blinking: true }
+        );
+        for (name, inactive) in [
+            ("outline", Inactive::Outline),
+            ("block", Inactive::Shape(CursorShape::Block)),
+            ("line", Inactive::Shape(CursorShape::Bar)),
+            ("none", Inactive::Hidden),
+        ] {
+            assert_eq!(read(json!({ "terminal.integrated.cursorStyleInactive": name })).inactive, inactive, "{name}");
+        }
+        let wrong = json!({
+            "terminal.integrated.cursorStyle": "outline",
+            "terminal.integrated.cursorStyleInactive": 1,
+            "terminal.integrated.cursorWidth": 0,
+            "terminal.integrated.cursorBlinking": "yes",
+        });
+        assert_eq!(read(wrong), default);
+    }
+
+    #[test]
+    fn fr_l31_21_a_program_goes_before_the_settings_and_only_with_the_keyboard() {
+        let settings = CursorSettings { style: CursorShape::Bar, inactive: Inactive::Outline, width: 2, blinking: true };
+        let drawn = |shape, blinking| Some(DrawnCursor { shape, width: 2, blinking });
+        let unset = Some(CursorStyle::default());
+        assert_eq!(drawn_cursor(unset, true, &settings), drawn(Some(CursorShape::Bar), true));
+        let steady_block = Some(CursorStyle { shape: Some(CursorShape::Block), blinking: Some(false) });
+        assert_eq!(drawn_cursor(steady_block, true, &settings), drawn(Some(CursorShape::Block), false));
+        assert_eq!(drawn_cursor(steady_block, false, &settings), drawn(None, false));
+        assert_eq!(drawn_cursor(None, true, &settings), None, "the program hides it");
+        let hidden = CursorSettings { inactive: Inactive::Hidden, ..settings };
+        assert_eq!(drawn_cursor(unset, false, &hidden), None);
+        assert_eq!(drawn_cursor(unset, true, &hidden), drawn(Some(CursorShape::Bar), true));
     }
 
     #[test]

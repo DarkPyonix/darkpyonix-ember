@@ -810,7 +810,7 @@ pub mod view {
             run(s, action);
             return;
         }
-        // F5 and Shift+F5 (FR-L31.42): the code editor keeps keys it does not pass on, so the
+        // F5, Shift+F5, Ctrl+F5 and F9 (FR-L31.42): the code editor keeps keys it does not pass on, so the
         // page's key handler would never see them while the code has focus.
         crate::app::ui::editor_debug::code_key(s, event);
     }

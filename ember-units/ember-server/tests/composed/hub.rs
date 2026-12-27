@@ -21,9 +21,8 @@ use ember_server::devices::Devices;
 use ember_server::hub::ServerHub;
 use ember_server::session::Sessions;
 use ember_server::store::Store;
-use ember_server::transport::ServerTransport;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{SecretKey, Transport};
+use ember_network::transport::SecretKey;
 use ember_network::Network;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -52,7 +51,7 @@ struct Fixture {
     devices: Arc<Devices>,
     app: axum::Router,
     net: MemNetwork,
-    server_t: Transport,
+    server_t: Network,
     store: Arc<Store>,
     accounts: Arc<Accounts>,
     key: SecretKey,
@@ -67,21 +66,21 @@ async fn fixture() -> Fixture {
     let devices = Devices::open(store.clone()).unwrap();
     let net = MemNetwork::new();
     let key = SecretKey::generate();
-    let server_t = net.transport_with_key(key.clone());
-    let st = ServerTransport::new(server_t.clone());
+    let server_t = Network::in_memory_with_key(&net, key.clone());
+    devices.feed(server_t.gate()).unwrap();
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
     let sessions = Sessions::new(store.clone(), adapters);
     let computers = Computers::with_transport(
         Registry::new(store.clone()),
-        computers::connector(Some(st.dialer.clone())),
+        computers::connector(Some(server_t.clone())),
         None,
-        Some(st.dialer.clone()),
+        Some(server_t.clone()),
     );
     computers.install(&sessions);
     let mut server_hub =
         ServerHub::new(HubConfig::new(hub.url()), store.clone(), accounts.clone(), key.clone(), devices.clone());
     server_hub.set_poll_interval(Duration::from_millis(50));
-    server_hub.attach_transport(server_t.clone());
+    server_hub.attach_network(server_t.clone());
     let app = ember_server::hub::api::router(Some(server_hub.clone()), computers.clone())
         .merge(ember_server::hub::api::admin_router(Some(server_hub.clone()), computers.clone()))
         .merge(computers::api::router(computers.clone(), sessions.clone()));
@@ -121,7 +120,7 @@ async fn register_server(f: &Fixture) {
 }
 
 /// A real ember node on the fake network that admits only `server`.
-fn start_node(net: &MemNetwork, server: &Transport) -> (Network, tempfile::TempDir) {
+fn start_node(net: &MemNetwork, server: &Network) -> (Network, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let node = Node::new(NodeConfig::new(TOKEN, vec![root])).unwrap();
@@ -234,22 +233,22 @@ async fn devices_allow_list_syncs_from_the_hub() {
     let (st, report) = call(&f.app, Method::POST, "/api/hub/sync-devices", None).await;
     assert_eq!(st, StatusCode::OK, "{report}");
     assert_eq!(report["added"].as_array().unwrap().len(), 2);
-    assert!(f.devices.gate().is_allowed(&phone) && f.devices.gate().is_allowed(&laptop));
-    assert!(!f.devices.gate().is_allowed(&f.server_t.peer_id()), "the server is not its own device");
+    assert!(f.server_t.gate().is_allowed(&phone) && f.server_t.gate().is_allowed(&laptop));
+    assert!(!f.server_t.gate().is_allowed(&f.server_t.peer_id()), "the server is not its own device");
 
     // Removed on the hub (through the server) → revoked here.
     let (st, _) = call(&f.app, Method::PUT, "/api/hub/sync-devices", Some(json!({ "enabled": true }))).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
     let (st, _) = call(&f.app, Method::DELETE, &format!("/api/hub/devices/{phone}"), None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    assert!(!f.devices.gate().is_allowed(&phone));
-    assert!(f.devices.gate().is_allowed(&laptop));
+    assert!(!f.server_t.gate().is_allowed(&phone));
+    assert!(f.server_t.gate().is_allowed(&laptop));
 
     // Removed in the browser → the next sync revokes it.
     assert!(f.hub.remove(&laptop));
     let (_, report) = call(&f.app, Method::POST, "/api/hub/sync-devices", None).await;
     assert_eq!(report["removed"], json!([laptop.to_string()]));
-    assert!(!f.devices.gate().is_allowed(&laptop));
+    assert!(!f.server_t.gate().is_allowed(&laptop));
 }
 
 /// FR-S20: linking names the owner by the hub account's GitHub login; a name a person set
@@ -392,13 +391,13 @@ async fn registration_keeps_a_sealed_resolve_token_and_reports_the_app() {
     register_server(&f).await;
     let me = f.server_t.peer_id();
     // The directory resolves with the resolve token, never the device token (NFR-H2).
-    let resolve = f.server_hub.directory_token().expect("resolve token stored");
+    let resolve = f.server_hub.registration().unwrap().and_then(|r| r.directory_token()).expect("resolve token stored");
     assert!(resolve.starts_with("dpr_"));
     assert_eq!(Some(resolve.clone()), f.hub.resolve_token(&me));
     // Stored sealed (with the server's secret.key) and read back after a "restart".
     let devices = Devices::open(f.store.clone()).unwrap();
     let again = ServerHub::new(HubConfig::new(f.hub.url()), f.store.clone(), f.accounts.clone(), f.key.clone(), devices);
-    assert_eq!(again.directory_token(), Some(resolve));
+    assert_eq!(again.registration().unwrap().and_then(|r| r.directory_token()), Some(resolve));
     // The app record (FR-H10) was published with the server's own token.
     // `registered` turns true when the registration is saved; the app record follows from a
     // spawned task (`follow_link`), so wait for it instead of reading it at once (#312).
@@ -558,15 +557,50 @@ async fn a_removed_server_relinks_after_readmission() {
     }
 }
 
+/// FR-D2, FR-N2: only a registered server starts its network with the hub.
+#[tokio::test]
+async fn fr_d2_the_network_uses_the_hub_once_the_server_is_registered() {
+    let f = fixture().await;
+    let config = || ember_server::transport::network_config(f.key.clone(), Some(&f.server_hub)).unwrap();
+    assert!(config().hub.is_none(), "an unregistered server does not contact the hub");
+    register_server(&f).await;
+    let hub = config().hub.expect("the hub");
+    assert!(hub.registration.is_some() && hub.main_server.is_none());
+}
+
+/// FR-D2, FR-N2: the driver reads and updates the sealed registration through the server's store,
+/// and a removal the hub reports while a token is fetched is recorded there.
+#[tokio::test]
+async fn fr_d2_the_driver_updates_the_sealed_registration() {
+    let f = fixture().await;
+    register_server(&f).await;
+    let enrolment = f.server_hub.enrolment();
+    let stored = enrolment.registration.clone().expect("the server's registration");
+    let without_token = || {
+        let mut reg = stored.load().unwrap().unwrap();
+        reg.resolve_token = None;
+        stored.save(&reg).unwrap();
+    };
+
+    without_token();
+    f.server_t.join_hub(&enrolment).await.unwrap();
+    assert_eq!(stored.load().unwrap().unwrap().resolve_token, f.hub.resolve_token(&f.server_t.peer_id()));
+
+    without_token();
+    assert!(f.hub.remove(&f.server_t.peer_id()));
+    f.server_t.join_hub(&enrolment).await.unwrap();
+    assert!(f.server_hub.status().unwrap().revoked);
+}
+
 #[tokio::test]
 async fn hub_off_answers_503() {
     let net = MemNetwork::new();
-    let st = ServerTransport::new(net.transport());
+    let network = Network::in_memory(&net);
     let computers = Computers::with_transport(
         Registry::open_in_memory().unwrap(),
-        computers::connector(Some(st.dialer.clone())),
+        computers::connector(Some(network.clone())),
         None,
-        Some(st.dialer.clone()),
+        Some(network.clone()),
     );
     let app = ember_server::hub::api::router(None, computers);
     let (st, body) = call(&app, Method::GET, "/api/hub", None).await;

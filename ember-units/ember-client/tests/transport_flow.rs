@@ -11,7 +11,6 @@ use ember_client::core::api::Api;
 use ember_client::core::transcript::TranscriptItem;
 use ember_client::core::wire::{self, ApprovalDecision, NewSession};
 use ember_client::core::{Client, ClientConfig, ConnectionState};
-use ember_network::transport::Dialer;
 
 async fn until(what: &str, mut f: impl FnMut() -> bool) {
     for _ in 0..500 {
@@ -58,7 +57,7 @@ async fn client_syncs_over_the_transport_and_revocation_cuts_it_off() {
     let device_t = server_bin::letify_device().await;
     server.add_device(&device_t.peer_id(), "phone").await;
 
-    let api = Api::over_transport(Dialer::new(device_t.clone()), info.addr.clone());
+    let api = Api::over_transport(device_t.clone(), info.addr.clone());
     assert!(api.base_url().starts_with("peer:"));
     assert!(tokio::time::timeout(Duration::from_secs(10), api.health()).await.unwrap().unwrap().ok);
 

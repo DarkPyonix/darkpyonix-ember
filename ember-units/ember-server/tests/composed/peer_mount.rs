@@ -1,6 +1,6 @@
 //! The project mount for a computer registered by peer (SPEC FR-N1, FR-N5, FR-X2), on the
 //! in-memory fake transport: the mount's files are opened the way `Computers` reaches every node
-//! (file work over the transport through the server's dialer, FR-X9j), file operations reach a
+//! (file work over the transport over the server's network, FR-X9j), file operations reach a
 //! real ember node, and a peer that stops answering fails within the deadline instead of hanging
 //! the mount.
 
@@ -19,7 +19,7 @@ use ember_server::computers::{self, Computer, Computers, Registry};
 use ember_server::events::SessionStatus;
 use ember_server::store::SessionRecord;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{BiStream, Dialer, Transport};
+use ember_network::transport::{BiStream, Transport};
 use ember_network::Network;
 
 const TOKEN: &str = "node-token";
@@ -52,7 +52,7 @@ impl Fx {
     }
 }
 
-/// Server `Computers` with a transport dialer, a real node and a stalled peer, both registered
+/// Server `Computers` with a network, a real node and a stalled peer, both registered
 /// by peer address.
 async fn start() -> Fx {
     let dir = tempfile::tempdir().unwrap();
@@ -60,7 +60,7 @@ async fn start() -> Fx {
     std::fs::create_dir_all(root.join("proj")).unwrap();
 
     let net = MemNetwork::new();
-    let (server_t, node_t, stuck_t) = (net.transport(), Network::in_memory(&net), net.transport());
+    let (server_t, node_t, stuck_t) = (Network::in_memory(&net), Network::in_memory(&net), net.transport());
 
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
     node_t.gate().allow(server_t.peer_id());
@@ -82,12 +82,11 @@ async fn start() -> Fx {
         }
     });
 
-    let dialer = Dialer::new(server_t);
     let computers = Computers::with_transport(
         Registry::open_in_memory().unwrap(),
-        computers::connector(Some(dialer.clone())),
+        computers::connector(Some(server_t.clone())),
         None,
-        Some(dialer),
+        Some(server_t),
     );
     let pi = computers.register("pi", &node_t.local_addr()).unwrap();
     assert!(pi.peer.is_some());
@@ -188,7 +187,7 @@ async fn a_stalled_peer_misses_the_deadline() {
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     assert!(fs.health().is_some(), "the outage is recorded");
 
-    // The real node is unaffected (the dialer caches one connection per peer).
+    // The real node is unaffected (the network keeps one connection per peer).
     let ok = remote_fs(&f, &f.pi, Duration::from_millis(300), Duration::from_secs(30));
     within(ok.getattr(ROOT_ID)).await.unwrap();
 }

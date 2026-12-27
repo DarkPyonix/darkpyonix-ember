@@ -1152,23 +1152,22 @@ async fn fr_c2_enrolled_node_authenticates_and_is_listed_online() {
     use ember_server::computers::{self, Computers, Registry};
     use ember_server::session::Sessions;
     use ember_network::transport::mem::MemNetwork;
-    use ember_network::transport::{Dialer, SecretKey};
+    use ember_network::transport::SecretKey;
     use ember_network::Network;
 
     let net = MemNetwork::new();
     // The server's identity key is its transport key (FR-C2j): the enrol service signs with it.
     let server_key = SecretKey::generate();
-    let server_t = net.transport_with_key(server_key.clone());
+    let server_t = Network::in_memory_with_key(&net, server_key.clone());
     let server_id = server_t.peer_id().to_string();
-    let dialer = Dialer::new(server_t.clone());
 
     let store = Arc::new(Store::open_in_memory().unwrap());
     let sessions = Sessions::new(store.clone(), vec![Arc::new(ScriptedAdapter) as Arc<dyn AgentAdapter>]);
     let computers = Computers::with_transport(
         Registry::new(store.clone()),
-        computers::connector(Some(dialer.clone())),
+        computers::connector(Some(server_t.clone())),
         None,
-        Some(dialer),
+        Some(server_t.clone()),
     );
     let registrar = Arc::new(ComputersRegistrar::new(computers.clone()).with_server_peer_id(Some(server_id.clone())));
     let enrol = Enrol::with_server_key(store.clone(), Some(server_key), true);
@@ -1297,23 +1296,22 @@ async fn fr_c2_a_revoked_computer_needs_a_new_code() {
     use ember_server::computers::{self, Computers, Registry};
     use ember_server::session::Sessions;
     use ember_network::transport::mem::MemNetwork;
-    use ember_network::transport::{Dialer, SecretKey};
+    use ember_network::transport::SecretKey;
     use ember_network::Network;
 
     let net = MemNetwork::new();
     // The server's identity key is its transport key (FR-C2j): the enrol service signs with it.
     let server_key = SecretKey::generate();
-    let server_t = net.transport_with_key(server_key.clone());
+    let server_t = Network::in_memory_with_key(&net, server_key.clone());
     let server_id = server_t.peer_id().to_string();
-    let dialer = Dialer::new(server_t.clone());
 
     let store = Arc::new(Store::open_in_memory().unwrap());
     let sessions = Sessions::new(store.clone(), vec![Arc::new(ScriptedAdapter) as Arc<dyn AgentAdapter>]);
     let computers = Computers::with_transport(
         Registry::new(store.clone()),
-        computers::connector(Some(dialer.clone())),
+        computers::connector(Some(server_t.clone())),
         None,
-        Some(dialer.clone()),
+        Some(server_t.clone()),
     );
     let registrar = Arc::new(ComputersRegistrar::new(computers.clone()).with_server_peer_id(Some(server_id.clone())));
     let enrol = Enrol::with_server_key(store.clone(), Some(server_key), true);

@@ -131,7 +131,7 @@ impl AppConfig {
 /// 4. Nothing: no transport. [`main_server`] then decides between this computer's server and
 ///    demo.
 ///
-/// The relay: `EMBER_RELAY_URL` when set (`env_relay_set`; `TransportConfig::from_env` reads
+/// The relay: `EMBER_RELAY_URL` when set (`env_relay_set`; `NetworkConfig::from_env` reads
 /// it), otherwise the saved relay, or the relay in a device line (`<address> relay <URL>`,
 /// #898) when no relay is saved. `Ok(None)` is plain HTTP.
 pub fn server_choice(

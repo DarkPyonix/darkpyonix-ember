@@ -1517,7 +1517,7 @@ mod tests {
         let page = include_str!("editor_workbench.rs");
         let pane = &page[page.find("fn editor_pane()").unwrap()..page.find("pub mod page {").unwrap()];
         assert!(pane.contains("on_key_preview:") && pane.contains("editor_language::view::code_key("), "compose-rust#554");
-        assert!(pane.contains("pointer_kinds: Some(compose_rust::PointerKinds::DOWN)") && pane.contains("editor_language::view::code_pointer("), "compose-rust#555");
+        assert!(pane.contains("pointer_kinds: Some(compose_rust::PointerKinds::DOWN | compose_rust::PointerKinds::CONTEXT_MENU)") && pane.contains("editor_language::view::code_pointer("), "compose-rust#555");
         assert!(pane.contains("on_caret_rect:") && pane.contains("editor_language::view::set_caret_rect(&caret_s, e.rect)"), "compose-rust#553");
         let src = include_str!("editor_language.rs");
         let production = &src[..src.find("#[cfg(test)]").unwrap()];

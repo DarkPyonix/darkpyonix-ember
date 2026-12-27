@@ -50,7 +50,9 @@ ref="$(sed -n 's/^ *COMPOSE_RUST_REF: *\([0-9a-f]\{40\}\).*/\1/p' "$f")"
 pin="$(sed -n 's/^compose-rust = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' ember-units/ember-client/Cargo.toml)"
 [ -n "$pin" ] && [ "$ref" = "$pin" ] \
     || { echo "error: $f: COMPOSE_RUST_REF is ${ref:-missing}, but ember-units/ember-client/Cargo.toml pins compose-rust ${pin:-nothing}; move them together" >&2; fail=1; }
-need '"\$packager" deb ' '.deb must be laid out by packager-linux deb'
+# The .deb names the packages of the system it is laid out on (NFR-R3, compose-rust#1323).
+need '^ *"\$OLDEST_LINUX" cargo build .* -p packager-linux$' 'packager-linux must be compiled with oldest-linux.sh, where it lays out the .deb'
+need '^ *"\$OLDEST_LINUX" "\$packager" deb ' '.deb must be laid out by packager-linux deb with oldest-linux.sh'
 need 'dpkg-deb --root-owner-group .*--build' '.deb must be built with dpkg-deb'
 need '"\$packager" rpm ' '.rpm must be laid out by packager-linux rpm'
 need 'rpmbuild --define' '.rpm must be built with rpmbuild'

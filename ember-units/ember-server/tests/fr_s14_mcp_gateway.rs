@@ -175,7 +175,7 @@ fn events(w: &World, id: &str) -> Vec<AgentEvent> {
 
 fn requested(w: &World, id: &str, approval_id: &str) -> Option<(String, Value, bool)> {
     events(w, id).into_iter().find_map(|e| match e {
-        AgentEvent::ApprovalRequested { approval_id: a, tool, input, needs_person } if a == approval_id => {
+        AgentEvent::ApprovalRequested { approval_id: a, tool, input, needs_person, .. } if a == approval_id => {
             Some((tool, input, needs_person))
         }
         _ => None,
@@ -431,6 +431,7 @@ async fn fr_s14_a_cancelled_call_a_dropped_request_and_an_ended_run_withdraw_the
         tool: "mcp__slow__wait".into(),
         input: json!({}),
         needs_person: true,
+        no_allow_once: false,
     };
     w.sessions.record_event(&id, &stale).unwrap();
     w.sessions.send(&id, "again").await.unwrap();

@@ -4,7 +4,7 @@ One crate (INTENT D58): the modules under `src/` are the client core (`core`), t
 conversation UI (`app`), the editor core (`editor`, `editor_conn`), the OSE gateway (`gateway`),
 the IDE window bridge (`bridge`) and, behind the `ide-webview` feature, the standalone IDE
 window host (`ide_webview`). The binaries are `ember-app` (the GUI endpoint, this page) and
-`ember-ide-webview` (`cargo build --features ide-webview --bin ember-ide-webview`). The CLI
+`ember-ide-webview` (`cargo build --no-default-features --features ide-webview --bin ember-ide-webview`). The CLI
 endpoint is not built yet.
 
 The launcher and conversation UI, written in Rust on

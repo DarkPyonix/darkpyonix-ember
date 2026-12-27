@@ -1900,7 +1900,7 @@ pub mod page {
 
     /// The page of a torn-off window (FR-B5): a title row, the tab strip, the editor and the status bar.
     /// The main window's page applies the session's updates; this one draws after it.
-    fn torn_off_page() -> Element {
+    pub(super) fn torn_off_page() -> Element {
         let s = shared();
         let window_safe = dioxus_compose::use_window_safe_area();
         let safe = crate::app::ui::safe_area::safe_area_from_toolkit(window_safe.top, window_safe.leading, window_safe.trailing);

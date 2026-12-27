@@ -2814,6 +2814,30 @@ impl Drop for TwoWindows {
     }
 }
 
+/// The torn-off window's page, drawn with the state it has.
+fn torn_page(torn: &super::Shared) -> Page {
+    super::SHARED.with(|s| *s.borrow_mut() = Some(torn.clone()));
+    let mut dom = HtmlDom::new(|| super::page::torn_off_page());
+    dom.render();
+    Page { dom, commands: EditorHost::fake().1 }
+}
+
+// FR-L31.42, FR-B5: the menu beside the line numbers opens in the window that shows the file.
+#[test]
+fn fr_l31_42_a_torn_off_window_shows_the_breakpoint_menu_of_its_file() {
+    let _guard = crate::app::services::test_guard();
+    let mut w = TwoWindows::open();
+    let main = super::shared();
+    let moved = { let mut tabs = main.tabs; let tab = tabs.write().take("/w/b.rs"); tab.expect("b.rs") };
+    { let mut tabs = w.torn.tabs; tabs.write().put(moved, 0); }
+    crate::app::ui::editor_debug::open_gutter_menu(&w.torn, &UriComponents::remote("test", "/w/b.rs"), 1, 10.0, 10.0);
+    w.page.redraw();
+    assert_eq!(w.page.find("id", "debug-gutter-menu"), None, "the main window does not show that file");
+    let torn = torn_page(&w.torn);
+    super::SHARED.with(|s| *s.borrow_mut() = Some(main));
+    assert!(torn.find("id", "debug-gutter-menu").is_some());
+}
+
 #[test]
 fn fr_b5_a_drag_past_the_strip_moves_the_tab_to_a_window_under_the_pointer() {
     let _guard = crate::app::services::test_guard();

@@ -79,12 +79,13 @@ pub const SCREENS: &[ScreenPreview] = &[
     ScreenPreview { name: "tools-access", route: "tools", hooks: &[("EMBER_CR_TOOLS_SHEET", "cli:gh")], render: tools_access },
 ];
 
-/// A screen's name, whether it is dark, and the root that draws it.
-type Prepared = (&'static str, bool, fn());
+/// A screen's name, whether it is dark, the size it is drawn at, and the root that draws it.
+type Prepared = (&'static str, bool, (u32, u32), fn());
 
 thread_local! {
-    /// The screen and scheme this thread's shared UI was last moved to, and the root that
-    /// draws it, so a recomposition of the same preview does not move it again.
+    /// The screen, scheme and size this thread's shared UI was last moved to, and the root that
+    /// draws it, so a recomposition of the same preview does not move it again. The export draws
+    /// a preview's sizes one after the other on one thread, and each starts as a fresh launch.
     static PREPARED: Cell<Option<Prepared>> = const { Cell::new(None) };
 }
 
@@ -95,11 +96,18 @@ fn show(name: &'static str, ctx: &PreviewContext) {
     };
     let dark = ctx.scheme() == ColorScheme::Dark;
     crate::app::clock::pin(Some(ctx.now_unix_ms()));
+    // The preview tool composes in the design system's own theme. The app launches in its own, with
+    // its fonts and colours (`shell::launch_parts`), so the picture is drawn in that one.
+    let theme = crate::app::ui::fonts::app_theme(ctx.scheme());
+    if compose_rust::theme::current_theme() != theme {
+        compose_rust::theme::set_theme(theme);
+    }
+    let size = (ctx.width_dp(), ctx.height_dp());
     let root = match PREPARED.with(Cell::get) {
-        Some((n, d, root)) if n == name && d == dark => root,
+        Some((n, d, s, root)) if n == name && d == dark && s == size => root,
         _ => {
             let root = prepare(screen, ctx, dark);
-            PREPARED.with(|p| p.set(Some((name, dark, root))));
+            PREPARED.with(|p| p.set(Some((name, dark, size, root))));
             root
         }
     };
@@ -442,6 +450,49 @@ mod tests {
             render_to_batch(ctx, home).expect("home preview")
         };
         assert_eq!(texts(&draw()), texts(&draw()));
+        reset();
+    }
+
+    #[test]
+    fn fr_l37_a_preview_is_drawn_in_the_apps_own_theme() {
+        let _guard = crate::app::services::test_guard();
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            reset();
+            let ctx = PreviewContext::new(PreviewSize::Desktop, scheme, platform_default_system(), 1.0, Some("demo"));
+            let bytes = render_to_batch(ctx, home).expect("home preview");
+            let last = decode_batch(&bytes)
+                .expect("decode")
+                .into_iter()
+                .filter_map(|m| match m {
+                    Mutation::SetTheme(theme) => Some(theme),
+                    _ => None,
+                })
+                .last()
+                .expect("the batch sets a theme");
+            let app = crate::app::ui::fonts::app_theme(scheme);
+            assert_eq!(last.color_scheme, scheme);
+            assert_eq!(last.design_system, app.design_system);
+            assert_eq!(last.palette, app.palette, "the app's colours");
+            assert_eq!(last.fonts, app.fonts, "the app's fonts");
+        }
+        reset();
+    }
+
+    #[test]
+    fn fr_l37_each_size_of_a_preview_starts_as_a_fresh_launch() {
+        let _guard = crate::app::services::test_guard();
+        reset();
+        let draw = |size| {
+            let ctx = PreviewContext::new(size, ColorScheme::Light, platform_default_system(), 1.0, Some("demo"));
+            render_to_batch(ctx, home).expect("home preview");
+        };
+        draw(PreviewSize::Desktop);
+        assert_eq!(crate::app::capture::env("EMBER_CR_SIZE").as_deref(), Some("1440x900"));
+        // What an earlier picture left open is not in the next size's.
+        shared_ui().account_open.set(true);
+        draw(PreviewSize::Phone);
+        assert_eq!(crate::app::capture::env("EMBER_CR_SIZE").as_deref(), Some("390x844"));
+        assert!(!shared_ui().account_open.get_untracked());
         reset();
     }
 

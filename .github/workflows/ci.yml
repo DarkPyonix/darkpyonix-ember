@@ -42,7 +42,7 @@ on:
         required: false
         default: true
       previews:
-        description: "Screen previews: capture every screen of the client"
+        description: "Screen previews: draw every screen of the client next to the mockup"
         type: boolean
         required: false
         default: true

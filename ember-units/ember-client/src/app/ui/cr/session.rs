@@ -2956,11 +2956,18 @@ fn hex_rgb(c: Color) -> String {
 
 const TL_LANE_H: i32 = 56;
 
+/// The ticks of the time axis, one per quarter of the plot: each starts at its quarter's grid
+/// line, and the last quarter also carries the tick at its end.
+fn tl_tick_quarters(axis: &[String]) -> Vec<(String, Option<String>)> {
+    let quarters = axis.len().saturating_sub(1);
+    (0..quarters).map(|i| (axis[i].clone(), (i + 1 == quarters).then(|| axis[quarters].clone()))).collect()
+}
+
 /// The plot of the server's timeline (FR-L18.5): quarter grid lines, one row per lane with its
 /// spans, and a vertical line per hand-off from the sender's lane to the recipient's. The
 /// hand-off playback points at (`active`) is drawn thicker.
 fn tl_plot_svg(t: &crate::core::api::ProjectTimeline, w: f32, active: Option<usize>, p: &Palette) -> String {
-    let pw = w.max(200.0).round() as i32;
+    let pw = w.max(1.0).round() as i32;
     let lanes = t.lanes.len().max(1) as i32;
     let ph = lanes * TL_LANE_H;
     let surf = hex_rgb(p.surface);
@@ -3119,16 +3126,9 @@ fn TimelineCard(project: &str, members: &[Member]) {
     } else {
         220.0
     };
-    let outer_w = if is_phone {
-        window.width_dp - 24.0
-    } else if window.width_dp <= 900.0 {
-        window.width_dp - 64.0 - 40.0
-    } else if window.width_dp < 1280.0 {
-        window.width_dp - 72.0 - 280.0 - 40.0
-    } else {
-        window.width_dp - 234.0 - 280.0 - 40.0
-    };
-    let plot_w = (outer_w - label_w - 24.0).max(220.0);
+    // The picture is drawn as wide as the room it gets, so its times stand over the ticks below.
+    let plot_room = compose_rust::runtime::remember_node_size();
+    let plot_w = plot_room.measured().width_dp;
     let plot_h = (rows.len().max(1) as f32) * (TL_LANE_H as f32);
     let plot_svg = tl_plot_svg(&data, plot_w, active_event, p);
     let plot_id = compose_rust::asset(AssetKind::Svg, leak_doc(plot_svg));
@@ -3238,8 +3238,10 @@ fn TimelineCard(project: &str, members: &[Member]) {
                                     { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new()
                                                 .weight(1.0)
                                                 .fill_max_height()
-                                                .padding(SP[0]), content = move || {
-                                            { use ::compose_rust::ui::Image; Image!(plot_id, modifier = Modifier::new().size(plot_w, plot_h)) };
+                                                .observe_size_every_dp(plot_room.token()), content = move || {
+                                            if plot_w > 0.0 {
+                                                { use ::compose_rust::ui::Image; Image!(plot_id, modifier = Modifier::new().size(plot_w, plot_h)) };
+                                            }
                                         }) };
                                 }) };
                             { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
@@ -3254,27 +3256,16 @@ fn TimelineCard(project: &str, members: &[Member]) {
                                     let axis = axis.clone();
                                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new()
                                                 .weight(1.0)
-                                                .fill_max_height()
-                                                .padding(SP[0]), content = move || {
-                                            let (ticks, last) = axis.split_at(axis.len().saturating_sub(1));
-                                            for tick in ticks.iter() {
-                                                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), content = move || {
-                                                        Label(
-                                                            tick,
-                                                            Fs::Xs2,
-                                                            Weight::Regular,
-                                                            Some(paint(p.muted)),
-                                                            Some(1),
-                                                        );
+                                                .fill_max_height(), content = move || {
+                                            for (tick, end) in tl_tick_quarters(&axis) {
+                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().weight(1.0).padding_xy(SP[0], 0.0), content = move || {
+                                                        Label(&tick, Fs::Xs2, Weight::Regular, Some(paint(p.muted)), Some(1));
+                                                        if let Some(end) = &end {
+                                                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                                                            Label(end, Fs::Xs2, Weight::Regular, Some(paint(p.muted)), Some(1));
+                                                        }
                                                     }) };
                                             }
-                                            Label(
-                                                last.first().map(String::as_str).unwrap_or(""),
-                                                Fs::Xs2,
-                                                Weight::Regular,
-                                                Some(paint(p.muted)),
-                                                Some(1),
-                                            );
                                         }) };
                                 }) };
                         }) };

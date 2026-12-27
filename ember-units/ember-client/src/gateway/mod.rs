@@ -468,7 +468,12 @@ impl Gateway {
 
     /// Starts a gateway whose connections each take one stream from `dial`.
     pub async fn start_with(dial: impl Dial) -> io::Result<Gateway> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        Gateway::start_on(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?, dial)
+    }
+
+    /// [`Gateway::start_with`] on a loopback `listener` the caller chose: a VS Code window keeps its
+    /// port (`crate::app::window_port`).
+    pub fn start_on(listener: TcpListener, dial: impl Dial) -> io::Result<Gateway> {
         let addr = listener.local_addr()?;
         let token = new_token()?;
         let shared = Arc::new(Shared { port: addr.port(), token: token.clone(), dial: Box::new(dial) });

@@ -5,6 +5,7 @@
 //! (`src/bin/ember-ide-webview.rs`) is one call to [`main`].
 
 mod cli;
+mod closing;
 mod opener;
 mod parent;
 mod window;

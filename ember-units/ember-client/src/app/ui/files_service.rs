@@ -708,7 +708,7 @@ async fn send_steps(
                 // A transfer that cannot continue: drop what the receiver kept and offer again.
                 let _ = api.cancel_transfer_at(&target, &old).await;
             }
-            let created = wire::offer_to(api, &target, from, None, &files).await?;
+            let created = wire::offer_to(api, &target, from, &files).await?;
             let recorded = match lock(book).outgoing_mut(local_id) {
                 Some(o) => {
                     o.server_id = Some(created.id.clone());

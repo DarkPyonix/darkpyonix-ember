@@ -470,16 +470,15 @@ pub fn total_bytes(files: &[LocalFile]) -> u64 {
 // Offer and upload
 // ---------------------------------------------------------------------------------------------
 
-/// Offers `files` to the receiver as device `from`. `peer_id` is this device's transport peer id
-/// when it has one; the receiver then requires it to be registered (`FR-F9`). A refusal (too
+/// Offers `files` to the receiver under the name `from`. Which device sends is the connection's
+/// (`FR-F9`), so nothing here names it. A refusal (too
 /// large, receiving off, not registered) comes back here, before any byte moves (`FR-F10`).
 pub async fn offer(
     api: &Api,
     from: &str,
-    peer_id: Option<&str>,
     files: &[LocalFile],
 ) -> Result<OfferCreated, TransferError> {
-    offer_to(api, &TransferTarget::Server, from, peer_id, files).await
+    offer_to(api, &TransferTarget::Server, from, files).await
 }
 
 /// [`offer`] to `target` (`FR-F14`).
@@ -487,14 +486,13 @@ pub async fn offer_to(
     api: &Api,
     target: &TransferTarget,
     from: &str,
-    peer_id: Option<&str>,
     files: &[LocalFile],
 ) -> Result<OfferCreated, TransferError> {
     if files.is_empty() {
         return Err(TransferError::NoFiles);
     }
     let declared: Vec<DeclaredFile> = files.iter().map(|f| f.declared.clone()).collect();
-    api.offer_transfer_at(target, from, peer_id, &declared).await.map_err(|e| TransferError::from_api(&e))
+    api.offer_transfer_at(target, from, &declared).await.map_err(|e| TransferError::from_api(&e))
 }
 
 /// How [`upload`] paces itself.

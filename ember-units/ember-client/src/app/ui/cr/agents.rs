@@ -2452,10 +2452,12 @@ fn ProfileCard(
                                 placeholder: proxy_hint,
                                 on_value_change: Some(Box::new(move |v: String| {
                                     let v = v.trim().to_string();
+                                    let v = crate::app::ui::agents::proxy_without_login(&v);
                                     ed_purl.apply(move |p| p.proxy = (!v.is_empty()).then_some(v));
                                 })),
                                 ..Default::default()
                             });
+                            Label(crate::app::ui::agents::PROXY_LOGIN_NOTE, Fs::Xs, Weight::Regular, Some(paint(theme.palette.muted)), Some(2));
                         }) };
                     }) };
                 }

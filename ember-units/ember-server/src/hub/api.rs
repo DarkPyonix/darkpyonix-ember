@@ -14,6 +14,7 @@
 //! | POST   | `/api/hub/devices/{endpoint_id}/computer` | `{name?}` → 201 `Computer`; 404 when the device is not in the account; 400 with the `code` of `POST /api/computers` (`peer_already_registered`, `name_taken`) |
 //! | *admin* | | |
 //! | POST   | `/api/hub/link` | `{name?}` → 202 `PendingView` (user code + verification URL); 409 `already_linked` if registered. A removed server may link again once the owner re-admitted it on darkpyonix.dev (else 409 `readmit_required` with that advice) |
+//! | GET    | `/api/hub/link` | → `PendingView` of the link in progress; 404 `not_found` when none waits. The only read that answers the code: `GET /api/hub` tells just that a link waits and until when |
 //! | DELETE | `/api/hub/link` | → 204 (stop waiting) |
 //! | POST   | `/api/hub/check` | → `{state}`: `active`, `revoked`, `rejected`, `unreachable`, `unregistered` |
 //! | DELETE | `/api/hub/registration[?local=1]` | → 204: leave the account (removed on the hub with the server's own token, then forgotten); `local=1` only forgets here |
@@ -61,7 +62,7 @@ pub fn router(hub: Option<Arc<ServerHub>>, computers: Arc<Computers>) -> Router 
 /// The local-only routes (TCP listener only).
 pub fn admin_router(hub: Option<Arc<ServerHub>>, computers: Arc<Computers>) -> Router {
     Router::new()
-        .route("/api/hub/link", post(start_link).delete(cancel_link))
+        .route("/api/hub/link", get(pending_link).post(start_link).delete(cancel_link))
         .route("/api/hub/check", post(check))
         .route("/api/hub/registration", axum::routing::delete(forget))
         .route("/api/hub/devices/{id}", axum::routing::delete(remove_device))
@@ -195,6 +196,12 @@ async fn start_link(State(s): State<AppState>, body: axum::body::Bytes) -> ApiRe
     };
     let pending = hub.start_link(&body.name).await?;
     Ok((StatusCode::ACCEPTED, Json(pending)).into_response())
+}
+
+async fn pending_link(State(s): State<AppState>) -> ApiResult<Response> {
+    let hub = hub_or_503!(s);
+    let pending = hub.pending_link().ok_or_else(|| HubApiError::NotFound("no link waits for approval".into()))?;
+    Ok(Json(pending).into_response())
 }
 
 async fn cancel_link(State(s): State<AppState>) -> ApiResult<Response> {

@@ -66,7 +66,7 @@ use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::http::header;
 use axum::routing::{get, post, put};
@@ -76,6 +76,7 @@ use serde_json::json;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::agents::AgentKind;
+use crate::devices::scope::{Caller, Scope};
 use crate::events::ApprovalDecision;
 use crate::projects::ProjectError;
 use crate::session::{NewSession, Push, QuestionAnswerBody, QuestionError, SessionError, Sessions};
@@ -735,21 +736,25 @@ async fn lease(
 async fn push(
     State(s): State<Arc<Sessions>>,
     headers: axum::http::HeaderMap,
+    caller: axum::http::Extensions,
     ws: WebSocketUpgrade,
 ) -> Result<impl IntoResponse, StatusCode> {
     origin::check_origin(&headers)?;
     // Subscribe before the upgrade response goes out, so an event stored in between is not lost.
     let rx = s.subscribe();
+    // The local listener has no device, so no scope. A changed scope closes the connection
+    // (`Devices::set_scope`), so the one read here holds for the stream's life.
+    let scope = caller.get::<Caller>().map_or(Scope::Full, |c| c.scope);
     Ok(ws.on_upgrade(move |socket| async move {
         let _client = s.push_client_connected();
-        push_loop(socket, rx).await;
+        push_loop(socket, rx, scope).await;
     }))
 }
 
 /// Forwards pushes to one socket. It also reads the socket, so a close (or a dead connection)
 /// ends the task and drops its broadcast receiver at once, not on the next push (#369). Anything
 /// the client sends is ignored; axum answers pings itself.
-async fn push_loop(mut socket: WebSocket, mut rx: tokio::sync::broadcast::Receiver<Push>) {
+async fn push_loop(mut socket: WebSocket, mut rx: tokio::sync::broadcast::Receiver<Push>, scope: Scope) {
     loop {
         let next = tokio::select! {
             m = rx.recv() => m,
@@ -759,6 +764,7 @@ async fn push_loop(mut socket: WebSocket, mut rx: tokio::sync::broadcast::Receiv
             },
         };
         let msg = match next {
+            Ok(p) if !scope.allows(&Method::GET, p.same_facts_route()) => continue,
             Ok(p) => p,
             // A slow client missed messages: tell it to resync from the events endpoint.
             Err(RecvError::Lagged(n)) => {

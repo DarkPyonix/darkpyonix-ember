@@ -269,6 +269,82 @@ async fn fr_f5_an_upload_that_gave_up_continues_when_called_again() {
     assert_eq!(std::fs::read(s.received("again.bin")).unwrap(), data);
 }
 
+/// Sets the modification time of `path`, one minute later than it is.
+fn touch_later(path: &Path) {
+    let f = std::fs::File::options().write(true).open(path).unwrap();
+    let was = f.metadata().unwrap().modified().unwrap();
+    f.set_modified(was + Duration::from_secs(60)).unwrap();
+}
+
+/// FR-X9d (3): a source that is not the offered one is refused, at the start and at a resume, and
+/// the receiver stores nothing. A file that only grew still matches the offered hash, so without
+/// this it would arrive cut off and count as complete.
+#[tokio::test]
+async fn fr_x9d_a_source_that_changed_is_refused_at_the_start_and_at_a_resume() {
+    type Change = fn(&Path, &[u8]);
+    let grew: Change = |path, data| {
+        use std::io::Write as _;
+        let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+        let mut f = std::fs::File::options().append(true).open(path).unwrap();
+        f.write_all(&data[..500]).unwrap();
+        // The size alone tells this one.
+        f.set_modified(modified).unwrap();
+    };
+    let rewritten: Change = |path, data| {
+        let other: Vec<u8> = data.iter().map(|b| b ^ 1).collect();
+        std::fs::write(path, other).unwrap();
+        // The modification time alone tells this one.
+        touch_later(path);
+    };
+    let Some(s) = start().await else { return };
+    for (name, change) in [("grew.bin", grew), ("rewritten.bin", rewritten)] {
+        let src = tempfile::tempdir().unwrap();
+        let path = src.path().join(name);
+        let data = payload(20_000);
+
+        // Changed between the offer and the first byte.
+        let files = local_file(src.path(), name, &data).await;
+        let created = offer(&s.api, "laptop", None, &files).await.unwrap();
+        s.api.accept_transfer_offer(&created.id).await.unwrap();
+        change(&path, &data);
+        let err = upload(&s.api, &created.id, &files, &fast(1000), &mut |_| {}).await.unwrap_err();
+        assert_eq!(err, TransferError::Changed(name.into()));
+        assert!(!err.can_resume());
+        assert_eq!(s.api.transfer_resume_offset(&created.id, 0).await.unwrap(), 0, "{name}: no byte moved");
+        s.api.cancel_transfer(&created.id).await.unwrap();
+
+        // Changed between the cut and the resume.
+        let files = local_file(src.path(), name, &data).await;
+        let (down_tx, down_rx) = watch::channel(false);
+        let api = s.api_via(cuttable_proxy(s.addr, down_rx).await);
+        let created = offer(&api, "laptop", None, &files).await.unwrap();
+        s.api.accept_transfer_offer(&created.id).await.unwrap();
+        let down_tx = Arc::new(down_tx);
+        let tx = down_tx.clone();
+        let mut cut_once = move |done: u64| {
+            if done >= 4000 {
+                let _ = tx.send(true);
+            }
+        };
+        let opts = UploadOptions { max_retries: 2, ..fast(1000) };
+        assert_eq!(upload(&api, &created.id, &files, &opts, &mut cut_once).await.unwrap_err(), TransferError::Connection);
+        down_tx.send(false).unwrap();
+        change(&path, &data);
+        let err = upload(&api, &created.id, &files, &fast(1000), &mut |_| {}).await.unwrap_err();
+        assert_eq!(err, TransferError::Changed(name.into()));
+        s.api.cancel_transfer(&created.id).await.unwrap();
+        assert!(!s.received(name).exists(), "{name} was stored");
+
+        // Offered again as it is now, it arrives whole.
+        let files = prepare(std::slice::from_ref(&path)).await.unwrap();
+        let created = offer(&s.api, "laptop", None, &files).await.unwrap();
+        s.api.accept_transfer_offer(&created.id).await.unwrap();
+        let end = upload(&s.api, &created.id, &files, &fast(1000), &mut |_| {}).await.unwrap();
+        assert!(matches!(end, UploadEnd::Done(_)), "{end:?}");
+        assert_eq!(std::fs::read(s.received(name)).unwrap(), std::fs::read(&path).unwrap());
+    }
+}
+
 #[tokio::test]
 async fn fr_f4_a_cancel_stops_the_upload_and_leaves_no_partial_file() {
     let Some(s) = start().await else { return };
@@ -390,10 +466,10 @@ async fn fr_f9_receiving_off_refuses_the_offer_with_its_reason() {
 async fn fr_f5_a_file_that_does_not_match_its_hash_is_not_stored() {
     let Some(s) = start().await else { return };
     let src = tempfile::tempdir().unwrap();
-    let files = local_file(src.path(), "bad.bin", &payload(2000)).await;
-    // The file changes after it was hashed (same size, other bytes).
-    tokio::fs::write(src.path().join("bad.bin"), vec![7u8; 2000]).await.unwrap();
-    assert_eq!(files[0].declared.sha256, Some(sha256_hex(&payload(2000))));
+    let mut files = local_file(src.path(), "bad.bin", &[7u8; 2000]).await;
+    // The offer names the hash of other bytes, as when the bytes change with neither the size nor
+    // the modification time showing it.
+    files[0].declared.sha256 = Some(sha256_hex(&payload(2000)));
 
     let created = offer(&s.api, "laptop", None, &files).await.unwrap();
     s.api.accept_transfer_offer(&created.id).await.unwrap();

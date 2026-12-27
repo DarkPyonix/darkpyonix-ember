@@ -13,6 +13,7 @@
 //!    expanded on the node into denied paths.
 //! 3. `--new-session --die-with-parent`, new user, PID and IPC namespaces, `--unshare-net`
 //!    unless the network is allowed, a fresh `/proc`, and `--cap-drop ALL`.
+//! 4. With the network off, `--seccomp` with [`network_off_filter`].
 //!
 //! A readable or denied path inside a writable entry that does not exist yet is protected from
 //! creation as codex-rs does: its first missing component gets a read-only placeholder (an empty
@@ -21,7 +22,9 @@
 //! ([`supervise_main`], `__sandbox-run`), which records the placeholders in a registry in the
 //! node's state directory ([`registry_in`]) and
 //! removes them after bwrap exits unless another running sandbox recorded them too, as
-//! codex-rs's launcher (`linux_run_main.rs`, synthetic mount targets) does. A path the command
+//! codex-rs's launcher (`linux_run_main.rs`, synthetic mount targets) does. The supervisor also
+//! hands bwrap the filter of a run with the network off; with no placeholder to remove, it then
+//! becomes bwrap, so the run has no process more. A path the command
 //! could redirect through a symlink inside a writable entry is refused.
 //!
 //! A run without a PTY gets `--new-session` (codex-rs's guard against terminal injection); a PTY
@@ -957,12 +960,15 @@ impl SandboxEnforcer for Bubblewrap {
         };
         let bwrap = self.program()?;
         let wrapped = wrap_argv(text(bwrap)?, plan.args, argv);
-        let argv = match host.registry.as_deref() {
-            Some(registry) if !plan.placeholders.is_empty() => {
-                let me = std::env::current_exe().map_err(|e| refuse(format!("cannot find this program to supervise the sandbox: {e}")))?;
-                supervisor_argv(text(&me)?, registry, &plan.placeholders, wrapped)?
-            }
-            _ => wrapped,
+        let network_off = !sandbox.network;
+        if network_off && network_off_filter(std::env::consts::ARCH).is_none() {
+            return Err(refuse(format!("the network cannot be turned off for a command on {}", std::env::consts::ARCH)));
+        }
+        let argv = if network_off || !plan.placeholders.is_empty() {
+            let me = std::env::current_exe().map_err(|e| refuse(format!("cannot find this program to supervise the sandbox: {e}")))?;
+            supervisor_argv(text(&me)?, network_off, host.registry.as_deref(), &plan.placeholders, wrapped)?
+        } else {
+            wrapped
         };
         command.program = Program::Argv(argv);
         Ok(Mechanism::LinuxBubblewrap)
@@ -979,9 +985,22 @@ pub fn wrap_argv(bwrap: &str, args: Vec<String>, argv: Vec<String>) -> Vec<Strin
     out
 }
 
-/// `<program> __sandbox-run --registry <dir> (--file|--dir <path>)... -- <bwrap argv>`.
-pub fn supervisor_argv(program: &str, registry: &Path, placeholders: &[Placeholder], bwrap_argv: Vec<String>) -> Result<Vec<String>, Unavailable> {
-    let mut out = vec![program.to_string(), SUPERVISOR_SUBCOMMAND.to_string(), "--registry".into(), text(registry)?.to_string()];
+/// `<program> __sandbox-run [--network-off] [--registry <dir> (--file|--dir <path>)...] -- <bwrap argv>`.
+pub fn supervisor_argv(
+    program: &str,
+    network_off: bool,
+    registry: Option<&Path>,
+    placeholders: &[Placeholder],
+    bwrap_argv: Vec<String>,
+) -> Result<Vec<String>, Unavailable> {
+    let mut out = vec![program.to_string(), SUPERVISOR_SUBCOMMAND.to_string()];
+    if network_off {
+        out.push("--network-off".into());
+    }
+    if !placeholders.is_empty() {
+        let registry = registry.ok_or_else(|| refuse("the sandbox needs the node's state directory to record its placeholders"))?;
+        push(&mut out, ["--registry", text(registry)?]);
+    }
     for p in placeholders {
         out.push(match p.kind {
             PlaceholderKind::File => "--file".into(),
@@ -1075,6 +1094,104 @@ pub fn root_dropped(status: &str) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The network filter
+
+/// One instruction of a classic BPF program, as `struct sock_filter` lays it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Instruction {
+    pub code: u16,
+    pub jump_true: u8,
+    pub jump_false: u8,
+    pub value: u32,
+}
+
+const LOAD: u16 = 0x20; // BPF_LD | BPF_W | BPF_ABS
+const AND: u16 = 0x54; // BPF_ALU | BPF_AND | BPF_K
+const IF_EQUAL: u16 = 0x15; // BPF_JMP | BPF_JEQ | BPF_K
+const IF_AT_LEAST: u16 = 0x35; // BPF_JMP | BPF_JGE | BPF_K
+const RETURN: u16 = 0x06; // BPF_RET | BPF_K
+
+const ALLOW: u32 = 0x7fff_0000; // SECCOMP_RET_ALLOW
+const REFUSE: u32 = 0x0005_0001; // SECCOMP_RET_ERRNO | EPERM
+const KILL: u32 = 0x8000_0000; // SECCOMP_RET_KILL_PROCESS
+
+// Offsets in `struct seccomp_data`; an argument's low half comes first on both architectures.
+const SYSCALL: u32 = 0;
+const ARCHITECTURE: u32 = 4;
+const FIRST_ARGUMENT: u32 = 16;
+const SECOND_ARGUMENT: u32 = 24;
+
+/// The seccomp program of a run with the network off, for the machine `arch`
+/// ([`std::env::consts::ARCH`]); `None` for one its system call numbers are not known for.
+pub fn network_off_filter(arch: &str) -> Option<Vec<Instruction>> {
+    let (audit_arch, socket, socketpair, other_abi) = match arch {
+        // x32 calls come with x86_64's architecture and this bit in the number.
+        "x86_64" => (0xc000_003e, 41, 53, Some(0x4000_0000)),
+        "aarch64" => (0xc000_00b7, 198, 199, None),
+        _ => return None,
+    };
+    let op = |code, value| Instruction { code, jump_true: 0, jump_false: 0, value };
+    // `jump_true` skips the next `skip` instructions, `jump_false` goes on.
+    let skip_if = |code, value, skip| Instruction { code, jump_true: skip, jump_false: 0, value };
+    // Returns `verdict` when the value read last compares true with `value`.
+    let return_if = |code, value, verdict| [Instruction { code, jump_true: 0, jump_false: 1, value }, op(RETURN, verdict)];
+
+    let mut program = vec![op(LOAD, ARCHITECTURE), skip_if(IF_EQUAL, audit_arch, 1), op(RETURN, KILL), op(LOAD, SYSCALL)];
+    if let Some(bit) = other_abi {
+        program.extend(return_if(IF_AT_LEAST, bit, KILL));
+    }
+    for io_uring in [425, 426, 427] {
+        program.extend(return_if(IF_EQUAL, io_uring, REFUSE));
+    }
+    let mut families = vec![op(LOAD, FIRST_ARGUMENT)];
+    for family in [2, 10, 16] {
+        families.extend(return_if(IF_EQUAL, family, ALLOW));
+    }
+    families.push(op(RETURN, REFUSE));
+    // The type is read without the flags beside it.
+    let mut pairs = vec![op(LOAD, FIRST_ARGUMENT), skip_if(IF_EQUAL, 1, 1), op(RETURN, REFUSE), op(LOAD, SECOND_ARGUMENT), op(AND, 0xf)];
+    for kind in [1, 5] {
+        pairs.extend(return_if(IF_EQUAL, kind, ALLOW));
+    }
+    pairs.push(op(RETURN, REFUSE));
+
+    program.push(Instruction { code: IF_EQUAL, jump_true: 0, jump_false: families.len() as u8, value: socket });
+    program.extend(families);
+    program.push(Instruction { code: IF_EQUAL, jump_true: 0, jump_false: pairs.len() as u8, value: socketpair });
+    program.extend(pairs);
+    program.push(op(RETURN, ALLOW));
+    Some(program)
+}
+
+/// The bwrap command `argv` with the filter of a run with the network off, and the pipe it reads
+/// the filter from, to keep until bwrap has started. bwrap closes its end before the command.
+fn with_network_off(argv: &[String]) -> io::Result<(std::process::Command, io::PipeReader)> {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let program = network_off_filter(std::env::consts::ARCH)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, format!("no network filter for {}", std::env::consts::ARCH)))?;
+    let bytes: Vec<u8> = program
+        .iter()
+        .flat_map(|i| {
+            let [a, b] = i.code.to_ne_bytes();
+            let [v0, v1, v2, v3] = i.value.to_ne_bytes();
+            [a, b, i.jump_true, i.jump_false, v0, v1, v2, v3]
+        })
+        .collect();
+    let (reader, mut writer) = io::pipe()?;
+    // Far less than a pipe holds, so nothing has to read it yet.
+    writer.write_all(&bytes)?;
+    drop(writer);
+    // SAFETY: clears close-on-exec on a descriptor this function owns, so bwrap inherits it.
+    if unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFD, 0) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut command = std::process::Command::new(&argv[0]);
+    command.args(["--seccomp", &reader.as_raw_fd().to_string()]).args(&argv[1..]);
+    Ok((command, reader))
+}
+
+// ---------------------------------------------------------------------------------------------
 // The supervisor
 
 /// How a supervised command ended.
@@ -1086,7 +1203,8 @@ pub enum Exit {
 
 extern "C" fn survive(_: libc::c_int) {}
 
-/// `__sandbox-run`: the process between the node and `bwrap` when a run mounts placeholders.
+/// `__sandbox-run`: the process between the node and `bwrap` when a run mounts placeholders or
+/// has the network off. Without placeholders it becomes `bwrap`.
 /// Interrupts and terminations sent to the command's process group reach `bwrap` directly;
 /// the supervisor outlives them (a handler, which `exec` resets, not an ignored signal, which
 /// the command would inherit), removes the placeholders, and ends as `bwrap` ended.
@@ -1112,12 +1230,32 @@ pub fn supervise_main(args: &[String]) -> i32 {
 /// still empty and that no other running sandbox recorded (codex-rs `linux_run_main.rs`,
 /// `run_bwrap_in_child_with_synthetic_mount_cleanup`).
 pub fn run_supervised(args: &[String]) -> Exit {
-    let (registry, placeholders, argv) = match parse_supervisor_args(args) {
+    let SupervisorArgs { network_off, recorded, argv } = match parse_supervisor_args(args) {
         Ok(parsed) => parsed,
         Err(e) => {
             eprintln!("{SUPERVISOR_SUBCOMMAND}: {e}");
             return Exit::Code(125);
         }
+    };
+    // The pipe stays open until bwrap has it.
+    let (mut command, _filter) = if network_off {
+        match with_network_off(&argv) {
+            Ok((command, filter)) => (command, Some(filter)),
+            Err(e) => {
+                eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot turn the network off: {e}");
+                return Exit::Code(125);
+            }
+        }
+    } else {
+        let mut command = std::process::Command::new(&argv[0]);
+        command.args(&argv[1..]);
+        (command, None)
+    };
+    let Some((registry, placeholders)) = recorded else {
+        use std::os::unix::process::CommandExt;
+        let e = command.exec();
+        eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot start {}: {e}", argv[0]);
+        return Exit::Code(127);
     };
     let marks = match register(&registry, &placeholders) {
         Ok(marks) => marks,
@@ -1126,7 +1264,7 @@ pub fn run_supervised(args: &[String]) -> Exit {
             return Exit::Code(125);
         }
     };
-    let status = std::process::Command::new(&argv[0]).args(&argv[1..]).status();
+    let status = command.status();
     release(&registry, &marks);
     match status {
         Ok(status) => {
@@ -1144,14 +1282,21 @@ pub fn run_supervised(args: &[String]) -> Exit {
     }
 }
 
-type SupervisorArgs = (PathBuf, Vec<Placeholder>, Vec<String>);
+struct SupervisorArgs {
+    network_off: bool,
+    /// The registry and the placeholders to record in it, when the run mounts any.
+    recorded: Option<(PathBuf, Vec<Placeholder>)>,
+    argv: Vec<String>,
+}
 
 fn parse_supervisor_args(args: &[String]) -> Result<SupervisorArgs, String> {
     let mut it = args.iter();
+    let mut network_off = false;
     let mut registry = None;
     let mut placeholders = Vec::new();
     loop {
         match it.next().map(String::as_str) {
+            Some("--network-off") => network_off = true,
             Some("--registry") => registry = Some(PathBuf::from(it.next().ok_or("--registry needs a directory")?)),
             Some("--file") => {
                 placeholders.push(Placeholder { path: it.next().ok_or("--file needs a path")?.into(), kind: PlaceholderKind::File })
@@ -1168,7 +1313,12 @@ fn parse_supervisor_args(args: &[String]) -> Result<SupervisorArgs, String> {
     if argv.is_empty() {
         return Err("no command after --".into());
     }
-    Ok((registry.ok_or("--registry is required")?, placeholders, argv))
+    let recorded = match (registry, placeholders.is_empty()) {
+        (Some(registry), _) => Some((registry, placeholders)),
+        (None, true) => None,
+        (None, false) => return Err("--registry is required".into()),
+    };
+    Ok(SupervisorArgs { network_off, recorded, argv })
 }
 
 /// The registry folder of one placeholder path: running sandboxes leave a file named by their
@@ -1710,7 +1860,8 @@ mod tests {
     fn fr_x9l_linux_supervisor_argv_names_the_placeholders_then_bwrap() {
         let argv = supervisor_argv(
             "/opt/ember-node",
-            Path::new("/home/u/.ember/sandbox-placeholders"),
+            false,
+            Some(Path::new("/home/u/.ember/sandbox-placeholders")),
             &[Placeholder { path: "/p/.codex".into(), kind: PlaceholderKind::Dir }, Placeholder { path: "/p/x".into(), kind: PlaceholderKind::File }],
             vec!["/usr/bin/bwrap".into(), "--".into(), "ls".into()],
         )
@@ -1722,10 +1873,80 @@ mod tests {
                 "--file", "/p/x", "--", "/usr/bin/bwrap", "--", "ls",
             ]
         );
-        let (registry, placeholders, rest) = parse_supervisor_args(&argv[2..]).unwrap();
+        let parsed = parse_supervisor_args(&argv[2..]).unwrap();
+        let (registry, placeholders) = parsed.recorded.unwrap();
         assert_eq!(registry, Path::new("/home/u/.ember/sandbox-placeholders"));
         assert_eq!(placeholders.len(), 2);
-        assert_eq!(rest, ["/usr/bin/bwrap", "--", "ls"]);
+        assert_eq!(parsed.argv, ["/usr/bin/bwrap", "--", "ls"]);
+        assert!(!parsed.network_off);
+    }
+
+    #[test]
+    fn fr_x9l_linux_supervisor_argv_of_a_run_with_the_network_off() {
+        let bwrap = || vec!["/usr/bin/bwrap".to_string(), "--".into(), "ls".into()];
+        let argv = supervisor_argv("/opt/ember-node", true, None, &[], bwrap()).unwrap();
+        assert_eq!(argv, ["/opt/ember-node", SUPERVISOR_SUBCOMMAND, "--network-off", "--", "/usr/bin/bwrap", "--", "ls"]);
+        let parsed = parse_supervisor_args(&argv[2..]).unwrap();
+        assert!(parsed.network_off && parsed.recorded.is_none());
+        assert_eq!(parsed.argv, bwrap());
+        let placeholder = Placeholder { path: "/p/x".into(), kind: PlaceholderKind::File };
+        assert!(supervisor_argv("/opt/ember-node", true, None, &[placeholder], bwrap()).is_err(), "a placeholder needs the registry");
+    }
+
+    /// What the kernel answers for one system call: the program run on its `seccomp_data`.
+    fn verdict(program: &[Instruction], arch: u32, call: u32, args: [u64; 2]) -> u32 {
+        let mut data = Vec::new();
+        data.extend(call.to_le_bytes());
+        data.extend(arch.to_le_bytes());
+        data.extend(0u64.to_le_bytes());
+        args.iter().for_each(|a| data.extend(a.to_le_bytes()));
+        let (mut at, mut held) = (0, 0);
+        loop {
+            let i = program[at];
+            at += 1;
+            let jump = |yes: bool| usize::from(if yes { i.jump_true } else { i.jump_false });
+            match i.code {
+                LOAD => held = u32::from_le_bytes(data[i.value as usize..][..4].try_into().unwrap()),
+                AND => held &= i.value,
+                IF_EQUAL => at += jump(held == i.value),
+                IF_AT_LEAST => at += jump(held >= i.value),
+                RETURN => return i.value,
+                other => panic!("instruction {other:#x}"),
+            }
+        }
+    }
+
+    #[test]
+    fn fr_x9l_linux_network_off_filter_answers_each_call() {
+        for (name, arch, socket, socketpair) in [("x86_64", 0xc000_003e, 41, 53), ("aarch64", 0xc000_00b7, 198, 199)] {
+            let program = network_off_filter(name).unwrap();
+            let ask = |call, args| verdict(&program, arch, call, args);
+            let (stream, dgram, seqpacket) = (1, 2, 5);
+            let flags = 0o2_004_000; // SOCK_CLOEXEC | SOCK_NONBLOCK
+            for family in [2, 10, 16] {
+                assert_eq!(ask(socket, [family, stream | flags]), ALLOW, "{name}: socket family {family}");
+            }
+            for family in [0, 1, 17, 40, 0xffff_ffff] {
+                assert_eq!(ask(socket, [family, stream]), REFUSE, "{name}: socket family {family}");
+            }
+            // The kernel reads the low half of the argument only.
+            assert_eq!(ask(socket, [(1 << 32) | 1, stream]), REFUSE);
+            for kind in [stream, seqpacket] {
+                assert_eq!(ask(socketpair, [1, kind | flags]), ALLOW, "{name}: pair of type {kind}");
+            }
+            assert_eq!(ask(socketpair, [1, dgram]), REFUSE);
+            assert_eq!(ask(socketpair, [2, stream]), REFUSE);
+            for call in 425..=427 {
+                assert_eq!(ask(call, [0, 0]), REFUSE, "{name}: call {call}");
+            }
+            for call in [0, 1, 56, 424, 428, 435] {
+                assert_eq!(ask(call, [1, 2]), ALLOW, "{name}: call {call}");
+            }
+            assert_eq!(verdict(&program, 0x4000_0003, 1, [0, 0]), KILL, "{name}: a 32-bit call");
+        }
+        let x86_64 = network_off_filter("x86_64").unwrap();
+        assert_eq!(verdict(&x86_64, 0xc000_003e, 0x4000_0000 | 41, [1, 1]), KILL, "an x32 call");
+        assert!(network_off_filter("riscv64").is_none());
     }
 
     #[test]

@@ -11,6 +11,20 @@ use ember_platform::sandbox::{Access, Mechanism, RunContext, Sandbox, SandboxEnf
 use ember_platform::sandbox_linux::{bwrap_args, registry_in, run_supervised, supervisor_argv, wrap_argv, Bubblewrap, Exit, Host};
 use ember_platform::types::{CommandSpec, ExecEvent, Program, PtySize};
 
+/// This test program is its own supervisor, as ember-node is: started as `<this> __sandbox-run
+/// ...`, it does that work before the test harness reads the arguments.
+#[used]
+#[link_section = ".init_array"]
+static SUPERVISOR: extern "C" fn() = {
+    extern "C" fn supervise() {
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(String::as_str) == Some(ember_platform::sandbox::SUPERVISOR_SUBCOMMAND) {
+            std::process::exit(ember_platform::sandbox::supervisor_main(&args[2..]));
+        }
+    }
+    supervise
+};
+
 /// A fresh directory in the repository's `.scratch/`, by its real path.
 fn scratch() -> (tempfile::TempDir, PathBuf) {
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/sandbox-linux");
@@ -41,7 +55,7 @@ fn run(enforcer: &Bubblewrap, sandbox: &Sandbox, cwd: &Path, script: &str) -> Ou
     let mechanism = enforcer.wrap_run(sandbox, &mut command, &context).unwrap_or_else(|e| panic!("bwrap is required on Linux: {e}"));
     assert_eq!(mechanism, Mechanism::LinuxBubblewrap);
     let Program::Argv(argv) = &command.program else { panic!("not wrapped: {command:?}") };
-    assert!(argv[0].ends_with("bwrap"), "{argv:?}");
+    assert_eq!(argv.get(1).is_some_and(|a| a == SUPERVISOR_SUBCOMMAND), !sandbox.network, "{argv:?}");
     std::process::Command::new(&argv[0]).args(&argv[1..]).current_dir(cwd).output().unwrap()
 }
 
@@ -145,7 +159,7 @@ fn fr_x9l_linux_bwrap_keeps_missing_protected_paths_from_being_created_and_clean
         proj.display()
     );
     let inner = wrap_argv(bwrap.to_str().unwrap(), plan.args, vec!["/bin/sh".into(), "-c".into(), script]);
-    let argv = supervisor_argv("ember-node", &registry, &plan.placeholders, inner).unwrap();
+    let argv = supervisor_argv("ember-node", true, Some(&registry), &plan.placeholders, inner).unwrap();
     assert_eq!(argv[1], SUPERVISOR_SUBCOMMAND);
     // The supervisor's work, run in this process instead of `ember-node __sandbox-run`.
     let exit = run_supervised(&argv[2..]);
@@ -155,6 +169,51 @@ fn fr_x9l_linux_bwrap_keeps_missing_protected_paths_from_being_created_and_clean
     assert!(!proj.join("later").exists(), "the later placeholder was left behind");
     let left: Vec<_> = std::fs::read_dir(&registry).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n != ".lock" && n != "denied").collect();
     assert!(left.is_empty(), "records left in the registry: {left:?}");
+}
+
+/// The network off is strict, and the network on is as before. `python3` is on every Linux test
+/// machine.
+#[test]
+fn fr_x9l_linux_network_off_is_strict() {
+    let (_dir, root) = scratch();
+    let listener = std::os::unix::net::UnixListener::bind(root.join("s")).unwrap();
+    let script = r#"python3 - <<'E'
+import socket as s
+def t(name, f):
+    try: f(); print(name, "ok")
+    except OSError as e: print(name, e.errno)
+def loopback():
+    a = s.create_server(("127.0.0.1", 0)); b = s.create_connection(a.getsockname()); c, _ = a.accept()
+    c.send(b"x"); assert b.recv(1) == b"x"
+def pair():
+    a, b = s.socketpair(); a.send(b"x"); assert b.recv(1) == b"x"
+t("loopback", loopback)
+t("pair", pair)
+t("third", lambda: s.socket(s.AF_UNIX).connect("s"))
+t("fourth", lambda: s.socketpair(s.AF_UNIX, s.SOCK_DGRAM))
+E"#;
+    let sandbox = |network| Sandbox { read_all: true, paths: vec![entry(&root, Access::Write)], network, deny_read_globs: vec![] };
+    let lines = |network| {
+        let out = run(&Bubblewrap::new(), &sandbox(network), &root, script);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(lines(false), "loopback ok\npair ok\nthird 1\nfourth 1\n");
+    assert_eq!(lines(true), "loopback ok\npair ok\nthird ok\nfourth ok\n");
+    drop(listener);
+}
+
+/// The tools a build runs work with the network off.
+#[test]
+fn fr_x9l_linux_network_off_keeps_build_tools_working() {
+    let (_dir, root) = scratch();
+    let sandbox = Sandbox { read_all: true, paths: vec![entry(&root, Access::Write)], network: false, deny_read_globs: vec![] };
+    let script = "set -e; export HOME=$PWD TMPDIR=$PWD CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}; \
+        git init -q r; cd r; echo a > a; git add a; git -c user.name=t -c user.email=t@t commit -qm a; git log --oneline | grep -q a; \
+        printf 'int main(void){return 0;}' > m.c; printf 'm: m.c\\n\\tcc -o m m.c\\n' > Makefile; make -s m; ./m; \
+        python3 -c 'import subprocess; subprocess.run([\"true\"], check=True)'";
+    let out = run(&Bubblewrap::new(), &sandbox, &root, script);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 #[tokio::test]

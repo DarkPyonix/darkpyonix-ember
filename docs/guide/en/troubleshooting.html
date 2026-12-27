@@ -38,6 +38,7 @@
         <li><a href="terminals.html">Persistent terminals</a></li>
         <li><a href="browser.html">Remote browser</a></li>
         <li><a href="agents.html">Agents</a></li>
+        <li><a href="integrations.html">Integrations</a></li>
         <li><a href="troubleshooting.html" aria-current="page">Troubleshooting</a></li>
       </ul>
       <h2>On this page</h2>
@@ -80,7 +81,7 @@
     </figure>
     <p>
       Warnings at start are worth reading: the server says there which optional pieces it could not
-      find (<code>ember-exec</code>, <code>ember-a2a</code>, a browser) and which features are off.
+      find (<code>ember-exec</code>, <code>ember-a2a</code>, <code>ember-shim</code>, a browser) and which features are off.
     </p>
 
     <h2 id="client">The client</h2>
@@ -140,6 +141,14 @@
       pick now and why. <code>POST /api/accounts/{id}/check</code> runs the agent's own login
       status command, and <code>POST /api/accounts/{id}/clear-limit</code> clears a rate-limit
       mark.
+    </p>
+
+    <h3>Agents stop when the server stops</h3>
+    <p>
+      The server logs "session shims off" at start when it does not find <code>ember-shim</code>
+      beside itself. Unpack the release archive again and keep all its files in one folder. The first
+      update from 0.3.1 or earlier always stops the running agents
+      (<a href="install.html#server-update">Install</a>).
     </p>
 
     <h2 id="computers">Computers and switching</h2>
@@ -234,7 +243,7 @@
     </ul>
 
     <nav class="pagenav" aria-label="Pagination">
-      <a class="prev" href="agents.html"><span>Previous</span>&larr; Agents</a>
+      <a class="prev" href="integrations.html"><span>Previous</span>&larr; Integrations</a>
       <a class="next" href="index.html"><span>Next</span>Overview &rarr;</a>
     </nav>
   </main>

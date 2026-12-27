@@ -22,10 +22,10 @@ use compose_rust::{
 };
 
 pub use crate::app::ui::shell::{
-    active_menu, badge_text, caption_reserved_width, nav_badge, nav_mode,
+    active_menu, badge_text, brand_mark_argb, caption_reserved_width, nav_badge, nav_mode,
     screen_for, tab_badge, tab_for_menu, toggled_collapse, tinted_svg, BottomTab, NavBadge,
     NavCounts, NavMenu, Screen, ShellMode, BOTTOM_TABS, ICON_GEAR_SVG, ICON_MOON_SVG,
-    ICON_MORE_SVG, ICON_SUN_SVG, MORE_MENUS, ORG_NAME, WINDOWS_CAPTION_HEIGHT_DP,
+    ICON_MORE_SVG, ICON_SUN_SVG, MARK_SIMPLE_SVG, MORE_MENUS, ORG_NAME, WINDOWS_CAPTION_HEIGHT_DP,
 };
 use super::components::{Clickable, EmberSheet, Label, NamedClickable};
 use super::theme::*;
@@ -136,20 +136,20 @@ thread_local! {
     static ICONS: RefCell<IconCache> = RefCell::new(HashMap::new());
 }
 
-/// A generated document (a ring, a mark) as `'static` bytes, leaked once per distinct text.
-pub fn leak_doc(doc: String) -> &'static [u8] {
-    thread_local! {
-        static DOCS: RefCell<HashMap<String, &'static [u8]>> = RefCell::new(HashMap::new());
-    }
-    DOCS.with(|cache| {
-        *cache
-            .borrow_mut()
-            .entry(doc.clone())
-            .or_insert_with(|| Box::leak(doc.into_bytes().into_boxed_slice()))
-    })
+/// Whether an icon may be drawn in `argb`: a colour of either palette or its warning text, the
+/// mark's, or white (on an avatar). Each icon is kept per colour, so the colours must be few (NFR-L5).
+fn is_icon_colour(argb: u32) -> bool {
+    let of = |p: &Palette| {
+        let (_, warning) = super::compat::tone_colors(model::Tone::Warning, p);
+        p.colours().iter().chain([&warning]).any(|c| c.to_argb() == argb)
+    };
+    of(&LIGHT)
+        || of(&DARK)
+        || [brand_mark_argb(false), brand_mark_argb(true), 0xffff_ffff].contains(&argb)
 }
 
 fn icon_bytes(svg: &'static str, argb: u32) -> &'static [u8] {
+    debug_assert!(is_icon_colour(argb), "an icon in {argb:#010x}, which is no colour of the theme");
     ICONS.with(|cache| {
         *cache
             .borrow_mut()
@@ -400,12 +400,11 @@ pub fn Brand(compact: bool, on_dash: impl FnMut() + 'static, on_fold: impl FnMut
     // FR-L40 (#1177): the app bar draws the simplified mark, 28 px in the 32 px slot (the
     // mockup's `BRAND.mark`), in `--brand-mark`. The full logo stays in the editor's top left.
     let mark_size = 28.0;
-    let mark = leak_doc(crate::app::ui::shell::brand_mark_doc(ember_theme().scheme == Scheme::Dark));
     if compact {
         if auto_rail() {
             // The automatic rail (below 1280 dp) keeps its centred layout.
             { use ::compose_rust::ui::Column; Column!(spacing = 2.0, alignment = Alignment::TopCenter, {
-                LogoButton(mark, size, mark_size, on_dash);
+                LogoButton(size, mark_size, on_dash);
                 FoldButton(true, on_fold);
             }) };
             return;
@@ -422,7 +421,7 @@ pub fn Brand(compact: bool, on_dash: impl FnMut() + 'static, on_fold: impl FnMut
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().height(BRAND_ROW_H), {
         // 6 side padding, the 32 px mark, then the 10 px gap.
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
-        LogoButton(mark, size, mark_size, on_dash);
+        LogoButton(size, mark_size, on_dash);
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(10.0)) };
         { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new().weight(1.0), {
             Label("Ember", Fs::Lg, Weight::Semibold, None, None);
@@ -437,7 +436,7 @@ pub fn Brand(compact: bool, on_dash: impl FnMut() + 'static, on_fold: impl FnMut
 pub const BRAND_ROW_H: f32 = Fs::Lg.line_height() + 6.0 + Fs::Xs.line_height();
 
 /// `.logobtn`: the mark as a 32 px button named "대시보드 열기" (FR-L39).
-fn LogoButton(mark: &'static [u8], slot: f32, size: f32, on_dash: impl FnMut() + 'static) {
+fn LogoButton(slot: f32, size: f32, on_dash: impl FnMut() + 'static) {
     let tip = super::a11y::DASH_OPEN.to_string();
     NamedClickable(
         super::a11y::DASH_OPEN,
@@ -446,7 +445,7 @@ fn LogoButton(mark: &'static [u8], slot: f32, size: f32, on_dash: impl FnMut() +
         on_dash,
         move || {
             { use ::compose_rust::ui::Tooltip; Tooltip!(tip, {
-                BrandMark(mark, slot, size);
+                BrandMark(slot, size);
             }) };
         },
     );
@@ -474,9 +473,10 @@ fn FoldButton(rail: bool, on_fold: impl FnMut() + 'static) {
 }
 
 /// The simplified mark centred in its `slot` (FR-L40).
-fn BrandMark(mark: &'static [u8], slot: f32, size: f32) {
+pub fn BrandMark(slot: f32, size: f32) {
+    let argb = brand_mark_argb(ember_theme().scheme == Scheme::Dark);
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(slot, slot), alignment = Alignment::Center, {
-        { use ::compose_rust::ui::Image; Image!(compose_rust::asset(AssetKind::Svg, mark), modifier = Modifier::new().size(size, size)) };
+        NavIcon(MARK_SIMPLE_SVG, argb, size);
     }) };
 }
 
@@ -1648,11 +1648,27 @@ mod tests {
 
     #[test]
     fn fr_l28_icon_documents_are_cached_per_icon_size_and_colour() {
-        let a = icon_bytes(NavMenu::Home.svg(), 0xff112233);
-        let b = icon_bytes(NavMenu::Home.svg(), 0xff112233);
+        let a = icon_bytes(NavMenu::Home.svg(), LIGHT.text.to_argb());
+        let b = icon_bytes(NavMenu::Home.svg(), LIGHT.text.to_argb());
         assert!(std::ptr::eq(a, b));
-        let c = icon_bytes(NavMenu::Home.svg(), 0xff445566);
+        let c = icon_bytes(NavMenu::Home.svg(), DARK.text.to_argb());
         assert!(!std::ptr::eq(a, c));
+    }
+
+    /// #1627: an icon is kept once per theme, however often the theme changes.
+    #[test]
+    fn nfr_l5_100_theme_changes_leave_an_icon_once_per_theme() {
+        fn icon(n: usize) {
+            let p = if n % 2 == 0 { LIGHT } else { DARK };
+            NavIcon(NavMenu::Home.svg(), p.text.to_argb(), 18.0);
+        }
+        assert_eq!(super::super::picture_count::over_100_steps(icon), (1, 2));
+    }
+
+    #[test]
+    #[should_panic(expected = "no colour of the theme")]
+    fn nfr_l5_an_icon_takes_no_colour_outside_the_theme() {
+        icon_bytes(NavMenu::Home.svg(), 0xff11_2233);
     }
 
     #[Composable]

@@ -75,6 +75,21 @@ pub struct Palette {
     pub green: Accent,
 }
 
+impl Palette {
+    /// Every colour of the scheme. Taken apart field by field, so a new token cannot be left out.
+    pub const fn colours(&self) -> [Color; 24] {
+        let Palette {
+            bg, surface, surface_2, line, text, text_2, muted, hover, sel, ink, ink_text, track,
+            blue, orange, sky, grey, red, green,
+        } = *self;
+        [
+            bg, surface, surface_2, line, text, text_2, muted, hover, sel, ink, ink_text, track,
+            blue.strong, blue.soft, orange.strong, orange.soft, sky.strong, sky.soft,
+            grey.strong, grey.soft, red.strong, red.soft, green.strong, green.soft,
+        ]
+    }
+}
+
 const fn accent(strong: u32, soft: u32) -> Accent {
     Accent {
         strong: Color::rgb(strong),

@@ -131,8 +131,7 @@ impl dioxus_compose::html::prelude::ResourceResolver for IconResolver {
             let (shape, stroke_token) = icon_stroke(base);
             svg(shape, stroke(stroke_token, dark))
         };
-        let bytes: &'static [u8] = Box::leak(doc.into_boxed_str().into_boxed_bytes());
-        let id = dioxus_compose::html::prelude::AssetId(compose_rust::asset(compose_rust::schema::AssetKind::Svg, bytes));
+        let id = dioxus_compose::html::prelude::AssetId(compose_rust::asset::register_owned(compose_rust::schema::AssetKind::Svg, doc.into_bytes()));
         self.ids.insert(name.to_string(), id);
         Some(id)
     }

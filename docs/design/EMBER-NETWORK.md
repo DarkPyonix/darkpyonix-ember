@@ -23,21 +23,17 @@ server's API as HTTP over a transport stream, service `ember-server` (`FR-N9`).
 
 ## 2. What is missing
 
-ember-node is built on `Network` since step 2 (section 7). Before it, each unit, and today still the
-server and the client, loads a key, reads the environment, asks the hub, builds a `TransportConfig`, binds a
-`Transport` and makes a `Dialer` or a gate, in its own code and its own order:
+ember-node is built on `Network` since step 2 and ember-server since step 3 (section 7). The client
+still loads a key, reads the environment, builds a `TransportConfig`, binds a `Transport` and makes
+a `Dialer` in its own code:
 
 | Unit | Where |
 |---|---|
-| ember-server | `src/main.rs` (key, hub, resolve token, discovery, bind, hub watch), `src/transport.rs` (`config_with_hub`, `bind`, `ServerTransport`) |
 | ember-client | `src/app/device_link.rs` (`load_key`, `transport_config`, `DeviceLink::bind`) |
 
-Three things follow:
+Two things follow:
 
-- The same rule is written more than once. "Use the hub when registered or when named explicitly"
-  is in the server's `main.rs` and its `config_with_hub`; the node's copy is `ember_node::hub::enrolment`,
-  which only names the hub.
-- They drift apart. `FR-S13` puts device keys in the OS key store too. The server and the node do
+- The units drift apart. `FR-S13` puts device keys in the OS key store too. The server and the node do
   that (`keystore::load_transport_key`); the client's `load_key` reads a file only (#1496).
 - A unit's start-up cannot run on the in-memory network, because it binds letify itself. Tests
   build the parts around it instead, so the start-up path is the untested one.

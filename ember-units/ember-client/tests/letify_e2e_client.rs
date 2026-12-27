@@ -9,7 +9,7 @@ use std::time::Duration;
 use ember_client::core::api::Api;
 use ember_client::core::{Client, ClientConfig, ConnectionState};
 use ember_network::transport::gate::CLOSE_REVOKED;
-use ember_network::transport::{CloseReason, Dialer};
+use ember_network::transport::CloseReason;
 
 /// The transport service the binary serves its API on to allowed devices (`ember-server`, as
 /// its start documents and logs it).
@@ -47,10 +47,9 @@ async fn fr_n1_fr_n3_client_server_sync_and_revocation_over_letify() {
     let initial = new_session(&server, "initial", dir.path()).await;
 
     let addr = info.addr.clone();
-    let dialer = Dialer::new(device.clone());
-    let api = Api::over_transport(dialer.clone(), addr.clone());
+    let api = Api::over_transport(device.clone(), addr.clone());
     assert!(tokio::time::timeout(Duration::from_secs(10), api.health()).await.unwrap().unwrap().ok);
-    let connection = dialer.connection(&addr, SERVER_SERVICE).await.unwrap();
+    let connection = device.connection(&addr, SERVER_SERVICE).await.unwrap();
     let mut config = ClientConfig::new("http://unused.invalid");
     config.lease_interval = Duration::from_millis(50);
     config.backoff_min = Duration::from_millis(20);

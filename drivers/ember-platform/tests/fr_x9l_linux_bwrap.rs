@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use ember_platform::sandbox::{Access, Mechanism, RunContext, Sandbox, SandboxEnforcer, SandboxPath, Target, SUPERVISOR_SUBCOMMAND};
-use ember_platform::sandbox_linux::{bwrap_args, registry_in, run_supervised, supervisor_argv, wrap_argv, Bubblewrap, Exit, Host};
+use ember_platform::sandbox_linux::{bwrap_args, reads_parent_folders, registry_in, run_supervised, supervisor_argv, wrap_argv, Bubblewrap, Exit, Host};
 use ember_platform::types::{CommandSpec, ExecEvent, Program, PtySize};
 
 /// This test program is its own supervisor, as ember-node is: started as `<this> __sandbox-run
@@ -372,6 +372,24 @@ fn fr_x9l_linux_root_node_cannot_read_denied_files_and_still_writes() {
     assert_eq!(unsearchable_ancestor(&proj).as_deref(), Some(blocked.as_path()));
     let refused = wrap_as_root(&sandbox, &proj, &state, "true").expect_err("a sandbox its namespace cannot search was wrapped");
     assert!(refused.reason.contains(&*blocked.to_string_lossy()), "{refused}");
+
+    // The same folder, now one that can be entered but not read (#1557): the installed bubblewrap
+    // decides. Where it reads the folders above a path the run is refused by name, and elsewhere the
+    // command starts.
+    std::fs::set_permissions(&blocked, std::os::unix::fs::PermissionsExt::from_mode(0o711)).unwrap();
+    let version = std::process::Command::new(Bubblewrap::new().program().unwrap()).arg("--version").output().unwrap();
+    let version = String::from_utf8_lossy(&version.stdout).into_owned();
+    match wrap_as_root(&sandbox, &proj, &state, "echo started") {
+        Err(refused) => {
+            assert!(reads_parent_folders(&version), "{version}: {refused}");
+            assert!(refused.reason.contains(&*blocked.to_string_lossy()) && refused.reason.contains("0.13.1"), "{refused}");
+        }
+        Ok(argv) => {
+            assert!(!reads_parent_folders(&version), "{version} was given a folder it cannot read");
+            let out = std::process::Command::new(&argv[0]).args(&argv[1..]).current_dir(&proj).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "started", "{version}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
     std::os::unix::fs::chown(&blocked, Some(0), Some(0)).unwrap();
 
     // Under the repository's .scratch: the denial and the write, for real. CI's root step grants

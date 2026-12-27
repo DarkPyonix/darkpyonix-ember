@@ -765,6 +765,11 @@ pub mod page {
             crate::app::ui::editor_debug::run_without_debugging(s);
             return;
         }
+        // F9: Toggle Breakpoint (`editor.debug.action.toggleBreakpoint`).
+        if action == Action::ToggleBreakpoint {
+            crate::app::ui::editor_debug::toggle_at_caret(s);
+            return;
+        }
         if action == Action::Ask {
             let mut stripes = s.stripes;
             if !stripes.read().is_selected(ToolWindow::Agent) {
@@ -1927,6 +1932,8 @@ pub mod page {
                     match page_key_resolution(&key_s, keymap, &name, m) {
                         crate::app::ui::editor_settings::KeyResolution::Default
                         | crate::app::ui::editor_settings::KeyResolution::Unbound => {}
+                        // The code editor takes this key itself while it has the keyboard.
+                        crate::app::ui::editor_settings::KeyResolution::Action(action) if action.key_needs_code_focus() => {}
                         crate::app::ui::editor_settings::KeyResolution::Action(action) => {
                             event.prevent_default();
                             run_action(&key_s, action);
@@ -3542,18 +3549,19 @@ pub mod page {
     pub(super) struct PanelView {
         pub banner: Option<String>,
         pub lines: Vec<String>,
-        /// The cursor's row and column on the screen, and its shape unless the program hides it.
+        /// The cursor's row and column on the screen, and how it is drawn unless it is hidden.
         pub cursor: (usize, usize),
-        pub cursor_shape: Option<terminal_stream::CursorShape>,
+        pub drawn: Option<crate::app::terminal_cursor::DrawnCursor>,
         pub notice: Option<String>,
     }
 
-    pub(super) fn panel_view(state: &TerminalState) -> PanelView {
+    /// `focused`: the keys typed now go to this terminal.
+    pub(super) fn panel_view(state: &TerminalState, focused: bool, cursor: &crate::app::terminal_cursor::CursorSettings) -> PanelView {
         PanelView {
             banner: state.banner(),
             lines: state.lines.clone(),
             cursor: state.cursor,
-            cursor_shape: state.cursor_shape,
+            drawn: crate::app::terminal_cursor::drawn_cursor(state.cursor_style, focused, cursor),
             notice: state.notice(),
         }
     }
@@ -3676,7 +3684,7 @@ pub mod page {
     }
 
     fn cursor_drawn(view: &PanelView, composed: &str) -> bool {
-        view.cursor_shape.is_some() || !composed.is_empty()
+        view.drawn.is_some() || !composed.is_empty()
     }
 
     /// How many rows [`screen_rows`] draws. The screen's blank last rows are not among the lines;
@@ -3686,18 +3694,25 @@ pub mod page {
     }
 
     /// The terminal's rows, with the cursor and the text being composed on the cursor's row
-    /// (FR-L31.21). `focused`: the keys typed now go to this terminal.
-    pub(super) fn screen_rows(view: &PanelView, focused: bool, composed: &str) -> Element {
+    /// (FR-L31.21).
+    pub(super) fn screen_rows(view: &PanelView, composed: &str) -> Element {
         use crate::app::terminal_cursor::cursor_row;
         use crate::app::terminal_stream::CursorShape;
         let (row, column) = view.cursor;
         let at_cursor = cursor_drawn(view, composed);
         let rows = drawn_rows(view, composed);
-        let shape = match view.cursor_shape {
-            _ if !focused => "ed-tcur",
-            Some(CursorShape::Underline) => "ed-tcur underline",
-            Some(CursorShape::Bar) => "ed-tcur bar",
-            _ => "ed-tcur block",
+        let shape = match view.drawn.and_then(|drawn| drawn.shape) {
+            None => "",
+            Some(CursorShape::Block) => " block",
+            Some(CursorShape::Underline) => " underline",
+            Some(CursorShape::Bar) => " bar",
+        };
+        let blink = if view.drawn.is_some_and(|drawn| drawn.blinking) { " blink" } else { "" };
+        // The bar's own width; the underline takes the cell's from the stylesheet.
+        let marker = match view.drawn {
+            Some(drawn) if drawn.shape == Some(CursorShape::Bar) => Some(format!("width:{}px;", drawn.width)),
+            Some(drawn) if drawn.shape == Some(CursorShape::Underline) => Some(String::new()),
+            _ => None,
         };
         let cell = crate::app::ui::term_fit::PANEL_CELL.width;
         rsx! {
@@ -3714,9 +3729,12 @@ pub mod page {
                                     onmounted: move |event| TERM_TAIL.with(|t| t.borrow_mut().mounted(i, event.data())),
                                     if !cut.before.is_empty() { span { "{cut.before}" } }
                                     if composed.is_empty() {
-                                        span { class: "{shape}", style: "margin-left:{gap}px; width:{width}px;",
-                                            "{cut.at}"
-                                            if shape.ends_with("underline") || shape.ends_with("bar") { i {} }
+                                        // Keyed by its cell, so a blinking cursor starts shown wherever it goes.
+                                        for at in [column] {
+                                            span { key: "{at}", class: "ed-tcur{shape}{blink}", style: "margin-left:{gap}px; width:{width}px;",
+                                                "{cut.at}"
+                                                if let Some(marker) = &marker { i { style: "{marker}" } }
+                                            }
                                         }
                                     } else {
                                         span { class: "ed-tcomp", style: "margin-left:{gap}px;", "{cut.at}" }
@@ -3787,7 +3805,7 @@ pub mod page {
         if let Some(sample) = crate::app::terminal_cursor::capture_sample() {
             return rsx! {
                 div { class: "ed-term", role: "log", "aria-label": "터미널 출력",
-                    {screen_rows(&panel_view(&sample.state), sample.focused, sample.composed)}
+                    {screen_rows(&panel_view(&sample.state, sample.focused, &Default::default()), sample.composed)}
                 }
             };
         }
@@ -3806,8 +3824,12 @@ pub mod page {
             return rsx! { {strip} div { class: "ed-note", role: "log", "aria-label": "터미널 출력", "{text}" } };
         };
         let panel_rows = fit_terminal(s, &handle);
-        let view = panel_view(&handle.snapshot());
         let focused = terminal_has_focus() && crate::app::open_editors::is_active();
+        let cursor = {
+            let state = s.host.state.lock().unwrap();
+            crate::app::terminal_cursor::CursorSettings::read(|key| state.settings.scopes.value(key, None))
+        };
+        let view = panel_view(&handle.snapshot(), focused, &cursor);
         let composed = TERMINAL_IME.with(|ime| ime.borrow().preedit().to_owned());
         if let Some(panel_rows) = panel_rows {
             TERM_TAIL.with(|t| t.borrow_mut().show(drawn_rows(&view, &composed), panel_rows.into()));
@@ -3944,7 +3966,7 @@ pub mod page {
                         ime_handle.send_input(&bytes);
                     }
                 },
-                {screen_rows(&view, focused, &composed)}
+                {screen_rows(&view, &composed)}
             }
         }
     }
@@ -4275,11 +4297,11 @@ mod tests {
     }
     #[test] fn fr_l31_terminal_panel_view_shows_banner_lines_and_notice() {
         let mut state = crate::app::terminal_stream::TerminalState::default();
-        let view = page::panel_view(&state);
+        let view = page::panel_view(&state, true, &Default::default());
         assert_eq!(view.notice.as_deref(), Some("터미널이 연결되지 않았습니다."));
         assert!(view.banner.is_none() && view.lines.is_empty());
         state.apply(crate::app::terminal_stream::TerminalUpdate::Lines(vec!["$ ls".into()]));
-        let view = page::panel_view(&state);
+        let view = page::panel_view(&state, true, &Default::default());
         assert_eq!(view.lines, ["$ ls"]);
         assert!(view.notice.is_none());
     }

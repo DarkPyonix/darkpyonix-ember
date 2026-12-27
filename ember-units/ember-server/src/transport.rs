@@ -1,13 +1,13 @@
 //! ember server on the peer-to-peer transport (SPEC `FR-N1`, `FR-N3`, `FR-N5`).
 //!
-//! The server holds one [`Transport`] with a persistent identity (`<data dir>/transport.key`).
-//! It is used two ways:
+//! The server is given one [`Network`] with a persistent identity (`<data dir>/transport.key`);
+//! only the binary's entry starts it, from [`network_config`] (SPEC `FR-D2`). It is used two ways:
 //!
-//! - **Outgoing, to nodes**: computers registered by peer ([`crate::computers`]) are dialed
-//!   through one shared [`Dialer`] for service `ember-node`. The node admits the server only
-//!   if the server's peer id is on its allow-list.
-//! - **Incoming, from clients**: the API is served on service [`SERVER_SERVICE`] to devices on
-//!   the [`crate::devices`] allow-list (a [`PeerGate`]); other peers are closed at accept. The
+//! - **Outgoing, to nodes**: computers registered by peer ([`crate::computers`]) are reached for
+//!   service `ember-work`. The node admits the server only if the server's peer id is on its
+//!   allow-list.
+//! - **Incoming, from clients**: the API is served on service [`SERVER_SERVICE`] to the devices
+//!   of [`crate::devices`], which feed the network's gate; other peers are closed at accept. The
 //!   TCP listener stays for local use (and is the only place devices are managed).
 //!
 //! `EMBER_TRANSPORT=1` turns it on (off by default, since binding contacts relay servers);
@@ -19,9 +19,14 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::Arc;
 
-use ember_network::transport::http::HttpListener;
-use ember_network::transport::{BackendKind, Dialer, PeerAddr, PeerGate, SecretKey, Transport, TransportConfig};
+use ember_network::hub::HubConfig;
+use ember_network::transport::{LetifyConfig, PeerAddr, PeerId, SecretKey};
+use ember_network::{Network, NetworkConfig};
+
+use crate::devices::Devices;
+use crate::hub::ServerHub;
 
 /// Transport service name of the server API for clients.
 pub const SERVER_SERVICE: &str = "ember-server";
@@ -42,7 +47,7 @@ pub const DEFAULT_RELAY_PORT: u16 = 7443;
 /// random UDP port and the relay's observer has its own port), on the QUIC backend its UDP socket.
 /// Unset or empty: a random port, as before. A device's saved `<peer id>@<ip>:<port>` then
 /// survives a server restart. This is the transport door, where every peer is admitted only by
-/// its device key (`FR-N7`, the [`PeerGate`]), so a non-loopback address such as `0.0.0.0:<port>`
+/// its device key (`FR-N7`), so a non-loopback address such as `0.0.0.0:<port>`
 /// is allowed here, unlike the plain HTTP listeners that D37 keeps on loopback.
 pub const LISTEN_ENV: &str = "EMBER_TRANSPORT_LISTEN";
 
@@ -63,14 +68,6 @@ pub fn listen_from(value: Option<&str>) -> anyhow::Result<Option<SocketAddr>> {
 /// [`listen_from`] on the process environment.
 pub fn listen_from_env() -> anyhow::Result<Option<SocketAddr>> {
     listen_from(std::env::var(LISTEN_ENV).ok().as_deref())
-}
-
-/// `cfg` bound at `listen` when it is set; unchanged otherwise.
-pub fn with_listen(mut cfg: TransportConfig, listen: Option<SocketAddr>) -> TransportConfig {
-    if let Some(addr) = listen {
-        cfg.bind_addr = Some(addr);
-    }
-    cfg
 }
 
 /// The start of the line the server prints for a device (SPEC `FR-N9`, #863).
@@ -99,9 +96,9 @@ pub fn device_address_line(listen: Option<SocketAddr>, local: &PeerAddr) -> Opti
     })
 }
 
-/// Whether `cfg` makes this endpoint the fleet's relay: the letify backend with a relay address.
-pub fn runs_relay_role(cfg: &TransportConfig) -> bool {
-    cfg.backend == BackendKind::Letify && cfg.letify.relay_listen.is_some()
+/// Whether these settings make this device the fleet's relay.
+pub fn runs_relay_role(letify: &LetifyConfig) -> bool {
+    letify.relay_listen.is_some()
 }
 
 /// The port of this server's own relay in `local` (`letify://<our peer id>@<ip>:<port>`), `None`
@@ -163,26 +160,13 @@ fn relay_role_enabled() -> bool {
 }
 
 /// Makes the main server the relay and the address observer of the fleet (SPEC `FR-N2`, INTENT
-/// D36): on the letify backend, and unless set explicitly (`EMBER_LETIFY_RELAY_LISTEN`,
-/// `EMBER_LETIFY_QAD_LISTEN`), the relay listens on TCP `0.0.0.0:<port>` and the observer on UDP
-/// `0.0.0.0:<port>`. Other backends are left alone.
-pub fn with_main_server_roles(mut cfg: TransportConfig, port: u16) -> TransportConfig {
-    if cfg.backend != BackendKind::Letify {
-        return cfg;
-    }
-    let any = std::net::SocketAddr::from(([0, 0, 0, 0], port));
-    cfg.letify.relay_listen.get_or_insert(any);
-    cfg.letify.qad_listen.get_or_insert(any);
-    cfg
-}
-
-/// [`with_main_server_roles`] on the port from the environment, unless `EMBER_SERVER_RELAY=off`.
-fn main_server_roles_from_env(cfg: TransportConfig) -> TransportConfig {
-    if relay_role_enabled() {
-        with_main_server_roles(cfg, relay_port_from_env())
-    } else {
-        cfg
-    }
+/// D36), unless set explicitly (`EMBER_LETIFY_RELAY_LISTEN`, `EMBER_LETIFY_QAD_LISTEN`): the relay
+/// listens on TCP `0.0.0.0:<port>` and the observer on UDP `0.0.0.0:<port>`.
+pub fn with_main_server_roles(mut letify: LetifyConfig, port: u16) -> LetifyConfig {
+    let any = SocketAddr::from(([0, 0, 0, 0], port));
+    letify.relay_listen.get_or_insert(any);
+    letify.qad_listen.get_or_insert(any);
+    letify
 }
 
 /// Whether `EMBER_TRANSPORT` asks for the transport.
@@ -193,84 +177,54 @@ pub fn enabled_from_env() -> bool {
     )
 }
 
-/// Binds the real transport with the server's persistent key and the relay and the listen
-/// address ([`LISTEN_ENV`]) from the environment.
-pub async fn bind(data_dir: &Path) -> anyhow::Result<Transport> {
-    let cfg = with_listen(TransportConfig::from_env(load_key(data_dir)?), listen_from_env()?);
-    Ok(Transport::bind(main_server_roles_from_env(cfg)).await?)
-}
-
 /// The server's persistent transport key (`<data dir>/transport.key`, created on first use):
 /// its identity to nodes, clients and the hub.
 pub fn load_key(data_dir: &Path) -> anyhow::Result<SecretKey> {
     ember_network::keystore::load_transport_key(&data_dir.join(KEY_FILE))
 }
 
-/// The transport configuration with the hub (FR-N2): when this server is `registered`, or the
-/// hub was named explicitly (`EMBER_HUB_URL`), the hub's relay and address directory, resolving
-/// with `token` (the registration's resolve token, `dpr_`; never the device token: NFR-H2);
-/// otherwise the plain environment configuration (the directory is turned on at runtime once
-/// the server registers, see [`crate::hub`]). `device_token` turns on the hub's batched pkarr
-/// watch when its `/config` advertises one (sent in the header only, #783). Bound at
-/// [`LISTEN_ENV`] when it is set; a bad value is an error.
-pub fn config_with_hub(
-    key: SecretKey,
-    hub: Option<&ember_network::hub::HubConfig>,
-    registered: bool,
-    token: Option<String>,
-    device_token: Option<String>,
-) -> anyhow::Result<TransportConfig> {
-    let cfg = match hub {
-        Some(h) if registered || ember_network::hub::HubConfig::explicitly_enabled() => {
-            h.transport_config_with_watch(key, token, device_token)
-        }
-        _ => TransportConfig::from_env(key),
-    };
-    Ok(main_server_roles_from_env(with_listen(cfg, listen_from_env()?)))
+/// What the binary starts the server's network with: `key`, the fixed address ([`LISTEN_ENV`], a
+/// bad value is an error), the relay and the backend's settings from the environment, the main
+/// server's roles unless `EMBER_SERVER_RELAY=off`, and the hub when this server is registered or
+/// the hub was named explicitly (`EMBER_HUB_URL`). An unregistered server does not contact the
+/// hub; it joins it when it registers ([`crate::hub`]).
+pub fn network_config(key: SecretKey, hub: Option<&Arc<ServerHub>>) -> anyhow::Result<NetworkConfig> {
+    let env = NetworkConfig::from_env(key);
+    let letify = if relay_role_enabled() { with_main_server_roles(env.letify, relay_port_from_env()) } else { env.letify };
+    Ok(NetworkConfig {
+        listen: listen_from_env()?,
+        letify,
+        hub: hub.filter(|h| h.is_registered() || HubConfig::explicitly_enabled()).map(ServerHub::enrolment),
+        ..env
+    })
 }
 
-/// The server's transport handle plus the dialer every node client shares.
-#[derive(Clone, Debug)]
-pub struct ServerTransport {
-    pub transport: Transport,
-    pub dialer: Dialer,
-}
-
-impl ServerTransport {
-    pub fn new(transport: Transport) -> Self {
-        Self { dialer: Dialer::new(transport.clone()), transport }
-    }
-}
-
-/// Starts listening on [`SERVER_SERVICE`] now and returns the future that serves `app` to peers
-/// `gate` admits (until dropped, or forever once the transport closes).
+/// Serves `app` on [`SERVER_SERVICE`] to the peers in `devices`, whose table feeds the network's
+/// gate from now on. Listening starts now; the returned future serves (until dropped, or forever
+/// once the network closes).
 pub fn serve(
-    transport: &Transport,
+    network: &Network,
     app: axum::Router,
-    gate: PeerGate,
+    devices: &Devices,
 ) -> io::Result<impl Future<Output = io::Result<()>> + Send + 'static> {
-    let listener = transport.listen(SERVER_SERVICE).map_err(io::Error::other)?;
-    // A backend that enforces admission below the gate (the relay role of the main server) is
-    // told about every allow and revoke (FR-N2, FR-N3).
-    gate.attach(transport);
-    Ok(async move { axum::serve(HttpListener::with_gate(listener, gate), app).await })
+    let listener = network.listen(SERVER_SERVICE).map_err(io::Error::other)?;
+    devices.feed(network.gate()).map_err(io::Error::other)?;
+    Ok(async move { axum::serve(listener.into_http(), app).await })
 }
 
 /// Like [`serve`], with each call checked against the calling device's scope (SPEC `FR-N8`,
 /// #366): `app` is wrapped by [`crate::devices::scope::enforce`] and served with the caller's
-/// [`ember_network::transport::PeerId`] as connect info, and `devices.gate()` admits the peers. This is
-/// what `main.rs` serves; [`serve`] stays for tests and tools that need no scope.
+/// [`PeerId`] as connect info. This is what `main.rs` serves; [`serve`] stays for tests and tools
+/// that need no scope.
 pub fn serve_scoped(
-    transport: &Transport,
+    network: &Network,
     app: axum::Router,
-    devices: std::sync::Arc<crate::devices::Devices>,
+    devices: Arc<Devices>,
 ) -> io::Result<impl Future<Output = io::Result<()>> + Send + 'static> {
-    let listener = transport.listen(SERVER_SERVICE).map_err(io::Error::other)?;
-    let gate = devices.gate().clone();
-    gate.attach(transport);
-    let app = crate::devices::scope::enforce(app, devices)
-        .into_make_service_with_connect_info::<ember_network::transport::PeerId>();
-    Ok(async move { axum::serve(HttpListener::with_gate(listener, gate), app).await })
+    let listener = network.listen(SERVER_SERVICE).map_err(io::Error::other)?;
+    devices.feed(network.gate()).map_err(io::Error::other)?;
+    let app = crate::devices::scope::enforce(app, devices).into_make_service_with_connect_info::<PeerId>();
+    Ok(async move { axum::serve(listener.into_http(), app).await })
 }
 
 #[cfg(test)]
@@ -291,18 +245,6 @@ mod tests {
             let e = listen_from(Some(bad)).unwrap_err().to_string();
             assert!(e.contains(LISTEN_ENV), "{bad}: {e}");
         }
-    }
-
-    #[test]
-    fn fr_n9_transport_listen_sets_the_bind_address() {
-        let key = SecretKey::from_bytes([13; 32]);
-        let addr: SocketAddr = "0.0.0.0:7444".parse().unwrap();
-        let cfg = with_listen(TransportConfig::new(key.clone()), Some(addr));
-        assert_eq!(cfg.bind_addr, Some(addr));
-        assert_eq!(with_listen(TransportConfig::new(key.clone()), None).bind_addr, None, "unset: unchanged");
-        // The main server roles keep it (they set only the relay and observer addresses).
-        let cfg = with_main_server_roles(cfg.backend(BackendKind::Letify), 7443);
-        assert_eq!(cfg.bind_addr, Some(addr));
     }
 
     #[test]
@@ -375,10 +317,8 @@ mod tests {
     }
 
     #[test]
-    fn fr_n9_relay_role_follows_the_backend_and_the_relay_address() {
-        let cfg = TransportConfig::new(SecretKey::from_bytes([13; 32])).backend(BackendKind::Letify);
-        assert!(!runs_relay_role(&cfg));
-        let cfg = with_main_server_roles(cfg, 7443);
-        assert!(runs_relay_role(&cfg));
+    fn fr_n9_relay_role_follows_the_relay_address() {
+        assert!(!runs_relay_role(&LetifyConfig::default()));
+        assert!(runs_relay_role(&with_main_server_roles(LetifyConfig::default(), 7443)));
     }
 }

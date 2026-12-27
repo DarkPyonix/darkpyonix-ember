@@ -90,10 +90,13 @@ pub enum Action {
     DebugView,
     /// Show the debug console (`workbench.debug.action.toggleRepl`, FR-L31.42).
     DebugConsole,
+    /// Add a breakpoint on the caret's line, or remove the one there
+    /// (`editor.debug.action.toggleBreakpoint`, FR-L31.42).
+    ToggleBreakpoint,
 }
 
 impl Action {
-    pub const ALL: [Action; 35] = [
+    pub const ALL: [Action; 36] = [
         Action::Project,
         Action::Commit,
         Action::Git,
@@ -129,7 +132,14 @@ impl Action {
         Action::PrevTab,
         Action::DebugView,
         Action::DebugConsole,
+        Action::ToggleBreakpoint,
     ];
+
+    /// True for an action whose key works only while the code editor has the keyboard (Code-OSS's
+    /// `when: editorTextFocus`). The palette runs it from anywhere.
+    pub fn key_needs_code_focus(self) -> bool {
+        self == Action::ToggleBreakpoint
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -168,6 +178,7 @@ impl Action {
             Action::PrevTab => "이전 탭",
             Action::DebugView => "실행 및 디버그",
             Action::DebugConsole => "디버그 콘솔",
+            Action::ToggleBreakpoint => "중단점 설정/해제",
         }
     }
 }
@@ -295,7 +306,7 @@ impl Chord {
 /// `(action, macOS chord, other chord)`; an empty chord means no default binding.
 type Row = (Action, &'static str, &'static str);
 
-const VSCODE: [Row; 35] = [
+const VSCODE: [Row; 36] = [
     (Action::Project, "\u{21E7}\u{2318}E", "Ctrl+Shift+E"),
     // VS Code has no default for a commit window; the source control view shares Git's chord.
     (Action::Commit, "", ""),
@@ -336,9 +347,11 @@ const VSCODE: [Row; 35] = [
     // Code-OSS: workbench.view.debug and workbench.debug.action.toggleRepl.
     (Action::DebugView, "\u{21E7}\u{2318}D", "Ctrl+Shift+D"),
     (Action::DebugConsole, "\u{21E7}\u{2318}Y", "Ctrl+Shift+Y"),
+    // Code-OSS: editor.debug.action.toggleBreakpoint.
+    (Action::ToggleBreakpoint, "F9", "F9"),
 ];
 
-const JETBRAINS: [Row; 35] = [
+const JETBRAINS: [Row; 36] = [
     (Action::Project, "\u{2318}1", "Alt+1"),
     (Action::Commit, "\u{2318}0", "Alt+0"),
     (Action::Git, "\u{2318}9", "Alt+9"),
@@ -379,6 +392,8 @@ const JETBRAINS: [Row; 35] = [
     // IntelliJ's Debug tool window; its console is a tab of that window, with no chord of its own.
     (Action::DebugView, "\u{2318}5", "Alt+5"),
     (Action::DebugConsole, "", ""),
+    // IntelliJ's Toggle Line Breakpoint.
+    (Action::ToggleBreakpoint, "\u{2318}F8", "Ctrl+F8"),
 ];
 
 impl Keymap {
@@ -406,7 +421,7 @@ impl Keymap {
         }
     }
 
-    fn table(self) -> &'static [Row; 35] {
+    fn table(self) -> &'static [Row; 36] {
         match self {
             Keymap::VsCode => &VSCODE,
             Keymap::JetBrains => &JETBRAINS,

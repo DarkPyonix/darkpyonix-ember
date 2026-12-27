@@ -4,6 +4,7 @@ use ember_node::api::Node;
 use ember_node::config::{self, NodeConfig};
 use ember_node::hub;
 use ember_node::transport;
+use ember_network::hub::RegistrationStore;
 use ember_network::Network;
 
 /// Configuration from the environment:

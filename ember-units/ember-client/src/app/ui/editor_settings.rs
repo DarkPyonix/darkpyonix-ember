@@ -430,6 +430,7 @@ pub fn command_of(action: Action) -> Option<&'static str> {
         Action::Stop => "workbench.action.debug.stop",
         Action::DebugView => "workbench.view.debug",
         Action::DebugConsole => "workbench.debug.action.toggleRepl",
+        Action::ToggleBreakpoint => "editor.debug.action.toggleBreakpoint",
         _ => return None,
     })
 }

@@ -26,11 +26,13 @@
 //!   peer id need not be copied either.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ember_network::hub::{
     check_registration, Device, DeviceApp, DeviceLink, DeviceWatcher, HubClient, HubConfig, HubError, LinkError,
-    PendingLink, Registration, RegistrationFile, RegistrationState, Role,
+    active_registration as registration_to_use, PendingLink, Registration, RegistrationFile, RegistrationState,
+    RegistrationStore, Role,
 };
 use ember_network::transport::{PeerGate, PeerId, SecretKey};
 use ember_network::{HubEnrolment, Network};
@@ -164,7 +166,7 @@ pub async fn register(
     clear_pending_link(state_dir);
     let reg = result.map_err(|e| link_error(e, &key.peer_id()))?;
     file.save(&reg)?;
-    let reg = file.active_with_resolve_token().await?.unwrap_or(reg);
+    let reg = registration_to_use(&file).await?.unwrap_or(reg);
     publish_app(&file, &reg).await;
     Ok(file.load()?.unwrap_or(reg))
 }
@@ -193,7 +195,7 @@ pub fn enrolment(state_dir: &Path) -> anyhow::Result<Option<HubEnrolment>> {
     if let Some(reg) = active_registration(state_dir)? {
         return Ok(Some(HubEnrolment {
             hub: hub_config_for(&reg),
-            registration: Some(registration_file(state_dir)),
+            registration: Some(Arc::new(registration_file(state_dir))),
             main_server: main_server(state_dir),
         }));
     }

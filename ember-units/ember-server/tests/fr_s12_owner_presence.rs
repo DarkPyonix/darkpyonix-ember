@@ -813,18 +813,22 @@ mod door {
             }
         }
 
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let base = format!("http://127.0.0.1:{port}");
+        // Both are held until both are known, so the two addresses differ.
+        let (http_addr, transport_addr) = {
+            let [a, b] = [(); 2].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+            (a.local_addr().unwrap(), b.local_addr().unwrap())
+        };
+        let base = format!("http://{http_addr}");
         let _server = tokio::process::Command::new(env!("CARGO_BIN_EXE_ember-server"))
             .env("EMBER_DATA_DIR", &data)
             .env("EMBER_SOCKET_DIR", sockets.path())
-            .env("EMBER_LISTEN", format!("127.0.0.1:{port}"))
+            .env("EMBER_LISTEN", http_addr.to_string())
             .env("EMBER_KEYSTORE", "file")
             .env("EMBER_TEST_HOOKS", "1")
             .env("EMBER_OWNER_PRESENCE", "enforce")
             // The transport on loopback alone: no relay and no hub is contacted.
             .env("EMBER_TRANSPORT", "1")
-            .env("EMBER_TRANSPORT_LISTEN", "127.0.0.1:0")
+            .env("EMBER_TRANSPORT_LISTEN", transport_addr.to_string())
             .env("EMBER_RELAY_URL", "off")
             .env("EMBER_SERVER_RELAY", "off")
             .env("EMBER_HUB_URL", "off")

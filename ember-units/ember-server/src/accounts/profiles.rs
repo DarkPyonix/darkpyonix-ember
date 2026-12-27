@@ -243,6 +243,22 @@ pub fn followed(store: &Store, agent: AgentKind, account: Option<&str>) -> anyho
     Ok(list(store)?.into_iter().find(holds))
 }
 
+/// The kind of an API-key provider that was made for a profile's proxy alone.
+pub const PROXY_KEY_KIND: &str = "model-proxy";
+
+/// Delete the key `old` named for its proxy, when it was made for that and no profile names it any
+/// more: no screen shows such a key, so nobody could delete it later.
+pub(crate) fn drop_unused_key(conn: &Connection, old: Option<&Profile>) -> anyhow::Result<()> {
+    if let Some(id) = old.and_then(|p| p.body.proxy_provider.as_deref()) {
+        conn.execute(
+            "DELETE FROM api_providers WHERE id = ?1 AND kind = ?2
+             AND NOT EXISTS (SELECT 1 FROM agent_profiles WHERE json_extract(body, '$.proxy_provider') = ?1)",
+            params![id, PROXY_KEY_KIND],
+        )?;
+    }
+    Ok(())
+}
+
 /// The names of the profiles whose proxy takes its key from provider `id`.
 pub(crate) fn using_provider(store: &Store, id: &str) -> anyhow::Result<Vec<String>> {
     let mine = |p: &Profile| p.body.proxy_provider.as_deref() == Some(id);

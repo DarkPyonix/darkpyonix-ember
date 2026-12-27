@@ -313,7 +313,8 @@ async fn put_profile(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(anyhow::Error::from)?;
     profiles::validate(&tx, &body).map_err(bad)?;
-    if profiles::get_from(&tx, &id)?.is_some_and(|old| old.body.harness != body.harness) {
+    let old = profiles::get_from(&tx, &id)?;
+    if old.as_ref().is_some_and(|old| old.body.harness != body.harness) {
         let defaults = profiles::default_of_harnesses(&tx, &id)?;
         if !defaults.is_empty() {
             return Err(ApiError(
@@ -324,6 +325,7 @@ async fn put_profile(
     }
     let profile = Profile { id: id.clone(), body };
     profiles::put_into(&tx, &profile)?;
+    profiles::drop_unused_key(&tx, old.as_ref())?;
     let stored = profiles::get_from(&tx, &id)?.ok_or_else(|| anyhow::anyhow!("profile {id} vanished"))?;
     tx.commit().map_err(anyhow::Error::from)?;
     tracing::info!(profile = %id, harness = %stored.body.harness, "profile stored");
@@ -346,9 +348,11 @@ async fn delete_profile(
             format!("profile {id} is the default of {}", defaults.join(", ")),
         ));
     }
+    let old = profiles::get_from(&tx, &id)?;
     if !profiles::delete_from(&tx, &id)? {
         return Err(ApiError(StatusCode::NOT_FOUND, format!("profile {id} not found")));
     }
+    profiles::drop_unused_key(&tx, old.as_ref())?;
     tx.commit().map_err(anyhow::Error::from)?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -116,8 +116,14 @@ impl Fx {
     }
 
     async fn call(&self, method: Method, path: &str) -> (StatusCode, String) {
+        self.send(method, path, None).await
+    }
+
+    async fn send(&self, method: Method, path: &str, body: Option<serde_json::Value>) -> (StatusCode, String) {
         let app = ember_server::api::router(self.sessions.clone()).merge(ember_server::accounts::api::router(self.accounts.clone()));
-        let r = app.oneshot(Request::builder().method(method).uri(path).body(Body::empty()).unwrap()).await.unwrap();
+        let request = Request::builder().method(method).uri(path).header("content-type", "application/json");
+        let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
+        let r = app.oneshot(request.body(body).unwrap()).await.unwrap();
         let status = r.status();
         let body = r.into_body().collect().await.unwrap().to_bytes();
         (status, String::from_utf8_lossy(&body).into_owned())
@@ -232,4 +238,30 @@ async fn fr_u6_the_key_is_named_and_never_answered() {
     assert_eq!(st, StatusCode::CONFLICT, "{body}");
     profiles::delete(&f.store, "pf-1").unwrap();
     assert_eq!(f.call(Method::DELETE, &path).await.0, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn fr_u6_a_proxy_key_no_profile_names_any_more_is_deleted() {
+    let f = fx(AgentKind::ClaudeCode);
+    let account = f.account("a");
+    let make = |kind: &str| secrets::create_provider(&f.store, f.accounts.secrets(), "p", kind, None, KEY).unwrap().id;
+    let kept = || secrets::list_providers(&f.store).unwrap().into_iter().map(|p| p.id).collect::<Vec<_>>();
+    let put = |id: &str, provider: Option<&str>| {
+        let body = serde_json::json!({
+            "name": id, "harness": "claude-code", "mode": "fixed", "accounts": [account], "threshold": 90,
+            "policy": "order", "on_fail": "wait", "proxy": provider.map(|_| PROXY), "proxy_provider": provider,
+        });
+        let path = format!("/api/agents/profiles/{id}");
+        let f = &f;
+        async move { assert_eq!(f.send(Method::PUT, &path, Some(body)).await.0, StatusCode::OK) }
+    };
+    let (own, shared) = (make(profiles::PROXY_KEY_KIND), make("openai"));
+    put("pf-1", Some(&own)).await;
+    put("pf-2", Some(&own)).await;
+    put("pf-1", Some(&shared)).await;
+    assert_eq!(kept(), [own.clone(), shared.clone()], "pf-2 still names it");
+    assert_eq!(f.call(Method::DELETE, "/api/agents/profiles/pf-2").await.0, StatusCode::NO_CONTENT);
+    assert_eq!(kept(), [shared.clone()]);
+    put("pf-1", None).await;
+    assert_eq!(kept(), [shared], "a key made for something else stays");
 }

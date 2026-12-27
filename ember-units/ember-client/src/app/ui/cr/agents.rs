@@ -25,7 +25,7 @@ use crate::core::state::Reachability;
 use crate::core::wire::DetectedAgent;
 
 pub use crate::app::ui::agents::{
-    add_account, remove_account, can_delete_profile, chatgpt_tokens_today, computer_status, cycle, default_settings,
+    accounts_supported, add_account, remove_account, can_delete_profile, chatgpt_tokens_today, computer_status, cycle, default_settings,
     effective_default, fail_options, format_tokens, harness_status, mem_limit_label, mem_limit_from_slider, mem_slider_label, mem_slider_value, move_account,
     nav_shape, new_profile, MEM_SLIDER_MIN_GB, MEM_SLIDER_NO_LIMIT, MEM_SLIDER_STEPS, next_mem_limit, next_profile_id, pick_account, preview_text,
     proxy_supported, resolve_profile, resolve_section,
@@ -188,6 +188,49 @@ fn push_changes(before: &AgentStore, after: &AgentStore) {
                     "설정을 저장하지 못했습니다. {}",
                     crate::app::ui::agents::account_error_ko(status)
                 ));
+            }
+        },
+    );
+}
+
+/// Gives the proxy of profile `id` a new key, or takes its key away (FR-U6). The key goes to the
+/// server once and is kept nowhere here; the server deletes the one it replaces.
+fn save_proxy_key(id: String, key: Option<String>) {
+    if crate::app::services::try_services().is_none() || SAMPLE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    crate::app::services::run_shared(
+        async move {
+            let s = crate::app::services::services();
+            if s.demo.is_some() {
+                return None;
+            }
+            let api = s.client.api();
+            let work = async {
+                // The server's own copy: an edit of this screen may still be on its way.
+                let Some(mut profile) = api.agent_profiles().await?.into_iter().find(|p| p.id == id) else { return Ok(()) };
+                let made = match &key {
+                    Some(key) => Some(api.create_proxy_key(&profile.name, key).await?),
+                    None => None,
+                };
+                profile.proxy_provider = made.clone();
+                if let Err(e) = api.put_agent_profile(&profile).await {
+                    if let Some(made) = made {
+                        if let Err(e) = api.delete_provider(&made).await {
+                            tracing::warn!("an unused proxy key stayed on the server: {e}");
+                        }
+                    }
+                    return Err(e);
+                }
+                Ok(())
+            };
+            let failed: Result<(), crate::core::api::ApiError> = work.await;
+            crate::app::bridge::refresh_agent_settings(s).await;
+            failed.err().map(|e| crate::app::ui::agents::server_error_status(&e))
+        },
+        |failed| {
+            if let Some(status) = failed {
+                post_notice(&format!("프록시 키를 저장하지 못했습니다. {}", crate::app::ui::agents::account_error_ko(status)));
             }
         },
     );
@@ -2153,6 +2196,18 @@ fn ProfilesSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact:
         let store = *store;
         let first = first.clone();
         let for_new = for_new.clone();
+        // Its profile holds no account, so it cannot come from the first one.
+        let h = AgentHarness::Antigravity;
+        let installed = live.detected.iter().any(|d| d.installed && AgentHarness::of_kind(&d.kind) == Some(h));
+        if installed && !profiles.iter().any(|p| p.harness == h) {
+            let for_new = for_new.clone();
+            AppButton("새 Antigravity 프로필", Some(crate::app::ui::cr::shell::ICON_PLUS_SVG), ButtonKind::Default, true, true, false, move || {
+                let p = new_profile(&for_new, h, None);
+                edit_profiles(&store, |l| l.push(p));
+                post_notice("새 프로필을 만들었습니다.");
+            });
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
+        }
         AppButton(
             "새 프로필",
             Some(crate::app::ui::cr::shell::ICON_PLUS_SVG),
@@ -2162,7 +2217,7 @@ fn ProfilesSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact:
             false,
             move || {
                 if let Some(a) = &first {
-                    let p = new_profile(&for_new, a.harness, &a.id);
+                    let p = new_profile(&for_new, a.harness, Some(&a.id));
                     edit_profiles(&store, |l| l.push(p));
                     post_notice("새 프로필을 만들었습니다.");
                 }
@@ -2216,7 +2271,8 @@ fn ProfileCard(
         .collect();
     let pick = pick_account(&p, &live.accounts);
     let label_of = |aid: &str| account_label(&live.accounts, aid);
-    let preview = preview_text(&pick, &label_of);
+    let has_accounts = accounts_supported(p.harness);
+    let preview = if has_accounts { preview_text(&pick, &label_of) } else { "지금 새 세션을 열면 서버의 로그인으로 시작됩니다".to_string() };
     let _fails = fail_options(p.mode);
     let proxy_hint = p
         .proxy
@@ -2227,6 +2283,8 @@ fn ProfileCard(
         store: *store,
         id,
     };
+    let typed_key = remember(|| Rc::new(RefCell::new(String::new())));
+    let key_field = ::compose_rust::ui::use_text_field_handle();
     let typed_proxy = remember(|| Rc::new(RefCell::new(String::new())));
 
     // The header owns copies of what it shows: the rows below move parts of the profile into
@@ -2310,22 +2368,26 @@ fn ProfileCard(
                 ];
                 let ed_mode = ed.clone();
                 let same_ids_clone = same_ids.clone();
-                SettingRow(
-                    "계정 방식",
-                    "",
-                    move || {
-                        SegGroup(
-                            &MODE_OPTIONS,
-                            p.mode,
-                            move |m| {
-                                let ids = same_ids_clone.clone();
-                                ed_mode.apply(move |p| set_account_mode(p, m, &ids));
-                            },
-                        );
-                    },
-                );
+                if has_accounts {
+                    SettingRow(
+                        "계정 방식",
+                        "",
+                        move || {
+                            SegGroup(
+                                &MODE_OPTIONS,
+                                p.mode,
+                                move |m| {
+                                    let ids = same_ids_clone.clone();
+                                    ed_mode.apply(move |p| set_account_mode(p, m, &ids));
+                                },
+                            );
+                        },
+                    );
+                }
 
-                if p.mode == AccountMode::Fixed {
+                if !has_accounts {
+                    SettingRow("계정", "이 하네스는 계정을 따로 둘 수 없어 서버의 로그인으로 실행됩니다.", || {});
+                } else if p.mode == AccountMode::Fixed {
                     SettingRow(
                         "계정",
                         "이 계정 하나로만 실행됩니다.",
@@ -2422,16 +2484,18 @@ fn ProfileCard(
                 }
 
                 // Failure handling
-                SettingRow(
-                    "실패할 때",
-                    "속도 제한이나 인증 오류가 나면 이렇게 처리합니다.",
-                    || {
-                        let cur_fail = p.on_fail.label();
-                        SelectChip(cur_fail, move || {
-                            post_notice("실패 시 동작을 선택합니다");
-                        });
-                    },
-                );
+                if has_accounts {
+                    SettingRow(
+                        "실패할 때",
+                        "속도 제한이나 인증 오류가 나면 이렇게 처리합니다.",
+                        || {
+                            let cur_fail = p.on_fail.label();
+                            SelectChip(cur_fail, move || {
+                                post_notice("실패 시 동작을 선택합니다");
+                            });
+                        },
+                    );
+                }
 
                 // Model proxy
                 let ed_proxy = ed.clone();
@@ -2474,6 +2538,33 @@ fn ProfileCard(
                                 ..Default::default()
                             });
                         }) };
+                    }) };
+                    let has_key = p.proxy_provider.is_some();
+                    let key_change = typed_key.clone();
+                    let (key_id, clear_id) = (p.id.clone(), p.id.clone());
+                    Label("프록시 키 (필요할 때만)", Fs::Xs, Weight::Regular, Some(paint(theme.palette.muted)), None);
+                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+                        EmberField(FieldOptions {
+                            weight: Some(1.0),
+                            obscured: true,
+                            label: Some("프록시 키"),
+                            placeholder: if has_key { "키가 서버에 저장되어 있습니다" } else { "키 없음" }.to_string(),
+                            text_handle: Some(key_field.clone()),
+                            on_value_change: Some(Box::new(move |v: String| *key_change.borrow_mut() = v)),
+                            ..Default::default()
+                        });
+                        AppButton("키 저장", None, ButtonKind::Default, true, true, false, move || {
+                            let key = std::mem::take(&mut *typed_key.borrow_mut()).trim().to_string();
+                            key_field.set_text("");
+                            if !key.is_empty() {
+                                save_proxy_key(key_id.clone(), Some(key));
+                            }
+                        });
+                        if has_key {
+                            AppButton("키 지우기", None, ButtonKind::Default, true, true, false, move || {
+                                save_proxy_key(clear_id.clone(), None);
+                            });
+                        }
                     }) };
                 }
 
@@ -4211,6 +4302,41 @@ mod tests {
     }
 
     #[test]
+    fn fr_u6_the_card_offers_a_hidden_key_field_and_an_antigravity_card_no_accounts() {
+        use compose_rust::protocol::{decode_batch, Mutation};
+        let _guard = crate::app::services::test_guard();
+        let props = |h: AgentHarness, accounts: &'static [&'static str], key: bool| -> String {
+            let mut host = Host::new(move || {
+                Box::new(Recomposer::new(move || {
+                    let store = remember(|| mutable_state_of(AgentStore::default()));
+                    let p = Profile {
+                        proxy: Some("http://127.0.0.1:4000".into()),
+                        proxy_provider: key.then(|| "pv-1".to_string()),
+                        mode: AccountMode::Fixed,
+                        accounts: s(accounts),
+                        ..profile_of("pf-1", h)
+                    };
+                    ProfileCard(p, true, &AgentsLive::default(), &store, false);
+                }))
+            });
+            let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+            batch
+                .iter()
+                .filter_map(|m| match m {
+                    Mutation::SetProp { property, value, .. } => Some(format!("{property:?}={value:?}\n")),
+                    _ => None,
+                })
+                .collect()
+        };
+        let codex = props(AgentHarness::Codex, &["a"], false);
+        assert!(codex.contains("프록시 키") && codex.contains("Obscured=Bool(true)"), "{codex}");
+        assert!(codex.contains("계정 방식") && !codex.contains("키 지우기"));
+        assert!(props(AgentHarness::Codex, &["a"], true).contains("키 지우기"));
+        let agy = props(AgentHarness::Antigravity, &[], false);
+        assert!(agy.contains("서버의 로그인으로 시작됩니다") && !agy.contains("계정 방식") && !agy.contains("실패할 때"), "{agy}");
+    }
+
+    #[test]
     fn fr_l17_new_profiles_get_the_next_free_number() {
         assert_eq!(
             next_profile_id(&[]),
@@ -4221,8 +4347,9 @@ mod tests {
             profile_of("seed-codex", AgentHarness::Codex),
         ];
         assert_eq!(next_profile_id(&ps).0, "pf-4");
-        let p = new_profile(&ps, AgentHarness::Codex, "c1");
+        let p = new_profile(&ps, AgentHarness::Codex, Some("c1"));
         assert_eq!(p.accounts, s(&["c1"]));
+        assert!(new_profile(&ps, AgentHarness::Antigravity, None).accounts.is_empty());
         assert_eq!(p.mode, AccountMode::Fixed);
         assert_eq!(p.on_fail, OnFail::Wait);
     }

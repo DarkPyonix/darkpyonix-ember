@@ -164,7 +164,6 @@ async fn fr_n3_revoking_closes_every_connection_of_the_device_within_one_heartbe
 struct HubFixture {
     hub: FakeHub,
     server_hub: Arc<ServerHub>,
-    devices: Arc<Devices>,
     app: axum::Router,
     server_t: Network,
     _dir: tempfile::TempDir,
@@ -186,12 +185,12 @@ async fn hub_fixture(net: &MemNetwork) -> HubFixture {
         Some(server_t.clone()),
     );
     computers.install(&sessions);
-    let mut server_hub = ServerHub::new(HubConfig::new(hub.url()), store, accounts, key, devices.clone());
+    let mut server_hub = ServerHub::new(HubConfig::new(hub.url()), store, accounts, key, devices);
     server_hub.set_poll_interval(Duration::from_millis(50));
     server_hub.attach_network(server_t.clone());
     let app = ember_server::hub::api::router(Some(server_hub.clone()), computers.clone())
         .merge(ember_server::hub::api::admin_router(Some(server_hub.clone()), computers.clone()));
-    HubFixture { hub, server_hub, devices, app, server_t, _dir: dir }
+    HubFixture { hub, server_hub, app, server_t, _dir: dir }
 }
 
 async fn register_server(f: &HubFixture) {

@@ -3002,6 +3002,33 @@ fn tab_menu_items(page: &Page) -> Vec<NodeId> {
     page.connected().into_iter().filter(|&id| page.attr(id, "role").as_deref() == Some("menuitem") && is_inside(page, id, menu)).collect()
 }
 
+// FR-L31.5 (#1658): a right press at a place on the page opens the menu of the tab drawn there, and
+// its 닫기 closes that tab only, whichever tab is current.
+#[test]
+fn fr_l31_5_close_in_a_tabs_menu_closes_the_tab_under_the_press_only() {
+    use dioxus_compose::html::PointerKind;
+    let _guard = crate::app::services::test_guard();
+    let all = ["/w/a.rs", "/w/b.rs", "/w/c.rs"];
+    for (i, path) in all.into_iter().enumerate() {
+        let mut page = page_with_three_tabs();
+        let (_, boxes) = super::page::strip_boxes(super::shared().window, 3).expect("the strip is laid out");
+        // 20 dp in: on the icon, away from the close button at the end.
+        let (dx, dy) = (20.0_f32, 10.0_f32);
+        let hit = page.dom.hit_test(boxes[i].left as f32 + dx, boxes[i].top as f32 + dy).expect("something is drawn there");
+        let tab = tab_node(&page, path);
+        assert!(is_inside(&page, hit, tab), "{path} is what the press finds");
+        page.dom.pointer_event(tab, &PointerInput::new(PointerKind::ContextMenu, dx, dy));
+        page.dom.render();
+        assert_eq!(super::shared().tab_menu.peek().as_ref().map(|menu| menu.path.clone()).as_deref(), Some(path));
+
+        let close = tab_menu_items(&page)[0];
+        assert!(page.dom.click_node(close).is_some());
+        page.dom.render();
+        let left: Vec<String> = all.into_iter().filter(|p| *p != path).map(str::to_owned).collect();
+        assert_eq!(tab_order(), left, "닫기 in the menu of {path}");
+    }
+}
+
 #[test]
 fn fr_l31_5_the_tab_menu_opened_by_key_stands_under_its_tab_and_escape_gives_the_tab_the_keyboard_back() {
     let _guard = crate::app::services::test_guard();

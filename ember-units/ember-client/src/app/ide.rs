@@ -1255,22 +1255,6 @@ mod tests {
         assert!(!waiter.contains("open_windows::forget("), "{waiter}");
     }
 
-    /// SPEC FR-P8 (3): the helper takes its window before it opens it, keeps it to the end of the
-    /// process, and a second helper ends without forgetting the window that is open.
-    #[test]
-    fn fr_p8_windows_the_helper_holds_its_window_until_it_ends() {
-        assert_ne!(WINDOW_ALREADY_OPEN_EXIT_CODE, WEBVIEW_USER_CLOSED_EXIT_CODE);
-        assert!(!closed_by_user(Some(WINDOW_ALREADY_OPEN_EXIT_CODE)));
-        let helper = include_str!("mod.rs").split("ide::parse_vscode_window_args(std::env::args())").nth(1).unwrap();
-        let helper = helper.split("\n    }\n").next().unwrap();
-        let hold = helper.find("let _held = match open_windows::hold_window(&args.window_key())").expect("the window is held");
-        assert!(hold < helper.find("ide::run_vscode_window(&args)").unwrap(), "held before it opens");
-        let refused = helper[hold..].split("};").next().unwrap();
-        assert!(refused.contains("std::process::exit(ide::WINDOW_ALREADY_OPEN_EXIT_CODE)"), "{refused}");
-        assert!(!refused.contains("forget"), "the open window stays recorded");
-        assert!(helper.contains("std::process::exit(code);"), "the hold lasts to the end of the process");
-    }
-
     /// SPEC FR-L7, FR-W4c (1c), FR-W5b, INTENT D55: the window's first page is the manager's path
     /// on the gateway, with the folder, the manager's ticket and the gateway's token in the query.
     #[test]

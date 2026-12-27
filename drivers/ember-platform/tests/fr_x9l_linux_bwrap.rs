@@ -171,8 +171,8 @@ fn fr_x9l_linux_bwrap_keeps_missing_protected_paths_from_being_created_and_clean
     assert!(left.is_empty(), "records left in the registry: {left:?}");
 }
 
-/// The network off is strict, and the network on is as before. `python3` is on every Linux test
-/// machine.
+/// With the network off a command keeps its own loopback and connected pairs, and makes no other
+/// socket. `python3` is on every Linux test machine.
 #[test]
 fn fr_x9l_linux_network_off_is_strict() {
     let (_dir, root) = scratch();
@@ -189,8 +189,8 @@ def pair():
     a, b = s.socketpair(); a.send(b"x"); assert b.recv(1) == b"x"
 t("loopback", loopback)
 t("pair", pair)
-t("third", lambda: s.socket(s.AF_UNIX).connect("s"))
-t("fourth", lambda: s.socketpair(s.AF_UNIX, s.SOCK_DGRAM))
+t("local", lambda: s.socket(s.AF_UNIX).connect("s"))
+t("datagrams", lambda: s.socketpair(s.AF_UNIX, s.SOCK_DGRAM))
 E"#;
     let sandbox = |network| Sandbox { read_all: true, paths: vec![entry(&root, Access::Write)], network, deny_read_globs: vec![] };
     let lines = |network| {
@@ -198,8 +198,8 @@ E"#;
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap()
     };
-    assert_eq!(lines(false), "loopback ok\npair ok\nthird 1\nfourth 1\n");
-    assert_eq!(lines(true), "loopback ok\npair ok\nthird ok\nfourth ok\n");
+    assert_eq!(lines(false), "loopback ok\npair ok\nlocal 1\ndatagrams 1\n");
+    assert_eq!(lines(true), "loopback ok\npair ok\nlocal ok\ndatagrams ok\n");
     drop(listener);
 }
 

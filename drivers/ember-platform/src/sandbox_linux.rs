@@ -13,7 +13,8 @@
 //!    expanded on the node into denied paths.
 //! 3. `--new-session --die-with-parent`, new user, PID and IPC namespaces, `--unshare-net`
 //!    unless the network is allowed, a fresh `/proc`, and `--cap-drop ALL`.
-//! 4. With the network off, `--seccomp` with [`network_off_filter`].
+//! 4. With the network off, `--seccomp` with [`network_off_filter`]: the command makes IP and
+//!    netlink sockets of its own empty namespace and connected local pairs, and no others.
 //!
 //! A readable or denied path inside a writable entry that does not exist yet is protected from
 //! creation as codex-rs does: its first missing component gets a read-only placeholder (an empty
@@ -1123,6 +1124,11 @@ const SECOND_ARGUMENT: u32 = 24;
 
 /// The seccomp program of a run with the network off, for the machine `arch`
 /// ([`std::env::consts::ARCH`]); `None` for one its system call numbers are not known for.
+///
+/// `socket` makes IPv4, IPv6 and netlink sockets, which belong to the run's own network
+/// namespace, and `socketpair` makes connected local pairs. Every other socket, and io_uring,
+/// which makes sockets without either call, is refused with `EPERM`. A call of another
+/// architecture, whose numbers mean other calls, ends the process.
 pub fn network_off_filter(arch: &str) -> Option<Vec<Instruction>> {
     let (audit_arch, socket, socketpair, other_abi) = match arch {
         // x32 calls come with x86_64's architecture and this bit in the number.
@@ -1144,11 +1150,12 @@ pub fn network_off_filter(arch: &str) -> Option<Vec<Instruction>> {
         program.extend(return_if(IF_EQUAL, io_uring, REFUSE));
     }
     let mut families = vec![op(LOAD, FIRST_ARGUMENT)];
+    // AF_INET, AF_INET6, AF_NETLINK
     for family in [2, 10, 16] {
         families.extend(return_if(IF_EQUAL, family, ALLOW));
     }
     families.push(op(RETURN, REFUSE));
-    // The type is read without the flags beside it.
+    // AF_UNIX, then SOCK_STREAM or SOCK_SEQPACKET without the flags beside the type.
     let mut pairs = vec![op(LOAD, FIRST_ARGUMENT), skip_if(IF_EQUAL, 1, 1), op(RETURN, REFUSE), op(LOAD, SECOND_ARGUMENT), op(AND, 0xf)];
     for kind in [1, 5] {
         pairs.extend(return_if(IF_EQUAL, kind, ALLOW));
@@ -1917,7 +1924,7 @@ mod tests {
     }
 
     #[test]
-    fn fr_x9l_linux_network_off_filter_answers_each_call() {
+    fn fr_x9l_linux_network_off_filter_names_the_sockets_a_command_makes() {
         for (name, arch, socket, socketpair) in [("x86_64", 0xc000_003e, 41, 53), ("aarch64", 0xc000_00b7, 198, 199)] {
             let program = network_off_filter(name).unwrap();
             let ask = |call, args| verdict(&program, arch, call, args);

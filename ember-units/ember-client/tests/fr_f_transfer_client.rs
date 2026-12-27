@@ -269,6 +269,43 @@ async fn fr_f5_an_upload_that_gave_up_continues_when_called_again() {
     assert_eq!(std::fs::read(s.received("again.bin")).unwrap(), data);
 }
 
+/// FR-X9d (3): an interrupted transfer whose source is shorter when it resumes is refused, and the
+/// receiver stores nothing.
+#[tokio::test]
+async fn fr_x9d_a_resume_whose_source_got_shorter_is_refused() {
+    let Some(s) = start().await else { return };
+    let (down_tx, down_rx) = watch::channel(false);
+    let proxy = cuttable_proxy(s.addr, down_rx).await;
+    let api = s.api_via(proxy);
+
+    let src = tempfile::tempdir().unwrap();
+    let data = payload(20_000);
+    let files = local_file(src.path(), "short.bin", &data).await;
+    let created = offer(&api, "laptop", None, &files).await.unwrap();
+    s.api.accept_transfer_offer(&created.id).await.unwrap();
+    let down_tx = Arc::new(down_tx);
+    let tx = down_tx.clone();
+    let mut cut_once = move |done: u64| {
+        if done >= 4000 {
+            let _ = tx.send(true);
+        }
+    };
+    let opts = UploadOptions { max_retries: 2, ..fast(1000) };
+    assert_eq!(upload(&api, &created.id, &files, &opts, &mut cut_once).await.unwrap_err(), TransferError::Connection);
+    down_tx.send(false).unwrap();
+    let kept = s.api.transfer_resume_offset(&created.id, 0).await.unwrap();
+    assert!((4000..10_000).contains(&kept), "kept {kept}");
+
+    // Shorter than what was offered, then shorter than what the receiver has.
+    for left in [10_000, 2000] {
+        std::fs::write(src.path().join("short.bin"), &data[..left]).unwrap();
+        let err = upload(&api, &created.id, &files, &fast(1000), &mut |_| {}).await.unwrap_err();
+        assert_eq!(err, TransferError::Changed("short.bin".into()), "{left} bytes left");
+        assert!(!err.can_resume());
+    }
+    assert!(!s.received("short.bin").exists());
+}
+
 #[tokio::test]
 async fn fr_f4_a_cancel_stops_the_upload_and_leaves_no_partial_file() {
     let Some(s) = start().await else { return };

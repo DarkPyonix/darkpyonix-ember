@@ -883,6 +883,9 @@ async fn serve_main() -> anyhow::Result<()> {
     });
     let served = axum::serve(listener, local_app).with_graceful_shutdown(shutdown_signal()).await;
     computer_status.abort();
+    // Before anything is closed: a connection to an agent that closes from here on is not the
+    // agent's end (FR-S8, #1592).
+    sessions.stop().await;
     let _ = stop_tx.send(true);
     if let Some(mut task) = guest_task {
         if tokio::time::timeout(std::time::Duration::from_secs(5), &mut task).await.is_err() {

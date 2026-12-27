@@ -111,6 +111,9 @@ draws one compose-rust function.
 A preview is drawn in the app's own theme, with its fonts and colours, and each size starts as a
 fresh launch.
 
+A preview is no check of the window itself. The title strip, the window buttons and focus count as
+seen only on a real window.
+
 ## 한국어
 
 상태(#222): CI가 모든 화면을 `#[Preview]`로 그리고 에디터의 창을 캡처한다. compose-rust#1387이 고쳐질
@@ -216,3 +219,5 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
 하나를 그리기 때문이다.
 
 미리보기는 앱 자신의 테마(글꼴과 색)로 그리고, 크기마다 새로 켠 상태에서 시작한다.
+
+미리보기는 창 자체를 확인하지 않는다. 제목 띠, 창 단추, 포커스는 진짜 창에서 봐야 확인한 것이다.

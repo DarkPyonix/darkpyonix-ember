@@ -10,6 +10,7 @@ Usage: check-client-packages.py <version> <folder>
 """
 
 import io
+import os
 import pathlib
 import subprocess
 import sys
@@ -31,8 +32,8 @@ def programs() -> set[str]:
     return {b["name"] for b in manifest["bin"]} - NOT_STARTED
 
 
-def run(*command: str, cwd: str | None = None) -> str:
-    done = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
+def run(*command: str, cwd: str | None = None, env: dict[str, str] | None = None) -> str:
+    done = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True)
     if done.returncode != 0:
         raise OSError(f"{command[0]} ended with {done.returncode}: {(done.stderr or done.stdout).strip()}")
     return done.stdout
@@ -90,12 +91,13 @@ def in_dmg(path: pathlib.Path) -> list[str]:
 
 
 def in_flatpak(path: pathlib.Path) -> list[str]:
+    """Installed into a folder of its own: building the bundle has installed the app for the user,
+    and flatpak refuses a second one there. The files are all it needs, so not the runtime."""
     app = tomllib.loads((CLIENT / "Dioxus.toml").read_text(encoding="utf-8"))["bundle"]["identifier"]
-    run("flatpak", "--user", "install", "--noninteractive", "--bundle", str(path))
-    try:
-        return files_under(pathlib.Path(run("flatpak", "--user", "info", "--show-location", app).strip()))
-    finally:
-        run("flatpak", "--user", "uninstall", "--noninteractive", app)
+    with tempfile.TemporaryDirectory() as own:
+        env = {**os.environ, "FLATPAK_USER_DIR": own}
+        run("flatpak", "--user", "install", "--noninteractive", "--no-deps", "--bundle", str(path.resolve()), env=env)
+        return files_under(pathlib.Path(run("flatpak", "--user", "info", "--show-location", app, env=env).strip()))
 
 
 # The first ending that fits a file's name.

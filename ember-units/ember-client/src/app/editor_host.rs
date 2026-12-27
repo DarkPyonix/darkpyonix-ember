@@ -868,7 +868,7 @@ impl EditorHost {
                                     state.apply_update(update);
                                     (state.search.take_refresh(), saved_settings)
                                 };
-                                // A saved settings file takes effect at once (FR-L31.17).
+                                // A saved settings file, and one that something else changed, takes effect at once (FR-L31.17).
                                 if let Some(file) = saved_settings {
                                     crate::app::ui::editor_settings::reload_after_save(&session, &shared, &user_files, file).await;
                                 }

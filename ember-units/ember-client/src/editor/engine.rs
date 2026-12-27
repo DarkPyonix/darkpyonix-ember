@@ -272,6 +272,8 @@ pub enum SessionUpdate {
     Dirty { uri: UriComponents, dirty: bool },
     Saved { uri: UriComponents },
     SaveFailed { uri: UriComponents, error: String },
+    /// The workspace's `.vscode/settings.json` changed on the server, whoever wrote it (FR-L31.17).
+    WorkspaceSettingsChanged,
     ExternalChange { uri: UriComponents, change: ExternalChange },
     /// Acommand neither the extension host nor Ember implements (a workbench command such as
     /// `editor.action.showReferences`); the UI may handle it or ignore it.

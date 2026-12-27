@@ -546,6 +546,8 @@ impl WidgetBridge {
             SessionUpdate::Commands { .. } | SessionUpdate::Languages { .. } => BridgeAction::None,
             // The window's trust prompt handles it (FR-L31.18).
             SessionUpdate::WorkspaceTrustRequested => BridgeAction::None,
+            // The window's host reads the file again (FR-L31.17).
+            SessionUpdate::WorkspaceSettingsChanged => BridgeAction::None,
             SessionUpdate::Format { uri, format } => {
                 if let Some(doc) = self.docs.get_mut(&uri.key()) {
                     doc.format = Some(format);

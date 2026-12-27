@@ -39,6 +39,7 @@
 //! `docs/design/EDITOR-SESSION.md` §7 for the APIs that are uncertain.
 
 pub mod bridge;
+pub mod broken_json;
 pub mod codelens;
 pub mod commands;
 pub mod coords;

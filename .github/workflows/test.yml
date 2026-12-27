@@ -157,6 +157,9 @@ jobs:
       - name: Release packages hold the window programs (#1562)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/check-client-packages.test.sh
+      - name: Which Velopack files a release gets (#1629)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/pack-velopack.test.sh
       - name: Android package check script (#1625)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/check-apk.test.sh

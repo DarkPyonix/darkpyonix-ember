@@ -38,22 +38,23 @@ cat > "$work/pack.py" <<'P'
 import io, pathlib, stat, sys, tarfile, zipfile
 out, programs = pathlib.Path(sys.argv[1]), sys.argv[2:]
 out.mkdir()
-def zipped(name, folder, suffix="", before=b"", main="ember-app"):
+def zipped(name, folder, suffix="", before=b""):
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as z:
-        for p in [main if p == "ember-app" else p for p in programs]:
+        for p in programs:
             z.writestr(folder + p + suffix, "x")
     (out / name).write_bytes(before + data.getvalue())
-zipped("ember-app-v9.8.7-macos-arm64.app.zip", "Ember.app/Contents/MacOS/", main="ember-client")
-zipped("dev.darkpyonix.ember-osx-arm64-Portable.zip", "Ember.app/Contents/MacOS/")
 zipped("ember-app-v9.8.7-windows-x86_64.zip", "", ".exe")
 zipped("Ember_9.8.7.0_x64.msix", "", ".exe")
 zipped("dev.darkpyonix.ember-win-x64-Portable.zip", "current/", ".exe")
 zipped("dev.darkpyonix.ember-win-x64-Setup.exe", "lib/app/", ".exe", b"MZ stub")
 zipped("dev.darkpyonix.ember-9.8.7-win-x64-full.nupkg", "lib/app/", ".exe")
 (out / "dev.darkpyonix.ember-win-x64.msi").write_bytes(b"\xd0\xcf" + b"".join(p.encode() + b".exe" for p in programs))
-for name in ("ember-app-v9.8.7-linux-x86_64.rpm", "ember-app-v9.8.7-linux-x86_64.flatpak", "Ember.pkg", "Ember.dmg"):
+for name in ("ember-app-v9.8.7-linux-x86_64.rpm", "ember-app-v9.8.7-linux-x86_64.flatpak"):
     (out / name).write_text("".join(p + "\n" for p in programs))
+# On macOS the updater stands beside the programs (NFR-R1, #1629).
+for name in ("Ember.pkg", "Ember-9.8.7-macos-arm64.dmg"):
+    (out / name).write_text("".join(p + "\n" for p in [*programs, "UpdateMac"]))
 data = io.BytesIO()
 with tarfile.open(fileobj=data, mode="w:xz") as t:
     for p in programs:
@@ -70,7 +71,7 @@ with zipfile.ZipFile(out / "dev.darkpyonix.ember-9.8.7-linux-x64-full.nupkg", "w
     z.writestr("lib/app/dev.darkpyonix.ember.AppImage", image)
 # What a release also uploads: older packages, deltas, the feed and checksums.
 for name in ("dev.darkpyonix.ember-9.8.6-win-x64-full.nupkg", "dev.darkpyonix.ember-9.8.7-win-x64-delta.nupkg",
-             "releases.win-x64.json", "Ember.dmg.sha256"):
+             "releases.win-x64.json", "Ember-9.8.7-macos-arm64.dmg.sha256"):
     (out / name).write_text("not opened")
 P
 pack() { rm -rf "$work/dist"; python3 "$work/pack.py" "$work/dist" "$@"; }
@@ -78,17 +79,32 @@ check() { python3 "$script" 9.8.7 "$work/dist" >"$work/out" 2>"$work/err"; }
 
 pack ember-app ember-ide-webview ember-web-window
 check || fail "complete packages refused: $(cat "$work/err")"
-[ "$(grep -c '^ok: ' "$work/out")" = 15 ] || fail "not every package was opened: $(cat "$work/out")"
+[ "$(grep -c '^ok: ' "$work/out")" = 13 ] || fail "not every package was opened: $(cat "$work/out")"
 [ -f "$work/flatpak/app/files/lib/ember-app/built-here" ] || fail "the check removed the installed app"
 echo "ok    complete packages pass, each format opened"
 
 pack ember-app ember-web-window
 if check; then fail "packages without ember-ide-webview passed"; fi
-for format in .app.zip .zip .msix Setup.exe .nupkg .msi .rpm .flatpak .pkg .dmg .deb .AppImage; do
+for format in .zip .msix Setup.exe .nupkg .msi .rpm .flatpak .pkg .dmg .deb .AppImage; do
     grep -Eq "^error: the ${format//./\\.} .* lacks ember-ide-webview\$" "$work/err" || fail "$format not named: $(cat "$work/err")"
 done
-[ "$(grep -c '^error: ' "$work/err")" = 15 ] || fail "$(cat "$work/err")"
+[ "$(grep -c '^error: ' "$work/err")" = 13 ] || fail "$(cat "$work/err")"
 echo "ok    each format that lacks a program fails by name"
+
+# NFR-R1 (#1629): an app without the updater would never update itself.
+pack ember-app ember-ide-webview ember-web-window
+printf 'ember-app\nember-ide-webview\nember-web-window\n' > "$work/dist/Ember-9.8.7-macos-arm64.dmg"
+python3 - "$work/dist/ember-app-v9.8.7-macos-arm64.app.zip" <<'Z'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    for p in ("ember-app", "ember-ide-webview", "ember-web-window"):
+        z.writestr("Ember.app/Contents/MacOS/" + p, "x")
+Z
+if check; then fail "macOS apps without the updater passed"; fi
+grep -q '^error: the .dmg Ember-9.8.7-macos-arm64.dmg lacks UpdateMac$' "$work/err" || fail "$(cat "$work/err")"
+grep -q '^error: the .zip ember-app-v9.8.7-macos-arm64.app.zip lacks UpdateMac$' "$work/err" || fail "$(cat "$work/err")"
+[ "$(grep -c '^error: ' "$work/err")" = 2 ] || fail "$(cat "$work/err")"
+echo "ok    a macOS app without the updater fails"
 
 pack ember-app ember-ide-webview ember-web-window
 echo x > "$work/dist/ember-app-v9.8.7.snap"

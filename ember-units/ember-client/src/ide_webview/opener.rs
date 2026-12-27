@@ -186,47 +186,14 @@ pub const DETACH_JS: &str = include_str!("../../assets/ide-webview/detach.js");
 /// guards at run time when a user turns it on.
 pub const WORKBENCH_DEFAULTS_JSON: &str = r#"{"workbench.editor.dragToOpenWindow":false}"#;
 
+const DEFAULTS_JS: &str = include_str!("../../assets/ide-webview/defaults.js");
+
 /// Merges [`WORKBENCH_DEFAULTS_JSON`] into the `configurationDefaults` of the workbench web
 /// configuration (`<meta id="vscode-workbench-web-configuration" data-settings="...">`) as the
 /// parser inserts it, before the workbench reads it. Keys already there are kept, and these are
 /// defaults, so a user's own setting still wins. Anything unexpected leaves the meta unchanged.
 pub fn workbench_defaults_script() -> String {
-    format!(
-        "(function () {{\n\
-           if (typeof document === 'undefined') return;\n\
-           var DEFAULTS = {WORKBENCH_DEFAULTS_JSON};\n\
-           var ID = 'vscode-workbench-web-configuration';\n\
-           function patch(meta) {{\n\
-             if (!meta || meta.__emberDefaults) return;\n\
-             meta.__emberDefaults = true;\n\
-             try {{\n\
-               var raw = meta.getAttribute('data-settings');\n\
-               if (!raw) return;\n\
-               var cfg = JSON.parse(raw);\n\
-               if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return;\n\
-               var cur = cfg.configurationDefaults;\n\
-               if (cur === undefined || cur === null) cur = {{}};\n\
-               if (typeof cur !== 'object' || Array.isArray(cur)) return;\n\
-               var changed = false;\n\
-               for (var k in DEFAULTS) {{\n\
-                 if (!Object.prototype.hasOwnProperty.call(cur, k)) {{ cur[k] = DEFAULTS[k]; changed = true; }}\n\
-               }}\n\
-               if (!changed) return;\n\
-               cfg.configurationDefaults = cur;\n\
-               meta.setAttribute('data-settings', JSON.stringify(cfg));\n\
-             }} catch (e) {{}}\n\
-           }}\n\
-           function find() {{\n\
-             var meta = document.getElementById(ID);\n\
-             if (meta) {{ patch(meta); return true; }}\n\
-             return false;\n\
-           }}\n\
-           if (find()) return;\n\
-           var observer = new MutationObserver(function () {{ if (find()) observer.disconnect(); }});\n\
-           observer.observe(document, {{ childList: true, subtree: true }});\n\
-           document.addEventListener('DOMContentLoaded', function () {{ find(); observer.disconnect(); }});\n\
-         }})();"
-    )
+    format!("({DEFAULTS_JS})({WORKBENCH_DEFAULTS_JSON});")
 }
 
 /// The window's initialization script, injected before page scripts run: the bridge shim of

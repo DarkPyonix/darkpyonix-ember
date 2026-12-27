@@ -16,7 +16,9 @@
 //!   notice; a refused token opens nothing and says so once. A JetBrains Gateway hand-off is
 //!   opened once and then forgotten (the app cannot see that window close).
 //! - **One helper per window.** A VS Code window's helper can outlive the app. It holds a file
-//!   lock of its window while it runs ([`hold_window`]), so a later start opens no second one.
+//!   lock of its window while it runs ([`hold_window`]), so a later start opens no second one and
+//!   asks it to bring its window to the front ([`request_show`]). The lock file keeps the window's
+//!   port (`crate::app::window_port`).
 //! - **One process.** `<data folder>/instance.lock` holds the pid of the running app and is
 //!   touched while it runs, like the editor's live markers (`editor_backup::marker_is_live`); a
 //!   second app finds it fresh and reopens nothing, and a lock left by a killed app goes stale.
@@ -313,6 +315,40 @@ pub fn hold_window_in(path: &Path, key: &WindowKey) -> std::io::Result<Option<st
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(e)) => Err(e),
     }
+}
+
+/// The file that asks the process showing the window `key` to bring it to the front.
+fn show_request_path(path: &Path, key: &WindowKey) -> PathBuf {
+    window_lock_path(path, key).with_extension("show")
+}
+
+/// Asks the process that shows the window `key` to bring it to the front (FR-P8 (3), #1579).
+pub fn request_show_in(path: &Path, key: &WindowKey) -> std::io::Result<()> {
+    std::fs::write(show_request_path(path, key), b"")
+}
+
+/// Takes a request of [`request_show_in`]: true when there was one.
+pub fn take_show_request_in(path: &Path, key: &WindowKey) -> bool {
+    std::fs::remove_file(show_request_path(path, key)).is_ok()
+}
+
+/// [`request_show_in`] beside this app's record.
+pub fn request_show(key: &WindowKey) {
+    if let Some(path) = record_path()
+        && let Err(e) = request_show_in(&path, key)
+    {
+        tracing::warn!("could not ask for the open window beside {}: {e}", path.display());
+    }
+}
+
+/// [`take_show_request_in`] beside this app's record.
+pub fn take_show_request(key: &WindowKey) -> bool {
+    record_path().is_some_and(|path| take_show_request_in(&path, key))
+}
+
+/// The folder of the window locks beside this app's record.
+pub fn window_locks_dir() -> Option<PathBuf> {
+    record_path().map(|path| path.with_file_name(WINDOW_LOCKS_DIR))
 }
 
 /// What [`hold_window`] found.

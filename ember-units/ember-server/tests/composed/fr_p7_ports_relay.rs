@@ -11,7 +11,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ember_node::api::Node;
-use ember_network::work::client::WorkClient;
 use ember_network::work::{job_start, JobStart};
 use ember_node::config::NodeConfig;
 use ember_platform::types::{ListeningPort, PortOwnerKind, PortScope};
@@ -72,7 +71,7 @@ async fn fr_p7_ports_relay_returns_the_node_list_and_errors_map() {
         // A node job that listens shows up through the relay (Linux and macOS, with python3).
         let have_python = std::process::Command::new("python3").arg("--version").output().is_ok();
         if have_python && cfg!(any(target_os = "linux", target_os = "macos")) {
-            let work = WorkClient::new(mem.dialer(), node.addr.clone());
+            let work = mem.server.work(node.addr.clone());
             let script = "python3 -c 'import socket,time;s=socket.socket();s.bind((\"127.0.0.1\",0));s.listen();print(s.getsockname()[1],flush=True);time.sleep(60)'";
             let start = JobStart {
                 program: Some(job_start::Program::Shell(script.into())),

@@ -15,7 +15,7 @@ use alacritty_terminal::grid::{Dimensions, GridCell, Row};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::{Color, CursorShape as EmulatorShape, NamedColor, Processor, StdSyncHandler};
+use alacritty_terminal::vte::ansi::{Color, CursorShape as EmulatorShape, CursorStyle as EmulatorStyle, NamedColor, Processor, StdSyncHandler};
 
 pub const SCROLLBACK_LINES: usize = 10_000;
 /// Byte cap on the encoded scrollback, so a session printing very long coloured lines stays
@@ -45,12 +45,19 @@ impl Dimensions for Size {
     }
 }
 
-/// The shape a program gives the cursor (DECSCUSR); a block unless it asks for another.
+/// A shape of the cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorShape {
     Block,
     Underline,
     Bar,
+}
+
+/// What a program asked for the cursor (DECSCUSR). What it left out follows the user's settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CursorStyle {
+    pub shape: Option<CursorShape>,
+    pub blinking: Option<bool>,
 }
 
 pub struct Screen {
@@ -66,7 +73,10 @@ pub struct Screen {
 impl Screen {
     pub fn new(cols: u16, rows: u16) -> Self {
         let size = Size { cols: cols.max(2) as usize, rows: rows.max(1) as usize };
-        let config = Config { scrolling_history: HARVEST_LIMIT, ..Config::default() };
+        // The emulator does not say whether a program chose the cursor's style or it is the default.
+        // No program can ask for a hollow block, so as the default it means nobody chose one.
+        let unset = EmulatorStyle { shape: EmulatorShape::HollowBlock, blinking: false };
+        let config = Config { scrolling_history: HARVEST_LIMIT, default_cursor_style: unset, ..Config::default() };
         let term = Term::new(config, &size, VoidListener);
         Self { term, parser: Processor::new(), scrollback: VecDeque::new(), scrollback_bytes: 0, partial: Vec::new() }
     }
@@ -156,17 +166,21 @@ impl Screen {
         (p.line.0.max(0) as usize, p.column.0)
     }
 
-    /// The cursor's shape, or `None` while the program hides it (`ESC[?25l`).
-    pub fn cursor_shape(&self) -> Option<CursorShape> {
+    /// What the program asked for the cursor, or `None` while it hides it (`ESC[?25l`).
+    pub fn cursor_style(&self) -> Option<CursorStyle> {
         if !self.term.mode().contains(TermMode::SHOW_CURSOR) {
             return None;
         }
-        match self.term.cursor_style().shape {
-            EmulatorShape::Block | EmulatorShape::HollowBlock => Some(CursorShape::Block),
-            EmulatorShape::Underline => Some(CursorShape::Underline),
-            EmulatorShape::Beam => Some(CursorShape::Bar),
-            EmulatorShape::Hidden => None,
-        }
+        let asked = self.term.cursor_style();
+        let shape = match asked.shape {
+            EmulatorShape::Block => CursorShape::Block,
+            EmulatorShape::Underline => CursorShape::Underline,
+            EmulatorShape::Beam => CursorShape::Bar,
+            EmulatorShape::Hidden => return None,
+            // Only the blinking can have been asked for (`ESC[?12h`).
+            EmulatorShape::HollowBlock => return Some(CursorStyle { shape: None, blinking: asked.blinking.then_some(true) }),
+        };
+        Some(CursorStyle { shape: Some(shape), blinking: Some(asked.blinking) })
     }
 
     /// True while the program asked for bracketed paste (DECSET 2004, `ESC[?2004h`).
@@ -319,16 +333,23 @@ mod tests {
     #[test]
     fn fr_l31_21_the_cursor_is_hidden_and_shaped_as_the_program_asks() {
         let mut a = Screen::new(20, 5);
-        assert_eq!(a.cursor_shape(), Some(CursorShape::Block));
-        for (bytes, shape) in [
+        let unset = Some(CursorStyle::default());
+        let asked = |shape, blinking| Some(CursorStyle { shape: Some(shape), blinking: Some(blinking) });
+        assert_eq!(a.cursor_style(), unset);
+        for (bytes, style) in [
             (&b"\x1b[?25l"[..], None),
-            (b"\x1b[?25h", Some(CursorShape::Block)),
-            (b"\x1b[4 q", Some(CursorShape::Underline)),
-            (b"\x1b[6 q", Some(CursorShape::Bar)),
-            (b"\x1b[2 q", Some(CursorShape::Block)),
+            (b"\x1b[?25h", unset),
+            (b"\x1b[4 q", asked(CursorShape::Underline, false)),
+            (b"\x1b[3 q", asked(CursorShape::Underline, true)),
+            (b"\x1b[6 q", asked(CursorShape::Bar, false)),
+            (b"\x1b[5 q", asked(CursorShape::Bar, true)),
+            (b"\x1b[2 q", asked(CursorShape::Block, false)),
+            (b"\x1b[1 q", asked(CursorShape::Block, true)),
+            (b"\x1b[0 q", unset),
+            (b"\x1b[?12h", Some(CursorStyle { shape: None, blinking: Some(true) })),
         ] {
             a.feed(bytes);
-            assert_eq!(a.cursor_shape(), shape, "{bytes:?}");
+            assert_eq!(a.cursor_style(), style, "{bytes:?}");
         }
     }
 

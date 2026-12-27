@@ -99,6 +99,12 @@ impl AppConfig {
         self.data_dir.as_deref().map(|d| d.join(crate::app::open_windows::OPEN_WINDOWS_FILE))
     }
 
+    /// The record of an update the app handed over to Velopack (NFR-R2 (8)), read at the next
+    /// start.
+    pub fn update_attempt_path(&self) -> Option<PathBuf> {
+        self.data_dir.as_deref().map(|d| d.join("update-attempt.json"))
+    }
+
     /// The folder of the editor's user settings on this machine (FR-L31.17): `settings.json` and
     /// `keybindings.json`, as Code-OSS keeps them in its `User` folder.
     pub fn editor_user_dir(&self) -> Option<PathBuf> {
@@ -131,7 +137,7 @@ impl AppConfig {
 /// 4. Nothing: no transport. [`main_server`] then decides between this computer's server and
 ///    demo.
 ///
-/// The relay: `EMBER_RELAY_URL` when set (`env_relay_set`; `TransportConfig::from_env` reads
+/// The relay: `EMBER_RELAY_URL` when set (`env_relay_set`; `NetworkConfig::from_env` reads
 /// it), otherwise the saved relay, or the relay in a device line (`<address> relay <URL>`,
 /// #898) when no relay is saved. `Ok(None)` is plain HTTP.
 pub fn server_choice(

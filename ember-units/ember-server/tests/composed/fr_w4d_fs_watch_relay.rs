@@ -18,8 +18,9 @@ use ember_server::computers::{self, Computers, Registry};
 use ember_server::devices::{Devices, Scope};
 use ember_server::store::Store;
 use ember_server::transport::{self as server_transport, SERVER_SERVICE};
+use ember_network::Network;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerAddr, Transport};
+use ember_network::transport::{Dialer, PeerAddr};
 use futures::{SinkExt, Stream, StreamExt};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
@@ -60,7 +61,7 @@ async fn fx(limits: WatchLimits) -> Fx {
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap().with_watch_limits(limits);
     let mem = MemNet::new();
     let peer = mem.serve(node).addr;
-    let work = WorkClient::new(mem.dialer(), peer.clone());
+    let work = mem.server.work(peer.clone());
 
     let store = Arc::new(Store::open_in_memory().unwrap());
     let computers = mem.computers(Registry::new(store.clone()));
@@ -191,16 +192,16 @@ async fn fr_w4d_relay_local_computer_reaches_the_in_process_node() {
 }
 
 /// The transport door as `main.rs` serves it, with device scopes.
-fn scoped(net: &MemNetwork, f: &Fx) -> (Transport, Arc<Devices>) {
+fn scoped(net: &MemNetwork, f: &Fx) -> (Network, Arc<Devices>) {
     let devices = Devices::open(f.store.clone()).unwrap();
-    let server_t = net.transport();
+    let server_t = Network::in_memory(net);
     tokio::spawn(server_transport::serve_scoped(&server_t, f.app.clone(), devices.clone()).unwrap());
     (server_t, devices)
 }
 
 async fn device_ws(
     device: &Dialer,
-    server: &Transport,
+    server: &Network,
     path: &str,
 ) -> Result<tokio_tungstenite::WebSocketStream<ember_network::transport::BiStream>, tokio_tungstenite::tungstenite::Error> {
     let stream = device.open_bi(&PeerAddr::new(server.peer_id()), SERVER_SERVICE).await.expect("stream");

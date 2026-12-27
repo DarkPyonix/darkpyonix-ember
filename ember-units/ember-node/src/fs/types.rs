@@ -61,6 +61,8 @@ pub struct ReadResponse {
     pub data: Vec<u8>,
     /// True when the returned range reaches the end of the file.
     pub eof: bool,
+    /// `None` on Windows.
+    pub ino: Option<u64>,
 }
 
 /// Write precondition, checked under the node's write lock immediately before the rename.

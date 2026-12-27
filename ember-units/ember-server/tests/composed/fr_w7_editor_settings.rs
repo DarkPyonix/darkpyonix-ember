@@ -628,7 +628,7 @@ async fn fr_w7a_an_enrolled_node_gets_the_effective_settings() {
     assert_eq!(without_theme(&ma.presets.lock().unwrap()[0].1["extensions"]), json!([{ "id": "redhat.vscode-yaml" }]));
 
     // Asked straight over the transport, not through the server's routes.
-    let node = ember_network::work::client::WorkClient::new(s.mem.dialer(), a_addr);
+    let node = s.mem.server.work(a_addr);
     let deadline = Instant::now() + WAIT;
     let state = loop {
         let state = node.editor_settings().await.unwrap();

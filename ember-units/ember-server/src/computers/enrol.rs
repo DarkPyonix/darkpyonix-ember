@@ -687,7 +687,7 @@ impl Registrar for ComputersRegistrar {
     }
 
     fn register(&self, name: &str, _credential: &str, info: &NodeInfo, _observed_addr: &str) -> Result<String, RegisterError> {
-        let peer = register_target(info, self.computers.dialer().is_some(), self.server_peer_id.as_deref())?;
+        let peer = register_target(info, self.computers.network().is_some(), self.server_peer_id.as_deref())?;
         let addr = ember_network::transport::PeerAddr { peer, relays: Vec::new(), direct: info.addrs.clone() };
         let result = self.computers.register(name, &addr);
         match result {
@@ -709,7 +709,7 @@ impl Registrar for ComputersRegistrar {
     }
 
     fn registers_by(&self, info: &NodeInfo, _observed_addr: &str) -> Option<&'static str> {
-        register_target(info, self.computers.dialer().is_some(), self.server_peer_id.as_deref()).ok()?;
+        register_target(info, self.computers.network().is_some(), self.server_peer_id.as_deref()).ok()?;
         Some("peer")
     }
 
@@ -3488,15 +3488,15 @@ mod tests {
 
     #[tokio::test]
     async fn fr_c2_the_real_registrar_maps_a_duplicate_peer_to_failed_and_reports_peer_by() {
-        // A `Computers` with a transport dialer, so the peer path is live.
+        // A `Computers` with a network, so the peer path is live.
         let net = ember_network::transport::mem::MemNetwork::new();
-        let st = crate::transport::ServerTransport::new(net.transport());
+        let network = ember_network::Network::in_memory(&net);
         let store = Arc::new(Store::open_in_memory().unwrap());
         let computers = Computers::with_transport(
             crate::computers::Registry::new(store),
-            crate::computers::connector(Some(st.dialer.clone())),
+            crate::computers::connector(Some(network.clone())),
             None,
-            Some(st.dialer.clone()),
+            Some(network.clone()),
         );
         let reg = ComputersRegistrar::new(computers.clone());
         let id = real_id();
@@ -3521,22 +3521,22 @@ mod tests {
         // node, not even by the address the door observed.
         let store = Arc::new(Store::open_in_memory().unwrap());
         let computers = Computers::new(crate::computers::Registry::new(store), crate::computers::connector(None));
-        assert!(computers.dialer().is_none());
+        assert!(computers.network().is_none());
         let reg = ComputersRegistrar::new(computers.clone());
         let n = node(None, Some(&real_id()));
         assert_eq!(reg.registers_by(&n, SRC), None);
         assert!(matches!(reg.register("plain", "tok", &n, SRC), Err(RegisterError::Failed(_))));
         assert!(computers.registry().list().unwrap().is_empty());
 
-        // With the dialer the same node is registered by peer.
+        // With a network the same node is registered by peer.
         let net = ember_network::transport::mem::MemNetwork::new();
-        let st = crate::transport::ServerTransport::new(net.transport());
+        let network = ember_network::Network::in_memory(&net);
         let store = Arc::new(Store::open_in_memory().unwrap());
         let on = Computers::with_transport(
             crate::computers::Registry::new(store),
-            crate::computers::connector(Some(st.dialer.clone())),
+            crate::computers::connector(Some(network.clone())),
             None,
-            Some(st.dialer.clone()),
+            Some(network.clone()),
         );
         let reg = ComputersRegistrar::new(on.clone());
         assert_eq!(reg.registers_by(&n, SRC), Some("peer"));
@@ -3548,13 +3548,13 @@ mod tests {
     #[tokio::test]
     async fn fr_x9h_a_confirmed_node_is_dialed_at_the_transport_addresses_it_reported() {
         let net = ember_network::transport::mem::MemNetwork::new();
-        let st = crate::transport::ServerTransport::new(net.transport());
+        let network = ember_network::Network::in_memory(&net);
         let store = Arc::new(Store::open_in_memory().unwrap());
         let on = Computers::with_transport(
             crate::computers::Registry::new(store),
-            crate::computers::connector(Some(st.dialer.clone())),
+            crate::computers::connector(Some(network.clone())),
             None,
-            Some(st.dialer.clone()),
+            Some(network.clone()),
         );
         let reg = ComputersRegistrar::new(on.clone());
         let n = node(Some("192.168.0.9:7000"), Some(&real_id()));

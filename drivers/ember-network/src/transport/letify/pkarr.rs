@@ -279,12 +279,12 @@ impl fmt::Debug for HttpPkarrStore {
     }
 }
 
-#[async_trait]
 /// A failed address book request. Its URL is left out: a fetch carries the resolve token in it.
 fn request_failed(what: &str, e: reqwest::Error) -> TransportError {
     TransportError::Stream(format!("pkarr {what}: {}", e.without_url()))
 }
 
+#[async_trait]
 impl PkarrStore for HttpPkarrStore {
     async fn put(&self, key: PeerId, payload: Vec<u8>) -> Result<()> {
         let resp = self

@@ -335,23 +335,30 @@ pub fn symbol_names(symbols: &[DocumentSymbol], line: usize, col: usize) -> Vec<
 #[derive(Debug, Clone, Default)]
 pub struct LanguageState {
     pub sheet: Option<Sheet>,
+    /// The file the sheet was asked for in: only the window that shows it draws the sheet (FR-B5).
+    pub sheet_in: Option<UriComponents>,
     /// Goes up when another sheet opens, so the window starts its field and selection afresh.
     pub sheet_seq: u64,
     /// Messages for the window to show once.
     pub notices: Vec<String>,
     /// A place for the window to go to once.
     pub jump: Option<Location>,
+    /// The file the place was asked for in: its window goes there.
+    pub jump_from: Option<UriComponents>,
     pub signature: Option<SignatureHelp>,
+    /// The file the parameter hint is about, as `sheet_in`.
+    pub signature_in: Option<UriComponents>,
     /// The symbols of each open file, by path.
     pub symbols: HashMap<String, Vec<DocumentSymbol>>,
 }
 
 impl LanguageState {
-    fn open(&mut self, sheet: Sheet) {
+    fn open(&mut self, uri: UriComponents, sheet: Sheet) {
         let same_kind = self.sheet.as_ref().is_some_and(|old| std::mem::discriminant(old) == std::mem::discriminant(&sheet));
-        if !same_kind {
+        if !same_kind || self.sheet_in.as_ref() != Some(&uri) {
             self.sheet_seq += 1;
         }
+        self.sheet_in = Some(uri);
         self.sheet = Some(sheet);
     }
 
@@ -364,6 +371,13 @@ impl LanguageState {
     pub fn apply(&mut self, update: &SessionUpdate) -> bool {
         if let SessionUpdate::Closed { uri } = update {
             self.symbols.remove(&uri.path);
+            // No window shows the file any more, so none could close what was asked for in it.
+            if self.sheet_in.as_ref() == Some(uri) {
+                self.sheet = None;
+            }
+            if self.signature_in.as_ref() == Some(uri) {
+                self.signature = None;
+            }
             return false;
         }
         let SessionUpdate::Language(update) = update else { return false };
@@ -380,23 +394,26 @@ impl LanguageState {
                     self.sheet = None;
                     self.notices.push("제안이 없습니다".to_string());
                 } else {
-                    self.open(Sheet::Completion { uri, items, complete });
+                    self.open(uri.clone(), Sheet::Completion { uri, items, complete });
                 }
             }
             LanguageUpdate::CompletionApplied { .. } => {}
-            LanguageUpdate::Locations { feature, locations, .. } => match (feature, locations.len()) {
+            LanguageUpdate::Locations { uri, feature, locations, .. } => match (feature, locations.len()) {
                 (Feature::Definition, 0) => self.notices.push("정의를 찾지 못했습니다".to_string()),
                 (_, 0) => self.notices.push("참조를 찾지 못했습니다".to_string()),
                 // One definition: go there, as F12 does in Code-OSS.
-                (Feature::Definition, 1) => self.jump = locations.into_iter().next(),
-                _ => self.open(Sheet::Locations { feature, locations }),
+                (Feature::Definition, 1) => {
+                    self.jump = locations.into_iter().next();
+                    self.jump_from = Some(uri);
+                }
+                _ => self.open(uri, Sheet::Locations { feature, locations }),
             },
             LanguageUpdate::Formatted { edits, .. } => {
                 if edits == 0 {
                     self.notices.push("이미 정리되어 있습니다".to_string());
                 }
             }
-            LanguageUpdate::RenameReady { uri, pos, placeholder, .. } => self.open(Sheet::Rename { uri, pos, placeholder }),
+            LanguageUpdate::RenameReady { uri, pos, placeholder, .. } => self.open(uri.clone(), Sheet::Rename { uri, pos, placeholder }),
             LanguageUpdate::RenameRejected { reason, .. } => {
                 self.notices.push(reason.unwrap_or_else(|| "이 위치의 요소는 이름을 바꿀 수 없습니다".to_string()));
             }
@@ -406,14 +423,15 @@ impl LanguageState {
                     self.sheet = None;
                     self.notices.push("사용할 수 있는 코드 작업이 없습니다".to_string());
                 } else {
-                    self.open(Sheet::Actions { uri, actions, complete });
+                    self.open(uri.clone(), Sheet::Actions { uri, actions, complete });
                 }
             }
-            LanguageUpdate::SignatureHelp { help, .. } => {
+            LanguageUpdate::SignatureHelp { uri, help } => {
                 if help.is_none() && self.signature.is_none() {
                     self.notices.push("매개변수 정보가 없습니다".to_string());
                 }
                 self.signature = help;
+                self.signature_in = Some(uri);
             }
             LanguageUpdate::DocumentSymbols { uri, symbols, .. } => {
                 self.symbols.insert(uri.path, symbols);
@@ -752,18 +770,9 @@ pub mod view {
     /// focus can stay in the code editor; otherwise Escape closes the parameter hint and language
     /// chords run their features. Any other key goes on to the editor.
     pub fn code_key(s: &Shared, event: &compose_rust::KeyEvent) {
-        // FR-L31.42: Alt switches the debug hover to this hover, another key hides it.
+        // FR-L31.42: a key other than Ctrl, Cmd and Alt hides the debug hover.
         crate::app::ui::editor_debug_hover::view::code_key(s, event);
-        let open_list = {
-            let state = s.host.state.lock().unwrap();
-            state
-                .language
-                .sheet
-                .as_ref()
-                .filter(|sheet| super::is_code_routed_list(sheet))
-                .cloned()
-                .map(|sheet| (sheet, state.language.sheet_seq))
-        };
+        let open_list = sheet_here(s).filter(|(sheet, _)| super::is_code_routed_list(sheet));
         if let Some((sheet, seq)) = open_list
             && let Some(list_action) = super::list_key_action(
                 event.key(),
@@ -827,6 +836,29 @@ pub mod view {
         send(s, LanguageRequest::Definition { uri, pos: Some(pos) });
     }
 
+    /// The sheet with its `sheet_seq`, when this window is the one that shows the file it was asked
+    /// for in (FR-B5). The windows of an editor share the session's state, so each has to ask.
+    fn sheet_here(s: &Shared) -> Option<(Sheet, u64)> {
+        let (sheet, file, seq) = {
+            let state = s.host.state.lock().unwrap();
+            (state.language.sheet.clone()?, state.language.sheet_in.clone(), state.language.sheet_seq)
+        };
+        shows(s, file.as_ref()).then_some((sheet, seq))
+    }
+
+    /// The parameter hint, when it is this window's.
+    fn signature_here(s: &Shared) -> Option<crate::editor::language::SignatureHelp> {
+        let (help, file) = {
+            let state = s.host.state.lock().unwrap();
+            (state.language.signature.clone()?, state.language.signature_in.clone())
+        };
+        shows(s, file.as_ref()).then_some(help)
+    }
+
+    fn shows(s: &Shared, file: Option<&UriComponents>) -> bool {
+        file.is_some_and(|uri| s.window_of(&uri.path).window == s.window)
+    }
+
     fn ui() -> Ui {
         UI.with(|cell| {
             if let Some(ui) = cell.get() {
@@ -885,48 +917,63 @@ pub mod view {
         );
     }
 
-    /// Open the file of `location` and select the place.
-    fn go_to(s: &Shared, location: &Location) {
+    /// Open the file of `location` and select the place, for the window `from`: a file that no
+    /// window shows opens there. `s` is the window whose page runs this.
+    fn go_to(s: &Shared, from: &Shared, location: &Location) {
         let path = location.uri.path.clone();
         let target = location.target();
         let end = if target.end.line == target.start.line { target.end.col } else { target.start.col };
-        let mut tabs = s.tabs;
+        let shown = from.window_for(&path);
+        let mut tabs = shown.tabs;
         tabs.write().open(&path);
         s.open_errors.borrow_mut().remove(&path);
         s.host.send(HostCommand::Open(path.clone()));
         s.host.send(HostCommand::Focus(path.clone()));
+        if shown.window != s.window {
+            shown.go_to(&path, target.start.line, target.start.col);
+            return;
+        }
         crate::app::ui::editor_search::view::schedule_reveal(&path, Match { line: target.start.line, start: target.start.col, end });
         redraw(s);
     }
 
     /// Escape closes the parameter hint. `true` when there was one.
     pub fn dismiss_hint(s: &Shared) -> bool {
-        let had = s.host.state.lock().unwrap().language.signature.take().is_some();
-        if had
-            && let Some(uri) = current(s) {
-                send(s, LanguageRequest::DismissSignatureHelp { uri });
-            }
-        had
+        if signature_here(s).is_none() {
+            return false;
+        }
+        let file = {
+            let mut state = s.host.state.lock().unwrap();
+            state.language.signature = None;
+            state.language.signature_in.take()
+        };
+        if let Some(uri) = file {
+            send(s, LanguageRequest::DismissSignatureHelp { uri });
+        }
+        true
     }
 
     /// Run once per render of the page, after the session's updates were applied: show the
     /// messages, go where a definition is, and ask for the symbols of a file that became active
     /// (and again after a save, when they may have changed).
     pub fn after_updates(s: &Shared, saved: bool) {
-        let (notices, jump) = {
+        let (notices, jump, from) = {
             let mut state = s.host.state.lock().unwrap();
-            (std::mem::take(&mut state.language.notices), state.language.jump.take())
+            (std::mem::take(&mut state.language.notices), state.language.jump.take(), state.language.jump_from.take())
         };
         for text in notices {
             notice(text);
         }
         if let Some(location) = jump {
-            go_to(s, &location);
+            let from = from.map_or_else(|| s.clone(), |uri| s.window_of(&uri.path));
+            go_to(s, &from, &location);
         }
-        if let Some(uri) = current(s) {
-            let fresh = SYMBOLS_FOR.with(|last| last.borrow().as_deref() != Some(uri.path.as_str()));
+        // Each window's breadcrumbs show the symbols of its own file (FR-B5).
+        for window in s.windows() {
+            let Some(uri) = current(&window) else { continue };
+            let fresh = SYMBOLS_FOR.with_in(window.window, |last| last.borrow().as_deref() != Some(uri.path.as_str()));
             if fresh || saved {
-                SYMBOLS_FOR.with(|last| *last.borrow_mut() = Some(uri.path.clone()));
+                SYMBOLS_FOR.with_in(window.window, |last| *last.borrow_mut() = Some(uri.path.clone()));
                 send(s, LanguageRequest::DocumentSymbols { uri });
             }
         }
@@ -970,7 +1017,7 @@ pub mod view {
             Some(Sheet::Actions { uri, .. }) => send(s, LanguageRequest::ApplyCodeAction { uri, index }),
             Some(Sheet::Locations { locations, .. }) => {
                 if let Some(location) = locations.get(index) {
-                    go_to(s, location);
+                    go_to(s, s, location);
                 }
             }
             _ => {}
@@ -997,8 +1044,10 @@ pub mod view {
         let mut state = s.host.state.lock().unwrap();
         if kind == "signature" {
             state.language.signature = LanguageState::sample_signature();
+            state.language.signature_in = Some(uri);
         } else if let Some(sheet) = LanguageState::sample(&kind, &uri) {
             state.language.sheet = Some(sheet);
+            state.language.sheet_in = Some(uri);
             state.language.sheet_seq += 1;
         }
     }
@@ -1030,12 +1079,8 @@ pub mod view {
     /// stays above the bottom panel and sizes to its text up to the area's width (#800).
     pub fn hint_in_editor(s: &Shared) -> Element {
         capture_hook(s);
-        let (sheet_open, signature) = {
-            let state = s.host.state.lock().unwrap();
-            (state.language.sheet.is_some(), state.language.signature.clone())
-        };
-        match signature {
-            Some(help) if !sheet_open => hint(s, &help),
+        match signature_here(s) {
+            Some(help) if sheet_here(s).is_none() => hint(s, &help),
             _ => rsx! {},
         }
     }
@@ -1046,14 +1091,9 @@ pub mod view {
     /// `on_key_preview`.
     pub fn overlay(s: &Shared) -> Element {
         capture_hook(s);
-        let ui = ui();
-        let (sheet, seq, signature) = {
-            let state = s.host.state.lock().unwrap();
-            (state.language.sheet.clone(), state.language.sheet_seq, state.language.signature.clone())
-        };
         // With no sheet, the parameter hint is drawn inside the editor area (`hint_in_editor`, #800).
-        let _ = signature;
-        let Some(sheet) = sheet else { return rsx! {} };
+        let Some((sheet, seq)) = sheet_here(s) else { return rsx! {} };
+        let ui = ui();
         let (mut query, mut sel, mut seen) = (ui.query, ui.sel, ui.seq);
         if *seen.peek() != seq {
             // Another sheet: its field starts empty, or with the name a rename offers.

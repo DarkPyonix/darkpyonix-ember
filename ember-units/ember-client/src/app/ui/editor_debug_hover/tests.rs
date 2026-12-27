@@ -66,7 +66,7 @@ fn hover_id(step: &RestStep) -> u64 {
 fn fr_l31_42_debug_hover_takes_a_rest_only_while_stopped_in_the_focused_file() {
     let mut h = DebugHover::default();
     let at = WidgetPos::new(1, 16);
-    let step = h.rest(&stopped(), &uri(), LINE, at, 7);
+    let step = h.rest(&stopped(), &uri(), LINE, at, 7, false);
     assert_eq!(
         step,
         RestStep::Debug(Box::new(DebugRequest::Hover {
@@ -81,15 +81,15 @@ fn fr_l31_42_debug_hover_takes_a_rest_only_while_stopped_in_the_focused_file() {
         }))
     );
     // The same expression again is not asked again (`NOT_CHANGED`).
-    assert_eq!(h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 15), 7), RestStep::Keep);
+    assert_eq!(h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 15), 7, false), RestStep::Keep);
 
     let running = DebugView { sessions: vec![session(SessionState::Running)], active: Some("s".into()), ..Default::default() };
-    assert_eq!(DebugHover::default().rest(&running, &uri(), LINE, at, 0), RestStep::Language);
+    assert_eq!(DebugHover::default().rest(&running, &uri(), LINE, at, 0, false), RestStep::Language);
     let other = UriComponents::remote("sample", "/work/util.py");
-    assert_eq!(DebugHover::default().rest(&stopped(), &other, LINE, at, 0), RestStep::Language);
+    assert_eq!(DebugHover::default().rest(&stopped(), &other, LINE, at, 0, false), RestStep::Language);
     // Over the `=` the word rule finds no expression.
     let mut h = DebugHover::default();
-    let step = h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 6), 0);
+    let step = h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 6), 0, false);
     match &step {
         RestStep::Debug(request) => match &**request {
             DebugRequest::Hover { expression, column, pointer_column, .. } => {
@@ -109,10 +109,10 @@ fn fr_l31_42_debug_hover_takes_a_rest_only_while_stopped_in_the_focused_file() {
 fn fr_l31_42_debug_hover_asks_the_evaluatable_expression_provider_and_shows_its_range() {
     let mut h = DebugHover::default();
     let now = Instant::now();
-    let id = hover_id(&h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 10), 0));
+    let id = hover_id(&h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 10), 0, false));
     h.expression_given(id + 1, "nope", (2, 1), (2, 2));
     h.expression_given(id, "order.items", (2, 9), (2, 20));
-    assert_eq!(h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 16), 0), RestStep::Keep, "inside the provider's range");
+    assert_eq!(h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 16), 0, false), RestStep::Keep, "inside the provider's range");
     assert_eq!(h.evaluated(id, &value("[2 items]", 0)), AnswerStep::Show(None));
     assert_eq!(h.card(now).unwrap().expression, "order.items");
     let t = h.visible(now).unwrap();
@@ -120,8 +120,8 @@ fn fr_l31_42_debug_hover_asks_the_evaluatable_expression_provider_and_shows_its_
     let tint = Decoration::range_background(3, CodeRange::of(1, 8, 1, 19), ColorRole::HoverHighlight);
     assert_eq!(h.highlight(&uri(), 3, now), Some(tint));
     assert_eq!(h.highlight(&UriComponents::remote("sample", "/work/other.py"), 3, now), None, "another document");
-    assert_eq!(h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 18), 0), RestStep::Keep);
-    assert!(matches!(h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 2), 0), RestStep::Debug(_)), "outside it asks again");
+    assert_eq!(h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 18), 0, false), RestStep::Keep);
+    assert!(matches!(h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 2), 0, false), RestStep::Debug(_)), "outside it asks again");
 }
 
 // SPEC FR-L31.42, Code-OSS `DebugHoverWidget.doShow`: a value without children is drawn alone; a
@@ -131,7 +131,7 @@ fn fr_l31_42_debug_hover_asks_the_evaluatable_expression_provider_and_shows_its_
 fn fr_l31_42_debug_hover_shows_a_structured_value_as_an_expandable_tree() {
     let mut h = DebugHover::default();
     let now = Instant::now();
-    let id = hover_id(&h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 16), 0));
+    let id = hover_id(&h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 16), 0, false));
     assert_eq!(h.evaluated(id + 1, &value("x", 0)), AnswerStep::Ignore, "another hover's answer");
     assert_eq!(
         h.evaluated(id, &value("[2 items]", 30)),
@@ -154,7 +154,7 @@ fn fr_l31_42_debug_hover_shows_a_structured_value_as_an_expandable_tree() {
 
     // A plain value is drawn alone.
     let mut h = DebugHover::default();
-    let id = hover_id(&h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 2), 0));
+    let id = hover_id(&h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 2), 0, false));
     assert_eq!(h.evaluated(id, &value("12", 0)), AnswerStep::Show(None));
     let card = h.card(now).unwrap();
     assert!(!card.complex);
@@ -167,7 +167,7 @@ fn fr_l31_42_debug_hover_shows_a_structured_value_as_an_expandable_tree() {
 fn fr_l31_42_debug_hover_without_a_value_falls_back_to_the_language_hover() {
     let mut h = DebugHover::default();
     let at = WidgetPos::new(1, 16);
-    let id = hover_id(&h.rest(&stopped(), &uri(), LINE, at, 7));
+    let id = hover_id(&h.rest(&stopped(), &uri(), LINE, at, 7, false));
     match h.evaluated(id, &Err("not available".into())) {
         AnswerStep::Fallback(target) => assert_eq!((target.pointer, target.decoration), (at, 7)),
         other => panic!("{other:?}"),
@@ -182,21 +182,43 @@ fn fr_l31_42_debug_hover_without_a_value_falls_back_to_the_language_hover() {
 fn fr_l31_42_alt_switches_the_debug_hover_to_the_language_hover() {
     let mut h = DebugHover::default();
     let at = WidgetPos::new(1, 16);
-    let id = hover_id(&h.rest(&stopped(), &uri(), LINE, at, 0));
+    let id = hover_id(&h.rest(&stopped(), &uri(), LINE, at, 0, false));
     h.evaluated(id, &value("[2 items]", 0));
-    let target = h.alt_pressed().expect("the language hover shows where the card was");
-    assert_eq!(target.pointer, at);
+    assert_eq!(h.rest(&stopped(), &uri(), LINE, at, 0, true), RestStep::Language, "Alt went down over the card");
     assert!(h.card(Instant::now()).is_none());
-    assert_eq!(h.rest(&stopped(), &uri(), LINE, at, 0), RestStep::Language);
-    assert!(matches!(h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 2), 0), RestStep::Debug(_)));
-    assert_eq!(h.alt_pressed(), None, "nothing was shown yet, so nothing to switch to");
+    assert_eq!(h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 2), 0, true), RestStep::Language, "Alt is still held");
+    assert_eq!(h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 2), 0, false), RestStep::Nothing, "Alt was let go");
+    assert!(matches!(h.rest(&stopped(), &uri(), LINE, at, 0, false), RestStep::Debug(_)), "the next place");
+    assert_eq!(h.rest(&stopped(), &uri(), LINE, at, 0, true), RestStep::Keep, "no card was up yet, so nothing to switch");
+}
 
-    assert!(is_alt_alone(compose_rust::Key::Other, "", true));
-    assert!(!is_alt_alone(compose_rust::Key::Other, "a", true));
-    assert!(keeps_hover(compose_rust::Key::Other, "", true, false, false), "Ctrl alone");
-    assert!(keeps_hover(compose_rust::Key::Other, "", false, false, true), "Cmd alone");
-    assert!(!keeps_hover(compose_rust::Key::Other, "a", false, false, false));
-    assert!(!keeps_hover(compose_rust::Key::Escape, "", false, false, false));
+// SPEC FR-L31.42: the code editor says a rest again when the keys held change. A hover that a key
+// hid does not come back for that, and one that is up stays.
+#[test]
+fn fr_l31_42_a_rest_said_again_asks_for_no_new_value() {
+    let mut h = DebugHover::default();
+    let at = WidgetPos::new(1, 16);
+    let id = hover_id(&h.rest(&stopped(), &uri(), LINE, at, 0, false));
+    h.evaluated(id, &value("[2 items]", 0));
+    assert_eq!(h.rest(&stopped(), &uri(), LINE, at, 0, false), RestStep::Keep);
+    assert!(h.card(Instant::now()).is_some());
+    h.hide();
+    assert_eq!(h.rest(&stopped(), &uri(), LINE, at, 0, false), RestStep::Keep);
+    assert!(h.card(Instant::now()).is_none());
+    h.leave(Instant::now());
+    assert!(matches!(h.rest(&stopped(), &uri(), LINE, at, 0, false), RestStep::Debug(_)), "the pointer came back");
+}
+
+// A modifier key alone arrives as `Key::Other` with its name as the text.
+#[test]
+fn fr_l31_42_modifier_keys_alone_leave_the_hover_up() {
+    use compose_rust::Key;
+    for text in ["Alt", "Control", "Meta"] {
+        assert!(keeps_hover(Key::Other, text), "{text}");
+    }
+    for (key, text) in [(Key::Other, "a"), (Key::Other, "Shift"), (Key::Other, "Unidentified"), (Key::Escape, "Escape")] {
+        assert!(!keeps_hover(key, text), "{text}");
+    }
 }
 
 // SPEC FR-L31.42, Code-OSS `editor.hover.sticky` and `hidingDelay`: the card stays while the
@@ -206,7 +228,7 @@ fn fr_l31_42_alt_switches_the_debug_hover_to_the_language_hover() {
 fn fr_l31_42_debug_hover_card_is_sticky_and_goes_after_the_hiding_delay() {
     let mut h = DebugHover::default();
     let t0 = Instant::now();
-    let id = hover_id(&h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 16), 0));
+    let id = hover_id(&h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 16), 0, false));
     h.evaluated(id, &value("[2 items]", 0));
     h.leave(t0);
     assert!(h.visible(t0 + Duration::from_millis(100)).is_some(), "time to reach the card");
@@ -216,7 +238,7 @@ fn fr_l31_42_debug_hover_card_is_sticky_and_goes_after_the_hiding_delay() {
     assert!(h.visible(t0 + HIDING_DELAY).is_none());
 
     let mut h = DebugHover::default();
-    let id = hover_id(&h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 16), 0));
+    let id = hover_id(&h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 16), 0, false));
     h.evaluated(id, &value("[2 items]", 0));
     let running = DebugView { sessions: vec![session(SessionState::Running)], active: Some("s".into()), ..Default::default() };
     h.follow(&stopped());
@@ -270,4 +292,16 @@ fn fr_l31_42_debug_hover_card_expands_a_row_on_click() {
     assert_eq!(TOGGLED.with_borrow_mut(std::mem::take), ["0"], "only the row with children");
     assert_eq!(tip(true), "Option 키를 누르면 편집기 언어 호버로 바뀝니다");
     assert_eq!(tip(false), "Alt 키를 누르면 편집기 언어 호버로 바뀝니다");
+}
+
+// FR-B5: each window has a hover of its own, and the answers name only the request.
+#[test]
+fn fr_l31_42_the_hovers_of_two_windows_never_share_an_id() {
+    let at = WidgetPos::new(1, 16);
+    let (mut one, mut other) = (DebugHover::default(), DebugHover::default());
+    let first = hover_id(&one.rest(&stopped(), &uri(), LINE, at, 7, false));
+    let second = hover_id(&other.rest(&stopped(), &uri(), LINE, at, 7, false));
+    assert_ne!(first, second);
+    assert_eq!(other.evaluated(first, &value("1", 0)), AnswerStep::Ignore);
+    assert_eq!(other.evaluated(second, &value("2", 0)), AnswerStep::Show(None));
 }

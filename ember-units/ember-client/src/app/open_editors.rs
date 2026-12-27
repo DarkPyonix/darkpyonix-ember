@@ -129,7 +129,7 @@ pub fn windows_of_editor(window: u32) -> Vec<u32> {
     found.into_iter().map(|(_, w)| w).collect()
 }
 
-/// Whether a window is the active one, and what its page does when that changes.
+/// Whether a window is the active one, and what its page does when that or its look changes.
 struct Activity {
     active: Cell<bool>,
     changed: RefCell<Option<Rc<dyn Fn()>>>,
@@ -143,8 +143,9 @@ pub fn is_active() -> bool {
     ACTIVITY.with(|a| a.active.get())
 }
 
-/// Calls `changed` whenever the caller's window becomes the active one or stops being it.
-pub fn on_activity(changed: impl Fn() + 'static) {
+/// Calls `changed` whenever the caller's window becomes the active one or stops being it, and
+/// whenever its look changes ([`look_changed`]).
+pub fn on_window_change(changed: impl Fn() + 'static) {
     ACTIVITY.with(|a| *a.changed.borrow_mut() = Some(Rc::new(changed)));
 }
 
@@ -154,6 +155,14 @@ pub fn set_active(key: u64, active: bool) {
     let changed = ACTIVITY.with_in(window, |a| {
         if a.active.replace(active) == active { None } else { a.changed.borrow().clone() }
     });
+    if let Some(changed) = changed {
+        changed();
+    }
+}
+
+/// The theme `window` shows changed.
+pub fn look_changed(window: u32) {
+    let changed = ACTIVITY.with_in(window, |a| a.changed.borrow().clone());
     if let Some(changed) = changed {
         changed();
     }

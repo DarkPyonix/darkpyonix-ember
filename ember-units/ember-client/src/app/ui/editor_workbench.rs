@@ -139,7 +139,6 @@ pub struct Shared {
     pub palette_sel: Signal<usize>,
     picker_scroll: Rc<RefCell<PickerScroll>>,
     pub recent_files: Signal<Vec<String>>,
-    pub theme: Signal<crate::app::ui::theme::ThemePref>,
     pub position: Signal<(usize, usize)>,
     pub stripes: Signal<Stripes>,
     pub menu_open: Signal<bool>,
@@ -308,8 +307,6 @@ fn init(target: EditorTarget) {
     let tabs = use_hook(|| Signal::new_in_scope(EditorTabs::default(), root));
     let directory = use_hook(|| Signal::new_in_scope(target.folder.clone(), root));
     let expanded = use_hook(|| Signal::new_in_scope(std::collections::HashSet::<String>::new(), root));
-    // The theme the app shows, `EMBER_CR_SHELL` included (FR-L31.6 (7)), not only the saved one.
-    let theme = use_hook(|| Signal::new_in_scope(crate::app::ui::coexist::shared_ui().theme_pref.get_untracked(), root));
     let tree_sel = use_hook(|| Signal::new_in_scope(None::<(String, bool)>, root));
     let tree_multi_sel = use_hook(|| Signal::new_in_scope(Vec::<(String, bool)>::new(), root));
     let tree_clipboard = use_hook(|| Signal::new_in_scope(None::<crate::app::ui::editor::TreeClipboard>, root));
@@ -351,8 +348,9 @@ fn init(target: EditorTarget) {
         }
         Signal::new_in_scope(pending, root)
     });
-    // The terminal's cursor is an outline while the window is not the active one (FR-L31.21).
-    use_hook(|| crate::app::open_editors::on_activity(move || crate::app::editor_host::redraw(revision)));
+    // The terminal's cursor is an outline while the window is not the active one (FR-L31.21), and the
+    // page takes the theme the app shows (NFR-L3).
+    use_hook(|| crate::app::open_editors::on_window_change(move || crate::app::editor_host::redraw(revision)));
     let keymap = use_hook(|| Signal::new_in_scope(crate::app::services::services().ui.prefs.get_untracked().keymap, root));
     // The saved zoom (Code-OSS's window.zoomLevel) applies when the window opens (FR-L31.15).
     use_hook(|| dioxus_compose::current_window().set_zoom_level(crate::app::services::services().ui.prefs.get_untracked().editor_zoom_level));
@@ -395,7 +393,7 @@ fn init(target: EditorTarget) {
     let extensions = use_hook(|| crate::app::ui::editor_extensions::Extensions::new(&target.computer, revision));
     let agent = use_hook(|| crate::app::ui::editor_agent::AgentTool::new(&target.project, &target.folder, revision));
     let vscode = crate::app::ide::VsCodeFallback::for_editor(&target);
-    SHARED.with(|s| *s.borrow_mut() = Some(Shared { window: crate::app::open_editors::current(), applied, extensions, agent, host, bridge, revision, debug, debug_view, tabs, directory, expanded, bottom_max, tree_sel, tree_multi_sel, tree_clipboard, tree_drag_src, prompt, prompt_text, prompt_at, palette_open, find, palette_mode, palette_query, palette_sel, picker_scroll, recent_files, theme, position, stripes, menu_open, tab_menu, tab_drop, close_confirm, term_paste_confirm, keymap, project_name: crate::app::ui::project::display_name(&target.project), project: target.project, folder: target.folder, vscode, server_url: target.server_url, computer: target.computer, uris, open_errors, editor_versions, last_find_cmd, pending_goto, next_goto_id, last_goto_id, pending_focus, problems_limit, selected_output_channel, workbench_logs, scm, notifications }));
+    SHARED.with(|s| *s.borrow_mut() = Some(Shared { window: crate::app::open_editors::current(), applied, extensions, agent, host, bridge, revision, debug, debug_view, tabs, directory, expanded, bottom_max, tree_sel, tree_multi_sel, tree_clipboard, tree_drag_src, prompt, prompt_text, prompt_at, palette_open, find, palette_mode, palette_query, palette_sel, picker_scroll, recent_files, position, stripes, menu_open, tab_menu, tab_drop, close_confirm, term_paste_confirm, keymap, project_name: crate::app::ui::project::display_name(&target.project), project: target.project, folder: target.folder, vscode, server_url: target.server_url, computer: target.computer, uris, open_errors, editor_versions, last_find_cmd, pending_goto, next_goto_id, last_goto_id, pending_focus, problems_limit, selected_output_channel, workbench_logs, scm, notifications }));
     // The `editor` review route (FR-L37 (b), (d)): its tabs opened as a double click opens a file,
     // its folders expanded and its row selected as 열린 파일 찾기 does, and the caret placed as a
     // problem row's go-to places it.
@@ -1915,7 +1913,9 @@ pub mod page {
             (dirty, s.current_document(&bridge).map(|d| d.tab_width))
         };
         let open_error = current.as_ref().and_then(|p| s.open_errors.borrow().get(p).cloned());
-        let dark = s.theme.read().resolve(crate::app::ui::theme::system_scheme()) == crate::app::ui::theme::Scheme::Dark;
+        // The app's theme, as in the main window, whose page has this one drawn again with it.
+        let theme_pref = crate::app::ui::coexist::shared_ui().theme_pref.get_untracked();
+        let dark = theme_pref.resolve(crate::app::ui::theme::system_scheme()) == crate::app::ui::theme::Scheme::Dark;
         // The code editor takes its colours from its window's theme (`shell::EditorWindow`).
         super::ICON_DARK.with(|d| d.set(dark));
         let keymap = *s.keymap.read();
@@ -2156,7 +2156,9 @@ pub mod page {
         let key_s = s.clone();
         let has_left = sel.selected(Side::Left).is_some();
         let has_bottom = sel.selected(Side::Bottom).is_some();
-        let theme_pref = *s.theme.read();
+        // The theme the app shows, `EMBER_CR_SHELL` included (FR-L31.6 (7)), not only the saved one.
+        // `shell::EditorPane` has the page drawn again when it changes.
+        let theme_pref = crate::app::ui::coexist::shared_ui().theme_pref.get_untracked();
         let dark = theme_pref.resolve(crate::app::ui::theme::system_scheme()) == crate::app::ui::theme::Scheme::Dark;
         // The extension host follows the window's scheme, as Code-OSS's `MainThreadTheming` does (FR-L31.43).
         s.host.set_color_theme(dark);
@@ -2372,8 +2374,7 @@ pub mod page {
     }
 
     fn top_bar(s: &Shared, branch: &str, keymap: Keymap, safe: crate::app::ui::safe_area::SafeArea) -> Element {
-        let mut theme = s.theme;
-        let theme_pref = *s.theme.read();
+        let theme_pref = crate::app::ui::coexist::shared_ui().theme_pref.get_untracked();
         let theme_title = format!("테마: {}", theme_pref.label());
         let name = s.project_name.clone();
         let branch = branch.to_string();
@@ -2408,10 +2409,8 @@ pub mod page {
                 // No ⋯ here: the tab strip's ⋯ opens the menu (owner placement rule 2026-11-13, rule 5).
                 button { class: "ed-ib", title: "에이전트에게 묻기", "aria-label": "에이전트에게 묻기", onclick: move |_| run_action(&ask_s, Action::Ask), {icon("spark")} }
                 button { class: "ed-ib", title: "{theme_title}", "aria-label": "{theme_title}", onclick: move |_| {
-                    let next = theme_pref.next();
-                    theme.set(next);
-                    // The app's theme and the saved one, so the next editor window opens in it.
-                    crate::app::ui::coexist::shared_ui().set_theme_pref(next);
+                    // The app's theme and the saved one: every window follows it.
+                    crate::app::ui::coexist::shared_ui().set_theme_pref(theme_pref.next());
                 }, {icon(if super::ICON_DARK.with(|d| d.get()) { "moon" } else { "sun" })} }
             }
         }

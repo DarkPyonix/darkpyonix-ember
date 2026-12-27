@@ -2524,6 +2524,34 @@ fn fr_l31_6_no_connection_keeps_the_chrome_and_the_theme() {
     crate::app::ui::coexist::shared_ui().theme_pref.set(before);
 }
 
+// NFR-L3 (#1585): a page that is open shows the theme the app has when it is drawn, not the one it
+// opened with, and its theme button changes the app's.
+#[test]
+fn nfr_l3_an_open_editor_page_shows_the_apps_theme() {
+    use crate::app::ui::theme::ThemePref;
+    let _guard = crate::app::services::test_guard();
+    let ui = crate::app::ui::coexist::shared_ui();
+    let before = ui.theme_pref.get_untracked();
+    ui.theme_pref.set(ThemePref::Light);
+    let mut page = Page::open();
+    let shown = |page: &Page| {
+        let ed = page.find_where("the page grid (.ed)", |id| page.attr(id, "data-theme").is_some()).expect("the page grid (.ed)");
+        page.attr(ed, "data-theme")
+    };
+    assert_eq!(shown(&page).as_deref(), Some("light"));
+    ui.set_theme_pref(ThemePref::Dark);
+    page.redraw();
+    assert_eq!(shown(&page).as_deref(), Some("dark"), "the change made in another window");
+    ui.set_theme_pref(ThemePref::Light);
+    page.redraw();
+    page.click("aria-label", "테마: 라이트");
+    assert_eq!(ui.theme_pref.get_untracked(), ThemePref::Dark, "the button changes the app's theme");
+    page.redraw();
+    assert_eq!(shown(&page).as_deref(), Some("dark"));
+    assert!(page.find("aria-label", "테마: 다크").is_some(), "the button names the new theme");
+    ui.set_theme_pref(before);
+}
+
 // FR-E10 (#477): the unsupported-server fallback keeps the chrome and the theme too; the sentence
 // is an alert inside the code area, with 에디터 닫기.
 #[test]
@@ -2836,6 +2864,25 @@ fn fr_l31_42_a_torn_off_window_shows_the_breakpoint_menu_of_its_file() {
     let torn = torn_page(&w.torn);
     super::SHARED.with(|s| *s.borrow_mut() = Some(main));
     assert!(torn.find("id", "debug-gutter-menu").is_some());
+}
+
+// NFR-L3 (#1585): a torn-off window's page shows the app's theme when it is drawn again.
+#[test]
+fn nfr_l3_a_torn_off_page_shows_the_apps_theme() {
+    use crate::app::ui::theme::ThemePref;
+    let _guard = crate::app::services::test_guard();
+    let ui = crate::app::ui::coexist::shared_ui();
+    let before = ui.theme_pref.get_untracked();
+    ui.theme_pref.set(ThemePref::Light);
+    let w = TwoWindows::open();
+    let main = super::shared();
+    let mut torn = torn_page(&w.torn);
+    ui.theme_pref.set(ThemePref::Dark);
+    torn.redraw();
+    let page = torn.find_where("the page grid (.ed)", |id| torn.attr(id, "data-theme").is_some()).expect("the page grid (.ed)");
+    assert_eq!(torn.attr(page, "data-theme").as_deref(), Some("dark"));
+    super::SHARED.with(|s| *s.borrow_mut() = Some(main));
+    ui.theme_pref.set(before);
 }
 
 #[test]

@@ -10,8 +10,8 @@ use std::time::{Duration, SystemTime};
 use ember_client::app::config::AppPlatform;
 use ember_client::app::ide::{closed_by_user, WindowEnd, WEBVIEW_USER_CLOSED_EXIT_CODE};
 use ember_client::app::open_windows::{
-    after_launch, decode, encode, failed_notice, forget_in, load, record_in, records, release_lock, reopen_plan, save, touch_lock, try_lock, AfterLaunch,
-    LaunchError, LockOutcome, OpenWindows, Plan, ReadError, ReopenContext, Step, WindowEntry, WindowKind, COMPUTER_GONE, INSTANCE_LOCK_FILE,
+    after_launch, decode, encode, failed_notice, forget_in, hold_window_in, load, record_in, records, release_lock, reopen_plan, save, touch_lock, try_lock, AfterLaunch,
+    LaunchError, LockOutcome, OpenWindows, Plan, ReadError, ReopenContext, Step, WindowEntry, WindowKey, WindowKind, COMPUTER_GONE, INSTANCE_LOCK_FILE,
     OPEN_WINDOWS_FILE, OPEN_WINDOWS_VERSION, UNAUTHORIZED_NOTICE,
 };
 use ember_client::app::ui::editor::EditorTarget;
@@ -447,4 +447,33 @@ fn fr_p8_windows_a_vscode_window_already_open_is_not_opened_twice() {
     assert!(claim_vscode_window(&key), "after it ended it opens again");
     release_vscode_window(&key);
     release_vscode_window(&other);
+}
+
+/// SPEC FR-P8 (3): one helper per window, across processes. The lock is per handle, so two
+/// holds in one process stand for two helpers.
+#[test]
+fn fr_p8_windows_a_second_helper_of_a_window_opens_nothing() {
+    let dir = scratch();
+    let record = dir.path().join("not-made-yet").join(OPEN_WINDOWS_FILE);
+    let key = WindowKey {
+        kind: WindowKind::Vscode,
+        computer: "node-a".into(),
+        project: "p".into(),
+        folder: "/work/../한글 폴더".into(),
+    };
+    let first = hold_window_in(&record, &key).unwrap();
+    assert!(first.is_some(), "the first helper opens its window");
+    assert!(hold_window_in(&record, &key).unwrap().is_none(), "the second opens nothing");
+    for other in [
+        WindowKey { computer: "node-b".into(), ..key.clone() },
+        WindowKey { project: "q".into(), ..key.clone() },
+        WindowKey { folder: "/work".into(), ..key.clone() },
+        // The fields do not run into each other.
+        WindowKey { computer: "node-ap".into(), project: String::new(), ..key.clone() },
+    ] {
+        assert!(hold_window_in(&record, &other).unwrap().is_some(), "another window opens: {other:?}");
+    }
+    drop(first);
+    assert!(hold_window_in(&record, &key).unwrap().is_some(), "a helper that ended blocks nothing");
+    assert!(!record.exists(), "a hold does not change the record");
 }

@@ -85,6 +85,11 @@ pub fn launch() {
         if let Err(problem) = prepare(config::AppPlatform::Desktop) {
             show_key_problem(problem, true);
         }
+        // Held to the end of this process: a window left open by an earlier run is not opened twice.
+        let _held = match open_windows::hold_window(&args.window_key()) {
+            open_windows::WindowHold::Mine(lock) => lock,
+            open_windows::WindowHold::Elsewhere => std::process::exit(ide::WINDOW_ALREADY_OPEN_EXIT_CODE),
+        };
         // A user close of the window forgets it here, in the helper, which can outlive the
         // shell, and is passed on as its own code (FR-P8 (3)).
         let code = match ide::run_vscode_window(&args) {

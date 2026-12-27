@@ -2956,11 +2956,18 @@ fn hex_rgb(c: Color) -> String {
 
 const TL_LANE_H: i32 = 56;
 
+/// The ticks of the time axis, one per quarter of the plot: each starts at its quarter's grid
+/// line, and the last quarter also carries the tick at its end.
+fn tl_tick_quarters(axis: &[String]) -> Vec<(String, Option<String>)> {
+    let quarters = axis.len().saturating_sub(1);
+    (0..quarters).map(|i| (axis[i].clone(), (i + 1 == quarters).then(|| axis[quarters].clone()))).collect()
+}
+
 /// The plot of the server's timeline (FR-L18.5): quarter grid lines, one row per lane with its
 /// spans, and a vertical line per hand-off from the sender's lane to the recipient's. The
 /// hand-off playback points at (`active`) is drawn thicker.
 fn tl_plot_svg(t: &crate::core::api::ProjectTimeline, w: f32, active: Option<usize>, p: &Palette) -> String {
-    let pw = w.max(200.0).round() as i32;
+    let pw = w.max(1.0).round() as i32;
     let lanes = t.lanes.len().max(1) as i32;
     let ph = lanes * TL_LANE_H;
     let surf = hex_rgb(p.surface);
@@ -3036,7 +3043,7 @@ fn tl_plot_svg(t: &crate::core::api::ProjectTimeline, w: f32, active: Option<usi
         let Some((from, to)) = handoff_lanes(t, i) else {
             continue;
         };
-        let hx = timeline_x(t, h.at, pw as f32).clamp(4.0, (pw as f32) - 4.0);
+        let hx = timeline_x(t, h.at, pw as f32).min((pw as f32) - 4.0).max(4.0);
         let center = |lane: usize| (lane as f32) * (TL_LANE_H as f32) + (TL_LANE_H as f32) * 0.5;
         let (ya, yb) = (center(from), center(to));
         let (y0, y1) = if ya <= yb { (ya + 9.0, yb - 9.0) } else { (ya - 9.0, yb + 9.0) };
@@ -3119,16 +3126,9 @@ fn TimelineCard(project: &str, members: &[Member]) {
     } else {
         220.0
     };
-    let outer_w = if is_phone {
-        window.width_dp - 24.0
-    } else if window.width_dp <= 900.0 {
-        window.width_dp - 64.0 - 40.0
-    } else if window.width_dp < 1280.0 {
-        window.width_dp - 72.0 - 280.0 - 40.0
-    } else {
-        window.width_dp - 234.0 - 280.0 - 40.0
-    };
-    let plot_w = (outer_w - label_w - 24.0).max(220.0);
+    // The picture is drawn as wide as the room it gets, so its times stand over the ticks below.
+    let plot_room = compose_rust::runtime::remember_node_size();
+    let plot_w = plot_room.measured().width_dp;
     let plot_h = (rows.len().max(1) as f32) * (TL_LANE_H as f32);
     let plot_svg = tl_plot_svg(&data, plot_w, active_event, p);
     let plot_id = compose_rust::asset(AssetKind::Svg, leak_doc(plot_svg));
@@ -3238,8 +3238,10 @@ fn TimelineCard(project: &str, members: &[Member]) {
                                     { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new()
                                                 .weight(1.0)
                                                 .fill_max_height()
-                                                .padding(SP[0]), content = move || {
-                                            { use ::compose_rust::ui::Image; Image!(plot_id, modifier = Modifier::new().size(plot_w, plot_h)) };
+                                                .observe_size_every_dp(plot_room.token()), content = move || {
+                                            if plot_w > 0.0 {
+                                                { use ::compose_rust::ui::Image; Image!(plot_id, modifier = Modifier::new().size(plot_w, plot_h)) };
+                                            }
                                         }) };
                                 }) };
                             { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
@@ -3254,27 +3256,16 @@ fn TimelineCard(project: &str, members: &[Member]) {
                                     let axis = axis.clone();
                                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new()
                                                 .weight(1.0)
-                                                .fill_max_height()
-                                                .padding(SP[0]), content = move || {
-                                            let (ticks, last) = axis.split_at(axis.len().saturating_sub(1));
-                                            for tick in ticks.iter() {
-                                                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), content = move || {
-                                                        Label(
-                                                            tick,
-                                                            Fs::Xs2,
-                                                            Weight::Regular,
-                                                            Some(paint(p.muted)),
-                                                            Some(1),
-                                                        );
+                                                .fill_max_height(), content = move || {
+                                            for (tick, end) in tl_tick_quarters(&axis) {
+                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().weight(1.0).padding_xy(SP[0], 0.0), content = move || {
+                                                        Label(&tick, Fs::Xs2, Weight::Regular, Some(paint(p.muted)), Some(1));
+                                                        if let Some(end) = &end {
+                                                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                                                            Label(end, Fs::Xs2, Weight::Regular, Some(paint(p.muted)), Some(1));
+                                                        }
                                                     }) };
                                             }
-                                            Label(
-                                                last.first().map(String::as_str).unwrap_or(""),
-                                                Fs::Xs2,
-                                                Weight::Regular,
-                                                Some(paint(p.muted)),
-                                                Some(1),
-                                            );
                                         }) };
                                 }) };
                         }) };
@@ -6992,6 +6983,51 @@ mod tests {
         let empty = crate::core::api::ProjectTimeline::default();
         let svg = super::tl_plot_svg(&empty, 400.0, None, p);
         assert_eq!((svg.matches("<rect").count(), svg.matches("<circle").count()), (0, 0));
+    }
+
+    /// The picture is as wide as the room it is given, so it is neither scaled nor centred: the
+    /// line of "now" and an open span both end at the room's right edge.
+    #[test]
+    fn fr_l18_5_the_plot_ends_at_now_in_any_room() {
+        let p = super::ember_theme().palette;
+        let t = fr_l18_5_fixture();
+        for room in [150.0_f32, 303.0, 434.0, 471.0, 1024.0] {
+            let svg = super::tl_plot_svg(&t, room, None, p);
+            assert!(svg.contains(&format!(r#"width="{room}" height="112" viewBox="0 0 {room} 112""#)), "{room}: {svg}");
+            let now = format!(r#"<line x1="{:.1}" y1="0""#, room - 0.5);
+            assert!(svg.contains(&now), "the line of now is at the end of {room}");
+            let open = format!(r#"<rect x="{:.1}" y="73" width="{:.1}""#, room / 2.0, room / 2.0);
+            assert!(svg.contains(&open), "the open span runs to the end of {room}: {svg}");
+        }
+    }
+
+    /// The first frame is drawn before the room is measured, and a narrow window leaves little.
+    #[test]
+    fn fr_l18_5_a_room_of_no_width_does_not_end_the_app() {
+        let p = super::ember_theme().palette;
+        for room in [0.0_f32, 1.0, 5.0, 8.0] {
+            assert!(super::tl_plot_svg(&fr_l18_5_fixture(), room, Some(0), p).ends_with("</svg>"), "{room}");
+        }
+    }
+
+    /// The picture's room and the ticks' room are the same: no padding around either, the picture
+    /// is drawn at the measured width, and each tick starts its own quarter.
+    #[test]
+    fn fr_l18_5_the_plot_and_its_ticks_share_one_room() {
+        let src = include_str!("session.rs").split("mod tests {").next().unwrap();
+        let card = src.split("fn TimelineCard(").nth(1).unwrap().split("\nfn ").next().unwrap();
+        let plot = card.split("// Right Gantt plot area").nth(1).unwrap().split("// Time axis row").next().unwrap();
+        assert!(plot.contains(".observe_size_every_dp(plot_room.token())"), "the room is measured");
+        assert!(!plot.contains(".padding"), "a padding makes the room smaller than the picture");
+        assert!(card.contains("let plot_w = plot_room.measured().width_dp;"), "the picture takes the measured width");
+        let ticks = card.split("// Time axis row").nth(1).unwrap().split("// 3. Footer").next().unwrap();
+        assert!(!ticks.contains(".padding(SP[0])"), "the ticks' room is as wide as the picture's");
+        assert_eq!(super::tl_tick_quarters(&["-60분", "-45분", "-30분", "-15분", "지금"].map(String::from)), [
+            ("-60분".to_string(), None),
+            ("-45분".to_string(), None),
+            ("-30분".to_string(), None),
+            ("-15분".to_string(), Some("지금".to_string())),
+        ]);
     }
 
     #[test]

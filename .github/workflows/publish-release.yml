@@ -204,10 +204,11 @@ jobs:
         shell: bash
         run: cd ember-units/ember-client && ${OLDEST_LINUX:-} cargo build --release --locked
       # The same crate, with the feature that links the webview, and only that binary: ember-app
-      # above is built with the default features, so it links no webview (SPEC NFR-L2).
+      # above is built with the default features, so it links no webview (SPEC NFR-L2). Without the
+      # default features this one does not link the UI toolkit (SPEC NFR-R1, #1563).
       - name: Build ember-ide-webview
         shell: bash
-        run: cd ember-units/ember-client && ${OLDEST_LINUX:-} cargo build --release --locked --features ide-webview --bin ember-ide-webview
+        run: cd ember-units/ember-client && ${OLDEST_LINUX:-} cargo build --release --locked --no-default-features --features ide-webview --bin ember-ide-webview
       # The web screen window (SPEC FR-L41.4), alone with the toolkit's web view.
       - name: Build ember-web-window
         shell: bash

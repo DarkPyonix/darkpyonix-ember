@@ -1265,7 +1265,7 @@ mod tests {
         let helper = helper.split("\n    }\n").next().unwrap();
         let hold = helper.find("let _held = match open_windows::hold_window(&args.window_key())").expect("the window is held");
         assert!(hold < helper.find("ide::run_vscode_window(&args)").unwrap(), "held before it opens");
-        let refused = helper[hold..].split("ide::run_vscode_window").next().unwrap();
+        let refused = helper[hold..].split("};").next().unwrap();
         assert!(refused.contains("std::process::exit(ide::WINDOW_ALREADY_OPEN_EXIT_CODE)"), "{refused}");
         assert!(!refused.contains("forget"), "the open window stays recorded");
         assert!(helper.contains("std::process::exit(code);"), "the hold lasts to the end of the process");

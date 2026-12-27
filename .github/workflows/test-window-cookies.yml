@@ -27,4 +27,4 @@ jobs:
           workspaces: |
             ember-units/ember-client
       - name: cargo test (two windows on one data folder)
-        run: cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --features ide-webview --test fr_w5b_two_windows -- --ignored
+        run: cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --features live-windows --test fr_w5b_two_windows

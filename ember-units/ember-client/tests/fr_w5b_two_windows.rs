@@ -3,7 +3,7 @@
 //! On Windows the windows of one data folder share their cookies, and a cookie does not know its
 //! port. Each window's page asks its gateway again every half second on a new connection. What the
 //! gateway lets through reaches that window's relay, so a window that lost its token stops
-//! being counted there.
+//! being counted there. The feature `live-windows` builds this test, because it needs a display.
 
 use std::path::Path;
 use std::process::{Child, Command};
@@ -89,7 +89,6 @@ async fn more_pings(what: &str, site: &Site, n: usize) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "opens two windows; test-window-cookies.yml runs it on Windows"]
 async fn fr_w5b_two_windows_on_one_data_folder_both_stay_signed_in() {
     let data = tempfile::tempdir().unwrap();
     let (one, two) = (site().await, site().await);

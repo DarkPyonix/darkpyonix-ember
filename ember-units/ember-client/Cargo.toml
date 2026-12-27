@@ -70,7 +70,7 @@ harness = false
 [[test]]
 name = "fr_w5b_two_windows"
 path = "tests/fr_w5b_two_windows.rs"
-required-features = ["ide-webview"]
+required-features = ["live-windows"]
 
 [[test]]
 name = "live_ose"
@@ -127,6 +127,9 @@ web-window = ["dioxus-compose/webview"]
 # build and the two NFR-W1 clients of `.github/scripts/ose/regress.sh` in
 # `tests/nfr_w1_extension_regression.rs`, so that no test is `#[ignore]`d.
 live-ose = []
+# `live-windows`: selects the test target that opens real IDE windows, so it needs a display.
+# `.github/workflows/test-window-cookies.yml` runs it on Windows.
+live-windows = ["ide-webview"]
 # The review hooks (`app::capture`, SPEC FR-L37): `EMBER_CR_*` and the editor's capture variables
 # open a screen, sheet or scroll position at start. Only the preview pipeline
 # (`.github/scripts/preview/`, `test-previews.yml`) builds with it; any other build reads none.

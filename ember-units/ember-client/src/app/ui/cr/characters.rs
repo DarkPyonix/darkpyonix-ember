@@ -266,9 +266,8 @@ mod tests {
             };
             draw(&spec, 48.0);
         }
-        let (first, last) = super::super::picture_count::over_100_steps(member);
-        assert_eq!(first, 1);
-        assert!(last <= 2, "{last} pictures after 100 names");
+        let held = super::super::picture_count::over_100_steps(member);
+        assert_eq!(held, (1, 1), "pictures at first and after 100 names");
     }
 
     #[test]

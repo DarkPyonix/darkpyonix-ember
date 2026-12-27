@@ -84,10 +84,8 @@ mod tests {
         let mut at = 0;
         let mut show = |n: usize| {
             places.set(n);
-            // The second frame carries what the first one let go of.
-            at += 32_000_000;
-            held.after(host.render_frame(at).expect("render"));
-            held.after(host.render_frame(at + 16_000_000).expect("render"))
+            at += 16_000_000;
+            held.after(host.render_frame(at).expect("render"))
         };
         assert_eq!(show(1), 1, "the other place still shows it");
         assert_eq!(show(0), 0, "nothing shows it");

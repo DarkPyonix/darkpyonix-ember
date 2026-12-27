@@ -1306,8 +1306,8 @@ mod tests {
         }
         let (first, last) = super::super::picture_count::over_100_steps(cards);
         assert!(first >= 3, "each card draws a graph: {first}");
-        // A picture that was just replaced may go with the batch after.
-        assert!(last <= first + 3, "{first} pictures at first, {last} after 100 samples");
+        // A replaced picture goes in the batch that brings the new one.
+        assert_eq!(last, first, "pictures after 100 samples and at first");
     }
 
     #[test]

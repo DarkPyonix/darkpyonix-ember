@@ -3,8 +3,8 @@
 //! The node runs in this test process on the in-memory transport, so the process RSS is the
 //! daemon's RSS plus the test client's. Each "session" is one round of file write, read, stat and
 //! list, the file work an agent session sends (FR-X9j; commands, FR-X9b, are not part of this
-//! round). No new dependencies: RSS comes from
-//! `/proc/self/status` on Linux and `ps -o rss=` elsewhere (macOS); CPU time from `getrusage`.
+//! round). RSS and CPU come from the per-OS reader in `common/proc_stats.rs` (Unix: `/proc` or
+//! `ps`, `getrusage`; Windows: `GetProcessMemoryInfo` working set, `GetProcessTimes`).
 //!
 //! `bounded_rss_over_many_sessions` is the CI gate with a generous budget (the budget is
 //! [provisional] in SPEC FR-X5). `record_per_session_cost` is built only with the feature
@@ -25,35 +25,14 @@ use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_node::work as node_work;
 
+#[path = "common/proc_stats.rs"]
+mod proc_stats;
+use proc_stats::own;
+
 const TOKEN: &str = "test-token";
 /// Growth allowed between the warmed-up baseline and the end of the run. Allocator noise on
 /// either OS is a few MiB; a leak per session would be far above this over 300 sessions.
 const BUDGET_KIB: u64 = 64 * 1024;
-
-/// Resident set size of this process in KiB.
-fn rss_kib() -> u64 {
-    if let Ok(s) = std::fs::read_to_string("/proc/self/status") {
-        for line in s.lines() {
-            if let Some(v) = line.strip_prefix("VmRSS:") {
-                return v.trim().trim_end_matches("kB").trim().parse().expect("VmRSS number");
-            }
-        }
-    }
-    let out = std::process::Command::new("ps")
-        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
-        .output()
-        .expect("ps available");
-    String::from_utf8_lossy(&out.stdout).trim().parse().expect("ps rss number")
-}
-
-/// User plus system CPU time of this process, in milliseconds.
-#[cfg(feature = "measure")]
-fn cpu_ms() -> u64 {
-    let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
-    let tv = |t: libc::timeval| t.tv_sec as u64 * 1000 + t.tv_usec as u64 / 1000;
-    tv(ru.ru_utime) + tv(ru.ru_stime)
-}
 
 struct Fixture {
     client: WorkClient,
@@ -95,11 +74,11 @@ async fn bounded_rss_over_many_sessions() {
     for n in 0..40 {
         session(&f, n).await;
     }
-    let baseline = rss_kib();
+    let baseline = own().rss_kib;
     for n in 0..300 {
         session(&f, n).await;
     }
-    let after = rss_kib();
+    let after = own().rss_kib;
     let growth = after.saturating_sub(baseline);
     assert!(
         growth <= BUDGET_KIB,
@@ -115,7 +94,7 @@ async fn bounded_rss_over_many_sessions() {
 async fn record_per_session_cost() {
     let f = start().await;
     println!("sessions,rss_kib,cpu_ms");
-    println!("0,{},{}", rss_kib(), cpu_ms());
+    println!("0,{},{}", own().rss_kib, own().cpu_ms);
     let mut done = 0;
     let mut warm = None;
     let mut last = 0;
@@ -124,8 +103,8 @@ async fn record_per_session_cost() {
             session(&f, done).await;
             done += 1;
         }
-        last = rss_kib();
-        println!("{done},{last},{}", cpu_ms());
+        last = own().rss_kib;
+        println!("{done},{last},{}", own().cpu_ms);
         if done == 50 {
             warm = Some(last);
         }

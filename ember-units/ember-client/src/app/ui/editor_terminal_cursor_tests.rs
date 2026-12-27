@@ -6,16 +6,18 @@ use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{HtmlDom, NodeId};
 
 use super::page::{panel_view, screen_rows};
-use crate::app::terminal_stream::{CursorShape, TerminalState};
+use crate::app::terminal_cursor::{CursorSettings, Inactive};
+use crate::app::terminal_stream::{CursorShape, CursorStyle, TerminalState};
 
 thread_local! {
     static SHOWN: RefCell<(TerminalState, bool, &'static str)> = RefCell::new(Default::default());
+    static SETTINGS: std::cell::Cell<CursorSettings> = std::cell::Cell::new(CursorSettings::default());
 }
 
 fn app() -> Element {
     SHOWN.with(|shown| {
         let (state, focused, composed) = &*shown.borrow();
-        screen_rows(&panel_view(state), *focused, composed)
+        screen_rows(&panel_view(state, *focused, &SETTINGS.get()), composed)
     })
 }
 
@@ -46,7 +48,7 @@ fn draw(state: &TerminalState, focused: bool, composed: &'static str) -> Vec<(St
 }
 
 fn state(lines: &[&str], cursor: (usize, usize), shape: Option<CursorShape>) -> TerminalState {
-    TerminalState { lines: lines.iter().map(|l| l.to_string()).collect(), cursor, cursor_shape: shape, ..Default::default() }
+    TerminalState { lines: lines.iter().map(|l| l.to_string()).collect(), cursor, cursor_style: shape.map(|shape| CursorStyle { shape: Some(shape), blinking: None }), ..Default::default() }
 }
 
 fn mark(class: &str, text: &str) -> Option<(String, String)> {
@@ -67,6 +69,17 @@ fn fr_l31_21_a_program_shapes_the_focused_cursor_and_hides_it() {
         assert_eq!(draw(&state(&["ab"], (0, 0), Some(shape)), false, "")[0].1, mark("ed-tcur", "a"));
     }
     assert_eq!(draw(&state(&["ab"], (0, 0), None), true, ""), [("ab".into(), None)]);
+}
+
+#[test]
+fn fr_l31_21_the_settings_shape_the_cursor_a_program_left_alone() {
+    let screen = TerminalState { cursor_style: Some(CursorStyle::default()), ..state(&["ab"], (0, 0), None) };
+    let settings = CursorSettings { style: CursorShape::Bar, inactive: Inactive::Hidden, width: 3, blinking: true };
+    SETTINGS.set(settings);
+    assert_eq!(draw(&screen, true, "")[0].1, mark("ed-tcur bar blink", "a"));
+    assert_eq!(draw(&screen, false, ""), [("ab".into(), None)], "no cursor without the keyboard");
+    SETTINGS.set(CursorSettings { inactive: Inactive::Shape(CursorShape::Underline), ..settings });
+    assert_eq!(draw(&screen, false, "")[0].1, mark("ed-tcur underline", "a"), "it does not blink");
 }
 
 #[test]

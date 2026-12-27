@@ -17,6 +17,7 @@
 //!   (FR-L31).
 //! - [`open_windows`]: the record of the open IDE and editor windows, opened again at the next
 //!   start, and the single-instance lock (FR-P8 (3)).
+//! - [`window_port`]: the port a VS Code window keeps, so its unsaved text comes back (FR-P8 (3)).
 //! - [`clock`]: the time the screens read, which a preview holds still (FR-L37).
 //! - [`login_start`]: starting the app at login (FR-P8 (4b)).
 //! - [`installed_apps`]: the web-screen apps installed from the 앱 list (FR-L41.2, #1243).
@@ -61,6 +62,7 @@ pub mod terminal_list;
 pub mod terminal_stream;
 pub mod ui;
 pub mod web_window;
+pub mod window_port;
 
 use std::sync::{Arc, Mutex};
 
@@ -86,13 +88,30 @@ pub fn launch() {
             show_key_problem(problem, true);
         }
         // Held to the end of this process: a window left open by an earlier run is not opened twice.
-        let _held = match open_windows::hold_window(&args.window_key()) {
+        let held = match open_windows::hold_window(&args.window_key()) {
             open_windows::WindowHold::Mine(lock) => lock,
-            open_windows::WindowHold::Elsewhere => std::process::exit(ide::WINDOW_ALREADY_OPEN_EXIT_CODE),
+            open_windows::WindowHold::Elsewhere => {
+                open_windows::request_show(&args.window_key());
+                std::process::exit(ide::WINDOW_ALREADY_OPEN_EXIT_CODE);
+            }
+        };
+        // A request from before this window is met by opening it.
+        open_windows::take_show_request(&args.window_key());
+        let listener = match ide::window_listener(&args, held.as_ref()) {
+            Ok(window_port::Listen::Open(listener)) => listener,
+            Ok(window_port::Listen::Taken(port)) => {
+                drop(held);
+                show_port_taken(port);
+            }
+            Err(e) => {
+                tracing::warn!("the VS Code window has no port: {e}");
+                eprintln!("ember-app: {e}");
+                std::process::exit(1);
+            }
         };
         // A user close of the window forgets it here, in the helper, which can outlive the
         // shell, and is passed on as its own code (FR-P8 (3)).
-        let code = match ide::run_vscode_window(&args) {
+        let code = match ide::run_vscode_window(&args, listener) {
             Ok(end) => {
                 ide::forget_ended_window(&args, end);
                 end.exit_code()
@@ -128,6 +147,28 @@ pub(crate) fn show_key_problem(problem: KeyProblem, stand_in: bool) -> ! {
         tracing::error!("could not start the app again: {e}");
         1
     }))
+}
+
+/// Asks what to do while another program holds the VS Code window's port (FR-P8 (3), #1579), then
+/// starts the helper again and ends as it did, because the shell watches this process. The window
+/// lock is given back before, for that process.
+fn show_port_taken(port: u16) -> ! {
+    use ui::cr::port_taken::Choice;
+    tracing::warn!(port, "another program holds the VS Code window's port");
+    let any_port: Option<std::ffi::OsString> = match ui::cr::port_taken::launch(port) {
+        Choice::Retry => None,
+        Choice::AnyPort => Some(ide::ANY_PORT_FLAG.into()),
+        // Not opened and not closed by the user: it stays recorded.
+        Choice::Leave => std::process::exit(0),
+    };
+    let status = std::env::current_exe().and_then(|exe| restart_command(exe, std::env::args_os().skip(1).chain(any_port)).status());
+    std::process::exit(match status {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(e) => {
+            tracing::error!("could not start the VS Code window again: {e}");
+            1
+        }
+    })
 }
 
 /// Everything before a window: logging, configuration, the runtime, the client (cache, demo

@@ -15,7 +15,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::time::Duration;
 
-use ember_platform::test_support::ScratchSocketDir;
+use ember_platform::test_support::{ember_program, ScratchSocketDir};
 use ember_server::events::{AgentEvent, SessionStatus};
 use ember_server::session_shim::scan;
 use ember_server::store::Store;
@@ -51,7 +51,7 @@ async fn fr_s8_the_server_program_stores_no_end_for_an_agent_it_loses_while_it_s
         (a.local_addr().unwrap(), b.local_addr().unwrap())
     };
     let agent = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/fake-claude-approval.sh");
-    let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_ember-server"))
+    let mut server = tokio::process::Command::from(ember_program(env!("CARGO_BIN_EXE_ember-server")))
         .current_dir(dir.path())
         .env("HOME", &home)
         .env("EMBER_DATA_DIR", &data)
@@ -60,7 +60,6 @@ async fn fr_s8_the_server_program_stores_no_end_for_an_agent_it_loses_while_it_s
         .env("EMBER_GUEST_LISTEN", guests.to_string())
         .env("EMBER_TRANSPORT", "0")
         .env("EMBER_HUB_URL", "off")
-        .env("EMBER_KEYSTORE", "file")
         .env("EMBER_CLAUDE_BIN", &agent)
         .env_remove("EMBER_SESSION_SHIM")
         .kill_on_drop(true)

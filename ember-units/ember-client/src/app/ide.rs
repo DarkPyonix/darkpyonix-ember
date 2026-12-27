@@ -23,6 +23,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 use crate::core::api::{EditorDefaultIde, IdeLaunch, IdeTarget};
 use crate::app::ui::editor::EditorTarget;
@@ -372,6 +373,7 @@ pub fn open_vscode_launch(launch: &crate::core::api::VsCodeLaunch, relay: IdeRel
     }
     if !claim_vscode_window(&key) {
         tracing::info!(project = %key.project, folder = %key.folder, "the VS Code window is already open");
+        open_windows::request_show(&key);
         return Ok(());
     }
     let child = match open_ide_relay(&relay) {
@@ -385,7 +387,11 @@ pub fn open_vscode_launch(launch: &crate::core::api::VsCodeLaunch, relay: IdeRel
     let watched = key.clone();
     let waiter = std::thread::Builder::new().name("vscode-window".into()).spawn(move || {
         let mut child = child;
+        // The helper reads the end of this pipe as the end of the app, so it is held here until the
+        // helper is gone (`Child::wait` would close it first).
+        let app_pipe = child.stdin.take();
         let status = child.wait();
+        drop(app_pipe);
         release_vscode_window(&watched);
         match status {
             Ok(status) if closed_by_user(status.code()) => tracing::info!("the user closed the VS Code window"),
@@ -520,7 +526,17 @@ pub struct VsCodeWindowArgs {
     pub computer: String,
     /// The project of the window.
     pub project: String,
+    /// `--end-with-app`: stdin is a pipe the app holds, and its end is the end of the app
+    /// (FR-P8 (3), #1579).
+    pub end_with_app: bool,
+    /// `--any-port`: open on any port for this run, because the window's own is in use.
+    pub any_port: bool,
 }
+
+/// The flag of [`VsCodeWindowArgs::end_with_app`].
+pub const END_WITH_APP_FLAG: &str = "--end-with-app";
+/// The flag of [`VsCodeWindowArgs::any_port`].
+pub const ANY_PORT_FLAG: &str = "--any-port";
 
 impl VsCodeWindowArgs {
     /// The key of this window in the record: the one the shell recorded for its launch
@@ -562,6 +578,8 @@ impl std::fmt::Debug for VsCodeWindowArgs {
             .field("ticket", &"[REDACTED]")
             .field("computer", &self.computer)
             .field("project", &self.project)
+            .field("end_with_app", &self.end_with_app)
+            .field("any_port", &self.any_port)
             .finish()
     }
 }
@@ -584,7 +602,7 @@ fn valid_folder(folder: &str) -> bool {
 }
 
 /// Parse `--vscode-window --relay-path <p> --server-url <u> --folder <abs> --ose-path <path>
-/// --computer <id> --project <name>`
+/// --computer <id> --project <name> [--end-with-app] [--any-port]`
 /// from an argument list (`std::env::args()`), with the ticket from [`VSCODE_WINDOW_TICKET_ENV`].
 /// `None` when the flag is absent; an error names a missing or bad argument.
 pub fn parse_vscode_window_args<I, S>(args: I) -> Option<Result<VsCodeWindowArgs, String>>
@@ -604,6 +622,7 @@ where
     let at = args.iter().position(|a| a == VSCODE_WINDOW_ARG)?;
     let (mut relay_path, mut server_url, mut folder, mut ose_path) = (None, None, None, None);
     let (mut computer, mut project) = (None, None);
+    let (mut end_with_app, mut any_port) = (false, false);
     let mut it = args[at + 1..].iter();
     while let Some(flag) = it.next() {
         let slot = match flag.as_str() {
@@ -613,6 +632,14 @@ where
             "--ose-path" => &mut ose_path,
             "--computer" => &mut computer,
             "--project" => &mut project,
+            END_WITH_APP_FLAG => {
+                end_with_app = true;
+                continue;
+            }
+            ANY_PORT_FLAG => {
+                any_port = true;
+                continue;
+            }
             other => return Some(Err(format!("{VSCODE_WINDOW_ARG}: unknown argument {other:?}"))),
         };
         let Some(value) = it.next() else {
@@ -649,7 +676,7 @@ where
         if !valid_ticket(&ticket) {
             return Err(format!("{VSCODE_WINDOW_ARG}: {VSCODE_WINDOW_TICKET_ENV} holds no usable editor ticket"));
         }
-        Ok(VsCodeWindowArgs { relay_path, server_url, folder, ose_path, ticket, computer, project })
+        Ok(VsCodeWindowArgs { relay_path, server_url, folder, ose_path, ticket, computer, project, end_with_app, any_port })
     })())
 }
 
@@ -673,6 +700,7 @@ pub fn vscode_window_command(exe: &Path, server_url: &str, relay: &IdeRelay) -> 
             relay.computer.clone(),
             "--project".to_string(),
             relay.project.clone(),
+            END_WITH_APP_FLAG.to_string(),
         ],
     )
 }
@@ -722,15 +750,88 @@ pub fn vscode_webview_command(bin: &Path, page_url: &str) -> (PathBuf, Vec<Strin
 /// repeated here).
 pub const WEBVIEW_EXIT_WITH_PARENT_FLAG: &str = "--exit-on-stdin-eof";
 
+/// What the helper tells its window, a line each (repeated in `ide_webview::parent::Message`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowMessage {
+    /// The window was chosen again: to the front.
+    Show,
+    /// The app ended: close once the unsaved text is kept, and stay open otherwise.
+    AppEnded,
+}
+
+impl WindowMessage {
+    pub fn line(self) -> &'static str {
+        match self {
+            WindowMessage::Show => "show\n",
+            WindowMessage::AppEnded => "app-ended\n",
+        }
+    }
+}
+
+/// The write end of the window's stdin.
+#[derive(Clone)]
+pub struct WindowPipe(Arc<Mutex<std::process::ChildStdin>>);
+
+impl WindowPipe {
+    pub fn send(&self, message: WindowMessage) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut pipe = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        pipe.write_all(message.line().as_bytes())?;
+        pipe.flush()
+    }
+}
+
+/// How often the helper looks for a request to show its window.
+const SHOW_CHECK: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Tells the window on `pipe` what happens outside it, until the helper ends: a request to come to
+/// the front and, with `--end-with-app`, the end of the app.
+fn tell_window(args: &VsCodeWindowArgs, pipe: WindowPipe) {
+    let spawn = |name: &str, work: Box<dyn FnOnce() + Send>| {
+        if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(work) {
+            tracing::warn!("could not start {name}: {e}");
+        }
+    };
+    if args.end_with_app {
+        let pipe = pipe.clone();
+        spawn(
+            "app-watch",
+            Box::new(move || {
+                // The app sends nothing; its end closes the pipe, whatever ended it.
+                let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+                if let Err(e) = pipe.send(WindowMessage::AppEnded) {
+                    tracing::info!("the window ended before the app: {e}");
+                }
+            }),
+        );
+    }
+    let key = args.window_key();
+    spawn(
+        "show-watch",
+        Box::new(move || {
+            loop {
+                std::thread::sleep(SHOW_CHECK);
+                if crate::app::open_windows::take_show_request(&key) && pipe.send(WindowMessage::Show).is_err() {
+                    return;
+                }
+            }
+        }),
+    );
+}
+
 /// Spawn `cmd` with its stdin on a pipe whose write end this process holds until the child
 /// exits, and wait for it (#1128). `Child::wait` closes a child's stdin before it waits, so the
 /// handle is taken out first and dropped only after the wait: the child sees end of file exactly
 /// when this process ends (the operating system closes the handle on any exit, SIGKILL
-/// included) and never while it is still waiting. The pipe carries no data.
-pub fn run_window_child(cmd: &mut Command) -> std::io::Result<std::process::ExitStatus> {
+/// included) and never while it is still waiting. `on_started` gets the pipe for the
+/// [`WindowMessage`]s.
+pub fn run_window_child(cmd: &mut Command, on_started: impl FnOnce(WindowPipe)) -> std::io::Result<std::process::ExitStatus> {
     cmd.stdin(std::process::Stdio::piped());
     let mut child = cmd.spawn()?;
-    let parent_pipe = child.stdin.take();
+    let parent_pipe = child.stdin.take().map(|pipe| WindowPipe(Arc::new(Mutex::new(pipe))));
+    if let Some(pipe) = &parent_pipe {
+        on_started(pipe.clone());
+    }
     let status = child.wait();
     drop(parent_pipe);
     status
@@ -795,24 +896,38 @@ pub fn open_ide_relay(relay: &IdeRelay) -> Result<std::process::Child, String> {
             for (name, value) in envs {
                 cmd.env(name, value);
             }
-            cmd.spawn()
+            cmd.stdin(std::process::Stdio::piped()).spawn()
         },
     )
 }
 
+/// The listener of the helper's gateway: the port kept in the window's `lock`, or any port when the
+/// window has no lock file or the user chose so (`--any-port`), which is not kept.
+pub fn window_listener(args: &VsCodeWindowArgs, lock: Option<&std::fs::File>) -> std::io::Result<crate::app::window_port::Listen> {
+    use crate::app::window_port::{Listen, TAKEN_WAIT, kept_in, listen, listen_anywhere};
+    let rt = &crate::app::services::services().rt;
+    match lock {
+        Some(lock) if !args.any_port => {
+            let others = crate::app::open_windows::window_locks_dir().map(|dir| kept_in(&dir)).unwrap_or_default();
+            rt.block_on(listen(lock, &others, TAKEN_WAIT))
+        }
+        _ => rt.block_on(listen_anywhere()).map(Listen::Open),
+    }
+}
+
 /// The `--vscode-window` helper (INTENT D55, `FR-W5b`): runs in this process after the app's
 /// services are prepared (the same server token and device key as the shell).
-/// Starts the gateway on the app's runtime with the app's reach for `args.server_url`, spawns
-/// `ember-ide-webview` with the gateway page in `EMBER_IDE_WEBVIEW_URL` and waits for it; when the window exits, the
+/// Starts the gateway on `listener` ([`window_listener`]) with the app's reach for
+/// `args.server_url`, spawns `ember-ide-webview` with the gateway page in `EMBER_IDE_WEBVIEW_URL` and waits for it; when the window exits, the
 /// gateway stops with this process. Creates no webview itself (NFR-L2). Says whether the user
 /// closed the window ([`WindowEnd`]), which the helper passes on as its exit code (FR-P8 (3)).
-pub fn run_vscode_window(args: &VsCodeWindowArgs) -> Result<WindowEnd, String> {
+pub fn run_vscode_window(args: &VsCodeWindowArgs, listener: tokio::net::TcpListener) -> Result<WindowEnd, String> {
     let s = crate::app::services::services();
     let reach = crate::app::editor_reach::reach_for(&args.server_url);
     let dial = crate::app::editor_reach::ReachDial::new(reach, args.relay_path.clone());
     let gateway = s
         .rt
-        .block_on(crate::gateway::Gateway::start_with(dial))
+        .block_on(async { crate::gateway::Gateway::start_on(listener, dial) })
         .map_err(|e| format!("failed to start the IDE gateway: {e}"))?;
     tracing::info!(origin = %gateway.origin(), relay = %args.relay_path, "IDE gateway started");
     let env_override = std::env::var(IDE_WEBVIEW_BIN_ENV).ok();
@@ -830,7 +945,7 @@ pub fn run_vscode_window(args: &VsCodeWindowArgs) -> Result<WindowEnd, String> {
     for (name, value) in envs {
         cmd.env(name, value);
     }
-    let status = run_window_child(&mut cmd)
+    let status = run_window_child(&mut cmd, |pipe| tell_window(args, pipe))
         .map_err(|e| format!("failed to launch {} ({}): {e}", IDE_WEBVIEW_BIN_NAME, program.display()))?;
     drop(gateway);
     if closed_by_user(status.code()) {
@@ -1071,6 +1186,7 @@ mod tests {
                 "node-a",
                 "--project",
                 "p",
+                "--end-with-app",
             ]
         );
         assert!(!args.iter().any(|a| a.contains("ember-ide-webview")), "the shell does not start the window itself");
@@ -1159,6 +1275,8 @@ mod tests {
                 ticket: "tk-v1".into(),
                 computer: "node-a".into(),
                 project: "p".into(),
+                end_with_app: true,
+                any_port: false,
             }
         );
         assert!(!format!("{parsed:?}").contains("tk-v1"));
@@ -1170,7 +1288,12 @@ mod tests {
             parse_vscode_window_args_with_ticket(["ember-app", "--vscode-window"].iter().chain(args.iter()).copied(), ticket.to_owned())
         };
         let parse = |args: &[&str]| parse_with(args, "tk");
-        assert!(parse(&good).unwrap().is_ok());
+        let plain = parse(&good).unwrap().unwrap();
+        assert!(!plain.end_with_app && !plain.any_port, "a helper started by hand keeps its window");
+        let mut flags = good.to_vec();
+        flags.extend([ANY_PORT_FLAG, END_WITH_APP_FLAG]);
+        let flags = parse(&flags).unwrap().unwrap();
+        assert!(flags.end_with_app && flags.any_port);
         assert!(parse(&good[..8]).unwrap().unwrap_err().contains("--computer"));
         assert!(parse(&good[..10]).unwrap().unwrap_err().contains("--project"));
         assert!(parse(&good[..6]).unwrap().unwrap_err().contains("--ose-path"));
@@ -1216,6 +1339,8 @@ mod tests {
             ticket: "tk-v1".into(),
             computer: "node-a".into(),
             project: "p".into(),
+            end_with_app: false,
+            any_port: false,
         }
     }
 
@@ -1247,7 +1372,7 @@ mod tests {
         assert_eq!(load(&path).windows, vec![other], "a user close forgets only this window");
         // The launch path wires it: the helper forgets on its own end, before it exits.
         let src = include_str!("mod.rs");
-        let helper = src.split("ide::run_vscode_window(&args)").nth(1).unwrap();
+        let helper = src.split("ide::run_vscode_window(&args, listener)").nth(1).unwrap();
         let before_exit = helper.split("std::process::exit(code)").next().unwrap();
         assert!(before_exit.contains("ide::forget_ended_window(&args, end);"), "{before_exit}");
         // The shell's waiter no longer forgets (the helper does, even after the shell quit).
@@ -1312,7 +1437,7 @@ mod tests {
         assert!(cli.contains("pub const EXIT_ON_STDIN_EOF_FLAG: &str = \"--exit-on-stdin-eof\";"));
         let src = include_str!("ide.rs");
         let run = src.split("pub fn run_vscode_window(").nth(1).unwrap().split("\n}\n").next().unwrap();
-        assert!(run.contains("run_window_child(&mut cmd)"));
+        assert!(run.contains("run_window_child(&mut cmd,"));
         assert!(!run.contains(".status()") && !run.contains("Stdio::"));
         let child = src.split("pub fn run_window_child(").nth(1).unwrap().split("\n}\n").next().unwrap();
         // The write end is taken out before the wait and dropped after it.
@@ -1320,6 +1445,19 @@ mod tests {
         let wait = child.find("child.wait()").unwrap();
         let drop_at = child.find("drop(parent_pipe)").unwrap();
         assert!(child.contains("Stdio::piped()") && take < wait && wait < drop_at);
+    }
+
+    /// SPEC FR-P8 (3), #1579: the window crate reads the lines the helper writes.
+    #[cfg(unix)]
+    #[test]
+    fn fr_p8_windows_the_helpers_messages_reach_the_child() {
+        let mut child = Command::new("sh");
+        child.args(["-c", "read a; read b; test \"$a $b\" = 'show app-ended'"]);
+        let status = run_window_child(&mut child, |pipe| {
+            pipe.send(WindowMessage::Show).unwrap();
+            pipe.send(WindowMessage::AppEnded).unwrap();
+        });
+        assert!(status.unwrap().success());
     }
 
     /// SPEC FR-W5b (#1128): a real child spawned by `run_window_child` has a pipe on stdin
@@ -1332,10 +1470,10 @@ mod tests {
     fn fr_w5b_run_window_child_pipes_stdin_and_holds_it_open() {
         let mut piped = Command::new("sh");
         piped.args(["-c", "test -p /dev/stdin"]);
-        assert!(run_window_child(&mut piped).unwrap().success(), "stdin is not a pipe");
+        assert!(run_window_child(&mut piped, |_| {}).unwrap().success(), "stdin is not a pipe");
         let mut held = Command::new("sh");
         held.args(["-c", "exec 3<&0; cat <&3 >/dev/null & pid=$!; sleep 1; kill -0 $pid && kill $pid"]);
-        assert!(run_window_child(&mut held).unwrap().success(), "the helper closed the pipe before the child exited");
+        assert!(run_window_child(&mut held, |_| {}).unwrap().success(), "the helper closed the pipe before the child exited");
     }
 
     /// SPEC FR-L7, INTENT D55 (#1064): the window's first page carries the manager's ticket

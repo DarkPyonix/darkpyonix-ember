@@ -446,10 +446,11 @@ fn fr_l31_42_run_button_starts_the_selected_configuration() {
 
 thread_local! {
     static CLOSES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static LOADS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 fn breakpoint_editor() -> Element {
-    rsx! { BreakpointEditor { breakpoint: BreakpointDraft::of(&breakpoint(), &[breakpoint()]), folder: "/work", style: "", send: record, close: |_| CLOSES.set(CLOSES.get() + 1) } }
+    rsx! { BreakpointEditor { breakpoint: BreakpointDraft::of(&breakpoint(), &[breakpoint()]), folder: "/work", style: "", lines: HashMap::new(), load: |_| {}, send: record, close: |_| CLOSES.set(CLOSES.get() + 1) } }
 }
 
 #[test]
@@ -553,7 +554,7 @@ fn fr_l31_42_escape_closes_the_breakpoint_editor() {
 }
 
 fn new_logpoint_editor() -> Element {
-    rsx! { BreakpointEditor { breakpoint: BreakpointDraft::new(&uri(), 1, Field::Log, &[]), folder: "/work", style: "", send: record, close: |_| {} } }
+    rsx! { BreakpointEditor { breakpoint: BreakpointDraft::new(&uri(), 1, Field::Log, &[]), folder: "/work", style: "", lines: HashMap::new(), load: |_| {}, send: record, close: |_| {} } }
 }
 
 #[test]
@@ -728,7 +729,9 @@ fn others() -> Vec<SourceBreakpoint> {
 
 fn triggered_editor() -> Element {
     let draft = BreakpointDraft::new(&uri(), 4, Field::Trigger, &others());
-    rsx! { BreakpointEditor { breakpoint: draft, folder: "/work/", style: "", send: record, close: |_| {} } }
+    // The text of the first is there, and the second is still being read.
+    let lines = HashMap::from([("t1".to_owned(), Some("return a + b".to_owned()))]);
+    rsx! { BreakpointEditor { breakpoint: draft, folder: "/work/", style: "", lines, load: |_| LOADS.set(LOADS.get() + 1), send: record, close: |_| {} } }
 }
 
 #[test]
@@ -759,6 +762,37 @@ fn fr_l31_42_the_breakpoint_editor_lists_what_a_breakpoint_can_wait_for() {
     assert_eq!(requests(), [added(None)]);
     let names: Vec<String> = TriggerChoice::all(&others(), None).iter().map(|t| t.label("/work/")).collect();
     assert_eq!(names, ["lib/util.py:7", "/elsewhere/x.py:1"]);
+}
+
+#[test]
+fn fr_l31_42_what_a_breakpoint_can_wait_for_shows_the_text_of_its_line() {
+    LOADS.set(0);
+    let mut dom = HtmlDom::new(triggered_editor);
+    dom.layout(1000.0, 600.0, 1.0);
+    assert!(dom.element_by_id("debug-breakpoint-source-0").is_none(), "없음 has no line");
+    assert!(dom.element_by_id("debug-breakpoint-source-1").is_some());
+    assert!(dom.element_by_id("debug-breakpoint-source-2").is_some());
+    // A choice draws the editor again and reads nothing again.
+    click(&mut dom, "debug-breakpoint-trigger-2");
+    dom.layout(1000.0, 600.0, 1.0);
+    assert_eq!(LOADS.get(), 1, "the lines are asked for once, as the editor opens");
+    requests();
+
+    let triggers = TriggerChoice::all(&others(), None);
+    let lines = HashMap::from([("t1".to_owned(), Some("return a + b".to_owned())), ("t2".to_owned(), None)]);
+    assert_eq!(triggers[0].source(&HashMap::new()), "불러오는 중...");
+    assert_eq!(triggers[0].source(&lines), "return a + b");
+    assert_eq!(triggers[1].source(&lines), "소스를 읽지 못했습니다");
+}
+
+#[test]
+fn fr_l31_42_only_the_lines_of_files_that_are_not_open_are_read() {
+    let triggers = TriggerChoice::all(&others(), None);
+    let open = HashMap::from([("t1".to_owned(), Some("return a + b".to_owned()))]);
+    assert_eq!(
+        lines_to_read(&triggers, &open),
+        [BreakpointLine { id: "t2".into(), uri: UriComponents::remote("sample", "/elsewhere/x.py"), line: 1 }]
+    );
 }
 
 #[test]

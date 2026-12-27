@@ -293,6 +293,9 @@ async fn revocation_on_the_hub_is_detected_and_surfaced() {
     let (_, state) = call(&f.app, Method::POST, "/api/hub/check", None).await;
     assert_eq!(state["state"], "active");
     assert_eq!(state["github_login"], "octocat");
+    // The status names the account, so a person sees whose it is (FR-C2).
+    let (_, status) = call(&f.app, Method::GET, "/api/hub", None).await;
+    assert_eq!(status["account"], "octocat", "{status}");
 
     // The owner removes the server in the browser.
     assert!(f.hub.remove(&f.server_t.peer_id()));
@@ -500,8 +503,14 @@ async fn leaving_removes_the_server_on_the_hub() {
     let f = fixture().await;
     register_server(&f).await;
     let me = f.server_t.peer_id();
+    let (from_account, by_hand) = (SecretKey::generate().peer_id(), SecretKey::generate().peer_id());
+    f.devices.add(by_hand, "mine").unwrap();
+    f.devices.sync_from_hub(&[(from_account, "theirs".into())]).unwrap();
     let (st, _) = call(&f.app, Method::DELETE, "/api/hub/registration", None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
+    // What the account's list let in goes with the account.
+    assert_eq!(f.devices.list().unwrap().iter().map(|d| d.peer_id).collect::<Vec<_>>(), [by_hand]);
+    assert_eq!(f.server_hub.status().unwrap().account, None);
     assert!(f.hub.devices().iter().all(|d| d.endpoint_id != me), "removed on the hub with its own token");
     assert!(!f.server_hub.status().unwrap().registered);
 

@@ -4402,6 +4402,9 @@ pub struct HubLinkStatus {
     pub registered: bool,
     #[serde(default)]
     pub device: Option<HubLinkedDevice>,
+    /// The GitHub login of the account; `None` when the server does not know it yet.
+    #[serde(default)]
+    pub account: Option<String>,
     #[serde(default)]
     pub revoked: bool,
     #[serde(default)]
@@ -4539,6 +4542,12 @@ impl Api {
         Ok(self.get(hub_link_path()).await?)
     }
 
+    /// Takes this server out of its account (an owner route).
+    pub async fn hub_leave(&self) -> Result<(), HubLinkError> {
+        Self::check(self.send(Method::DELETE, "/hub/registration", None).await?)?;
+        Ok(())
+    }
+
     /// Stops waiting for a link (an owner route).
     pub async fn hub_link_cancel(&self) -> Result<(), HubLinkError> {
         Self::check(self.send(Method::DELETE, hub_link_path(), None).await?)?;
@@ -4597,11 +4606,12 @@ mod hub_link_tests {
             "hub_url": "https://api.darkpyonix.dev", "relay_url": null, "relay_urls": [], "relay_source": "derived",
             "pkarr_url": "https://api.darkpyonix.dev/pkarr", "long_poll": true, "endpoint_id": PEER,
             "registered": true, "device": {"endpoint_id": PEER, "name": "mini", "role": "main_server", "created_at": 5,
-            "online": true}, "registered_at": 6, "revoked": false, "revoked_at": null, "pending": null,
+            "online": true}, "account": "octocat", "registered_at": 6, "revoked": false, "revoked_at": null, "pending": null,
             "last_error": null, "sync_devices": false
         }))
         .unwrap();
         assert!(st.registered && !st.revoked && st.pending.is_none());
+        assert_eq!(st.account.as_deref(), Some("octocat"));
         assert_eq!(st.device, Some(HubLinkedDevice { name: "mini".into(), role: "main_server".into() }));
         let waiting: HubLinkStatus = serde_json::from_value(json!({
             "registered": false, "revoked": false, "last_error": null,

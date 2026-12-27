@@ -139,6 +139,9 @@ pub struct HubStatus {
     pub endpoint_id: PeerId,
     pub registered: bool,
     pub device: Option<Device>,
+    /// The GitHub login of the account this server is linked to; `None` until the hub has told it
+    /// since the server started.
+    pub account: Option<String>,
     pub registered_at: Option<i64>,
     pub revoked: bool,
     pub revoked_at: Option<i64>,
@@ -180,6 +183,8 @@ pub struct ServerHub {
     devices: Arc<Devices>,
     sync_devices: AtomicBool,
     link: Mutex<LinkState>,
+    /// The account's login as the hub last told it ([`ServerHub::check`]).
+    account: Mutex<Option<String>>,
     poll_interval: Option<Duration>,
 }
 
@@ -203,6 +208,7 @@ impl ServerHub {
             devices,
             sync_devices: AtomicBool::new(sync),
             link: Mutex::new(LinkState::default()),
+            account: Mutex::new(None),
             poll_interval: None,
         })
     }
@@ -358,7 +364,8 @@ impl ServerHub {
     /// Leaves the account: removes this server on the hub with its own token
     /// (`DELETE /devices/{own id}`, FR-H1), then forgets the local registration and stops
     /// using the hub directory. `local_only` skips the hub (it then keeps listing the device
-    /// until removed there). An already removed or unknown device on the hub is fine; an
+    /// until removed there). The devices admitted from the account's list are revoked; those added
+    /// by hand stay. An already removed or unknown device on the hub is fine; an
     /// unreachable hub is an error unless `local_only`.
     pub async fn leave(&self, local_only: bool) -> Result<bool, HubApiError> {
         let Some(reg) = self.registration()? else {
@@ -376,6 +383,9 @@ impl ServerHub {
         if let Some(network) = self.network.get() {
             network.leave_hub();
         }
+        *self.account.lock().unwrap() = None;
+        // The devices this server admitted because the account listed them go with the account.
+        self.devices.sync_from_hub(&[])?;
         Ok(self.store.conn().execute("DELETE FROM hub_registration WHERE id = 1", [])? > 0)
     }
 
@@ -463,6 +473,7 @@ impl ServerHub {
             endpoint_id: self.peer_id(),
             registered: reg.as_ref().is_some_and(|r| !r.is_revoked()),
             device: reg.as_ref().map(|r| r.device.clone()),
+            account: reg.as_ref().and_then(|_| self.account.lock().unwrap().clone()),
             registered_at: reg.as_ref().map(|r| r.registered_at),
             revoked: reg.as_ref().is_some_and(|r| r.is_revoked()),
             revoked_at: reg.as_ref().and_then(|r| r.revoked_at),
@@ -612,6 +623,7 @@ impl ServerHub {
         // The hub confirmed the registration: its account's login names the owner unless a
         // person set a name (FR-S20).
         if let RegistrationState::Active(me) = &state {
+            *self.account.lock().unwrap() = Some(me.github_login.clone());
             if let Err(e) = crate::owner::profile::note_hub_login(&self.store, &me.github_login) {
                 tracing::warn!("could not store the owner name from the hub account: {e:#}");
             }
@@ -686,6 +698,10 @@ impl ServerHub {
             let info = self.config().info;
             let w = DeviceWatcher::new(reg.client(), info.as_ref(), period).expecting(self.peer_id());
             *slot = Some((reg.registered_at, w));
+        }
+        // The hub was out of reach at the check that names the account.
+        if self.account.lock().unwrap().is_none() {
+            self.check().await?;
         }
         let (_, w) = slot.as_mut().expect("watcher set");
         match w.next().await {

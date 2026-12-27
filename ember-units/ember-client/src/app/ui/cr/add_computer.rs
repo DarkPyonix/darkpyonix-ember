@@ -420,6 +420,25 @@ fn cancel_link(ui: AddUi) {
     });
 }
 
+/// Takes the server out of its account; the demo shows the outcome and calls nothing.
+fn leave_account(ui: AddUi) {
+    if ui.sample() {
+        ui.hub.set(Some(HubView::Unlinked));
+        return;
+    }
+    let attempt = ui.begin_add();
+    run_shared(async move { services().client.api().hub_leave().await }, move |r| {
+        if !ui.hub_answered(attempt, &r) {
+            return;
+        }
+        match hl::unlinked(&r) {
+            Ok(v) => ui.hub.set(Some(v)),
+            Err(m) => ui.failure.set(Some(m.to_string())),
+        }
+        load_link(&ui);
+    });
+}
+
 /// One status read while the link waits, on the runtime (the HTTP client needs it).
 async fn fetch_hub_status() -> Result<crate::core::api::HubLinkStatus, crate::core::api::HubLinkError> {
     let s = services();
@@ -1146,7 +1165,20 @@ fn LinkSection(ui: &AddUi, sample: bool) {
     }) };
     let line = hl::link_line(&state);
     let tone = if matches!(state, LinkState::Failed(_)) { p.red.strong } else { p.muted };
-    Label(&line, Fs::Xs, Weight::Regular, Some(paint(tone)), Some(3));
+    if let LinkState::Linked { account, .. } = &state {
+        let (u, account) = (ui.clone(), account.clone());
+        { use ::compose_rust::ui::Row; Row!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
+            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
+                Label(&line, Fs::Xs, Weight::Regular, Some(paint(tone)), Some(3));
+            }) };
+            AppButton(hl::UNLINK, None, ButtonKind::Default, true, true, false, move || {
+                u.failure.set(None);
+                u.hub.set(Some(HubView::Unlink { account: account.clone() }));
+            });
+        }) };
+    } else {
+        Label(&line, Fs::Xs, Weight::Regular, Some(paint(tone)), Some(3));
+    }
     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
         if hl::can_link(&state) {
             let u = ui.clone();
@@ -1178,7 +1210,12 @@ fn HubBody(ui: &AddUi, view: &HubView) {
     match view {
         HubView::LinkName => LinkNameBody(ui),
         HubView::LinkWaiting(w) => LinkWaitingBody(ui, w),
-        HubView::Linked { name } => HubOutcome(ui, hl::LINKED_LINE, name, hl::LINKED_NEXT, None),
+        HubView::Linked { name, account } => {
+            let line = hl::link_line(&LinkState::Linked { name: name.clone(), account: account.clone() });
+            HubOutcome(ui, hl::LINKED_LINE, "", &format!("{line}. {}", hl::LINKED_NEXT), None)
+        }
+        HubView::Unlink { account } => UnlinkBody(ui, account.as_deref()),
+        HubView::Unlinked => HubOutcome(ui, hl::UNLINKED_LINE, "", "", None),
         HubView::LinkEnded(line) => HubOutcome(ui, line, "", "", Some((hl::RELINK, HubView::LinkName))),
         HubView::CodeEntry => CodeEntryBody(ui),
         HubView::CodeRequest(rows) => CodeRequestBody(ui, rows),
@@ -1221,6 +1258,24 @@ fn LinkNameBody(ui: &AddUi) {
             if let Ok(n) = &picked {
                 start_link(u.clone(), n.clone());
             }
+        });
+    }) };
+}
+
+/// Asks before the server leaves the account it is linked to.
+fn UnlinkBody(ui: &AddUi, account: Option<&str>) {
+    let p = ember_theme().palette;
+    Label(hl::UNLINK_LINE, Fs::Sm, Weight::Medium, None, Some(2));
+    Label(account.unwrap_or(hl::ACCOUNT_UNKNOWN), Fs::Lg, Weight::Semibold, None, Some(2));
+    Label(hl::UNLINK_NOTE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(5));
+    FailureLine(ui);
+    let busy = ui.busy.get();
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
+        let u = ui.clone();
+        AppButton(hl::UNLINK_KEEP, None, ButtonKind::Default, true, !busy, false, move || u.back_to_list());
+        let u = ui.clone();
+        AppButton(if busy { hl::UNLINKING } else { hl::UNLINK }, None, ButtonKind::Destructive, true, !busy, false, move || {
+            leave_account(u.clone())
         });
     }) };
 }

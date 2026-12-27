@@ -45,6 +45,14 @@ pub const URL_LABEL: &str = "승인 주소";
 pub const COPY_URL: &str = "주소 복사";
 pub const LINK_KEEPS_WAITING: &str = "이 창을 닫아도 서버는 계속 기다리며, 다시 열면 같은 코드가 표시됩니다";
 pub const LINK_CANCEL: &str = "연결 취소";
+/// After the line of a link whose account the server could not ask yet.
+pub const ACCOUNT_UNKNOWN: &str = "어느 계정인지는 아직 확인하지 못했습니다";
+pub const UNLINK: &str = "연결 끊기";
+pub const UNLINKING: &str = "끊는 중";
+pub const UNLINK_KEEP: &str = "취소";
+pub const UNLINK_LINE: &str = "이 서버를 아래 계정에서 뺍니다";
+pub const UNLINK_NOTE: &str = "이 계정의 기기 목록에 있어 들어오던 기기는 더 이상 들어오지 못합니다. 직접 추가한 기기와 컴퓨터는 남습니다. 이 서버를 허브에 다시 연결하려면 이 계정으로 darkpyonix.dev에서 먼저 다시 허용해야 합니다";
+pub const UNLINKED_LINE: &str = "서버를 계정에서 뺐습니다";
 pub const LINKED_LINE: &str = "서버가 darkpyonix.dev 계정에 연결되었습니다";
 pub const LINKED_NEXT: &str = "이제 계정의 기기를 컴퓨터로 추가하고, 다른 기기의 연결 코드를 승인할 수 있습니다";
 pub const LINK_EXPIRED: &str = "승인되기 전에 코드가 만료되었습니다. 다시 연결하세요";
@@ -96,7 +104,7 @@ pub const CANCEL_FAILED: &str = "연결 취소를 서버에 전하지 못했습�
 /// Every sentence of linking and approving, for the NFR-L4 ending check.
 pub const LINK_STRINGS: &[&str] = &[
     LINK_LOADING, LINK_OFF_LINE, NOT_LINKED_LINE, LINKED_STATE, WAITING_STATE, REVOKED_LINE, LINK_ENDED, STATE_FAILED,
-    LINK_NAME_HELP, LINK_WAITING_LINE, LINK_KEEPS_WAITING, LINKED_LINE, LINKED_NEXT, LINK_EXPIRED, LINK_CANCELLED,
+    LINK_NAME_HELP, LINK_WAITING_LINE, LINK_KEEPS_WAITING, LINKED_LINE, LINKED_NEXT, ACCOUNT_UNKNOWN, UNLINK_LINE, UNLINK_NOTE, UNLINKED_LINE, LINK_EXPIRED, LINK_CANCELLED,
     CODE_HELP, CODE_EMPTY, CODE_BAD, REQUEST_LINE, MAIN_SERVER_NOTE, APPROVED_LINE, APPROVED_NEXT, REFUSED_LINE,
     ERR_HUB_OFF, ERR_ALREADY_LINKED, ERR_READMIT, ERR_NOT_LINKED, ERR_REVOKED, ERR_CODE_NOT_FOUND, ERR_LOCAL_ONLY,
     ERR_BROWSER, ERR_RATE_LIMITED, ERR_HUB_UNREACHABLE, ERR_OWNER_NEEDED, ERR_SCOPE_DENIED, ERR_SERVER_FAILED,
@@ -136,8 +144,9 @@ pub enum LinkState {
     LinkEnded,
     /// A link waits for approval; the code is read when the owner asks for it.
     Waiting,
-    /// Registered; `name` is the hub's name for this server (cleaned, may be empty).
-    Linked { name: String },
+    /// Registered; `name` is the hub's name for this server (cleaned, may be empty), `account` the
+    /// GitHub login of the account (cleaned), `None` while the server does not know it.
+    Linked { name: String, account: Option<String> },
     /// The hub removed this server.
     Revoked,
     /// The status could not be read; the sentence to show.
@@ -149,7 +158,7 @@ pub enum LinkState {
 /// link completes).
 pub fn link_state(r: Result<HubLinkStatus, HubLinkError>) -> LinkState {
     match r {
-        Ok(st) if st.registered => LinkState::Linked { name: linked_name(&st) },
+        Ok(st) if st.registered => LinkState::Linked { name: linked_name(&st), account: linked_account(&st) },
         Ok(HubLinkStatus { pending: Some(_), .. }) => LinkState::Waiting,
         Ok(st) if st.revoked => LinkState::Revoked,
         Ok(st) if st.last_error.is_some() => LinkState::LinkEnded,
@@ -164,6 +173,29 @@ pub fn link_state(r: Result<HubLinkStatus, HubLinkError>) -> LinkState {
 
 fn linked_name(st: &HubLinkStatus) -> String {
     st.device.as_ref().map(|d| sanitize_device_text(&d.name, MAX_NAME_CHARS)).unwrap_or_default()
+}
+
+/// The account the server is linked to, as the hub named it.
+fn linked_account(st: &HubLinkStatus) -> Option<String> {
+    st.account.as_deref().map(|a| sanitize_device_text(a, MAX_NAME_CHARS)).filter(|a| !a.is_empty())
+}
+
+/// The line that says which account the server is linked to: a person who sees another's knows the
+/// link went wrong.
+fn linked_line(name: &str, account: Option<&str>) -> String {
+    let server = if name.is_empty() { String::new() } else { format!(" ({name})") };
+    match account {
+        Some(a) => format!("GitHub 계정 {a}에 연결되어 있습니다{server}"),
+        None => format!("{LINKED_STATE}{server}. {ACCOUNT_UNKNOWN}"),
+    }
+}
+
+/// The view after 연결 끊기 was answered, or the sentence to show.
+pub fn unlinked(r: &Result<(), HubLinkError>) -> Result<HubView, &'static str> {
+    match r {
+        Ok(()) => Ok(HubView::Unlinked),
+        Err(e) => Err(link_error_text(e)),
+    }
 }
 
 /// The pill beside the registration line.
@@ -186,8 +218,7 @@ pub fn link_line(s: &LinkState) -> String {
         LinkState::NotLinked => NOT_LINKED_LINE.to_string(),
         LinkState::LinkEnded => LINK_ENDED.to_string(),
         LinkState::Waiting => WAITING_STATE.to_string(),
-        LinkState::Linked { name } if name.is_empty() => LINKED_STATE.to_string(),
-        LinkState::Linked { name } => format!("{LINKED_STATE} ({name})"),
+        LinkState::Linked { name, account } => linked_line(name, account.as_deref()),
         LinkState::Revoked => REVOKED_LINE.to_string(),
         LinkState::Failed(m) => m.to_string(),
     }
@@ -212,7 +243,11 @@ pub enum HubView {
     /// The code and the address, while the server waits for the approval.
     LinkWaiting(LinkWaiting),
     /// The server is linked now.
-    Linked { name: String },
+    Linked { name: String, account: Option<String> },
+    /// Asks before the server leaves the account.
+    Unlink { account: Option<String> },
+    /// The server left the account.
+    Unlinked,
     /// The link ended without a registration; the sentence says how.
     LinkEnded(&'static str),
     /// The code field.
@@ -261,7 +296,7 @@ pub fn link_replaced(r: &Result<HubLinkStatus, HubLinkError>, cur: &LinkWaiting)
 /// expired. A failed poll keeps waiting (the next one may answer), unless the hub is off.
 pub fn view_after_poll(r: &Result<HubLinkStatus, HubLinkError>, cur: &LinkWaiting, now_ms: i64) -> Option<HubView> {
     match r {
-        Ok(st) if st.registered => Some(HubView::Linked { name: linked_name(st) }),
+        Ok(st) if st.registered => Some(HubView::Linked { name: linked_name(st), account: linked_account(st) }),
         Ok(HubLinkStatus { pending: Some(_), .. }) => view_after_tick(cur, now_ms),
         Ok(st) if st.last_error.is_some() => Some(HubView::LinkEnded(LINK_ENDED)),
         Ok(_) => Some(HubView::LinkEnded(LINK_CANCELLED)),
@@ -388,7 +423,7 @@ pub const DEMO_URL: &str = "https://darkpyonix.dev/link?code=BCDF-GHJK";
 
 /// The demo's registration: linked as this server, so both actions can be shown.
 pub fn demo_link_state() -> LinkState {
-    LinkState::Linked { name: "이 서버".to_string() }
+    LinkState::Linked { name: "이 서버".to_string(), account: Some("octocat".to_string()) }
 }
 
 /// The demo's waiting link: the sample code and address, 15 minutes from `now_ms`.
@@ -426,10 +461,11 @@ mod tests {
     fn fr_c2_hub_link_state_follows_the_server_status() {
         let linked = HubLinkStatus {
             registered: true,
+            account: Some("octocat".into()),
             device: Some(HubLinkedDevice { name: "mini\u{202E}".into(), role: "main_server".into() }),
             ..Default::default()
         };
-        assert_eq!(link_state(Ok(linked)), LinkState::Linked { name: "mini".into() });
+        assert_eq!(link_state(Ok(linked)), LinkState::Linked { name: "mini".into(), account: Some("octocat".into()) });
         let waiting = HubLinkStatus { pending: Some(HubPendingWait { expires_at: 100 }), revoked: true, ..Default::default() };
         assert_eq!(link_state(Ok(waiting)), LinkState::Waiting);
         assert_eq!(link_state(Ok(HubLinkStatus { revoked: true, ..Default::default() })), LinkState::Revoked);
@@ -442,15 +478,24 @@ mod tests {
 
         // The actions follow the state: link when not linked, ended or removed; approve when linked.
         assert!(can_link(&LinkState::NotLinked) && can_link(&LinkState::LinkEnded) && can_link(&LinkState::Revoked));
-        assert!(!can_link(&LinkState::Linked { name: String::new() }) && !can_link(&LinkState::HubOff));
+        assert!(!can_link(&LinkState::Linked { name: String::new(), account: None }) && !can_link(&LinkState::HubOff));
         assert!(!can_link(&LinkState::Waiting));
-        assert!(can_approve(&LinkState::Linked { name: String::new() }));
+        assert!(can_approve(&LinkState::Linked { name: String::new(), account: None }));
         assert!(!can_approve(&LinkState::NotLinked) && !can_approve(&LinkState::Revoked));
-        assert_eq!(link_pill(&LinkState::Linked { name: String::new() }).map(|p| p.0), Some("연결됨"));
+        assert_eq!(link_pill(&LinkState::Linked { name: String::new(), account: None }).map(|p| p.0), Some("연결됨"));
         assert_eq!(link_pill(&LinkState::Revoked).map(|p| p.0), Some("허브에서 제거됨"));
         assert_eq!(link_pill(&LinkState::Loading), None);
-        assert_eq!(link_line(&LinkState::Linked { name: "mini".into() }), format!("{LINKED_STATE} (mini)"));
-        assert_eq!(link_line(&LinkState::Linked { name: String::new() }), LINKED_STATE);
+        assert_eq!(link_line(&LinkState::Linked { name: "mini".into(), account: Some("octocat".into()) }), "GitHub 계정 octocat에 연결되어 있습니다 (mini)");
+        assert_eq!(link_line(&LinkState::Linked { name: String::new(), account: None }), format!("{LINKED_STATE}. {ACCOUNT_UNKNOWN}"));
+    }
+
+    #[test]
+    fn fr_c2_leaving_the_account_ends_the_link_or_says_why() {
+        assert_eq!(unlinked(&Ok(())), Ok(HubView::Unlinked));
+        assert_eq!(unlinked(&Err(HubLinkError::HubUnreachable)), Err(ERR_HUB_UNREACHABLE));
+        // A login from the hub is text to clean like any other.
+        let st = HubLinkStatus { registered: true, account: Some("a\u{202E}b\n".into()), ..Default::default() };
+        assert_eq!(linked_account(&st), Some(sanitize_device_text("a\u{202E}b\n", MAX_NAME_CHARS)));
     }
 
     #[test]
@@ -481,10 +526,11 @@ mod tests {
         assert!(!link_replaced(&Ok(waits(1_000)), &w));
         let linked = HubLinkStatus {
             registered: true,
+            account: Some("octocat".into()),
             device: Some(HubLinkedDevice { name: "mini".into(), role: "main_server".into() }),
             ..Default::default()
         };
-        assert_eq!(view_after_poll(&Ok(linked), &w, 10_000), Some(HubView::Linked { name: "mini".into() }));
+        assert_eq!(view_after_poll(&Ok(linked), &w, 10_000), Some(HubView::Linked { name: "mini".into(), account: Some("octocat".into()) }));
         let denied = HubLinkStatus { last_error: Some("the link was denied".into()), ..Default::default() };
         assert_eq!(view_after_poll(&Ok(denied), &w, 10_000), Some(HubView::LinkEnded(LINK_ENDED)));
         assert_eq!(view_after_poll(&Ok(HubLinkStatus::default()), &w, 10_000), Some(HubView::LinkEnded(LINK_CANCELLED)));

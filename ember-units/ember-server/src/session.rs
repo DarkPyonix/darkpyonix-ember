@@ -71,6 +71,29 @@ pub enum Push {
     TransferUpdated { transfer: crate::transfers::TransferUpdate },
 }
 
+impl Push {
+    /// A `GET` route that answers the same facts. A device gets a push only when its scope allows
+    /// that route (`FR-N8`), so the stream never tells what the routes refuse.
+    pub fn same_facts_route(&self) -> &'static str {
+        match self {
+            Push::SessionCreated { .. }
+            | Push::Event { .. }
+            | Push::SessionUpdated { .. }
+            | Push::ApproveAll { .. }
+            | Push::SessionComputer { .. } => "/api/sessions",
+            Push::ProjectUpdated { .. } | Push::ProjectDeleted { .. } => "/api/projects",
+            Push::TeamUpdated { .. } => "/api/teams/id",
+            Push::ScheduleCreated { .. }
+            | Push::ScheduleUpdated { .. }
+            | Push::ScheduleDeleted { .. }
+            | Push::ScheduleRun { .. } => "/api/schedules",
+            Push::ChannelMessage { .. } => "/api/channels/id/messages",
+            Push::ComputerStatus { .. } => "/api/computers",
+            Push::TransferUpdated { .. } => "/api/transfers",
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
     #[error("session {0} not found")]

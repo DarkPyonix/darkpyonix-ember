@@ -166,9 +166,12 @@ impl Devices {
         v.map(|s| s.parse().unwrap_or(Scope::ChatOnly))
     }
 
-    /// Sets the scope of an allowed device (FR-N8). Owner only: the [`api`] router that calls
+    /// Sets the scope of an allowed device (FR-N8). A change closes the device's open connections:
+    /// a terminal or a push stream opened under the old scope ends, and the device connects again
+    /// under the new one. Owner only: the [`api`] router that calls
     /// this is served on the local listener, never on the transport.
     pub fn set_scope(&self, peer: &PeerId, scope: Scope) -> Result<Device, DeviceError> {
+        let old = self.scope_of(peer);
         let n = self.store.conn().execute(
             "UPDATE devices SET scope = ?2 WHERE peer_id = ?1",
             params![peer.to_string(), scope.as_str()],
@@ -177,6 +180,11 @@ impl Devices {
             return Err(DeviceError::NotFound(peer.to_string()));
         }
         tracing::info!(peer = %peer.fmt_short(), scope = scope.as_str(), "device scope set");
+        if old != Some(scope) {
+            if let Some(gate) = self.gate.lock().unwrap().as_ref() {
+                gate.disconnect(peer, "device scope changed");
+            }
+        }
         self.list()?
             .into_iter()
             .find(|d| d.peer_id == *peer)

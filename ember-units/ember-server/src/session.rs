@@ -17,7 +17,8 @@ use crate::agents::catalog::{self, AgentModels};
 use crate::agents::{AgentAdapter, AgentKind, AgentRun, Detected, Probe, StartRequest};
 use crate::events::{
     approval_policy, redact_secret_answers, validate_question_answers, AgentEvent, AnswerInvalid, ApprovalDecision,
-    Question, QuestionAnswer, SessionStatus, QUESTION_WAITS_NOTICE,
+    Question, QuestionAnswer, SessionStatus, NO_ALLOW_ONCE, NO_ALLOW_ONCE_WAITS_NOTICE,
+    QUESTION_WAITS_NOTICE,
 };
 use crate::projects::Project;
 use crate::schedules::{Schedule, ScheduleRun};
@@ -87,6 +88,9 @@ pub enum SessionError {
     /// back (FR-S8): nothing may start a second agent for it until that drain ends.
     #[error("session {0} is busy: the turn interrupted by the server restart is still finishing; send again when it ends")]
     Busy(String),
+    /// "Allow once" for a request whose agent can only allow for good (FR-A5). It still waits.
+    #[error("{}", NO_ALLOW_ONCE)]
+    NoAllowOnce,
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
@@ -1151,10 +1155,11 @@ impl Sessions {
                 }
                 // Approve-everything mode answers a new request itself (FR-A5). Spawned: the
                 // answer goes back through this very channel.
-                if let AgentEvent::ApprovalRequested { approval_id, tool, input, needs_person } = &event {
+                if let AgentEvent::ApprovalRequested { approval_id, tool, input, needs_person, no_allow_once } = &event {
                     // `edits` mode (FR-L16a): a file edit is allowed here, anything else asks.
                     if !this.approve_all(&sid)
                         && !*needs_person
+                        && !*no_allow_once
                         && this.approve_edits(&sid)
                         && catalog::is_file_edit(agent, tool, input)
                     {
@@ -1167,7 +1172,13 @@ impl Sessions {
                     }
                     if this.approve_all(&sid) {
                         let policy = approval_policy(tool, *needs_person);
-                        if policy.auto_in_approve_all {
+                        if policy.auto_in_approve_all && *no_allow_once {
+                            // Allowing for good is a person's choice; no automatic mode makes it.
+                            let note = AgentEvent::Notice { message: NO_ALLOW_ONCE_WAITS_NOTICE.into() };
+                            if let Err(e) = this.record(&sid, &note) {
+                                tracing::warn!(session = %sid, "failed to store notice: {e:#}");
+                            }
+                        } else if policy.auto_in_approve_all {
                             if let Some(message) = policy.auto_notice {
                                 let note = AgentEvent::Notice { message: message.into() };
                                 if let Err(e) = this.record(&sid, &note) {
@@ -1243,6 +1254,15 @@ impl Sessions {
     /// a Slack message offers it and before a Slack button answers it).
     pub fn approval_pending(&self, id: &str, approval_id: &str) -> anyhow::Result<bool> {
         Ok(self.pending_approvals(id)?.iter().any(|(a, _, _, _)| a == approval_id))
+    }
+
+    /// Whether the agent of `id` offers no way to allow `approval_id` only once (FR-A5).
+    pub fn no_allow_once(&self, id: &str, approval_id: &str) -> anyhow::Result<bool> {
+        let events = self.store.current_turn_prompt_events(id)?;
+        Ok(events.iter().rev().find_map(|event| match event {
+            AgentEvent::ApprovalRequested { approval_id: a, no_allow_once, .. } if a == approval_id => Some(*no_allow_once),
+            _ => None,
+        }) == Some(true))
     }
 
     /// Questions of `id` that were asked and not answered, skipped or withdrawn by a turn end:
@@ -1423,6 +1443,10 @@ impl Sessions {
         if approval_id.starts_with(HELD_APPROVAL_PREFIX) {
             return self.answer_held(id, approval_id, decision, by_person);
         }
+        // Before anything is recorded, so the request keeps waiting for another answer.
+        if decision == ApprovalDecision::AllowOnce && self.no_allow_once(id, approval_id)? {
+            return Err(SessionError::NoAllowOnce);
+        }
         let live = self.live.lock().await.get(id).cloned().ok_or_else(|| {
             SessionError::Other(anyhow::anyhow!("session {id} has no running agent"))
         })?;
@@ -1460,7 +1484,7 @@ impl Sessions {
             held.insert(approval_id.clone(), HeldApproval { session: id.to_string(), answer: tx, ends });
         }
         let prompt = HeldPrompt { sessions: self.clone(), session: id.to_string(), approval_id: approval_id.clone(), answer: rx };
-        let event = AgentEvent::ApprovalRequested { approval_id, tool, input, needs_person: true };
+        let event = AgentEvent::ApprovalRequested { approval_id, tool, input, needs_person: true, no_allow_once: false };
         // On failure the prompt is dropped, which takes the entry out again.
         self.record(id, &event)?;
         Ok(prompt)
@@ -1660,10 +1684,10 @@ impl Sessions {
             let mut pending: Vec<(String, Option<&'static str>)> = Vec::new();
             for event in self.store.current_turn_prompt_events(id)? {
                 match event {
-                    AgentEvent::ApprovalRequested { approval_id, tool, needs_person, .. } => {
+                    AgentEvent::ApprovalRequested { approval_id, tool, needs_person, no_allow_once, .. } => {
                         // A question is never answered by the mode (FR-A5, one policy table).
                         let policy = approval_policy(&tool, needs_person);
-                        if policy.auto_in_approve_all {
+                        if policy.auto_in_approve_all && !no_allow_once {
                             pending.push((approval_id, policy.auto_notice));
                         }
                     }
@@ -2045,7 +2069,7 @@ fn pending_approvals_of(events: Vec<AgentEvent>) -> Vec<(String, String, serde_j
     let mut pending: Vec<(String, String, serde_json::Value, bool)> = Vec::new();
     for event in events {
         match event {
-            AgentEvent::ApprovalRequested { approval_id, tool, input, needs_person } => {
+            AgentEvent::ApprovalRequested { approval_id, tool, input, needs_person, .. } => {
                 pending.push((approval_id, tool, input, needs_person))
             }
             AgentEvent::ApprovalResolved { approval_id, .. } | AgentEvent::PromptWithdrawn { prompt_id: approval_id } => {
@@ -2069,6 +2093,7 @@ mod pending_tests {
             tool: tool.into(),
             input: serde_json::json!({ "k": id }),
             needs_person,
+            no_allow_once: false,
         }
     }
 

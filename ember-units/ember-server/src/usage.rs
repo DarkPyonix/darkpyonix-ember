@@ -452,6 +452,7 @@ mod tests {
             tool: "Bash".into(),
             input: serde_json::json!({}),
             needs_person: false,
+            no_allow_once: false,
         }
     }
 

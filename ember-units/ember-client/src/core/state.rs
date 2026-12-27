@@ -855,7 +855,7 @@ mod tests {
             "a",
             2,
             SessionStatus::WaitingForApproval,
-            AgentEvent::ApprovalRequested { approval_id: "x".into(), tool: "Bash".into(), input: json!({}) },
+            AgentEvent::ApprovalRequested { approval_id: "x".into(), tool: "Bash".into(), input: json!({}), no_allow_once: false },
         ));
         assert_eq!(s.session("a").unwrap().status, LauncherStatus::WaitingForApproval);
         s.apply(push(

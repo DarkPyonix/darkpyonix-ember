@@ -1470,7 +1470,7 @@ async fn on_agent_request(conn: &Arc<Conn>, id: Value, method: &str, params: Val
             let approval_id = format!("acp-{}", conn.next_approval.fetch_add(1, Ordering::Relaxed));
             let tool_call = params.get("toolCall").cloned().unwrap_or(Value::Null);
             let options = params.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
-            let out = conn.mapper.lock().unwrap().on_permission(&approval_id, &tool_call);
+            let out = conn.mapper.lock().unwrap().on_permission(&approval_id, &tool_call, no_allow_once(&options));
             conn.approvals.lock().unwrap().insert(approval_id, PendingPermission { rpc_id: id, options });
             conn.emit(out).await;
         }
@@ -1858,7 +1858,7 @@ impl Mapper {
         }
     }
 
-    fn on_permission(&mut self, approval_id: &str, tool_call: &Value) -> Vec<AgentEvent> {
+    fn on_permission(&mut self, approval_id: &str, tool_call: &Value, no_allow_once: bool) -> Vec<AgentEvent> {
         let mut out = Vec::new();
         let (tool, input) = match tool_call.get("toolCallId").and_then(Value::as_str) {
             Some(id) => {
@@ -1872,7 +1872,7 @@ impl Mapper {
                 (state.tool_name(), state.input())
             }
         };
-        out.push(AgentEvent::ApprovalRequested { approval_id: approval_id.to_string(), tool, input, needs_person: false });
+        out.push(AgentEvent::ApprovalRequested { approval_id: approval_id.to_string(), tool, input, needs_person: false, no_allow_once });
         out
     }
 
@@ -1885,10 +1885,17 @@ impl Mapper {
     }
 }
 
+/// Whether the agent can allow only for good: an `allow_always` option and no `allow_once` (FR-A5).
+fn no_allow_once(options: &[Value]) -> bool {
+    choose_option(options, ApprovalDecision::AllowOnce).is_none()
+        && choose_option(options, ApprovalDecision::AllowAlways).is_some()
+}
+
 /// The `optionId` for `decision` among ACP `PermissionOption`s, by option kind.
 fn choose_option(options: &[Value], decision: ApprovalDecision) -> Option<String> {
     let kinds: &[&str] = match decision {
-        ApprovalDecision::AllowOnce => &["allow_once", "allow_always"],
+        // Never the wider option in its place: `no_allow_once` tells the person instead.
+        ApprovalDecision::AllowOnce => &["allow_once"],
         ApprovalDecision::AllowAlways => &["allow_always", "allow_once"],
         ApprovalDecision::Deny => &["reject_once", "reject_always"],
     };

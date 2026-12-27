@@ -2866,6 +2866,25 @@ fn fr_l31_42_a_torn_off_window_shows_the_breakpoint_menu_of_its_file() {
     assert!(torn.find("id", "debug-gutter-menu").is_some());
 }
 
+// NFR-L3 (#1585): a torn-off window's page shows the app's theme when it is drawn again.
+#[test]
+fn nfr_l3_a_torn_off_page_shows_the_apps_theme() {
+    use crate::app::ui::theme::ThemePref;
+    let _guard = crate::app::services::test_guard();
+    let ui = crate::app::ui::coexist::shared_ui();
+    let before = ui.theme_pref.get_untracked();
+    ui.theme_pref.set(ThemePref::Light);
+    let w = TwoWindows::open();
+    let main = super::shared();
+    let mut torn = torn_page(&w.torn);
+    ui.theme_pref.set(ThemePref::Dark);
+    torn.redraw();
+    let page = torn.find_where("the page grid (.ed)", |id| torn.attr(id, "data-theme").is_some()).expect("the page grid (.ed)");
+    assert_eq!(torn.attr(page, "data-theme").as_deref(), Some("dark"));
+    super::SHARED.with(|s| *s.borrow_mut() = Some(main));
+    ui.theme_pref.set(before);
+}
+
 #[test]
 fn fr_b5_a_drag_past_the_strip_moves_the_tab_to_a_window_under_the_pointer() {
     let _guard = crate::app::services::test_guard();

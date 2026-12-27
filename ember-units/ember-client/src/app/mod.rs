@@ -64,6 +64,8 @@ pub mod web_window;
 
 use std::sync::{Arc, Mutex};
 
+use ember_network::Network;
+
 use crate::core::Client;
 
 use crate::app::config::AppConfig;
@@ -182,21 +184,22 @@ pub(crate) fn prepare_as(platform: config::AppPlatform, helper: bool) -> Result<
         .build()
         .expect("tokio runtime");
 
-    // Over the transport (FR-N9): bind with this device's key; the client and the app's own
-    // calls both go through the one `Api` (it keeps the transport alive).
+    // Over the transport (FR-N9): start this device's network with its key (FR-D2); the client and the app's own
+    // calls both go through the one `Api` (it keeps the network running).
     let bind = |setting: &device_link::PeerSetting| -> Result<device_link::DeviceLink, KeyProblem> {
         let Some(dir) = config.data_dir.as_deref() else {
             eprintln!("ember-app: no data directory for the device key; set EMBER_DATA_DIR");
             std::process::exit(2);
         };
         let key = device_link::load_key(dir)?;
-        match rt.block_on(device_link::DeviceLink::bind(key, setting)) {
-            Ok(l) => {
+        match rt.block_on(Network::start(device_link::network_config(key, setting))) {
+            Ok(network) => {
+                let l = device_link::DeviceLink::new(network, setting.addr.clone());
                 tracing::info!(device = %l.peer_id(), server = %setting.addr.peer, "reaching the server over the transport");
                 Ok(l)
             }
             Err(e) => {
-                eprintln!("ember-app: cannot bind the transport: {e}");
+                eprintln!("ember-app: cannot start the network: {e}");
                 std::process::exit(2);
             }
         }

@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use ember_client::app::device_link::{self, DeviceLink, PeerSetting, NOT_ALLOWED, UNREACHABLE};
 use ember_client::core::{Client, ClientConfig, ConnectionState};
-use ember_network::transport::{BackendKind, SecretKey};
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{PeerAddr, SecretKey};
+use ember_network::Network;
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -43,14 +45,13 @@ fn free_tcp_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
-/// The app's own bind (`device_link::transport_config` with the device key from the data dir),
+/// The app's own start (`device_link::network_config` with the device key from the data dir),
 /// on loopback with the short dial timeout.
 async fn letify_device(key: SecretKey, setting: &PeerSetting) -> DeviceLink {
-    let mut config = device_link::transport_config(key, setting);
-    config.backend = BackendKind::Letify;
+    let mut config = device_link::network_config(key, setting);
     config.letify.connect_timeout = Duration::from_secs(2);
-    config.bind_addr = Some("127.0.0.1:0".parse().unwrap());
-    DeviceLink::bind_with(config, setting.addr.clone()).await.unwrap()
+    config.listen = Some("127.0.0.1:0".parse().unwrap());
+    DeviceLink::new(Network::start(config).await.unwrap(), setting.addr.clone())
 }
 
 /// The device setting checks against the binary's transport, with the app's `DeviceLink` over a
@@ -153,8 +154,8 @@ async fn fr_n9_app_device_link_over_loopback_letify() {
     let text = failed.expect("a revoked device is refused");
     assert!(is_refusal_sentence(text), "{text}");
 
-    link.dialer.transport().close().await;
-    stranger.dialer.transport().close().await;
+    link.network.close().await;
+    stranger.network.close().await;
 }
 
 /// #863: with a fixed transport port (`EMBER_TRANSPORT_LISTEN`), the line the binary prints is
@@ -208,8 +209,8 @@ async fn fr_n9_a_device_keeps_the_server_on_a_fixed_port_after_a_restart() {
     assert_eq!(live, Ok(()), "the live app transport reaches the restarted server");
     assert!(tokio::time::timeout(WAIT, server.agent_defaults()).await.unwrap().is_ok());
 
-    link.dialer.transport().close().await;
-    again.dialer.transport().close().await;
+    link.network.close().await;
+    again.network.close().await;
 }
 
 /// SPEC FR-N9.2 (#1260): after the server is killed without closing its sessions (a crash, a
@@ -243,7 +244,7 @@ async fn fr_n9_a_live_device_link_reaches_the_server_within_3_s_after_a_hard_kil
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(live, Ok(()), "the live link reaches the hard-killed and restarted server within 3 s");
-    link.dialer.transport().close().await;
+    link.network.close().await;
 }
 
 /// The binary as the main server with its relay role on `relay_port` (`EMBER_SERVER_RELAY_PORT`;
@@ -334,8 +335,51 @@ async fn fr_n9_a_device_with_only_the_relay_line_reaches_the_server() {
     }
     assert_eq!(live, Ok(()), "the live app transport reaches the restarted server through its relay");
 
-    link.dialer.transport().close().await;
-    again.dialer.transport().close().await;
-    stranger.dialer.transport().close().await;
-    lost.dialer.transport().close().await;
+    link.network.close().await;
+    again.network.close().await;
+    stranger.network.close().await;
+    lost.network.close().await;
+}
+
+/// FR-D2 (2): the app's calls run over an injected in-memory network. A server that admits this
+/// device answers its call; a server that does not is refused with the app's sentence.
+#[tokio::test]
+async fn fr_d2_the_app_calls_its_server_over_an_injected_network() {
+    let net = MemNetwork::new();
+    let (server, device, stranger) = (Network::in_memory(&net), Network::in_memory(&net), Network::in_memory(&net));
+    server.gate().allow(device.peer_id());
+    let mut listener = server.listen("ember-server").unwrap();
+    tokio::spawn(async move {
+        while let Some(conn) = listener.accept().await {
+            while let Ok(mut stream) = conn.accept_bi().await {
+                answer_health(&mut stream).await;
+            }
+        }
+    });
+
+    let addr = PeerAddr::new(server.peer_id());
+    let api = DeviceLink::new(device, addr.clone()).api();
+    assert_eq!(tokio::time::timeout(WAIT, device_link::check(&api)).await.unwrap(), Ok(()));
+
+    let api = DeviceLink::new(stranger, addr).api();
+    let text = tokio::time::timeout(WAIT, device_link::check(&api)).await.unwrap().unwrap_err();
+    assert!(is_refusal_sentence(text), "{text}");
+}
+
+/// Reads one request and answers it as `GET /api/health` is answered.
+async fn answer_health(stream: &mut ember_network::transport::BiStream) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut request, mut byte) = (Vec::new(), [0u8; 1]);
+    while !request.ends_with(b"\r\n\r\n") {
+        if stream.read_exact(&mut byte).await.is_err() {
+            return;
+        }
+        request.push(byte[0]);
+    }
+    assert!(request.starts_with(b"GET /api/health "), "{}", String::from_utf8_lossy(&request));
+    let body = r#"{"ok":true}"#;
+    let head = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n", body.len());
+    let _ = stream.write_all(head.as_bytes()).await;
+    let _ = stream.write_all(body.as_bytes()).await;
+    let _ = stream.shutdown().await;
 }

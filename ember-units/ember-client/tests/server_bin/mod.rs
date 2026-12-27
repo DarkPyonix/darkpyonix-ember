@@ -226,22 +226,24 @@ pub fn transport_options() -> Options {
     }
 }
 
-/// A device's own letify endpoint on loopback with a fresh key and no relay; dials give up after
+/// A device's own network on loopback with a fresh key and no relay; dials give up after
 /// two seconds, so a refused handshake fails well inside a test's timeouts.
-pub async fn letify_device() -> ember_network::transport::Transport {
+pub async fn letify_device() -> ember_network::Network {
     letify_device_with(ember_network::transport::SecretKey::generate()).await
 }
 
 /// [`letify_device`] with `key`.
-pub async fn letify_device_with(key: ember_network::transport::SecretKey) -> ember_network::transport::Transport {
-    use ember_network::transport::{BackendKind, LetifyConfig, RelayConfig, Transport, TransportConfig};
+pub async fn letify_device_with(key: ember_network::transport::SecretKey) -> ember_network::Network {
+    use ember_network::transport::{LetifyConfig, RelayConfig};
+    use ember_network::{Network, NetworkConfig};
     let letify = LetifyConfig { connect_timeout: Duration::from_secs(2), ..LetifyConfig::default() };
-    let config = TransportConfig::new(key)
-        .backend(BackendKind::Letify)
-        .letify(letify)
-        .relay(RelayConfig::Disabled)
-        .bind_addr("127.0.0.1:0".parse().unwrap());
-    Transport::bind(config).await.unwrap()
+    let config = NetworkConfig {
+        listen: Some("127.0.0.1:0".parse().unwrap()),
+        relay: Some(RelayConfig::Disabled),
+        letify,
+        ..NetworkConfig::new(key)
+    };
+    Network::start(config).await.unwrap()
 }
 
 impl Server {

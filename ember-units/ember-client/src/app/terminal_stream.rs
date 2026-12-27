@@ -2292,9 +2292,9 @@ mod tests {
 
     fn peer_api() -> (ember_network::transport::mem::MemNetwork, crate::core::api::Api) {
         let net = ember_network::transport::mem::MemNetwork::new();
-        let (device, server) = (net.transport(), net.transport());
+        let (device, server) = (ember_network::Network::in_memory(&net), ember_network::Network::in_memory(&net));
         let api = crate::core::api::Api::over_transport(
-            ember_network::transport::Dialer::new(device),
+            device,
             ember_network::transport::PeerAddr::new(server.peer_id()),
         );
         (net, api)

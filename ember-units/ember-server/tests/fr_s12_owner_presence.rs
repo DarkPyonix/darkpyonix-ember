@@ -610,19 +610,6 @@ fn fr_s12_the_decided_owner_routes_are_owner_routes() {
     assert!(!auth::owner_route(&Method::POST, "/api/channels/c/questions/q/answer"));
 }
 
-/// `main.rs` wraps the local listener with the owner layer, serves the transport through the
-/// scope check, and keeps device management off the transport.
-#[test]
-fn fr_s12_main_wires_both_doors() {
-    let main = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
-    assert!(main.contains("auth::protect_with_owner(local_app, auth, owner.clone())"));
-    assert!(main.contains("owner::door::OwnerDoor::bind(&data_dir, owner.clone(), cfg)"));
-    let transport = main.find("serve_scoped(&n.transport, app.clone(), devices.clone())").expect("the transport serve");
-    let devices = main.find("devices::api::router(devices.clone())").expect("the devices router");
-    assert!(transport < devices, "the devices router must be merged after the transport app is taken");
-    assert!(!main.contains("auth::protect(local_app"), "the local listener must use protect_with_owner");
-}
-
 // ---- the transport door -------------------------------------------------------------------
 
 mod transport_door {
@@ -653,8 +640,12 @@ mod transport_door {
     }
 
     async fn call(device: &Dialer, server: &Network, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+        call_at(device, &PeerAddr::new(server.peer_id()), method, path, body).await
+    }
+
+    pub(super) async fn call_at(device: &Dialer, server: &PeerAddr, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
         let fut = async {
-            let stream = device.open_bi(&PeerAddr::new(server.peer_id()), SERVER_SERVICE).await.unwrap();
+            let stream = device.open_bi(server, SERVER_SERVICE).await.unwrap();
             let mut http = http1_handshake::<Full<hyper::body::Bytes>>(stream).await.unwrap();
             let req = hyper::Request::builder()
                 .method(method)
@@ -790,6 +781,87 @@ mod door {
         {
             ember_server::owner::door::pipe_exists(&ember_server::owner::pipe_name(dir))
         }
+    }
+
+    /// The server program itself, with both doors open. Its local listener asks for the owner key
+    /// beside the server token and its claim door is there. Over the transport, a device's scope
+    /// decides instead: a `full` device passes as the owner, a narrow one does not, and device
+    /// management is not served to either.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fr_s12_the_server_program_guards_both_doors() {
+        use super::transport_door::call_at;
+        use ember_network::transport::{Dialer, RelayConfig, SecretKey, Transport, TransportConfig};
+        use ember_platform::test_support::ScratchSocketDir;
+        use ember_server::test_hooks::TransportInfo;
+
+        let dir = ScratchSocketDir::new();
+        let sockets = ScratchSocketDir::new();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+
+        // Both devices are allowed before the server starts: adding one is an owner's act.
+        let mut dialers = Vec::new();
+        let loopback = "127.0.0.1:0".parse().unwrap();
+        {
+            let devices = Devices::open(Arc::new(Store::open(&data.join("ember.db")).unwrap())).unwrap();
+            for scope in [Scope::Full, Scope::ReadOnly] {
+                let config = TransportConfig::new(SecretKey::generate()).bind_addr(loopback).relay(RelayConfig::Disabled);
+                let device = Transport::bind(config).await.unwrap();
+                devices.add(device.peer_id(), scope.as_str()).unwrap();
+                devices.set_scope(&device.peer_id(), scope).unwrap();
+                dialers.push(Dialer::new(device));
+            }
+        }
+
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+        let _server = tokio::process::Command::new(env!("CARGO_BIN_EXE_ember-server"))
+            .env("EMBER_DATA_DIR", &data)
+            .env("EMBER_SOCKET_DIR", sockets.path())
+            .env("EMBER_LISTEN", format!("127.0.0.1:{port}"))
+            .env("EMBER_KEYSTORE", "file")
+            .env("EMBER_TEST_HOOKS", "1")
+            .env("EMBER_OWNER_PRESENCE", "enforce")
+            // The transport on loopback alone: no relay and no hub is contacted.
+            .env("EMBER_TRANSPORT", "1")
+            .env("EMBER_TRANSPORT_LISTEN", "127.0.0.1:0")
+            .env("EMBER_RELAY_URL", "off")
+            .env("EMBER_SERVER_RELAY", "off")
+            .env("EMBER_HUB_URL", "off")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let http = reqwest::Client::new();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !http.get(format!("{base}/api/health")).send().await.is_ok_and(|r| r.status().is_success()) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the server did not become ready");
+        let token = std::fs::read_to_string(data.join("server-token")).unwrap().trim().to_owned();
+
+        // The local listener: an owner route wants the token, then the owner key.
+        let (path, body) = ("/api/sessions/nope/approve-all", json!({ "enabled": true }));
+        let without_token = http.put(format!("{base}{path}")).json(&body).send().await.unwrap();
+        assert_eq!(without_token.status().as_u16(), 401);
+        let without_key = http.put(format!("{base}{path}")).bearer_auth(&token).json(&body).send().await.unwrap();
+        assert_eq!(without_key.status().as_u16(), 403);
+        assert_eq!(without_key.json::<Value>().await.unwrap()["code"], "owner_required");
+        assert!(door_exists(&data), "an owner key can be claimed");
+
+        // The transport: the device's scope is the credential.
+        let printed = http.get(format!("{base}/api/test-hooks/transport")).bearer_auth(&token).send().await.unwrap();
+        let addr = printed.json::<TransportInfo>().await.unwrap().addr;
+        let [full, narrow] = &dialers[..] else { unreachable!() };
+        let got = call_at(full, &addr, "PUT", path, body.clone()).await;
+        assert_eq!(got.0, StatusCode::NOT_FOUND, "the handler ran and knows no such session: {got:?}");
+        let got = call_at(narrow, &addr, "PUT", path, body).await;
+        assert_eq!((got.0, &got.1["code"]), (StatusCode::FORBIDDEN, &json!("scope_denied")), "{got:?}");
+        let got = call_at(full, &addr, "GET", "/api/projects", json!({})).await;
+        assert_eq!(got.0, StatusCode::OK, "{got:?}");
+        let got = call_at(full, &addr, "GET", "/api/devices", json!({})).await;
+        assert_eq!(got.0, StatusCode::NOT_FOUND, "device management is local only: {got:?}");
     }
 
     type Codes = Arc<Mutex<Vec<String>>>;

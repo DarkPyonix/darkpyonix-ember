@@ -500,6 +500,11 @@ jobs:
         run: cargo clippy --locked --manifest-path drivers/ember-platform/Cargo.toml --all-targets -- -D warnings
       - name: cargo test (Seatbelt sandbox enforcer)
         run: "cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml sandbox::"
+      # An update beside an app on another disk (NFR-R2 (7), #1598): the folder comes from macOS.
+      - name: cargo clippy (ember-platform, self-update feature)
+        run: cargo clippy --locked --manifest-path drivers/ember-platform/Cargo.toml --features self-update --all-targets -- -D warnings
+      - name: cargo test (ember-platform, self-update feature)
+        run: cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml --features self-update --lib self_update
       # onig_sys compiles the C library with `cc`; Linux is covered by the client job. The test is
       # one of the client crate's (INTENT D58), so this builds that whole crate. Compose publishes
       # no Intel Mac renderer, so the crate links its mock renderer here, as the darwin-x64 OSE

@@ -464,8 +464,12 @@ fn start_self_update() {
     let feed = self_update::feed_from_env();
     let backend = self_update::open_backend(&feed);
     tracing::info!(?feed, installed = backend.is_some(), "self-update");
-    self_update::start(services().rt.handle(), backend, |state| {
+    let attempt = services().config.update_attempt_path();
+    self_update::start(services().rt.handle(), backend, attempt, |state| {
         ui::coexist::shared_ui().self_update.set(state.clone());
+        if let Some(text) = self_update::notice_text(state) {
+            ui::cr::notice::post(text);
+        }
     });
 }
 

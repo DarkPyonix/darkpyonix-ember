@@ -18,6 +18,8 @@ use ember_client::app::ide::{VSCODE_WINDOW_ARG, VSCODE_WINDOW_TICKET_ENV, WEBVIE
 use ember_client::app::key_problem::{Cause, KeyProblem};
 use ember_client::app::question::{ask_with, read_question, Answer, Question, ASK_ARG};
 use ember_client::app::open_windows::{load, record_in, WindowEntry, WindowKind, OPEN_WINDOWS_FILE};
+use ember_client::app::editor_backup::{hold_marker, live_marker_name, marker_is_live, BackupKey};
+use ember_client::app::open_windows::{hold_instance, load, record_in, WindowEntry, WindowKind, OPEN_WINDOWS_FILE};
 
 /// Names the child half to run, in the child process.
 const CHILD: &str = "EMBER_TEST_WINDOW_CHILD";
@@ -35,6 +37,10 @@ const P8_CHILD: &str = "fr_p8_windows_child_opens_two_closes_one_then_exits";
 
 /// Answers the question it reads, in place of a window with buttons.
 const P8_ANSWER: &str = "fr_p8_windows_child_answers_the_question";
+/// Holds what a running app holds, until it is killed.
+const P8_RUNNING: &str = "fr_p8_windows_child_runs_until_it_is_killed";
+/// A program that app started, which stays when the app is killed.
+const P8_OUTLIVES: &str = "fr_p8_windows_child_outlives_its_app";
 
 type Case = (&'static str, fn());
 
@@ -45,6 +51,7 @@ const CASES: &[Case] = &[
     ("fr_p8_windows_a_window_opens_again_on_its_port", fr_p8_windows_a_window_opens_again_on_its_port),
     ("fr_p8_windows_a_window_ends_with_the_app_once_its_text_is_kept", fr_p8_windows_a_window_ends_with_the_app_once_its_text_is_kept),
     ("fr_p8_windows_a_question_is_gone_once_it_is_answered", fr_p8_windows_a_question_is_gone_once_it_is_answered),
+    ("fr_p8_windows_a_killed_app_is_finished_at_once", fr_p8_windows_a_killed_app_is_finished_at_once),
 ];
 
 fn main() {
@@ -55,6 +62,8 @@ fn main() {
             P8_CHILD => fr_p8_windows_child_opens_two_closes_one_then_exits(dir),
             P8_WINDOW => fr_p8_windows_child_stands_in_for_the_vscode_window(dir),
             P8_ANSWER => fr_p8_windows_child_answers_the_question(dir),
+            P8_RUNNING => fr_p8_windows_child_runs_until_it_is_killed(dir),
+            P8_OUTLIVES => fr_p8_windows_child_outlives_its_app(dir),
             other => panic!("no child half named {other}"),
         }
         unreachable!("a child half ends its process");
@@ -484,4 +493,62 @@ fn fr_p8_windows_a_question_is_gone_once_it_is_answered() {
     assert_eq!(ask(Question::Key(locked_key())).unwrap(), Answer::Retry);
     assert_eq!(ask(Question::Key(KeyProblem { marker: None, ..locked_key() })).unwrap(), Answer::Leave);
     assert!(ask(Question::PortTaken(3)).is_err());
+}
+
+/// What the child of the next test writes once it holds its locks.
+const HOLDS: &str = "holds";
+/// There while the program that outlives the app runs, and what ends it.
+const OUTLIVES: &str = "outlives";
+const DONE: &str = "done";
+
+fn fr_p8_windows_child_runs_until_it_is_killed(dir: PathBuf) {
+    let _app = hold_instance(&dir).unwrap().expect("nobody else holds the lock");
+    let _window = hold_marker(&dir, &BackupKey::new("local", "alpha", "/a"), 7).unwrap();
+    // A program the app started outlives it, as the VS Code window's helper can. It must not keep
+    // the app's locks.
+    let _outlives = Helper(
+        Command::new(std::env::current_exe().unwrap()).env(CHILD, P8_OUTLIVES).env(CHILD_DIR, &dir).stdin(Stdio::null()).spawn().unwrap(),
+    );
+    std::fs::write(dir.join(HOLDS), b"").unwrap();
+    loop {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
+/// Runs until the test writes [`DONE`], and for no longer than a minute.
+fn fr_p8_windows_child_outlives_its_app(dir: PathBuf) {
+    let started = Instant::now();
+    std::fs::write(dir.join(OUTLIVES), b"").unwrap();
+    while dir.exists() && !dir.join(DONE).exists() && started.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = std::fs::remove_file(dir.join(OUTLIVES));
+    std::process::exit(0);
+}
+
+/// FR-P8 (3), FR-L31.6a, #1613: an app started right after another one was killed is the one that
+/// opens the windows again, and takes over the unsaved text of the killed app's windows.
+fn fr_p8_windows_a_killed_app_is_finished_at_once() {
+    let dir = scratch_dir();
+    let marker = dir.path().join(live_marker_name(&BackupKey::new("local", "alpha", "/a"), 7));
+    let mut app = Helper(
+        Command::new(std::env::current_exe().unwrap()).env(CHILD, P8_RUNNING).env(CHILD_DIR, dir.path()).stdin(Stdio::null()).spawn().unwrap(),
+    );
+    let started = Instant::now();
+    while !(dir.path().join(HOLDS).exists() && dir.path().join(OUTLIVES).exists()) {
+        assert!(app.0.try_wait().unwrap().is_none(), "the child ended by itself");
+        assert!(started.elapsed() < HELPER_TIME, "the child holds nothing");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(hold_instance(dir.path()).unwrap().is_none(), "the app runs");
+    assert!(marker_is_live(&marker), "its window runs");
+    app.kill();
+    assert!(dir.path().join(OUTLIVES).exists(), "the program it started still runs");
+    assert!(hold_instance(dir.path()).unwrap().is_some(), "the next app opens the windows");
+    assert!(!marker_is_live(&marker), "the next app takes over the text");
+    std::fs::write(dir.path().join(DONE), b"").unwrap();
+    while dir.path().join(OUTLIVES).exists() {
+        assert!(started.elapsed() < HELPER_TIME, "the program it started did not end");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

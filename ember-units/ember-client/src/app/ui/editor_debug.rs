@@ -49,9 +49,60 @@ use crate::app::editor_host::HostCommand;
 enum Editing {
     /// The breakpoint with this id.
     Breakpoint(String),
-    /// A breakpoint that is added when the editor is saved (Code-OSS Add Conditional Breakpoint and
-    /// Add Logpoint). `line` is counted from 1.
-    New { uri: UriComponents, line: u32, log: bool },
+    /// A breakpoint that is added when the editor is saved (Code-OSS Add Conditional Breakpoint,
+    /// Add Logpoint and Add Triggered Breakpoint), with the keyboard in the field `first`. `line`
+    /// is counted from 1.
+    New { uri: UriComponents, line: u32, first: Field },
+}
+
+/// The fields of the breakpoint editor (Code-OSS `BreakpointWidgetContext`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Condition,
+    HitCount,
+    Log,
+    Trigger,
+}
+
+impl Field {
+    /// The one a breakpoint's editor opens in: what the breakpoint uses.
+    fn of(breakpoint: &SourceBreakpoint) -> Self {
+        let (condition, hit) = (breakpoint.condition.is_some(), breakpoint.hit_condition.is_some());
+        if !condition && !hit && breakpoint.log_message.is_some() {
+            Self::Log
+        } else if !condition && hit {
+            Self::HitCount
+        } else if breakpoint.triggered_by.is_some() {
+            Self::Trigger
+        } else {
+            Self::Condition
+        }
+    }
+}
+
+/// A breakpoint another one can wait for.
+#[derive(Debug, Clone, PartialEq)]
+struct TriggerChoice {
+    id: String,
+    path: String,
+    line: u32,
+}
+
+impl TriggerChoice {
+    /// Every breakpoint without a log message, except `own`.
+    fn all(breakpoints: &[SourceBreakpoint], own: Option<&str>) -> Vec<Self> {
+        breakpoints
+            .iter()
+            .filter(|b| b.log_message.is_none() && Some(b.id.as_str()) != own)
+            .map(|b| Self { id: b.id.clone(), path: b.uri.path.clone(), line: b.adapter_line.unwrap_or(b.line) })
+            .collect()
+    }
+
+    /// Its file, from the folder on when it is inside it, and its line.
+    fn label(&self, folder: &str) -> String {
+        let inside = self.path.strip_prefix(folder.trim_end_matches('/')).and_then(|rest| rest.strip_prefix('/'));
+        format!("{}:{}", inside.unwrap_or(&self.path), self.line)
+    }
 }
 
 /// The values the breakpoint editor opens with.
@@ -66,13 +117,18 @@ struct BreakpointDraft {
     condition: Option<String>,
     hit_condition: Option<String>,
     log_message: Option<String>,
+    /// The breakpoint it waits for.
+    triggered_by: Option<String>,
+    /// The ones it can wait for.
+    triggers: Vec<TriggerChoice>,
     enabled: bool,
-    /// The log message has the keyboard as the editor opens, not the condition.
-    log_first: bool,
+    /// The field that has the keyboard as the editor opens.
+    first: Field,
 }
 
 impl BreakpointDraft {
-    fn of(breakpoint: &SourceBreakpoint) -> Self {
+    /// `all` are the breakpoints of the window.
+    fn of(breakpoint: &SourceBreakpoint, all: &[SourceBreakpoint]) -> Self {
         Self {
             id: Some(breakpoint.id.clone()),
             uri: breakpoint.uri.clone(),
@@ -81,12 +137,16 @@ impl BreakpointDraft {
             condition: breakpoint.condition.clone(),
             hit_condition: breakpoint.hit_condition.clone(),
             log_message: breakpoint.log_message.clone(),
+            triggered_by: breakpoint.triggered_by.clone(),
+            triggers: TriggerChoice::all(all, Some(&breakpoint.id)),
             enabled: breakpoint.enabled,
-            log_first: false,
+            first: Field::of(breakpoint),
         }
     }
 
-    fn new(uri: &UriComponents, line: u32, log_first: bool) -> Self {
+    /// A new one. A triggered breakpoint starts with the first it can wait for, as Code-OSS's.
+    fn new(uri: &UriComponents, line: u32, first: Field, all: &[SourceBreakpoint]) -> Self {
+        let triggers = TriggerChoice::all(all, None);
         Self {
             id: None,
             uri: uri.clone(),
@@ -95,8 +155,10 @@ impl BreakpointDraft {
             condition: None,
             hit_condition: None,
             log_message: None,
+            triggered_by: triggers.first().filter(|_| first == Field::Trigger).map(|t| t.id.clone()),
+            triggers,
             enabled: true,
-            log_first,
+            first,
         }
     }
 
@@ -104,19 +166,46 @@ impl BreakpointDraft {
     fn key(&self) -> String {
         match &self.id {
             Some(id) => format!("breakpoint {id}"),
-            None => format!("new {} {} {}", self.log_first, self.line, self.uri.path),
+            None => format!("new {:?} {} {}", self.first, self.line, self.uri.path),
         }
     }
 
-    /// What saving sends. An empty field is none.
-    fn save(&self, condition: String, log: String) -> DebugRequest {
-        let condition = (!condition.trim().is_empty()).then_some(condition);
-        let log_message = (!log.trim().is_empty()).then_some(log);
-        let hit_condition = self.hit_condition.clone();
+    /// What saving sends. An empty field is none, and a breakpoint that waits for another has
+    /// nothing else (`breakpointWidget.close`).
+    fn save(&self, condition: &str, hit_count: &str, log: &str, triggered_by: Option<String>) -> DebugRequest {
+        let filled = |text: &str| (triggered_by.is_none() && !text.trim().is_empty()).then(|| text.to_owned());
+        let (condition, hit_condition, log_message) = (filled(condition), filled(hit_count), filled(log));
         match &self.id {
-            Some(id) => DebugRequest::EditBreakpoint { id: id.clone(), condition, hit_condition, log_message, enabled: self.enabled },
-            None => DebugRequest::AddBreakpoint { uri: self.uri.clone(), line: self.line, column: None, condition, hit_condition, log_message },
+            Some(id) => DebugRequest::EditBreakpoint {
+                id: id.clone(),
+                condition,
+                hit_condition,
+                log_message,
+                triggered_by,
+                enabled: self.enabled,
+            },
+            None => DebugRequest::AddBreakpoint {
+                uri: self.uri.clone(),
+                line: self.line,
+                column: None,
+                condition,
+                hit_condition,
+                log_message,
+                triggered_by,
+            },
         }
+    }
+}
+
+/// The request that turns a breakpoint on or off and keeps the rest of it.
+fn turned(breakpoint: &SourceBreakpoint) -> DebugRequest {
+    DebugRequest::EditBreakpoint {
+        id: breakpoint.id.clone(),
+        condition: breakpoint.condition.clone(),
+        hit_condition: breakpoint.hit_condition.clone(),
+        log_message: breakpoint.log_message.clone(),
+        triggered_by: breakpoint.triggered_by.clone(),
+        enabled: !breakpoint.enabled,
     }
 }
 
@@ -135,6 +224,15 @@ struct GutterMenuAt {
 enum GutterChoice {
     Send(DebugRequest),
     Edit(Editing),
+}
+
+/// A row of that menu.
+#[derive(Debug, Clone, PartialEq)]
+enum GutterRow {
+    Item(String, GutterChoice),
+    /// A submenu.
+    Group(String, Vec<(String, GutterChoice)>),
+    Separator,
 }
 
 #[derive(Default)]
@@ -228,8 +326,8 @@ impl DebugControls {
     /// What the open breakpoint editor shows in the file `uri`, if one is open there.
     fn editing_target(&self, uri: &UriComponents) -> Option<BreakpointDraft> {
         match self.editing.as_ref()? {
-            Editing::Breakpoint(id) => self.view.breakpoints_in(uri).find(|bp| bp.id == *id).map(BreakpointDraft::of),
-            Editing::New { uri: of, line, log } => (of == uri).then(|| BreakpointDraft::new(of, *line, *log)),
+            Editing::Breakpoint(id) => self.view.breakpoints_in(uri).find(|bp| bp.id == *id).map(|bp| BreakpointDraft::of(bp, &self.view.breakpoints)),
+            Editing::New { uri: of, line, first } => (of == uri).then(|| BreakpointDraft::new(of, *line, *first, &self.view.breakpoints)),
         }
     }
 }
@@ -457,8 +555,9 @@ fn breakpoint_gutter(
             None => (' ', ColorRole::Background),
             Some(bp) if !bp.enabled => ('●', ColorRole::Outline),
             Some(bp) if in_session && !bp.verified => ('○', ColorRole::Outline),
+            Some(bp) if bp.triggered_by.is_some() => ('◇', ColorRole::Error),
             Some(bp) if bp.log_message.is_some() => ('▰', ColorRole::Error),
-            Some(bp) if bp.condition.is_some() => ('◆', ColorRole::Error),
+            Some(bp) if bp.condition.is_some() || bp.hit_condition.is_some() => ('◆', ColorRole::Error),
             Some(_) => ('●', ColorRole::Error),
         };
         GutterDecoration::glyph(
@@ -526,72 +625,154 @@ pub(crate) fn gutter_menu_shown(s: &Shared) -> Option<u32> {
     s.debug.peek().gutter_menu.as_ref().map(|at| at.line)
 }
 
-/// The menu's items for a line, in Code-OSS's order.
-fn gutter_menu_items(view: &DebugView, uri: &UriComponents, line: u32) -> Vec<(&'static str, GutterChoice)> {
-    // The one whose mark the gutter draws.
-    match view.breakpoints_in(uri).filter(|bp| bp.line == line).last() {
-        // Code-OSS names a breakpoint with a log message a logpoint.
-        Some(bp) => {
-            let [remove, edit, disable, enable] = if bp.log_message.is_some() {
-                ["로그포인트 제거", "로그포인트 편집", "로그포인트 사용 안 함", "로그포인트 사용"]
-            } else {
-                ["중단점 제거", "중단점 편집", "중단점 사용 안 함", "중단점 사용"]
-            };
+/// The menu's rows for a line, in Code-OSS's order (`getContextMenuActions`).
+fn gutter_menu_rows(view: &DebugView, uri: &UriComponents, line: u32) -> Vec<GutterRow> {
+    let mut there: Vec<&SourceBreakpoint> = view.breakpoints_in(uri).filter(|bp| bp.line == line).collect();
+    there.sort_by_key(|bp| bp.column);
+    let remove = |bp: &SourceBreakpoint| GutterChoice::Send(DebugRequest::RemoveBreakpoint { id: bp.id.clone() });
+    let edit = |bp: &SourceBreakpoint| GutterChoice::Edit(Editing::Breakpoint(bp.id.clone()));
+    let turn = |bp: &SourceBreakpoint| GutterChoice::Send(turned(bp));
+    let mut rows = match there[..] {
+        [] => {
+            let new = |first| GutterChoice::Edit(Editing::New { uri: uri.clone(), line, first });
+            let plain = BreakpointDraft::new(uri, line, Field::Condition, &[]).save("", "", "", None);
             vec![
-                (remove, GutterChoice::Send(DebugRequest::RemoveBreakpoint { id: bp.id.clone() })),
-                (edit, GutterChoice::Edit(Editing::Breakpoint(bp.id.clone()))),
-                (
-                    if bp.enabled { disable } else { enable },
-                    GutterChoice::Send(DebugRequest::EditBreakpoint {
-                        id: bp.id.clone(),
-                        condition: bp.condition.clone(),
-                        hit_condition: bp.hit_condition.clone(),
-                        log_message: bp.log_message.clone(),
-                        enabled: !bp.enabled,
-                    }),
-                ),
+                GutterRow::Item("중단점 추가".into(), GutterChoice::Send(plain)),
+                GutterRow::Item("조건부 중단점 추가".into(), new(Field::Condition)),
+                GutterRow::Item("로그포인트 추가".into(), new(Field::Log)),
+                GutterRow::Item("트리거된 중단점 추가".into(), new(Field::Trigger)),
             ]
         }
-        None => {
-            let new = |log| GutterChoice::Edit(Editing::New { uri: uri.clone(), line, log });
-            let plain = BreakpointDraft::new(uri, line, false).save(String::new(), String::new());
-            vec![("중단점 추가", GutterChoice::Send(plain)), ("조건부 중단점 추가", new(false)), ("로그포인트 추가", new(true))]
+        [bp] => {
+            // Code-OSS names a breakpoint with a log message a logpoint.
+            let kind = if bp.log_message.is_some() { "로그포인트" } else { "중단점" };
+            let on = if bp.enabled { "사용 안 함" } else { "사용" };
+            vec![
+                GutterRow::Item(format!("{kind} 제거"), remove(bp)),
+                GutterRow::Item(format!("{kind} 편집"), edit(bp)),
+                GutterRow::Item(format!("{kind} {on}"), turn(bp)),
+            ]
         }
+        _ => {
+            let each = |what: &dyn Fn(&SourceBreakpoint) -> &'static str, choice: &dyn Fn(&SourceBreakpoint) -> GutterChoice| {
+                let item = |bp: &&SourceBreakpoint| {
+                    let place = bp.column.map_or("줄 중단점".to_owned(), |column| format!("{column}열의 인라인 중단점"));
+                    (format!("{place} {}", what(bp)), choice(bp))
+                };
+                there.iter().map(item).collect::<Vec<_>>()
+            };
+            vec![
+                GutterRow::Group("중단점 제거".into(), each(&|_| "제거", &remove)),
+                GutterRow::Group("중단점 편집".into(), each(&|_| "편집", &edit)),
+                GutterRow::Group("중단점 사용/사용 안 함".into(), each(&|bp| if bp.enabled { "사용 안 함" } else { "사용" }, &turn)),
+            ]
+        }
+    };
+    if view.active_session().is_some_and(|s| matches!(s.state, SessionState::Stopped { .. })) {
+        rows.push(GutterRow::Separator);
+        rows.push(GutterRow::Item("줄까지 실행".into(), GutterChoice::Send(DebugRequest::RunToLine { uri: uri.clone(), line })));
+    }
+    rows
+}
+
+/// The width of the menu and of its submenus.
+const GUTTER_MENU_WIDTH: f32 = 240.0;
+/// The height of the first `n` rows.
+fn gutter_rows_height(rows: &[GutterRow], n: usize) -> f32 {
+    let height = |row: &GutterRow| if *row == GutterRow::Separator { super::editor_menu::SEP_H } else { super::editor_menu::ROW_H };
+    rows.iter().take(n).map(height).sum()
+}
+
+/// A place kept inside the code area, for a box this high.
+fn inside_pane(x: f32, y: f32, height: f32, pane: Option<PaneBox>) -> (f32, f32) {
+    match pane {
+        Some(pane) => (
+            x.min(pane.x + pane.width - GUTTER_MENU_WIDTH).max(pane.x),
+            y.min(pane.y + pane.height - height).max(pane.y),
+        ),
+        None => (x, y),
     }
 }
 
-/// The menu's width, and its height with the three items it has, as `.ed-menu` draws them.
-const GUTTER_MENU_WIDTH: f32 = 240.0;
-const GUTTER_MENU_HEIGHT: f32 = 114.0;
-
 /// The menu opens at the pointer and stays inside the code area.
-fn gutter_menu_style(x: f32, y: f32, pane: Option<PaneBox>) -> String {
-    let (x, y) = match pane {
-        Some(pane) => (
-            x.min(pane.x + pane.width - GUTTER_MENU_WIDTH).max(pane.x),
-            y.min(pane.y + pane.height - GUTTER_MENU_HEIGHT).max(pane.y),
-        ),
-        None => (x, y),
-    };
+fn gutter_menu_place(x: f32, y: f32, rows: &[GutterRow], pane: Option<PaneBox>) -> (f32, f32) {
+    let empty = super::editor_menu::menu_height(0);
+    inside_pane(x, y, gutter_rows_height(rows, rows.len()) + empty, pane)
+}
+
+/// The submenu of row `row`, which has `items` items, opens level with it: right of the menu at
+/// `menu`, or left of it where the right has no room.
+fn gutter_submenu_place(menu: (f32, f32), rows: &[GutterRow], row: usize, items: usize, pane: Option<PaneBox>) -> (f32, f32) {
+    let right = menu.0 + GUTTER_MENU_WIDTH;
+    let fits = pane.is_none_or(|pane| right + GUTTER_MENU_WIDTH <= pane.x + pane.width);
+    let x = if fits { right } else { menu.0 - GUTTER_MENU_WIDTH };
+    inside_pane(x, menu.1 + gutter_rows_height(rows, row), super::editor_menu::menu_height(items), pane)
+}
+
+fn gutter_menu_style((x, y): (f32, f32)) -> String {
     format!("position:fixed; left:{x:.0}px; top:{y:.0}px; right:auto; width:{GUTTER_MENU_WIDTH:.0}px;")
 }
 
 #[component]
 fn GutterMenu(
     line: u32,
-    items: Vec<(&'static str, GutterChoice)>,
-    style: String,
+    rows: Vec<GutterRow>,
+    x: f32,
+    y: f32,
+    pane: Option<PaneBox>,
     choose: EventHandler<GutterChoice>,
     close: EventHandler<()>,
 ) -> Element {
+    // The row whose submenu is open.
+    let mut open = use_hook(|| Signal::new(None::<usize>));
+    let shown = *open.read();
+    let place = gutter_menu_place(x, y, &rows, pane);
+    let submenu = shown.and_then(|row| match rows.get(row) {
+        Some(GutterRow::Group(label, items)) => {
+            let style = gutter_menu_style(gutter_submenu_place(place, &rows, row, items.len(), pane));
+            Some((label.clone(), items.clone(), style))
+        }
+        _ => None,
+    });
+    let style = gutter_menu_style(place);
     rsx! {
         div { class: "ed-scrim", onclick: move |_| close.call(()), oncontextmenu: move |event| { event.prevent_default(); close.call(()); } }
         div { id: "debug-gutter-menu", class: "ed-menu ed-tabmenu", role: "menu", "aria-label": "{line}행 중단점 메뉴", style: "{style}",
             onkeydown: move |event| if event.key() == Key::Escape { close.call(()); },
-            for (i, (label, choice)) in items.into_iter().enumerate() {
-                button { key: "{label}", id: "debug-gutter-menu-{i}", role: "menuitem", autofocus: i == 0,
-                    onclick: move |_| choose.call(choice.clone()),
-                    span { class: "spacer", "{label}" }
+            for (i, row) in rows.into_iter().enumerate() {
+                {
+                    match row {
+                        GutterRow::Separator => rsx! { div { key: "{i}", class: "ed-msep", role: "separator" } },
+                        GutterRow::Item(label, choice) => rsx! {
+                            button { key: "{i}", id: "debug-gutter-menu-{i}", role: "menuitem", autofocus: i == 0,
+                                onclick: move |_| choose.call(choice.clone()),
+                                span { class: "spacer", "{label}" }
+                            }
+                        },
+                        GutterRow::Group(label, _) => {
+                            let on = shown == Some(i);
+                            rsx! {
+                                button { key: "{i}", id: "debug-gutter-menu-{i}", role: "menuitem", autofocus: i == 0,
+                                    "aria-haspopup": "menu", "aria-expanded": "{on}",
+                                    style: if on { "background:var(--hover);" } else { "" },
+                                    onclick: move |_| open.set((!on).then_some(i)),
+                                    span { class: "spacer", "{label}" }
+                                    {icon_tone("chev", 12, "")}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((label, items, style)) = submenu {
+            div { id: "debug-gutter-submenu", class: "ed-menu ed-tabmenu", role: "menu", "aria-label": "{label}", style: "{style}",
+                onkeydown: move |event| if event.key() == Key::Escape { close.call(()); },
+                for (i, (label, choice)) in items.into_iter().enumerate() {
+                    button { key: "{i}", id: "debug-gutter-submenu-{i}", role: "menuitem",
+                        onclick: move |_| choose.call(choice.clone()),
+                        span { class: "spacer", "{label}" }
+                    }
                 }
             }
         }
@@ -603,14 +784,14 @@ pub(crate) fn gutter_menu(s: &Shared, path: &str) -> Element {
     let Some(uri) = s.uris.borrow().get(path).cloned() else { return rsx! {} };
     let debug = s.debug.read();
     let Some(at) = debug.gutter_menu.clone().filter(|at| at.uri == uri) else { return rsx! {} };
-    let items = gutter_menu_items(&debug.view, &uri, at.line);
-    let style = gutter_menu_style(at.x, at.y, super::editor_language::view::pane_box());
+    let rows = gutter_menu_rows(&debug.view, &uri, at.line);
+    let pane = super::editor_language::view::pane_box();
     let host = s.host.clone();
     let mut debug = s.debug;
     let (chosen, closed) = (s.pending_focus.clone(), s.pending_focus.clone());
     let (chosen_path, closed_path) = (path.to_owned(), path.to_owned());
     rsx! {
-        GutterMenu { line: at.line, items, style,
+        GutterMenu { line: at.line, rows, x: at.x, y: at.y, pane,
             choose: move |choice| {
                 debug.write().gutter_menu = None;
                 match choice {
@@ -766,29 +947,59 @@ fn RunPicker(
     }
 }
 
-/// The condition and log-message editor of one breakpoint (Code-OSS `breakpointWidget.ts`),
-/// open from the moment it shows: it shows only when asked for (FR-L31.42, #1158).
+/// The editor of one breakpoint (Code-OSS `breakpointWidget.ts`): its condition, hit count and log
+/// message, or the breakpoint it waits for. It is open from the moment it shows: it shows only when
+/// asked for (FR-L31.42, #1158).
 #[component]
-fn BreakpointEditor(breakpoint: BreakpointDraft, style: String, send: EventHandler<DebugRequest>, close: EventHandler<()>) -> Element {
-    let initial_condition = breakpoint.condition.clone().unwrap_or_default();
-    let initial_log = breakpoint.log_message.clone().unwrap_or_default();
-    let mut condition = use_hook(|| Signal::new(initial_condition));
-    let mut log = use_hook(|| Signal::new(initial_log));
+fn BreakpointEditor(breakpoint: BreakpointDraft, folder: String, style: String, send: EventHandler<DebugRequest>, close: EventHandler<()>) -> Element {
+    let field = |text: &Option<String>| {
+        let text = text.clone().unwrap_or_default();
+        use_hook(|| Signal::new(text))
+    };
+    let mut condition = field(&breakpoint.condition);
+    let mut hit_count = field(&breakpoint.hit_condition);
+    let mut log = field(&breakpoint.log_message);
+    let initial_trigger = breakpoint.triggered_by.clone();
+    let mut trigger = use_hook(|| Signal::new(initial_trigger));
+    // One that was removed while the editor is open is no choice any more.
+    let waits_for = trigger.read().clone().filter(|id| breakpoint.triggers.iter().any(|t| t.id == *id));
+    let choices: Vec<(Option<String>, String)> = std::iter::once((None, "없음".to_owned()))
+        .chain(breakpoint.triggers.iter().map(|t| (Some(t.id.clone()), t.label(&folder))))
+        .collect();
     let line = breakpoint.line;
     let action = if breakpoint.id.is_some() { "편집" } else { "추가" };
-    let log_first = breakpoint.log_first;
+    let first = breakpoint.first;
+    let saved_trigger = waits_for.clone();
     rsx! {
         form { id: "debug-breakpoint-editor", class: "ed-debug-popup", style: "{style}", "aria-label": "{line}행 중단점 {action}",
             onkeydown: move |event| if event.key() == Key::Escape { close.call(()); },
             onsubmit: move |event| {
                 event.prevent_default();
-                send.call(breakpoint.save(condition.read().clone(), log.read().clone()));
+                send.call(breakpoint.save(&condition.read(), &hit_count.read(), &log.read(), saved_trigger.clone()));
                 close.call(());
             },
-            label { "for": "debug-breakpoint-condition", "조건" }
-            input { id: "debug-breakpoint-condition", class: "ed-dbg-input", autofocus: !log_first, value: "{condition}", oninput: move |e| condition.set(e.value()) }
-            label { "for": "debug-breakpoint-log", "로그 메시지" }
-            input { id: "debug-breakpoint-log", class: "ed-dbg-input", autofocus: log_first, value: "{log}", oninput: move |e| log.set(e.value()) }
+            if waits_for.is_none() {
+                label { "for": "debug-breakpoint-condition", "조건" }
+                input { id: "debug-breakpoint-condition", class: "ed-dbg-input", autofocus: first == Field::Condition, value: "{condition}", oninput: move |e| condition.set(e.value()) }
+                label { "for": "debug-breakpoint-hit", "적중 횟수" }
+                input { id: "debug-breakpoint-hit", class: "ed-dbg-input", autofocus: first == Field::HitCount, value: "{hit_count}", oninput: move |e| hit_count.set(e.value()) }
+                label { "for": "debug-breakpoint-log", "로그 메시지" }
+                input { id: "debug-breakpoint-log", class: "ed-dbg-input", autofocus: first == Field::Log, value: "{log}", oninput: move |e| log.set(e.value()) }
+            }
+            label { "기다릴 중단점" }
+            for (i, (id, label)) in choices.into_iter().enumerate() {
+                {
+                    let on = id == waits_for;
+                    rsx! {
+                        button { key: "{i}", id: "debug-breakpoint-trigger-{i}", r#type: "button", class: "ed-pj", role: "radio", "aria-checked": "{on}",
+                            autofocus: on && first == Field::Trigger,
+                            onclick: move |_| trigger.set(id.clone()),
+                            span { class: "ed-mchk", if on { {icon_tone("check", 14, "text")} } }
+                            span { class: "ellipsis", "{label}" }
+                        }
+                    }
+                }
+            }
             button { id: "debug-save-breakpoint", r#type: "submit", class: "ed-pj", "저장" }
             button { id: "debug-cancel-breakpoint", r#type: "button", class: "ed-pj", onclick: move |_| close.call(()), "취소" }
         }
@@ -920,10 +1131,11 @@ pub(crate) fn edit_breakpoint(s: &Shared, id: String) {
     debug.write().editing = Some(Editing::Breakpoint(id));
 }
 
-/// The room the breakpoint editor needs under its line: its two fields, two buttons and padding.
-const BREAKPOINT_EDITOR_ROOM: f32 = 200.0;
-/// The most it takes and its width, as `.ed-debug-popup` draws it.
-const BREAKPOINT_EDITOR_MAX: f32 = 260.0;
+/// The room the breakpoint editor needs under its line: its three fields, the list with one
+/// choice, two buttons and padding. A longer list scrolls.
+const BREAKPOINT_EDITOR_ROOM: f32 = 300.0;
+/// The most it takes, and its width as `.ed-debug-popup` draws it.
+const BREAKPOINT_EDITOR_MAX: f32 = 400.0;
 const BREAKPOINT_EDITOR_WIDTH: f32 = 240.0;
 
 /// Where the breakpoint editor stands (#1542): under its breakpoint's line, as Code-OSS's
@@ -993,7 +1205,7 @@ pub(crate) fn breakpoint_editor(s: &Shared, path: &str) -> Element {
     let mut debug = s.debug;
     let (focus, path) = (s.pending_focus.clone(), path.to_owned());
     rsx! {
-        BreakpointEditor { key: "{id}", breakpoint, style,
+        BreakpointEditor { key: "{id}", breakpoint, folder: s.folder.clone(), style,
             send: move |request| { host.send(HostCommand::Debug(request)); },
             close: move |_| {
                 // The code editor has the keyboard again, as Code-OSS's widget gives it back.

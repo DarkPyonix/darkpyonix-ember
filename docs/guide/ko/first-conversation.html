@@ -38,6 +38,7 @@
         <li><a href="terminals.html">영구 터미널</a></li>
         <li><a href="browser.html">원격 브라우저</a></li>
         <li><a href="agents.html">에이전트</a></li>
+        <li><a href="integrations.html">연동</a></li>
         <li><a href="troubleshooting.html">문제 해결</a></li>
       </ul>
       <h2>이 페이지</h2>
@@ -181,8 +182,8 @@
       아무도 보고 있지 않은 세션은 <code>EMBER_IDLE_SECS</code>(기본 300초)가 지나면 에이전트
       프로세스를 내려놓습니다. 다음 메시지가 에이전트 고유의 이어 가기(Claude Code는
       <code>--resume</code>, Codex는 스레드 재개)로 다시 시작하므로 에이전트는 맥락을 잃지 않습니다.
-      클라이언트에 열려 있는 세션은 살아 있게 유지됩니다. 턴 도중에 메인 서버가 재시작되면 그 세션은
-      유휴 상태로 표시되고 같은 방식으로 이어집니다.
+      클라이언트에 열려 있는 세션은 살아 있게 유지됩니다. 턴 도중에 메인 서버가 재시작되어도 에이전트는 계속
+      실행되고, 새 서버가 다시 이어받습니다(<a href="install.html#server-update">서버 업데이트와 재시작</a>).
     </p>
 
     <h2 id="organise">세션 정리</h2>

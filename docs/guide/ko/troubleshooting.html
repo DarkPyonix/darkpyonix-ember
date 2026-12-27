@@ -38,6 +38,7 @@
         <li><a href="terminals.html">영구 터미널</a></li>
         <li><a href="browser.html">원격 브라우저</a></li>
         <li><a href="agents.html">에이전트</a></li>
+        <li><a href="integrations.html">연동</a></li>
         <li><a href="troubleshooting.html" aria-current="page">문제 해결</a></li>
       </ul>
       <h2>이 페이지</h2>
@@ -79,7 +80,7 @@
     </figure>
     <p>
       시작할 때의 경고는 읽어 볼 만합니다. 서버는 그때 찾지 못한 선택 요소(<code>ember-exec</code>,
-      <code>ember-a2a</code>, 브라우저)와 꺼져 있는 기능을 알려 줍니다.
+      <code>ember-a2a</code>, <code>ember-shim</code>, 브라우저)와 꺼져 있는 기능을 알려 줍니다.
     </p>
 
     <h2 id="client">클라이언트</h2>
@@ -136,6 +137,13 @@
       보여 줍니다. <code>POST /api/accounts/{id}/check</code> 는 에이전트 자체의 로그인 상태
       명령을 실행하고, <code>POST /api/accounts/{id}/clear-limit</code> 는 사용 한도 표시를
       지웁니다.
+    </p>
+
+    <h3>서버를 멈추면 에이전트도 멈춤</h3>
+    <p>
+      서버는 옆에서 <code>ember-shim</code> 을 찾지 못하면 시작할 때 "session shims off"를 로그에 남깁니다.
+      릴리스 압축 파일을 다시 풀고 모든 파일을 한 폴더에 두세요. 0.3.1 이하에서 처음 올릴 때는 실행 중인
+      에이전트가 항상 멈춥니다(<a href="install.html#server-update">설치</a>).
     </p>
 
     <h2 id="computers">컴퓨터와 전환</h2>
@@ -230,7 +238,7 @@
     </ul>
 
     <nav class="pagenav" aria-label="페이지 이동">
-      <a class="prev" href="agents.html"><span>이전</span>&larr; 에이전트</a>
+      <a class="prev" href="integrations.html"><span>이전</span>&larr; 연동</a>
       <a class="next" href="index.html"><span>다음</span>개요 &rarr;</a>
     </nav>
   </main>

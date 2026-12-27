@@ -139,12 +139,12 @@ getrandom = "0.3"
 # Both are git revs, not crates.io versions: compose-rust 0.0.12 and dioxus-compose 0.0.1 are
 # published, but neither release contains the revs below (schema turn 3 came after them), and
 # dioxus-compose takes compose-rust by git, so this crate does too and the lock has one copy.
-# dioxus-compose 424b9506 (a breakpoint row's buttons show under the pointer, dioxus-compose#383,
-# and the code editor's `document_key`, dioxus-compose#389); the compose-rust rev is the one that
-# dioxus-compose rev pins (7b1eab9c: Quit saves first, compose-rust#1308, and the .deb and .rpm hold
-# every program of the app, compose-rust#1321), so the lock has one compose-rust.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "7b1eab9c643e96787962c142f6d22c87ecf6621a", default-features = false }
-dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "424b95068876206d1ef6fd1a8c178ca7107c686f" }
+# dioxus-compose bc73309b (the row under a resting pointer is the hovered one after a scroll,
+# dioxus-compose#391); the compose-rust rev is the one that dioxus-compose rev pins (4beeed85: a
+# picture, a long word or a deep SVG never ends the app, compose-rust#1333), so the lock has one
+# compose-rust.
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "38db6d9dd668b6d0577dacb845faeee88bb3cfcb", default-features = false }
+dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "c52c71ae61b39c3c72fc4a0d0a9d4f9a90f62c07" }
 
 # The network driver, one crate (INTENT D58). Its transport, so the app can join a server as a
 # device (SPEC FR-N9, #856): its device key, the bind, and the dialer `Api::over_transport`

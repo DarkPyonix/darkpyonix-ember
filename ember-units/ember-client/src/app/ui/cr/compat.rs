@@ -14,7 +14,7 @@ use compose_rust::{Alignment, Color, ColorRole, Paint, ShapeRole, SpaceRole, Tex
 use crate::core::LauncherStatus;
 
 use super::a2ui_view::{A2uiBlock, A2uiTurns};
-use super::components::{resolve_paint, Label, Txt};
+use super::components::{resolve_paint, BodyTxt, Label, Txt, WrapLabel};
 use crate::app::a2ui::is_a2ui_lang;
 use super::theme::*;
 use super::theme::Palette;
@@ -314,18 +314,21 @@ pub fn MessageText(text: &str, ink: Option<ColorRole>) {
 }
 
 /// [`MessageText`] for a message of a conversation: with the conversation's A2UI surfaces and
-/// the message's seq, an `a2ui` block draws its surface instead of its code.
+/// the message's seq, an `a2ui` block draws its surface instead of its code, and a word too long
+/// for its line breaks inside it. Without a conversation (the text of an A2UI surface, which is
+/// often a label) a word stays whole.
 pub fn MessageTextIn(text: &str, ink: Option<ColorRole>, a2ui: Option<(&A2uiTurns, i64)>) {
     let blocks = parse_markdown_blocks(text);
+    let long_words = a2ui.is_some();
     let mut a2ui_index = 0usize;
     let paint_ink = ink.map(Paint::Role);
     { use ::compose_rust::ui::SelectionContainer; SelectionContainer!({
         match blocks.as_slice() {
             [] => {
-                Txt(text, TypeRole::Body, paint_ink, None, None, None, None);
+                BodyTxt(text, paint_ink, None, long_words);
             }
             [MdBlock::Paragraph(body)] => {
-                Txt(body, TypeRole::Body, paint_ink, None, None, None, None);
+                BodyTxt(body, paint_ink, None, long_words);
             }
             _ => {
                 let p = ember_theme().palette;
@@ -334,7 +337,7 @@ pub fn MessageTextIn(text: &str, ink: Option<ColorRole>, a2ui: Option<(&A2uiTurn
                     for block in &blocks {
                         match block {
                             MdBlock::Paragraph(body) => {
-                                Txt(body, TypeRole::Body, paint_ink, None, None, None, None);
+                                BodyTxt(body, paint_ink, None, long_words);
                             }
                             MdBlock::Heading { level, text: heading } => {
                                 let fs = match level {
@@ -342,7 +345,11 @@ pub fn MessageTextIn(text: &str, ink: Option<ColorRole>, a2ui: Option<(&A2uiTurn
                                     2 => Fs::Md,
                                     _ => Fs::Sm,
                                 };
-                                Label(heading, fs, Weight::Semibold, heading_color, None);
+                                if long_words {
+                                    WrapLabel(heading, fs, Weight::Semibold, heading_color, None);
+                                } else {
+                                    Label(heading, fs, Weight::Semibold, heading_color, None);
+                                }
                             }
                             MdBlock::Code { lang, code, closed } => {
                                 let is_a2ui = lang.as_deref().is_some_and(is_a2ui_lang);
@@ -361,7 +368,7 @@ pub fn MessageTextIn(text: &str, ink: Option<ColorRole>, a2ui: Option<(&A2uiTurn
                             MdBlock::ListItem { marker, text: item } => {
                                 { use ::compose_rust::ui::Row; Row!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                                     Txt(marker, TypeRole::Body, paint_ink, None, None, None, None);
-                                    Txt(item, TypeRole::Body, paint_ink, None, None, Some(1.0), None);
+                                    BodyTxt(item, paint_ink, Some(1.0), long_words);
                                 }) };
                             }
                             MdBlock::Blockquote(quote) => {
@@ -371,7 +378,7 @@ pub fn MessageTextIn(text: &str, ink: Option<ColorRole>, a2ui: Option<(&A2uiTurn
                                         .min_height(18.0)
                                         .background(paint(p.muted))
                                         .shape_role(ShapeRole::Full)) };
-                                    Txt(quote, TypeRole::Body, Some(paint(p.muted)), None, None, Some(1.0), None);
+                                    BodyTxt(quote, Some(paint(p.muted)), Some(1.0), long_words);
                                 }) };
                             }
                         }
@@ -424,6 +431,7 @@ pub fn Banner(text: &str, tone: Tone) {
 mod tests {
     use super::*;
     use compose_rust::protocol::{decode_batch, Mutation, PropertyValue};
+    use compose_rust::schema::PropertyKind;
     use compose_rust::{Host, Recomposer};
 
     #[test]
@@ -611,6 +619,41 @@ mod tests {
                 MdBlock::Blockquote("verified on ci".to_string()),
             ]
         );
+    }
+
+    /// SPEC FR-L5 (compose-rust#1334): every text of a message breaks a word too long for its
+    /// line; fenced code, its language and a list's marker do not, nor does an A2UI surface's text.
+    #[test]
+    fn fr_l5_a_long_word_breaks_inside_its_line_in_a_message() {
+        const MD: &str = "# head\n\nsee `code` here\n\n|cell|b|\n|-|-|\n\n- item\n\n> quote\n\n```rust\nfenced\n```";
+        fn breaking(content: fn()) -> Vec<(String, bool)> {
+            let mut host = Host::new(move || Box::new(Recomposer::new(content)));
+            let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+            batch
+                .iter()
+                .filter_map(|m| match m {
+                    Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) } => Some((node_id, s)),
+                    _ => None,
+                })
+                .map(|(node, s)| {
+                    let on = batch.iter().any(
+                        |m| matches!(m, Mutation::SetProp { node_id, property: PropertyKind::OverflowWrap, .. } if node_id == node),
+                    );
+                    (s.to_string(), on)
+                })
+                .collect()
+        }
+        let in_message = breaking(|| MessageTextIn(MD, None, Some((&A2uiTurns::default(), 1))));
+        let on = |part: &str| in_message.iter().find(|(s, _)| s.contains(part)).unwrap_or_else(|| panic!("{part}: {in_message:?}")).1;
+        for part in ["head", "code", "cell", "item", "quote"] {
+            assert!(on(part), "{part} breaks inside its line: {in_message:?}");
+        }
+        for part in ["fenced", "rust", "\u{2022}"] {
+            assert!(!on(part), "{part} stays whole: {in_message:?}");
+        }
+        let one = breaking(|| MessageTextIn("one", None, Some((&A2uiTurns::default(), 1))));
+        assert_eq!(one, [("one".to_string(), true)], "a message of one paragraph too");
+        assert!(breaking(|| MessageText(MD, None)).iter().all(|(_, on)| !on), "a surface's labels stay whole");
     }
 
     #[test]

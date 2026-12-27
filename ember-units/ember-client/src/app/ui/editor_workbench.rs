@@ -712,7 +712,7 @@ fn editor_pane() -> Element {
         on_save: move |e: compose_rust::code::SaveRequest| { if !crate::app::ui::editor_states::view::manual_save_allowed(&save_s, &save_uri.path) { return; } let event = save_s.bridge.borrow().on_save_requested(&save_uri, e.version); send(&save_s, event); save_s.scm.refresh(); },
         // FR-L31.42: while a thread is stopped the debug hover takes the rest first (Code-OSS shows it
         // instead of the language hover).
-        on_hover: move |e: compose_rust::code::CodeHover| { let phase = match e.phase { compose_rust::schema::HoverPhase::Rest => EditorHoverPhase::Rest, _ => EditorHoverPhase::Leave }; if super::editor_debug_hover::view::code_hover(&hover_s, &hover_uri, e.decoration.unwrap_or(0), pos(e.position), phase) { return; } let event = hover_s.bridge.borrow().on_code_hovered(&hover_uri, e.decoration.unwrap_or(0), pos(e.position), phase); send(&hover_s, event); },
+        on_hover: move |e: compose_rust::code::CodeHover| { let phase = match e.phase { compose_rust::schema::HoverPhase::Rest => EditorHoverPhase::Rest, _ => EditorHoverPhase::Leave }; if super::editor_debug_hover::view::code_hover(&hover_s, &hover_uri, e.decoration.unwrap_or(0), pos(e.position), phase, e.modifiers.alt()) { return; } let event = hover_s.bridge.borrow().on_code_hovered(&hover_uri, e.decoration.unwrap_or(0), pos(e.position), phase); send(&hover_s, event); },
         on_decoration_click: move |id| {
             if !super::editor_debug::activate_gutter(&click_s, &click_uri, id) {
                 let event = click_s.bridge.borrow().on_decoration_activated(&click_uri, id);

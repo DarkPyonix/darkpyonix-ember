@@ -9,8 +9,8 @@
 //! session layer evaluates it in the `hover` context or looks it up in the frame's scopes, and a
 //! structured value opens as a tree whose children load as it expands (`variablesReference`).
 //! Where there is no expression, or it has no value there, the language hover shows, as
-//! `showHover` falls back to `showEditorHover`. Alt (Option on macOS) switches a shown debug
-//! hover to the language hover (#84561), and the card says so. A key other than Ctrl, Cmd and
+//! `showHover` falls back to `showEditorHover`. While Alt (Option on macOS) is held the language
+//! hover shows instead (#84561), and the card says so. A key other than Ctrl, Cmd and
 //! Alt, or a press in the editor, hides it (`onKeyDown`, `onEditorMouseDown`). The card stays
 //! while the pointer moves onto it (`editor.hover.sticky`), and goes `editor.hover.hidingDelay`
 //! (300 ms) after the pointer left the expression for somewhere else.
@@ -92,8 +92,11 @@ pub(crate) enum RestStep {
     /// The debug hover asks for the value; the language hover is hidden meanwhile
     /// (`preventDefaultEditorHover`).
     Debug(Box<DebugRequest>),
-    /// The same expression is shown or asked for already (`ShowDebugHoverResult.NOT_CHANGED`).
+    /// The same expression is shown or asked for already (`ShowDebugHoverResult.NOT_CHANGED`),
+    /// or the pointer has not moved since the last rest.
     Keep,
+    /// Alt was let go: the language hover goes, and the pointer's next place shows the next hover.
+    Nothing,
 }
 
 /// What the answer to a hover does.
@@ -144,16 +147,16 @@ pub(crate) struct CardModel {
 pub(crate) struct DebugHover {
     pending: Option<(u64, HoverTarget)>,
     shown: Option<Shown>,
-    /// Alt was pressed over this pointer: the language hover shows there until the pointer rests
-    /// somewhere else. Code-OSS waits for the key's release instead, which the code editor does
-    /// not report (a toolkit gap, see the module's notes in SPEC FR-L31.42).
-    alt_at: Option<(UriComponents, WidgetPos)>,
+    /// Where the pointer rested last (`hoverPosition`), and whether Alt was held then
+    /// (`altPressed`). The code editor says a rest again when the keys held change.
+    rested: Option<(UriComponents, WidgetPos)>,
+    alt: bool,
     on_card: bool,
     left_at: Option<Instant>,
 }
 
 impl DebugHover {
-    /// The pointer rests at `pos` of `uri`, whose line is `line_text`.
+    /// The pointer rests at `pos` of `uri`, whose line is `line_text`, with Alt held or not.
     pub fn rest(
         &mut self,
         view: &DebugView,
@@ -161,20 +164,26 @@ impl DebugHover {
         line_text: &str,
         pos: WidgetPos,
         decoration: u64,
+        alt: bool,
     ) -> RestStep {
         self.left_at = None;
-        if let Some((at_uri, at)) = &self.alt_at {
-            if at_uri == uri && *at == pos {
-                return RestStep::Language;
-            }
-            self.alt_at = None;
-        }
+        let again = self.rested.take().is_some_and(|(at_uri, at)| at_uri == *uri && at == pos);
+        let alt_before = std::mem::replace(&mut self.alt, alt);
         // Only while a thread is stopped, and only in the file of the focused frame
         // (`showHover`: `sf.source.uri` is the model's).
         let Some(focus) = view.focused_location().filter(|f| same_resource(&f.uri, uri)) else {
             self.hide();
             return RestStep::Language;
         };
+        self.rested = Some((uri.clone(), pos));
+        if alt {
+            let shown = self.shown.is_some();
+            self.hide();
+            return if shown || !again { RestStep::Language } else { RestStep::Keep };
+        }
+        if again {
+            return if alt_before { RestStep::Nothing } else { RestStep::Keep };
+        }
         // The word rule's expression; the session core asks a language extension's
         // `EvaluatableExpressionProvider` first, so a rest with none still asks.
         let found = expression_at(line_text, pos.col + 1);
@@ -315,23 +324,10 @@ impl DebugHover {
         })
     }
 
-    /// Alt went down: a shown debug hover gives way to the language hover at its pointer, which
-    /// is returned (`altListener`). A hover still being asked for is dropped.
-    pub fn alt_pressed(&mut self) -> Option<HoverTarget> {
-        let target = self
-            .shown
-            .as_ref()
-            .map(|s| s.target.clone())
-            .or_else(|| self.pending.as_ref().map(|(_, t)| t.clone()))?;
-        let was_shown = self.shown.is_some();
-        self.alt_at = Some((target.uri.clone(), target.pointer));
-        self.hide();
-        was_shown.then_some(target)
-    }
-
     /// The pointer left the expression (`CodeHover` `Leave`): the card goes after
     /// [`HIDING_DELAY`] unless the pointer is on it.
     pub fn leave(&mut self, now: Instant) {
+        self.rested = None;
         if self.shown.is_some() || self.pending.is_some() {
             self.left_at = Some(now);
         }
@@ -439,15 +435,10 @@ impl DebugHover {
     }
 }
 
-/// Whether a key is Alt alone, as the focused code editor offers it (`on_key_preview`).
-pub(crate) fn is_alt_alone(key: compose_rust::Key, text: &str, alt: bool) -> bool {
-    alt && key == compose_rust::Key::Other && text.is_empty()
-}
-
 /// Whether a key leaves the hover up: Ctrl or Cmd alone (the stop key of `onKeyDown`), or Alt,
-/// which switches it instead.
-pub(crate) fn keeps_hover(key: compose_rust::Key, text: &str, ctrl: bool, alt: bool, meta: bool) -> bool {
-    key == compose_rust::Key::Other && text.is_empty() && (ctrl || alt || meta)
+/// whose rest switches it. The code editor names a modifier key in `text`, as the DOM does.
+pub(crate) fn keeps_hover(key: compose_rust::Key, text: &str) -> bool {
+    key == compose_rust::Key::Other && matches!(text, "Control" | "Alt" | "Meta")
 }
 
 /// The card's tip (Code-OSS `quickTip`).
@@ -569,7 +560,7 @@ pub(crate) mod view {
 
     /// The code editor's hover event. Returns `true` when the debug hover took it, so the
     /// language hover does not see it.
-    pub fn code_hover(s: &Shared, uri: &UriComponents, decoration: u64, pos: WidgetPos, phase: HoverPhase) -> bool {
+    pub fn code_hover(s: &Shared, uri: &UriComponents, decoration: u64, pos: WidgetPos, phase: HoverPhase, alt: bool) -> bool {
         if phase == HoverPhase::Leave {
             hover(s, |h| h.leave(Instant::now()));
             // Wake the window when the card's time is up.
@@ -586,13 +577,17 @@ pub(crate) mod view {
             doc.text.split('\n').nth(pos.line as usize).unwrap_or("").to_owned()
         };
         let view = s.bridge.borrow().debug().clone();
-        let step = hover(s, |h| h.rest(&view, uri, &line_text, pos, decoration));
+        let step = hover(s, |h| h.rest(&view, uri, &line_text, pos, decoration, alt));
         match step {
             RestStep::Language => {
                 redraw(s);
                 false
             }
             RestStep::Keep => true,
+            RestStep::Nothing => {
+                language(s, uri, decoration, pos, HoverPhase::Leave);
+                true
+            }
             RestStep::Debug(request) => {
                 // `preventDefaultEditorHover`: the language hover goes while the value is asked for.
                 language(s, uri, decoration, pos, HoverPhase::Leave);
@@ -658,17 +653,10 @@ pub(crate) mod view {
         }
     }
 
-    /// A key the focused code editor offers: Alt switches to the language hover, Ctrl and Cmd
-    /// keep the hover, any other key hides it. The key goes on either way.
+    /// A key the focused code editor offers: Ctrl, Cmd and Alt keep the hover, any other key hides
+    /// it. The key goes on either way.
     pub fn code_key(s: &Shared, event: &compose_rust::KeyEvent) {
-        if super::is_alt_alone(event.key(), event.text(), event.alt_key()) {
-            if let Some(target) = hover(s, |h| h.alt_pressed()) {
-                show_language(s, &target);
-            }
-            redraw(s);
-            return;
-        }
-        if !super::keeps_hover(event.key(), event.text(), event.ctrl_key(), event.alt_key(), event.meta_key()) {
+        if !super::keeps_hover(event.key(), event.text()) {
             hide(s);
         }
     }

@@ -770,7 +770,7 @@ pub mod view {
     /// focus can stay in the code editor; otherwise Escape closes the parameter hint and language
     /// chords run their features. Any other key goes on to the editor.
     pub fn code_key(s: &Shared, event: &compose_rust::KeyEvent) {
-        // FR-L31.42: Alt switches the debug hover to this hover, another key hides it.
+        // FR-L31.42: a key other than Ctrl, Cmd and Alt hides the debug hover.
         crate::app::ui::editor_debug_hover::view::code_key(s, event);
         let open_list = sheet_here(s).filter(|(sheet, _)| super::is_code_routed_list(sheet));
         if let Some((sheet, seq)) = open_list

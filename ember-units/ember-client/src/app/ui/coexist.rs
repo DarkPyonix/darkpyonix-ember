@@ -157,6 +157,9 @@ pub struct SharedUi {
     /// A phone screen shows a detail view (an open room): the shell hides its top-right menu
     /// there (`body.view-detail .phonemenu { display: none }`).
     pub detail_open: MutableState<bool>,
+    /// The message a search result opens its conversation at (FR-S4): the session and the
+    /// message's sequence number, until the conversation is on its way there.
+    pub jump: MutableState<Option<(String, i64)>>,
     /// `Some(project)` while the team character screen is open (FR-L22); empty means the
     /// screen picks the project. Not a menu: it opens from the project settings sheet and
     /// replaces the content with a back button (INTENT D26, #503).
@@ -208,6 +211,7 @@ impl SharedUi {
             shell_focus: mutable_state_of(0),
             editor_notices: mutable_state_of(Default::default()),
             detail_open: mutable_state_of(false),
+            jump: mutable_state_of(None),
             characters: mutable_state_of(None),
             owner_claim: mutable_state_of(Default::default()),
             owner_claim_dismissed: mutable_state_of(None),
@@ -255,7 +259,14 @@ impl SharedUi {
     }
 
     pub fn open_conversation(&self, id: &str) {
+        self.jump.set(None);
         self.go(Route::Conversation(id.to_string()));
+    }
+
+    /// Opens a conversation at one of its messages (FR-S4).
+    pub fn open_message(&self, id: &str, seq: i64) {
+        self.open_conversation(id);
+        self.jump.set(Some((id.to_string(), seq)));
     }
 
     /// Opens a conversation and brings the shell's window forward (FR-L41.4 (5)).

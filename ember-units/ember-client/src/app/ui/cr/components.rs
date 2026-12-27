@@ -5729,7 +5729,7 @@ mod tests {
                 .next()
                 .expect("demo session row");
             let mut mh = ModalHost::new(move || {
-                crate::app::ui::cr::launcher::SessionRowWith(&row, true);
+                crate::app::ui::cr::launcher::SessionRowWith(&row, None, true);
             });
             assert_eq!(mh.open_modals().len(), 1, "row OptionSheet starts open");
             // Clicking "이름 변경" closes the OptionSheet and opens the "세션 이름 변경" EmberSheet.

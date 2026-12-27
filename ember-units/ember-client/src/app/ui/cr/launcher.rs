@@ -81,13 +81,14 @@ pub fn meta_line(row: &SessionRow) -> String {
     meta.join(" \u{00b7} ")
 }
 
-/// One session row: status, title, agent, account, time, preview, and its menu (FR-L9).
-pub fn SessionRowView(row: &SessionRow) {
-    SessionRowWith(row, false);
+/// One session row: status, title, agent, account, time, preview, and its menu (FR-L9). It opens
+/// the session at the message `seq` when it stands for one (FR-S4).
+pub fn SessionRowView(row: &SessionRow, seq: Option<i64>) {
+    SessionRowWith(row, seq, false);
 }
 
 /// [`SessionRowView`] with the menu already open, for review captures.
-pub fn SessionRowWith(row: &SessionRow, menu_start_open: bool) {
+pub fn SessionRowWith(row: &SessionRow, seq: Option<i64>, menu_start_open: bool) {
     let ui = shared_ui().clone();
     let theme = ember_theme();
     let menu_open = remember_with_key(row.id.clone(), || mutable_state_of(menu_start_open));
@@ -112,7 +113,10 @@ pub fn SessionRowWith(row: &SessionRow, menu_start_open: bool) {
                 Modifier::new().weight(1.0),
                 super::components::Press::Row,
                 Alignment::CenterStart,
-                move || u.open_conversation(&id),
+                move || match seq {
+                    Some(seq) => u.open_message(&id, seq),
+                    None => u.open_conversation(&id),
+                },
                 || {
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Sm, {
                         StatusDot(row.status);
@@ -243,7 +247,7 @@ pub fn rows_preview() {
                     if i < 2 && row.preview.is_none() {
                         row.preview = Some("테스트가 모두 통과했습니다. 변경 사항을 정리했어요.".to_string());
                     }
-                    SessionRowWith(&row, false);
+                    SessionRowWith(&row, None, false);
                 }
             }) };
         }) };
@@ -455,7 +459,7 @@ mod tests {
     #[test]
     fn fr_l2_session_row_composes_title_meta_preview_and_menu_items() {
         let _guard = crate::app::services::test_guard();
-        let mut host = Host::new(|| Box::new(Recomposer::new(|| SessionRowWith(&row(), true))));
+        let mut host = Host::new(|| Box::new(Recomposer::new(|| SessionRowWith(&row(), None, true))));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         let all: Vec<String> = batch
             .iter()
@@ -473,7 +477,7 @@ mod tests {
     fn fr_l9_fr_l10_4_session_row_menu_uses_anchored_popover_not_option_sheet() {
         let _guard = crate::app::services::test_guard();
         crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
-        let tree = TestTree::new(|| SessionRowWith(&row(), true));
+        let tree = TestTree::new(|| SessionRowWith(&row(), None, true));
         assert!(
             tree.nodes.values().any(|n| matches!(n.widget, WidgetKind::Popover) && n.open),
             "session row menu opens as an anchored Popover on desktop"
@@ -488,7 +492,7 @@ mod tests {
         }
 
         crate::app::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
-        let phone = TestTree::new(|| SessionRowWith(&row(), true));
+        let phone = TestTree::new(|| SessionRowWith(&row(), None, true));
         assert!(
             phone.nodes.values().any(|n| matches!(n.widget, WidgetKind::Sheet) && n.open),
             "session row menu becomes a bottom Sheet on compact phone width"
@@ -507,7 +511,7 @@ mod tests {
     fn fr_l9_opening_rename_prefills_text_field_with_current_title() {
         let _guard = crate::app::services::test_guard();
         crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
-        let mut tree = TestTree::new(|| SessionRowWith(&row(), true));
+        let mut tree = TestTree::new(|| SessionRowWith(&row(), None, true));
         tree.click_text("이름 변경");
         assert!(
             !tree.nodes.values().any(|n| matches!(n.widget, WidgetKind::Popover) && n.open),

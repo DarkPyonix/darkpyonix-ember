@@ -35,6 +35,7 @@ pub mod home;
 pub mod project;
 pub mod files;
 pub mod conversation;
+pub mod transcript_list;
 pub mod session;
 pub mod routines;
 pub mod agents;

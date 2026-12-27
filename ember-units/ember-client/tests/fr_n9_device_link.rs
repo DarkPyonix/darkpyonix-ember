@@ -350,10 +350,14 @@ async fn fr_d2_the_app_calls_its_server_over_an_injected_network() {
     server.gate().allow(device.peer_id());
     let mut listener = server.listen("ember-server").unwrap();
     tokio::spawn(async move {
+        // Each connection on its own task, as the server does: a connection is refused when it is
+        // accepted, and the first device's stays open while the stranger calls.
         while let Some(conn) = listener.accept().await {
-            while let Ok(mut stream) = conn.accept_bi().await {
-                answer_health(&mut stream).await;
-            }
+            tokio::spawn(async move {
+                while let Ok(mut stream) = conn.accept_bi().await {
+                    answer_health(&mut stream).await;
+                }
+            });
         }
     });
 

@@ -8,16 +8,49 @@
 use compose_rust::ui::Modifier;
 use compose_rust::Alignment;
 
-use compose_rust::runtime::{mutable_state_of, remember};
+use compose_rust::runtime::{mutable_state_of, remember, MutableState};
 
 use super::components::{AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, InsetPanel, Label};
+use super::hub_pairing::HubPairingState;
 use super::notice;
 use super::shell::{NavIcon, ICON_USER_SVG};
 use super::theme::*;
+use super::this_device::ManualDraft;
 use crate::app::account::{self, Choice, LocalServer};
 use crate::app::config::AppPlatform;
 use crate::app::services::try_services;
 use crate::app::ui::coexist::shared_ui;
+
+/// What the account button's sheets keep while they are closed (NFR-L6): the hub registration
+/// that is under way, the address typed by hand, and the name that is not saved yet.
+#[derive(Clone, Copy)]
+pub struct AccountState {
+    hub: HubPairingState,
+    manual: ManualDraft,
+    name: NameDraft,
+}
+
+impl AccountState {
+    /// Called inside `remember`, by what stays on screen while the sheets are closed.
+    pub fn fresh() -> Self {
+        Self { hub: HubPairingState::fresh(), manual: ManualDraft::fresh(), name: NameDraft::fresh() }
+    }
+}
+
+/// The 이름 field's typed text (`None` until something is typed, so the field shows the saved
+/// name), its problem and a save under way.
+#[derive(Clone, Copy)]
+struct NameDraft {
+    typed: MutableState<Option<String>>,
+    problem: MutableState<Option<&'static str>>,
+    saving: MutableState<bool>,
+}
+
+impl NameDraft {
+    fn fresh() -> Self {
+        Self { typed: mutable_state_of(None), problem: mutable_state_of(None), saving: mutable_state_of(false) }
+    }
+}
 
 /// The sheet of the account button, mounted once by the shell: 메인 서버 설정 in demo, 계정
 /// with a server chosen (FR-L44.2). Open while `SharedUi::account_open` is set.
@@ -25,10 +58,11 @@ pub fn AccountSheets() {
     let open_state = shared_ui().account_open;
     let open = open_state.get();
     let dismiss = move || open_state.set(false);
+    let state = remember(AccountState::fresh);
     if crate::app::demo::is_active() {
-        EmberSheet(account::SETUP_TITLE, open, dismiss, None, SetupContent);
+        EmberSheet(account::SETUP_TITLE, open, dismiss, None, || SetupContent(state));
     } else {
-        EmberSheet(account::ACCOUNT_TITLE, open, dismiss, None, AccountContent);
+        EmberSheet(account::ACCOUNT_TITLE, open, dismiss, None, || AccountContent(state));
     }
 }
 
@@ -48,7 +82,7 @@ fn platform() -> AppPlatform {
 
 /// 메인 서버 설정 (FR-L44.3): the lead line, then this computer's server (desktop only), the
 /// hub and the hand-typed address.
-pub fn SetupContent() {
+pub fn SetupContent(state: AccountState) {
     let p = ember_theme().palette;
     let fixed = crate::app::server_fixed_by_env();
     { use ::compose_rust::ui::Column; Column!(spacing = SP[3], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
@@ -80,35 +114,35 @@ pub fn SetupContent() {
             });
         }
         { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
-        Section(account::HUB_TITLE, super::hub_pairing::SUBTITLE, || super::hub_pairing::HubPairingSection(!fixed));
+        Section(account::HUB_TITLE, super::hub_pairing::SUBTITLE, || super::hub_pairing::HubPairingSection(!fixed, state.hub));
         { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
-        Section(account::MANUAL_TITLE, account::MANUAL_SUBTITLE, || super::this_device::ManualSection(!fixed));
+        Section(account::MANUAL_TITLE, account::MANUAL_SUBTITLE, || super::this_device::ManualSection(!fixed, state.manual));
     }) };
 }
 
 /// 계정's 이름 field (FR-L44.7): the owner's name as the main server keeps it, with 저장. A name
 /// the server would refuse is not sent; the reason shows under the field.
-fn NameField(current: Option<String>) {
+fn NameField(current: Option<String>, draft: NameDraft) {
     let p = ember_theme().palette;
-    let typed = remember(|| mutable_state_of(current.unwrap_or_default()));
-    let problem = remember(|| mutable_state_of(None::<&'static str>));
-    let saving = remember(|| mutable_state_of(false));
+    let NameDraft { typed, problem, saving } = draft;
+    let saved = current.unwrap_or_default();
+    let shown = typed.get_untracked().unwrap_or_else(|| saved.clone());
     Label(account::NAME_ROW, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
     { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
         { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0).width(0.0), content = || {
             EmberField(FieldOptions {
                 fill_max_width: true,
                 placeholder: account::NAME_PLACEHOLDER.to_string(),
-                text: Some(typed.get_untracked()),
+                text: Some(shown),
                 on_value_change: Some(Box::new(move |v| {
                     problem.set(None);
-                    typed.set(v)
+                    typed.set(Some(v))
                 })),
                 ..Default::default()
             });
         }) };
         AppButton(account::NAME_SAVE, None, ButtonKind::Default, false, !saving.get(), false, move || {
-            let name = typed.get_untracked();
+            let name = typed.get_untracked().unwrap_or_else(|| saved.clone());
             if let Some(why) = account::name_problem(&name) {
                 problem.set(Some(why));
                 return;
@@ -118,7 +152,10 @@ fn NameField(current: Option<String>) {
                 use crate::app::bridge::NameSave;
                 saving.set(false);
                 match out {
-                    NameSave::Saved => notice::post_to(notice::SHELL_WINDOW, account::NAME_SAVED),
+                    NameSave::Saved => {
+                        typed.set(None);
+                        notice::post_to(notice::SHELL_WINDOW, account::NAME_SAVED)
+                    }
                     // The worker names the window: the sheet is the shell's. The owner notice
                 // opens the owner code sheet (FR-S12).
                     NameSave::OwnerRequired(text) => notice::post_to(notice::SHELL_WINDOW, text),
@@ -136,7 +173,7 @@ fn NameField(current: Option<String>) {
 
 /// 계정 (FR-L44.5): the user, the server with its state and 연결 해제, and what disconnecting
 /// does. The user is the main server's owner name, edited here (FR-L44.7).
-pub fn AccountContent() {
+pub fn AccountContent(state: AccountState) {
     let p = ember_theme().palette;
     let fixed = crate::app::server_fixed_by_env();
     let owner = shared_ui().live.owner_name.get();
@@ -157,7 +194,7 @@ pub fn AccountContent() {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
             Label(name, Fs::Md, Weight::Semibold, Some(paint(p.text)), Some(1));
         }) };
-        NameField(owner.clone());
+        NameField(owner.clone(), state.name);
         InsetPanel(true, || {
             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                 { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().weight(1.0), {
@@ -198,6 +235,14 @@ mod tests {
     use compose_rust::protocol::decode_batch;
     use compose_rust::{Host, Recomposer};
 
+    fn setup() {
+        SetupContent(remember(AccountState::fresh));
+    }
+
+    fn account_sheet() {
+        AccountContent(remember(AccountState::fresh));
+    }
+
     fn texts(content: fn()) -> String {
         let mut host = Host::new(move || Box::new(Recomposer::new(content)));
         let mut text: String = decode_batch(host.rebuild().expect("rebuild")).expect("decode").iter().map(|m| format!("{m:?}")).collect();
@@ -212,7 +257,7 @@ mod tests {
     #[test]
     fn fr_l44_3_the_setup_sheet_has_the_three_ways_in_order() {
         let _guard = crate::app::services::test_guard();
-        let all = texts(SetupContent);
+        let all = texts(setup);
         let at = |want: &str| all.find(want).unwrap_or_else(|| panic!("missing {want}: {all}"));
         assert!(at(account::SETUP_LEAD) < at(account::LOCAL_TITLE));
         assert!(at(account::LOCAL_TITLE) < at(account::HUB_TITLE));
@@ -235,7 +280,7 @@ mod tests {
         assert!(!all.contains(account::LOCAL_RECHECK), "다시 확인 only after a check found no server: {all}");
 
         shared_ui().local_server.set(LocalServer::NotRunning);
-        let none = texts(SetupContent);
+        let none = texts(setup);
         shared_ui().local_server.set(LocalServer::Checking);
         for want in [account::LOCAL_NOT_RUNNING, account::LOCAL_RECHECK, account::LOCAL_START_HINT] {
             assert!(none.contains(want), "missing {want}: {none}");
@@ -269,7 +314,7 @@ mod tests {
     #[test]
     fn fr_l44_5_the_account_sheet_has_the_user_the_server_and_disconnect() {
         let _guard = crate::app::services::test_guard();
-        let all = texts(AccountContent);
+        let all = texts(account_sheet);
         for want in [account::NO_NAME, account::SERVER_ROW, account::DISCONNECT, account::DISCONNECT_NOTE] {
             assert!(all.contains(want), "missing {want}: {all}");
         }
@@ -281,12 +326,12 @@ mod tests {
     fn fr_l44_7_the_account_sheet_edits_the_name_with_a_server_only() {
         let _guard = crate::app::services::test_guard();
         shared_ui().live.owner_name.set(Some("octocat".into()));
-        let all = texts(AccountContent);
+        let all = texts(account_sheet);
         for want in ["octocat", account::NAME_ROW, account::NAME_SAVE, account::NAME_HINT] {
             assert!(all.contains(want), "missing {want}: {all}");
         }
         assert!(!all.contains(account::NO_NAME), "{all}");
-        let setup = texts(SetupContent);
+        let setup = texts(setup);
         assert!(!setup.contains(account::NAME_HINT) && !setup.contains(account::NAME_PLACEHOLDER), "{setup}");
     }
 }

@@ -1268,7 +1268,7 @@ mod tests {
         // The gateway's 302 for `egw` keeps the manager's ticket and the folder.
         let target = page.strip_prefix("http://127.0.0.1:41234").unwrap();
         assert_eq!(
-            crate::gateway::access(format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes(), "0123abcd"),
+            crate::gateway::access(format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes(), addr.port(), "0123abcd"),
             crate::gateway::Access::Redirect("/ide/ose/?folder=%2Fwork%2Fember%20app&dpx-ticket=tk-v1".into())
         );
         // The window title still comes from `?folder=` (`<folder> - Ember IDE`).

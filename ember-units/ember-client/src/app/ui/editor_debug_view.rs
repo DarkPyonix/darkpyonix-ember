@@ -978,11 +978,13 @@ fn relative_dir(path: &str, folder: &str) -> String {
         .unwrap_or_else(|| dir.to_owned())
 }
 
-/// The text of a breakpoint row's hover: its condition, hit count and log message.
+/// The text of a breakpoint row's hover: its condition, hit count, log message and the breakpoint
+/// it waits for.
 fn breakpoint_detail(
     condition: Option<&str>,
     hit: Option<&str>,
     log: Option<&str>,
+    waits_for: Option<&str>,
     message: Option<&str>,
 ) -> String {
     let mut parts = Vec::new();
@@ -994,6 +996,9 @@ fn breakpoint_detail(
     }
     if let Some(l) = log {
         parts.push(format!("로그 메시지: {l}"));
+    }
+    if let Some(w) = waits_for {
+        parts.push(format!("기다리는 중단점: {w}"));
     }
     if let Some(m) = message {
         parts.push(m.to_owned());
@@ -1299,6 +1304,11 @@ fn RunDebugWindow(
     let filters = v.exception_filters().to_vec();
     let functions = v.function_breakpoints().to_vec();
     let mut source = v.source_breakpoints().to_vec();
+    // How the row of a waiting breakpoint names the one it waits for.
+    let places: Vec<(String, String)> = source
+        .iter()
+        .map(|b| (b.id.clone(), format!("{}:{}", base_name(&b.uri.path), b.adapter_line.unwrap_or(b.line))))
+        .collect();
     source.sort_by(|a, b| a.uri.path.cmp(&b.uri.path).then(a.line.cmp(&b.line)));
     let breakpoint_ids: Vec<String> = source
         .iter()
@@ -1512,8 +1522,8 @@ fn RunDebugWindow(
                         }
                         for b in functions.into_iter() {
                             {
-                                let detail = breakpoint_detail(b.condition.as_deref(), b.hit_condition.as_deref(), b.log_message.as_deref(), b.message.as_deref());
-                                let edit = DebugRequest::EditBreakpoint { id: b.id.clone(), condition: b.condition.clone(), hit_condition: b.hit_condition.clone(), log_message: b.log_message.clone(), enabled: !b.enabled };
+                                let detail = breakpoint_detail(b.condition.as_deref(), b.hit_condition.as_deref(), b.log_message.as_deref(), None, b.message.as_deref());
+                                let edit = DebugRequest::EditBreakpoint { id: b.id.clone(), condition: b.condition.clone(), hit_condition: b.hit_condition.clone(), log_message: b.log_message.clone(), triggered_by: None, enabled: !b.enabled };
                                 let remove = DebugRequest::RemoveBreakpoint { id: b.id.clone() };
                                 let enabled = b.enabled;
                                 rsx! {
@@ -1532,8 +1542,9 @@ fn RunDebugWindow(
                         }
                         for b in source.into_iter() {
                             {
-                                let detail = breakpoint_detail(b.condition.as_deref(), b.hit_condition.as_deref(), b.log_message.as_deref(), b.message.as_deref());
-                                let edit = DebugRequest::EditBreakpoint { id: b.id.clone(), condition: b.condition.clone(), hit_condition: b.hit_condition.clone(), log_message: b.log_message.clone(), enabled: !b.enabled };
+                                let waits_for = b.triggered_by.as_ref().and_then(|id| places.iter().find(|(of, _)| of == id)).map(|(_, place)| place.clone());
+                                let detail = breakpoint_detail(b.condition.as_deref(), b.hit_condition.as_deref(), b.log_message.as_deref(), waits_for.as_deref(), b.message.as_deref());
+                                let edit = DebugRequest::EditBreakpoint { id: b.id.clone(), condition: b.condition.clone(), hit_condition: b.hit_condition.clone(), log_message: b.log_message.clone(), triggered_by: b.triggered_by.clone(), enabled: !b.enabled };
                                 let remove = DebugRequest::RemoveBreakpoint { id: b.id.clone() };
                                 let enabled = b.enabled;
                                 let name = base_name(&b.uri.path).to_owned();

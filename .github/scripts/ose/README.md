@@ -21,6 +21,7 @@ design reaches VS Code only as the colour theme (`FR-W6`).
 | `regress.sh` | Extension regression (NFR-W1, #84): installs `regression/extensions.json` from Open VSX at the pinned versions, parses extension host logs, compares with `regression/expected.json`. Activation needs a client (`OSE_REGRESS_CLIENT`); `--self-test` runs offline. See [Extension regression](#extension-regression). |
 | `smoke.sh` | Starts a packaged build and checks: workbench served, Open VSX search, extension install. |
 | `terminals.sh`, `terminals/` | Persistent terminals end to end (SPEC FR-P9 acceptance (6), #1238): with only the core DarkPyonix manager running, a terminal the built-in `vscode-darkpyonix` opens in the browser workbench (headless Chromium through Playwright; `terminals/window.mjs` and the test probe `terminals/probe/`) is a keeper that survives a window reload and an editor server restart; then the Ember client lists it as `ide-vscode` and kills it (`ember-client` test `fr_p9_ose_terminals`). Job "Persistent terminals (<target>)" of `test-ose.yml`. |
+| `autosave.sh`, `autosave/` | Restored text in a VS Code window (SPEC FR-P8, #1618): in headless Chromium with the window's settings defaults, unsaved text that comes back is not written to its file while the folder's settings are late or unreadable, and an auto save the user turned on still saves |
 
 Builds run in GitHub Actions (`.github/workflows/test-ose.yml`), never on a developer machine:
 `build.sh` refuses to run unless `CI=true` (or `OSE_ALLOW_LOCAL_BUILD=1`). `build.sh

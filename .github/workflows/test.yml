@@ -153,6 +153,9 @@ jobs:
       - name: Release packages hold the window programs (#1562)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/check-client-packages.test.sh
+      - name: Android package check script (#1625)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/check-apk.test.sh
       - name: Release dry run summary script (#880)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/dry-run-summary.test.sh

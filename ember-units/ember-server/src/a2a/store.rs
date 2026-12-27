@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -331,6 +331,9 @@ impl A2aStore {
     /// Open the A2A tables in the server's database file (`ember.db`).
     pub fn open(path: &Path) -> anyhow::Result<A2aStore> {
         let mut conn = Connection::open(path)?;
+        // The file has a second connection (`crate::store`). A transaction that reads before it takes
+        // the write lock fails at once when the other one writes; one that begins with the lock waits.
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn)?;

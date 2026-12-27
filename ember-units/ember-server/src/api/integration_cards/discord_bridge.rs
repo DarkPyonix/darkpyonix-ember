@@ -2,8 +2,8 @@
 //!
 //! | Method | Path | Body → Response |
 //! | ------ | ---- | --------------- |
-//! | GET    | `/api/tools/integrations/{id}/discord/bridges` | → `{owner_name, bridges, outcomes}` |
-//! | PUT    | `/api/tools/integrations/{id}/discord/bridges` | `{owner_name, bridges: [{discord_channel_id, channel}]}` → `{owner_name, bridges, outcomes}` |
+//! | GET    | `/api/tools/integrations/{id}/discord/bridges` | → `{bridges, outcomes}` |
+//! | PUT    | `/api/tools/integrations/{id}/discord/bridges` | `{bridges: [{discord_channel_id, channel}]}` → `{bridges, outcomes}` |
 //!
 //! A bridge pairs one provisioned Discord channel with one Ember channel. Outbound, every Ember
 //! channel message the server pushes (`channel_message`) sends the bridged channel's messages after
@@ -104,10 +104,25 @@ struct BridgeSpec {
     channel: String,
 }
 
+/// The bridge kept an owner name of its own for each integration until the server had one owner
+/// profile (SPEC `FR-S20`, #1560). The first such name becomes the profile's, cut to its 64
+/// characters, unless a person set one there; it replaces a name that came from the hub, because a
+/// person typed it.
+pub(crate) const OWNER_NAME_MIGRATION: &str = "
+INSERT INTO owner_profile (id, name, source)
+SELECT 1, trim(substr(owner_name, 1, 64)), 'set' FROM discord_bridge_settings
+WHERE trim(owner_name) <> '' ORDER BY rowid LIMIT 1
+ON CONFLICT (id) DO UPDATE SET name = excluded.name, source = excluded.source
+WHERE owner_profile.source <> 'set';
+DROP TABLE discord_bridge_settings;
+";
+
+/// The author of the owner's messages on Discord while the server has no owner name.
+const UNNAMED_OWNER: &str = "Owner";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BridgesBody {
-    owner_name: String,
     bridges: Vec<BridgeSpec>,
 }
 
@@ -183,11 +198,6 @@ fn snowflake(id: &str) -> Option<u64> {
 /// `text` cut to `max` characters.
 fn cut(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
-}
-
-/// An owner name is 1 to 100 characters after trimming, without a control character.
-fn valid_owner_name(name: &str) -> bool {
-    (1..=100).contains(&name.chars().count()) && !name.chars().any(char::is_control)
 }
 
 fn error(status: StatusCode, code: &'static str, msg: &str) -> Response {
@@ -295,13 +305,6 @@ impl DiscordBridge {
         Ok(Some(credentials))
     }
 
-    fn owner_name(&self, id: &str) -> rusqlite::Result<Option<String>> {
-        self.store
-            .conn()
-            .query_row("SELECT owner_name FROM discord_bridge_settings WHERE integration = ?1", [id], |r| r.get(0))
-            .optional()
-    }
-
     fn bridges(&self, id: &str) -> rusqlite::Result<Vec<Bridge>> {
         let conn = self.store.conn();
         let mut stmt = conn.prepare(
@@ -365,17 +368,12 @@ impl DiscordBridge {
         }
     }
 
-    /// Replace the integration's owner name and bridges. A bridge set again unchanged keeps its
+    /// Replace the integration's bridges. A bridge set again unchanged keeps its
     /// cursors; a new one starts now in both directions.
-    fn set(&self, id: &str, owner_name: &str, specs: &[BridgeSpec]) -> rusqlite::Result<()> {
+    fn set(&self, id: &str, specs: &[BridgeSpec]) -> rusqlite::Result<()> {
         let existing = self.bridges(id)?;
         let mut conn = self.store.conn();
         let tx = conn.transaction()?;
-        tx.execute(
-            "INSERT INTO discord_bridge_settings (integration, owner_name) VALUES (?1, ?2)
-             ON CONFLICT (integration) DO UPDATE SET owner_name = excluded.owner_name",
-            params![id, owner_name],
-        )?;
         for old in &existing {
             let kept = specs.iter().any(|s| s.discord_channel_id == old.discord_channel_id && s.channel == old.channel);
             if !kept {
@@ -461,10 +459,10 @@ impl DiscordBridge {
             return Ok(());
         }
         let Some(bridge) = self.bridge(id, discord_channel)? else { return Ok(()) };
-        let owner_name = self.owner_name(id)?.unwrap_or_default();
-        let messages: Vec<Message> = match self.store.channel_messages_after(&bridge.channel, bridge.delivered_seq, Some(MAX_DELIVERIES), false) {
-            Ok(messages) => messages,
-            Err(_) => {
+        let read = self.store.channel_messages_after(&bridge.channel, bridge.delivered_seq, Some(MAX_DELIVERIES), false);
+        let (messages, owner_name): (Vec<Message>, String) = match (read, crate::owner::profile::load(&self.store)) {
+            (Ok(messages), Ok(owner)) => (messages, owner.name.unwrap_or_else(|| UNNAMED_OWNER.to_owned())),
+            _ => {
                 self.record(id, &bridge, "deliver", None, None, "channel_failed")?;
                 return Ok(());
             }
@@ -627,10 +625,9 @@ impl DiscordBridge {
 
     #[expect(clippy::result_large_err, reason = "return the Axum error response directly without boxing it")]
     fn listing(&self, id: &str) -> Result<Response, Response> {
-        let owner_name = self.owner_name(id).map_err(storage)?;
         let bridges = self.bridges(id).map_err(storage)?;
         let outcomes = self.outcomes(id).map_err(storage)?;
-        Ok(Json(json!({ "owner_name": owner_name, "bridges": bridges, "outcomes": outcomes })).into_response())
+        Ok(Json(json!({ "bridges": bridges, "outcomes": outcomes })).into_response())
     }
 }
 
@@ -652,10 +649,6 @@ async fn set_route(State(bridge): State<Arc<DiscordBridge>>, Path(id): Path<Stri
         Ok(Some(credentials)) => credentials.map(|c| c.channels).unwrap_or_default(),
         Err(e) => return storage(e),
     };
-    let owner_name = body.owner_name.trim().to_owned();
-    if !valid_owner_name(&owner_name) {
-        return error(StatusCode::BAD_REQUEST, "bad_request", "Owner name must be 1 to 100 characters without control characters");
-    }
     let specs = body.bridges;
     let mut seen_discord = std::collections::HashSet::new();
     let mut seen_channel = std::collections::HashSet::new();
@@ -671,7 +664,7 @@ async fn set_route(State(bridge): State<Arc<DiscordBridge>>, Path(id): Path<Stri
     {
         // Wait for a running delivery, so it does not move a cursor of a bridge being replaced.
         let _delivering = bridge.delivering.lock().await;
-        if let Err(e) = bridge.set(&id, &owner_name, &specs) {
+        if let Err(e) = bridge.set(&id, &specs) {
             return storage(e);
         }
     }
@@ -699,8 +692,45 @@ mod tests {
             assert_eq!(failure(StatusCode::from_u16(code).unwrap()), outcome);
         }
         assert_eq!(cut(&"x".repeat(2500), MAX_CONTENT_CHARS).chars().count(), 2000);
-        assert!(valid_owner_name("Brew"));
-        assert!(!valid_owner_name(""));
-        assert!(!valid_owner_name("a\nb"));
+    }
+
+    /// The profile after a server with these bridge names, and this owner profile, is updated.
+    fn updated(names: &[&str], profile: Option<(&str, &str)>) -> crate::owner::profile::OwnerProfile {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ember.db");
+        let before = crate::store::migration_position(OWNER_NAME_MIGRATION).unwrap();
+        {
+            let mut conn = rusqlite::Connection::open(&path).unwrap();
+            crate::store::migrate_up_to(&mut conn, before).unwrap();
+            for (i, name) in names.iter().enumerate() {
+                conn.execute(
+                    "INSERT INTO discord_bridge_settings (integration, owner_name) VALUES (?1, ?2)",
+                    params![format!("discord-{i}"), name],
+                )
+                .unwrap();
+            }
+            if let Some((name, source)) = profile {
+                conn.execute("INSERT INTO owner_profile (id, name, source) VALUES (1, ?1, ?2)", [name, source]).unwrap();
+            }
+        }
+        let store = Store::open(&path).unwrap();
+        let left: i64 = store
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'discord_bridge_settings'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "the bridge keeps no name of its own");
+        crate::owner::profile::load(&store).unwrap()
+    }
+
+    #[test]
+    fn fr_l38a_the_bridges_own_name_becomes_the_owner_name_once() {
+        use crate::owner::profile::{OwnerProfile, Source, NAME_MAX_CHARS};
+        let set = |name: &str| OwnerProfile { name: Some(name.to_owned()), source: Some(Source::Set) };
+        assert_eq!(updated(&[], None), OwnerProfile::default());
+        assert_eq!(updated(&["Brew"], None), set("Brew"));
+        assert_eq!(updated(&["First", "Second"], None), set("First"));
+        assert_eq!(updated(&["Brew"], Some(("octocat", "hub"))), set("Brew"), "a person typed it");
+        assert_eq!(updated(&["Brew"], Some(("이름", "set"))), set("이름"), "a set name stays");
+        assert_eq!(updated(&["가".repeat(100).as_str()], None), set(&"가".repeat(NAME_MAX_CHARS)));
     }
 }

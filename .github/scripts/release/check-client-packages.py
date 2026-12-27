@@ -40,7 +40,9 @@ def run(*command: str, cwd: str | None = None, env: dict[str, str] | None = None
 
 
 def files_under(folder: pathlib.Path) -> list[str]:
-    return [p.relative_to(folder).as_posix() for p in folder.rglob("*") if not p.is_dir()]
+    """Without links: a program started through one still finds itself, and what is beside it, in
+    the folder of the file."""
+    return [p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file() and not p.is_symlink()]
 
 
 def in_zip(path: pathlib.Path) -> list[str]:

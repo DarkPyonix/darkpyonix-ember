@@ -1189,6 +1189,8 @@ pub mod page {
     fn open_palette(s: &Shared, mode: crate::app::ui::palette::Mode) {
         let (mut open, mut query, mut sel, mut palette_mode) = (s.palette_open, s.palette_query, s.palette_sel, s.palette_mode);
         palette_mode.set(mode);
+        // The list has the keyboard now, also when a file asked for earlier opens after it.
+        s.pending_focus.borrow_mut().take();
         if mode != crate::app::ui::palette::Mode::Commands && mode != crate::app::ui::palette::Mode::GotoLine {
             s.host.send(HostCommand::IndexFiles);
         }
@@ -1928,7 +1930,7 @@ pub mod page {
         let name = s.project_name.clone();
         let (key_s, scrim_s) = (s.clone(), s.clone());
         rsx! {
-            div { class: "ed no-left no-bottom", "data-theme": if dark { "dark" } else { "light" }, tabindex: "-1", style: "{style}",
+            div { class: "ed no-left no-bottom", "data-theme": if dark { "dark" } else { "light" }, tabindex: "-1", autofocus: true, style: "{style}",
                 onkeydown: move |event| page_key(&key_s, &event),
                 header { class: "ed-top", style: "{strip_pad}",
                     span { class: "ellipsis muted", "{name}" }
@@ -2178,7 +2180,8 @@ pub mod page {
         // box on every dp change, so growing and shrinking both lay the page out again.
         let ed_style = format!("{} {grid}", crate::app::ui::editor::editor_page_size_style());
         rsx! {
-            div { class: "{ed_class}", "data-theme": if dark { "dark" } else { "light" }, tabindex: "-1", style: "{ed_style}",
+            // FR-L31.29: the window's keys are heard here, so the page has the keyboard from the start.
+            div { class: "{ed_class}", "data-theme": if dark { "dark" } else { "light" }, tabindex: "-1", autofocus: true, style: "{ed_style}",
                 onkeydown: move |event| page_key(&key_s, &event),
                     {top_bar(&s, &branch, keymap, safe)}
                     div { class: "ed-rail",

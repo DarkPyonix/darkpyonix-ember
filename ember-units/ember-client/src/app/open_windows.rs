@@ -19,13 +19,12 @@
 //!   lock of its window while it runs ([`hold_window`]), so a later start opens no second one and
 //!   asks it to bring its window to the front ([`request_show`]). The lock file keeps the window's
 //!   port (`crate::app::window_port`).
-//! - **One process.** `<data folder>/instance.lock` holds the pid of the running app and is
-//!   touched while it runs, like the editor's live markers (`editor_backup::marker_is_live`); a
-//!   second app finds it fresh and reopens nothing, and a lock left by a killed app goes stale.
+//! - **One process.** The app that reopens holds a file lock on `<data folder>/instance.lock`
+//!   while it runs ([`hold_instance`]); a second app finds it held and reopens nothing. The
+//!   operating system gives the lock back when the app ends for any reason.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -309,12 +308,7 @@ pub fn hold_window_in(path: &Path, key: &WindowKey) -> std::io::Result<Option<st
     if let Some(dir) = lock_path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock_path)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(e)) => Err(e),
-    }
+    lock_file(&lock_path)
 }
 
 /// The file that asks the process showing the window `key` to bring it to the front.
@@ -686,10 +680,10 @@ pub fn start(desktop_shell: bool) {
         return;
     }
     let (Some(path), Some(dir)) = (s.config.open_windows_path(), s.config.data_dir.clone()) else { return };
-    match try_lock(&dir, std::process::id(), SystemTime::now()) {
-        Ok(LockOutcome::Acquired) => {}
-        Ok(LockOutcome::HeldBy(pid)) => {
-            tracing::info!(pid, "another Ember app runs on this data folder; it reopened the windows");
+    match hold_instance(&dir) {
+        Ok(Some(file)) => *instance() = Some(file),
+        Ok(None) => {
+            tracing::info!("another Ember app runs on this data folder; it reopened the windows");
             return;
         }
         Err(e) => {
@@ -697,94 +691,37 @@ pub fn start(desktop_shell: bool) {
             return;
         }
     }
-    HELD.store(true, Ordering::SeqCst);
-    let beat_dir = dir.clone();
-    s.rt.spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_millis(crate::app::editor_backup::HEARTBEAT_MS));
-        loop {
-            tick.tick().await;
-            if !HELD.load(Ordering::SeqCst) {
-                return;
-            }
-            if let Err(e) = touch_lock(&beat_dir, std::process::id()) {
-                tracing::debug!("could not touch the instance lock: {e}");
-            }
-        }
-    });
     s.rt.spawn(reopen(s, path, context));
 }
 
-/// Gives the single-instance lock back at exit (the record itself is not written at exit).
+/// Gives the single-instance lock back at exit (the record itself is not written at exit). The file
+/// stays: removing it would let two apps lock two files of one name.
 pub fn release() {
-    if !HELD.swap(false, Ordering::SeqCst) {
-        return;
-    }
-    if let Some(dir) = crate::app::services::try_services().and_then(|s| s.config.data_dir.clone()) {
-        release_lock(&dir, std::process::id());
-    }
+    instance().take();
 }
 
 // --- The single-instance lock -----------------------------------------------------------------
 
-static HELD: AtomicBool = AtomicBool::new(false);
+static INSTANCE: std::sync::Mutex<Option<std::fs::File>> = std::sync::Mutex::new(None);
 
-/// What [`try_lock`] found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LockOutcome {
-    Acquired,
-    /// Another running app (this pid) holds it.
-    HeldBy(u32),
+fn instance() -> std::sync::MutexGuard<'static, Option<std::fs::File>> {
+    INSTANCE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn lock_path(dir: &Path) -> PathBuf {
-    dir.join(INSTANCE_LOCK_FILE)
-}
-
-fn read_pid(path: &Path) -> Option<u32> {
-    std::fs::read_to_string(path).ok()?.trim().parse().ok()
-}
-
-/// Takes the lock in `dir` for `pid`, unless another pid holds it and touched it within
-/// `editor_backup::LIVE_WINDOW_MS` of `now`. A lock nobody touched (its app was killed) or one
-/// that does not read is taken over.
-pub fn try_lock(dir: &Path, pid: u32, now: SystemTime) -> std::io::Result<LockOutcome> {
-    use std::io::Write;
+/// Takes the single-instance lock in `dir` until the returned file is dropped or the process ends
+/// for any reason. `None` when another process holds it (FR-P8 (3)).
+pub fn hold_instance(dir: &Path) -> std::io::Result<Option<std::fs::File>> {
     std::fs::create_dir_all(dir)?;
-    let path = lock_path(dir);
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-        Ok(mut file) => {
-            file.write_all(pid.to_string().as_bytes())?;
-            return Ok(LockOutcome::Acquired);
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e),
-    }
-    if let Some(other) = read_pid(&path).filter(|p| *p != pid)
-        && crate::app::editor_backup::marker_is_live(&path, now)
-    {
-        return Ok(LockOutcome::HeldBy(other));
-    }
-    crate::app::atomic_file::write_atomic(&path, pid.to_string().as_bytes())?;
-    // Two apps that both found it stale: the last write wins, and the other sees its pid.
-    match read_pid(&path) {
-        Some(holder) if holder != pid => Ok(LockOutcome::HeldBy(holder)),
-        _ => Ok(LockOutcome::Acquired),
-    }
+    lock_file(&dir.join(INSTANCE_LOCK_FILE))
 }
 
-/// Marks the lock of `pid` as alive. Does nothing when another pid took it over.
-pub fn touch_lock(dir: &Path, pid: u32) -> std::io::Result<()> {
-    let path = lock_path(dir);
-    if read_pid(&path) == Some(pid) {
-        crate::app::atomic_file::write_atomic(&path, pid.to_string().as_bytes())?;
-    }
-    Ok(())
-}
-
-/// Removes the lock when `pid` holds it.
-pub fn release_lock(dir: &Path, pid: u32) {
-    let path = lock_path(dir);
-    if read_pid(&path) == Some(pid) {
-        let _ = std::fs::remove_file(&path);
+/// Opens the lock file at `path`, made when missing, and locks it. `None` when another handle
+/// holds it.
+fn lock_file(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
     }
 }

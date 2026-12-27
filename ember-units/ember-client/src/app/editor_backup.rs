@@ -204,23 +204,31 @@ pub fn window_file_name(key: &BackupKey, pid: u32) -> String {
     format!("{}.{pid}.json", backup_stem(key))
 }
 
-/// The name of the file a running window touches to say it is alive.
+/// The name of the file a running window holds locked to say it is running.
 pub fn live_marker_name(key: &BackupKey, pid: u32) -> String {
     format!("{}.{pid}.live", backup_stem(key))
 }
 
-/// How long ago a window's marker may have been touched for the window to count as running.
-pub const LIVE_WINDOW_MS: u64 = 20_000;
-/// How often a running window touches its marker.
-pub const HEARTBEAT_MS: u64 = 5_000;
-
-/// Whether the window that owns `marker` is running: its marker was touched within [`LIVE_WINDOW_MS`].
-pub fn marker_is_live(marker: &Path, now: std::time::SystemTime) -> bool {
-    let Ok(modified) = std::fs::metadata(marker).and_then(|m| m.modified()) else { return false };
-    now.duration_since(modified).map(|age| age.as_millis() as u64 <= LIVE_WINDOW_MS).unwrap_or(true)
+/// Marks a window as running until the returned file is dropped or its process ends for any
+/// reason. The lock is shared and [`marker_is_live`] asks for an exclusive one, so looking never
+/// makes a window seem finished.
+pub fn hold_marker(dir: &Path, key: &BackupKey, pid: u32) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(live_marker_name(key, pid));
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
+    file.lock_shared()?;
+    Ok(file)
 }
 
-/// Removes the markers in `dir` nobody touched for a day: windows that were killed.
+/// Whether the window that owns `marker` is running: a process holds its lock. The operating
+/// system gives the lock back when the process ends, so a killed window is finished at once.
+pub fn marker_is_live(marker: &Path) -> bool {
+    let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(marker) else { return false };
+    matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+}
+
+/// Removes the markers in `dir` that are older than a day and that no process holds: windows that
+/// were killed. The age keeps a marker whose window is about to lock it.
 pub fn prune_markers(dir: &Path, now: std::time::SystemTime) {
     let Ok(read) = std::fs::read_dir(dir) else { return };
     for path in read.flatten().map(|e| e.path()) {
@@ -230,16 +238,10 @@ pub fn prune_markers(dir: &Path, now: std::time::SystemTime) {
         let old = std::fs::metadata(&path)
             .and_then(|m| m.modified())
             .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age.as_millis() as u64 > DAY_MS));
-        if old {
+        if old && !marker_is_live(&path) {
             let _ = std::fs::remove_file(&path);
         }
     }
-}
-
-/// Marks this window as running (creates or touches its marker).
-pub fn touch_marker(dir: &Path, key: &BackupKey, pid: u32) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join(live_marker_name(key, pid)), b"")
 }
 
 /// Whether a backup written at `written_at_ms` is older than `days`.
@@ -707,6 +709,8 @@ struct Live {
     /// Files of finished windows whose buffers this window took over; removed once its own file holds them.
     sources: Vec<PathBuf>,
     pid: u32,
+    /// The lock that says this window is running ([`hold_marker`]); none when it could not be taken.
+    marker: Option<std::fs::File>,
 }
 
 /// The tracker of each editor window, by window id. Global, not window state: the exit path of
@@ -755,6 +759,8 @@ pub fn flush_window(window: u32) {
     flush_live(window, None);
     let finished = live().remove(&window);
     if let Some(live) = finished {
+        // Windows removes no file that is open.
+        drop(live.marker);
         let _ = std::fs::remove_file(live.dir.join(live_marker_name(live.tracker.key(), live.pid)));
     }
     view::forget_schedule(window);
@@ -779,7 +785,7 @@ pub mod view {
 
     use crate::app::open_editors::PerWindow;
 
-    use super::{backup_dir, collect_for_key, live, live_marker_name, marker_is_live, prune_dir, restore_failed_notice, touch_marker, unix_ms, unreadable_notice, window_file_name, BackupKey, DocView, Live, Tracker, WriteSchedule, HEARTBEAT_MS};
+    use super::{backup_dir, collect_for_key, hold_marker, live, live_marker_name, marker_is_live, prune_dir, restore_failed_notice, unix_ms, unreadable_notice, window_file_name, BackupKey, DocView, Live, Tracker, WriteSchedule};
     use crate::app::editor_host::HostCommand;
     use crate::app::ui::editor::{base_name, display_name, file_failure_reason};
     use crate::app::ui::editor_states::Reopen;
@@ -826,23 +832,14 @@ pub mod view {
         let key = BackupKey::new(&s.computer, &s.project, &s.folder);
         let pid = std::process::id();
         // Say this window is running before looking at the others, so one opening at the same moment leaves its file alone.
-        if let Err(error) = touch_marker(&dir, &key, pid) {
-            tracing::warn!("could not mark the editor window as running in {}: {error}", dir.display());
-        }
-        let rt = services.rt.handle().clone();
-        let heartbeat = (dir.clone(), key.clone());
-        rt.spawn(async move {
-            loop {
-                tokio::time::sleep(std::time::Duration::from_millis(HEARTBEAT_MS)).await;
-                // The window was closed: its marker is gone and stays gone.
-                if !live().get(&window).is_some_and(|live| live.tracker.key() == &heartbeat.1) {
-                    break;
-                }
-                let _ = touch_marker(&heartbeat.0, &heartbeat.1, pid);
+        let marker = match hold_marker(&dir, &key, pid) {
+            Ok(marker) => Some(marker),
+            Err(error) => {
+                tracing::warn!("could not mark the editor window as running in {}: {error}", dir.display());
+                None
             }
-        });
-        let now_system = std::time::SystemTime::now();
-        let collected = collect_for_key(&dir, &key, pid, now, days, |other| marker_is_live(&dir.join(live_marker_name(&key, other)), now_system));
+        };
+        let collected = collect_for_key(&dir, &key, pid, now, days, |other| marker_is_live(&dir.join(live_marker_name(&key, other))));
         for (reason, kept_as) in &collected.unreadable {
             tracing::warn!("ignoring an editor backup of {}: {reason}", key.folder);
             notice(unreadable_notice(kept_as.as_deref()));
@@ -856,7 +853,7 @@ pub mod view {
         // An editor closed earlier in this process left its buffers in this process's own file,
         // which this window now writes: it is read, never removed as a source.
         let sources = collected.sources.into_iter().filter(|source| *source != own).collect();
-        live().insert(window, Live { tracker, dir, sources, pid });
+        live().insert(window, Live { tracker, dir, sources, pid, marker });
         super::flush_live(window, None);
     }
 

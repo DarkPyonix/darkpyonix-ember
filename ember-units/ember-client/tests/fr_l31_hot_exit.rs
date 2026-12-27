@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use ember_client::app::editor_backup::{
-    backup_dir, backup_file_name, collect_for_key, decode, live_marker_name, marker_is_live, merge_backups, touch_marker, window_file_name, encode, expired, load, prune_dir, restore_failed_notice, unreadable_notice,
+    backup_dir, backup_file_name, collect_for_key, decode, live_marker_name, marker_is_live, merge_backups, hold_marker, prune_markers, window_file_name, encode, expired, load, prune_dir, restore_failed_notice, unreadable_notice,
     BackupEntry, BackupError, BackupFile, BackupKey, BaseMark, DocView, Flush, Loaded, Tracker, WriteSchedule, BACKUP_DEBOUNCE_MS, BACKUP_QUIET_MS, BACKUP_VERSION,
     DEFAULT_BACKUP_DAYS,
 };
@@ -523,16 +523,24 @@ fn fr_l31_6_b7_older_builds_shared_file_is_taken_over_and_the_same_path_keeps_th
     assert_eq!(merge_backups(Vec::new()), None);
 }
 
+/// A window runs while its marker is held, however old the marker is, and is finished the moment
+/// it is let go (#1613).
 #[test]
-fn fr_l31_6_b7_a_window_counts_as_running_while_its_marker_is_fresh() {
+fn fr_l31_6_b7_a_window_counts_as_running_while_its_marker_is_held() {
     let dir = scratch();
-    touch_marker(dir.path(), &key(), 101).unwrap();
     let marker = dir.path().join(live_marker_name(&key(), 101));
-    assert!(marker_is_live(&marker, std::time::SystemTime::now()));
-    // A marker nobody touched for a minute is a window that was killed.
-    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-    assert!(!marker_is_live(&marker, later));
-    assert!(!marker_is_live(&dir.path().join(live_marker_name(&key(), 999)), std::time::SystemTime::now()));
+    assert!(!marker_is_live(&marker), "no marker");
+    let held = hold_marker(dir.path(), &key(), 101).unwrap();
+    assert!(marker_is_live(&marker));
+    let two_days_on = std::time::SystemTime::now() + std::time::Duration::from_secs(2 * 86_400);
+    prune_markers(dir.path(), two_days_on);
+    assert!(marker.exists() && marker_is_live(&marker), "a window that runs for days keeps its marker");
+    drop(held);
+    assert!(marker.exists() && !marker_is_live(&marker), "a killed window leaves the file and not the lock");
+    prune_markers(dir.path(), std::time::SystemTime::now());
+    assert!(marker.exists(), "a marker younger than a day stays");
+    prune_markers(dir.path(), two_days_on);
+    assert!(!marker.exists());
 }
 
 #[test]

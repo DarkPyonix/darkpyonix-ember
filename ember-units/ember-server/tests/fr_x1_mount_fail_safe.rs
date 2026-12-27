@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use ember_network::node_proto::Health;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerAddr, SecretKey};
+use ember_network::transport::{PeerAddr, SecretKey};
+use ember_network::Network;
 use ember_network::work::client::WorkClient;
 use ember_platform::test_support::ScratchSocketDir;
 use ember_platform::types::EnvInfo;
@@ -104,7 +105,7 @@ async fn fr_x1_without_a_mount_claude_code_on_another_computer_never_starts() {
         Registry::new(store),
         connector(),
         Some("/opt/ember/bin/ember-exec".into()),
-        Some(Dialer::new(MemNetwork::new().transport())),
+        Some(Network::in_memory(&MemNetwork::new())),
     );
     // Claude Code's shell tool runs on a node on every computer, this server's own included
     // (FR-L18.11), so the start back on this server needs its node and the shim's bridge.

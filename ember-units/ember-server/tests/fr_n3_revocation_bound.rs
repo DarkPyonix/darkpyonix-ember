@@ -24,7 +24,8 @@ use ember_server::devices::Devices;
 use ember_server::hub::ServerHub;
 use ember_server::session::Sessions;
 use ember_server::store::Store;
-use ember_server::transport::{self as server_transport, ServerTransport, SERVER_SERVICE};
+use ember_server::transport::{self as server_transport, SERVER_SERVICE};
+use ember_network::Network;
 use ember_network::transport::gate::CLOSE_REVOKED;
 use ember_network::transport::mem::MemNetwork;
 use ember_network::transport::{CloseReason, Connection, Dialer, PeerAddr, SecretKey, Transport};
@@ -58,14 +59,14 @@ fn assert_revoked(reason: &CloseReason) {
 }
 
 /// A server on `net` serving its API to the devices in `devices`.
-fn serve_server(net: &MemNetwork, devices: &Arc<Devices>, store: Arc<Store>) -> Transport {
-    serve_server_with(net.transport(), devices, store)
+fn serve_server(net: &MemNetwork, devices: &Arc<Devices>, store: Arc<Store>) -> Network {
+    serve_server_with(Network::in_memory(net), devices, store)
 }
 
-fn serve_server_with(server_t: Transport, devices: &Arc<Devices>, store: Arc<Store>) -> Transport {
+fn serve_server_with(server_t: Network, devices: &Arc<Devices>, store: Arc<Store>) -> Network {
     let sessions = Sessions::new(store, vec![Arc::new(ScriptedAdapter) as Arc<dyn AgentAdapter>]);
     let app = ember_server::api::router(sessions);
-    tokio::spawn(server_transport::serve(&server_t, app, devices.gate().clone()).unwrap());
+    tokio::spawn(server_transport::serve(&server_t, app, devices).unwrap());
     server_t
 }
 
@@ -81,7 +82,7 @@ async fn wait_live(count: impl Fn() -> usize, want: usize) {
 
 /// A revoked device cannot come back: the dial fails, or it returns a connection the gate closes
 /// at once (the gate admits at the transport and then closes with 401).
-async fn assert_refused(dialer: &Dialer, server: &Transport) {
+async fn assert_refused(dialer: &Dialer, server: &Network) {
     match tokio::time::timeout(WAIT, dialer.connection(&PeerAddr::new(server.peer_id()), SERVER_SERVICE))
         .await
         .expect("re-dial timed out")
@@ -95,7 +96,7 @@ async fn assert_refused(dialer: &Dialer, server: &Transport) {
     }
 }
 
-async fn open_connection(device: &Dialer, server: &Transport) -> Connection {
+async fn open_connection(device: &Dialer, server: &Network) -> Connection {
     tokio::time::timeout(WAIT, device.connection(&PeerAddr::new(server.peer_id()), SERVER_SERVICE))
         .await
         .expect("dial timed out")
@@ -115,7 +116,7 @@ async fn fr_n3_revoked_device_connection_closes_within_one_second() {
     assert_eq!(st, StatusCode::CREATED, "{d}");
     let dialer = Dialer::new(device_t.clone());
     let conn = open_connection(&dialer, &server_t).await;
-    wait_live(|| devices.gate().live_connections(&device_t.peer_id()), 1).await;
+    wait_live(|| server_t.gate().live_connections(&device_t.peer_id()), 1).await;
 
     // From the DELETE request to the device's own closed().
     let start = Instant::now();
@@ -127,7 +128,7 @@ async fn fr_n3_revoked_device_connection_closes_within_one_second() {
     assert_revoked(&reason);
     assert!(elapsed < ONE_SECOND, "closed after {elapsed:?}, FR-N3 says within a second");
     assert!(elapsed < HEARTBEAT);
-    wait_live(|| devices.gate().live_connections(&device_t.peer_id()), 0).await;
+    wait_live(|| server_t.gate().live_connections(&device_t.peer_id()), 0).await;
 }
 
 /// Every live connection of the revoked device closes in the same bound, not only the first.
@@ -146,8 +147,8 @@ async fn fr_n3_revoking_closes_every_connection_of_the_device_within_one_heartbe
     let conn = open_connection(&phone, &server_t).await;
     let bystander = open_connection(&other, &server_t).await;
 
-    wait_live(|| devices.gate().live_connections(&phone_t.peer_id()), 1).await;
-    wait_live(|| devices.gate().live_connections(&other_t.peer_id()), 1).await;
+    wait_live(|| server_t.gate().live_connections(&phone_t.peer_id()), 1).await;
+    wait_live(|| server_t.gate().live_connections(&other_t.peer_id()), 1).await;
     let start = Instant::now();
     assert_eq!(devices.remove(&phone_t.peer_id()).unwrap(), 1);
     let reason = tokio::time::timeout(WAIT, conn.closed()).await.expect("connection never closed");
@@ -156,16 +157,15 @@ async fn fr_n3_revoking_closes_every_connection_of_the_device_within_one_heartbe
 
     // The other device is untouched, and the revoked one cannot return.
     assert!(tokio::time::timeout(Duration::from_millis(200), bystander.closed()).await.is_err());
-    wait_live(|| devices.gate().live_connections(&other_t.peer_id()), 1).await;
+    wait_live(|| server_t.gate().live_connections(&other_t.peer_id()), 1).await;
     assert_refused(&phone, &server_t).await;
 }
 
 struct HubFixture {
     hub: FakeHub,
     server_hub: Arc<ServerHub>,
-    devices: Arc<Devices>,
     app: axum::Router,
-    server_t: Transport,
+    server_t: Network,
     _dir: tempfile::TempDir,
 }
 
@@ -176,22 +176,21 @@ async fn hub_fixture(net: &MemNetwork) -> HubFixture {
     let accounts = Accounts::with_secrets(store.clone(), &dir.path().join("accounts"), SecretBox::ephemeral()).unwrap();
     let devices = Devices::open(store.clone()).unwrap();
     let key = SecretKey::generate();
-    let server_t = serve_server_with(net.transport_with_key(key.clone()), &devices, store.clone());
-    let st = ServerTransport::new(server_t.clone());
+    let server_t = serve_server_with(Network::in_memory_with_key(net, key.clone()), &devices, store.clone());
     let sessions = Sessions::new(store.clone(), vec![Arc::new(ScriptedAdapter) as Arc<dyn AgentAdapter>]);
     let computers = Computers::with_transport(
         Registry::new(store.clone()),
-        computers::connector(Some(st.dialer.clone())),
+        computers::connector(Some(server_t.clone())),
         None,
-        Some(st.dialer.clone()),
+        Some(server_t.clone()),
     );
     computers.install(&sessions);
-    let mut server_hub = ServerHub::new(HubConfig::new(hub.url()), store, accounts, key, devices.clone());
+    let mut server_hub = ServerHub::new(HubConfig::new(hub.url()), store, accounts, key, devices);
     server_hub.set_poll_interval(Duration::from_millis(50));
-    server_hub.attach_transport(server_t.clone());
+    server_hub.attach_network(server_t.clone());
     let app = ember_server::hub::api::router(Some(server_hub.clone()), computers.clone())
         .merge(ember_server::hub::api::admin_router(Some(server_hub.clone()), computers.clone()));
-    HubFixture { hub, server_hub, devices, app, server_t, _dir: dir }
+    HubFixture { hub, server_hub, app, server_t, _dir: dir }
 }
 
 async fn register_server(f: &HubFixture) {
@@ -215,10 +214,10 @@ async fn synced_device_with_connection(f: &HubFixture, net: &MemNetwork) -> (Tra
     f.hub.register(device_t.peer_id(), "phone", Role::Computer);
     let (st, report) = call(&f.app, Method::POST, "/api/hub/sync-devices", None).await;
     assert_eq!(st, StatusCode::OK, "{report}");
-    assert!(f.devices.gate().is_allowed(&device_t.peer_id()));
+    assert!(f.server_t.gate().is_allowed(&device_t.peer_id()));
     let dialer = Dialer::new(device_t.clone());
     let conn = open_connection(&dialer, &f.server_t).await;
-    wait_live(|| f.devices.gate().live_connections(&device_t.peer_id()), 1).await;
+    wait_live(|| f.server_t.gate().live_connections(&device_t.peer_id()), 1).await;
     (device_t, conn, dialer)
 }
 
@@ -239,7 +238,7 @@ async fn fr_n3_device_removed_on_the_hub_is_dropped_by_the_gate_on_sync() {
     let reason = tokio::time::timeout(WAIT, conn.closed()).await.expect("connection never closed");
     assert_revoked(&reason);
     assert!(start.elapsed() < HEARTBEAT, "closed after {:?}", start.elapsed());
-    assert!(!f.devices.gate().is_allowed(&device_t.peer_id()));
+    assert!(!f.server_t.gate().is_allowed(&device_t.peer_id()));
     assert_refused(&dialer, &f.server_t).await;
 }
 
@@ -265,6 +264,6 @@ async fn fr_n3_hub_removal_reaches_the_gate_within_one_heartbeat_without_a_manua
     let elapsed = start.elapsed();
     assert_revoked(&reason);
     assert!(elapsed < HEARTBEAT, "hub removal reached the gate after {elapsed:?}, bound is {HEARTBEAT:?}");
-    assert!(!f.devices.gate().is_allowed(&device_t.peer_id()));
+    assert!(!f.server_t.gate().is_allowed(&device_t.peer_id()));
     task.abort();
 }

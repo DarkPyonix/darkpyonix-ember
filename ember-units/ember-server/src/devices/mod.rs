@@ -1,7 +1,7 @@
 //! Devices allowed to reach this server over the transport (SPEC `FR-N3`).
 //!
 //! A device is a transport peer id (a client's Ed25519 key) with a name. The table is the
-//! allow-list of the server's [`PeerGate`]: connections from peers not in it are closed at
+//! allow-list of the server's network ([`Devices::feed`]): connections from peers not in it are closed at
 //! accept, before any request is read. [`Devices::remove`] is revocation: the row goes and every
 //! open connection of that peer is closed at once.
 //!
@@ -14,7 +14,7 @@
 //! account's devices and removes `hub` rows whose device the hub no longer lists, so removing a
 //! device on the hub revokes it here too. Rows added by hand are never touched by a sync.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use ember_network::transport::{PeerGate, PeerId};
 use rusqlite::params;
@@ -69,24 +69,39 @@ impl From<rusqlite::Error> for DeviceError {
     }
 }
 
-/// The devices table plus the gate it feeds. Cheap to share (`Arc`).
+/// The devices table, and the gate it feeds once the server serves on a network. Cheap to share (`Arc`).
 pub struct Devices {
     store: Arc<Store>,
-    gate: PeerGate,
+    /// Locked while the gate is changed, so a removal cannot fall between reading the table and
+    /// filling a new gate from it.
+    gate: Mutex<Option<PeerGate>>,
 }
 
 impl Devices {
-    /// Loads the allow-list from the store into a new gate.
     pub fn open(store: Arc<Store>) -> Result<Arc<Devices>, DeviceError> {
-        let devices = Devices { store, gate: PeerGate::allow_list(Vec::<PeerId>::new()) };
-        let peers: Vec<PeerId> = devices.list()?.into_iter().map(|d| d.peer_id).collect();
-        devices.gate.set_allowed(peers);
+        let devices = Devices { store, gate: Mutex::new(None) };
+        // A table that does not read stops the start here, not when the first device connects.
+        devices.list()?;
         Ok(Arc::new(devices))
     }
 
-    /// The gate to serve the transport listener with ([`ember_network::transport::http::HttpListener::with_gate`]).
-    pub fn gate(&self) -> &PeerGate {
-        &self.gate
+    /// Admits exactly the devices of the table on `gate`, now and after every later change.
+    pub fn feed(&self, gate: &PeerGate) -> Result<(), DeviceError> {
+        let mut fed = self.gate.lock().unwrap();
+        gate.set_allowed(self.list()?.into_iter().map(|d| d.peer_id));
+        *fed = Some(gate.clone());
+        Ok(())
+    }
+
+    fn allow(&self, peer: PeerId) {
+        if let Some(gate) = self.gate.lock().unwrap().as_ref() {
+            gate.allow(peer);
+        }
+    }
+
+    /// Closes the open connections of `peer` and returns how many there were.
+    fn revoke(&self, peer: &PeerId) -> usize {
+        self.gate.lock().unwrap().as_ref().map_or(0, |gate| gate.revoke(peer))
     }
 
     pub fn list(&self) -> Result<Vec<Device>, DeviceError> {
@@ -136,7 +151,7 @@ impl Devices {
         )?;
         // Renaming an existing row keeps its scope (FR-N8): re-adding is not a way to widen it.
         d.scope = self.scope_of(&peer).unwrap_or(Scope::Full);
-        self.gate.allow(peer);
+        self.allow(peer);
         tracing::info!(peer = %peer.fmt_short(), name = %d.name, "device allowed");
         Ok(d)
     }
@@ -192,7 +207,7 @@ impl Devices {
                          ON CONFLICT(peer_id) DO NOTHING",
                         params![peer.to_string(), name, now_ms()],
                     )?;
-                    self.gate.allow(*peer);
+                    self.allow(*peer);
                     report.added.push(*peer);
                 }
             }
@@ -202,7 +217,7 @@ impl Devices {
                 self.store
                     .conn()
                     .execute("DELETE FROM devices WHERE peer_id = ?1 AND source = 'hub'", params![d.peer_id.to_string()])?;
-                report.closed += self.gate.revoke(&d.peer_id);
+                report.closed += self.revoke(&d.peer_id);
                 report.removed.push(d.peer_id);
                 tracing::info!(peer = %d.peer_id.fmt_short(), "device removed on the hub; revoked here");
             }
@@ -216,7 +231,7 @@ impl Devices {
         let n = self.store.conn().execute("DELETE FROM devices WHERE peer_id = ?1", params![peer.to_string()])?;
         // Revoke on the gate even if the row was already gone, so a stale live connection
         // cannot survive.
-        let closed = self.gate.revoke(peer);
+        let closed = self.revoke(peer);
         if n == 0 {
             return Err(DeviceError::NotFound(peer.to_string()));
         }
@@ -230,6 +245,13 @@ mod tests {
     use super::*;
     use ember_network::transport::SecretKey;
 
+    /// `d` feeding a gate of its own.
+    fn fed(d: &Devices) -> PeerGate {
+        let gate = PeerGate::allow_list([]);
+        d.feed(&gate).unwrap();
+        gate
+    }
+
     #[test]
     fn add_list_remove_feed_the_gate() {
         let store = Arc::new(Store::open_in_memory().unwrap());
@@ -237,21 +259,25 @@ mod tests {
         let b = SecretKey::generate().peer_id();
         {
             let d = Devices::open(store.clone()).unwrap();
-            assert!(!d.gate().is_allowed(&a));
+            let gate = fed(&d);
+            assert!(!gate.is_allowed(&a));
             d.add(a, "phone").unwrap();
             d.add(b, "laptop").unwrap();
             d.add(b, "work laptop").unwrap();
-            assert!(d.gate().is_allowed(&a) && d.gate().is_allowed(&b));
+            assert!(gate.is_allowed(&a) && gate.is_allowed(&b));
             assert!(matches!(d.add(a, " "), Err(DeviceError::BadRequest(_))));
         }
-        // A new gate is loaded from the table.
+        // A new gate is filled from the table, and holds nobody else.
         let d = Devices::open(store).unwrap();
+        let gate = PeerGate::allow_list([SecretKey::generate().peer_id()]);
+        d.feed(&gate).unwrap();
+        assert_eq!(gate.allowed().unwrap().len(), 2);
         let list = d.list().unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(list.iter().find(|x| x.peer_id == b).unwrap().name, "work laptop");
-        assert!(d.gate().is_allowed(&b));
+        assert!(gate.is_allowed(&b));
         d.remove(&b).unwrap();
-        assert!(!d.gate().is_allowed(&b));
+        assert!(!gate.is_allowed(&b));
         assert!(matches!(d.remove(&b), Err(DeviceError::NotFound(_))));
         assert_eq!(d.list().unwrap().len(), 1);
     }
@@ -262,11 +288,12 @@ mod tests {
         let d = Devices::open(store).unwrap();
         let (mine, h1, h2) =
             (SecretKey::generate().peer_id(), SecretKey::generate().peer_id(), SecretKey::generate().peer_id());
+        let gate = fed(&d);
         d.add(mine, "by hand").unwrap();
 
         let r = d.sync_from_hub(&[(h1, "phone".into()), (h2, "tablet".into()), (mine, "renamed on hub".into())]).unwrap();
         assert_eq!(r.added, vec![h1, h2]);
-        assert!(d.gate().is_allowed(&h1) && d.gate().is_allowed(&h2));
+        assert!(gate.is_allowed(&h1) && gate.is_allowed(&h2));
         let list = d.list().unwrap();
         let by = |p: PeerId| list.iter().find(|x| x.peer_id == p).unwrap().clone();
         assert_eq!((by(mine).name.as_str(), by(mine).source.as_str()), ("by hand", SOURCE_LOCAL));
@@ -276,8 +303,8 @@ mod tests {
         let r = d.sync_from_hub(&[(h1, "my phone".into())]).unwrap();
         assert_eq!(r.removed, vec![h2]);
         assert!(r.added.is_empty());
-        assert!(!d.gate().is_allowed(&h2));
-        assert!(d.gate().is_allowed(&mine), "hand-added devices survive a sync");
+        assert!(!gate.is_allowed(&h2));
+        assert!(gate.is_allowed(&mine), "hand-added devices survive a sync");
         assert_eq!(d.list().unwrap().iter().find(|x| x.peer_id == h1).unwrap().name, "my phone");
     }
 }

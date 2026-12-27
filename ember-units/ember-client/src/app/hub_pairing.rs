@@ -22,7 +22,7 @@ use std::path::Path;
 
 use ember_network::hub::{
     AddressRecord, DeviceLink as HubLink, HubClient, HubConfig, HubError, LinkError, Registration, RegistrationFile,
-    Role,
+    RegistrationStore, Role,
 };
 use ember_network::transport::{PeerId, SecretKey};
 

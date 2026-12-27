@@ -13,8 +13,8 @@ use ember_server::browser::{agent as browser_agent, BrowserConfig, BrowserManage
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::devices::{self, Devices};
 use ember_server::hub::ServerHub;
-use ember_network::transport::Transport;
-use ember_server::transport::{self as server_transport, ServerTransport};
+use ember_network::Network;
+use ember_server::transport as server_transport;
 use ember_server::mcp::McpRegistry;
 use ember_server::schedules::{Scheduler, SystemClock};
 use ember_server::session::Sessions;
@@ -212,9 +212,9 @@ async fn serve_main() -> anyhow::Result<()> {
     let devices = Devices::open(store.clone())?;
     // The darkpyonix.dev hub (FR-N2): only with the transport, and unless turned off.
     let hub_config = if server_transport::enabled_from_env() { ember_network::hub::HubConfig::from_env() } else { None };
-    let hub = match &hub_config {
+    let hub = match hub_config {
         Some(cfg) => Some(ServerHub::new(
-            cfg.clone(),
+            cfg,
             store.clone(),
             accounts.clone(),
             server_transport::load_key(&data_dir)?,
@@ -237,35 +237,15 @@ async fn serve_main() -> anyhow::Result<()> {
     // The peer-to-peer transport (FR-N1), opt-in.
     // What the start prints for devices, for the test hook `GET /api/test-hooks/transport`.
     let mut printed_transport: Option<ember_server::test_hooks::TransportInfo> = None;
-    let net = if transport_on {
+    let network = if transport_on {
         let key = server_transport::load_key(&data_dir)?;
         server_key = Some(key.clone());
-        let registered = hub.as_ref().is_some_and(|h| h.is_registered());
-        // The resolve token (`dpr_`) goes in the directory resolver's URL; a registration from
-        // before the hub issued them gets one now.
-        let token = match &hub {
-            Some(h) if registered => h.ensure_resolve_token().await,
-            _ => None,
-        };
-        // The hub's relay and directory from its `/config` (derived when it has none). Asked
-        // only when the hub will be used now, so an unregistered server does not contact it.
-        let hub_config = match &hub {
-            Some(h) if registered || ember_network::hub::HubConfig::explicitly_enabled() => Some(h.discover().await),
-            Some(h) => Some(h.config()),
-            None => hub_config,
-        };
-        // The device token, for the hub's batched pkarr watch (header only, never a URL).
-        let device_token = match &hub {
-            Some(h) if registered => h.registration().ok().flatten().and_then(|r| r.active_token()),
-            _ => None,
-        };
         // A bad EMBER_TRANSPORT_LISTEN stops the start here (#863).
-        let listen = server_transport::listen_from_env()?;
-        let cfg = server_transport::config_with_hub(key, hub_config.as_ref(), registered, token, device_token)?;
-        let relay_role = server_transport::runs_relay_role(&cfg);
-        let t = Transport::bind(cfg).await?;
+        let config = server_transport::network_config(key, hub.as_ref())?;
+        let (listen, relay_role) = (config.listen, server_transport::runs_relay_role(&config.letify));
+        let network = Network::start(config).await?;
         if let Some(h) = &hub {
-            h.attach_transport(t.clone());
+            h.attach_network(network.clone());
             let _watch = h.spawn_watch(ember_server::hub::WATCH_PERIOD);
             // A link that was waiting for approval when the server stopped.
             match h.resume_link().await {
@@ -280,26 +260,25 @@ async fn serve_main() -> anyhow::Result<()> {
                 (None, _) => tracing::info!(hub = %st.hub_url, "not registered with the hub (POST /api/hub/link)"),
             }
         }
-        t.wait_online(std::time::Duration::from_secs(5)).await;
+        network.wait_online(std::time::Duration::from_secs(5)).await;
         // Printed (not only logged): the peer id goes into each node's allowed peers.
-        println!("ember server peer id: {}", t.peer_id());
-        println!("ember server peer addr: {}", serde_json::to_string(&t.local_addr())?);
+        println!("ember server peer id: {}", network.peer_id());
+        println!("ember server peer addr: {}", serde_json::to_string(&network.local_addr())?);
         // The address a device keeps across restarts: this server's relay (#898), and with a fixed
         // transport port the direct address too (#863).
-        let device_line = server_transport::device_line(listen, relay_role, &t.local_addr());
+        let device_line = server_transport::device_line(listen, relay_role, &network.local_addr());
         if let Some(line) = &device_line {
             println!("{line}");
         }
         printed_transport = Some(ember_server::test_hooks::TransportInfo {
-            peer: t.peer_id().to_string(),
-            addr: t.local_addr(),
+            peer: network.peer_id().to_string(),
+            addr: network.local_addr(),
             device_line,
         });
-        Some(ServerTransport::new(t))
+        Some(network)
     } else {
         None
     };
-    let dialer = net.as_ref().map(|n| n.dialer.clone());
     // Computers and switching (FR-X1–FR-X3, FR-S7 v0); tables live in the main store.
     let computer_registry = Registry::new(store.clone());
     let browser_egress_store: Arc<dyn ember_server::browser::EgressStore> = store.clone();
@@ -330,9 +309,9 @@ async fn serve_main() -> anyhow::Result<()> {
     }
     let computers = Computers::with_transport(
         computer_registry,
-        computers::connector(dialer.clone()),
+        computers::connector(network.clone()),
         shim,
-        dialer.clone(),
+        network.clone(),
     );
     computers.set_runs(runs.clone());
     // The CLIs registered in the Tools section run here when a node's terminal or command calls
@@ -370,7 +349,7 @@ async fn serve_main() -> anyhow::Result<()> {
     // The agent CLI's own API traffic leaves through the session's current computer (FR-X6).
     // EMBER_AGENT_EGRESS=off keeps it on this server.
     if std::env::var("EMBER_AGENT_EGRESS").map(|v| v != "off").unwrap_or(true) {
-        let (c, d) = (computers.clone(), dialer.clone());
+        let (c, n) = (computers.clone(), network.clone());
         let route: ember_server::egress_proxy::Route = Arc::new(move |sid| {
             match c.registry().session_computer(sid)? {
                 Some(sc) if sc.computer_id != computers::LOCAL => {
@@ -378,7 +357,7 @@ async fn serve_main() -> anyhow::Result<()> {
                         .registry()
                         .get(&sc.computer_id)?
                         .ok_or_else(|| anyhow::anyhow!("computer {} is gone", sc.computer_id))?;
-                    Ok(Some(computers::work_client(&comp, d.as_ref())?.serving("", sid)))
+                    Ok(Some(computers::work_client(&comp, n.as_ref())?.serving("", sid)))
                 }
                 _ => Ok(None),
             }
@@ -750,11 +729,11 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(ember_server::hub::api::router(hub.clone(), computers.clone()))
         .merge(ember_server::transfers::router(transfers));
     // Over the transport: the same API to allowed devices, without device management.
-    let transport_task = match &net {
+    let transport_task = match &network {
         Some(n) => {
-            let serve = server_transport::serve_scoped(&n.transport, app.clone(), devices.clone())?;
+            let serve = server_transport::serve_scoped(n, app.clone(), devices.clone())?;
             tracing::info!(
-                peer = %n.transport.peer_id(),
+                peer = %n.peer_id(),
                 service = server_transport::SERVER_SERVICE,
                 devices = devices.list()?.len(),
                 "ember server serving over the transport"
@@ -922,8 +901,8 @@ async fn serve_main() -> anyhow::Result<()> {
     if let Some(task) = transport_task {
         task.abort();
     }
-    if let Some(n) = &net {
-        n.transport.close().await;
+    if let Some(n) = &network {
+        n.close().await;
     }
     // Close browsers gracefully so their profiles (cookies, storage) are flushed (FR-R2).
     browsers.shutdown().await;

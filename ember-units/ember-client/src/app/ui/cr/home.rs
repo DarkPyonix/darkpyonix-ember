@@ -2943,6 +2943,17 @@ fn ProjectsTile(tiles: &[ProjectTile], ui: &SharedUi, l: Layout) {
 
 #[cfg(test)]
 mod tests {
+
+    /// #1627: a ring that fills up leaves no picture of its earlier fills.
+    #[test]
+    fn nfr_l5_100_fills_leave_one_picture_of_a_ring() {
+        fn ring(n: usize) {
+            super::ring_image(40.0, 5.0, &[(0xff00_8800, n as f32 / 100.0)]);
+        }
+        let (first, last) = super::super::picture_count::over_100_steps(ring);
+        assert_eq!(first, 1);
+        assert!(last <= 2, "{last} pictures after 100 fills");
+    }
     /// FR-L42: the toggle is 8 dp above the composer, inset 8 dp from its left edge, in a
     /// column as wide as the composer; the input keeps the composer's full width; at 390 the
     /// project and device chips are icons only.

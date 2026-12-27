@@ -267,11 +267,25 @@ mod tests {
     use super::*;
     use compose_rust::{Host, Recomposer};
 
+    /// #1627: a character that is drawn no more is let go of.
     #[test]
-    fn fr_l24_documents_are_cached_by_text() {
-        let a = doc_bytes("<svg>a</svg>".to_string());
-        let b = doc_bytes("<svg>a</svg>".to_string());
-        assert!(std::ptr::eq(a, b));
+    fn nfr_l5_100_names_leave_one_picture_of_a_character() {
+        fn member(n: usize) {
+            let spec = CharSpec {
+                style: CharStyle::Mongle,
+                name: format!("member {n}"),
+                agent: "codex".into(),
+                state: CharState::Idle,
+                lead: false,
+                role: None,
+                dark: false,
+                pin: None,
+            };
+            draw(&spec, 48.0);
+        }
+        let (first, last) = super::super::picture_count::over_100_steps(member);
+        assert_eq!(first, 1);
+        assert!(last <= 2, "{last} pictures after 100 names");
     }
 
     #[test]

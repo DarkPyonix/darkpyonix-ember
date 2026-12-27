@@ -7046,6 +7046,51 @@ mod tests {
         assert!(card.contains("if lane.archived {") && card.contains(".alpha(0.6)"));
     }
 
+    /// #1627: a resize draws the timeline at every width, and only the last picture stays.
+    #[test]
+    fn nfr_l5_100_widths_leave_one_picture_of_the_timeline() {
+        use compose_rust::protocol::{decode_batch, HostEvent, Mutation};
+        use compose_rust::{EventPayload, Host, Recomposer, WindowHeightClass, WindowSizeClass};
+        const PROJECT: &str = "nfr-l5-timeline";
+        let _guard = crate::app::services::test_guard();
+        let timelines = crate::app::services::services().ui.live.project_timeline;
+        timelines.update(|m| {
+            m.insert(PROJECT.into(), crate::app::ui::usage::Load::Ready(fr_l18_5_fixture()));
+        });
+        let mut host = Host::new(|| Box::new(Recomposer::new(|| super::TimelineCard(PROJECT, &[]))));
+        let mut held = super::super::picture_count::Held::default();
+        let batch = host.rebuild().expect("rebuild");
+        held.after(batch);
+        let room = decode_batch(batch)
+            .expect("decode")
+            .iter()
+            .find_map(|m| match m {
+                Mutation::SetModifier { node_id, modifier, .. } if format!("{modifier:?}").contains("ObserveSize") => Some(*node_id),
+                _ => None,
+            })
+            .expect("the plot's room is measured");
+        let mut at = |width: f32| {
+            let event = HostEvent::new(room, 0, EventPayload::WindowSizeChanged {
+                width_dp: width,
+                height_dp: 112.0,
+                class: WindowSizeClass::from_width_dp(width),
+                height_class: WindowHeightClass::from_height_dp(112.0),
+                safe_area_top: 0.0,
+                safe_area_leading: 0.0,
+                safe_area_trailing: 0.0,
+                safe_area_bottom: 0.0,
+            });
+            held.after(host.dispatch(event).expect("dispatch").0)
+        };
+        let first = at(300.0);
+        let last = (1..=100).map(|n| at(300.0 + n as f32)).last().unwrap();
+        timelines.update(|m| {
+            m.remove(PROJECT);
+        });
+        assert!(first >= 1, "the timeline is a picture");
+        assert!(last <= first + 1, "{first} pictures at first, {last} after 100 widths");
+    }
+
     fn fr_l18_5_lane_label_pair() {
         let p = super::ember_theme().palette;
         let lane = |name: &str, leader: bool| super::TlRow {

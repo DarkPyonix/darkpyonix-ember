@@ -17,7 +17,6 @@ use ember_client::app;
 use ember_client::app::ide::{VSCODE_WINDOW_ARG, VSCODE_WINDOW_TICKET_ENV, WEBVIEW_USER_CLOSED_EXIT_CODE, WINDOW_ALREADY_OPEN_EXIT_CODE};
 use ember_client::app::key_problem::{Cause, KeyProblem};
 use ember_client::app::question::{ask_with, read_question, Answer, Question, ASK_ARG};
-use ember_client::app::open_windows::{load, record_in, WindowEntry, WindowKind, OPEN_WINDOWS_FILE};
 use ember_client::app::editor_backup::{hold_marker, live_marker_name, marker_is_live, BackupKey};
 use ember_client::app::open_windows::{hold_instance, load, record_in, WindowEntry, WindowKind, OPEN_WINDOWS_FILE};
 

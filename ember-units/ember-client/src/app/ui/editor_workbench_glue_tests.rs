@@ -2859,8 +2859,12 @@ impl TwoWindows {
         super::SHARED.with_in(TORN, |s| *s.borrow_mut() = Some(main.clone()));
         let page = torn_page(&self.torn);
         super::SHARED.with_in(TORN, |s| *s.borrow_mut() = Some(self.torn.clone()));
+        super::SHARED.with(|s| *s.borrow_mut() = Some(main.clone()));
+        let shown = check(&page);
+        // The page takes window 0's state with it when it goes, so the main window's comes after.
+        drop(page);
         super::SHARED.with(|s| *s.borrow_mut() = Some(main));
-        check(&page)
+        shown
     }
 }
 

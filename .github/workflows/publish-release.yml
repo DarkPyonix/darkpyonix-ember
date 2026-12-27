@@ -295,12 +295,14 @@ jobs:
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends rpm
           export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
-          cargo build --release --locked --manifest-path compose-rust/Cargo.toml -p packager-linux
+          # The .deb names the packages its programs' libraries come from, by the names of the system
+          # it is laid out on: the container's, which newer systems know too (SPEC NFR-R3).
+          "$OLDEST_LINUX" cargo build --release --locked --manifest-path compose-rust/Cargo.toml -p packager-linux
           packager="$PWD/compose-rust/target/release/packager-linux"
           common=(--dioxus-toml ember-units/ember-client/Dioxus.toml --exec ember-app
                   --icon ember-units/ember-client/assets/brand/app-icon-512.png
                   --version "${TAG#v}" --payload stage/linux-payload)
-          "$packager" deb "${common[@]}" --out stage/deb
+          "$OLDEST_LINUX" "$packager" deb "${common[@]}" --out stage/deb
           # xz, not zstd: older dpkg and the package checks read it.
           dpkg-deb --root-owner-group -Zxz --build stage/deb "dist/ember-app-$TAG-$TARGET.deb"
           dpkg-deb --info "dist/ember-app-$TAG-$TARGET.deb"

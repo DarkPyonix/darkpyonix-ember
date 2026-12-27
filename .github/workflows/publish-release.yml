@@ -382,7 +382,8 @@ jobs:
     # desktop client job. Signed with the release keystore when the four EMBER_ANDROID_* secrets
     # are set ([OWNER ACTION REQUIRED] to create them); otherwise debug-signed with the runner's
     # debug key, which is not kept between runs, so such an APK does not install over the last.
-    # dx 0.7.10 writes versionCode 1 into every APK and the crate version as versionName.
+    # dx 0.7.10 writes the crate version as versionName; Ember's Gradle plugin computes the version
+    # code from it (ember-units/ember-client/android/buildSrc, #1625).
     name: Client app (android-arm64)
     needs: version
     if: vars.EMBER_CLIENT_RELEASE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.client)
@@ -489,9 +490,8 @@ jobs:
           out=ember-units/ember-client/target/dx/ember-app/release/android/app/app/build/outputs/apk
           if [ "$KEYSTORE" = true ]; then apk="$out/release/app-release.apk"; else apk="$out/debug/app-debug.apk"; fi
           [ -f "$apk" ] || { echo "::error::no APK at $apk; found:" >&2; find "$out" -name '*.apk' >&2 || true; exit 1; }
-          # The name claims arm64-v8a, so the library must be there (compose-rust's sample check).
-          unzip -Z1 "$apk" | grep -qx 'lib/arm64-v8a/libmain.so' \
-            || { echo "::error::$apk has no lib/arm64-v8a/libmain.so" >&2; exit 1; }
+          # The version code, and libraries for arm64-v8a only, the app among them (#1625).
+          python3 .github/scripts/release/check-apk.py "${TAG#v}" "$apk"
           bt="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
           certs="$("$bt/apksigner" verify --print-certs "$apk")"
           echo "$certs"

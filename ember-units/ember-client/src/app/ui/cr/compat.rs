@@ -423,7 +423,7 @@ pub fn Banner(text: &str, tone: Tone) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use compose_rust::protocol::{decode_batch, Mutation, PropertyValue};
+    use compose_rust::protocol::{decode_batch, Mutation, PropertyKind, PropertyValue};
     use compose_rust::{Host, Recomposer};
 
     #[test]
@@ -611,6 +611,41 @@ mod tests {
                 MdBlock::Blockquote("verified on ci".to_string()),
             ]
         );
+    }
+
+    /// SPEC FR-L5 (compose-rust#1334): every text of a message breaks a word too long for its
+    /// line; fenced code, its language and a list's marker do not, nor does an A2UI surface's text.
+    #[test]
+    fn fr_l5_a_long_word_breaks_inside_its_line_in_a_message() {
+        const MD: &str = "# head\n\nsee `code` here\n\n|cell|b|\n|-|-|\n\n- item\n\n> quote\n\n```rust\nfenced\n```";
+        fn breaking(content: fn()) -> Vec<(String, bool)> {
+            let mut host = Host::new(move || Box::new(Recomposer::new(content)));
+            let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+            batch
+                .iter()
+                .filter_map(|m| match m {
+                    Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) } => Some((node_id, s)),
+                    _ => None,
+                })
+                .map(|(node, s)| {
+                    let on = batch.iter().any(
+                        |m| matches!(m, Mutation::SetProp { node_id, property: PropertyKind::OverflowWrap, .. } if node_id == node),
+                    );
+                    (s.to_string(), on)
+                })
+                .collect()
+        }
+        let in_message = breaking(|| MessageTextIn(MD, None, Some((&A2uiTurns::default(), 1))));
+        let on = |part: &str| in_message.iter().find(|(s, _)| s.contains(part)).unwrap_or_else(|| panic!("{part}: {in_message:?}")).1;
+        for part in ["head", "code", "cell", "item", "quote"] {
+            assert!(on(part), "{part} breaks inside its line: {in_message:?}");
+        }
+        for part in ["fenced", "rust", "\u{2022}"] {
+            assert!(!on(part), "{part} stays whole: {in_message:?}");
+        }
+        let one = breaking(|| MessageTextIn("one", None, Some((&A2uiTurns::default(), 1))));
+        assert_eq!(one, [("one".to_string(), true)], "a message of one paragraph too");
+        assert!(breaking(|| MessageText(MD, None)).iter().all(|(_, on)| !on), "a surface's labels stay whole");
     }
 
     #[test]

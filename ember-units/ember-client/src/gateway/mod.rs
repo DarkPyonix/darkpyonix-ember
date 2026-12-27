@@ -8,12 +8,14 @@
 //!
 //! It does no HTTP work beyond the first request head of a connection:
 //!
-//! - The request must carry the per-launch token, as the cookie `ember-gw=<token>` or, on the
-//!   first page load, as the query `egw=<token>`. The query form is answered with a 302 to the
+//! - The request must carry the per-launch token, as the cookie `ember-gw-<port>=<token>` or, on
+//!   the first page load, as the query `egw=<token>`. The query form is answered with a 302 to the
 //!   same URL without `egw` and a `Set-Cookie`, so the token leaves the address bar and every
 //!   later request (resources, WebSockets) carries the cookie. Anything else is a 403 and the
 //!   connection is closed. Why: any local process can reach a loopback port; the token keeps them
-//!   off the relay, which carries this user's credential.
+//!   off the relay, which carries this user's credential. The cookie's name holds the gateway's
+//!   port because browsers send a cookie to every port of a host, and windows can share one
+//!   cookie store: with one name, the second window's token would replace the first one's.
 //!   The 302 keeps every other query parameter in its order, so a parameter meant for the server
 //!   behind the relay (the DarkPyonix manager's `dpx-ticket`) reaches it on the next request.
 //! - An accepted connection opens one relay stream, the buffered head (and whatever body bytes
@@ -43,8 +45,11 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
-/// The cookie that carries the per-launch token after the first page load.
-pub const COOKIE_NAME: &str = "ember-gw";
+/// The cookie that carries the per-launch token after the first page load, for the gateway on
+/// `port`.
+pub fn cookie_name(port: u16) -> String {
+    format!("ember-gw-{port}")
+}
 /// The query parameter that carries the per-launch token on the first page load.
 pub const QUERY_NAME: &str = "egw";
 /// The longest request head the gateway reads before it refuses the connection (431).
@@ -260,7 +265,7 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 /// Decides [`Access`] for a request head (the bytes up to and including the blank line).
-pub fn access(head: &[u8], token: &str) -> Access {
+pub fn access(head: &[u8], port: u16, token: &str) -> Access {
     let Ok(text) = std::str::from_utf8(head) else {
         return Access::Refused;
     };
@@ -291,13 +296,15 @@ pub fn access(head: &[u8], token: &str) -> Access {
         }
     }
 
+    let ours = cookie_name(port);
     for line in lines {
         let Some((name, value)) = line.split_once(':') else { continue };
         if !name.trim().eq_ignore_ascii_case("cookie") {
             continue;
         }
         for cookie in value.split(';') {
-            if let Some((COOKIE_NAME, v)) = cookie.trim().split_once('=')
+            if let Some((name, v)) = cookie.trim().split_once('=')
+                && name == ours
                 && same(v.trim(), token) {
                     return Access::Join;
                 }
@@ -341,14 +348,15 @@ async fn respond(tcp: &mut TcpStream, status: &str, extra: &str, body: &str) {
 }
 
 /// The `Set-Cookie` value the 302 carries.
-pub fn set_cookie(token: &str) -> String {
-    format!("{COOKIE_NAME}={token}; HttpOnly; SameSite=Strict; Path=/")
+pub fn set_cookie(port: u16, token: &str) -> String {
+    format!("{}={token}; HttpOnly; SameSite=Strict; Path=/", cookie_name(port))
 }
 
 // ---------------------------------------------------------------------------------------------
 // The gateway
 
 struct Shared {
+    port: u16,
     token: String,
     dial: Box<dyn Dial>,
 }
@@ -363,10 +371,10 @@ async fn serve(mut tcp: TcpStream, shared: Arc<Shared>) {
         }
         Err(_) => return,
     };
-    match access(&buf[..head_len], &shared.token) {
+    match access(&buf[..head_len], shared.port, &shared.token) {
         Access::Refused => respond(&mut tcp, "403 Forbidden", "", "forbidden\n").await,
         Access::Redirect(location) => {
-            let extra = format!("Location: {location}\r\nSet-Cookie: {}\r\n", set_cookie(&shared.token));
+            let extra = format!("Location: {location}\r\nSet-Cookie: {}\r\n", set_cookie(shared.port, &shared.token));
             respond(&mut tcp, "302 Found", &extra, "").await;
         }
         Access::Join => {
@@ -463,7 +471,7 @@ impl Gateway {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let addr = listener.local_addr()?;
         let token = new_token()?;
-        let shared = Arc::new(Shared { token: token.clone(), dial: Box::new(dial) });
+        let shared = Arc::new(Shared { port: addr.port(), token: token.clone(), dial: Box::new(dial) });
         let task = tokio::spawn(accept_loop(listener, shared));
         Ok(Gateway { addr, token, task })
     }
@@ -554,20 +562,23 @@ mod tests {
     use super::*;
 
     const T: &str = "abc123";
+    const PORT: u16 = 4100;
 
     #[test]
     fn fr_w5b_access_reads_the_query_then_the_cookie() {
-        assert_eq!(access(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n", T), Access::Refused);
+        assert_eq!(access(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n", PORT, T), Access::Refused);
         assert_eq!(
-            access(b"GET /?folder=%2Fw&egw=abc123 HTTP/1.1\r\nHost: x\r\n\r\n", T),
+            access(b"GET /?folder=%2Fw&egw=abc123 HTTP/1.1\r\nHost: x\r\n\r\n", PORT, T),
             Access::Redirect("/?folder=%2Fw".into())
         );
-        assert_eq!(access(b"GET /a/b?egw=abc123 HTTP/1.1\r\n\r\n", T), Access::Redirect("/a/b".into()));
-        assert_eq!(access(b"GET /?egw=nope HTTP/1.1\r\n\r\n", T), Access::Refused);
-        assert_eq!(access(b"GET /x HTTP/1.1\r\nCookie: a=1; ember-gw=abc123\r\n\r\n", T), Access::Join);
-        assert_eq!(access(b"GET /x HTTP/1.1\r\ncookie: ember-gw=abc12\r\n\r\n", T), Access::Refused);
-        assert_eq!(access(b"GET http://evil/ HTTP/1.1\r\nCookie: ember-gw=abc123\r\n\r\n", T), Access::Refused);
-        assert_eq!(access(b"garbage\r\n\r\n", T), Access::Refused);
+        assert_eq!(access(b"GET /a/b?egw=abc123 HTTP/1.1\r\n\r\n", PORT, T), Access::Redirect("/a/b".into()));
+        assert_eq!(access(b"GET /?egw=nope HTTP/1.1\r\n\r\n", PORT, T), Access::Refused);
+        assert_eq!(access(b"GET /x HTTP/1.1\r\nCookie: a=1; ember-gw-4100=abc123\r\n\r\n", PORT, T), Access::Join);
+        assert_eq!(access(b"GET /x HTTP/1.1\r\ncookie: ember-gw-4100=abc12\r\n\r\n", PORT, T), Access::Refused);
+        assert_eq!(access(b"GET http://evil/ HTTP/1.1\r\nCookie: ember-gw-4100=abc123\r\n\r\n", PORT, T), Access::Refused);
+        // Another gateway's cookie, whatever it carries.
+        assert_eq!(access(b"GET /x HTTP/1.1\r\nCookie: ember-gw-4101=abc123\r\n\r\n", PORT, T), Access::Refused);
+        assert_eq!(access(b"garbage\r\n\r\n", PORT, T), Access::Refused);
     }
 
     /// SPEC FR-W5b, FR-W4c (1c), INTENT D55: the 302 for `egw` keeps the manager's `dpx-ticket`
@@ -575,16 +586,16 @@ mod tests {
     #[test]
     fn fr_w5b_the_egw_redirect_keeps_the_managers_ticket() {
         assert_eq!(
-            access(b"GET /ide/ose/?folder=%2Fw&dpx-ticket=tk&egw=abc123 HTTP/1.1\r\nHost: x\r\n\r\n", T),
+            access(b"GET /ide/ose/?folder=%2Fw&dpx-ticket=tk&egw=abc123 HTTP/1.1\r\nHost: x\r\n\r\n", PORT, T),
             Access::Redirect("/ide/ose/?folder=%2Fw&dpx-ticket=tk".into())
         );
         assert_eq!(
-            access(b"GET /ide/ose/?egw=abc123&dpx-ticket=tk HTTP/1.1\r\n\r\n", T),
+            access(b"GET /ide/ose/?egw=abc123&dpx-ticket=tk HTTP/1.1\r\n\r\n", PORT, T),
             Access::Redirect("/ide/ose/?dpx-ticket=tk".into())
         );
         // After it, the manager's own cookie rides beside the gateway's and the request joins.
         assert_eq!(
-            access(b"GET /ide/ose/?folder=%2Fw HTTP/1.1\r\nCookie: dpx-editor=tk; ember-gw=abc123\r\n\r\n", T),
+            access(b"GET /ide/ose/?folder=%2Fw HTTP/1.1\r\nCookie: dpx-editor=tk; ember-gw-4100=abc123\r\n\r\n", PORT, T),
             Access::Join
         );
         let addr: SocketAddr = "127.0.0.1:4100".parse().unwrap();
@@ -598,7 +609,7 @@ mod tests {
     fn fr_w5b_page_url_and_cookie_shape() {
         let addr: SocketAddr = "127.0.0.1:4100".parse().unwrap();
         assert_eq!(page_url(addr, T, "/work/my repo"), "http://127.0.0.1:4100/?folder=%2Fwork%2Fmy%20repo&egw=abc123");
-        assert_eq!(set_cookie(T), "ember-gw=abc123; HttpOnly; SameSite=Strict; Path=/");
+        assert_eq!(set_cookie(PORT, T), "ember-gw-4100=abc123; HttpOnly; SameSite=Strict; Path=/");
         assert_eq!(relay_url("https://s.example/", "/api/computers/c/ide/relay/l").unwrap(), "wss://s.example/api/computers/c/ide/relay/l");
         assert!(relay_url("http://s", "/other").is_err());
         assert!(!format!("{:?}", RelayTarget { server_url: "u".into(), relay_path: "p".into(), token: Some("secret".into()) }).contains("secret"));

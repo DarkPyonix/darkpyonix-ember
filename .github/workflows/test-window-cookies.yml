@@ -26,8 +26,5 @@ jobs:
         with:
           workspaces: |
             ember-units/ember-client
-      - name: cargo build (ide-webview binary)
-        run: cargo build --locked --manifest-path ember-units/ember-client/Cargo.toml --features ide-webview --bin ember-ide-webview
-      - name: The first window keeps its cookie after the second opens
-        timeout-minutes: 5
-        run: python .github/scripts/tests/two-ide-windows.py ember-units/ember-client/target/debug/ember-ide-webview.exe
+      - name: cargo test (two windows on one data folder)
+        run: cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --features ide-webview --test fr_w5b_two_windows -- --ignored

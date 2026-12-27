@@ -280,13 +280,14 @@ async fn fr_l7_vscode_window_works_on_a_peer_server() {
     tokio::time::timeout(WAIT, tcp.read_to_end(&mut answer)).await.unwrap().unwrap();
     let answer = String::from_utf8_lossy(&answer).into_owned();
     assert!(answer.starts_with("HTTP/1.1 302"), "{answer}");
-    assert!(answer.contains(&ember_client::gateway::set_cookie(&token)), "{answer}");
+    assert!(answer.contains(&ember_client::gateway::set_cookie(gateway.addr().port(), &token)), "{answer}");
     assert!(answer.contains(&format!("\r\nLocation: /ide/ose/?folder=%2Fwork%2Frepo&dpx-ticket={TICKET}\r\n")), "{answer}");
 
     // With the cookie the request goes through the relay to the manager (the fake echoes it),
     // the manager's ticket query included.
     let head = format!(
-        "GET /ide/ose/?folder=%2Fwork%2Frepo&dpx-ticket={TICKET} HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: ember-gw={token}\r\n\r\n"
+        "GET /ide/ose/?folder=%2Fwork%2Frepo&dpx-ticket={TICKET} HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {}={token}\r\n\r\n",
+        ember_client::gateway::cookie_name(gateway.addr().port())
     );
     let mut tcp = tokio::net::TcpStream::connect(gateway.addr()).await.unwrap();
     tcp.write_all(head.as_bytes()).await.unwrap();

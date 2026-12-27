@@ -2817,7 +2817,7 @@ impl Drop for TwoWindows {
 /// The torn-off window's page, drawn with the state it has.
 fn torn_page(torn: &super::Shared) -> Page {
     super::SHARED.with(|s| *s.borrow_mut() = Some(torn.clone()));
-    let mut dom = HtmlDom::new(|| super::page::torn_off_page());
+    let mut dom = HtmlDom::new(super::page::torn_off_page);
     dom.render();
     Page { dom, commands: EditorHost::fake().1 }
 }

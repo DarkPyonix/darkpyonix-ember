@@ -95,7 +95,7 @@ fn NameField(current: Option<String>) {
     let saving = remember(|| mutable_state_of(false));
     Label(account::NAME_ROW, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
     { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0).width(0.0), content = || {
+        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), content = || {
             EmberField(FieldOptions {
                 fill_max_width: true,
                 placeholder: account::NAME_PLACEHOLDER.to_string(),

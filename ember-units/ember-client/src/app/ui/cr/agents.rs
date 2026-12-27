@@ -1943,7 +1943,7 @@ fn ModelCard(h: AgentHarness, store: &MutableState<AgentStore>, _compact: bool, 
                                 post_notice("기본 모델을 바꿨습니다");
                             });
                         }) };
-                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0).width(0.0), {
+                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                             if is_def {
                                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                                     NameThenPillLines(m.name, Fs::Md, Weight::Medium, None, false, MODEL_TEXT_LINES, SP[1], || Pill("기본", PillTone::Blue, true));
@@ -1980,13 +1980,13 @@ pub fn account_plan(label: &str) -> Option<&'static str> {
 }
 
 /// An account tile's first line (`.ag-acc-t .flex`): the harness dot, the name on one line with
-/// an ellipsis, then the plan pill whole. The name sits in a zero-width weighted column: the
+/// an ellipsis, then the plan pill whole. The name sits in a weighted column: the
 /// desktop renderer gives a one-line label its whole width first, which squeezed the pill after
 /// it to its two 4 px insets, an empty grey circle on "Claude Max (work)" (review AG16, r6).
 fn AccountNameLine(x: &AccountInfo) {
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
         VendorDot(x.harness);
-        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0).width(0.0), {
+        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
             Label(&x.label, Fs::Md, Weight::Semibold, None, Some(1));
         }) };
         if let Some(plan) = account_plan(&x.label) {
@@ -2567,7 +2567,7 @@ fn ComputerTile(name: &str, r: Reachability, sample: bool) {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[0])) };
             Label(&ip_str, Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[0])) };
-            // `.ag-cstat`: the two counts, then IP 확인 at the end. The counts sit in a zero-width
+            // `.ag-cstat`: the two counts, then IP 확인 at the end. The counts sit in a
             // weighted column and wrap there, so the button keeps its own width: a long value
             // (아직 정보가 없습니다 twice) pushed the button out of a 290 dp tile (review r7).
             let pairs = [(sessions_num.as_str(), " 세션"), (tunnels_num.as_str(), " 열린 연결")];
@@ -2590,7 +2590,7 @@ fn ComputerTile(name: &str, r: Reachability, sample: bool) {
             };
             if counts_beside_ip_check(crate::app::ui::window_size::current_window_size().width_dp, &pairs) {
                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
-                    { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0).width(0.0), content = counts) };
+                    { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = counts) };
                     ip_check();
                 }) };
             } else {
@@ -3214,7 +3214,6 @@ mod tests {
         let flow = nodes.iter().find(|n| n.widget == "FlowRow").expect("the counts wrap");
         let holder = nodes.iter().find(|n| Some(n.id) == flow.parent).unwrap();
         assert!(holder.mods.iter().any(|m| m == "Weight(1.0)"), "{:?}", holder.mods);
-        assert!(holder.mods.iter().any(|m| m == "Width(0.0)"), "{:?}", holder.mods);
         let ip = text_node(&nodes, "IP 확인");
         let ip_up = ancestors(&nodes, ip);
         assert!(!ip_up.contains(&holder.id), "the button is outside the weighted counts");
@@ -3249,7 +3248,7 @@ mod tests {
         let flow = nodes.iter().find(|n| n.widget == "FlowRow").expect("the counts wrap");
         assert!(flow.mods.iter().any(|m| m == "FillMaxWidth"), "{:?}", flow.mods);
         let holder = nodes.iter().find(|n| Some(n.id) == flow.parent).unwrap();
-        assert!(!holder.mods.iter().any(|m| m == "Width(0.0)"), "the counts take the tile's width: {:?}", holder.mods);
+        assert!(!holder.mods.iter().any(|m| m.starts_with("Weight")), "the counts take the tile's width: {:?}", holder.mods);
         let ip_up = ancestors(&nodes, text_node(&nodes, "IP 확인"));
         assert!(ip_up.contains(&holder.id), "the button is in the same tile column");
         let line = nodes.iter().find(|n| ip_up.contains(&n.id) && n.parent == Some(holder.id)).expect("the button's line");
@@ -3593,7 +3592,6 @@ mod tests {
         let holder = nodes.iter().find(|n| Some(n.id) == name.parent).unwrap();
         assert_eq!(holder.widget, "Column");
         assert!(holder.mods.iter().any(|m| m == "Weight(1.0)"), "{:?}", holder.mods);
-        assert!(holder.mods.iter().any(|m| m == "Width(0.0)"), "a zero-width weighted column: {:?}", holder.mods);
         assert!(name.props.iter().any(|p| p == "MaxLines=Integer(1)"), "{:?}", name.props);
         let plan = text_node(&nodes, "Max");
         let pill = nodes.iter().find(|n| Some(n.id) == plan.parent).unwrap();

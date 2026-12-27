@@ -778,8 +778,8 @@ fn BranchPopRow(name: &str, current: bool, on_click: impl FnMut() + 'static) {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(10.0)) };
                 NavIcon(if current { super::components::ICON_CHECK_SVG } else { ICON_GIT_SVG }, p.text.to_argb(), 16.0);
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
-                // Zero wide and weighted, so a long name is cut and does not widen the box.
-                { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().width(0.0).weight(1.0), {
+                // Weighted, so a long name is cut and does not widen the box.
+                { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().weight(1.0), {
                     Txt(name, TypeRole::Mono, Some(paint(p.text)), Some(1), Some(TextOverflow::Ellipsis), None, None);
                 }) };
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(10.0)) };
@@ -865,7 +865,7 @@ pub(super) fn BranchMenu(open: MutableState<bool>, text: &str, branches: &[Strin
                 };
                 { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), content = move || {
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
-                    { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().width(0.0).weight(1.0).max_height(BRANCH_POP_LIST_MAX_H), content = rows) };
+                    { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().weight(1.0).max_height(BRANCH_POP_LIST_MAX_H), content = rows) };
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
                 }) };
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(6.0)) };
@@ -3570,7 +3570,7 @@ fn PrDetailBody(v: &PrDetailView) {
                                 StatusDot(*class);
                                 // The name takes the room left and ends in an ellipsis
                                 // (`.ellipsis.spacer`); the result keeps its own width.
-                                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0).width(0.0), {
+                                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                                     Label(name, Fs::Sm, Weight::Regular, None, Some(1));
                                 }) };
                                 Label(label, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), Some(1));
@@ -3594,7 +3594,7 @@ fn PrDetailBody(v: &PrDetailView) {
                         }
                         for (name, state) in &v.reviewers {
                             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().height(24.0), {
-                                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0).width(0.0), {
+                                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                                     Label(name, Fs::Sm, Weight::Regular, None, Some(1));
                                 }) };
                                 Pill(state.label(), reviewer_tone(*state), true);
@@ -3605,8 +3605,8 @@ fn PrDetailBody(v: &PrDetailView) {
             };
             if pr_grid_columns(current_window_size().width_dp) == 2 {
                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
-                    // Zero-width weighted cells: a weighted child is at least as wide as its
-                    // content, and a long check name would push the other column out.
+                    // `minmax(0,1fr)` twice: equal cells. Without the zero width a cell takes room
+                    // from the other for its longest word.
                     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0).width(0.0), content = checks_panel) };
                     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0).width(0.0), content = reviews_panel) };
                 }) };
@@ -5479,7 +5479,7 @@ fn VcsSheetHeader(title: &str, subtitle: &str, phone: bool, project: Option<Stri
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(side)) };
             { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(32.0, 32.0).background(paint(p.ink)).squircle(CORNER_SM), content = || NavIcon(ICON_GIT_SVG, p.ink_text.to_argb(), 18.0)) };
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
-            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(0.0).weight(1.0), {
+            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                 Label(title, Fs::Xl, Weight::Semibold, None, Some(1));
                 if !subtitle.is_empty() {
                     Label(subtitle, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
@@ -7725,7 +7725,7 @@ mod tests {
         // A check's name gives way, its result keeps its width.
         let name = with_text(&wide, "clippy");
         let holder = wide.iter().find(|n| Some(n.id) == name.parent).unwrap();
-        assert!(holder.mods.iter().any(|m| m == "Weight(1.0)") && holder.mods.iter().any(|m| m == "Width(0.0)"), "{:?}", holder.mods);
+        assert!(holder.mods.iter().any(|m| m == "Weight(1.0)"), "{:?}", holder.mods);
         assert!(name.props.iter().any(|x| x == "MaxLines=Integer(1)"), "{:?}", name.props);
     }
 

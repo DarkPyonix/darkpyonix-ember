@@ -219,7 +219,7 @@ capture() {
     # $envs is split on purpose: it holds NAME=value words from the table.
     # shellcheck disable=SC2086
     # A fresh data folder and no server variable: the app starts on demo data (FR-L44.1).
-    env -u EMBER_SERVER_URL -u EMBER_SERVER_PEER EMBER_DATA_DIR="$data" EMBER_CR_SHELL="$theme" EMBER_CR_SIZE="$size" \
+    env -u EMBER_SERVER_URL -u EMBER_SERVER_PEER EMBER_DATA_DIR="$data" EMBER_KEYSTORE=file EMBER_CR_SHELL="$theme" EMBER_CR_SIZE="$size" \
         EMBER_CR_ROUTE="$route" $envs "$APP_BIN" > "$log" 2>&1 < /dev/null &
     APP_PID=$!
     tries=$(( WINDOW_TIMEOUT * 5 ))

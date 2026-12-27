@@ -125,7 +125,7 @@ fn spawn(
 ) -> (Child, std::sync::Arc<std::sync::Mutex<Vec<String>>>, std::thread::JoinHandle<String>) {
     use std::io::BufRead;
     let bin = binary().expect("checked by start_on");
-    let mut cmd = Command::new(&bin);
+    let mut cmd = ember_platform::test_support::ember_program(&bin);
     cmd.env("EMBER_DATA_DIR", data_dir)
         .env(ember_platform::test_support::ScratchSocketDir::ENV, sockets)
         .env("HOME", home)
@@ -134,7 +134,6 @@ fn spawn(
         .env("EMBER_SESSION_SHIM", "off")
         .env("EMBER_OWNER_PRESENCE", "warn")
         .env("DARKPYONIX_BIN", darkpyonix)
-        .env("EMBER_KEYSTORE", "file")
         .stdin(Stdio::null())
         .stdout(if opts.stdout { Stdio::piped() } else { Stdio::null() })
         .stderr(Stdio::piped());
@@ -366,7 +365,7 @@ impl Server {
     /// waits until it answers.
     async fn respawn(&mut self, opts: &Options) {
         let bin = binary().expect("a binary, since the server ran");
-        let mut cmd = Command::new(&bin);
+        let mut cmd = ember_platform::test_support::ember_program(&bin);
         cmd.env("EMBER_DATA_DIR", &self.data_dir)
         .env(ember_platform::test_support::ScratchSocketDir::ENV, self.sockets.path())
             .env("HOME", self.home())
@@ -375,7 +374,6 @@ impl Server {
             .env("EMBER_SESSION_SHIM", "off")
             .env("EMBER_OWNER_PRESENCE", "warn")
             .env("DARKPYONIX_BIN", &self.darkpyonix)
-            .env("EMBER_KEYSTORE", "file")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
@@ -481,7 +479,7 @@ pub async fn start_node(server: ember_network::transport::PeerId) -> Option<Node
     let sockets = ember_platform::test_support::ScratchSocketDir::new();
     let keepers = ember_platform::test_support::CoreKeepers::new();
     std::fs::create_dir_all(&home).unwrap();
-    let mut child = Command::new(&bin)
+    let mut child = ember_platform::test_support::ember_program(&bin)
         .env("HOME", &home)
         .env(ember_platform::test_support::ScratchSocketDir::ENV, sockets.path())
         .env("EMBER_NODE_ROOTS", &home)
@@ -490,7 +488,6 @@ pub async fn start_node(server: ember_network::transport::PeerId) -> Option<Node
         .env("EMBER_NODE_TRANSPORT_LISTEN", format!("127.0.0.1:{}", free_port()))
         .env("EMBER_RELAY_URL", "none")
         .env("DARKPYONIX_BIN", keepers.bin())
-        .env("EMBER_KEYSTORE", "file")
         .env("EMBER_HUB_URL", "off")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

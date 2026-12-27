@@ -92,6 +92,12 @@ jobs:
       - name: Unit isolation, no ignored tests self-test
         if: ${{ !cancelled() }}
         run: bash .github/scripts/checks/check-no-ignored-tests.sh --self-test
+      - name: Tests keep Ember's keys in files (FR-S13)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-test-keystore.sh
+      - name: Tests keep Ember's keys in files self-test
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-test-keystore.sh --self-test
 
       - name: Real agent CLI release run script (FR-D6)
         if: ${{ !cancelled() }}

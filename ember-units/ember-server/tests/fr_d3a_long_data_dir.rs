@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use ember_platform::test_support::ScratchSocketDir;
+use ember_platform::test_support::{ember_program, ScratchSocketDir};
 use serde_json::{json, Value};
 
 #[tokio::test]
@@ -19,14 +19,13 @@ async fn fr_d3a_an_agent_starts_with_a_data_dir_over_the_socket_limit() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let base = format!("http://127.0.0.1:{port}");
     let agent = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/fake-claude.sh");
-    let _server = tokio::process::Command::new(env!("CARGO_BIN_EXE_ember-server"))
+    let _server = tokio::process::Command::from(ember_program(env!("CARGO_BIN_EXE_ember-server")))
         .current_dir(dir.path())
         .env("HOME", &home)
         .env("EMBER_DATA_DIR", &data)
         .env(ScratchSocketDir::ENV, sockets.path())
         .env("EMBER_LISTEN", format!("127.0.0.1:{port}"))
         .env("EMBER_TRANSPORT", "0")
-        .env("EMBER_KEYSTORE", "file")
         .env("EMBER_CLAUDE_BIN", &agent)
         .kill_on_drop(true)
         .spawn()

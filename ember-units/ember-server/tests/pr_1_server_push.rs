@@ -42,7 +42,7 @@ impl Fixture {
             .unwrap()
             .port();
         let base = format!("http://127.0.0.1:{port}");
-        let server = Command::new(env!("CARGO_BIN_EXE_ember-server"))
+        let server = Command::from(ember_platform::test_support::ember_program(env!("CARGO_BIN_EXE_ember-server")))
             // `data/`, so the runtime dir beside it (`data-runtime`) is inside `dir` too.
             .env("EMBER_DATA_DIR", dir.path().join("data"))
             // EMBER_SOCKET_DIR (`ember_platform::socket::DIR_ENV`, unix-only), ignored on Windows.

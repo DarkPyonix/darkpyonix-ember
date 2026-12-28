@@ -69,6 +69,7 @@ fn body(harness: &str, accounts: &[&str]) -> Value {
         "policy": "order",
         "on_fail": "next_account",
         "proxy": null,
+        "proxy_provider": null,
     })
 }
 
@@ -140,7 +141,10 @@ async fn fr_l20d_validation() {
         ("repeated account", with("accounts", json!([a.id, a.id]))),
         ("threshold low", with("threshold", json!(9))),
         ("threshold high", with("threshold", json!(101))),
-        ("long proxy", with("proxy", json!("p".repeat(257)))),
+        ("long proxy", with("proxy", json!(format!("http://{}", "p".repeat(257))))),
+        ("proxy without a scheme", with("proxy", json!("127.0.0.1:4000"))),
+        ("proxy without a host", with("proxy", json!("http://"))),
+        ("proxy key without a proxy", with("proxy_provider", json!("x"))),
         ("password in the proxy", with("proxy", json!("http://me:hunter2@proxy.test:3128"))),
         ("password without a scheme", with("proxy", json!("me:hunter2@proxy.test:3128"))),
         ("fixed with two", fixed(&[&a.id, &b.id], "wait")),
@@ -175,6 +179,11 @@ async fn fr_l20d_validation() {
     no_proxy.as_object_mut().unwrap().remove("proxy");
     let (st, got) = put("pf-1", no_proxy).await;
     assert_eq!(st, StatusCode::OK, "proxy may be left out: {got}");
+    // Antigravity cannot have accounts (FR-U1), so its profile names none.
+    let mut agy = body(AgentKind::Antigravity.as_str(), &[]);
+    agy["proxy"] = json!("http://127.0.0.1:4000");
+    let (st, made) = put("pf-agy", agy).await;
+    assert_eq!(st, StatusCode::OK, "{made}");
     assert_eq!(got["proxy"], Value::Null);
 }
 
@@ -302,6 +311,7 @@ fn scripted_profile(f: &Fixture, id: &str, accounts: &[&str], policy: Policy, on
         policy,
         on_fail,
         proxy: None,
+        proxy_provider: None,
     };
     profiles::put(&f.store, &Profile { id: id.into(), body }).unwrap();
 }

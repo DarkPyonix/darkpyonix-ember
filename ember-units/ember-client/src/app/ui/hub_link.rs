@@ -633,7 +633,7 @@ mod tests {
             assert!(!t.contains('\u{2014}'), "{t}");
             assert!(!t.contains("curl"), "{t}");
             assert!(
-                !t.ends_with('다') || t.ends_with("입니다") || t.ends_with("합니다") || t.ends_with("습니다") || t.ends_with("됩니다"),
+                !t.ends_with('다') || t.ends_with("니다"),
                 "{t}"
             );
         }

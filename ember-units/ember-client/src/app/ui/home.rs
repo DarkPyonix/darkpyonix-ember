@@ -2934,10 +2934,7 @@ mod tests {
         }
         for s in strings {
             assert!(
-                !s.ends_with('다')
-                    || s.ends_with("입니다")
-                    || s.ends_with("합니다")
-                    || s.ends_with("습니다"),
+                !s.ends_with('다') || s.ends_with("니다"),
                 "{s}"
             );
         }

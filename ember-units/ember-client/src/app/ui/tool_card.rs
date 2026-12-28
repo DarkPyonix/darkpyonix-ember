@@ -205,6 +205,8 @@ pub struct ApprovalText {
 }
 
 pub const ALLOW_ONCE: &str = "한 번 허용";
+/// Shown in the place of [`ALLOW_ONCE`] when the agent can only be allowed for good (FR-A5).
+pub const NO_ALLOW_ONCE: &str = "이 에이전트는 한 번만 허용을 지원하지 않습니다";
 /// The always button names its scope: the answer holds for this session (FR-A5).
 pub const ALLOW_ALWAYS: &str = "이 세션에서 항상 허용";
 pub const DENY: &str = "거부";

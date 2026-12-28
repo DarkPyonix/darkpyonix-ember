@@ -20,7 +20,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::providers::{self, ProviderToken, ProvisionedConnection, SlackActivity, SlackApprovals};
 use super::{Provider, Provisioning};
-use crate::events::{AgentEvent, ApprovalDecision};
+use crate::events::{AgentEvent, ApprovalDecision, NO_ALLOW_ONCE};
 use crate::session::Sessions;
 use crate::store::{Store, StoredEvent};
 
@@ -99,7 +99,9 @@ fn result_of(decision: ApprovalDecision) -> &'static str {
     }
 }
 
-fn approval_blocks(text: &str) -> Value {
+/// The message of a waiting approval. An agent that cannot be allowed once gets no allow button,
+/// and the message says why: allowing for good is chosen in Ember.
+fn approval_blocks(text: &str, no_allow_once: bool) -> Value {
     let button = |action: &str, label: &str, style: &str| {
         json!({
             "type": "button",
@@ -108,6 +110,13 @@ fn approval_blocks(text: &str) -> Value {
             "text": {"type": "plain_text", "text": label},
         })
     };
+    if no_allow_once {
+        return json!([
+            {"type": "section", "text": {"type": "plain_text", "text": text}},
+            {"type": "context", "elements": [{"type": "plain_text", "text": NO_ALLOW_ONCE}]},
+            {"type": "actions", "elements": [button(DENY, "거부", "danger")]},
+        ]);
+    }
     json!([
         {"type": "section", "text": {"type": "plain_text", "text": text}},
         {"type": "actions", "elements": [
@@ -220,8 +229,8 @@ impl Bridge {
         while let Some((session, event)) = rx.recv().await {
             match event {
                 AgentEvent::ApprovalRequested {
-                    approval_id, tool, ..
-                } => self.post(&session, &approval_id, &tool).await,
+                    approval_id, tool, no_allow_once, ..
+                } => self.post(&session, &approval_id, &tool, no_allow_once).await,
                 AgentEvent::ApprovalResolved {
                     approval_id,
                     decision,
@@ -245,7 +254,7 @@ impl Bridge {
             .collect())
     }
 
-    async fn post(&self, session: &str, approval: &str, tool: &str) {
+    async fn post(&self, session: &str, approval: &str, tool: &str, no_allow_once: bool) {
         // Approve-everything may have answered it already.
         if !self.sessions.approval_pending(session, approval).unwrap_or(false) {
             return;
@@ -268,7 +277,7 @@ impl Bridge {
             let body = json!({
                 "channel": approvals.channel,
                 "text": text,
-                "blocks": approval_blocks(&text),
+                "blocks": approval_blocks(&text, no_allow_once),
                 "unfurl_links": false,
             });
             let Some(posted) = self.web(token.as_str(), "chat.postMessage", body).await else {
@@ -580,6 +589,10 @@ mod tests {
         assert_eq!(result_of(ApprovalDecision::AllowAlways), ALLOWED);
         assert_eq!(result_of(ApprovalDecision::Deny), DENIED);
         assert!(!closed_blocks("t", DENIED).to_string().contains(ALLOW_ONCE));
-        assert!(approval_blocks("t").to_string().contains(DENY));
+        assert!(approval_blocks("t", false).to_string().contains(DENY));
+        // FR-A5: nothing in Slack allows for good, so an agent that offers only that is denied
+        // here or answered in Ember, and the message says why.
+        let blocks = approval_blocks("t", true).to_string();
+        assert!(!blocks.contains(ALLOW_ONCE) && blocks.contains(DENY) && blocks.contains(NO_ALLOW_ONCE));
     }
 }

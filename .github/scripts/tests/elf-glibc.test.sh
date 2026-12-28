@@ -53,5 +53,21 @@ refuses "a newer libstdc++ is refused" "$tmp/cxx" "asks for GLIBCXX_3.4.32: init
 echo text > "$tmp/text"
 refuses "a file that is no ELF file is refused" "$tmp/text" "not a 64-bit little-endian ELF file"
 if python3 "$script" "$tmp/old" "$tmp/new" >/dev/null 2>&1; then bad "one bad program of two fails"; else ok "one bad program of two fails"; fi
+
+# A folder: its ELF files are read, whatever they are called.
+mkdir "$tmp/pack" "$tmp/none"
+cp "$tmp/old" "$tmp/pack/ember-server"; cp "$tmp/old" "$tmp/pack/helper"
+echo '[Unit]' > "$tmp/pack/ember-server.service"
+printf '#!/bin/sh\n' > "$tmp/pack/install.sh"; chmod +x "$tmp/pack/install.sh"
+if out="$(python3 "$script" "$tmp/pack" 2>&1)" && [ "$(grep -c '^ok: ' <<<"$out")" = 2 ]; then ok "a folder's programs are read, its text files are not"
+else bad "a folder's programs are read, its text files are not: $out"; fi
+cp "$tmp/new" "$tmp/pack/helper"
+refuses "a folder with one bad program fails" "$tmp/pack" "helper asks for GLIBC_2.38: strtol"
+cp "$tmp/old" "$tmp/pack/helper"
+: > "$tmp/pack/ember-shim"; chmod +x "$tmp/pack/ember-shim"
+refuses "an empty program is not passed over" "$tmp/pack" "ember-shim: executable, but neither an ELF file nor a script"
+echo '[Unit]' > "$tmp/none/ember-server.service"
+refuses "a folder without a program is refused" "$tmp/none" "holds no ELF file"
+if python3 "$script" "$tmp/old" "$tmp/none" >/dev/null 2>&1; then bad "one empty folder of two fails"; else ok "one empty folder of two fails"; fi
 if python3 "$script" >/dev/null 2>&1; then bad "no program at all is an error"; else ok "no program at all is an error"; fi
 exit "$fail"

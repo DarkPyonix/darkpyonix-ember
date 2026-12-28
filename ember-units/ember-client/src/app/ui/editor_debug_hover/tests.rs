@@ -270,6 +270,27 @@ thread_local! {
     static TOGGLED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
+// SPEC FR-L31.42: a card that went is not up any more, so the same expression asks again when the
+// pointer comes back; within the hiding delay the card is still there and stays.
+#[test]
+fn fr_l31_42_the_pointer_that_comes_back_after_the_card_went_asks_again() {
+    let (at, left) = (WidgetPos::new(1, 16), Instant::now());
+    for (after, stays) in [(HIDING_DELAY / 2, true), (HIDING_DELAY, false)] {
+        let mut h = DebugHover::default();
+        let id = hover_id(&h.rest(&stopped(), &uri(), LINE, at, 0, false));
+        h.evaluated(id, &value("[1]", 0));
+        h.leave(left);
+        h.expire(left + after);
+        let step = h.rest(&stopped(), &uri(), LINE, at, 0, false);
+        if stays {
+            assert_eq!(step, RestStep::Keep);
+            assert!(h.card(left + after).is_some());
+        } else {
+            assert_ne!(hover_id(&step), id);
+        }
+    }
+}
+
 fn tree_card() -> Element {
     let model = CardModel {
         expression: "order.items".into(),

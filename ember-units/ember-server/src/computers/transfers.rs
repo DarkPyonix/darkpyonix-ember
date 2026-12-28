@@ -161,13 +161,11 @@ async fn clear_history(State(c): State<Arc<Computers>>, Path(id): Path<String>) 
     relay(&c, &id, StatusCode::OK, |node| async move { node.transfer_clear_history().await }, cleared).await
 }
 
-/// The offer body the client sends; `owner` is not read: only the server says who started the
-/// offer (`FR-F15`).
+/// The offer body the client sends. Neither `owner` nor a peer id is read from it: only the
+/// server says who started the offer (`FR-F9`, `FR-F15`).
 #[derive(Deserialize)]
 struct OfferBody {
     from: String,
-    #[serde(default)]
-    peer_id: Option<String>,
     files: Vec<OfferFile>,
 }
 
@@ -179,14 +177,19 @@ struct OfferFile {
     sha256: Option<String>,
 }
 
-async fn offer(State(c): State<Arc<Computers>>, Path(id): Path<String>, Json(v): Json<Value>) -> Response {
+async fn offer(
+    State(c): State<Arc<Computers>>,
+    Path(id): Path<String>,
+    caller: axum::http::Extensions,
+    Json(v): Json<Value>,
+) -> Response {
     let body: OfferBody = match serde_json::from_value(v) {
         Ok(body) => body,
         Err(e) => return plain(StatusCode::BAD_REQUEST, format!("an offer needs from and files: {e}")),
     };
     let offer = wire::TransferOffer {
         from: body.from,
-        peer_id: body.peer_id,
+        peer_id: crate::devices::scope::connected_peer(&caller).map(|p| p.to_string()),
         files: body.files.into_iter().map(|f| wire::TransferFile { name: f.name, size: f.size, sha256: f.sha256 }).collect(),
         owner: true,
     };

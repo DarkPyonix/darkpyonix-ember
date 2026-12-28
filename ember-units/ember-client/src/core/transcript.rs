@@ -21,7 +21,14 @@ pub enum TranscriptItem {
     Assistant { seq: i64, text: String, streaming: bool },
     /// A tool-call card; `result` fills in when the tool finishes.
     ToolCall { seq: i64, call_id: String, name: String, input: serde_json::Value, result: Option<ToolOutput> },
-    Approval { seq: i64, approval_id: String, tool: String, input: serde_json::Value, state: ApprovalState },
+    Approval {
+        seq: i64,
+        approval_id: String,
+        tool: String,
+        input: serde_json::Value,
+        no_allow_once: bool,
+        state: ApprovalState,
+    },
     /// The agent asks the person questions (FR-T11). `Answered` holds the values as the server
     /// stored them: `***` for a secret question.
     Question { seq: i64, question_id: String, questions: Vec<Question>, state: QuestionState },
@@ -197,7 +204,7 @@ impl Transcript {
                     }
                 }
             }
-            AgentEvent::ApprovalRequested { approval_id, tool, input } => {
+            AgentEvent::ApprovalRequested { approval_id, tool, input, no_allow_once } => {
                 self.end_stream();
                 self.approval_index.insert(approval_id.clone(), self.items.len());
                 self.items.push(TranscriptItem::Approval {
@@ -205,6 +212,7 @@ impl Transcript {
                     approval_id: approval_id.clone(),
                     tool: tool.clone(),
                     input: input.clone(),
+                    no_allow_once: *no_allow_once,
                     state: ApprovalState::Pending,
                 });
             }
@@ -335,7 +343,7 @@ mod tests {
     #[test]
     fn approval_lifecycle() {
         let mut t = Transcript::new();
-        let req = |id: &str| AgentEvent::ApprovalRequested { approval_id: id.into(), tool: "Bash".into(), input: json!({}) };
+        let req = |id: &str| AgentEvent::ApprovalRequested { approval_id: id.into(), tool: "Bash".into(), input: json!({}), no_allow_once: false };
         t.apply(&ev(1, req("a1")));
         assert_eq!(t.pending_approvals().count(), 1);
         t.apply(&ev(2, AgentEvent::ApprovalResolved { approval_id: "a1".into(), decision: ApprovalDecision::Deny }));
@@ -390,7 +398,7 @@ mod tests {
     fn fr_t11_a_withdrawn_question_is_closed() {
         let mut t = Transcript::new();
         t.apply(&ev(1, asked("r1")));
-        t.apply(&ev(2, AgentEvent::ApprovalRequested { approval_id: "a1".into(), tool: "Bash".into(), input: serde_json::json!({}) }));
+        t.apply(&ev(2, AgentEvent::ApprovalRequested { approval_id: "a1".into(), tool: "Bash".into(), input: serde_json::json!({}), no_allow_once: false }));
         t.apply(&ev(3, AgentEvent::PromptWithdrawn { prompt_id: "r1".into() }));
         t.apply(&ev(4, AgentEvent::PromptWithdrawn { prompt_id: "a1".into() }));
         assert_eq!(t.pending_questions().count(), 0);

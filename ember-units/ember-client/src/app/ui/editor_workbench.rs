@@ -26,7 +26,6 @@ pub struct FindState {
     pub current: Signal<Option<usize>>,
     pub cmd: Signal<Option<FindCmd>>,
     pub next_id: Signal<u64>,
-    pub focus_seq: Signal<u64>,
 }
 
 impl FindState {
@@ -45,7 +44,6 @@ impl FindState {
             current: Signal::new_in_scope(None, root),
             cmd: Signal::new_in_scope(None, root),
             next_id: Signal::new_in_scope(1, root),
-            focus_seq: Signal::new_in_scope(0, root),
         }
     }
 }
@@ -853,10 +851,9 @@ pub mod page {
             return false;
         }
         let mut open = s.find.open;
+        let shown = *open.peek();
         open.set(true);
-        let mut focus_seq = s.find.focus_seq;
-        let next_seq = *focus_seq.read() + 1;
-        focus_seq.set(next_seq);
+        focus_field(s, "find", shown);
         true
     }
 
@@ -1179,6 +1176,70 @@ pub mod page {
         record_recent_file(&mut recent, path);
         focus_editor(&s, path);
         s
+    }
+
+    /// What can hold the keyboard beside the editor. When one of them goes, the keyboard goes with it.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(super) struct Parts {
+        left: Option<ToolWindow>,
+        bottom: Option<ToolWindow>,
+        find: bool,
+        palette: bool,
+        /// The rename field, or a list of the language features that is typed in.
+        sheet: bool,
+    }
+
+    impl Parts {
+        /// Whether something shown in `before` is gone, with nothing in its place.
+        fn closed_since(&self, before: &Parts) -> bool {
+            (before.left.is_some() && self.left.is_none())
+                || (before.bottom.is_some() && self.bottom.is_none())
+                || (before.find && !self.find)
+                || (before.palette && !self.palette)
+                || (before.sheet && !self.sheet)
+        }
+    }
+
+    /// Gives the keyboard back when a tool window, the find bar, the quick open list or a sheet has
+    /// closed (FR-L31.29), whichever button, key or command closed it: to the code editor, as
+    /// Code-OSS's `setPanelHidden`, `setSideBarHidden` and `closeFindWidget` do, or to the page when
+    /// it shows none (`editor_shown`), so the window's shortcuts keep working. Something that asked
+    /// for the keyboard in the same step keeps it. Called by the page on every render.
+    fn keyboard_after_closing(s: &Shared, editor_shown: bool) {
+        let sel = *s.stripes.read();
+        let now = Parts {
+            left: sel.selected(Side::Left),
+            bottom: sel.selected(Side::Bottom),
+            find: *s.find.open.read(),
+            palette: *s.palette_open.read(),
+            sheet: crate::app::ui::editor_language::view::typed_sheet_up(s),
+        };
+        let before = SHOWN_PARTS.with(|parts| parts.replace(now));
+        let asked = KEYBOARD_ASKED.with(|asked| asked.replace(false));
+        if !now.closed_since(&before) || asked || now.palette || now.sheet || modal_up(s) || s.pending_focus.borrow().is_some() {
+            return;
+        }
+        let path = s.current_document(&s.bridge.borrow()).map(|d| d.uri.path.clone());
+        match path {
+            Some(path) if editor_shown => focus_editor(s, &path),
+            _ => focus_mount(&FIELD_MOUNTS, "page"),
+        }
+    }
+
+    /// The `onmounted` of a field [`focus_field`] names, and of the page itself (`"page"`).
+    pub(crate) fn remember_field(name: &str, data: std::rc::Rc<dioxus_elements::MountedData>) {
+        remember_mount(&FIELD_MOUNTS, name.to_string(), data);
+    }
+
+    /// Puts the keyboard in the field `name`. `shown`: it is on screen already. One that is made by
+    /// the next render takes the keyboard itself (`autofocus`).
+    pub(crate) fn focus_field(s: &Shared, name: &str, shown: bool) {
+        KEYBOARD_ASKED.with(|asked| asked.set(true));
+        s.pending_focus.borrow_mut().take();
+        if shown {
+            focus_mount(&FIELD_MOUNTS, name);
+            crate::app::editor_host::redraw(s.revision);
+        }
     }
 
     /// Gives the editor of `path` the keyboard, now or once the file is open (FR-L31.29).
@@ -1617,7 +1678,6 @@ pub mod page {
     fn find_bar(s: &Shared) -> Element {
         let (mut query, mut replacement, mut case_sensitive, mut whole_word, mut current, mut open) =
             (s.find.query, s.find.replacement, s.find.case_sensitive, s.find.whole_word, s.find.current, s.find.open);
-        let focus_seq = *s.find.focus_seq.read();
         let q = query.read().clone();
         let (matches, truncated) = {
             let bridge = s.bridge.borrow();
@@ -1644,7 +1704,7 @@ pub mod page {
                 div { class: "ed-find", style: "width:220px; height:28px;",
                     {icon_tone("search", 16, "muted")}
                     input {
-                        key: "find-query-{focus_seq}",
+                        onmounted: move |event| remember_field("find", event.data()),
                         style: "flex:1; min-width:0; border:0; background:none; outline:none; color:var(--text); font:inherit;",
                         "aria-label": "찾을 내용", placeholder: "찾기", value: "{q}", autofocus: true,
                         oninput: move |event| { query.set(event.value()); current.set(None); },
@@ -1922,6 +1982,7 @@ pub mod page {
             (dirty, s.current_document(&bridge).map(|d| d.tab_width))
         };
         let open_error = current.as_ref().and_then(|p| s.open_errors.borrow().get(p).cloned());
+        keyboard_after_closing(&s, active.is_some());
         // The app's theme, as in the main window, whose page has this one drawn again with it.
         let theme_pref = crate::app::ui::coexist::shared_ui().theme_pref.get_untracked();
         let dark = theme_pref.resolve(crate::app::ui::theme::system_scheme()) == crate::app::ui::theme::Scheme::Dark;
@@ -1938,6 +1999,7 @@ pub mod page {
         let (key_s, scrim_s) = (s.clone(), s.clone());
         rsx! {
             div { class: "ed no-left no-bottom", "data-theme": if dark { "dark" } else { "light" }, tabindex: "-1", autofocus: true, style: "{style}",
+                onmounted: move |event| remember_field("page", event.data()),
                 onkeydown: move |event| page_key(&key_s, &event),
                 header { class: "ed-top", style: "{strip_pad}",
                     span { class: "ellipsis muted", "{name}" }
@@ -2163,6 +2225,7 @@ pub mod page {
         let conflict_shown = s.scm.conflict_visible();
         let diff_shown = s.scm.diff_visible(current.as_deref());
         let compare_shown = crate::app::ui::editor_states::view::compare_visible(current.as_deref());
+        keyboard_after_closing(&s, active.is_some() && !diff_shown && !conflict_shown && !compare_shown);
         let key_s = s.clone();
         let has_left = sel.selected(Side::Left).is_some();
         let has_bottom = sel.selected(Side::Bottom).is_some();
@@ -2195,6 +2258,7 @@ pub mod page {
         rsx! {
             // FR-L31.29: the window's keys are heard here, so the page has the keyboard from the start.
             div { class: "{ed_class}", "data-theme": if dark { "dark" } else { "light" }, tabindex: "-1", autofocus: true, style: "{ed_style}",
+                onmounted: move |event| remember_field("page", event.data()),
                 onkeydown: move |event| page_key(&key_s, &event),
                     {top_bar(&s, &branch, keymap, safe)}
                     div { class: "ed-rail",
@@ -3349,7 +3413,8 @@ pub mod page {
             Some(i) if menu.by_key => focus_mount(&TAB_MOUNTS, &i.to_string()),
             _ => {
                 if let Some(target) = crate::app::ui::editor::editor_focus_target(s.tabs.peek().current_path()) {
-                    s.host.send(HostCommand::Focus(target));
+                    s.host.send(HostCommand::Focus(target.clone()));
+                    focus_editor(s, &target);
                 }
             }
         }
@@ -3756,6 +3821,12 @@ pub mod page {
     static ROW_MOUNTS: crate::app::open_editors::PerWindow<Mounts> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(Default::default()));
     /// The tab strip's tabs, by position in the strip.
     static TAB_MOUNTS: crate::app::open_editors::PerWindow<Mounts> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(Default::default()));
+
+    /// The page and the fields [`focus_field`] puts the keyboard in, by name.
+    static FIELD_MOUNTS: crate::app::open_editors::PerWindow<Mounts> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(Default::default()));
+    /// What the last render of the page showed, and whether a field asked for the keyboard since.
+    static SHOWN_PARTS: crate::app::open_editors::PerWindow<std::cell::Cell<Parts>> = crate::app::open_editors::PerWindow::new(|| std::cell::Cell::new(Parts::default()));
+    static KEYBOARD_ASKED: crate::app::open_editors::PerWindow<std::cell::Cell<bool>> = crate::app::open_editors::PerWindow::new(|| std::cell::Cell::new(false));
 
     /// The items of the open tab menu, by position in it.
     static TAB_MENU_MOUNTS: crate::app::open_editors::PerWindow<Mounts> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(Default::default()));

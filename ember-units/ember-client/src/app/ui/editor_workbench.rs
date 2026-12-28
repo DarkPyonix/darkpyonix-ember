@@ -3006,7 +3006,17 @@ pub mod page {
                                                         *rev.write() += 1;
                                                     }
                                                 },
-                                                onclick: move |_| { close_tree_menu(&item_s); if enabled { run(item); } },
+                                                onclick: move |_| {
+                                                    // An item that opens a field or a question leaves the keyboard to it: the
+                                                    // row must not take it first, or the new field does not get it.
+                                                    if matches!(item, TreeMenuItem::NewFile | TreeMenuItem::NewFolder | TreeMenuItem::Rename | TreeMenuItem::Delete) {
+                                                        crate::app::ui::editor_tree_menu::close();
+                                                        *rev.write() += 1;
+                                                    } else {
+                                                        close_tree_menu(&item_s);
+                                                    }
+                                                    if enabled { run(item); }
+                                                },
                                                 span { class: "spacer", "{item.label()}" }
                                                 if !hint.is_empty() { span { class: "ed-msc", "{hint}" } }
                                             }

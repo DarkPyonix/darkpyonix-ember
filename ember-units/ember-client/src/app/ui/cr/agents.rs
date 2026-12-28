@@ -216,10 +216,10 @@ fn save_proxy_key(id: String, key: Option<String>) {
                 };
                 profile.proxy_provider = made.clone();
                 if let Err(e) = api.put_agent_profile(&profile).await {
-                    if let Some(made) = made {
-                        if let Err(e) = api.delete_provider(&made).await {
-                            tracing::warn!("an unused proxy key stayed on the server: {e}");
-                        }
+                    if let Some(made) = made
+                        && let Err(e) = api.delete_provider(&made).await
+                    {
+                        tracing::warn!("an unused proxy key stayed on the server: {e}");
                     }
                     return Err(e);
                 }
@@ -4266,9 +4266,7 @@ mod tests {
                 let p = Profile { proxy: Some("http://127.0.0.1:4000".into()), ..profile_of("pf-1", AgentHarness::Codex) };
                 let first = p.clone();
                 let store = remember(move || {
-                    let mut s = AgentStore::default();
-                    s.profiles = vec![first];
-                    mutable_state_of(s)
+                    mutable_state_of(AgentStore { profiles: vec![first], ..Default::default() })
                 });
                 KEPT.with(|k| *k.borrow_mut() = Some(store));
                 ProfileCard(p, true, &AgentsLive::default(), &store, false);

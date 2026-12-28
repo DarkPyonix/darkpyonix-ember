@@ -142,7 +142,7 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
           TARGET: ${{ matrix.target }}
         run: |
-          python3 .github/scripts/checks/elf-glibc.py "stage/ember-server-$TAG-$TARGET"/ember-* "stage/ember-node-$TAG-$TARGET"/ember-*
+          python3 .github/scripts/checks/elf-glibc.py "stage/ember-server-$TAG-$TARGET" "stage/ember-node-$TAG-$TARGET"
           bash .github/scripts/release/check-oldest-linux.sh programs "dist/ember-server-$TAG-$TARGET.tar.gz" "dist/ember-node-$TAG-$TARGET.tar.gz"
       - uses: actions/upload-artifact@v4
         with:
@@ -262,6 +262,16 @@ jobs:
           } else {
             Write-Host "No [windows.msix] identity in ember-units/ember-client/Dioxus.toml: the .msix is skipped."
           }
+      # Before the first package: the .AppImage, the .deb, the .rpm and the Flatpak use this one
+      # program. Left to themselves the packagers build it on this machine, in the folder where the
+      # container then takes it for its own and cannot start it.
+      - name: Build the Linux packager
+        if: runner.os == 'Linux'
+        run: |
+          "$OLDEST_LINUX" cargo build --release --locked --manifest-path compose-rust/Cargo.toml -p packager-linux
+          packager="$PWD/compose-rust/target/release/packager-linux"
+          python3 .github/scripts/checks/elf-glibc.py "$packager"
+          echo "PACKAGER_LINUX=$packager" >> "$GITHUB_ENV"
       - name: Package the client (Linux .AppImage)
         if: runner.os == 'Linux'
         env:
@@ -283,21 +293,19 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          sudo apt-get install -y --no-install-recommends rpm
+          bash .github/scripts/release/apt-install.sh rpm
           export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           # The .deb names the packages its programs' libraries come from, by the names of the system
           # it is laid out on: the container's, which newer systems know too (SPEC NFR-R3).
-          "$OLDEST_LINUX" cargo build --release --locked --manifest-path compose-rust/Cargo.toml -p packager-linux
-          packager="$PWD/compose-rust/target/release/packager-linux"
           common=(--dioxus-toml ember-units/ember-client/Dioxus.toml --exec ember-app
                   --icon ember-units/ember-client/assets/brand/app-icon-512.png
                   --version "${TAG#v}" --payload stage/linux-payload)
-          "$OLDEST_LINUX" "$packager" deb "${common[@]}" --out stage/deb
+          "$OLDEST_LINUX" "$PACKAGER_LINUX" deb "${common[@]}" --out stage/deb
           # xz, not zstd: older dpkg and the package checks read it.
           dpkg-deb --root-owner-group -Zxz --build stage/deb "dist/ember-app-$TAG-$TARGET.deb"
           dpkg-deb --info "dist/ember-app-$TAG-$TARGET.deb"
           topdir="$PWD/stage/rpm"
-          "$packager" rpm "${common[@]}" --out "$topdir"
+          "$PACKAGER_LINUX" rpm "${common[@]}" --out "$topdir"
           rpmbuild --define "_topdir $topdir" -bb "$topdir"/SPECS/*.spec
           made=("$topdir"/RPMS/*/*.rpm)
           [ "${#made[@]}" = 1 ] && [ -f "${made[0]}" ] || { echo "::error::rpmbuild wrote ${#made[@]} packages, expected one" >&2; exit 1; }
@@ -309,7 +317,7 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
           TARGET: ${{ matrix.target }}
         run: |
-          python3 .github/scripts/checks/elf-glibc.py stage/linux-payload/ember-*
+          python3 .github/scripts/checks/elf-glibc.py stage/linux-payload
           bash .github/scripts/release/check-oldest-linux.sh client "dist/ember-app-$TAG-$TARGET.deb"
       # x86_64 only: Flathub builds the other architectures from the same manifest. The manifest
       # wraps the built programs in an archive (a top directory holding the executable and what
@@ -325,12 +333,11 @@ jobs:
           # Ubuntu 24.04 stops unprivileged user namespaces through AppArmor, and bubblewrap,
           # which builds every sandbox, needs them.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          sudo apt-get install -y --no-install-recommends flatpak elfutils dbus-daemon patchelf
+          bash .github/scripts/release/apt-install.sh flatpak elfutils dbus-daemon patchelf
           flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak --user install --noninteractive flathub org.flatpak.Builder \
             "org.freedesktop.Platform//$FLATPAK_RUNTIME" "org.freedesktop.Sdk//$FLATPAK_RUNTIME"
           export FLATPAK_BUILDER="flatpak run --filesystem=$HOME/.local/share/flatpak --env=FLATPAK_USER_DIR=$HOME/.local/share/flatpak --command=flatpak-builder org.flatpak.Builder"
-          export PACKAGER_LINUX="$PWD/compose-rust/target/release/packager-linux"
           id="$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["bundle"]["identifier"])' ember-units/ember-client/Dioxus.toml)"
           out="$PWD/stage/flatpak"; repo="$PWD/stage/flatpak-repo"
           mkdir -p "$out" stage/flatpak-archive/ember-app

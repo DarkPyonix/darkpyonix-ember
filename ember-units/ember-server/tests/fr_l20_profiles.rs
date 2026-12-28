@@ -141,6 +141,8 @@ async fn fr_l20d_validation() {
         ("threshold low", with("threshold", json!(9))),
         ("threshold high", with("threshold", json!(101))),
         ("long proxy", with("proxy", json!("p".repeat(257)))),
+        ("password in the proxy", with("proxy", json!("http://me:hunter2@proxy.test:3128"))),
+        ("password without a scheme", with("proxy", json!("me:hunter2@proxy.test:3128"))),
         ("fixed with two", fixed(&[&a.id, &b.id], "wait")),
         ("fixed with next_account", fixed(&[&a.id], "next_account")),
     ] {

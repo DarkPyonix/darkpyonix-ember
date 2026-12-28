@@ -103,11 +103,11 @@
     <h3>The build stops in dioxus-compose</h3>
     <p>
       The client's build fetches a Compose renderer that matches the pinned dioxus-compose commit.
-      If it cannot, build the renderer from dioxus-compose and set
-      <code>DIOXUS_COMPOSE_RENDERER_DIR</code> to its absolute path. A renderer built from another
+      If it cannot, build the renderer from compose-rust and set
+      <code>COMPOSE_RUST_RENDERER_DIR</code> to its absolute path. A renderer built from another
       schema stops the build with "this renderer was generated from a different schema than this
       crate", and a variable that points at an empty folder stops it with
-      "<code>DIOXUS_COMPOSE_RENDERER_DIR is set to &hellip;, but no renderer is there</code>".
+      "<code>COMPOSE_RUST_RENDERER_DIR is set to &hellip;, but no renderer is there</code>".
     </p>
 
     <h2 id="sessions">Starting a session</h2>

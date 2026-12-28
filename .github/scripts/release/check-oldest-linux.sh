@@ -33,10 +33,9 @@ if [ "${1:-}" = --inside ]; then
     client)
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
-        # The .deb names no library of its own yet (compose-rust#1323).
-        apt-get install -y -qq --no-install-recommends "$2" xvfb xauth libgl1-mesa-dri libgl1 libglx-mesa0 \
-            libx11-6 libxext6 libfontconfig1 libfreetype6 libstdc++6 fonts-dejavu-core \
-            libwebkit2gtk-4.1-0 libgtk-3-0 > /tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log >&2; exit 1; }
+        dpkg-deb --field "$2" Depends
+        # Only what a virtual display needs beside it: the .deb itself brings the app's libraries.
+        apt-get install -y -qq --no-install-recommends "$2" xvfb xauth libgl1-mesa-dri fonts-dejavu-core > /tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log >&2; exit 1; }
         dir="$(dirname "$(readlink -f "$(command -v ember-app)")")"
         for program in ember-app ember-ide-webview ember-web-window; do
             missing="$(ldd "$dir/$program" 2>&1 | grep 'not found' || true)"

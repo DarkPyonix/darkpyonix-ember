@@ -145,7 +145,7 @@ mod tests {
     use serde_json::json;
 
     fn req(id: &str, tool: &str, input: serde_json::Value) -> AgentEvent {
-        AgentEvent::ApprovalRequested { approval_id: id.into(), tool: tool.into(), input, needs_person: false }
+        AgentEvent::ApprovalRequested { approval_id: id.into(), tool: tool.into(), input, needs_person: false, no_allow_once: false }
     }
 
     fn pick_from(events: &[(i64, AgentEvent)]) -> Option<SessionActivity> {

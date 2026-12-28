@@ -507,8 +507,28 @@ fn terminal_output_truncates_from_the_front_at_a_char_boundary() {
     assert_eq!(b.text(), "y");
 }
 
+/// FR-A5: an agent that can only be allowed for good says so with the request; "once" sends it no
+/// allow, and "always" sends its option.
+#[tokio::test]
+async fn fr_a5_an_agent_without_allow_once_is_marked_and_never_allowed_for_good_by_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut run, mut rx) = new_session(FakeOptions::default(), dir.path()).await;
+    for (decision, said) in [
+        (ApprovalDecision::AllowOnce, "outcome cancelled"),
+        (ApprovalDecision::AllowAlways, "outcome for-good"),
+    ] {
+        let events = turn(&mut run, &mut rx, "always-only", decision).await;
+        assert!(
+            events.iter().any(|e| matches!(e, AgentEvent::ApprovalRequested { no_allow_once: true, .. })),
+            "{events:?}"
+        );
+        assert_eq!(last_message(&events), said);
+    }
+    run.shutdown().await.unwrap();
+}
+
 #[test]
-fn options_are_chosen_by_kind_with_fallbacks() {
+fn fr_a5_options_are_chosen_by_kind_and_once_never_becomes_always() {
     let all = vec![
         json!({ "optionId": "a1", "kind": "allow_once" }),
         json!({ "optionId": "a2", "kind": "allow_always" }),
@@ -519,8 +539,17 @@ fn options_are_chosen_by_kind_with_fallbacks() {
     assert_eq!(choose_option(&all, ApprovalDecision::AllowAlways).as_deref(), Some("a2"));
     assert_eq!(choose_option(&all, ApprovalDecision::Deny).as_deref(), Some("r1"));
     let only_always = vec![json!({ "optionId": "x", "kind": "allow_always" })];
-    assert_eq!(choose_option(&only_always, ApprovalDecision::AllowOnce).as_deref(), Some("x"));
+    assert_eq!(choose_option(&only_always, ApprovalDecision::AllowOnce), None);
+    assert_eq!(choose_option(&only_always, ApprovalDecision::AllowAlways).as_deref(), Some("x"));
     assert_eq!(choose_option(&only_always, ApprovalDecision::Deny), None);
+    assert!(no_allow_once(&only_always));
+    // The narrower option may stand in for the wider one.
+    let only_once = vec![json!({ "optionId": "o", "kind": "allow_once" })];
+    assert_eq!(choose_option(&only_once, ApprovalDecision::AllowAlways).as_deref(), Some("o"));
+    // An agent with neither allows nothing at all; that is not "only for good".
+    for options in [all, only_once, vec![json!({ "optionId": "r", "kind": "reject_once" })], Vec::new()] {
+        assert!(!no_allow_once(&options), "{options:?}");
+    }
 }
 
 #[test]

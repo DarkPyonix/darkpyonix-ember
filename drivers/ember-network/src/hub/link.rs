@@ -35,8 +35,9 @@ pub fn link_message(link_id: &str, challenge: &str) -> Vec<u8> {
 pub enum LinkError {
     #[error("the link was denied")]
     Denied,
-    #[error("the link expired before it was approved (user code {0})")]
-    Expired(String),
+    /// Names no code: this text reaches logs and status answers.
+    #[error("the link expired before it was approved")]
+    Expired,
     #[error(
         "this endpoint is already registered with the hub, or was removed from its account ({0}). \
          A removed device can rejoin after the account owner re-admits it on the hub (signed in: \
@@ -76,7 +77,8 @@ impl DeviceLink {
             HubError::Conflict(m) => LinkError::AlreadyRegistered(m),
             e => LinkError::Hub(e),
         })?;
-        tracing::info!(user_code = %pending.user_code, url = %pending.verification_uri_complete, "hub device link started");
+        // No code here: whoever reads it can approve the link into an account of their own.
+        tracing::info!(expires_at = pending.expires_at, "hub device link started");
         Ok(Self { client: client.without_token(), key: key.clone(), pending, poll_interval: None })
     }
 
@@ -90,7 +92,7 @@ impl DeviceLink {
     /// or already claimed link is an error, as is one for another key.
     pub async fn resume_by_id(client: &HubClient, key: &SecretKey, link_id: &str) -> Result<Self, LinkError> {
         let info = client.link_status(link_id).await.map_err(|e| match e {
-            HubError::NotFound(_) => LinkError::Expired(String::new()),
+            HubError::NotFound(_) => LinkError::Expired,
             e => LinkError::Hub(e),
         })?;
         if info.endpoint_id != key.peer_id() {
@@ -100,7 +102,7 @@ impl DeviceLink {
             LinkStatus::Pending | LinkStatus::Approved if info.expires_at >= now_secs() => {
                 Ok(Self::resume(client, key, info.to_pending()))
             }
-            LinkStatus::Pending | LinkStatus::Approved | LinkStatus::Expired => Err(LinkError::Expired(info.user_code)),
+            LinkStatus::Pending | LinkStatus::Approved | LinkStatus::Expired => Err(LinkError::Expired),
             LinkStatus::Denied => Err(LinkError::Denied),
             LinkStatus::Claimed => Err(LinkError::ClaimedElsewhere),
         }
@@ -153,7 +155,7 @@ impl DeviceLink {
                 })))
             }
             Err(HubError::Forbidden(_)) => Err(LinkError::Denied),
-            Err(HubError::NotFound(_)) => Err(LinkError::Expired(self.pending.user_code.clone())),
+            Err(HubError::NotFound(_)) => Err(LinkError::Expired),
             Err(HubError::Conflict(m)) => Err(LinkError::AlreadyRegistered(m)),
             Err(e) => Err(e.into()),
         }
@@ -174,7 +176,7 @@ impl DeviceLink {
                 Err(e) => return Err(e),
             }
             if self.is_expired() {
-                return Err(LinkError::Expired(self.pending.user_code.clone()));
+                return Err(LinkError::Expired);
             }
             tokio::time::sleep(interval).await;
         }

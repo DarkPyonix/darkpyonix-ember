@@ -172,6 +172,9 @@ jobs:
       - name: Release glibc limit script (#1566)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/elf-glibc.test.sh
+      - name: Release package install script
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/apt-install.test.sh
       - name: Release program icon script (#1448)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/pe-icon.test.sh

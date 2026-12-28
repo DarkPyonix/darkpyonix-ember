@@ -1075,6 +1075,12 @@ pub mod view {
         }
     }
 
+    /// Whether a sheet with a field to type in is up. The completion and code action lists leave the
+    /// keyboard in the code editor.
+    pub fn typed_sheet_up(s: &Shared) -> bool {
+        sheet_here(s).is_some_and(|(sheet, _)| !super::is_code_routed_list(&sheet))
+    }
+
     /// The parameter hint inside the editor area (`.ed-main`, positioned), when no sheet is open: it
     /// stays above the bottom panel and sizes to its text up to the area's width (#800).
     pub fn hint_in_editor(s: &Shared) -> Element {

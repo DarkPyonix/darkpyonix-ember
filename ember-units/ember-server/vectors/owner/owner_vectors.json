@@ -810,6 +810,11 @@
       "class": "owner"
     },
     {
+      "method": "GET",
+      "template": "/api/hub/link",
+      "class": "owner"
+    },
+    {
       "method": "POST",
       "template": "/api/hub/link",
       "class": "owner"

@@ -21,7 +21,8 @@
 //!   server it starts; Claude Code reads it from a private `0600` config file,
 //!   Codex from its process environment through `env_vars`, Antigravity from a private `0600`
 //!   `mcp_config.json` in its `0700` session root (see the adapters);
-//! - never logged (`McpServer`'s `Debug` prints names only) and never an event, so it cannot
+//! - never logged (the `Debug` of [`McpServer`] and [`McpEntry`] prints the names, and only the number
+//!   of arguments, which may be secrets too) and never an event, so it cannot
 //!   reach a transcript or the push channel.
 
 pub mod api;
@@ -103,7 +104,7 @@ impl McpTransport {
 }
 
 /// A registry entry as clients see it: no environment values, only their names.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct McpEntry {
     pub id: String,
     pub name: String,
@@ -121,6 +122,27 @@ pub struct McpEntry {
     pub scope: String,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// An argument may be a secret and a URL may carry one: the arguments show as their number, the
+/// URL as clients see it.
+impl std::fmt::Debug for McpEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpEntry")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("command", &self.command)
+            .field("transport", &self.transport)
+            .field("url", &self.url.as_deref().map(crate::computers::url_for_clients))
+            .field("http_revision", &self.http_revision)
+            .field("arg_count", &self.args.len())
+            .field("env_keys", &self.env_keys)
+            .field("enabled", &self.enabled)
+            .field("scope", &self.scope)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
 }
 
 /// `POST /api/mcp`. No `Debug`: `env` holds secrets.
@@ -689,6 +711,34 @@ mod tests {
             enabled: true,
             scope: scope.into(),
         }
+    }
+
+    /// An argument (`--api-key ...`) is as secret as a variable (FR-A7): no `{:?}` of what carries
+    /// it shows it.
+    #[test]
+    fn no_debug_shows_an_argument() {
+        let args = || vec!["--api-key".to_string(), "sk_SECRET".to_string()];
+        let (_, reg) = registry();
+        let entry = reg.add(NewMcp { args: args(), ..new("github", "all", &[]) }).unwrap();
+        let server = McpServer { name: "github".into(), args: args(), ..Default::default() };
+        let mut acp = crate::agents::acp::AcpConfig::preset("omp", None).unwrap();
+        acp.args = args();
+        let shim = crate::session_shim::ShimSpec {
+            session: "s".into(),
+            program: "codex".into(),
+            args: args(),
+            cwd: "/w".into(),
+            env: Vec::new(),
+            mem_limit_bytes: None,
+            mem_poll_ms: None,
+            linger_secs: None,
+        };
+        for shown in [format!("{entry:?}"), format!("{server:?}"), format!("{acp:?}"), format!("{shim:?}")] {
+            assert!(!shown.contains("SECRET"), "{shown}");
+            assert!(shown.contains("arg_count: 2"), "{shown}");
+        }
+        let http = McpEntry { url: Some("https://user:pw_SECRET@mcp.example/x".into()), ..entry };
+        assert!(!format!("{http:?}").contains("SECRET"), "{http:?}");
     }
 
     #[test]

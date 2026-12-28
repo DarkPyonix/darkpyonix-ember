@@ -583,7 +583,7 @@ mod tests {
         fn show(&mut self, item: u32, forward: bool) {
             let list = self.list();
             let start = item.saturating_sub(4);
-            self.send(list, PropertyKind::OnRangeRequested, EventPayload::RangeRequested { start, count: 20 });
+            self.send(list, PropertyKind::OnRangeRequested, EventPayload::RangeRequested { start, count: 20, first_visible: item, focused: None });
             self.report(item, forward);
         }
 

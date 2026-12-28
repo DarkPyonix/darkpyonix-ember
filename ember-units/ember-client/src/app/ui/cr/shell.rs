@@ -1378,6 +1378,9 @@ pub fn editor_size() -> (f32, f32) {
 /// The opening size of a torn-off window (FR-B5): it holds one tab, with no tool windows.
 const TORN_OFF_SIZE: (f32, f32) = (820.0, 620.0);
 
+/// The height of the editor's top bar (`.ed-top`), in dp. macOS centres the traffic lights in it.
+pub const EDITOR_BAR_H: f32 = 36.0;
+
 /// The title of an editor's window.
 pub fn editor_title(editor: &crate::app::open_editors::OpenEditor) -> String {
     format!("{} - Ember", editor.target.project)
@@ -1401,6 +1404,7 @@ pub fn EditorWindow(editor: crate::app::open_editors::OpenEditor, editor_app: fn
         size = (w, h),
         report_size = true,
         chrome = chrome,
+        title_bar_height = EDITOR_BAR_H,
         drag_from_pointer = drag,
         theme = crate::app::ui::fonts::editor_theme(scheme),
         // The platform could not open a torn-off window: its tab goes back to the main one.

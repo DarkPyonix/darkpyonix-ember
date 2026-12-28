@@ -62,6 +62,15 @@ pub fn media_failed(type_name: &str, code: MediaErrorCode) -> String {
     format!("{type_name}: {why}")
 }
 
+/// The placeholder text for an Image whose picture the renderer could not draw.
+pub fn image_failed(code: cu::ImageErrorCode) -> &'static str {
+    match code {
+        cu::ImageErrorCode::Unreadable => "Image: 그림을 읽지 못했습니다",
+        cu::ImageErrorCode::TooLarge => "Image: 그림이 너무 큽니다",
+        cu::ImageErrorCode::Unsupported => "Image: 이 기기에서 지원하지 않는 형식입니다",
+    }
+}
+
 /// The placeholder text for a type outside the basic catalog.
 pub fn unknown_label(type_name: &str) -> String {
     format!("{type_name}: 알 수 없는 컴포넌트")
@@ -134,8 +143,8 @@ struct Part {
     open: bool,
     /// The filter typed in a ChoicePicker.
     filter: String,
-    /// Why a player could not play, and the address it tried.
-    failed: Option<(String, MediaErrorCode)>,
+    /// The address a player or a picture failed with, and the words shown in its place.
+    failed: Option<(String, String)>,
 }
 
 impl SurfaceState {
@@ -151,6 +160,11 @@ impl SurfaceState {
 
     fn part(&self, id: &str) -> Part {
         self.parts.with(|parts| parts.get(id).cloned().unwrap_or_default())
+    }
+
+    /// What to show in the place of the component `id` when `url` failed there.
+    fn failed(&self, id: &str, url: &str) -> Option<String> {
+        self.part(id).failed.filter(|(tried, _)| tried == url).map(|(_, why)| why)
     }
 
     fn set_part(&self, id: &str, change: impl FnOnce(&mut Part)) {
@@ -1092,6 +1106,11 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
             let url = label_of("url");
             let description = label_of("description");
             use crate::app::a2ui_assets::{asset_state, AssetState};
+            // Kept with its URL, so an image that gets another one tries again.
+            let (state, part) = (ctx.state, part_id(&c.id, base));
+            if let Some(why) = state.failed(&part, &url) {
+                return placeholder(&why);
+            }
             match asset_state(&ctx.key, &url) {
                 AssetState::Unsupported => placeholder(IMAGE_UNSUPPORTED),
                 AssetState::Failed(why) => placeholder(&format!("Image: {why}")),
@@ -1114,7 +1133,9 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                         _ => Modifier::new().fill_max_width().max_height(300.0),
                     };
                     let modifier = if description.is_empty() { modifier } else { modifier.label(&description) };
-                    { use ::compose_rust::ui::Image; Image!(asset, modifier = modifier, content_scale = scale) };
+                    { use ::compose_rust::ui::Image; Image!(asset, modifier = modifier, content_scale = scale, on_error = Some(move |failure: cu::ImageFailure| {
+                        state.set_part(&part, |p| p.failed = Some((url.clone(), image_failed(failure.code()).to_string())));
+                    })) };
                 }
             }
         }
@@ -1136,12 +1157,12 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
             }
             // Kept with its URL, so a surface that gets another one tries again.
             let (state, part) = (ctx.state, part_id(&c.id, base));
-            if let Some((_, code)) = state.part(&part).failed.filter(|(tried, _)| *tried == url) {
-                return placeholder(&media_failed(name, code));
+            if let Some(why) = state.failed(&part, &url) {
+                return placeholder(&why);
             }
             let tried = url.clone();
             let on_error = move |failure: cu::MediaFailure| {
-                state.set_part(&part, |p| p.failed = Some((tried.clone(), failure.code())));
+                state.set_part(&part, |p| p.failed = Some((tried.clone(), media_failed(name, failure.code()))));
             };
             if video {
                 let poster = label_of("posterUrl");
@@ -1325,7 +1346,7 @@ mod tests {
                         self.text.insert(*node_id, s.to_string());
                     }
                     Mutation::SetProp { node_id, property, value: PropertyValue::Integer(h) }
-                        if matches!(property, PropertyKind::OnClick | PropertyKind::OnValueChange | PropertyKind::OnMediaError) =>
+                        if matches!(property, PropertyKind::OnClick | PropertyKind::OnValueChange | PropertyKind::OnMediaError | PropertyKind::OnImageError) =>
                     {
                         self.handlers.push((*node_id, *property, *h as u64));
                     }
@@ -1417,6 +1438,26 @@ mod tests {
             IMAGE_UNSUPPORTED.to_string(),
         ] {
             assert!(tree.has_text(&want), "no placeholder {want}");
+        }
+    }
+
+    #[test]
+    fn fr_l43_a2_a_picture_that_cannot_be_drawn_says_so_in_its_place() {
+        let _guard = crate::app::services::test_guard();
+        for (n, code) in [cu::ImageErrorCode::Unreadable, cu::ImageErrorCode::TooLarge, cu::ImageErrorCode::Unsupported].into_iter().enumerate() {
+            let url = format!("data:,GIF89a%01%00broken{n}");
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while crate::app::a2ui_assets::asset_state("broken", &url) == crate::app::a2ui_assets::AssetState::Loading {
+                assert!(std::time::Instant::now() < until, "the picture never settled");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let (mut host, tree) = host_for(&create(&format!(r#"[{{"id":"root","component":"Image","url":"{url}"}}]"#), "{}"));
+            assert!(!tree.has_text(image_failed(code)));
+            let (node, handler) = tree.handler(PropertyKind::OnImageError, None);
+            let (bytes, _) = host.dispatch(HostEvent::new(node, handler, EventPayload::ImageError { code, message: "refused" })).expect("fail");
+            let mut after = Tree::default();
+            after.take(&decode_batch(bytes).expect("decode"));
+            assert!(after.has_text(image_failed(code)), "{}", after.dump);
         }
     }
 

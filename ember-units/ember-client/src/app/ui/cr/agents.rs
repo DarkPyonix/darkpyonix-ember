@@ -216,10 +216,10 @@ fn save_proxy_key(id: String, key: Option<String>) {
                 };
                 profile.proxy_provider = made.clone();
                 if let Err(e) = api.put_agent_profile(&profile).await {
-                    if let Some(made) = made {
-                        if let Err(e) = api.delete_provider(&made).await {
-                            tracing::warn!("an unused proxy key stayed on the server: {e}");
-                        }
+                    if let Some(made) = made
+                        && let Err(e) = api.delete_provider(&made).await
+                    {
+                        tracing::warn!("an unused proxy key stayed on the server: {e}");
                     }
                     return Err(e);
                 }
@@ -4259,19 +4259,17 @@ mod tests {
         use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
         use compose_rust::{EventPayload, PropertyKind};
         let _guard = crate::app::services::test_guard();
-        let kept: Rc<RefCell<Option<MutableState<AgentStore>>>> = Rc::default();
-        let out = kept.clone();
-        let mut host = Host::new(move || {
-            let out = out.clone();
-            Box::new(Recomposer::new(move || {
+        thread_local! {
+            static KEPT: RefCell<Option<MutableState<AgentStore>>> = const { RefCell::new(None) };
+        }
+        let mut host = Host::new(|| {
+            Box::new(Recomposer::new(|| {
                 let p = Profile { proxy: Some("http://127.0.0.1:4000".into()), ..profile_of("pf-1", AgentHarness::Codex) };
                 let first = p.clone();
                 let store = remember(move || {
-                    let mut s = AgentStore::default();
-                    s.profiles = vec![first];
-                    mutable_state_of(s)
+                    mutable_state_of(AgentStore { profiles: vec![first], ..Default::default() })
                 });
-                *out.borrow_mut() = Some(store);
+                KEPT.with(|k| *k.borrow_mut() = Some(store));
                 ProfileCard(p, true, &AgentsLive::default(), &store, false);
             }))
         });
@@ -4285,14 +4283,19 @@ mod tests {
                 })
                 .collect()
         };
-        // The address field is the one that takes a submit; the name field takes none.
-        let fields = handlers(PropertyKind::OnSubmit);
+        // The card has several fields that take a submit; the address field is the one that shows it.
+        let shows_address = |node: u32| {
+            batch.iter().any(|m| matches!(m, Mutation::SetProp { node_id, value, .. }
+                if *node_id == node && format!("{value:?}").contains("http://127.0.0.1:4000")))
+        };
+        let fields: Vec<u32> =
+            handlers(PropertyKind::OnSubmit).into_iter().map(|(node, _)| node).filter(|node| shows_address(*node)).collect();
         assert_eq!(fields.len(), 1, "{fields:?}");
-        let field = fields[0].0;
+        let field = fields[0];
         let handler = |want: PropertyKind| handlers(want).into_iter().find(|(node, _)| *node == field).map(|(_, h)| h);
         let change = handler(PropertyKind::OnValueChange).expect("typing is heard");
         let lost = handler(PropertyKind::OnFocusLost).expect("leaving is heard");
-        let proxy = || kept.borrow().as_ref().unwrap().get().profiles[0].proxy.clone().unwrap();
+        let proxy = || KEPT.with(|k| k.borrow().expect("the card is drawn")).get().profiles[0].proxy.clone().unwrap();
 
         host.dispatch(HostEvent::new(field, lost, EventPayload::FocusLost)).expect("blur");
         assert_eq!(proxy(), "http://127.0.0.1:4000", "nothing was typed");

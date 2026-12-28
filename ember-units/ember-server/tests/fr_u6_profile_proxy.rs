@@ -261,7 +261,7 @@ async fn fr_u6_a_proxy_key_no_profile_names_any_more_is_deleted() {
     put("pf-1", Some(&shared)).await;
     assert_eq!(kept(), [own.clone(), shared.clone()], "pf-2 still names it");
     assert_eq!(f.call(Method::DELETE, "/api/agents/profiles/pf-2").await.0, StatusCode::NO_CONTENT);
-    assert_eq!(kept(), [shared.clone()]);
+    assert_eq!(kept(), std::slice::from_ref(&shared));
     put("pf-1", None).await;
     assert_eq!(kept(), [shared], "a key made for something else stays");
 }

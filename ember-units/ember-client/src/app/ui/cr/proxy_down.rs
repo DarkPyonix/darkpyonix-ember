@@ -70,7 +70,7 @@ fn turn_off(p: DownProxy) {
         },
         |failed| {
             if let Some(status) = failed {
-                super::notice::post(&format!("프록시를 끄지 못했습니다. {}", crate::app::ui::agents::account_error_ko(status)));
+                super::notice::post(format!("프록시를 끄지 못했습니다. {}", crate::app::ui::agents::account_error_ko(status)));
             }
         },
     );

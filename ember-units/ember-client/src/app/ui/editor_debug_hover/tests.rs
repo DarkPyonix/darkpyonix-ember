@@ -209,6 +209,25 @@ fn fr_l31_42_a_rest_said_again_asks_for_no_new_value() {
     assert!(matches!(h.rest(&stopped(), &uri(), LINE, at, 0, false), RestStep::Debug(_)), "the pointer came back");
 }
 
+// The same where the debug hover does not show: Shift or Cmd over code does not ask the language
+// extensions again.
+#[test]
+fn fr_l31_42_a_rest_said_again_asks_the_language_hover_once() {
+    let running = DebugView { sessions: vec![session(SessionState::Running)], active: Some("s".into()), ..Default::default() };
+    let other = UriComponents::remote("sample", "/work/util.py");
+    let at = WidgetPos::new(1, 16);
+    for (view, file) in [(DebugView::default(), uri()), (running, uri()), (stopped(), other)] {
+        let mut h = DebugHover::default();
+        assert_eq!(h.rest(&view, &file, LINE, at, 0, false), RestStep::Language);
+        assert_eq!(h.rest(&view, &file, LINE, at, 0, false), RestStep::Keep, "Shift or Cmd went down");
+        assert_eq!(h.rest(&view, &file, LINE, at, 0, true), RestStep::Keep, "Alt went down");
+        assert_eq!(h.rest(&view, &file, LINE, at, 0, false), RestStep::Keep, "Alt was let go");
+        assert_eq!(h.rest(&view, &file, LINE, WidgetPos::new(1, 2), 0, false), RestStep::Language, "another place");
+        h.leave(Instant::now());
+        assert_eq!(h.rest(&view, &file, LINE, WidgetPos::new(1, 2), 0, false), RestStep::Language, "the pointer came back");
+    }
+}
+
 // A modifier key alone arrives as `Key::Other` with its name as the text.
 #[test]
 fn fr_l31_42_modifier_keys_alone_leave_the_hover_up() {

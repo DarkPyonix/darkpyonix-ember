@@ -95,6 +95,9 @@ pub enum HostCommand {
     /// A language feature at the caret: completion, definition, rename and the rest (FR-L31.13).
     Language(crate::editor::LanguageRequest),
     Debug(crate::editor::debugger::DebugRequest),
+    /// Read the lines the breakpoint editor's list shows (FR-L31.42); the answers go to
+    /// [`HostState::breakpoint_lines`].
+    ReadBreakpointLines(Vec<BreakpointLine>),
     /// Open `.vscode/launch.json`, first writing `text` there when the file does not exist
     /// (FR-L31.42). An existing file is never overwritten.
     OpenLaunchJson { text: String },
@@ -183,6 +186,9 @@ pub struct HostState {
     pub extensions: crate::app::ui::editor_extensions::ExtensionScan,
     /// The debuggers the running extensions contribute, for creating `launch.json` (FR-L31.42).
     pub debuggers: Vec<crate::editor::debugger::launch::DebuggerContribution>,
+    /// The text last read of the lines other breakpoints are on, by breakpoint id and line, for the
+    /// ones whose file is not open (FR-L31.42): `None` when it could not be read.
+    pub breakpoint_lines: std::collections::HashMap<(String, u32), Option<String>>,
     /// The problem matchers of tasks: Code-OSS's and the running extensions' (FR-L31.42); `None`
     /// before the first connection, when only the built-ins are known.
     pub problem_matchers: Option<std::sync::Arc<crate::editor::problem_matcher::Registry>>,
@@ -316,6 +322,41 @@ impl HostState {
     /// Drain the queued updates in arrival order.
     pub fn take_updates(&mut self) -> Vec<SessionUpdate> {
         std::mem::take(&mut self.updates)
+    }
+}
+
+/// The line a breakpoint is on, to be read from its file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BreakpointLine {
+    /// The breakpoint.
+    pub id: String,
+    pub uri: UriComponents,
+    /// Counted from 1.
+    pub line: u32,
+}
+
+/// Line `line` of `text`, counted from 1, without the space around it; `None` past the end.
+pub fn source_line(text: &str, line: u32) -> Option<String> {
+    text.split('\n').nth(line.checked_sub(1)? as usize).map(|line| line.trim().to_owned())
+}
+
+/// Reads the file of every asked line once and gives each breakpoint its text.
+async fn read_breakpoint_lines(reader: crate::editor::SourceReader, asked: Vec<BreakpointLine>, shared: Arc<Mutex<HostState>>, revision: SyncSignal<u64>) {
+    let mut files: Vec<(UriComponents, Vec<(String, u32)>)> = Vec::new();
+    for BreakpointLine { id, uri, line } in asked {
+        match files.iter_mut().find(|(of, _)| *of == uri) {
+            Some((_, lines)) => lines.push((id, line)),
+            None => files.push((uri, vec![(id, line)])),
+        }
+    }
+    for (uri, lines) in files {
+        let text = reader.read(&uri).await.ok();
+        let read = lines.into_iter().map(|(id, line)| {
+            let source = text.as_deref().and_then(|text| source_line(text, line));
+            ((id, line), source)
+        });
+        shared.lock().unwrap().breakpoint_lines.extend(read);
+        redraw(revision);
     }
 }
 
@@ -804,6 +845,10 @@ impl EditorHost {
                                     }
                                 }
                             }
+                            // In a task of its own, so the session keeps answering while the files are read.
+                            Some(HostCommand::ReadBreakpointLines(asked)) => {
+                                tokio::spawn(read_breakpoint_lines(session.source_reader(), asked, shared.clone(), revision));
+                            }
                             Some(HostCommand::AnswerMessage { id, handle }) => { let _ = session.answer_message(id, handle); }
                             Some(HostCommand::ActiveOutputChannel(id)) => { let _ = session.set_active_output_channel(id); }
                             Some(HostCommand::LoadTasks) => {
@@ -997,6 +1042,16 @@ mod tests {
 
     fn lost(reason: &str) -> SessionUpdate {
         SessionUpdate::ConnectionLost { reason: reason.into() }
+    }
+
+    #[test]
+    fn fr_l31_42_the_line_of_a_breakpoint_is_shown_without_the_space_around_it() {
+        let text = "def add(a, b):\r\n    return a + b  \r\n";
+        assert_eq!(source_line(text, 1).as_deref(), Some("def add(a, b):"));
+        assert_eq!(source_line(text, 2).as_deref(), Some("return a + b"));
+        assert_eq!(source_line(text, 3).as_deref(), Some(""));
+        assert_eq!(source_line(text, 4), None, "the file became shorter");
+        assert_eq!(source_line(text, 0), None);
     }
 
     #[test]

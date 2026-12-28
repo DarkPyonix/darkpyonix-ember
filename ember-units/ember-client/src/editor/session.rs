@@ -209,6 +209,26 @@ impl DirLister {
     }
 }
 
+/// Reads files of the server as text, from a task of its own.
+#[derive(Clone)]
+pub struct SourceReader {
+    fs: Arc<RemoteFs>,
+}
+
+impl SourceReader {
+    /// The UTF-8 text of `uri`, inside the project folder or not: a breakpoint can be in a library.
+    pub async fn read(&self, uri: &UriComponents) -> Result<String, Error> {
+        let bytes = self.fs.read_file(uri).await.map_err(Error::Conn)?;
+        decode_text(&bytes)
+    }
+}
+
+fn decode_text(bytes: &[u8]) -> Result<String, Error> {
+    let (text, _bom) = crate::editor::document::decode(bytes)
+        .map_err(|_| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, "file is not UTF-8")))?;
+    Ok(text)
+}
+
 /// A connected editor session. Cheap to share by reference; every method is a non-blocking send.
 pub struct EditorSession {
     tx: mpsc::UnboundedSender<Command>,
@@ -609,6 +629,10 @@ impl EditorSession {
         DirLister { fs: Arc::clone(&self.fs), authority: self.authority.clone() }
     }
 
+    pub fn source_reader(&self) -> SourceReader {
+        SourceReader { fs: Arc::clone(&self.fs) }
+    }
+
     /// List entries `(name, FileType)` in a directory on the remote server.
     pub async fn read_dir(&self, uri: &UriComponents) -> Result<Vec<(String, u32)>, Error> {
         self.fs.readdir(uri).await.map_err(Error::Conn)
@@ -659,9 +683,7 @@ impl EditorSession {
     pub async fn read_file_text(&self, path: &str) -> Result<String, Error> {
         let path = crate::editor::paths::target_path(&self.workspace_path, path).map_err(Error::Path)?;
         let bytes = self.fs.read_file(&self.uri(&path)).await.map_err(Error::Conn)?;
-        let (text, _bom) = crate::editor::document::decode(&bytes)
-            .map_err(|_| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, "file is not UTF-8")))?;
-        Ok(text)
+        decode_text(&bytes)
     }
 
     /// Writes content to `path`. Creates or overwrites the file.

@@ -1,5 +1,5 @@
 # What the Linux programs of a release are compiled in (SPEC NFR-R3): the oldest supported Linux
-# with the C compiler and libraries they need. Rust comes from the machine (oldest-linux.sh).
+# with the C compiler and libraries they need, and dpkg-dev (of build-essential) for the .deb. Rust comes from the machine (oldest-linux.sh).
 FROM ubuntu:22.04
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

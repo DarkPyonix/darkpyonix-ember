@@ -64,6 +64,10 @@ fn describe(command: &HostCommand) -> String {
         HostCommand::Close(path) => format!("close {path}"),
         HostCommand::Focus(path) => format!("focus {path}"),
         HostCommand::List(path) => format!("list {path}"),
+        HostCommand::ReadBreakpointLines(asked) => {
+            let lines: Vec<String> = asked.iter().map(|a| format!("{}:{}", a.uri.path, a.line)).collect();
+            format!("read lines {}", lines.join(","))
+        }
         HostCommand::Widget(uri, generation, WidgetEvent::CodeSaveRequested { version }) => {
             format!("save {} generation {generation} version {version}", uri.path)
         }
@@ -476,6 +480,62 @@ fn fr_l31_42_a_secondary_press_in_the_gutter_opens_the_menu_of_its_line() {
 
 // FR-L31.42 (#1158): the menu in the page. 조건부 중단점 추가 opens the empty editor and closes the menu,
 // and only 저장 sends the breakpoint.
+fn breakpoint_at(id: &str, path: &str, line: u32) -> crate::editor::debugger::SourceBreakpoint {
+    crate::editor::debugger::SourceBreakpoint {
+        id: id.into(),
+        uri: UriComponents::remote("test", path),
+        line,
+        column: None,
+        condition: None,
+        hit_condition: None,
+        log_message: None,
+        triggered_by: None,
+        triggered_in: Vec::new(),
+        enabled: true,
+        verified: false,
+        adapter_line: None,
+        message: None,
+        adapter_id: None,
+        raw: serde_json::Value::Null,
+    }
+}
+
+// FR-L31.42: what stands for the lines of files that are not open. Without a connection it says at
+// once that they cannot be read. They are read when it is back, each one once, and one that joins
+// the list later is read too.
+#[test]
+fn fr_l31_42_the_lines_to_wait_for_say_whether_they_are_being_read() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open();
+    page.click_row();
+    page.deliver(opened(7));
+    let breakpoints = |source| {
+        SessionUpdate::Debug(crate::editor::debugger::DebugUpdate::Breakpoints { source, functions: Vec::new(), exception_filters: Vec::new() })
+    };
+    let mut all = vec![breakpoint_at("here", FILE, 1), breakpoint_at("b", "/w/b.rs", 3)];
+    page.deliver(breakpoints(all.clone()));
+    page.host().state.lock().unwrap().connected = false;
+    crate::app::ui::editor_debug::edit_breakpoint(&super::shared(), "here".into());
+    page.sent();
+    page.redraw();
+    assert!(page.text().contains("소스를 읽지 못했습니다"));
+    assert!(!page.text().contains("불러오는 중..."));
+    assert!(!page.sent().iter().any(|c| c.starts_with("read lines")), "nothing would answer");
+
+    page.host().state.lock().unwrap().connected = true;
+    page.redraw();
+    assert!(page.text().contains("불러오는 중..."));
+    assert!(page.sent().contains(&"read lines /w/b.rs:3".to_string()));
+    page.host().state.lock().unwrap().breakpoint_lines.insert(("b".into(), 3), Some("let b = 1;".into()));
+    page.redraw();
+    assert!(page.text().contains("let b = 1;"));
+
+    all.push(breakpoint_at("c", "/w/c.rs", 5));
+    page.deliver(breakpoints(all));
+    let read: Vec<String> = page.sent().into_iter().filter(|c| c.starts_with("read lines")).collect();
+    assert_eq!(read, ["read lines /w/c.rs:5"]);
+}
+
 #[test]
 fn fr_l31_42_the_gutter_menu_adds_a_conditional_breakpoint_when_its_editor_is_saved() {
     use crate::editor::debugger::DebugRequest;

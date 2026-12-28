@@ -27,7 +27,7 @@ EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run      # a main server for this r
 | `EMBER_RELAY_URL` | (backend default) | The relay for that reach, `letify://<server peer id>@host:7443`. Beats the relay saved with the chosen server |
 | `EMBER_DATA_DIR` | `<OS data dir>/ember` | Cache (`client-cache.json`), prefs (`prefs.json`), `exports/` |
 | `EMBER_LOG` | `warn,ember_client::app=info,ember_client::core=info` | `tracing` filter |
-| `DIOXUS_COMPOSE_RENDERER_DIR` | (download) | Use a renderer you built instead of the released one (absolute path) |
+| `COMPOSE_RUST_RENDERER_DIR` | (download) | Use a renderer you built instead of the released one (absolute path) |
 
 The OS data dir is `~/Library/Application Support` on macOS, `$XDG_DATA_HOME` (or
 `~/.local/share`) on Linux and `%APPDATA%` on Windows.

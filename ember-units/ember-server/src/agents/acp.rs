@@ -231,15 +231,16 @@ pub struct AcpConfig {
     pub env_policy: EnvPolicy,
 }
 
+/// The arguments come from the owner's configuration and may hold secrets: only their number shows.
 impl std::fmt::Debug for AcpConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AcpConfig")
             .field("name", &self.name)
             .field("command", &self.command)
-            .field("args", &self.args)
-            .field("model_args", &self.model_args)
-            .field("instructions_args", &self.instructions_args)
-            .field("version_args", &self.version_args)
+            .field("arg_count", &self.args.len())
+            .field("model_arg_count", &self.model_args.len())
+            .field("instructions_arg_count", &self.instructions_args.len())
+            .field("version_arg_count", &self.version_args.len())
             .field("env_keys", &self.env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>())
             .field("env_policy", &self.env_policy)
             .finish()

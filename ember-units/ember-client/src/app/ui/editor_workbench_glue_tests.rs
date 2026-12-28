@@ -3171,7 +3171,7 @@ fn fr_l31_29_closing_a_tab_from_its_menu_gives_the_keyboard_back() {
     let s = super::shared();
     s.pending_focus.borrow_mut().take();
     let mut tab_menu = s.tab_menu;
-    let choose = |page: &mut Page, path: &str, item: usize| {
+    let mut choose = |page: &mut Page, path: &str, item: usize| {
         tab_menu.set(Some(super::TabMenu { path: path.into(), x: 340.0, y: 60.0, by_key: false }));
         page.redraw();
         let node = tab_menu_items(page)[item];

@@ -1839,7 +1839,7 @@ pub fn TranscriptRow(
                 }) };
         }
         TranscriptItem::Assistant {
-            seq, text, streaming,
+            seq, text, streaming, ..
         } => {
             let a2ui = a2ui.clone();
             { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().padding(2.0), content = move || {

@@ -5,8 +5,8 @@
 //!
 //! - What a person did in a row (an answer half typed, an unfolded card, an edited A2UI field) is
 //!   held by the conversation in [`RowStates`], because a row that scrolls away is gone.
-//! - The list ends in an empty item. Going to it shows the end of the last row even when that row
-//!   is taller than the window.
+//! - The end of the list is asked for as a place far below the start of the last row
+//!   ([`PAST_THE_END`]), so it is reached even when that row is taller than the window.
 //! - A row that was never built has an estimated height, so one request may land beside its place.
 //!   [`Follow`] asks again when the list reports that the rows came out taller or shorter.
 
@@ -23,14 +23,19 @@ use compose_rust::ui::Modifier;
 use super::a2ui_view::A2uiTurns;
 use super::conversation::{QuestionStates, TranscriptDisplayRow, item_key};
 use super::theme::SP;
-use crate::app::ui::conversation::{ConversationDisplayItem, group_shell_calls, shell_group_key};
+use crate::app::ui::conversation::{ConversationDisplayItem, group_shell_calls};
 use crate::core::transcript::TranscriptItem;
 
 /// How far above the end still counts as "at the end", in dp: about one line of the transcript.
 pub const FOLLOW_NEAR_END_DP: f32 = 24.0;
 
-/// The room under the last row.
+/// The room under the last row, beside what every row has. It is part of the row: an item of its
+/// own would be counted by a screen reader.
 pub const TAIL_H: f32 = 12.0 + SP[1];
+
+/// How far into the last row the end is asked for, in dp. No row is this tall, and the list stops at
+/// its end. In pixels it stays far from the largest `Int`, with which the renderer still adds.
+const PAST_THE_END: f32 = 1_000_000.0;
 
 /// The list's name for assistive technology.
 pub const TRANSCRIPT_NAME: &str = "대화 내용";
@@ -137,7 +142,8 @@ impl Rows {
 fn row_key(row: &ConversationDisplayItem) -> String {
     match row {
         ConversationDisplayItem::Single(item) => item_key(item),
-        ConversationDisplayItem::ShellGroup(calls) => shell_group_key(calls),
+        // The key of its first command, which had the row before the second one came.
+        ConversationDisplayItem::ShellGroup(calls) => calls.first().map(item_key).unwrap_or_default(),
     }
 }
 
@@ -193,6 +199,15 @@ pub struct Target {
     pub built: bool,
 }
 
+/// Where [`Follow`] sends the list.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Go {
+    /// The start of this row, at the top of the window.
+    Row(usize),
+    /// The end of the last row, at the bottom of the window.
+    End,
+}
+
 /// Decides when the list has to move (NFR-L3, NFR-L7). It opens at the newest message and stays
 /// there as rows arrive or grow. A reader who scrolled up is left alone until they are back at
 /// the end.
@@ -205,10 +220,10 @@ pub struct Follow {
 }
 
 impl Follow {
-    /// The item to go to now, or `None` to stay. `tail` is the empty item after the last row,
-    /// `changed` says that rows arrived or changed since the last step, and `held` that a dialog
-    /// opened from a row is open: moving the rows away would close it.
-    pub fn step(&mut self, now: Place, changed: bool, target: Option<Target>, tail: usize, held: bool) -> Option<usize> {
+    /// Where to go now, or `None` to stay. `changed` says that rows arrived or changed since the
+    /// last step, and `held` that a dialog opened from a row is open: moving the rows away would
+    /// close it.
+    pub fn step(&mut self, now: Place, changed: bool, target: Option<Target>, held: bool) -> Option<Go> {
         let before = std::mem::replace(&mut self.place, now);
         if matches!(self.aim, Aim::Row(_)) {
             let Some(row) = target else {
@@ -218,17 +233,17 @@ impl Follow {
             let at_top = now.item == row.index && now.offset < 1.0;
             let in_last_page = row.built && !now.forward && now.item <= row.index;
             if now.viewport <= 0.0 || !(at_top || in_last_page) {
-                return Some(row.index);
+                return Some(Go::Row(row.index));
             }
             self.aim = Aim::Free;
         }
         if now.viewport <= 0.0 {
-            return (self.aim == Aim::End && changed).then_some(tail);
+            return (self.aim == Aim::End && changed).then_some(Go::End);
         }
         if !now.forward {
             self.aim = Aim::End;
             self.end = Some((now.item, now.offset));
-            return (changed && !held).then_some(tail);
+            return (changed && !held).then_some(Go::End);
         }
         if self.aim == Aim::Free {
             return None;
@@ -240,9 +255,9 @@ impl Follow {
                 self.aim = Aim::Free;
                 return None;
             }
-            return (changed && !held).then_some(tail);
+            return (changed && !held).then_some(Go::End);
         }
-        (!held).then_some(tail)
+        (!held).then_some(Go::End)
     }
 }
 
@@ -289,14 +304,14 @@ impl Follower {
         self.built.borrow_mut().remove(key);
     }
 
-    fn step(&self, now: Place, rows: &Rows, held: bool) -> Option<usize> {
+    fn step(&self, now: Place, rows: &Rows, held: bool) -> Option<Go> {
         let changed = self.revision.replace(rows.revision) != rows.revision;
         let mut follow = self.follow.borrow_mut();
         let target = match &follow.aim {
             Aim::Row(key) => rows.position(key).map(|index| Target { index, built: self.built.borrow().contains(key) }),
             _ => None,
         };
-        follow.step(now, changed, target, rows.len(), held)
+        follow.step(now, changed, target, held)
     }
 }
 
@@ -312,8 +327,10 @@ fn FollowRows(list: cu::LazyListState, follower: Follower, rows: Rows, held: boo
         viewport: list.viewport_size(),
     };
     compose_rust::runtime::side_effect(move || {
-        if let Some(item) = follower.step(now, &rows, held) {
-            list.scroll_to_item(item, 0.0);
+        match follower.step(now, &rows, held) {
+            Some(Go::Row(index)) => list.scroll_to_item(index, 0.0),
+            Some(Go::End) if !rows.is_empty() => list.scroll_to_item(rows.len() - 1, PAST_THE_END),
+            _ => {}
         }
     });
 }
@@ -359,12 +376,10 @@ pub fn TranscriptRows(
                 });
                 // The list has no spacing of its own: every row brings the room under it.
                 let top = if i == 0 { SP[1] } else { 0.0 };
-                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().padding_each(SP[1], top, SP[1], SP[1]), {
+                let under = if i + 1 == count { SP[1] + TAIL_H } else { SP[1] };
+                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().padding_each(SP[1], top, SP[1], under), {
                     TranscriptDisplayRow(&sid, &agent, item, computer.as_deref(), pane, &states);
                 }) };
-            });
-            scope.item(|| {
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().fill_max_width().height(TAIL_H)) };
             });
         }) };
     });
@@ -378,8 +393,6 @@ mod tests {
     use compose_rust::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
     use compose_rust::{EventPayload, Host, PropertyKind, Recomposer};
 
-    const TAIL: usize = 1000;
-
     fn at(item: usize, offset: f32, forward: bool) -> Place {
         Place { item, offset, forward, viewport: 600.0 }
     }
@@ -387,8 +400,8 @@ mod tests {
     /// A list that opened and came to rest at its end.
     fn at_end() -> Follow {
         let mut f = Follow::default();
-        assert_eq!(f.step(Place::default(), true, None, TAIL, false), Some(TAIL), "it asks before the first report");
-        assert_eq!(f.step(at(980, 0.0, false), false, None, TAIL, false), None);
+        assert_eq!(f.step(Place::default(), true, None, false), Some(Go::End), "it asks before the first report");
+        assert_eq!(f.step(at(980, 0.0, false), false, None, false), None);
         f
     }
 
@@ -396,65 +409,65 @@ mod tests {
     fn nfr_l7_it_opens_at_the_newest_message_though_the_heights_were_estimates() {
         let mut f = at_end();
         // The rows came out taller than the estimate: the same place, with more below.
-        assert_eq!(f.step(at(980, 0.0, true), false, None, TAIL, false), Some(TAIL));
-        assert_eq!(f.step(at(993, 40.0, true), false, None, TAIL, false), Some(TAIL));
-        assert_eq!(f.step(at(995, 12.0, false), false, None, TAIL, false), None, "the end is in sight");
+        assert_eq!(f.step(at(980, 0.0, true), false, None, false), Some(Go::End));
+        assert_eq!(f.step(at(993, 40.0, true), false, None, false), Some(Go::End));
+        assert_eq!(f.step(at(995, 12.0, false), false, None, false), None, "the end is in sight");
     }
 
     #[test]
     fn nfr_l7_it_follows_new_rows_and_a_growing_reply_from_the_end() {
         let mut f = at_end();
-        assert_eq!(f.step(at(980, 0.0, false), true, None, TAIL + 1, false), Some(TAIL + 1), "a new row");
-        assert_eq!(f.step(at(980, 0.0, true), false, None, TAIL + 1, false), Some(TAIL + 1), "the last row grew");
+        assert_eq!(f.step(at(980, 0.0, false), true, None, false), Some(Go::End), "a new row");
+        assert_eq!(f.step(at(980, 0.0, true), false, None, false), Some(Go::End), "the last row grew");
     }
 
     #[test]
     fn nfr_l7_a_reader_who_scrolled_up_is_left_alone_until_back_at_the_end() {
         let mut f = at_end();
-        assert_eq!(f.step(at(700, 5.0, true), false, None, TAIL, false), None);
-        assert_eq!(f.step(at(700, 5.0, true), true, None, TAIL + 1, false), None, "a new row does not move them");
-        assert_eq!(f.step(at(800, 0.0, true), true, None, TAIL + 2, false), None, "nor on the way down");
-        assert_eq!(f.step(at(981, 0.0, false), false, None, TAIL + 2, false), None, "back at the end");
-        assert_eq!(f.step(at(981, 0.0, false), true, None, TAIL + 3, false), Some(TAIL + 3), "and followed again");
+        assert_eq!(f.step(at(700, 5.0, true), false, None, false), None);
+        assert_eq!(f.step(at(700, 5.0, true), true, None, false), None, "a new row does not move them");
+        assert_eq!(f.step(at(800, 0.0, true), true, None, false), None, "nor on the way down");
+        assert_eq!(f.step(at(981, 0.0, false), false, None, false), None, "back at the end");
+        assert_eq!(f.step(at(981, 0.0, false), true, None, false), Some(Go::End), "and followed again");
     }
 
     #[test]
     fn nfr_l7_a_line_above_the_end_still_follows() {
         let mut f = Follow::default();
-        f.step(at(980, 100.0, false), false, None, TAIL, false);
-        assert_eq!(f.step(at(980, 100.0 - FOLLOW_NEAR_END_DP, true), false, None, TAIL, false), None, "not pulled back at once");
-        assert_eq!(f.step(at(980, 100.0 - FOLLOW_NEAR_END_DP, true), true, None, TAIL + 1, false), Some(TAIL + 1));
+        f.step(at(980, 100.0, false), false, None, false);
+        assert_eq!(f.step(at(980, 100.0 - FOLLOW_NEAR_END_DP, true), false, None, false), None, "not pulled back at once");
+        assert_eq!(f.step(at(980, 100.0 - FOLLOW_NEAR_END_DP, true), true, None, false), Some(Go::End));
         let mut f = Follow::default();
-        f.step(at(980, 100.0, false), false, None, TAIL, false);
-        f.step(at(980, 99.0 - FOLLOW_NEAR_END_DP, true), false, None, TAIL, false);
+        f.step(at(980, 100.0, false), false, None, false);
+        f.step(at(980, 99.0 - FOLLOW_NEAR_END_DP, true), false, None, false);
         assert_eq!(f.aim, Aim::Free);
     }
 
     #[test]
     fn nfr_l7_rows_stay_put_while_a_dialog_opened_from_one_is_open() {
         let mut f = at_end();
-        assert_eq!(f.step(at(980, 0.0, false), true, None, TAIL + 1, true), None);
-        assert_eq!(f.step(at(980, 0.0, true), false, None, TAIL + 1, true), None);
-        assert_eq!(f.step(at(980, 0.0, true), false, None, TAIL + 1, false), Some(TAIL + 1), "followed once it closed");
+        assert_eq!(f.step(at(980, 0.0, false), true, None, true), None);
+        assert_eq!(f.step(at(980, 0.0, true), false, None, true), None);
+        assert_eq!(f.step(at(980, 0.0, true), false, None, false), Some(Go::End), "followed once it closed");
     }
 
     #[test]
     fn nfr_l7_a_jump_asks_until_the_row_is_in_sight() {
         let aimed = |index, built| Some(Target { index, built });
         let mut f = Follow { aim: Aim::Row("k".into()), ..Follow::default() };
-        assert_eq!(f.step(Place::default(), true, aimed(500, false), TAIL, false), Some(500));
-        assert_eq!(f.step(at(500, 0.0, true), false, aimed(500, false), TAIL, false), None);
+        assert_eq!(f.step(Place::default(), true, aimed(500, false), false), Some(Go::Row(500)));
+        assert_eq!(f.step(at(500, 0.0, true), false, aimed(500, false), false), None);
         assert_eq!(f.aim, Aim::Free, "the reader is at the message, not at the end");
 
         // A row of the last page: the first request stops at an estimated end.
         let mut f = Follow { aim: Aim::Row("k".into()), ..Follow::default() };
-        assert_eq!(f.step(at(975, 0.0, false), false, aimed(996, false), TAIL, false), Some(996));
-        assert_eq!(f.step(at(975, 0.0, true), false, aimed(996, true), TAIL, false), Some(996));
-        assert_eq!(f.step(at(994, 8.0, false), false, aimed(996, true), TAIL, false), None, "in the last page");
+        assert_eq!(f.step(at(975, 0.0, false), false, aimed(996, false), false), Some(Go::Row(996)));
+        assert_eq!(f.step(at(975, 0.0, true), false, aimed(996, true), false), Some(Go::Row(996)));
+        assert_eq!(f.step(at(994, 8.0, false), false, aimed(996, true), false), None, "in the last page");
 
         // Built, because the list keeps a few rows around the window, but above it.
         let mut f = Follow { aim: Aim::Row("k".into()), ..Follow::default() };
-        assert_eq!(f.step(at(990, 0.0, false), false, aimed(988, true), TAIL, false), Some(988));
+        assert_eq!(f.step(at(990, 0.0, false), false, aimed(988, true), false), Some(Go::Row(988)));
     }
 
     // ---- the list itself ---------------------------------------------------------------------
@@ -493,8 +506,8 @@ mod tests {
     struct Screen {
         host: Host,
         nodes: HashMap<u32, Node>,
-        /// The items the list was asked to go to, since the last look.
-        asked: Vec<u32>,
+        /// The items the list was asked to go to and how far into them, since the last look.
+        asked: Vec<(u32, f64)>,
         items: MutableState<Vec<TranscriptItem>>,
         jump: MutableState<Option<i64>>,
     }
@@ -542,7 +555,7 @@ mod tests {
                             _ => {}
                         }
                     }
-                    Mutation::ScrollTo { item, .. } => self.asked.push(item),
+                    Mutation::ScrollTo { item, y_px, .. } => self.asked.push((item, y_px)),
                     _ => {}
                 }
             }
@@ -598,9 +611,14 @@ mod tests {
             self.texts().iter().any(|t| t.contains(text))
         }
 
-        fn asked(&mut self) -> Vec<u32> {
+        fn asked(&mut self) -> Vec<(u32, f64)> {
             std::mem::take(&mut self.asked)
         }
+    }
+
+    /// Whether the last request was for a place below the end of `row`, however tall it is.
+    fn to_the_end_of(row: u32, asked: &[(u32, f64)]) -> bool {
+        asked.last().is_some_and(|(item, y)| *item == row && *y >= 100_000.0)
     }
 
     #[test]
@@ -616,20 +634,20 @@ mod tests {
         let mut s = Screen::new((1..=1000).map(note).collect(), None);
         s.show(10, true);
         assert_eq!(s.texts().iter().filter(|t| t.contains("row ")).count(), 20);
-        assert_eq!(s.nodes[&s.list()].handlers["ItemCount"], 1001, "the list knows its whole length");
+        assert_eq!(s.nodes[&s.list()].handlers["ItemCount"], 1000, "one item per message and no other");
     }
 
     #[test]
     fn nfr_l7_the_list_opens_at_the_end_and_follows_a_new_message() {
         let _guard = crate::app::services::test_guard();
         let mut s = Screen::new((1..=1000).map(note).collect(), None);
-        assert!(s.asked().contains(&1000), "the empty item after the last row");
+        assert!(to_the_end_of(999, &s.asked()), "the end of the last row");
         s.show(985, false);
         assert!(s.shows("row 1000"));
         s.asked();
         s.items.update(|items| items.push(note(1001)));
         s.rebuild();
-        assert_eq!(s.asked().last(), Some(&1001));
+        assert!(to_the_end_of(1000, &s.asked()));
         // Scrolled up: the next message moves nothing.
         s.show(400, true);
         s.asked();
@@ -643,7 +661,7 @@ mod tests {
     fn fr_s4_a_search_result_opens_the_conversation_at_its_message() {
         let _guard = crate::app::services::test_guard();
         let mut s = Screen::new((1..=1000).map(note).collect(), Some(300));
-        assert_eq!(s.asked().last(), Some(&299), "message 300 is the row 299");
+        assert_eq!(s.asked().last(), Some(&(299, 0.0)), "message 300 is the row 299");
         assert_eq!(s.jump.get_untracked(), None, "one jump for one press");
         s.show(299, true);
         assert!(s.shows("row 300"));
@@ -676,6 +694,63 @@ mod tests {
         let list = &s.nodes[&s.list()];
         assert_eq!(list.props.get("AccessibleName").map(String::as_str), Some(TRANSCRIPT_NAME));
         assert!(list.mods.iter().any(|m| m.starts_with("Semantics") && m.contains("role: List,")), "{:?}", list.mods);
+    }
+
+    fn reply(seq: i64, streaming: bool) -> TranscriptItem {
+        TranscriptItem::Assistant { seq, first_seq: 50, text: "긴 답".into(), streaming }
+    }
+
+    fn command(seq: i64) -> TranscriptItem {
+        TranscriptItem::ToolCall {
+            seq,
+            call_id: format!("c{seq}"),
+            name: "Bash".into(),
+            input: serde_json::json!({ "command": "ls" }),
+            result: None,
+        }
+    }
+
+    /// The rows the reader is among stay the same nodes, and the list is not sent anywhere.
+    fn stays(first: TranscriptItem, then: Vec<TranscriptItem>) {
+        let mut items: Vec<_> = (1..50).map(note).collect();
+        items.push(first);
+        let mut s = Screen::new(items, None);
+        s.show(49, false);
+        // Scrolled up into the last row.
+        s.show(49, true);
+        s.report(47, true);
+        s.asked();
+        let built = |s: &Screen| {
+            let list = s.list();
+            s.nodes.iter().filter(|(_, n)| n.parent == Some(list)).map(|(id, _)| *id).collect::<HashSet<_>>()
+        };
+        let before = built(&s);
+        assert!(!before.is_empty());
+        s.items.update(|items| {
+            items.truncate(49);
+            items.extend(then);
+        });
+        s.rebuild();
+        assert!(before.is_subset(&built(&s)), "no row was built anew");
+        assert!(s.asked().is_empty(), "the reader stays");
+    }
+
+    #[test]
+    fn nfr_l7_a_row_stays_when_its_reply_ends() {
+        let _guard = crate::app::services::test_guard();
+        stays(reply(50, true), vec![reply(80, false)]);
+        let rows = Rows { list: Rc::new(group_shell_calls(&[note(1), reply(80, false)])), revision: 1 };
+        assert_eq!(rows.index_of(80), Some(1), "a search result names the final message");
+        assert_eq!(rows.key(1), "50");
+    }
+
+    #[test]
+    fn nfr_l7_a_row_stays_when_a_second_command_folds_it() {
+        let _guard = crate::app::services::test_guard();
+        stays(command(50), vec![command(50), command(51)]);
+        let rows = |n: i64| Rows { list: Rc::new(group_shell_calls(&(50..50 + n).map(command).collect::<Vec<_>>())), revision: 1 };
+        assert_eq!((rows(1).len(), rows(3).len()), (1, 1));
+        assert_eq!(rows(1).key(0), rows(3).key(0));
     }
 
     /// The toolkit keeps a list's place by its rows' keys, so a row's key does not change when

@@ -1713,7 +1713,7 @@ mod tests {
     }
 
     fn assistant(seq: i64, text: &str, streaming: bool) -> TranscriptItem {
-        TranscriptItem::Assistant { seq, text: text.to_string(), streaming }
+        TranscriptItem::Assistant { seq, first_seq: seq, text: text.to_string(), streaming }
     }
 
     #[test]

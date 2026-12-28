@@ -4282,10 +4282,15 @@ mod tests {
                 })
                 .collect()
         };
-        // The address field is the one that takes a submit; the name field takes none.
-        let fields = handlers(PropertyKind::OnSubmit);
+        // The card has several fields that take a submit; the address field is the one that shows it.
+        let shows_address = |node: u32| {
+            batch.iter().any(|m| matches!(m, Mutation::SetProp { node_id, value, .. }
+                if *node_id == node && format!("{value:?}").contains("http://127.0.0.1:4000")))
+        };
+        let fields: Vec<u32> =
+            handlers(PropertyKind::OnSubmit).into_iter().map(|(node, _)| node).filter(|node| shows_address(*node)).collect();
         assert_eq!(fields.len(), 1, "{fields:?}");
-        let field = fields[0].0;
+        let field = fields[0];
         let handler = |want: PropertyKind| handlers(want).into_iter().find(|(node, _)| *node == field).map(|(_, h)| h);
         let change = handler(PropertyKind::OnValueChange).expect("typing is heard");
         let lost = handler(PropertyKind::OnFocusLost).expect("leaving is heard");

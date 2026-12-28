@@ -345,7 +345,6 @@ pub mod view {
         show_filters: Signal<bool>,
         collapsed: Signal<HashSet<String>>,
         confirm: Signal<bool>,
-        focus_seq: Signal<u64>,
         /// A match to select once its file is the active editor: (path, match).
         reveal: Signal<Option<(String, Match)>>,
     }
@@ -373,7 +372,6 @@ pub mod view {
                 show_filters: Signal::new_in_scope(false, root),
                 collapsed: Signal::new_in_scope(HashSet::new(), root),
                 confirm: Signal::new_in_scope(false, root),
-                focus_seq: Signal::new_in_scope(0, root),
                 reveal: Signal::new_in_scope(None, root),
             };
             cell.set(Some(ui));
@@ -450,16 +448,15 @@ pub mod view {
     pub fn open(s: &Shared, with_replace: bool) {
         let ui = ui();
         let mut stripes = s.stripes;
-        if !stripes.read().is_selected(crate::app::ui::editor::ToolWindow::Search) {
+        let shown = stripes.peek().is_selected(crate::app::ui::editor::ToolWindow::Search);
+        if !shown {
             stripes.write().toggle(crate::app::ui::editor::ToolWindow::Search);
         }
         if with_replace {
             let mut show = ui.show_replace;
             show.set(true);
         }
-        let mut focus = ui.focus_seq;
-        let next = *focus.read() + 1;
-        focus.set(next);
+        crate::app::ui::editor_workbench::page::focus_field(s, "search", shown);
     }
 
     /// After a click on a match: once its file is the active editor (and was on the render before, so the
@@ -526,7 +523,6 @@ pub mod view {
         let (mut query, mut replacement, mut include, mut exclude) = (ui.query, ui.replacement, ui.include, ui.exclude);
         let (mut show_replace, mut show_filters, mut collapsed, mut confirm) = (ui.show_replace, ui.show_filters, ui.collapsed, ui.confirm);
         let mut stripes = s.stripes;
-        let focus_seq = *ui.focus_seq.read();
         let (files, status, running, report, replacing, limit_hit, match_count, options) = {
             let state = s.host.state.lock().unwrap();
             let r = &state.search;
@@ -576,7 +572,7 @@ pub mod view {
                             {icon_px(if replace_on { "chev-dn" } else { "chev" }, 12)}
                         }
                         div { class: "ed-find", style: "{BOX}",
-                            input { key: "search-query-{focus_seq}", style: "{FIELD}", "aria-label": "검색어", placeholder: "검색", value: "{q}", autofocus: true,
+                            input { onmounted: move |event| crate::app::ui::editor_workbench::page::remember_field("search", event.data()), style: "{FIELD}", "aria-label": "검색어", placeholder: "검색", value: "{q}", autofocus: true,
                                 oninput: move |event| { query.set(event.value()); run_search(&key_s, true); },
                                 onkeydown: move |event| {
                                     match event.key() {

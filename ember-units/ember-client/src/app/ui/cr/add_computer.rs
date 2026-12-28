@@ -359,7 +359,7 @@ fn load_link(ui: &AddUi) {
     }
     let state = ui.link;
     state.set(LinkState::Loading);
-    run_shared(async move { services().client.api().hub_status().await }, move |r| state.set(hl::link_state(r, false)));
+    run_shared(async move { services().client.api().hub_status().await }, move |r| state.set(hl::link_state(r)));
 }
 
 /// Starts linking this server to the account under `name` (or a name the server picks); the
@@ -375,6 +375,22 @@ fn start_link(ui: AddUi, name: Option<String>) {
             return;
         }
         match hl::link_started(&r) {
+            Ok(v) => ui.hub.set(Some(v)),
+            Err(m) => ui.failure.set(Some(m.to_string())),
+        }
+        load_link(&ui);
+    });
+}
+
+/// Reads the code of the link the server waits for and shows it. The status holds no code, so
+/// this asks the owner route.
+fn show_code(ui: AddUi) {
+    let attempt = ui.begin_add();
+    run_shared(async move { services().client.api().hub_pending_link().await }, move |r| {
+        if !ui.hub_answered(attempt, &r) {
+            return;
+        }
+        match hl::link_shown(&r) {
             Ok(v) => ui.hub.set(Some(v)),
             Err(m) => ui.failure.set(Some(m.to_string())),
         }
@@ -404,6 +420,25 @@ fn cancel_link(ui: AddUi) {
     });
 }
 
+/// Takes the server out of its account; the demo shows the outcome and calls nothing.
+fn leave_account(ui: AddUi) {
+    if ui.sample() {
+        ui.hub.set(Some(HubView::Unlinked));
+        return;
+    }
+    let attempt = ui.begin_add();
+    run_shared(async move { services().client.api().hub_leave().await }, move |r| {
+        if !ui.hub_answered(attempt, &r) {
+            return;
+        }
+        match hl::unlinked(&r) {
+            Ok(v) => ui.hub.set(Some(v)),
+            Err(m) => ui.failure.set(Some(m.to_string())),
+        }
+        load_link(&ui);
+    });
+}
+
 /// One status read while the link waits, on the runtime (the HTTP client needs it).
 async fn fetch_hub_status() -> Result<crate::core::api::HubLinkStatus, crate::core::api::HubLinkError> {
     let s = services();
@@ -412,6 +447,15 @@ async fn fetch_hub_status() -> Result<crate::core::api::HubLinkStatus, crate::co
         Ok(r) => r,
         Err(_) => Err(crate::core::api::HubLinkError::HubUnreachable),
     }
+}
+
+/// The code of the link the server waits for now, on the runtime. `None` when it could not be
+/// read: the next poll asks again.
+async fn fetch_replaced_link() -> Option<HubView> {
+    let s = services();
+    let job = s.rt.spawn(async move { services().client.api().hub_pending_link().await });
+    let link = job.await.ok()?.ok()?;
+    hl::link_started(&Ok(link)).ok()
 }
 
 /// Puts a step's next view on screen while `cur` is still the waiting link shown. True when the
@@ -681,7 +725,8 @@ pub fn AddComputerSheet(ui: &AddUi) {
             Some(HubView::LinkWaiting(w)) => Some(w),
             _ => None,
         };
-        let key = waiting.as_ref().map(|w| w.user_code.clone()).unwrap_or_default();
+        // The expiry is part of the key: a replaced link starts the effect again with its own.
+        let key = waiting.as_ref().map(|w| (w.user_code.clone(), w.expires_ms)).unwrap_or_default();
         let u = ui.clone();
         launched_effect((key, waiting.is_some()), move || async move {
             let Some(cur) = waiting else { return };
@@ -690,7 +735,8 @@ pub fn AddComputerSheet(ui: &AddUi) {
                 u.tick.set(now_ms());
                 let next = if !sample && n.is_multiple_of(2) {
                     let r = fetch_hub_status().await;
-                    hl::view_after_poll(&r, &cur, now_ms())
+                    let replaced = if hl::link_replaced(&r, &cur) { fetch_replaced_link().await } else { None };
+                    replaced.or_else(|| hl::view_after_poll(&r, &cur, now_ms()))
                 } else {
                     hl::view_after_tick(&cur, now_ms())
                 };
@@ -1119,7 +1165,20 @@ fn LinkSection(ui: &AddUi, sample: bool) {
     }) };
     let line = hl::link_line(&state);
     let tone = if matches!(state, LinkState::Failed(_)) { p.red.strong } else { p.muted };
-    Label(&line, Fs::Xs, Weight::Regular, Some(paint(tone)), Some(3));
+    if let LinkState::Linked { account, .. } = &state {
+        let (u, account) = (ui.clone(), account.clone());
+        { use ::compose_rust::ui::Row; Row!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
+            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
+                Label(&line, Fs::Xs, Weight::Regular, Some(paint(tone)), Some(3));
+            }) };
+            AppButton(hl::UNLINK, None, ButtonKind::Default, true, true, false, move || {
+                u.failure.set(None);
+                u.hub.set(Some(HubView::Unlink { account: account.clone() }));
+            });
+        }) };
+    } else {
+        Label(&line, Fs::Xs, Weight::Regular, Some(paint(tone)), Some(3));
+    }
     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
         if hl::can_link(&state) {
             let u = ui.clone();
@@ -1129,11 +1188,10 @@ fn LinkSection(ui: &AddUi, sample: bool) {
                 u.hub.set(Some(HubView::LinkName));
             });
         }
-        if let LinkState::Waiting(w) = &state {
-            let (u, w) = (ui.clone(), w.clone());
+        if state == LinkState::Waiting {
+            let u = ui.clone();
             AppButton(hl::SHOW_CODE, None, ButtonKind::Default, true, true, false, move || {
-                u.failure.set(None);
-                u.hub.set(Some(HubView::LinkWaiting(w.clone())));
+                show_code(u.clone());
             });
         }
         let u = ui.clone();
@@ -1143,6 +1201,8 @@ fn LinkSection(ui: &AddUi, sample: bool) {
             u.hub.set(Some(HubView::CodeEntry));
         });
     }) };
+    // Why 코드 보기 could not read the code.
+    FailureLine(ui);
 }
 
 /// A link or an approval step.
@@ -1150,7 +1210,12 @@ fn HubBody(ui: &AddUi, view: &HubView) {
     match view {
         HubView::LinkName => LinkNameBody(ui),
         HubView::LinkWaiting(w) => LinkWaitingBody(ui, w),
-        HubView::Linked { name } => HubOutcome(ui, hl::LINKED_LINE, name, hl::LINKED_NEXT, None),
+        HubView::Linked { name, account } => {
+            let line = hl::link_line(&LinkState::Linked { name: name.clone(), account: account.clone() });
+            HubOutcome(ui, hl::LINKED_LINE, "", &format!("{line}. {}", hl::LINKED_NEXT), None)
+        }
+        HubView::Unlink { account } => UnlinkBody(ui, account.as_deref()),
+        HubView::Unlinked => HubOutcome(ui, hl::UNLINKED_LINE, "", "", None),
         HubView::LinkEnded(line) => HubOutcome(ui, line, "", "", Some((hl::RELINK, HubView::LinkName))),
         HubView::CodeEntry => CodeEntryBody(ui),
         HubView::CodeRequest(rows) => CodeRequestBody(ui, rows),
@@ -1193,6 +1258,24 @@ fn LinkNameBody(ui: &AddUi) {
             if let Ok(n) = &picked {
                 start_link(u.clone(), n.clone());
             }
+        });
+    }) };
+}
+
+/// Asks before the server leaves the account it is linked to.
+fn UnlinkBody(ui: &AddUi, account: Option<&str>) {
+    let p = ember_theme().palette;
+    Label(hl::UNLINK_LINE, Fs::Sm, Weight::Medium, None, Some(2));
+    Label(account.unwrap_or(hl::ACCOUNT_UNKNOWN), Fs::Lg, Weight::Semibold, None, Some(2));
+    Label(hl::UNLINK_NOTE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(5));
+    FailureLine(ui);
+    let busy = ui.busy.get();
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
+        let u = ui.clone();
+        AppButton(hl::UNLINK_KEEP, None, ButtonKind::Default, true, !busy, false, move || u.back_to_list());
+        let u = ui.clone();
+        AppButton(if busy { hl::UNLINKING } else { hl::UNLINK }, None, ButtonKind::Destructive, true, !busy, false, move || {
+            leave_account(u.clone())
         });
     }) };
 }

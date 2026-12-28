@@ -191,6 +191,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("DELETE", "/api/hub/devices/{id}", Owner),
     ("POST", "/api/hub/devices/{id}/computer", Owner),
     ("DELETE", "/api/hub/link", Owner),
+    ("GET", "/api/hub/link", Owner),
     ("POST", "/api/hub/link", Owner),
     ("GET", "/api/hub/link-codes/{code}", Token),
     ("POST", "/api/hub/link-codes/{code}", Owner),

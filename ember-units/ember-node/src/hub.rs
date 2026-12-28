@@ -136,7 +136,7 @@ pub async fn register(
         Some(p) => match DeviceLink::resume_by_id(&client, key, &p.link_id).await {
             Ok(link) => Some(link),
             Err(LinkError::Hub(e)) => return Err(anyhow::anyhow!("hub registration failed: {e}")),
-            Err(LinkError::Expired(_)) => {
+            Err(LinkError::Expired) => {
                 clear_pending_link(state_dir);
                 None
             }

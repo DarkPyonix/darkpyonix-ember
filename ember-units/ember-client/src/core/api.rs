@@ -2212,14 +2212,13 @@ impl Api {
         self.get(&target.prefix()).await
     }
 
-    /// Offers files as device `from`. With `peer_id` the receiver requires a registered device.
+    /// Offers files as device `from`, the name shown. Which device sends is the connection's.
     pub async fn offer_transfer(
         &self,
         from: &str,
-        peer_id: Option<&str>,
         files: &[crate::core::transfers::DeclaredFile],
     ) -> ApiResult<crate::core::transfers::OfferCreated> {
-        self.offer_transfer_at(&TransferTarget::Server, from, peer_id, files).await
+        self.offer_transfer_at(&TransferTarget::Server, from, files).await
     }
 
     /// [`Api::offer_transfer`] to `target`.
@@ -2227,10 +2226,9 @@ impl Api {
         &self,
         target: &TransferTarget,
         from: &str,
-        peer_id: Option<&str>,
         files: &[crate::core::transfers::DeclaredFile],
     ) -> ApiResult<crate::core::transfers::OfferCreated> {
-        let body = json!({ "from": from, "peer_id": peer_id, "files": files });
+        let body = json!({ "from": from, "files": files });
         Self::decode(self.post(&format!("{}/offers", target.prefix()), body).await?)
     }
 
@@ -4383,6 +4381,14 @@ impl HubPendingLink {
     }
 }
 
+/// `GET /api/hub`'s pending link: the server waits for an approval until `expires_at` (Unix
+/// seconds). The code comes from [`Api::hub_pending_link`], an owner route.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
+pub struct HubPendingWait {
+    #[serde(default)]
+    pub expires_at: i64,
+}
+
 /// `GET /api/hub`: the parts of the server's hub status the add-computer sheet reads. Tolerant:
 /// a field the server did not send keeps its default.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -4396,10 +4402,13 @@ pub struct HubLinkStatus {
     pub registered: bool,
     #[serde(default)]
     pub device: Option<HubLinkedDevice>,
+    /// The GitHub login of the account; `None` when the server does not know it yet.
+    #[serde(default)]
+    pub account: Option<String>,
     #[serde(default)]
     pub revoked: bool,
     #[serde(default)]
-    pub pending: Option<HubPendingLink>,
+    pub pending: Option<HubPendingWait>,
     /// Why the last link attempt ended without a registration. Only whether it is set is read:
     /// its text never reaches the screen.
     #[serde(default)]
@@ -4527,6 +4536,18 @@ impl Api {
         Ok(Self::decode(self.post(hub_link_path(), hub_link_body(name)).await?)?)
     }
 
+    /// The code and the address of the link the server waits for (an owner route).
+    /// [`HubLinkError::CodeNotFound`] when none waits.
+    pub async fn hub_pending_link(&self) -> Result<HubPendingLink, HubLinkError> {
+        Ok(self.get(hub_link_path()).await?)
+    }
+
+    /// Takes this server out of its account (an owner route).
+    pub async fn hub_leave(&self) -> Result<(), HubLinkError> {
+        Self::check(self.send(Method::DELETE, "/hub/registration", None).await?)?;
+        Ok(())
+    }
+
     /// Stops waiting for a link (an owner route).
     pub async fn hub_link_cancel(&self) -> Result<(), HubLinkError> {
         Self::check(self.send(Method::DELETE, hub_link_path(), None).await?)?;
@@ -4561,8 +4582,9 @@ mod hub_link_tests {
         assert_eq!(hub_link_path(), "/hub/link");
         assert_eq!(hub_link_body(None), json!({}));
         assert_eq!(hub_link_body(Some("mini")), json!({"name": "mini"}));
-        // Linking and stopping are owner routes: the owner key goes with them over HTTP. Reading
-        // the status is not.
+        // Linking, reading the code and stopping are owner routes: the owner key goes with them
+        // over HTTP. Reading the status is not.
+        assert!(crate::core::owner::owner_route(&Method::GET, "/api/hub/link"));
         assert!(crate::core::owner::owner_route(&Method::POST, "/api/hub/link"));
         assert!(crate::core::owner::owner_route(&Method::DELETE, "/api/hub/link"));
         assert!(!crate::core::owner::owner_route(&Method::GET, "/api/hub"));
@@ -4584,19 +4606,19 @@ mod hub_link_tests {
             "hub_url": "https://api.darkpyonix.dev", "relay_url": null, "relay_urls": [], "relay_source": "derived",
             "pkarr_url": "https://api.darkpyonix.dev/pkarr", "long_poll": true, "endpoint_id": PEER,
             "registered": true, "device": {"endpoint_id": PEER, "name": "mini", "role": "main_server", "created_at": 5,
-            "online": true}, "registered_at": 6, "revoked": false, "revoked_at": null, "pending": null,
+            "online": true}, "account": "octocat", "registered_at": 6, "revoked": false, "revoked_at": null, "pending": null,
             "last_error": null, "sync_devices": false
         }))
         .unwrap();
         assert!(st.registered && !st.revoked && st.pending.is_none());
+        assert_eq!(st.account.as_deref(), Some("octocat"));
         assert_eq!(st.device, Some(HubLinkedDevice { name: "mini".into(), role: "main_server".into() }));
         let waiting: HubLinkStatus = serde_json::from_value(json!({
             "registered": false, "revoked": false, "last_error": null,
-            "pending": {"user_code": "BCDF-GHJK", "verification_uri": "https://darkpyonix.dev/link",
-                        "verification_uri_complete": "https://darkpyonix.dev/link?code=BCDF-GHJK", "expires_at": 1700000900}
+            "pending": {"expires_at": 1700000900}
         }))
         .unwrap();
-        assert_eq!(waiting.pending, Some(p.clone()));
+        assert_eq!(waiting.pending, Some(HubPendingWait { expires_at: 1_700_000_900 }));
         let bare: HubLinkStatus = serde_json::from_value(json!({})).unwrap();
         assert_eq!(bare, HubLinkStatus::default());
     }

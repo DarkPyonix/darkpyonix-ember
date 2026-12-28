@@ -1073,6 +1073,7 @@ impl Mapper {
                     tool: crate::a2a::CHANNEL_POST_TOOL.to_string(),
                     input,
                     needs_person: true,
+                    no_allow_once: false,
                 }]);
             }
             other => return Err(format!("ember does not handle {other}")),
@@ -1083,7 +1084,7 @@ impl Mapper {
         }
         self.approvals
             .insert(approval_id.clone(), PendingApproval { rpc_id, kind, params: p.clone() });
-        Ok(vec![AgentEvent::ApprovalRequested { approval_id, tool, input, needs_person: false }])
+        Ok(vec![AgentEvent::ApprovalRequested { approval_id, tool, input, needs_person: false, no_allow_once: false }])
     }
 
     /// The app-server exited without being asked to.
@@ -1428,7 +1429,8 @@ mod tests {
                     approval_id: exec.into(),
                     tool: "command".into(),
                     input,
-                    needs_person: false
+                    needs_person: false,
+                    no_allow_once: false,
                 },
                 &AgentEvent::ToolResult {
                     call_id: exec.into(),
@@ -1533,6 +1535,7 @@ mod tests {
                     tool: "file_change".into(),
                     input: json!({ "changes": changes }),
                     needs_person: false,
+                    no_allow_once: false,
                 },
                 AgentEvent::ToolResult {
                     call_id: "call_fc1".into(),
@@ -1865,7 +1868,7 @@ mod tests {
     fn fr_t12_codex_layer_channel_elicitation_becomes_an_allow_once_card_with_the_note() {
         let mut m = Mapper { channel_unverified: true, ..Mapper::default() };
         let out = m.on_server_request(json!(7), "mcpServer/elicitation/request", &channel_elicitation("ember-channels")).unwrap();
-        let [AgentEvent::ApprovalRequested { approval_id, tool, input, needs_person }] = out.as_slice() else {
+        let [AgentEvent::ApprovalRequested { approval_id, tool, input, needs_person, .. }] = out.as_slice() else {
             panic!("{out:?}");
         };
         assert_eq!(tool, crate::a2a::CHANNEL_POST_TOOL);

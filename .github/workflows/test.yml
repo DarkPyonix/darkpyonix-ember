@@ -17,7 +17,7 @@
 #   client         cargo clippy and test of ember-units/ember-client, the `ide-webview` feature
 #                  and its binary
 #   crates         cargo clippy and test of ember-server (also with `live-cli`, whose tests
-#                  compile here and run before each release, SPEC FR-D6), ember-node, ember-platform,
+#                  compile here and are run by the owner, SPEC FR-D6), ember-node, ember-platform,
 #                  ember-network and ember-web-native (FR-L41.1), one after another, and the
 #                  release `measure` gates (node: FR-X5, NFR-P1; network: NFR-N1)
 #   macos          the editor core links Oniguruma (a C library) on macOS, and the platform
@@ -122,16 +122,20 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/ose-build-retry.test.sh
 
-      - name: Node service units keep PTY keepers, script test (FR-P6)
+      - name: Service files keep terminals and agents, script test (FR-P6, FR-S8)
         if: ${{ !cancelled() }}
-        run: bash .github/scripts/tests/check-node-units.test.sh
-      - name: Node service units keep PTY keepers (FR-P6)
+        run: bash .github/scripts/tests/check-service-units.test.sh
+      - name: Service files keep terminals and agents (FR-P6, FR-S8)
         if: ${{ !cancelled() }}
-        run: bash .github/scripts/checks/check-node-units.sh
+        run: bash .github/scripts/checks/check-service-units.sh
 
       - name: Tab detach script (FR-B1, FR-B2)
         if: ${{ !cancelled() }}
         run: node --test ember-units/ember-client/tests/js/detach.test.js
+
+      - name: VS Code window buttons script (FR-L7)
+        if: ${{ !cancelled() }}
+        run: node --test ember-units/ember-client/tests/js/window-controls.test.js
 
       - name: Bench matrix summarizer (NFR-N1)
         if: ${{ !cancelled() }}
@@ -153,12 +157,24 @@ jobs:
       - name: Release packages hold the window programs (#1562)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/check-client-packages.test.sh
+      - name: Which Velopack files a release gets (#1629)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/pack-velopack.test.sh
+      - name: Android package check script (#1625)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/check-apk.test.sh
       - name: Release dry run summary script (#880)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/dry-run-summary.test.sh
       - name: Release PE stack reserve script (#880)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/pe-stack-reserve.test.sh
+      - name: Release glibc limit script (#1566)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/elf-glibc.test.sh
+      - name: Release package install script
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/apt-install.test.sh
       - name: Release program icon script (#1448)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/pe-icon.test.sh
@@ -173,6 +189,10 @@ jobs:
       - name: No webview in the launcher (NFR-L2)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/checks/check-no-webview.sh
+
+      - name: No UI toolkit in the IDE window program (NFR-R1, #1563)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-ide-window-no-toolkit.sh
 
       - name: Editor-conn pin matches OSE (rpc_ids.rs at the .github/scripts/ose/VERSION tag)
         if: ${{ !cancelled() }}
@@ -306,7 +326,7 @@ jobs:
         working-directory: ember-units/ember-client
         run: |
           if [ -z "${EMBER_SERVER_BIN:-}" ]; then echo "EMBER_SERVER_BIN is not set" >&2; exit 1; fi
-          cargo test --locked
+          cargo test --locked --no-fail-fast
       # The IDE window host is off by default (SPEC NFR-L2): its unit tests and its binary
       # need the feature. Without debug info: the client's library test binary is large, and
       # linking it with WebKitGTK as well is the heaviest link in the run. A failed link prints
@@ -337,8 +357,11 @@ jobs:
           # Clippy with the feature too, so the IDE window host's code cannot rot (#30).
           # The web screen window (`web-window`, SPEC FR-L41.4) shares this build.
           run cargo clippy --locked --all-targets --features ide-webview,web-window -- -D warnings
-          run cargo test --locked --features ide-webview,web-window --lib -- ide_webview
-          run cargo build --locked --features ide-webview,web-window --bin ember-ide-webview --bin ember-web-window
+          run cargo test --locked --features ide-webview,web-window --lib --test fr_l41_4_web_window -- ide_webview fr_p8_windows
+          run cargo build --locked --features web-window --bin ember-web-window
+          # As the release builds it: without the UI toolkit (SPEC NFR-R1, #1563).
+          run cargo clippy --locked --lib --bin ember-ide-webview --no-default-features --features ide-webview -- -D warnings
+          run cargo build --locked --no-default-features --features ide-webview --bin ember-ide-webview
 
   crates:
     name: Test the server, node, platform, network and web-native crates (ubuntu-latest)
@@ -402,7 +425,7 @@ jobs:
         run: cargo clippy --locked --all-targets --features live-cli -- -D warnings
       - name: cargo test (server)
         working-directory: ember-units/ember-server
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
 
       # Every node target, tests included, is held to clippy's warnings as errors (#1435).
       - name: cargo clippy (node)
@@ -410,7 +433,7 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: cargo test (node)
         working-directory: ember-units/ember-node
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
       # The NFR measurements (SPEC FR-D6): each prints its figures and asserts its SPEC bound, in a
       # release build as SPEC measured them, one test at a time because they read this process's
       # memory and time: `memory.rs` `record_per_session_cost` (FR-X5) and `term_nfr.rs` (NFR-P1).
@@ -424,7 +447,7 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: cargo test (web-native)
         working-directory: ember-units/ember-web-native
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
 
       # The Linux code of ember-platform (bubblewrap, the PTY) and its shared code (#1435).
       - name: cargo clippy (platform)
@@ -432,7 +455,7 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: cargo test (platform)
         working-directory: drivers/ember-platform
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
       # The ProjFS provider logic (FR-X8, #1234) is plain Rust and tested here too; its Windows
       # backend runs in the Windows job.
       - name: cargo test (platform, projfs feature)
@@ -466,7 +489,7 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: cargo test (network)
         working-directory: drivers/ember-network
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
       # NFR-N1 round trips on loopback (`letify_perf.rs`), in release, one test at a time.
       - name: cargo test (Network measurements, release)
         working-directory: drivers/ember-network
@@ -581,8 +604,11 @@ jobs:
       - name: cargo test (Oniguruma link test)
         run: cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test onig_link
       # The IDE window host links the WebView2 loader, which needs advapi32 on MSVC (#1165).
-      - name: cargo build (ide-webview and web-window binaries, client)
-        run: cargo build --locked --manifest-path ember-units/ember-client/Cargo.toml --features ide-webview,web-window --bin ember-ide-webview --bin ember-web-window
+      # Each window program is built with the features the release builds it with (#1563).
+      - name: cargo build (web-window binary, client)
+        run: cargo build --locked --manifest-path ember-units/ember-client/Cargo.toml --features web-window --bin ember-web-window
+      - name: cargo build (ide-webview binary without the UI toolkit, client)
+        run: cargo build --locked --manifest-path ember-units/ember-client/Cargo.toml --no-default-features --features ide-webview --bin ember-ide-webview
       # FR-X9l on Windows: the restricted-token sandbox's planning, the setup detection and the
       # runs (a denied write fails, an allowed one lands, broad write grants do not reach the
       # command, missing read-only paths get placeholders, network-off and deny-read are refused
@@ -711,7 +737,8 @@ jobs:
           set -euo pipefail
           apk=ember-units/ember-client/target/dx/ember-app/release/android/app/app/build/outputs/apk/debug/app-debug.apk
           test -s "$apk"
-          unzip -Z1 "$apk" | grep -x 'lib/arm64-v8a/libmain.so'
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' ember-units/ember-client/Cargo.toml | head -n 1)"
+          python3 .github/scripts/release/check-apk.py "$version" "$apk"
           ls -lh "$apk"
       # The APK is kept for a week so the build can be installed on a phone over adb for the
       # device checks (it is debug-signed, so it accepts the launch settings of a debug run).

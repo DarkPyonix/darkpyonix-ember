@@ -1096,6 +1096,7 @@ pub enum SettingsError {
     NameTooLong,
     NameInvalid,
     RepoHasSpace,
+    RepoHasLogin,
     BranchHasSpace,
     BranchInvalid,
 }
@@ -1107,6 +1108,7 @@ impl SettingsError {
             SettingsError::NameTooLong => "이름은 64자 이하여야 합니다",
             SettingsError::NameInvalid => "이름에는 슬래시와 제어 문자를 쓸 수 없습니다",
             SettingsError::RepoHasSpace => "저장소 주소에는 공백이 들어갈 수 없습니다",
+            SettingsError::RepoHasLogin => "저장소 주소에서 로그인 정보와 ?, # 뒤의 글자를 빼 주세요",
             SettingsError::BranchHasSpace => "브랜치 이름에는 공백이 들어갈 수 없습니다",
             SettingsError::BranchInvalid => "브랜치 이름이 올바르지 않습니다",
         }
@@ -1114,6 +1116,19 @@ impl SettingsError {
 }
 
 pub const NAME_MAX_CHARS: usize = 64;
+
+/// Whether a repository address holds a part the server refuses, because every reader of the
+/// project gets the address back: a login or a query in an `http(s)://` one, a password in any.
+fn repo_has_login(v: &str) -> bool {
+    let Some((scheme, rest)) = v.split_once("://") else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let login = host.rsplit_once('@').map(|(l, _)| l);
+    if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+        login.is_some() || rest.contains(['?', '#'])
+    } else {
+        login.is_some_and(|l| l.contains(':'))
+    }
+}
 
 /// Check the settings form. 기본 프로젝트's name is fixed, so it is not checked. Repository and
 /// branch may be empty (a project without a repository).
@@ -1131,6 +1146,8 @@ pub fn validate_settings(d: &SettingsDraft, project_id: &str) -> Vec<SettingsErr
     }
     if d.repo.trim().chars().any(char::is_whitespace) {
         errors.push(SettingsError::RepoHasSpace);
+    } else if repo_has_login(d.repo.trim()) {
+        errors.push(SettingsError::RepoHasLogin);
     }
     let branch = d.branch.trim();
     if branch.chars().any(char::is_whitespace) {
@@ -2011,6 +2028,13 @@ mod tests {
             validate_settings(&draft("p", "a b", ""), "p"),
             [SettingsError::RepoHasSpace]
         );
+        // The server refuses the same addresses (FR-L26, FR-N8).
+        for bad in ["https://tok@github.com/o/r", "https://u:p@github.com/o/r", "https://github.com/o/r?token=x", "ssh://git:p@host/r"] {
+            assert_eq!(validate_settings(&draft("p", bad, ""), "p"), [SettingsError::RepoHasLogin], "{bad}");
+        }
+        for ok in ["https://github.com/o/r", "git@github.com:o/r.git", "ssh://git@host/r", "o/r"] {
+            assert!(validate_settings(&draft("p", ok, ""), "p").is_empty(), "{ok}");
+        }
         assert_eq!(
             validate_settings(&draft("p", "", "a b"), "p"),
             [SettingsError::BranchHasSpace]
@@ -2037,6 +2061,7 @@ mod tests {
             SettingsError::NameTooLong,
             SettingsError::NameInvalid,
             SettingsError::RepoHasSpace,
+            SettingsError::RepoHasLogin,
             SettingsError::BranchHasSpace,
             SettingsError::BranchInvalid,
         ] {

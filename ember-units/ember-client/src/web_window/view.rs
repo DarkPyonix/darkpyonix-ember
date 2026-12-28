@@ -77,6 +77,10 @@ fn set_document(url: &str) {
 
 /// The binary's `main`.
 pub fn main() -> ExitCode {
+    // The key problem of a window started by the app is asked in another process of this program.
+    if crate::app::question::is_asked(std::env::args()) {
+        crate::app::show_question();
+    }
     let Args { show, with_app } = match parse(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(e) => {

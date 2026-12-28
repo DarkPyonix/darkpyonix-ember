@@ -410,6 +410,8 @@ fn breakpoint(id: &str, line: u32, enabled: bool) -> SourceBreakpoint {
         condition: None,
         hit_condition: None,
         log_message: None,
+        triggered_by: None,
+        triggered_in: Vec::new(),
         enabled,
         verified: true,
         adapter_line: None,
@@ -454,6 +456,12 @@ fn window() -> Element {
 }
 
 #[test]
+fn fr_l31_42_a_triggered_breakpoint_names_the_one_it_waits_for_in_its_hover() {
+    assert_eq!(breakpoint_detail(None, None, None, Some("util.py:7"), None), "기다리는 중단점: util.py:7");
+    assert_eq!(breakpoint_detail(Some("x"), None, None, None, Some("no code")), "조건: x\nno code");
+}
+
+#[test]
 fn fr_l31_42_run_and_debug_window_selects_frames_and_edits_breakpoints() {
     let mut dom = HtmlDom::new(window);
     dom.layout(1000.0, 800.0, 1.0);
@@ -487,6 +495,7 @@ fn fr_l31_42_run_and_debug_window_selects_frames_and_edits_breakpoints() {
                 condition: None,
                 hit_condition: None,
                 log_message: None,
+                triggered_by: None,
                 enabled: true
             },
             DebugRequest::RemoveBreakpoint { id: "b1".into() },

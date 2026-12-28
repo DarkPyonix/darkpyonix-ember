@@ -249,7 +249,7 @@ async fn serve_main() -> anyhow::Result<()> {
             let _watch = h.spawn_watch(ember_server::hub::WATCH_PERIOD);
             // A link that was waiting for approval when the server stopped.
             match h.resume_link().await {
-                Ok(Some(p)) => tracing::info!(user_code = %p.user_code, "resumed the pending hub link"),
+                Ok(Some(_)) => tracing::info!("resumed the pending hub link"),
                 Ok(None) => {}
                 Err(e) => tracing::warn!("could not resume the pending hub link: {e}"),
             }

@@ -169,6 +169,7 @@ fn ask(store: &Store, session: &str, id: &str, tool: &str, input: Value) {
                 tool: tool.into(),
                 input,
                 needs_person: false,
+                no_allow_once: false,
             },
         )
         .unwrap();

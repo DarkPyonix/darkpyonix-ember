@@ -94,7 +94,7 @@ async fn fr_f3_f5_an_offer_waits_for_the_answer_then_streams_and_verifies() {
     assert_eq!(files[0].declared.size, 10_000);
     assert_eq!(files[0].declared.sha256.as_deref(), Some(sha256_hex(&data).as_str()));
 
-    let created = offer(&s.api, "laptop", None, &files).await.unwrap();
+    let created = offer(&s.api, "laptop", &files).await.unwrap();
     assert_eq!(created.status, "offered");
     let snapshot = s.api.transfers().await.unwrap();
     assert_eq!(locate(&snapshot, &created.id), Whereabouts::Pending);
@@ -145,7 +145,7 @@ async fn fr_f2_two_files_travel_as_one_offer() {
     let files =
         prepare(&[src.path().join("a.bin"), src.path().join("b.bin"), src.path().join("empty.txt")]).await.unwrap();
 
-    let created = offer(&s.api, "laptop", None, &files).await.unwrap();
+    let created = offer(&s.api, "laptop", &files).await.unwrap();
     s.api.accept_transfer_offer(&created.id).await.unwrap();
     let end = upload(&s.api, &created.id, &files, &fast(1000), &mut |_| {}).await.unwrap();
     assert!(matches!(end, UploadEnd::Done(ref stored) if stored.len() == 3), "{end:?}");
@@ -188,7 +188,7 @@ async fn fr_f5_a_dropped_connection_resumes_from_the_verified_offset_not_from_ze
     let src = tempfile::tempdir().unwrap();
     let data = payload(64 * 1024);
     let files = local_file(src.path(), "big.bin", &data).await;
-    let created = offer(&api, "laptop", None, &files).await.unwrap();
+    let created = offer(&api, "laptop", &files).await.unwrap();
     s.api.accept_transfer_offer(&created.id).await.unwrap();
 
     const CUT_AT: u64 = 32 * 1024;
@@ -236,7 +236,7 @@ async fn fr_f5_an_upload_that_gave_up_continues_when_called_again() {
     let src = tempfile::tempdir().unwrap();
     let data = payload(20_000);
     let files = local_file(src.path(), "again.bin", &data).await;
-    let created = offer(&api, "laptop", None, &files).await.unwrap();
+    let created = offer(&api, "laptop", &files).await.unwrap();
     s.api.accept_transfer_offer(&created.id).await.unwrap();
 
     // The connection goes down for good after the first chunks: the upload gives up.
@@ -269,12 +269,88 @@ async fn fr_f5_an_upload_that_gave_up_continues_when_called_again() {
     assert_eq!(std::fs::read(s.received("again.bin")).unwrap(), data);
 }
 
+/// Sets the modification time of `path`, one minute later than it is.
+fn touch_later(path: &Path) {
+    let f = std::fs::File::options().write(true).open(path).unwrap();
+    let was = f.metadata().unwrap().modified().unwrap();
+    f.set_modified(was + Duration::from_secs(60)).unwrap();
+}
+
+/// FR-X9d (3): a source that is not the offered one is refused, at the start and at a resume, and
+/// the receiver stores nothing. A file that only grew still matches the offered hash, so without
+/// this it would arrive cut off and count as complete.
+#[tokio::test]
+async fn fr_x9d_a_source_that_changed_is_refused_at_the_start_and_at_a_resume() {
+    type Change = fn(&Path, &[u8]);
+    let grew: Change = |path, data| {
+        use std::io::Write as _;
+        let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+        let mut f = std::fs::File::options().append(true).open(path).unwrap();
+        f.write_all(&data[..500]).unwrap();
+        // The size alone tells this one.
+        f.set_modified(modified).unwrap();
+    };
+    let rewritten: Change = |path, data| {
+        let other: Vec<u8> = data.iter().map(|b| b ^ 1).collect();
+        std::fs::write(path, other).unwrap();
+        // The modification time alone tells this one.
+        touch_later(path);
+    };
+    let Some(s) = start().await else { return };
+    for (name, change) in [("grew.bin", grew), ("rewritten.bin", rewritten)] {
+        let src = tempfile::tempdir().unwrap();
+        let path = src.path().join(name);
+        let data = payload(20_000);
+
+        // Changed between the offer and the first byte.
+        let files = local_file(src.path(), name, &data).await;
+        let created = offer(&s.api, "laptop", &files).await.unwrap();
+        s.api.accept_transfer_offer(&created.id).await.unwrap();
+        change(&path, &data);
+        let err = upload(&s.api, &created.id, &files, &fast(1000), &mut |_| {}).await.unwrap_err();
+        assert_eq!(err, TransferError::Changed(name.into()));
+        assert!(!err.can_resume());
+        assert_eq!(s.api.transfer_resume_offset(&created.id, 0).await.unwrap(), 0, "{name}: no byte moved");
+        s.api.cancel_transfer(&created.id).await.unwrap();
+
+        // Changed between the cut and the resume.
+        let files = local_file(src.path(), name, &data).await;
+        let (down_tx, down_rx) = watch::channel(false);
+        let api = s.api_via(cuttable_proxy(s.addr, down_rx).await);
+        let created = offer(&api, "laptop", &files).await.unwrap();
+        s.api.accept_transfer_offer(&created.id).await.unwrap();
+        let down_tx = Arc::new(down_tx);
+        let tx = down_tx.clone();
+        let mut cut_once = move |done: u64| {
+            if done >= 4000 {
+                let _ = tx.send(true);
+            }
+        };
+        let opts = UploadOptions { max_retries: 2, ..fast(1000) };
+        assert_eq!(upload(&api, &created.id, &files, &opts, &mut cut_once).await.unwrap_err(), TransferError::Connection);
+        down_tx.send(false).unwrap();
+        change(&path, &data);
+        let err = upload(&api, &created.id, &files, &fast(1000), &mut |_| {}).await.unwrap_err();
+        assert_eq!(err, TransferError::Changed(name.into()));
+        s.api.cancel_transfer(&created.id).await.unwrap();
+        assert!(!s.received(name).exists(), "{name} was stored");
+
+        // Offered again as it is now, it arrives whole.
+        let files = prepare(std::slice::from_ref(&path)).await.unwrap();
+        let created = offer(&s.api, "laptop", &files).await.unwrap();
+        s.api.accept_transfer_offer(&created.id).await.unwrap();
+        let end = upload(&s.api, &created.id, &files, &fast(1000), &mut |_| {}).await.unwrap();
+        assert!(matches!(end, UploadEnd::Done(_)), "{end:?}");
+        assert_eq!(std::fs::read(s.received(name)).unwrap(), std::fs::read(&path).unwrap());
+    }
+}
+
 #[tokio::test]
 async fn fr_f4_a_cancel_stops_the_upload_and_leaves_no_partial_file() {
     let Some(s) = start().await else { return };
     let src = tempfile::tempdir().unwrap();
     let files = local_file(src.path(), "long.bin", &payload(1024 * 1024)).await;
-    let created = offer(&s.api, "laptop", None, &files).await.unwrap();
+    let created = offer(&s.api, "laptop", &files).await.unwrap();
     s.api.accept_transfer_offer(&created.id).await.unwrap();
 
     let started = Arc::new(AtomicBool::new(false));
@@ -302,7 +378,7 @@ async fn fr_f4_a_pause_holds_the_stream_until_it_is_resumed() {
     let src = tempfile::tempdir().unwrap();
     let data = payload(1024 * 1024);
     let files = local_file(src.path(), "held.bin", &data).await;
-    let created = offer(&s.api, "laptop", None, &files).await.unwrap();
+    let created = offer(&s.api, "laptop", &files).await.unwrap();
     s.api.accept_transfer_offer(&created.id).await.unwrap();
 
     let seen = Arc::new(AtomicU64::new(0));
@@ -335,7 +411,7 @@ async fn fr_f3_a_decline_ends_the_offer_for_the_sender() {
     let Some(s) = start().await else { return };
     let src = tempfile::tempdir().unwrap();
     let files = local_file(src.path(), "no.bin", &payload(100)).await;
-    let created = offer(&s.api, "laptop", None, &files).await.unwrap();
+    let created = offer(&s.api, "laptop", &files).await.unwrap();
     s.api.decline_transfer_offer(&created.id).await.unwrap();
 
     let end = upload(&s.api, &created.id, &files, &fast(64), &mut |_| panic!("no byte moves")).await;
@@ -349,7 +425,7 @@ async fn fr_f3_an_unanswered_offer_expires_and_is_withdrawn() {
     let Some(s) = start().await else { return };
     let src = tempfile::tempdir().unwrap();
     let files = local_file(src.path(), "late.bin", &payload(100)).await;
-    let created = offer(&s.api, "laptop", None, &files).await.unwrap();
+    let created = offer(&s.api, "laptop", &files).await.unwrap();
 
     let opts = UploadOptions { answer_timeout: Duration::from_millis(120), ..fast(64) };
     let err = upload(&s.api, &created.id, &files, &opts, &mut |_| panic!("no byte moves")).await.unwrap_err();
@@ -366,13 +442,13 @@ async fn fr_f10_an_offer_above_the_limit_is_refused_before_any_byte() {
     let src = tempfile::tempdir().unwrap();
 
     let big = local_file(src.path(), "big.bin", &payload(1001)).await;
-    let err = offer(&s.api, "laptop", None, &big).await.unwrap_err();
+    let err = offer(&s.api, "laptop", &big).await.unwrap_err();
     assert_eq!(err, TransferError::TooLarge);
     assert!(s.api.transfers().await.unwrap().pending_offers.is_empty());
 
     // Exactly the limit is offered.
     let exact = local_file(src.path(), "exact.bin", &payload(1000)).await;
-    assert_eq!(offer(&s.api, "laptop", None, &exact).await.unwrap().status, "offered");
+    assert_eq!(offer(&s.api, "laptop", &exact).await.unwrap().status, "offered");
 }
 
 #[tokio::test]
@@ -381,7 +457,7 @@ async fn fr_f9_receiving_off_refuses_the_offer_with_its_reason() {
     s.update_settings(serde_json::json!({ "receive_mode": "off" })).await;
     let src = tempfile::tempdir().unwrap();
     let files = local_file(src.path(), "a.bin", &payload(10)).await;
-    let err = offer(&s.api, "laptop", None, &files).await.unwrap_err();
+    let err = offer(&s.api, "laptop", &files).await.unwrap_err();
     assert_eq!(err, TransferError::ReceiveOff);
     assert_eq!(err.text_ko(), "받는 쪽이 파일 받기를 꺼 두었습니다.");
 }
@@ -390,12 +466,12 @@ async fn fr_f9_receiving_off_refuses_the_offer_with_its_reason() {
 async fn fr_f5_a_file_that_does_not_match_its_hash_is_not_stored() {
     let Some(s) = start().await else { return };
     let src = tempfile::tempdir().unwrap();
-    let files = local_file(src.path(), "bad.bin", &payload(2000)).await;
-    // The file changes after it was hashed (same size, other bytes).
-    tokio::fs::write(src.path().join("bad.bin"), vec![7u8; 2000]).await.unwrap();
-    assert_eq!(files[0].declared.sha256, Some(sha256_hex(&payload(2000))));
+    let mut files = local_file(src.path(), "bad.bin", &[7u8; 2000]).await;
+    // The offer names the hash of other bytes, as when the bytes change with neither the size nor
+    // the modification time showing it.
+    files[0].declared.sha256 = Some(sha256_hex(&payload(2000)));
 
-    let created = offer(&s.api, "laptop", None, &files).await.unwrap();
+    let created = offer(&s.api, "laptop", &files).await.unwrap();
     s.api.accept_transfer_offer(&created.id).await.unwrap();
     let err = upload(&s.api, &created.id, &files, &fast(500), &mut |_| {}).await.unwrap_err();
     assert_eq!(err, TransferError::HashMismatch);

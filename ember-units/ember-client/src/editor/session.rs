@@ -178,16 +178,14 @@ async fn read_server_layer(fs: &RemoteFs, uri: &UriComponents) -> (SettingsLayer
     (layer, error)
 }
 
-/// The scope a server settings file's bytes hold, and why it is empty when they are not UTF-8 or do
-/// not parse (`None` for a file that parses).
+/// The scope a server settings file's bytes hold, and why that is not all of the file: it does not
+/// parse, or is not UTF-8, which reads as empty (`None` for a file that parses).
 pub fn server_layer_from_bytes(bytes: &[u8]) -> (SettingsLayer, Option<String>) {
     let Ok((text, _bom)) = crate::editor::document::decode(bytes) else {
         return (SettingsLayer::default(), Some("UTF-8 텍스트가 아닙니다".to_string()));
     };
-    match crate::editor::settings::parse_layer(&text) {
-        Ok(layer) => (layer, None),
-        Err(e) => (SettingsLayer::default(), Some(e.to_string())),
-    }
+    let (layer, error) = crate::editor::settings::read_layer(&text);
+    (layer, error.map(|e| e.to_string()))
 }
 
 /// Whether a file-channel error says the file is not there.
@@ -209,6 +207,26 @@ impl DirLister {
         let uri = UriComponents::remote(&self.authority, path);
         self.fs.readdir(&uri).await.map_err(Error::Conn)
     }
+}
+
+/// Reads files of the server as text, from a task of its own.
+#[derive(Clone)]
+pub struct SourceReader {
+    fs: Arc<RemoteFs>,
+}
+
+impl SourceReader {
+    /// The UTF-8 text of `uri`, inside the project folder or not: a breakpoint can be in a library.
+    pub async fn read(&self, uri: &UriComponents) -> Result<String, Error> {
+        let bytes = self.fs.read_file(uri).await.map_err(Error::Conn)?;
+        decode_text(&bytes)
+    }
+}
+
+fn decode_text(bytes: &[u8]) -> Result<String, Error> {
+    let (text, _bom) = crate::editor::document::decode(bytes)
+        .map_err(|_| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, "file is not UTF-8")))?;
+    Ok(text)
 }
 
 /// A connected editor session. Cheap to share by reference; every method is a non-blocking send.
@@ -441,9 +459,11 @@ impl EditorSession {
             ..SettingsScopes::default()
         };
         let (mut workspace_settings_error, mut machine_settings_error) = (None, None);
-        if config.server_settings {
-            let workspace_file = format!("{}/{}", workspace_path.trim_end_matches('/'), crate::editor::settings::WORKSPACE_SETTINGS_FILE);
-            (settings.workspace, workspace_settings_error) = read_server_layer(&fs, &UriComponents::remote(&authority, &workspace_file)).await;
+        let workspace_settings = config
+            .server_settings
+            .then(|| format!("{}/{}", workspace_path.trim_end_matches('/'), crate::editor::settings::WORKSPACE_SETTINGS_FILE));
+        if let Some(workspace_file) = &workspace_settings {
+            (settings.workspace, workspace_settings_error) = read_server_layer(&fs, &UriComponents::remote(&authority, workspace_file)).await;
             if let Some(path) = &machine_settings_path {
                 (settings.remote, machine_settings_error) = read_server_layer(&fs, &UriComponents::remote(&authority, path)).await;
             }
@@ -478,6 +498,7 @@ impl EditorSession {
             reqs: HashMap::new(),
             watches: Arc::new(Mutex::new(HashMap::new())),
             workspace_watch,
+            workspace_settings,
             commands,
             settings: settings.clone(),
             scope_table: scope_table.clone(),
@@ -608,6 +629,10 @@ impl EditorSession {
         DirLister { fs: Arc::clone(&self.fs), authority: self.authority.clone() }
     }
 
+    pub fn source_reader(&self) -> SourceReader {
+        SourceReader { fs: Arc::clone(&self.fs) }
+    }
+
     /// List entries `(name, FileType)` in a directory on the remote server.
     pub async fn read_dir(&self, uri: &UriComponents) -> Result<Vec<(String, u32)>, Error> {
         self.fs.readdir(uri).await.map_err(Error::Conn)
@@ -658,9 +683,7 @@ impl EditorSession {
     pub async fn read_file_text(&self, path: &str) -> Result<String, Error> {
         let path = crate::editor::paths::target_path(&self.workspace_path, path).map_err(Error::Path)?;
         let bytes = self.fs.read_file(&self.uri(&path)).await.map_err(Error::Conn)?;
-        let (text, _bom) = crate::editor::document::decode(&bytes)
-            .map_err(|_| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, "file is not UTF-8")))?;
-        Ok(text)
+        decode_text(&bytes)
     }
 
     /// Writes content to `path`. Creates or overwrites the file.
@@ -829,7 +852,7 @@ impl EditorSession {
         self.send(Command::Input(Input::AnswerMessage { id, handle }))
     }
 
-    /// The window shows output channel `id`; the session reads a log channel again only while it is shown.
+    /// The window shows output channel `id`, or none; the session reads a log channel only while it is shown.
     pub fn set_active_output_channel(&self, id: Option<String>) -> Result<(), Error> {
         self.send(Command::Input(Input::ActiveOutputChannel { id }))
     }
@@ -946,6 +969,10 @@ impl Drop for EditorSession {
     }
 }
 
+/// How long after the last change of the workspace's settings file it is read again: Code-OSS's
+/// delay (`configuration.ts`), so a file that is replaced (deleted, then written) is read once.
+const SETTINGS_CHANGE_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+
 struct Driver {
     core: SessionCore,
     /// Jobs for the highlighting thread (started in [`Driver::run`]).
@@ -971,6 +998,8 @@ struct Driver {
     watches: Arc<Mutex<HashMap<String, String>>>,
     /// The workspace folder, when its recursive watch was accepted (FR-L31.24).
     workspace_watch: Option<String>,
+    /// The workspace's settings file on the server, when the session reads it (FR-L31.17).
+    workspace_settings: Option<String>,
     commands: Vec<crate::editor::commands::ContributedCommand>,
     /// The settings the extension host has (FR-L31.17).
     settings: SettingsScopes,
@@ -1277,6 +1306,7 @@ impl Driver {
         let mut changes = Some(changes);
         let mut lifecycle = Some(ipc_lifecycle);
         let mut exthost_alive = true;
+        let mut settings_changed_at: Option<tokio::time::Instant> = None;
         loop {
             let wake = self.core.next_wake();
             let sleep = async move {
@@ -1285,7 +1315,18 @@ impl Driver {
                     None => std::future::pending::<()>().await,
                 }
             };
+            let settings_settled = async move {
+                match settings_changed_at {
+                    Some(t) => tokio::time::sleep_until(t + SETTINGS_CHANGE_DELAY).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
             let input: Option<Input> = tokio::select! {
+                () = settings_settled => {
+                    settings_changed_at = None;
+                    let _ = self.updates.send(SessionUpdate::WorkspaceSettingsChanged);
+                    None
+                }
                 c = cmds.recv() => match c {
                     Some(Command::Input(i)) => Some(i),
                     Some(Command::Resync(uri)) => {
@@ -1319,7 +1360,12 @@ impl Driver {
                     }
                 },
                 w = recv_opt(&mut changes) => match w {
-                    Some(WatchEvent::Changes(list)) => Some(Input::FilesChanged(list)),
+                    Some(WatchEvent::Changes(list)) => {
+                        if self.workspace_settings.as_deref().is_some_and(|file| crate::editor::watch::changes_file(&list, file)) {
+                            settings_changed_at = Some(tokio::time::Instant::now());
+                        }
+                        Some(Input::FilesChanged(list))
+                    }
                     Some(WatchEvent::Error(e)) => {
                         tracing::warn!("ember-editor: file watcher error: {e}");
                         let _ = self.updates.send(SessionUpdate::FileNotice { uri: None, kind: crate::editor::engine::FileNoticeKind::WatcherError, detail: e });

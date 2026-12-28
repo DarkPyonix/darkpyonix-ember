@@ -1,0 +1,24 @@
+# systemd user unit for ember-server (SPEC FR-S8). Install, from the unpacked server archive:
+#   mkdir -p ~/.local/lib ~/.config/systemd/user
+#   ln -sfn "$PWD" ~/.local/lib/ember-server       (an update points this link at the new folder)
+#   echo "PATH=$PATH" > ~/.config/ember-server.env (the agent CLIs must be on it; EMBER_* settings go here too)
+#   cp ember-server.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now ember-server
+#   loginctl enable-linger                         (keeps the server and its agents after you log out)
+# The server's log, with the code of the first owner claim: journalctl --user -u ember-server
+# KillMode=process: stopping or restarting the unit signals only the server. The default
+# (control-group) would also end the shims in the unit's cgroup, and every agent with them.
+[Unit]
+Description=Ember server (sessions and agents)
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/ember-server.env
+ExecStart=%h/.local/lib/ember-server/ember-server
+KillMode=process
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

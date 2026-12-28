@@ -101,16 +101,20 @@ xattr -dr com.apple.quarantine ember-server-v0.4.0-macos-arm64
     </div>
     <p>This is covered by automated tests with a stand-in agent. A restart in the middle of a real agent's turn has not been checked yet.</p>
 
+    <h4 id="server-service">As a service that starts by itself</h4>
+    <p>The archive holds a service file: <code>ember-server.service</code> for systemd on Linux, <code>ember.server.plist</code> for launchd on macOS. The lines at its top are the commands that install it. To update, point the link <code>~/.local/lib/ember-server</code> at the new folder and restart the service: <code>systemctl --user restart ember-server</code>, or <code>launchctl kickstart -k gui/$(id -u)/dev.darkpyonix.ember.server</code>.</p>
+    <p>With a systemd unit of your own, set <code>KillMode=process</code>. By default systemd ends every program of a service with it, and so the agents too. For launchd the key is <code>AbandonProcessGroup</code>.</p>
+
     <h3 id="client-update">Installing and updating the client</h3>
     <p>Install the app once per computer with one of these files. After that it looks for new versions by itself.</p>
     <ul>
-      <li><strong>macOS (Apple silicon).</strong> Open <code>dev.darkpyonix.ember-osx-arm64.dmg</code> and drag Ember to Applications. The app is ad hoc signed and not notarized, so the first launch is blocked: right-click Ember and choose Open, or run <code>xattr -dr com.apple.quarantine /Applications/Ember.app</code>.</li>
+      <li><strong>macOS (Apple silicon).</strong> Open <code>Ember-&lt;version&gt;-macos-arm64.dmg</code> and drag Ember to Applications. The app is ad hoc signed and not notarized, so macOS blocks the first launch. On macOS 15 or later, open Ember once and close the message, then go to System Settings → Privacy &amp; Security and choose Open Anyway. On macOS 14, right-click Ember and choose Open. On either, you can instead run <code>xattr -dr com.apple.quarantine /Applications/Ember.app</code>.</li>
       <li><strong>Windows (x64).</strong> Run <code>dev.darkpyonix.ember-win-x64-Setup.exe</code>. It is unsigned, so SmartScreen asks first: choose More info, then Run anyway. It installs for the current user without administrator rights.</li>
-      <li><strong>Linux (x86_64, aarch64).</strong> Download <code>dev.darkpyonix.ember-linux-x64.AppImage</code> (or <code>-linux-arm64</code>), run <code>chmod +x</code> on it and start it. Keep it where you can write: the update replaces this file. The app needs Ubuntu 24.04 or later, Debian 13 or later, or another system with glibc 2.39 or later. The VS Code window and the window for web screens also need WebKitGTK 4.1: on Debian and Ubuntu, run <code>sudo apt install libwebkit2gtk-4.1-0</code>.</li>
+      <li><strong>Linux (x86_64, aarch64).</strong> Download <code>dev.darkpyonix.ember-linux-x64.AppImage</code> (or <code>-linux-arm64</code>), run <code>chmod +x</code> on it and start it. Keep it where you can write: the update replaces this file. The app needs Ubuntu 22.04 or later, Debian 12 or later, or another system with glibc 2.35 or later. The VS Code window and the window for web screens also need WebKitGTK 4.1: on Debian and Ubuntu, run <code>sudo apt install libwebkit2gtk-4.1-0</code>.</li>
     </ul>
     <p>The app starts with sample data. Press the account button at the foot of the sidebar to choose your main server; on the server's own computer that is <strong>이 컴퓨터의 서버</strong> (this computer's server).</p>
     <p><strong>The VS Code window</strong> comes with every desktop file from 0.4.0 on. On Linux it also needs WebKitGTK, as above. In 0.3.0 and 0.3.1 it was missing from these installers and did not open. The build checks that it is packed; opening it from an installed 0.4.0 has not been checked on every system yet.</p>
-    <p>At each start the app looks for a newer release on GitHub Releases and downloads it in the background. <strong>설정 → 업데이트</strong> shows the running version and where the check stands, with 업데이트 확인 to check again. When a download is ready, 업데이트 후 다시 시작 saves your preferences, applies the update and starts the new version; nothing is applied without that click. If the new version could not be installed, the next start says so, and <strong>다운로드 페이지</strong> (download page) in 설정 opens the newest release, so you can replace the app by hand. An app built with cargo and the files whose names start with <code>ember-app-</code> or <code>Ember-</code> do not update themselves: 설정 says so, and they update only by installing a newer file by hand. <code>EMBER_UPDATE_FEED</code> points the check at another URL or a local folder that holds a feed.</p>
+    <p>At each start the app looks for a newer release on GitHub Releases and downloads it in the background. <strong>설정 → 업데이트</strong> shows the running version and where the check stands, with 업데이트 확인 to check again. When a download is ready, 업데이트 후 다시 시작 saves your preferences, applies the update and starts the new version; nothing is applied without that click. If the new version could not be installed, the next start says so, and <strong>다운로드 페이지</strong> (download page) in 설정 opens the newest release, so you can replace the app by hand. An app built with cargo and the files whose names start with <code>ember-app-</code>, and on Linux <code>Ember-….AppImage</code>, do not update themselves: 설정 says so, and they update only by installing a newer file by hand. <code>EMBER_UPDATE_FEED</code> points the check at another URL or a local folder that holds a feed.</p>
 
     <h3 id="client-android">Android</h3>
     <p>The release carries one APK for 64-bit ARM phones, <code>ember-app-&lt;tag&gt;-android-arm64.apk</code>. It is installed by hand and does not update itself.</p>
@@ -305,7 +309,7 @@ cargo build --release --locked --features mount-fuse</code></pre>
           <tr><td><code>EMBER_CLAUDE_BIN</code>, <code>EMBER_CODEX_BIN</code>, <code>EMBER_AGY_BIN</code></td><td><code>claude</code>, <code>codex</code>, <code>agy</code> on <code>PATH</code></td><td>Which agent CLI to run.</td></tr>
           <tr><td><code>EMBER_ACP_AGENTS</code></td><td>none</td><td>ACP agents to offer, as JSON, for example <code>["omp"]</code>. See <a href="agents.html">Agents</a>.</td></tr>
           <tr><td><code>EMBER_TRANSPORT</code></td><td>off</td><td><code>1</code> binds the peer-to-peer transport. Needed for every computer, since each one is reached over the transport, and for the hub.</td></tr>
-          <tr><td><code>EMBER_HUB_URL</code></td><td><code>https://darkpyonix.dev</code></td><td>The hub; <code>off</code> disables it. Used only with <code>EMBER_TRANSPORT=1</code>. The default moves to the hub's own subdomain (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/62">#62</a>).</td></tr>
+          <tr><td><code>EMBER_HUB_URL</code></td><td><code>https://api.darkpyonix.dev</code></td><td>The hub; <code>off</code> disables it. Used only with <code>EMBER_TRANSPORT=1</code>. The hub at the default address is not open yet.</td></tr>
           <tr><td><code>EMBER_RELAY_URL</code></td><td>the hub's relay</td><td>Relay server(s) for the transport.</td></tr>
           <tr><td><code>EMBER_TRANSPORT_LISTEN</code></td><td>a random port</td><td>A fixed <code>ip:port</code> for the transport, for example <code>0.0.0.0:7444</code>, so a device's saved address survives a server restart. The server then prints <code>ember server device address: &lt;peer id&gt;@&lt;host&gt;:&lt;port&gt;</code> to paste into the app. Only allowed device keys get in, so <code>0.0.0.0</code> is fine. A bad value stops the start. Not yet compiled (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/863">#863</a>).</td></tr>
           <tr><td><code>EMBER_SERVER_RELAY_PORT</code></td><td><code>7443</code></td><td>The port of the server's own relay (TCP) and address observer (UDP), on with <code>EMBER_TRANSPORT=1</code>. It is the one port to forward for a device outside your network: see <a href="#server-outside">A device outside your network</a>. <code>EMBER_SERVER_RELAY=off</code> turns both off.</td></tr>
@@ -448,8 +452,7 @@ EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
     </figure>
     <p>
       The client depends on dioxus-compose by git, pinned to one commit, and dioxus-compose's build
-      fetches the matching Compose renderer. If it cannot get one, build the renderer from
-      dioxus-compose yourself and set <code>DIOXUS_COMPOSE_RENDERER_DIR</code> to its absolute
+      fetches the matching Compose renderer. If it cannot get one, build the renderer from compose-rust yourself and set <code>COMPOSE_RUST_RENDERER_DIR</code> to its absolute
       path. That variable is checked first, and nothing is downloaded when it is set.
     </p>
     <div class="tablewrap">
@@ -459,7 +462,7 @@ EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
           <tr><td><code>EMBER_SERVER_URL</code></td><td><code>http://127.0.0.1:8740</code></td><td>The main server.</td></tr>
           <tr><td><code>EMBER_DATA_DIR</code></td><td><code>&lt;OS data dir&gt;/ember</code></td><td>The client's cache (<code>client-cache.json</code>), preferences (<code>prefs.json</code>) and <code>exports/</code>. The OS data directory is <code>~/Library/Application Support</code> on macOS and <code>~/.local/share</code> on Linux.</td></tr>
           <tr><td><code>EMBER_LOG</code></td><td><code>warn,ember_client::app=info,ember_client::core=info</code></td><td>Log filter.</td></tr>
-          <tr><td><code>DIOXUS_COMPOSE_RENDERER_DIR</code></td><td>download</td><td>Use a renderer you built.</td></tr>
+          <tr><td><code>COMPOSE_RUST_RENDERER_DIR</code></td><td>download</td><td>Use a renderer you built.</td></tr>
         </tbody>
       </table>
     </div>

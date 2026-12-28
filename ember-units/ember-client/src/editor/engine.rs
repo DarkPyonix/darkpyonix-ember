@@ -272,6 +272,8 @@ pub enum SessionUpdate {
     Dirty { uri: UriComponents, dirty: bool },
     Saved { uri: UriComponents },
     SaveFailed { uri: UriComponents, error: String },
+    /// The workspace's `.vscode/settings.json` changed on the server, whoever wrote it (FR-L31.17).
+    WorkspaceSettingsChanged,
     ExternalChange { uri: UriComponents, change: ExternalChange },
     /// Acommand neither the extension host nor Ember implements (a workbench command such as
     /// `editor.action.showReferences`); the UI may handle it or ignore it.
@@ -457,7 +459,7 @@ pub struct SessionCore {
     output_channels: Vec<crate::editor::output::OutputChannel>,
     /// The output channel the window shows, as [`Input::ActiveOutputChannel`] last said.
     active_output: Option<String>,
-    /// When the log channels are read again (one second apart while any is visible).
+    /// When the shown log channel is read again (one second apart while 출력 shows one).
     log_poll: crate::editor::inline::Debouncer,
     /// Open `$showMessage` calls by Ember message id (FR-L31.16).
     pending_messages: HashMap<u64, u32>,
@@ -596,7 +598,7 @@ impl SessionCore {
             Input::SetColorTheme { dark } => {
                 self.out.push(Effect::Rpc { token: None, call: crate::editor_conn::exthost::color_theme_call(dark) });
             }
-            Input::ActiveOutputChannel { id } => self.active_output = id,
+            Input::ActiveOutputChannel { id } => self.show_output_channel(id),
             Input::AnswerMessage { id, handle } => {
                 if let Some(req) = self.pending_messages.remove(&id) {
                     let reply = match handle { Some(h) => Reply::Json(Value::from(h)), None => Reply::Empty };

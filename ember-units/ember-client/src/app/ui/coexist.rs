@@ -342,6 +342,25 @@ impl SharedUi {
         key
     }
 
+    /// Opens a window torn off the editor in `from` (FR-B5). Returns its key. It is not recorded for
+    /// the next start: its tabs belong to the editor.
+    pub fn open_torn_off(&self, from: &OpenEditor, drag: Option<compose_rust::windows::DragFromPointer>) -> u64 {
+        let editor = from.torn_off(drag);
+        let key = editor.key;
+        self.editors.update(|editors| editors.push(editor));
+        key
+    }
+
+    /// Brings the editor window `window` to the front.
+    pub fn raise_editor(&self, window: u32) {
+        let Some(editor) = open_editors::editor_in(window) else { return };
+        self.editors.update(|editors| {
+            if let Some(open) = editors.iter_mut().find(|e| e.key == editor.key) {
+                open.focus += 1;
+            }
+        });
+    }
+
     /// Close the editor in `window` (the window an editor page runs in,
     /// [`open_editors::current`]). Only that editor goes; the shell and the other editors stay.
     pub fn close_editor(&self, window: u32) {
@@ -362,16 +381,20 @@ impl SharedUi {
     /// the process. Every caller is a close by the user (the window's close button, 에디터 닫기),
     /// so the window is forgotten and does not open again at the next start (FR-P8 (3)); a quit
     /// never comes here and keeps the record.
+    ///
+    /// A torn-off window gives its unsaved tabs back to the main one first; the main window takes
+    /// its torn-off windows with it, since its backup holds their unsaved text too (FR-B5).
     pub fn close_editor_key(&self, key: u64) {
         if let Some(window) = open_editors::window_of(key) {
+            crate::app::ui::editor_torn::give_back(window, false);
             crate::app::editor_backup::flush_window(window);
         }
         let mut editors = self.editors.get_untracked();
-        if let Some(closed) = editors.iter().find(|e| e.key == key) {
+        if let Some(closed) = editors.iter().find(|e| e.key == key && e.auxiliary.is_none()) {
             crate::app::open_windows::forget(&crate::app::open_windows::WindowEntry::of_editor(&closed.target, 0).key());
         }
         let before = editors.len();
-        editors.retain(|e| e.key != key);
+        editors.retain(|e| e.key != key && e.main_key() != key);
         if editors.len() != before {
             self.editors.set(editors);
         }

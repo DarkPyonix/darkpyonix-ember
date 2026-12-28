@@ -368,6 +368,7 @@ impl ember_server::agents::AgentRun for AsksQuestionRun {
                 tool: "AskUserQuestion".into(),
                 input: q,
                 needs_person: true,
+                no_allow_once: false,
             })
             .await?;
         self.events
@@ -376,6 +377,7 @@ impl ember_server::agents::AgentRun for AsksQuestionRun {
                 tool: "Bash".into(),
                 input: serde_json::json!({"command": "ls"}),
                 needs_person: false,
+                no_allow_once: false,
             })
             .await?;
         Ok(())
@@ -627,6 +629,7 @@ fn approval(id: &str, tool: &str, needs_person: bool) -> AgentEvent {
         tool: tool.into(),
         input: serde_json::json!({}),
         needs_person,
+        no_allow_once: false,
     }
 }
 
@@ -651,6 +654,54 @@ async fn wait_events(s: &Sessions, id: &str, n: usize) {
 }
 
 const PLAN_NOTICE: &str = "계획을 자동 승인했습니다.";
+
+/// A request of an agent that can only be allowed for good.
+fn only_for_good(id: &str) -> AgentEvent {
+    AgentEvent::ApprovalRequested {
+        approval_id: id.into(),
+        tool: "Edit".into(),
+        input: serde_json::json!({"file_path": "a.txt"}),
+        needs_person: false,
+        no_allow_once: true,
+    }
+}
+
+/// FR-A5: "once" is refused for a request the agent can only be allowed for good. The refusal says
+/// why, records nothing and leaves the request waiting; "always" is sent when a person picks it.
+#[tokio::test]
+async fn fr_a5_once_is_refused_when_the_agent_can_only_be_allowed_for_good() {
+    let (s, log) = scripted_sessions(vec![only_for_good("e1")]);
+    let id = new_session(&s);
+    s.send(&id, "go").await.unwrap();
+    wait_status(&s, &id, SessionStatus::WaitingForApproval).await;
+    let e = s.answer(&id, "e1", ApprovalDecision::AllowOnce).await.unwrap_err();
+    assert_eq!(e.to_string(), "이 에이전트는 한 번만 허용을 지원하지 않습니다.");
+    assert!(log.lock().unwrap().is_empty(), "the agent heard nothing");
+    assert!(s.approval_pending(&id, "e1").unwrap(), "it still waits");
+    s.answer(&id, "e1", ApprovalDecision::AllowAlways).await.unwrap();
+    assert_eq!(*log.lock().unwrap(), vec!["a:e1:AllowAlways".to_string()]);
+}
+
+/// FR-A5: no automatic mode allows for good. Approve-everything says that it waits; `b1` after it
+/// is the sentinel that the pump has handled it.
+#[tokio::test]
+async fn fr_a5_approve_all_leaves_an_allow_for_good_to_a_person() {
+    let (s, log) = scripted_sessions(vec![only_for_good("e1"), approval("b1", "Bash", false)]);
+    let id = new_session(&s);
+    s.set_approve_all(&id, true).await.unwrap();
+    s.send(&id, "go").await.unwrap();
+    wait_log(&log, 1).await;
+    assert_eq!(*log.lock().unwrap(), vec!["a:b1:AllowOnce".to_string()]);
+    let said = notices(&s, &id);
+    let want = "이 에이전트는 한 번만 허용을 지원하지 않습니다. 직접 답해 주세요.";
+    assert_eq!(said.iter().filter(|m| *m == want).count(), 1, "{said:?}");
+    assert!(s.approval_pending(&id, "e1").unwrap());
+    // Switching the mode on again, with the request already waiting, does not answer it either.
+    s.set_approve_all(&id, false).await.unwrap();
+    s.set_approve_all(&id, true).await.unwrap();
+    assert!(s.approval_pending(&id, "e1").unwrap());
+    assert_eq!(log.lock().unwrap().len(), 1);
+}
 
 /// FR-A5: approve-everything still allows a plan (ExitPlanMode) and says so in the transcript; an
 /// unknown tool carrying the agent's own mark waits for a person.

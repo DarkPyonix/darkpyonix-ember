@@ -61,6 +61,14 @@ struct Adapter {
     /// The `source` of the top frame, as the extension host hands it on; `main.py` by its path
     /// when `None`.
     frame_source: Option<Value>,
+    /// The line of the top frame, 2 when `None`.
+    line: Option<i64>,
+    /// The lines the program stops at after each `continue`; when none is left it ends.
+    stops: VecDeque<i64>,
+    /// `stopped` names the breakpoint it hit (`hitBreakpointIds`).
+    names_hits: bool,
+    /// No breakpoint is verified when it is set.
+    unverified: bool,
 }
 
 impl Adapter {
@@ -92,7 +100,7 @@ impl Adapter {
             "setBreakpoints" => {
                 let lines: Vec<Value> = args["lines"].as_array().cloned().unwrap_or_default();
                 self.armed |= !lines.is_empty();
-                let bps: Vec<Value> = lines.iter().map(|l| json!({"verified": true, "line": l, "id": 1000 + l.as_i64().unwrap_or(0)})).collect();
+                let bps: Vec<Value> = lines.iter().map(|l| json!({"verified": !self.unverified, "line": l, "id": 1000 + l.as_i64().unwrap_or(0)})).collect();
                 vec![resp(req, json!({ "breakpoints": bps }))]
             }
             "setFunctionBreakpoints" => vec![resp(req, json!({"breakpoints": []}))],
@@ -120,7 +128,7 @@ impl Adapter {
                     .unwrap_or_else(|| json!({"name": "main.py", "path": "/w/main.py"}));
                 vec![resp(
                     req,
-                    json!({"stackFrames": [{"id": 10, "name": "<module>", "source": source, "line": 2, "column": 1}], "totalFrames": 1}),
+                    json!({"stackFrames": [{"id": 10, "name": "<module>", "source": source, "line": self.line.unwrap_or(2), "column": 1}], "totalFrames": 1}),
                 )]
             }
             "scopes" => vec![resp(
@@ -135,6 +143,14 @@ impl Adapter {
                 req,
                 json!({"result": "42", "type": "int", "variablesReference": 0}),
             )],
+            "continue" if !self.stops.is_empty() => {
+                self.line = self.stops.pop_front();
+                let mut stop = json!({"reason": "breakpoint", "threadId": 1, "allThreadsStopped": true});
+                if self.names_hits {
+                    stop["hitBreakpointIds"] = json!([1000 + self.line.unwrap()]);
+                }
+                vec![resp(req, json!({"allThreadsContinued": true})), event("stopped", stop)]
+            }
             "continue" => vec![
                 resp(req, json!({"allThreadsContinued": true})),
                 event("output", json!({"category": "stdout", "output": "42\n"})),
@@ -468,6 +484,51 @@ impl Rig {
         self.debug(DebugRequest::ToggleBreakpoint {
             uri: uri("/w/main.py"),
             line,
+        });
+    }
+
+    fn run_to(&mut self, line: u32) {
+        self.debug(DebugRequest::RunToLine {
+            uri: uri("/w/main.py"),
+            line,
+        });
+    }
+
+    fn go_on(&mut self) {
+        let session = self.session_id();
+        self.debug(DebugRequest::Continue { session, thread_id: 1 });
+    }
+
+    /// The breakpoints the window last heard of, as (line, id).
+    fn breakpoints(&self) -> Vec<(u32, String)> {
+        let last = self.ui.iter().rev().find_map(|u| match u {
+            DebugUpdate::Breakpoints { source, .. } => Some(source),
+            _ => None,
+        });
+        last.into_iter().flatten().map(|b| (b.line, b.id.clone())).collect()
+    }
+
+    fn breakpoint_lines(&self) -> Vec<u32> {
+        self.breakpoints().into_iter().map(|(line, _)| line).collect()
+    }
+
+    /// The lines of each `setBreakpoints` sent so far.
+    fn sent_lines(&self) -> Vec<Value> {
+        let sent = self.dap.iter().filter(|m| m["command"] == "setBreakpoints");
+        sent.map(|m| m["arguments"]["lines"].clone()).collect()
+    }
+
+    /// A breakpoint on `line` that waits for the one on `trigger`.
+    fn add_triggered(&mut self, line: u32, trigger: u32) {
+        let id = self.breakpoints().into_iter().find(|(l, _)| *l == trigger).expect("the trigger").1;
+        self.debug(DebugRequest::AddBreakpoint {
+            uri: uri("/w/main.py"),
+            line,
+            column: None,
+            condition: None,
+            hit_condition: None,
+            log_message: None,
+            triggered_by: Some(id),
         });
     }
 }
@@ -922,6 +983,7 @@ fn fr_l31_42_breakpoint_change_during_a_session_sends_set_breakpoints_and_a_delt
         condition: Some("x > 40".into()),
         hit_condition: Some("2".into()),
         log_message: Some("x is {x}".into()),
+        triggered_by: None,
         enabled: true,
     });
     let set = rig.dap_request("setBreakpoints");
@@ -939,6 +1001,7 @@ fn fr_l31_42_breakpoint_change_during_a_session_sends_set_breakpoints_and_a_delt
         condition: None,
         hit_condition: None,
         log_message: None,
+        triggered_by: None,
         enabled: false,
     });
     assert_eq!(
@@ -1916,6 +1979,144 @@ fn fr_l31_42_debug_hover_without_evaluate_for_hovers_looks_the_name_up_in_the_sc
     );
 }
 
+// ---- Run to Line and triggered breakpoints (#1605) ----------------------------------------------
+
+/// `debugService.runTo`: a breakpoint is added on the line, the thread continues once the adapter
+/// verified it, and the next stop removes it.
+#[test]
+fn fr_l31_42_run_to_line_stops_there_and_leaves_no_breakpoint() {
+    let mut rig = Rig::fixture();
+    rig.toggle(2);
+    rig.start_python();
+    rig.adapter.stops = VecDeque::from([3]);
+    rig.dap.clear();
+    rig.run_to(3);
+    let commands = rig.dap_commands();
+    assert_eq!(commands[..2], ["setBreakpoints", "continue"], "{commands:?}");
+    assert_eq!(rig.sent_lines(), [json!([2, 3]), json!([2])], "added, then removed at the stop");
+    assert_eq!(rig.breakpoint_lines(), [2]);
+    assert!(matches!(rig.sessions()[0].state, SessionState::Stopped { .. }));
+    let deltas = rig.calls_of("$acceptBreakpointsDelta");
+    assert_eq!(deltas.last().unwrap()[0]["removed"].as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn fr_l31_42_run_to_line_uses_the_breakpoint_that_is_there_and_keeps_it() {
+    let mut rig = Rig::fixture();
+    rig.toggle(2);
+    rig.toggle(3);
+    rig.start_python();
+    rig.adapter.stops = VecDeque::from([3]);
+    rig.dap.clear();
+    rig.run_to(3);
+    assert_eq!(rig.dap_commands()[0], "continue");
+    assert!(rig.sent_lines().is_empty());
+    assert_eq!(rig.breakpoint_lines(), [2, 3]);
+}
+
+/// Another breakpoint, or the end of the program, comes before the line.
+#[test]
+fn fr_l31_42_run_to_line_ends_at_any_stop_and_with_the_session() {
+    let mut rig = Rig::fixture();
+    rig.toggle(2);
+    rig.start_python();
+    rig.adapter.stops = VecDeque::from([2]);
+    rig.run_to(3);
+    assert_eq!(rig.breakpoint_lines(), [2], "it stopped elsewhere");
+    rig.run_to(3);
+    assert!(rig.sessions().iter().all(|s| s.state == SessionState::Terminated), "{:?}", rig.sessions());
+    assert_eq!(rig.breakpoint_lines(), [2], "the program ended first");
+}
+
+/// `addAndValidateBreakpoints`: an adapter that does not verify the breakpoint is not waited for
+/// longer than 2 s.
+#[test]
+fn fr_l31_42_run_to_line_goes_on_after_two_seconds_without_a_verified_breakpoint() {
+    let mut rig = Rig::fixture();
+    rig.toggle(2);
+    rig.start_python();
+    rig.adapter.unverified = true;
+    rig.adapter.stops = VecDeque::from([3]);
+    rig.dap.clear();
+    rig.run_to(3);
+    assert_eq!(rig.dap_commands(), ["setBreakpoints"], "it waits");
+    assert_eq!(rig.breakpoint_lines(), [2, 3]);
+    rig.now += Duration::from_millis(1900);
+    rig.feed(Input::Tick);
+    assert_eq!(rig.dap_commands(), ["setBreakpoints"]);
+    rig.now += Duration::from_millis(200);
+    rig.feed(Input::Tick);
+    assert_eq!(rig.dap_commands()[1], "continue");
+    assert_eq!(rig.breakpoint_lines(), [2]);
+}
+
+#[test]
+fn fr_l31_42_run_to_line_does_nothing_without_a_stopped_session() {
+    let mut rig = Rig::fixture();
+    rig.run_to(3);
+    assert!(rig.breakpoints().is_empty() && rig.dap.is_empty());
+}
+
+/// `enableDependentBreakpoints`: the adapter gets a triggered breakpoint once its trigger was hit,
+/// told by the ids of the stop or by the place of the top frame.
+#[test]
+fn fr_l31_42_a_triggered_breakpoint_reaches_the_adapter_after_its_trigger_was_hit() {
+    for names_hits in [true, false] {
+        let mut rig = Rig::fixture();
+        rig.adapter.names_hits = names_hits;
+        rig.toggle(1);
+        rig.toggle(2);
+        rig.add_triggered(3, 1);
+        // The first stop is on line 2, which is not the trigger.
+        rig.start_python();
+        assert!(rig.sent_lines().iter().all(|lines| *lines == json!([1, 2])), "{:?}", rig.sent_lines());
+        rig.dap.clear();
+        rig.adapter.stops = VecDeque::from([1, 3]);
+        rig.go_on();
+        assert_eq!(rig.sent_lines(), [json!([1, 2, 3])], "names_hits: {names_hits}");
+        // It stays for the rest of the session, and is not sent again.
+        rig.go_on();
+        assert_eq!(rig.sent_lines().len(), 1);
+        // The next session starts without it.
+        rig.go_on();
+        rig.dap.clear();
+        rig.adapter.line = None;
+        rig.start_python();
+        assert_eq!(rig.sent_lines(), [json!([1, 2])]);
+    }
+}
+
+/// A stop for another reason on the trigger's line is no hit.
+#[test]
+fn fr_l31_42_a_triggered_breakpoint_waits_through_a_step_onto_its_trigger() {
+    let mut rig = Rig::fixture();
+    rig.toggle(2);
+    rig.toggle(1);
+    rig.add_triggered(3, 1);
+    rig.start_python();
+    rig.dap.clear();
+    rig.adapter.line = Some(1);
+    rig.adapter_says(1, event("stopped", json!({"reason": "step", "threadId": 1})));
+    assert!(rig.sent_lines().is_empty());
+}
+
+/// `unlinkTriggeredBreakpoints`: with its trigger gone it is an ordinary breakpoint, and the
+/// running session gets it.
+#[test]
+fn fr_l31_42_a_trigger_removed_during_a_session_sends_the_one_that_waited() {
+    let mut rig = Rig::fixture();
+    rig.toggle(2);
+    rig.toggle(1);
+    rig.add_triggered(3, 1);
+    rig.start_python();
+    rig.dap.clear();
+    rig.toggle(1);
+    assert_eq!(rig.sent_lines(), [json!([2, 3])]);
+    let last = rig.calls_of("$acceptBreakpointsDelta").last().unwrap()[0].clone();
+    assert_eq!(last["removed"].as_array().map(Vec::len), Some(1));
+    assert_eq!(last["changed"].as_array().map(Vec::len), Some(1));
+}
+
 /// SPEC FR-L31.42, Code-OSS `DebugStorage`: the breakpoints a window kept come back into the
 /// registry in the workspace's files, the extension host hears of them, and a session gets them.
 #[test]
@@ -1924,6 +2125,7 @@ fn fr_l31_42_restored_breakpoints_join_the_registry_and_reach_the_adapter() {
     let mut rig = Rig::fixture();
     let stored = StoredBreakpoints {
         breakpoints: vec![StoredBreakpoint {
+            id: None,
             path: "/w/main.py".into(),
             line_number: 2,
             column: None,
@@ -1931,6 +2133,7 @@ fn fr_l31_42_restored_breakpoints_join_the_registry_and_reach_the_adapter() {
             condition: Some("x > 1".into()),
             hit_condition: None,
             log_message: None,
+            triggered_by: None,
         }],
         function_breakpoints: vec![StoredFunctionBreakpoint {
             name: "main".into(),

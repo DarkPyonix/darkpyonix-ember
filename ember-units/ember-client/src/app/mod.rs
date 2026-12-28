@@ -52,6 +52,7 @@ pub mod open_editors;
 pub mod open_windows;
 pub mod owner_claim;
 pub mod prefs;
+pub mod question;
 pub mod rivet;
 pub mod self_update;
 pub mod services;
@@ -77,6 +78,9 @@ use crate::app::services::{Services, install, services};
 
 /// Build the services, start the client, open the window. Returns when the window closes.
 pub fn launch() {
+    if question::is_asked(std::env::args()) {
+        show_question();
+    }
     // The VS Code window's helper (INTENT D55, FR-W5b): the gateway and the `ember-ide-webview`
     // window it waits for, with no window of its own. It exits with that window.
     if let Some(args) = ide::parse_vscode_window_args(std::env::args()) {
@@ -133,35 +137,52 @@ pub fn launch() {
 
 /// Shows why there is no device key (FR-S13) and ends the process with that window. 다시 시도
 /// starts the app again, so the keystore is asked again. The VS Code window's helper (`stand_in`)
-/// waits for the new process and ends as it did, because the shell watches the helper.
+/// asks in a process of its own ([`question`]).
 pub(crate) fn show_key_problem(problem: KeyProblem, stand_in: bool) -> ! {
     tracing::error!("device key: {}", problem.detail);
+    if stand_in {
+        match question::ask(&question::Question::Key(problem)) {
+            Ok(question::Answer::Retry) => run_helper_again(None),
+            Ok(_) => {}
+            Err(e) => tracing::error!("could not show the key problem: {e}"),
+        }
+        std::process::exit(2);
+    }
     if !ui::cr::key_problem::launch(problem) {
         std::process::exit(2);
     }
-    let again = std::env::current_exe().and_then(|exe| {
-        let mut command = restart_command(exe, std::env::args_os().skip(1));
-        if stand_in { command.status().map(|s| s.code().unwrap_or(1)) } else { command.spawn().map(|_| 0) }
-    });
-    std::process::exit(again.unwrap_or_else(|e| {
-        tracing::error!("could not start the app again: {e}");
-        1
-    }))
+    let again = std::env::current_exe().and_then(|exe| restart_command(exe, std::env::args_os().skip(1)).spawn());
+    std::process::exit(match again {
+        Ok(_) => 0,
+        Err(e) => {
+            tracing::error!("could not start the app again: {e}");
+            1
+        }
+    })
 }
 
-/// Asks what to do while another program holds the VS Code window's port (FR-P8 (3), #1579), then
-/// starts the helper again and ends as it did, because the shell watches this process. The window
-/// lock is given back before, for that process.
+/// Asks what to do while another program holds the VS Code window's port (FR-P8 (3), #1579), in a
+/// process of its own ([`question`]). The window lock is given back before, for the helper that
+/// starts again.
 fn show_port_taken(port: u16) -> ! {
-    use ui::cr::port_taken::Choice;
     tracing::warn!(port, "another program holds the VS Code window's port");
-    let any_port: Option<std::ffi::OsString> = match ui::cr::port_taken::launch(port) {
-        Choice::Retry => None,
-        Choice::AnyPort => Some(ide::ANY_PORT_FLAG.into()),
+    match question::ask(&question::Question::PortTaken(port)) {
+        Ok(question::Answer::Retry) => run_helper_again(None),
+        Ok(question::Answer::AnyPort) => run_helper_again(Some(ide::ANY_PORT_FLAG)),
         // Not opened and not closed by the user: it stays recorded.
-        Choice::Leave => std::process::exit(0),
-    };
-    let status = std::env::current_exe().and_then(|exe| restart_command(exe, std::env::args_os().skip(1).chain(any_port)).status());
+        Ok(question::Answer::Leave) => std::process::exit(0),
+        Err(e) => {
+            tracing::error!("could not ask about the VS Code window's port: {e}");
+            std::process::exit(1)
+        }
+    }
+}
+
+/// Starts the VS Code window's helper again, with `flag` too, and ends as it did, because the
+/// shell watches this process. This process has no window.
+fn run_helper_again(flag: Option<&str>) -> ! {
+    let args = std::env::args_os().skip(1).chain(flag.map(Into::into));
+    let status = std::env::current_exe().and_then(|exe| restart_command(exe, args).status());
     std::process::exit(match status {
         Ok(status) => status.code().unwrap_or(1),
         Err(e) => {
@@ -169,6 +190,22 @@ fn show_port_taken(port: u16) -> ! {
             1
         }
     })
+}
+
+/// The process of [`question::ask`]: shows the question it reads and ends with the answer.
+pub(crate) fn show_question() -> ! {
+    use question::{Answer, Question};
+    let answer = match question::read_question(std::io::stdin().lock()) {
+        Ok(Question::PortTaken(port)) => ui::cr::port_taken::launch(port),
+        Ok(Question::Key(problem)) => {
+            if ui::cr::key_problem::launch(problem) { Answer::Retry } else { Answer::Leave }
+        }
+        Err(e) => {
+            eprintln!("the question cannot be read: {e}");
+            std::process::exit(2);
+        }
+    };
+    std::process::exit(answer.exit_code())
 }
 
 /// Everything before a window: logging, configuration, the runtime, the client (cache, demo

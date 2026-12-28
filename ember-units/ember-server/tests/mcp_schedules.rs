@@ -174,7 +174,7 @@ async fn mcp_registry_reaches_agents_in_scope_and_never_leaks_secrets() {
         Some(json!({
             "name": "github",
             "command": "/usr/local/bin/github-mcp",
-            "args": ["stdio"],
+            "args": ["stdio", "--api-key", "sk_TOPSECRET_ARG"],
             "env": { "GITHUB_TOKEN": "ghp_TOPSECRET_1" },
             "scope": "project:acme"
         })),
@@ -182,7 +182,8 @@ async fn mcp_registry_reaches_agents_in_scope_and_never_leaks_secrets() {
     .await;
     assert_eq!(st, StatusCode::CREATED, "{raw}");
     assert_eq!(v["env_keys"], json!(["GITHUB_TOKEN"]));
-    assert!(!raw.contains("TOPSECRET"), "{raw}");
+    assert!(!raw.contains("ghp_TOPSECRET"), "{raw}");
+    assert_eq!(v["args"][2], "sk_TOPSECRET_ARG", "the owner's write is answered whole");
     let id = v["id"].as_str().unwrap().to_string();
     let (st, _, raw) = call(&app, "POST", "/api/mcp", None, Some(json!({ "name": "everywhere", "command": "x" }))).await;
     assert_eq!(st, StatusCode::CREATED, "{raw}");
@@ -199,10 +200,14 @@ async fn mcp_registry_reaches_agents_in_scope_and_never_leaks_secrets() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(!raw.contains("TOPSECRET"), "{raw}");
+    assert!(!raw.contains("ghp_TOPSECRET"), "{raw}");
+    // The reads are not owner routes, so they hold no argument either.
     let (_, list, raw) = call(&app, "GET", "/api/mcp", None, None).await;
     assert_eq!(list.as_array().unwrap().len(), 2);
     assert!(!raw.contains("TOPSECRET"), "{raw}");
+    let (_, one, raw) = call(&app, "GET", &format!("/api/mcp/{id}"), None, None).await;
+    assert!(!raw.contains("TOPSECRET") && one.get("args").is_none(), "{raw}");
+    assert_eq!(one["arg_count"], 3);
 
     // Every agent start gets the servers in scope, with the current secret.
     let acme = new_session(&sessions, "acme", "/w/acme");

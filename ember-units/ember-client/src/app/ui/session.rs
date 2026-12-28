@@ -3637,13 +3637,7 @@ mod tests {
         for s in UI_STRINGS {
             let t = s.trim();
             assert!(
-                !t.ends_with('다')
-                    || t.ends_with("입니다")
-                    || t.ends_with("합니다")
-                    || t.ends_with("습니다")
-                    || t.ends_with("됩니다")
-                    // 아니다 in 합니다체 (FR-L18.2's "git 저장소가 아닙니다").
-                    || t.ends_with("아닙니다"),
+                !t.ends_with('다') || t.ends_with("니다"),
                 "{t}"
             );
             assert!(!t.contains('\u{2014}'), "no em-dash: {t}");
@@ -4073,12 +4067,7 @@ mod tests {
     fn fr_l18_status_texts_have_no_plain_da_endings() {
         for t in [PR_LOADING, PR_NONE_OPEN, SUBAGENT_EMPTY, TOKENS_EMPTY, COMPUTERS_EMPTY, TOKENS_CAPTION] {
             assert!(
-                !t.ends_with('다')
-                    || t.ends_with("입니다")
-                    || t.ends_with("합니다")
-                    || t.ends_with("습니다")
-                    || t.ends_with("됩니다")
-                    || t.ends_with("없다"),
+                !t.ends_with('다') || t.ends_with("니다") || t.ends_with("없다"),
                 "{t}"
             );
             assert!(!t.contains('\u{2014}'), "no em-dash: {t}");

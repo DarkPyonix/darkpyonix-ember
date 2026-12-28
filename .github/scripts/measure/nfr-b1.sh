@@ -6,7 +6,7 @@
 # Usage:
 #   nfr-b1.sh --bin <ember-ide-webview> --url <serve-web url> --plain-ms <ms> [--runs 30]
 #
-# --bin       the ember-ide-webview binary (cargo build --features ide-webview --bin ember-ide-webview)
+# --bin       the ember-ide-webview binary (cargo build --no-default-features --features ide-webview --bin ember-ide-webview)
 # --url       the page URL of a running `code serve-web` (with its folder, token if any)
 # --plain-ms  the plain page load of the same URL in a normal browser on the same machine: the
 #             "Load" time of the Network panel with the cache disabled. Take the p99 of your own

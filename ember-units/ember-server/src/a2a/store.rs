@@ -14,16 +14,28 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+/// `origin_channel` and `origin_label` of `a2a_messages` mark a message that a person typed in a
+/// channel (FR-T12): `from_session` then holds `channel:<channel id>`, which is never a session id.
+///
+/// `origin_guest_until` marks the message as a guest's (FR-T17): the guest's allowance end in Unix
+/// milliseconds, with `origin_label` holding the guest's display name.
+///
+/// `kind` is `report` for an FR-T8 report the server built (#995) and `job` for the report of a node
+/// job's end (FR-X4); `NULL` for every other message.
 const SCHEMA: &str = "
 PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS a2a_messages (
-    id            TEXT PRIMARY KEY,
-    from_session  TEXT NOT NULL,
-    to_session    TEXT NOT NULL,
-    reply_to      TEXT,
-    text          TEXT NOT NULL,
-    created_at    INTEGER NOT NULL,
-    delivered_at  INTEGER
+    id                  TEXT PRIMARY KEY,
+    from_session        TEXT NOT NULL,
+    to_session          TEXT NOT NULL,
+    reply_to            TEXT,
+    text                TEXT NOT NULL,
+    created_at          INTEGER NOT NULL,
+    delivered_at        INTEGER,
+    origin_channel      TEXT,
+    origin_label        TEXT,
+    origin_guest_until  INTEGER,
+    kind                TEXT
 );
 CREATE INDEX IF NOT EXISTS a2a_messages_pending ON a2a_messages (to_session, delivered_at);
 CREATE INDEX IF NOT EXISTS a2a_messages_from ON a2a_messages (from_session, created_at);
@@ -144,23 +156,6 @@ pub struct SessionTokens {
     pub oldest_created_at: i64,
 }
 
-/// Columns added after the first release, as `(name, SQL type)`. Applied by [`migrate`] to a
-/// database that predates them. `origin_channel` and `origin_label` mark a message that a person
-/// typed in a channel (FR-T12): `from_session` then holds `channel:<channel id>`, which is never a
-/// session id.
-///
-/// `origin_guest_until` marks the message as a guest's (FR-T17): the guest's allowance end in Unix
-/// milliseconds, with `origin_label` holding the guest's display name.
-///
-/// `kind` is `report` for an FR-T8 report the server built (#995) and `job` for the report of a node
-/// job's end (FR-X4); `NULL` for every other message.
-const ADDED_COLUMNS: &[(&str, &str)] = &[
-    ("origin_channel", "TEXT"),
-    ("origin_label", "TEXT"),
-    ("origin_guest_until", "INTEGER"),
-    ("kind", "TEXT"),
-];
-
 /// [`A2aMessage::kind`] of an FR-T8 report.
 pub const KIND_REPORT: &str = "report";
 
@@ -215,7 +210,8 @@ const MESSAGE_COLUMNS: &str = "id, from_session, to_session, reply_to, text, cre
 
 /// Idempotent: rebuilds an `a2a_tokens` table of the one-token-per-session shape into
 /// [`TOKENS_SCHEMA`], keeping its tokens (FR-T2a). A kept token counts as just seen and gets the
-/// default absolute lifetime from now.
+/// default absolute lifetime from now. Only v0.1.x wrote the old shape. Removal date 2027-06-30
+/// (recorded in the SPEC row FR-T2a).
 fn migrate_tokens(conn: &mut Connection) -> anyhow::Result<()> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let cols: Vec<String> = {
@@ -241,27 +237,19 @@ fn migrate_tokens(conn: &mut Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Idempotent: adds each missing column of [`ADDED_COLUMNS`] to `a2a_messages`.
-fn migrate(conn: &Connection) -> anyhow::Result<()> {
-    let mut have = Vec::new();
-    {
-        let mut stmt = conn.prepare("PRAGMA table_info(a2a_messages)")?;
+/// Idempotent: adds `kind` to the `a2a_messages` table of a v0.1.x database, which has every other
+/// column. Removal date 2027-06-30, as for [`migrate_tokens`] (recorded in the SPEC row FR-T2a).
+fn migrate_messages(conn: &mut Connection) -> anyhow::Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let has_kind = {
+        let mut stmt = tx.prepare("PRAGMA table_info(a2a_messages)")?;
         let names = stmt.query_map([], |r| r.get::<_, String>(1))?;
-        for n in names {
-            have.push(n?);
-        }
+        names.collect::<rusqlite::Result<Vec<_>>>()?.iter().any(|c| c == "kind")
+    };
+    if !has_kind {
+        tx.execute_batch("ALTER TABLE a2a_messages ADD COLUMN kind TEXT;")?;
     }
-    for (name, ty) in ADDED_COLUMNS {
-        if have.iter().any(|h| h == name) {
-            continue;
-        }
-        if let Err(e) = conn.execute(&format!("ALTER TABLE a2a_messages ADD COLUMN {name} {ty}"), []) {
-            // Another connection to the same file may have added it between check and ALTER.
-            if !e.to_string().contains("duplicate column") {
-                return Err(e.into());
-            }
-        }
-    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -336,7 +324,7 @@ impl A2aStore {
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
-        migrate(&conn)?;
+        migrate_messages(&mut conn)?;
         migrate_tokens(&mut conn)?;
         Ok(A2aStore {
             conn: Mutex::new(conn),
@@ -347,7 +335,7 @@ impl A2aStore {
     pub fn open_in_memory() -> anyhow::Result<A2aStore> {
         let mut conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
-        migrate(&conn)?;
+        migrate_messages(&mut conn)?;
         migrate_tokens(&mut conn)?;
         Ok(A2aStore {
             conn: Mutex::new(conn),
@@ -977,8 +965,25 @@ mod tests {
         assert_eq!(pending, vec!["a".to_string(), "c".to_string()]);
     }
 
+    fn columns(conn: &Connection, table: &str) -> Vec<String> {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})")).unwrap();
+        let names = stmt.query_map([], |r| r.get::<_, String>(1)).unwrap();
+        names.collect::<rusqlite::Result<_>>().unwrap()
+    }
+
+    /// FR-T2a: a new database is made in today's shape. The migration is for old databases only.
     #[test]
-    fn migration_adds_the_origin_columns_to_an_old_database_and_is_idempotent() {
+    fn fr_t2a_a_new_message_table_has_every_column() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let messages = columns(&conn, "a2a_messages");
+        for name in MESSAGE_COLUMNS.split(',').map(str::trim) {
+            assert!(messages.iter().any(|c| c == name), "a2a_messages has no {name}: {messages:?}");
+        }
+    }
+
+    #[test]
+    fn fr_t2a_the_message_table_of_v0_1_gains_kind_and_keeps_its_rows() {
         let dir = std::env::temp_dir().join(format!("ember-a2a-mig-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("ember.db");
@@ -987,15 +992,17 @@ mod tests {
             old.execute_batch(
                 "CREATE TABLE a2a_messages (id TEXT PRIMARY KEY, from_session TEXT NOT NULL,
                  to_session TEXT NOT NULL, reply_to TEXT, text TEXT NOT NULL,
-                 created_at INTEGER NOT NULL, delivered_at INTEGER);
-                 INSERT INTO a2a_messages VALUES ('m0','a','b',NULL,'old',1,NULL);",
+                 created_at INTEGER NOT NULL, delivered_at INTEGER, origin_channel TEXT,
+                 origin_label TEXT, origin_guest_until INTEGER);
+                 INSERT INTO a2a_messages VALUES ('m0','a','b',NULL,'old',1,NULL,NULL,NULL,NULL);",
             )
             .unwrap();
         }
         let s = A2aStore::open(&path).unwrap();
         let again = A2aStore::open(&path).unwrap();
         let old = s.message("m0").unwrap().unwrap();
-        assert_eq!(old.origin_channel, None);
+        assert_eq!((old.text.as_str(), old.origin_channel, old.kind), ("old", None, None));
+        assert!(columns(&Connection::open(&path).unwrap(), "a2a_messages").iter().any(|c| c == "kind"));
         let m = again.insert_channel_message("c1", "나", "b", "hi").unwrap();
         assert_eq!(m.from_session, "channel:c1");
         let got = s.message(&m.id).unwrap().unwrap();

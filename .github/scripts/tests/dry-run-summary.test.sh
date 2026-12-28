@@ -22,8 +22,7 @@ make_tree() { # dir
     done
     mkdir -p "$d"/dpx-ember-app-{macos-arm64,windows-x86_64,linux-x86_64,linux-aarch64}
     m="$d/dpx-ember-app-macos-arm64"
-    touch "$m/releases.osx-arm64.json" "$m/Ember-0.2.0-osx-arm64-full.nupkg" "$m/Ember-osx-arm64.dmg" \
-          "$m/ember-app-$t-macos-arm64.dmg" "$m/ember-app-$t-macos-arm64.app.zip"
+    touch "$m/releases.osx-arm64.json" "$m/Ember-0.2.0-osx-arm64-full.nupkg" "$m/Ember-0.2.0-macos-arm64.dmg"
     w="$d/dpx-ember-app-windows-x86_64"
     touch "$w/releases.win-x64.json" "$w/Ember-0.2.0-win-x64-full.nupkg" "$w/Ember-win-x64-Setup.exe" \
           "$w/ember-app-$t-windows-x86_64.zip" "$w/Ember.msix" "$w/Ember-win-x64.msi"
@@ -54,7 +53,8 @@ if bash "$script" "$work/nosetup" "$t" true >/dev/null 2>&1; then fail "missing 
 ok "a missing installer fails"
 
 # NFR-R1 (#1222): each package format is required.
-for missing in "windows-x86_64/Ember-win-x64.msi:.msi" \
+for missing in "macos-arm64/Ember-0.2.0-macos-arm64.dmg:.dmg" \
+               "windows-x86_64/Ember-win-x64.msi:.msi" \
                "linux-x86_64/ember-app-$t-linux-x86_64.deb:.deb" \
                "linux-x86_64/ember-app-$t-linux-x86_64.rpm:.rpm" \
                "linux-x86_64/ember-app-$t-linux-x86_64.flatpak:Flatpak" \

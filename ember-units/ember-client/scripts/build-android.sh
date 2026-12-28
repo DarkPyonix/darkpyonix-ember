@@ -48,9 +48,14 @@ export COMPOSE_RUST_ANDROID_KOTLIN_DIR="$project/app/src/main/kotlin"
 # the environment: a daemon left behind holds its heap on a shared machine.
 export GRADLE_OPTS="${GRADLE_OPTS:-} -Dorg.gradle.daemon=false"
 
-# Lint in the generated project crashes in a release build (android/lint.xml says why). dx writes
-# the Gradle project and runs Gradle in one step, with no hook between them, but it leaves files it
-# does not write in place, so the lint configuration goes into the module directory first.
+# dx writes the Gradle project and runs Gradle in one step, with no hook between them, but it leaves
+# files it does not write in place, so Ember's own go in first. Gradle builds buildSrc before the
+# project: it is the plugin that sets the version code and the processor (FR-L36, #1625).
+mkdir -p "$project"
+rm -rf "$project/buildSrc"
+cp -R android/buildSrc "$project/buildSrc"
+
+# Lint in the generated project crashes in a release build (android/lint.xml says why).
 if [[ "$profile" == release ]]; then
     mkdir -p "$project/app"
     cp android/lint.xml "$project/app/lint.xml"

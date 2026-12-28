@@ -161,14 +161,16 @@ EMBER_NODE_ROOTS=<span class="s">"$HOME/src"</span> ./target/release/ember-node
 
     <h2 id="hub">Through the darkpyonix.dev hub</h2>
     <p>
-      <span class="pill partial">Partial</span> The hub lets every device join your GitHub account
-      with a one-time code. Each device then publishes its address there and finds the others
-      there, so nobody types an address. Ember's side is tested against a fake hub but has not yet
-      run against the live one, and the hub is moving from
-      <code>https://darkpyonix.dev</code> to its own subdomain, still being decided
-      (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/62">#62</a>). Until that
-      lands, the built-in default is the old address, so set <code>EMBER_HUB_URL</code> to the
-      hub's address on the server and on every node.
+      <span class="pill partial">Not open yet</span> The darkpyonix.dev hub is not deployed, so
+      the steps below fail: the app says 허브에 연결하지 못했습니다, and
+      <code>ember-node hub register</code> says <code>cannot reach the hub</code>. Until it opens,
+      add computers in the ways above, and always give the node's <code>direct</code> address. The steps work only with a hub you run yourself, whose
+      address you set as <code>EMBER_HUB_URL</code> on the server and on every node; Ember's side
+      is tested against a fake hub.
+    </p>
+    <p>
+      The hub lets every device join your GitHub account with a one-time code. Each device then
+      publishes its address there and finds the others there, so nobody types an address.
     </p>
     <h3 id="hub-server">1. Link the main server</h3>
     <p>The hub needs the transport, so the server runs with <code>EMBER_TRANSPORT=1</code>.</p>

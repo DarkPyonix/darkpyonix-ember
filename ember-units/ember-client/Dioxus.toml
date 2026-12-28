@@ -16,6 +16,9 @@ android_main_activity = "android/MainActivity.kt"
 # and renaming off rather than guess which classes JNI needs.
 [android]
 proguard_rules = ["android/proguard-keep.pro"]
+# The version code and the one processor the app is built for (FR-L36, #1625). The plugin is
+# android/buildSrc, which scripts/build-android.sh puts into the generated project.
+gradle_plugins = ["ember-package"]
 
 [bundle]
 identifier = "dev.darkpyonix.ember"
@@ -23,6 +26,11 @@ publisher = "DarkPyonix"
 icon = ["assets/brand/app-icon.png", "assets/brand/app-icon.ico"]
 short_description = "Ember, a multi-provider LLM development environment."
 long_description = "Ember is a multi-provider, LLM-based development environment and remote IDE client."
+
+# What ember-web-window opens while it runs, which no file of it names (SPEC NFR-R3). An .rpm needs
+# no such line: rpmbuild reads the same libraries from ember-ide-webview, which is linked with them.
+[bundle.deb]
+depends = ["libwebkit2gtk-4.1-0", "libgtk-3-0"]
 
 [macos]
 bundle_name = "Ember"

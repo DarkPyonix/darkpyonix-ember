@@ -1269,7 +1269,7 @@ pub const SHARE_NO_FILE: &str = "공유할 파일이 없습니다";
 
 /// The explanation under the share sheet (the mockup's note).
 pub const SHARE_NOTE: &str =
-    "파일 전송 서비스(#487)가 준비되면 휴대폰에서 공유 버튼을 눌러 이 시트로 보낼 수 있습니다. 받는 장비에서 수락하면 전송이 시작됩니다.";
+    "받는 장비가 수락하면 전송이 시작됩니다.";
 
 /// The label of the agents' row: the mockup's `팀원에게` (`files.js`), with no hint line under
 /// it (review r6 found "에이전트에게" and a hint).
@@ -2390,9 +2390,8 @@ mod tests {
     }
 
     #[test]
-    fn fr_l27_7_the_note_does_not_state_unbuilt_behaviour_as_fact() {
-        assert!(SHARE_NOTE.contains("#487"), "names the service it depends on");
-        assert!(SHARE_NOTE.contains("준비되면"), "says it is not ready");
+    fn fr_l27_7_the_note_says_only_what_the_sheet_does() {
+        assert_eq!(SHARE_NOTE, "받는 장비가 수락하면 전송이 시작됩니다.");
         assert_eq!(SHARE_NAME_LINES, 1, "one line with an ellipsis");
         assert_eq!(SHARE_AGENTS_LABEL, "팀원에게");
     }

@@ -166,6 +166,10 @@ pub struct SharedUi {
     /// The claim prompt the user dismissed (`owner_claim::prompt_key`); a new attempt, a new
     /// pending claim or a 403 `owner_required` opens the sheet again.
     pub owner_claim_dismissed: MutableState<Option<String>>,
+    /// The profiles whose model proxy the server cannot reach, as last asked (FR-U6).
+    pub proxy_down: MutableState<Vec<crate::core::api::DownProxy>>,
+    /// Those the user put off; one that answers again, or gets another address, is asked anew.
+    pub proxy_down_later: MutableState<Vec<crate::core::api::DownProxy>>,
     /// The account button's sheet is open (FR-L44.2): 메인 서버 설정 in demo, 계정 otherwise.
     pub account_open: MutableState<bool>,
     /// Whether a main server runs on this computer, as last asked (FR-L44.3); written by
@@ -211,6 +215,8 @@ impl SharedUi {
             characters: mutable_state_of(None),
             owner_claim: mutable_state_of(Default::default()),
             owner_claim_dismissed: mutable_state_of(None),
+            proxy_down: mutable_state_of(Vec::new()),
+            proxy_down_later: mutable_state_of(Vec::new()),
             account_open: mutable_state_of(account_sheet_hook(
                 crate::app::capture::ON,
                 crate::app::capture::env("EMBER_CR_ACCOUNT_SHEET").as_deref(),

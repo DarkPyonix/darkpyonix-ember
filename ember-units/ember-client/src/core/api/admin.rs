@@ -445,6 +445,27 @@ pub struct ServerProfile {
     pub policy: String,
     pub on_fail: String,
     pub proxy: Option<String>,
+    /// The API-key provider whose key the proxy takes, by id (FR-U6).
+    #[serde(default)]
+    pub proxy_provider: Option<String>,
+}
+
+/// A profile whose model proxy the server cannot reach.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DownProxy {
+    pub id: String,
+    pub name: String,
+    pub proxy: String,
+}
+
+#[derive(Deserialize)]
+struct DownProxies {
+    profiles: Vec<DownProxy>,
+}
+
+#[derive(Deserialize)]
+struct CreatedProvider {
+    id: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -851,6 +872,26 @@ impl Api {
     pub async fn put_agent_profile(&self, profile: &ServerProfile) -> ApiResult<ServerProfile> {
         let path = format!("/agents/profiles/{}", seg(&profile.id));
         self.call_json(Method::PUT, &path, Some(Self::to_body(profile)?)).await
+    }
+
+    /// `GET /api/agents/unreachable-proxies`: the profiles whose model proxy does not answer (FR-U6).
+    pub async fn unreachable_proxies(&self) -> ApiResult<Vec<DownProxy>> {
+        let r: DownProxies = self.call_json(Method::GET, "/agents/unreachable-proxies", None).await?;
+        Ok(r.profiles)
+    }
+
+    /// `POST /api/providers`: seals the key of a profile's model proxy on the server (FR-U6) and
+    /// returns its id. An owner route; no answer holds the key.
+    pub async fn create_proxy_key(&self, label: &str, key: &str) -> ApiResult<String> {
+        let body = json!({ "label": label, "kind": "model-proxy", "api_key": key });
+        let made: CreatedProvider = self.call_json(Method::POST, "/providers", Some(body)).await?;
+        Ok(made.id)
+    }
+
+    /// `DELETE /api/providers/{id}`. An owner route; a key a profile names is 409.
+    pub async fn delete_provider(&self, id: &str) -> ApiResult<()> {
+        Self::check(self.send(Method::DELETE, &format!("/providers/{}", seg(id)), None).await?)?;
+        Ok(())
     }
 
     /// `DELETE /api/agents/profiles/{id}` (FR-L20d). An owner route; a harness default is 409.
@@ -1575,13 +1616,14 @@ mod tests {
 
         let p: ServerProfile = serde_json::from_value(json!({
             "id": "pf-1", "name": "업무용", "harness": "codex", "mode": "auto", "accounts": ["a", "b"],
-            "threshold": 90, "policy": "most_left", "on_fail": "next_account", "proxy": null
+            "threshold": 90, "policy": "most_left", "on_fail": "next_account", "proxy": "http://127.0.0.1:4000", "proxy_provider": "pv-1"
         }))
         .unwrap();
         assert_eq!(p.id, "pf-1");
         let body = serde_json::to_value(&p).unwrap();
         assert!(body.get("id").is_none(), "the id is the path, never the body: {body}");
         assert_eq!(body["policy"], "most_left");
+        assert_eq!(body["proxy_provider"], "pv-1", "a change made here keeps the proxy's key");
 
         let m: AgentModelsResponse = serde_json::from_value(json!({ "agents": [
             { "agent": "codex", "models": [], "modes": ["ask", "edits", "bypass"], "error": "codex model/list timed out" },

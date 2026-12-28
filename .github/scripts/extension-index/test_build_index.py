@@ -4,6 +4,9 @@ GitHub and GH Archive. Run: python3 -m unittest discover -s .github/scripts/exte
 import datetime as dt
 import io
 import json
+import math
+import pathlib
+import re
 import unittest
 import zipfile
 
@@ -68,6 +71,16 @@ class FakeNet:
     def download(self, url, limit):
         self.downloads.append(url)
         return self.files[url]
+
+
+def server_limit():
+    """The largest `.vsix` the main server keeps: its `MAX_VSIX_BYTES` is the largest file one work item carries."""
+    root = pathlib.Path(__file__).resolve().parents[3]
+    server = (root / "ember-units/ember-server/src/vscode_extensions.rs").read_text()
+    assert "MAX_VSIX_BYTES: usize = ember_network::work::MAX_WRITE as usize;" in server
+    work = (root / "drivers/ember-network/src/work/mod.rs").read_text()
+    factors = re.search(r"pub const MAX_WRITE: u64 = ([\d* ]+);", work)[1]
+    return math.prod(int(f) for f in factors.split("*"))
 
 
 LICENCES = {"MIT", "Apache-2.0", "GPL-3.0"}
@@ -152,6 +165,16 @@ class Build(unittest.TestCase):
         self.assertEqual(self.build(net)["extensions"], [])
         # Not licensed: never downloaded.
         self.assertEqual(len(net.downloads), 1)
+
+    def test_a_vsix_the_server_would_refuse_is_left_out(self):
+        net = FakeNet()
+        info = {"licence": "MIT", "releases": [release("v1", ["a.vsix"], repo="acme/tool")]}
+        asset = info["releases"][0]["assets"][0]
+        net.files[asset["browser_download_url"]] = vsix()
+        asset["size"] = server_limit()
+        self.assertEqual(bi.check_repo(net, "acme/tool", info, LICENCES)["id"], "acme.tool")
+        asset["size"] += 1
+        self.assertIsNone(bi.check_repo(net, "acme/tool", info, LICENCES))
 
     def test_archive_days_after_the_last_build_find_new_repos(self):
         net = FakeNet()

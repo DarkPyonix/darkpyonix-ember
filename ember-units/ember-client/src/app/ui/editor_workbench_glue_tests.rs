@@ -579,6 +579,90 @@ fn fr_l31_42_a_secondary_press_in_the_gutter_opens_the_menu_of_its_line() {
     assert_eq!(press(Some(0)), Some(1));
 }
 
+// FR-L31.42: a live session's debug toolbar stands where 작업 중지 is, and Shift+F5 stops the shown
+// session, else the running task (Ctrl+C to its terminal).
+#[test]
+fn fr_l31_42_the_debug_toolbar_replaces_the_task_stop_and_shift_f5_stops_what_runs() {
+    use crate::app::terminal_stream::{input_frame, TerminalHandle};
+    use crate::app::ui::keymap::Keymap;
+    use crate::editor::debugger::{DebugRequest, DebugUpdate, SessionInfo, SessionState};
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open();
+    let mut keymap = super::shared().keymap;
+    keymap.set(Keymap::VsCode);
+    page.redraw();
+    let (task, mut frames) = TerminalHandle::recording();
+    crate::app::ui::editor_tasks::view::set_run("build", task.clone());
+    let mut written = move || std::iter::from_fn(|| frames.try_recv().ok()).collect::<Vec<String>>();
+    let ctrl_c = [input_frame(&[3])];
+    let shift_f5 = |page: &mut Page| {
+        let root = page.find("class", "ed").expect("the page's key listener (.ed)");
+        page.dom.key_down(root, Key::F5, Code::F5, Modifiers::SHIFT);
+        page.dom.render();
+    };
+    let stops = |page: &mut Page| {
+        let mut out = Vec::new();
+        while let Ok(command) = page.commands.try_recv() {
+            if let HostCommand::Debug(request) = command {
+                out.push(request);
+            }
+        }
+        out
+    };
+    let sessions = |state: Option<SessionState>| {
+        let session = state.map(|state| SessionInfo {
+            id: "s".into(),
+            name: "test".into(),
+            debug_type: "lldb".into(),
+            request: "launch".into(),
+            parent: None,
+            state,
+            thread_id: None,
+            frame_id: None,
+            can_set_variables: false,
+            no_debug: false,
+        });
+        let active = session.as_ref().map(|s| s.id.clone());
+        SessionUpdate::Debug(DebugUpdate::Sessions { sessions: session.into_iter().collect(), active })
+    };
+
+    // No session: 작업 중지 and Shift+F5 stop the task.
+    let button = page.find("aria-label", "작업 중지").expect("작업 중지 without a session");
+    let place = page.parent(button);
+    assert_eq!(page.find("class", "ed-debug-toolbar"), None);
+    page.click("aria-label", "작업 중지");
+    assert_eq!(written(), ctrl_c);
+    shift_f5(&mut page);
+    assert_eq!(written(), ctrl_c);
+    assert!(stops(&mut page).is_empty());
+
+    // A session: its toolbar is in that place, and Shift+F5 leaves the task alone.
+    page.deliver(sessions(Some(SessionState::Running)));
+    page.redraw();
+    let toolbar = page.find("class", "ed-debug-toolbar").expect("the debug toolbar");
+    assert_eq!(page.parent(toolbar), place);
+    assert_eq!(page.find("aria-label", "작업 중지"), None);
+    stops(&mut page);
+    shift_f5(&mut page);
+    assert_eq!(stops(&mut page), [DebugRequest::Stop { session: Some("s".into()) }]);
+    assert_eq!(written(), Vec::<String>::new());
+
+    // The session ended: 작업 중지 is back, and the key is the task's again.
+    page.deliver(sessions(None));
+    page.redraw();
+    assert_eq!(page.find("class", "ed-debug-toolbar"), None);
+    let button = page.find("aria-label", "작업 중지").expect("작업 중지 after the session");
+    assert_eq!(page.parent(button), place);
+    shift_f5(&mut page);
+    assert_eq!(written(), ctrl_c);
+    assert!(stops(&mut page).is_empty());
+
+    // A task that ended gets nothing.
+    task.exits(0);
+    shift_f5(&mut page);
+    assert_eq!(written(), Vec::<String>::new());
+}
+
 // FR-L31.42 (#1158): the menu in the page. 조건부 중단점 추가 opens the empty editor and closes the menu,
 // and only 저장 sends the breakpoint.
 fn breakpoint_at(id: &str, path: &str, line: u32) -> crate::editor::debugger::SourceBreakpoint {

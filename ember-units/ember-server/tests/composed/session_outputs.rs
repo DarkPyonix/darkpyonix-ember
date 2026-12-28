@@ -28,6 +28,8 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 const TOKEN: &str = "server-held-github-token";
+/// The token of the second provisioned connection, `gh-2`.
+const SECOND_TOKEN: &str = "second-github-token";
 /// Holds the characters a query must escape.
 const BRANCH: &str = "feat/card+one&two";
 
@@ -95,7 +97,11 @@ async fn call(app: &Router, method: Method, uri: &str, body: Value) -> (StatusCo
 /// Project `alpha` on a stub node, with `repository`; `connected` registers a GitHub integration.
 async fn world(connected: bool, down: bool, repository: Option<&str>) -> World {
     let github = FakeGithub { down, ..Default::default() };
-    let provisioned = json!({ "gh": { "provider": "github", "token": TOKEN, "api_url": github.serve().await } });
+    let api_url = github.serve().await;
+    let provisioned = json!({
+        "gh": { "provider": "github", "token": TOKEN, "api_url": api_url },
+        "gh-2": { "provider": "github", "token": SECOND_TOKEN, "api_url": api_url },
+    });
     let provisioning = Arc::new(Provisioning::from_json(&provisioned.to_string()).unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open_in_memory().unwrap());
@@ -182,6 +188,25 @@ async fn fr_l18_13_github_lists_prs_whose_head_is_the_session_branch() {
     let (repo, query, auth) = &seen[0];
     assert_eq!((repo.as_str(), auth.as_str()), ("Acme/App", format!("Bearer {TOKEN}").as_str()));
     assert_eq!((query["head"].as_str(), query["state"].as_str()), (format!("Acme:{BRANCH}").as_str(), "all"));
+}
+
+/// The later registration has the smaller id, so neither the registration order nor the
+/// connection's name picks it.
+#[tokio::test]
+async fn fr_l18_13_the_first_github_integration_by_id_is_asked_for_at_most_30() {
+    let w = world(true, false, Some("acme/app")).await;
+    let body = json!({ "id": "aaa", "name": "Second GitHub", "provider": "github", "connection": "gh-2" });
+    let (status, answer) = call(&w.app, Method::POST, "/api/tools/integrations", body).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let id = w.session("/work/card");
+    let (status, answer) = w.outputs(&id).await;
+    assert_eq!((status, answer["source"].as_str()), (StatusCode::OK, Some("github")), "{answer}");
+    let seen = w.github.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1, "one connection is asked, once");
+    let (_, query, auth) = &seen[0];
+    assert_eq!(auth, &format!("Bearer {SECOND_TOKEN}"), "`aaa` comes before `acme`");
+    assert_eq!(query["per_page"], "30");
+    assert_eq!((query["sort"].as_str(), query["direction"].as_str()), ("created", "desc"), "the newest 30");
 }
 
 /// The agent ran `gh` itself, so the relay recorded nothing.

@@ -1003,6 +1003,28 @@ impl TerminalHandle {
     }
 }
 
+#[cfg(test)]
+impl TerminalHandle {
+    /// A terminal with no connection, and the frames the app writes to it.
+    pub(crate) fn recording() -> (Self, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let (tx, frames) = tokio::sync::mpsc::unbounded_channel();
+        let shared = Arc::new(Shared {
+            session: Mutex::new(TerminalSession::new()),
+            revision: AtomicU64::new(0),
+            size: Mutex::new((80, 24)),
+            tx,
+            on_change: None,
+            no_run: AtomicBool::new(false),
+        });
+        (Self { shared }, frames)
+    }
+
+    /// Its process ends with `code`.
+    pub(crate) fn exits(&self, code: i32) {
+        self.shared.update(|s| s.apply_event(TermEvent::Exit { code: Some(code), signal: None }));
+    }
+}
+
 /// Attach the editor's terminal for `folder` on `computer_id`, creating the session when no
 /// running one has the key `"<project>:<folder>"`. Work runs on the app runtime; the returned
 /// handle is safe to use from the UI thread.

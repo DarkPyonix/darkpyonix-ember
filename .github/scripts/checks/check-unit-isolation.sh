@@ -12,6 +12,14 @@
 # `ember-server-cli` shim the composed node links to) and tests/composed/
 # (the tests of that composition, each built only with `local-node`). Anything else fails.
 #
+# Test (3), the part a script can say: ember-client starts no process of an agent and reaches a
+# computer only through the server.
+# - Its [dependencies] take ember-platform with `default-features = false` and without `host` (the
+#   feature with the PTY and the process launch), no feature turns `host` on, and `portable-pty` is
+#   not named. Its tests may use `host`. check-no-agent-launch.sh (FR-A12) reads the sources.
+# - Outside test modules only src/app/device_link.rs, the link to the main server, makes an `Api`
+#   over the transport (`over_transport`, defined in src/core/api.rs).
+#
 # `--self-test` runs the check on planted trees. `CHECK_ROOT` overrides the repository root.
 set -euo pipefail
 
@@ -30,6 +38,11 @@ if [ "${1:-}" = "--self-test" ]; then
       echo '// ember_node named in a comment only' > "$tmp/$1/ember-units/$u/src/lib.rs"
     done
     printf 'ember-node = { path = "../ember-node", optional = true }\n\n[features]\nlocal-node = ["dep:ember-node"]\n' >> "$tmp/$1/ember-units/ember-server/Cargo.toml"
+    printf 'ember-platform = { path = "../../drivers/ember-platform", default-features = false, features = ["keychain"] }\n\n[dev-dependencies]\nember-platform = { path = "../../drivers/ember-platform", features = ["test-support"] }\n' >> "$tmp/$1/ember-units/ember-client/Cargo.toml"
+    mkdir -p "$tmp/$1/ember-units/ember-client/src/app" "$tmp/$1/ember-units/ember-client/src/core"
+    echo 'pub fn over_transport(network: Network) -> Api {}' > "$tmp/$1/ember-units/ember-client/src/core/api.rs"
+    echo 'fn api() -> Api { Api::over_transport(n, a) }' > "$tmp/$1/ember-units/ember-client/src/app/device_link.rs"
+    printf '// Api::over_transport(n, a)\n#[cfg(test)]\nmod tests {\n    fn f() { Api::over_transport(n, a); }\n}\n' > "$tmp/$1/ember-units/ember-client/src/app/screen.rs"
     echo 'use ember_node::api::Node;' > "$tmp/$1/ember-units/ember-server/src/main.rs"
     mkdir -p "$tmp/$1/ember-units/ember-server/src/main" "$tmp/$1/ember-units/ember-server/tests/composed"
     echo 'use ember_node::work;' > "$tmp/$1/ember-units/ember-server/src/main/local_node.rs"
@@ -47,7 +60,7 @@ if [ "${1:-}" = "--self-test" ]; then
       exit 1
     fi
   }
-  bad client-dev 'printf "\n[dev-dependencies]\nember-server = { path = \"../ember-server\" }\n" >> ember-units/ember-client/Cargo.toml'
+  bad client-dev 'printf "ember-server = { path = \"../ember-server\" }\n" >> ember-units/ember-client/Cargo.toml'
   bad node-dep 'printf "ember-client = { path = \"../ember-client\" }\n" >> ember-units/ember-node/Cargo.toml'
   bad server-feature 'printf "other = [\"dep:ember-node\"]\n" >> ember-units/ember-server/Cargo.toml'
   bad server-required 'sed -i.bak "s/, optional = true//" ember-units/ember-server/Cargo.toml'
@@ -57,6 +70,11 @@ if [ "${1:-}" = "--self-test" ]; then
   bad server-other-bin 'mkdir -p ember-units/ember-server/src/bin && echo "use ember_node::api;" > ember-units/ember-server/src/bin/x.rs'
   bad server-composed-elsewhere 'mkdir -p ember-units/ember-server/tests/other && echo "use ember_node::api;" > ember-units/ember-server/tests/other/t.rs'
   bad client-src 'echo "fn f() { ember_server::run(); }" > ember-units/ember-client/src/lib.rs'
+  bad client-host 'sed -i.bak "s/\"keychain\"/\"keychain\", \"host\"/" ember-units/ember-client/Cargo.toml'
+  bad client-default 'sed -i.bak "s/ default-features = false,//" ember-units/ember-client/Cargo.toml'
+  bad client-host-feature 'printf "\n[features]\nx = [\"ember-platform/host\"]\n" >> ember-units/ember-client/Cargo.toml'
+  bad client-pty 'sed -i.bak "s/^\[dependencies\]/[dependencies]\nportable-pty = \"0.9\"/" ember-units/ember-client/Cargo.toml'
+  bad client-second-link 'echo "fn f() { Api::over_transport(n, a); }" >> ember-units/ember-client/src/app/screen.rs'
   echo "self-test OK: the one exception passes, every other use fails"
   exit 0
 fi
@@ -99,4 +117,39 @@ if [ "$fail" -ne 0 ]; then
   echo "FR-D1: a unit names another unit (only ember-server's binary composition may name ember-node)" >&2
   exit 1
 fi
-echo "FR-D1: no unit names another unit, apart from the one exception"
+
+# Test (3): what ember-client may not have.
+client="$root/ember-units/ember-client"
+if [ -f "$client/Cargo.toml" ]; then
+  while IFS= read -r line; do
+    echo "FR-D1: ember-units/ember-client/Cargo.toml gives the client a process host: $line" >&2
+    fail=1
+  done < <(awk '
+    /^[[:space:]]*#/ { next }
+    /^\[/ { section = $0; next }
+    /portable-pty/ { print; next }
+    /"ember-platform\/(host|default)"/ { print; next }
+    section !~ /dev-dependencies/ && /^[[:space:]]*"?ember-platform"?[[:space:]]*=/ &&
+      ($0 !~ /default-features = false/ || $0 ~ /"(host|default)"/) { print }
+  ' "$client/Cargo.toml")
+  while IFS= read -r -d '' file; do
+    case "$file" in "$client/src/core/api.rs" | "$client/src/app/device_link.rs") continue ;; esac
+    while IFS= read -r hit; do
+      echo "FR-D1: ${file#"$root/"}:$hit makes a link of its own (only src/app/device_link.rs reaches the server)" >&2
+      fail=1
+    done < <(awk '
+      # A test module at the left edge, up to its closing brace.
+      /^#\[cfg\(test\)\]/ { attr = 1; next }
+      attr && /^mod .*\{$/ { inside = 1 }
+      { attr = 0 }
+      inside { if (/^}/) inside = 0; next }
+      /^[[:space:]]*\/\// { next }
+      /over_transport[[:space:]]*\(/ { print FNR ": " $0 }
+    ' "$file")
+  done < <(find "$client/src" -name '*.rs' -print0)
+fi
+if [ "$fail" -ne 0 ]; then
+  echo "FR-D1: the client runs no agent and reaches a computer only through the server" >&2
+  exit 1
+fi
+echo "FR-D1: no unit names another unit, apart from the one exception; the client has no process host and one link"

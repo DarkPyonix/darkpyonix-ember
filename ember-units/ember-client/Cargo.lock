@@ -754,7 +754,7 @@ dependencies = [
 [[package]]
 name = "compose-rust"
 version = "0.0.12"
-source = "git+https://github.com/DarkPyonix/compose-rust?rev=38db6d9dd668b6d0577dacb845faeee88bb3cfcb#38db6d9dd668b6d0577dacb845faeee88bb3cfcb"
+source = "git+https://github.com/DarkPyonix/compose-rust?rev=d36e79359ba06c6540d574ea3cb9971d7ed9cd6d#d36e79359ba06c6540d574ea3cb9971d7ed9cd6d"
 dependencies = [
  "compose-rust-macros",
  "jni",
@@ -766,7 +766,7 @@ dependencies = [
 [[package]]
 name = "compose-rust-macros"
 version = "0.0.12"
-source = "git+https://github.com/DarkPyonix/compose-rust?rev=38db6d9dd668b6d0577dacb845faeee88bb3cfcb#38db6d9dd668b6d0577dacb845faeee88bb3cfcb"
+source = "git+https://github.com/DarkPyonix/compose-rust?rev=d36e79359ba06c6540d574ea3cb9971d7ed9cd6d#d36e79359ba06c6540d574ea3cb9971d7ed9cd6d"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1300,7 +1300,7 @@ dependencies = [
 [[package]]
 name = "dioxus-compose"
 version = "0.0.1"
-source = "git+https://github.com/DarkPyonix/dioxus-compose?rev=c52c71ae61b39c3c72fc4a0d0a9d4f9a90f62c07#c52c71ae61b39c3c72fc4a0d0a9d4f9a90f62c07"
+source = "git+https://github.com/DarkPyonix/dioxus-compose?rev=b0c62cdb7b8d9ee4e2cc6cb1ea6d32455d9bbf3e#b0c62cdb7b8d9ee4e2cc6cb1ea6d32455d9bbf3e"
 dependencies = [
  "blitz-dom",
  "blitz-html",
@@ -1608,7 +1608,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "ember-client"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "alacritty_terminal",
  "axum",

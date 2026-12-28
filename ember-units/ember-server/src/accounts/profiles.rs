@@ -9,6 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::agents::AgentKind;
+use crate::computers::without_userinfo;
 use crate::session::DEFAULT_PROFILE_KEY;
 use crate::store::{now_ms, Store};
 
@@ -142,6 +143,11 @@ pub(crate) fn validate(conn: &Connection, body: &ProfileBody) -> Result<(), Stri
         if p.chars().count() > PROXY_MAX || p.chars().any(char::is_control) {
             return Err(format!("proxy must be at most {PROXY_MAX} characters without control characters"));
         }
+        // Every reader of the profile gets this value back, a read_only device included. Checked
+        // before the address itself, whose error repeats it.
+        if without_userinfo(p) != *p {
+            return Err("proxy must not contain a user name or password".into());
+        }
         crate::members::proxy_env_with(agent, p, None).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -149,7 +155,11 @@ pub(crate) fn validate(conn: &Connection, body: &ProfileBody) -> Result<(), Stri
 
 fn row_to_profile(id: String, body: &str) -> Option<Profile> {
     match serde_json::from_str::<ProfileBody>(body) {
-        Ok(body) => Some(Profile { id, body }),
+        Ok(mut body) => {
+            // A row from before the check above may hold a password.
+            body.proxy = body.proxy.as_deref().map(without_userinfo);
+            Some(Profile { id, body })
+        }
         Err(e) => {
             tracing::warn!(profile = %id, "stored profile ignored: {e}");
             None

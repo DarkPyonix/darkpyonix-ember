@@ -452,8 +452,7 @@ EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
     </figure>
     <p>
       The client depends on dioxus-compose by git, pinned to one commit, and dioxus-compose's build
-      fetches the matching Compose renderer. If it cannot get one, build the renderer from
-      dioxus-compose yourself and set <code>DIOXUS_COMPOSE_RENDERER_DIR</code> to its absolute
+      fetches the matching Compose renderer. If it cannot get one, build the renderer from compose-rust yourself and set <code>COMPOSE_RUST_RENDERER_DIR</code> to its absolute
       path. That variable is checked first, and nothing is downloaded when it is set.
     </p>
     <div class="tablewrap">
@@ -463,7 +462,7 @@ EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
           <tr><td><code>EMBER_SERVER_URL</code></td><td><code>http://127.0.0.1:8740</code></td><td>The main server.</td></tr>
           <tr><td><code>EMBER_DATA_DIR</code></td><td><code>&lt;OS data dir&gt;/ember</code></td><td>The client's cache (<code>client-cache.json</code>), preferences (<code>prefs.json</code>) and <code>exports/</code>. The OS data directory is <code>~/Library/Application Support</code> on macOS and <code>~/.local/share</code> on Linux.</td></tr>
           <tr><td><code>EMBER_LOG</code></td><td><code>warn,ember_client::app=info,ember_client::core=info</code></td><td>Log filter.</td></tr>
-          <tr><td><code>DIOXUS_COMPOSE_RENDERER_DIR</code></td><td>download</td><td>Use a renderer you built.</td></tr>
+          <tr><td><code>COMPOSE_RUST_RENDERER_DIR</code></td><td>download</td><td>Use a renderer you built.</td></tr>
         </tbody>
       </table>
     </div>

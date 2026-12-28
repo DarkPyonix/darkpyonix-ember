@@ -569,7 +569,6 @@ pub mod view {
         /// Texts typed into fields and not committed yet, by key.
         drafts: Signal<HashMap<String, String>>,
         limit: Signal<usize>,
-        focus_seq: Signal<u64>,
     }
 
     static UI: crate::app::open_editors::PerWindow<Cell<Option<Ui>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
@@ -589,7 +588,6 @@ pub mod view {
                 target: Signal::new_in_scope(target, root),
                 drafts: Signal::new_in_scope(HashMap::new(), root),
                 limit: Signal::new_in_scope(SETTINGS_PAGE, root),
-                focus_seq: Signal::new_in_scope(0, root),
             };
             cell.set(Some(ui));
             ui
@@ -616,10 +614,9 @@ pub mod view {
     /// Show the settings view and put the cursor in its search field.
     pub fn open(s: &Shared) {
         let mut tabs = s.tabs;
+        let shown = tabs.peek().current_path() == Some(SETTINGS_TAB);
         tabs.write().open(SETTINGS_TAB);
-        let mut focus = ui().focus_seq;
-        let next = *focus.read() + 1;
-        focus.set(next);
+        crate::app::ui::editor_workbench::page::focus_field(s, "settings", shown);
     }
 
     /// Show the settings view with `query` in its search field, so one setting is the whole list.
@@ -768,7 +765,6 @@ pub mod view {
     pub fn pane(s: &Shared) -> Element {
         let ui = ui();
         let (mut query, mut target_sig, mut limit) = (ui.query, ui.target, ui.limit);
-        let focus_seq = *ui.focus_seq.read();
         let settings = s.host.state.lock().unwrap().settings.clone();
         let target = *target_sig.read();
         let q = query.read().clone();
@@ -786,7 +782,7 @@ pub mod view {
                 div { style: "display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp2); padding:var(--sp3) var(--sp4); border-bottom:1px solid var(--line); flex:none;",
                     div { class: "ed-find", role: "search", style: "flex:1 1 240px; min-width:0; width:auto; height:30px; cursor:text;",
                         {icon_tone("search", 14, "muted")}
-                        input { key: "settings-query-{focus_seq}", style: "{FIELD}", "aria-label": "설정 검색", placeholder: "설정 검색", value: "{q}", autofocus: true,
+                        input { onmounted: move |event| crate::app::ui::editor_workbench::page::remember_field("settings", event.data()), style: "{FIELD}", "aria-label": "설정 검색", placeholder: "설정 검색", value: "{q}", autofocus: true,
                             oninput: move |event| { query.set(event.value()); limit.set(SETTINGS_PAGE); },
                             onkeydown: move |event| {
                                 if matches!(event.key(), Key::Escape) && !query.read().is_empty() { event.stop_propagation(); query.set(String::new()); }

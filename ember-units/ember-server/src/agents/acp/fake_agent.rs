@@ -255,6 +255,21 @@ impl Fake {
                 let s = format!("mcp={}", self.mcp.join(","));
                 self.say(&s).await;
             }
+            "always-only" => {
+                let resp = self
+                    .call(
+                        "session/request_permission",
+                        json!({ "sessionId": session, "toolCall": { "toolCallId": "t9", "title": "Fetch", "kind": "fetch" },
+                                "options": [
+                                    { "optionId": "for-good", "name": "Always allow", "kind": "allow_always" },
+                                    { "optionId": "no", "name": "Reject", "kind": "reject_once" },
+                                ] }),
+                    )
+                    .await;
+                let outcome = &resp["result"]["outcome"];
+                let s = format!("outcome {}", outcome["optionId"].as_str().unwrap_or("cancelled"));
+                self.say(&s).await;
+            }
             "edit" => {
                 self.say("Editing.").await;
                 self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t1",

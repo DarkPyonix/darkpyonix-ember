@@ -145,6 +145,8 @@ async fn fr_l20d_validation() {
         ("proxy without a scheme", with("proxy", json!("127.0.0.1:4000"))),
         ("proxy without a host", with("proxy", json!("http://"))),
         ("proxy key without a proxy", with("proxy_provider", json!("x"))),
+        ("password in the proxy", with("proxy", json!("http://me:hunter2@proxy.test:3128"))),
+        ("password without a scheme", with("proxy", json!("me:hunter2@proxy.test:3128"))),
         ("fixed with two", fixed(&[&a.id, &b.id], "wait")),
         ("fixed with next_account", fixed(&[&a.id], "next_account")),
     ] {

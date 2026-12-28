@@ -526,29 +526,3 @@ pub fn count_text(current: Option<usize>, total: usize, query: &str) -> String {
     }
 }
 
-/// Pure model state for the find bar, tracking visibility, query, options, current match, and focus requests.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct FindBarState {
-    pub open: bool,
-    pub query: String,
-    pub replacement: String,
-    pub options: FindOptions,
-    pub current: Option<usize>,
-    pub focus_seq: u64,
-}
-
-impl FindBarState {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Open the find bar, or if already open, request refocusing on the query input by incrementing `focus_seq`.
-    pub fn open_find_bar(&mut self) {
-        self.open = true;
-        self.focus_seq = self.focus_seq.wrapping_add(1);
-    }
-
-    pub fn close(&mut self) {
-        self.open = false;
-    }
-}

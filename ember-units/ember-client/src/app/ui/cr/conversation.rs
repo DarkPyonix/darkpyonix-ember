@@ -1978,6 +1978,7 @@ pub fn TranscriptRow(
             approval_id,
             tool,
             input,
+            no_allow_once,
             state,
             ..
         } => {
@@ -2056,14 +2057,22 @@ pub fn TranscriptRow(
                                         );
                                         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(OUT_PAD_V)) };
                                     }
+                                    if no_allow_once {
+                                        Label(tool_card::NO_ALLOW_ONCE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(OUT_PAD_V)) };
+                                    }
                                     // `.flex.wrap`: the buttons go to a second line when the
                                     // card is too narrow for the three.
                                     { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[1], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = move || {
-                                            ApprovalButton(tool_card::ALLOW_ONCE, true, false, move || {
-                                                if !in_flight {
-                                                    a1(ApprovalDecision::AllowOnce);
-                                                }
-                                            });
+                                            // FR-A5: an agent that can only be allowed for good
+                                            // has no 한 번 허용; the line above says so.
+                                            if !no_allow_once {
+                                                ApprovalButton(tool_card::ALLOW_ONCE, true, false, move || {
+                                                    if !in_flight {
+                                                        a1(ApprovalDecision::AllowOnce);
+                                                    }
+                                                });
+                                            }
                                             // FR-T12 (#380): no 항상 허용 when the server marks
                                             // the request `allow_always: false`.
                                             if offer_always {
@@ -2515,7 +2524,7 @@ mod tests {
             "+impl Config {",
             "에서 명령을 실행할까요?",
             "cargo test --locked",
-            "이 프로젝트에서 항상 허용",
+            "이 세션에서 항상 허용",
         ] {
             assert!(all.iter().any(|t| t == want || t.contains(want)), "missing {want}: {all:?}");
         }
@@ -2656,6 +2665,7 @@ mod tests {
             approval_id: "a1".into(),
             tool: "Bash".into(),
             input: serde_json::json!({"command": "cargo test --locked"}),
+            no_allow_once: false,
             state,
         }
     }
@@ -2778,9 +2788,32 @@ mod tests {
             approval_id: "a2".into(),
             tool: "mcp__ember-channels__channel_post".into(),
             input: serde_json::json!({"note": "서버 이름을 확인하지 못했습니다.", "allow_always": false}),
+            no_allow_once: false,
             state: ApprovalState::Pending,
         };
         row_of(item, Some("mac-mini"), false);
+    }
+
+    fn pending_for_good_row() {
+        let item = TranscriptItem::Approval {
+            seq: 2,
+            approval_id: "a3".into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({"command": "ls"}),
+            no_allow_once: true,
+            state: ApprovalState::Pending,
+        };
+        row_of(item, Some("mac-mini"), false);
+    }
+
+    #[test]
+    fn fr_a5_card_of_an_agent_that_is_only_allowed_for_good_says_so_and_has_no_once_button() {
+        let _guard = crate::app::services::test_guard();
+        let nodes = emitted(pending_for_good_row);
+        assert!(!has_text(&nodes, tool_card::ALLOW_ONCE), "no once button");
+        assert!(has_text(&nodes, "이 에이전트는 한 번만 허용을 지원하지 않습니다"));
+        assert!(has_text(&nodes, tool_card::ALLOW_ALWAYS) && has_text(&nodes, tool_card::DENY));
+        assert!(!has_text(&emitted(pending_row), tool_card::NO_ALLOW_ONCE), "another agent's card says nothing");
     }
 
     #[test]

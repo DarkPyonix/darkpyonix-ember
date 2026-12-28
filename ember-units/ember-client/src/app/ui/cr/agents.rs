@@ -275,7 +275,7 @@ impl ProfileEditor {
     /// Takes the proxy address as typed. An empty field changes nothing: the switch turns the
     /// proxy off, and a proxy turned off while the field had the focus stays off.
     fn set_proxy(&self, typed: &str) {
-        let v = typed.trim().to_string();
+        let v = crate::app::ui::agents::proxy_without_login(typed.trim());
         if !v.is_empty() {
             self.apply(move |p| {
                 if p.proxy.is_some() {
@@ -2538,6 +2538,7 @@ fn ProfileCard(
                                 on_focus_lost: Some(Box::new(move || ed_purl.set_proxy(&typed_lost.borrow()))),
                                 ..Default::default()
                             });
+                            Label(crate::app::ui::agents::PROXY_LOGIN_NOTE, Fs::Xs, Weight::Regular, Some(paint(theme.palette.muted)), Some(2));
                         }) };
                     }) };
                     let has_key = p.proxy_provider.is_some();

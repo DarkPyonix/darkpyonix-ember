@@ -230,6 +230,13 @@ async fn create_provider(
     if key.is_empty() {
         return Err(ApiError(StatusCode::BAD_REQUEST, "api_key is empty".into()));
     }
+    // The URL is answered to every reader; only `api_key` is sealed.
+    if b.base_url.as_deref().is_some_and(|u| crate::computers::url_for_clients(u) != u) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "base_url must not contain a user name, password, query or fragment; the key goes in api_key".into(),
+        ));
+    }
     let p = secrets::create_provider(
         a.store(),
         a.secrets(),

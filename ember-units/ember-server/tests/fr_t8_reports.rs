@@ -84,7 +84,7 @@ impl AgentRun for PuppetRun {
             ev.send(AgentEvent::TurnEnded { outcome: TurnOutcome::Failed }).await?;
         } else if text.contains("ask") {
             ev.send(AgentEvent::ToolCall { call_id: call.clone(), name: "Bash".into(), input: json!({ "command": "make" }) }).await?;
-            ev.send(AgentEvent::ApprovalRequested { approval_id: format!("approval-{}", self.turn), tool: "Bash".into(), input: json!({ "command": "make" }), needs_person: false }).await?;
+            ev.send(AgentEvent::ApprovalRequested { approval_id: format!("approval-{}", self.turn), tool: "Bash".into(), input: json!({ "command": "make" }), needs_person: false, no_allow_once: false }).await?;
         } else if text.contains("hang") {
             ev.send(AgentEvent::ToolCall { call_id: call, name: "Bash".into(), input: json!({ "command": "sleep 1000" }) }).await?;
             let interrupt = self.interrupt.clone();

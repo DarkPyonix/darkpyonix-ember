@@ -256,7 +256,8 @@ pub fn list_providers(store: &Store) -> anyhow::Result<Vec<ApiProvider>> {
             id: r.get(0)?,
             label: r.get(1)?,
             kind: r.get(2)?,
-            base_url: r.get(3)?,
+            // A row from before the check in the route may hold credentials.
+            base_url: r.get::<_, Option<String>>(3)?.as_deref().map(crate::computers::url_for_clients),
             created_at: r.get(4)?,
         })
     })?;
@@ -325,6 +326,15 @@ mod tests {
         let b = SecretBox::open_or_create_with(Some(&store), &path).unwrap();
         assert!(path.is_file());
         assert_eq!(&b.open(&nonce, &ct, b"aad").unwrap()[..], b"x");
+    }
+
+    /// FR-U5: a stored URL from before the route refused credentials is listed without them.
+    #[test]
+    fn fr_u5_a_listed_provider_url_holds_no_credentials() {
+        let store = Store::open_in_memory().unwrap();
+        let sb = SecretBox::ephemeral();
+        create_provider(&store, &sb, "p", "openai-compatible", Some("https://me:pw@llm.test/v1?key=sk-1"), "sk-2").unwrap();
+        assert_eq!(list_providers(&store).unwrap()[0].base_url.as_deref(), Some("https://llm.test/v1"));
     }
 
     #[test]

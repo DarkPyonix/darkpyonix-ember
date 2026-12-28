@@ -1194,6 +1194,18 @@ pub const ADD_FAILED: &str = "계정을 만들지 못했습니다";
 /// The check call failed.
 pub const CHECK_FAILED: &str = "로그인을 확인하지 못했습니다";
 
+/// Under the proxy address: every reader of the profile gets the address back, so it holds no login.
+pub const PROXY_LOGIN_NOTE: &str = "주소에 넣은 사용자 이름과 비밀번호는 빼고 저장합니다";
+
+/// A typed proxy address without its user name and password.
+pub fn proxy_without_login(url: &str) -> String {
+    let start = url.find("://").map_or(0, |i| i + 3);
+    let (scheme, rest) = url.split_at(start);
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = rest[..end].rsplit('@').next().unwrap_or("");
+    format!("{scheme}{host}{}", &rest[end..])
+}
+
 /// A fixed Korean sentence per HTTP status. The client's error text is English and may carry the
 /// server body or a URL, so it is never drawn (NFR-L4, FR-L17).
 pub fn account_error_ko(status: Option<u16>) -> &'static str {
@@ -2653,6 +2665,16 @@ mod tests {
     fn fr_l17_account_errors_are_fixed_korean() {
         assert_eq!(account_error_ko(Some(400)), "입력을 확인하세요");
         assert_eq!(account_error_ko(Some(422)), "입력을 확인하세요");
+        // FR-N8: a login typed into the proxy address is left out, whatever has been typed so far.
+        for (typed, kept) in [
+            ("http://127.0.0.1:4000", "http://127.0.0.1:4000"),
+            ("http://u:p@", "http://"),
+            ("http://u:p@proxy:4000/v1", "http://proxy:4000/v1"),
+            ("u:p@proxy", "proxy"),
+            ("http://proxy/a@b", "http://proxy/a@b"),
+        ] {
+            assert_eq!(proxy_without_login(typed), kept, "{typed}");
+        }
         assert_eq!(account_error_ko(Some(401)), "권한이 없습니다");
         assert_eq!(account_error_ko(Some(403)), "권한이 없습니다");
         assert_eq!(account_error_ko(Some(404)), "계정을 찾을 수 없습니다");

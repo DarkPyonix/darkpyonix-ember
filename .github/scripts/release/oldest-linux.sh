@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPEC NFR-R3 (#1566): runs a build command in Ubuntu 22.04, the oldest Linux that Ember supports,
-# so that the programs ask for its glibc and not for the build machine's.
+# so that the programs ask for its glibc and not for the build machine's, and the .deb for its packages.
 #
 #   oldest-linux.sh <command> [argument...]
 #
@@ -18,4 +18,5 @@ exec docker run --rm --user "$(id -u):$(id -g)" \
     --env HOME=/tmp --env CARGO_HOME="$cargo" --env RUSTUP_HOME="$rustup" \
     --env PATH="$cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     --env CARGO_BUILD_JOBS --env CARGO_TERM_COLOR --env CARGO_INCREMENTAL --env RUSTUP_TOOLCHAIN \
+    --env SOURCE_DATE_EPOCH \
     ember-oldest-linux "$@"

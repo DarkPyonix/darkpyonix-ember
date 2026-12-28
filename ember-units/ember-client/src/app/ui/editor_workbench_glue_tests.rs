@@ -3084,7 +3084,9 @@ fn fr_l31_5_a_press_on_a_tab_never_moves_the_window() {
 
 fn tab_menu_items(page: &Page) -> Vec<NodeId> {
     let menu = page.find_where("the tab menu", |id| page.attr(id, "class").as_deref() == Some("ed-menu ed-tabmenu")).expect("the tab menu");
-    page.connected().into_iter().filter(|&id| page.attr(id, "role").as_deref() == Some("menuitem") && is_inside(page, id, menu)).collect()
+    // In the order they are drawn: a menu opened again reuses node ids, so id order is not menu order.
+    let children = page.dom.document().get_node(menu).expect("the menu's node").children.clone();
+    children.into_iter().filter(|&id| page.attr(id, "role").as_deref() == Some("menuitem")).collect()
 }
 
 // FR-L31.5 (#1658): a right press at a place on the page opens the menu of the tab drawn there, and

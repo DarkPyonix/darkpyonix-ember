@@ -717,3 +717,60 @@ mod power_tests {
         assert_eq!(client.power().state(), PowerState::Foreground);
     }
 }
+
+#[cfg(test)]
+mod transcript_tests {
+    use super::*;
+    use crate::core::wire::{AgentEvent, ChatMode, SessionActivity, SessionStatus, StoredEvent};
+
+    /// FR-D1 (3): what a conversation says is held in memory only. The snapshot on disk has the
+    /// session and none of its events, and the next start has no transcript.
+    #[tokio::test]
+    async fn fr_d1_the_client_stores_no_transcript() {
+        const SAID: &str = "said-in-the-conversation";
+        let dir = tempfile::tempdir().unwrap();
+        let config = ClientConfig { cache_path: Some(dir.path().join("client-cache.json")), ..ClientConfig::new("http://127.0.0.1:9") };
+        let client = Client::new(config.clone()).await.unwrap();
+        let record = SessionRecord {
+            id: "s-kept".into(),
+            project: "p".into(),
+            agent: "codex".into(),
+            agent_unknown: false,
+            cwd: "/w".into(),
+            model: None,
+            native_id: None,
+            status: SessionStatus::Idle,
+            title: "t".into(),
+            created_at: 0,
+            updated_at: 0,
+            last_seq: 0,
+            account_id: None,
+            account_reason: None,
+            pinned: false,
+            archived: false,
+            chat_mode: ChatMode::Agent,
+            resumed: false,
+        };
+        client.apply(Input::SessionsLoaded(vec![record]));
+        client.apply(Input::Opened("s-kept".into()));
+        let said = || SAID.to_string();
+        let events = [
+            AgentEvent::UserMessage { text: said() },
+            AgentEvent::AssistantMessage { text: said() },
+            AgentEvent::ToolCall { call_id: "c".into(), name: "shell".into(), input: serde_json::json!({ "command": SAID }) },
+            AgentEvent::ToolResult { call_id: "c".into(), output: said(), is_error: false },
+        ];
+        let events = (1..).zip(events).map(|(seq, event)| StoredEvent { session_id: "s-kept".into(), seq, at: seq, event }).collect();
+        client.apply(Input::EventsFetched { session_id: "s-kept".into(), events });
+        client.apply(Input::ActivitiesLoaded(vec![SessionActivity { session_id: "s-kept".into(), kind: "agent_message".into(), text: said(), at: 4 }]));
+        assert!(client.read(|s| s.transcript("s-kept").is_some_and(|t| t.last_seq == 4 && !t.items.is_empty())), "it is on the screen");
+        client.flush_cache().await.unwrap();
+
+        let files: Vec<PathBuf> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(files, [dir.path().join("client-cache.json")]);
+        let kept = std::fs::read_to_string(&files[0]).unwrap();
+        assert!(kept.contains("s-kept") && !kept.contains(SAID), "{kept}");
+        let next = Client::new(config).await.unwrap();
+        assert!(next.read(|s| s.session("s-kept").is_some() && s.transcript("s-kept").is_none()));
+    }
+}

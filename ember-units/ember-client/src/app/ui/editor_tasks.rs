@@ -632,6 +632,12 @@ pub mod view {
         bump(s);
     }
 
+    /// Makes `handle` the terminal of the last run.
+    #[cfg(test)]
+    pub(crate) fn set_run(label: &str, handle: TerminalHandle) {
+        RUN.with(|r| *r.borrow_mut() = Some((label.to_owned(), handle)));
+    }
+
     /// The 실행 window: the tasks of tasks.json and the last run's terminal.
     pub fn body(s: &Shared) -> Element {
         let tasks = tasks_of(s);

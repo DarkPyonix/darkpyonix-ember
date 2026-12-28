@@ -563,7 +563,11 @@ async fn fr_s14_http_mcp_registration_validates_endpoints_and_redacts_credential
     let id = created["id"].as_str().unwrap();
     let (status, listed) = call(&w.app, "GET", &format!("/api/mcp/{id}"), None, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(listed, created);
+    // The owner's write is answered with the arguments, a read with their number only.
+    let mut read = created.clone();
+    assert_eq!(read.as_object_mut().unwrap().remove("args"), Some(json!([])));
+    read["arg_count"] = json!(0);
+    assert_eq!(listed, read);
 
     let (status, _) = call(&w.app, "POST", "/api/mcp", None, Some(json!({
         "name": "missing-credential", "transport": "http", "url": remote, "credential": "unknown",

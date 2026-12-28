@@ -516,7 +516,8 @@ fn fr_l31_29_find_search_and_settings_take_the_keyboard_again() {
     let find = |s: &super::Shared| assert!(super::page::open_find_bar(s));
     let search = |s: &super::Shared| crate::app::ui::editor_search::view::open(s, false);
     let settings = |s: &super::Shared| crate::app::ui::editor_settings::view::open(s);
-    let cases: [(&str, &dyn Fn(&super::Shared)); 3] = [("찾을 내용", &find), ("검색어", &search), ("설정 검색", &settings)];
+    type Case<'a> = (&'a str, &'a dyn Fn(&super::Shared));
+    let cases: [Case; 3] = [("찾을 내용", &find), ("검색어", &search), ("설정 검색", &settings)];
     for (label, open) in cases {
         open(&s);
         page.redraw();

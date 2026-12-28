@@ -430,6 +430,107 @@ fn fr_l31_29_a_file_opened_from_quick_open_has_the_keyboard() {
     assert_eq!(page.draw().1, Vec::<u32>::new(), "the file's editor does not take the keyboard");
 }
 
+/// The page with `a.rs` open and drawn, and the node of its code editor.
+fn drawn_with_file() -> (Drawn, u32) {
+    let mut page = Drawn::open_at(ROOT);
+    page.draw();
+    let s = super::shared();
+    super::page::open_tab_file(&s, FILE);
+    s.host.state.lock().unwrap().updates.push(opened(7));
+    crate::app::editor_host::redraw(s.revision);
+    let (editors, _) = page.draw();
+    let [editor] = editors[..] else { panic!("one editor is drawn: {editors:?}") };
+    (page, editor)
+}
+
+// FR-L31.29: closing what held the keyboard gives it to the code editor, as in Code-OSS. It was lost
+// with the closed part, and no shortcut worked until the editor was pressed.
+#[test]
+fn fr_l31_29_the_editor_has_the_keyboard_when_a_part_beside_it_closes() {
+    use crate::app::ui::editor::{Side, ToolWindow};
+    let _guard = crate::app::services::test_guard();
+    let (mut page, editor) = drawn_with_file();
+    let s = super::shared();
+    let (mut stripes, mut find, mut palette) = (s.stripes, s.find.open, s.palette_open);
+    for (part, side) in [(ToolWindow::Terminal, Side::Bottom), (ToolWindow::Project, Side::Left)] {
+        stripes.write().show(part);
+        page.draw();
+        stripes.write().hide(side);
+        assert_eq!(page.draw().1, [editor], "{part:?} closes");
+        assert_eq!(page.draw().1, Vec::<u32>::new(), "{part:?}: it is given once");
+    }
+    assert!(super::page::open_find_bar(&s));
+    page.draw();
+    find.set(false);
+    assert_eq!(page.draw().1, [editor], "the find bar closes");
+    palette.set(true);
+    page.draw();
+    palette.set(false);
+    assert_eq!(page.draw().1, [editor], "the quick open list closes");
+
+    // Another window of the same side in its place closes nothing.
+    stripes.write().show(ToolWindow::Terminal);
+    page.draw();
+    stripes.write().show(ToolWindow::Problems);
+    assert_eq!(page.draw().1, Vec::<u32>::new(), "문제 takes the place of 터미널");
+
+    // 문서에서 찾기 chosen in the list: the field has the keyboard, not the editor.
+    palette.set(true);
+    page.draw();
+    palette.set(false);
+    assert!(super::page::open_find_bar(&s));
+    let focus = page.draw().1;
+    assert!(!focus.is_empty() && !focus.contains(&editor), "{focus:?}");
+}
+
+// FR-L31.29: with no file open the page itself takes the keyboard back, so the shortcuts go on.
+#[test]
+fn fr_l31_29_the_page_has_the_keyboard_when_a_part_closes_and_no_file_is_open() {
+    use crate::app::ui::editor::ToolWindow;
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open();
+    let s = super::shared();
+    let mut stripes = s.stripes;
+    stripes.write().hide(crate::app::ui::editor::Side::Left);
+    stripes.write().show(ToolWindow::Terminal);
+    page.redraw();
+    let hide = page.find("aria-label", "숨기기").expect("the bottom window's 숨기기");
+    page.dom.focus(hide);
+    page.click("aria-label", "숨기기");
+    assert_eq!(stripes.peek().selected(crate::app::ui::editor::Side::Bottom), None);
+    let root = page.find_where("the page", |id| page.attr(id, "class").is_some_and(|c| c == "ed" || c.starts_with("ed no-"))).expect("the page");
+    assert_eq!(page.dom.focused(), Some(root));
+    page.press_chord(None, Action::Find, Code::KeyP);
+    assert!(*s.palette_open.peek(), "the chord reaches the page");
+}
+
+// FR-L31.29: asking again for a field that is on screen puts the keyboard back in it. It stayed in
+// the document, and what was typed changed the file.
+#[test]
+fn fr_l31_29_find_search_and_settings_take_the_keyboard_again() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open();
+    page.click_row();
+    page.deliver(opened(7));
+    let s = super::shared();
+    let find = |s: &super::Shared| assert!(super::page::open_find_bar(s));
+    let search = |s: &super::Shared| crate::app::ui::editor_search::view::open(s, false);
+    let settings = |s: &super::Shared| crate::app::ui::editor_settings::view::open(s);
+    type Case<'a> = (&'a str, &'a dyn Fn(&super::Shared));
+    let cases: [Case; 3] = [("찾을 내용", &find), ("검색어", &search), ("설정 검색", &settings)];
+    for (label, open) in cases {
+        open(&s);
+        page.redraw();
+        let field = |page: &Page| page.find("aria-label", label).unwrap_or_else(|| panic!("no field {label}"));
+        assert_eq!(page.dom.focused(), Some(field(&page)), "{label}: opened");
+        let root = page.find_where("the page", |id| page.attr(id, "class").is_some_and(|c| c == "ed" || c.starts_with("ed no-"))).expect("the page");
+        page.dom.focus(root);
+        open(&s);
+        page.redraw();
+        assert_eq!(page.dom.focused(), Some(field(&page)), "{label}: asked for again");
+    }
+}
+
 // FR-L31.42 (#1158): a menu request the renderer reports over the gutter opens the breakpoint menu for
 // that line; the same request over the text does not.
 #[test]
@@ -2902,6 +3003,33 @@ fn tab_menu_items(page: &Page) -> Vec<NodeId> {
     page.connected().into_iter().filter(|&id| page.attr(id, "role").as_deref() == Some("menuitem") && is_inside(page, id, menu)).collect()
 }
 
+// FR-L31.5 (#1658): a right press at a place on the page opens the menu of the tab drawn there, and
+// its 닫기 closes that tab only, whichever tab is current.
+#[test]
+fn fr_l31_5_close_in_a_tabs_menu_closes_the_tab_under_the_press_only() {
+    use dioxus_compose::html::PointerKind;
+    let _guard = crate::app::services::test_guard();
+    let all = ["/w/a.rs", "/w/b.rs", "/w/c.rs"];
+    for (i, path) in all.into_iter().enumerate() {
+        let mut page = page_with_three_tabs();
+        let (_, boxes) = super::page::strip_boxes(super::shared().window, 3).expect("the strip is laid out");
+        // 20 dp in: on the icon, away from the close button at the end.
+        let (dx, dy) = (20.0_f32, 10.0_f32);
+        let hit = page.dom.hit_test(boxes[i].left as f32 + dx, boxes[i].top as f32 + dy).expect("something is drawn there");
+        let tab = tab_node(&page, path);
+        assert!(is_inside(&page, hit, tab), "{path} is what the press finds");
+        page.dom.pointer_event(tab, &PointerInput::new(PointerKind::ContextMenu, dx, dy));
+        page.dom.render();
+        assert_eq!(super::shared().tab_menu.peek().as_ref().map(|menu| menu.path.clone()).as_deref(), Some(path));
+
+        let close = tab_menu_items(&page)[0];
+        assert!(page.dom.click_node(close).is_some());
+        page.dom.render();
+        let left: Vec<String> = all.into_iter().filter(|p| *p != path).map(str::to_owned).collect();
+        assert_eq!(tab_order(), left, "닫기 in the menu of {path}");
+    }
+}
+
 #[test]
 fn fr_l31_5_the_tab_menu_opened_by_key_stands_under_its_tab_and_escape_gives_the_tab_the_keyboard_back() {
     let _guard = crate::app::services::test_guard();
@@ -2943,6 +3071,7 @@ fn fr_l31_5_escape_closes_a_tab_menu_the_pointer_opened_and_gives_the_file_the_k
         page.dom.render();
         assert!(super::shared().tab_menu.peek().is_none(), "Escape on the page: {on_page}");
         assert_eq!(page.sent().iter().filter(|c| *c == "focus /w/a.rs").count(), 1, "the open file takes the keyboard");
+        assert_eq!(super::shared().pending_focus.borrow_mut().take().as_deref(), Some("/w/a.rs"), "its editor as well, not the session alone");
     }
 }
 

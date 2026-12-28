@@ -113,7 +113,7 @@ impl AgentRun for ScriptedRun {
             .send(AgentEvent::ToolCall { call_id: format!("call-{}", self.turn), name: tool.into(), input: input.clone() })
             .await?;
         self.events
-            .send(AgentEvent::ApprovalRequested { approval_id, tool: tool.into(), input, needs_person: false })
+            .send(AgentEvent::ApprovalRequested { approval_id, tool: tool.into(), input, needs_person: false, no_allow_once: false })
             .await?;
         Ok(())
     }

@@ -142,7 +142,7 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
           TARGET: ${{ matrix.target }}
         run: |
-          python3 .github/scripts/checks/elf-glibc.py "stage/ember-server-$TAG-$TARGET"/ember-* "stage/ember-node-$TAG-$TARGET"/ember-*
+          python3 .github/scripts/checks/elf-glibc.py "stage/ember-server-$TAG-$TARGET" "stage/ember-node-$TAG-$TARGET"
           bash .github/scripts/release/check-oldest-linux.sh programs "dist/ember-server-$TAG-$TARGET.tar.gz" "dist/ember-node-$TAG-$TARGET.tar.gz"
       - uses: actions/upload-artifact@v4
         with:
@@ -309,7 +309,7 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
           TARGET: ${{ matrix.target }}
         run: |
-          python3 .github/scripts/checks/elf-glibc.py stage/linux-payload/ember-*
+          python3 .github/scripts/checks/elf-glibc.py stage/linux-payload
           bash .github/scripts/release/check-oldest-linux.sh client "dist/ember-app-$TAG-$TARGET.deb"
       # x86_64 only: Flathub builds the other architectures from the same manifest. The manifest
       # wraps the built programs in an archive (a top directory holding the executable and what

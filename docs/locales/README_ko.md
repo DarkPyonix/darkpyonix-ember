@@ -58,8 +58,8 @@ Ember 는 세 개의 프로그램입니다.
 
 클라이언트는 HTTP 로 `ember-server` 와 통신합니다. `ember-server` 는 각 컴퓨터에 HTTP 로, 또는
 [letify-link](https://crates.io/crates/letify-link) 기반 P2P 전송(TCP 위의 Noise 세션, 홀 펀칭, 메인 서버 릴레이)으로 연결합니다.
-darkpyonix.dev 허브를 쓰면 일회용 코드로 컴퓨터를 GitHub 계정에 연결합니다. 그래서 주소를
-입력하거나 포트를 열 필요가 없습니다.
+darkpyonix.dev 허브는 아직 열리지 않았습니다. 열리면 일회용 코드로 컴퓨터를 GitHub 계정에 연결하므로,
+주소를 입력하거나 포트를 열 필요가 없습니다.
 
 ---
 
@@ -78,7 +78,7 @@ Ember 는 [초기 릴리스](https://github.com/DarkPyonix/darkpyonix-ember/rele
 | 컴퓨터와 전환 | 부분 | 같은 Mac 의 두 번째 노드로 검증했고, 물리적으로 다른 두 컴퓨터 사이는 아직입니다([#6](https://github.com/DarkPyonix/darkpyonix-ember/issues/6)). |
 | 프로젝트 마운트 | 부분 | 작성했지만 실제 Mac mini 나 Raspberry Pi 에서 돌려 보지 않았습니다([#6](https://github.com/DarkPyonix/darkpyonix-ember/issues/6)). |
 | P2P 전송 | 부분 | 메모리 내 네트워크에서 테스트했고, 실제 네트워크 측정은 남아 있습니다([#10](https://github.com/DarkPyonix/darkpyonix-ember/issues/10)). |
-| darkpyonix.dev 허브 | 부분 | 가짜 허브로 테스트했습니다. 허브 주소는 아직 정하는 중입니다([#62](https://github.com/DarkPyonix/darkpyonix-ember/issues/62)). |
+| darkpyonix.dev 허브 | 아직 열리지 않음 | Ember 쪽은 작성했고 가짜 허브로 테스트했습니다. 허브가 배포되지 않아 연결하면 실패합니다. |
 | 네이티브 클라이언트 | 부분 | HTTP 로 `ember-server` 에 붙어 동작합니다. macOS 에서 확인했습니다. Windows, Linux, Android 는 확인이 더 필요하고, iOS 클라이언트는 없습니다([#9](https://github.com/DarkPyonix/darkpyonix-ember/issues/9)). |
 | Open IDE | 부분 | 대화에서 VS Code 와 JetBrains Gateway 를 엽니다. Ember 자체 에디터는 계획입니다([#32](https://github.com/DarkPyonix/darkpyonix-ember/issues/32)). |
 | 영구 터미널 | 부분 | [#26](https://github.com/DarkPyonix/darkpyonix-ember/issues/26) |

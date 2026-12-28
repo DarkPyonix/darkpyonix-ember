@@ -4258,11 +4258,11 @@ mod tests {
         use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
         use compose_rust::{EventPayload, PropertyKind};
         let _guard = crate::app::services::test_guard();
-        let kept: Rc<RefCell<Option<MutableState<AgentStore>>>> = Rc::default();
-        let out = kept.clone();
-        let mut host = Host::new(move || {
-            let out = out.clone();
-            Box::new(Recomposer::new(move || {
+        thread_local! {
+            static KEPT: RefCell<Option<MutableState<AgentStore>>> = const { RefCell::new(None) };
+        }
+        let mut host = Host::new(|| {
+            Box::new(Recomposer::new(|| {
                 let p = Profile { proxy: Some("http://127.0.0.1:4000".into()), ..profile_of("pf-1", AgentHarness::Codex) };
                 let first = p.clone();
                 let store = remember(move || {
@@ -4270,7 +4270,7 @@ mod tests {
                     s.profiles = vec![first];
                     mutable_state_of(s)
                 });
-                *out.borrow_mut() = Some(store);
+                KEPT.with(|k| *k.borrow_mut() = Some(store));
                 ProfileCard(p, true, &AgentsLive::default(), &store, false);
             }))
         });
@@ -4291,7 +4291,7 @@ mod tests {
         let handler = |want: PropertyKind| handlers(want).into_iter().find(|(node, _)| *node == field).map(|(_, h)| h);
         let change = handler(PropertyKind::OnValueChange).expect("typing is heard");
         let lost = handler(PropertyKind::OnFocusLost).expect("leaving is heard");
-        let proxy = || kept.borrow().as_ref().unwrap().get().profiles[0].proxy.clone().unwrap();
+        let proxy = || KEPT.with(|k| k.borrow().expect("the card is drawn")).get().profiles[0].proxy.clone().unwrap();
 
         host.dispatch(HostEvent::new(field, lost, EventPayload::FocusLost)).expect("blur");
         assert_eq!(proxy(), "http://127.0.0.1:4000", "nothing was typed");

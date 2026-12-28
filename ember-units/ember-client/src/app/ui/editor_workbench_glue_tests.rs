@@ -3159,6 +3159,71 @@ fn fr_l31_5_escape_closes_a_tab_menu_the_pointer_opened_and_gives_the_file_the_k
     }
 }
 
+// FR-L31.29 (#1673): a tab closed from its menu leaves the keyboard in the editor of the current tab,
+// and on the page when no file is left. It was lost with the menu, and no shortcut worked.
+#[test]
+fn fr_l31_29_closing_a_tab_from_its_menu_gives_the_keyboard_back() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = page_with_three_tabs();
+    for (generation, path) in [(1, "/w/a.rs"), (2, "/w/b.rs"), (3, "/w/c.rs")] {
+        page.deliver(SessionUpdate::Opened { uri: UriComponents::remote("test", path), generation, text: "x".into(), language_id: "rust".into(), tab_width: 4 });
+    }
+    let s = super::shared();
+    s.pending_focus.borrow_mut().take();
+    let mut tab_menu = s.tab_menu;
+    let choose = |page: &mut Page, path: &str, item: usize| {
+        tab_menu.set(Some(super::TabMenu { path: path.into(), x: 340.0, y: 60.0, by_key: false }));
+        page.redraw();
+        let node = tab_menu_items(page)[item];
+        page.dom.focus(node);
+        s.pending_focus.borrow_mut().take();
+        page.dom.click_node(node);
+    };
+    choose(&mut page, "/w/b.rs", 0);
+    page.dom.render();
+    assert_eq!(tab_order(), ["/w/a.rs", "/w/c.rs"]);
+    assert_eq!(s.pending_focus.borrow_mut().take().as_deref(), Some("/w/a.rs"), "the editor of the current tab");
+
+    // 모두 닫기 is the fourth item.
+    choose(&mut page, "/w/a.rs", 3);
+    page.dom.render();
+    assert_eq!(tab_order(), Vec::<String>::new());
+    page.press_chord(None, Action::Find, Code::KeyP);
+    assert!(*s.palette_open.peek(), "the chord reaches the page");
+}
+
+// FR-L31.29 (#1673): the file tree's context menu has the keyboard while it is open. Escape closes it,
+// in the menu and on the page, and the row it was opened on has the keyboard again.
+#[test]
+fn fr_l31_29_escape_closes_the_file_trees_menu_and_gives_the_row_the_keyboard_back() {
+    use crate::app::ui::editor_tree_menu::{self as tm, TreeMenuAt};
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open();
+    page.click_row();
+    let row = |page: &Page| page.find_where("the a.rs tree row", |id| page.attr(id, "role").as_deref() == Some("treeitem") && page.attr(id, "aria-label").as_deref() == Some("a.rs")).expect("the row");
+    for (at, on_page) in [(TreeMenuAt::Keyboard, false), (TreeMenuAt::Pointer { x: 40.0, y: 200.0 }, false), (TreeMenuAt::Pointer { x: 40.0, y: 200.0 }, true)] {
+        tm::open(at);
+        page.redraw();
+        let item = |page: &Page, label: &str| page.find("aria-label", label).unwrap_or_else(|| panic!("no item {label}"));
+        assert_eq!(page.dom.focused(), Some(item(&page, "새 파일")), "{at:?}: the menu has the keyboard");
+        page.dom.key_down(item(&page, "새 파일"), Key::ArrowDown, Code::ArrowDown, Modifiers::empty());
+        page.dom.render();
+        assert_eq!(page.dom.focused(), Some(item(&page, "새 폴더")), "{at:?}: Down");
+        let node = if on_page { page.find("class", "ed").expect("the page's key listener (.ed)") } else { item(&page, "새 폴더") };
+        page.dom.key_down(node, Key::Escape, Code::Escape, Modifiers::empty());
+        page.dom.render();
+        assert_eq!(tm::open_menu(), None, "{at:?}, on the page: {on_page}");
+        assert_eq!(page.dom.focused(), Some(row(&page)), "{at:?}, on the page: {on_page}");
+    }
+    // 이름 바꾸기 opens a field, which keeps the keyboard.
+    tm::open(TreeMenuAt::Keyboard);
+    page.redraw();
+    page.click("aria-label", "이름 바꾸기");
+    let focused = page.dom.focused().expect("something has the keyboard");
+    assert_ne!(focused, row(&page));
+    assert!(super::shared().prompt.peek().is_some());
+}
+
 // FR-B5: two windows of one editor share the documents, so which one a window shows is its own
 // tabs' business, not that of the document the session opened last.
 #[test]

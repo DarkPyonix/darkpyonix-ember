@@ -355,9 +355,10 @@ pub struct Profile {
     pub threshold: u8,
     pub policy: Routing,
     pub on_fail: OnFail,
-    /// The optional model proxy (FR-U6): a free-text endpoint label. `None` is the harness's
-    /// own provider.
+    /// The base URL of the model proxy (FR-U6). `None` is the harness's own provider.
     pub proxy: Option<String>,
+    /// The API-key provider whose key the proxy takes, by id. It goes with the proxy.
+    pub proxy_provider: Option<String>,
 }
 
 /// What the client knows of one account for routing: remaining usage is `None` because the
@@ -560,19 +561,27 @@ pub fn next_profile_id(profiles: &[Profile]) -> (String, String) {
     (format!("pf-{n}"), format!("새 프로필 {n}"))
 }
 
-/// A new profile: fixed on `account`, waiting on failure, 90% threshold.
-pub fn new_profile(profiles: &[Profile], harness: AgentHarness, account: &str) -> Profile {
+/// Whether a harness can have accounts of its own (FR-U1). Antigravity keeps its login in one fixed
+/// place, so its profile names no account.
+pub fn accounts_supported(h: AgentHarness) -> bool {
+    h != AgentHarness::Antigravity
+}
+
+/// A new profile: fixed on `account` (none for a harness without accounts), waiting on failure,
+/// 90% threshold.
+pub fn new_profile(profiles: &[Profile], harness: AgentHarness, account: Option<&str>) -> Profile {
     let (id, name) = next_profile_id(profiles);
     Profile {
         id,
         name,
         harness,
         mode: AccountMode::Fixed,
-        accounts: vec![account.to_string()],
+        accounts: account.map(str::to_string).into_iter().collect(),
         threshold: 90,
         policy: Routing::Order,
         on_fail: OnFail::Wait,
         proxy: None,
+        proxy_provider: None,
     }
 }
 
@@ -1050,6 +1059,7 @@ pub fn profile_to_server(p: &Profile) -> Option<crate::core::api::ServerProfile>
         }
         .into(),
         proxy: p.proxy.clone(),
+        proxy_provider: p.proxy_provider.clone(),
     })
 }
 
@@ -1079,6 +1089,7 @@ pub fn profile_from_server(p: &crate::core::api::ServerProfile) -> Option<Profil
             _ => return None,
         },
         proxy: p.proxy.clone(),
+        proxy_provider: p.proxy_provider.clone(),
     })
 }
 
@@ -1725,6 +1736,7 @@ mod tests {
             policy: Routing::Order,
             on_fail: OnFail::NextAccount,
             proxy: None,
+            proxy_provider: None,
         }
     }
 
@@ -2153,7 +2165,7 @@ mod tests {
             profile_of("seed-codex", AgentHarness::Codex),
         ];
         assert_eq!(next_profile_id(&ps).0, "pf-4");
-        let p = new_profile(&ps, AgentHarness::Codex, "c1");
+        let p = new_profile(&ps, AgentHarness::Codex, Some("c1"));
         assert_eq!(p.accounts, s(&["c1"]));
         assert_eq!(p.mode, AccountMode::Fixed);
         assert_eq!(p.on_fail, OnFail::Wait);
@@ -2595,6 +2607,7 @@ mod tests {
             policy: Routing::MostLeft,
             on_fail: OnFail::NextAccount,
             proxy: None,
+            proxy_provider: None,
         }
     }
 

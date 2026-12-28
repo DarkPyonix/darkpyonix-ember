@@ -273,6 +273,13 @@ impl Accounts {
         let this = self.clone();
         sessions.add_start_hook(Arc::new(move |rec| this.start_env(rec.agent, rec.account_id.as_deref())));
         let this = self.clone();
+        // An error fails the start: on the harness's own provider the conversation would go to a
+        // place the profile does not name.
+        sessions.add_start_config_hook(Arc::new(move |rec, req| {
+            req.env.extend(this.profile_proxy_env(rec)?);
+            Ok(())
+        }));
+        let this = self.clone();
         sessions.add_event_hook(Arc::new(move |ev| {
             if let Err(e) = this.on_event(ev) {
                 tracing::warn!(session = %ev.session_id, "account limit tracking failed: {e:#}");
@@ -292,6 +299,30 @@ impl Accounts {
             (Some(id), Ok(iso)) => iso.env(&self.dir_of(id)),
             _ => Vec::new(),
         }
+    }
+
+    /// The environment that sends the session's agent through the model proxy of the profile it
+    /// follows (FR-L17, FR-U6). Read at every start, so a changed profile holds from the next one.
+    /// Empty without a proxy, and for a member that names its own ([`crate::members::install`]).
+    fn profile_proxy_env(&self, rec: &crate::store::SessionRecord) -> anyhow::Result<Vec<(String, String)>> {
+        let Some(profile) = profiles::followed(&self.store, rec.agent, rec.account_id.as_deref())? else {
+            return Ok(Vec::new());
+        };
+        let Some(endpoint) = &profile.body.proxy else { return Ok(Vec::new()) };
+        if self.store.session_proxy(&rec.id)?.is_some() {
+            return Ok(Vec::new());
+        }
+        let name = &profile.body.name;
+        let key = match &profile.body.proxy_provider {
+            Some(id) => {
+                let key = secrets::provider_key(&self.store, &self.secrets, id)?
+                    .ok_or_else(|| anyhow::anyhow!("the key of the model proxy of profile {name} was deleted"))?;
+                Some(key.expose().to_string())
+            }
+            None => None,
+        };
+        crate::members::proxy_env_with(rec.agent, endpoint, key)
+            .map_err(|e| anyhow::anyhow!("the model proxy of profile {name}: {e}"))
     }
 
     /// The account's directory. Derived from the id when the row is gone, so a session never

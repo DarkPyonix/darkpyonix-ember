@@ -60,8 +60,8 @@ Ember is three programs.
 
 The client talks to `ember-server` over HTTP. `ember-server` reaches each computer over HTTP or
 over a peer-to-peer transport built on [letify-link](https://crates.io/crates/letify-link) (Noise
-sessions over TCP, with hole punching and the main server as relay). The darkpyonix.dev hub lets a computer join your GitHub account with a
-one-time code, so you do not type addresses or open ports.
+sessions over TCP, with hole punching and the main server as relay). The darkpyonix.dev hub is not open yet; once it is,
+a computer joins your GitHub account with a one-time code, so you do not type addresses or open ports.
 
 ---
 
@@ -81,7 +81,7 @@ update them. The table follows the
 | Computers and switching | partial | Verified with a second node on the same Mac, not yet between two separate computers ([#6](https://github.com/DarkPyonix/darkpyonix-ember/issues/6)). |
 | Project mount | partial | Written; not yet run on a real Mac mini or Raspberry Pi ([#6](https://github.com/DarkPyonix/darkpyonix-ember/issues/6)). |
 | Peer-to-peer transport | partial | Tested on an in-memory network; the real-network measurement is pending ([#10](https://github.com/DarkPyonix/darkpyonix-ember/issues/10)). |
-| darkpyonix.dev hub | partial | Tested against a fake hub. Its address is still being decided ([#62](https://github.com/DarkPyonix/darkpyonix-ember/issues/62)). |
+| darkpyonix.dev hub | not open yet | Ember's side is written and tested against a fake hub. The hub itself is not deployed, so linking to it fails. |
 | Native client | partial | Runs against `ember-server` over HTTP. Checked on macOS; Windows, Linux and Android need more checks, and there is no iOS client ([#9](https://github.com/DarkPyonix/darkpyonix-ember/issues/9)). |
 | Open IDE | partial | VS Code and JetBrains Gateway open from a conversation. Ember's own editor is planned ([#32](https://github.com/DarkPyonix/darkpyonix-ember/issues/32)). |
 | Persistent terminals | partial | [#26](https://github.com/DarkPyonix/darkpyonix-ember/issues/26) |

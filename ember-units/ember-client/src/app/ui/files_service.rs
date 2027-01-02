@@ -173,8 +173,11 @@ fn state_of(s: TransferStatus) -> TransferState {
     }
 }
 
-fn result_of(r: TransferResult) -> HistoryResult {
-    match r {
+fn result_of(r: &wire::HistoryRecord) -> HistoryResult {
+    if r.reason.as_deref() == Some("device_removed") {
+        return HistoryResult::DeviceRemoved;
+    }
+    match r.result {
         TransferResult::Done => HistoryResult::Done,
         TransferResult::Failed => HistoryResult::Failed,
         TransferResult::Declined => HistoryResult::Declined,
@@ -370,7 +373,7 @@ impl Book {
                     (None, wire::TransferDirection::Receive) => Direction::Receive,
                 },
                 size: h.size,
-                result: result_of(h.result),
+                result: result_of(h),
                 when: when_text(now_ms, h.timestamp_ms),
                 timestamp_ms: (h.timestamp_ms > 0).then_some(h.timestamp_ms),
             }
@@ -823,6 +826,7 @@ impl TransferService for ServerTransferService {
             if let Err(e) = result {
                 notify(match e.status() {
                     Some(404) => "이미 끝난 요청입니다.",
+                    Some(403) => "연결을 끊은 기기의 요청입니다.",
                     Some(410) => "만료된 요청입니다.",
                     _ => ACTION_FAILED,
                 });
@@ -1180,6 +1184,23 @@ mod tests {
         assert_eq!(when_text(NOW, NOW - 3 * 3_600_000), "최근 3시간 전");
         assert_eq!(when_text(NOW, NOW - 3 * 86_400_000), "이전 3일 전");
         assert_eq!(when_text(NOW, 0), "");
+    }
+
+    /// FR-F9, #1656.
+    #[test]
+    fn fr_f9_the_history_says_that_the_device_was_removed() {
+        let mut row = json!({
+            "id": "tr-9", "name": "a.bin", "device": "phone", "direction": "receive", "size": 4,
+            "result": "cancelled", "reason": "device_removed", "timestamp_ms": NOW
+        });
+        let read = |row: &serde_json::Value| result_of(&serde_json::from_value(row.clone()).unwrap());
+        assert_eq!(read(&row), HistoryResult::DeviceRemoved);
+        assert_eq!(HistoryResult::DeviceRemoved.label(), "기기 연결이 끊김");
+        // A reason this app does not know is the plain result.
+        row["reason"] = json!("something_else");
+        assert_eq!(read(&row), HistoryResult::Cancelled);
+        row.as_object_mut().unwrap().remove("reason");
+        assert_eq!(read(&row), HistoryResult::Cancelled);
     }
 
     #[test]

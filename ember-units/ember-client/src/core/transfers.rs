@@ -127,6 +127,9 @@ pub struct HistoryRecord {
     pub direction: TransferDirection,
     pub size: u64,
     pub result: TransferResult,
+    /// Why it ended, where the result does not say it (`device_removed`).
+    #[serde(default)]
+    pub reason: Option<String>,
     pub timestamp_ms: i64,
 }
 

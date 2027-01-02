@@ -24,7 +24,10 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 
-pub use fence::{BlockError, a2ui_blocks, is_a2ui_lang, rebuild_surfaces};
+pub use fence::{
+    ACTION_LANG, BlockError, SentAction, a2ui_blocks, is_a2ui_action_lang, is_a2ui_lang, parse_action, plain_text,
+    rebuild_surfaces,
+};
 pub use message::{Children, Component, ComponentKind, Message, parse_block, parse_message};
 pub use store::{Press, Surface, SurfaceStore, validate_components};
 

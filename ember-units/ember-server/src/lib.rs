@@ -45,6 +45,7 @@ pub mod subagents;
 pub mod timeline;
 pub mod transfers;
 pub mod transport;
+pub mod ui_text;
 pub mod usage;
 pub mod vscode_extensions;
 

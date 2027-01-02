@@ -635,6 +635,10 @@ fn editor_pane() -> Element {
                 handle.reveal(version, CodeRange::of(goto.line, goto.col, goto.line, goto.col), compose_rust::schema::RevealAlign::Center);
                 let mut pos_sig = s.position;
                 pos_sig.set((goto.line as usize + 1, goto.col as usize + 1));
+                // The preview script captures a connected editor after this line (FR-L37 (e)).
+                if crate::app::capture::ON {
+                    tracing::info!("the editor shows the asked line");
+                }
             }
         }
     // FR-L31.29: a file chosen to be edited has the keyboard as soon as its editor is on screen.

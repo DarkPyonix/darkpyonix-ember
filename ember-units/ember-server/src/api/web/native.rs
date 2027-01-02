@@ -81,7 +81,7 @@ struct Answer {
 /// The device an app is for.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Device {
+pub(super) struct Device {
     os: String,
     arch: String,
 }

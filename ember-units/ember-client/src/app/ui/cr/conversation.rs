@@ -2500,7 +2500,7 @@ mod tests {
             })
             .expect("the transcript's list");
         let (bytes, _) = host
-            .dispatch(HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: 200 }))
+            .dispatch(HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: 200, first_visible: 0, focused: None }))
             .expect("range");
         all.extend(texts(&decode_batch(bytes).expect("decode")));
         let event = HostEvent::new(0, 0, EventPayload::WindowSizeChanged {

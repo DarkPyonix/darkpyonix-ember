@@ -7,6 +7,8 @@ prints five values together (procmem.py): working set, private working set, priv
 memory and graphics memory (dedicated, shared). The verdict uses the largest of them.
 
 States (--state, one or more):
+  alone    the app with no server to reach, on its main screen. It needs no ember-server, so a
+           released app can be measured by itself. It is less than `home`, which has data to show
   empty    the app on a server with no project
   home     Home alone, with a project and its conversation on the server and nothing opened: what
            somebody has in front of them right after the start
@@ -19,7 +21,7 @@ A VS Code window is not measured here yet: it needs a DarkPyonix manager with an
 
 Each state is read --settle seconds after it is reached, and again after --rest seconds without input.
 
-  cold_start_ms  from just before the process starts to `compose-rust: first frame drawn` in its log
+  cold_start_ms  from just before the process starts to the renderer's line for the first frame in its log
 
 Machine-readable lines, the medians of the runs:
   NFR-L1 os=.. scale=<percent> state=.. at=<seconds> part=<all|app|server|web> ws=.. private_ws=.. private=.. shared=.. gpu_dedicated=.. gpu_shared=.. runs=..
@@ -39,11 +41,13 @@ Exit status: 1 when a state is not reached or a value cannot be read, or when a 
 moves memory, and a value the system does not give is printed as `none`.
 
 Usage: nfr-l1.py --app <ember-app> --server-bin <ember-server, or EMBER_SERVER_BIN> [--state empty long]
+       nfr-l1.py --app <ember-app> --state alone
 On headless Linux run it under `xvfb-run -a`. Reads the standard library only.
 """
 import argparse
 import os
 import platform
+import re
 import shutil
 import socket
 import statistics
@@ -62,8 +66,10 @@ import memmap  # noqa: E402
 import procmem  # noqa: E402
 import winlist  # noqa: E402
 
-FIRST_FRAME = "compose-rust: first frame drawn"
-STATES = ("empty", "home", "asked", "long", "web")
+# What the renderers write: macOS (behind the date and process NSLog adds) and Linux the first, Windows
+# the second, when the frame is given to the screen.
+FIRST_FRAME = re.compile(rb"compose-rust: (first frame drawn|dcomp: first frame shown)\b")
+STATES = ("alone", "empty", "home", "asked", "long", "web")
 WINDOWS_ONLY = ("asked", "long", "web")
 
 
@@ -186,18 +192,18 @@ def wait_first_frame(proc, log_path, started, timeout):
         if proc.poll() is not None:
             break
         with open(log_path, "rb") as f:
-            if FIRST_FRAME.encode() in f.read():
+            if FIRST_FRAME.search(f.read()):
                 return (time.monotonic() - started) * 1000
         time.sleep(0.01)
     state = "exited with %s" % proc.poll() if proc.poll() is not None else "timed out"
     with open(log_path, "rb") as f:
         tail = f.read()[-2000:].decode("utf-8", "replace")
-    raise RuntimeError("no '%s' (%s); the log ends:\n%s" % (FIRST_FRAME, state, tail))
+    raise RuntimeError("no first frame in the log (%s); it ends:\n%s" % (state, tail))
 
 
 def reach(state, proc, relay, roots, timeout):
     """Brings the started app to `state`, or fails."""
-    if state in ("empty", "home"):
+    if state in ("alone", "empty", "home"):
         return
     if state == "asked":
         return ask_windows(proc.pid, "")
@@ -223,8 +229,11 @@ def one_run(app, server_bin, state, settle, rest, timeout, map_to=None, scale=No
     sockets = []
     log = open(log_path, "wb")
     try:
-        server, url, token, folder = start_server(server_bin, root)
-        sockets.append(folder)
+        if state == "alone":
+            url, token = "http://127.0.0.1:%d" % free_port(), ""
+        else:
+            server, url, token, folder = start_server(server_bin, root)
+            sockets.append(folder)
         if state in ("home", "long", "web"):
             # The server made its database; the conversation is written while it is stopped.
             stop(server)
@@ -233,20 +242,22 @@ def one_run(app, server_bin, state, settle, rest, timeout, map_to=None, scale=No
             sockets.append(folder)
         if state == "web":
             long_conversation.record_open_screen(data)
-        relay = Relay(int(url.rsplit(":", 1)[1]))
+        if server:
+            relay = Relay(int(url.rsplit(":", 1)[1]))
         # The client too keeps its key in a file, not in the keystore of whoever measures (FR-S13).
-        env = dict(os.environ, EMBER_SERVER_URL=relay.url, EMBER_SERVER_TOKEN=token, EMBER_DATA_DIR=data,
+        env = dict(os.environ, EMBER_SERVER_URL=relay.url if relay else url, EMBER_SERVER_TOKEN=token, EMBER_DATA_DIR=data,
                    EMBER_KEYSTORE="file")
         started = time.monotonic()
         proc = subprocess.Popen([app], env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         cold_ms = wait_first_frame(proc, log_path, started, timeout)
-        roots = {proc.pid: "app", server.pid: "server"}
+        running = [("app", proc)] + ([("server", server)] if server else [])
+        roots = {process.pid: name for name, process in running}
         reach(state, proc, relay, roots, timeout)
         readings = []
         reached = time.monotonic()
         for seconds in [settle] + ([rest] if rest else []):
             time.sleep(max(0.0, reached + seconds - time.monotonic()))
-            for name, process in (("app", proc), ("server", server)):
+            for name, process in running:
                 if process.poll() is not None:
                     raise RuntimeError("the %s exited with %s before the reading at %g s" % (name, process.poll(), seconds))
             readings.append((seconds, procmem.tree(roots)))
@@ -326,6 +337,9 @@ def report(state, runs, target, scale=None):
 
 
 def main(argv=None):
+    # A window's title may be Korean, and Windows gives a pipe a code page that has no Hangul.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--app", required=True, help="path to the built ember-app")
     ap.add_argument("--server-bin", default=os.environ.get("EMBER_SERVER_BIN"),
@@ -340,8 +354,8 @@ def main(argv=None):
     ap.add_argument("--target-mb", type=float, default=float(os.environ.get("NFR_L1_TARGET_MB") or 0),
                     help="fail when a verdict is above this; 0 (default) only reports")
     args = ap.parse_args(argv)
-    if not args.server_bin:
-        ap.error("--server-bin or EMBER_SERVER_BIN is required")
+    if not args.server_bin and args.state != ["alone"]:
+        ap.error("--server-bin or EMBER_SERVER_BIN is required, except for the state alone")
     only = [s for s in args.state if s in WINDOWS_ONLY]
     if only and platform.system() != "Windows":
         ap.error("the state %s is opened through UI Automation, which is on Windows" % only[0])

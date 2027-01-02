@@ -60,6 +60,12 @@ fn write(path: &Path, text: &str) {
 
 async fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
+    let tools = web::native::Tools::in_folders(vec![dir.path().join("tools")]);
+    world_with(dir, tools).await
+}
+
+/// A world whose native builds (FR-L41.5) use `tools`.
+async fn world_with(dir: tempfile::TempDir, tools: web::native::Tools) -> World {
     let root = dir.path().join("node").canonicalize_or_create();
     write(&root.join("work/page/index.html"), "<h1>dashboard</h1>");
     write(&root.join("work/page/assets/app.js"), "console.log('app')");
@@ -83,7 +89,7 @@ async fn world() -> World {
     let data = dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
     let mcp = McpRegistry::open(store.clone(), &data).unwrap();
-    let native = web::native::Builds::new(data.join("web-native"), web::native::Tools::in_folders(vec![dir.path().join("tools")]));
+    let native = web::native::Builds::new(data.join("web-native"), tools);
     let app = web::router(sessions.clone(), computers.clone(), a2a.clone(), native).merge(tools::router(store.clone(), mcp));
     let token = auth::load_or_create_token(&data).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -699,4 +705,131 @@ async fn fr_l41_5_an_old_rust_is_named() {
         assert!(a.json()["reason"]["error"].as_str().unwrap().contains("1.80.1"), "{}", a.text());
     })
     .await;
+}
+
+/// The same with this computer's own cargo and compiler, and the built app started on a screen.
+/// It needs the network, a display and many minutes, so only `test-native-build.yml` runs it. The
+/// line that starts `NATIVE-BUILD` holds what it measured.
+#[cfg(all(unix, feature = "native-build"))]
+mod native_build {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
+
+    /// What compose-rust prints once a window's first frame is drawn.
+    const FIRST_FRAME: &str = "compose-rust: first frame drawn";
+    /// The longest the app may take to draw it. A CI runner draws without a graphics card.
+    const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(120);
+
+    const PAGE: &str = r##"<!doctype html>
+<html lang="en"><head><title>Sales {board}</title>
+<link rel="stylesheet" href="assets/site.css">
+<style>.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }</style>
+</head><body>
+<header style="display: flex; gap: 8px"><h1>Sales {2027}</h1><img src="assets/mark.svg" alt="mark"></header>
+<main class="grid">
+  <section><h2>Cities</h2><table><thead><tr><th>City</th><th>Sold</th></tr></thead>
+  <tbody><tr><td>서울</td><td>42</td></tr><tr><td>Busan</td><td>17</td></tr></tbody></table></section>
+  <section><h2>Chart</h2><svg width="120" height="40" viewBox="0 0 120 40"><rect width="42" height="40" fill="currentColor"/></svg>
+  <ul><li>one</li><li><a href="#x">two</a></li></ul></section>
+  <form><label for="q">Query</label><input id="q" type="text" value="a"><select><option selected>One</option></select><button>Go</button></form>
+</main></body></html>"##;
+
+    /// The build of `id`, asked for and waited for, and the seconds it took.
+    async fn build(w: &World, id: &str) -> u64 {
+        let begun = Instant::now();
+        let a = w.owner("POST", &format!("/api/web-native/{id}"), Some(this_device())).await;
+        assert_eq!(a.status, StatusCode::ACCEPTED, "{}", a.text());
+        // The server ends a build after an hour by itself. Each question starts cargo and the
+        // compiler for their versions, so they are seconds apart.
+        let end = loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let a = w.owner("GET", &format!("/api/web-native/{id}?{}", here()), None).await;
+            let build = a.json()["build"].clone();
+            if build["state"] != "building" {
+                break build;
+            }
+        };
+        assert_eq!(end["state"], "done", "{}", end["error"].as_str().unwrap_or_default());
+        begun.elapsed().as_secs()
+    }
+
+    fn size_of(path: &Path) -> u64 {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        if !meta.is_dir() {
+            return meta.len();
+        }
+        std::fs::read_dir(path).unwrap().map(|e| size_of(&e.unwrap().path())).sum()
+    }
+
+    /// Starts `program` with its output in `log`, and ends it once its window has drawn.
+    fn first_frame(program: &Path, log: &Path) -> Duration {
+        let out = std::fs::File::create(log).unwrap();
+        let begun = Instant::now();
+        let mut app = Command::new(program)
+            .stdin(Stdio::null())
+            .stdout(out.try_clone().unwrap())
+            .stderr(out)
+            .spawn()
+            .expect("the built app starts");
+        let said = || String::from_utf8_lossy(&std::fs::read(log).unwrap()).into_owned();
+        let drawn = loop {
+            if said().contains(FIRST_FRAME) {
+                break Ok(begun.elapsed());
+            }
+            if let Some(status) = app.try_wait().unwrap() {
+                break Err(format!("the app ended ({status}) before its window drew"));
+            }
+            if begun.elapsed() > FIRST_FRAME_TIMEOUT {
+                break Err(format!("no window drew within {} s", FIRST_FRAME_TIMEOUT.as_secs()));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let _ = app.kill();
+        let _ = app.wait();
+        drawn.unwrap_or_else(|why| panic!("{why}:\n{}", said()))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn fr_l41_5_a_real_cargo_builds_an_app_whose_window_draws() {
+        let w = world_with(tempfile::tempdir().unwrap(), web::native::Tools::from_env()).await;
+        let page = w.root.join("work/page");
+        write(&page.join("index.html"), PAGE);
+        write(&page.join("assets/site.css"), "body { margin: 0; font-family: sans-serif; } h1 { color: #336; }");
+        write(
+            &page.join("assets/mark.svg"),
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#c33"/></svg>"##,
+        );
+        // The world's page has a script file that this page does not name.
+        let id = w.show("page", "Sales").await.json()["id"].as_str().unwrap().to_string();
+        let a = w.owner("GET", &format!("/api/web-native/{id}?{}", here()), None).await;
+        assert_eq!(a.json()["reason"], Value::Null, "{}", a.text());
+        assert_eq!(a.json()["report"]["verdict"], "full", "{}", a.text());
+
+        let first = build(&w, &id).await;
+        let a = w.owner("GET", &format!("/api/web-native/{id}/app?{}", here()), None).await;
+        assert_eq!(a.status, StatusCode::OK, "{}", a.text());
+        // What the client does with it: one file in a folder of its own.
+        let program = w._dir.path().join("installed/program");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, &a.body).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let log = w._dir.path().join("app.log");
+        let drawn = tokio::task::spawn_blocking(move || first_frame(&program, &log)).await.unwrap();
+
+        // Another text on the page: only the app itself is built again.
+        write(&page.join("index.html"), &PAGE.replace("Busan", "Daegu"));
+        let next = build(&w, &id).await;
+
+        const MB: u64 = 1_000_000;
+        // The harness leaves the test's name without a line end, so this starts a line.
+        println!(
+            "\nNATIVE-BUILD os={} arch={} first_build_s={first} next_build_s={next} program_mb={} kept_mb={} first_frame_ms={}",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            a.body.len() as u64 / MB,
+            size_of(&w._dir.path().join("data/web-native")) / MB,
+            drawn.as_millis(),
+        );
+    }
 }

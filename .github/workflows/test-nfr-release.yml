@@ -36,7 +36,7 @@ jobs:
           mkdir -p .scratch/release && cd .scratch/release
           gh release download "$RELEASE" -R "$GITHUB_REPOSITORY" -p "$zip" -p SHA256SUMS
           grep "$zip\$" SHA256SUMS | sha256sum -c -
-          unzip -q "$zip" -d app
+          python -I -m zipfile -e "$zip" app
           ls -l app
       # The pinned toolkit's own tool. A runner's screen is smaller than Ember's window.
       - name: Build the display scale tool and take the largest screen

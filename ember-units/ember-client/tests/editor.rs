@@ -1887,6 +1887,21 @@ mod fr_l31_tabs {
         assert_eq!(t.paths(), vec!["/w/a.rs", "/w/b.rs"]);
     }
 
+    /// `editor.formatOnSave` changes the document on its way to the disk, and the tab still closes.
+    #[test]
+    fn fr_l31_17_a_tab_closes_on_a_save_that_formatted_it() {
+        let mut t = tabs(&["/w/a.rs", "/w/b.rs"]);
+        t.set_dirty("/w/a.rs", true);
+        t.set_dirty("/w/b.rs", true);
+        let request = t.close_all_request();
+        t.begin_close(&request, DirtyChoice::Save, |_| Some(7));
+        t.save_moved("/w/a.rs", 9);
+        assert!(t.save_finished("/w/a.rs", SaveOutcome { version: Some(9), ..SAVED_AT_7 }));
+        // An edit typed after the formatter keeps the other one open.
+        t.save_moved("/w/b.rs", 9);
+        assert!(!t.save_finished("/w/b.rs", SaveOutcome { version: Some(10), ..SAVED_AT_7 }));
+    }
+
     #[test]
     fn fr_l31_tabs_dont_save_closes_all_at_once_and_cancel_closes_none() {
         let mut t = tabs(&["/w/a.rs", "/w/b.rs"]);

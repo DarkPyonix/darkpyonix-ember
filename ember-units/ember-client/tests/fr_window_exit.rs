@@ -52,6 +52,7 @@ const CASES: &[Case] = &[
     ("fr_l31_1_closing_an_editor_keeps_the_app_and_the_last_window_runs_shutdown", fr_l31_1_closing_an_editor_keeps_the_app_and_the_last_window_runs_shutdown),
     ("fr_p8_windows_open_writes_user_close_removes_and_exit_keeps", fr_p8_windows_open_writes_user_close_removes_and_exit_keeps),
     ("fr_p8_windows_a_window_left_open_is_not_opened_twice", fr_p8_windows_a_window_left_open_is_not_opened_twice),
+    ("fr_p8_windows_a_start_right_after_a_kill_opens_the_window_again", fr_p8_windows_a_start_right_after_a_kill_opens_the_window_again),
     ("fr_p8_windows_a_window_opens_again_on_its_port", fr_p8_windows_a_window_opens_again_on_its_port),
     ("fr_p8_windows_a_window_ends_with_the_app_once_its_text_is_kept", fr_p8_windows_a_window_ends_with_the_app_once_its_text_is_kept),
     ("fr_p8_windows_a_question_is_gone_once_it_is_answered", fr_p8_windows_a_question_is_gone_once_it_is_answered),
@@ -354,11 +355,14 @@ fn fr_p8_windows_child_stands_in_for_the_vscode_window(dir: PathBuf) {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
             let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&told).unwrap();
             writeln!(file, "{line}").unwrap();
-            while line == "app-ended" && !kept.exists() {
-                std::thread::sleep(Duration::from_millis(20));
-            }
             if line == "app-ended" {
-                break;
+                let kept = kept.clone();
+                std::thread::spawn(move || {
+                    while !kept.exists() {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    std::process::exit(0);
+                });
             }
         }
         std::process::exit(0);
@@ -542,6 +546,46 @@ fn fr_p8_windows_a_window_ends_with_the_app_once_its_text_is_kept() {
     std::fs::write(dir.join(TEXT_KEPT), "").unwrap();
     assert_eq!(helper.wait_end(dir, 1).code(), Some(0), "not a user's close");
     assert_eq!(load(&record).windows, [entry], "it opens again at the next start");
+}
+
+/// FR-P8 (3), #1667: a start right after a kill finds the window of the killed run still closing. It
+/// opens the window once that one is gone, and not when the user closed it there.
+fn fr_p8_windows_a_start_right_after_a_kill_opens_the_window_again() {
+    for user_closes in [false, true] {
+        let dir = scratch_dir();
+        let dir = dir.path();
+        let record = dir.join(OPEN_WINDOWS_FILE);
+        let entry = WindowEntry {
+            kind: WindowKind::Vscode,
+            computer: "node-a".into(),
+            project: "alpha".into(),
+            folder: "/a".into(),
+            session: "s-a".into(),
+            opened_at_ms: 1,
+        };
+        record_in(&record, entry.clone()).unwrap();
+        let mut closing = Helper::start_with(dir, &["--end-with-app"], Stdio::piped());
+        closing.wait_opened(dir, 1);
+        drop(closing.0.stdin.take());
+        wait_told(dir, &["app-ended"]);
+
+        // The new run's helper has found the old window once it asks for it to be shown.
+        let mut next = Helper::start(dir);
+        wait_told(dir, &["app-ended", "show"]);
+        assert!(next.0.try_wait().unwrap().is_none(), "it waits for the closing window");
+        assert_eq!(opened(dir), 1);
+        if user_closes {
+            std::fs::write(dir.join(USER_CLOSES), "").unwrap();
+            assert_eq!(closing.wait_end(dir, 1).code(), Some(WEBVIEW_USER_CLOSED_EXIT_CODE));
+            assert_eq!(next.wait_end(dir, 1).code(), Some(WINDOW_ALREADY_OPEN_EXIT_CODE));
+            assert!(load(&record).windows.is_empty(), "the user closed it");
+        } else {
+            std::fs::write(dir.join(TEXT_KEPT), "").unwrap();
+            assert_eq!(closing.wait_end(dir, 2).code(), Some(0));
+            next.wait_opened(dir, 2);
+            assert_eq!(load(&record).windows, [entry]);
+        }
+    }
 }
 
 /// The file whose lock the question's process holds while it runs.

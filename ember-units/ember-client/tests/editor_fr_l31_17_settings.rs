@@ -260,6 +260,16 @@ fn fr_l31_17_editor_settings_follow_the_scopes_and_the_language() {
 }
 
 #[test]
+fn fr_l31_17_word_wrap_has_the_four_modes_of_code_oss() {
+    use compose_rust::code::WordWrap as Widget;
+    let wrap = |user: &str| ember_client::app::ui::editor_settings::word_wrap(&EditorSettings::resolve(&scopes("", user, "", ""), None));
+    assert_eq!(wrap("{}"), None);
+    assert_eq!(wrap(r#"{ "editor.wordWrap": "on", "editor.wordWrapColumn": 40 }"#), Some(Widget::Viewport));
+    assert_eq!(wrap(r#"{ "editor.wordWrap": "wordWrapColumn" }"#), Some(Widget::Column(80)));
+    assert_eq!(wrap(r#"{ "editor.wordWrap": "bounded", "editor.wordWrapColumn": 0 }"#), Some(Widget::Bounded(1)));
+}
+
+#[test]
 fn fr_l31_17_editor_settings_ignore_values_of_the_wrong_type() {
     let s = scopes(
         "",

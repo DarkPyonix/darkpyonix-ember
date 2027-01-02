@@ -415,7 +415,8 @@ pub fn open_vscode_launch(launch: &crate::core::api::VsCodeLaunch, relay: IdeRel
 pub const WEBVIEW_USER_CLOSED_EXIT_CODE: i32 = 3;
 
 /// The exit code of a `--vscode-window` helper whose window another helper already shows
-/// (FR-P8 (3)): it opened nothing, and the window stays recorded.
+/// (FR-P8 (3)), or showed until the user closed it a moment ago: it opened nothing, and left the
+/// record as it was.
 pub const WINDOW_ALREADY_OPEN_EXIT_CODE: i32 = 4;
 
 /// Whether a window process's exit `code` says the user closed it (not a quit, a crash or the

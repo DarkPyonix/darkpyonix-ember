@@ -14,7 +14,7 @@ use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, ShapeRole, TypeRole};
 
 use super::components::{
-    AppButton, ButtonKind, Choice, ChoiceButton, ChoiceRow, Clickable, EmberSheet, InsetPanel, Label, Pill, PillTone,
+    AppButton, ButtonKind, Choice, ChoiceButton, ChoiceRow, Clickable, EmberSheetSized, InsetPanel, Label, Pill, PillTone, SHEET_WIDTH_DEFAULT,
     SheetFooter, Txt,
 };
 use super::theme::*;
@@ -71,7 +71,7 @@ fn PerOpening(open: bool, content: impl FnOnce()) {
     }
 }
 
-/// The settings modal (`EmberSheet`), composed with `open` and `on_dismiss`. Its sections read
+/// The settings modal (`EmberSheetSized`), composed with `open` and `on_dismiss`. Its sections read
 /// their lists at each opening.
 pub fn SettingsSheet(open: bool, on_dismiss: impl FnMut() + Clone + 'static) {
     let close_footer = on_dismiss.clone();
@@ -79,7 +79,7 @@ pub fn SettingsSheet(open: bool, on_dismiss: impl FnMut() + Clone + 'static) {
     let w = crate::app::ui::window_size::current_window_size();
     let body_h = super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, super::components::SHEET_HEADER_CHROME_H + super::components::SHEET_FOOTER_H);
     let body_scroll = compose_rust::ui::remember_scroll_state();
-    EmberSheet("설정", open, on_dismiss, None, move || {
+    EmberSheetSized("설정", open, SHEET_WIDTH_DEFAULT, false, on_dismiss, None, move || {
         { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &body_scroll, modifier = Modifier::new().fill_max_width().max_height(body_h), content = move || PerOpening(open, SettingsContent)) };
         SheetFooter(move || {
             let dismiss = close_footer.clone();

@@ -308,6 +308,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("GET", "/api/web-native/{screen}", Token),
     ("POST", "/api/web-native/{screen}", Token),
     ("GET", "/api/web-native/{screen}/app", Token),
+    ("POST", "/api/web-native/{screen}/page", Token),
     ("GET", "/api/web-snapshots/{screen}", Token),
     ("DELETE", "/api/web/{screen}", Token),
     ("GET", "/api/web/{screen}", Token),

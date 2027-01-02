@@ -36,6 +36,15 @@ const LOADING: &[&str] = &["srcset", "sizes", "integrity", "crossorigin", "nonce
 /// attribute stays present in the app.
 const BOOLEAN: &[&str] = &["checked", "disabled", "selected", "open", "readonly", "required", "multiple", "hidden", "autofocus", "novalidate", "reversed"];
 
+/// The `<input>` types whose value is written by the page's author and not typed.
+const AUTHORED: &[&str] = &["button", "submit", "reset", "checkbox", "radio"];
+
+/// Elements inside a line of text; every other one starts a line of its own in [`words`].
+const INLINE: &[&str] = &[
+    "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "del", "dfn", "em", "i", "img", "ins", "kbd", "label",
+    "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "td", "th", "time", "u", "var", "wbr",
+];
+
 /// A node of the body as the app carries it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Out {
@@ -52,11 +61,13 @@ pub(crate) struct Page {
     pub(crate) report: Report,
 }
 
-pub(crate) fn translate(snapshot: &Snapshot, entry: &str, html: &str) -> Result<Page, Error> {
+/// `captured`: `html` is a page as it stood in a window, so what was typed into it is left out.
+pub(crate) fn translate(snapshot: &Snapshot, entry: &str, html: &str, captured: bool) -> Result<Page, Error> {
     let doc = Html::parse_document(html);
     let mut walk = Walk {
         snapshot,
         base: dir_of(entry).to_string(),
+        captured,
         report: Collector::default(),
         assets: Assets::default(),
         sheets: Vec::new(),
@@ -88,6 +99,33 @@ pub(crate) fn translate(snapshot: &Snapshot, entry: &str, html: &str) -> Result<
     })
 }
 
+/// The words of the body: a line for each block, cells and inline elements in one line.
+pub(crate) fn words(body: &[Out]) -> String {
+    fn add(nodes: &[Out], lines: &mut Vec<String>) {
+        for node in nodes {
+            match node {
+                Out::Text(t) => lines.last_mut().expect("there is a line").push_str(t),
+                Out::Element { tag, children, .. } => {
+                    let block = !INLINE.contains(&tag.as_str());
+                    if block {
+                        lines.push(String::new());
+                    }
+                    add(children, lines);
+                    if block {
+                        lines.push(String::new());
+                    } else if matches!(tag.as_str(), "td" | "th") {
+                        lines.last_mut().expect("there is a line").push(' ');
+                    }
+                }
+            }
+        }
+    }
+    let mut lines = vec![String::new()];
+    add(body, &mut lines);
+    let lines = lines.iter().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "));
+    lines.filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
 fn has_content(nodes: &[Out]) -> bool {
     nodes.iter().any(|n| match n {
         Out::Element { .. } => true,
@@ -99,6 +137,7 @@ struct Walk<'s> {
     snapshot: &'s Snapshot,
     /// The entry page's folder, which the page's references resolve against.
     base: String,
+    captured: bool,
     report: Collector,
     assets: Assets,
     sheets: Vec<String>,
@@ -181,7 +220,8 @@ impl Walk<'_> {
             }
             t if KEPT.contains(&t) => {
                 let attrs = self.attrs(el);
-                let children = if VOID.contains(&t) { Vec::new() } else { self.children(el)? };
+                let typed = self.captured && (t == "textarea" || is_editable(el));
+                let children = if typed || VOID.contains(&t) { Vec::new() } else { self.children(el)? };
                 Ok(vec![Out::Element { tag: t.to_string(), attrs, children }])
             }
             _ => {
@@ -209,7 +249,7 @@ impl Walk<'_> {
                 self.report.add(Kind::ScriptLost, format!("{name} on <{tag}>"));
                 continue;
             }
-            if LOADING.contains(&name) {
+            if LOADING.contains(&name) || (self.captured && name == "value" && is_typed(el)) {
                 continue;
             }
             let value = match name {
@@ -401,6 +441,16 @@ impl Walk<'_> {
         let bytes = self.snapshot.get(path).unwrap_or_default();
         String::from_utf8(bytes.to_vec()).map_err(|_| Error::NotUtf8(path.to_string()))
     }
+}
+
+/// An `<input>` a person types or picks a value in, or a hidden one.
+fn is_typed(el: ElementRef) -> bool {
+    let kind = el.value().attr("type").unwrap_or("text").to_ascii_lowercase();
+    el.value().name() == "input" && !AUTHORED.contains(&kind.as_str())
+}
+
+fn is_editable(el: ElementRef) -> bool {
+    el.value().attr("contenteditable").is_some_and(|v| !v.eq_ignore_ascii_case("false"))
 }
 
 /// `onclick`, `onload` and the rest: script.

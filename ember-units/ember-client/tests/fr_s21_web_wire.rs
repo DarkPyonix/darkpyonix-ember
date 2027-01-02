@@ -15,7 +15,8 @@ use serde_json::json;
 use ember_client::app::installed_apps::{error_text, AppError, NATIVE_NEEDS_SERVER};
 use ember_client::app::native_app;
 use ember_client::core::api::{
-    Api, CliWeb, LostKind, NativeBuild, NativeStatus, NativeVerdict, ToolsCatalog, WebRequest, WebScreen, WebSnapshotError, WebSource,
+    Api, CapturedPage, CliWeb, LostKind, NativeBuild, NativeStatus, NativeVerdict, ToolsCatalog, WebRequest, WebScreen, WebSnapshotError,
+    WebSource,
 };
 use ember_client::core::transcript::{Transcript, TranscriptItem};
 use ember_client::core::wire::{AgentEvent, StoredEvent};
@@ -171,6 +172,7 @@ async fn record(State(log): State<Log>, method: Method, uri: Uri, headers: Heade
             let asked = log.lock().unwrap().iter().filter(|s| s.method == Method::GET).count();
             Json(native_json(json!({"state": if asked < 3 { "building" } else { "done" }}))).into_response()
         }
+        (Method::POST, "/api/web-native/w1/page") => (StatusCode::CREATED, Json(json!({"page": "p1"}))).into_response(),
         (Method::GET, "/api/web-native/w1/app") => Bytes::from_static(b"program").into_response(),
         (Method::GET, "/api/web-native/bad") => {
             Json(native_json(json!({"state": "failed", "error": "error: linking failed"}))).into_response()
@@ -186,7 +188,10 @@ async fn record(State(log): State<Log>, method: Method, uri: Uri, headers: Heade
 }
 
 fn native_json(build: serde_json::Value) -> serde_json::Value {
-    json!({"report": {"verdict": "full", "items": []}, "reason": null, "build": build})
+    json!({
+        "contents": {"title": "T", "text": "", "chars": 0, "images": 0},
+        "report": {"verdict": "full", "items": []}, "reason": null, "build": build
+    })
 }
 
 async fn mock() -> (Api, Log) {
@@ -306,6 +311,7 @@ async fn fr_s21_web_snapshot_bytes_and_needs_server() {
 #[test]
 fn fr_l41_5_the_servers_answer_decodes() {
     let s: NativeStatus = serde_json::from_str(include_str!("../../ember-server/vectors/web_native/answer.json")).unwrap();
+    assert_eq!((s.contents.text.as_str(), s.contents.chars, s.contents.images), ("Seoul 42\nBusan 17", 17, 1));
     assert_eq!(s.report.verdict, NativeVerdict::Partial);
     assert_eq!(s.report.items[1].kind, LostKind::ScriptLost);
     assert_eq!((s.report.items[1].count, s.report.items[1].first.len()), (2, 2));
@@ -317,19 +323,36 @@ fn fr_l41_5_the_servers_answer_decodes() {
 async fn fr_l41_5_the_client_waits_for_the_build_and_takes_the_program() {
     let (api, log) = mock().await;
     let now = std::time::Duration::from_millis(1);
-    let program = native_app::program(&api, "w1", now).await.unwrap();
+    let program = native_app::program(&api, "w1", None, now).await.unwrap();
     assert_eq!(&program[..], b"program");
     let seen = log.lock().unwrap().clone();
     let device: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
-    assert_eq!(device, json!({"os": std::env::consts::OS, "arch": std::env::consts::ARCH}));
+    assert_eq!(device, json!({"os": std::env::consts::OS, "arch": std::env::consts::ARCH, "page": null}));
     let query = format!("?os={}&arch={}", std::env::consts::OS, std::env::consts::ARCH);
     assert_eq!(seen[1].uri, format!("/api/web-native/w1{query}"));
     assert_eq!(seen.last().unwrap().uri, format!("/api/web-native/w1/app{query}"));
 
-    let failed = native_app::program(&api, "bad", now).await.unwrap_err();
+    let failed = native_app::program(&api, "bad", None, now).await.unwrap_err();
     assert!(matches!(&failed, AppError::Native(t) if t.contains("error: linking failed")), "{failed:?}");
-    let cli = native_app::program(&api, "cli", now).await.unwrap_err();
+    let cli = native_app::program(&api, "cli", None, now).await.unwrap_err();
     assert_eq!(error_text(&cli), NATIVE_NEEDS_SERVER);
-    let old = native_app::program(&api, "old", now).await.unwrap_err();
+    let old = native_app::program(&api, "old", None, now).await.unwrap_err();
     assert!(error_text(&old).contains("rustup update"), "{old:?}");
+}
+
+/// FR-L41.1 (4): the captured page goes to the server first, and every later call names it.
+#[tokio::test]
+async fn fr_l41_1_the_captured_page_is_named_in_every_call() {
+    let (api, log) = mock().await;
+    let page = CapturedPage { base: "a.html".into(), html: "<p>서울".into() };
+    let (_, name) = native_app::check_captured(&api, "w1", &page).await.unwrap();
+    assert_eq!(name, "p1");
+    native_app::program(&api, "w1", Some(&name), std::time::Duration::from_millis(1)).await.unwrap();
+    let seen = log.lock().unwrap().clone();
+    assert_eq!((&seen[0].method, seen[0].uri.as_str()), (&Method::POST, "/api/web-native/w1/page"));
+    let body: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert_eq!(body, json!({"base": "a.html", "html": "<p>서울"}));
+    for call in &seen[1..] {
+        assert!(call.uri.ends_with("&page=p1") || call.body.contains("\"page\":\"p1\""), "{call:?}");
+    }
 }

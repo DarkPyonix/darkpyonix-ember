@@ -248,8 +248,9 @@ fn present_window() -> Result<PathBuf, AppError> {
 
 /// Installs `screen` in `mode` for this user: for the offline page, the server's snapshot is
 /// fetched first, and for a native app the server builds it first. The app's icon is the page's,
-/// else Ember's ([`app_icon`]). Returns the apps afterwards.
-pub async fn install(screen: WebScreen, mode: AppMode) -> Result<Vec<InstallRecord>, AppError> {
+/// else Ember's ([`app_icon`]). `page` names the captured page a native app is built from
+/// ([`native_app::check_captured`]). Returns the apps afterwards.
+pub async fn install(screen: WebScreen, mode: AppMode, page: Option<String>) -> Result<Vec<InstallRecord>, AppError> {
     let dir = data_dir()?;
     let api = crate::app::services::services().client.api();
     // One install of a screen's native app at a time, until its files are written.
@@ -267,7 +268,7 @@ pub async fn install(screen: WebScreen, mode: AppMode) -> Result<Vec<InstallReco
                 Err(WebSnapshotError::Api(e)) => return Err(AppError::Server(e.to_string())),
             }
         }
-        AppMode::Native => Content::Program(native_app::program(&api, &screen.id, native_app::POLL).await?),
+        AppMode::Native => Content::Program(native_app::program(&api, &screen.id, page.as_deref(), native_app::POLL).await?),
     };
     let icon = app_icon::of_screen(&api, &screen.id).await;
     blocking(move || {

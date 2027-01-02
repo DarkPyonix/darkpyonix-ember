@@ -112,7 +112,7 @@ fn do_install(st: AppsState, screen: WebScreen, mode: AppMode) {
     if mode == AppMode::Native {
         check_native(st, screen.id);
     } else if start(st, INSTALLING) {
-        run_shared(install(screen, mode), move |r| finish(st, r));
+        run_shared(install(screen, mode, None), move |r| finish(st, r));
     }
 }
 
@@ -145,7 +145,7 @@ fn build_native(st: AppsState, screen: WebScreen) {
     }
     st.error.set(None);
     st.native.set(Some((screen.id.clone(), NativeStep::Building)));
-    run_shared(install(screen, AppMode::Native), move |r| {
+    run_shared(install(screen, AppMode::Native, None), move |r| {
         st.native.set(None);
         match r {
             Ok(v) => st.installed.set(Load::Ready(v)),
@@ -154,11 +154,26 @@ fn build_native(st: AppsState, screen: WebScreen) {
     });
 }
 
-/// What a native app of the page would lose, or why the server cannot build it, with the button
-/// that builds it (SPEC `FR-L41.5` (5)).
-pub fn NativeCheck(status: &NativeStatus, build: impl FnMut() + 'static, cancel: impl FnMut() + 'static) {
+/// The height the words of a page scroll in.
+const WORDS_HEIGHT: f32 = 160.0;
+
+/// What a native app of the page holds and loses, or why the server cannot build it, with the
+/// button that builds it (SPEC `FR-L41.5` (5)). `captured`: the page is as its window shows it,
+/// not as its file is.
+pub fn NativeCheck(status: &NativeStatus, captured: bool, build: impl FnMut() + 'static, cancel: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+        if captured {
+            WrapLabel(native_app::CAPTURED, Fs::Sm, Weight::Regular, Some(paint(p.text)), None);
+        } else if native_app::has_scripts(status) {
+            WrapLabel(native_app::FROM_WINDOW, Fs::Sm, Weight::Regular, Some(paint(p.text)), None);
+        }
+        WrapLabel(&native_app::contents_line(&status.contents), Fs::Xs, Weight::Regular, Some(paint(p.text_2)), None);
+        if !status.contents.text.is_empty() {
+            { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(WORDS_HEIGHT).background(paint(p.surface_2)).padding(SP[1]), {
+                WrapLabel(&status.contents.text, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), None);
+            }) };
+        }
         WrapLabel(native_app::verdict_line(status.report.verdict), Fs::Sm, Weight::Regular, Some(paint(p.text)), None);
         for lost in &status.report.items {
             WrapLabel(&native_app::lost_line(lost), Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
@@ -296,7 +311,7 @@ pub fn AppsBody(st: AppsState) {
                                 NativeStep::Building => WrapLabel(native_app::BUILDING, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), None),
                                 NativeStep::Checked(status) => {
                                     let screen = screen.clone();
-                                    NativeCheck(&status, move || build_native(st, screen.clone()), move || st.native.set(None))
+                                    NativeCheck(&status, false, move || build_native(st, screen.clone()), move || st.native.set(None))
                                 }
                             },
                             _ => {}
@@ -414,9 +429,10 @@ mod tests {
     /// SPEC FR-L41.5 (5): the report and the reason are on the screen before anything is built.
     #[test]
     fn fr_l41_5_the_native_check_shows_the_report_and_the_reason() {
-        use crate::core::api::{Lost, LostKind, NativeBuild, NativeReason, NativeReport, NativeVerdict};
+        use crate::core::api::{Lost, LostKind, NativeBuild, NativeContents, NativeReason, NativeReport, NativeVerdict};
         let _guard = crate::app::services::test_guard();
         let status = NativeStatus {
+            contents: NativeContents { title: "T".into(), text: "서울 42".into(), chars: 5, images: 0 },
             report: NativeReport {
                 verdict: NativeVerdict::Static,
                 items: vec![Lost { kind: LostKind::ScriptLost, count: 1, first: vec!["<script>".into()] }],
@@ -425,19 +441,27 @@ mod tests {
             build: NativeBuild::None,
         };
         let want = [
+            "서울 42".to_string(),
+            native_app::contents_line(&status.contents),
             native_app::verdict_line(NativeVerdict::Static).to_string(),
             native_app::lost_line(&status.report.items[0]),
             native_app::reason_line(status.reason.as_ref().unwrap()),
             native_app::BUILD.to_string(),
         ];
-        let mut host = Host::new(move || {
+        for (captured, line, other) in
+            [(true, native_app::CAPTURED, native_app::FROM_WINDOW), (false, native_app::FROM_WINDOW, native_app::CAPTURED)]
+        {
             let status = status.clone();
-            Box::new(Recomposer::new(move || NativeCheck(&status, || {}, || {})))
-        });
-        let raw = host.rebuild().expect("rebuild").to_vec();
-        let all = texts(&decode_batch(&raw).expect("decode"));
-        for want in want {
-            assert!(all.contains(&want), "missing {want}: {all:?}");
+            let mut host = Host::new(move || {
+                let status = status.clone();
+                Box::new(Recomposer::new(move || NativeCheck(&status, captured, || {}, || {})))
+            });
+            let raw = host.rebuild().expect("rebuild").to_vec();
+            let all = texts(&decode_batch(&raw).expect("decode"));
+            for want in want.iter().map(String::as_str).chain([line]) {
+                assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
+            }
+            assert!(!all.iter().any(|t| t == other), "{all:?}");
         }
     }
 

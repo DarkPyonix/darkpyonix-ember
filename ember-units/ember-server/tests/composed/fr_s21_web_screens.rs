@@ -532,6 +532,7 @@ async fn fr_s20_every_route_needs_the_token_and_passes_the_origin_rule() {
             ("GET", format!("/api/web-native/{id}?os=linux&arch=x86_64")),
             ("POST", format!("/api/web-native/{id}")),
             ("GET", format!("/api/web-native/{id}/app?os=linux&arch=x86_64")),
+            ("POST", format!("/api/web-native/{id}/page")),
         ];
         for (method, uri) in &routes {
             let a = w.send(method, uri, None, &[], None).await;
@@ -689,6 +690,56 @@ async fn fr_l41_5_the_server_builds_the_page_and_hands_out_the_program() {
         assert!(kept.is_dir());
         assert_eq!(w.owner("DELETE", &format!("/api/web/{id}"), None).await.status, StatusCode::NO_CONTENT);
         assert!(!kept.exists());
+    })
+    .await;
+}
+
+/// FR-L41.1 (4): a page drawn by script is built from what a window captured, and only when the
+/// capture is named. What was typed into it is not in the answer or the program.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fr_l41_5_a_captured_page_is_built_in_place_of_the_file() {
+    within(async {
+        let w = world().await;
+        install_tools(&w, "1.101.0");
+        write(&w.root.join("work/drawn/index.html"), "<body><div id=r></div><script>draw()</script></body>");
+        let id = w.show("drawn", "Drawn").await.json()["id"].as_str().unwrap().to_string();
+        let uri = format!("/api/web-native/{id}");
+        let capture = |html: &str| json!({ "base": "", "html": html });
+
+        let html = "<title>Dash</title><table><tr><td>Seoul<td>42</table><input value=typed-name><script></script>";
+        let a = w.owner("POST", &format!("{uri}/page"), Some(capture(html))).await;
+        assert_eq!(a.status, StatusCode::CREATED, "{}", a.text());
+        let page = a.json()["page"].as_str().unwrap().to_string();
+
+        let a = w.owner("GET", &format!("{uri}?{}&page={page}", here()), None).await;
+        assert_eq!(a.json()["contents"], json!({ "title": "Dash", "text": "Seoul 42", "chars": 8, "images": 0 }), "{}", a.text());
+        assert_eq!(a.json()["build"]["state"], "none");
+        assert!(!a.text().contains("typed-name"), "{}", a.text());
+        // Without the name it is the file, which has no words.
+        let a = w.owner("GET", &format!("{uri}?{}", here()), None).await;
+        assert_eq!(a.json()["contents"]["text"], "", "{}", a.text());
+
+        let wanted = json!({ "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "page": page });
+        let a = w.owner("POST", &uri, Some(wanted)).await;
+        assert_eq!(a.status, StatusCode::ACCEPTED, "{}", a.text());
+        let app = format!("{uri}/app?{}&page={page}", here());
+        let program = loop {
+            let a = w.owner("GET", &app, None).await;
+            if a.status == StatusCode::OK {
+                break a.text();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert!(program.contains("Seoul") && !program.contains("typed-name"), "{program}");
+        assert_eq!(w.owner("GET", &format!("{uri}/app?{}", here()), None).await.json()["code"], "not_built");
+
+        // The next capture takes its place, and a screen that is not there has none.
+        assert_eq!(w.owner("POST", &format!("{uri}/page"), Some(capture("<p>next"))).await.status, StatusCode::CREATED);
+        let a = w.owner("GET", &app, None).await;
+        assert_eq!((a.status, a.json()["code"].clone()), (StatusCode::NOT_FOUND, json!("no_page")));
+        let a = w.owner("POST", "/api/web-native/nope/page", Some(capture("<p>x"))).await;
+        assert_eq!(a.status, StatusCode::NOT_FOUND);
     })
     .await;
 }

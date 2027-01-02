@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="csrf-token" content="SECRET-meta">
+<title>주간 판매</title>
+<style id="empty"></style>
+<script>const fromServer = 'SECRET-in-script';</script>
+</head><body onload="void 'SECRET-handler'">
+<!-- SECRET-comment -->
+<h1>판매</h1>
+<table><tbody id="rows"></tbody></table>
+<div id="chart"></div>
+<canvas id="plot" class="wide" width="40" height="20" aria-label="막대"></canvas>
+<img id="made" alt="만든 그림">
+<form>
+  <input id="name" value="SECRET-written-value">
+  <input id="password" type="password">
+  <input type="hidden" value="SECRET-hidden">
+  <input type="submit" value="보내기">
+  <input type="checkbox" value="weekly" checked>
+  <textarea id="memo">SECRET-written-memo</textarea>
+</form>
+<div id="note" contenteditable="true"><p>SECRET-edited</p></div>
+<noscript>SECRET-noscript</noscript>
+<template><p>SECRET-template</p></template>
+<script>
+  document.cookie = 'sid=SECRET-cookie';
+  try { localStorage.setItem('k', 'SECRET-storage'); } catch {}
+  document.getElementById('rows').innerHTML = '<tr><td>서울</td><td>42</td></tr>';
+  document.getElementById('chart').innerHTML = '<svg width="10" height="10"><rect width="5" height="10"/></svg>';
+  document.getElementById('empty').sheet.insertRule('.wide { width: 80px; height: 40px; }');
+  const plot = document.getElementById('plot').getContext('2d');
+  plot.fillRect(0, 0, 10, 20);
+  // A framework writes what is typed into the attribute too.
+  const name = document.getElementById('name');
+  name.value = 'SECRET-typed-name';
+  name.setAttribute('value', 'SECRET-typed-name');
+  document.getElementById('password').value = 'SECRET-password';
+  document.getElementById('password').setAttribute('value', 'SECRET-password');
+  document.getElementById('memo').value = 'SECRET-typed-memo';
+  if (document.adoptedStyleSheets) {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('.adopted { color: red; }');
+    document.adoptedStyleSheets = [sheet];
+  }
+  const drawn = document.createElement('canvas');
+  drawn.width = drawn.height = 4;
+  drawn.toBlob((blob) => { document.getElementById('made').src = URL.createObjectURL(blob); });
+</script>
+</body></html>

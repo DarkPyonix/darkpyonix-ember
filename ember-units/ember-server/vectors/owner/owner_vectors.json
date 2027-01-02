@@ -1395,6 +1395,11 @@
       "class": "token"
     },
     {
+      "method": "POST",
+      "template": "/api/web-native/{screen}/page",
+      "class": "token"
+    },
+    {
       "method": "GET",
       "template": "/api/web-snapshots/{screen}",
       "class": "token"

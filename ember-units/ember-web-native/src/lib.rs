@@ -14,8 +14,8 @@
 //! The same snapshot gives the same project byte for byte: every map is ordered and every
 //! generated name is counted in document order.
 //!
-//! Not here: capturing the settled DOM in the PWA window's webview (FR-L41 (2)) and building
-//! the project for a device (FR-L41.1 (6)); both belong to their own processes.
+//! Not here: capturing the page as it stands after its scripts ran ([`Captured`], FR-L41.1 (4)),
+//! which the PWA window's webview does, and building the project (FR-L41.5), which the server does.
 
 mod assets;
 mod css;
@@ -69,12 +69,34 @@ pub struct Options {
     /// The entry page inside the snapshot; `index.html` when `None` (the screen's `entry`,
     /// FR-S21 (1)).
     pub entry: Option<String>,
+    /// The page as a window captured it, translated in place of the entry page's file.
+    pub captured: Option<Captured>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { package: "ember-web-app".into(), entry: None }
+        Self { package: "ember-web-app".into(), entry: None, captured: None }
     }
+}
+
+/// A page after its scripts ran (FR-L41.1 (4)). What a person can have typed into it is left out
+/// of the app: the value of an `<input>` that is no button or box, and the text of a `<textarea>`
+/// and of an editable element.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Captured {
+    /// The path its references resolve against, inside the snapshot: `sub/page.html`, or empty
+    /// at the top.
+    pub base: String,
+    pub html: String,
+}
+
+/// What of the page goes into the app, for the person who installs it (FR-L41.1 (5)).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Contents {
+    pub title: String,
+    /// The page's words, hidden ones too, a line for each block.
+    pub text: String,
+    pub images: usize,
 }
 
 /// A generated project and what it lost.
@@ -83,6 +105,7 @@ pub struct Translation {
     /// The project's files by path relative to its folder, `/`-separated.
     pub files: BTreeMap<String, Vec<u8>>,
     pub report: Report,
+    pub contents: Contents,
 }
 
 impl Translation {
@@ -118,11 +141,20 @@ pub fn translate(snapshot: &Snapshot, options: &Options) -> Result<Translation, 
         Some(e) => snapshot::normalize(e)?,
         None => "index.html".to_string(),
     };
-    let html = snapshot.get(&entry).ok_or_else(|| Error::NoEntry(entry.clone()))?;
-    let html = std::str::from_utf8(html).map_err(|_| Error::NotUtf8(entry.clone()))?;
-    let page = page::translate(snapshot, &entry, html)?;
+    let page = match &options.captured {
+        Some(c) => {
+            let base = if c.base.is_empty() { String::new() } else { snapshot::normalize(&c.base)? };
+            page::translate(snapshot, &base, &c.html, true)?
+        }
+        None => {
+            let html = snapshot.get(&entry).ok_or_else(|| Error::NoEntry(entry.clone()))?;
+            let html = std::str::from_utf8(html).map_err(|_| Error::NotUtf8(entry.clone()))?;
+            page::translate(snapshot, &entry, html, false)?
+        }
+    };
     let files = emit::project(&options.package, &page);
-    Ok(Translation { files, report: page.report })
+    let contents = Contents { title: page.title, text: page::words(&page.body), images: page.assets.by_url.len() };
+    Ok(Translation { files, report: page.report, contents })
 }
 
 fn valid_package(name: &str) -> bool {

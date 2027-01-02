@@ -4,9 +4,14 @@
 //!
 //! | Method | Path | Body → Response |
 //! | ------ | ---- | --------------- |
-//! | GET    | `/api/web-native/{screen}?os=&arch=` | → [`Answer`]: the coverage report, why it cannot be built here, and the build |
-//! | POST   | `/api/web-native/{screen}` | `{os, arch}` → 202 [`Answer`]; 409 with the reason's code |
-//! | GET    | `/api/web-native/{screen}/app?os=&arch=` | → the built program; 404 `not_built` |
+//! | GET    | `/api/web-native/{screen}?os=&arch=&page=` | → [`Answer`]: what goes in, the coverage report, why it cannot be built here, and the build |
+//! | POST   | `/api/web-native/{screen}` | `{os, arch, page}` → 202 [`Answer`]; 409 with the reason's code |
+//! | GET    | `/api/web-native/{screen}/app?os=&arch=&page=` | → the built program; 404 `not_built` |
+//! | POST   | `/api/web-native/{screen}/page` | `{base, html}`, the page as a window captured it → 201 `{page}` |
+//!
+//! `page` names a captured page (`FR-L41.1` (4)) to build in place of the entry file; without it
+//! the file is built. A captured page is kept in memory only, a screen's last one, and a name that
+//! is gone is 404 `no_page`.
 //!
 //! `os` and `arch` are the asking device's, as Rust names them (`macos`, `aarch64`). One build runs
 //! at a time. The program is kept under the hash of the project it was built from, so a page that
@@ -28,7 +33,7 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ember_platform::os::{self, Os};
-use ember_web_native::{Options, Report, Translation, RUST_VERSION};
+use ember_web_native::{Captured, Contents, Options, Report, Translation, RUST_VERSION};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::process::Command;
@@ -41,6 +46,10 @@ const PACKAGE: &str = "ember-web-app";
 const BUILD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// The longest a tool may take to say its version.
 const TOOL_TIMEOUT: Duration = Duration::from_secs(20);
+/// The largest captured page with the pictures in it.
+pub(super) const MAX_PAGE_BYTES: usize = 16 * 1024 * 1024;
+/// How much of the page's words an answer shows.
+const SHOWN_WORDS: usize = 4000;
 /// How much of cargo's output a failed build shows.
 const SHOWN_LINES: usize = 20;
 const SHOWN_CHARS: usize = 4000;
@@ -73,17 +82,43 @@ pub enum Build {
 
 #[derive(Debug, Serialize)]
 struct Answer {
+    contents: Shown,
     report: Report,
     reason: Option<Reason>,
     build: Build,
 }
 
-/// The device an app is for.
+/// What goes into the app: [`Contents`] with the first [`SHOWN_WORDS`] characters of its text, and
+/// how many there are.
+#[derive(Debug, Serialize)]
+struct Shown {
+    title: String,
+    text: String,
+    chars: usize,
+    images: usize,
+}
+
+impl From<Contents> for Shown {
+    fn from(c: Contents) -> Self {
+        Shown { title: c.title, chars: c.text.chars().count(), text: c.text.chars().take(SHOWN_WORDS).collect(), images: c.images }
+    }
+}
+
+/// The app asked for: the device it is for, and the captured page it is built from.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Device {
+pub(super) struct Wanted {
     os: String,
     arch: String,
+    page: Option<String>,
+}
+
+/// A page as a window captured it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PageBody {
+    base: String,
+    html: String,
 }
 
 /// The tools of this computer.
@@ -132,13 +167,13 @@ impl Tools {
     }
 
     /// Why an app for `device` cannot be built on this computer.
-    async fn reason(&self, device: &Device) -> Option<Reason> {
-        let here = Device { os: std::env::consts::OS.into(), arch: std::env::consts::ARCH.into() };
+    async fn reason(&self, wanted: &Wanted) -> Option<Reason> {
+        let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
         let reason = |code, error| Some(Reason { code, error });
-        if *device != here {
+        if (wanted.os.as_str(), wanted.arch.as_str()) != (os, arch) {
             return reason(
                 "other_system",
-                format!("the server runs on {} {} and builds apps for that system only, not for {} {}", here.os, here.arch, device.os, device.arch),
+                format!("the server runs on {os} {arch} and builds apps for that system only, not for {} {}", wanted.os, wanted.arch),
             );
         }
         let (major, minor) = RUST_VERSION;
@@ -180,12 +215,14 @@ fn shown(output: &str) -> String {
 
 /// The hash of a generated project: every file's path and bytes.
 fn key_of(t: &Translation) -> String {
+    hash_of(t.files.iter().flat_map(|(path, data)| [path.as_bytes(), data.as_slice()]))
+}
+
+fn hash_of<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
     let mut hash = Sha256::new();
-    for (path, data) in &t.files {
-        for part in [path.as_bytes(), data.as_slice()] {
-            hash.update((part.len() as u64).to_le_bytes());
-            hash.update(part);
-        }
+    for part in parts {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part);
     }
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -197,6 +234,8 @@ pub struct Builds {
     dir: PathBuf,
     tools: Tools,
     state: Mutex<Running>,
+    /// Each screen's last captured page under its name.
+    pages: Mutex<HashMap<String, (String, Captured)>>,
 }
 
 #[derive(Default)]
@@ -209,11 +248,20 @@ struct Running {
 
 impl Builds {
     pub fn new(dir: PathBuf, tools: Tools) -> Arc<Self> {
-        Arc::new(Self { dir, tools, state: Mutex::default() })
+        Arc::new(Self { dir, tools, state: Mutex::default(), pages: Mutex::default() })
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, Running> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn pages(&self) -> std::sync::MutexGuard<'_, HashMap<String, (String, Captured)>> {
+        self.pages.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The captured page `name` of `screen`, when it is still its last one.
+    fn page(&self, screen: &str, name: &str) -> Option<Captured> {
+        self.pages().get(screen).filter(|(n, _)| n == name).map(|(_, page)| page.clone())
     }
 
     fn app(&self, screen: &str, key: &str) -> PathBuf {
@@ -307,15 +355,26 @@ fn keep(made: &FsPath, app: &FsPath) -> io::Result<()> {
     std::fs::rename(&part, app)
 }
 
-/// The translation of a screen as its folder is now.
-async fn translated(w: &Web, id: &str) -> Result<(Translation, String), WebError> {
-    let screen = get_screen(w.store(), id).map_err(internal)?.ok_or_else(not_found)?;
-    let Source::Files { computer, root, entry } = screen.source else {
-        return Err(fail(StatusCode::CONFLICT, "needs_server", "needs_server"));
+/// The computer, the folder and the entry page of a `files` screen.
+fn files_of(w: &Web, id: &str) -> Result<(String, String, String), WebError> {
+    match get_screen(w.store(), id).map_err(internal)?.ok_or_else(not_found)?.source {
+        Source::Files { computer, root, entry } => Ok((computer, root, entry)),
+        _ => Err(fail(StatusCode::CONFLICT, "needs_server", "needs_server")),
+    }
+}
+
+/// The translation of a screen as its folder is now, of the captured page `page` when one is named.
+async fn translated(w: &Web, id: &str, page: Option<&str>) -> Result<(Translation, String), WebError> {
+    let (computer, root, entry) = files_of(w, id)?;
+    let captured = match page {
+        Some(name) => Some(w.native.page(id, name).ok_or_else(|| {
+            fail(StatusCode::NOT_FOUND, "no_page", "the captured page is gone: capture it again")
+        })?),
+        None => None,
     };
     let tar = archive(w, &computer, &root).await?;
     tokio::task::spawn_blocking(move || {
-        let t = ember_web_native::translate_tar(&tar, &Options { package: PACKAGE.into(), entry: Some(entry) })
+        let t = ember_web_native::translate_tar(&tar, &Options { package: PACKAGE.into(), entry: Some(entry), captured })
             .map_err(|e| fail(StatusCode::UNPROCESSABLE_ENTITY, "not_translatable", e.to_string()))?;
         let key = key_of(&t);
         Ok((t, key))
@@ -324,26 +383,34 @@ async fn translated(w: &Web, id: &str) -> Result<(Translation, String), WebError
     .map_err(internal)?
 }
 
-pub(super) async fn status(State(w): State<Web>, Path(id): Path<String>, Query(device): Query<Device>) -> Result<Response, WebError> {
-    let (t, key) = translated(&w, &id).await?;
-    let reason = w.native.tools.reason(&device).await;
-    Ok(Json(Answer { report: t.report, reason, build: w.native.of(&id, &key) }).into_response())
+/// Keeps the page a window captured, in place of the screen's last one, and answers its name.
+pub(super) async fn page(State(w): State<Web>, Path(id): Path<String>, Json(b): Json<PageBody>) -> Result<Response, WebError> {
+    files_of(&w, &id)?;
+    let name = hash_of([b.base.as_bytes(), b.html.as_bytes()]);
+    w.native.pages().insert(id, (name.clone(), Captured { base: b.base, html: b.html }));
+    Ok((StatusCode::CREATED, Json(serde_json::json!({ "page": name }))).into_response())
 }
 
-pub(super) async fn start(State(w): State<Web>, Path(id): Path<String>, Json(device): Json<Device>) -> Result<Response, WebError> {
-    let (t, key) = translated(&w, &id).await?;
-    if let Some(reason) = w.native.tools.reason(&device).await {
+pub(super) async fn status(State(w): State<Web>, Path(id): Path<String>, Query(wanted): Query<Wanted>) -> Result<Response, WebError> {
+    let (t, key) = translated(&w, &id, wanted.page.as_deref()).await?;
+    let reason = w.native.tools.reason(&wanted).await;
+    Ok(Json(Answer { contents: t.contents.into(), report: t.report, reason, build: w.native.of(&id, &key) }).into_response())
+}
+
+pub(super) async fn start(State(w): State<Web>, Path(id): Path<String>, Json(wanted): Json<Wanted>) -> Result<Response, WebError> {
+    let (t, key) = translated(&w, &id, wanted.page.as_deref()).await?;
+    if let Some(reason) = w.native.tools.reason(&wanted).await {
         return Err(fail(StatusCode::CONFLICT, reason.code, reason.error));
     }
-    let report = t.report.clone();
+    let (contents, report) = (t.contents.clone().into(), t.report.clone());
     w.native.start(id.clone(), key.clone(), t)?;
-    Ok((StatusCode::ACCEPTED, Json(Answer { report, reason: None, build: w.native.of(&id, &key) })).into_response())
+    Ok((StatusCode::ACCEPTED, Json(Answer { contents, report, reason: None, build: w.native.of(&id, &key) })).into_response())
 }
 
-pub(super) async fn app(State(w): State<Web>, Path(id): Path<String>, Query(device): Query<Device>) -> Result<Response, WebError> {
-    let (_, key) = translated(&w, &id).await?;
+pub(super) async fn app(State(w): State<Web>, Path(id): Path<String>, Query(wanted): Query<Wanted>) -> Result<Response, WebError> {
+    let (_, key) = translated(&w, &id, wanted.page.as_deref()).await?;
     let not_built = || fail(StatusCode::NOT_FOUND, "not_built", "the screen's page as it is now has no built app");
-    if device.os != std::env::consts::OS || device.arch != std::env::consts::ARCH {
+    if wanted.os != std::env::consts::OS || wanted.arch != std::env::consts::ARCH {
         return Err(not_built());
     }
     match tokio::fs::read(w.native.app(&id, &key)).await {
@@ -353,8 +420,9 @@ pub(super) async fn app(State(w): State<Web>, Path(id): Path<String>, Query(devi
     }
 }
 
-/// Forgets the built app of a removed screen.
+/// Forgets the built app and the captured page of a removed screen.
 pub(super) async fn forget(w: &Web, id: &str) {
+    w.native.pages().remove(id);
     w.native.state().failed.remove(id);
     let dir = w.native.dir.join("apps").join(id);
     if let Err(e) = tokio::fs::remove_dir_all(&dir).await {
@@ -385,12 +453,19 @@ mod tests {
         assert_eq!(shown(""), "");
     }
 
+    #[test]
+    fn fr_l41_5_an_answer_shows_the_first_words_and_counts_all() {
+        let shown = Shown::from(Contents { title: "T".into(), text: "가".repeat(SHOWN_WORDS + 5), images: 0 });
+        assert_eq!((shown.text.chars().count(), shown.chars), (SHOWN_WORDS, SHOWN_WORDS + 5));
+    }
+
     /// The answer the client reads (`ember-client/tests/fr_s21_web_wire.rs` decodes the same file).
     #[test]
     fn fr_l41_5_the_answer_is_the_shared_vector() {
         use ember_web_native::{Item, Kind, Verdict};
         let item = |kind, first: &[&str]| Item { kind, count: first.len(), first: first.iter().map(|s| s.to_string()).collect() };
         let answer = Answer {
+            contents: Contents { title: "Dash".into(), text: "Seoul 42\nBusan 17".into(), images: 1 }.into(),
             report: Report {
                 verdict: Verdict::Partial,
                 items: vec![item(Kind::DroppedElement, &["canvas"]), item(Kind::ScriptLost, &["<script>", "onclick"])],

@@ -244,6 +244,10 @@ pub fn router(sessions: Arc<Sessions>, computers: Arc<Computers>, a2a: Arc<A2a>,
         .route("/api/web-snapshots/{screen}", get(snapshot))
         .route("/api/web-native/{screen}", get(native::status).post(native::start))
         .route("/api/web-native/{screen}/app", get(native::app))
+        .route(
+            "/api/web-native/{screen}/page",
+            axum::routing::post(native::page).layer(axum::extract::DefaultBodyLimit::max(native::MAX_PAGE_BYTES)),
+        )
         .with_state(Web { sessions, computers, a2a, native })
 }
 

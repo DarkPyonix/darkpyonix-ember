@@ -29,17 +29,20 @@ thread_local! {
     static FAKE: RefCell<Option<EditorHost>> = const { RefCell::new(None) };
     /// The folder the page under test is opened on ([`Page::open_at`]).
     static FOLDER: RefCell<String> = RefCell::new(ROOT.to_string());
+    /// Whether the page names a server and a computer, which its terminal needs.
+    static SERVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn target() -> EditorTarget {
+    let served = |text: &str| if SERVED.get() { text.to_owned() } else { String::new() };
     EditorTarget {
         project: String::new(),
         folder: FOLDER.with(|f| f.borrow().clone()),
         endpoint: String::new(),
         ose_path: String::new(),
         ticket: String::new(),
-        server_url: String::new(),
-        computer: String::new(),
+        server_url: served("http://127.0.0.1:9"),
+        computer: served("node-a"),
         relay: String::new(),
         session: String::new(),
         vscode: false,
@@ -132,6 +135,7 @@ impl Page {
     /// Makes the host the page on `folder` talks to, connected and with `a.rs` listed.
     fn install_host(folder: &str) -> UnboundedReceiver<HostCommand> {
         FOLDER.with(|f| *f.borrow_mut() = folder.to_string());
+        SERVED.set(false);
         let (host, commands) = EditorHost::fake();
         {
             let mut state = host.state.lock().unwrap();
@@ -579,6 +583,51 @@ fn fr_l31_29_the_editor_has_the_keyboard_when_a_part_beside_it_closes() {
     assert!(super::page::open_find_bar(&s));
     let focus = page.draw().1;
     assert!(!focus.is_empty() && !focus.contains(&editor), "{focus:?}");
+}
+
+// FR-L31.29 (#1666): quick open asked for from a terminal gives the keyboard back to it, as Code-OSS's
+// quick input does, and a chosen file has it.
+#[test]
+fn fr_l31_29_quick_open_from_a_terminal_goes_back_to_it() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open();
+    page.click_row();
+    page.deliver(opened(7));
+    let s = super::shared();
+    let (terminal, _frames) = crate::app::terminal_stream::TerminalHandle::recording();
+    crate::app::ui::editor_terminals::show_only(terminal);
+    SERVED.set(true);
+    let (mut stripes, mut recent) = (s.stripes, s.recent_files);
+    stripes.write().show(crate::app::ui::editor::ToolWindow::Terminal);
+    recent.set(vec![FILE.to_string()]);
+    page.redraw();
+    let terminal = |page: &Page| {
+        page.find_where("the terminal", |id| page.attr(id, "aria-label").as_deref() == Some("터미널 출력") && page.attr(id, "tabindex").as_deref() == Some("0"))
+            .expect("the terminal")
+    };
+    let quick_open = |page: &mut Page| {
+        let node = terminal(page);
+        page.dom.focus(node);
+        page.dom.render();
+        page.press_chord(Some(node), Action::Find, Code::KeyP);
+        assert!(*s.palette_open.peek(), "the chord passes the terminal");
+        page.sent();
+        page.dom.focused().filter(|field| *field != node).expect("the list's field has the keyboard")
+    };
+
+    let field = quick_open(&mut page);
+    page.dom.key_down(field, Key::Escape, Code::Escape, Modifiers::empty());
+    page.dom.render();
+    assert!(!*s.palette_open.peek());
+    assert_eq!(page.dom.focused(), Some(terminal(&page)), "the terminal has it again");
+    assert_eq!(*s.pending_focus.borrow(), None, "and the editor does not take it");
+
+    let field = quick_open(&mut page);
+    page.dom.key_down(field, Key::Enter, Code::Enter, Modifiers::empty());
+    page.dom.render();
+    assert!(!*s.palette_open.peek());
+    assert!(page.sent().contains(&format!("focus {FILE}")), "the chosen file has it");
+    assert_ne!(page.dom.focused(), Some(terminal(&page)));
 }
 
 // FR-L31.29: with no file open the page itself takes the keyboard back, so the shortcuts go on.

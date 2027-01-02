@@ -1,8 +1,7 @@
 //! The transfer client against the real ember-server binary as a subprocess, through its
 //! `/api/transfers` routes (SPEC `FR-F3`, `FR-F4`, `FR-F5`, `FR-F10`, `FR-L27.8`, `FR-D1`, #487).
 
-#[path = "server_bin/mod.rs"]
-mod server_bin;
+use crate::server_bin;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

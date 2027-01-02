@@ -7,8 +7,7 @@
 //! task; a `chat_only` device gets the FR-N8 sentence on the list and on the shell, which does
 //! not retry.
 
-#[path = "server_bin/mod.rs"]
-mod server_bin;
+use crate::server_bin;
 
 use std::time::Duration;
 

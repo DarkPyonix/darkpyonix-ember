@@ -8,8 +8,7 @@
 //! (1), INTENT D55): the relay carries the bytes unchanged, the upgrade goes below the manager's
 //! path with the ticket cookie, and the `auth` message carries the "no token" value.
 
-#[path = "server_bin/mod.rs"]
-mod server_bin;
+use crate::server_bin;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};

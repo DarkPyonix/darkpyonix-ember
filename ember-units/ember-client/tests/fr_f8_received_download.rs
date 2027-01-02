@@ -7,8 +7,7 @@ use std::path::Path;
 use ember_client::core::api::{received_part_path, Api};
 use ember_client::core::transfers::ReceivedFileError;
 
-#[path = "server_bin/mod.rs"]
-mod server_bin;
+use crate::server_bin;
 
 fn put(data: &Path, name: &str, bytes: &[u8]) {
     let path = data.join("received").join(name);

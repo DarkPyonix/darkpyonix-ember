@@ -9,6 +9,8 @@ license = "Apache-2.0"
 publish = false
 # `cargo run` and dx start the GUI endpoint.
 default-run = "ember-app"
+# The test programs are listed below.
+autotests = false
 # Test data (grammar copies with their own licences) never goes into a package. `publish = false` already
 # keeps the crate off crates.io; this keeps the folder out should it ever be packaged.
 exclude = ["tests/fixtures/**"]
@@ -57,6 +59,67 @@ required-features = ["ide-webview"]
 name = "ember-web-window"
 path = "src/bin/ember-web-window.rs"
 required-features = ["web-window"]
+
+# The integration tests are three programs, one module per file of tests/ (SPEC FR-D6): every
+# program links the whole client, and one for each file took 13 minutes of linking and filled the
+# CI runner's disk. `check-client-tests.sh` fails when a file is in none of them.
+[[test]]
+name = "together_editor"
+path = "tests/together/editor.rs"
+
+[[test]]
+name = "together_app"
+path = "tests/together/app.rs"
+
+[[test]]
+name = "together_server"
+path = "tests/together/server.rs"
+
+# The files that stay programs of their own.
+# Sets the proxy and token variables of its process.
+[[test]]
+name = "fr_s11_loopback_no_proxy"
+path = "tests/fr_s11_loopback_no_proxy.rs"
+
+# Sets a variable of its process.
+[[test]]
+name = "fr_l37_review_hooks"
+path = "tests/fr_l37_review_hooks.rs"
+
+# Measures time, so nothing runs beside it (SPEC NFR-B2).
+[[test]]
+name = "nfr_b2_bridge_latency"
+path = "tests/nfr_b2_bridge_latency.rs"
+
+# Run by name by the OSE workflow (`.github/actions/ose-live/`).
+[[test]]
+name = "nfr_w1_extension_regression"
+path = "tests/nfr_w1_extension_regression.rs"
+
+# Run by name with other features (`web-window`) by test.yml.
+[[test]]
+name = "fr_l41_4_web_window"
+path = "tests/fr_l41_4_web_window.rs"
+
+# Run by name on Windows by test.yml.
+[[test]]
+name = "fr_s12_owner_client"
+path = "tests/fr_s12_owner_client.rs"
+
+# Run by name on macOS and Windows by test.yml. It links Oniguruma and no toolkit.
+[[test]]
+name = "onig_link"
+path = "tests/onig_link.rs"
+
+# Runs cargo. It links nothing of the client.
+[[test]]
+name = "no_webview"
+path = "tests/no_webview.rs"
+
+# Runs cargo on crates that must not build.
+[[test]]
+name = "compile_fail"
+path = "tests/compile_fail.rs"
 
 # The window tests that must end a process the way the app ends it (FR-L31.1, FR-P8 (3)). Its own
 # `main` runs each case's child half in a fresh process of this binary, so no lib test is an

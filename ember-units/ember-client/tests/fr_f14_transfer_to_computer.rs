@@ -7,8 +7,7 @@ use std::time::Duration;
 use ember_client::core::api::Api;
 use ember_client::core::transfers::{offer_to, prepare, sha256_hex, upload_to, TransferTarget, UploadEnd, UploadOptions};
 
-#[path = "server_bin/mod.rs"]
-mod server_bin;
+use crate::server_bin;
 
 #[tokio::test]
 async fn fr_f14_upload_to_a_computer_stores_the_file_on_its_node() {

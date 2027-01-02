@@ -4,8 +4,7 @@
 //! `Api`, the app's own calls included; a device not on the allow-list is refused; a revoked
 //! device is refused afterwards; each refusal reads as a Korean sentence.
 
-#[path = "server_bin/mod.rs"]
-mod server_bin;
+use crate::server_bin;
 
 use std::time::Duration;
 

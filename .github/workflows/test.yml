@@ -92,6 +92,12 @@ jobs:
       - name: Unit isolation, no ignored tests self-test
         if: ${{ !cancelled() }}
         run: bash .github/scripts/checks/check-no-ignored-tests.sh --self-test
+      - name: Every client test file is in a test program (FR-D6)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-client-tests.sh
+      - name: Every client test file is in a test program self-test
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/checks/check-client-tests.sh --self-test
       - name: Tests keep Ember's keys in files (FR-S13)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/checks/check-test-keystore.sh
@@ -325,8 +331,8 @@ jobs:
           test -x "$bin" || { echo "ember-node was not built at $bin" >&2; exit 1; }
           echo "EMBER_NODE_BIN=$bin" >> "$GITHUB_ENV"
       # The default features: everything but the IDE window host.
-      # Without debug info: each file in tests/ links the whole client, and with it the 79
-      # programs filled the runner's disk (108 GB free). A panic still names its file and line.
+      # Without debug info, which makes each test program several times larger. A panic still
+      # names its file and line.
       - name: cargo test (client)
         working-directory: ember-units/ember-client
         env:
@@ -347,7 +353,7 @@ jobs:
           CARGO_PROFILE_TEST_DEBUG: "0"
         run: |
           set -o pipefail
-          # The previous step's test executables (one per file in tests/, each a full link of
+          # The previous step's test executables (each a full link of
           # the client) and the client's own artifacts are not reused by the feature build.
           # `cargo clean -p` finds them wherever this cargo's build-dir layout puts them.
           cargo clean -p ember-client

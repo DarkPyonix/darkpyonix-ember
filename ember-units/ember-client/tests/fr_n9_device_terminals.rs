@@ -6,8 +6,7 @@
 //! reader, a `chat_only` device gets the FR-N8 sentence, and the revoked device's reader ends with
 //! the device sentence.
 
-#[path = "server_bin/mod.rs"]
-mod server_bin;
+use crate::server_bin;
 
 use std::time::Duration;
 

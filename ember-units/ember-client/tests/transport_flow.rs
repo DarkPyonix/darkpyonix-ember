@@ -2,8 +2,7 @@
 //! FR-N3, PR-1, FR-D1 test hooks): HTTP calls and the push socket run on transport streams; a
 //! revoked device loses its push connection and cannot reconnect.
 
-#[path = "server_bin/mod.rs"]
-mod server_bin;
+use crate::server_bin;
 
 use std::time::Duration;
 

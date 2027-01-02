@@ -12,7 +12,8 @@ use compose_rust::ui::Modifier;
 use compose_rust::runtime::{MutableState, mutable_state_of, remember_with_key};
 
 use crate::app::ui::conversation::{ConversationDisplayItem, item_key, shell_group_key};
-use crate::app::ui::question::{QuestionCallError, QuestionDraft};
+use crate::app::ui::question::QuestionDraft;
+use crate::core::api::QuestionCallError;
 
 use super::a2ui_view::{A2uiMemory, A2uiTurns};
 use super::conversation::TranscriptDisplayRow;
@@ -146,7 +147,7 @@ impl Follow {
 /// the place runs only this function again while the person scrolls. `held`: a row shows a sheet, so
 /// the list stays where it is.
 #[compose_rust::runtime::Composable]
-fn FollowNewest(list: cu::LazyListState, key: String, rows: usize, last: Option<ConversationDisplayItem>, held: bool) {
+fn FollowRows(list: cu::LazyListState, key: String, rows: usize, last: Option<ConversationDisplayItem>, held: bool) {
     if held {
         // What arrives meanwhile is still new when the hold ends.
         return;
@@ -178,7 +179,7 @@ pub fn TranscriptList(
     a2ui: A2uiTurns,
 ) {
     let list = cu::remember_lazy_list_state();
-    FollowNewest(list.clone(), session.to_string(), items.len(), items.last().cloned(), memory.surfaces.sheet_open());
+    FollowRows(list.clone(), session.to_string(), items.len(), items.last().cloned(), memory.surfaces.sheet_open());
     let (sid, agent) = (session.to_string(), agent.to_string());
     let items = std::rc::Rc::new(items);
     let keys = items.clone();

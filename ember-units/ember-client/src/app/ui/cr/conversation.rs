@@ -16,7 +16,7 @@
 #![allow(non_snake_case)]
 
 use compose_rust::runtime::{
-    MutableState, launched_effect, mutable_state_of, remember, remember_with_key,
+    launched_effect, mutable_state_of, remember, remember_with_key,
 };
 // Ember's reading: a desktop window that has not reported its size yet reads its opened size
 // (FR-L10.3).

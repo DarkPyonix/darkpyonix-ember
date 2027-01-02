@@ -328,7 +328,7 @@ fn fr_l31_17_auto_save_follows_the_settings() {
     assert_eq!(view::auto_save(&s), AutoSave::AfterDelay);
     assert_eq!(saves(page.sent()), [format!("delay save {FILE}")], "turned on with an unsaved file");
     set_user_settings(&mut page, r#"{ "files.autoSave": "onWindowChange" }"#);
-    assert_eq!(saves(page.sent()), [save.clone()]);
+    assert_eq!(saves(page.sent()), std::slice::from_ref(&save));
     set_user_settings(&mut page, r#"{ "files.autoSave": "onWindowChange", "editor.tabSize": 2 }"#);
     assert_eq!(saves(page.sent()), Vec::<String>::new(), "another setting is no reason to save");
 

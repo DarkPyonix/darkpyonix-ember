@@ -30,8 +30,9 @@ Machine-readable lines, the medians of the runs:
 (Windows). On Windows every window of every process is listed with its size in pixels, hidden ones
 too (winlist.py).
 
-They go to stdout and to $GITHUB_STEP_SUMMARY when set. With --map, what the app's process is made of
-goes to that folder (memmap.py, Windows).
+They go to stdout and to $GITHUB_STEP_SUMMARY when set. With --map, the last run also says who holds the
+memory of each process: a line for each owner, and the whole table in that folder (memmap.py on Linux
+and Windows, `vmmap --summary` on macOS).
 
 Exit status: 1 when a state is not reached or a value cannot be read, or when a verdict is above
 --target-mb (or NFR_L1_TARGET_MB; 0 or unset only reports). Nothing here empties a working set or
@@ -57,6 +58,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import long_conversation  # noqa: E402
+import memmap  # noqa: E402
 import procmem  # noqa: E402
 import winlist  # noqa: E402
 
@@ -253,12 +255,10 @@ def one_run(app, server_bin, state, settle, rest, timeout, map_to=None, scale=No
                 for window in windows:
                     print("state=%s at=%g %s" % (state, seconds, winlist.show(window)), flush=True)
                 check_scale(windows, scale)
-            if map_to and platform.system() == "Windows":
-                text = subprocess.run([sys.executable, os.path.join(HERE, "memmap.py"), str(proc.pid)], capture_output=True,
-                                      text=True, check=True).stdout
-                os.makedirs(map_to, exist_ok=True)
-                with open(os.path.join(map_to, "%s%s-%g.txt" % (state, "-%d" % scale if scale else "", seconds)), "w", encoding="utf-8") as f:
-                    f.write(text)
+            if map_to:
+                # After the values are read, because this can bring pages of the process back into RAM.
+                for process in readings[-1][1]:
+                    write_map(map_to, "%s%s-%g" % (state, "-%d" % scale if scale else "", seconds), process)
         return cold_ms, readings
     finally:
         if proc:
@@ -271,6 +271,23 @@ def one_run(app, server_bin, state, settle, rest, timeout, map_to=None, scale=No
         shutil.rmtree(root, ignore_errors=True)
         for folder in sockets:
             shutil.rmtree(folder, ignore_errors=True)
+
+
+def write_map(folder, reading, process):
+    """Writes what `process` is made of to `folder`, and prints a line for each owner."""
+    os.makedirs(folder, exist_ok=True)
+    if platform.system() == "Darwin":
+        text = procmem.run(["vmmap", "--summary", str(process["pid"])])
+    else:
+        # In this process: Linux lets only an ancestor read a process's memory.
+        parts = memmap.read(process["pid"])
+        text = memmap.table(parts, 60)
+        for owner, _, *values in memmap.owners(parts):
+            print("state=%s process=%s owner=%s %s" % (
+                reading, process["name"], owner.replace(" ", "-"),
+                " ".join("%s=%.1f" % (n, v / memmap.MIB) for n, v in zip(("ws", "private_ws", "written"), values))), flush=True)
+    with open(os.path.join(folder, "%s-%s-%d.txt" % (reading, process["name"], process["pid"])), "w", encoding="utf-8") as f:
+        f.write(text)
 
 
 def check_scale(windows, scale):
@@ -318,7 +335,7 @@ def main(argv=None):
     ap.add_argument("--settle", type=float, default=10.0, help="seconds before the first reading")
     ap.add_argument("--rest", type=float, default=300.0, help="seconds before the second reading; 0 leaves it out")
     ap.add_argument("--timeout", type=float, default=60.0, help="seconds to wait for a frame or a state")
-    ap.add_argument("--map", help="a folder for what the app's process is made of (Windows)")
+    ap.add_argument("--map", help="a folder for what each process is made of")
     ap.add_argument("--scale", type=int, help="the display scale in percent this runs at; written in the lines and checked (Windows)")
     ap.add_argument("--target-mb", type=float, default=float(os.environ.get("NFR_L1_TARGET_MB") or 0),
                     help="fail when a verdict is above this; 0 (default) only reports")
@@ -334,7 +351,7 @@ def main(argv=None):
         runs = []
         try:
             for i in range(1, args.runs + 1):
-                r = one_run(args.app, args.server_bin, state, args.settle, args.rest, args.timeout, args.map if i == 1 else None, args.scale)
+                r = one_run(args.app, args.server_bin, state, args.settle, args.rest, args.timeout, args.map if i == args.runs else None, args.scale)
                 runs.append(r)
                 print("run %d state=%s cold_start_ms=%.1f" % (i, state, r[0]))
                 for seconds, processes in r[1]:

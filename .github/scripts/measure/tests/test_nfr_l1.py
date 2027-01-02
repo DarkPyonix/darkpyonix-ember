@@ -5,6 +5,8 @@ import os
 import socket
 import sqlite3
 import stat
+import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,6 +17,7 @@ nfr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(nfr)
 
 procmem = nfr.procmem
+memmap = nfr.memmap
 
 VMMAP = """Physical footprint:         155.2M
 Physical footprint (peak):  160.1M
@@ -105,22 +108,105 @@ class Tree(unittest.TestCase):
             self.tree(windows([(11, 1, "other.exe", 7, 1, 1, 1)]), {10: "app"})
 
 
-class Map(unittest.TestCase):
-    def test_groups_by_module_file_and_allocation(self):
-        import memmap
-        k = 1024
-        rows = memmap.group([
-            ("image", "\\Device\\Disk\\d3d12.dll", 1, 100 * k, 80 * k, 8 * k), ("image", "\\Device\\Disk\\d3d12.dll", 1, 20 * k, 4 * k, 4 * k),
-            ("private", "", 2, 40 * k, 40 * k, 40 * k), ("private", "", 2, 40 * k, 0, 0), ("mapped", "", 3, 10 * k, 10 * k, 0),
-        ])
-        self.assertEqual(rows, [("image", "d3d12.dll", 120 * k, 84 * k, 12 * k), ("private", "allocations to 128 KiB", 80 * k, 40 * k, 40 * k),
-                                ("mapped", "(no file)", 10 * k, 10 * k, 0)])
-        self.assertIn("2 more", memmap.table(rows, 1))
+K = 1024
 
-    def test_the_rest_is_counted(self):
-        import memmap
-        text = memmap.table([("image", "a", 1048576, 1048576, 0)] * 3, 1)
-        self.assertEqual(text.splitlines()[-1].split(), ["all", "3.00", "3.00", "0.00"])
+
+def kotlin_memory(size):
+    """A reader of `size` bytes that hold two heap pages, equal blocks and then a chain of blocks."""
+    memory = bytearray(size)
+    struct.pack_into("<II", memory, 24, 3, (16 * K - 32) // 8 // 3 * 3)
+    cells, at, cell = (256 * K - 24) // 8, 16 * K, 1
+    for used, count in ((1, 10), (0, 90), (1, cells - 101)):
+        struct.pack_into("<II", memory, at + 24 + 8 * cell, used, count)
+        cell += count
+    return lambda start, n: bytes(memory[start:start + n])
+
+
+class Map(unittest.TestCase):
+    def owners(self, parts):
+        return {row[0]: row[2:] for row in memmap.owners(parts)}
+
+    def test_kotlin_pages_are_known_by_their_header(self):
+        read = kotlin_memory(300 * K)
+        self.assertEqual(memmap.kotlin_page(read, 0), 16 * K)
+        self.assertEqual(memmap.kotlin_page(read, 16 * K), 256 * K)
+        for other in (4 * K, 20 * K, 272 * K, 300 * K - 8):
+            self.assertEqual(memmap.kotlin_page(read, other), 0, other)
+        self.assertEqual(memmap.kotlin_page(lambda at, n: b"\xff" * n, 0), 0)
+
+    def test_linux_memory_by_owner(self):
+        def one(start, size, perms, name, rss, clean, dirty):
+            return "%x-%x %s 00000000 08:01 7 %s\nSize: 1 kB\nRss: %d kB\nPrivate_Clean: %d kB\nPrivate_Dirty: %d kB\n" % (
+                start, start + size * K, perms, name, rss, clean, dirty)
+        arena = 64 * MIB
+        text = "".join([
+            one(0x10000, 40, "r-xp", "/opt/ember app", 40, 40, 0),
+            one(0x1a000, 8, "rw-p", "/opt/ember app", 8, 0, 8),
+            one(0x1c000, 8, "rw-p", "", 4, 0, 4),
+            one(0x100000, 100, "rw-p", "[heap]", 50, 0, 50),
+            one(arena, 200, "rw-p", "", 150, 0, 150), one(arena + 200 * K, 64 * K - 200, "---p", "", 0, 0, 0),
+            one(0x10000000, 4, "---p", "", 0, 0, 0), one(0x10001000, 8 * K, "rw-p", "", 16, 0, 16),
+            one(0x20000000, 300, "rw-p", "", 300, 0, 300),
+            one(0x30000000, 900, "r-xp", "/usr/lib/libLLVM.so.20.1", 800, 700, 0),
+            one(0x40000000, 90, "r-xp", "/usr/lib/libc.so.6", 80, 0, 0),
+            one(0x50000000, 90, "r--p", "/usr/share/fonts/a.ttf", 20, 20, 0),
+            one(0x60000000, 90, "rwxp", "", 12, 0, 12),
+            one(0x70000000, 90, "rw-s", "/dev/shm/x (deleted)", 30, 0, 0),
+        ])
+        symbols = memmap.parse_nm("0000000000000000 T _RNvC3app4main\n0000000000005000 T kfun:com.example#draw(){}\n")
+        parts = memmap.linux_parts(
+            memmap.parse_smaps(text), "/opt/ember app", lambda start, end: list(range(start, end, memmap.PAGE)),
+            lambda start, end: [(start, 256 * K)] if start == 0x20000000 else [], symbols)
+        self.assertEqual({k: tuple(round(v / K) for v in values) for k, values in self.owners(parts).items()}, {
+            "program code": (40, 40, 0), "program data": (12, 12, 12), "C and Rust heap": (200, 200, 200),
+            "thread stacks": (16, 16, 16), "Kotlin heap": (256, 256, 256), "other private memory": (44, 44, 44),
+            "graphics libraries": (800, 700, 0), "other libraries": (80, 0, 0), "fonts": (20, 20, 0),
+            "generated code": (12, 12, 12), "shared memory": (30, 0, 0)})
+        code = {p.what: round(p.ws / K) for p in parts if p.owner == "program code" and p.ws}
+        self.assertEqual(code, {"Rust": 20, "Kotlin": 20})
+
+    def test_symbols_by_whose_they_are(self):
+        for name, owner in (("_ZN4core3fmt5write17h0123456789abcdefE", "Rust"), ("kclass:kotlin.String", "Kotlin"),
+                            ("_ZN6kotlin2gc4markEv", "Kotlin"), ("_ZN8SkCanvas8drawRectEv", "Skia and its libraries"),
+                            ("hb_shape", "Skia and its libraries"), ("memcpy", "other symbols")):
+            self.assertEqual(memmap.whose(name), owner, name)
+
+    def test_windows_memory_by_owner(self):
+        r = memmap.Region
+        disk = "\\Device\\HarddiskVolume1\\"
+        parts = memmap.windows_parts([
+            r("image", disk + "ember-app.exe", 1, 100 * K, 80 * K, 8 * K, 0x20), r("image", disk + "ember-app.exe", 1, 20 * K, 4 * K, 4 * K, 0x04),
+            r("image", disk + "d3d10warp.dll", 2, 50 * K, 40 * K, 0, 0x20), r("image", disk + "ntdll.dll", 3, 50 * K, 30 * K, 0, 0x02),
+            r("mapped", "", 4, 10 * K, 10 * K, 0, 0x04), r("mapped", disk + "Fonts\\a.ttf", 5, 10 * K, 6 * K, 0, 0x02),
+            r("private", "", 6, 4 * K, 0, 0, 0x104), r("private", "", 6, 20 * K, 12 * K, 12 * K, 0x04),
+            r("private", "", 7, 40 * K, 24 * K, 24 * K, 0x04), r("private", "", 8, 256 * K, 200 * K, 200 * K, 0x04),
+            r("private", "", 9, 3 * MIB, 2 * MIB, 2 * MIB, 0x04),
+        ], {7: "heap", 8: "kotlin"}.get)
+        self.assertEqual({k: values[0] // K for k, values in self.owners(parts).items()}, {
+            "program code": 80, "program data": 4, "graphics libraries": 40, "other libraries": 30, "shared memory": 10,
+            "fonts": 6, "thread stacks": 12, "C and Rust heap": 24, "Kotlin heap": 200, "other private memory": 2048})
+        self.assertIn("other private memory: allocations to 4 MiB", memmap.table(parts, 40))
+
+    def test_what_is_not_shown_is_counted(self):
+        text = memmap.table([memmap.Part("fonts", str(i), MIB, MIB, 0, 0) for i in range(3)], 1)
+        self.assertIn("2 more", text)
+        self.assertEqual([line.split()[1:] for line in text.splitlines() if line.startswith("all")], [["3.00", "3.00", "0.00", "0.00"]] * 2)
+
+
+@unittest.skipUnless(sys.platform in ("linux", "win32"), "reads a real process")
+class RealMap(unittest.TestCase):
+    def test_the_owners_add_up_to_the_process(self):
+        child = subprocess.Popen([sys.executable, "-c", "x = bytearray(b'1' * 30_000_000); print('ready', flush=True); input()"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            child.stdout.readline()
+            values = procmem.tree({child.pid: "app"})[0]
+            parts = memmap.read(child.pid)
+            self.assertAlmostEqual(sum(p.ws for p in parts) / MIB, values["ws"], delta=values["ws"] * 0.1)
+            self.assertAlmostEqual(sum(p.private_ws for p in parts) / MIB, values["private_ws"], delta=values["ws"] * 0.1)
+            self.assertGreater(sum(p.ws for p in parts if p.owner == "other private memory"), 25_000_000)
+        finally:
+            child.communicate(b"\n")
 
 
 class Report(unittest.TestCase):

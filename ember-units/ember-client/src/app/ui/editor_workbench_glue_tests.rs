@@ -2330,7 +2330,13 @@ fn fr_e3_a_long_line_wraps_inside_the_hover_card() {
         generation: 7,
         pos: crate::editor::WidgetPos::new(0, 5),
         range: Some(crate::editor::WidgetRange::new(crate::editor::WidgetPos::new(0, 3), crate::editor::WidgetPos::new(0, 7))),
-        diagnostics: vec![word.clone()],
+        diagnostics: vec![crate::editor::diagnostics::HoverDiagnostic {
+            owner: "test".into(),
+            severity: crate::editor::widget::Severity::Error,
+            message: word.clone(),
+            source: None,
+            code: None,
+        }],
         contents: vec![crate::editor::hover::MarkdownString { value, is_trusted: false, support_theme_icons: false, support_html: false, raw: serde_json::Value::Null }],
         complete: true,
     }));

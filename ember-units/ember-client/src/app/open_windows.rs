@@ -45,6 +45,13 @@ pub const CONNECT_WAIT: Duration = Duration::from_secs(120);
 /// How often the reopen looks at the client again when nothing changed.
 const RECHECK: Duration = Duration::from_secs(5);
 
+/// How long a window whose app has ended can take to close: it asks the workbench for up to 5 seconds
+/// whether its backups are written, and then its processes end.
+pub const CLOSING_WAIT: Duration = Duration::from_secs(8);
+
+/// Between two looks at the lock of a closing window.
+const HOLD_RETRY: Duration = Duration::from_millis(50);
+
 /// What kind of window an entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -309,6 +316,33 @@ pub fn hold_window_in(path: &Path, key: &WindowKey) -> std::io::Result<Option<st
         std::fs::create_dir_all(dir)?;
     }
     lock_file(&lock_path)
+}
+
+/// Takes the window `key` once the process that shows it has ended, if that is within `wait`. `None`
+/// when that process stays, and when the user closed the window there: it is no longer recorded
+/// (FR-P8 (3), #1667).
+pub fn hold_window_after_in(path: &Path, key: &WindowKey, wait: Duration) -> std::io::Result<Option<std::fs::File>> {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        if let Some(lock) = hold_window_in(path, key)? {
+            let recorded = load(path).windows.iter().any(|entry| entry.key() == *key);
+            return Ok(recorded.then_some(lock));
+        }
+        if std::time::Instant::now() >= until {
+            return Ok(None);
+        }
+        std::thread::sleep(HOLD_RETRY);
+    }
+}
+
+/// [`hold_window_after_in`] beside this app's record, for as long as a window whose app has ended
+/// takes to close ([`CLOSING_WAIT`]).
+pub fn hold_window_after_close(key: &WindowKey) -> Option<std::fs::File> {
+    let path = record_path()?;
+    hold_window_after_in(&path, key, CLOSING_WAIT).unwrap_or_else(|e| {
+        tracing::warn!("could not lock the window beside {}: {e}", path.display());
+        None
+    })
 }
 
 /// The file that asks the process showing the window `key` to bring it to the front.

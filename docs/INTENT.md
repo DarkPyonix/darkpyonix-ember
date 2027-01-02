@@ -607,7 +607,7 @@ Rejected: messages as the only channel between sessions.
 
 - **Transport** *[leader 승인 2026-12-28]*: files travel over the existing peer-to-peer tunnel and its relay fallback (D8, `FR-N1`, `FR-N5`), as another stream on the same transport. No new network path, no new account system.
 - **Devices** *[user, 2026-10-25: "연결된 모든 사용자 장비"; leader 승인 2026-12-28]*: "the user's devices" are every device the user's server admits with full scope (`FR-N8`) and every computer registered on it, whether they came through the hub account or were added by hand. The server's device list says who is the user's, not the GitHub account: a device added without the hub is the user's too. A device with a narrower scope sends nothing. Another person's device is out of scope here.
-- **Receiving** *[provisional]*: a transfer needs the receiver's consent. Received files land in a known folder and are listed with a transfer history in the Files menu.
+- **Receiving** *[provisional]*: a transfer needs the receiver's consent, given each time or, for the devices the receiver chose to always accept from, once (`FR-F9`). Received files land in a known folder and are listed with a transfer history in the Files menu.
 - **Reliability** *[leader 승인 2026-12-28]*: large files stream in chunks and resume after a dropped connection.
 - **Mobile** *[provisional]*: the phone and tablet clients take part through the OS share sheet.
 
@@ -784,8 +784,8 @@ profile override.
 project defaults), a permission-mode chip lists the modes the chosen harness supports: ask for
 every command, auto-approve edits only, bypass (allow everything), plan mode. Bypass is shown in
 the warning colour. Each harness has a default mode in 에이전트 → 모델. The four modes, their names
-and which harness supports which are [provisional] until each CLI's real modes are checked by an
-integration test (AGENTS.md rule 4); bypass is today's approve-all (`FR-A5`).
+and which harness supports which wait for #1426's tests, which check each CLI's real modes
+(AGENTS.md rule 4); bypass is today's approve-all (`FR-A5`).
 
 **Why.** The owner switches between careful and unattended runs often, and the choice belongs at
 the start of a session, not in a menu afterwards.

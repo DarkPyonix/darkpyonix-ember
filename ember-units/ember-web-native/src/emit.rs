@@ -5,14 +5,23 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use crate::page::{Out, Page};
-use crate::{DIOXUS_COMPOSE_GIT, DIOXUS_COMPOSE_REV};
+use crate::{DIOXUS_COMPOSE_GIT, DIOXUS_COMPOSE_REV, RUST_VERSION};
 
 /// The window's first size; `@media` rules resolve at the window's size as it changes.
 const WINDOW: (u16, u16) = (1280, 800);
 
+/// The lock file of every generated project, so the same snapshot is built from the same crates
+/// (FR-L41.1 (2)). Each version is the one ember-client is built and tested with. A new
+/// dioxus-compose pin needs a new lock: the client's `Cargo.lock` with the generated manifest,
+/// shortened by `cargo metadata`.
+const LOCK: &str = include_str!("app.lock");
+/// The package's name in [`LOCK`].
+const LOCK_PACKAGE: &str = "name = \"ember-web-app\"\n";
+
 pub(crate) fn project(package: &str, page: &Page) -> BTreeMap<String, Vec<u8>> {
     let mut files = BTreeMap::new();
     files.insert("Cargo.toml".to_string(), manifest(package).into_bytes());
+    files.insert("Cargo.lock".to_string(), LOCK.replace(LOCK_PACKAGE, &format!("name = \"{package}\"\n")).into_bytes());
     for (i, sheet) in page.sheets.iter().enumerate() {
         files.insert(sheet_path(i), sheet.clone().into_bytes());
     }
@@ -35,7 +44,7 @@ fn manifest(package: &str) -> String {
 name = "{package}"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "{}.{}"
 publish = false
 
 # A project of its own, not a member of a workspace it happens to be written into.
@@ -46,7 +55,8 @@ dioxus-compose = {{ git = "{DIOXUS_COMPOSE_GIT}", rev = "{DIOXUS_COMPOSE_REV}" }
 
 [profile.release]
 strip = true
-"#
+"#,
+        RUST_VERSION.0, RUST_VERSION.1
     )
 }
 

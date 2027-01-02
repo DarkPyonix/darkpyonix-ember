@@ -5,6 +5,8 @@
 //! person opened, picked or typed in a row is kept in [`RowMemory`], which lives as long as the
 //! conversation is on screen.
 
+#![allow(non_snake_case)]
+
 use std::collections::{HashMap, HashSet};
 
 use compose_rust::ui as cu;

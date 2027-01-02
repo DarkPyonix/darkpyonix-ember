@@ -51,6 +51,11 @@ on:
         type: boolean
         required: false
         default: false
+      native_build:
+        description: "Native build: build a web page as a native app with the real cargo and open it, on macOS and Linux"
+        type: boolean
+        required: false
+        default: false
       window_cookies:
         description: "Window cookies: two VS Code windows at once on Windows"
         type: boolean
@@ -119,6 +124,12 @@ jobs:
     uses: ./.github/workflows/test-nfr.yml
     secrets: inherit
 
+  test_native_build:
+    name: Run the native build test
+    if: ${{ !inputs.browser_loop && inputs.native_build }}
+    uses: ./.github/workflows/test-native-build.yml
+    secrets: inherit
+
   test_window_cookies:
     name: Run the window cookies test
     if: ${{ !inputs.browser_loop && inputs.window_cookies }}
@@ -137,7 +148,7 @@ jobs:
   result:
     name: Report the checks result
     if: always()
-    needs: [test, test_ose, test_windows_preview, test_vscode_extension, test_intellij_plugin, test_previews, test_nfr, test_window_cookies, test_browser_loop]
+    needs: [test, test_ose, test_windows_preview, test_vscode_extension, test_intellij_plugin, test_previews, test_nfr, test_native_build, test_window_cookies, test_browser_loop]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

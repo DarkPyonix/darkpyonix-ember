@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
+use crate::app::a2ui::plain_text;
 use crate::core::state::{Computer, ConnectionState, Reachability, State};
 use crate::core::transcript::{Transcript, TranscriptItem};
 use crate::core::wire::{ForkInfo, ForkOrigin, MentionCandidate, TurnOutcome, SearchHit, SessionStatus, TaskStatus, TeamRole, TeamTask, TeamView};
@@ -175,9 +176,10 @@ pub fn one_line(text: &str, max: usize) -> String {
 /// The latest thing said in a transcript, for the session row (FR-L1 preview).
 pub fn preview(t: &Transcript) -> Option<String> {
     t.items.iter().rev().find_map(|i| match i {
-        TranscriptItem::Assistant { text, .. } | TranscriptItem::User { text, .. } if !text.trim().is_empty() => {
-            Some(one_line(text, 120))
+        TranscriptItem::Assistant { text, .. } if !text.trim().is_empty() => {
+            Some(one_line(&plain_text(text, false), 120))
         }
+        TranscriptItem::User { text, .. } if !text.trim().is_empty() => Some(one_line(&plain_text(text, true), 120)),
         TranscriptItem::ToolCall { name, .. } if !name.is_empty() => Some(format!("도구: {name}")),
         TranscriptItem::Approval { tool, .. } => Some(format!("승인 요청: {tool}")),
         TranscriptItem::Question { questions, .. } => {
@@ -860,6 +862,10 @@ mod tests {
         t.apply_seq(1, &AgentEvent::UserMessage { text: "fix it".into() });
         t.apply_seq(2, &AgentEvent::AssistantDelta { text: "Done.".into() });
         assert_eq!(preview(&t).as_deref(), Some("Done."));
+        // FR-L43 (A8): a surface is not its JSON in the session list.
+        let mut ui = Transcript::new();
+        ui.apply_seq(1, &AgentEvent::AssistantMessage { text: "```a2ui\n{\"version\":\"1.0\"}\n```".into() });
+        assert_eq!(preview(&ui).as_deref(), Some("UI"));
         assert_eq!(json_summary(&json!({ "command": "ls -la" }), 40), "command: ls -la");
         assert_eq!(json_summary(&json!(null), 40), "");
     }

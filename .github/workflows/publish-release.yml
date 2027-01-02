@@ -231,6 +231,18 @@ jobs:
           for program in ember-app ember-ide-webview ember-web-window; do
             python .github/scripts/checks/pe-icon.py "ember-units/ember-client/target/release/$program.exe" ember-units/ember-client/assets/brand/app-icon.ico
           done
+      # Before anything is packed: every package then carries the programs without their function
+      # names, and the release holds the names in one file of its own (SPEC NFR-R1 (S), #1563).
+      - name: Take the function names out of the programs
+        shell: bash
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+          EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: |
+          built=ember-units/ember-client/target/release
+          bash .github/scripts/release/take-symbols.sh "$TARGET" "dist/ember-app-$TAG-$TARGET-symbols.tar.gz" \
+            "$built/ember-app$EXE" "$built/ember-ide-webview$EXE" "$built/ember-web-window$EXE"
       - uses: actions/checkout@v5
         with:
           repository: DarkPyonix/compose-rust
@@ -591,7 +603,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Ember ${TAG#v}" \
-            --notes "ember-server and ember-node for macOS arm64, Linux x86_64 and Linux aarch64, and the client app when built, by run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. macOS builds are ad hoc signed, not notarized: clear quarantine with xattr -dr com.apple.quarantine. Setup.exe is unsigned. ${android} Installed with Setup.exe, the macOS .dmg or a dev.darkpyonix.ember-linux .AppImage, the app updates itself from this feed. The editor needs DarkPyonix OSE ${ose_release}, which the DarkPyonix manager installs (darkpyonix editor install --runtime ose --release ${ose_release}; https://github.com/${GITHUB_REPOSITORY}/releases/tag/${ose_release}). See the install guide."
+            --notes "ember-server and ember-node for macOS arm64, Linux x86_64 and Linux aarch64, and the client app when built, by run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. macOS builds are ad hoc signed, not notarized: clear quarantine with xattr -dr com.apple.quarantine. Setup.exe is unsigned. The files named -symbols.tar.gz are not needed to run Ember: they hold the function names a crash report is read with. ${android} Installed with Setup.exe, the macOS .dmg or a dev.darkpyonix.ember-linux .AppImage, the app updates itself from this feed. The editor needs DarkPyonix OSE ${ose_release}, which the DarkPyonix manager installs (darkpyonix editor install --runtime ose --release ${ose_release}; https://github.com/${GITHUB_REPOSITORY}/releases/tag/${ose_release}). See the install guide."
 
   dry-run:
     # Lists every packed file with size and sha256 and fails when a target or channel lacks one a

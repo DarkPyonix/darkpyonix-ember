@@ -115,13 +115,20 @@ impl Source {
     /// Answers `request` of the page of `screen`. Offline files are read on this thread.
     pub async fn answer(&self, screen: &str, request: PageRequest) -> Result<PageAnswer, PageError> {
         match self {
-            Source::Online(api) => online(api, screen, request).await,
+            Source::Online(api) => online(api, screen, request).await.map(|(_, answer)| answer),
             Source::Offline { root, entry } => offline(root, entry, screen, &request),
         }
     }
 }
 
-async fn online(api: &Api, screen: &str, request: PageRequest) -> Result<PageAnswer, PageError> {
+/// A `GET` of `url` of the live page of `screen`, with the address its redirects ended at, which
+/// the answer's own links are read against.
+pub async fn get(api: &Api, screen: &str, url: &str) -> Result<(String, PageAnswer), PageError> {
+    let request = PageRequest { method: "GET".to_owned(), url: url.to_owned(), headers: Vec::new(), body: Vec::new(), document: false };
+    online(api, screen, request).await
+}
+
+async fn online(api: &Api, screen: &str, request: PageRequest) -> Result<(String, PageAnswer), PageError> {
     let mut method = Method::from_bytes(request.method.as_bytes()).map_err(|_| PageError::Refused)?;
     let mut body = Bytes::from(request.body);
     let mut url = request.url;
@@ -132,7 +139,9 @@ async fn online(api: &Api, screen: &str, request: PageRequest) -> Result<PageAns
             WebRequestError::Refused => PageError::Refused,
             WebRequestError::Api(e) => PageError::Failed(e.to_string()),
         })?;
-        let Some(target) = redirect(&answer) else { return finish(answer, request.document) };
+        let Some(target) = redirect(&answer) else {
+            return finish(answer, request.document).map(|answer| (url, answer));
+        };
         url = resolve(&url, target).filter(|u| page_path(u, screen).is_some()).ok_or(PageError::Refused)?;
         let keeps = matches!(answer.status, StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT);
         if !keeps && method != Method::HEAD {
@@ -142,7 +151,8 @@ async fn online(api: &Api, screen: &str, request: PageRequest) -> Result<PageAns
         // The page's address must become the target's, or its relative links would be read
         // against the old one: the page itself goes there.
         if request.document && !keeps {
-            return Ok(moved(&url));
+            let page = moved(&url);
+            return Ok((url, page));
         }
     }
     Err(PageError::Failed("리디렉션이 끝나지 않습니다".to_owned()))
@@ -154,7 +164,7 @@ fn redirect(answer: &WebAnswer) -> Option<&str> {
 }
 
 /// `target` read against `base`.
-fn resolve(base: &str, target: &str) -> Option<String> {
+pub(crate) fn resolve(base: &str, target: &str) -> Option<String> {
     reqwest::Url::parse(base).ok()?.join(target).ok().map(String::from)
 }
 

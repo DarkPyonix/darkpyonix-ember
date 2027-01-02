@@ -13,6 +13,7 @@ use serde::Serialize;
 
 use crate::agents::AgentKind;
 use crate::events::{AgentEvent, SessionStatus};
+use crate::ui_text::{self, plain_text};
 
 /// What a project conversation is (FR-S19, INTENT D59): `knowledge` (지식) or `agent` (에이전트).
 /// Chosen when the conversation is created and stored with it.
@@ -720,7 +721,8 @@ impl Store {
         let mut stmt = conn.prepare(
             "SELECT messages_fts.session_id, messages_fts.seq, messages_fts.kind,
                     snippet(messages_fts, 0, ?2, ?3, '\u{2026}', 16),
-                    sessions.title, sessions.project, sessions.archived
+                    sessions.title, sessions.project, sessions.archived,
+                    CASE WHEN instr(messages_fts.text, 'a2ui') > 0 THEN messages_fts.text END
              FROM messages_fts
              JOIN sessions ON sessions.id = messages_fts.session_id
              LEFT JOIN projects ON projects.name = sessions.project
@@ -729,11 +731,20 @@ impl Store {
              LIMIT ?4",
         )?;
         let rows = stmt.query_map(params![fts, SNIPPET_OPEN, SNIPPET_CLOSE, limit as i64], |r| {
+            let kind = r.get::<_, Option<String>>(2)?.unwrap_or_default();
+            let mut snippet = r.get::<_, Option<String>>(3)?.unwrap_or_default();
+            // FR-L43 (A8): a message that carries UI is cut from its plain text, not from its JSON.
+            if let Some(text) = r.get::<_, Option<String>>(7)? {
+                let plain = plain_text(&text, kind == "user_message");
+                if plain != text {
+                    snippet = ui_text::snippet(&plain, query);
+                }
+            }
             Ok(SearchHit {
                 session_id: r.get(0)?,
                 seq: r.get(1)?,
-                kind: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                snippet: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                kind,
+                snippet,
                 title: r.get(4)?,
                 project: r.get(5)?,
                 archived: r.get(6)?,
@@ -1188,6 +1199,24 @@ mod tests {
         store.append("c", &AgentEvent::UserMessage { text: "세션 검색 테스트".into() }).unwrap();
         let hits = store.search("검색", 10).unwrap();
         assert_eq!((hits[0].session_id.as_str(), hits[0].seq, hits[0].project.as_str()), ("c", 1, "beta"));
+    }
+
+    /// FR-L43 (A8): a search result shows no JSON of a UI message, and still finds its words.
+    #[test]
+    fn fr_l43_a8_search_shows_no_ui_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("ember.db")).unwrap();
+        let id = store.create_session("p", AgentKind::Scripted, "/tmp", None, "t").unwrap().id;
+        let ui = "예약 화면입니다\n```a2ui\n{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"s\",\"title\":\"달력\"}}\n```";
+        let press = "```a2ui-action\n{\"action\":{\"name\":\"book\",\"surfaceId\":\"s\",\"sourceComponentId\":\"b\"}}\n```";
+        store.append(&id, &AgentEvent::AssistantMessage { text: ui.into() }).unwrap();
+        store.append(&id, &AgentEvent::UserMessage { text: press.into() }).unwrap();
+        store.append(&id, &AgentEvent::UserMessage { text: "what is a2ui here".into() }).unwrap();
+        let found = |q: &str| store.search(q, 10).unwrap().into_iter().map(|h| h.snippet).collect::<Vec<_>>();
+        assert_eq!(found("예약"), ["\u{ab}예약\u{bb} 화면입니다 UI"]);
+        assert_eq!(found("달력"), ["예약 화면입니다 UI"]);
+        assert_eq!(found("book"), ["버튼을 누름: \u{ab}book\u{bb}"]);
+        assert_eq!(found("here"), ["what is a2ui \u{ab}here\u{bb}"], "words about it stay");
     }
 
     #[test]

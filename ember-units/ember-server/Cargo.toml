@@ -20,6 +20,8 @@ ember-platform = { path = "../../drivers/ember-platform" }
 # its client (SPEC FR-X9a, FR-X9b, FR-X9i), and
 # the server CLI calls nodes make (SPEC FR-X8).
 ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-proto", "work"] }
+# The fixed translator of a web screen's page into an app's project (SPEC FR-L41.1, FR-L41.5).
+ember-web-native = { path = "../ember-web-native" }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
@@ -105,6 +107,9 @@ scripted-agent = []
 # above its `cfg` (`check-no-ignored-tests.sh`): `tests/live_claude_code.rs`, `tests/composed/live_codex.rs`,
 # `tests/live_codex_steer.rs` (needs the CLI, no credentials), `tests/acp_omp.rs`, `tests/acp_gemini.rs` and `tests/live_antigravity.rs`.
 live-cli = []
+# The test that builds a web screen's native app with the real cargo and opens it (SPEC FR-L41.5):
+# no code effect. Only .github/workflows/test-native-build.yml runs it.
+native-build = []
 # The letify transport backend (SPEC FR-N5; the only backend since #1163). Already on through ember-network's default features (INTENT D36).
 letify = ["ember-network/letify"]
 

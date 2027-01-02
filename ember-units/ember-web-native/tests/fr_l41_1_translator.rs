@@ -115,6 +115,9 @@ fn fr_l41_1_translation_is_deterministic() {
     assert_eq!(first.files.get("assets/img/logo.png"), Some(&png(2, 3)));
     assert!(main.contains("\"src\": \"img/logo.png\""), "{main}");
     assert!(main.contains("Some((2, 3))"), "{main}");
+    // The names are the pinned toolkit's; the real build (FR-L41.5) compiles them.
+    assert!(main.contains("impl ResourceResolver for Images {"), "{main}");
+    assert!(main.contains("        resources: Some(Box::new(Images)),"), "{main}");
     // Stylesheets are carried as written, in document order, with url() made snapshot paths.
     let css = styles(&first);
     let site = css.find("margin: 0").unwrap();
@@ -126,6 +129,7 @@ fn fr_l41_1_translation_is_deterministic() {
     assert!(manifest.contains("name = \"ember-web-app\""), "{manifest}");
     assert!(manifest.contains(DIOXUS_COMPOSE_GIT) && manifest.contains(DIOXUS_COMPOSE_REV), "{manifest}");
     assert!(manifest.contains("\n[workspace]\n"), "{manifest}");
+    assert!(manifest.contains("rust-version = \"1.96\""), "{manifest}");
 }
 
 #[test]
@@ -260,6 +264,25 @@ fn fr_l41_1_pins_the_clients_dioxus_compose() {
     let line = client.lines().find(|l| l.starts_with("dioxus-compose = ")).unwrap();
     assert!(line.contains(DIOXUS_COMPOSE_GIT), "{line}");
     assert!(line.contains(DIOXUS_COMPOSE_REV), "{line}");
+}
+
+/// FR-L41.1 (2): the project carries its lock file, at the same dioxus-compose and with crate
+/// versions ember-client is built with, so a build fetches nothing newer.
+#[test]
+fn fr_l41_1_the_project_locks_the_crates_the_client_uses() {
+    let crates = |lock: &str| -> std::collections::BTreeSet<(String, String)> {
+        let value = |l: &str, key: &str| l.strip_prefix(key).map(|v| v.trim_matches('"').to_string());
+        let lines: Vec<&str> = lock.lines().collect();
+        lines.windows(2).filter_map(|w| Some((value(w[0], "name = ")?, value(w[1], "version = ")?))).collect()
+    };
+    let options = Options { package: "sales-board".into(), ..Options::default() };
+    let t = translate_tar(&static_tar(), &options).unwrap();
+    let lock = text(&t, "Cargo.lock");
+    assert!(lock.contains(&format!("git+{DIOXUS_COMPOSE_GIT}?rev={DIOXUS_COMPOSE_REV}#{DIOXUS_COMPOSE_REV}")), "another dioxus-compose");
+    let client = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../ember-client/Cargo.lock")).unwrap();
+    let client = crates(&client);
+    let other: Vec<_> = crates(&lock).into_iter().filter(|c| !client.contains(c)).collect();
+    assert_eq!(other, [("sales-board".to_string(), "0.1.0".to_string())]);
 }
 
 #[test]

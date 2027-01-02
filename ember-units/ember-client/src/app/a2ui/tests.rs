@@ -486,3 +486,50 @@ fn fr_l43_a4_action_has_only_version_and_action_and_the_data_model_rides_beside_
     let quiet = form_store();
     assert_eq!(quiet.get("form").unwrap().renderer_data_model(), None);
 }
+
+// A8: no JSON where a message is shown.
+
+const PRESS: &str = r#"{"version":"1.0","action":{"name":"submit","surfaceId":"form","sourceComponentId":"send","timestamp":"2027-01-02T00:00:00Z","context":{"who":"Ada"}}}"#;
+
+#[test]
+fn fr_l43_a8_a_press_is_the_agents_sentence_else_the_buttons_text_else_the_name() {
+    let store = form_store();
+    let form = store.get("form").unwrap();
+    assert_eq!(form.text_under("send").as_deref(), Some("Send"));
+    assert_eq!(form.text_under("name"), None);
+    let sent = parse_action(&format!("{PRESS}\n{{\"a2uiRendererDataModel\":{{}}}}")).unwrap();
+    assert_eq!(sent.line(Some("Send")), "버튼을 누름: Send");
+    assert_eq!(sent.line(None), "버튼을 누름: submit");
+    let said = PRESS.replace("\"context\"", "\"userMessage\":\"예약할게요\",\"context\"");
+    assert_eq!(parse_action(&said).unwrap().line(Some("Send")), "예약할게요");
+    for bad in ["", "{broken", "{}", r#"{"action":{"name":"x"}}"#] {
+        assert_eq!(parse_action(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn fr_l43_a8_plain_text_has_no_ui_json() {
+    let press = format!("```a2ui-action\n{PRESS}\n```");
+    let ui = format!("보세요\n```a2ui\n{FORM}\n```\n끝");
+    assert_eq!(plain_text(&press, true), "버튼을 누름: submit");
+    assert_eq!(plain_text(&press, false), press, "an agent pressed nothing");
+    assert_eq!(plain_text(&ui, false), "보세요\nUI\n끝");
+    assert_eq!(plain_text(&ui, true), "보세요\nUI를 편집함\n끝");
+    assert_eq!(plain_text("```a2ui\n{\"vers", false), "UI", "a block still arriving");
+    let code = "a\n```rust\nfn a() {}\n```\n\nb";
+    assert_eq!(plain_text(code, true), code);
+    let broken = "```a2ui-action\n{broken\n```";
+    assert_eq!(plain_text(broken, true), broken);
+}
+
+/// The server cuts search results by the same rule (`ui_text`), held to the same file.
+#[test]
+fn fr_l43_a8_plain_text_follows_the_shared_vectors() {
+    let vectors: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../../../../ember-server/vectors/a2ui/plain_text.json")).unwrap();
+    assert!(!vectors.is_empty());
+    for v in &vectors {
+        let plain = plain_text(v["text"].as_str().unwrap(), v["from_person"].as_bool().unwrap());
+        assert_eq!(plain, v["plain"].as_str().unwrap(), "{}", v["name"]);
+    }
+}

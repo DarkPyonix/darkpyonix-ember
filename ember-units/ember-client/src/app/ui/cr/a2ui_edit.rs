@@ -33,11 +33,20 @@ pub fn check_edit(initial_json: &str, text: &str) -> Result<String, String> {
     base_surface(initial_json).parse_edit(text).map(|_| text.to_string()).map_err(|e| e.to_string())
 }
 
-/// The editor sheet. `on_apply` gets the edited JSON once it parses; `on_cancel` closes it.
-pub fn A2uiEditSheet(initial_json: String, on_apply: impl Fn(String) + 'static, on_cancel: impl Fn() + 'static) {
+/// The editor sheet for the surface in `initial_json`. Its field starts with `draft` and
+/// `on_draft` gets every change, so the caller can keep what was typed while the sheet is off
+/// screen. `on_apply` gets the edited JSON once it parses; `on_cancel` closes it. The parse error
+/// stays in the sheet: 적용 finds it again.
+pub fn A2uiEditSheet(
+    initial_json: String,
+    draft: String,
+    on_draft: impl Fn(String) + 'static,
+    on_apply: impl Fn(String) + 'static,
+    on_cancel: impl Fn() + 'static,
+) {
     let p = ember_theme().palette;
     let key = initial_json.clone();
-    let text = remember_with_key(key.clone(), || mutable_state_of(initial_json.clone()));
+    let text = remember_with_key(key.clone(), || mutable_state_of(draft));
     let error = remember_with_key(key, || mutable_state_of(None::<String>));
     let on_apply = Rc::new(on_apply);
     let on_cancel = Rc::new(on_cancel);
@@ -57,7 +66,8 @@ pub fn A2uiEditSheet(initial_json: String, on_apply: impl Fn(String) + 'static, 
                 placeholder: EDIT_FIELD_LABEL.to_string(),
                 label: Some(EDIT_FIELD_LABEL),
                 type_role: Some(TypeRole::Mono),
-                on_value_change: Some(Box::new(move |t| {
+                on_value_change: Some(Box::new(move |t: String| {
+                    on_draft(t.clone());
                     v.set(t);
                     e.set(None);
                 })),
@@ -103,6 +113,7 @@ mod tests {
 
     thread_local! {
         static APPLIED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        static DRAFT: RefCell<Option<String>> = const { RefCell::new(None) };
         static CANCELLED: RefCell<usize> = const { RefCell::new(0) };
     }
 
@@ -162,12 +173,20 @@ mod tests {
     }
 
     fn sheet() -> (Host, Tree) {
+        DRAFT.with(|d| *d.borrow_mut() = None);
+        reopened_sheet()
+    }
+
+    /// The sheet drawn anew over the draft the last one reported.
+    fn reopened_sheet() -> (Host, Tree) {
         APPLIED.with(|a| a.borrow_mut().clear());
         CANCELLED.with(|c| *c.borrow_mut() = 0);
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
                 A2uiEditSheet(
                     INITIAL.to_string(),
+                    DRAFT.with(|d| d.borrow().clone()).unwrap_or_else(|| INITIAL.to_string()),
+                    |t| DRAFT.with(|d| *d.borrow_mut() = Some(t)),
                     |t| APPLIED.with(|a| a.borrow_mut().push(t)),
                     || CANCELLED.with(|c| *c.borrow_mut() += 1),
                 );
@@ -212,6 +231,18 @@ mod tests {
         assert_eq!(CANCELLED.with(|c| *c.borrow()), 0);
         assert!(tree.has_containing("invalid JSON"), "the parse error is shown: {:?}", tree.text);
         assert!(tree.has_containing("line "), "the error names its line: {:?}", tree.text);
+    }
+
+    #[test]
+    fn fr_l43_a5_a_sheet_drawn_again_starts_with_the_reported_draft() {
+        let (mut host, mut tree) = sheet();
+        let edited = INITIAL.replace("\"hi\"", "\"bye\"");
+        type_text(&mut host, &mut tree, &edited);
+        drop(host);
+        let (mut host, mut tree) = reopened_sheet();
+        assert!(tree.has_containing("\"bye\""), "{:?}", tree.text);
+        click(&mut host, &mut tree, "적용");
+        assert_eq!(APPLIED.with(|a| a.borrow().clone()), vec![edited]);
     }
 
     #[test]

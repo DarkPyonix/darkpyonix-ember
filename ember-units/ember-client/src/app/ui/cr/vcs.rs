@@ -1378,6 +1378,10 @@ fn DiffViewAtWidth(file: &FileDiff, staging: &MutableState<Staging>, pane_width:
             }) };
         }
 
+        // Every check holds the file to stage from it: one copy for all of them, or the memory of a
+        // diff grows with the square of its lines (NFR-L1).
+        let held = std::rc::Rc::new(file.clone());
+        let staged = staging.get().file(&file.path).cloned();
         for (hi, h) in file.hunks.iter().enumerate() {
             // One row (`.vcs-hh`, `vcs.css:87-88`): the mono header takes the rest and is cut with an
             // ellipsis, so a long header never overlaps the right-aligned action.
@@ -1385,7 +1389,7 @@ fn DiffViewAtWidth(file: &FileDiff, staging: &MutableState<Staging>, pane_width:
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
                 Txt(&h.header, TypeRole::Mono, Some(paint(p.muted)), Some(1), Some(TextOverflow::Ellipsis), Some(1.0), None);
                 let st_hunk = *staging;
-                let f_hunk = file.clone();
+                let f_hunk = held.clone();
                 NamedClickable(
                     "이 덩어리 전체",
                     Modifier::new()
@@ -1426,9 +1430,9 @@ fn DiffViewAtWidth(file: &FileDiff, staging: &MutableState<Staging>, pane_width:
                             // compose-rust#424 (v0.0.11 `Modifier::sticky`): the line check stays
                             // pinned at the start edge when a diff row scrolls sideways.
                             if l.is_change() {
-                                let is_line_staged = staging.get().file(&file.path).is_some_and(|s| s.is_staged(hi, li));
+                                let is_line_staged = staged.as_ref().is_some_and(|s| s.is_staged(hi, li));
                                 let st_line = *staging;
-                                let f_line = file.clone();
+                                let f_line = held.clone();
                                 let line_check = if is_line_staged { Check::On } else { Check::Off };
                                 StageCheckWith(Modifier::new().sticky().background(sticky_bg), line_check, STAGE_LINE_CHECK_SIDE, 21.0, move || {
                                     let mut s = st_line.get();
@@ -9205,5 +9209,33 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing {fn_name}"));
             assert!(body.contains("auto_disarm_effect("), "{fn_name} wires auto_disarm_effect");
         }
+    }
+
+    /// NFR-L1: the check of every changed line held its own copy of the whole file, so twice the
+    /// lines took four times the memory.
+    #[test]
+    fn nfr_l1_the_memory_of_a_diff_grows_with_its_lines_and_not_their_square() {
+        fn held(lines: usize) -> i64 {
+            let text = "x".repeat(200);
+            let mut diff = format!("diff --git a/f.rs b/f.rs\n--- a/f.rs\n+++ b/f.rs\n@@ -0,0 +1,{lines} @@\n");
+            for _ in 0..lines {
+                diff.push_str(&format!("+{text}\n"));
+            }
+            let file = crate::app::ui::vcs::parse_unified(&diff).remove(0);
+            assert_eq!(file.added(), lines);
+            let before = super::super::live_bytes::live();
+            let mut host = Host::new(move || {
+                let file = file.clone();
+                Box::new(Recomposer::new(move || {
+                    let staging = compose_rust::runtime::remember(|| mutable_state_of(Staging::default()));
+                    DiffView(&file, &staging);
+                }))
+            });
+            host.rebuild().expect("rebuild");
+            super::super::live_bytes::live() - before
+        }
+        let _guard = crate::app::services::test_guard();
+        let (one, two) = (held(300), held(600));
+        assert!(two < one * 3, "300 lines hold {one} bytes, 600 lines hold {two}");
     }
 }

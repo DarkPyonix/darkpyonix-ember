@@ -113,6 +113,8 @@ struct TurnsInner {
     blocks: HashMap<(i64, usize), BlockInfo>,
     /// The block that last touched each surface.
     last: HashMap<String, (i64, usize)>,
+    /// The block that created each surface as it is now.
+    created: HashMap<String, (i64, usize)>,
     /// The line each `a2ui-action` block of the person draws, keyed by (message seq, index of the
     /// `a2ui-action` block within the message).
     actions: HashMap<(i64, usize), String>,
@@ -131,6 +133,8 @@ thread_local! {
 pub struct SurfaceState {
     /// Whether the 편집 sheet is open.
     editing: MutableState<bool>,
+    /// What is typed in the 편집 sheet and not applied yet.
+    draft: MutableState<Option<String>>,
     pending: MutableState<Option<PendingEdit>>,
     overrides: MutableState<Vec<Override>>,
     /// What is chosen in single components, by component and data path.
@@ -146,6 +150,8 @@ struct Part {
     open: bool,
     /// The filter typed in a ChoicePicker.
     filter: String,
+    /// The text typed in a field that is not bound to the data, after the value it had then.
+    typed: Option<(String, String)>,
     /// The address a player or a picture failed with, and the words shown in its place.
     failed: Option<(String, String)>,
 }
@@ -155,6 +161,7 @@ impl SurfaceState {
     pub fn remember() -> Self {
         remember(|| Self {
             editing: mutable_state_of(false),
+            draft: mutable_state_of(None),
             pending: mutable_state_of(None),
             overrides: mutable_state_of(Vec::new()),
             parts: mutable_state_of(HashMap::new()),
@@ -168,6 +175,15 @@ impl SurfaceState {
     /// What to show in the place of the component `id` when `url` failed there.
     fn failed(&self, id: &str, url: &str) -> Option<String> {
         self.part(id).failed.filter(|(tried, _)| tried == url).map(|(_, why)| why)
+    }
+
+    /// What a field without a binding shows when the surface gives it `value`: what the person
+    /// typed over that value, if anything.
+    fn typed(&self, id: &str, value: String) -> String {
+        match self.part(id).typed {
+            Some((over, typed)) if over == value => typed,
+            _ => value,
+        }
     }
 
     fn set_part(&self, id: &str, change: impl FnOnce(&mut Part)) {
@@ -229,6 +245,9 @@ impl A2uiTurns {
                             info.error = Some(e.to_string());
                         }
                         for m in &messages {
+                            if let Message::CreateSurface { surface_id, .. } = m {
+                                inner.created.insert(surface_id.clone(), key);
+                            }
                             if let Message::DeleteSurface { surface_id } = m
                                 && inner.store.get(surface_id).is_none()
                                 && !info.deleted.contains(surface_id)
@@ -258,15 +277,22 @@ impl A2uiTurns {
     }
 
     /// These surfaces with a [`SurfaceState`] for each. A composable: a state lives as long as
-    /// its surface is in the conversation.
+    /// its surface is in the conversation. An update keeps it, and a surface created again starts
+    /// clean.
     pub fn remember_states(self) -> Self {
         let states = self
             .store()
             .surfaces()
             .iter()
-            .map(|s| (s.id.clone(), key(model_key(self.sid(), &s.id), SurfaceState::remember)))
+            .map(|s| (s.id.clone(), key(self.state_key(&s.id), SurfaceState::remember)))
             .collect();
         Self(self.0, Rc::new(states))
+    }
+
+    /// The key of the person's state of `surface_id`. It names the block that created the surface.
+    fn state_key(&self, surface_id: &str) -> String {
+        let (seq, index) = self.0.created.get(surface_id).copied().unwrap_or_default();
+        format!("{}\u{1f}{seq}\u{1f}{index}", model_key(&self.0.sid, surface_id))
     }
 
     /// Whether an 편집 sheet or a Modal of a surface is open.
@@ -419,18 +445,25 @@ pub fn A2uiBlock(turns: &A2uiTurns, seq: i64, index: usize, closed: bool) {
 /// A surface with its 편집 sheet wired: actions and applied edits go to the conversation.
 fn A2uiSurfaceEditable(turns: &A2uiTurns, surface: &Surface, state: SurfaceState) {
     let sid = turns.sid().to_string();
-    let SurfaceState { editing, pending, overrides, .. } = state;
+    let SurfaceState { editing, draft, pending, overrides, .. } = state;
     let shown = shown_surface(turns, surface, pending.get().as_ref());
     let on_action: Rc<dyn Fn(String)> = {
         let sid = sid.clone();
         Rc::new(move |text: String| send_to_conversation(&sid, text))
     };
-    let on_edit: Rc<dyn Fn(String)> = Rc::new(move |_id: String| editing.set(true));
+    let on_edit: Rc<dyn Fn(String)> = Rc::new(move |_id: String| {
+        draft.set(None);
+        editing.set(true);
+    });
     SurfaceBody(&sid, &shown, state, on_action, on_edit);
     if editing.get() {
         let initial = effective_surface(&shown, &overrides.get_untracked()).to_edit_json();
+        // Read once to start the sheet's field: what is typed must not draw the row again.
+        let written = draft.get_untracked().unwrap_or_else(|| initial.clone());
         super::a2ui_edit::A2uiEditSheet(
             initial,
+            written,
+            move |text: String| draft.set(Some(text)),
             move |text: String| {
                 if let Ok(edited) = shown.parse_edit(&text) {
                     let block = edited.recreate_block();
@@ -1034,6 +1067,9 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
             let value = label_of("value");
             let placeholder_text = label_of("placeholder");
             let path = bound_path(&c, "value", base);
+            let (state, part) = (ctx.state, part_id(&c.id, base));
+            let given = value;
+            let value = if path.is_none() { state.typed(&part, given.clone()) } else { given.clone() };
             let failed = ctx.checks(&c.id, base);
             let field_key = format!("{}/{}/{base:?}", ctx.key, c.id);
             let handle = remember_with_key(field_key.clone(), cu::TextFieldHandle::new);
@@ -1059,8 +1095,9 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                 text_handle: Some(handle),
                 on_value_change: Some(Box::new(move |v: String| {
                     *reported.borrow_mut() = Some(v.clone());
-                    if let Some(path) = &path {
-                        w.write(path, Value::String(v));
+                    match &path {
+                        Some(path) => w.write(path, Value::String(v)),
+                        None => state.set_part(&part, |p| p.typed = Some((given.clone(), v))),
                     }
                 })),
                 ..Default::default()
@@ -1371,7 +1408,14 @@ mod tests {
                         self.text.insert(*node_id, s.to_string());
                     }
                     Mutation::SetProp { node_id, property, value: PropertyValue::Integer(h) }
-                        if matches!(property, PropertyKind::OnClick | PropertyKind::OnValueChange | PropertyKind::OnMediaError | PropertyKind::OnImageError) =>
+                        if matches!(
+                            property,
+                            PropertyKind::OnClick
+                                | PropertyKind::OnValueChange
+                                | PropertyKind::OnMediaError
+                                | PropertyKind::OnImageError
+                                | PropertyKind::OnRangeRequested
+                        ) =>
                     {
                         self.handlers.push((*node_id, *property, *h as u64));
                     }
@@ -1937,5 +1981,162 @@ mod tests {
         assert_eq!(parse_date_time("1970-01-02T09:30:00Z"), (Some(1), Some(570)));
         assert_eq!(format_date_time(Some(1), Some(570)), "1970-01-02T09:30:00");
         assert_eq!(format_date_time(Some(1), None), "1970-01-02");
+    }
+
+    thread_local! {
+        static ITEMS: RefCell<Vec<TranscriptItem>> = const { RefCell::new(Vec::new()) };
+        static SESSION: RefCell<Option<MutableState<String>>> = const { RefCell::new(None) };
+    }
+
+    /// A transcript as the conversation draws it: the states beside a lazy list of rows.
+    fn transcript() {
+        let session = remember(|| mutable_state_of("one".to_string()));
+        SESSION.with(|s| *s.borrow_mut() = Some(session));
+        let sid = session.get();
+        let items = ITEMS.with(|i| i.borrow().clone());
+        let turns = A2uiTurns::for_view(&sid, &items).remember_states();
+        let seqs: Vec<i64> = items
+            .iter()
+            .filter_map(|item| match item {
+                TranscriptItem::Assistant { seq, .. } => Some(*seq),
+                _ => None,
+            })
+            .collect();
+        let count = seqs.len();
+        { use ::compose_rust::ui::LazyColumn; LazyColumn!(content = |list| {
+            list.items_keyed(count, move |i| format!("{sid}/{i}"), move |i| A2uiBlock(&turns, seqs[i], 0, true));
+        }) };
+    }
+
+    /// The transcript on a host, with the list's range request kept to scroll it.
+    struct Scrolled {
+        host: Host,
+        list: (u32, u64),
+        frame: u64,
+    }
+
+    impl Scrolled {
+        fn open(items: Vec<TranscriptItem>) -> (Self, Tree) {
+            ITEMS.with(|i| *i.borrow_mut() = items);
+            let mut host = Host::new(|| Box::new(Recomposer::new(transcript)));
+            let mut tree = Tree::default();
+            tree.take(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
+            let list = tree.handler(PropertyKind::OnRangeRequested, None);
+            let mut screen = Self { host, list, frame: 0 };
+            let drawn = screen.show(0, 1);
+            (screen, drawn)
+        }
+
+        /// What one event draws.
+        fn event(&mut self, (node, handler): (u32, u64), payload: EventPayload<'_>) -> Tree {
+            let mut tree = Tree::default();
+            let (bytes, _) = self.host.dispatch(HostEvent::new(node, handler, payload)).expect("dispatch");
+            tree.take(&decode_batch(bytes).expect("decode"));
+            tree
+        }
+
+        fn show(&mut self, start: u32, count: u32) -> Tree {
+            self.event(self.list, EventPayload::RangeRequested { start, count, first_visible: start, focused: None })
+        }
+
+        /// Scroll every row out of view and the first one back: what its new nodes get.
+        fn away_and_back(&mut self) -> Tree {
+            let gone = self.show(0, 0);
+            assert!(gone.dump.contains("Remove"), "the row did not leave: {}", gone.dump);
+            self.show(0, 1)
+        }
+
+        fn frame(&mut self) -> Tree {
+            self.frame += 1;
+            let mut tree = Tree::default();
+            tree.take(&decode_batch(self.host.render_frame(self.frame).expect("frame")).expect("decode"));
+            tree
+        }
+
+        /// Open another session in the same place.
+        fn session(&mut self, sid: &str) -> Tree {
+            SESSION.with(|s| s.borrow().expect("session")).set(sid.to_string());
+            self.frame()
+        }
+    }
+
+    fn fenced(components: &str, data: &str) -> String {
+        format!("```a2ui\n{}\n```", create(components, data))
+    }
+
+    fn typed(screen: &mut Scrolled, drawn: &Tree, text: &str) {
+        screen.event(drawn.handler(PropertyKind::OnValueChange, None), EventPayload::TextChanged(text));
+    }
+
+    const BOUND: &str = r#"[{"id":"root","component":"TextField","label":"name","value":{"@path":"/name"}}]"#;
+    const UNBOUND: &str = r#"[{"id":"root","component":"TextField","label":"name","value":"Kim"}]"#;
+
+    #[test]
+    fn fr_l43_a3_a_typed_text_survives_its_row_leaving_the_list() {
+        let _guard = crate::app::services::test_guard();
+        for components in [BOUND, UNBOUND] {
+            let (mut screen, drawn) = Scrolled::open(vec![assistant(1, &fenced(components, r#"{"name":"Kim"}"#), false)]);
+            assert!(drawn.has_text("Kim"), "{}", drawn.dump);
+            typed(&mut screen, &drawn, "Lee");
+            let back = screen.away_and_back();
+            assert!(back.has_text("Lee") && !back.has_text("Kim"), "{components}: {}", back.dump);
+        }
+    }
+
+    #[test]
+    fn fr_l43_a3_a_chosen_tab_survives_its_row_leaving_the_list() {
+        let _guard = crate::app::services::test_guard();
+        let components = r#"[{"id":"root","component":"Tabs","tabs":[{"title":"하나","child":"a"},{"title":"둘","child":"b"}]},
+            {"id":"a","component":"Text","text":"첫째"},{"id":"b","component":"Text","text":"둘째"}]"#;
+        let (mut screen, drawn) = Scrolled::open(vec![assistant(1, &fenced(components, "{}"), false)]);
+        assert!(drawn.has_text("첫째"));
+        screen.event(drawn.handler(PropertyKind::OnClick, None), EventPayload::Clicked);
+        let back = screen.away_and_back();
+        assert!(back.has_text("둘째") && !back.has_text("첫째"), "{}", back.dump);
+    }
+
+    #[test]
+    fn fr_l43_a3_a_filter_survives_its_row_leaving_the_list() {
+        let _guard = crate::app::services::test_guard();
+        let components = r#"[{"id":"root","component":"ChoicePicker","filterable":true,"displayStyle":"chips","value":{"@path":"/c"},
+            "options":[{"label":"서울","value":"s"},{"label":"부산","value":"b"}]}]"#;
+        let (mut screen, drawn) = Scrolled::open(vec![assistant(1, &fenced(components, r#"{"c":[]}"#), false)]);
+        assert!(drawn.has_text("서울") && drawn.has_text("부산"));
+        typed(&mut screen, &drawn, "서");
+        let back = screen.away_and_back();
+        assert!(back.has_text("서"), "the search field lost its text: {}", back.dump);
+        assert!(back.has_text("서울") && !back.has_text("부산"), "{}", back.dump);
+    }
+
+    #[test]
+    fn fr_l43_a5_an_open_editor_keeps_its_draft_when_its_row_leaves_the_list() {
+        let _guard = crate::app::services::test_guard();
+        let components = r#"[{"id":"root","component":"Text","text":"x"}]"#;
+        let (mut screen, drawn) = Scrolled::open(vec![assistant(1, &fenced(components, "{}"), false)]);
+        let sheet = screen.event(drawn.handler(PropertyKind::OnClick, None), EventPayload::Clicked);
+        typed(&mut screen, &sheet, "half an edit");
+        let back = screen.away_and_back();
+        assert!(back.has_text("half an edit"), "{}", back.dump);
+    }
+
+    #[test]
+    fn fr_l43_a3_two_sessions_do_not_share_what_was_typed() {
+        let _guard = crate::app::services::test_guard();
+        for components in [BOUND, UNBOUND] {
+            let (mut screen, drawn) = Scrolled::open(vec![assistant(1, &fenced(components, r#"{"name":"Kim"}"#), false)]);
+            typed(&mut screen, &drawn, "Lee");
+            let other = screen.session("two");
+            assert!(other.has_text("Kim") && !other.has_text("Lee"), "{components}: {}", other.dump);
+        }
+    }
+
+    #[test]
+    fn fr_l43_a3_an_update_keeps_the_persons_work_and_a_new_surface_starts_clean() {
+        let first = assistant(1, &fenced(BOUND, "{}"), false);
+        let update = "```a2ui\n{\"version\":\"1.0\",\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/n\",\"value\":\"2\"}}\n```";
+        let key = |items: &[TranscriptItem]| A2uiTurns::build("sid", items).state_key("s");
+        let before = key(std::slice::from_ref(&first));
+        assert_eq!(key(&[first.clone(), assistant(2, update, false)]), before);
+        assert_ne!(key(&[first, assistant(2, &fenced(BOUND, "{}"), false)]), before);
     }
 }

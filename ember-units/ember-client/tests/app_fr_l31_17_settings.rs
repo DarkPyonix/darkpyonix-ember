@@ -65,14 +65,33 @@ fn fr_l31_17_user_files_are_read_from_disk_and_a_broken_one_is_reported() {
     assert_eq!(rules.len(), 1);
     assert_eq!(error, None);
 
-    std::fs::write(files.settings.as_ref().unwrap(), "{ \"editor.tabSize\": }").unwrap();
+    std::fs::write(files.settings.as_ref().unwrap(), "{ \"editor.tabSize\": 3, \"files.autoSave\": }").unwrap();
     let (layer, error) = read_user_layer(&files);
-    assert_eq!(layer, SettingsLayer::default());
+    assert_eq!(layer.values, vec![("editor.tabSize".to_owned(), json!(3))], "what can be read counts");
     assert!(error.unwrap().starts_with("settings.json을(를) 읽을 수 없습니다"));
     std::fs::write(files.keybindings.as_ref().unwrap(), "{}").unwrap();
     let (rules, error) = read_keybindings(&files);
     assert!(rules.is_empty());
     assert!(error.unwrap().starts_with("keybindings.json을(를) 읽을 수 없습니다"));
+    // A broken file gives the entries Code-OSS reads of it. The values were recorded by running the
+    // `parse` of Code-OSS 1.139.1's `json.ts`, which its keybinding service calls.
+    let (a, b) = (r#"{ "key": "f5", "command": "x.a" }"#, r#"{ "key": "f6", "command": "x.b" }"#);
+    for (text, expected) in [
+        (format!("[ {a}, {b}"), vec!["x.a", "x.b"]),
+        (format!("[ {a} {b} ]"), vec!["x.a", "x.b"]),
+        (format!(r#"[ {a}, {{ "key": "f6", "command": }} ]"#), vec!["x.a"]),
+        (format!(r#"[ {a}, {{ "key": "f6", command: "x.b" }}, {b} ]"#), vec!["x.a", "x.b"]),
+        (format!(r#"[ {a}, {{ "key": "f6", "command": "x.b""#), vec!["x.a", "x.b"]),
+        (format!("[ {a}, ] ]"), vec!["x.a"]),
+        (format!(r#"{{ "a": [ {a} ] }}"#), vec![]),
+        ("[ { ".to_owned(), vec![]),
+        (format!("{a}, {b}"), vec![]),
+    ] {
+        std::fs::write(files.keybindings.as_ref().unwrap(), &text).unwrap();
+        let (rules, error) = read_keybindings(&files);
+        assert_eq!(rules.iter().map(|r| r.command.as_str()).collect::<Vec<_>>(), expected, "{text}");
+        assert!(error.is_some(), "{text}: the reason comes back too");
+    }
 }
 
 #[test]
@@ -103,6 +122,8 @@ fn fr_l31_17_a_saved_settings_file_is_recognised_by_path_and_scheme() {
     assert_eq!(saved(UriComponents::remote("h", "/w/p/src/settings.json")), None);
     // A file on the server with the path of the user's file is not the user's file.
     assert_eq!(saved(UriComponents::remote("h", "/data/ember/editor/User/settings.json")), None);
+    // The workspace's file, changed by another program.
+    assert_eq!(saved_settings_file(&st, &SessionUpdate::WorkspaceSettingsChanged), Some(SettingsFile::Workspace));
     // Another update is not a save.
     assert_eq!(saved_settings_file(&st, &SessionUpdate::Closed { uri: UriComponents::remote("h", "/w/p/.vscode/settings.json") }), None);
 

@@ -45,7 +45,7 @@ async fn approved_in_the_browser_then_claimed_once() {
     assert_eq!(devices.len(), 1);
 
     // Claimed exactly once; the key cannot join again.
-    assert!(matches!(link.poll().await, Err(LinkError::Expired(_))));
+    assert!(matches!(link.poll().await, Err(LinkError::Expired)));
     assert!(matches!(
         DeviceLink::start(&hub.client(), &key, "again", Role::Computer).await,
         Err(LinkError::AlreadyRegistered(_))
@@ -98,7 +98,9 @@ async fn denied_expired_and_wrong_key() {
     hub.set_link_ttl(-1);
     let key3 = SecretKey::generate();
     let link3 = DeviceLink::start(&hub.client(), &key3, "z", Role::Computer).await.unwrap().with_poll_interval(FAST);
-    assert!(matches!(link3.wait().await, Err(LinkError::Expired(_))));
+    let expired = link3.wait().await.unwrap_err();
+    assert!(matches!(expired, LinkError::Expired));
+    assert!(!expired.to_string().contains(link3.user_code()), "{expired}");
     assert!(hub.pending_codes().iter().all(|c| c != link3.user_code()));
 
     // Malformed requests are 400s.
@@ -153,7 +155,7 @@ async fn a_restarted_device_resumes_its_link_by_id() {
     assert!(DeviceLink::resume_by_id(&hub.client(), &SecretKey::generate(), &link_id).await.is_err());
     assert!(matches!(
         DeviceLink::resume_by_id(&hub.client(), &key, "l_00000000000000000000000000000000").await,
-        Err(LinkError::Expired(_))
+        Err(LinkError::Expired)
     ));
     let k2 = SecretKey::generate();
     let l2 = DeviceLink::start(&hub.client(), &k2, "x", Role::Computer).await.unwrap();

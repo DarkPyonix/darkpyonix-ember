@@ -748,7 +748,7 @@ async fn read_stdout(
                         }
                         continue;
                     }
-                    AgentEvent::ApprovalRequested { approval_id: request_id, tool, input, needs_person }
+                    AgentEvent::ApprovalRequested { approval_id: request_id, tool, input, needs_person, no_allow_once: false }
                 }
                 Parsed::CancelRequest { request_id } => {
                     // The CLI withdrew the prompt: say so, or the feed and the API keep showing

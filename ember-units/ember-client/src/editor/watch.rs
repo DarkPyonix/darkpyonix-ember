@@ -13,7 +13,7 @@
 //! asks for the watch the workbench asks for, and asks for no per-file watch below the folder
 //! ([`covered_by_workspace_watch`]).
 
-use crate::editor_conn::remote_fs::WatchOptions;
+use crate::editor_conn::remote_fs::{FileChange, FileChangeType, WatchOptions};
 
 /// The default of Code-OSS's `files.watcherExclude` at 1.139.1 (`files.contribution.ts`):
 /// version-control object stores, which change in bulk and hold nothing an editor shows.
@@ -54,6 +54,17 @@ pub fn covered_by_workspace_watch(workspace: &str, path: &str) -> bool {
     !(excluded(0) || excluded(1))
 }
 
+/// Whether `changes` say that the file at `path` has another content or is gone: a change of the
+/// file, or of a folder around it that was added or deleted, for which a watcher may name the
+/// folder alone.
+pub fn changes_file(changes: &[FileChange], path: &str) -> bool {
+    changes.iter().any(|change| {
+        let changed = change.resource.path.trim_end_matches('/');
+        path == changed
+            || (change.kind != FileChangeType::Updated && path.strip_prefix(changed).is_some_and(|rest| rest.starts_with('/')))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +101,21 @@ mod tests {
         assert!(!covered_by_workspace_watch(ws, "/Volumes/macMini/proj"));
         assert!(!covered_by_workspace_watch(ws, "/Volumes/macMini/proj/.git/objects/ab/cdef"));
         assert!(!covered_by_workspace_watch(ws, "/Volumes/macMini/proj/sub/.hg/store/data"));
+    }
+
+    #[test]
+    fn fr_l31_17_a_settings_file_changes_with_the_folder_around_it() {
+        use crate::editor_conn::uri::UriComponents;
+        let change = |kind, path: &str| changes_file(&[FileChange { kind, resource: UriComponents::remote("h", path), correlation_id: None }], "/w/.vscode/settings.json");
+        for kind in [FileChangeType::Updated, FileChangeType::Added, FileChangeType::Deleted] {
+            assert!(change(kind, "/w/.vscode/settings.json"), "{kind:?}");
+            assert!(!change(kind, "/w/.vscode/tasks.json"), "{kind:?}");
+            assert!(!change(kind, "/w/.vsc"), "{kind:?}: a name that only starts the same");
+        }
+        assert!(change(FileChangeType::Deleted, "/w/.vscode"));
+        assert!(change(FileChangeType::Added, "/w/.vscode"));
+        assert!(!change(FileChangeType::Updated, "/w/.vscode"), "a folder is updated when any file in it changes");
+        assert!(!changes_file(&[], "/w/.vscode/settings.json"));
     }
 
     /// An uncorrelated request is what makes the recursive watcher's events reach the session's

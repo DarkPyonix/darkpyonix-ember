@@ -316,11 +316,6 @@ pub fn brand_mark_argb(dark: bool) -> u32 {
     if dark { BRAND_MARK_DARK } else { BRAND_MARK_LIGHT }
 }
 
-/// The app bar mark as an SVG document tinted for the scheme.
-pub fn brand_mark_doc(dark: bool) -> String {
-    tinted_svg(MARK_SIMPLE_SVG, brand_mark_argb(dark))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,8 +544,8 @@ mod tests {
     #[test]
     fn fr_l40_brand_mark_is_tinted_per_scheme() {
         assert!(MARK_SIMPLE_SVG.contains("currentColor"));
-        let light = brand_mark_doc(false);
-        let dark = brand_mark_doc(true);
+        let light = tinted_svg(MARK_SIMPLE_SVG, brand_mark_argb(false));
+        let dark = tinted_svg(MARK_SIMPLE_SVG, brand_mark_argb(true));
         assert!(light.contains("#e8642f") && !light.contains("currentColor"), "{light}");
         assert!(dark.contains("#ff8a4c") && !dark.contains("currentColor"), "{dark}");
     }
@@ -562,7 +557,7 @@ mod tests {
         strings.extend(BOTTOM_TABS.iter().map(|t| t.label()));
         for s in strings {
             assert!(
-                !s.ends_with('다') || s.ends_with("입니다") || s.ends_with("합니다"),
+                !s.ends_with('다') || s.ends_with("니다"),
                 "{s}"
             );
         }

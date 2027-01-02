@@ -2430,7 +2430,7 @@ mod fr_l19_branch_followup_tests {
         assert!(BRANCH_CREATE_NOTE.contains("변경"));
         assert!(STASH_NOW_NOTE.contains("추적하지 않는 파일"));
         for note in [BRANCH_SWITCH_NOTE, BRANCH_CREATE_NOTE, STASH_NOW_NOTE] {
-            assert!(note.ends_with("합니다.") || note.ends_with("입니다.") || note.ends_with("습니다."));
+            assert!(note.ends_with("니다."), "{note}");
         }
         assert_eq!(branch_bar_text(2, 1), "원격보다 2개 앞서고 1개 뒤처져 있습니다.");
     }

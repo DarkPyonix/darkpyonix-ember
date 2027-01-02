@@ -15,7 +15,10 @@ use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
 use compose_rust::schema::{EventPayload, PropertyKind, Window};
 use ember_client::app;
 use ember_client::app::ide::{VSCODE_WINDOW_ARG, VSCODE_WINDOW_TICKET_ENV, WEBVIEW_USER_CLOSED_EXIT_CODE, WINDOW_ALREADY_OPEN_EXIT_CODE};
-use ember_client::app::open_windows::{load, record_in, WindowEntry, WindowKind, OPEN_WINDOWS_FILE};
+use ember_client::app::key_problem::{Cause, KeyProblem};
+use ember_client::app::question::{ask_with, read_question, Answer, Question, ASK_ARG};
+use ember_client::app::editor_backup::{hold_marker, live_marker_name, marker_is_live, BackupKey};
+use ember_client::app::open_windows::{hold_instance, load, record_in, WindowEntry, WindowKind, OPEN_WINDOWS_FILE};
 
 /// Names the child half to run, in the child process.
 const CHILD: &str = "EMBER_TEST_WINDOW_CHILD";
@@ -31,6 +34,18 @@ const L31_1_CHILD: &str = "fr_l31_1_child_closes_an_editor_then_its_last_window"
 const P8_WINDOW: &str = "fr_p8_windows_child_stands_in_for_the_vscode_window";
 const P8_CHILD: &str = "fr_p8_windows_child_opens_two_closes_one_then_exits";
 
+/// Answers the question it reads, in place of a window with buttons.
+const P8_ANSWER: &str = "fr_p8_windows_child_answers_the_question";
+/// Holds what a running app holds, until it is killed.
+const P8_RUNNING: &str = "fr_p8_windows_child_runs_until_it_is_killed";
+/// A program that app started, which stays when the app is killed.
+const P8_OUTLIVES: &str = "fr_p8_windows_child_outlives_its_app";
+
+/// Draws 메인 서버 설정 and prints whether each 연결 can be pressed.
+const L44_4_SHEET: &str = "fr_l44_4_child_draws_the_setup_sheet";
+/// Starts the app on what is saved, up to its window.
+const L44_4_START: &str = "fr_l44_4_child_starts_on_the_saved_choice";
+
 type Case = (&'static str, fn());
 
 const CASES: &[Case] = &[
@@ -39,6 +54,10 @@ const CASES: &[Case] = &[
     ("fr_p8_windows_a_window_left_open_is_not_opened_twice", fr_p8_windows_a_window_left_open_is_not_opened_twice),
     ("fr_p8_windows_a_window_opens_again_on_its_port", fr_p8_windows_a_window_opens_again_on_its_port),
     ("fr_p8_windows_a_window_ends_with_the_app_once_its_text_is_kept", fr_p8_windows_a_window_ends_with_the_app_once_its_text_is_kept),
+    ("fr_p8_windows_a_question_is_gone_once_it_is_answered", fr_p8_windows_a_question_is_gone_once_it_is_answered),
+    ("fr_p8_windows_a_killed_app_is_finished_at_once", fr_p8_windows_a_killed_app_is_finished_at_once),
+    ("fr_l44_4_connect_is_disabled_while_the_environment_names_the_server", fr_l44_4_connect_is_disabled_while_the_environment_names_the_server),
+    ("fr_l44_4_a_saved_local_choice_starts_with_no_demo_source", fr_l44_4_a_saved_local_choice_starts_with_no_demo_source),
 ];
 
 fn main() {
@@ -48,6 +67,11 @@ fn main() {
             L31_1_CHILD => fr_l31_1_child_closes_an_editor_then_its_last_window(dir),
             P8_CHILD => fr_p8_windows_child_opens_two_closes_one_then_exits(dir),
             P8_WINDOW => fr_p8_windows_child_stands_in_for_the_vscode_window(dir),
+            P8_ANSWER => fr_p8_windows_child_answers_the_question(dir),
+            P8_RUNNING => fr_p8_windows_child_runs_until_it_is_killed(dir),
+            P8_OUTLIVES => fr_p8_windows_child_outlives_its_app(dir),
+            L44_4_SHEET => fr_l44_4_child_draws_the_setup_sheet(dir),
+            L44_4_START => fr_l44_4_child_starts_on_the_saved_choice(dir),
             other => panic!("no child half named {other}"),
         }
         unreachable!("a child half ends its process");
@@ -72,6 +96,85 @@ fn run_child(child: &str, dir: &Path) -> (std::process::ExitStatus, String) {
         .output()
         .unwrap();
     (out.status, String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// As [`run_child`], with `vars` as the only app settings in its environment.
+fn run_child_with(child: &str, dir: &Path, vars: &[(&str, &str)]) -> String {
+    let mut cmd = ember_platform::test_support::ember_program(std::env::current_exe().unwrap());
+    for (name, _) in std::env::vars_os() {
+        // `ember_program` set this one.
+        if name.to_string_lossy().starts_with("EMBER_") && name != "EMBER_KEYSTORE" {
+            cmd.env_remove(name);
+        }
+    }
+    let out = cmd.env(CHILD, child).env(CHILD_DIR, dir).env("EMBER_DATA_DIR", dir).envs(vars.iter().copied()).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{child} with {vars:?} ended with {:?}\n{stderr}", out.status);
+    stderr
+}
+
+/// FR-L44.4: with `EMBER_SERVER_PEER` or `EMBER_SERVER_URL` set, no 연결 of 메인 서버 설정 can be
+/// pressed and the sheet says why.
+fn fr_l44_4_connect_is_disabled_while_the_environment_names_the_server() {
+    let sheet = |vars: &[(&str, &str)]| run_child_with(L44_4_SHEET, scratch_dir().path(), vars);
+    // This computer's server, which answered, and the typed address.
+    let free = sheet(&[]);
+    assert!(free.contains("connect [true, true] fixed false"), "{free}");
+    for name in ["EMBER_SERVER_PEER", "EMBER_SERVER_URL"] {
+        let fixed = sheet(&[(name, "http://127.0.0.1:9")]);
+        assert!(fixed.contains("connect [false, false] fixed true"), "{name}: {fixed}");
+    }
+}
+
+fn fr_l44_4_child_draws_the_setup_sheet(data: PathBuf) {
+    let s = install(data);
+    s.ui.local_server.set(app::account::LocalServer::Running);
+    let mut host = compose_rust::Host::new(|| Box::new(compose_rust::Recomposer::new(app::ui::cr::account::SetupContent)));
+    let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+    let named = |text: &str| -> Vec<u32> {
+        batch
+            .iter()
+            .filter_map(|m| match m {
+                Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) } if *s == text => Some(*node_id),
+                _ => None,
+            })
+            .collect()
+    };
+    let enabled: Vec<bool> = named(app::account::CONNECT)
+        .into_iter()
+        .filter_map(|button| {
+            batch.iter().find_map(|m| match m {
+                Mutation::SetProp { node_id, property: PropertyKind::Enabled, value: PropertyValue::Bool(on) } if *node_id == button => Some(*on),
+                _ => None,
+            })
+        })
+        .collect();
+    eprintln!("connect {enabled:?} fixed {}", !named(app::account::ENV_FIXED).is_empty());
+    std::process::exit(0);
+}
+
+/// FR-L44.4: the start after 연결 of this computer's server has no demo source; without a choice it
+/// has one.
+fn fr_l44_4_a_saved_local_choice_starts_with_no_demo_source() {
+    let dir = scratch_dir();
+    let none = run_child_with(L44_4_START, dir.path(), &[]);
+    assert!(none.contains("demo true"), "{none}");
+    let mut prefs = app::prefs::Prefs::default();
+    app::account::Choice::Local.apply(&mut prefs);
+    app::prefs::save(&dir.path().join("prefs.json"), &prefs).unwrap();
+    let local = run_child_with(L44_4_START, dir.path(), &[]);
+    assert!(local.contains(&format!("demo false at {}", app::config::DEFAULT_SERVER_URL)), "{local}");
+}
+
+/// The app's own start, as a process beside the shell: it reads the prefs and builds the client,
+/// and opens no push connection, so nothing is asked of a server on this computer.
+fn fr_l44_4_child_starts_on_the_saved_choice(_data: PathBuf) {
+    if let Err(problem) = app::prepare_as(app::config::AppPlatform::Desktop, true) {
+        panic!("no device key: {}", problem.detail);
+    }
+    let s = app::services::services();
+    eprintln!("demo {} at {}", s.demo.is_some(), s.config.server_url);
+    std::process::exit(0);
 }
 
 fn scratch_dir() -> tempfile::TempDir {
@@ -439,4 +542,100 @@ fn fr_p8_windows_a_window_ends_with_the_app_once_its_text_is_kept() {
     std::fs::write(dir.join(TEXT_KEPT), "").unwrap();
     assert_eq!(helper.wait_end(dir, 1).code(), Some(0), "not a user's close");
     assert_eq!(load(&record).windows, [entry], "it opens again at the next start");
+}
+
+/// The file whose lock the question's process holds while it runs.
+const ASKING: &str = "asking";
+
+fn fr_p8_windows_child_answers_the_question(dir: PathBuf) {
+    let asking = std::fs::File::create(dir.join(ASKING)).unwrap();
+    asking.try_lock().expect("one question at a time");
+    std::process::exit(match read_question(std::io::stdin().lock()).unwrap() {
+        Question::PortTaken(1) => Answer::Retry.exit_code(),
+        Question::PortTaken(2) => Answer::AnyPort.exit_code(),
+        Question::PortTaken(_) => 101,
+        Question::Key(problem) if problem == locked_key() => Answer::Retry.exit_code(),
+        Question::Key(_) => Answer::Leave.exit_code(),
+    });
+}
+
+fn locked_key() -> KeyProblem {
+    KeyProblem { cause: Cause::Refused, detail: "잠김: \"키\"".into(), marker: Some("/data/device key".into()) }
+}
+
+/// FR-P8 (3), #1612: a question reaches the process that shows it as it was asked, its answer comes
+/// back, and that process has ended by then, so nothing of it stays while the VS Code window is
+/// open. A question that ended without an answer is an error, not a choice.
+fn fr_p8_windows_a_question_is_gone_once_it_is_answered() {
+    let dir = scratch_dir();
+    let ask = |question: Question| {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.arg(ASK_ARG).env(CHILD, P8_ANSWER).env(CHILD_DIR, dir.path());
+        let answer = ask_with(command, &question);
+        std::fs::File::open(dir.path().join(ASKING)).unwrap().try_lock().expect("the question's process has ended");
+        answer
+    };
+    assert_eq!(ask(Question::PortTaken(1)).unwrap(), Answer::Retry);
+    assert_eq!(ask(Question::PortTaken(2)).unwrap(), Answer::AnyPort);
+    assert_eq!(ask(Question::Key(locked_key())).unwrap(), Answer::Retry);
+    assert_eq!(ask(Question::Key(KeyProblem { marker: None, ..locked_key() })).unwrap(), Answer::Leave);
+    assert!(ask(Question::PortTaken(3)).is_err());
+}
+
+/// What the child of the next test writes once it holds its locks.
+const HOLDS: &str = "holds";
+/// There while the program that outlives the app runs, and what ends it.
+const OUTLIVES: &str = "outlives";
+const DONE: &str = "done";
+
+fn fr_p8_windows_child_runs_until_it_is_killed(dir: PathBuf) {
+    let _app = hold_instance(&dir).unwrap().expect("nobody else holds the lock");
+    let _window = hold_marker(&dir, &BackupKey::new("local", "alpha", "/a"), 7).unwrap();
+    // A program the app started outlives it, as the VS Code window's helper can. It must not keep
+    // the app's locks.
+    let _outlives = Helper(
+        Command::new(std::env::current_exe().unwrap()).env(CHILD, P8_OUTLIVES).env(CHILD_DIR, &dir).stdin(Stdio::null()).spawn().unwrap(),
+    );
+    std::fs::write(dir.join(HOLDS), b"").unwrap();
+    loop {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
+/// Runs until the test writes [`DONE`], and for no longer than a minute.
+fn fr_p8_windows_child_outlives_its_app(dir: PathBuf) {
+    let started = Instant::now();
+    std::fs::write(dir.join(OUTLIVES), b"").unwrap();
+    while dir.exists() && !dir.join(DONE).exists() && started.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = std::fs::remove_file(dir.join(OUTLIVES));
+    std::process::exit(0);
+}
+
+/// FR-P8 (3), FR-L31.6a, #1613: an app started right after another one was killed is the one that
+/// opens the windows again, and takes over the unsaved text of the killed app's windows.
+fn fr_p8_windows_a_killed_app_is_finished_at_once() {
+    let dir = scratch_dir();
+    let marker = dir.path().join(live_marker_name(&BackupKey::new("local", "alpha", "/a"), 7));
+    let mut app = Helper(
+        Command::new(std::env::current_exe().unwrap()).env(CHILD, P8_RUNNING).env(CHILD_DIR, dir.path()).stdin(Stdio::null()).spawn().unwrap(),
+    );
+    let started = Instant::now();
+    while !(dir.path().join(HOLDS).exists() && dir.path().join(OUTLIVES).exists()) {
+        assert!(app.0.try_wait().unwrap().is_none(), "the child ended by itself");
+        assert!(started.elapsed() < HELPER_TIME, "the child holds nothing");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(hold_instance(dir.path()).unwrap().is_none(), "the app runs");
+    assert!(marker_is_live(&marker), "its window runs");
+    app.kill();
+    assert!(dir.path().join(OUTLIVES).exists(), "the program it started still runs");
+    assert!(hold_instance(dir.path()).unwrap().is_some(), "the next app opens the windows");
+    assert!(!marker_is_live(&marker), "the next app takes over the text");
+    std::fs::write(dir.path().join(DONE), b"").unwrap();
+    while dir.path().join(OUTLIVES).exists() {
+        assert!(started.elapsed() < HELPER_TIME, "the program it started did not end");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

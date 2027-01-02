@@ -240,6 +240,11 @@
       "class": "token"
     },
     {
+      "method": "GET",
+      "template": "/api/agents/unreachable-proxies",
+      "class": "token"
+    },
+    {
       "method": "PUT",
       "template": "/api/agents/{agent}/settings",
       "class": "owner"
@@ -806,6 +811,11 @@
     },
     {
       "method": "DELETE",
+      "template": "/api/hub/link",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
       "template": "/api/hub/link",
       "class": "owner"
     },

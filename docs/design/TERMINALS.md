@@ -96,7 +96,7 @@ someone kills it. Attaching and detaching never start or stop it.
   `control-group` kills every process in the cgroup, including keepers and shells). launchd:
   `AbandonProcessGroup=true` in the plist, so stopping the job does not kill what remains of its
   process group. Both units are in `ember-units/ember-node/service/` (`ember-node.service`,
-  `ember.node.plist`), and `.github/scripts/checks/check-node-units.sh` fails CI when a file or one
+  `ember.node.plist`), and `.github/scripts/checks/check-service-units.sh` fails CI when a file or one
   of these keys is missing. Whether a real systemd or launchd keeps the keepers alive is not yet
   verified.
 - **Machine reboot:** the keepers end with the machine. The core manager starts the terminals

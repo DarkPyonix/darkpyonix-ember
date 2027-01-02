@@ -13,6 +13,9 @@ pub mod gallery;
 /// The `#[Preview]` entries. Unit tests only: the preview tool builds the crate's library tests.
 #[cfg(test)]
 pub mod previews;
+pub mod drawn_picture;
+#[cfg(test)]
+pub mod picture_count;
 pub mod shell;
 pub mod launcher;
 pub mod notice;
@@ -51,3 +54,4 @@ pub mod key_problem;
 pub mod port_taken;
 pub mod self_update;
 pub mod owner_claim;
+pub mod proxy_down;

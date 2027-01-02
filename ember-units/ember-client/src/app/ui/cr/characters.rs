@@ -6,8 +6,6 @@
 
 #![allow(non_snake_case)]
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::time::Duration;
 
 use compose_rust::runtime::{
@@ -15,7 +13,7 @@ use compose_rust::runtime::{
 };
 use compose_rust::ui::{Modifier, Role};
 use compose_rust::{
-    Alignment, AssetKind, GraphicsLayer, ReducedMotion, TextAlign, TextOverflow, TypeRole,
+    Alignment, GraphicsLayer, ReducedMotion, TextAlign, TextOverflow, TypeRole,
     reduced_motion,
 };
 
@@ -24,22 +22,8 @@ pub use crate::app::ui::characters::{
 };
 
 use super::components::{Label, Txt};
+use super::drawn_picture::DrawnPicture;
 use super::theme::*;
-
-thread_local! {
-    /// Drawn documents by their text. The toolkit takes `'static` bytes, so each distinct
-    /// character (style, name, state, size, scheme) is leaked once and reused.
-    static DOCS: RefCell<HashMap<String, &'static [u8]>> = RefCell::new(HashMap::new());
-}
-
-fn doc_bytes(doc: String) -> &'static [u8] {
-    DOCS.with(|cache| {
-        *cache
-            .borrow_mut()
-            .entry(doc.clone())
-            .or_insert_with(|| Box::leak(doc.into_bytes().into_boxed_slice()))
-    })
-}
 
 /// Subtle periodic motion parameters for an active team character (FR-L22, #1089).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -139,8 +123,7 @@ pub fn Character(
 }
 
 fn draw_with_modifier(spec: &CharSpec, modifier: Modifier) {
-    let id = compose_rust::asset(AssetKind::Svg, doc_bytes(svg(spec)));
-    { use ::compose_rust::ui::Image; Image!(id, modifier = modifier) };
+    DrawnPicture(&svg(spec), modifier);
 }
 
 pub fn draw(spec: &CharSpec, size: f32) {
@@ -267,11 +250,24 @@ mod tests {
     use super::*;
     use compose_rust::{Host, Recomposer};
 
+    /// #1627: a character that is drawn no more is let go of.
     #[test]
-    fn fr_l24_documents_are_cached_by_text() {
-        let a = doc_bytes("<svg>a</svg>".to_string());
-        let b = doc_bytes("<svg>a</svg>".to_string());
-        assert!(std::ptr::eq(a, b));
+    fn nfr_l5_100_names_leave_one_picture_of_a_character() {
+        fn member(n: usize) {
+            let spec = CharSpec {
+                style: CharStyle::Mongle,
+                name: format!("member {n}"),
+                agent: "codex".into(),
+                state: CharState::Idle,
+                lead: false,
+                role: None,
+                dark: false,
+                pin: None,
+            };
+            draw(&spec, 48.0);
+        }
+        let held = super::super::picture_count::over_100_steps(member);
+        assert_eq!(held, (1, 1), "pictures at first and after 100 names");
     }
 
     #[test]

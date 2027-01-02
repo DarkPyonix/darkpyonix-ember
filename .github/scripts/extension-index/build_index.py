@@ -24,7 +24,8 @@ import zipfile
 
 HERE = pathlib.Path(__file__).parent
 SEARCH_LIMIT = 1000
-VSIX_LIMIT = 256 * 1024 * 1024
+# The largest `.vsix` the main server keeps (`MAX_VSIX_BYTES`); a test compares the two.
+VSIX_LIMIT = 64 * 1024 * 1024
 # Repositories per GraphQL query: licence and recent releases of each (keeps the run inside the
 # Actions token's hourly budget, where one REST call per repository would not).
 BATCH = 50

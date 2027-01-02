@@ -134,6 +134,18 @@ impl SettingsState {
     }
 }
 
+/// Where the code widget breaks long lines (`editor.wordWrap`, `editor.wordWrapColumn`). `None` is not at all.
+pub fn word_wrap(settings: &EditorSettings) -> Option<compose_rust::code::WordWrap> {
+    use compose_rust::code::WordWrap as Widget;
+    use crate::editor::settings::WordWrap;
+    match settings.word_wrap {
+        WordWrap::Off => None,
+        WordWrap::On => Some(Widget::Viewport),
+        WordWrap::WordWrapColumn => Some(Widget::Column(settings.word_wrap_column)),
+        WordWrap::Bounded => Some(Widget::Bounded(settings.word_wrap_column)),
+    }
+}
+
 /// The user scope as read from this machine before the session connects, and why it is not all of the
 /// file when that does not parse.
 pub fn read_user_layer(files: &UserFiles) -> (SettingsLayer, Option<String>) {
@@ -659,13 +671,21 @@ pub mod view {
     /// Write `value` for `key` into the target scope's file (`None` removes the key).
     fn commit(s: &Shared, key: &str, value: Option<Value>) {
         let target = *ui().target.read();
+        if write(s, target, key, value) {
+            let mut drafts = ui().drafts;
+            drafts.write().remove(key);
+        }
+    }
+
+    /// Write `value` for `key` into the file of `target` (`None` removes the key). `false` when that file
+    /// is open with unsaved edits, which a notice says.
+    pub fn write(s: &Shared, target: SettingsScope, key: &str, value: Option<Value>) -> bool {
         if target_file_dirty(s, target) {
             notice("settings.json에 저장하지 않은 변경이 있습니다. 먼저 저장하세요.");
-            return;
+            return false;
         }
-        let mut drafts = ui().drafts;
-        drafts.write().remove(key);
         s.host.send(HostCommand::WriteSetting { scope: target, key: key.to_owned(), value });
+        true
     }
 
     const FIELD: &str = "flex:1; min-width:0; border:0; background:none; outline:none; color:var(--text); font:inherit;";

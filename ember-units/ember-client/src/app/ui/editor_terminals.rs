@@ -101,6 +101,25 @@ pub fn ensure(reach: TermReach, computer: &str, folder: &str, project: &str, on_
     });
 }
 
+/// The panel with one terminal, `handle`, and no server behind it.
+#[cfg(test)]
+pub(crate) fn show_only(handle: TerminalHandle) {
+    let mut tabs = TerminalTabs::default();
+    tabs.push(TermTab { id: "t1".into(), title: "zsh".into(), label: None, key: None });
+    PANEL.with(|p| {
+        *p.borrow_mut() = Some(Panel {
+            reach: TermReach::Http("http://127.0.0.1:9".into()),
+            computer: "node-a".into(),
+            folder: "/w".into(),
+            project: String::new(),
+            remote: Arc::new(Mutex::new(Remote { tabs, load: Load::Ready, error: None })),
+            on_change: Arc::new(|| {}),
+            handles: HashMap::from([("t1".to_owned(), handle)]),
+            renaming: None,
+        });
+    });
+}
+
 /// The strip's current state.
 pub fn view() -> Option<StripView> {
     PANEL.with(|p| {

@@ -32,6 +32,8 @@ pub(super) enum PendingLang {
     CompletionResolve { session: u64, index: usize },
     Locations { request: u64, order: usize },
     Format { doc: String, version: u32 },
+    /// The formatter of a save (`editor.formatOnSave`).
+    FormatSave { doc: String },
     PrepareRename { doc: String, pos: WidgetPos },
     Rename { doc: String },
     CodeActions { session: u64, handle: i64 },
@@ -112,7 +114,7 @@ pub(super) struct LangState {
 }
 
 /// An open document as a request sees it.
-struct Ctx {
+pub(super) struct Ctx {
     key: String,
     uri: UriComponents,
     version: u32,
@@ -125,11 +127,11 @@ impl SessionCore {
         self.ui(SessionUpdate::Language(update));
     }
 
-    fn lang_call(&mut self, call: exthost::Call, pending: PendingLang) -> Token {
+    pub(super) fn lang_call(&mut self, call: exthost::Call, pending: PendingLang) -> Token {
         self.rpc_with(call, Pending::Language(pending))
     }
 
-    fn lang_ctx(&self, uri: &UriComponents, pos: Option<WidgetPos>) -> Option<Ctx> {
+    pub(super) fn lang_ctx(&self, uri: &UriComponents, pos: Option<WidgetPos>) -> Option<Ctx> {
         let key = uri.key();
         let doc = self.docs.get(&key)?;
         Some(Ctx {
@@ -173,15 +175,19 @@ impl SessionCore {
         }
     }
 
-    /// Send `edits`, written against widget version `version`, to the document's widget.
-    pub(super) fn lang_edit_widget(&mut self, uri: &UriComponents, version: u32, edits: &[TextEdit]) {
+    /// Send `edits`, written against widget version `version`, to the document's widget. Returns the
+    /// request id of each.
+    pub(super) fn lang_edit_widget(&mut self, uri: &UriComponents, version: u32, edits: &[TextEdit]) -> Vec<u32> {
+        let mut requests = Vec::new();
         for edit in widget_order(edits) {
             let request_id = self.edit_request_id();
+            requests.push(request_id);
             self.ui(SessionUpdate::Command {
                 uri: uri.clone(),
                 command: WidgetCommand::EditCode { request_id, base_version: version, range: edit.range, text: edit.text },
             });
         }
+        requests
     }
 
     pub(super) fn on_language(&mut self, request: LanguageRequest) {
@@ -227,6 +233,7 @@ impl SessionCore {
             }
             PendingLang::Locations { request, order } => self.lang_locations_reply(token, request, order, result),
             PendingLang::Format { doc, version } => self.lang_format_reply(token, &doc, version, result),
+            PendingLang::FormatSave { doc } => self.format_save_reply(token, &doc, result),
             PendingLang::PrepareRename { doc, pos } => self.lang_prepare_rename_reply(token, &doc, pos, result),
             PendingLang::Rename { doc } => self.lang_rename_reply(token, &doc, result),
             PendingLang::CodeActions { session, handle } => self.lang_code_actions_reply(token, session, handle, result),
@@ -451,12 +458,13 @@ impl SessionCore {
 
     // ---- formatting -----------------------------------------------------------------------------
 
-    fn lang_format(&mut self, ctx: Ctx, range: Option<WidgetRange>) {
+    /// The call that formats the document, or `range` of it; `None` when no extension formats it.
+    pub(super) fn lang_format_call(&self, ctx: &Ctx, range: Option<WidgetRange>) -> Option<exthost::Call> {
         let own = self.docs.get(&ctx.key).map(|d| d.indentation());
         let (tab, spaces) = own.map_or((self.opts.tab_width, self.opts.insert_spaces), |i| (i.tab_size, i.insert_spaces));
-        let whole = self.lang_providers(KindTag::DocumentFormatting, &ctx).first().map(|(h, _)| *h);
-        let ranged = self.lang_providers(KindTag::RangeFormatting, &ctx).first().map(|(h, _)| *h);
-        let call = match (range, whole, ranged) {
+        let whole = self.lang_providers(KindTag::DocumentFormatting, ctx).first().map(|(h, _)| *h);
+        let ranged = self.lang_providers(KindTag::RangeFormatting, ctx).first().map(|(h, _)| *h);
+        Some(match (range, whole, ranged) {
             (None, Some(handle), _) => calls::provide_document_formatting_edits(handle, &ctx.uri, tab, spaces),
             // A language with only a range formatter formats the document as one range (format.ts).
             (None, None, Some(handle)) => {
@@ -467,10 +475,14 @@ impl SessionCore {
                 calls::provide_document_range_formatting_edits(handle, &ctx.uri, full.to_exthost(), tab, spaces)
             }
             (Some(range), _, Some(handle)) => calls::provide_document_range_formatting_edits(handle, &ctx.uri, range.to_exthost(), tab, spaces),
-            _ => {
-                self.lang_ui(LanguageUpdate::Unavailable { uri: ctx.uri, feature: Feature::Format });
-                return;
-            }
+            _ => return None,
+        })
+    }
+
+    fn lang_format(&mut self, ctx: Ctx, range: Option<WidgetRange>) {
+        let Some(call) = self.lang_format_call(&ctx, range) else {
+            self.lang_ui(LanguageUpdate::Unavailable { uri: ctx.uri, feature: Feature::Format });
+            return;
         };
         let token = self.lang_call(call, PendingLang::Format { doc: ctx.key.clone(), version: ctx.version });
         self.lang_single(&ctx.key, Feature::Format, token);

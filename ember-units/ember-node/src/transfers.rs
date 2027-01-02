@@ -263,6 +263,7 @@ impl State {
                 direction: TransferDirection::Receive,
                 size: offer.total,
                 result: TransferResult::Expired,
+                reason: None,
                 timestamp_ms: now,
             });
             inserted += 1;
@@ -293,7 +294,7 @@ impl State {
     }
 
     fn record(&mut self, id: String, name: String, device: String, size: u64, result: TransferResult) -> HistoryRecord {
-        let rec = HistoryRecord { id, name, device, direction: TransferDirection::Receive, size, result, timestamp_ms: now_ms() };
+        let rec = HistoryRecord { id, name, device, direction: TransferDirection::Receive, size, result, reason: None, timestamp_ms: now_ms() };
         self.history.insert(0, rec.clone());
         let _ = self.save_history();
         rec

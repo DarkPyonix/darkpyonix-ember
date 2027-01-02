@@ -65,6 +65,7 @@ mod tests {
             direction: TransferDirection::Receive,
             size: 1,
             result: TransferResult::Cancelled,
+            reason: None,
             timestamp_ms,
         })
     }

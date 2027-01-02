@@ -6,7 +6,7 @@
 
 use compose_rust::ui::Modifier;
 
-use super::components::{AppButton, ButtonKind, EmberSheet, Label, SheetFooter};
+use super::components::{AppButton, ButtonKind, EmberSheetFooted, Label};
 use super::theme::*;
 use crate::app::ui::coexist::shared_ui;
 use crate::core::api::{ApiError, DownProxy};
@@ -29,17 +29,16 @@ pub fn ProxyDownSheet() {
         let p = p.clone();
         move || put_off(p.clone())
     };
-    EmberSheet(TITLE, true, later.clone(), None, || {
+    EmberSheetFooted(TITLE, true, later.clone(), || {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
             Label(&format!("프로필 '{}'의 에이전트가 모델에 연결할 수 없습니다.", p.name), Fs::Sm, Weight::Medium, None, Some(4));
             Label(&p.proxy, Fs::Sm, Weight::Regular, None, Some(2));
             Label("끄면 다음에 시작하는 에이전트부터 하네스의 원래 주소를 씁니다. 저장한 프록시 키는 함께 지워집니다. 계속 쓰려면 프록시를 켜 주세요.", Fs::Xs, Weight::Regular, muted, Some(6));
         }) };
-        SheetFooter(|| {
-            AppButton(LATER, None, ButtonKind::Default, true, true, false, later.clone());
-            let p = p.clone();
-            AppButton(TURN_OFF, None, ButtonKind::Primary, true, true, false, move || turn_off(p.clone()));
-        });
+    }, || {
+        AppButton(LATER, None, ButtonKind::Default, true, true, false, later.clone());
+        let p = p.clone();
+        AppButton(TURN_OFF, None, ButtonKind::Primary, true, true, false, move || turn_off(p.clone()));
     });
 }
 

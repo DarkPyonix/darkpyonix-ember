@@ -381,6 +381,9 @@ pub enum WordWrap {
     Bounded,
 }
 
+/// The largest `editor.wordWrapColumn` the code widget can carry.
+const MAX_WRAP_COLUMN: u64 = 1_000_000;
+
 /// `files.autoSave`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AutoSave {
@@ -389,6 +392,25 @@ pub enum AutoSave {
     AfterDelay,
     OnFocusChange,
     OnWindowChange,
+}
+
+impl AutoSave {
+    pub const ALL: [AutoSave; 4] = [AutoSave::Off, AutoSave::AfterDelay, AutoSave::OnFocusChange, AutoSave::OnWindowChange];
+
+    /// The value in `settings.json`.
+    pub fn setting(self) -> &'static str {
+        match self {
+            AutoSave::Off => "off",
+            AutoSave::AfterDelay => "afterDelay",
+            AutoSave::OnFocusChange => "onFocusChange",
+            AutoSave::OnWindowChange => "onWindowChange",
+        }
+    }
+
+    /// The mode a `settings.json` value names. Anything else is off, as Code-OSS reads it.
+    pub fn from_setting(value: &str) -> Self {
+        Self::ALL.into_iter().find(|m| m.setting() == value).unwrap_or_default()
+    }
 }
 
 /// The largest tab size Ember takes. Code-OSS has no useful upper limit; a line indented by more
@@ -403,6 +425,8 @@ pub struct EditorSettings {
     /// `editor.insertSpaces`.
     pub insert_spaces: bool,
     pub word_wrap: WordWrap,
+    /// `editor.wordWrapColumn`, at least 1.
+    pub word_wrap_column: u32,
     pub auto_save: AutoSave,
     /// `files.autoSaveDelay` in milliseconds.
     pub auto_save_delay_ms: u64,
@@ -418,6 +442,7 @@ impl Default for EditorSettings {
             tab_size: 4,
             insert_spaces: true,
             word_wrap: WordWrap::Off,
+            word_wrap_column: 80,
             auto_save: AutoSave::Off,
             auto_save_delay_ms: 1000,
             format_on_save: false,
@@ -443,12 +468,9 @@ impl EditorSettings {
             Some("bounded") => WordWrap::Bounded,
             _ => WordWrap::Off,
         };
-        let auto_save = match get("files.autoSave").as_ref().and_then(Value::as_str) {
-            Some("afterDelay") => AutoSave::AfterDelay,
-            Some("onFocusChange") => AutoSave::OnFocusChange,
-            Some("onWindowChange") => AutoSave::OnWindowChange,
-            _ => AutoSave::Off,
-        };
+        let word_wrap_column =
+            get("editor.wordWrapColumn").and_then(|v| v.as_u64()).map_or(base.word_wrap_column, |n| n.clamp(1, MAX_WRAP_COLUMN) as u32);
+        let auto_save = get("files.autoSave").as_ref().and_then(Value::as_str).map(AutoSave::from_setting).unwrap_or_default();
         let auto_save_delay_ms = get("files.autoSaveDelay").and_then(|v| v.as_u64()).unwrap_or(base.auto_save_delay_ms);
         let format_on_save = get("editor.formatOnSave").and_then(|v| v.as_bool()).unwrap_or(base.format_on_save);
         let mut files_exclude: Vec<String> = match get("files.exclude") {
@@ -458,7 +480,7 @@ impl EditorSettings {
             _ => Vec::new(),
         };
         files_exclude.sort();
-        Self { tab_size, insert_spaces, word_wrap, auto_save, auto_save_delay_ms, format_on_save, files_exclude }
+        Self { tab_size, insert_spaces, word_wrap, word_wrap_column, auto_save, auto_save_delay_ms, format_on_save, files_exclude }
     }
 }
 
@@ -976,6 +998,7 @@ pub fn ember_settings() -> Vec<SettingSchema> {
             6,
             "긴 줄을 화면 너비에서 줄바꿈합니다.",
         ),
+        row("editor.wordWrapColumn", SettingKind::Integer, json!(80), 6, "editor.wordWrap이 wordWrapColumn이나 bounded일 때 줄을 바꾸는 칸입니다."),
         row("editor.formatOnSave", SettingKind::Boolean, json!(false), 6, "저장할 때 문서를 정리합니다."),
         row("editor.codeLens", SettingKind::Boolean, json!(true), 6, "코드 위에 CodeLens를 표시합니다."),
         row("editor.inlineSuggest.enabled", SettingKind::Boolean, json!(true), 6, "입력하는 동안 인라인 제안을 표시합니다."),

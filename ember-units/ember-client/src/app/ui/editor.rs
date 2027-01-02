@@ -111,7 +111,7 @@ pub const HOVER_CARD_MAX_HEIGHT: f32 = 320.0;
 /// reported a size yet) places the card below.
 pub fn hover_card_style(rect: compose_rust::code::CodeRect, window_height: f32) -> String {
     let frame = format!(
-        "position:fixed; z-index:41; left:{:.0}px; max-width:480px; max-height:{HOVER_CARD_MAX_HEIGHT:.0}px; overflow:auto; padding:var(--sp1);",
+        "position:fixed; z-index:41; left:{:.0}px; max-width:480px; max-height:{HOVER_CARD_MAX_HEIGHT:.0}px; overflow:auto; overflow-wrap:anywhere; padding:var(--sp1);",
         rect.x.max(0.0)
     );
     let below_top = rect.y + rect.height + 2.0;

@@ -1,10 +1,13 @@
 # Measures what test.yml does not. ci.yml calls it when its input `nfr` is on, which is off by
-# default: NFR-L1 was far above its line when last measured (2026-11-23).
+# default: NFR-L1 was far above its target when last measured.
 #
-#   NFR-L1  start and idle memory of the client on Linux, macOS and Windows: a release ember-app
-#           against a fresh release ember-server per run (.github/scripts/measure/nfr-l1.py). It
-#           prints one `NFR-L1 os=.. cold_start_ms=.. idle_mb=.. ..` line and fails above 56 MB, except on Linux: the
+#   NFR-L1  start and memory of Ember on Linux, macOS and Windows: a release ember-app against a
+#           release ember-server, with every process they start
+#           (.github/scripts/measure/nfr-l1.py). On Windows also with a long conversation and a web
+#           screen open. It fails when the largest of its values is above 50 MB, except on Linux: the
 #           runner draws with Mesa's software GL, which alone takes about 40 MB (compose-rust NFR-3).
+#           The Windows runner has no graphics card: it draws in software, in the app's own memory,
+#           and its graphics memory says nothing about a real card's.
 #   NFR-P1, NFR-X1, NFR-N1  the measurements of the feature `measure` (SPEC FR-D6) on macOS and
 #           Windows. test.yml runs the same ones on Linux as a gate.
 #
@@ -26,9 +29,9 @@ env:
 
 jobs:
   nfr-l1:
-    name: NFR-L1 launcher cold start and memory (${{ matrix.os }})
+    name: NFR-L1 cold start and memory (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -58,24 +61,32 @@ jobs:
         run: |
           if [ "$RUNNER_OS" != Windows ]; then unset COMPOSE_RUST_RENDERER_DIR; fi
           cd ember-units/ember-client && cargo build --release --locked --bin ember-app
+      - name: Build ember-web-window (release)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          COMPOSE_RUST_RENDERER_DIR: ${{ runner.temp }}\renderer
+        run: cd ember-units/ember-client && cargo build --release --locked --features web-window --bin ember-web-window
       # The measurement starts a fresh real server per run (no projects), not a demo mode (#1366).
       - name: Build ember-server (release)
         shell: bash
         run: cd ember-units/ember-server && cargo build --release --locked --bin ember-server
-      - name: Measure NFR-L1 (gate 56 MB, none on Linux)
+      - name: Measure NFR-L1 (target 50 MB, none on Linux)
         shell: bash
         env:
-          NFR_L1_GATE_MB: ${{ runner.os != 'Linux' && '56' || '' }}
+          NFR_L1_TARGET_MB: ${{ runner.os != 'Linux' && '50' || '' }}
+          STATES: ${{ runner.os == 'Windows' && 'empty asked long web' || 'empty' }}
         run: |
+          set -o pipefail
           app=ember-units/ember-client/target/release/ember-app
           server=ember-units/ember-server/target/release/ember-server
           if [ "$RUNNER_OS" = Windows ]; then app="$app.exe"; server="$server.exe"; fi
           py=python3; command -v python3 > /dev/null || py=python
           if [ "$RUNNER_OS" = Linux ]; then
             # Headless: a virtual X server, with Mesa's software GL for the renderer.
-            xvfb-run -a -s "-screen 0 1280x800x24" $py .github/scripts/measure/nfr-l1.py --app "$app" --server-bin "$server" | tee nfr.out
+            xvfb-run -a -s "-screen 0 1280x800x24" $py .github/scripts/measure/nfr-l1.py --app "$app" --server-bin "$server" --state $STATES --map nfr-map | tee nfr.out
           else
-            $py .github/scripts/measure/nfr-l1.py --app "$app" --server-bin "$server" | tee nfr.out
+            $py .github/scripts/measure/nfr-l1.py --app "$app" --server-bin "$server" --state $STATES --map nfr-map | tee nfr.out
           fi
       - name: Summary
         if: ${{ !cancelled() }}
@@ -87,7 +98,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: nfr-l1-${{ matrix.os }}
-          path: nfr.out
+          path: |
+            nfr.out
+            nfr-map
           if-no-files-found: warn
           retention-days: 30
 

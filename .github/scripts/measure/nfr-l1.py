@@ -1,49 +1,61 @@
 #!/usr/bin/env python3
-"""Measure SPEC NFR-L1: launcher cold start and idle memory of a built `ember-app`.
+"""Measure SPEC NFR-L1: what Ember costs in memory and how long it takes to start.
 
-Launches the binary RUNS times against a real server. Per run it starts a freshly built
-`ember-server` (fresh EMBER_DATA_DIR, no projects, a free loopback port, the env the client tests
-use in tests/server_bin/mod.rs without the test hooks), waits for GET /api/health, then launches
-the client with EMBER_SERVER_URL, EMBER_SERVER_TOKEN and a fresh client EMBER_DATA_DIR, and stops
-both at the end. Only the client is measured. Per run:
+Runs a built `ember-app` against a real `ember-server`, RUNS times per state. Every process that
+either of them started counts: the server, window programs and web views. Per process and in all it
+prints five values together (procmem.py): working set, private working set, private bytes, shared
+memory and graphics memory (dedicated, shared). The verdict uses the largest of them.
 
-  cold_start_ms  from just before the process starts to the first time the log holds
-                 `compose-rust: first frame drawn` (compose-rust prints it when the first frame
-                 is on screen), polled every 10 ms.
-  idle_mb        memory IDLE_SECS after that line, per OS:
-                   macOS    physical footprint, `vmmap --summary` (compose-rust NFR-3's metric)
-                   Linux    Pss from /proc/<pid>/smaps_rollup
-                   Windows  private working set (WorkingSetPrivate, the Task Manager column)
-  rss_mb         resident size, for comparison with the 2026-11-23 numbers in SPEC.
+States (--state, one or more):
+  empty    the app on a server with no project
+  asked    as empty, after one reading through UI Automation (Windows): what `long` and `web` pay
+           for being opened that way
+  long     a project, with a conversation of 300 turns open (long_conversation.py)
+  web      as long, with a web screen open in its own window
+A VS Code window is not measured here yet: it needs a DarkPyonix manager with an editor server.
+`asked`, `long` and `web` need Windows, where the conversation is opened through UI Automation.
 
-It prints per-run lines and then one machine-readable line, the median of the runs:
+Each state is read --settle seconds after it is reached, and again after --rest seconds without input.
 
-  NFR-L1 os=<macos|linux|windows> cold_start_ms=<n> idle_mb=<n> rss_mb=<n> metric=<..> runs=<n>
+  cold_start_ms  from just before the process starts to `compose-rust: first frame drawn` in its log
 
-The line goes to stdout and to $GITHUB_STEP_SUMMARY when set. The metrics differ per OS, so the
-numbers are recorded per OS and not compared across OSes.
+Machine-readable lines, the medians of the runs:
+  NFR-L1 os=.. state=.. at=<seconds> part=<all|app|server|web> ws=.. private_ws=.. private=.. shared=.. gpu_dedicated=.. gpu_shared=.. runs=..
+  NFR-L1 os=.. state=.. cold_start_ms=.. runs=..
+  NFR-L1 os=.. state=.. at=.. verdict=<value's name> mb=.. target_mb=.. met=<yes|no>
 
-Exit status: 1 when the app exits early or never draws a frame, or when idle_mb is above
---gate-mb (or NFR_L1_GATE_MB; 0 or unset only reports). test-nfr.yml sets it to 56, NFR-L1's line,
-on macOS and Windows.
+They go to stdout and to $GITHUB_STEP_SUMMARY when set. With --map, what the app's process is made of
+goes to that folder (memmap.py, Windows).
 
-Usage: nfr-l1.py --app <path to ember-app> --server-bin <ember-server, or EMBER_SERVER_BIN> [--runs 5] [--idle-secs 5] [--timeout 60] [--gate-mb 56]
+Exit status: 1 when a state is not reached or a value cannot be read, or when a verdict is above
+--target-mb (or NFR_L1_TARGET_MB; 0 or unset only reports). Nothing here empties a working set or
+moves memory, and a value the system does not give is printed as `none`.
+
+Usage: nfr-l1.py --app <ember-app> --server-bin <ember-server, or EMBER_SERVER_BIN> [--state empty long]
 On headless Linux run it under `xvfb-run -a`. Reads the standard library only.
 """
 import argparse
 import os
 import platform
-import re
 import shutil
 import socket
 import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import long_conversation  # noqa: E402
+import procmem  # noqa: E402
+
 FIRST_FRAME = "compose-rust: first frame drawn"
+STATES = ("empty", "asked", "long", "web")
+WINDOWS_ONLY = ("asked", "long", "web")
 
 
 def os_name(system=None):
@@ -51,49 +63,51 @@ def os_name(system=None):
     return {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}.get(system, system.lower())
 
 
-def parse_vmmap_footprint(text):
-    """MiB from the `Physical footprint:` line of `vmmap --summary` (K, M or G units)."""
-    m = re.search(r"^Physical footprint:\s+([\d.]+)\s*([KMG])B?\b", text, re.M)
-    if not m:
-        raise ValueError("no 'Physical footprint' line in the vmmap output")
-    return float(m.group(1)) * {"K": 1 / 1024, "M": 1.0, "G": 1024.0}[m.group(2)]
+class Relay:
+    """Passes the client's connections on to the server, and notes which conversations it asked for:
+    the proof that the conversation was opened."""
 
+    def __init__(self, server_port):
+        self.server_port = server_port
+        self.asked = threading.Event()
+        self.wanted = ("/sessions/%s/events" % long_conversation.SESSION).encode()
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.url = "http://127.0.0.1:%d" % self.listener.getsockname()[1]
+        threading.Thread(target=self.accept, daemon=True).start()
 
-def parse_smaps_rollup(text):
-    """(pss_mb, rss_mb) from /proc/<pid>/smaps_rollup text (values in kB)."""
-    def field(name):
-        m = re.search(r"^%s:\s+(\d+)\s+kB" % name, text, re.M)
-        if not m:
-            raise ValueError("no %s line in smaps_rollup" % name)
-        return int(m.group(1)) / 1024
-    return field("Pss"), field("Rss")
+    def accept(self):
+        while True:
+            try:
+                client, _ = self.listener.accept()
+            except OSError:
+                return
+            try:
+                server = socket.create_connection(("127.0.0.1", self.server_port))
+            except OSError:
+                client.close()
+                continue
+            threading.Thread(target=self.pump, args=(client, server, True), daemon=True).start()
+            threading.Thread(target=self.pump, args=(server, client, False), daemon=True).start()
 
+    def pump(self, source, sink, from_client):
+        before = b""
+        try:
+            while data := source.recv(65536):
+                sink.sendall(data)
+                if from_client:
+                    if self.wanted in before + data:
+                        self.asked.set()
+                    before = data[-len(self.wanted):]
+        except OSError:
+            pass
+        for side in (source, sink):
+            try:
+                side.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
-def format_line(os_, cold_ms, idle_mb, rss_mb, metric, runs):
-    return "NFR-L1 os=%s cold_start_ms=%.1f idle_mb=%.2f rss_mb=%.2f metric=%s runs=%d" % (
-        os_, cold_ms, idle_mb, rss_mb, metric, runs)
-
-
-def sample_memory(pid, system=None):
-    """(idle_mb, rss_mb, metric) of one live process."""
-    system = system or platform.system()
-    if system == "Darwin":
-        out = subprocess.run(["vmmap", "--summary", str(pid)], capture_output=True, text=True,
-                             check=True).stdout
-        rss = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True,
-                             check=True).stdout.strip()
-        return parse_vmmap_footprint(out), int(rss) / 1024, "physical_footprint"
-    if system == "Linux":
-        with open("/proc/%d/smaps_rollup" % pid) as f:
-            pss, rss = parse_smaps_rollup(f.read())
-        return pss, rss, "pss"
-    if system == "Windows":
-        ps = ("$p = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process "
-              "-Filter \"IDProcess=%d\"; \"$($p.WorkingSetPrivate) $($p.WorkingSet)\"" % pid)
-        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True,
-                             text=True, check=True).stdout.split()
-        return int(out[0]) / 1048576, int(out[1]) / 1048576, "private_working_set"
-    raise RuntimeError("unsupported OS: %s" % system)
+    def close(self):
+        self.listener.close()
 
 
 def stop(proc):
@@ -120,7 +134,7 @@ def start_server(server_bin, root, timeout=30.0):
     data = os.path.join(root, "server-data")
     home = os.path.join(root, "home")
     sockets = tempfile.mkdtemp(prefix="nfr-l1-sock-")  # short path: Unix socket names are limited
-    os.makedirs(home)
+    os.makedirs(home, exist_ok=True)
     url = "http://127.0.0.1:%d" % free_port()
     env = dict(os.environ, EMBER_DATA_DIR=data, EMBER_SOCKET_DIR=sockets, HOME=home,
                USERPROFILE=home, EMBER_LISTEN=url.split("//")[1], EMBER_SESSION_SHIM="off",
@@ -148,51 +162,131 @@ def start_server(server_bin, root, timeout=30.0):
     raise RuntimeError("ember-server was not ready on %s within %.0f s" % (url, timeout))
 
 
-def one_run(app, server_bin, idle_secs, timeout, index):
+def ask_windows(pid, name):
+    """press-named.ps1 on the process `pid`."""
+    script = os.path.join(HERE, "press-named.ps1")
+    done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
+                           "-ProcessId", str(pid), "-Name", name], capture_output=True, text=True, encoding="utf-8",
+                          errors="replace")
+    if done.returncode:
+        raise RuntimeError("could not press %r: %s%s" % (name, done.stdout, done.stderr))
+
+
+def wait_first_frame(proc, log_path, started, timeout):
+    while time.monotonic() - started < timeout:
+        if proc.poll() is not None:
+            break
+        with open(log_path, "rb") as f:
+            if FIRST_FRAME.encode() in f.read():
+                return (time.monotonic() - started) * 1000
+        time.sleep(0.01)
+    state = "exited with %s" % proc.poll() if proc.poll() is not None else "timed out"
+    with open(log_path, "rb") as f:
+        tail = f.read()[-2000:].decode("utf-8", "replace")
+    raise RuntimeError("no '%s' (%s); the log ends:\n%s" % (FIRST_FRAME, state, tail))
+
+
+def reach(state, proc, relay, roots, timeout):
+    """Brings the started app to `state`, or fails."""
+    if state == "empty":
+        return
+    if state == "asked":
+        return ask_windows(proc.pid, "")
+    if relay.asked.is_set():
+        raise RuntimeError("the conversation was asked for before it was opened")
+    ask_windows(proc.pid, long_conversation.TITLE)
+    if not relay.asked.wait(timeout):
+        raise RuntimeError("the app did not ask for the conversation after the press")
+    until = time.monotonic() + timeout
+    while state == "web" and not any(p["part"] == "web" for p in procmem.tree(roots)):
+        if time.monotonic() > until:
+            raise RuntimeError("the web screen's window did not open")
+        time.sleep(1)
+
+
+def one_run(app, server_bin, state, settle, rest, timeout, map_to=None):
+    """(cold_ms, [(seconds, processes)]) of one start."""
     root = tempfile.mkdtemp(prefix="nfr-l1-")
     data = os.path.join(root, "client-data")
     os.makedirs(data)
     log_path = os.path.join(root, "app.log")
-    server = None
-    sockets = None
-    proc = None
+    server = relay = proc = None
+    sockets = []
     log = open(log_path, "wb")
     try:
-        server, url, token, sockets = start_server(server_bin, root)
+        server, url, token, folder = start_server(server_bin, root)
+        sockets.append(folder)
+        if state in ("long", "web"):
+            # The server made its database; the conversation is written while it is stopped.
+            stop(server)
+            long_conversation.write(os.path.join(root, "server-data"), root)
+            server, url, token, folder = start_server(server_bin, root)
+            sockets.append(folder)
+        if state == "web":
+            long_conversation.record_open_screen(data)
+        relay = Relay(int(url.rsplit(":", 1)[1]))
         # The client too keeps its key in a file, not in the keystore of whoever measures (FR-S13).
-        env = dict(os.environ, EMBER_SERVER_URL=url, EMBER_SERVER_TOKEN=token, EMBER_DATA_DIR=data,
+        env = dict(os.environ, EMBER_SERVER_URL=relay.url, EMBER_SERVER_TOKEN=token, EMBER_DATA_DIR=data,
                    EMBER_KEYSTORE="file")
         started = time.monotonic()
-        proc = subprocess.Popen([app], env=env, stdout=log, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL)
-        cold_ms = None
-        while time.monotonic() - started < timeout:
-            if proc.poll() is not None:
-                break
-            with open(log_path, "rb") as f:
-                if FIRST_FRAME.encode() in f.read():
-                    cold_ms = (time.monotonic() - started) * 1000
-                    break
-            time.sleep(0.01)
-        if cold_ms is None:
-            state = "exited with %s" % proc.poll() if proc.poll() is not None else "timed out"
-            with open(log_path, "rb") as f:
-                tail = f.read()[-2000:].decode("utf-8", "replace")
-            raise RuntimeError("run %d: no '%s' (%s); the log ends:\n%s" % (index, FIRST_FRAME, state, tail))
-        time.sleep(idle_secs)
-        if proc.poll() is not None:
-            raise RuntimeError("run %d: the app exited with %s during the idle wait" % (index, proc.poll()))
-        idle_mb, rss_mb, metric = sample_memory(proc.pid)
-        return cold_ms, idle_mb, rss_mb, metric
+        proc = subprocess.Popen([app], env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        cold_ms = wait_first_frame(proc, log_path, started, timeout)
+        roots = {proc.pid: "app", server.pid: "server"}
+        reach(state, proc, relay, roots, timeout)
+        readings = []
+        reached = time.monotonic()
+        for seconds in [settle] + ([rest] if rest else []):
+            time.sleep(max(0.0, reached + seconds - time.monotonic()))
+            for name, process in (("app", proc), ("server", server)):
+                if process.poll() is not None:
+                    raise RuntimeError("the %s exited with %s before the reading at %g s" % (name, process.poll(), seconds))
+            readings.append((seconds, procmem.tree(roots)))
+            if map_to and platform.system() == "Windows":
+                text = subprocess.run([sys.executable, os.path.join(HERE, "memmap.py"), str(proc.pid)], capture_output=True,
+                                      text=True, check=True).stdout
+                os.makedirs(map_to, exist_ok=True)
+                with open(os.path.join(map_to, "%s-%g.txt" % (state, seconds)), "w", encoding="utf-8") as f:
+                    f.write(text)
+        return cold_ms, readings
     finally:
         if proc:
             stop(proc)
+        if relay:
+            relay.close()
         if server:
             stop(server)
         log.close()
         shutil.rmtree(root, ignore_errors=True)
-        if sockets:
-            shutil.rmtree(sockets, ignore_errors=True)
+        for folder in sockets:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def middle(totals):
+    """The median of each value over the runs. A value one run lacks is lacking."""
+    return {v: None if any(t[v] is None for t in totals) else statistics.median(t[v] for t in totals)
+            for v in procmem.VALUES}
+
+
+def report(state, runs, target):
+    """(lines, whether every verdict is within `target`) of the runs of one state."""
+    start = "NFR-L1 os=%s state=%s" % (os_name(), state)
+    lines = ["%s cold_start_ms=%.1f runs=%d" % (start, statistics.median(r[0] for r in runs), len(runs))]
+    met = True
+    for i, (seconds, _) in enumerate(runs[0][1]):
+        processes = [r[1][i][1] for r in runs]
+        at = "%s at=%g" % (start, seconds)
+        whole = middle([procmem.total(p) for p in processes])
+        lines.append("%s part=all %s runs=%d" % (at, procmem.show(whole), len(runs)))
+        by_part = [procmem.parts(p) for p in processes]
+        for part in by_part[0]:
+            if all(part in p for p in by_part):
+                lines.append("%s part=%s %s runs=%d" % (at, part, procmem.show(middle([p[part] for p in by_part])), len(runs)))
+        name, mb = procmem.largest(whole)
+        ok = not target or mb <= target
+        met = met and ok
+        lines.append("%s verdict=%s mb=%.1f target_mb=%g met=%s" % (at, name, mb, target, "yes" if ok else "no") if target
+                     else "%s verdict=%s mb=%.1f target_mb=none" % (at, name, mb))
+    return lines, met
 
 
 def main(argv=None):
@@ -200,36 +294,48 @@ def main(argv=None):
     ap.add_argument("--app", required=True, help="path to the built ember-app")
     ap.add_argument("--server-bin", default=os.environ.get("EMBER_SERVER_BIN"),
                     help="the ember-server binary (default: $EMBER_SERVER_BIN)")
-    ap.add_argument("--runs", type=int, default=5)
-    ap.add_argument("--idle-secs", type=float, default=5.0)
-    ap.add_argument("--timeout", type=float, default=60.0, help="seconds to wait for the first frame")
-    ap.add_argument("--gate-mb", type=float, default=float(os.environ.get("NFR_L1_GATE_MB") or 0),
-                    help="fail when idle_mb is above this; 0 (default) only reports")
+    ap.add_argument("--state", nargs="+", choices=STATES, default=["empty"])
+    ap.add_argument("--runs", type=int, default=3)
+    ap.add_argument("--settle", type=float, default=10.0, help="seconds before the first reading")
+    ap.add_argument("--rest", type=float, default=300.0, help="seconds before the second reading; 0 leaves it out")
+    ap.add_argument("--timeout", type=float, default=60.0, help="seconds to wait for a frame or a state")
+    ap.add_argument("--map", help="a folder for what the app's process is made of (Windows)")
+    ap.add_argument("--target-mb", type=float, default=float(os.environ.get("NFR_L1_TARGET_MB") or 0),
+                    help="fail when a verdict is above this; 0 (default) only reports")
     args = ap.parse_args(argv)
     if not args.server_bin:
         ap.error("--server-bin or EMBER_SERVER_BIN is required")
+    only = [s for s in args.state if s in WINDOWS_ONLY]
+    if only and platform.system() != "Windows":
+        ap.error("the state %s is opened through UI Automation, which is on Windows" % only[0])
 
-    results = []
-    try:
-        for i in range(1, args.runs + 1):
-            r = one_run(args.app, args.server_bin, args.idle_secs, args.timeout, i)
-            print("run %d: cold_start_ms=%.1f idle_mb=%.2f rss_mb=%.2f (%s)" % ((i,) + r), flush=True)
-            results.append(r)
-    except (RuntimeError, OSError) as e:
-        print("error: %s" % e, file=sys.stderr)
-        return 1
-    idle = statistics.median(r[1] for r in results)
-    line = format_line(os_name(), statistics.median(r[0] for r in results), idle,
-                       statistics.median(r[2] for r in results), results[0][3], len(results))
-    print(line)
+    all_lines, failed, met = [], False, True
+    for state in args.state:
+        runs = []
+        try:
+            for i in range(1, args.runs + 1):
+                r = one_run(args.app, args.server_bin, state, args.settle, args.rest, args.timeout, args.map if i == 1 else None)
+                runs.append(r)
+                print("run %d state=%s cold_start_ms=%.1f" % (i, state, r[0]))
+                for seconds, processes in r[1]:
+                    for p in sorted(processes, key=lambda p: -p["ws"]):
+                        print("run %d state=%s at=%g part=%s process=%s %s" % (i, state, seconds, p["part"], p["name"], procmem.show(p)),
+                              flush=True)
+        except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as e:
+            print("error: state %s: %s %s" % (state, e, getattr(e, "stderr", "") or ""), file=sys.stderr)
+            failed = True
+            continue
+        lines, ok = report(state, runs, args.target_mb)
+        met = met and ok
+        all_lines += lines
+    print("\n".join(all_lines))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
-        with open(summary, "a") as f:
-            f.write("```\n%s\n```\n" % line)
-    if args.gate_mb and idle > args.gate_mb:
-        print("error: idle_mb %.2f is above the %.0f MB gate (NFR-L1)" % (idle, args.gate_mb), file=sys.stderr)
-        return 1
-    return 0
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write("```\n%s\n```\n" % "\n".join(all_lines))
+    if not met:
+        print("error: above %g MB (NFR-L1)" % args.target_mb, file=sys.stderr)
+    return 1 if failed or not met else 0
 
 
 if __name__ == "__main__":

@@ -15,8 +15,6 @@
 
 #![allow(non_snake_case)]
 
-use std::collections::HashSet;
-
 use compose_rust::runtime::{
     MutableState, launched_effect, mutable_state_of, remember, remember_with_key,
 };
@@ -48,11 +46,12 @@ use crate::app::model::{self, Tone};
 use crate::core::api::{CurrentComputer, IdeLaunch};
 use crate::app::services::{run_shared, services};
 use crate::app::ui::coexist::{SharedUi, shared_ui};
-use crate::app::ui::question::{self as qv, QuestionDraft};
+use crate::app::ui::question as qv;
 use crate::app::ui::tool_card;
 use crate::app::ui::Route;
 
 use super::a2ui_view::A2uiTurns;
+use super::transcript_list::{RowMemory, TranscriptList};
 use super::compat::{
     Badge, Banner, CodeText, MessageTextIn, Spinner, StatusIndicator, with_stream_cursor,
 };
@@ -738,13 +737,8 @@ pub fn ConversationView(id: &str, embedded: bool) {
     // The composer field is uncontrolled; a send clears it through this handle, on the same node
     // (compose-rust#1075).
     let composer_field = remember_with_key(sid.clone(), cu::TextFieldHandle::new);
-    let expanded = remember_with_key(sid.clone(), || mutable_state_of(HashSet::<String>::new()));
-    let answering = remember_with_key(sid.clone(), || mutable_state_of(HashSet::<String>::new()));
+    let memory = remember_with_key(sid.clone(), RowMemory::new);
     let ide_menu = remember_with_key(sid.clone(), || mutable_state_of(false));
-    // The whole transcript is in the column; it opens at the newest message and follows new
-    // ones unless the reader scrolled up (compose-rust#385, as a session pane does).
-    let transcript_scroll = cu::remember_scroll_state();
-    super::session::FollowNewest(transcript_scroll.clone(), sid.clone());
 
     let send = {
         let sid = sid.clone();
@@ -863,7 +857,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
         None => (items, keys),
     };
     // The conversation's A2UI surfaces, rebuilt from its messages whenever the transcript changes.
-    let a2ui = A2uiTurns::for_view(&sid, &items);
+    let a2ui = A2uiTurns::for_view(&sid, &items, memory.surfaces);
     let count = items.len();
 
     // ---- fork (FR-S5) --------------------------------------------------------------------------
@@ -1109,33 +1103,15 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                         );
                                     }) };
                             } else {
-                                let items_row = group_shell_calls(&items);
-                                let a2ui_row = a2ui.clone();
-                                let sid_row = sid.clone();
-                                let agent_row = agent.clone();
-                                let exp_row = expanded;
-                                let ans_row = answering;
-                                let computer_row: Option<String> =
-                                    computer.get().map(|c| c.computer.name.clone());
-                                { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &transcript_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
-                                        { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new()
-                                                    .fill_max_width()
-                                                    .padding(SP[1]), content = move || {
-                                                for item in items_row.iter() {
-                                                    TranscriptDisplayRow(
-                                                        &sid_row,
-                                                        &agent_row,
-                                                        item,
-                                                        &exp_row,
-                                                        &ans_row,
-                                                        computer_row.as_deref(),
-                                                        false,
-                                                        &a2ui_row,
-                                                    );
-                                                }
-                                                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(12.0)) };
-                                            }) };
-                                    }) };
+                                TranscriptList(
+                                    &sid,
+                                    &agent,
+                                    group_shell_calls(&items),
+                                    memory,
+                                    computer.get().map(|c| c.computer.name.clone()),
+                                    false,
+                                    a2ui.clone(),
+                                );
                             }
                         }) };
 
@@ -1509,14 +1485,13 @@ pub fn QuestionCard(
     question_id: String,
     questions: Vec<Question>,
     state: QuestionState,
-    answering: &MutableState<HashSet<String>>,
+    memory: &RowMemory,
 ) {
     let p = ember_theme().palette;
     let pending = state == QuestionState::Pending;
     let key = format!("{session}/{question_id}");
-    let draft = remember_with_key(key.clone(), || mutable_state_of(QuestionDraft::default()));
-    let sent = remember_with_key(key.clone(), || mutable_state_of(false));
-    let failed = remember_with_key(key.clone(), || mutable_state_of(None::<QuestionCallError>));
+    let memory = *memory;
+    let work = memory.question(&key);
     let skip_step = remember_with_key(key.clone(), || mutable_state_of(qv::SkipStep::Idle));
     let confirming = skip_step.get() == qv::SkipStep::Confirm;
     {
@@ -1530,32 +1505,32 @@ pub fn QuestionCard(
         });
     }
     let flight_key = format!("q:{question_id}");
-    let in_flight = answering.get().contains(&flight_key);
-    let dead = failed.get().is_some_and(QuestionCallError::is_terminal);
-    let locked = in_flight || sent.get() || dead;
+    let in_flight = memory.answering.get().contains(&flight_key);
+    let dead = work.failed.is_some_and(QuestionCallError::is_terminal);
+    let locked = in_flight || work.sent || dead;
     let secret = qv::has_secret(&questions);
-    let can_send = pending && !locked && qv::can_submit(&questions, &draft.get());
+    let can_send = pending && !locked && qv::can_submit(&questions, &work.draft);
     let sample = question_id.starts_with("demo-question");
 
     let send = {
         let sid = session.to_string();
         let qid = question_id.clone();
         let questions = questions.clone();
-        let answering = *answering;
-        let (draft, sent, failed) = (draft, sent, failed);
+        let answering = memory.answering;
+        let key = key.clone();
         move |skip: bool| {
-            if answering.get_untracked().contains(&flight_key) || sent.get_untracked() {
+            if answering.get_untracked().contains(&flight_key) || memory.question_untracked(&key).sent {
                 return;
             }
             if qid == qv::DEBUG_SAMPLE_ID {
                 // The capture sample calls nothing.
-                sent.set(true);
+                memory.update_question(&key, |w| w.sent = true);
                 return;
             }
             let reply = if skip {
                 QuestionReply::Skip
             } else {
-                match qv::reply(&questions, &draft.get_untracked()) {
+                match qv::reply(&questions, &memory.question_untracked(&key).draft) {
                     Some(r) => r,
                     None => return,
                 }
@@ -1563,10 +1538,10 @@ pub fn QuestionCard(
             answering.update(|set| {
                 set.insert(flight_key.clone());
             });
-            failed.set(None);
+            memory.update_question(&key, |w| w.failed = None);
             let (s_id, q_id) = (sid.clone(), qid.clone());
             let (done_key, answering_done) = (flight_key.clone(), answering);
-            let (draft, sent, failed) = (draft, sent, failed);
+            let key = key.clone();
             run_shared(
                 async move { services().answer_question(&s_id, &q_id, &reply).await },
                 move |r: Result<(), QuestionCallError>| {
@@ -1574,11 +1549,11 @@ pub fn QuestionCard(
                         set.remove(&done_key);
                     });
                     match r {
-                        Ok(()) => {
-                            draft.set(QuestionDraft::default());
-                            sent.set(true);
-                        }
-                        Err(e) => failed.set(Some(e)),
+                        Ok(()) => memory.update_question(&key, |w| {
+                            w.draft.clear();
+                            w.sent = true;
+                        }),
+                        Err(e) => memory.update_question(&key, |w| w.failed = Some(e)),
                     }
                 },
             );
@@ -1613,7 +1588,7 @@ pub fn QuestionCard(
                 match state {
                     QuestionState::Pending => {
                         for q in questions.iter().cloned() {
-                            let d = draft;
+                            let (key, draft) = (key.clone(), work.draft.clone());
                             let ss = skip_step;
                             { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new().fill_max_width(), content = move || {
                                     if let Some(h) = q.header.as_deref().map(qv::shown_header).filter(|h| !h.is_empty()) {
@@ -1626,31 +1601,35 @@ pub fn QuestionCard(
                                         return;
                                     }
                                     for o in q.options.iter() {
-                                        let (d2, q2, label) = (d, q.clone(), o.label.clone());
+                                        let (key, q2, label) = (key.clone(), q.clone(), o.label.clone());
                                         let step2 = ss;
                                         let desc = o.description.as_deref().map(qv::shown).filter(|s| !s.is_empty());
                                         OptionRow(
                                             &qv::shown(&o.label),
                                             desc.as_deref(),
-                                            d.get().picked(&q.id, &o.label),
+                                            draft.picked(&q.id, &o.label),
                                             q.multi_select,
                                             !locked,
                                             move || {
                                                 step2.set(qv::SkipStep::Idle.reset());
-                                                d2.update(|v| *v = qv::toggle(std::mem::take(v), &q2, &label))
+                                                memory.update_question(&key, |w| w.draft = qv::toggle(std::mem::take(&mut w.draft), &q2, &label))
                                             },
                                         );
                                     }
                                     if q.allow_other {
-                                        let (d2, q2) = (d, q.clone());
+                                        // The field keeps its own text; a card that comes back into view starts
+                                        // with what was typed before.
+                                        let typed = remember_with_key(format!("{key}/{}/typed", q.id), || draft.other_text(&q.id).to_string());
+                                        let (key, q2) = (key.clone(), q.clone());
                                         let step2 = ss;
                                         EmberField(FieldOptions {
                                             fill_max_width: true,
+                                            text: (!typed.is_empty()).then_some(typed),
                                             placeholder: qv::OTHER_PLACEHOLDER.to_string(),
                                             enabled: Some(!locked),
                                             on_value_change: Some(Box::new(move |text: String| {
                                                 step2.set(qv::SkipStep::Idle.reset());
-                                                d2.update(|v| *v = qv::set_other(std::mem::take(v), &q2, &text))
+                                                memory.update_question(&key, |w| w.draft = qv::set_other(std::mem::take(&mut w.draft), &q2, &text))
                                             })),
                                             ..Default::default()
                                         });
@@ -1670,10 +1649,10 @@ pub fn QuestionCard(
                         if confirming {
                             Label(qv::SKIP_CONFIRM_NOTE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(3));
                         }
-                        if sent.get() {
+                        if work.sent {
                             Label(qv::SENT_WAITING, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
                         }
-                        if let Some(e) = failed.get() {
+                        if let Some(e) = work.failed {
                             Label(e.text_ko(), Fs::Xs, Weight::Medium, Some(paint(p.red.strong)), Some(3));
                         }
                     }
@@ -1704,14 +1683,13 @@ pub fn ShellGroupRow(
     session: &str,
     agent: &str,
     calls: &[TranscriptItem],
-    expanded: &MutableState<HashSet<String>>,
-    answering: &MutableState<HashSet<String>>,
+    memory: &RowMemory,
     computer: Option<&str>,
     pane: bool,
 ) {
     let p = ember_theme().palette;
     let group_key = shell_group_key(calls);
-    let open = expanded.get().contains(&group_key);
+    let open = memory.expanded.get().contains(&group_key);
     let label = shell_group_label(calls.len());
     let any_running = calls
         .iter()
@@ -1719,13 +1697,12 @@ pub fn ShellGroupRow(
     let any_error = calls.iter().any(|c| {
         matches!(c, TranscriptItem::ToolCall { result: Some(r), .. } if r.is_error)
     });
-    let exp_toggle = *expanded;
+    let exp_toggle = memory.expanded;
     let key_toggle = group_key.clone();
     let calls_owned = calls.to_vec();
     let sid = session.to_string();
     let agent_name = agent.to_string();
-    let exp_children = *expanded;
-    let ans_children = *answering;
+    let children = *memory;
     let computer_owned = computer.map(str::to_string);
 
     { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().fill_max_width(), content = move || {
@@ -1784,8 +1761,7 @@ pub fn ShellGroupRow(
                             &sid,
                             &agent_name,
                             call,
-                            &exp_children,
-                            &ans_children,
+                            &children,
                             computer_owned.as_deref(),
                             pane,
                             &A2uiTurns::default(),
@@ -1806,18 +1782,17 @@ pub fn TranscriptDisplayRow(
     session: &str,
     agent: &str,
     item: &ConversationDisplayItem,
-    expanded: &MutableState<HashSet<String>>,
-    answering: &MutableState<HashSet<String>>,
+    memory: &RowMemory,
     computer: Option<&str>,
     pane: bool,
     a2ui: &A2uiTurns,
 ) {
     match item {
         ConversationDisplayItem::Single(inner) => {
-            TranscriptRow(session, agent, inner, expanded, answering, computer, pane, a2ui);
+            TranscriptRow(session, agent, inner, memory, computer, pane, a2ui);
         }
         ConversationDisplayItem::ShellGroup(calls) => {
-            ShellGroupRow(session, agent, calls, expanded, answering, computer, pane);
+            ShellGroupRow(session, agent, calls, memory, computer, pane);
         }
     }
 }
@@ -1828,8 +1803,7 @@ pub fn TranscriptRow(
     session: &str,
     _agent: &str,
     item: &TranscriptItem,
-    expanded: &MutableState<HashSet<String>>,
-    answering: &MutableState<HashSet<String>>,
+    memory: &RowMemory,
     computer: Option<&str>,
     pane: bool,
     a2ui: &A2uiTurns,
@@ -1871,9 +1845,9 @@ pub fn TranscriptRow(
             result,
             ..
         } => {
-            let open = expanded.get().contains(&call_id);
+            let open = memory.expanded.get().contains(&call_id);
             let summary = model::json_summary(&input, 100);
-            let exp_toggle = *expanded;
+            let exp_toggle = memory.expanded;
             let cid_toggle = call_id.clone();
             let (state_text, tone) = match &result {
                 None => ("실행 중", Tone::Accent),
@@ -1982,7 +1956,7 @@ pub fn TranscriptRow(
             state,
             ..
         } => {
-            let in_flight = answering.get().contains(&approval_id);
+            let in_flight = memory.answering.get().contains(&approval_id);
             // The command (or file, or a one-line summary) only, never raw JSON (#536).
             let words = tool_card::approval_text(computer, &tool, &input);
             let offer_always = tool_card::offers_allow_always(&input);
@@ -1990,7 +1964,7 @@ pub fn TranscriptRow(
             let answer = {
                 let sid = sid.clone();
                 let aid = approval_id.clone();
-                let ans = *answering;
+                let ans = memory.answering;
                 move |decision: ApprovalDecision| {
                     ans.update(|set| {
                         set.insert(aid.clone());
@@ -2120,7 +2094,7 @@ pub fn TranscriptRow(
                 }) };
         }
         TranscriptItem::Question { question_id, questions, state, .. } => {
-            QuestionCard(&sid, question_id, questions, state, answering);
+            QuestionCard(&sid, question_id, questions, state, memory);
         }
         TranscriptItem::TurnEnded { seq, outcome } => {
             let ui = shared_ui().clone();
@@ -2496,7 +2470,9 @@ mod tests {
         services().open_session("demo-s1");
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(host_conversation_s1)));
-        let mut all = texts(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
+        let built = host.rebuild().expect("rebuild").to_vec();
+        let first = decode_batch(&built).expect("decode");
+        let mut all = texts(&first);
         let event = HostEvent::new(0, 0, EventPayload::WindowSizeChanged {
                 width_dp: 1440.0,
                 height_dp: 900.0,
@@ -2508,6 +2484,12 @@ mod tests {
                 safe_area_bottom: 0.0,
             });
         let (bytes, _) = host.dispatch(event).expect("dispatch");
+        let sized = decode_batch(bytes).expect("decode");
+        all.extend(texts(&sized));
+        // The renderer asks for the rows it can show (FR-L5.1).
+        let (list, handler) = sized.iter().chain(first.iter()).find_map(super::super::transcript_list::tests::range_handler).expect("the list");
+        let ask = HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: 200 });
+        let (bytes, _) = host.dispatch(ask).expect("the rows");
         all.extend(texts(&decode_batch(bytes).expect("decode")));
         for want in ["포트 설정 추가", "한 번 허용", "항상 허용", "거부", "IDE 열기"] {
             assert!(
@@ -2601,9 +2583,8 @@ mod tests {
     }
 
     fn row_of(item: TranscriptItem, computer: Option<&str>, pane: bool) {
-        let expanded = remember(|| mutable_state_of(HashSet::<String>::new()));
-        let answering = remember(|| mutable_state_of(HashSet::<String>::new()));
-        TranscriptRow("demo-s1", "claude", &item, &expanded, &answering, computer, pane, &A2uiTurns::default());
+        let memory = remember(RowMemory::new);
+        TranscriptRow("demo-s1", "claude", &item, &memory, computer, pane, &A2uiTurns::default());
     }
 
     fn edit_item() -> TranscriptItem {
@@ -2706,11 +2687,10 @@ mod tests {
             assert!(!production.contains(concat!("tail_display_", "start_index")), "{name}");
             assert!(!production.contains(concat!("estimate_item_", "height")), "{name}");
         }
-        let conv = include_str!("conversation.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(conv.contains("super::session::FollowNewest(transcript_scroll.clone(), sid.clone());"));
-        assert!(conv.contains("ScrollColumn!(scroll_state = &transcript_scroll,"));
-        let session = include_str!("session.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(session.contains("let items_c = crate::app::ui::conversation::group_shell_calls(&items);"));
+        // FR-L5.1: both draw the one list, which composes only the rows in view.
+        for src in [include_str!("conversation.rs"), include_str!("session.rs")] {
+            assert_eq!(src.split("#[cfg(test)]").next().unwrap().matches("TranscriptList(\n").count(), 1);
+        }
     }
 
     #[test]
@@ -3007,8 +2987,7 @@ mod tests {
     }
 
     fn consecutive_shell_rows() {
-        let expanded = remember(|| mutable_state_of(HashSet::<String>::new()));
-        let answering = remember(|| mutable_state_of(HashSet::<String>::new()));
+        let memory = remember(RowMemory::new);
         let items = vec![
             shell_call_item(1, "s1", "cargo fmt --check"),
             shell_call_item(2, "s2", "cargo clippy"),
@@ -3017,7 +2996,7 @@ mod tests {
         let grouped = group_shell_calls(&items);
         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = move || {
             for item in grouped.iter() {
-                TranscriptDisplayRow("demo-s1", "claude", item, &expanded, &answering, None, false, &A2uiTurns::default());
+                TranscriptDisplayRow("demo-s1", "claude", item, &memory, None, false, &A2uiTurns::default());
             }
         }) };
     }

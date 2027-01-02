@@ -93,6 +93,15 @@ pub fn offers(source: &WebSource) -> Vec<Offer> {
     }
 }
 
+/// [`offers`] on `os`. Android has no native app yet (`FR-L41.3` (c)), so it is not named there.
+fn offers_on(source: &WebSource, os: Os) -> Vec<Offer> {
+    let mut all = offers(source);
+    if os == Os::Android {
+        all.retain(|o| !matches!(o, Offer::Install(AppMode::Native) | Offer::Unavailable(NATIVE_NEEDS_SERVER)));
+    }
+    all
+}
+
 /// Whether an app titled `title` cannot be installed on `os` because an installed one has the
 /// name: macOS and Windows name the OS entry by the title and their file systems ignore case,
 /// Linux names it by the app id.
@@ -109,7 +118,7 @@ pub fn screen_rows(screens: &[WebScreen], installed: &[InstallRecord], os: Os) -
         .iter()
         .filter_map(|s| {
             let taken = name_taken(&s.title, installed, os);
-            let left: Vec<Offer> = offers(&s.source)
+            let left: Vec<Offer> = offers_on(&s.source, os)
                 .into_iter()
                 .filter(|o| match o {
                     Offer::Install(m) => !installed.iter().any(|r| r.screen == s.id && r.mode == *m),
@@ -389,6 +398,16 @@ mod tests {
         assert_eq!(rows[1].title, "웹 화면");
         let rows = screen_rows(&screens, &[installed("s1", AppMode::OnlinePage), installed("s1", AppMode::OfflinePage), installed("s1", AppMode::Native), installed("s2", AppMode::OnlinePage)], Os::Linux);
         assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    /// SPEC FR-L41.6, FR-L41.3: a phone offers a conversation's page online and offline, and a CLI's
+    /// page online with the reason it has no offline page.
+    #[test]
+    fn fr_l41_6_a_clis_page_has_no_offline_mode() {
+        let screens = [screen("s1", "Board", files()), screen("s2", "Tool", WebSource::Cli { cli: "t".into() })];
+        let rows = screen_rows(&screens, &[], Os::Android);
+        assert_eq!(rows[0].offers, [Offer::Install(AppMode::OnlinePage), Offer::Install(AppMode::OfflinePage)]);
+        assert_eq!(rows[1].offers, [Offer::Install(AppMode::OnlinePage), Offer::Unavailable(OFFLINE_NEEDS_SERVER)]);
     }
 
     /// SPEC FR-L41.2 (#1549): where the OS entry is named by the title, a screen whose title an

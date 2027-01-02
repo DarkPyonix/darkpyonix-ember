@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use chrono::{NaiveDate, NaiveTime, Timelike};
-use compose_rust::runtime::{MutableState, mutable_state_of, remember_with_key};
+use compose_rust::runtime::{MutableState, key, mutable_state_of, remember, remember_with_key};
 use compose_rust::ui as cu;
 use compose_rust::schema::MediaErrorCode;
 use compose_rust::ui::Modifier;
@@ -60,6 +60,15 @@ pub fn media_failed(type_name: &str, code: MediaErrorCode) -> String {
         MediaErrorCode::NotAllowed => "이 기기가 재생을 막았습니다",
     };
     format!("{type_name}: {why}")
+}
+
+/// The placeholder text for an Image whose picture the renderer could not draw.
+pub fn image_failed(code: cu::ImageErrorCode) -> &'static str {
+    match code {
+        cu::ImageErrorCode::Unreadable => "Image: 그림을 읽지 못했습니다",
+        cu::ImageErrorCode::TooLarge => "Image: 그림이 너무 큽니다",
+        cu::ImageErrorCode::Unsupported => "Image: 이 기기에서 지원하지 않는 형식입니다",
+    }
 }
 
 /// The placeholder text for a type outside the basic catalog.
@@ -116,9 +125,60 @@ thread_local! {
     static RELEASED: RefCell<HashSet<(String, i64, usize, String)>> = RefCell::new(HashSet::new());
 }
 
-/// The surfaces of one conversation, rebuilt from its messages, and which block draws each.
+/// What the person did to one surface. The conversation holds it, not the row that draws the
+/// surface, so it is there when the row scrolls away and comes back (NFR-L7).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfaceState {
+    /// Whether the 편집 sheet is open.
+    editing: MutableState<bool>,
+    pending: MutableState<Option<PendingEdit>>,
+    overrides: MutableState<Vec<Override>>,
+    /// What is chosen in single components, by component and data path.
+    parts: MutableState<HashMap<String, Part>>,
+}
+
+/// What is chosen in one component, apart from the surface's data.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Part {
+    /// The chosen tab of a Tabs.
+    tab: usize,
+    /// Whether a Modal is open.
+    open: bool,
+    /// The filter typed in a ChoicePicker.
+    filter: String,
+    /// The address a player or a picture failed with, and the words shown in its place.
+    failed: Option<(String, String)>,
+}
+
+impl SurfaceState {
+    /// A new state. A composable: it lives as long as the caller remembers it.
+    pub fn remember() -> Self {
+        remember(|| Self {
+            editing: mutable_state_of(false),
+            pending: mutable_state_of(None),
+            overrides: mutable_state_of(Vec::new()),
+            parts: mutable_state_of(HashMap::new()),
+        })
+    }
+
+    fn part(&self, id: &str) -> Part {
+        self.parts.with(|parts| parts.get(id).cloned().unwrap_or_default())
+    }
+
+    /// What to show in the place of the component `id` when `url` failed there.
+    fn failed(&self, id: &str, url: &str) -> Option<String> {
+        self.part(id).failed.filter(|(tried, _)| tried == url).map(|(_, why)| why)
+    }
+
+    fn set_part(&self, id: &str, change: impl FnOnce(&mut Part)) {
+        self.parts.update(|parts| change(parts.entry(id.to_string()).or_default()));
+    }
+}
+
+/// The surfaces of one conversation, rebuilt from its messages, which block draws each, and what
+/// the person did to each, by surface id.
 #[derive(Debug, Clone, Default)]
-pub struct A2uiTurns(Rc<TurnsInner>);
+pub struct A2uiTurns(Rc<TurnsInner>, Rc<HashMap<String, SurfaceState>>);
 
 impl A2uiTurns {
     /// Replay every closed `a2ui` block of the conversation's user and assistant messages in
@@ -186,7 +246,7 @@ impl A2uiTurns {
                 inner.blocks.insert(key, info);
             }
         }
-        Self(Rc::new(inner))
+        Self(Rc::new(inner), Rc::default())
     }
 
     /// [`A2uiTurns::build`] for the screen: the pictures of surfaces deleted since the last
@@ -195,6 +255,23 @@ impl A2uiTurns {
         let turns = Self::build(sid, items);
         turns.release_deleted(&mut |key: &str| crate::app::a2ui_assets::release_surface(key));
         turns
+    }
+
+    /// These surfaces with a [`SurfaceState`] for each. A composable: a state lives as long as
+    /// its surface is in the conversation.
+    pub fn remember_states(self) -> Self {
+        let states = self
+            .store()
+            .surfaces()
+            .iter()
+            .map(|s| (s.id.clone(), key(model_key(self.sid(), &s.id), SurfaceState::remember)))
+            .collect();
+        Self(self.0, Rc::new(states))
+    }
+
+    /// Whether an 편집 sheet or a Modal of a surface is open.
+    pub fn dialog_open(&self) -> bool {
+        self.1.values().any(|s| s.editing.get() || s.parts.with(|parts| parts.values().any(|p| p.open)))
     }
 
     /// Call `release` with the surface key ([`model_key`]) of every surface a block deleted, the
@@ -328,7 +405,11 @@ pub fn A2uiBlock(turns: &A2uiTurns, seq: i64, index: usize, closed: bool) {
                 continue;
             }
             match turns.store().get(id) {
-                Some(surface) => A2uiSurfaceEditable(turns, surface),
+                Some(surface) => {
+                    if let Some(state) = turns.1.get(id) {
+                        A2uiSurfaceEditable(turns, surface, *state);
+                    }
+                }
                 None => Txt(&closed_note(id), TypeRole::Caption, muted, Some(1), None, None, None),
             }
         }
@@ -336,19 +417,16 @@ pub fn A2uiBlock(turns: &A2uiTurns, seq: i64, index: usize, closed: bool) {
 }
 
 /// A surface with its 편집 sheet wired: actions and applied edits go to the conversation.
-fn A2uiSurfaceEditable(turns: &A2uiTurns, surface: &Surface) {
+fn A2uiSurfaceEditable(turns: &A2uiTurns, surface: &Surface, state: SurfaceState) {
     let sid = turns.sid().to_string();
-    let key = model_key(&sid, &surface.id);
-    let editing = remember_with_key(format!("{key}/edit"), || mutable_state_of(false));
-    let pending = remember_with_key(format!("{key}/pending"), || mutable_state_of(None::<PendingEdit>));
-    let overrides = remember_with_key(key.clone(), || mutable_state_of(Vec::<Override>::new()));
+    let SurfaceState { editing, pending, overrides, .. } = state;
     let shown = shown_surface(turns, surface, pending.get().as_ref());
     let on_action: Rc<dyn Fn(String)> = {
         let sid = sid.clone();
         Rc::new(move |text: String| send_to_conversation(&sid, text))
     };
     let on_edit: Rc<dyn Fn(String)> = Rc::new(move |_id: String| editing.set(true));
-    SurfaceBody(&sid, &shown, overrides, on_action, on_edit);
+    SurfaceBody(&sid, &shown, state, on_action, on_edit);
     if editing.get() {
         let initial = effective_surface(&shown, &overrides.get_untracked()).to_edit_json();
         super::a2ui_edit::A2uiEditSheet(
@@ -447,17 +525,22 @@ struct Ctx {
     key: String,
     base: Rc<Surface>,
     eff: Rc<Surface>,
-    overrides: MutableState<Vec<Override>>,
+    state: SurfaceState,
     on_action: Rc<dyn Fn(String)>,
     depth: usize,
 }
 
 const MAX_DEPTH: usize = 32;
 
+/// The key of a component's [`Part`]: a component drawn for each entry of a list has one per entry.
+fn part_id(id: &str, base: Option<&str>) -> String {
+    format!("{id}/{}", base.unwrap_or_default())
+}
+
 impl Ctx {
     fn write(&self, path: &str, value: Value) {
-        let next = with_override(&self.base, &self.overrides.get_untracked(), path, value);
-        self.overrides.set(next);
+        let next = with_override(&self.base, &self.state.overrides.get_untracked(), path, value);
+        self.state.overrides.set(next);
     }
 
     fn deeper(&self) -> Self {
@@ -518,22 +601,22 @@ fn child_list(ctx: &Ctx, c: &Component, base: Option<&str>) -> Vec<(String, Opti
 
 /// One surface, drawn from its root under a small header with 편집.
 pub fn A2uiSurfaceView(sid: &str, surface: &Surface, on_action: Rc<dyn Fn(String)>, on_edit: Rc<dyn Fn(String)>) {
-    let overrides = remember_with_key(model_key(sid, &surface.id), || mutable_state_of(Vec::<Override>::new()));
-    SurfaceBody(sid, surface, overrides, on_action, on_edit);
+    let state = key(model_key(sid, &surface.id), SurfaceState::remember);
+    SurfaceBody(sid, surface, state, on_action, on_edit);
 }
 
 /// [`A2uiSurfaceView`] over a person-side state the caller holds.
 fn SurfaceBody(
     sid: &str,
     surface: &Surface,
-    overrides: MutableState<Vec<Override>>,
+    state: SurfaceState,
     on_action: Rc<dyn Fn(String)>,
     on_edit: Rc<dyn Fn(String)>,
 ) {
     let p = ember_theme().palette;
     let key = model_key(sid, &surface.id);
-    let eff = Rc::new(effective_surface(surface, &overrides.get()));
-    let ctx = Ctx { key, base: Rc::new(surface.clone()), eff, overrides, on_action, depth: 0 };
+    let eff = Rc::new(effective_surface(surface, &state.overrides.get()));
+    let ctx = Ctx { key, base: Rc::new(surface.clone()), eff, state, on_action, depth: 0 };
     let surface_id = surface.id.clone();
     { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new()
             .fill_max_width()
@@ -807,15 +890,16 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                         .collect()
                 })
                 .unwrap_or_default();
-            let selected = remember_with_key(format!("{}/{}/{base:?}/tab", ctx.key, c.id), || mutable_state_of(0usize));
-            let current = selected.get().min(tabs.len().saturating_sub(1));
+            let (state, part) = (ctx.state, part_id(&c.id, base));
+            let current = state.part(&part).tab.min(tabs.len().saturating_sub(1));
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                 { use ::compose_rust::ui::Tabs; Tabs!(current, modifier = Modifier::new().fill_max_width(), color = paint(p.ink), {
                     for (i, (title, _)) in tabs.iter().enumerate() {
+                        let part = part.clone();
                         // The colours of a chosen chip (`FilterChip`): the toolkit's own mark is the
                         // surface's colour, which a surface does not show.
                         let ink = if i == current { p.ink_text } else { p.text_2 };
-                        { use ::compose_rust::ui::Box; Box!(on_click = Some(move || selected.set(i)), modifier = Modifier::new().padding(SP[2]).selected(i == current), {
+                        { use ::compose_rust::ui::Box; Box!(on_click = Some(move || state.set_part(&part, |p| p.tab = i)), modifier = Modifier::new().padding(SP[2]).selected(i == current), {
                             Txt(title, TypeRole::Body, Some(paint(ink)), Some(1), None, None, None);
                         }) };
                     }
@@ -828,16 +912,19 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
         ComponentKind::Modal => {
             let trigger = c.prop("trigger").and_then(Value::as_str).unwrap_or_default().to_string();
             let body = c.prop("content").and_then(Value::as_str).unwrap_or_default().to_string();
-            let open = remember_with_key(format!("{}/{}/{base:?}/modal", ctx.key, c.id), || mutable_state_of(false));
-            { use ::compose_rust::ui::Box; Box!(on_click = Some(move || open.set(true)), {
+            let (state, part) = (ctx.state, part_id(&c.id, base));
+            let to_open = part.clone();
+            { use ::compose_rust::ui::Box; Box!(on_click = Some(move || state.set_part(&to_open, |p| p.open = true)), {
                 draw(&inner, &trigger, base);
             }) };
-            let inner2 = inner.clone();
-            { use ::compose_rust::ui::Dialog; Dialog!(open.get(), move || open.set(false), content = || {
-                { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().padding(SP[4]), {
-                    draw(&inner2, &body, base);
+            // NFR-L6: a closed dialog is not built.
+            if state.part(&part).open {
+                { use ::compose_rust::ui::Dialog; Dialog!(true, move || state.set_part(&part, |p| p.open = false), content = || {
+                    { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().padding(SP[4]), {
+                        draw(&inner, &body, base);
+                    }) };
                 }) };
-            }) };
+            }
         }
         ComponentKind::Divider => {
             let vertical = c.prop("axis").and_then(Value::as_str) == Some("vertical");
@@ -1044,6 +1131,11 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
             let url = label_of("url");
             let description = label_of("description");
             use crate::app::a2ui_assets::{asset_state, AssetState};
+            // Kept with its URL, so an image that gets another one tries again.
+            let (state, part) = (ctx.state, part_id(&c.id, base));
+            if let Some(why) = state.failed(&part, &url) {
+                return placeholder(&why);
+            }
             match asset_state(&ctx.key, &url) {
                 AssetState::Unsupported => placeholder(IMAGE_UNSUPPORTED),
                 AssetState::Failed(why) => placeholder(&format!("Image: {why}")),
@@ -1066,7 +1158,9 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                         _ => Modifier::new().fill_max_width().max_height(300.0),
                     };
                     let modifier = if description.is_empty() { modifier } else { modifier.label(&description) };
-                    { use ::compose_rust::ui::Image; Image!(asset, modifier = modifier, content_scale = scale) };
+                    { use ::compose_rust::ui::Image; Image!(asset, modifier = modifier, content_scale = scale, on_error = Some(move |failure: cu::ImageFailure| {
+                        state.set_part(&part, |p| p.failed = Some((url.clone(), image_failed(failure.code()).to_string())));
+                    })) };
                 }
             }
         }
@@ -1086,12 +1180,15 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
             if !media_url_allowed(&url) {
                 return placeholder(&media_refused(name));
             }
-            // Kept by URL, so a surface that gets another one tries again.
-            let failed = remember_with_key(format!("{}/{}/{base:?}/media/{url}", ctx.key, c.id), || mutable_state_of(None::<MediaErrorCode>));
-            if let Some(code) = failed.get() {
-                return placeholder(&media_failed(name, code));
+            // Kept with its URL, so a surface that gets another one tries again.
+            let (state, part) = (ctx.state, part_id(&c.id, base));
+            if let Some(why) = state.failed(&part, &url) {
+                return placeholder(&why);
             }
-            let on_error = move |failure: cu::MediaFailure| failed.set(Some(failure.code()));
+            let tried = url.clone();
+            let on_error = move |failure: cu::MediaFailure| {
+                state.set_part(&part, |p| p.failed = Some((tried.clone(), media_failed(name, failure.code()))));
+            };
             if video {
                 let poster = label_of("posterUrl");
                 let poster = if poster.is_empty() { None } else { crate::app::a2ui_assets::poster_for(&ctx.key, &poster) };
@@ -1163,8 +1260,9 @@ fn draw_choice_picker(ctx: &Ctx, c: &Component, base: Option<&str>) {
                 .collect()
         })
         .unwrap_or_default();
-    let filter = remember_with_key(format!("{}/{}/{base:?}/filter", ctx.key, c.id), || mutable_state_of(String::new()));
-    let needle = filter.get().to_lowercase();
+    let (state, part) = (ctx.state, part_id(&c.id, base));
+    let filter = state.part(&part).filter;
+    let needle = filter.to_lowercase();
     let shown: Vec<(String, String)> =
         options.into_iter().filter(|(l, _)| needle.is_empty() || l.to_lowercase().contains(&needle)).collect();
     let path = bound_path(c, "value", base);
@@ -1189,10 +1287,13 @@ fn draw_choice_picker(ctx: &Ctx, c: &Component, base: Option<&str>) {
         Txt(&label, TypeRole::Caption, Some(paint(p.muted)), None, None, None, None);
     }
     if filterable {
+        // What was typed before the row scrolled away; the field keeps its own text from there.
+        let typed = remember_with_key(part.clone(), || filter.clone());
         EmberField(FieldOptions {
             fill_max_width: true,
             placeholder: "검색".to_string(),
-            on_value_change: Some(Box::new(move |v: String| filter.set(v))),
+            text: (!typed.is_empty()).then_some(typed),
+            on_value_change: Some(Box::new(move |v: String| state.set_part(&part, |p| p.filter = v))),
             ..Default::default()
         });
     }
@@ -1270,7 +1371,7 @@ mod tests {
                         self.text.insert(*node_id, s.to_string());
                     }
                     Mutation::SetProp { node_id, property, value: PropertyValue::Integer(h) }
-                        if matches!(property, PropertyKind::OnClick | PropertyKind::OnValueChange | PropertyKind::OnMediaError) =>
+                        if matches!(property, PropertyKind::OnClick | PropertyKind::OnValueChange | PropertyKind::OnMediaError | PropertyKind::OnImageError) =>
                     {
                         self.handlers.push((*node_id, *property, *h as u64));
                     }
@@ -1362,6 +1463,26 @@ mod tests {
             IMAGE_UNSUPPORTED.to_string(),
         ] {
             assert!(tree.has_text(&want), "no placeholder {want}");
+        }
+    }
+
+    #[test]
+    fn fr_l43_a2_a_picture_that_cannot_be_drawn_says_so_in_its_place() {
+        let _guard = crate::app::services::test_guard();
+        for (n, code) in [cu::ImageErrorCode::Unreadable, cu::ImageErrorCode::TooLarge, cu::ImageErrorCode::Unsupported].into_iter().enumerate() {
+            let url = format!("data:,GIF89a%01%00broken{n}");
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while crate::app::a2ui_assets::asset_state("broken", &url) == crate::app::a2ui_assets::AssetState::Loading {
+                assert!(std::time::Instant::now() < until, "the picture never settled");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let (mut host, tree) = host_for(&create(&format!(r#"[{{"id":"root","component":"Image","url":"{url}"}}]"#), "{}"));
+            assert!(!tree.has_text(image_failed(code)));
+            let (node, handler) = tree.handler(PropertyKind::OnImageError, None);
+            let (bytes, _) = host.dispatch(HostEvent::new(node, handler, EventPayload::ImageError { code, message: "refused" })).expect("fail");
+            let mut after = Tree::default();
+            after.take(&decode_batch(bytes).expect("decode"));
+            assert!(after.has_text(image_failed(code)), "{}", after.dump);
         }
     }
 
@@ -1699,7 +1820,7 @@ mod tests {
     }
 
     fn assistant(seq: i64, text: &str, streaming: bool) -> TranscriptItem {
-        TranscriptItem::Assistant { seq, text: text.to_string(), streaming }
+        TranscriptItem::Assistant { seq, first_seq: seq, text: text.to_string(), streaming }
     }
 
     #[test]

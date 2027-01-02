@@ -170,7 +170,7 @@ pub fn SearchScreen() {
                             let snippet = r.snippet.clone().unwrap_or_default();
                             { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Xs, modifier = Modifier::new().fill_max_width(), {
                                 Txt(&r.row.project, TypeRole::Caption, muted(), None, None, None, None);
-                                SessionRowView(&r.row);
+                                SessionRowView(&r.row, r.seq);
                                 if !snippet.is_empty() {
                                     Txt(&snippet, TypeRole::Body, None, Some(3), Some(TextOverflow::Ellipsis), None, None);
                                 }

@@ -305,9 +305,13 @@ pub fn OptionSheet(
     on_dismiss: impl FnMut() + Clone + 'static,
     on_choose: impl FnMut(usize) + Clone + 'static,
 ) {
+    // NFR-L6: a closed dialog is not built.
+    if !open {
+        return;
+    }
     let theme = ember_theme();
     let p = theme.palette;
-    { use ::compose_rust::ui::Dialog; Dialog!(open, on_dismiss.clone(), modifier = with_shadows(Modifier::new(), theme.shadow_lg())
+    { use ::compose_rust::ui::Dialog; Dialog!(true, on_dismiss.clone(), modifier = with_shadows(Modifier::new(), theme.shadow_lg())
                 .width(width + 2.0 * SP[0])
                 .background(paint(p.surface))
                 .border(1.0, paint(p.line))
@@ -716,7 +720,11 @@ pub fn PopoverMenuWith(
                         .padding(m.box_pad)
                         .role(Role::Menu)
                         .label(menu.name),
-                ), anchor = Some(anchor), {
+                ), anchor = Some(anchor), content = || {
+                    // NFR-L6: the rows are built while the menu is open.
+                    if !open {
+                        return;
+                    }
                     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), {
                         if !menu.head.is_empty() {
                             PopHead(menu.kind, menu.head, menu.sub, &m);
@@ -2176,6 +2184,9 @@ fn SheetBody(chrome_h: f32, content: impl FnOnce()) {
 /// 100%)` for the computer monitor). Without a width the dialog takes the whole window,
 /// because its content asks for the full width.
 ///
+/// A closed sheet builds nothing (NFR-L6): what `content` remembers starts over at each opening.
+/// A value that has to outlive the sheet is remembered by the caller.
+///
 /// For a sheet with a scroll state, a header or a size of its own: it caps and scrolls its body
 /// itself, with [`sheet_body_max_height`]. Any other sheet is an [`EmberSheet`] or an
 /// [`EmberSheetFooted`].
@@ -2188,6 +2199,11 @@ pub fn EmberSheetSized<'t>(
     actions: Option<&mut dyn FnMut()>,
     content: impl FnOnce(),
 ) {
+    // NFR-L6: a closed sheet is not built. The renderer draws the way out from the last picture
+    // of the sheet that was taken away, so the content is not needed for it.
+    if !open {
+        return;
+    }
     let title: SheetTitle<'t> = title.into();
     let theme = ember_theme();
     // The mockup's `.modal` scrim, rgba(0, 0, 0, 0.3), set on every presentation (compose-rust#384,
@@ -2227,11 +2243,11 @@ pub fn EmberSheetSized<'t>(
     if presentation == SheetPresentation::Bottom {
         // compose-rust#445 (v0.0.9): the sheet is as tall as its content up to 85 percent of the
         // window, and taller content scrolls inside it, so a short sheet wraps its content.
-        { use ::compose_rust::ui::Sheet; Sheet!(open, on_dismiss, modifier = framed.fill_max_width().squircle_radii([CORNER_XL, CORNER_XL, 0.0, 0.0]), max_height_fraction = SHEET_BOTTOM_MAX_FRACTION, scrim = Paint::Literal(MODAL_SCRIM), content = body) };
+        { use ::compose_rust::ui::Sheet; Sheet!(true, on_dismiss, modifier = framed.fill_max_width().squircle_radii([CORNER_XL, CORNER_XL, 0.0, 0.0]), max_height_fraction = SHEET_BOTTOM_MAX_FRACTION, scrim = Paint::Literal(MODAL_SCRIM), content = body) };
     } else if presentation == SheetPresentation::FullScreen {
-        { use ::compose_rust::ui::Dialog; Dialog!(open, on_dismiss, modifier = modifier.width(window.width_dp).height(window.height_dp), scrim = Paint::Literal(MODAL_SCRIM), content = body) };
+        { use ::compose_rust::ui::Dialog; Dialog!(true, on_dismiss, modifier = modifier.width(window.width_dp).height(window.height_dp), scrim = Paint::Literal(MODAL_SCRIM), content = body) };
     } else {
-        { use ::compose_rust::ui::Dialog; Dialog!(open, on_dismiss, modifier = framed.squircle(CORNER_XL).width(sheet_width(window.width_dp, width)), scrim = Paint::Literal(MODAL_SCRIM), content = body) };
+        { use ::compose_rust::ui::Dialog; Dialog!(true, on_dismiss, modifier = framed.squircle(CORNER_XL).width(sheet_width(window.width_dp, width)), scrim = Paint::Literal(MODAL_SCRIM), content = body) };
     }
 }
 
@@ -5081,6 +5097,7 @@ mod tests {
         on_dismiss: Option<u64>,
         on_click: Option<u64>,
         text: Option<String>,
+        name: Option<String>,
     }
 
     struct ModalHost {
@@ -5104,6 +5121,16 @@ mod tests {
             mh
         }
 
+        /// The tree of a batch that was composed elsewhere, such as a preview's.
+        fn of_batch(bytes: &[u8]) -> Self {
+            let mut mh = ModalHost {
+                host: Host::new(|| Box::new(Recomposer::new(|| {}))),
+                nodes: std::collections::HashMap::new(),
+            };
+            mh.apply(bytes);
+            mh
+        }
+
         fn apply(&mut self, bytes: &[u8]) {
             for m in decode_batch(bytes).expect("decode") {
                 match m {
@@ -5119,6 +5146,7 @@ mod tests {
                                 on_dismiss: None,
                                 on_click: None,
                                 text: None,
+                                name: None,
                             },
                         );
                     }
@@ -5149,6 +5177,11 @@ mod tests {
                     Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) } => {
                         if let Some(n) = self.nodes.get_mut(&node_id) {
                             n.text = Some(s.to_string());
+                        }
+                    }
+                    Mutation::SetProp { node_id, property: PropertyKind::AccessibleName, value: PropertyValue::String(s) } => {
+                        if let Some(n) = self.nodes.get_mut(&node_id) {
+                            n.name = Some(s.to_string());
                         }
                     }
                     _ => {}
@@ -5224,6 +5257,25 @@ mod tests {
             self.apply(&bytes);
         }
 
+        fn has_text(&self, want: &str) -> bool {
+            self.nodes.values().any(|n| n.text.as_deref() == Some(want))
+        }
+
+        /// Presses the button with this accessible name.
+        fn click_named(&mut self, name: &str) {
+            let (node_id, handler_id) = self
+                .nodes
+                .values()
+                .find_map(|n| Some((n.id, n.on_click.filter(|_| n.name.as_deref() == Some(name))?)))
+                .unwrap_or_else(|| panic!("no button named {name}"));
+            let (bytes, _) = self
+                .host
+                .dispatch(HostEvent::new(node_id, handler_id, EventPayload::Clicked))
+                .expect("click");
+            let bytes = bytes.to_vec();
+            self.apply(&bytes);
+        }
+
         fn click_text(&mut self, label: &str) {
             let mut order = Vec::new();
             self.walk(None, &mut order);
@@ -5250,6 +5302,158 @@ mod tests {
             let bytes = bytes.to_vec();
             self.apply(&bytes);
         }
+    }
+
+    /// What a tree of [`ModalHost`] builds for overlays that are closed: a `Dialog` or a `Sheet`
+    /// itself with everything in it, and what a `Popover` holds besides its anchor (child 0).
+    fn built_while_closed(mh: &ModalHost) -> Vec<String> {
+        let mut order = Vec::new();
+        mh.walk(None, &mut order);
+        let mut out = Vec::new();
+        for id in order {
+            let n = &mh.nodes[&id];
+            match n.widget.as_str() {
+                "Dialog" | "Sheet" if !n.open => out.push(n.widget.clone()),
+                "Popover" if !n.open => {
+                    let content = mh.nodes.values().filter(|c| c.parent == Some(id) && c.index > 0);
+                    out.extend(content.map(|c| format!("Popover > {}", c.widget)));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// NFR-L6: no screen, wide or phone, builds what is inside a closed menu, dialog or sheet.
+    #[test]
+    fn nfr_l6_no_screen_builds_its_closed_overlays() {
+        use crate::app::ui::cr::previews;
+        use compose_rust::{ColorScheme, PreviewContext, PreviewSize};
+        let _guard = crate::app::services::test_guard();
+        let system = compose_rust::preview::platform_default_system();
+        for size in [PreviewSize::Desktop, PreviewSize::Phone] {
+            for screen in previews::SCREENS {
+                previews::reset();
+                let ctx = PreviewContext::new(size, ColorScheme::Light, system, 1.0, Some("demo"));
+                let bytes = compose_rust::preview::render_to_batch(ctx, screen.render).unwrap_or_else(|e| panic!("{}: {e}", screen.name));
+                let built = built_while_closed(&ModalHost::of_batch(&bytes));
+                assert!(built.is_empty(), "{} at {size:?} builds closed overlays: {built:?}", screen.name);
+            }
+        }
+        previews::reset();
+    }
+
+    /// NFR-L6: a sheet that closes is taken away whole. It is never sent empty while open, so
+    /// the renderer's last picture of it, which it draws on the way out, has its content.
+    #[test]
+    fn nfr_l6_a_sheet_leaves_whole_and_comes_back_with_its_content() {
+        use compose_rust::runtime::{mutable_state_of, remember, MutableState};
+        thread_local! {
+            static OPEN: std::cell::Cell<Option<MutableState<bool>>> = const { std::cell::Cell::new(None) };
+        }
+        let _guard = crate::app::services::test_guard();
+        for (w, h) in [(390.0, 844.0), (1440.0, 900.0)] {
+            crate::app::ui::window_size::set_opened_for_test(Some((w, h)));
+            let mut mh = ModalHost::new(|| {
+                let open = remember(|| mutable_state_of(false));
+                OPEN.set(Some(open));
+                Label("화면", Fs::Sm, Weight::Medium, None, Some(1));
+                EmberSheet("시트", open.get(), move || open.set(false), None, || Label("내용", Fs::Sm, Weight::Medium, None, Some(1)));
+            });
+            let texts = |mh: &ModalHost| {
+                let mut order = Vec::new();
+                mh.walk(None, &mut order);
+                order.iter().filter_map(|id| mh.nodes[id].text.clone()).collect::<Vec<_>>()
+            };
+            let closed = mh.nodes.len();
+            assert_eq!(texts(&mh), ["화면"], "nothing of a closed sheet at {w}");
+            for turn in 1..=2 {
+                OPEN.get().expect("composed").set(true);
+                let bytes = mh.host.render_frame(turn * 16_000_000).expect("open").to_vec();
+                mh.apply(&bytes);
+                assert_eq!(mh.open_modals().len(), 1, "opening {turn} at {w}");
+                assert_eq!(texts(&mh), ["화면", "시트", "내용"], "opening {turn} at {w}");
+                let (node_id, _, handler_id) = mh.open_modals()[0].clone();
+                let (bytes, _) = mh.host.dispatch(HostEvent::new(node_id, handler_id, EventPayload::Clicked)).expect("Escape");
+                let bytes = bytes.to_vec();
+                let removed: Vec<u32> = decode_batch(&bytes)
+                    .expect("decode")
+                    .iter()
+                    .filter_map(|m| match m {
+                        Mutation::Remove { node_id } => Some(*node_id),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(removed, [node_id], "the sheet goes as one node, with its content still in it, at {w}");
+                mh.apply(&bytes);
+                assert_eq!(mh.nodes.len(), closed, "nothing stays behind at {w}");
+            }
+        }
+        crate::app::ui::window_size::set_opened_for_test(None);
+    }
+
+    /// NFR-L6 [leader, 2026-12-28]: what the user chose in a sheet is there when it opens again:
+    /// a folded card of 세션 정보 stays folded and the other cards stay open. The wide panel
+    /// keeps it the same way when it is hidden and shown.
+    #[test]
+    fn nfr_l6_a_folded_card_stays_folded_when_the_panel_opens_again() {
+        use crate::app::ui::cr::session::{SingleView, PANEL_TOGGLE_NAME};
+        // A row of the 환경 card in the demo data that the test services hold.
+        const BRANCH: &str = "feat/shim-wiring";
+        let _guard = crate::app::services::test_guard();
+        for (w, h, sheet) in [(390.0, 844.0, true), (1440.0, 900.0, false)] {
+            crate::app::ui::window_size::set_opened_for_test(Some((w, h)));
+            let mut mh = ModalHost::new(|| SingleView("demo-s1", None, || {}));
+            if sheet {
+                assert!(!mh.has_text("환경"), "the sheet starts closed");
+                mh.click_named(PANEL_TOGGLE_NAME);
+            }
+            assert!(mh.has_text("환경") && mh.has_text(BRANCH), "the cards start open at {w}");
+            mh.click_text("환경");
+            assert!(!mh.has_text(BRANCH), "환경 is folded at {w}");
+            if sheet {
+                mh.press_escape();
+            } else {
+                mh.click_named(PANEL_TOGGLE_NAME);
+            }
+            assert!(!mh.has_text("환경"), "nothing of the closed panel is built at {w}");
+            mh.click_named(PANEL_TOGGLE_NAME);
+            assert!(mh.has_text("환경"), "the panel is back at {w}");
+            assert!(!mh.has_text(BRANCH), "환경 is still folded at {w}");
+            mh.click_text("환경");
+            assert!(mh.has_text(BRANCH), "and unfolds at {w}");
+        }
+        crate::app::ui::window_size::set_opened_for_test(None);
+    }
+
+    /// NFR-L6: a menu built at its opening is the whole menu to a screen reader and to the
+    /// keyboard: the menu role, its name and every row as a menu item. Closed, only the control
+    /// that opens it is there.
+    #[test]
+    fn nfr_l6_an_opened_menu_has_its_role_name_and_rows() {
+        fn closed_menu() {
+            let rows = pop_sample_rows();
+            PopoverMenu(
+                false,
+                PopMenu { name: "메뉴", kind: PopKind::Mode, head: "모델", sub: None, rows: &rows, align: compose_rust::PopoverAlign::Start },
+                || {},
+                |_| {},
+                || Label("열기", Fs::Sm, Weight::Medium, None, Some(1)),
+                None,
+            );
+        }
+        let _guard = crate::app::services::test_guard();
+        let items = |nodes: &[EmittedNode]| nodes.iter().filter(|n| n.mods.iter().any(|m| m.contains("role: MenuItem,"))).count();
+        for (w, h) in [(390.0, 844.0), (1440.0, 900.0)] {
+            crate::app::ui::window_size::set_opened_for_test(Some((w, h)));
+            let open = emitted_nodes(mode_menu);
+            assert_eq!(items(&open), pop_sample_rows().len(), "every row of an open menu at {w}");
+            assert!(open.iter().any(|n| n.mods.iter().any(|m| m.contains("role: Menu,"))), "an open menu is a menu at {w}");
+            let closed = emitted_nodes(closed_menu);
+            assert_eq!(items(&closed), 0, "no row of a closed menu at {w}");
+            assert!(closed.iter().any(|n| n.props.iter().any(|p| p.contains("열기"))), "the control stays at {w}");
+        }
+        crate::app::ui::window_size::set_opened_for_test(None);
     }
 
     #[test]
@@ -5623,7 +5827,7 @@ mod tests {
                 .next()
                 .expect("demo session row");
             let mut mh = ModalHost::new(move || {
-                crate::app::ui::cr::launcher::SessionRowWith(&row, true);
+                crate::app::ui::cr::launcher::SessionRowWith(&row, None, true);
             });
             assert_eq!(mh.open_modals().len(), 1, "row OptionSheet starts open");
             // Clicking "이름 변경" closes the OptionSheet and opens the "세션 이름 변경" EmberSheet.

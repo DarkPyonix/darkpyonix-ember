@@ -153,6 +153,7 @@ pub fn KnowledgeStrip(sid: &str, title: &str, cwd: &str) {
                     fill_max_width: true,
                     multiline: true,
                     height: Some(140.0),
+                    text: Some(instructions.get_untracked()),
                     placeholder: "이 지식으로 무엇을 하는 에이전트인지 적어 주세요".to_string(),
                     on_value_change: Some(Box::new(move |t| v.set(t))),
                     ..Default::default()

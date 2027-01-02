@@ -1412,3 +1412,11 @@ The server's own computer is one in-process node whose allowed roots were `$HOME
 **Why this adds no authority.** Whoever may create a session may already run an agent in that folder with the server user's rights; the roots confine the file API and working directories, not what a command does (`ember-node` `policy.rs`).
 
 **Rejected.** A list of extra roots the owner fills in 설정 (a second step the owner must know about before a project on another volume works). Rooting the local node at `/` (the file API of a paired device would then reach every folder, with or without a session there). Leaving the roots and only translating the refusal (the screens stay broken).
+
+### D72: The release keeps the function names of its programs in files beside them *[leader 승인] (darkpyonix leader, 2027-01-02, #1563)*
+
+The client's programs carried a table of their own function names. It took about 11 MB of the packed 0.4.0 download on Linux x86_64, and nobody needs it to run Ember. It is needed to read a crash report: without it a report shows addresses.
+
+**Decision.** The programs are packed without the names, and every GitHub release holds them in one file for each desktop target (`NFR-R1` (S)). Reason: the file stands beside the version it belongs to, for as long as that version can be downloaded, and the source is public, so the names tell nobody anything new.
+
+**Rejected.** `strip = "symbols"` in the release profile (the names are gone before a copy can be kept). Workflow artifacts (GitHub deletes them after a time, while the version stays in use). A store or symbol server of our own (one more thing to run, for a file that is read rarely). Keeping the names in the programs (every download and every update pays for them).

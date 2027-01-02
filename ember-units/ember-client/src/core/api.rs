@@ -4013,7 +4013,7 @@ pub(crate) fn detect_path(computer_id: &str) -> String {
 
 impl Api {
     /// Probe a computer's harnesses now. `local` is this server. Another computer answers
-    /// 501 `not_implemented` (`code()` says so) and an unknown id 404.
+    /// 409 `server_only` (`code()` says so), because agent CLIs run only there, and an unknown id 404.
     pub async fn detect_harnesses(&self, computer_id: &str) -> ApiResult<Vec<DetectedHarness>> {
         let raw = self.post(&detect_path(computer_id), json!({})).await?;
         serde_json::from_slice(&raw.body).map_err(|e| ApiError::Decode(e.to_string()))
@@ -4045,14 +4045,14 @@ mod detect_tests {
     }
 
     #[test]
-    fn fr_a6_1_not_implemented_maps_to_status_and_code() {
+    fn fr_a6_1_server_only_maps_to_status_and_code() {
         let raw = Raw {
-            status: StatusCode::NOT_IMPLEMENTED,
-            body: Bytes::from_static(br#"{"error":"not yet","code":"not_implemented"}"#),
+            status: StatusCode::CONFLICT,
+            body: Bytes::from_static(br#"{"error":"only on the server","code":"server_only"}"#),
         };
         let e = Api::check(raw).unwrap_err();
-        assert_eq!(e.status(), Some(501));
-        assert_eq!(e.code(), Some("not_implemented"));
+        assert_eq!(e.status(), Some(409));
+        assert_eq!(e.code(), Some("server_only"));
     }
 }
 

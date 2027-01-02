@@ -532,7 +532,7 @@ Server side is written (not compiled yet). The app still has to change two thing
   `[{"harness": "claude-code", "installed": true, "version": "2.1.288", "path": "/usr/local/bin/claude",
   "detected_at": 1761900000000}]`. `harness` is the kind string `GET /api/agents` calls `kind`.
   `version` and `path` are `null` when unknown; `detected_at` is epoch ms. Another registered
-  computer answers 501 `{error, code: "not_implemented"}` (node probe open), an unknown id 404.
+  computer answers 409 `{error, code: "server_only"}` (agent CLIs run only on the server), an unknown id 404.
   `GET /api/agents` keeps `kind`, `installed`, `version` and gains `path` and `detected_at`.
 - Change 1: drop the `unwrap_or("1.0.0")` fallbacks (lines 920, 939, 942). With no version, show
   "버전 알 수 없음" in the subtitle and the pill, and never `v1.0.0`.

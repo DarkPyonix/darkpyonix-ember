@@ -284,7 +284,7 @@ pub fn rescan_agents() {
                 Ok(v) => Ok(ag::detect_to_agents(&v)),
                 Err(e) => {
                     tracing::debug!("harness detect failed: {e}");
-                    Err(ag::rescan_failure(e.status(), e.code()))
+                    Err(ag::rescan_failure(e.code()))
                 }
             }
         };

@@ -131,17 +131,17 @@ async fn fr_a6_1_second_call_sees_a_replaced_cli_no_cache() {
 }
 
 #[tokio::test]
-async fn fr_a6_1_unknown_computer_is_404_and_a_registered_one_is_501() {
+async fn fr_a6_1_unknown_computer_is_404_and_a_registered_one_has_no_agent_clis() {
     let f = fx();
     let (st, body) = call(&f.app, Method::POST, "/api/computers/nope/harnesses/detect").await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     assert!(body["error"].is_string());
-    // Never reached: detection on a registered computer is not implemented.
+    // Never reached: agent CLIs run only on the server (FR-A12).
     let c = f.computers.registry().insert_peer("studio", &mem_node::nobody()).unwrap();
     let (st, body) = call(&f.app, Method::POST, &format!("/api/computers/{}/harnesses/detect", c.id)).await;
-    assert_eq!(st, StatusCode::NOT_IMPLEMENTED);
-    assert_eq!(body["code"], "not_implemented");
-    assert!(body["error"].as_str().unwrap().contains("not implemented"));
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "server_only");
+    assert!(body["error"].as_str().unwrap().contains("only on the Ember server"));
 }
 
 #[tokio::test]

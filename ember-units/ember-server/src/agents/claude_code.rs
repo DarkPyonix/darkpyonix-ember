@@ -255,14 +255,6 @@ impl Drop for PrivateConfigFile {
     }
 }
 
-/// Whether `name` is exactly `ember-mcp-` + 32 lowercase hex digits + `.json`, the name
-/// [`PrivateConfigFile::create`] gives (a simple v4 UUID).
-fn is_mcp_file_name(name: &str) -> bool {
-    name.strip_prefix("ember-mcp-")
-        .and_then(|r| r.strip_suffix(".json"))
-        .is_some_and(|h| h.len() == 32 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-}
-
 /// Remove `ember-mcp-<32 hex>.json` files that a crashed server left in `dir` (they hold env
 /// values such as the runtime token). Called once at server start. A file goes only when it is a
 /// regular file (not a symlink) owned by this user with mode exactly 0600, last modified before
@@ -274,6 +266,15 @@ pub fn cleanup_stale_mcp_files(dir: &std::path::Path, started: std::time::System
     {
         use std::os::unix::fs::MetadataExt;
         const MIN_AGE: Duration = Duration::from_secs(3600);
+
+        /// Whether `name` is exactly `ember-mcp-` + 32 lowercase hex digits + `.json`, the name
+        /// [`PrivateConfigFile::create`] gives (a simple v4 UUID).
+        fn is_mcp_file_name(name: &str) -> bool {
+            name.strip_prefix("ember-mcp-")
+                .and_then(|r| r.strip_suffix(".json"))
+                .is_some_and(|h| h.len() == 32 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        }
+
         let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
         let now = std::time::SystemTime::now();
         // SAFETY: geteuid has no preconditions.

@@ -8,7 +8,7 @@
 //! dioxus-compose already lays out HTML with CSS (its FR-34: stylo and Taffy inside the Host),
 //! so the page's CSS is not rewritten into Compose modifiers: the body becomes one `rsx!` tree
 //! and the stylesheets are embedded as written, with `url()` and `src` made paths inside the
-//! snapshot that the generated app's `ImageResolver` answers from bundled bytes. No JavaScript
+//! snapshot that the generated app's `ResourceResolver` answers from bundled bytes. No JavaScript
 //! runs in the app; scripts, script-drawn and embedded content are left out and reported.
 //!
 //! The same snapshot gives the same project byte for byte: every map is ordered and every
@@ -35,6 +35,9 @@ pub use snapshot::Snapshot;
 /// A test keeps the two equal.
 pub const DIOXUS_COMPOSE_GIT: &str = "https://github.com/DarkPyonix/dioxus-compose";
 pub const DIOXUS_COMPOSE_REV: &str = "908972104116d922bbe00b15401eaf0b7da5e3c9";
+
+/// The oldest Rust that builds the generated project: the `rust-version` of that dioxus-compose.
+pub const RUST_VERSION: (u32, u32) = (1, 96);
 
 /// Why a snapshot is not translated.
 #[derive(Debug, thiserror::Error)]

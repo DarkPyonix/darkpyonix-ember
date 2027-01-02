@@ -46,6 +46,7 @@ if [ "$client" = "true" ]; then
         has "$d" "releases.$channel.json" "Velopack feed releases.$channel.json for channel $channel"
         has "$d" "*-full.nupkg" "full .nupkg for channel $channel"
         has "$d" "$installer" "installer for channel $channel"
+        has "$d" "ember-app-$tag-$target-symbols.tar.gz" "function names of the client programs for $target"
         # Split the globs without expanding them against the current directory.
         set -f; globs=($extra); set +f
         for g in ${globs[@]+"${globs[@]}"}; do has "$d" "$g" "client output for $target"; done

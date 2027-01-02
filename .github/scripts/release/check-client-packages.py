@@ -141,6 +141,9 @@ def main(version: str, folder: pathlib.Path) -> int:
         # Packages of earlier releases go up again with the new one.
         if name.endswith(".nupkg") and f"-{version}-" not in name:
             continue
+        # The function names of the programs, not the programs (NFR-R1 (S), #1563).
+        if name.endswith("-symbols.tar.gz"):
+            continue
         ending = next((e for e in FORMATS if name.endswith(e)), None)
         if ending is None:
             errors.append(f"no way to open {name}: add its format to check-client-packages.py")

@@ -2,11 +2,11 @@
 
 use crate::core::transcript::TranscriptItem;
 
-/// A transcript row's stable key: its event sequence number.
+/// A transcript row's stable key: the sequence number of the event that began it.
 pub(crate) fn item_key(item: &TranscriptItem) -> String {
     let seq = match item {
         TranscriptItem::User { seq, .. }
-        | TranscriptItem::Assistant { seq, .. }
+        | TranscriptItem::Assistant { first_seq: seq, .. }
         | TranscriptItem::ToolCall { seq, .. }
         | TranscriptItem::Approval { seq, .. }
         | TranscriptItem::Question { seq, .. }
@@ -123,6 +123,7 @@ mod tests {
     fn assistant(seq: i64, text: &str) -> TranscriptItem {
         TranscriptItem::Assistant {
             seq,
+            first_seq: seq,
             text: text.into(),
             streaming: false,
         }

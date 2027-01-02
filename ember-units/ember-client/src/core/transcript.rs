@@ -17,8 +17,9 @@ use crate::core::wire::{AgentEvent, ApprovalDecision, Question, QuestionAnswer, 
 pub enum TranscriptItem {
     User { seq: i64, text: String },
     /// Assistant text. While `streaming`, `text` is assembled from deltas; the final message
-    /// replaces it.
-    Assistant { seq: i64, text: String, streaming: bool },
+    /// replaces it. `first_seq` is the event that began the reply and stays; `seq` becomes the
+    /// final message's, which a search result names.
+    Assistant { seq: i64, first_seq: i64, text: String, streaming: bool },
     /// A tool-call card; `result` fills in when the tool finishes.
     ToolCall { seq: i64, call_id: String, name: String, input: serde_json::Value, result: Option<ToolOutput> },
     Approval {
@@ -166,15 +167,19 @@ impl Transcript {
                 }
                 None => {
                     self.streaming = Some(self.items.len());
-                    self.items.push(TranscriptItem::Assistant { seq, text: text.clone(), streaming: true });
+                    self.items.push(TranscriptItem::Assistant { seq, first_seq: seq, text: text.clone(), streaming: true });
                 }
             },
             AgentEvent::AssistantMessage { text } => match self.streaming.take() {
                 Some(i) => {
                     // The final message replaces the assembled deltas, in place.
-                    self.items[i] = TranscriptItem::Assistant { seq, text: text.clone(), streaming: false };
+                    if let TranscriptItem::Assistant { seq: s, text: t, streaming, .. } = &mut self.items[i] {
+                        *s = seq;
+                        t.clone_from(text);
+                        *streaming = false;
+                    }
                 }
-                None => self.items.push(TranscriptItem::Assistant { seq, text: text.clone(), streaming: false }),
+                None => self.items.push(TranscriptItem::Assistant { seq, first_seq: seq, text: text.clone(), streaming: false }),
             },
             AgentEvent::ToolCall { call_id, name, input } => {
                 self.end_stream();
@@ -317,13 +322,13 @@ mod tests {
         t.apply(&ev(3, delta("lo")));
         assert_eq!(
             t.items[1],
-            TranscriptItem::Assistant { seq: 2, text: "Hello".into(), streaming: true }
+            TranscriptItem::Assistant { seq: 2, first_seq: 2, text: "Hello".into(), streaming: true }
         );
         t.apply(&ev(4, AgentEvent::AssistantMessage { text: "Hello!".into() }));
         assert_eq!(t.items.len(), 2);
         assert_eq!(
             t.items[1],
-            TranscriptItem::Assistant { seq: 4, text: "Hello!".into(), streaming: false }
+            TranscriptItem::Assistant { seq: 4, first_seq: 2, text: "Hello!".into(), streaming: false }
         );
         // A new stream after a final message starts a new item.
         t.apply(&ev(5, delta("More")));

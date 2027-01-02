@@ -826,7 +826,11 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
                 .padding(4.0)
                 .role(compose_rust::ui::Role::Menu)
                 .label(super::a11y::MENU);
-            { use ::compose_rust::ui::Popover; Popover!(open.get(), move || dismiss.set(false), placement = compose_rust::PopoverPlacement::Bottom, align = compose_rust::PopoverAlign::End, offset = 4.0, modifier = modifier, anchor = Some(anchor), {
+            { use ::compose_rust::ui::Popover; Popover!(open.get(), move || dismiss.set(false), placement = compose_rust::PopoverPlacement::Bottom, align = compose_rust::PopoverAlign::End, offset = 4.0, modifier = modifier, anchor = Some(anchor), content = || {
+                // NFR-L6: the rows are built while the menu is open.
+                if !open.get() {
+                    return;
+                }
                 { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), {
                     // The account button of a phone (FR-L44.2; mockup `.pmenu-pop`).
                     let o = open;

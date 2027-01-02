@@ -1267,7 +1267,7 @@ impl Composer {
         };
         let height = model_sheet_height(crate::app::ui::window_size::current_window_size().height_dp);
         EmberSheet("", open, dismiss.clone(), None, || {
-            { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().height(height).label(super::a11y::MODEL_PICKER), content = || self.model_body(ui, sel, true, open, dismiss)) };
+            { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().height(height).label(super::a11y::MODEL_PICKER), content = || self.model_body(ui, sel, true, dismiss)) };
         });
     }
 
@@ -1306,8 +1306,12 @@ impl Composer {
                     .border(1.0, paint(p.line))
                     .squircle(CORNER_LG)
                     .label(super::a11y::MODEL_PICKER),
-            ), anchor = Some(anchor), {
-                { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().fill_max_height(), content = || self.model_body(ui, sel, false, open, dismiss)) };
+            ), anchor = Some(anchor), content = || {
+                // NFR-L6: the picker is built while it is open.
+                if !open {
+                    return;
+                }
+                { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().fill_max_height(), content = || self.model_body(ui, sel, false, dismiss)) };
             }) };
     }
 
@@ -1324,23 +1328,17 @@ impl Composer {
     /// the options of a list box named 모델, the chosen row is the selected option, and the
     /// field points at the active row through `active_descendant`: each row is bound to its own
     /// focus handle (`option_handles`, by row index) and the field names the active row's. When
-    /// `shown` is
-    /// true and `active` changes, a `launched_effect` scrolls the list's `ScrollState` via
+    /// `active` changes, a `launched_effect` scrolls the list's `ScrollState` via
     /// `model_row_scroll_target` so the active row stays in view (FR-L15, #1080).
-    fn model_body(&self, ui: &SharedUi, sel: &Selection, phone: bool, shown: bool, close: impl FnMut() + Clone + 'static) {
+    fn model_body(&self, ui: &SharedUi, sel: &Selection, phone: bool, close: impl FnMut() + Clone + 'static) {
         let p = ember_theme().palette;
         // The search takes the focus when the picker opens. The request runs as an effect,
         // after the batch that shows the field; one made earlier is dropped (compose-rust#410).
-        // Only the body on screen asks (`shown`: the popover's wider than 560, the sheet's at
-        // 560 and below), so a closed sheet's field never takes the focus from the popover's.
+        // The body is built at each opening (NFR-L6), so the effect runs once an opening.
         let search_focus = cu::use_focus_handle();
         {
-            let (focus, is_open) = (search_focus.clone(), shown);
-            compose_rust::runtime::launched_effect(is_open, move || async move {
-                if is_open {
-                    focus.request();
-                }
-            });
+            let focus = search_focus.clone();
+            compose_rust::runtime::launched_effect((), move || async move { focus.request() });
         }
         let agents: Vec<(String, bool)> = ui.live.agents.get().iter().map(|a| (a.kind.clone(), a.installed)).collect();
         let limited: Vec<String> = {
@@ -1373,16 +1371,16 @@ impl Composer {
             // inside the scrolled content, so the first row starts SP[1] down.
             let body_h = if phone { model_sheet_height(window_h) } else { model_popover_height(window_h) - 2.0 };
             let viewport_h = (body_h - SP[1] - MODEL_SEARCH_H - SP[0]).max(0.0);
-            // Whether the picker was already open at the last pass (FR-L34.6).
-            let was_shown = remember(|| mutable_state_of(false));
-            compose_rust::runtime::launched_effect((shown, active), move || async move {
-                let glide = picker_scroll_glides(was_shown.get_untracked(), shown);
-                was_shown.set(shown);
-                if shown
-                    && let Some(idx) = active
-                        && let Some(target) = model_row_scroll_target(idx, SP[1], row_h, 0.0, scroll.offset(), viewport_h) {
-                            if glide { scroll.animate_scroll_to(target) } else { scroll.scroll_to(target) }
-                        }
+            // FR-L34.6: opening the picker lands on the active row at once; a later move of the
+            // active row (the arrow keys) glides.
+            let landed = remember(|| mutable_state_of(false));
+            compose_rust::runtime::launched_effect(active, move || async move {
+                let glide = landed.get_untracked();
+                landed.set(true);
+                if let Some(idx) = active
+                    && let Some(target) = model_row_scroll_target(idx, SP[1], row_h, 0.0, scroll.offset(), viewport_h) {
+                        if glide { scroll.animate_scroll_to(target) } else { scroll.scroll_to(target) }
+                    }
             });
         }
         // One focus handle per row index, kept across compositions, so the field can name the
@@ -1517,12 +1515,6 @@ impl Composer {
             }) };
         }) };
     }
-}
-
-/// Whether the picker's move to its active row glides (FR-L34.6): a move of the active row in
-/// an open picker (the arrow keys) does; opening the picker lands on the row at once.
-pub(crate) fn picker_scroll_glides(was_shown: bool, shown: bool) -> bool {
-    was_shown && shown
 }
 
 /// Scroll offset needed to keep `active_index` inside the visible list viewport (FR-L15, #1080).
@@ -4235,16 +4227,53 @@ mod design_review_tests {
         let body = &src[start..end];
         assert!(body.contains("let scroll_state = cu::remember_scroll_state();"), "model_body remembers a ScrollState");
         assert!(body.contains("ScrollColumn!(scroll_state = &scroll_state,"), "model list ScrollColumn attaches scroll_state");
-        assert!(body.contains("launched_effect((shown, active),"), "scroll effect tracks (shown, active)");
+        assert!(body.contains("launched_effect(active,"), "scroll effect tracks the active row");
         assert!(body.contains("model_row_scroll_target("), "scroll effect calls model_row_scroll_target");
         assert!(body.contains("if glide { scroll.animate_scroll_to(target) } else { scroll.scroll_to(target) }"), "scroll effect moves to the target");
     }
 
+    /// FR-L34.6, read off the wire: `Determinate` on the list says whether its move glides. The
+    /// window is so low that the fifth row is out of the list's sight.
     #[test]
-    fn fr_l34_6_the_picker_glides_to_a_row_only_while_it_is_open() {
-        assert!(picker_scroll_glides(true, true), "an arrow key in the open picker");
-        assert!(!picker_scroll_glides(false, true), "opening lands on the active row at once");
-        assert!(!picker_scroll_glides(true, false) && !picker_scroll_glides(false, false));
+    fn fr_l34_6_the_picker_lands_on_its_row_and_glides_on_an_arrow_key() {
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 500.0)));
+        let mut host = Host::new(|| {
+            Box::new(Recomposer::new(|| {
+                let c = remember(|| {
+                    let c = Composer::new();
+                    c.open.set(Some(Pick::Model));
+                    c.model_act.set(Some(4));
+                    c
+                });
+                ComposerCard(&c, shared_ui(), composer_width(1390.0), layout(1440.0));
+            }))
+        });
+        let mut tree = Tree::default();
+        tree.read(host.rebuild().expect("rebuild"));
+        tree.read(host.render_frame(16_000_000).expect("frame"));
+        let glides = |tree: &Tree| tree.all_props("Determinate").iter().map(|m| m.contains("Bool(true)")).collect::<Vec<_>>();
+        assert_eq!(glides(&tree), [false], "opening lands on the row at once");
+        key_down(&mut host, &mut tree, compose_rust::Key::ArrowUp, false, 0x52, "ArrowUp");
+        tree.read(host.render_frame(32_000_000).expect("frame"));
+        assert_eq!(glides(&tree), [false, true], "an arrow key glides");
+        crate::app::ui::window_size::set_opened_for_test(None);
+    }
+
+    /// NFR-L6: the model picker is built while it is open, as a popover and as the phone's sheet.
+    #[test]
+    fn nfr_l6_a_closed_model_picker_builds_no_rows() {
+        let _guard = crate::app::services::test_guard();
+        let (mut host, mut tree, c) = picker_host(None, PermMode::Ask);
+        assert!(!tree.placeholder.values().any(|t| t == "모델 검색"), "no search in a closed picker");
+        assert!(!tree.has(OPUS_ROWS[1]), "no rows in a closed picker");
+        for at in 1..=2 {
+            c.open.set(Some(Pick::Model));
+            tree.read(host.render_frame(at * 32_000_000).expect("open"));
+            assert!(tree.sent.iter().any(|t| t == OPUS_ROWS[1]), "opening {at} builds the rows: {:?}", tree.sent);
+            c.open.set(None);
+            tree.read(host.render_frame(at * 32_000_000 + 16_000_000).expect("close"));
+        }
     }
 
     #[test]

@@ -30,8 +30,8 @@ use super::components::{
 };
 use super::theme::*;
 use crate::app::a2ui::{
-    Children, Component, ComponentKind, Message, Press, Surface, SurfaceStore, is_a2ui_lang,
-    parse_block, pointer,
+    ACTION_LANG, Children, Component, ComponentKind, Message, Press, Surface, SurfaceStore,
+    is_a2ui_action_lang, is_a2ui_lang, parse_action, parse_block, pointer,
 };
 use crate::app::services::services;
 use crate::core::transcript::TranscriptItem;
@@ -104,6 +104,9 @@ struct TurnsInner {
     blocks: HashMap<(i64, usize), BlockInfo>,
     /// The block that last touched each surface.
     last: HashMap<String, (i64, usize)>,
+    /// The line each `a2ui-action` block of the person draws, keyed by (message seq, index of the
+    /// `a2ui-action` block within the message).
+    actions: HashMap<(i64, usize), String>,
     /// The bodies of the blocks applied, so a sent edit can tell when it has come back.
     bodies: HashSet<String>,
 }
@@ -129,9 +132,22 @@ impl A2uiTurns {
                 }
                 _ => continue,
             };
+            let from_person = matches!(item, TranscriptItem::User { .. });
             let mut index = 0;
+            let mut action_index = 0;
             for block in parse_markdown_blocks(text) {
                 let MdBlock::Code { lang: Some(lang), code, closed } = block else { continue };
+                if is_a2ui_action_lang(&lang) {
+                    if from_person && let Some(action) = parse_action(&code) {
+                        let label = inner
+                            .store
+                            .get(&action.surface_id)
+                            .and_then(|s| s.text_under(&action.component_id));
+                        inner.actions.insert((seq, action_index), action.line(label.as_deref()));
+                    }
+                    action_index += 1;
+                    continue;
+                }
                 if !is_a2ui_lang(&lang) {
                     continue;
                 }
@@ -212,6 +228,12 @@ impl A2uiTurns {
         self.0.blocks.get(&(seq, index))
     }
 
+    /// The line for the person's `a2ui-action` block `index` of message `seq`; `None` for an
+    /// agent's block and one that does not parse, which stay code.
+    pub fn action_line(&self, seq: i64, index: usize) -> Option<&str> {
+        self.0.actions.get(&(seq, index)).map(String::as_str)
+    }
+
     /// Whether the block at (`seq`, `index`) is the one that draws `surface_id`.
     pub fn draws(&self, surface_id: &str, seq: i64, index: usize) -> bool {
         self.0.last.get(surface_id) == Some(&(seq, index))
@@ -238,9 +260,9 @@ pub fn action_message(action: &Value, data_model: Option<&Value>) -> String {
             let mut meta = serde_json::Map::new();
             meta.insert(RENDERER_DATA_MODEL_KEY.into(), model.clone());
             let meta = Value::Object(meta);
-            format!("```a2ui-action\n{action}\n{meta}\n```")
+            format!("```{ACTION_LANG}\n{action}\n{meta}\n```")
         }
-        None => format!("```a2ui-action\n{action}\n```"),
+        None => format!("```{ACTION_LANG}\n{action}\n```"),
     }
 }
 
@@ -1748,6 +1770,29 @@ mod tests {
         assert!(after.applied(&pending.body));
         let from_transcript = after.store().get("s").unwrap();
         assert_eq!(&shown_surface(&after, from_transcript, Some(&pending)), from_transcript, "not applied twice");
+    }
+
+    #[test]
+    fn fr_l43_a8_a_pressed_button_is_a_line_with_the_text_it_had() {
+        let ui = |text: &str| {
+            format!("```a2ui\n{}\n```", create(&format!(
+                r#"[{{"id":"root","component":"Button","child":"t","action":{{"event":{{"name":"book","context":{{"who":"kim"}}}}}}}},{{"id":"t","component":"Text","text":"{text}"}}]"#
+            ), "{}"))
+        };
+        let (first, later) = (ui("예약"), ui("취소"));
+        let before = A2uiTurns::build("sid", &[assistant(1, &first, false)]);
+        let ButtonAction::Send(sent) = button_action(before.store().get("s").unwrap(), "root", None) else { panic!("sends") };
+        let items = vec![
+            assistant(1, &first, false),
+            TranscriptItem::User { seq: 2, text: sent.clone() },
+            assistant(3, &later, false),
+            assistant(4, &sent, false),
+            TranscriptItem::User { seq: 5, text: "```a2ui-action\n{broken\n```".into() },
+        ];
+        let turns = A2uiTurns::build("sid", &items);
+        assert_eq!(turns.action_line(2, 0), Some("버튼을 누름: 예약"), "the text of that moment");
+        assert_eq!(turns.action_line(4, 0), None, "an agent pressed nothing");
+        assert_eq!(turns.action_line(5, 0), None, "a broken block stays code");
     }
 
     #[test]

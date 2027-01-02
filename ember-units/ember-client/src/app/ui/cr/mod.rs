@@ -18,6 +18,8 @@ pub mod drawn_picture;
 pub mod picture_count;
 #[cfg(test)]
 pub mod live_bytes;
+#[cfg(test)]
+pub mod bounded;
 pub mod shell;
 pub mod launcher;
 pub mod notice;

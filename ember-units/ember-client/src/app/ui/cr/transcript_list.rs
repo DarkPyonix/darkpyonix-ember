@@ -357,4 +357,16 @@ pub(super) mod tests {
         f.pass(at(6, 30.0, false), 9, Some(&user(9, "끝")));
         assert!(f.pass(at(6, 30.0, true), 12, Some(&user(12, "새 글"))));
     }
+
+    #[test]
+    fn nfr_l5_ten_times_the_turns_hold_no_more_nodes() {
+        let _guard = crate::app::services::test_guard();
+        super::super::bounded::assert_bounded("transcript", ROWS, 1024, |n| {
+            let items: std::rc::Rc<Vec<_>> = std::rc::Rc::new((0..n).map(|i| user(i as i64, &format!("질문 {i}"))).collect());
+            move || {
+                let memory = remember(RowMemory::new);
+                TranscriptList("s", "claude-code", (*items).clone(), memory, None, true, A2uiTurns::default());
+            }
+        });
+    }
 }

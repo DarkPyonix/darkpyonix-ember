@@ -115,6 +115,9 @@ fn fr_l41_1_translation_is_deterministic() {
     assert_eq!(first.files.get("assets/img/logo.png"), Some(&png(2, 3)));
     assert!(main.contains("\"src\": \"img/logo.png\""), "{main}");
     assert!(main.contains("Some((2, 3))"), "{main}");
+    // The names are the pinned toolkit's; the real build (FR-L41.5) compiles them.
+    assert!(main.contains("impl ResourceResolver for Images {"), "{main}");
+    assert!(main.contains("        resources: Some(Box::new(Images)),"), "{main}");
     // Stylesheets are carried as written, in document order, with url() made snapshot paths.
     let css = styles(&first);
     let site = css.find("margin: 0").unwrap();

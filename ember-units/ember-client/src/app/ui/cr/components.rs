@@ -2147,12 +2147,38 @@ pub fn EmberSheet(
     actions: Option<&mut dyn FnMut()>,
     content: impl FnOnce(),
 ) {
-    EmberSheetSized(title, open, SHEET_WIDTH_DEFAULT, false, on_dismiss, actions, content);
+    let chrome = if title.is_empty() { 0.0 } else { SHEET_HEADER_CHROME_H };
+    EmberSheetSized(title, open, SHEET_WIDTH_DEFAULT, false, on_dismiss, actions, move || SheetBody(chrome, content));
+}
+
+/// [`EmberSheet`] with a [`SheetFooter`] that stays under the body while it scrolls.
+pub fn EmberSheetFooted(title: &str, open: bool, on_dismiss: impl FnMut() + Clone + 'static, content: impl FnOnce(), footer: impl FnOnce()) {
+    EmberSheetSized(title, open, SHEET_WIDTH_DEFAULT, false, on_dismiss, None, move || {
+        SheetBody(SHEET_HEADER_CHROME_H + SHEET_FOOTER_H, content);
+        SheetFooter(footer);
+    });
+}
+
+/// A sheet's body beside `chrome_h` of header and footer. The toolkit's bottom sheet scrolls what is
+/// taller than it. Its dialog does not, so there the body is capped at the room that is left and
+/// scrolls, and no sheet has to think of it (FR-L32, #1650).
+fn SheetBody(chrome_h: f32, content: impl FnOnce()) {
+    let window = crate::app::ui::window_size::current_window_size();
+    if sheet_wraps_content(window.width_dp) {
+        content();
+        return;
+    }
+    let room = sheet_body_max_height(window.width_dp, window.height_dp, false, chrome_h);
+    { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(room), content = content) };
 }
 
 /// [`EmberSheet`] with the dialog's width (`min(760px, 100%)` for most sheets, `min(1360px,
 /// 100%)` for the computer monitor). Without a width the dialog takes the whole window,
 /// because its content asks for the full width.
+///
+/// For a sheet with a scroll state, a header or a size of its own: it caps and scrolls its body
+/// itself, with [`sheet_body_max_height`]. Any other sheet is an [`EmberSheet`] or an
+/// [`EmberSheetFooted`].
 pub fn EmberSheetSized<'t>(
     title: impl Into<SheetTitle<'t>>,
     open: bool,
@@ -3693,13 +3719,13 @@ mod tests {
         assert_eq!(sheet_width(1440.0, SHEET_WIDTH_MONITOR), 1360.0);
         assert_eq!(sheet_width(600.0, SHEET_WIDTH_MONITOR), 600.0);
         assert_eq!(sheet_width(0.0, SHEET_WIDTH_DEFAULT), 760.0);
-        // These call sites use EmberSheet, which selects SHEET_WIDTH_DEFAULT.
+        // EmberSheet selects SHEET_WIDTH_DEFAULT; the others pass it.
         for (source, call) in [
-            (include_str!("settings.rs"), "EmberSheet(\"설정\""),
-            (include_str!("new_session.rs"), "EmberSheet(\"새 세션\""),
-            (include_str!("project.rs"), "EmberSheet(\"새 프로젝트\""),
-            (include_str!("project.rs"), "EmberSheet(&format!"),
-            (include_str!("routines.rs"), "EmberSheet(title"),
+            (include_str!("settings.rs"), "EmberSheetSized(\"설정\", open, SHEET_WIDTH_DEFAULT"),
+            (include_str!("new_session.rs"), "EmberSheetSized(\"새 세션\", true, SHEET_WIDTH_DEFAULT"),
+            (include_str!("project.rs"), "EmberSheetSized(\"새 프로젝트\", st.new_project.get(), SHEET_WIDTH_DEFAULT"),
+            (include_str!("project.rs"), "EmberSheetSized(format!(\"{} 설정\", b.name).as_str(), true, SHEET_WIDTH_DEFAULT"),
+            (include_str!("routines.rs"), "EmberSheetSized(title, true, SHEET_WIDTH_DEFAULT"),
             (include_str!("files.rs"), "EmberSheet(\"파일 보내기\""),
         ] {
             assert!(source.contains(call), "missing {call}");
@@ -3795,6 +3821,78 @@ mod tests {
         assert!(bare.iter().any(|n| n.props.iter().any(|p| p.starts_with("OnDismiss="))), "Escape and the scrim still close it");
     }
 
+    /// #1650: in a low window a dialog's body scrolls between the window's edges, its last button
+    /// included, and its header stays.
+    #[test]
+    fn fr_l32_a_dialog_taller_than_the_window_scrolls_its_body() {
+        fn tall() {
+            EmberSheet("시트", true, || {}, None, body);
+        }
+        fn footed() {
+            EmberSheetFooted("시트", true, || {}, body, || Label("확인", Fs::Sm, Weight::Regular, None, Some(1)));
+        }
+        fn body() {
+            { use ::compose_rust::ui::Column; Column!({
+                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(900.0)) };
+                Label("마지막", Fs::Sm, Weight::Regular, None, Some(1));
+            }) };
+        }
+        let _guard = crate::app::services::test_guard();
+        let emitted = |sheet: fn(), w: f32, h: f32| {
+            crate::app::ui::window_size::set_opened_for_test(Some((w, h)));
+            let nodes = emitted_nodes(sheet);
+            crate::app::ui::window_size::set_opened_for_test(None);
+            nodes
+        };
+        let scrolls = |nodes: &[EmittedNode], text: &str| -> Vec<Vec<String>> {
+            let mut at = nodes.iter().find(|n| n.props.iter().any(|p| p.contains(text))).and_then(|n| n.parent);
+            let mut out = Vec::new();
+            while let Some(node) = at.and_then(|id| nodes.iter().find(|n| n.id == id)) {
+                if node.widget.contains("Scroll") {
+                    out.push(node.mods.clone());
+                }
+                at = node.parent;
+            }
+            out
+        };
+        for (w, h) in [(560.0, 320.0), (1440.0, 480.0)] {
+            for (sheet, chrome) in [(tall as fn(), SHEET_HEADER_CHROME_H), (footed, SHEET_HEADER_CHROME_H + SHEET_FOOTER_H)] {
+                let nodes = emitted(sheet, w, h);
+                let room = sheet_body_max_height(w, h, false, chrome);
+                assert!(room > 0.0 && room + chrome <= h, "{w}x{h}: {room}");
+                let cap = format!("{room:?}");
+                let around = scrolls(&nodes, "마지막");
+                assert_eq!(around.len(), 1, "{w}x{h}: one scrolling body");
+                assert!(around[0].iter().any(|m| m.starts_with("SizeIn") && m.contains(&cap)), "{w}x{h}: {around:?}");
+                assert!(scrolls(&nodes, "시트").is_empty(), "the header stays");
+                assert!(scrolls(&nodes, "확인").is_empty(), "the footer stays");
+            }
+        }
+        // The toolkit's bottom sheet scrolls by itself.
+        assert!(scrolls(&emitted(tall, 390.0, 480.0), "마지막").is_empty());
+    }
+
+    /// #1650: a sheet that is not an `EmberSheet` caps its own body.
+    #[test]
+    fn fr_l32_every_sheet_that_sizes_itself_caps_its_body() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/ui/cr");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(dir).expect("cr") {
+            let path = entry.expect("entry").path();
+            if path.file_name().is_some_and(|n| n == "components.rs") || path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("source");
+            let production = source.split("#[cfg(test)]\nmod ").next().unwrap();
+            for (at, _) in production.match_indices("EmberSheetSized(") {
+                let start = production[..at].rfind("\nfn ").max(production[..at].rfind("\npub")).unwrap_or(0);
+                assert!(production[start..at].contains("sheet_body_max_height(") || production[start..at].contains("vcs_sheet_body_height("), "{}: a sheet without a cap: {}", path.display(), production[at..].lines().next().unwrap_or_default());
+                seen += 1;
+            }
+        }
+        assert!(seen >= 13, "{seen} sheets");
+    }
+
     #[test]
     fn fr_l32_bottom_sheet_wraps_its_content_up_to_the_fraction() {
         // compose-rust#445: the bottom sheet takes a maximum height instead of a fixed one.
@@ -3885,7 +3983,7 @@ mod tests {
         // A guarded sheet must pass its guard as its dismiss handler. That every modal takes a
         // dismiss handler at all is a compile error otherwise: `tests/compile-fail/` holds a
         // `Dialog!`, `Sheet!` and `Popover!` called without one, which must not build.
-        assert!(include_str!("project.rs").contains("EmberSheet(&format!(\"{} 설정\", b.name), true, request_close,"));
+        assert!(include_str!("project.rs").contains("EmberSheetSized(format!(\"{} 설정\", b.name).as_str(), true, SHEET_WIDTH_DEFAULT, false, request_close,"));
     }
 
     static DISMISSES: AtomicUsize = AtomicUsize::new(0);

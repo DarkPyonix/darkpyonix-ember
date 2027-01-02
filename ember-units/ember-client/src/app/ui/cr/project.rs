@@ -29,8 +29,8 @@ pub use crate::app::ui::project::{
 };
 use super::characters::{CharState, Character, StylePicker};
 use super::components::{
-    AppButton, ButtonKind, Clickable, NamedClickable, EmberField, EmberSheet, FieldOptions, FilterChip,
-    IconButton, InkIconButton, Label, Pill, PillTone, PopKind, PopMenu, PopRow, PopoverMenu, SearchField, SearchFieldFocus, SearchFieldKbd, Select, SheetFooter,
+    AppButton, ButtonKind, Clickable, NamedClickable, EmberField, EmberSheetFooted, EmberSheetSized, SHEET_WIDTH_DEFAULT, FieldOptions, FilterChip,
+    IconButton, InkIconButton, Label, Pill, PillTone, PopKind, PopMenu, PopRow, PopoverMenu, SearchField, SearchFieldFocus, SearchFieldKbd, Select,
 };
 use super::home::{content_width, fit_label, ring_image, text_px, Cols, Part};
 use super::notice;
@@ -1274,7 +1274,7 @@ pub(super) fn Sheets(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: 
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
             }
         };
-        EmberSheet("새 프로젝트", st.new_project.get(), request_close, Some(&mut new_actions), || {
+        EmberSheetSized("새 프로젝트", st.new_project.get(), SHEET_WIDTH_DEFAULT, false, request_close, Some(&mut new_actions), || {
             if review_end {
                 ScrollToEnd(new_scroll.clone());
             }
@@ -1391,17 +1391,16 @@ pub(super) fn Sheets(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: 
             let c = st.new_confirm;
             move || c.set(false)
         };
-        EmberSheet("변경 사항", st.new_confirm.get(), keep, None, || {
+        EmberSheetFooted("변경 사항", st.new_confirm.get(), keep, || {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
                 Label(DISCARD_QUESTION, Fs::Md, Weight::Regular, None, Some(3));
             }) };
-            SheetFooter(|| {
-                AppButton("계속 편집", None, ButtonKind::Default, true, true, false, keep);
-                let (c, leave) = (st.new_confirm, leave);
-                AppButton("닫기", None, ButtonKind::Primary, true, true, false, move || {
-                    c.set(false);
-                    leave();
-                });
+        }, || {
+            AppButton("계속 편집", None, ButtonKind::Default, true, true, false, keep);
+            let (c, leave) = (st.new_confirm, leave);
+            AppButton("닫기", None, ButtonKind::Primary, true, true, false, move || {
+                c.set(false);
+                leave();
             });
         });
     }
@@ -1742,7 +1741,7 @@ pub(super) fn SettingsSheet(
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
         }
     };
-    EmberSheet(&format!("{} 설정", b.name), true, request_close, Some(&mut actions), || {
+    EmberSheetSized(format!("{} 설정", b.name).as_str(), true, SHEET_WIDTH_DEFAULT, false, request_close, Some(&mut actions), || {
         match sheet_start {
             Some(SheetScroll::End) => ScrollToEnd(sheet_scroll_state.clone()),
             Some(SheetScroll::To(dp)) => ScrollToOnce(sheet_scroll_state.clone(), dp),
@@ -2089,17 +2088,16 @@ pub(super) fn SettingsSheet(
             let c = confirm;
             move || c.set(false)
         };
-        EmberSheet("변경 사항", confirm.get(), keep, None, || {
+        EmberSheetFooted("변경 사항", confirm.get(), keep, || {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
                 Label(DISCARD_QUESTION, Fs::Md, Weight::Regular, None, Some(3));
             }) };
-            SheetFooter(|| {
-                AppButton("계속 편집", None, ButtonKind::Default, true, true, false, keep);
-                let (c, mut leave) = (confirm, on_close.clone());
-                AppButton("닫기", None, ButtonKind::Primary, true, true, false, move || {
-                    c.set(false);
-                    leave();
-                });
+        }, || {
+            AppButton("계속 편집", None, ButtonKind::Default, true, true, false, keep);
+            let (c, mut leave) = (confirm, on_close.clone());
+            AppButton("닫기", None, ButtonKind::Primary, true, true, false, move || {
+                c.set(false);
+                leave();
             });
         });
     }
@@ -2986,12 +2984,12 @@ mod tests {
         assert_eq!(sheet_scroll(Some("tools")), Some(SheetScroll::To(TOOLS_SECTION_OFFSET)));
     }
 
-    /// The new-project sheet's body, from its `EmberSheet` call to the unsaved-changes question.
+    /// The new-project sheet's body, from its `EmberSheetSized` call to the unsaved-changes question.
     fn new_project_sheet_source() -> &'static str {
         let src = include_str!("project.rs");
         let production = &src[..src.find("#[cfg(test)]").unwrap()];
-        let body = &production[production.find("EmberSheet(\"새 프로젝트\"").unwrap()..];
-        &body[..body.find("EmberSheet(\"변경 사항\"").unwrap()]
+        let body = &production[production.find("EmberSheetSized(\"새 프로젝트\"").unwrap()..];
+        &body[..body.find("EmberSheetFooted(\"변경 사항\"").unwrap()]
     }
 
     #[test]
@@ -3003,13 +3001,13 @@ mod tests {
         // new_project_body_estimate is gone.
         let src = include_str!("project.rs");
         let production = &src[..src.find("#[cfg(test)]").unwrap()];
-        let sheet = &production[production.find("let new_body_height").unwrap()..production.find("EmberSheet(\"새 프로젝트\"").unwrap()];
+        let sheet = &production[production.find("let new_body_height").unwrap()..production.find("EmberSheetSized(\"새 프로젝트\"").unwrap()];
         assert!(sheet.contains("super::components::SHEET_HEADER_CHROME_H,\n        )"), "{sheet}");
         assert!(!sheet.contains("SHEET_FOOTER_H"), "{sheet}");
         assert!(!production.contains(concat!("TODO(compose-rust#", "778")));
         assert!(!production.contains(&["new_project_body", "_estimate"].concat()));
         let body = new_project_sheet_source();
-        assert!(body.starts_with("EmberSheet(\"새 프로젝트\", st.new_project.get(), request_close, Some(&mut new_actions),"), "{body}");
+        assert!(body.starts_with("EmberSheetSized(\"새 프로젝트\", st.new_project.get(), SHEET_WIDTH_DEFAULT, false, request_close, Some(&mut new_actions),"), "{body}");
         assert!(!body.contains("SheetFooter("), "{body}");
         assert!(body.contains("ScrollColumn!(scroll_state = &new_scroll, modifier = Modifier::new().fill_max_width().max_height(new_body_height),"));
 

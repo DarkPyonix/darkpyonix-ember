@@ -51,6 +51,7 @@ pub mod editor_reach;
 pub mod ide;
 pub mod key_problem;
 pub mod mobile_ide;
+pub mod phone_screen;
 pub mod model;
 pub mod open_editors;
 pub mod open_windows;

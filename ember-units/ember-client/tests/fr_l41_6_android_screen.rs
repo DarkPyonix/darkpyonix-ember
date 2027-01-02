@@ -1,6 +1,7 @@
 //! FR-L41.6 (#1243): the page of a phone's web screen on its loopback port, asked as a web view
 //! asks, against a small main server on another port.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -157,7 +158,7 @@ async fn fr_l41_6_the_page_reaches_only_its_own_screen() {
 async fn fr_l41_6_an_offline_page_opens_no_connection() {
     let dir = scratch();
     let rec = app(dir.path(), "board", AppMode::OfflinePage);
-    let page = LocalPage::open_app(Source::of_offline_app(dir.path(), &rec), dir.path(), &rec).await.unwrap();
+    let page = LocalPage::open_app(Source::of_offline_app(dir.path(), &rec), dir.path(), &rec, &HashSet::new()).await.unwrap();
     let (origin, cookie) = enter(&page).await;
     let get = |path: &str| view().get(format!("{origin}{path}")).header("cookie", &cookie).send();
     let first = get("/").await.unwrap();
@@ -176,7 +177,7 @@ async fn fr_l41_6_an_app_gets_its_port_again_or_a_new_one() {
     let dir = scratch();
     let apps = dir.path();
     let (one, two) = (app(apps, "one", AppMode::OfflinePage), app(apps, "two", AppMode::OfflinePage));
-    let open = |rec: InstallRecord| async move { LocalPage::open_app(Source::of_offline_app(apps, &rec), apps, &rec).await.unwrap() };
+    let open = |rec: InstallRecord| async move { LocalPage::open_app(Source::of_offline_app(apps, &rec), apps, &rec, &HashSet::new()).await.unwrap() };
     let page = open(one).await;
     let port = page.port();
     assert!(PORTS.contains(&port), "{port}");
@@ -194,6 +195,10 @@ async fn fr_l41_6_an_app_gets_its_port_again_or_a_new_one() {
     let page = open(read(apps, "one")).await;
     assert!(page.port() != port && page.port() != other.port());
     assert_eq!(read(apps, "one").port, Some(page.port()), "and keeps the new one");
+
+    let three = app(apps, "three", AppMode::OfflinePage);
+    let taken: HashSet<u16> = PORTS.collect();
+    assert!(LocalPage::open_app(Source::of_offline_app(apps, &three), apps, &three, &taken).await.is_err(), "a VS Code page's port");
     drop(held);
 }
 
@@ -211,11 +216,12 @@ async fn fr_l41_6_a_new_port_starts_with_no_storage() {
     let page = LocalPage::open(source(&rec), "w1").await.unwrap();
     assert_eq!(clears(&page).await.as_deref(), Some("\"storage\""));
 
-    let page = LocalPage::open_app(source(&rec), dir.path(), &rec).await.unwrap();
+    let page = LocalPage::open_app(source(&rec), dir.path(), &rec, &HashSet::new()).await.unwrap();
     assert_eq!(clears(&page).await.as_deref(), Some("\"storage\""));
+    assert_eq!(clears(&page).await, None, "a view made again finds what the page kept");
     page.close().await;
     let rec = read(dir.path(), "board");
-    let page = LocalPage::open_app(source(&rec), dir.path(), &rec).await.unwrap();
+    let page = LocalPage::open_app(source(&rec), dir.path(), &rec, &HashSet::new()).await.unwrap();
     assert_eq!(clears(&page).await, None, "the app's own storage");
 
     let (origin, cookie) = enter(&page).await;

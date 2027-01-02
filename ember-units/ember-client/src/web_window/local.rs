@@ -21,11 +21,10 @@ use hyper::body::{Bytes, Incoming};
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::task::{JoinHandle, JoinSet};
 
 use super::page::{go, page_url, Go, PageError, PageRequest, Source};
 use crate::app::window_port::{listen_anywhere, listen_new, listen_on, PORTS};
-use crate::gateway::{access_to, new_token, page_url_at, set_cookie, Access};
+use crate::gateway::{access_to, page_url_at, set_cookie, Access, Door, PortServer};
 
 /// The largest body of one request, which is held in memory. The server has a limit of its own.
 const MAX_BODY: usize = 16 * 1024 * 1024;
@@ -34,18 +33,13 @@ const TEXT: &str = "text/plain; charset=utf-8";
 struct Shared {
     source: Source,
     screen: String,
-    port: u16,
     origin: String,
-    token: String,
-    /// The page did not have this port before, so what the web view keeps for it is another's.
-    new_port: bool,
+    door: Arc<Door>,
 }
 
 /// One page on its port. Dropping it closes the port and every connection to it.
 pub struct LocalPage {
-    addr: SocketAddr,
-    token: String,
-    task: JoinHandle<()>,
+    server: PortServer,
 }
 
 impl LocalPage {
@@ -55,16 +49,18 @@ impl LocalPage {
     }
 
     /// The page of the installed `app` on the port its record keeps. Without one, or while another
-    /// program holds it, the page gets a port no other app under `apps` keeps, and the record keeps
-    /// that one.
-    pub async fn open_app(source: Source, apps: &Path, app: &InstallRecord) -> io::Result<LocalPage> {
+    /// program holds it, the page gets a port that is not in `taken` (the ports the VS Code pages
+    /// keep, `crate::app::phone_screen`) and that no other app under `apps` keeps, and the record
+    /// keeps that one.
+    pub async fn open_app(source: Source, apps: &Path, app: &InstallRecord, taken: &HashSet<u16>) -> io::Result<LocalPage> {
         if let Some(port) = app.port.filter(|port| PORTS.contains(port))
             && let Some(listener) = listen_on(port).await?
         {
             return LocalPage::start(listener, source, &app.screen, false);
         }
         let (folder, id) = (apps.to_path_buf(), app.id.clone());
-        let others: HashSet<u16> = blocking(move || Ok(list_apps(&folder).into_iter().filter(|a| a.id != id).filter_map(|a| a.port).collect())).await?;
+        let mut others: HashSet<u16> = blocking(move || Ok(list_apps(&folder).into_iter().filter(|a| a.id != id).filter_map(|a| a.port).collect())).await?;
+        others.extend(taken);
         let (listener, port) = listen_new(&others).await?;
         let (folder, id) = (apps.to_path_buf(), app.id.clone());
         blocking(move || keep_port(&folder, &id, port)).await?;
@@ -72,71 +68,47 @@ impl LocalPage {
     }
 
     fn start(listener: TcpListener, source: Source, screen: &str, new_port: bool) -> io::Result<LocalPage> {
-        let addr = listener.local_addr()?;
-        let token = new_token()?;
-        let shared = Arc::new(Shared {
-            source,
-            screen: screen.to_owned(),
-            port: addr.port(),
-            origin: format!("http://{addr}"),
-            token: token.clone(),
-            new_port,
-        });
-        Ok(LocalPage { addr, token, task: tokio::spawn(accept(listener, shared)) })
+        let server = PortServer::start(listener, new_port, |addr, door| {
+            let shared = Arc::new(Shared { source, screen: screen.to_owned(), origin: format!("http://{addr}"), door });
+            move |tcp| connection(tcp, shared.clone())
+        })?;
+        Ok(LocalPage { server })
+    }
+
+    pub(crate) fn addr(&self) -> SocketAddr {
+        self.server.addr()
     }
 
     pub fn port(&self) -> u16 {
-        self.addr.port()
+        self.addr().port()
     }
 
     /// The address the web screen opens first. It carries the token.
     pub fn url(&self) -> String {
-        page_url_at(self.addr, &self.token, "/", &[])
+        page_url_at(self.server.addr(), self.server.token(), "/", &[])
     }
 
-    /// Whether an address the web screen stopped opens in the browser: an http(s) one the user
-    /// pressed, as in the desktop window. The page's own address does not: it asked for a second
-    /// window, and the browser has no token for this port.
+    /// [`opens_in_browser`] for this page.
     pub fn opens_in_browser(&self, url: &str, by_user: bool) -> bool {
-        let own = reqwest::Url::parse(url).is_ok_and(|u| u.origin().ascii_serialization() == format!("http://{}", self.addr));
-        !own && go(url, "", by_user) == Go::Browser
+        opens_in_browser(self.server.addr(), url, by_user)
     }
 
     /// Closes the port. After it, another page can have the port.
-    pub async fn close(mut self) {
-        self.task.abort();
-        let _ = (&mut self.task).await;
+    pub async fn close(self) {
+        self.server.close().await;
     }
 }
 
-impl Drop for LocalPage {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
+/// Whether an address the web screen stopped opens in the browser: an http(s) one the user
+/// pressed, as in the desktop window. An address of the page's own port does not: it asked for a
+/// second window, and the browser has no token for this port.
+pub(crate) fn opens_in_browser(page: SocketAddr, url: &str, by_user: bool) -> bool {
+    let own = reqwest::Url::parse(url).is_ok_and(|u| u.origin().ascii_serialization() == format!("http://{page}"));
+    !own && go(url, "", by_user) == Go::Browser
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> io::Result<T> + Send + 'static) -> io::Result<T> {
     tokio::task::spawn_blocking(f).await.map_err(io::Error::other)?
-}
-
-/// Accepts until it is aborted, which ends its connections with it.
-async fn accept(listener: TcpListener, shared: Arc<Shared>) {
-    let mut open = JoinSet::new();
-    loop {
-        tokio::select! {
-            accepted = listener.accept() => match accepted {
-                Ok((tcp, _)) => {
-                    let _ = tcp.set_nodelay(true);
-                    open.spawn(connection(tcp, shared.clone()));
-                }
-                Err(e) => {
-                    tracing::warn!("a web screen's port could not accept a connection: {e}");
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                }
-            },
-            Some(_) = open.join_next() => {}
-        }
-    }
 }
 
 async fn connection(tcp: TcpStream, shared: Arc<Shared>) {
@@ -157,7 +129,7 @@ async fn answer(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
         _ => return text(StatusCode::FORBIDDEN, "forbidden\n"),
     };
     let cookies = head.headers.get_all(header::COOKIE).iter().filter_map(|value| value.to_str().ok());
-    match access_to(target, cookies, shared.port, &shared.token) {
+    match access_to(target, cookies, shared.door.port, &shared.door.token) {
         Access::Refused => return text(StatusCode::FORBIDDEN, "forbidden\n"),
         Access::Redirect(path) => return first(shared, &path),
         Access::Join => {}
@@ -209,12 +181,12 @@ fn first(shared: &Shared, path: &str) -> Response<Full<Bytes>> {
     let headers = response.headers_mut();
     if let (Ok(to), Ok(cookie)) = (
         HeaderValue::from_str(&format!("{}{path}", shared.origin)),
-        HeaderValue::from_str(&set_cookie(shared.port, &shared.token)),
+        HeaderValue::from_str(&set_cookie(shared.door.port, &shared.door.token)),
     ) {
         headers.insert(header::LOCATION, to);
         headers.insert(header::SET_COOKIE, cookie);
     }
-    if shared.new_port {
+    if shared.door.clears_storage() {
         headers.insert("clear-site-data", HeaderValue::from_static("\"storage\""));
     }
     response

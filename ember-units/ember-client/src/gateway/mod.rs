@@ -35,6 +35,7 @@ use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{ready, Context, Poll};
 
@@ -360,9 +361,72 @@ pub fn set_cookie(port: u16, token: &str) -> String {
 // ---------------------------------------------------------------------------------------------
 // The gateway
 
+/// What a request at a loopback port has to show: the token of this opening, which the first
+/// address carries and a cookie carries from then on.
+pub(crate) struct Door {
+    pub(crate) port: u16,
+    pub(crate) token: String,
+    clears: AtomicBool,
+}
+
+impl Door {
+    /// Whether this answer to the address with the token clears what the web view keeps for the
+    /// port: the first one is, when the port is new to the page. A view that is made again loads
+    /// that address again, and the storage is the page's own by then.
+    pub(crate) fn clears_storage(&self) -> bool {
+        self.clears.swap(false, Ordering::Relaxed)
+    }
+}
+
+/// A page's server on a loopback port: the gateway's, and a phone's web screen's
+/// (`crate::web_window::local`). Dropping it closes the port and every connection to it.
+pub(crate) struct PortServer {
+    addr: SocketAddr,
+    door: Arc<Door>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl PortServer {
+    /// Serves each connection to `listener` with what `serving` makes. `new_port` says that the
+    /// page did not have the port before, so what the web view keeps for it may be another's.
+    pub(crate) fn start<S, F>(
+        listener: TcpListener,
+        new_port: bool,
+        serving: impl FnOnce(SocketAddr, Arc<Door>) -> S,
+    ) -> io::Result<PortServer>
+    where
+        S: Fn(TcpStream) -> F + Send + 'static,
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let addr = listener.local_addr()?;
+        let door = Arc::new(Door { port: addr.port(), token: new_token()?, clears: AtomicBool::new(new_port) });
+        let task = tokio::spawn(accept_loop(listener, serving(addr, door.clone())));
+        Ok(PortServer { addr, door, task })
+    }
+
+    pub(crate) fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    pub(crate) fn token(&self) -> &str {
+        &self.door.token
+    }
+
+    /// Closes the port. After it, another page can have the port.
+    pub(crate) async fn close(mut self) {
+        self.task.abort();
+        let _ = (&mut self.task).await;
+    }
+}
+
+impl Drop for PortServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 struct Shared {
-    port: u16,
-    token: String,
+    door: Arc<Door>,
     dial: Box<dyn Dial>,
 }
 
@@ -376,10 +440,13 @@ async fn serve(mut tcp: TcpStream, shared: Arc<Shared>) {
         }
         Err(_) => return,
     };
-    match access(&buf[..head_len], shared.port, &shared.token) {
+    match access(&buf[..head_len], shared.door.port, &shared.door.token) {
         Access::Refused => respond(&mut tcp, "403 Forbidden", "", "forbidden\n").await,
         Access::Redirect(location) => {
-            let extra = format!("Location: {location}\r\nSet-Cookie: {}\r\n", set_cookie(shared.port, &shared.token));
+            let mut extra = format!("Location: {location}\r\nSet-Cookie: {}\r\n", set_cookie(shared.door.port, &shared.door.token));
+            if shared.door.clears_storage() {
+                extra.push_str("Clear-Site-Data: \"storage\"\r\n");
+            }
             respond(&mut tcp, "302 Found", &extra, "").await;
         }
         Access::Join => {
@@ -403,22 +470,31 @@ async fn serve(mut tcp: TcpStream, shared: Arc<Shared>) {
     }
 }
 
-async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
+/// Accepts until it is aborted, which ends its connections with it.
+async fn accept_loop<S, F>(listener: TcpListener, serve: S)
+where
+    S: Fn(TcpStream) -> F,
+    F: Future<Output = ()> + Send + 'static,
+{
+    let mut open = tokio::task::JoinSet::new();
     loop {
-        match listener.accept().await {
-            Ok((tcp, _)) => {
-                let _ = tcp.set_nodelay(true);
-                tokio::spawn(serve(tcp, shared.clone()));
-            }
-            Err(e) => {
-                tracing::warn!("the gateway could not accept a connection: {e}");
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
+        tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((tcp, _)) => {
+                    let _ = tcp.set_nodelay(true);
+                    open.spawn(serve(tcp));
+                }
+                Err(e) => {
+                    tracing::warn!("a loopback port could not accept a connection: {e}");
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            },
+            Some(_) = open.join_next() => {}
         }
     }
 }
 
-pub(crate) fn new_token() -> io::Result<String> {
+fn new_token() -> io::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
@@ -458,11 +534,10 @@ pub fn page_url_at(addr: SocketAddr, token: &str, path: &str, query: &[(&str, &s
     url
 }
 
-/// A running gateway on the caller's tokio runtime. Dropping it stops accepting connections.
+/// A running gateway on the caller's tokio runtime. Dropping it closes the port and ends its
+/// relay streams.
 pub struct Gateway {
-    addr: SocketAddr,
-    token: String,
-    task: tokio::task::JoinHandle<()>,
+    server: PortServer,
 }
 
 impl Gateway {
@@ -479,35 +554,40 @@ impl Gateway {
     /// [`Gateway::start_with`] on a loopback `listener` the caller chose: a VS Code window keeps its
     /// port (`crate::app::window_port`).
     pub fn start_on(listener: TcpListener, dial: impl Dial) -> io::Result<Gateway> {
-        let addr = listener.local_addr()?;
-        let token = new_token()?;
-        let shared = Arc::new(Shared { port: addr.port(), token: token.clone(), dial: Box::new(dial) });
-        let task = tokio::spawn(accept_loop(listener, shared));
-        Ok(Gateway { addr, token, task })
+        Gateway::start_at(listener, false, dial)
+    }
+
+    /// [`Gateway::start_on`] for a phone, whose pages share one web view storage: on a `new_port`
+    /// the first answer clears what another page left there (`FR-W5a` (4)).
+    pub fn start_at(listener: TcpListener, new_port: bool, dial: impl Dial) -> io::Result<Gateway> {
+        let server = PortServer::start(listener, new_port, |_, door| {
+            let shared = Arc::new(Shared { door, dial: Box::new(dial) });
+            move |tcp| serve(tcp, shared.clone())
+        })?;
+        Ok(Gateway { server })
     }
 
     pub fn addr(&self) -> SocketAddr {
-        self.addr
+        self.server.addr()
     }
 
     /// The per-launch token.
     pub fn token(&self) -> &str {
-        &self.token
+        self.server.token()
     }
 
     /// `http://127.0.0.1:<port>`, the page's origin.
     pub fn origin(&self) -> String {
-        format!("http://{}", self.addr)
+        format!("http://{}", self.addr())
     }
 
     pub fn page_url(&self, folder: &str) -> String {
-        page_url(self.addr, &self.token, folder)
+        page_url(self.addr(), self.token(), folder)
     }
-}
 
-impl Drop for Gateway {
-    fn drop(&mut self) {
-        self.task.abort();
+    /// Closes the port and its streams. After it, another page can have the port.
+    pub async fn close(self) {
+        self.server.close().await;
     }
 }
 

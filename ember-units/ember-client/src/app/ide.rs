@@ -539,6 +539,29 @@ pub const END_WITH_APP_FLAG: &str = "--end-with-app";
 pub const ANY_PORT_FLAG: &str = "--any-port";
 
 impl VsCodeWindowArgs {
+    /// The window of `relay` on `server_url`, shown by this process (a phone, `FR-W5a`) instead of
+    /// a helper, with the checks a helper's arguments get.
+    pub fn of_relay(relay: IdeRelay, server_url: String) -> Result<VsCodeWindowArgs, String> {
+        let relay = checked_relay(relay)?;
+        if !valid_relay_path(&relay.relay) {
+            return Err(format!("not a server relay path: {:?}", relay.relay));
+        }
+        if !valid_folder(&relay.folder) {
+            return Err(format!("the folder must be an absolute path: {:?}", relay.folder));
+        }
+        Ok(VsCodeWindowArgs {
+            relay_path: relay.relay,
+            server_url,
+            folder: relay.folder,
+            ose_path: relay.path,
+            ticket: relay.ticket,
+            computer: relay.computer,
+            project: relay.project,
+            end_with_app: false,
+            any_port: false,
+        })
+    }
+
     /// The key of this window in the record: the one the shell recorded for its launch
     /// ([`crate::app::open_windows::WindowEntry::of_vscode`]).
     pub fn window_key(&self) -> crate::app::open_windows::WindowKey {
@@ -865,22 +888,26 @@ pub fn open_ide_relay_with<T>(
     })
 }
 
-/// Open the VS Code target's relay launch in the `--vscode-window` helper, whose process is
-/// returned. The server is the
-/// launch's, else the app's own. Over HTTP the server token goes only where the terminal relay
-/// may send it (`FR-S11`, `FR-L31.19`), checked here so the refusal shows; a server reached over
-/// the transport (`peer:<id>`) is dialed with the device key by the helper.
-pub fn open_ide_relay(relay: &IdeRelay) -> Result<std::process::Child, String> {
+/// The server `relay` is reached at: the launch's, else the app's own. Over HTTP the server token
+/// goes only where the terminal relay may send it (`FR-S11`, `FR-L31.19`), checked here so the
+/// refusal shows; a server reached over the transport (`peer:<id>`) is dialed with the device key.
+pub fn relay_server(relay: &IdeRelay) -> Result<String, String> {
     let services = crate::app::services::try_services();
     let server_url = if relay.server_url.trim().is_empty() {
         services.map(|s| s.config.server_url.clone()).unwrap_or_default()
     } else {
         relay.server_url.clone()
     };
-    let over_peer = services.is_some_and(|s| s.client.api().peer().is_some());
-    if !over_peer {
+    if !services.is_some_and(|s| s.client.api().peer().is_some()) {
         crate::app::terminal_stream::relay_allowed(&server_url)?;
     }
+    Ok(server_url)
+}
+
+/// Open the VS Code target's relay launch in the `--vscode-window` helper, whose process is
+/// returned. The server is [`relay_server`]'s, which the helper dials.
+pub fn open_ide_relay(relay: &IdeRelay) -> Result<std::process::Child, String> {
+    let server_url = relay_server(relay)?;
     let env_override = std::env::var(IDE_WEBVIEW_BIN_ENV).ok();
     let current_exe = std::env::current_exe().ok();
     let path_var = std::env::var_os("PATH");

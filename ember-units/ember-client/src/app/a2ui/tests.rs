@@ -521,3 +521,15 @@ fn fr_l43_a8_plain_text_has_no_ui_json() {
     let broken = "```a2ui-action\n{broken\n```";
     assert_eq!(plain_text(broken, true), broken);
 }
+
+/// The server cuts search results by the same rule (`ui_text`), held to the same file.
+#[test]
+fn fr_l43_a8_plain_text_follows_the_shared_vectors() {
+    let vectors: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../../../../ember-server/vectors/a2ui/plain_text.json")).unwrap();
+    assert!(!vectors.is_empty());
+    for v in &vectors {
+        let plain = plain_text(v["text"].as_str().unwrap(), v["from_person"].as_bool().unwrap());
+        assert_eq!(plain, v["plain"].as_str().unwrap(), "{}", v["name"]);
+    }
+}

@@ -1,0 +1,62 @@
+[
+  {
+    "name": "words stay",
+    "text": "안녕\n\nb",
+    "from_person": true,
+    "plain": "안녕\n\nb"
+  },
+  {
+    "name": "a person's press",
+    "text": "```a2ui-action\n{\"version\":\"1.0\",\"action\":{\"name\":\"submit\",\"surfaceId\":\"form\",\"sourceComponentId\":\"send\",\"context\":{\"who\":\"Ada\"}}}\n```",
+    "from_person": true,
+    "plain": "버튼을 누름: submit"
+  },
+  {
+    "name": "the agent's sentence for the press",
+    "text": "```a2ui-action\n{\"version\":\"1.0\",\"action\":{\"name\":\"submit\",\"surfaceId\":\"form\",\"sourceComponentId\":\"send\",\"userMessage\":\"예약할게요\",\"context\":{\"who\":\"Ada\"}}}\n{\"a2uiRendererDataModel\":{}}\n```",
+    "from_person": true,
+    "plain": "예약할게요"
+  },
+  {
+    "name": "an agent pressed nothing",
+    "text": "```a2ui-action\n{\"version\":\"1.0\",\"action\":{\"name\":\"submit\",\"surfaceId\":\"form\",\"sourceComponentId\":\"send\",\"context\":{\"who\":\"Ada\"}}}\n```",
+    "from_person": false,
+    "plain": "```a2ui-action\n{\"version\":\"1.0\",\"action\":{\"name\":\"submit\",\"surfaceId\":\"form\",\"sourceComponentId\":\"send\",\"context\":{\"who\":\"Ada\"}}}\n```"
+  },
+  {
+    "name": "a broken press stays code",
+    "text": "```a2ui-action\n{broken\n```",
+    "from_person": true,
+    "plain": "```a2ui-action\n{broken\n```"
+  },
+  {
+    "name": "an agent's surface",
+    "text": "보세요\n```a2ui\n{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"form\",\"components\":[]}}\n```\n끝",
+    "from_person": false,
+    "plain": "보세요\nUI\n끝"
+  },
+  {
+    "name": "an applied edit",
+    "text": "~~~~ a2ui\n{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"form\",\"components\":[]}}\n~~~\n~~~~",
+    "from_person": true,
+    "plain": "UI를 편집함"
+  },
+  {
+    "name": "a block left open",
+    "text": "```a2ui\n{\"vers",
+    "from_person": false,
+    "plain": "UI"
+  },
+  {
+    "name": "other code stays",
+    "text": "a\n```rust\n```a2ui\n```\nb",
+    "from_person": true,
+    "plain": "a\n```rust\n```a2ui\n```\nb"
+  },
+  {
+    "name": "another language stays",
+    "text": "```a2uix\n{}\n```",
+    "from_person": true,
+    "plain": "```a2uix\n{}\n```"
+  }
+]

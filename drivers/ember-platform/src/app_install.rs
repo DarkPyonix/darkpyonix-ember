@@ -142,6 +142,7 @@ pub fn entry_dir(place: &Place<'_>) -> Option<PathBuf> {
         entry: None,
         icon: None,
         paths: vec![],
+        port: None,
     };
     os_entry_path(place.os, place.home, place.appdata, &probe).and_then(|p| p.parent().map(Path::to_path_buf))
 }
@@ -253,6 +254,17 @@ fn write_entry(place: &Place<'_>, exe: &Path, rec: &InstallRecord, dir: &Path, e
         }
         os => Err(io::Error::new(io::ErrorKind::Unsupported, format!("{os:?} has no app list entry made here"))),
     }
+}
+
+/// Keeps `port` in the record of the installed app `id` (`FR-L41.6` (4)).
+pub fn keep_port(apps: &Path, id: &str, port: u16) -> io::Result<()> {
+    if !valid_id(id) {
+        return Err(invalid(format!("{id:?} is not an app id")));
+    }
+    let path = record_path_in(apps, id);
+    let mut rec = InstallRecord::from_json(&std::fs::read_to_string(&path)?).map_err(|e| bad_data(format!("{}: {e:?}", path.display())))?;
+    rec.port = Some(port);
+    write_file(&path, rec.to_json().as_bytes(), 0o644)
 }
 
 /// Deletes a file or a folder (a macOS bundle); gone already is no error.

@@ -3,6 +3,7 @@
 //!
 //! - [`cli`]: its arguments, and the lines it and the app exchange. The app starts it with
 //!   `crate::app::web_window`.
+//! - [`local`]: the page of a phone's web screen, on a loopback port (`FR-L41.6`).
 //! - [`page`]: what the page may reach: its requests, its navigation, an offline app's files.
 //! - [`capture`]: the page as it stands, for a native app.
 //! - `view` (feature `web-window`, off by default): the window. It is the only part that names
@@ -10,6 +11,7 @@
 
 pub mod capture;
 pub mod cli;
+pub mod local;
 pub mod page;
 
 #[cfg(feature = "web-window")]

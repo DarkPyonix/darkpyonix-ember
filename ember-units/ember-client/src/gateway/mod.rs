@@ -275,6 +275,15 @@ pub fn access(head: &[u8], port: u16, token: &str) -> Access {
     let (Some(_method), Some(target), Some(_version)) = (parts.next(), parts.next(), parts.next()) else {
         return Access::Refused;
     };
+    let cookies = lines
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.trim().eq_ignore_ascii_case("cookie"))
+        .map(|(_, value)| value);
+    access_to(target, cookies, port, token)
+}
+
+/// [`access`] of a request already read: its target and the values of its `Cookie` headers.
+pub(crate) fn access_to<'a>(target: &str, cookies: impl Iterator<Item = &'a str>, port: u16, token: &str) -> Access {
     if !target.starts_with('/') {
         return Access::Refused;
     }
@@ -297,11 +306,7 @@ pub fn access(head: &[u8], port: u16, token: &str) -> Access {
     }
 
     let ours = cookie_name(port);
-    for line in lines {
-        let Some((name, value)) = line.split_once(':') else { continue };
-        if !name.trim().eq_ignore_ascii_case("cookie") {
-            continue;
-        }
+    for value in cookies {
         for cookie in value.split(';') {
             if let Some((name, v)) = cookie.trim().split_once('=')
                 && name == ours
@@ -413,7 +418,7 @@ async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
     }
 }
 
-fn new_token() -> io::Result<String> {
+pub(crate) fn new_token() -> io::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())

@@ -66,6 +66,10 @@ pub struct InstallRecord {
     /// on uninstall together with the app's folder.
     #[serde(default)]
     pub paths: Vec<String>,
+    /// The loopback port a phone shows the app's page on (`FR-L41.6` (4)): the page's storage
+    /// belongs to it. Computers have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
 }
 
 /// Why a record or an id is refused.

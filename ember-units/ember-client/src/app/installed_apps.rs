@@ -288,6 +288,7 @@ pub async fn install(screen: WebScreen, mode: AppMode, page: Option<String>) -> 
             },
             icon: None,
             paths: vec![],
+            port: None,
         };
         let icon = Some(Icon { name: icon.name, bytes: &icon.bytes });
         match &content {
@@ -348,7 +349,7 @@ mod tests {
     }
 
     fn installed(screen: &str, mode: AppMode) -> InstallRecord {
-        InstallRecord { id: "x".into(), screen: screen.into(), mode, title: "X".into(), entry: None, icon: None, paths: vec![] }
+        InstallRecord { id: "x".into(), screen: screen.into(), mode, title: "X".into(), entry: None, icon: None, paths: vec![], port: None }
     }
 
     /// SPEC FR-L41 (3), FR-L41.2: a conversation's page offers the three modes; a

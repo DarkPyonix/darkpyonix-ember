@@ -371,6 +371,7 @@ mod tests {
                     entry: None,
                     icon: None,
                     paths: vec![],
+                    port: None,
                 }]),
                     Load::Ready(vec![
                     WebScreen {

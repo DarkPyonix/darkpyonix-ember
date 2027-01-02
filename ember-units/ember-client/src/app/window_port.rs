@@ -73,6 +73,13 @@ pub async fn listen(lock: &File, others: &HashSet<u16>, wait: Duration) -> io::R
             }
         }
     }
+    let (listener, port) = listen_new(others).await?;
+    keep(lock, port)?;
+    Ok(Listen::Open(listener))
+}
+
+/// A listener on a free port of [`PORTS`] outside `others`, and the port.
+pub async fn listen_new(others: &HashSet<u16>) -> io::Result<(TcpListener, u16)> {
     for _ in 0..FIRST_TRIES {
         let mut random = [0u8; 2];
         getrandom::fill(&mut random).map_err(|e| io::Error::other(e.to_string()))?;
@@ -81,15 +88,21 @@ pub async fn listen(lock: &File, others: &HashSet<u16>, wait: Duration) -> io::R
             continue;
         }
         match bind(port).await {
-            Ok(listener) => {
-                keep(lock, port)?;
-                return Ok(Listen::Open(listener));
-            }
+            Ok(listener) => return Ok((listener, port)),
             Err(e) if is_taken(&e) => {}
             Err(e) => return Err(e),
         }
     }
     Err(io::Error::new(io::ErrorKind::AddrInUse, format!("no free port from {} to {}", PORTS.start(), PORTS.end())))
+}
+
+/// A listener on `port`, or `None` while another program holds it.
+pub async fn listen_on(port: u16) -> io::Result<Option<TcpListener>> {
+    match bind(port).await {
+        Ok(listener) => Ok(Some(listener)),
+        Err(e) if is_taken(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// A listener on any port, for one run: nothing is kept.

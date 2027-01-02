@@ -14,7 +14,7 @@ use compose_rust::ui::{Modifier, WebViewConfig, use_web_view_handle};
 use compose_rust::web_view::{WebNavigation, WebResourceRequest, WebViewHandle, WebViewUnavailable};
 use compose_rust::Alignment;
 use ember_platform::app_entry::{AppMode, InstallRecord};
-use ember_platform::app_install::{record_path_in, snapshot_dir_in};
+use ember_platform::app_install::record_path_in;
 
 use super::capture::{self, NOT_CAPTURED};
 use super::cli::{Args, CONVERSATION_LINE, FOCUS_LINE, Show, USER_CLOSED_EXIT_CODE, parse};
@@ -170,10 +170,7 @@ fn installed(id: &str) -> Result<Shown, String> {
     let record = InstallRecord::from_json(&text).map_err(|e| format!("{}: {e:?}", path.display()))?;
     let source = match record.mode {
         AppMode::OnlinePage => main_server(false),
-        AppMode::OfflinePage => Ok(Source::Offline {
-            root: snapshot_dir_in(&apps, id),
-            entry: record.entry.unwrap_or_else(|| "index.html".to_owned()),
-        }),
+        AppMode::OfflinePage => Ok(Source::of_offline_app(&apps, &record)),
         AppMode::Native => return Err("a native app is a program of its own".to_owned()),
     };
     Ok(Shown { screen: record.screen, title: record.title, conversation: None, installable: false, source })

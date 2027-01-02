@@ -1147,7 +1147,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                     Label(
                                         &format!(
                                             "이번 턴이 끝나면 순서대로 전송합니다. 다음: {}",
-                                            model::one_line(&queued[0], 60)
+                                            model::one_line(&crate::app::a2ui::plain_text(&queued[0], true), 60)
                                         ),
                                         Fs::Xs,
                                         Weight::Regular,

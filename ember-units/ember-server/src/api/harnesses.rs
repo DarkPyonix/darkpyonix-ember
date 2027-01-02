@@ -5,9 +5,8 @@
 //! | POST   | `/api/computers/{id}/harnesses/detect` | `[{harness, installed, version, path, detected_at}]` |
 //!
 //! Runs every probe now (no cache). `version` and `path` are `null` when unknown, never a made-up
-//! value. Only the local computer is implemented: a registered computer answers 501
-//! `not_implemented` until the node can probe its own CLIs (open, needs a second real node to
-//! verify), and an unknown id answers 404. **[provisional]**
+//! value. Agent CLIs run only on this server (FR-A12), so a registered computer answers 409
+//! `server_only`, and an unknown id answers 404.
 
 use std::sync::Arc;
 
@@ -42,9 +41,9 @@ async fn detect(State(s): State<St>, Path(id): Path<String>) -> Response {
         match s.computers.registry().get(&id) {
             Ok(Some(_)) => {
                 return error(
-                    StatusCode::NOT_IMPLEMENTED,
-                    "not_implemented",
-                    format!("harness detection on computer {id} is not implemented yet: the node has no probe"),
+                    StatusCode::CONFLICT,
+                    "server_only",
+                    "agent CLIs run only on the Ember server, not on a registered computer".to_string(),
                 )
             }
             Ok(None) => {

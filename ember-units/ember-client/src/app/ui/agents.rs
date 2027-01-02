@@ -715,21 +715,21 @@ pub enum Rescan {
 /// Why a re-detection gave no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RescanFailure {
-    /// The computer cannot be probed from here yet (501 `not_implemented`).
-    NotImplemented,
+    /// Agent CLIs run only on the server, so another computer has none (409 `server_only`).
+    ServerOnly,
     Failed,
 }
 
-pub const RESCAN_NOT_IMPLEMENTED: &str = "이 컴퓨터에서는 아직 다시 찾을 수 없습니다";
+pub const RESCAN_SERVER_ONLY: &str = "에이전트 CLI는 Ember 서버에서만 실행됩니다";
 pub const RESCAN_FAILED: &str = "다시 찾지 못했습니다. 잠시 뒤에 다시 시도해 주세요";
 /// The Gemini card: no CLI adapter yet, so nothing is detected or invented.
 pub const SOON: &str = "준비 중입니다";
 pub const NO_VERSION: &str = "버전을 알 수 없습니다";
 
 /// Map a failed `POST .../harnesses/detect` to what the screen says.
-pub fn rescan_failure(status: Option<u16>, code: Option<&str>) -> RescanFailure {
-    if status == Some(501) || code == Some("not_implemented") {
-        RescanFailure::NotImplemented
+pub fn rescan_failure(code: Option<&str>) -> RescanFailure {
+    if code == Some("server_only") {
+        RescanFailure::ServerOnly
     } else {
         RescanFailure::Failed
     }
@@ -767,7 +767,7 @@ pub fn latest_detected_at(list: &[DetectedAgent]) -> Option<u64> {
 pub fn rescan_sentence(before: &[DetectedAgent], after: Result<&[DetectedAgent], RescanFailure>) -> String {
     let after = match after {
         Ok(a) => a,
-        Err(RescanFailure::NotImplemented) => return RESCAN_NOT_IMPLEMENTED.to_string(),
+        Err(RescanFailure::ServerOnly) => return RESCAN_SERVER_ONLY.to_string(),
         Err(RescanFailure::Failed) => return RESCAN_FAILED.to_string(),
     };
     let found = after.iter().filter(|d| d.installed).count();
@@ -2228,12 +2228,11 @@ mod tests {
     }
 
     #[test]
-    fn fr_l20_rescan_outcome_maps_failures_incl_501() {
-        assert_eq!(rescan_failure(Some(501), Some("not_implemented")), RescanFailure::NotImplemented);
-        assert_eq!(rescan_failure(Some(501), None), RescanFailure::NotImplemented);
-        assert_eq!(rescan_failure(Some(404), None), RescanFailure::Failed);
-        assert_eq!(rescan_failure(None, None), RescanFailure::Failed);
-        assert_eq!(rescan_sentence(&[], Err(RescanFailure::NotImplemented)), "이 컴퓨터에서는 아직 다시 찾을 수 없습니다");
+    fn fr_l20_rescan_outcome_maps_failures() {
+        assert_eq!(rescan_failure(Some("server_only")), RescanFailure::ServerOnly);
+        assert_eq!(rescan_failure(Some("not_found")), RescanFailure::Failed);
+        assert_eq!(rescan_failure(None), RescanFailure::Failed);
+        assert_eq!(rescan_sentence(&[], Err(RescanFailure::ServerOnly)), RESCAN_SERVER_ONLY);
         assert_eq!(rescan_sentence(&[], Err(RescanFailure::Failed)), RESCAN_FAILED);
     }
 

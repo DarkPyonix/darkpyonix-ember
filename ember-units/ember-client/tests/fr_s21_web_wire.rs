@@ -12,7 +12,11 @@ use axum::routing::any;
 use axum::{Json, Router};
 use serde_json::json;
 
-use ember_client::core::api::{Api, CliWeb, ToolsCatalog, WebRequest, WebScreen, WebSnapshotError, WebSource};
+use ember_client::app::installed_apps::{error_text, AppError, NATIVE_NEEDS_SERVER};
+use ember_client::app::native_app;
+use ember_client::core::api::{
+    Api, CliWeb, LostKind, NativeBuild, NativeStatus, NativeVerdict, ToolsCatalog, WebRequest, WebScreen, WebSnapshotError, WebSource,
+};
 use ember_client::core::transcript::{Transcript, TranscriptItem};
 use ember_client::core::wire::{AgentEvent, StoredEvent};
 
@@ -159,8 +163,30 @@ async fn record(State(log): State<Log>, method: Method, uri: Uri, headers: Heade
             (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/html")], Bytes::from_static(b"<h1>404</h1>")).into_response()
         }
         (Method::GET, "/api/web/w1/away") => (StatusCode::FOUND, [(header::LOCATION, "/api/web")]).into_response(),
+        // A build that has ended at the third question, one that fails, and two refusals.
+        (Method::POST, "/api/web-native/w1" | "/api/web-native/bad") => {
+            (StatusCode::ACCEPTED, Json(native_json(json!({"state": "building"})))).into_response()
+        }
+        (Method::GET, "/api/web-native/w1") => {
+            let asked = log.lock().unwrap().iter().filter(|s| s.method == Method::GET).count();
+            Json(native_json(json!({"state": if asked < 3 { "building" } else { "done" }}))).into_response()
+        }
+        (Method::GET, "/api/web-native/w1/app") => Bytes::from_static(b"program").into_response(),
+        (Method::GET, "/api/web-native/bad") => {
+            Json(native_json(json!({"state": "failed", "error": "error: linking failed"}))).into_response()
+        }
+        (Method::POST, "/api/web-native/cli") => {
+            (StatusCode::CONFLICT, Json(json!({"error": "needs_server", "code": "needs_server"}))).into_response()
+        }
+        (Method::POST, "/api/web-native/old") => {
+            (StatusCode::CONFLICT, Json(json!({"error": "cargo 1.80", "code": "old_rust"}))).into_response()
+        }
         _ => StatusCode::IM_A_TEAPOT.into_response(),
     }
+}
+
+fn native_json(build: serde_json::Value) -> serde_json::Value {
+    json!({"report": {"verdict": "full", "items": []}, "reason": null, "build": build})
 }
 
 async fn mock() -> (Api, Log) {
@@ -169,6 +195,7 @@ async fn mock() -> (Api, Log) {
         .route("/api/web", any(record))
         .route("/api/web/{*rest}", any(record))
         .route("/api/web-snapshots/{id}", any(record))
+        .route("/api/web-native/{*rest}", any(record))
         .with_state(log.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -271,4 +298,38 @@ async fn fr_s21_web_snapshot_bytes_and_needs_server() {
 
     let err = api.web_snapshot("w2").await.unwrap_err();
     assert!(matches!(err, WebSnapshotError::NeedsServer), "{err:?}");
+}
+
+// ---- the native app (FR-L41.5) --------------------------------------------------------------
+
+/// The server's own test writes the same file.
+#[test]
+fn fr_l41_5_the_servers_answer_decodes() {
+    let s: NativeStatus = serde_json::from_str(include_str!("../../ember-server/vectors/web_native/answer.json")).unwrap();
+    assert_eq!(s.report.verdict, NativeVerdict::Partial);
+    assert_eq!(s.report.items[1].kind, LostKind::ScriptLost);
+    assert_eq!((s.report.items[1].count, s.report.items[1].first.len()), (2, 2));
+    assert_eq!(s.reason.unwrap().code, "no_rust");
+    assert_eq!(s.build, NativeBuild::Failed { error: "error: linking failed".into() });
+}
+
+#[tokio::test]
+async fn fr_l41_5_the_client_waits_for_the_build_and_takes_the_program() {
+    let (api, log) = mock().await;
+    let now = std::time::Duration::from_millis(1);
+    let program = native_app::program(&api, "w1", now).await.unwrap();
+    assert_eq!(&program[..], b"program");
+    let seen = log.lock().unwrap().clone();
+    let device: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert_eq!(device, json!({"os": std::env::consts::OS, "arch": std::env::consts::ARCH}));
+    let query = format!("?os={}&arch={}", std::env::consts::OS, std::env::consts::ARCH);
+    assert_eq!(seen[1].uri, format!("/api/web-native/w1{query}"));
+    assert_eq!(seen.last().unwrap().uri, format!("/api/web-native/w1/app{query}"));
+
+    let failed = native_app::program(&api, "bad", now).await.unwrap_err();
+    assert!(matches!(&failed, AppError::Native(t) if t.contains("error: linking failed")), "{failed:?}");
+    let cli = native_app::program(&api, "cli", now).await.unwrap_err();
+    assert_eq!(error_text(&cli), NATIVE_NEEDS_SERVER);
+    let old = native_app::program(&api, "old", now).await.unwrap_err();
+    assert!(error_text(&old).contains("rustup update"), "{old:?}");
 }

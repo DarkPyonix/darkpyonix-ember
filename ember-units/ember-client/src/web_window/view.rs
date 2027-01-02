@@ -20,7 +20,10 @@ use super::cli::{Args, CONVERSATION_LINE, FOCUS_LINE, Show, USER_CLOSED_EXIT_COD
 use super::page::{Go, PageError, PageRequest, SCHEME, Source, go, page_path, page_url};
 use crate::app::config::{AppConfig, AppPlatform};
 use crate::app::installed_apps::{self, Offer};
+use crate::app::native_app;
+use crate::app::ui::cr::apps::NativeCheck;
 use crate::app::services::{run_shared, services, try_services};
+use crate::core::api::{NativeStatus, WebScreen};
 use crate::app::ui::cr::components::{AppButton, ButtonKind, Clickable, IconButton, Label, Pill, PillTone, WrapLabel};
 use crate::app::ui::cr::session::ICON_GLOBE_SVG;
 use crate::app::ui::cr::shell::{NavIcon, window_chrome};
@@ -404,8 +407,11 @@ fn Page(source: &'static Source, view: &compose_rust::ui::WebViewHandle, address
 enum Installing {
     Loading,
     /// What the screen offers, and the reason the last try failed.
-    Offers(crate::core::api::WebScreen, Vec<Offer>, Option<String>),
-    Busy,
+    Offers(WebScreen, Vec<Offer>, Option<String>),
+    /// What a native app of the screen would lose, or why the server cannot build it.
+    Native(WebScreen, Vec<Offer>, NativeStatus),
+    /// Something runs; its line.
+    Busy(&'static str),
     Done,
     Failed(String),
 }
@@ -421,6 +427,17 @@ async fn offers() -> Installing {
     }
 }
 
+/// Installs `screen` in `mode`, saying `line` meanwhile.
+fn start_install(state: MutableState<Installing>, screen: WebScreen, all: Vec<Offer>, mode: AppMode, line: &'static str) {
+    state.set(Installing::Busy(line));
+    run_shared(installed_apps::install(screen.clone(), mode), move |r| {
+        state.set(match r {
+            Ok(_) => Installing::Done,
+            Err(e) => Installing::Offers(screen, all, Some(installed_apps::error_text(&e))),
+        })
+    });
+}
+
 /// 앱으로 설치 (mockup `pwa.html#install`): the modes the screen offers, each its own button.
 fn InstallSheet(open: MutableState<bool>) {
     let theme = ember_theme();
@@ -431,7 +448,8 @@ fn InstallSheet(open: MutableState<bool>) {
         state
     });
     let now = state.get();
-    let busy = now == Installing::Busy;
+    // A build takes long and goes on without the sheet.
+    let busy = matches!(now, Installing::Busy(line) if line != native_app::BUILDING);
     let close = move || {
         if !busy {
             open.set(false);
@@ -448,7 +466,15 @@ fn InstallSheet(open: MutableState<bool>) {
             Label(&shown().title, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
             match now {
                 Installing::Loading => Label(installed_apps::SCREENS_LOADING, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1)),
-                Installing::Busy => Label(installed_apps::INSTALLING, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), Some(1)),
+                Installing::Busy(line) => WrapLabel(line, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None),
+                Installing::Native(screen, all, status) => {
+                    let back = Installing::Offers(screen.clone(), all.clone(), None);
+                    NativeCheck(
+                        &status,
+                        move || start_install(state, screen.clone(), all.clone(), AppMode::Native, native_app::BUILDING),
+                        move || state.set(back.clone()),
+                    )
+                }
                 Installing::Done => WrapLabel(INSTALLED, Fs::Sm, Weight::Regular, Some(paint(p.text)), None),
                 Installing::Failed(why) => WrapLabel(&why, Fs::Sm, Weight::Regular, Some(paint(p.red.strong)), None),
                 Installing::Offers(screen, offers, failed) => {
@@ -461,10 +487,13 @@ fn InstallSheet(open: MutableState<bool>) {
                                 let (screen, all, mode) = (screen.clone(), offers.clone(), *mode);
                                 AppButton(&installed_apps::install_label(mode), None, ButtonKind::Default, false, true, true, move || {
                                     let (screen, all) = (screen.clone(), all.clone());
-                                    state.set(Installing::Busy);
-                                    run_shared(installed_apps::install(screen.clone(), mode), move |r| {
+                                    if mode != AppMode::Native {
+                                        return start_install(state, screen, all, mode, installed_apps::INSTALLING);
+                                    }
+                                    state.set(Installing::Busy(native_app::CHECKING));
+                                    run_shared(native_app::check(screen.id.clone()), move |r| {
                                         state.set(match r {
-                                            Ok(_) => Installing::Done,
+                                            Ok(status) => Installing::Native(screen, all, status),
                                             Err(e) => Installing::Offers(screen, all, Some(installed_apps::error_text(&e))),
                                         })
                                     });

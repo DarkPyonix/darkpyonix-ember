@@ -1381,6 +1381,21 @@
     },
     {
       "method": "GET",
+      "template": "/api/web-native/{screen}",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/web-native/{screen}",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/web-native/{screen}/app",
+      "class": "token"
+    },
+    {
+      "method": "GET",
       "template": "/api/web-snapshots/{screen}",
       "class": "token"
     },

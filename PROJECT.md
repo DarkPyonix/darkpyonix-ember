@@ -62,7 +62,8 @@ worktrees (`.claude/worktrees/`).
 **Brought back into scope** [user, 2026-10-03]: the editor core (M8, `INTENT.md` D9a), the OSE
 runtime as the default (D10, #21), and tab detach with the bridge ("이건 핵심인데? 빼지 마"). The mobile
 IDE without Node is designed now and implemented later ("기능 설계는 미리 해놔"); see
-`docs/design/MOBILE-NO-NODE.md`. Nothing is currently excluded.
+`docs/design/MOBILE-NO-NODE.md`, as replaced in part by `INTENT.md` D73 (the IDE runs on the phone,
+with a WebAssembly engine in place of Node). Nothing is currently excluded.
 
 | Added milestone | Target | Depends on |
 | --------------- | ------ | ---------- |

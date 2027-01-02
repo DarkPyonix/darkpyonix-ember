@@ -5,6 +5,13 @@
 > *Excluded from this deadline*); this document fixes what will be built when it is scheduled. No
 > code exists for it. Proposed SPEC rows are in §9 and are applied to `docs/SPEC.md` §W.
 >
+> **Replaced in part, 2027-01-02** [user, INTENT D73]. On a phone the IDE is the OSE web build run on
+> the phone as vscode.dev runs it (`FR-W5j`), and what an extension needs Node for runs in a
+> WebAssembly engine inside the app. A phone does not open the editor server of a computer. This
+> replaces the recommendation of §5 (C as the main path), the online VS Code target (`FR-W5a`) and
+> every statement that a Node extension cannot run on a phone. `docs/SPEC.md` §W holds the current
+> requirements; the text below records the 2026-10-03 design. The engine is not chosen yet.
+>
 > **Marking.** **[user]**: from the user. **[provisional]**: team proposal. **[verified]**:
 > checked against the cited source on 2026-10-03 (VS Code sources read at `microsoft/vscode` `main`).
 > **[unverified]**: believed true, not checked; each one is listed again at the end of §10.
@@ -209,6 +216,8 @@ transport stream) [provisional; needs an `FR-X` addition]. Offline it has syntax
 
 ## 5. Recommendation [provisional]
 
+> Replaced by INTENT D73: the IDE runs on the phone (`FR-W5j`), and no computer's editor server is opened.
+
 **Build C as the main path, B as the offline VS Code mode, and do not build A.**
 
 1. **C online first.** The phone is a client: "Open IDE" on a phone opens the project on the
@@ -319,6 +328,8 @@ create(document.body, {
 
 ## 8. Phased plan (after the 10-18 deadline, as `PROJECT.md` already places `FR-W5`)
 
+> Replaced by `docs/SPEC.md` "FR-W5 status and plan" (INTENT D73): P1 and P2 are withdrawn.
+
 | Phase | Delivers | SPEC | Depends on |
 | ----- | -------- | ---- | ---------- |
 | **P0: now** | This document; three spikes, each a day or less, before any build: (1) WKWebView service worker on a loopback origin with App-Bound Domains, (2) Android WebView service worker on `WebViewAssetLoader` vs loopback, (3) pinned OSE web build booted with no `remoteAuthority` and a test-web-style FS extension, size measured. | (none) | nothing |
@@ -330,6 +341,8 @@ create(document.body, {
 | **P6: editor-core language features online** | LSP servers run by ember node, streamed to the editor core. | (new `FR-X` row when scheduled) | P2 |
 
 ## 9. Proposed SPEC rows
+
+> These are the rows as proposed. `docs/SPEC.md` §W holds the current rows (INTENT D73).
 
 Applied to `docs/SPEC.md` §W directly under `FR-W5`. All **[provisional]** except where `[user]`.
 

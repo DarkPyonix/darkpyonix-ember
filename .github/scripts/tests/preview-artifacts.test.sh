@@ -16,6 +16,8 @@ case "${0##*/}" in
     ember-app)
         [[ "${PREVIEW_TEST_NO_HOOKS:-0}" == 1 ]] || echo 'review hooks on'
         echo 'first frame drawn'
+        echo "editor server: ${EMBER_CR_OSE:-none}"
+        [[ "${PREVIEW_TEST_NO_FILE:-0}" == 1 ]] || echo 'the editor shows the asked line'
         exec sleep 20
         ;;
     osascript) echo 1 ;;
@@ -86,6 +88,26 @@ if [[ "$status" != 3 ]]; then
     exit 1
 fi
 echo 'ok: a client built without review-capture fails the run'
+
+# With an editor server the editor row connects to it, and fails when its file never shows
+# (FR-L37 (e)). The rows without a mockup and the other screens do not get it.
+run_editor() {
+    PATH="$work/bin:$PATH" MOCKUP_DIR="$root/docs/design/mockup" EMBER_APP_BIN="$work/bin/ember-app" \
+        OUT_DIR="$1" PREVIEW_TEST_NO_FILE="$2" OSE_ADDR=127.0.0.1:47711 SETTLE_SECS=0 WINDOW_TIMEOUT=1 \
+        bash "$root/.github/scripts/preview/side-by-side.sh" --only editor,editor-terminal,files --size 1024 --theme dark
+}
+run_editor "$work/ose" 0 > "$work/ose.log" 2>&1 || { cat "$work/ose.log" >&2; exit 1; }
+grep -Fq 'editor server: 127.0.0.1:47711' "$work/ose/logs/editor-1024x800-dark.log"
+grep -Fq 'editor server: none' "$work/ose/logs/editor-terminal-1024x800-dark.log"
+grep -Fq 'editor server: none' "$work/ose/logs/files-1024x800-dark.log"
+status=0
+run_editor "$work/no-file" 1 > "$work/no-file.log" 2>&1 || status=$?
+grep -Fq 'FAIL editor-1024x800-dark app: no-editor-file' "$work/no-file.log"
+if [[ "$status" != 3 ]]; then
+    echo "expected an editor without its file to exit 3, got $status" >&2
+    exit 1
+fi
+echo 'ok: the editor row connects to the editor server and fails without its file'
 
 # The mockup renderer picks a full Chromium and never the headless shell, whose screenshots do
 # not finish on macOS (#1447).

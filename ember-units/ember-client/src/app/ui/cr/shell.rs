@@ -1200,7 +1200,7 @@ pub fn open_route(route: Option<&str>) -> fn() {
         // FR-L37 (#477): the editor window alone, on the demo's sample project, for captures
         // beside `editor.html`. Review-capture builds with demo data only.
         Some("editor") => {
-            if let Some(c) = preview_editor_connection(Some("editor"), crate::app::capture::ON, preview_demo_session()) {
+            if let Some(c) = preview_editor_connection(Some("editor"), crate::app::capture::ON, preview_demo_session(), crate::app::capture::env("EMBER_CR_OSE")) {
                 // Trust granted as the prompt's 신뢰 stores it, and the mockup's tabs (FR-L37 (a), (b)).
                 ui.update_prefs(|p| preview_trust(&mut p.workspace_trust, &c));
                 *PREVIEW.lock().unwrap() = Some(crate::app::demo::preview_editor(&c.folder));
@@ -1229,17 +1229,29 @@ static EDITOR_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 
 /// The editor the `EMBER_CR_ROUTE=editor` review route opens (FR-L37, #477): the connection the
 /// demo's Ember 에디터 button builds for `demo_session` (its project and folder). `None` in a
-/// release build, without demo data, or for any other route. Pure, for tests.
+/// release build, without demo data, or for any other route. `ose` is the `EMBER_CR_OSE` hook: the
+/// loopback `host:port` of an editor server on this computer, which the window then connects to.
+/// Any other address is left out. Pure, for tests.
 pub fn preview_editor_connection(
     route: Option<&str>,
     debug: bool,
     demo_session: Option<(String, String)>,
+    ose: Option<String>,
 ) -> Option<crate::app::ide::EditorConnection> {
     if !debug || route != Some("editor") {
         return None;
     }
     let (project, folder) = demo_session?;
-    let launch = crate::app::demo::ide_launch(PREVIEW_EDITOR_SESSION, &project, &folder);
+    let ose = ose
+        .filter(|addr| addr.parse::<std::net::SocketAddr>().is_ok_and(|a| a.ip().is_loopback()))
+        .map(|endpoint| crate::core::wire::EmberOseConnection {
+            endpoint,
+            relay: None,
+            path: String::new(),
+            ticket: String::new(),
+            ose_commit: None,
+        });
+    let launch = crate::app::demo::ide_launch_with(PREVIEW_EDITOR_SESSION, &project, &folder, ose);
     Some(crate::app::ide::editor_connection(Some(&Ok(launch))))
 }
 
@@ -1495,15 +1507,32 @@ mod tests {
     #[test]
     fn fr_l37_editor_route_opens_the_demo_editor_in_capture_builds_only() {
         let demo = || Some(("demo-project".to_string(), "/data/demo/demo-project".to_string()));
-        let c = super::preview_editor_connection(Some("editor"), true, demo()).expect("the demo editor");
+        let c = super::preview_editor_connection(Some("editor"), true, demo(), None).expect("the demo editor");
+        assert_eq!(c.endpoint, None, "the demo has no editor server");
         assert_eq!(
             (c.project.as_str(), c.folder.as_str(), c.session.as_str()),
             ("demo-project", "/data/demo/demo-project", "demo-s1")
         );
-        assert!(super::preview_editor_connection(Some("editor"), false, demo()).is_none(), "release builds ignore the hook");
-        assert!(super::preview_editor_connection(Some("editor"), true, None).is_none(), "only with demo data");
-        assert!(super::preview_editor_connection(Some("home"), true, demo()).is_none());
-        assert!(super::preview_editor_connection(None, true, demo()).is_none());
+        assert!(super::preview_editor_connection(Some("editor"), false, demo(), None).is_none(), "release builds ignore the hook");
+        assert!(super::preview_editor_connection(Some("editor"), true, None, None).is_none(), "only with demo data");
+        assert!(super::preview_editor_connection(Some("home"), true, demo(), None).is_none());
+        assert!(super::preview_editor_connection(None, true, demo(), None).is_none());
+    }
+
+    /// FR-L37 (e), #477: `EMBER_CR_OSE` connects the captured editor to an editor server of this
+    /// computer, and to no other address.
+    #[test]
+    fn fr_l37_the_captured_editor_connects_to_a_loopback_editor_server_only() {
+        let open = |ose: &str| {
+            let demo = Some(("darkpyonix-ember".to_string(), "/data/demo/darkpyonix-ember".to_string()));
+            super::preview_editor_connection(Some("editor"), true, demo, Some(ose.to_string())).unwrap()
+        };
+        let c = open("127.0.0.1:47711");
+        assert_eq!(c.endpoint.as_deref(), Some("127.0.0.1:47711"));
+        assert_eq!((c.folder.as_str(), c.relay, c.ticket), ("/data/demo/darkpyonix-ember", None, None));
+        for other in ["192.168.0.10:47711", "example.com:80", "47711", ""] {
+            assert_eq!(open(other).endpoint, None, "{other:?}");
+        }
     }
 
     /// FR-L37 (#477): the route trusts the demo folder as the prompt's 신뢰 would, so the window
@@ -1512,7 +1541,7 @@ mod tests {
     fn fr_l37_editor_route_trusts_the_demo_folder_as_a_user_grant() {
         use crate::app::ui::workspace_trust::{decision, remember, TrustState};
         let demo = Some(("demo-project".to_string(), "/data/demo/demo-project".to_string()));
-        let c = super::preview_editor_connection(Some("editor"), true, demo).unwrap();
+        let c = super::preview_editor_connection(Some("editor"), true, demo, None).unwrap();
         let mut saved = std::collections::BTreeMap::new();
         super::preview_trust(&mut saved, &c);
         let mut by_user = std::collections::BTreeMap::new();

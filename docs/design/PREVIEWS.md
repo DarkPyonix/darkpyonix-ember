@@ -43,6 +43,7 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
 | `MOCKUP_DIR` | The mockup folder, `docs/design/mockup` in this repository. Without it, only the app is captured (no pairs, no `uv` needed). | none |
 | `EMBER_APP_BIN` | The client binary, built with `cargo build --features review-capture`, because no other build reads the review hooks (FR-L37). | `ember-units/ember-client/target/debug/ember-app` |
 | `OUT_DIR` | Output folder. | `.scratch/preview/` |
+| `OSE_ADDR` | `host:port` of an editor server on this computer. With it the `editor` row opens its files through that server, and the capture waits until the file is on screen. | none |
 | `CHROME_BIN` | The browser that renders the mockup. A headless shell is refused: on macOS its screenshots do not finish (#1447). | The newest full Chromium Playwright installed (in `PLAYWRIGHT_BROWSERS_PATH` when it is set), then Google Chrome |
 
 Output under `OUT_DIR`: `pairs/<screen>-<size>-<theme>-pair.png`, `app/` (sRGB), `raw/` (as
@@ -77,8 +78,10 @@ Known limits:
   open, which is 메인 서버 설정 on demo data (FR-L44.3); the mockup presses its account button.
 - `editor`: `EMBER_CR_ROUTE=editor` (demo data) opens the Ember editor window alone
   on the demo project's sample folder, so the window found by the pid is the editor's. The demo
-  has no editor server, so the editor shows
-  its no-connection state, and the pair compares the chrome only (#477). The route stores trust for
+  has no editor server, so without `OSE_ADDR` the editor shows its no-connection state and the pair
+  compares the chrome only (#477). With it the window connects to that server and shows the files;
+  a file that never comes fails the row (`no-editor-file`, FR-L37 (e)). CI starts the published OSE
+  of `.github/scripts/ose/VERSION` for it. The route stores trust for
   the demo folder as the prompt's 신뢰 does, the folder holds the mockup's tree, and the window opens
   the mockup's three tabs (FR-L37 (a), (b)). It opens the project `darkpyonix-ember` on
   `feat/session-shim` with the mockup's changed files, a dirty current tab (a hot exit backup), the
@@ -143,6 +146,7 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
 | `MOCKUP_DIR` | 목업 폴더, 이 저장소의 `docs/design/mockup`. 주지 않으면 앱만 캡처한다(짝 이미지 없음, `uv` 불필요). | 없음 |
 | `EMBER_APP_BIN` | 클라이언트 바이너리. `cargo build --features review-capture`로 빌드한다. 다른 빌드는 리뷰 훅을 읽지 않기 때문이다(FR-L37). | `ember-units/ember-client/target/debug/ember-app` |
 | `OUT_DIR` | 출력 폴더. | `.scratch/preview/` |
+| `OSE_ADDR` | 이 컴퓨터에서 도는 편집기 서버의 `host:port`. 주면 `editor` 행이 그 서버로 파일을 열고, 파일이 화면에 나온 뒤에 캡처한다. | 없음 |
 | `CHROME_BIN` | 목업을 그리는 브라우저. headless shell은 받지 않는다. macOS에서는 화면을 찍다가 멈추기 때문이다(#1447). | Playwright가 받아 둔 가장 새 전체 Chromium(`PLAYWRIGHT_BROWSERS_PATH`가 있으면 그 폴더), 없으면 Google Chrome |
 
 `OUT_DIR` 아래에 `pairs/<screen>-<size>-<theme>-pair.png`, `app/` (sRGB), `raw/` (캡처 원본),
@@ -176,8 +180,9 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
   데이터에서는 메인 서버 설정이다 (FR-L44.3). 목업은 계정 버튼을 누른다.
 - `editor`: `EMBER_CR_ROUTE=editor`(데모 데이터)는 셸 창 없이 데모 프로젝트의 예제 폴더로
   Ember 에디터 창 하나만 연다. 그래서 pid로 찾은 창이 에디터 창이다. 데모에는 에디터 서버가 없으므로
-  에디터는 연결 없음 상태를 보여 주고, 쌍은 크롬만
-  비교한다 (#477). 이 경로는 신뢰 프롬프트의 신뢰 응답과 같은 방식으로 데모 폴더의 신뢰를 저장하고, 폴더에는
+  `OSE_ADDR`가 없으면 에디터는 연결 없음 상태를 보여 주고, 쌍은 크롬만 비교한다 (#477). `OSE_ADDR`를
+  주면 창이 그 서버에 연결해 파일을 보여 주고, 파일이 끝내 나오지 않으면 그 행은 실패한다
+  (`no-editor-file`, FR-L37 (e)). CI는 `.github/scripts/ose/VERSION`의 배포된 OSE를 띄워 쓴다. 이 경로는 신뢰 프롬프트의 신뢰 응답과 같은 방식으로 데모 폴더의 신뢰를 저장하고, 폴더에는
   목업의 트리가 있으며, 창은 목업의 탭 세 개를 연다 (FR-L37 (a), (b)).
   프로젝트는 `darkpyonix-ember`, 브랜치는 `feat/session-shim`이고, 목업의 변경 파일, 저장하지 않은 현재 탭(핫
   종료 백업), 목업의 펼친 폴더와 커서, 데모 프로필의 `git.openRepositoryInParentFolders: never`를 쓴다

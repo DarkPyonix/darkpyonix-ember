@@ -38,8 +38,22 @@ jobs:
       # The mockup render (Playwright, with the runner's Google Chrome) and the join (Pillow) run
       # through uv.
       - uses: astral-sh/setup-uv@v6
+      # The editor is compared with its mockup while it shows a file, so it gets a real editor
+      # server: the published OSE of .github/scripts/ose/VERSION (FR-L37 (e), #477).
+      - name: Start the editor server
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          server="$(OSE_RELEASE="ose-v$(cat .github/scripts/ose/VERSION)" OSE_CACHE_DIR="$RUNNER_TEMP/ose" \
+            bash ember-units/ember-client/scripts/fetch-ose-artifact.sh)"
+          mkdir -p "$RUNNER_TEMP/preview/logs"
+          nohup "$server" --host 127.0.0.1 --port 47711 --without-connection-token --accept-server-license-terms \
+            --server-data-dir "$RUNNER_TEMP/ose-data" --telemetry-level off \
+            > "$RUNNER_TEMP/preview/logs/editor-server.log" 2>&1 &
+          curl -fsS --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:47711/
       - name: Capture the screens
         env:
+          OSE_ADDR: 127.0.0.1:47711
           OUT_DIR: ${{ runner.temp }}/preview
           MOCKUP_DIR: ${{ github.workspace }}/docs/design/mockup
           # A cold runner draws the first frame slower than a warm desk Mac.

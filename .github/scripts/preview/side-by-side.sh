@@ -22,6 +22,9 @@
 #   SETTLE_SECS    wait after the first frame before the capture (default 1.8).
 #   WINDOW_TIMEOUT seconds to wait for the app's first frame and window (default 20).
 #   PAIR_SCALE     pixels per point in the pair image and the mockup render (default 2).
+#   OSE_ADDR       host:port of an editor server on this computer (loopback). With it the editor
+#                  row opens its files through that server and is captured once the file is on
+#                  screen; without it the row shows the chrome without a connection.
 #   KEEP_DATA=1    keep the run's EMBER_DATA_DIR folders (default: removed at the end).
 #
 # Output: $OUT_DIR/pairs/<screen>-<size>-<theme>-pair.png (app left, mockup right),
@@ -47,7 +50,7 @@ ALL_SIZES="1440x900 1024x800 768x900 390x844"
 ALL_THEMES="light dark"
 
 die() { echo "error: $*" >&2; exit 2; }
-usage() { sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,39p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 only="" sizes="" themes="" list=0
 while [[ $# -gt 0 ]]; do
@@ -208,7 +211,7 @@ fi
 # 2. App captures: one launch per screen, size and theme, each with its own data folder.
 no_window=0
 capture() {
-    local name="$1" size="$2" theme="$3" route="$4" envs="$5"
+    local name="$1" size="$2" theme="$3" route="$4" envs="$5" ose="$6"
     local base="$name-$size-$theme"
     local log="$OUT_DIR/logs/$base.log" data="$DATA_ROOT/$base"
     local raw="$OUT_DIR/raw/$base.png" app="$OUT_DIR/app/$base.png"
@@ -216,6 +219,7 @@ capture() {
     rm -f "$raw" "$app" "$OUT_DIR/pairs/$base-pair.png"
     mkdir -p "$data"
     [[ "$envs" == "-" ]] && envs=""
+    [[ -n "$ose" ]] && envs="$envs EMBER_CR_OSE=$ose"
     # $envs is split on purpose: it holds NAME=value words from the table.
     # shellcheck disable=SC2086
     # A fresh data folder and no server variable: the app starts on demo data (FR-L44.1).
@@ -233,7 +237,16 @@ capture() {
     if [[ "$STATUS" == "drawn" ]] && ! grep -q "review hooks on" "$log"; then
         # Built without --features review-capture: every row would show the home screen (FR-L37).
         STATUS="no-review-hooks"
-    elif [[ "$STATUS" != "app-exited" ]]; then
+    elif [[ "$STATUS" != "app-exited" && -n "$ose" ]]; then
+        # The file comes from the editor server, after the first frame.
+        STATUS="no-editor-file"
+        for (( i = 0; i < tries; i++ )); do
+            if ! kill -0 "$APP_PID" 2>/dev/null; then STATUS="app-exited"; break; fi
+            if grep -q "the editor shows the asked line" "$log" 2>/dev/null; then STATUS="drawn"; break; fi
+            sleep 0.2
+        done
+    fi
+    if [[ "$STATUS" == "drawn" || "$STATUS" == "no-window" ]]; then
         sleep "$SETTLE_SECS"
         wid="$(osascript -l JavaScript "$WINID" "$APP_PID" 2>/dev/null || true)"
         if [[ -z "$wid" ]]; then
@@ -254,10 +267,13 @@ capture() {
 while IFS=$'\t' read -r name route envs murl mstore mact <&3; do
     case "$name" in ''|'#'*) continue ;; esac
     wanted "$name" || continue
+    # Only the editor row that has a mockup: the other one shows a sample terminal of its own.
+    ose=""
+    [[ "$route" == "editor" && "$murl" != "-" ]] && ose="${OSE_ADDR:-}"
     for size in $picked_sizes; do
         for theme in $picked_themes; do
             base="$name-$size-$theme"
-            capture "$name" "$size" "$theme" "$route" "$envs"
+            capture "$name" "$size" "$theme" "$route" "$envs" "$ose"
             if [[ "$STATUS" != "ok" ]]; then
                 no_window=$(( no_window + 1 ))
                 echo "FAIL $base app: $STATUS (log: $OUT_DIR/logs/$base.log)" >&2

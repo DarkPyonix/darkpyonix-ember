@@ -1,4 +1,4 @@
-//! What a screen holds as its data grows, for the tests of NFR-L5: a screen whose rows come from
+//! What a screen holds as its data grows, for the tests of NFR-L8: a screen whose rows come from
 //! data makes only the rows in view, so ten times the data makes no more nodes.
 
 use std::collections::{HashMap, HashSet};
@@ -117,13 +117,13 @@ mod tests {
     }
 
     #[test]
-    fn nfr_l5_a_list_of_the_rows_in_view_is_bounded() {
+    fn nfr_l8_a_list_of_the_rows_in_view_is_bounded() {
         assert_bounded("lazy", 100, 0, |n| lines(n, true));
     }
 
     #[test]
     #[should_panic(expected = "nodes")]
-    fn nfr_l5_a_column_of_every_row_is_not() {
+    fn nfr_l8_a_column_of_every_row_is_not() {
         assert_bounded("all", 100, i64::MAX / 10_000, |n| lines(n, false));
     }
 }

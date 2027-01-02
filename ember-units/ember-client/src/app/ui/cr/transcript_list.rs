@@ -1,5 +1,5 @@
 //! The transcript of a conversation as a list that composes only the rows in view (FR-L5.1,
-//! NFR-L5). The conversation screen and a session pane draw the same one.
+//! NFR-L8). The conversation screen and a session pane draw the same one.
 //!
 //! A row that scrolls out of view leaves the composition and forgets what it remembered. So what a
 //! person opened, picked or typed in a row is kept in [`RowMemory`], which lives as long as the
@@ -285,7 +285,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn nfr_l5_a_long_transcript_composes_only_the_rows_asked_for() {
+    fn nfr_l8_a_long_transcript_composes_only_the_rows_asked_for() {
         let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(three_hundred_rows)));
         let first = host.rebuild().expect("rebuild").to_vec();
@@ -359,7 +359,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn nfr_l5_ten_times_the_turns_hold_no_more_nodes() {
+    fn nfr_l8_ten_times_the_turns_hold_no_more_nodes() {
         let _guard = crate::app::services::test_guard();
         super::super::bounded::assert_bounded("transcript", ROWS, 1024, |n| {
             let items: std::rc::Rc<Vec<_>> = std::rc::Rc::new((0..n).map(|i| user(i as i64, &format!("질문 {i}"))).collect());

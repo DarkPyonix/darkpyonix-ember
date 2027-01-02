@@ -137,6 +137,28 @@ class Report(unittest.TestCase):
         self.assertTrue(any("at=300 verdict=private mb=8.0 target_mb=50 met=yes" in x for x in lines), lines)
 
 
+    def test_the_scale_is_in_every_line(self):
+        lines, _ = nfr.report("home", [(100, [(10, [self.process(30)])])], 0, 200)
+        self.assertTrue(all(x.startswith("NFR-L1 os=%s scale=200 state=home " % nfr.os_name()) for x in lines), lines)
+
+
+class Windows(unittest.TestCase):
+    def window(self, **values):
+        return dict(dict(pid=10, cls="Main", title="Ember", visible=True, width=2880, height=1800, dpi=192), **values)
+
+    def test_a_line_says_what_is_hidden(self):
+        line = nfr.winlist.show(self.window(visible=False))
+        self.assertEqual(line, "window process=10 class=Main title='Ember' visible=no px=2880x1800 dpi=192")
+
+    def test_another_scale_than_asked_fails(self):
+        hidden = self.window(visible=False, dpi=96)
+        nfr.check_scale([self.window(), hidden], 200)
+        nfr.check_scale([], None)
+        for windows in ([self.window(dpi=96)], [hidden], []):
+            with self.assertRaises(RuntimeError):
+                nfr.check_scale(windows, 200)
+
+
 class Conversation(unittest.TestCase):
     def test_rows(self):
         d = tempfile.mkdtemp()

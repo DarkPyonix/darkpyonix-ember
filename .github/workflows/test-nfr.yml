@@ -4,7 +4,7 @@
 #   NFR-L1  start and memory of Ember on Linux, macOS and Windows: a release ember-app against a
 #           release ember-server, with every process they start
 #           (.github/scripts/measure/nfr-l1.py). On Windows also with a long conversation and a web
-#           screen open. It fails when the largest of its values is above 50 MB, except on Linux: the
+#           screen open, and Home at a display scale of 200%. It fails when the largest of its values is above 50 MB, except on Linux: the
 #           runner draws with Mesa's software GL, which alone takes about 40 MB (compose-rust NFR-3).
 #           The Windows runner has no graphics card: it draws in software, in the app's own memory,
 #           and its graphics memory says nothing about a real card's.
@@ -71,28 +71,48 @@ jobs:
       - name: Build ember-server (release)
         shell: bash
         run: cd ember-units/ember-server && cargo build --release --locked --bin ember-server
+      # The pinned toolkit's own tool, as its tests use it. The runner's screen is smaller than
+      # Ember's window, and a window holds surfaces of its own size in pixels.
+      - name: Build the display scale tool and take the largest screen
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$(cd ember-units/ember-client && cargo metadata --format-version 1 --locked | python -I -c "import json,sys; print(next(p['manifest_path'] for p in json.load(sys.stdin)['packages'] if p['name']=='compose-rust'))")"
+          source="$(dirname "$(dirname "$(cygpath -u "$dir")")")/.github/scripts/set-display-scale.c"
+          clang -O2 -o "$(cygpath -u "$RUNNER_TEMP")/set-display-scale.exe" "$source"
+          "$(cygpath -u "$RUNNER_TEMP")/set-display-scale.exe" 100 --largest
       - name: Measure NFR-L1 (target 50 MB, none on Linux)
         shell: bash
         env:
           NFR_L1_TARGET_MB: ${{ runner.os != 'Linux' && '50' || '' }}
-          STATES: ${{ runner.os == 'Windows' && 'empty asked long web' || 'empty' }}
+          STATES: ${{ runner.os == 'Windows' && 'empty home asked long web' || 'empty home' }}
         run: |
           set -o pipefail
           app=ember-units/ember-client/target/release/ember-app
           server=ember-units/ember-server/target/release/ember-server
-          if [ "$RUNNER_OS" = Windows ]; then app="$app.exe"; server="$server.exe"; fi
+          at=()
+          if [ "$RUNNER_OS" = Windows ]; then app="$app.exe"; server="$server.exe"; at=(--scale 100); fi
           py=python3; command -v python3 > /dev/null || py=python
           if [ "$RUNNER_OS" = Linux ]; then
             # Headless: a virtual X server, with Mesa's software GL for the renderer.
             xvfb-run -a -s "-screen 0 1280x800x24" $py .github/scripts/measure/nfr-l1.py --app "$app" --server-bin "$server" --state $STATES --map nfr-map | tee nfr.out
           else
-            $py .github/scripts/measure/nfr-l1.py --app "$app" --server-bin "$server" --state $STATES --map nfr-map | tee nfr.out
+            $py .github/scripts/measure/nfr-l1.py --app "$app" --server-bin "$server" --state $STATES ${at[@]+"${at[@]}"} --map nfr-map | tee nfr.out
           fi
+      - name: Measure Home on Windows at a display scale of 200%
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: bash
+        env:
+          NFR_L1_TARGET_MB: "50"
+        run: |
+          set -o pipefail
+          "$(cygpath -u "$RUNNER_TEMP")/set-display-scale.exe" 200 --fit
+          python .github/scripts/measure/nfr-l1.py --app ember-units/ember-client/target/release/ember-app.exe --server-bin ember-units/ember-server/target/release/ember-server.exe --state home --scale 200 --map nfr-map | tee -a nfr.out
       - name: Summary
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          { echo "### NFR-L1 (${{ matrix.os }})"; echo '```'; grep -E '^(NFR-L1|run )' nfr.out || echo "no measurement"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### NFR-L1 (${{ matrix.os }})"; echo '```'; grep -E '^(NFR-L1|run |state=)' nfr.out || echo "no measurement"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the numbers
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

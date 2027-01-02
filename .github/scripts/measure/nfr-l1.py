@@ -8,6 +8,8 @@ memory and graphics memory (dedicated, shared). The verdict uses the largest of 
 
 States (--state, one or more):
   empty    the app on a server with no project
+  home     Home alone, with a project and its conversation on the server and nothing opened: what
+           somebody has in front of them right after the start
   asked    as empty, after one reading through UI Automation (Windows): what `long` and `web` pay
            for being opened that way
   long     a project, with a conversation of 300 turns open (long_conversation.py)
@@ -20,9 +22,13 @@ Each state is read --settle seconds after it is reached, and again after --rest 
   cold_start_ms  from just before the process starts to `compose-rust: first frame drawn` in its log
 
 Machine-readable lines, the medians of the runs:
-  NFR-L1 os=.. state=.. at=<seconds> part=<all|app|server|web> ws=.. private_ws=.. private=.. shared=.. gpu_dedicated=.. gpu_shared=.. runs=..
-  NFR-L1 os=.. state=.. cold_start_ms=.. runs=..
-  NFR-L1 os=.. state=.. at=.. verdict=<value's name> mb=.. target_mb=.. met=<yes|no>
+  NFR-L1 os=.. scale=<percent> state=.. at=<seconds> part=<all|app|server|web> ws=.. private_ws=.. private=.. shared=.. gpu_dedicated=.. gpu_shared=.. runs=..
+  NFR-L1 os=.. scale=.. state=.. cold_start_ms=.. runs=..
+  NFR-L1 os=.. scale=.. state=.. at=.. verdict=<value's name> mb=.. target_mb=.. met=<yes|no>
+
+`scale` is there when --scale gives it, and the run fails when the app's window is not at that scale
+(Windows). On Windows every window of every process is listed with its size in pixels, hidden ones
+too (winlist.py).
 
 They go to stdout and to $GITHUB_STEP_SUMMARY when set. With --map, what the app's process is made of
 goes to that folder (memmap.py, Windows).
@@ -52,9 +58,10 @@ sys.path.insert(0, HERE)
 
 import long_conversation  # noqa: E402
 import procmem  # noqa: E402
+import winlist  # noqa: E402
 
 FIRST_FRAME = "compose-rust: first frame drawn"
-STATES = ("empty", "asked", "long", "web")
+STATES = ("empty", "home", "asked", "long", "web")
 WINDOWS_ONLY = ("asked", "long", "web")
 
 
@@ -188,7 +195,7 @@ def wait_first_frame(proc, log_path, started, timeout):
 
 def reach(state, proc, relay, roots, timeout):
     """Brings the started app to `state`, or fails."""
-    if state == "empty":
+    if state in ("empty", "home"):
         return
     if state == "asked":
         return ask_windows(proc.pid, "")
@@ -204,7 +211,7 @@ def reach(state, proc, relay, roots, timeout):
         time.sleep(1)
 
 
-def one_run(app, server_bin, state, settle, rest, timeout, map_to=None):
+def one_run(app, server_bin, state, settle, rest, timeout, map_to=None, scale=None):
     """(cold_ms, [(seconds, processes)]) of one start."""
     root = tempfile.mkdtemp(prefix="nfr-l1-")
     data = os.path.join(root, "client-data")
@@ -216,7 +223,7 @@ def one_run(app, server_bin, state, settle, rest, timeout, map_to=None):
     try:
         server, url, token, folder = start_server(server_bin, root)
         sockets.append(folder)
-        if state in ("long", "web"):
+        if state in ("home", "long", "web"):
             # The server made its database; the conversation is written while it is stopped.
             stop(server)
             long_conversation.write(os.path.join(root, "server-data"), root)
@@ -241,11 +248,16 @@ def one_run(app, server_bin, state, settle, rest, timeout, map_to=None):
                 if process.poll() is not None:
                     raise RuntimeError("the %s exited with %s before the reading at %g s" % (name, process.poll(), seconds))
             readings.append((seconds, procmem.tree(roots)))
+            if platform.system() == "Windows":
+                windows = winlist.read({p["pid"] for p in readings[-1][1]})
+                for window in windows:
+                    print("state=%s at=%g %s" % (state, seconds, winlist.show(window)), flush=True)
+                check_scale(windows, scale)
             if map_to and platform.system() == "Windows":
                 text = subprocess.run([sys.executable, os.path.join(HERE, "memmap.py"), str(proc.pid)], capture_output=True,
                                       text=True, check=True).stdout
                 os.makedirs(map_to, exist_ok=True)
-                with open(os.path.join(map_to, "%s-%g.txt" % (state, seconds)), "w", encoding="utf-8") as f:
+                with open(os.path.join(map_to, "%s%s-%g.txt" % (state, "-%d" % scale if scale else "", seconds)), "w", encoding="utf-8") as f:
                     f.write(text)
         return cold_ms, readings
     finally:
@@ -261,15 +273,22 @@ def one_run(app, server_bin, state, settle, rest, timeout, map_to=None):
             shutil.rmtree(folder, ignore_errors=True)
 
 
+def check_scale(windows, scale):
+    """Fails when `scale` is given and the visible windows are not all drawn at it."""
+    shown = [w for w in windows if w["visible"] and w["width"] and w["height"]]
+    if scale and (not shown or any(w["dpi"] * 100 != scale * 96 for w in shown)):
+        raise RuntimeError("not at %d%%: the windows are at dpi %s" % (scale, [w["dpi"] for w in shown]))
+
+
 def middle(totals):
     """The median of each value over the runs. A value one run lacks is lacking."""
     return {v: None if any(t[v] is None for t in totals) else statistics.median(t[v] for t in totals)
             for v in procmem.VALUES}
 
 
-def report(state, runs, target):
+def report(state, runs, target, scale=None):
     """(lines, whether every verdict is within `target`) of the runs of one state."""
-    start = "NFR-L1 os=%s state=%s" % (os_name(), state)
+    start = "NFR-L1 os=%s%s state=%s" % (os_name(), " scale=%d" % scale if scale else "", state)
     lines = ["%s cold_start_ms=%.1f runs=%d" % (start, statistics.median(r[0] for r in runs), len(runs))]
     met = True
     for i, (seconds, _) in enumerate(runs[0][1]):
@@ -300,6 +319,7 @@ def main(argv=None):
     ap.add_argument("--rest", type=float, default=300.0, help="seconds before the second reading; 0 leaves it out")
     ap.add_argument("--timeout", type=float, default=60.0, help="seconds to wait for a frame or a state")
     ap.add_argument("--map", help="a folder for what the app's process is made of (Windows)")
+    ap.add_argument("--scale", type=int, help="the display scale in percent this runs at; written in the lines and checked (Windows)")
     ap.add_argument("--target-mb", type=float, default=float(os.environ.get("NFR_L1_TARGET_MB") or 0),
                     help="fail when a verdict is above this; 0 (default) only reports")
     args = ap.parse_args(argv)
@@ -314,7 +334,7 @@ def main(argv=None):
         runs = []
         try:
             for i in range(1, args.runs + 1):
-                r = one_run(args.app, args.server_bin, state, args.settle, args.rest, args.timeout, args.map if i == 1 else None)
+                r = one_run(args.app, args.server_bin, state, args.settle, args.rest, args.timeout, args.map if i == 1 else None, args.scale)
                 runs.append(r)
                 print("run %d state=%s cold_start_ms=%.1f" % (i, state, r[0]))
                 for seconds, processes in r[1]:
@@ -325,7 +345,7 @@ def main(argv=None):
             print("error: state %s: %s %s" % (state, e, getattr(e, "stderr", "") or ""), file=sys.stderr)
             failed = True
             continue
-        lines, ok = report(state, runs, args.target_mb)
+        lines, ok = report(state, runs, args.target_mb, args.scale)
         met = met and ok
         all_lines += lines
     print("\n".join(all_lines))

@@ -11,6 +11,7 @@ use std::convert::Infallible;
 use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use ember_platform::app_entry::InstallRecord;
@@ -37,8 +38,10 @@ struct Shared {
     port: u16,
     origin: String,
     token: String,
-    /// The page did not have this port before, so what the web view keeps for it is another's.
-    new_port: bool,
+    /// Set while the first answer on a port the page did not have before is still to come: what the
+    /// web view keeps for that port is another page's. A view that is made again loads the first
+    /// address again, and the storage is this page's own by then.
+    clears_storage: AtomicBool,
 }
 
 /// One page on its port. Dropping it closes the port and every connection to it.
@@ -80,7 +83,7 @@ impl LocalPage {
             port: addr.port(),
             origin: format!("http://{addr}"),
             token: token.clone(),
-            new_port,
+            clears_storage: AtomicBool::new(new_port),
         });
         Ok(LocalPage { addr, token, task: tokio::spawn(accept(listener, shared)) })
     }
@@ -214,7 +217,7 @@ fn first(shared: &Shared, path: &str) -> Response<Full<Bytes>> {
         headers.insert(header::LOCATION, to);
         headers.insert(header::SET_COOKIE, cookie);
     }
-    if shared.new_port {
+    if shared.clears_storage.swap(false, Ordering::Relaxed) {
         headers.insert("clear-site-data", HeaderValue::from_static("\"storage\""));
     }
     response

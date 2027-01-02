@@ -213,6 +213,7 @@ async fn fr_l41_6_a_new_port_starts_with_no_storage() {
 
     let page = LocalPage::open_app(source(&rec), dir.path(), &rec).await.unwrap();
     assert_eq!(clears(&page).await.as_deref(), Some("\"storage\""));
+    assert_eq!(clears(&page).await, None, "a view made again finds what the page kept");
     page.close().await;
     let rec = read(dir.path(), "board");
     let page = LocalPage::open_app(source(&rec), dir.path(), &rec).await.unwrap();

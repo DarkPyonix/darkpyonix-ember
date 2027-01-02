@@ -304,6 +304,7 @@ pub struct McpServer {
     /// Name the agent sees (a TOML bare key for Codex: letters, digits, `-`, `_`).
     pub name: String,
     pub command: String,
+    /// May hold secrets (`--api-key ...`), so `Debug` prints only how many there are.
     pub args: Vec<String>,
     /// Seconds the agent should allow for the server to start (`npx` may download it first).
     pub startup_timeout_secs: Option<u32>,
@@ -348,7 +349,7 @@ impl std::fmt::Debug for McpServer {
         f.debug_struct("McpServer")
             .field("name", &self.name)
             .field("command", &self.command)
-            .field("args", &self.args)
+            .field("arg_count", &self.args.len())
             .field("startup_timeout_secs", &self.startup_timeout_secs)
             .field("env_keys", &self.env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>())
             .field("always_load", &self.always_load)

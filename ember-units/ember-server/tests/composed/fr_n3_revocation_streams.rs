@@ -37,6 +37,7 @@ use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
 use ember_server::computers::{self, Computers, Registry};
 use mem_node::MemNet;
+use ember_server::devices::scope::Scope;
 use ember_server::devices::Devices;
 use ember_server::session::{Push, Sessions};
 use ember_server::store::Store;
@@ -221,6 +222,60 @@ async fn fr_n3_revoking_one_device_keeps_another_devices_push_stream() {
     f.devices.remove(&phone_t.peer_id()).unwrap();
     assert_ends_within_heartbeat(&mut phone_push, started).await;
     assert_push_flows(&mut laptop_push, &f).await;
+}
+
+/// FR-N8: the push stream tells a narrow device only what its reads may answer. A `chat_only`
+/// device gets no project, schedule, team, computer or transfer push; `read_only` gets them.
+#[tokio::test]
+async fn fr_n8_push_tells_a_device_only_what_its_scope_reads() {
+    let f = fixture(None);
+    let server_t = Network::in_memory(&f.net);
+    tokio::spawn(server_transport::serve_scoped(&server_t, f.app.clone(), f.devices.clone()).unwrap());
+    let computer = || Push::ComputerStatus { computer_id: "c1".into(), reachable: Some(true), error: None };
+    let session = || Push::ApproveAll { session_id: "x".into(), enabled: true };
+    for (scope, want) in [
+        (Scope::ChatOnly, vec!["approve_all"]),
+        (Scope::ReadOnly, vec!["schedule_deleted", "computer_status", "approve_all"]),
+        (Scope::Full, vec!["schedule_deleted", "computer_status", "approve_all"]),
+    ] {
+        let t = f.net.transport();
+        f.devices.add(t.peer_id(), "phone").unwrap();
+        f.devices.set_scope(&t.peer_id(), scope).unwrap();
+        let device = Dialer::new(t);
+        let mut ws = device_ws(&device, &server_t, "/api/push").await.unwrap();
+        for p in [sample_push(), computer(), session()] {
+            f.sessions.publish(p);
+        }
+        let mut got = Vec::new();
+        while got.last().map(String::as_str) != Some("approve_all") {
+            let text = next_text(&mut ws, Duration::from_secs(5)).await.expect("no push frame").expect("stream ended");
+            let v: Value = serde_json::from_str(&text).unwrap();
+            got.push(v["type"].as_str().unwrap().to_string());
+        }
+        assert_eq!(got, want, "{scope:?}");
+    }
+}
+
+/// FR-N8: a changed scope holds for what is already open. The device's streams end, and it may
+/// connect again under the new scope.
+#[tokio::test]
+async fn fr_n8_a_changed_scope_ends_the_open_streams_and_admits_the_device_again() {
+    let f = fixture(None);
+    let phone_t = f.net.transport();
+    f.devices.add(phone_t.peer_id(), "phone").unwrap();
+    let phone = Dialer::new(phone_t.clone());
+    let mut push = device_ws(&phone, &f.server_t, "/api/push").await.unwrap();
+    assert_push_flows(&mut push, &f).await;
+
+    // The scope it already has changes nothing.
+    f.devices.set_scope(&phone_t.peer_id(), Scope::Full).unwrap();
+    assert_push_flows(&mut push, &f).await;
+
+    let started = Instant::now();
+    f.devices.set_scope(&phone_t.peer_id(), Scope::ChatOnly).unwrap();
+    assert_ends_within_heartbeat(&mut push, started).await;
+    let again = Dialer::new(phone_t.clone());
+    device_ws(&again, &f.server_t, "/api/push").await.expect("the device is still admitted");
 }
 
 /// A request that is still being served on a second stream fails for the device when it is

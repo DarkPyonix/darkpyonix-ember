@@ -180,7 +180,7 @@ impl HubClient {
     }
 
     async fn send(req: RequestBuilder) -> Result<Response, HubError> {
-        req.send().await.map_err(|e| HubError::Unreachable(e.to_string()))
+        req.send().await.map_err(|e| HubError::Unreachable(e.without_url().to_string()))
     }
 
     /// Maps a non-success status to an error, reading the hub's `{"error": "..."}` body.
@@ -210,7 +210,7 @@ impl HubClient {
         if !resp.status().is_success() {
             return Err(Self::error_for(resp).await);
         }
-        resp.json().await.map_err(|e| HubError::Decode(e.to_string()))
+        resp.json().await.map_err(|e| HubError::Decode(e.without_url().to_string()))
     }
 
     async fn no_content(resp: Response) -> Result<(), HubError> {
@@ -253,7 +253,7 @@ impl HubClient {
         match resp.status() {
             StatusCode::ACCEPTED => Ok(ClaimOutcome::Pending),
             s if s.is_success() => {
-                let c: Claimed = resp.json().await.map_err(|e| HubError::Decode(e.to_string()))?;
+                let c: Claimed = resp.json().await.map_err(|e| HubError::Decode(e.without_url().to_string()))?;
                 Ok(ClaimOutcome::Approved { device: Box::new(c.device), device_token: c.device_token, resolve_token: c.resolve_token })
             }
             _ => Err(Self::error_for(resp).await),

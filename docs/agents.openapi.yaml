@@ -69,6 +69,28 @@ paths:
                     type: array
                     items: {$ref: '#/components/schemas/Profile'}
         '401': {$ref: '#/components/responses/AuthenticationRequired'}
+  /api/agents/unreachable-proxies:
+    get:
+      summary: Ask the model proxy of every profile and list the profiles whose proxy does not answer
+      responses:
+        '200':
+          description: Profiles whose proxy cannot be reached from the server
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [profiles]
+                properties:
+                  profiles:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, proxy]
+                      properties:
+                        id: {type: string}
+                        name: {type: string}
+                        proxy: {type: string}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
   /api/agents/profiles/{id}:
     parameters:
       - name: id
@@ -228,11 +250,21 @@ components:
         name: {type: string, minLength: 1, maxLength: 80}
         harness: {type: string}
         mode: {type: string, enum: [fixed, auto]}
-        accounts: {type: array, minItems: 1, uniqueItems: true, items: {type: string}}
+        accounts:
+          description: At least one, except for a harness that cannot have accounts (Antigravity), which has none.
+          type: array
+          uniqueItems: true
+          items: {type: string}
         threshold: {type: integer, minimum: 10, maximum: 100}
         policy: {type: string, enum: [order, most_left]}
         on_fail: {type: string, enum: [next_account, wait, stop]}
-        proxy: {type: [string, 'null'], maxLength: 256}
+        proxy:
+          description: Base URL (http or https) of the model proxy the harness runs through.
+          type: [string, 'null']
+          maxLength: 256
+        proxy_provider:
+          description: Id of the API-key provider whose key the proxy takes. Needs a proxy.
+          type: [string, 'null']
     ProfileBody:
       $ref: '#/components/schemas/ProfileFields'
       unevaluatedProperties: false
@@ -240,7 +272,7 @@ components:
       allOf:
         - {$ref: '#/components/schemas/ProfileFields'}
         - type: object
-          required: [id, proxy]
+          required: [id, proxy, proxy_provider]
           properties:
             id: {type: string, pattern: '^[A-Za-z0-9_-]{1,64}$'}
     HarnessModels:

@@ -102,12 +102,14 @@ pub struct ShimSpec {
     pub linger_secs: Option<u64>,
 }
 
+/// The agent's arguments may hold those of its MCP servers (Codex's `-c`), and with them secrets:
+/// only their number shows.
 impl std::fmt::Debug for ShimSpec {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ShimSpec")
             .field("session", &self.session)
             .field("program", &self.program)
-            .field("args", &self.args)
+            .field("arg_count", &self.args.len())
             .field("cwd", &self.cwd)
             .field("env_keys", &self.env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>())
             .field("mem_limit_bytes", &self.mem_limit_bytes)

@@ -175,7 +175,7 @@ fn events(w: &World, id: &str) -> Vec<AgentEvent> {
 
 fn requested(w: &World, id: &str, approval_id: &str) -> Option<(String, Value, bool)> {
     events(w, id).into_iter().find_map(|e| match e {
-        AgentEvent::ApprovalRequested { approval_id: a, tool, input, needs_person } if a == approval_id => {
+        AgentEvent::ApprovalRequested { approval_id: a, tool, input, needs_person, .. } if a == approval_id => {
             Some((tool, input, needs_person))
         }
         _ => None,
@@ -431,6 +431,7 @@ async fn fr_s14_a_cancelled_call_a_dropped_request_and_an_ended_run_withdraw_the
         tool: "mcp__slow__wait".into(),
         input: json!({}),
         needs_person: true,
+        no_allow_once: false,
     };
     w.sessions.record_event(&id, &stale).unwrap();
     w.sessions.send(&id, "again").await.unwrap();
@@ -563,7 +564,11 @@ async fn fr_s14_http_mcp_registration_validates_endpoints_and_redacts_credential
     let id = created["id"].as_str().unwrap();
     let (status, listed) = call(&w.app, "GET", &format!("/api/mcp/{id}"), None, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(listed, created);
+    // The owner's write is answered with the arguments, a read with their number only.
+    let mut read = created.clone();
+    assert_eq!(read.as_object_mut().unwrap().remove("args"), Some(json!([])));
+    read["arg_count"] = json!(0);
+    assert_eq!(listed, read);
 
     let (status, _) = call(&w.app, "POST", "/api/mcp", None, Some(json!({
         "name": "missing-credential", "transport": "http", "url": remote, "credential": "unknown",

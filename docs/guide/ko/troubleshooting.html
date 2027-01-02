@@ -101,10 +101,10 @@
     <h3>dioxus-compose에서 빌드가 멈춤</h3>
     <p>
       클라이언트의 빌드는 고정된 dioxus-compose 커밋에 맞는 Compose 렌더러를 받아 옵니다. 받지
-      못하면 dioxus-compose에서 렌더러를 빌드하고 <code>DIOXUS_COMPOSE_RENDERER_DIR</code> 를 그 절대
+      못하면 compose-rust에서 렌더러를 빌드하고 <code>COMPOSE_RUST_RENDERER_DIR</code> 를 그 절대
       경로로 설정하세요. 다른 스키마로 만든 렌더러는 "this renderer was generated from a different
       schema than this crate"로 빌드를 멈추고, 빈 폴더를 가리키는 변수는
-      "<code>DIOXUS_COMPOSE_RENDERER_DIR is set to &hellip;, but no renderer is there</code>"로 멈춥니다.
+      "<code>COMPOSE_RUST_RENDERER_DIR is set to &hellip;, but no renderer is there</code>"로 멈춥니다.
     </p>
 
     <h2 id="sessions">세션 시작</h2>
@@ -192,7 +192,7 @@
           <tr><td><code>/api/hub</code> 경로가 HTTP 503으로 응답</td><td>허브가 꺼져 있습니다: 서버가 <code>EMBER_TRANSPORT=1</code> 없이, 또는 <code>EMBER_HUB_URL=off</code> 로 실행되었습니다.</td></tr>
           <tr><td><code>this server is not registered with the hub; start with POST /api/hub/link</code></td><td>먼저 서버를 연결합니다(<a href="computers.html#hub-server">컴퓨터와 허브</a>).</td></tr>
           <tr><td><code>the hub is off (EMBER_HUB_URL=off)</code>(<code>ember-node hub register</code>)</td><td><code>EMBER_HUB_URL</code> 을 지우거나 허브 주소로 설정합니다.</td></tr>
-          <tr><td><code>cannot reach the hub: &hellip;</code></td><td>네트워크와 <code>EMBER_HUB_URL</code> 을 확인합니다. 기본 주소는 바뀌는 중입니다(<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/62">#62</a>).</td></tr>
+          <tr><td><code>cannot reach the hub: &hellip;</code></td><td>darkpyonix.dev 허브는 아직 열리지 않았으므로, 기본 주소에서는 이 메시지가 맞고 다시 시도해도 같습니다. 직접 띄운 허브라면 네트워크와 <code>EMBER_HUB_URL</code> 을 확인합니다. 앱에는 "허브에 연결하지 못했습니다"로 보입니다.</td></tr>
           <tr><td><code>the link expired before it was approved (user code &hellip;)</code></td><td>연결을 다시 시작하고 더 빨리 승인합니다.</td></tr>
           <tr><td><code>this endpoint is already registered with the hub, or was removed from its account (&hellip;)</code></td><td>제거된 장치는 계정 주인이 허브에서 다시 허용하고(15분간 유효) 새 연결을 브라우저에서 승인하면 다시 합류할 수 있습니다.</td></tr>
           <tr><td><code>state: removed from the account (&hellip;)</code>(<code>ember-node hub status</code>)</td><td>누군가 허브에서 이 컴퓨터를 제거해 더 이상 게시되지 않습니다. 허브에서 다시 허용한 뒤 <code>ember-node hub register</code> 를 실행합니다.</td></tr>

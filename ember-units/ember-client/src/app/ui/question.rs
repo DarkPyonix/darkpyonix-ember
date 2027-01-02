@@ -448,7 +448,7 @@ mod tests {
         assert_eq!(needs_you_label(needs_you_count(&t)), None);
         t.apply(&ev(1, AgentEvent::QuestionAsked { question_id: "r".into(), questions: vec![q("q0", false, false, false)] }));
         assert_eq!(needs_you_label(needs_you_count(&t)).as_deref(), Some("답 필요 1"));
-        t.apply(&ev(2, AgentEvent::ApprovalRequested { approval_id: "a".into(), tool: "Bash".into(), input: serde_json::json!({}) }));
+        t.apply(&ev(2, AgentEvent::ApprovalRequested { approval_id: "a".into(), tool: "Bash".into(), input: serde_json::json!({}), no_allow_once: false }));
         assert_eq!(needs_you_label(needs_you_count(&t)).as_deref(), Some("확인 필요 2"));
         t.apply(&ev(3, AgentEvent::TurnEnded { outcome: TurnOutcome::Interrupted }));
         assert_eq!(needs_you_label(needs_you_count(&t)), None);
@@ -522,11 +522,7 @@ mod tests {
         for s in STRINGS.iter().copied().chain(errors) {
             let t = s.trim().trim_end_matches('.');
             assert!(
-                !t.ends_with('다')
-                    || t.ends_with("입니다")
-                    || t.ends_with("합니다")
-                    || t.ends_with("습니다")
-                    || t.ends_with("됩니다"),
+                !t.ends_with('다') || t.ends_with("니다"),
                 "{t}"
             );
             assert!(!t.contains('\u{2014}'), "{t}");

@@ -22,8 +22,12 @@ const OWNER: &str = "127.0.0.1:8740";
 
 fn door(auto: Option<&str>) -> EnrolDoor {
     // Port 0: every open binds a fresh port, so a closed door is told apart by a refused connect.
+    door_on("127.0.0.1:0", auto)
+}
+
+fn door_on(listen: &str, auto: Option<&str>) -> EnrolDoor {
     let mut m: HashMap<String, String> = HashMap::new();
-    m.insert(ENROL_LISTEN_VAR.into(), "127.0.0.1:0".into());
+    m.insert(ENROL_LISTEN_VAR.into(), listen.into());
     if let Some(v) = auto {
         m.insert(ENROL_AUTO_CLOSE_VAR.into(), v.into());
     }
@@ -37,10 +41,14 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_with(door(Some("1")))
+}
+
+fn fixture_with(door: EnrolDoor) -> Fixture {
     let store = Arc::new(Store::open_in_memory().unwrap());
     let comps = Computers::new(Registry::new(store.clone()), computers::default_connector());
     let enrol = Enrol::new(store);
-    let gate = DoorGate::new(door(Some("1")), enrol.clone());
+    let gate = DoorGate::new(door, enrol.clone());
     let owner = enrol::router_with_gate(
         enrol.clone(),
         DoorUrl::Url("http://127.0.0.1:9300".into()),
@@ -101,6 +109,19 @@ async fn fr_c2l_door_is_closed_without_a_pending_code_and_opens_at_mint() {
     // With codes pending the check keeps it open.
     assert!(f.gate.close_if_idle(now_ms()).await);
     f.gate.close().await;
+}
+
+#[tokio::test]
+async fn fr_c2l_a_failed_bind_cancels_the_code_and_answers_door_unavailable() {
+    // Another listener holds the door's address.
+    let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let f = fixture_with(door_on(&taken.local_addr().unwrap().to_string(), Some("1")));
+    let (st, b) = owner_call(&f.owner, "POST", "/api/computers/enrol-codes", Some(json!({"name": "laptop"}))).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{b}");
+    assert_eq!(b["error"], "door_unavailable");
+    assert!(b.get("code").is_none() && b.get("command").is_none(), "no unusable code is shown: {b}");
+    assert!(!f.enrol.has_live_enrolment(now_ms()).unwrap(), "the minted code is cancelled");
+    assert!(!f.gate.is_open().await);
 }
 
 #[tokio::test]

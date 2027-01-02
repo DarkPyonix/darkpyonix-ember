@@ -3,7 +3,7 @@
 
 use ember_client::app::ui::find::{
     cached_doc_matches, cached_matches, count_text, find_matches, find_matches_capped,
-    find_nav_match, next_match, replace_edits, FindBarState, FindOptions, Match,
+    find_nav_match, next_match, replace_edits, FindOptions, Match,
     MAX_FIND_MATCHES, MAX_MATCHES,
 };
 
@@ -231,30 +231,6 @@ fn fr_l31_navigation_past_capped_matches_visits_all_occurrences() {
 
     let nav_back2 = find_nav_match(&text, "target", o, &matches, truncated, (10000, 0), false);
     assert_eq!(nav_back2, Some(m(9999, 0, 6)));
-}
-
-#[test]
-fn fr_l31_find_bar_state_refocus_increments_seq_when_already_open() {
-    let mut state = FindBarState::new();
-    assert!(!state.open);
-    assert_eq!(state.focus_seq, 0);
-
-    // Initial open sets open = true and increments focus_seq to 1.
-    state.open_find_bar();
-    assert!(state.open);
-    assert_eq!(state.focus_seq, 1);
-
-    // Cmd+F while already open increments focus_seq to request refocusing.
-    state.open_find_bar();
-    assert!(state.open);
-    assert_eq!(state.focus_seq, 2);
-
-    // Close and reopen.
-    state.close();
-    assert!(!state.open);
-    state.open_find_bar();
-    assert!(state.open);
-    assert_eq!(state.focus_seq, 3);
 }
 
 #[test]

@@ -1043,6 +1043,8 @@ pub fn shell() {
             super::new_session::NewSessionDialog();
             // The owner claim's code entry and requests (FR-S12, #842).
             super::owner_claim::OwnerClaimSheet();
+            // A profile's model proxy that does not answer (FR-U6, #1668).
+            super::proxy_down::ProxyDownSheet();
             // The account button's sheet: 메인 서버 설정 in demo, 계정 otherwise (FR-L44.2).
             super::account::AccountSheets();
         }) };

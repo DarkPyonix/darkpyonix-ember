@@ -160,6 +160,42 @@ async fn fr_f14_a_relayed_transfer_lands_on_the_node_and_nothing_on_the_server()
 }
 
 #[tokio::test]
+async fn fr_f14_a_body_over_4_mib_is_refused_and_a_256_kib_chunk_passes() {
+    const CHUNK: usize = 256 * 1024;
+    const LIMIT: usize = 4 * 1024 * 1024;
+    let f = start().await;
+    let data: Vec<u8> = (0..2 * CHUNK).map(|i| (i % 251) as u8).collect();
+    let pre = format!("/api/computers/{}/transfers", f.pi);
+    let offer = json!({ "from": "MacBook", "files": [{ "name": "a.bin", "size": data.len(), "sha256": hex256(&data) }] });
+    let (st, v) = call(&f.app, "POST", &format!("{pre}/offers"), Some(offer)).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let chunks = format!("{pre}/{id}/chunks");
+
+    let (st, v) = call(&f.app, "POST", &chunks, Some(chunk_body(&data[..CHUNK], 0))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["done"], CHUNK);
+
+    // The second chunk in a body of exactly `len` bytes, filled up by a field nobody reads.
+    let padded = |len: usize| {
+        let mut body = chunk_body(&data[CHUNK..], CHUNK as u64);
+        body["pad"] = json!("");
+        let short = len - serde_json::to_vec(&body).unwrap().len();
+        body["pad"] = json!("x".repeat(short));
+        assert_eq!(serde_json::to_vec(&body).unwrap().len(), len);
+        body
+    };
+    let (st, _) = call(&f.app, "POST", &chunks, Some(padded(LIMIT + 1))).await;
+    assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
+    let (st, v) = call(&f.app, "GET", &format!("{pre}/{id}/resume-offset/0"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v["offset"], CHUNK, "the refused body wrote nothing");
+    let (st, v) = call(&f.app, "POST", &chunks, Some(padded(LIMIT))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["done"], data.len());
+}
+
+#[tokio::test]
 async fn fr_f14_the_server_marks_relayed_offers_as_the_owners_even_if_the_body_says_otherwise() {
     let f = start().await;
     let pre = format!("/api/computers/{}/transfers", f.pi);

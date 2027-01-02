@@ -246,11 +246,18 @@ impl BrowserInstance {
 
     pub async fn info(&self) -> BrowserInfo {
         let port = self.run.lock().await.as_ref().map(|r| r.port);
+        // A page's query and fragment can carry its login (`?code=`, `#access_token=`), and every
+        // reader of the list gets this. The view, which shows the page itself, keeps them.
+        let mut state = self.state.borrow().clone();
+        state.url = crate::computers::url_for_clients(&state.url);
+        for tab in &mut state.tabs {
+            tab.url = crate::computers::url_for_clients(&tab.url);
+        }
         BrowserInfo {
             project: self.project.clone(),
             profile_dir: self.profile_dir.clone(),
             debug_port: port,
-            state: self.state.borrow().clone(),
+            state,
         }
     }
 

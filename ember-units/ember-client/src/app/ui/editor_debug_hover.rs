@@ -169,13 +169,13 @@ impl DebugHover {
         self.left_at = None;
         let again = self.rested.take().is_some_and(|(at_uri, at)| at_uri == *uri && at == pos);
         let alt_before = std::mem::replace(&mut self.alt, alt);
+        self.rested = Some((uri.clone(), pos));
         // Only while a thread is stopped, and only in the file of the focused frame
         // (`showHover`: `sf.source.uri` is the model's).
         let Some(focus) = view.focused_location().filter(|f| same_resource(&f.uri, uri)) else {
             self.hide();
-            return RestStep::Language;
+            return if again { RestStep::Keep } else { RestStep::Language };
         };
-        self.rested = Some((uri.clone(), pos));
         if alt {
             let shown = self.shown.is_some();
             self.hide();
@@ -333,6 +333,18 @@ impl DebugHover {
         }
     }
 
+    /// Lets go of a card whose time is up at `now`, so a pointer that comes back to the expression
+    /// asks for its value again: the card is no longer on screen.
+    pub fn expire(&mut self, now: Instant) {
+        if self.gone(now) {
+            self.hide();
+        }
+    }
+
+    fn gone(&self, now: Instant) -> bool {
+        !self.on_card && self.left_at.is_some_and(|t| now.duration_since(t) >= HIDING_DELAY)
+    }
+
     pub fn enter_card(&mut self) {
         self.on_card = true;
         self.left_at = None;
@@ -369,8 +381,7 @@ impl DebugHover {
     /// The shown hover's target while the card is up at `now`.
     pub fn visible(&self, now: Instant) -> Option<&HoverTarget> {
         let shown = self.shown.as_ref()?;
-        let gone = !self.on_card && self.left_at.is_some_and(|t| now.duration_since(t) >= HIDING_DELAY);
-        (!gone).then_some(&shown.target)
+        (!self.gone(now)).then_some(&shown.target)
     }
 
     /// The expression of the card in the document `uri`, tinted as Code-OSS's `hoverHighlight`
@@ -577,7 +588,10 @@ pub(crate) mod view {
             doc.text.split('\n').nth(pos.line as usize).unwrap_or("").to_owned()
         };
         let view = s.bridge.borrow().debug().clone();
-        let step = hover(s, |h| h.rest(&view, uri, &line_text, pos, decoration, alt));
+        let step = hover(s, |h| {
+            h.expire(Instant::now());
+            h.rest(&view, uri, &line_text, pos, decoration, alt)
+        });
         match step {
             RestStep::Language => {
                 redraw(s);

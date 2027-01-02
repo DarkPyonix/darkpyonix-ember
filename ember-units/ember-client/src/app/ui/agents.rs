@@ -355,9 +355,10 @@ pub struct Profile {
     pub threshold: u8,
     pub policy: Routing,
     pub on_fail: OnFail,
-    /// The optional model proxy (FR-U6): a free-text endpoint label. `None` is the harness's
-    /// own provider.
+    /// The base URL of the model proxy (FR-U6). `None` is the harness's own provider.
     pub proxy: Option<String>,
+    /// The API-key provider whose key the proxy takes, by id. It goes with the proxy.
+    pub proxy_provider: Option<String>,
 }
 
 /// What the client knows of one account for routing: remaining usage is `None` because the
@@ -560,19 +561,27 @@ pub fn next_profile_id(profiles: &[Profile]) -> (String, String) {
     (format!("pf-{n}"), format!("새 프로필 {n}"))
 }
 
-/// A new profile: fixed on `account`, waiting on failure, 90% threshold.
-pub fn new_profile(profiles: &[Profile], harness: AgentHarness, account: &str) -> Profile {
+/// Whether a harness can have accounts of its own (FR-U1). Antigravity keeps its login in one fixed
+/// place, so its profile names no account.
+pub fn accounts_supported(h: AgentHarness) -> bool {
+    h != AgentHarness::Antigravity
+}
+
+/// A new profile: fixed on `account` (none for a harness without accounts), waiting on failure,
+/// 90% threshold.
+pub fn new_profile(profiles: &[Profile], harness: AgentHarness, account: Option<&str>) -> Profile {
     let (id, name) = next_profile_id(profiles);
     Profile {
         id,
         name,
         harness,
         mode: AccountMode::Fixed,
-        accounts: vec![account.to_string()],
+        accounts: account.map(str::to_string).into_iter().collect(),
         threshold: 90,
         policy: Routing::Order,
         on_fail: OnFail::Wait,
         proxy: None,
+        proxy_provider: None,
     }
 }
 
@@ -1050,6 +1059,7 @@ pub fn profile_to_server(p: &Profile) -> Option<crate::core::api::ServerProfile>
         }
         .into(),
         proxy: p.proxy.clone(),
+        proxy_provider: p.proxy_provider.clone(),
     })
 }
 
@@ -1079,6 +1089,7 @@ pub fn profile_from_server(p: &crate::core::api::ServerProfile) -> Option<Profil
             _ => return None,
         },
         proxy: p.proxy.clone(),
+        proxy_provider: p.proxy_provider.clone(),
     })
 }
 
@@ -1182,6 +1193,18 @@ pub const DEMO_CHOICE_NOTE: &str = "예시입니다. 서버를 호출하지 않�
 pub const ADD_FAILED: &str = "계정을 만들지 못했습니다";
 /// The check call failed.
 pub const CHECK_FAILED: &str = "로그인을 확인하지 못했습니다";
+
+/// Under the proxy address: every reader of the profile gets the address back, so it holds no login.
+pub const PROXY_LOGIN_NOTE: &str = "주소에 넣은 사용자 이름과 비밀번호는 빼고 저장합니다";
+
+/// A typed proxy address without its user name and password.
+pub fn proxy_without_login(url: &str) -> String {
+    let start = url.find("://").map_or(0, |i| i + 3);
+    let (scheme, rest) = url.split_at(start);
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = rest[..end].rsplit('@').next().unwrap_or("");
+    format!("{scheme}{host}{}", &rest[end..])
+}
 
 /// A fixed Korean sentence per HTTP status. The client's error text is English and may carry the
 /// server body or a URL, so it is never drawn (NFR-L4, FR-L17).
@@ -1713,6 +1736,7 @@ mod tests {
             policy: Routing::Order,
             on_fail: OnFail::NextAccount,
             proxy: None,
+            proxy_provider: None,
         }
     }
 
@@ -2141,7 +2165,7 @@ mod tests {
             profile_of("seed-codex", AgentHarness::Codex),
         ];
         assert_eq!(next_profile_id(&ps).0, "pf-4");
-        let p = new_profile(&ps, AgentHarness::Codex, "c1");
+        let p = new_profile(&ps, AgentHarness::Codex, Some("c1"));
         assert_eq!(p.accounts, s(&["c1"]));
         assert_eq!(p.mode, AccountMode::Fixed);
         assert_eq!(p.on_fail, OnFail::Wait);
@@ -2583,6 +2607,7 @@ mod tests {
             policy: Routing::MostLeft,
             on_fail: OnFail::NextAccount,
             proxy: None,
+            proxy_provider: None,
         }
     }
 
@@ -2640,6 +2665,16 @@ mod tests {
     fn fr_l17_account_errors_are_fixed_korean() {
         assert_eq!(account_error_ko(Some(400)), "입력을 확인하세요");
         assert_eq!(account_error_ko(Some(422)), "입력을 확인하세요");
+        // FR-N8: a login typed into the proxy address is left out, whatever has been typed so far.
+        for (typed, kept) in [
+            ("http://127.0.0.1:4000", "http://127.0.0.1:4000"),
+            ("http://u:p@", "http://"),
+            ("http://u:p@proxy:4000/v1", "http://proxy:4000/v1"),
+            ("u:p@proxy", "proxy"),
+            ("http://proxy/a@b", "http://proxy/a@b"),
+        ] {
+            assert_eq!(proxy_without_login(typed), kept, "{typed}");
+        }
         assert_eq!(account_error_ko(Some(401)), "권한이 없습니다");
         assert_eq!(account_error_ko(Some(403)), "권한이 없습니다");
         assert_eq!(account_error_ko(Some(404)), "계정을 찾을 수 없습니다");

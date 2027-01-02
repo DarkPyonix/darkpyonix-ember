@@ -187,7 +187,7 @@ struct CreateBody {
     /// An agent made from a 지식 conversation (FR-S19 (3)); the session gets that conversation as
     /// reference. It must be of this project and the session must be `agent`.
     agent_profile: Option<String>,
-    /// Account id (FR-U2); omitted = the router chooses.
+    /// Account id (FR-U2); omitted = the project's (FR-L17), else the router chooses.
     account: Option<String>,
     /// Permission mode (FR-L16a); omitted = the agent's stored mode, else `ask`.
     mode: Option<String>,

@@ -302,7 +302,6 @@ async fn serve_main() -> anyhow::Result<()> {
     // Per-harness memory limits stored by the settings API (FR-L20, FR-S8).
     sessions.load_settings();
     accounts.install(&sessions);
-    ember_server::members::install(&sessions);
     let shim = computers::find_shim();
     if shim.is_none() {
         tracing::warn!("ember-exec not found; Claude Code sessions cannot run on other computers");

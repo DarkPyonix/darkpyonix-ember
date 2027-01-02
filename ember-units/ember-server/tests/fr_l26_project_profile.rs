@@ -10,7 +10,6 @@ use ember_server::accounts::secrets::SecretBox;
 use ember_server::accounts::Accounts;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind};
-use ember_server::members::{create_member_session, MemberDef};
 use ember_server::session::{NewSession, Push, Sessions};
 use ember_server::store::Store;
 use http_body_util::BodyExt;
@@ -178,19 +177,15 @@ async fn fr_l26_deleted_account_is_reported_as_null_not_dangling() {
     assert_eq!(f.store.project_account_override("p", AgentKind::Codex).unwrap().as_deref(), Some(codex.id.as_str()));
 }
 
-fn new_session(project: &str) -> impl FnOnce(AgentKind) -> NewSession + '_ {
-    move |agent| NewSession {
+fn new_session(project: &str) -> NewSession {
+    NewSession {
         project: project.into(),
-        agent,
+        agent: AgentKind::Codex,
         cwd: std::env::temp_dir(),
         model: None,
         title: "m".into(),
         chat_mode: ember_server::store::ChatMode::Agent,
     }
-}
-
-fn pipeline_def() -> MemberDef {
-    MemberDef { harness: "codex".into(), account: None, pipeline: true, proxy: None }
 }
 
 /// The scripted adapter stands in for no real harness here, so the sessions use a fake codex
@@ -224,28 +219,34 @@ fn codex_fixture() -> Fixture {
 }
 
 #[tokio::test]
-async fn fr_l26_override_decides_the_account_of_a_pipeline_member() {
+async fn fr_l17_the_projects_choice_holds_for_every_new_session() {
     let f = codex_fixture();
     make_project(&f, "acme");
     let a = f.accounts.create(AgentKind::Codex, "a").unwrap();
     let b = f.accounts.create(AgentKind::Codex, "b").unwrap();
 
     // Without an override the router picks (a: oldest, equal use).
-    let rec = create_member_session(&f.sessions, &pipeline_def(), new_session("acme")).unwrap();
+    let rec = f.sessions.create(new_session("acme")).unwrap();
     assert_eq!(rec.account_id.as_deref(), Some(a.id.as_str()));
 
     patch(&f, "acme", json!({ "profile_overrides": { "codex": b.id } })).await;
-    let rec = create_member_session(&f.sessions, &pipeline_def(), new_session("acme")).unwrap();
+    let rec = f.sessions.create(new_session("acme")).unwrap();
     assert_eq!(rec.account_id.as_deref(), Some(b.id.as_str()), "the project's override wins over the router");
+    assert!(rec.account_reason.unwrap().starts_with("chosen by the project"));
+
+    // A conversation a person starts is a new session too.
+    let body = json!({ "project": "acme", "agent": "codex", "cwd": std::env::temp_dir(), "chat_mode": "agent" });
+    let (st, made) = call(&f.app, Method::POST, "/api/sessions", Some(body)).await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    assert_eq!(made["account_id"], json!(b.id));
 
     // Another project is not affected.
     make_project(&f, "other");
-    let rec = create_member_session(&f.sessions, &pipeline_def(), new_session("other")).unwrap();
+    let rec = f.sessions.create(new_session("other")).unwrap();
     assert_eq!(rec.account_id.as_deref(), Some(a.id.as_str()));
 
-    // An explicit account in the member definition beats the override.
-    let fixed = MemberDef { harness: "codex".into(), account: Some(a.id.clone()), pipeline: false, proxy: None };
-    let rec = create_member_session(&f.sessions, &fixed, new_session("acme")).unwrap();
+    // An account the user chose for the session beats the override.
+    let rec = f.sessions.create_with_account(new_session("acme"), Some(&a.id)).unwrap();
     assert_eq!(rec.account_id.as_deref(), Some(a.id.as_str()));
 
     // Existing sessions never change account.

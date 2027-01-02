@@ -298,6 +298,7 @@ const MIGRATIONS: &[&str] = &[
     crate::api::tools::CLI_SKILL_RECOMMENDATIONS_MIGRATION,
     crate::api::integration_cards::MIGRATION,
     crate::mcp::schema::HTTP_MIGRATION,
+    crate::members::DROP_MIGRATION,
     crate::timeline::EVENTS_AT_INDEX_MIGRATION,
     crate::api::integration_cards::GITHUB_MIGRATION,
     crate::api::tools::CLI_WEB_MIGRATION,
@@ -1117,6 +1118,25 @@ mod tests {
         let ch = store.channels(None).unwrap().remove(0).id;
         assert!(store.create_invite(&ch, "user", None).is_ok());
         assert_eq!(store.list_invites(&ch).unwrap().len(), 1);
+    }
+
+    /// INTENT D30: a session that had a proxy of its own stays, and the proxy is gone.
+    #[test]
+    fn fr_u6_old_member_proxies_are_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ember.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            migrate_up_to(&mut conn, migration_position(crate::members::DROP_MIGRATION).unwrap()).unwrap();
+            conn.execute("INSERT INTO session_proxy (session_id, endpoint) VALUES ('s1', 'http://127.0.0.1:1')", []).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len() as i64);
+        let left: i64 = store
+            .conn()
+            .query_row("SELECT count(*) FROM sqlite_master WHERE name = 'session_proxy'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
     }
 
     /// FR-L26: a database from before the project settings columns gains them in place, with

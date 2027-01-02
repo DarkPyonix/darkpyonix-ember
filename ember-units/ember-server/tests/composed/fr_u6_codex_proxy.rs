@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use ember_server::agents::codex::{proxy_config_args, CodexAdapter, PROXY_BASE_ENV, PROXY_KEY_ENV};
 use ember_server::agents::{AgentAdapter, AgentKind, StartRequest};
 use ember_server::events::{AgentEvent, TurnOutcome};
-use ember_server::members::{proxy_env, ProxySpec};
+use ember_server::members::proxy_env;
 use tokio::sync::mpsc;
 
 fn codex_bin() -> std::ffi::OsString {
@@ -60,8 +60,7 @@ fn fake_upstream() -> (u16, Seen) {
 #[test]
 fn fr_u6_codex_member_env_is_not_openai_base_url() {
     // Codex ignores OPENAI_BASE_URL (verified on codex-cli 0.164.0), so it must not be relied on.
-    let p = ProxySpec { endpoint: "http://127.0.0.1:9000".into(), key_env: None };
-    let env = proxy_env(AgentKind::Codex, &p, |_| None).unwrap();
+    let env = proxy_env(AgentKind::Codex, "http://127.0.0.1:9000", None).unwrap();
     assert!(env.iter().any(|(k, v)| k == PROXY_BASE_ENV && v == "http://127.0.0.1:9000"));
     assert!(env.iter().any(|(k, _)| k == PROXY_KEY_ENV));
     assert!(!env.iter().any(|(k, _)| k == "OPENAI_BASE_URL"));
@@ -159,11 +158,7 @@ async fn fr_u6_codex_adapter_app_server_routes_turn_through_member_proxy() {
     let (port, seen) = fake_streaming_upstream();
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
-    let p = ProxySpec {
-        endpoint: format!("http://127.0.0.1:{port}/v1"),
-        key_env: Some("K".into()),
-    };
-    let mut env = proxy_env(AgentKind::Codex, &p, |k| (k == "K").then(|| "member-app-server-key-145".into())).unwrap();
+    let mut env = proxy_env(AgentKind::Codex, &format!("http://127.0.0.1:{port}/v1"), Some("member-app-server-key-145".into())).unwrap();
     env.push(("CODEX_HOME".into(), home.path().to_string_lossy().into_owned()));
     env.push(("NO_PROXY".into(), "127.0.0.1,localhost".into()));
 

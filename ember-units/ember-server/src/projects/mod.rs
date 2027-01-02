@@ -689,7 +689,6 @@ impl Store {
             tx.execute("DELETE FROM session_forks WHERE session_id = ?1 OR parent_id = ?1", params![sid])?;
             tx.execute("DELETE FROM session_computer WHERE session_id = ?1", params![sid])?;
             tx.execute("DELETE FROM session_designated WHERE session_id = ?1", params![sid])?;
-            tx.execute("DELETE FROM session_proxy WHERE session_id = ?1", params![sid])?;
             tx.execute("DELETE FROM session_knowledge_agent WHERE session_id = ?1", params![sid])?;
             tx.execute("DELETE FROM session_prs WHERE session_id = ?1", params![sid])?;
             tx.execute("DELETE FROM session_start_commit WHERE session_id = ?1", params![sid])?;

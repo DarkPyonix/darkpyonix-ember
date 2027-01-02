@@ -303,15 +303,12 @@ impl Accounts {
 
     /// The environment that sends the session's agent through the model proxy of the profile it
     /// follows (FR-L17, FR-U6). Read at every start, so a changed profile holds from the next one.
-    /// Empty without a proxy, and for a member that names its own ([`crate::members::install`]).
+    /// Empty without a proxy.
     fn profile_proxy_env(&self, rec: &crate::store::SessionRecord) -> anyhow::Result<Vec<(String, String)>> {
         let Some(profile) = profiles::followed(&self.store, rec.agent, rec.account_id.as_deref())? else {
             return Ok(Vec::new());
         };
         let Some(endpoint) = &profile.body.proxy else { return Ok(Vec::new()) };
-        if self.store.session_proxy(&rec.id)?.is_some() {
-            return Ok(Vec::new());
-        }
         let name = &profile.body.name;
         let key = match &profile.body.proxy_provider {
             Some(id) => {
@@ -321,7 +318,7 @@ impl Accounts {
             }
             None => None,
         };
-        crate::members::proxy_env_with(rec.agent, endpoint, key)
+        crate::members::proxy_env(rec.agent, endpoint, key)
             .map_err(|e| anyhow::anyhow!("the model proxy of profile {name}: {e}"))
     }
 

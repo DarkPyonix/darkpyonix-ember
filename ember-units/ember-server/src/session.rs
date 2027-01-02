@@ -876,8 +876,9 @@ impl Sessions {
         Ok((rec, mode, effort))
     }
 
-    /// Create a session under `account`, or under the router's choice when `None` (FR-U2). The
-    /// account is fixed for the session's lifetime.
+    /// Create a session under `account`. With `None` it is the account the project names for the
+    /// agent (FR-L17, FR-L26), else the router's choice (FR-U2). The account is fixed for the
+    /// session's lifetime.
     pub fn create_with_account(
         &self,
         new: NewSession,
@@ -902,7 +903,15 @@ impl Sessions {
         }
         let router = self.account_router.lock().unwrap().clone();
         let choice = match (router, account) {
-            (Some(route), requested) => route(new.agent, requested).map_err(SessionError::Account)?,
+            (Some(route), Some(id)) => route(new.agent, Some(id)).map_err(SessionError::Account)?,
+            (Some(route), None) => {
+                let named = self.store.project_account_override(&new.project, new.agent)?;
+                let choice = route(new.agent, named.as_deref()).map_err(SessionError::Account)?;
+                match named {
+                    Some(_) => choice.map(|(id, why)| (id, why.replacen("chosen by the user", "chosen by the project", 1))),
+                    None => choice,
+                }
+            }
             (None, Some(id)) => {
                 return Err(SessionError::Account(format!("account {id}: accounts are not enabled")))
             }

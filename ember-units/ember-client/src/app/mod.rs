@@ -20,6 +20,7 @@
 //! - [`window_port`]: the port a VS Code window keeps, so its unsaved text comes back (FR-P8 (3)).
 //! - [`clock`]: the time the screens read, which a preview holds still (FR-L37).
 //! - [`login_start`]: starting the app at login (FR-P8 (4b)).
+//! - [`app_icon`]: the icon an installed web-screen app takes from its page (FR-L41.2).
 //! - [`installed_apps`]: the web-screen apps installed from the 앱 list (FR-L41.2, #1243).
 //! - [`self_update`]: the Velopack startup hook and the update check (NFR-R2, #880).
 //! - [`ui`]: the screens.
@@ -39,6 +40,7 @@ pub mod export;
 pub mod fs_watch;
 pub mod hub_pairing;
 pub mod editor_backup;
+pub mod app_icon;
 pub mod installed_apps;
 pub mod lifecycle;
 pub mod login_start;

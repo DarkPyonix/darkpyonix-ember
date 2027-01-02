@@ -12,9 +12,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use ember_platform::app_entry::{file_name_for, launch_args, valid_id, AppMode, InstallRecord};
-use ember_platform::app_install::{self, Place};
+use ember_platform::app_install::{self, Icon, Place};
 use ember_platform::os::Os;
 
+use crate::app::app_icon;
 use crate::web_window::cli::BIN_NAME;
 use crate::core::api::{WebScreen, WebSnapshotError, WebSource};
 
@@ -222,7 +223,7 @@ pub async fn list() -> Vec<InstallRecord> {
 }
 
 /// Installs `screen` in `mode` for this user: for the offline page, the server's snapshot is
-/// fetched first. Returns the apps afterwards.
+/// fetched first. The app's icon is the page's, else Ember's ([`app_icon`]). Returns the apps afterwards.
 pub async fn install(screen: WebScreen, mode: AppMode) -> Result<Vec<InstallRecord>, AppError> {
     let dir = data_dir()?;
     let window = this_web_window()?;
@@ -244,9 +245,12 @@ pub async fn install(screen: WebScreen, mode: AppMode) -> Result<Vec<InstallReco
             return Err(AppError::Io(io::Error::new(io::ErrorKind::Unsupported, "the native build is not built (FR-L41 (3))")))
         }
     };
+    let api = crate::app::services::services().client.api();
+    let icon = app_icon::of_screen(&api, &screen.id).await;
     blocking(move || {
         let homes = app_install::current_homes()?;
         let place = Place::current(&homes);
+        let icon = app_icon::for_os(icon, place.os)?;
         let apps = apps_dir(&dir);
         let id = new_id(&screen.title, |id| apps.join(id).exists());
         let rec = InstallRecord {
@@ -261,7 +265,7 @@ pub async fn install(screen: WebScreen, mode: AppMode) -> Result<Vec<InstallReco
             icon: None,
             paths: vec![],
         };
-        app_install::install_app(&apps, &place, &window, rec, None, snapshot.as_deref())?;
+        app_install::install_app(&apps, &place, &window, rec, Some(Icon { name: icon.name, bytes: &icon.bytes }), snapshot.as_deref())?;
         Ok(app_install::list_apps(&apps))
     })
     .await

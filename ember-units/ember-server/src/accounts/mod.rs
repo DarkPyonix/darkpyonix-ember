@@ -387,6 +387,20 @@ impl Accounts {
                     "account {id} is used by {used} session(s); its sessions cannot change account"
                 )));
             }
+            // A project's choice holds for each of its new sessions (FR-L17): with the account gone
+            // none of them could start.
+            let project: Option<String> = conn
+                .query_row(
+                    "SELECT p.name FROM projects p, json_each(p.profile_overrides) o
+                     WHERE p.profile_overrides IS NOT NULL AND o.value = ?1 ORDER BY p.name LIMIT 1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(anyhow::Error::from)?;
+            if let Some(project) = project {
+                return Err(AccountError::Conflict(format!("account {id} is the choice of project {project}; change it there first")));
+            }
             conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])
                 .map_err(anyhow::Error::from)?;
         }

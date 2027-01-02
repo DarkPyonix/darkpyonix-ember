@@ -298,3 +298,16 @@ async fn fr_l26_project_patch_needs_the_server_token() {
     assert_eq!(send(Some(token)).await, StatusCode::OK);
     assert!(f.store.project("p").unwrap().unwrap().profile_overrides.is_empty());
 }
+
+#[tokio::test]
+async fn fr_l17_an_account_a_project_chose_cannot_be_deleted() {
+    let f = fixture();
+    make_project(&f, "acme");
+    let account = f.accounts.create(AgentKind::Codex, "work").unwrap();
+    let (st, v) = patch(&f, "acme", json!({ "profile_overrides": { "codex": account.id } })).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let refused = f.accounts.delete(&account.id).unwrap_err().to_string();
+    assert!(refused.contains("project acme"), "{refused}");
+    patch(&f, "acme", json!({ "profile_overrides": {} })).await;
+    f.accounts.delete(&account.id).unwrap();
+}

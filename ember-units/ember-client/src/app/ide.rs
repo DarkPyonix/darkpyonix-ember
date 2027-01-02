@@ -117,6 +117,18 @@ pub fn editor_connection(launch: Option<&Result<IdeLaunch, String>>) -> EditorCo
     }
 }
 
+/// The connection of the editor window `listing` offers. A listing with no editor server is a
+/// failure for now, not a refusal: the computer answers before its editor server runs (`FR-P8` (3)).
+pub fn editor_of_listing(listing: IdeLaunch) -> Result<EditorConnection, crate::app::open_windows::LaunchError> {
+    let reason = listing.target("ember").and_then(|t| t.reason.clone());
+    let c = editor_connection(Some(&Ok(listing)));
+    if c.endpoint.is_none() && c.relay.is_none() {
+        let reason = reason.unwrap_or_else(|| "편집기 서버가 아직 실행되지 않았습니다".to_owned());
+        return Err(crate::app::open_windows::LaunchError::Transient(reason));
+    }
+    Ok(c)
+}
+
 /// The editor window's connection data (`endpoint` is `host:port`).
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct EditorConnection {

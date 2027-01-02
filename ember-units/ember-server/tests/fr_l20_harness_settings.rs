@@ -111,6 +111,7 @@ fn store_profile(store: &Store, id: &str, harness: &str) {
         policy: Policy::Order,
         on_fail: OnFail::NextAccount,
         proxy: None,
+        proxy_provider: None,
     };
     profiles::put(store, &Profile { id: id.into(), body }).unwrap();
 }

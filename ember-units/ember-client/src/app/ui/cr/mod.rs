@@ -16,6 +16,8 @@ pub mod previews;
 pub mod drawn_picture;
 #[cfg(test)]
 pub mod picture_count;
+#[cfg(test)]
+pub mod live_bytes;
 pub mod shell;
 pub mod launcher;
 pub mod notice;
@@ -54,3 +56,4 @@ pub mod key_problem;
 pub mod port_taken;
 pub mod self_update;
 pub mod owner_claim;
+pub mod proxy_down;

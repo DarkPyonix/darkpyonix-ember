@@ -20,6 +20,7 @@
 //! - [`window_port`]: the port a VS Code window keeps, so its unsaved text comes back (FR-P8 (3)).
 //! - [`clock`]: the time the screens read, which a preview holds still (FR-L37).
 //! - [`login_start`]: starting the app at login (FR-P8 (4b)).
+//! - [`app_icon`]: the icon an installed web-screen app takes from its page (FR-L41.2).
 //! - [`installed_apps`]: the web-screen apps installed from the 앱 list (FR-L41.2, #1243).
 //! - [`self_update`]: the Velopack startup hook and the update check (NFR-R2, #880).
 //! - [`ui`]: the screens.
@@ -39,7 +40,9 @@ pub mod export;
 pub mod fs_watch;
 pub mod hub_pairing;
 pub mod editor_backup;
+pub mod app_icon;
 pub mod installed_apps;
+pub mod native_app;
 pub mod lifecycle;
 pub mod login_start;
 pub mod editor_host;
@@ -96,7 +99,12 @@ pub fn launch() {
             open_windows::WindowHold::Mine(lock) => lock,
             open_windows::WindowHold::Elsewhere => {
                 open_windows::request_show(&args.window_key());
-                std::process::exit(ide::WINDOW_ALREADY_OPEN_EXIT_CODE);
+                // The window of a run that has just ended is about to close. One that stays is
+                // in front now, and is not opened twice.
+                match open_windows::hold_window_after_close(&args.window_key()) {
+                    Some(lock) => Some(lock),
+                    None => std::process::exit(ide::WINDOW_ALREADY_OPEN_EXIT_CODE),
+                }
             }
         };
         // A request from before this window is met by opening it.
@@ -220,7 +228,7 @@ pub(crate) fn prepare(platform: config::AppPlatform) -> Result<(), KeyProblem> {
 /// [`prepare`] for a process beside the shell (`helper`): the same server and credential, with no
 /// push connection, no sync and no cache writer of its own. The web screen window is one
 /// (FR-L41.4 (1)).
-pub(crate) fn prepare_as(platform: config::AppPlatform, helper: bool) -> Result<(), KeyProblem> {
+pub fn prepare_as(platform: config::AppPlatform, helper: bool) -> Result<(), KeyProblem> {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("EMBER_LOG").unwrap_or_else(|_| {

@@ -436,3 +436,46 @@ impl TarBuilder {
         self.data.extend(std::iter::repeat_n(0u8, pad));
     }
 }
+
+/// SPEC FR-L41.5 (5): a native app's program is in its folder, its OS entry starts that program
+/// with no argument, and removing the app removes it.
+#[test]
+fn fr_l41_5_a_native_app_starts_its_own_program() {
+    for os in [Os::MacOs, Os::Windows, Os::Linux] {
+        let e = env();
+        let place = e.place(os);
+        let r = install_program(&e.apps, &place, b"program", rec("board", "Board", AppMode::Native), None).unwrap();
+        let program = program_path_in(&e.apps, os, "board");
+        assert_eq!(std::fs::read(&program).unwrap(), b"program");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&program).unwrap().permissions().mode() & 0o777, 0o755);
+        }
+        assert!(r.args().is_empty());
+        let entry = os_entry_path(os, &e.home, Some(&e.appdata), &r).unwrap();
+        let at = program.to_string_lossy();
+        match os {
+            Os::MacOs => {
+                let script = std::fs::read_to_string(mac_bundle(&entry).launcher).unwrap();
+                assert!(script.contains(&*at) && !script.contains("--app"), "{script}");
+            }
+            Os::Windows => {
+                let bytes = std::fs::read(&entry).unwrap();
+                assert!(contains(&bytes, &utf16(&at)) && !contains(&bytes, &utf16("--app")));
+            }
+            _ => {
+                let text = std::fs::read_to_string(&entry).unwrap();
+                assert!(text.contains(&*at) && !text.contains("--app"), "{text}");
+            }
+        }
+        uninstall_app(&e.apps, &place, "board").unwrap();
+        assert!(!program.exists() && !entry.exists(), "{os:?}");
+    }
+    // Each kind of app has its own install.
+    let e = env();
+    let place = e.place(Os::Linux);
+    assert!(install_app(&e.apps, &place, Path::new(EXE), rec("n", "N", AppMode::Native), None, None).is_err());
+    assert!(install_program(&e.apps, &place, b"p", rec("o", "O", AppMode::OnlinePage), None).is_err());
+    assert!(list_apps(&e.apps).is_empty());
+}

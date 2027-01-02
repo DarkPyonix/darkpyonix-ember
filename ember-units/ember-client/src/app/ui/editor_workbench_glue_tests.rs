@@ -29,17 +29,20 @@ thread_local! {
     static FAKE: RefCell<Option<EditorHost>> = const { RefCell::new(None) };
     /// The folder the page under test is opened on ([`Page::open_at`]).
     static FOLDER: RefCell<String> = RefCell::new(ROOT.to_string());
+    /// Whether the page names a server and a computer, which its terminal needs.
+    static SERVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn target() -> EditorTarget {
+    let served = |text: &str| if SERVED.get() { text.to_owned() } else { String::new() };
     EditorTarget {
         project: String::new(),
         folder: FOLDER.with(|f| f.borrow().clone()),
         endpoint: String::new(),
         ose_path: String::new(),
         ticket: String::new(),
-        server_url: String::new(),
-        computer: String::new(),
+        server_url: served("http://127.0.0.1:9"),
+        computer: served("node-a"),
         relay: String::new(),
         session: String::new(),
         vscode: false,
@@ -71,6 +74,8 @@ fn describe(command: &HostCommand) -> String {
         HostCommand::Widget(uri, generation, WidgetEvent::CodeSaveRequested { version }) => {
             format!("save {} generation {generation} version {version}", uri.path)
         }
+        HostCommand::Widget(uri, _, WidgetEvent::CodeDelaySaveRequested { .. }) => format!("delay save {}", uri.path),
+        HostCommand::WriteSetting { scope, key, value } => format!("set {scope:?} {key} {}", value.clone().unwrap_or_default()),
         HostCommand::Widget(uri, _, _) => format!("widget event {}", uri.path),
         HostCommand::Restore { path, text } => format!("restore {path} text {text:?}"),
         HostCommand::RestoreWithBase { path, text, base } => format!("restore {path} text {text:?} base {base:?}"),
@@ -130,6 +135,7 @@ impl Page {
     /// Makes the host the page on `folder` talks to, connected and with `a.rs` listed.
     fn install_host(folder: &str) -> UnboundedReceiver<HostCommand> {
         FOLDER.with(|f| *f.borrow_mut() = folder.to_string());
+        SERVED.set(false);
         let (host, commands) = EditorHost::fake();
         {
             let mut state = host.state.lock().unwrap();
@@ -285,6 +291,102 @@ fn fr_l31_the_save_chord_on_the_page_asks_the_session_to_save_the_active_documen
     page.press_save();
     let sent = page.sent();
     assert!(sent.contains(&format!("save {FILE} generation 7 version 0")), "{sent:?}");
+}
+
+/// Gives the page a user's settings.json, as the host does once it was read or saved.
+fn set_user_settings(page: &mut Page, text: &str) {
+    {
+        let host = page.host();
+        let mut state = host.state.lock().unwrap();
+        state.settings.scopes.user = crate::editor::settings::parse_layer(text).expect("settings");
+        state.settings.revision += 1;
+    }
+    page.redraw();
+}
+
+fn saves(sent: Vec<String>) -> Vec<String> {
+    sent.into_iter().filter(|c| c.starts_with("save") || c.starts_with("delay save")).collect()
+}
+
+// FR-L31.17, #1652: the settings file decides 자동 저장. Turning it on saves what is unsaved, and so does
+// leaving the window in the two focus modes; the ⋯ menu writes the setting.
+#[test]
+fn fr_l31_17_auto_save_follows_the_settings() {
+    use crate::app::ui::editor_states::{view, AutoSave};
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open();
+    page.click_row();
+    page.deliver(opened(7));
+    set_user_settings(&mut page, "{}");
+    let dirty = || SessionUpdate::Dirty { uri: uri(), dirty: true };
+    page.deliver(dirty());
+    page.sent();
+    let s = super::shared();
+    let save = format!("save {FILE} generation 7 version 0");
+
+    set_user_settings(&mut page, r#"{ "files.autoSave": "afterDelay", "files.autoSaveDelay": 5 }"#);
+    assert_eq!(view::auto_save(&s), AutoSave::AfterDelay);
+    assert_eq!(saves(page.sent()), [format!("delay save {FILE}")], "turned on with an unsaved file");
+    set_user_settings(&mut page, r#"{ "files.autoSave": "onWindowChange" }"#);
+    assert_eq!(saves(page.sent()), std::slice::from_ref(&save));
+    set_user_settings(&mut page, r#"{ "files.autoSave": "onWindowChange", "editor.tabSize": 2 }"#);
+    assert_eq!(saves(page.sent()), Vec::<String>::new(), "another setting is no reason to save");
+
+    view::set_auto_save(&s, AutoSave::Off);
+    assert!(page.sent().contains(&"set User files.autoSave \"off\"".to_string()));
+    page.host().state.lock().unwrap().settings.scopes.workspace = crate::editor::settings::parse_layer(r#"{ "files.autoSave": "off" }"#).unwrap();
+    view::set_auto_save(&s, AutoSave::OnFocusChange);
+    assert!(page.sent().contains(&"set Workspace files.autoSave \"onFocusChange\"".to_string()), "where it is set, it is changed");
+}
+
+// FR-L31.6: leaving a window of the editor saves in the two focus modes, a torn-off window included.
+#[test]
+fn fr_l31_6_leaving_a_window_saves_what_is_unsaved() {
+    use crate::app::open_editors;
+    let _guard = crate::app::services::test_guard();
+    let mut w = TwoWindows::open();
+    let keys: Vec<u64> = crate::app::ui::coexist::shared_ui().editors.get_untracked().iter().map(|e| e.key).collect();
+    for (mode, saved) in [("onWindowChange", true), ("onFocusChange", true), ("off", false)] {
+        for key in &keys {
+            open_editors::set_active(*key, true);
+        }
+        set_user_settings(&mut w.page, &format!(r#"{{ "files.autoSave": "{mode}" }}"#));
+        for key in &keys {
+            w.page.deliver(SessionUpdate::Dirty { uri: UriComponents::remote("test", "/w/b.rs"), dirty: true });
+            w.page.sent();
+            open_editors::set_active(*key, false);
+            w.page.redraw();
+            let sent = saves(w.page.sent());
+            assert_eq!(sent.iter().any(|c| c.starts_with("save /w/b.rs")), saved, "{mode}: {sent:?}");
+        }
+    }
+}
+
+// FR-L31.17, #1652: `editor.wordWrap` reaches the code editor, and goes away with the setting.
+#[test]
+fn fr_l31_17_word_wrap_reaches_the_code_editor() {
+    use dioxus_compose::protocol::{Mutation, PropertyValue, decode_batch};
+    use dioxus_compose::schema::PropertyKind;
+    let _guard = crate::app::services::test_guard();
+    drop(Page::open());
+    let mut page = dioxus_compose::Host::html(app, super::page::config);
+    page.rebuild().expect("rebuild");
+    let s = super::shared();
+    s.host.state.lock().unwrap().settings.scopes.user =
+        crate::editor::settings::parse_layer(r#"{ "editor.wordWrap": "bounded", "editor.wordWrapColumn": 60 }"#).unwrap();
+    super::page::open_tab_file(&s, FILE);
+    s.host.state.lock().unwrap().updates.push(opened(7));
+    crate::app::editor_host::redraw(s.revision);
+    let mut wrap = None;
+    for frame in 1..=6_u64 {
+        let batch = page.render_frame(frame * 16_000_000).expect("render").to_vec();
+        for record in decode_batch(&batch).expect("decode") {
+            if let Mutation::SetProp { property: PropertyKind::WordWrap, value: PropertyValue::Integer(value), .. } = record {
+                wrap = Some(value);
+            }
+        }
+    }
+    assert_eq!(wrap, Some(compose_rust::code::WordWrap::Bounded(60).to_value()));
 }
 
 /// The nodes a batch made as code editors, and the nodes it asks the renderer to focus.
@@ -483,6 +585,51 @@ fn fr_l31_29_the_editor_has_the_keyboard_when_a_part_beside_it_closes() {
     assert!(!focus.is_empty() && !focus.contains(&editor), "{focus:?}");
 }
 
+// FR-L31.29 (#1666): quick open asked for from a terminal gives the keyboard back to it, as Code-OSS's
+// quick input does, and a chosen file has it.
+#[test]
+fn fr_l31_29_quick_open_from_a_terminal_goes_back_to_it() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open();
+    page.click_row();
+    page.deliver(opened(7));
+    let s = super::shared();
+    let (terminal, _frames) = crate::app::terminal_stream::TerminalHandle::recording();
+    crate::app::ui::editor_terminals::show_only(terminal);
+    SERVED.set(true);
+    let (mut stripes, mut recent) = (s.stripes, s.recent_files);
+    stripes.write().show(crate::app::ui::editor::ToolWindow::Terminal);
+    recent.set(vec![FILE.to_string()]);
+    page.redraw();
+    let terminal = |page: &Page| {
+        page.find_where("the terminal", |id| page.attr(id, "aria-label").as_deref() == Some("터미널 출력") && page.attr(id, "tabindex").as_deref() == Some("0"))
+            .expect("the terminal")
+    };
+    let quick_open = |page: &mut Page| {
+        let node = terminal(page);
+        page.dom.focus(node);
+        page.dom.render();
+        page.press_chord(Some(node), Action::Find, Code::KeyP);
+        assert!(*s.palette_open.peek(), "the chord passes the terminal");
+        page.sent();
+        page.dom.focused().filter(|field| *field != node).expect("the list's field has the keyboard")
+    };
+
+    let field = quick_open(&mut page);
+    page.dom.key_down(field, Key::Escape, Code::Escape, Modifiers::empty());
+    page.dom.render();
+    assert!(!*s.palette_open.peek());
+    assert_eq!(page.dom.focused(), Some(terminal(&page)), "the terminal has it again");
+    assert_eq!(*s.pending_focus.borrow(), None, "and the editor does not take it");
+
+    let field = quick_open(&mut page);
+    page.dom.key_down(field, Key::Enter, Code::Enter, Modifiers::empty());
+    page.dom.render();
+    assert!(!*s.palette_open.peek());
+    assert!(page.sent().contains(&format!("focus {FILE}")), "the chosen file has it");
+    assert_ne!(page.dom.focused(), Some(terminal(&page)));
+}
+
 // FR-L31.29: with no file open the page itself takes the keyboard back, so the shortcuts go on.
 #[test]
 fn fr_l31_29_the_page_has_the_keyboard_when_a_part_closes_and_no_file_is_open() {
@@ -577,6 +724,90 @@ fn fr_l31_42_a_secondary_press_in_the_gutter_opens_the_menu_of_its_line() {
     };
     assert_eq!(press(None), None, "over the text");
     assert_eq!(press(Some(0)), Some(1));
+}
+
+// FR-L31.42: a live session's debug toolbar stands where 작업 중지 is, and Shift+F5 stops the shown
+// session, else the running task (Ctrl+C to its terminal).
+#[test]
+fn fr_l31_42_the_debug_toolbar_replaces_the_task_stop_and_shift_f5_stops_what_runs() {
+    use crate::app::terminal_stream::{input_frame, TerminalHandle};
+    use crate::app::ui::keymap::Keymap;
+    use crate::editor::debugger::{DebugRequest, DebugUpdate, SessionInfo, SessionState};
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open();
+    let mut keymap = super::shared().keymap;
+    keymap.set(Keymap::VsCode);
+    page.redraw();
+    let (task, mut frames) = TerminalHandle::recording();
+    crate::app::ui::editor_tasks::view::set_run("build", task.clone());
+    let mut written = move || std::iter::from_fn(|| frames.try_recv().ok()).collect::<Vec<String>>();
+    let ctrl_c = [input_frame(&[3])];
+    let shift_f5 = |page: &mut Page| {
+        let root = page.find("class", "ed").expect("the page's key listener (.ed)");
+        page.dom.key_down(root, Key::F5, Code::F5, Modifiers::SHIFT);
+        page.dom.render();
+    };
+    let stops = |page: &mut Page| {
+        let mut out = Vec::new();
+        while let Ok(command) = page.commands.try_recv() {
+            if let HostCommand::Debug(request) = command {
+                out.push(request);
+            }
+        }
+        out
+    };
+    let sessions = |state: Option<SessionState>| {
+        let session = state.map(|state| SessionInfo {
+            id: "s".into(),
+            name: "test".into(),
+            debug_type: "lldb".into(),
+            request: "launch".into(),
+            parent: None,
+            state,
+            thread_id: None,
+            frame_id: None,
+            can_set_variables: false,
+            no_debug: false,
+        });
+        let active = session.as_ref().map(|s| s.id.clone());
+        SessionUpdate::Debug(DebugUpdate::Sessions { sessions: session.into_iter().collect(), active })
+    };
+
+    // No session: 작업 중지 and Shift+F5 stop the task.
+    let button = page.find("aria-label", "작업 중지").expect("작업 중지 without a session");
+    let place = page.parent(button);
+    assert_eq!(page.find("class", "ed-debug-toolbar"), None);
+    page.click("aria-label", "작업 중지");
+    assert_eq!(written(), ctrl_c);
+    shift_f5(&mut page);
+    assert_eq!(written(), ctrl_c);
+    assert!(stops(&mut page).is_empty());
+
+    // A session: its toolbar is in that place, and Shift+F5 leaves the task alone.
+    page.deliver(sessions(Some(SessionState::Running)));
+    page.redraw();
+    let toolbar = page.find("class", "ed-debug-toolbar").expect("the debug toolbar");
+    assert_eq!(page.parent(toolbar), place);
+    assert_eq!(page.find("aria-label", "작업 중지"), None);
+    stops(&mut page);
+    shift_f5(&mut page);
+    assert_eq!(stops(&mut page), [DebugRequest::Stop { session: Some("s".into()) }]);
+    assert_eq!(written(), Vec::<String>::new());
+
+    // The session ended: 작업 중지 is back, and the key is the task's again.
+    page.deliver(sessions(None));
+    page.redraw();
+    assert_eq!(page.find("class", "ed-debug-toolbar"), None);
+    let button = page.find("aria-label", "작업 중지").expect("작업 중지 after the session");
+    assert_eq!(page.parent(button), place);
+    shift_f5(&mut page);
+    assert_eq!(written(), ctrl_c);
+    assert!(stops(&mut page).is_empty());
+
+    // A task that ended gets nothing.
+    task.exits(0);
+    shift_f5(&mut page);
+    assert_eq!(written(), Vec::<String>::new());
 }
 
 // FR-L31.42 (#1158): the menu in the page. 조건부 중단점 추가 opens the empty editor and closes the menu,
@@ -2083,6 +2314,65 @@ fn fr_e3_hover_renders_markdown_instead_of_raw_syntax() {
     super::set_hover_rect((0, 0, 0), None);
 }
 
+/// FR-E3, #1647: nothing in the card runs past its right edge. A long line of code wraps, as in
+/// Code-OSS, and so does a single word with no place to break.
+#[test]
+fn fr_e3_a_long_line_wraps_inside_the_hover_card() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open_styled();
+    page.click_row();
+    page.deliver(opened(7));
+    let word = "W".repeat(200);
+    let signature = format!("fn open({})", ["a_rather_long_parameter: Option<String>"; 8].join(", "));
+    let value = format!("```short\nfn f()\n```\n\n```long\n{signature}\n```\n\n```word\n{word}\n```\n\n{word}\n\n- {word}");
+    page.deliver(SessionUpdate::Hover(crate::editor::hover::HoverPopup {
+        doc: uri().key(),
+        generation: 7,
+        pos: crate::editor::WidgetPos::new(0, 5),
+        range: Some(crate::editor::WidgetRange::new(crate::editor::WidgetPos::new(0, 3), crate::editor::WidgetPos::new(0, 7))),
+        diagnostics: vec![crate::editor::diagnostics::HoverDiagnostic {
+            owner: "test".into(),
+            severity: crate::editor::widget::Severity::Error,
+            message: word.clone(),
+            source: None,
+            code: None,
+        }],
+        contents: vec![crate::editor::hover::MarkdownString { value, is_trusted: false, support_theme_icons: false, support_html: false, raw: serde_json::Value::Null }],
+        complete: true,
+    }));
+    super::set_hover_rect((7, 0, 3), Some(compose_rust::code::CodeRect::new(40.0, 60.0, 2.0, 18.0)));
+    page.redraw();
+    let card = page.find("data-ed", "hover-card").expect("the card");
+    let code = |page: &Page, lang: &str| page.find("data-lang", lang).unwrap_or_else(|| panic!("the {lang} block"));
+    let (short, long, one_word) = (code(&page, "short"), code(&page, "long"), code(&page, "word"));
+    // The blocks that hold the word alone: the diagnostic, the paragraph and the list's text.
+    let doc = page.dom.document();
+    let mut of_word: Vec<NodeId> = Vec::new();
+    let mut open = vec![card];
+    while let Some(id) = open.pop() {
+        let node = doc.get_node(id).expect("node");
+        // A bare `div` only wraps the block that is looked for.
+        let wrapper = node.element_data().is_some_and(|e| &*e.name.local == "div") && page.attr(id, "style").is_none();
+        if id != one_word && !wrapper && node.element_data().is_some() && node.text_content() == word {
+            of_word.push(id);
+        } else {
+            open.extend(node.children.iter().copied());
+        }
+    }
+    assert_eq!(of_word.len(), 3, "the diagnostic, the paragraph and the list item's text");
+    let mut nodes = vec![("card", card), ("short", short), ("long", long), ("word", one_word)];
+    nodes.extend(of_word.iter().map(|id| ("text", *id)));
+    let boxes = page.boxes(&nodes);
+    let (card, line) = (boxes[0], boxes[1].3);
+    assert!(card.2 <= 480.0 && line > 0.0, "{boxes:?}");
+    for (i, (name, _)) in nodes.iter().enumerate().skip(2) {
+        let (x, _, width, height) = boxes[i];
+        assert!(x + width <= card.0 + card.2 + 0.5, "{name} {i} runs past the card: {boxes:?}");
+        assert!(height > line * 1.5, "{name} {i} stays on one line: {boxes:?}");
+    }
+    super::set_hover_rect((0, 0, 0), None);
+}
+
 #[test]
 fn fr_e3_hover_positioning_uses_window_height() {
     use compose_rust::protocol::HostEvent;
@@ -3000,7 +3290,9 @@ fn fr_l31_5_a_press_on_a_tab_never_moves_the_window() {
 
 fn tab_menu_items(page: &Page) -> Vec<NodeId> {
     let menu = page.find_where("the tab menu", |id| page.attr(id, "class").as_deref() == Some("ed-menu ed-tabmenu")).expect("the tab menu");
-    page.connected().into_iter().filter(|&id| page.attr(id, "role").as_deref() == Some("menuitem") && is_inside(page, id, menu)).collect()
+    // In the order they are drawn: a menu opened again reuses node ids, so id order is not menu order.
+    let children = page.dom.document().get_node(menu).expect("the menu's node").children.clone();
+    children.into_iter().filter(|&id| page.attr(id, "role").as_deref() == Some("menuitem")).collect()
 }
 
 // FR-L31.5 (#1658): a right press at a place on the page opens the menu of the tab drawn there, and
@@ -3073,6 +3365,71 @@ fn fr_l31_5_escape_closes_a_tab_menu_the_pointer_opened_and_gives_the_file_the_k
         assert_eq!(page.sent().iter().filter(|c| *c == "focus /w/a.rs").count(), 1, "the open file takes the keyboard");
         assert_eq!(super::shared().pending_focus.borrow_mut().take().as_deref(), Some("/w/a.rs"), "its editor as well, not the session alone");
     }
+}
+
+// FR-L31.29 (#1673): a tab closed from its menu leaves the keyboard in the editor of the current tab,
+// and on the page when no file is left. It was lost with the menu, and no shortcut worked.
+#[test]
+fn fr_l31_29_closing_a_tab_from_its_menu_gives_the_keyboard_back() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = page_with_three_tabs();
+    for (generation, path) in [(1, "/w/a.rs"), (2, "/w/b.rs"), (3, "/w/c.rs")] {
+        page.deliver(SessionUpdate::Opened { uri: UriComponents::remote("test", path), generation, text: "x".into(), language_id: "rust".into(), tab_width: 4 });
+    }
+    let s = super::shared();
+    s.pending_focus.borrow_mut().take();
+    let mut tab_menu = s.tab_menu;
+    let mut choose = |page: &mut Page, path: &str, item: usize| {
+        tab_menu.set(Some(super::TabMenu { path: path.into(), x: 340.0, y: 60.0, by_key: false }));
+        page.redraw();
+        let node = tab_menu_items(page)[item];
+        page.dom.focus(node);
+        s.pending_focus.borrow_mut().take();
+        page.dom.click_node(node);
+    };
+    choose(&mut page, "/w/b.rs", 0);
+    page.dom.render();
+    assert_eq!(tab_order(), ["/w/a.rs", "/w/c.rs"]);
+    assert_eq!(s.pending_focus.borrow_mut().take().as_deref(), Some("/w/a.rs"), "the editor of the current tab");
+
+    // 모두 닫기 is the fourth item.
+    choose(&mut page, "/w/a.rs", 3);
+    page.dom.render();
+    assert_eq!(tab_order(), Vec::<String>::new());
+    page.press_chord(None, Action::Find, Code::KeyP);
+    assert!(*s.palette_open.peek(), "the chord reaches the page");
+}
+
+// FR-L31.29 (#1673): the file tree's context menu has the keyboard while it is open. Escape closes it,
+// in the menu and on the page, and the row it was opened on has the keyboard again.
+#[test]
+fn fr_l31_29_escape_closes_the_file_trees_menu_and_gives_the_row_the_keyboard_back() {
+    use crate::app::ui::editor_tree_menu::{self as tm, TreeMenuAt};
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open();
+    page.click_row();
+    let row = |page: &Page| page.find_where("the a.rs tree row", |id| page.attr(id, "role").as_deref() == Some("treeitem") && page.attr(id, "aria-label").as_deref() == Some("a.rs")).expect("the row");
+    for (at, on_page) in [(TreeMenuAt::Keyboard, false), (TreeMenuAt::Pointer { x: 40.0, y: 200.0 }, false), (TreeMenuAt::Pointer { x: 40.0, y: 200.0 }, true)] {
+        tm::open(at);
+        page.redraw();
+        let item = |page: &Page, label: &str| page.find("aria-label", label).unwrap_or_else(|| panic!("no item {label}"));
+        assert_eq!(page.dom.focused(), Some(item(&page, "새 파일")), "{at:?}: the menu has the keyboard");
+        page.dom.key_down(item(&page, "새 파일"), Key::ArrowDown, Code::ArrowDown, Modifiers::empty());
+        page.dom.render();
+        assert_eq!(page.dom.focused(), Some(item(&page, "새 폴더")), "{at:?}: Down");
+        let node = if on_page { page.find("class", "ed").expect("the page's key listener (.ed)") } else { item(&page, "새 폴더") };
+        page.dom.key_down(node, Key::Escape, Code::Escape, Modifiers::empty());
+        page.dom.render();
+        assert_eq!(tm::open_menu(), None, "{at:?}, on the page: {on_page}");
+        assert_eq!(page.dom.focused(), Some(row(&page)), "{at:?}, on the page: {on_page}");
+    }
+    // 이름 바꾸기 opens a field, which keeps the keyboard.
+    tm::open(TreeMenuAt::Keyboard);
+    page.redraw();
+    page.click("aria-label", "이름 바꾸기");
+    let focused = page.dom.focused().expect("something has the keyboard");
+    assert_ne!(focused, row(&page));
+    assert!(super::shared().prompt.peek().is_some());
 }
 
 // FR-B5: two windows of one editor share the documents, so which one a window shows is its own

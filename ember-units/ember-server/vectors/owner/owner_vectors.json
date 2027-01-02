@@ -240,6 +240,11 @@
       "class": "token"
     },
     {
+      "method": "GET",
+      "template": "/api/agents/unreachable-proxies",
+      "class": "token"
+    },
+    {
       "method": "PUT",
       "template": "/api/agents/{agent}/settings",
       "class": "owner"
@@ -1372,6 +1377,21 @@
     {
       "method": "GET",
       "template": "/api/web",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/web-native/{screen}",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/web-native/{screen}",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/web-native/{screen}/app",
       "class": "token"
     },
     {

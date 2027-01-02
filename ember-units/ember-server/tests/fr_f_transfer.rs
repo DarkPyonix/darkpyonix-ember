@@ -336,3 +336,58 @@ async fn fr_f9_auto_accept_skips_only_the_question() {
     let (st, v) = offer_from(&app, other, offer("b", 5)).await;
     assert_eq!((st, v["status"].as_str()), (StatusCode::CREATED, Some("offered")), "{v}");
 }
+
+/// FR-F9, #1656: a removed device's transfers and offers end with it, whether it was removed by hand
+/// or on the hub. Another device's stay.
+#[tokio::test]
+async fn fr_f9_a_removed_device_loses_its_transfers_and_offers() {
+    for on_the_hub in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = Devices::open(Arc::new(Store::open_in_memory().unwrap())).unwrap();
+        let (gone, stays) = (SecretKey::generate().peer_id(), SecretKey::generate().peer_id());
+        if on_the_hub {
+            devices.sync_from_hub(&[(gone, "old phone".into())]).unwrap();
+        } else {
+            devices.add(gone, "old phone").unwrap();
+        }
+        devices.add(stays, "laptop").unwrap();
+        let app = transfers::router(TransferManager::new(dir.path(), Some(devices.clone()), None));
+        let offer = |name: &str| json!({ "from": "phone", "files": [{ "name": name, "size": 4 }] });
+        let mut ids = Vec::new();
+        for (peer, name) in [(gone, "running.bin"), (gone, "checked.bin"), (gone, "waiting.bin"), (stays, "mine.bin"), (stays, "asked.bin")] {
+            let (st, made) = offer_from(&app, peer, offer(name)).await;
+            assert_eq!(st, StatusCode::CREATED);
+            ids.push(made["id"].as_str().unwrap().to_owned());
+        }
+        for id in [&ids[0], &ids[1], &ids[3]] {
+            assert_eq!(call_json(&app, "POST", &format!("/api/transfers/offers/{id}/accept"), None).await.0, StatusCode::OK);
+            let chunk = json!({ "file": 0, "offset": 0, "data_base64": base64::engine::general_purpose::STANDARD.encode(b"ab") });
+            assert_eq!(call_json(&app, "POST", &format!("/api/transfers/{id}/chunks"), Some(chunk)).await.0, StatusCode::OK);
+        }
+        // One of them failed: it came to its end too early.
+        assert_ne!(call_json(&app, "POST", &format!("/api/transfers/{}/complete", ids[1]), None).await.0, StatusCode::OK);
+
+        if on_the_hub {
+            devices.sync_from_hub(&[]).unwrap();
+        } else {
+            devices.remove(&gone).unwrap();
+        }
+
+        let (_, now) = call_json(&app, "GET", "/api/transfers", None).await;
+        let listed = |list: &str| -> Vec<String> { now[list].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap().to_owned()).collect() };
+        assert_eq!(listed("transfers"), [ids[3].clone()], "hub: {on_the_hub}");
+        assert_eq!(listed("pending_offers"), [ids[4].clone()]);
+        let history = now["history"].as_array().unwrap();
+        assert_eq!(history.len(), 3);
+        for id in &ids[..3] {
+            let row = history.iter().find(|r| r["id"] == *id).expect("in the history");
+            assert_eq!((&row["result"], &row["reason"]), (&json!("cancelled"), &json!("device_removed")));
+        }
+        let partial: Vec<String> = std::fs::read_dir(dir.path().join("received/.partial")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        assert_eq!(partial, [ids[3].clone()], "only the other device's partial files are left");
+
+        let (st, _) = call_json(&app, "POST", &format!("/api/transfers/offers/{}/accept", ids[2]), None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "a withdrawn offer is not accepted");
+        assert_eq!(offer_from(&app, gone, offer("again.bin")).await.0, StatusCode::FORBIDDEN);
+    }
+}

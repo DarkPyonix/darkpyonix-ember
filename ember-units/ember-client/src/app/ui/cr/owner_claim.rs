@@ -8,7 +8,7 @@
 use compose_rust::runtime::{mutable_state_of, remember};
 use compose_rust::ui::Modifier;
 
-use super::components::{AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, Label, SheetFooter};
+use super::components::{AppButton, ButtonKind, EmberField, EmberSheetFooted, FieldOptions, Label};
 use super::theme::*;
 use crate::app::owner_claim::{self as claim, ClaimView, Prompt};
 use crate::app::ui::coexist::shared_ui;
@@ -41,7 +41,7 @@ fn OwnerClaimForm(view: &ClaimView, prompt: Prompt) {
         let v = view.clone();
         move || dismiss(&v)
     };
-    EmberSheet(title, true, close.clone(), None, || {
+    EmberSheetFooted(title, true, close.clone(), || {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[4]), content = || match &prompt {
             Prompt::Code { holders, left, checking } => {
                 Label(claim::CODE_LINE, Fs::Sm, Weight::Regular, None, Some(4));
@@ -81,38 +81,37 @@ fn OwnerClaimForm(view: &ClaimView, prompt: Prompt) {
                 }
             }
         }) };
-        SheetFooter(|| match &prompt {
-            Prompt::Code { checking, .. } => {
-                AppButton(claim::LATER, None, ButtonKind::Default, true, true, false, close.clone());
-                let typed = code.get();
-                let send = code;
-                AppButton(claim::SUBMIT, None, ButtonKind::Primary, true, !checking && !typed.trim().is_empty(), false, move || {
-                    submit(&send.get_untracked());
-                    send.set(String::new());
-                });
-            }
-            Prompt::Refused { .. } => {
-                AppButton(claim::CLOSE, None, ButtonKind::Default, true, true, false, close.clone());
-                AppButton(claim::RETRY, None, ButtonKind::Primary, true, true, false, move || {
-                    if let Some(h) = claim::handle() {
-                        h.retry();
-                    }
-                });
-            }
-            Prompt::Pending { claim: c, .. } => {
-                let id = c.claim;
-                AppButton(claim::DENY, None, ButtonKind::Destructive, true, true, false, move || {
-                    if let Some(h) = claim::handle() {
-                        h.deny(id);
-                    }
-                });
-                AppButton(claim::APPROVE, None, ButtonKind::Primary, true, true, false, move || {
-                    if let Some(h) = claim::handle() {
-                        h.approve(id);
-                    }
-                });
-            }
-        });
+    }, || match &prompt {
+        Prompt::Code { checking, .. } => {
+            AppButton(claim::LATER, None, ButtonKind::Default, true, true, false, close.clone());
+            let typed = code.get();
+            let send = code;
+            AppButton(claim::SUBMIT, None, ButtonKind::Primary, true, !checking && !typed.trim().is_empty(), false, move || {
+                submit(&send.get_untracked());
+                send.set(String::new());
+            });
+        }
+        Prompt::Refused { .. } => {
+            AppButton(claim::CLOSE, None, ButtonKind::Default, true, true, false, close.clone());
+            AppButton(claim::RETRY, None, ButtonKind::Primary, true, true, false, move || {
+                if let Some(h) = claim::handle() {
+                    h.retry();
+                }
+            });
+        }
+        Prompt::Pending { claim: c, .. } => {
+            let id = c.claim;
+            AppButton(claim::DENY, None, ButtonKind::Destructive, true, true, false, move || {
+                if let Some(h) = claim::handle() {
+                    h.deny(id);
+                }
+            });
+            AppButton(claim::APPROVE, None, ButtonKind::Primary, true, true, false, move || {
+                if let Some(h) = claim::handle() {
+                    h.approve(id);
+                }
+            });
+        }
     });
 }
 

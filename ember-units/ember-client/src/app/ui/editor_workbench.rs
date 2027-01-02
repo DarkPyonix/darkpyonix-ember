@@ -434,6 +434,9 @@ fn init_torn_off(editor: &crate::app::open_editors::OpenEditor) -> bool {
         let main = crate::app::open_editors::window_of(editor.main_key()).and_then(shared_in)?;
         let root = dioxus_compose::html::prelude::dioxus_core::ScopeId::ROOT;
         dioxus_compose::current_window().set_zoom_level(crate::app::services::services().ui.prefs.get_untracked().editor_zoom_level);
+        // Leaving the window is an auto-save moment (FR-L31.6), and the main page acts on it.
+        let revision = main.revision;
+        crate::app::open_editors::on_window_change(move || crate::app::editor_host::redraw(revision));
         let (mut tabs, mut goto, mut focus) = (EditorTabs::default(), None, None);
         if let Some(handed) = super::editor_torn::take_handed(editor.key) {
             goto = handed.caret.map(|(line, col)| PendingGoto { id: 1, path: handed.tab.path().to_owned(), line, col });
@@ -670,6 +673,8 @@ fn editor_pane() -> Element {
     // FR-L31.42: the line a thread is stopped at is tinted over the document's own decorations.
     let decorations = super::editor_debug::decorations(&s, &uri, version, compose_rust::code::Decorations::from_bytes(doc.decoration_bytes.clone()));
     let document_key = crate::app::ui::editor::document_key(&s.computer, &s.folder, &uri);
+    // FR-L31.17: `editor.wordWrap`, for the document's language.
+    let word_wrap = crate::app::ui::editor_settings::word_wrap(&s.host.state.lock().unwrap().settings.editor(Some(&doc.language_id)));
     let change_s = s.clone(); let change_uri = uri.clone();
     let save_s = s.clone(); let save_uri = uri.clone();
     let hover_s = s.clone(); let hover_uri = uri.clone();
@@ -693,7 +698,7 @@ fn editor_pane() -> Element {
         fixed_gutter_columns: crate::app::ui::fonts::CODE_FIXED_GUTTER_COLUMNS,
         content_padding_dp: Some(crate::app::ui::fonts::CODE_CONTENT_PADDING),
         // FR-L31.27 (compose-rust#1078): `->` and `=>` as separate glyphs, as the mockup and Code-OSS draw them.
-        font_feature_settings: crate::app::ui::fonts::CODE_FONT_FEATURES,
+        font_feature_settings: crate::app::ui::fonts::CODE_FONT_FEATURES, word_wrap,
         colors: crate::app::ui::fonts::CODE_EDITOR_COLORS,
         // FR-L31.13: the language chords from the focused code (compose-rust#554), Cmd/Ctrl+click to a
         // definition (compose-rust#555) and the caret a list opens under (compose-rust#553).
@@ -1187,6 +1192,10 @@ pub mod page {
         palette: bool,
         /// The rename field, or a list of the language features that is typed in.
         sheet: bool,
+        /// A tab's menu or one of the file tree's.
+        menu: bool,
+        /// The question about unsaved changes.
+        question: bool,
     }
 
     impl Parts {
@@ -1197,11 +1206,13 @@ pub mod page {
                 || (before.find && !self.find)
                 || (before.palette && !self.palette)
                 || (before.sheet && !self.sheet)
+                || (before.menu && !self.menu)
+                || (before.question && !self.question)
         }
     }
 
-    /// Gives the keyboard back when a tool window, the find bar, the quick open list or a sheet has
-    /// closed (FR-L31.29), whichever button, key or command closed it: to the code editor, as
+    /// Gives the keyboard back when a tool window, the find bar, the quick open list, a sheet, a menu of
+    /// a tab or of the file tree, or the question about unsaved changes has closed (FR-L31.29), whichever button, key or command closed it: to the code editor, as
     /// Code-OSS's `setPanelHidden`, `setSideBarHidden` and `closeFindWidget` do, or to the page when
     /// it shows none (`editor_shown`), so the window's shortcuts keep working. Something that asked
     /// for the keyboard in the same step keeps it. Called by the page on every render.
@@ -1213,10 +1224,21 @@ pub mod page {
             find: *s.find.open.read(),
             palette: *s.palette_open.read(),
             sheet: crate::app::ui::editor_language::view::typed_sheet_up(s),
+            menu: s.tab_menu.read().is_some() || crate::app::ui::editor_tree_menu::open_menu().is_some(),
+            question: s.close_confirm.read().is_some(),
         };
+        // The tree's name field and its question about a deletion take the keyboard themselves.
+        let tree_asks = s.prompt.read().is_some();
         let before = SHOWN_PARTS.with(|parts| parts.replace(now));
         let asked = KEYBOARD_ASKED.with(|asked| asked.replace(false));
-        if !now.closed_since(&before) || asked || now.palette || now.sheet || modal_up(s) || s.pending_focus.borrow().is_some() {
+        if !now.closed_since(&before) || asked || now.palette || now.sheet || now.menu || tree_asks || modal_up(s) || s.pending_focus.borrow().is_some() {
+            return;
+        }
+        // Code-OSS's quick input gives the keyboard to what had it before, while that is on screen
+        // (`quickInputController.ts` `hide`).
+        let from_terminal = before.palette && PALETTE_FROM_TERMINAL.with(|from| from.replace(false));
+        if from_terminal && now.bottom == Some(ToolWindow::Terminal) {
+            focus_terminal();
             return;
         }
         let path = s.current_document(&s.bridge.borrow()).map(|d| d.uri.path.clone());
@@ -1256,6 +1278,10 @@ pub mod page {
 
     fn open_palette(s: &Shared, mode: crate::app::ui::palette::Mode) {
         let (mut open, mut query, mut sel, mut palette_mode) = (s.palette_open, s.palette_query, s.palette_sel, s.palette_mode);
+        // Another list in the place of an open one goes back to where the first was asked from.
+        if !*open.read() {
+            PALETTE_FROM_TERMINAL.with(|from| from.set(terminal_has_focus()));
+        }
         palette_mode.set(mode);
         // The list has the keyboard now, also when a file asked for earlier opens after it.
         s.pending_focus.borrow_mut().take();
@@ -1339,7 +1365,7 @@ pub mod page {
                 keymap_sig.set(k);
                 crate::app::services::services().ui.update_prefs(|p| p.keymap = k);
             }
-            MenuCommand::AutoSave(mode) => crate::app::ui::editor_states::view::set_auto_save(mode),
+            MenuCommand::AutoSave(mode) => crate::app::ui::editor_states::view::set_auto_save(s, mode),
             MenuCommand::CloseEditor => crate::app::services::services().ui.close_editor(crate::app::open_editors::current()),
         }
     }
@@ -1437,7 +1463,7 @@ pub mod page {
             } else {
                 let mut items = items_for_workbench(mode, keymap, Os::current(), &s.folder, &files, &ext_commands, &recent);
                 if matches!(mode, crate::app::ui::palette::Mode::Commands | crate::app::ui::palette::Mode::Everything) {
-                    items.to_mut().extend(crate::app::ui::editor_menu::palette_items(keymap, crate::app::ui::editor_states::view::auto_save()));
+                    items.to_mut().extend(crate::app::ui::editor_menu::palette_items(keymap, crate::app::ui::editor_states::view::auto_save(s)));
                 }
                 let ranked = rank(file_q, &items);
                 (items, ranked, suffix)
@@ -1889,7 +1915,7 @@ pub mod page {
                 }
             }
             MdBlock::Code { lang, text } => rsx! {
-                div { "data-lang": "{lang}", style: "margin:var(--sp1) 0; padding:var(--sp1) var(--sp2); background:var(--surface-2); border-radius:var(--r-xs); font-family:var(--mono); font-size:var(--fs-xs); white-space:pre; overflow-x:auto;", "{text}" }
+                div { "data-lang": "{lang}", style: "margin:var(--sp1) 0; padding:var(--sp1) var(--sp2); background:var(--surface-2); border-radius:var(--r-xs); font-family:var(--mono); font-size:var(--fs-xs); white-space:pre-wrap;", "{text}" }
             },
             MdBlock::Rule => rsx! { div { role: "separator", style: "border-top:1px solid var(--line); margin:var(--sp1) 0;" } },
         }
@@ -1922,8 +1948,8 @@ pub mod page {
         let keymap = *s.keymap.read();
         let name = key_name(&event.key());
         if event.key() == Key::Escape && !m.contains(Modifiers::CONTROL) && !m.contains(Modifiers::ALT) && !m.contains(Modifiers::META) && !m.contains(Modifiers::SHIFT) {
-            // Escape ends a tab drag, or closes the tab menu, and does nothing else (FR-L31.5).
-            if cancel_tab_drag(s) || close_tab_menu(s) {
+            // Escape ends a tab drag, or closes a menu of a tab or the file tree, and does nothing else (FR-L31.5).
+            if cancel_tab_drag(s) || close_tab_menu(s) || close_tree_menu(s) {
                 event.prevent_default();
                 return;
             }
@@ -2112,6 +2138,9 @@ pub mod page {
             if let crate::editor::SessionUpdate::Closed { uri } = &update { s.uris.borrow_mut().remove(&uri.path); }
             if let crate::editor::SessionUpdate::Opened { uri, .. } = &update { s.open_errors.borrow_mut().remove(&uri.path); crate::app::ui::editor_scm::view::open_settled(&uri.path); }
             if let crate::editor::SessionUpdate::Saved { uri } = &update { saved_paths.push(uri.path.clone()); }
+            if let crate::editor::SessionUpdate::FormattedForSave { uri, version } = &update {
+                for w in s.windows() { let mut tabs = w.tabs; tabs.write().save_moved(&uri.path, *version); }
+            }
             // Hot exit (FR-L31.6a): the disk text of a restored buffer, or its failed open.
             crate::app::editor_backup::view::on_update(&s, &update);
             crate::app::ui::editor_debug::on_update(&s, &update);
@@ -2948,19 +2977,30 @@ pub mod page {
         let plus_open = menu_at == Some(tm::TreeMenuAt::Plus);
         let mut tree_revision = s.revision;
         let mut key_revision = s.revision;
+        let tree_key_s = s.clone();
         let tree_menu = match menu_at {
             None => rsx! {},
             Some(at) => {
                 let entries = at.entries(tree_menu_state);
                 let style = at.style();
                 let mac = matches!(Os::current(), Os::Mac);
-                let mut scrim_rev = s.revision;
-                let mut scrim_rev2 = s.revision;
+                let (scrim_s, scrim_s2, menu_key_s) = (s.clone(), s.clone(), s.clone());
+                // The items alone, in order: the arrows pass over the lines between them.
+                let can_run: Vec<bool> = entries.iter().filter_map(|e| match e { TreeMenuEntry::Item(_, enabled) => Some(*enabled), TreeMenuEntry::Sep => None }).collect();
+                let first = can_run.iter().position(|enabled| *enabled);
+                let mut items = 0;
                 rsx! {
                     div { class: "ed-scrim", style: "z-index:40;",
-                        onclick: move |_| { tm::close(); *scrim_rev.write() += 1; },
-                        oncontextmenu: move |event| { event.prevent_default(); tm::close(); *scrim_rev2.write() += 1; } }
+                        onclick: move |_| { close_tree_menu(&scrim_s); },
+                        oncontextmenu: move |event| { event.prevent_default(); close_tree_menu(&scrim_s2); } }
                     div { class: "ed-menu", role: "menu", "aria-label": "프로젝트 메뉴", style: "{style}",
+                        onkeydown: move |event| {
+                            if event.key() == Key::Escape {
+                                event.stop_propagation();
+                                event.prevent_default();
+                                close_tree_menu(&menu_key_s);
+                            }
+                        },
                         for (i, entry) in entries.into_iter().enumerate() {
                             {
                                 match entry {
@@ -2969,10 +3009,33 @@ pub mod page {
                                         let mut run = run_tree_item.clone();
                                         let hint = item.hint(mac);
                                         let aria_disabled = (!enabled).to_string();
+                                        let item_s = s.clone();
+                                        let at_item = items;
+                                        items += 1;
+                                        let all = can_run.clone();
                                         let mut rev = s.revision;
                                         rsx! {
-                                            button { key: "{item.label()}", role: "menuitem", "aria-label": "{item.label()}", disabled: !enabled, "aria-disabled": "{aria_disabled}",
-                                                onclick: move |_| { tm::close(); *rev.write() += 1; if enabled { run(item); } },
+                                            button { key: "{item.label()}", role: "menuitem", "aria-label": "{item.label()}", disabled: !enabled, "aria-disabled": "{aria_disabled}", autofocus: first == Some(at_item),
+                                                onmounted: move |event| remember_mount(&TREE_MENU_MOUNTS, at_item.to_string(), event.data()),
+                                                onkeydown: move |event| {
+                                                    if let Some(next) = crate::app::ui::editor::menu_key_target(&key_name(&event.key()), at_item, &all) {
+                                                        event.stop_propagation();
+                                                        event.prevent_default();
+                                                        focus_mount(&TREE_MENU_MOUNTS, &next.to_string());
+                                                        *rev.write() += 1;
+                                                    }
+                                                },
+                                                onclick: move |_| {
+                                                    // An item that opens a field or a question leaves the keyboard to it: the
+                                                    // row must not take it first, or the new field does not get it.
+                                                    if matches!(item, TreeMenuItem::NewFile | TreeMenuItem::NewFolder | TreeMenuItem::Rename | TreeMenuItem::Delete) {
+                                                        crate::app::ui::editor_tree_menu::close();
+                                                        *rev.write() += 1;
+                                                    } else {
+                                                        close_tree_menu(&item_s);
+                                                    }
+                                                    if enabled { run(item); }
+                                                },
                                                 span { class: "spacer", "{item.label()}" }
                                                 if !hint.is_empty() { span { class: "ed-msc", "{hint}" } }
                                             }
@@ -3047,6 +3110,9 @@ pub mod page {
                         }
                         if event.key() == Key::Escape {
                             event.stop_propagation();
+                            if close_tree_menu(&tree_key_s) {
+                                return;
+                            }
                             if let Some(current_path) = tabs.read().current_path() {
                                 tree_host.send(HostCommand::Focus(current_path.to_string()));
                             }
@@ -3410,7 +3476,10 @@ pub mod page {
         tab_menu.set(None);
         let index = s.tabs.peek().paths().iter().position(|p| *p == menu.path);
         match index {
-            Some(i) if menu.by_key => focus_mount(&TAB_MOUNTS, &i.to_string()),
+            Some(i) if menu.by_key => {
+                KEYBOARD_ASKED.with(|asked| asked.set(true));
+                focus_mount(&TAB_MOUNTS, &i.to_string());
+            }
             _ => {
                 if let Some(target) = crate::app::ui::editor::editor_focus_target(s.tabs.peek().current_path()) {
                     s.host.send(HostCommand::Focus(target.clone()));
@@ -3418,6 +3487,22 @@ pub mod page {
                 }
             }
         }
+        true
+    }
+
+    /// Closes the file tree's menu. The keyboard goes back to the row the context menu was opened on;
+    /// without one, and after the "+" menu, where [`keyboard_after_closing`] puts it. Returns whether
+    /// there was a menu.
+    fn close_tree_menu(s: &Shared) -> bool {
+        use crate::app::ui::editor_tree_menu::{self as tm, TreeMenuAt};
+        let Some(at) = tm::open_menu() else { return false };
+        tm::close();
+        let row = s.tree_sel.peek().as_ref().map(|(path, _)| path.clone());
+        if let (TreeMenuAt::Pointer { .. } | TreeMenuAt::Keyboard, Some(path)) = (at, row) {
+            KEYBOARD_ASKED.with(|asked| asked.set(true));
+            focus_mount(&ROW_MOUNTS, &path);
+        }
+        crate::app::editor_host::redraw(s.revision);
         true
     }
 
@@ -3826,10 +3911,14 @@ pub mod page {
     static FIELD_MOUNTS: crate::app::open_editors::PerWindow<Mounts> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(Default::default()));
     /// What the last render of the page showed, and whether a field asked for the keyboard since.
     static SHOWN_PARTS: crate::app::open_editors::PerWindow<std::cell::Cell<Parts>> = crate::app::open_editors::PerWindow::new(|| std::cell::Cell::new(Parts::default()));
+    /// Whether the quick open list was asked for with the keyboard in the terminal.
+    static PALETTE_FROM_TERMINAL: crate::app::open_editors::PerWindow<std::cell::Cell<bool>> = crate::app::open_editors::PerWindow::new(|| std::cell::Cell::new(false));
     static KEYBOARD_ASKED: crate::app::open_editors::PerWindow<std::cell::Cell<bool>> = crate::app::open_editors::PerWindow::new(|| std::cell::Cell::new(false));
 
     /// The items of the open tab menu, by position in it.
     static TAB_MENU_MOUNTS: crate::app::open_editors::PerWindow<Mounts> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(Default::default()));
+    /// The items of the file tree's open menu, by position among the items.
+    static TREE_MENU_MOUNTS: crate::app::open_editors::PerWindow<Mounts> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(Default::default()));
 
     /// The tab strip itself, and the drag of one of its tabs: the tab's path and its gesture.
     static STRIP_MOUNT: crate::app::open_editors::PerWindow<std::cell::RefCell<Option<std::rc::Rc<dioxus_elements::MountedData>>>> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(None));
@@ -4223,7 +4312,6 @@ pub mod page {
 
     /// Answers the multi-line paste question and gives the focus back to the terminal.
     fn answer_paste(s: &Shared, choice: crate::app::terminal_input::PasteChoice) {
-        use futures_util::FutureExt;
         let mut confirm = s.term_paste_confirm;
         let handle = terms::active_handle();
         let snap = handle.as_ref().map(TerminalHandle::snapshot).unwrap_or_default();
@@ -4233,6 +4321,12 @@ pub mod page {
         {
             handle.send_input(&bytes);
         }
+        focus_terminal();
+    }
+
+    /// Gives the shown terminal the keyboard.
+    fn focus_terminal() {
+        use futures_util::FutureExt;
         if let Some(terminal) = TERM_MOUNT.with(|m| m.borrow().clone()) {
             let _ = terminal.set_focus(true).now_or_never();
         }

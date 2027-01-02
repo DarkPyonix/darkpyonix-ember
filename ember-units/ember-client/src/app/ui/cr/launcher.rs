@@ -16,8 +16,8 @@ use crate::core::wire::SessionPatch;
 
 use super::compat::{Badge, StatusDot, StatusPill};
 use super::components::{
-    pressable, AppButton, ButtonKind, EmberCard, EmberField, EmberSheet, FieldOptions, Label,
-    PopKind, PopMenu, PopRow, PopoverMenu, SheetFooter,
+    pressable, AppButton, ButtonKind, EmberCard, EmberField, EmberSheetFooted, FieldOptions, Label,
+    PopKind, PopMenu, PopRow, PopoverMenu,
 };
 use super::notice;
 use super::theme::*;
@@ -188,7 +188,7 @@ pub fn SessionRowWith(row: &SessionRow, menu_start_open: bool) {
     // FR-L9 rename, on the main server: pre-filled with the session's current title so the user
     // edits it directly; an empty entry leaves the title as it is.
     let dismiss = renaming;
-    EmberSheet("세션 이름 변경", renaming.get(), move || dismiss.set(false), None, || {
+    EmberSheetFooted("세션 이름 변경", renaming.get(), move || dismiss.set(false), || {
         { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Md, modifier = Modifier::new().fill_max_width().padding(SP[4]), {
             let (title, submit_open, id) = (new_title, renaming, row.id.clone());
             EmberField(FieldOptions {
@@ -203,14 +203,13 @@ pub fn SessionRowWith(row: &SessionRow, menu_start_open: bool) {
                 ..Default::default()
             });
         }) };
-        SheetFooter(|| {
-            let cancel = renaming;
-            AppButton("취소", None, ButtonKind::Default, true, true, false, move || cancel.set(false));
-            let (done, title, id) = (renaming, new_title, row.id.clone());
-            AppButton("변경", None, ButtonKind::Primary, true, true, false, move || {
-                rename(id.clone(), title.get_untracked());
-                done.set(false);
-            });
+    }, || {
+        let cancel = renaming;
+        AppButton("취소", None, ButtonKind::Default, true, true, false, move || cancel.set(false));
+        let (done, title, id) = (renaming, new_title, row.id.clone());
+        AppButton("변경", None, ButtonKind::Primary, true, true, false, move || {
+            rename(id.clone(), title.get_untracked());
+            done.set(false);
         });
     });
     }) };

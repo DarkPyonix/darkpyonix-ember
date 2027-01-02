@@ -407,6 +407,72 @@ async fn live_fr_l31_17_workspace_settings_changed_outside() {
     server.stop();
 }
 
+/// FR-L31.17, INTENT D47: the server's Machine `settings.json` is the remote scope and no edit
+/// writes it. Of the files on this machine only the user's two open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_fr_l31_17_the_machine_settings_are_read_and_never_written() {
+    use ember_client::app::editor_host::HostState;
+    use ember_client::app::ui::editor_settings::{start_state, write_setting, UserFiles};
+    use ember_client::editor::settings::{user_data_uri, SettingsScope};
+    let Some(bin) = std::env::var_os("EMBER_OSE_SERVER").map(PathBuf::from) else {
+        eprintln!("[live-session] EMBER_OSE_SERVER not set; skipping");
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("ember-machine-{}", uuid_short()));
+    std::fs::create_dir_all(root.join("ws")).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
+    let ws = root.join("ws");
+    let mut server = Server::start(&bin, &root);
+    let machine = root.join("data").join("data").join("Machine").join("settings.json");
+    let text = "{\n  // the server's own\n  \"extensions.verifySignature\": false,\n  \"editor.tabSize\": 6\n}\n";
+    std::fs::write(&machine, text).unwrap();
+    let addr = format!("127.0.0.1:{}", server.port);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while tokio::net::TcpStream::connect(&addr).await.is_err() {
+        assert!(Instant::now() < deadline, "server not listening on {addr}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let files = UserFiles::in_dir(Some(root.join("User")));
+    let mut config = SessionConfig::new(addr, ws.to_str().unwrap());
+    config.server_settings = true;
+    config.user_files = files.paths();
+    let (session, mut rx) = tokio::time::timeout(Duration::from_secs(120), EditorSession::connect_tcp(config))
+        .await
+        .expect("connect timed out")
+        .unwrap_or_else(|e| panic!("connect: {e}"));
+
+    let settings = start_state(&session, &files, None);
+    assert_eq!(settings.scopes.winning_scope("editor.tabSize"), Some(SettingsScope::Remote));
+    assert_eq!(settings.editor(None).tab_size, 6);
+    let host = std::sync::Arc::new(std::sync::Mutex::new(HostState { settings, ..HostState::default() }));
+    // An edit aimed at it is refused; edits of the other two scopes go to their own files.
+    write_setting(&session, &host, &files, SettingsScope::Remote, "editor.tabSize", Some(9.into())).await;
+    assert_eq!(host.lock().unwrap().edit_errors.len(), 1);
+    write_setting(&session, &host, &files, SettingsScope::User, "editor.tabSize", Some(3.into())).await;
+    assert_eq!(host.lock().unwrap().settings.editor(None).tab_size, 6, "the remote scope is over the user's");
+    write_setting(&session, &host, &files, SettingsScope::Workspace, "editor.tabSize", Some(7.into())).await;
+    assert_eq!(host.lock().unwrap().settings.editor(None).tab_size, 7);
+    assert_eq!(host.lock().unwrap().edit_errors.len(), 1, "only the edit of the remote scope failed");
+    assert_eq!(std::fs::read_to_string(&machine).unwrap(), text);
+
+    let secret = root.join("User").join("secret.json");
+    std::fs::write(&secret, "{}").unwrap();
+    for (file, opens) in [(files.settings.clone().unwrap(), true), (secret, false)] {
+        let uri = user_data_uri(&file);
+        session.open(uri.clone()).unwrap();
+        let opened = wait_for("the file on this machine", 30, &mut rx, |u| match u {
+            SessionUpdate::Opened { uri: of, .. } if *of == uri => Some(true),
+            SessionUpdate::OpenFailed { uri: of, .. } if *of == uri => Some(false),
+            _ => None,
+        })
+        .await;
+        assert_eq!(opened, opens, "{}", file.display());
+    }
+
+    session.shutdown().await;
+    server.stop();
+}
+
 /// FR-L31.17 (#1614): an extension hears of a settings file changed by another program, reads the
 /// new value, and is told which settings changed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

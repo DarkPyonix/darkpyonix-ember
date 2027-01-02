@@ -65,10 +65,6 @@ pub struct Prefs {
     /// The editor's shortcut set (FR-L30). Older files have none, which reads as VS Code.
     #[serde(default)]
     pub keymap: crate::app::ui::keymap::Keymap,
-    /// The editor's auto-save (Code-OSS `files.autoSave`, FR-L31.6). Older files have none, which reads
-    /// as off, Code-OSS's default.
-    #[serde(default)]
-    pub auto_save: crate::app::ui::editor_states::AutoSave,
     /// How many days the editor keeps a hot exit backup of unsaved buffers (FR-L31.6a); an older
     /// one is removed when an editor window opens. Older files have none, which reads as 30.
     #[serde(default = "hot_exit_backup_days_default")]
@@ -156,7 +152,6 @@ impl Default for Prefs {
             session_view: None,
             panes: BTreeMap::new(),
             keymap: crate::app::ui::keymap::Keymap::default(),
-            auto_save: crate::app::ui::editor_states::AutoSave::default(),
             hot_exit_backup_days: hot_exit_backup_days_default(),
             editor_zoom_level: 0,
             workspace_trust: BTreeMap::new(),
@@ -267,6 +262,15 @@ impl Prefs {
 
 /// Read prefs; a missing or unreadable file is the defaults (prefs never block start-up).
 pub fn load(path: &Path) -> Prefs {
+    let moved = move_auto_save(path);
+    let prefs = read(path);
+    if moved && let Err(e) = save(path, &prefs) {
+        tracing::warn!("could not write prefs without the auto-save choice to {}: {e}", path.display());
+    }
+    prefs
+}
+
+fn read(path: &Path) -> Prefs {
     match std::fs::read(path) {
         Ok(bytes) => match serde_json::from_slice::<Prefs>(&bytes) {
             Ok(p) if p.format == PREFS_FORMAT => p,
@@ -290,6 +294,43 @@ pub fn load(path: &Path) -> Prefs {
         },
         Err(_) => Prefs::default(),
     }
+}
+
+/// Up to 0.7.0 the 자동 저장 choice was in the prefs (`auto_save`). It goes into the user's
+/// `settings.json` beside them, unless that already says something, once: the prefs are then written
+/// without it (FR-L31.17; to be removed on 2027-06-30). Returns whether the prefs still have to lose it.
+fn move_auto_save(path: &Path) -> bool {
+    const KEY: &str = "files.autoSave";
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    let Ok(prefs) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return false };
+    // Another format is not read at all, and so is not written either.
+    if !prefs.get("format").and_then(|f| f.as_u64()).is_some_and(|f| f == PREFS_FORMAT as u64 || f == PREFS_FORMAT_1 as u64) {
+        return false;
+    }
+    let Some(mode) = prefs.get("auto_save") else { return false };
+    if mode == "off" {
+        return true;
+    }
+    let Some(dir) = path.parent() else { return false };
+    let file = dir.join("editor").join("User").join("settings.json");
+    let moved = (|| {
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e.to_string()),
+        };
+        let layer = crate::editor::settings::read_layer(&text).0;
+        if layer.values.iter().any(|(k, _)| k == KEY) {
+            return Ok(());
+        }
+        let next = crate::editor::settings::set_setting(&text, KEY, Some(mode)).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(file.parent().unwrap_or(dir)).map_err(|e| e.to_string())?;
+        std::fs::write(&file, next).map_err(|e| e.to_string())
+    })();
+    if let Err(error) = &moved {
+        tracing::warn!(%error, "the auto-save choice could not be moved to {}", file.display());
+    }
+    moved.is_ok()
 }
 
 /// Format 1 to 2 (FR-L44.6). Format 1 had no choice of this computer's server: an app without

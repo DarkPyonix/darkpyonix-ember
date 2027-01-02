@@ -355,9 +355,10 @@ pub struct Profile {
     pub threshold: u8,
     pub policy: Routing,
     pub on_fail: OnFail,
-    /// The optional model proxy (FR-U6): a free-text endpoint label. `None` is the harness's
-    /// own provider.
+    /// The base URL of the model proxy (FR-U6). `None` is the harness's own provider.
     pub proxy: Option<String>,
+    /// The API-key provider whose key the proxy takes, by id. It goes with the proxy.
+    pub proxy_provider: Option<String>,
 }
 
 /// What the client knows of one account for routing: remaining usage is `None` because the
@@ -560,19 +561,27 @@ pub fn next_profile_id(profiles: &[Profile]) -> (String, String) {
     (format!("pf-{n}"), format!("새 프로필 {n}"))
 }
 
-/// A new profile: fixed on `account`, waiting on failure, 90% threshold.
-pub fn new_profile(profiles: &[Profile], harness: AgentHarness, account: &str) -> Profile {
+/// Whether a harness can have accounts of its own (FR-U1). Antigravity keeps its login in one fixed
+/// place, so its profile names no account.
+pub fn accounts_supported(h: AgentHarness) -> bool {
+    h != AgentHarness::Antigravity
+}
+
+/// A new profile: fixed on `account` (none for a harness without accounts), waiting on failure,
+/// 90% threshold.
+pub fn new_profile(profiles: &[Profile], harness: AgentHarness, account: Option<&str>) -> Profile {
     let (id, name) = next_profile_id(profiles);
     Profile {
         id,
         name,
         harness,
         mode: AccountMode::Fixed,
-        accounts: vec![account.to_string()],
+        accounts: account.map(str::to_string).into_iter().collect(),
         threshold: 90,
         policy: Routing::Order,
         on_fail: OnFail::Wait,
         proxy: None,
+        proxy_provider: None,
     }
 }
 
@@ -706,21 +715,21 @@ pub enum Rescan {
 /// Why a re-detection gave no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RescanFailure {
-    /// The computer cannot be probed from here yet (501 `not_implemented`).
-    NotImplemented,
+    /// Agent CLIs run only on the server, so another computer has none (409 `server_only`).
+    ServerOnly,
     Failed,
 }
 
-pub const RESCAN_NOT_IMPLEMENTED: &str = "이 컴퓨터에서는 아직 다시 찾을 수 없습니다";
+pub const RESCAN_SERVER_ONLY: &str = "에이전트 CLI는 Ember 서버에서만 실행됩니다";
 pub const RESCAN_FAILED: &str = "다시 찾지 못했습니다. 잠시 뒤에 다시 시도해 주세요";
 /// The Gemini card: no CLI adapter yet, so nothing is detected or invented.
 pub const SOON: &str = "준비 중입니다";
 pub const NO_VERSION: &str = "버전을 알 수 없습니다";
 
 /// Map a failed `POST .../harnesses/detect` to what the screen says.
-pub fn rescan_failure(status: Option<u16>, code: Option<&str>) -> RescanFailure {
-    if status == Some(501) || code == Some("not_implemented") {
-        RescanFailure::NotImplemented
+pub fn rescan_failure(code: Option<&str>) -> RescanFailure {
+    if code == Some("server_only") {
+        RescanFailure::ServerOnly
     } else {
         RescanFailure::Failed
     }
@@ -758,7 +767,7 @@ pub fn latest_detected_at(list: &[DetectedAgent]) -> Option<u64> {
 pub fn rescan_sentence(before: &[DetectedAgent], after: Result<&[DetectedAgent], RescanFailure>) -> String {
     let after = match after {
         Ok(a) => a,
-        Err(RescanFailure::NotImplemented) => return RESCAN_NOT_IMPLEMENTED.to_string(),
+        Err(RescanFailure::ServerOnly) => return RESCAN_SERVER_ONLY.to_string(),
         Err(RescanFailure::Failed) => return RESCAN_FAILED.to_string(),
     };
     let found = after.iter().filter(|d| d.installed).count();
@@ -1050,6 +1059,7 @@ pub fn profile_to_server(p: &Profile) -> Option<crate::core::api::ServerProfile>
         }
         .into(),
         proxy: p.proxy.clone(),
+        proxy_provider: p.proxy_provider.clone(),
     })
 }
 
@@ -1079,6 +1089,7 @@ pub fn profile_from_server(p: &crate::core::api::ServerProfile) -> Option<Profil
             _ => return None,
         },
         proxy: p.proxy.clone(),
+        proxy_provider: p.proxy_provider.clone(),
     })
 }
 
@@ -1725,6 +1736,7 @@ mod tests {
             policy: Routing::Order,
             on_fail: OnFail::NextAccount,
             proxy: None,
+            proxy_provider: None,
         }
     }
 
@@ -2153,7 +2165,7 @@ mod tests {
             profile_of("seed-codex", AgentHarness::Codex),
         ];
         assert_eq!(next_profile_id(&ps).0, "pf-4");
-        let p = new_profile(&ps, AgentHarness::Codex, "c1");
+        let p = new_profile(&ps, AgentHarness::Codex, Some("c1"));
         assert_eq!(p.accounts, s(&["c1"]));
         assert_eq!(p.mode, AccountMode::Fixed);
         assert_eq!(p.on_fail, OnFail::Wait);
@@ -2216,12 +2228,11 @@ mod tests {
     }
 
     #[test]
-    fn fr_l20_rescan_outcome_maps_failures_incl_501() {
-        assert_eq!(rescan_failure(Some(501), Some("not_implemented")), RescanFailure::NotImplemented);
-        assert_eq!(rescan_failure(Some(501), None), RescanFailure::NotImplemented);
-        assert_eq!(rescan_failure(Some(404), None), RescanFailure::Failed);
-        assert_eq!(rescan_failure(None, None), RescanFailure::Failed);
-        assert_eq!(rescan_sentence(&[], Err(RescanFailure::NotImplemented)), "이 컴퓨터에서는 아직 다시 찾을 수 없습니다");
+    fn fr_l20_rescan_outcome_maps_failures() {
+        assert_eq!(rescan_failure(Some("server_only")), RescanFailure::ServerOnly);
+        assert_eq!(rescan_failure(Some("not_found")), RescanFailure::Failed);
+        assert_eq!(rescan_failure(None), RescanFailure::Failed);
+        assert_eq!(rescan_sentence(&[], Err(RescanFailure::ServerOnly)), RESCAN_SERVER_ONLY);
         assert_eq!(rescan_sentence(&[], Err(RescanFailure::Failed)), RESCAN_FAILED);
     }
 
@@ -2595,6 +2606,7 @@ mod tests {
             policy: Routing::MostLeft,
             on_fail: OnFail::NextAccount,
             proxy: None,
+            proxy_provider: None,
         }
     }
 

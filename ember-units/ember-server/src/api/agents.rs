@@ -10,6 +10,7 @@
 //! | GET    | `/api/agents/profiles` | → `{profiles: [Profile]}` (FR-L20d) |
 //! | PUT    | `/api/agents/profiles/{id}` | `ProfileBody` → `Profile`; shape 422, bad value 400, harness change of a default 409 |
 //! | DELETE | `/api/agents/profiles/{id}` | → 204; unknown 404, a harness default 409 |
+//! | GET    | `/api/agents/unreachable-proxies` | → `{profiles: [{id, name, proxy}]}`: the profiles whose model proxy does not answer (FR-U6) |
 //! | GET    | `/api/agents/models` | → `{agents: [{agent, models: [{id, name, efforts, default_effort}], modes, error?}]}` (FR-L20e) |
 
 use std::sync::Arc;
@@ -40,6 +41,7 @@ pub fn routes() -> Router<Arc<Sessions>> {
         .route("/api/agents/defaults", get(get_agent_defaults).put(put_agent_defaults))
         .route("/api/agents/models", get(get_models))
         .route("/api/agents/profiles", get(list_profiles))
+        .route("/api/agents/unreachable-proxies", get(unreachable_proxies))
         .route("/api/agents/profiles/{id}", put(put_profile).delete(delete_profile))
         .route("/api/agents/{agent}/settings", put(put_agent_settings))
 }
@@ -301,6 +303,35 @@ async fn list_profiles(State(s): State<Arc<Sessions>>) -> ApiResult<impl IntoRes
     Ok(Json(json!({ "profiles": profiles::list(s.store())? })))
 }
 
+/// How long a model proxy may take to answer before it counts as unreachable.
+const PROXY_ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// `GET /api/agents/unreachable-proxies` (FR-U6): asks every profile's model proxy now, from this
+/// computer, because the agents run here. Any answer counts, a refusal too: it says that something
+/// serves the address. No key is sent.
+async fn unreachable_proxies(State(s): State<Arc<Sessions>>) -> ApiResult<impl IntoResponse> {
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(PROXY_ANSWER_TIMEOUT)
+        .build()
+        .map_err(anyhow::Error::from)?;
+    let mut asked = Vec::new();
+    for p in profiles::list(s.store())? {
+        let Some(proxy) = p.body.proxy else { continue };
+        let request = http.get(proxy.trim()).send();
+        asked.push((json!({ "id": p.id, "name": p.body.name, "proxy": proxy }), tokio::spawn(request)));
+    }
+    let mut down = Vec::new();
+    for (profile, answer) in asked {
+        let answer = answer.await.map_err(anyhow::Error::from)?;
+        // A builder error is an address no agent can use either.
+        if answer.is_err_and(|e| e.is_connect() || e.is_timeout() || e.is_builder()) {
+            down.push(profile);
+        }
+    }
+    Ok(Json(json!({ "profiles": down })))
+}
+
 /// `PUT /api/agents/profiles/{id}`: create or replace (FR-L20d). A profile that is some harness's
 /// default keeps its harness (409 otherwise), so a default always names a profile of its harness.
 async fn put_profile(
@@ -313,7 +344,8 @@ async fn put_profile(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(anyhow::Error::from)?;
     profiles::validate(&tx, &body).map_err(bad)?;
-    if profiles::get_from(&tx, &id)?.is_some_and(|old| old.body.harness != body.harness) {
+    let old = profiles::get_from(&tx, &id)?;
+    if old.as_ref().is_some_and(|old| old.body.harness != body.harness) {
         let defaults = profiles::default_of_harnesses(&tx, &id)?;
         if !defaults.is_empty() {
             return Err(ApiError(
@@ -324,6 +356,7 @@ async fn put_profile(
     }
     let profile = Profile { id: id.clone(), body };
     profiles::put_into(&tx, &profile)?;
+    profiles::drop_unused_key(&tx, old.as_ref())?;
     let stored = profiles::get_from(&tx, &id)?.ok_or_else(|| anyhow::anyhow!("profile {id} vanished"))?;
     tx.commit().map_err(anyhow::Error::from)?;
     tracing::info!(profile = %id, harness = %stored.body.harness, "profile stored");
@@ -346,9 +379,11 @@ async fn delete_profile(
             format!("profile {id} is the default of {}", defaults.join(", ")),
         ));
     }
+    let old = profiles::get_from(&tx, &id)?;
     if !profiles::delete_from(&tx, &id)? {
         return Err(ApiError(StatusCode::NOT_FOUND, format!("profile {id} not found")));
     }
+    profiles::drop_unused_key(&tx, old.as_ref())?;
     tx.commit().map_err(anyhow::Error::from)?;
     Ok(StatusCode::NO_CONTENT)
 }

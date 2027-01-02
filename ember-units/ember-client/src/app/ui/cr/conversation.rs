@@ -1147,7 +1147,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                     Label(
                                         &format!(
                                             "이번 턴이 끝나면 순서대로 전송합니다. 다음: {}",
-                                            model::one_line(&queued[0], 60)
+                                            model::one_line(&crate::app::a2ui::plain_text(&queued[0], true), 60)
                                         ),
                                         Fs::Xs,
                                         Weight::Regular,
@@ -2524,7 +2524,7 @@ mod tests {
             "+impl Config {",
             "에서 명령을 실행할까요?",
             "cargo test --locked",
-            "이 프로젝트에서 항상 허용",
+            "이 세션에서 항상 허용",
         ] {
             assert!(all.iter().any(|t| t == want || t.contains(want)), "missing {want}: {all:?}");
         }

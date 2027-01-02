@@ -26,6 +26,11 @@ done
     || { echo "error: $f: elf-glibc.py must read the server's, the node's and the client's programs and the Linux packager" >&2; fail=1; }
 need 'check-oldest-linux\.sh programs ' 'the server and the node must be run on the oldest supported Linux'
 need 'check-oldest-linux\.sh client ' 'the client must be run on the oldest supported Linux'
+# The function names are kept before the first package is made (NFR-R1 (S), #1563).
+line() { grep -nE -e "$1" "$f" | head -1 | cut -d: -f1; }
+taken="$(line '^ *bash \.github/scripts/release/take-symbols\.sh "\$TARGET" "dist/ember-app-\$TAG-\$TARGET-symbols\.tar\.gz"')"
+[ -n "$taken" ] && [ "$(line 'cargo build .* --bin ember-web-window')" -lt "$taken" ] && [ "$taken" -lt "$(line '^ *- name: Package the client')" ] \
+    || { echo "error: $f: take-symbols.sh must run after the three client programs are built and before the first package" >&2; fail=1; }
 need 'ember-units/ember-client' 'client job must build ember-units/ember-client'
 need 'ember-app' 'client binary ember-app missing'
 [ -f ember-units/ember-client/Dioxus.toml ] || { echo 'error: ember-units/ember-client/Dioxus.toml missing' >&2; fail=1; }
@@ -131,6 +136,7 @@ need 'cp ember-units/ember-node/scripts/install-bwrap\.sh "stage/\$name/"' 'Linu
 need 'cp "ember-units/ember-server/service/\$service" "stage/\$name/"' 'server archives must bundle their service file (FR-S8)'
 for s in .github/scripts/release/check-tag-version.sh .github/scripts/release/check-program-archives.sh \
          .github/scripts/release/check-client-packages.py .github/scripts/release/pack-velopack.sh \
+         .github/scripts/release/take-symbols.sh \
          .github/scripts/release/oldest-linux.sh .github/scripts/release/oldest-linux.Dockerfile \
          .github/scripts/release/check-oldest-linux.sh .github/scripts/checks/elf-glibc.py \
          .github/scripts/release/dry-run-summary.sh ember-units/ember-client/scripts/build-android.sh \

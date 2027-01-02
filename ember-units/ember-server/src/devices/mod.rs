@@ -69,6 +69,9 @@ impl From<rusqlite::Error> for DeviceError {
     }
 }
 
+/// Called with a device that has been removed.
+type Removed = Box<dyn Fn(&PeerId) + Send + Sync>;
+
 /// The devices table, and the gate it feeds once the server serves on a network. Cheap to share (`Arc`).
 pub struct Devices {
     store: Arc<Store>,
@@ -76,7 +79,7 @@ pub struct Devices {
     /// filling a new gate from it.
     gate: Mutex<Option<PeerGate>>,
     /// Called with every device that is removed, by hand or by a hub sync.
-    on_removed: Mutex<Vec<Box<dyn Fn(&PeerId) + Send + Sync>>>,
+    on_removed: Mutex<Vec<Removed>>,
 }
 
 impl Devices {

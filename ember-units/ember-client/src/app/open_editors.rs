@@ -143,6 +143,11 @@ pub fn is_active() -> bool {
     ACTIVITY.with(|a| a.active.get())
 }
 
+/// Whether `window` is the active one.
+pub fn is_active_in(window: u32) -> bool {
+    ACTIVITY.with_in(window, |a| a.active.get())
+}
+
 /// Calls `changed` whenever the caller's window becomes the active one or stops being it, and
 /// whenever its look changes ([`look_changed`]).
 pub fn on_window_change(changed: impl Fn() + 'static) {

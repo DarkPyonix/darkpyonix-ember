@@ -12,7 +12,7 @@ use compose_rust::runtime::{launched_effect, mutable_state_of, remember_with_key
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, SpaceRole};
 
-use super::components::{AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, Label, Pill, PillTone, SheetFooter};
+use super::components::{AppButton, ButtonKind, EmberField, EmberSheetFooted, FieldOptions, Label, Pill, PillTone};
 use super::ko;
 use super::notice;
 use super::theme::*;
@@ -137,7 +137,7 @@ pub fn KnowledgeStrip(sid: &str, title: &str, cwd: &str) {
                 AppButton("시작", None, ButtonKind::Default, true, true, false, move || start_made_agent(&agent, &cwd, &ui));
             }) };
         }
-        EmberSheet("에이전트 만들기", open.get(), close, None, || {
+        EmberSheetFooted("에이전트 만들기", open.get(), close, || {
             { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Md, modifier = Modifier::new().fill_max_width().padding(SP[4]), {
                 Label("이름", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
                 let v = name;
@@ -166,13 +166,12 @@ pub fn KnowledgeStrip(sid: &str, title: &str, cwd: &str) {
                     Some(2),
                 );
             }) };
-            SheetFooter(|| {
-                if busy.get() {
-                    { use ::compose_rust::ui::IndeterminateProgressIndicator; IndeterminateProgressIndicator!(circular = true, modifier = Modifier::new().size(18.0, 18.0)) };
-                }
-                AppButton("취소", None, ButtonKind::Default, true, !busy.get(), false, close);
-                AppButton("만들기", None, ButtonKind::Primary, true, can_make(busy.get(), &name.get()), false, create);
-            });
+        }, || {
+            if busy.get() {
+                { use ::compose_rust::ui::IndeterminateProgressIndicator; IndeterminateProgressIndicator!(circular = true, modifier = Modifier::new().size(18.0, 18.0)) };
+            }
+            AppButton("취소", None, ButtonKind::Default, true, !busy.get(), false, close);
+            AppButton("만들기", None, ButtonKind::Primary, true, can_make(busy.get(), &name.get()), false, create);
         });
     }) };
 }
@@ -283,7 +282,7 @@ mod tests {
         let src = include_str!("knowledge.rs").split("#[cfg(test)]").next().unwrap();
         assert!(src.contains("AppButton(\"에이전트 만들기\", None, ButtonKind::Default, true, true, false, open_sheet);"));
         assert!(!src.contains("아직 없음"));
-        assert!(src.contains("EmberSheet(\"에이전트 만들기\", open.get()"));
+        assert!(src.contains("EmberSheetFooted(\"에이전트 만들기\", open.get()"));
         assert!(src.contains("Label(\"이름\"") && src.contains("Label(\"지침\""));
         assert!(src.contains("services().make_agent(&sid, &n, &ins)"));
         assert!(src.contains("이 지식으로 만든 에이전트"));

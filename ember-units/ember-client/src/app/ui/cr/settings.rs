@@ -12,7 +12,7 @@ use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, ShapeRole, TypeRole};
 
 use super::components::{
-    AppButton, ButtonKind, Choice, ChoiceButton, ChoiceRow, Clickable, EmberSheet, InsetPanel, Label, Pill, PillTone,
+    AppButton, ButtonKind, Choice, ChoiceButton, ChoiceRow, Clickable, EmberSheetSized, InsetPanel, Label, Pill, PillTone, SHEET_WIDTH_DEFAULT,
     SheetFooter, Txt,
 };
 use super::theme::*;
@@ -56,14 +56,14 @@ pub fn shortcut_rows(keymap: Keymap, os: Os) -> Vec<ShortcutRow> {
         .collect()
 }
 
-/// The settings modal (`EmberSheet`), composed with `open` and `on_dismiss`. Its sections read
+/// The settings modal (`EmberSheetSized`), composed with `open` and `on_dismiss`. Its sections read
 /// their lists at each opening.
 pub fn SettingsSheet(open: bool, on_dismiss: impl FnMut() + Clone + 'static) {
     let close_footer = on_dismiss.clone();
     // FR-L32: the body scrolls between the fixed title row and 닫기 (#1484).
     let w = crate::app::ui::window_size::current_window_size();
     let body_h = super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, super::components::SHEET_HEADER_CHROME_H + super::components::SHEET_FOOTER_H);
-    EmberSheet("설정", open, on_dismiss, None, move || {
+    EmberSheetSized("설정", open, SHEET_WIDTH_DEFAULT, false, on_dismiss, None, move || {
         { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(body_h), content = SettingsContent) };
         SheetFooter(move || {
             let dismiss = close_footer.clone();
@@ -352,6 +352,7 @@ mod tests {
     /// app installed since the last one. Before the first opening nothing loads.
     #[test]
     fn fr_l41_2_the_settings_sections_start_over_at_each_opening() {
+        use crate::app::ui::cr::components::EmberSheet;
         use compose_rust::runtime::MutableState;
         use std::cell::Cell;
         // Of this test's thread, which composes: the Host takes a factory any thread may hold.

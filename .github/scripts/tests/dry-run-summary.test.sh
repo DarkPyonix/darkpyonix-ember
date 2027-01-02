@@ -32,6 +32,9 @@ make_tree() { # dir
               "$l/ember-app-$t-linux-${p%%:*}.deb" "$l/ember-app-$t-linux-${p%%:*}.rpm"
     done
     touch "$d/dpx-ember-app-linux-x86_64/ember-app-$t-linux-x86_64.flatpak"
+    for target in macos-arm64 windows-x86_64 linux-x86_64 linux-aarch64; do
+        touch "$d/dpx-ember-app-$target/ember-app-$t-$target-symbols.tar.gz"
+    done
     a="$d/dpx-ember-app-android-arm64"
     mkdir -p "$a"
     touch "$a/ember-app-$t-android-arm64.apk" "$a/ember-app-$t-android-arm64.apk.sha256"
@@ -51,6 +54,13 @@ make_tree "$work/nosetup"
 rm "$work/nosetup/dpx-ember-app-windows-x86_64/Ember-win-x64-Setup.exe"
 if bash "$script" "$work/nosetup" "$t" true >/dev/null 2>&1; then fail "missing Setup.exe accepted"; fi
 ok "a missing installer fails"
+
+# NFR-R1 (S) (#1563): without them a crash of this release cannot be read.
+make_tree "$work/nosymbols"
+rm "$work/nosymbols/dpx-ember-app-macos-arm64/ember-app-$t-macos-arm64-symbols.tar.gz"
+if bash "$script" "$work/nosymbols" "$t" true >/dev/null 2>"$work/err"; then fail "missing symbols accepted"; fi
+grep -q "ember-app-$t-macos-arm64-symbols.tar.gz" "$work/err" || fail "message does not name the symbols: $(cat "$work/err")"
+ok "missing symbols fail, naming the file"
 
 # NFR-R1 (#1222): each package format is required.
 for missing in "macos-arm64/Ember-0.2.0-macos-arm64.dmg:.dmg" \

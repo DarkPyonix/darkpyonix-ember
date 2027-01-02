@@ -15,7 +15,7 @@ use crate::core::LauncherStatus;
 
 use super::a2ui_view::{A2uiBlock, A2uiTurns};
 use super::components::{resolve_paint, BodyTxt, Label, Txt, WrapLabel};
-use crate::app::a2ui::is_a2ui_lang;
+use crate::app::a2ui::{is_a2ui_action_lang, is_a2ui_lang};
 use super::theme::*;
 use super::theme::Palette;
 use crate::app::model::Tone;
@@ -321,6 +321,7 @@ pub fn MessageTextIn(text: &str, ink: Option<ColorRole>, a2ui: Option<(&A2uiTurn
     let blocks = parse_markdown_blocks(text);
     let long_words = a2ui.is_some();
     let mut a2ui_index = 0usize;
+    let mut action_index = 0usize;
     let paint_ink = ink.map(Paint::Role);
     { use ::compose_rust::ui::SelectionContainer; SelectionContainer!({
         match blocks.as_slice() {
@@ -353,6 +354,14 @@ pub fn MessageTextIn(text: &str, ink: Option<ColorRole>, a2ui: Option<(&A2uiTurn
                             }
                             MdBlock::Code { lang, code, closed } => {
                                 let is_a2ui = lang.as_deref().is_some_and(is_a2ui_lang);
+                                // FR-L43 (A8): a button the person pressed is a line, not its JSON.
+                                if lang.as_deref().is_some_and(is_a2ui_action_lang) && let Some((turns, seq)) = a2ui {
+                                    action_index += 1;
+                                    if let Some(line) = turns.action_line(seq, action_index - 1) {
+                                        BodyTxt(line, paint_ink, None, long_words);
+                                        continue;
+                                    }
+                                }
                                 if is_a2ui && let Some((turns, seq)) = a2ui {
                                     A2uiBlock(turns, seq, a2ui_index, *closed);
                                     a2ui_index += 1;
@@ -484,6 +493,27 @@ mod tests {
         let has = |t: &str| batch.iter().any(|m| matches!(m, Mutation::SetProp { value: PropertyValue::String(s), .. } if *s == t));
         assert!(has(super::super::a2ui_view::RECEIVING), "{batch:?}");
         assert!(!has("{\"version\":\"1.0\""), "an open block is not drawn as code");
+    }
+
+    #[test]
+    fn fr_l43_a8_an_action_message_draws_no_json() {
+        const SENT: &str = "```a2ui-action\n{\"version\":\"1.0\",\"action\":{\"name\":\"book\",\"surfaceId\":\"s\",\"sourceComponentId\":\"b\",\"context\":{}}}\n```";
+        fn message() {
+            let items = [crate::core::transcript::TranscriptItem::User { seq: 1, text: SENT.into() }];
+            MessageTextIn(SENT, None, Some((&A2uiTurns::build("sid", &items), 1)));
+        }
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| Box::new(Recomposer::new(message)));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let texts: Vec<String> = batch
+            .iter()
+            .filter_map(|m| match m {
+                Mutation::SetProp { value: PropertyValue::String(s), .. } => Some(s.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t == "버튼을 누름: book"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("surfaceId")), "{texts:?}");
     }
 
     #[test]

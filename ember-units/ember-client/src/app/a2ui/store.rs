@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use serde_json::{Map, Value};
 
 use super::functions::{Scope, call_in, coerce_bool, open_url_target, text_of};
-use super::message::{Component, Message, components_from_json, parse_block};
+use super::message::{Component, ComponentKind, Message, components_from_json, parse_block};
 use super::{A2UI_VERSION, A2uiError, pointer};
 
 pub use super::functions::call;
@@ -269,6 +269,24 @@ impl Surface {
     pub fn action_now(&self, component_id: &str, base: Option<&str>) -> Result<Value, A2uiError> {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         self.action(component_id, base, &now)
+    }
+
+    /// The first text at or under `id`, depth first: what a button says. `None` when it has no
+    /// text that resolves outside a list's row.
+    pub fn text_under(&self, id: &str) -> Option<String> {
+        self.text_under_in(id, &mut HashSet::new())
+    }
+
+    fn text_under_in(&self, id: &str, seen: &mut HashSet<String>) -> Option<String> {
+        if !seen.insert(id.to_string()) {
+            return None;
+        }
+        let c = self.component(id)?;
+        if c.kind == ComponentKind::Text {
+            let text = text_of(&self.resolve(c.prop("text")?, None).ok()?);
+            return (!text.trim().is_empty()).then_some(text);
+        }
+        c.referenced_ids().iter().find_map(|k| self.text_under_in(k, seen))
     }
 
     /// The surface's structure and data as pretty JSON, for the person's structure editor.

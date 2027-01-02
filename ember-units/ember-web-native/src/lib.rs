@@ -36,6 +36,9 @@ pub use snapshot::Snapshot;
 pub const DIOXUS_COMPOSE_GIT: &str = "https://github.com/DarkPyonix/dioxus-compose";
 pub const DIOXUS_COMPOSE_REV: &str = "908972104116d922bbe00b15401eaf0b7da5e3c9";
 
+/// The oldest Rust that builds the generated project: the `rust-version` of that dioxus-compose.
+pub const RUST_VERSION: (u32, u32) = (1, 96);
+
 /// Why a snapshot is not translated.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

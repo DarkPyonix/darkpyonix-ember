@@ -20,6 +20,8 @@ ember-platform = { path = "../../drivers/ember-platform" }
 # its client (SPEC FR-X9a, FR-X9b, FR-X9i), and
 # the server CLI calls nodes make (SPEC FR-X8).
 ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-proto", "work"] }
+# The fixed translator of a web screen's page into an app's project (SPEC FR-L41.1, FR-L41.5).
+ember-web-native = { path = "../ember-web-native" }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"

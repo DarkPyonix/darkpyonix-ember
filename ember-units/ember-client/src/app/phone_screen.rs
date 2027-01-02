@@ -28,6 +28,10 @@ pub fn editor_ports(record: &Path) -> HashSet<u16> {
     kept_in(&record.with_file_name(WINDOW_LOCKS_DIR))
 }
 
+/// Where VS Code puts its extension pages and its extension host for the browser: a host of its
+/// own for each, which it makes up (`FR-W5a` (6)).
+const EDITOR_FRAMES: &[&str] = &["https://*.vscode-cdn.net"];
+
 /// A computer's VS Code on a loopback port of this phone. Dropping it closes the port and every
 /// relay stream.
 pub struct EditorPage {
@@ -107,6 +111,15 @@ impl Page {
         match self {
             Page::Web(page) => page.url(),
             Page::Editor(page) => page.url.clone(),
+        }
+    }
+
+    /// The origins a frame inside the page may be at besides the page's own, for the toolkit's
+    /// `WebScreen::allow_frame_origin`.
+    pub fn frame_origins(&self) -> &'static [&'static str] {
+        match self {
+            Page::Web(_) => &[],
+            Page::Editor(_) => EDITOR_FRAMES,
         }
     }
 

@@ -10,6 +10,8 @@ use ember_client::app::ide::{IdeRelay, VsCodeWindowArgs};
 use ember_client::app::phone_screen::{editor_ports, EditorPage, Page, PhoneScreen, Shown};
 use ember_client::app::window_port::PORTS;
 use ember_client::gateway::{cookie_name, Dial, DialFuture, RelaySocket};
+use ember_client::web_window::local::LocalPage;
+use ember_client::web_window::page::Source;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::protocol::Role;
@@ -177,6 +179,18 @@ async fn fr_w5a_a_pressed_link_out_opens_in_the_browser() {
     assert!(!page.opens_in_browser("https://example.com/docs", false));
     assert!(!page.opens_in_browser("command:workbench.action.quit", true));
     assert!(!page.opens_in_browser(&format!("http://127.0.0.1:{}/ide/ose/", page.port()), true));
+}
+
+/// SPEC FR-W5a (6): VS Code's extension pages open in frames of their own hosts. No port of the
+/// phone is named, and a web screen's page has no frame from elsewhere.
+#[tokio::test]
+async fn fr_w5a_only_vs_code_has_frames_from_elsewhere() {
+    let dir = scratch();
+    let editor = Page::Editor(open(dir.path(), "/w/a", &Relay::default()).await);
+    assert_eq!(editor.frame_origins(), ["https://*.vscode-cdn.net"]);
+    let source = Source::Offline { root: dir.path().to_path_buf(), entry: "index.html".into() };
+    let web = Page::Web(LocalPage::open(source, "w1").await.unwrap());
+    assert!(web.frame_origins().is_empty());
 }
 
 /// SPEC FR-W5a (1): the phone checks a launch as the desktop's helper does.

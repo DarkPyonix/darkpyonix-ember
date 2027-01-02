@@ -1736,7 +1736,11 @@ pub(super) fn AddAccountSheet(add: &MutableState<crate::app::ui::agents::AddAcco
             }
         }
     };
-    { use ::compose_rust::ui::Dialog; Dialog!(cur.open, dismiss, modifier = with_shadows(Modifier::new(), theme.shadow_lg())
+    // NFR-L6: a closed dialog is not built.
+    if !cur.open {
+        return;
+    }
+    { use ::compose_rust::ui::Dialog; Dialog!(true, dismiss, modifier = with_shadows(Modifier::new(), theme.shadow_lg())
                 .width(420.0)
                 .background(paint(p.surface))
                 .border(1.0, paint(p.line))

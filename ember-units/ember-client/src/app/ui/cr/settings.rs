@@ -6,10 +6,8 @@
 
 #![allow(non_snake_case)]
 
-use std::cell::Cell;
-use std::rc::Rc;
 
-use compose_rust::runtime::{key, mutable_state_of, remember};
+use compose_rust::runtime::{mutable_state_of, remember};
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, ShapeRole, TypeRole};
 
@@ -58,19 +56,6 @@ pub fn shortcut_rows(keymap: Keymap, os: Os) -> Vec<ShortcutRow> {
         .collect()
 }
 
-/// `content` composed anew each time `open` turns true: what it remembers and loads starts over,
-/// so a list read at an earlier opening is read again (#1549). It stays as it was while closed, for
-/// the sheet's way out, and nothing is composed before the first opening.
-fn PerOpening(open: bool, content: impl FnOnce()) {
-    let seen = remember(|| Rc::new(Cell::new((false, 0u32))));
-    let (was_open, openings) = seen.get();
-    let openings = if open && !was_open { openings + 1 } else { openings };
-    seen.set((open, openings));
-    if openings > 0 {
-        key(openings, content);
-    }
-}
-
 /// The settings modal (`EmberSheetSized`), composed with `open` and `on_dismiss`. Its sections read
 /// their lists at each opening.
 pub fn SettingsSheet(open: bool, on_dismiss: impl FnMut() + Clone + 'static) {
@@ -78,9 +63,8 @@ pub fn SettingsSheet(open: bool, on_dismiss: impl FnMut() + Clone + 'static) {
     // FR-L32: the body scrolls between the fixed title row and 닫기 (#1484).
     let w = crate::app::ui::window_size::current_window_size();
     let body_h = super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, super::components::SHEET_HEADER_CHROME_H + super::components::SHEET_FOOTER_H);
-    let body_scroll = compose_rust::ui::remember_scroll_state();
     EmberSheetSized("설정", open, SHEET_WIDTH_DEFAULT, false, on_dismiss, None, move || {
-        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &body_scroll, modifier = Modifier::new().fill_max_width().max_height(body_h), content = move || PerOpening(open, SettingsContent)) };
+        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(body_h), content = SettingsContent) };
         SheetFooter(move || {
             let dismiss = close_footer.clone();
             AppButton("닫기", None, ButtonKind::Default, true, true, false, dismiss);
@@ -368,7 +352,9 @@ mod tests {
     /// app installed since the last one. Before the first opening nothing loads.
     #[test]
     fn fr_l41_2_the_settings_sections_start_over_at_each_opening() {
+        use crate::app::ui::cr::components::EmberSheet;
         use compose_rust::runtime::MutableState;
+        use std::cell::Cell;
         // Of this test's thread, which composes: the Host takes a factory any thread may hold.
         thread_local! {
             static STARTS: Cell<i32> = const { Cell::new(0) };
@@ -378,7 +364,7 @@ mod tests {
             Box::new(Recomposer::new(|| {
                 let open = remember(|| mutable_state_of(false));
                 SWITCH.set(Some(open));
-                PerOpening(open.get(), || {
+                EmberSheet("설정", open.get(), || {}, None, || {
                     remember(|| STARTS.set(STARTS.get() + 1));
                 });
             }))
@@ -650,7 +636,7 @@ mod tests {
         let production = &source[..source.find("#[cfg(test)]").unwrap()];
         let sheet = &production[production.find("pub fn SettingsSheet(").unwrap()..production.find("pub fn SettingsContent(").unwrap()];
         assert!(sheet.contains("sheet_body_max_height(w.width_dp, w.height_dp, false, super::components::SHEET_HEADER_CHROME_H + super::components::SHEET_FOOTER_H)"));
-        let scroll = sheet.find("ScrollColumn!(scroll_state = &body_scroll, modifier = Modifier::new().fill_max_width().max_height(body_h), content = move || PerOpening(open, SettingsContent))").expect("the body scrolls");
+        let scroll = sheet.find("ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(body_h), content = SettingsContent)").expect("the body scrolls");
         let footer = sheet.find("SheetFooter(").expect("the footer");
         assert!(scroll < footer, "닫기 follows the scroll column, outside it");
     }

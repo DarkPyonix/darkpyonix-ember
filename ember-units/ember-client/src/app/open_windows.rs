@@ -9,10 +9,10 @@
 //!   ([`crate::app::atomic_file::write_atomic`]) on every open ([`record`]) and every close by the
 //!   user ([`forget`]), never at exit, so a quit, a crash or a reboot leaves the windows of that
 //!   moment in it. A file that does not read, or of another format, reads as empty (logged).
-//! - **The reopen.** At the start of the desktop shell ([`start`]), one task waits (bounded) for
-//!   the server connection, then opens each recorded window whose computer is online
-//!   ([`reopen_plan`]); one that is offline or not probed yet is waited for during the run. A
-//!   session or computer the server no longer knows (404), or a refusal, drops the window with one
+//! - **The reopen.** At the start of the desktop shell ([`start`]), one task waits for the
+//!   server connection, then opens each recorded window whose computer is online
+//!   ([`reopen_plan`]); one that is offline or not probed yet is waited for during the run, and one that fails
+//!   for now is tried again ([`Reopen`]). A session or computer the server no longer knows (404), or a refusal, drops the window with one
 //!   notice; a refused token opens nothing and says so once. A JetBrains Gateway hand-off is
 //!   opened once and then forgotten (the app cannot see that window close).
 //! - **One helper per window.** A VS Code window's helper can outlive the app. It holds a file
@@ -39,11 +39,14 @@ pub const OPEN_WINDOWS_FILE: &str = "open-windows.json";
 pub const WINDOW_LOCKS_DIR: &str = "open-windows.d";
 /// The single-instance lock's file name in the data folder.
 pub const INSTANCE_LOCK_FILE: &str = "instance.lock";
-/// How long the reopen waits for the server connection before it gives up for this run (the
-/// record is kept for the next start).
-pub const CONNECT_WAIT: Duration = Duration::from_secs(120);
 /// How often the reopen looks at the client again when nothing changed.
 const RECHECK: Duration = Duration::from_secs(5);
+/// The wait after the first failed try of a window, doubled after each further one up to
+/// [`RETRY_MOST`].
+const RETRY_FIRST: Duration = Duration::from_secs(5);
+const RETRY_MOST: Duration = Duration::from_secs(60);
+/// How long a window fails to open before the user is told, once. The tries go on.
+pub const TELL_AFTER: Duration = Duration::from_secs(120);
 
 /// How long a window whose app has ended can take to close: it asks the workbench for up to 5 seconds
 /// whether its backups are written, and then its processes end.
@@ -472,7 +475,7 @@ pub enum Step {
 pub enum Plan {
     /// Nothing to open, or not here (the demo, a phone, the helper).
     Nothing,
-    /// Not connected yet: wait (bounded by [`CONNECT_WAIT`]).
+    /// Not connected yet: wait, for as long as this run lasts.
     WaitForConnection,
     /// The server refused the token: open nothing, keep the record, say so once.
     Unauthorized,
@@ -524,7 +527,7 @@ pub enum LaunchError {
     Refused(String),
     /// The server refused the token.
     Unauthorized,
-    /// The server or the network failed for now (5xx, transport): kept for the next start.
+    /// The server, the computer's editor server or the network failed for now: tried again.
     Transient(String),
     /// This device could not open it (no `ember-ide-webview`, the OS handler): kept, and said.
     Local(String),
@@ -591,21 +594,164 @@ pub fn listing_computer(listing: &crate::core::api::IdeLaunch) -> String {
     })
 }
 
+/// The one notice for the windows that have failed for [`TELL_AFTER`] and are still tried.
+pub fn late_notice(late: &[(WindowEntry, String)]) -> Option<String> {
+    match late {
+        [] => None,
+        [(entry, reason)] => Some(format!(
+            "지난번에 열려 있던 {} 창({})을 아직 열지 못했습니다. 계속 다시 시도합니다: {reason}",
+            entry.kind.label(),
+            entry.project
+        )),
+        many => Some(format!(
+            "지난번에 열려 있던 창 {}개를 아직 열지 못했습니다. 계속 다시 시도합니다: {}",
+            many.len(),
+            many.iter().map(|(e, _)| format!("{} ({})", e.kind.label(), e.project)).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
+/// A window of the last run that has not opened in this one.
+#[derive(Debug)]
+struct Waiting {
+    entry: WindowEntry,
+    failures: u32,
+    /// The time of the next try, since the start.
+    next: Duration,
+    /// The first failure and the last reason.
+    failing: Option<(Duration, String)>,
+    told: bool,
+}
+
+/// What one round of the reopen has to say.
+#[derive(Debug, Default)]
+pub struct Round {
+    /// Windows that do not open in this run, with why.
+    pub failed: Vec<(WindowEntry, String)>,
+    /// Windows that have failed for [`TELL_AFTER`] and are still tried. Each is told once.
+    pub late: Vec<(WindowEntry, String)>,
+    /// The server refused the token.
+    pub unauthorized: bool,
+}
+
+/// The windows of the last run that still have to open in this one.
+#[derive(Debug)]
+pub struct Reopen {
+    waiting: Vec<Waiting>,
+}
+
+impl Reopen {
+    pub fn new(entries: Vec<WindowEntry>) -> Self {
+        let waiting = entries
+            .into_iter()
+            .map(|entry| Waiting { entry, failures: 0, next: Duration::ZERO, failing: None, told: false })
+            .collect();
+        Self { waiting }
+    }
+
+    /// Whether every window opened, or does not in this run.
+    pub fn is_done(&self) -> bool {
+        self.waiting.is_empty()
+    }
+
+    fn take(&mut self, entry: &WindowEntry) -> Option<Waiting> {
+        let at = self.waiting.iter().position(|w| w.entry == *entry)?;
+        Some(self.waiting.remove(at))
+    }
+
+    /// Opens with `open` what can be opened `now` (since the start), and updates the record at `path`.
+    /// A window that fails for now is tried again later.
+    pub async fn round<F, Fut>(
+        &mut self,
+        now: Duration,
+        path: &Path,
+        context: ReopenContext,
+        connection: &ConnectionState,
+        computers: &[Computer],
+        mut open: F,
+    ) -> Round
+    where
+        F: FnMut(WindowEntry) -> Fut,
+        Fut: Future<Output = Result<(), LaunchError>>,
+    {
+        let mut round = Round::default();
+        let due: Vec<WindowEntry> = self.waiting.iter().filter(|w| w.next <= now).map(|w| w.entry.clone()).collect();
+        let steps = match reopen_plan(&due, context, connection, computers) {
+            Plan::Nothing | Plan::WaitForConnection => Vec::new(),
+            Plan::Unauthorized => {
+                self.waiting.clear();
+                round.unauthorized = true;
+                return round;
+            }
+            Plan::Steps(steps) => steps,
+        };
+        for step in steps {
+            let entry = match step {
+                Step::Wait(_) => continue,
+                Step::Drop { entry, reason } => {
+                    self.take(&entry);
+                    forget_from(path, &entry.key());
+                    round.failed.push((entry, reason));
+                    continue;
+                }
+                Step::Launch(entry) => entry,
+            };
+            let Some(mut waiting) = self.take(&entry) else { continue };
+            // While it waited the user opened it, which records it anew, or closed it.
+            if !load(path).windows.contains(&entry) {
+                continue;
+            }
+            let result = open(entry.clone()).await;
+            if after_launch(entry.kind, &result) == AfterLaunch::Forget {
+                forget_from(path, &entry.key());
+            }
+            match result {
+                Ok(()) => {}
+                Err(LaunchError::Gone(reason) | LaunchError::Refused(reason) | LaunchError::Local(reason)) => {
+                    tracing::warn!(kind = ?entry.kind, project = %entry.project, "could not open the window again: {reason}");
+                    round.failed.push((entry, reason));
+                }
+                Err(LaunchError::Unauthorized) => round.unauthorized = true,
+                Err(LaunchError::Transient(reason)) => {
+                    tracing::info!(kind = ?entry.kind, project = %entry.project, "the window is tried again later: {reason}");
+                    waiting.next = now + RETRY_FIRST.saturating_mul(1 << waiting.failures.min(8)).min(RETRY_MOST);
+                    waiting.failures += 1;
+                    let since = waiting.failing.take().map_or(now, |(since, _)| since);
+                    waiting.failing = Some((since, reason));
+                    self.waiting.push(waiting);
+                }
+            }
+        }
+        for waiting in self.waiting.iter_mut().filter(|w| !w.told) {
+            if let Some((since, reason)) = &waiting.failing
+                && now >= *since + TELL_AFTER
+            {
+                waiting.told = true;
+                round.late.push((waiting.entry.clone(), reason.clone()));
+            }
+        }
+        round
+    }
+}
+
+/// [`forget_in`], with a failure in the log.
+fn forget_from(path: &Path, key: &WindowKey) {
+    if let Err(e) = forget_in(path, key) {
+        tracing::warn!("could not update the window record {}: {e}", path.display());
+    }
+}
+
 /// Opens one recorded window: asks the server again for the session's listing or VS Code launch
 /// on the recorded computer, and opens it as a pick would.
-async fn launch(s: &'static crate::app::services::Services, entry: &WindowEntry) -> Result<(), LaunchError> {
+async fn launch(s: &'static crate::app::services::Services, entry: WindowEntry) -> Result<(), LaunchError> {
     use crate::app::ide::{plan, IdeAction, IdeKind};
     let computer = (!entry.computer.is_empty()).then_some(entry.computer.as_str());
     let api = s.client.api();
     match entry.kind {
         WindowKind::Ember => {
             let listing = api.ide_targets(&entry.session, computer).await.map_err(|e| LaunchError::of_api(&e))?;
-            let c = crate::app::ide::editor_connection(Some(&Ok(listing)));
-            if c.endpoint.as_deref().is_none_or(str::is_empty) && c.relay.as_deref().is_none_or(str::is_empty) {
-                return Err(LaunchError::Refused("서버가 OSE 런타임을 시작하지 못했습니다".to_owned()));
-            }
             // An editor already open on it is brought forward (`OpenEditor::shows`).
-            s.ui.open_editor_connection(c);
+            s.ui.open_editor_connection(crate::app::ide::editor_of_listing(listing)?);
             Ok(())
         }
         WindowKind::Vscode => {
@@ -631,72 +777,28 @@ async fn launch(s: &'static crate::app::services::Services, entry: &WindowEntry)
     }
 }
 
-/// The reopen of this run: opens what it can, waits for offline computers, and stops when every
-/// entry is opened or dropped (or the connection never came).
+/// The reopen of this run: opens what it can, waits for the server, its computers and their editor
+/// servers, and stops when every window opened or does not in this run.
 async fn reopen(s: &'static crate::app::services::Services, path: PathBuf, context: ReopenContext) {
-    let mut pending = load(&path).windows;
-    if pending.is_empty() {
+    let entries = load(&path).windows;
+    if entries.is_empty() {
         return;
     }
-    tracing::info!(windows = pending.len(), "opening the windows of the last run again");
+    tracing::info!(windows = entries.len(), "opening the windows of the last run again");
+    let mut reopen = Reopen::new(entries);
     let mut revision = s.client.watch_revision();
     let started = std::time::Instant::now();
-    let mut told_unauthorized = false;
     let shell = crate::app::ui::cr::notice::SHELL_WINDOW;
+    let mut told_unauthorized = false;
     loop {
         let (connection, computers) = s.client.read(|st| (st.connection().clone(), st.computers().to_vec()));
-        match reopen_plan(&pending, context, &connection, &computers) {
-            Plan::Nothing => return,
-            Plan::Unauthorized => {
-                crate::app::ui::cr::notice::post_to(shell, UNAUTHORIZED_NOTICE);
-                return;
-            }
-            Plan::WaitForConnection => {
-                if started.elapsed() > CONNECT_WAIT {
-                    tracing::info!("no server connection for the reopen; the windows stay recorded for the next start");
-                    return;
-                }
-            }
-            Plan::Steps(steps) => {
-                pending.clear();
-                let mut failed = Vec::new();
-                for step in steps {
-                    match step {
-                        Step::Wait(entry) => pending.push(entry),
-                        Step::Drop { entry, reason } => {
-                            forget(&entry.key());
-                            failed.push((entry, reason));
-                        }
-                        Step::Launch(entry) => {
-                            let result = launch(s, &entry).await;
-                            if after_launch(entry.kind, &result) == AfterLaunch::Forget {
-                                forget(&entry.key());
-                            }
-                            match result {
-                                Ok(()) => {}
-                                Err(LaunchError::Gone(reason) | LaunchError::Refused(reason) | LaunchError::Local(reason)) => {
-                                    tracing::warn!(kind = ?entry.kind, project = %entry.project, "could not open the window again: {reason}");
-                                    failed.push((entry, reason));
-                                }
-                                Err(LaunchError::Unauthorized) => {
-                                    if !std::mem::replace(&mut told_unauthorized, true) {
-                                        crate::app::ui::cr::notice::post_to(shell, UNAUTHORIZED_NOTICE);
-                                    }
-                                }
-                                Err(LaunchError::Transient(reason)) => {
-                                    tracing::info!(kind = ?entry.kind, project = %entry.project, "the window stays recorded: {reason}");
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Some(text) = failed_notice(&failed) {
-                    crate::app::ui::cr::notice::post_to(shell, text);
-                }
-                if pending.is_empty() {
-                    return;
-                }
-            }
+        let round = reopen.round(started.elapsed(), &path, context, &connection, &computers, |entry| launch(s, entry)).await;
+        let refused = (round.unauthorized && !std::mem::replace(&mut told_unauthorized, true)).then(|| UNAUTHORIZED_NOTICE.to_owned());
+        for text in [refused, failed_notice(&round.failed), late_notice(&round.late)].into_iter().flatten() {
+            crate::app::ui::cr::notice::post_to(shell, text);
+        }
+        if reopen.is_done() {
+            return;
         }
         // A probe or a connection change moves the revision; look again at least every few seconds.
         if let Ok(Err(_)) = tokio::time::timeout(RECHECK, revision.changed()).await {

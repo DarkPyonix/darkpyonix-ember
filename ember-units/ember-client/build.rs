@@ -24,8 +24,9 @@ mod windows_icon;
 
 const APP_ICON: &str = "assets/brand/app-icon.ico";
 
-/// 64 MiB. The Windows renderer kit of this release line is a Kotlin/Native debug build, whose
-/// frames are large, so twice the 8 MiB of macOS and Linux is not a safe margin. 64 MiB also tells
+/// 64 MiB. The overflow was seen with a Windows renderer that was a Kotlin/Native debug build,
+/// whose frames are large. The renderer is a release build now; how much stack it needs is not
+/// measured. 64 MiB also tells
 /// a deep but finite recursion (the app then runs) from an unbounded one (it still overflows).
 const STACK_BYTES: u64 = 64 * 1024 * 1024;
 

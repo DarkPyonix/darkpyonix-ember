@@ -1312,6 +1312,37 @@ mod tests {
 
     /// #1627: an hour of samples on one open screen. The feed is full at 60, so what the screen
     /// holds at 200 it holds at 1,200.
+    /// The table's live rows are the node's busiest [`TOP_PROCESSES`], which the request asks for, so
+    /// more samples and more running processes make no more rows.
+    #[test]
+    fn nfr_l8_ten_times_the_samples_make_no_more_table_rows() {
+        assert_eq!(TOP_PROCESSES, 30);
+        let _guard = crate::app::services::test_guard();
+        let held = |samples: u64| {
+            let mut feed = MonitorFeed::default();
+            for at in 0..samples {
+                let mut sample = live_feed().latest().expect("a sample").clone();
+                sample.at_ms = at * 1_000;
+                sample.processes = (0..TOP_PROCESSES)
+                    .map(|i| {
+                        let mut p = sample.processes[0].clone();
+                        p.pid = i + 1;
+                        p
+                    })
+                    .collect();
+                feed.push(sample);
+            }
+            let rows = std::rc::Rc::new(member_rows(feed.processes().expect("the live rows"), &[], &[]));
+            assert_eq!(rows.len(), TOP_PROCESSES as usize);
+            super::super::bounded::held(move || {
+                let sort = remember(|| mutable_state_of(SortState::default()));
+                ProcessTable(&rows, sort.get(), &sort, 1440.0, &|| {});
+            })
+        };
+        let (few, many) = (held(10), held(100));
+        assert_eq!(few.nodes, many.nodes, "{few:?} {many:?}");
+    }
+
     #[test]
     fn nfr_l5_an_hour_of_samples_holds_no_more_memory() {
         /// 1,000 samples more may not hold this much more: 64 bytes for each.

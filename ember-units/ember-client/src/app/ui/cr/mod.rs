@@ -18,6 +18,8 @@ pub mod drawn_picture;
 pub mod picture_count;
 #[cfg(test)]
 pub mod live_bytes;
+#[cfg(test)]
+pub mod bounded;
 pub mod shell;
 pub mod launcher;
 pub mod notice;
@@ -37,6 +39,7 @@ pub mod home;
 pub mod project;
 pub mod files;
 pub mod conversation;
+pub mod transcript_list;
 pub mod session;
 pub mod routines;
 pub mod agents;

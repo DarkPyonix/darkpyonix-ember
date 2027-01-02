@@ -1919,6 +1919,20 @@ where
 mod tests {
     use super::*;
 
+    /// What a pane draws is the terminal's screen, so output of any length makes no more lines
+    /// (NFR-L8).
+    #[test]
+    fn nfr_l8_ten_times_the_output_gives_the_pane_no_more_lines() {
+        for lines in [1_000, 10_000] {
+            let mut terminal = TerminalSession::new();
+            let data: String = (0..lines).map(|i| format!("line {i}\r\n")).collect();
+            terminal.apply_event(TermEvent::Output { data: data.into() });
+            assert!(terminal.state.lines.len() <= 24, "{lines} lines of output: {}", terminal.state.lines.len());
+            let newest = format!("line {}", lines - 1);
+            assert!(terminal.state.lines.contains(&newest), "the newest line is on the screen");
+        }
+    }
+
     #[test]
     fn fr_l31_16_a_task_terminal_is_a_new_session_running_the_program() {
         let size = PtySize { rows: 24, cols: 80 };

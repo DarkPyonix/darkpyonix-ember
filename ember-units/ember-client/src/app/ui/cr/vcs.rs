@@ -9,16 +9,16 @@
 
 #![allow(non_snake_case)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use compose_rust::runtime::{delay, key, launched_effect, mutable_state_of, remember, remember_with_key, MutableState};
 use crate::app::ui::window_size::current_window_size;
-use crate::app::ui::vcs::{can_approve_pr, merge_method_text, pr_created_notice, pr_merge_method_label, pr_review_notice, PR_DELETE_BRANCH_LABEL, PR_DELETE_BRANCH_NOTE, PR_MERGE_METHODS, copy_sha_to_clipboard, filter_history_entries, HistoryFilter, branch_switch_allowed, branch_matches, branch_bar_text, BRANCH_SWITCH_NOTE, BRANCH_CREATE_NOTE, STASH_NOW_NOTE, commit_action_branch_line, commit_failure_reloads_snapshot, commit_action_gate, commit_action_key, commit_detail_from, commit_detail_view, commit_files_shown, fetch_commit_detail, file_stat_text, run_branch_from, run_commit_cherry_pick, run_commit_revert, snapshot_dirty, CommitAction, CommitDetailLoad, CommitDetailView, choice_label, fetch_conflict, run_resolve, ConflictChoice, ConflictStep, cancel_preview, confirm, ResolveTap, ConflictFile, ConflictLoad, ConflictSegment, fetch_stashes, run_stash_action, run_stash_push, stash_action_notice, stash_from, StashAction, StashEntry, StashLoad, fetch_history, history_append, history_from, fetch_prs, prs_from, PrEntry, PrFilter, PrLoad, fetch_branches, branches_from, split_branches, branch_bar_fractions, worktree_tail, branch_create_body, stash_now_gate, stash_now_error, BranchEntry, BranchLoad, HistoryEntry, HistoryLoad, HistoryRef, Load, fetch_snapshot, load_from, CommitRequest, plan_staging, run_commit, run_remote, git_call, valid_branch_name, failure_text, amend_warning, amend_button_label, amend_tap, AmendTap, armed_label_visible, delete_tap, disarm_if_matches, stash_button_label, stash_button_text, stash_tap, stash_tap_key, DeleteTap, STASH_ARM_TIMEOUT_MS, STASH_DIRTY_WARNING, STASH_POP_NOTE, section_count_with_team, team_rows, team_rows_with_pr_load, resolve_team_pr_load, apply_team_row_snapshot_and_mode, MemberCwd, TeamRow, TeamPrStatus, fetch_pr_detail, pr_detail_from, run_pr_review, run_pr_merge, run_pr_create, review_request_gate, pr_create_gate, review_tap, ReviewTap, pr_action_key, review_button_label, review_draft_key, is_stale_head, clean_body, merge_button_state, merge_button_text, PrDetailLoad, PrDetailView, CheckClass, ReviewerState, banner_sub, banner_title, fetch_merge_state, banner_button_text, merge_tap, merge_tap_key, run_merge_abort, run_merge_commit, MergeAction, MergeLoad, MergeView, MERGE_ABORT_NOTE, MERGE_COMMIT_NOTE, merge_answer_reloads, pick_all_key, pick_all_note, pick_all_text};
+use crate::app::ui::vcs::{can_approve_pr, merge_method_text, pr_created_notice, pr_merge_method_label, pr_review_notice, PR_DELETE_BRANCH_LABEL, PR_DELETE_BRANCH_NOTE, PR_MERGE_METHODS, copy_sha_to_clipboard, history_matches_filter, HistoryFilter, branch_switch_allowed, branch_matches, branch_bar_text, BRANCH_SWITCH_NOTE, BRANCH_CREATE_NOTE, STASH_NOW_NOTE, commit_action_branch_line, commit_failure_reloads_snapshot, commit_action_gate, commit_action_key, commit_detail_from, commit_detail_view, commit_files_shown, fetch_commit_detail, file_stat_text, run_branch_from, run_commit_cherry_pick, run_commit_revert, snapshot_dirty, CommitAction, CommitDetailLoad, CommitDetailView, choice_label, fetch_conflict, run_resolve, ConflictChoice, ConflictStep, cancel_preview, confirm, ResolveTap, ConflictFile, ConflictLoad, ConflictSegment, fetch_stashes, run_stash_action, run_stash_push, stash_action_notice, stash_from, StashAction, StashEntry, StashLoad, fetch_history, history_append, history_from, fetch_prs, prs_from, PrEntry, PrFilter, PrLoad, fetch_branches, branches_from, branch_bar_fractions, worktree_tail, branch_create_body, stash_now_gate, stash_now_error, BranchEntry, BranchLoad, HistoryEntry, HistoryLoad, HistoryRef, Load, fetch_snapshot, load_from, CommitRequest, plan_staging, run_commit, run_remote, git_call, valid_branch_name, failure_text, amend_warning, amend_button_label, amend_tap, AmendTap, armed_label_visible, delete_tap, disarm_if_matches, stash_button_label, stash_button_text, stash_tap, stash_tap_key, DeleteTap, STASH_ARM_TIMEOUT_MS, STASH_DIRTY_WARNING, STASH_POP_NOTE, section_count_with_team, team_rows, team_rows_with_pr_load, resolve_team_pr_load, apply_team_row_snapshot_and_mode, MemberCwd, TeamRow, TeamPrStatus, fetch_pr_detail, pr_detail_from, run_pr_review, run_pr_merge, run_pr_create, review_request_gate, pr_create_gate, review_tap, ReviewTap, pr_action_key, review_button_label, review_draft_key, is_stale_head, clean_body, merge_button_state, merge_button_text, PrDetailLoad, PrDetailView, CheckClass, ReviewerState, banner_sub, banner_title, fetch_merge_state, banner_button_text, merge_tap, merge_tap_key, run_merge_abort, run_merge_commit, MergeAction, MergeLoad, MergeView, MERGE_ABORT_NOTE, MERGE_COMMIT_NOTE, merge_answer_reloads, pick_all_key, pick_all_note, pick_all_text};
 use crate::core::api::{GitPrMergeMethod, GitPrReviewAction};
 use serde_json::{json, Value};
 use compose_rust::ui as cu;
-use compose_rust::ui::Modifier;
+use compose_rust::ui::{Modifier, Side};
 use compose_rust::{
     Alignment, Color, Paint, ShapeRole, TextOverflow, TypeRole,
     WindowSizeClass,
@@ -37,6 +37,7 @@ use crate::app::ui::project::{display_name, project_boxes, ProjectBox};
 use crate::app::ui::shell::NavMenu;
 use crate::app::ui::Route;
 
+use super::compat::{CardPart, CardPiece};
 use super::components::{
     AppButton, ButtonKind, Choice, ChoiceButton, ChoiceRow, EmberCard, EmberField, EmberSheetSized, FieldOptions, InsetPanel, Label, PopExtra, PopKind, PopMenu, PopRow, PopoverMenuWith,
     Clickable, NamedClickable, NamedClickableOn, NamedDisabled, Pill, PillTone, Txt,
@@ -676,6 +677,162 @@ fn VcsCard(content: impl FnOnce()) {
         .border(1.0, paint(p.line)).squircle(CORNER_LG), {
         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = content) };
     }) };
+}
+
+/// One row of a card whose rows are rows of a lazy list (NFR-L8): the rows under each other look
+/// like the one [`VcsCard`]. The first draws the card's top edge and corners, the last its bottom.
+fn VcsCardRow(first: bool, last: bool, content: impl FnOnce()) {
+    let p = ember_theme().palette;
+    let mut m = Modifier::new()
+        .fill_max_width()
+        .background(paint(p.surface))
+        .border_side(Side::Start, 1.0, paint(p.line))
+        .border_side(Side::End, 1.0, paint(p.line));
+    if first {
+        m = m.border_side(Side::Top, 1.0, paint(p.line));
+    }
+    if last {
+        m = m.border_side(Side::Bottom, 1.0, paint(p.line));
+    }
+    let (top, bottom) = (if first { CORNER_LG } else { 0.0 }, if last { CORNER_LG } else { 0.0 });
+    { use ::compose_rust::ui::Box; Box!(modifier = m.squircle_radii([top, top, bottom, bottom]), {
+        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = content) };
+    }) };
+}
+
+/// The 1 px rule between the parts of a card.
+fn CardRule() {
+    let p = ember_theme().palette;
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
+}
+
+/// Some rows of a page that is one lazy list.
+struct PageRun {
+    count: usize,
+    /// The space above the first row, and between one row and the next.
+    gap: f32,
+    between: f32,
+    key: Rc<dyn Fn(usize) -> String>,
+    draw: Rc<dyn Fn(usize)>,
+}
+
+/// The rows of a page or a pane that is one lazy list, so only the rows in view are made
+/// (NFR-L8). In one column the page's head and the open section are rows of the same list,
+/// because a lazy list inside a vertical scroll has no height to stop at. What a person types,
+/// opens or arms in a row is remembered by the section, outside its rows.
+#[derive(Default)]
+struct PageRows {
+    runs: Vec<PageRun>,
+}
+
+impl PageRows {
+    /// One row, `gap` under the row before it.
+    fn one(&mut self, gap: f32, key: &str, draw: impl Fn() + 'static) {
+        let key = key.to_string();
+        self.many(gap, 0.0, 1, move |_| key.clone(), move |_| draw());
+    }
+
+    /// `count` rows, the first `gap` under the row before it and the others `between` apart.
+    fn many(&mut self, gap: f32, between: f32, count: usize, key: impl Fn(usize) -> String + 'static, draw: impl Fn(usize) + 'static) {
+        if count > 0 {
+            self.runs.push(PageRun { count, gap, between, key: Rc::new(key), draw: Rc::new(draw) });
+        }
+    }
+
+    /// The rows of `other`, `gap` under the last row.
+    fn append(&mut self, gap: f32, mut other: PageRows) {
+        if let Some(first) = other.runs.first_mut() {
+            first.gap = gap;
+        }
+        self.runs.append(&mut other.runs);
+    }
+
+    /// Every row, one after the other, where the parent spaces them. For a few rows only.
+    fn all(&self) {
+        for run in &self.runs {
+            for i in 0..run.count {
+                (run.draw)(i);
+            }
+        }
+    }
+
+    /// The list, with `pad` around its rows.
+    fn list(self, modifier: Modifier, pad: f32) {
+        let Some(last_run) = self.runs.len().checked_sub(1) else { return };
+        { use ::compose_rust::ui::LazyColumn; LazyColumn!(modifier = modifier, content = move |rows| {
+            for (n, run) in self.runs.into_iter().enumerate() {
+                let PageRun { count, gap, between, key, draw } = run;
+                rows.items_keyed(count, move |i| key(i), move |i| {
+                    let top = match (n, i) {
+                        (0, 0) => pad,
+                        (_, 0) => gap,
+                        _ => between,
+                    };
+                    let bottom = if n == last_run && i + 1 == count { pad } else { 0.0 };
+                    let draw = draw.clone();
+                    { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding_each(pad, top, pad, bottom), content = move || draw(i)) };
+                });
+            }
+        }) };
+    }
+}
+
+/// The value of `state`, shared. It is copied when it changed, not on every composition: a loaded
+/// repository holds its whole diff (NFR-L8).
+fn shared_state<T: Clone + PartialEq + Send + 'static>(state: MutableState<T>) -> Rc<T> {
+    let held = remember(|| Rc::new(std::cell::RefCell::new(None::<Rc<T>>)));
+    state.with(|now| {
+        let mut held = held.borrow_mut();
+        if let Some(same) = held.as_ref().filter(|same| ***same == *now) {
+            return same.clone();
+        }
+        let fresh = Rc::new(now.clone());
+        *held = Some(fresh.clone());
+        fresh
+    })
+}
+
+/// The repository of a loaded state, shared by the panes, their rows and their buttons.
+#[derive(Clone)]
+struct Snap(Rc<Load>);
+
+impl Snap {
+    fn of(load: &Rc<Load>) -> Option<Snap> {
+        load.snapshot().map(|_| Snap(load.clone()))
+    }
+
+    fn new(snap: RepoSnapshot) -> Snap {
+        Snap(Rc::new(Load::Ready(snap)))
+    }
+}
+
+impl std::ops::Deref for Snap {
+    type Target = RepoSnapshot;
+
+    fn deref(&self) -> &RepoSnapshot {
+        self.0.snapshot().expect("a Snap is made of a loaded state")
+    }
+}
+
+/// One changed file of a [`Snap`].
+#[derive(Clone)]
+struct SharedDiff {
+    snap: Snap,
+    index: usize,
+}
+
+impl std::ops::Deref for SharedDiff {
+    type Target = FileDiff;
+
+    fn deref(&self) -> &FileDiff {
+        &self.snap.changes[self.index]
+    }
+}
+
+impl PartialEq for SharedDiff {
+    fn eq(&self, other: &Self) -> bool {
+        (Rc::ptr_eq(&self.snap.0, &other.snap.0) && self.index == other.index) || **self == **other
+    }
 }
 
 /// How the repository bar lays out its three cells (`.vcs-bar`, `vcs.css`).
@@ -1320,15 +1477,99 @@ pub fn PaneTabs(
 
 /// One file diff with a check per changed line and per hunk.
 pub fn DiffView(file: &FileDiff, staging: &MutableState<Staging>) {
-    DiffViewAtWidth(file, staging, diff_pane_width(current_window_size().width_dp, pane_layout(current_window_size().class)));
+    let snap = Snap::new(RepoSnapshot { changes: vec![file.clone()], ..Default::default() });
+    let width = diff_pane_width(current_window_size().width_dp, pane_layout(current_window_size().class));
+    DiffViewAtWidth(SharedDiff { snap, index: 0 }, *staging, width);
 }
 
-fn DiffViewAtWidth(file: &FileDiff, staging: &MutableState<Staging>, pane_width: f32) {
+/// The space of a diff line before its text: the check, the two line numbers and the sign.
+const DIFF_TEXT_X: f32 = STAGE_CHECK_HIT_W + 2.0 * (32.0 + 4.0) + 14.0 + 4.0;
+
+/// The columns `text` takes in the mono font: a wide letter takes two, a tab the most it can.
+fn mono_columns(text: &str) -> usize {
+    text.chars().map(|c| if c == '\t' { 8 } else if c as u32 >= 0x1100 { 2 } else { 1 }).sum()
+}
+
+/// Which hunk and line each row of a diff's list shows: a hunk takes one row for its header and
+/// one for each line. Only the first row of each hunk is kept, so a long hunk costs nothing here.
+struct DiffIndex {
+    starts: Vec<usize>,
+    rows: usize,
+    /// The width of the longest line, about: the list scrolls sideways this far from the start,
+    /// whichever lines are in view.
+    width: f32,
+}
+
+impl DiffIndex {
+    fn new(file: &FileDiff) -> DiffIndex {
+        let mut starts = Vec::with_capacity(file.hunks.len());
+        let (mut rows, mut columns) = (0, 0);
+        for h in &file.hunks {
+            starts.push(rows);
+            rows += 1 + h.lines.len();
+            columns = h.lines.iter().map(|l| mono_columns(&l.text)).fold(columns, usize::max);
+        }
+        // The advance of a mono letter is 0.6 of its size.
+        let width = DIFF_TEXT_X + columns as f32 * Fs::Xs2.size() * 0.6 + SP[2];
+        DiffIndex { starts, rows, width }
+    }
+
+    /// The hunk of row `row`, and its line (`None` for the hunk's header).
+    fn at(&self, row: usize) -> (usize, Option<usize>) {
+        let hunk = self.starts.partition_point(|s| *s <= row) - 1;
+        (hunk, (row - self.starts[hunk]).checked_sub(1))
+    }
+}
+
+/// A file's diff as a card that is one list of lines, in a pane that gives it its height: a diff
+/// can be over 100,000 lines and only the ones in view are made (NFR-L8). The list stands inside
+/// one sideways scroll, so the lines move together while the headers and the checks stay pinned.
+fn DiffViewAtWidth(file: SharedDiff, staging: MutableState<Staging>, pane_width: f32) {
     let p = ember_theme().palette;
-    let (on, total) = staging
-        .get()
-        .file(&file.path)
-        .map_or((0, file.added() + file.removed()), |s| s.counts(file));
+    let index = remember_with_key(file.clone(), || Rc::new(DiffIndex::new(&file)));
+    let across = cu::remember_scroll_state();
+    // The pane's width as drawn; the estimate until the renderer has said it.
+    let view = match across.viewport_size() {
+        w if w > 0.0 => w,
+        _ => pane_width,
+    };
+    // Every row is as wide as the whole sideways range: a pinned cell stays inside its row.
+    let wide = view.max(index.width);
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().background(paint(p.surface))
+        .border(1.0, paint(p.line)).squircle(CORNER_LG), {
+        { use ::compose_rust::ui::ScrollRow; ScrollRow!(scroll_state = &across, modifier = Modifier::new().fill_max_width(), {
+            { use ::compose_rust::ui::Column; Column!({
+                // As tall as its lines, up to the height of the pane.
+                { use ::compose_rust::ui::LazyColumn; LazyColumn!(modifier = Modifier::new().weight_unfilled(1.0), content = move |rows| {
+                    let head = file.clone();
+                    rows.items_keyed(1, |_| "head".to_string(), move |_| {
+                        PinnedRow(view, wide, || DiffFileHead(&head, staging, pane_width));
+                    });
+                    let at = index.clone();
+                    rows.items_keyed(index.rows, |i| i.to_string(), move |i| match at.at(i) {
+                        (hunk, None) => PinnedRow(view, wide, || DiffHunkHead(&file, staging, hunk)),
+                        (hunk, Some(line)) => DiffLineRow(&file, staging, hunk, line, wide),
+                    });
+                }) };
+            }) };
+        }) };
+    }) };
+}
+
+/// A row of a list inside a sideways scroll that does not move with it: `view` wide, pinned at the
+/// start of a row as wide as the scroll's whole range.
+fn PinnedRow(view: f32, wide: f32, content: impl FnOnce()) {
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(wide), {
+        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().sticky().width(view), content = content) };
+    }) };
+}
+
+/// The head of a file's diff: the status, the path, the counts and the staging chip, a rule, and
+/// the note of a binary file.
+fn DiffFileHead(file: &FileDiff, staging: MutableState<Staging>, pane_width: f32) {
+    let p = ember_theme().palette;
+    let (added, removed) = (file.added(), file.removed());
+    let (on, total) = staging.with(|s| s.file(&file.path).map_or((0, added + removed), |s| s.counts(file)));
 
     let (tone_fill, tone_text) = match file.status {
         FileStatus::Modified => (p.orange.soft, p.orange.strong),
@@ -1339,23 +1580,22 @@ fn DiffViewAtWidth(file: &FileDiff, staging: &MutableState<Staging>, pane_width:
 
     let wraps = diff_header_wraps(pane_width);
     let stage_chip = format!("{on}/{total}줄 스테이징");
-    { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), {
-        if wraps {
-            // Two lines (FR-L19): the path first, the counts and the staging chip below it.
-            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding(SP[2]), spacing = SP[1], {
-                { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), alignment = Alignment::CenterStart, spacing = SP[1], {
-                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(20.0, 20.0).background(paint(tone_fill)).squircle(CORNER_XS), alignment = Alignment::Center, {
-                        Label(file.status.letter(), Fs::Xs2, Weight::Semibold, Some(paint(tone_text)), Some(1));
-                    }) };
-                    Txt(&file.path, TypeRole::Mono, Some(paint(p.text)), Some(1), Some(TextOverflow::Ellipsis), None, None);
+    if wraps {
+        // Two lines (FR-L19): the path first, the counts and the staging chip below it.
+        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding(SP[2]), spacing = SP[1], {
+            { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), alignment = Alignment::CenterStart, spacing = SP[1], {
+                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(20.0, 20.0).background(paint(tone_fill)).squircle(CORNER_XS), alignment = Alignment::Center, {
+                    Label(file.status.letter(), Fs::Xs2, Weight::Semibold, Some(paint(tone_text)), Some(1));
                 }) };
-                { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), alignment = Alignment::CenterStart, spacing = SP[1], {
-                    Label(&format!("+{}", file.added()), Fs::Xs, Weight::Medium, Some(paint(p.green.strong)), Some(1));
-                    Label(&format!("-{}", file.removed()), Fs::Xs, Weight::Medium, Some(paint(p.red.strong)), Some(1));
-                    Pill(&stage_chip, PillTone::Grey, true);
-                }) };
+                Txt(&file.path, TypeRole::Mono, Some(paint(p.text)), Some(1), Some(TextOverflow::Ellipsis), None, None);
             }) };
-        } else {
+            { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), alignment = Alignment::CenterStart, spacing = SP[1], {
+                Label(&format!("+{added}"), Fs::Xs, Weight::Medium, Some(paint(p.green.strong)), Some(1));
+                Label(&format!("-{removed}"), Fs::Xs, Weight::Medium, Some(paint(p.red.strong)), Some(1));
+                Pill(&stage_chip, PillTone::Grey, true);
+            }) };
+        }) };
+    } else {
         // File header row (52 px)
         { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().height(52.0).padding(SP[2]), alignment = Alignment::CenterStart, spacing = SP[1], {
             { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(20.0, 20.0).background(paint(tone_fill)).squircle(CORNER_XS), alignment = Alignment::Center, {
@@ -1364,122 +1604,176 @@ fn DiffViewAtWidth(file: &FileDiff, staging: &MutableState<Staging>, pane_width:
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
             Txt(&file.path, TypeRole::Mono, Some(paint(p.text)), Some(1), Some(TextOverflow::Ellipsis), None, None);
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-            Label(&format!("+{}", file.added()), Fs::Xs, Weight::Medium, Some(paint(p.green.strong)), Some(1));
-            Label(&format!("-{}", file.removed()), Fs::Xs, Weight::Medium, Some(paint(p.red.strong)), Some(1));
+            Label(&format!("+{added}"), Fs::Xs, Weight::Medium, Some(paint(p.green.strong)), Some(1));
+            Label(&format!("-{removed}"), Fs::Xs, Weight::Medium, Some(paint(p.red.strong)), Some(1));
             Pill(&stage_chip, PillTone::Grey, true);
         }) };
-        }
+    }
 
-        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
+    CardRule();
 
-        if file.binary {
-            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().padding(SP[2]), {
-                Label("이진 파일은 차이를 보여 주지 않습니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-            }) };
-        }
+    if file.binary {
+        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().padding(SP[2]), {
+            Label("이진 파일은 차이를 보여 주지 않습니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+        }) };
+    }
+}
 
-        for (hi, h) in file.hunks.iter().enumerate() {
-            // One row (`.vcs-hh`, `vcs.css:87-88`): the mono header takes the rest and is cut with an
-            // ellipsis, so a long header never overlaps the right-aligned action.
-            { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().height(VCS_HUNK_HEADER_H).background(paint(p.surface_2)), alignment = Alignment::CenterStart, spacing = SP[1], {
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
-                Txt(&h.header, TypeRole::Mono, Some(paint(p.muted)), Some(1), Some(TextOverflow::Ellipsis), Some(1.0), None);
-                let st_hunk = *staging;
-                let f_hunk = file.clone();
-                NamedClickable(
-                    "이 덩어리 전체",
-                    Modifier::new()
-                        .height(VCS_HUNK_BUTTON_H)
-                        .border(1.0, paint(p.line))
-                        .background(paint(p.surface))
-                        .shape_role(ShapeRole::Full),
-                    Alignment::Center,
-                    move || {
-                        let mut s = st_hunk.get();
-                        s.file_mut(&f_hunk.path).toggle_hunk(&f_hunk, hi);
-                        st_hunk.set(s);
-                    },
-                    move || {
-                        PillLabel("이 덩어리 전체", VCS_CONTROL_FS, p.text);
-                    });
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
-            }) };
-
-            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
-
-            // Hunk lines (each exactly 21.0 px high, spacing 0.0) inside a horizontal ScrollRow so
-            // long lines scroll sideways while the sticky check column stays pinned at the start edge.
-            { use ::compose_rust::ui::ScrollRow; ScrollRow!(modifier = Modifier::new().fill_max_width(), {
-                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().min_width(pane_width), spacing = 0.0, {
-                    for (li, l) in h.lines.iter().enumerate() {
-                        let bg = match l.kind {
-                            LineKind::Add => paint(p.green.soft),
-                            LineKind::Del => paint(p.red.soft),
-                            LineKind::Context => Paint::Literal(Color::argb(0)),
-                        };
-                        let sticky_bg = match l.kind {
-                            LineKind::Add => paint(p.green.soft),
-                            LineKind::Del => paint(p.red.soft),
-                            LineKind::Context => paint(p.surface),
-                        };
-                        { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().min_width(pane_width).height(21.0).background(bg), alignment = Alignment::CenterStart, {
-                            // compose-rust#424 (v0.0.11 `Modifier::sticky`): the line check stays
-                            // pinned at the start edge when a diff row scrolls sideways.
-                            if l.is_change() {
-                                let is_line_staged = staging.get().file(&file.path).is_some_and(|s| s.is_staged(hi, li));
-                                let st_line = *staging;
-                                let f_line = file.clone();
-                                let line_check = if is_line_staged { Check::On } else { Check::Off };
-                                StageCheckWith(Modifier::new().sticky().background(sticky_bg), line_check, STAGE_LINE_CHECK_SIDE, 21.0, move || {
-                                    let mut s = st_line.get();
-                                    s.file_mut(&f_line.path).toggle_line(&f_line, hi, li);
-                                    st_line.set(s);
-                                });
-                            } else {
-                                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().sticky().width(STAGE_CHECK_HIT_W).height(21.0).background(sticky_bg)) };
-                            }
-
-                            let old_str = l.old_no.map(|n| format!("{:>4}", n)).unwrap_or_else(|| "    ".to_string());
-                            let new_str = l.new_no.map(|n| format!("{:>4}", n)).unwrap_or_else(|| "    ".to_string());
-                            let sign_str = match l.kind {
-                                LineKind::Add => "+",
-                                LineKind::Del => "-",
-                                LineKind::Context => " ",
-                            };
-
-                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(32.0), alignment = Alignment::CenterEnd, {
-                                Label(&old_str, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                            }) };
-                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
-                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(32.0), alignment = Alignment::CenterEnd, {
-                                Label(&new_str, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                            }) };
-                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
-                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(14.0), alignment = Alignment::Center, {
-                                Label(sign_str, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                            }) };
-                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
-                            { use ::compose_rust::ui::Text; Text!(&l.text, type_role = TypeRole::Mono, font_size = Fs::Xs2.size(), line_height = Fs::Xs2.line_height(), color = paint(p.text), max_lines = 1, word_break = compose_rust::WordBreak::KeepAll) };
-                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
-                        }) };
-                    }
-                }) };
-            }) };
-        }
+/// One hunk's header and the rule under it.
+fn DiffHunkHead(file: &SharedDiff, staging: MutableState<Staging>, hi: usize) {
+    let p = ember_theme().palette;
+    let h = &file.hunks[hi];
+    // One row (`.vcs-hh`, `vcs.css:87-88`): the mono header takes the rest and is cut with an
+    // ellipsis, so a long header never overlaps the right-aligned action.
+    { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().height(VCS_HUNK_HEADER_H).background(paint(p.surface_2)), alignment = Alignment::CenterStart, spacing = SP[1], {
+        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
+        Txt(&h.header, TypeRole::Mono, Some(paint(p.muted)), Some(1), Some(TextOverflow::Ellipsis), Some(1.0), None);
+        let f_hunk = file.clone();
+        NamedClickable(
+            "이 덩어리 전체",
+            Modifier::new()
+                .height(VCS_HUNK_BUTTON_H)
+                .border(1.0, paint(p.line))
+                .background(paint(p.surface))
+                .shape_role(ShapeRole::Full),
+            Alignment::Center,
+            move || staging.update(|s| s.file_mut(&f_hunk.path).toggle_hunk(&f_hunk, hi)),
+            move || {
+                PillLabel("이 덩어리 전체", VCS_CONTROL_FS, p.text);
+            });
+        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
     }) };
+
+    CardRule();
+}
+
+/// One line of a diff, 21 px high and at least `width` wide. It stands in a sideways scroll, and
+/// its check stays pinned at the start edge.
+fn DiffLineRow(file: &SharedDiff, staging: MutableState<Staging>, hi: usize, li: usize, width: f32) {
+    let p = ember_theme().palette;
+    let l = &file.hunks[hi].lines[li];
+    let bg = match l.kind {
+        LineKind::Add => paint(p.green.soft),
+        LineKind::Del => paint(p.red.soft),
+        LineKind::Context => Paint::Literal(Color::argb(0)),
+    };
+    let sticky_bg = match l.kind {
+        LineKind::Add => paint(p.green.soft),
+        LineKind::Del => paint(p.red.soft),
+        LineKind::Context => paint(p.surface),
+    };
+    { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().min_width(width).height(21.0).background(bg), alignment = Alignment::CenterStart, {
+        // compose-rust#424 (v0.0.11 `Modifier::sticky`): the line check stays
+        // pinned at the start edge when a diff row scrolls sideways.
+        if l.is_change() {
+            let is_line_staged = staging.with(|s| s.file(&file.path).is_some_and(|s| s.is_staged(hi, li)));
+            let f_line = file.clone();
+            let line_check = if is_line_staged { Check::On } else { Check::Off };
+            StageCheckWith(Modifier::new().sticky().background(sticky_bg), line_check, STAGE_LINE_CHECK_SIDE, 21.0, move || {
+                staging.update(|s| s.file_mut(&f_line.path).toggle_line(&f_line, hi, li));
+            });
+        } else {
+            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().sticky().width(STAGE_CHECK_HIT_W).height(21.0).background(sticky_bg)) };
+        }
+
+        let old_str = l.old_no.map(|n| format!("{:>4}", n)).unwrap_or_else(|| "    ".to_string());
+        let new_str = l.new_no.map(|n| format!("{:>4}", n)).unwrap_or_else(|| "    ".to_string());
+        let sign_str = match l.kind {
+            LineKind::Add => "+",
+            LineKind::Del => "-",
+            LineKind::Context => " ",
+        };
+
+        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(32.0), alignment = Alignment::CenterEnd, {
+            Label(&old_str, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+        }) };
+        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
+        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(32.0), alignment = Alignment::CenterEnd, {
+            Label(&new_str, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+        }) };
+        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
+        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(14.0), alignment = Alignment::Center, {
+            Label(sign_str, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+        }) };
+        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
+        { use ::compose_rust::ui::Text; Text!(&l.text, type_role = TypeRole::Mono, font_size = Fs::Xs2.size(), line_height = Fs::Xs2.line_height(), color = paint(p.text), max_lines = 1, word_break = compose_rust::WordBreak::KeepAll) };
+        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
+    }) };
+}
+
+/// How far each hunk of a diff in the page's list is scrolled sideways, by hunk: a hunk that
+/// leaves the view comes back where it was.
+type Sideways = MutableState<HashMap<usize, f32>>;
+
+/// Keeps the sideways place of one hunk in `places`. It draws nothing; it is a composable of its
+/// own so that reading the place runs only this function again while the person scrolls.
+#[compose_rust::runtime::Composable]
+fn KeepSideways(across: cu::ScrollState, hunk: usize, places: Sideways) {
+    let back = remember(|| mutable_state_of(false));
+    let now = across.offset();
+    compose_rust::runtime::side_effect(move || {
+        if back.get_untracked() {
+            places.update(|p| { p.insert(hunk, now); });
+            return;
+        }
+        back.set(true);
+        if let Some(at) = places.get_untracked().get(&hunk).copied().filter(|at| *at > 0.0) {
+            across.scroll_to(at);
+        }
+    });
+}
+
+/// One hunk in the page's list: its header and its lines in a sideways scroll of their own. All
+/// its lines are made at once: rows of the page's list would each need a scroll of their own, and
+/// several scrolls cannot move as one in the toolkit.
+fn DiffHunk(file: &SharedDiff, staging: MutableState<Staging>, hi: usize, pane_width: f32, places: Sideways) {
+    DiffHunkHead(file, staging, hi);
+    let across = cu::remember_scroll_state();
+    KeepSideways(across.clone(), hi, places);
+    { use ::compose_rust::ui::ScrollRow; ScrollRow!(scroll_state = &across, modifier = Modifier::new().fill_max_width(), {
+        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().min_width(pane_width), spacing = 0.0, {
+            for li in 0..file.hunks[hi].lines.len() {
+                DiffLineRow(file, staging, hi, li, pane_width);
+            }
+        }) };
+    }) };
+}
+
+/// The diff card of a clean work tree.
+fn NoDiff() {
+    let p = ember_theme().palette;
+    VcsCard(|| {
+        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().padding(SP[3]), {
+            Label("변경 사항이 없습니다. 작업 트리가 깨끗합니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+        }) };
+    });
+}
+
+/// The diff card as rows of the page's list, a row for the head and one for each hunk.
+fn diff_rows(rows: &mut PageRows, file: Option<SharedDiff>, staging: MutableState<Staging>, pane_width: f32, places: Sideways) {
+    let Some(file) = file else {
+        rows.one(GAP_CARD, "diff", NoDiff);
+        return;
+    };
+    let last = file.hunks.len();
+    rows.many(GAP_CARD, 0.0, last + 1, |i| format!("diff:{i}"), move |i| {
+        VcsCardRow(i == 0, i == last, || match i.checked_sub(1) {
+            None => DiffFileHead(&file, staging, pane_width),
+            Some(hi) => DiffHunk(&file, staging, hi, pane_width, places),
+        });
+    });
 }
 
 fn FilesHeader(
     stash: Option<Actions>,
     diffs_len: usize,
-    all_checks: &[Check],
+    all: Check,
     staging: &MutableState<Staging>,
-    diffs: &[FileDiff],
+    snap: &Snap,
 ) {
     let p = ember_theme().palette;
     let st_toggle = *staging;
-    let d_toggle = diffs.to_vec();
-    let all = folder_check(all_checks);
+    let d_toggle = snap.clone();
     // `.vcs-ph{min-height:52px;padding:10px var(--sp4)}`: 52 high with 16 at the sides and no
     // padding above or below, so the stash button's 44 dp box fits whole (FR-L19.1, #415: at 48
     // with 12 all round the row had 24 for it).
@@ -1487,9 +1781,7 @@ fn FilesHeader(
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(VCS_FILES_HEAD_PAD_X)) };
         { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().weight(1.0), alignment = Alignment::CenterStart, spacing = SP[1], content = move || {
             StageCheck(all, STAGE_CHECK_SIDE, 24.0, move || {
-                let mut s = st_toggle.get();
-                s.toggle_all(&d_toggle);
-                st_toggle.set(s);
+                st_toggle.update(|s| s.toggle_all(&d_toggle.changes));
             });
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
             Label(&format!("변경 파일 {}", diffs_len), Fs::Sm, Weight::Semibold, Some(paint(p.text)), Some(1));
@@ -1571,173 +1863,188 @@ pub fn page_pane_height(window_h: f32, pad: f32) -> f32 {
     (window_h - VCS_PAGE_ABOVE_PANES - pad).max(0.0)
 }
 
-/// [`FilesTree`] capped at `tree_view_height(cap)` (`Modifier::max_height`, compose-rust#778,
-/// v0.0.11): a shorter tree is as tall as its rows and a longer one scrolls inside the cap.
-fn FilesTreeCapped(
-    diffs: &[FileDiff],
-    staging: &MutableState<Staging>,
-    folded: &MutableState<BTreeSet<String>>,
-    selected: &MutableState<usize>,
-    on_tab: impl FnMut(PaneTab) + Clone + 'static,
-    cap: f32,
-) {
-    { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(tree_view_height(cap)), {
-        FilesTree(diffs, staging, folded, selected, on_tab);
+/// What a tree row reads and changes.
+#[derive(Clone)]
+struct TreeCtl<F> {
+    snap: Snap,
+    staging: MutableState<Staging>,
+    folded: MutableState<BTreeSet<String>>,
+    selected: MutableState<usize>,
+    on_tab: F,
+}
+
+impl<F> TreeCtl<F> {
+    /// The rows of the tree as it is folded now.
+    fn rows(&self) -> Rc<Vec<TreeRow>> {
+        let paths: Vec<String> = self.snap.changes.iter().map(|d| d.path.clone()).collect();
+        Rc::new(self.folded.with(|folded| build_tree(&paths, folded)))
+    }
+}
+
+/// The key of a tree row in its list.
+fn tree_key(row: &TreeRow) -> String {
+    match row {
+        TreeRow::Dir { path, .. } => format!("dir:{path}"),
+        TreeRow::File { index, .. } => format!("file:{index}"),
+    }
+}
+
+/// The tree capped at `tree_view_height(cap)` (`Modifier::max_height`, compose-rust#778,
+/// v0.0.11): a shorter tree is as tall as its rows and a longer one is a list that scrolls inside
+/// the cap and makes only the rows in view (NFR-L8). `list` is remembered outside the card.
+fn FilesTreeCapped<F: FnMut(PaneTab) + Clone + 'static>(ctl: TreeCtl<F>, list: &cu::LazyListState, cap: f32) {
+    let tree = ctl.rows();
+    BackToPlace(list.clone());
+    { use ::compose_rust::ui::LazyColumn; LazyColumn!(state = list.clone(), modifier = Modifier::new().fill_max_width().max_height(tree_view_height(cap)), content = move |rows| {
+        if tree.is_empty() {
+            rows.item(NoFiles);
+        }
+        let keys = tree.clone();
+        rows.items_keyed(tree.len(), move |i| tree_key(&keys[i]), move |i| FilesTreeRow(&ctl, &tree, i));
     }) };
 }
 
-fn FilesTree(
-    diffs: &[FileDiff],
-    staging: &MutableState<Staging>,
-    folded: &MutableState<BTreeSet<String>>,
-    selected: &MutableState<usize>,
-    on_tab: impl FnMut(PaneTab) + Clone + 'static,
-) {
+/// Puts a list that comes back into view where it was: its `list` state is remembered outside the
+/// row it stands in.
+#[compose_rust::runtime::Composable]
+fn BackToPlace(list: cu::LazyListState) {
+    let back = remember(|| mutable_state_of(false));
+    compose_rust::runtime::side_effect(move || {
+        if !back.get_untracked() {
+            back.set(true);
+            let (row, offset) = (list.first_visible_item(), list.first_visible_item_offset());
+            if row > 0 || offset > 0.0 {
+                list.scroll_to_item(row, offset);
+            }
+        }
+    });
+}
+
+/// The tree of a clean work tree.
+fn NoFiles() {
     let p = ember_theme().palette;
-    let paths: Vec<String> = diffs.iter().map(|d| d.path.clone()).collect();
-    let rows = build_tree(&paths, &folded.get());
-    let sel = selected.get().min(diffs.len().saturating_sub(1));
-    let st = staging.get();
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().padding(VCS_TREE_PAD + SP[2]), {
+        Label("변경 사항이 없습니다", Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
+    }) };
+}
 
-    { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding(SP[1]), spacing = 0.0, content = move || {
-        if diffs.is_empty() {
-            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().padding(SP[2]), {
-                Label("변경 사항이 없습니다", Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
-            }) };
-        } else {
-            for row in rows.iter().cloned() {
-                match row {
-                    TreeRow::Dir { label, path, depth, open } => {
-                        let f_state = *folded;
-                        let pth = path.clone();
-                        let dir_label = label.clone();
-                        NamedClickable(
-                            &dir_label,
-                            Modifier::new()
-                                .fill_max_width()
-                                .height(34.0)
-                                .squircle(CORNER_XS),
-                            Alignment::TopStart,
-                            move || {
-                                let mut f = f_state.get();
-                                if !f.remove(&pth) {
-                                    f.insert(pth.clone());
-                                }
-                                f_state.set(f);
-                            },
-                            move || {
-                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_size(), {
-                                        if depth > 0 {
-                                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(depth as f32 * 14.0)) };
-                                        }
-                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
-                                        let chev_svg = if open { ICON_CHEVRON_DOWN_SVG } else { ICON_CHEVRON_RIGHT_SVG };
-                                        NavIcon(chev_svg, p.muted.to_argb(), 14.0);
-                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
-                                        NavIcon(ICON_FOLDER_SVG, p.muted.to_argb(), 15.0);
-                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
-                                        Label(
-                                            &label,
-                                            Fs::Xs,
-                                            Weight::Regular,
-                                            Some(paint(p.text_2)),
-                                            Some(1),
-                                        );
-                                    }) };
-                            },
-                        );
-                    }
-                    TreeRow::File { index, name, depth } => {
-                        let is_selected = index == sel;
-                        let diff_file = diffs[index].clone();
-                        let is_staged = st.check(&diff_file);
-                        let letter = diff_file.status.letter();
-                        let (tone_fill, tone_text) = match diff_file.status {
-                            FileStatus::Modified => (p.orange.soft, p.orange.strong),
-                            FileStatus::Added => (p.green.soft, p.green.strong),
-                            FileStatus::Deleted => (p.red.soft, p.red.strong),
-                            FileStatus::Renamed => (p.blue.soft, p.blue.strong),
-                        };
-                        let bg = if is_selected { paint(p.sel) } else { Paint::Literal(Color::argb(0)) };
-                        let st_file = *staging;
-                        let sel_state = *selected;
-                        let mut on_tab_file = on_tab.clone();
-                        let d_file = diff_file.clone();
-
-                        { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new()
-                                    .fill_max_width()
-                                    .height(34.0)
-                                    .background(bg)
-                                    .squircle(CORNER_XS), alignment = Alignment::CenterStart, content = move || {
+/// Row `i` of the tree: a folder that folds, or a file with its check. The padding around the rows
+/// belongs to them, for they are rows of a list.
+fn FilesTreeRow<F: FnMut(PaneTab) + Clone + 'static>(ctl: &TreeCtl<F>, tree: &[TreeRow], i: usize) {
+    let p = ember_theme().palette;
+    let top = if i == 0 { VCS_TREE_PAD } else { 0.0 };
+    let bottom = if i + 1 == tree.len() { VCS_TREE_PAD } else { 0.0 };
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().padding_each(VCS_TREE_PAD, top, VCS_TREE_PAD, bottom), {
+        match tree[i].clone() {
+            TreeRow::Dir { label, path, depth, open } => {
+                let f_state = ctl.folded;
+                let pth = path.clone();
+                let dir_label = label.clone();
+                NamedClickable(
+                    &dir_label,
+                    Modifier::new()
+                        .fill_max_width()
+                        .height(34.0)
+                        .squircle(CORNER_XS),
+                    Alignment::TopStart,
+                    move || {
+                        let mut f = f_state.get();
+                        if !f.remove(&pth) {
+                            f.insert(pth.clone());
+                        }
+                        f_state.set(f);
+                    },
+                    move || {
+                        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_size(), {
                                 if depth > 0 {
                                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(depth as f32 * 14.0)) };
                                 }
                                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
-                                StageCheck(is_staged, STAGE_CHECK_SIDE, 34.0, move || {
-                                    let mut s = st_file.get();
-                                    s.toggle_file(&d_file);
-                                    st_file.set(s);
-                                });
+                                let chev_svg = if open { ICON_CHEVRON_DOWN_SVG } else { ICON_CHEVRON_RIGHT_SVG };
+                                NavIcon(chev_svg, p.muted.to_argb(), 14.0);
                                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
-                                let file_name = name.clone();
-                                let file_label = file_name.clone();
-                                NamedClickable(
-                                    &file_label,
-                                    Modifier::new().weight(1.0).height(34.0),
-                                    Alignment::TopStart,
-                                    move || {
-                                        sel_state.set(index);
-                                        on_tab_file(tab_after_select(PaneTab::Files));
-                                    },
-                                    move || {
-                                        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_size(), {
-                                                Label(
-                                                    &file_name,
-                                                    Fs::Sm,
-                                                    Weight::Regular,
-                                                    Some(paint(p.text)),
-                                                    Some(1),
-                                                );
-                                                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
-                                                            .size(18.0, 18.0)
-                                                            .background(paint(tone_fill))
-                                                            .squircle(CORNER_XS), alignment = Alignment::Center, {
-                                                        Label(
-                                                            letter,
-                                                            Fs::Xs2,
-                                                            Weight::Semibold,
-                                                            Some(paint(tone_text)),
-                                                            Some(1),
-                                                        );
-                                                    }) };
-                                                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
-                                            }) };
-                                    },
+                                NavIcon(ICON_FOLDER_SVG, p.muted.to_argb(), 15.0);
+                                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
+                                Label(
+                                    &label,
+                                    Fs::Xs,
+                                    Weight::Regular,
+                                    Some(paint(p.text_2)),
+                                    Some(1),
                                 );
                             }) };
-                    }
-                }
+                    },
+                );
+            }
+            TreeRow::File { index, name, depth } => {
+                let is_selected = index == ctl.selected.get().min(ctl.snap.changes.len().saturating_sub(1));
+                let diff_file = SharedDiff { snap: ctl.snap.clone(), index };
+                let is_staged = ctl.staging.with(|s| s.check(&diff_file));
+                let letter = diff_file.status.letter();
+                let (tone_fill, tone_text) = match diff_file.status {
+                    FileStatus::Modified => (p.orange.soft, p.orange.strong),
+                    FileStatus::Added => (p.green.soft, p.green.strong),
+                    FileStatus::Deleted => (p.red.soft, p.red.strong),
+                    FileStatus::Renamed => (p.blue.soft, p.blue.strong),
+                };
+                let bg = if is_selected { paint(p.sel) } else { Paint::Literal(Color::argb(0)) };
+                let st_file = ctl.staging;
+                let sel_state = ctl.selected;
+                let mut on_tab_file = ctl.on_tab.clone();
+
+                { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new()
+                            .fill_max_width()
+                            .height(34.0)
+                            .background(bg)
+                            .squircle(CORNER_XS), alignment = Alignment::CenterStart, content = move || {
+                        if depth > 0 {
+                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(depth as f32 * 14.0)) };
+                        }
+                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
+                        StageCheck(is_staged, STAGE_CHECK_SIDE, 34.0, move || {
+                            st_file.update(|s| s.toggle_file(&diff_file));
+                        });
+                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
+                        let file_name = name.clone();
+                        let file_label = file_name.clone();
+                        NamedClickable(
+                            &file_label,
+                            Modifier::new().weight(1.0).height(34.0),
+                            Alignment::TopStart,
+                            move || {
+                                sel_state.set(index);
+                                on_tab_file(tab_after_select(PaneTab::Files));
+                            },
+                            move || {
+                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_size(), {
+                                        Label(
+                                            &file_name,
+                                            Fs::Sm,
+                                            Weight::Regular,
+                                            Some(paint(p.text)),
+                                            Some(1),
+                                        );
+                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
+                                                    .size(18.0, 18.0)
+                                                    .background(paint(tone_fill))
+                                                    .squircle(CORNER_XS), alignment = Alignment::Center, {
+                                                Label(
+                                                    letter,
+                                                    Fs::Xs2,
+                                                    Weight::Semibold,
+                                                    Some(paint(tone_text)),
+                                                    Some(1),
+                                                );
+                                            }) };
+                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
+                                    }) };
+                            },
+                        );
+                    }) };
             }
         }
     }) };
-}
-
-fn DiffPane(diffs: &[FileDiff], selected: usize, staging: &MutableState<Staging>, width: f32) {
-    let p = ember_theme().palette;
-    let selected_file = diffs.get(selected).cloned();
-    let st_diff = *staging;
-    VcsCard(move || {
-        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = move || {
-            if let Some(file) = selected_file {
-                DiffViewAtWidth(&file, &st_diff, width);
-            } else {
-                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().padding(SP[3]), {
-                    Label("변경 사항이 없습니다. 작업 트리가 깨끗합니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                }) };
-            }
-        }) };
-    });
 }
 
 fn CommitBox(
@@ -1746,7 +2053,7 @@ fn CommitBox(
     summary: &MutableState<String>,
     body: &MutableState<String>,
     amend: &MutableState<bool>,
-    commit: Option<(Actions, RepoSnapshot, MutableState<Staging>)>,
+    commit: Option<(Actions, Snap, MutableState<Staging>)>,
     compact: bool,
 ) {
     let p = ember_theme().palette;
@@ -1848,7 +2155,7 @@ spacing = SP[1], content = move || {
                             AmendTap::Commit => {}
                         }
                         click_armed.set(0);
-                        let req = commit_request(snap, &staging.get(), &sum_state.get(), &body_state.get(), amend_state.get());
+                        let req = staging.with(|st| commit_request(snap, st, &sum_state.get(), &body_state.get(), amend_state.get()));
                         let project = actions.project.clone();
                         let submitted_summary = req.summary.clone();
                         let submitted_body = req.description.clone();
@@ -1918,7 +2225,7 @@ fn CommitPane(
     summary: &MutableState<String>,
     body: &MutableState<String>,
     amend: &MutableState<bool>,
-    commit: Option<(Actions, RepoSnapshot, MutableState<Staging>)>,
+    commit: Option<(Actions, Snap, MutableState<Staging>)>,
     compact: bool,
 ) {
     VcsCard(move || {
@@ -1933,7 +2240,9 @@ pub fn ChangesPane(
     tab: Option<PaneTab>,
     on_tab: impl FnMut(PaneTab) + Clone + 'static,
 ) {
-    ChangesPaneWithActions(ChangesPaneProps { snap, layout, tab, actions: None, diff_width: diff_pane_width(current_window_size().width_dp, layout), files_w: 320.0, pane_h: None, draft: None, commit_outside: false }, on_tab);
+    let snap = Snap::new(snap.clone());
+    let rows = ChangesPaneWithActions(ChangesPaneProps { snap, layout, tab, actions: None, diff_width: diff_pane_width(current_window_size().width_dp, layout), files_w: 320.0, pane_h: None, draft: None, commit_outside: false }, on_tab);
+    rows.list(Modifier::new().fill_max_width().fill_max_height(), 0.0);
 }
 
 /// The commit box's state (staging, summary, description, amend), kept where both the changes
@@ -1953,13 +2262,29 @@ fn initial_staging(diffs: &[FileDiff]) -> Staging {
     Staging::new(diffs, true)
 }
 
+/// What a staging belongs to: the project and the reload, the branch, and the changes read.
+#[derive(Clone)]
+struct StagingKey {
+    scope: Option<(String, u64)>,
+    snap: Option<Snap>,
+}
+
+impl PartialEq for StagingKey {
+    fn eq(&self, other: &Self) -> bool {
+        let same = match (&self.snap, &other.snap) {
+            (Some(a), Some(b)) => Rc::ptr_eq(&a.0, &b.0) || (a.branch == b.branch && a.staged == b.staged && a.changes == b.changes),
+            (None, None) => true,
+            _ => false,
+        };
+        same && self.scope == other.scope
+    }
+}
+
 /// Remembers a [`CommitDraft`] for `snap` (empty without one); `scope` is the project and the
 /// reload count, so a reload or another project starts the staging again.
-fn commit_draft(snap: Option<&RepoSnapshot>, scope: Option<(String, u64)>) -> CommitDraft {
-    let diffs = snap.map(|s| s.changes.clone()).unwrap_or_default();
-    let staged = snap.map(|s| s.staged.clone()).unwrap_or_default();
-    let staging_key = (scope, snap.map(|s| s.branch.clone()), staged, diffs.clone());
-    let staging = remember_with_key(staging_key, || mutable_state_of(initial_staging(&diffs)));
+fn commit_draft(snap: Option<&Snap>, scope: Option<(String, u64)>) -> CommitDraft {
+    let staging_key = StagingKey { scope, snap: snap.cloned() };
+    let staging = remember_with_key(staging_key, || mutable_state_of(initial_staging(snap.map_or(&[][..], |s| &s.changes[..]))));
     let summary = remember(|| mutable_state_of(String::new()));
     let body = remember(|| mutable_state_of(String::new()));
     let amend = remember(|| mutable_state_of(false));
@@ -1988,8 +2313,8 @@ pub fn page_footer_body_h(window_h: f32) -> f32 {
 }
 
 /// What the changes pane shows and how it is laid out: the snapshot, the tab, the actions, the widths and the commit draft.
-struct ChangesPaneProps<'a> {
-    snap: &'a RepoSnapshot,
+struct ChangesPaneProps {
+    snap: Snap,
     layout: PaneLayout,
     tab: Option<PaneTab>,
     actions: Option<Actions>,
@@ -2000,132 +2325,129 @@ struct ChangesPaneProps<'a> {
     commit_outside: bool,
 }
 
+/// Draws the two panes beside each other, or returns the rows of the page in one column.
 fn ChangesPaneWithActions(
-    props: ChangesPaneProps<'_>,
+    props: ChangesPaneProps,
     on_tab: impl FnMut(PaneTab) + Clone + 'static,
-) {
+) -> PageRows {
     let ChangesPaneProps { snap, layout, tab, actions, diff_width, files_w, pane_h, draft, commit_outside } = props;
-    let p = ember_theme().palette;
-    let diffs = snap.changes.clone();
-    let draft = draft.unwrap_or_else(|| commit_draft(Some(snap), actions.as_ref().map(|a| (a.project.clone(), a.reload.get()))));
+    let draft = draft.unwrap_or_else(|| commit_draft(Some(&snap), actions.as_ref().map(|a| (a.project.clone(), a.reload.get()))));
     let staging = draft.staging;
     let stash_actions = actions.clone();
     let commit = actions.map(|a| (a, snap.clone(), staging));
     let folded = remember(|| mutable_state_of(BTreeSet::<String>::new()));
     let selected = remember(|| mutable_state_of(0usize));
+    let tree_list = cu::remember_lazy_list_state();
     let summary = draft.summary;
     let body = draft.body;
     let amend = draft.amend;
 
-    let sel = selected.get().min(diffs.len().saturating_sub(1));
-    let staged_files = staging.get().staged_files(&diffs);
-    let st = staging.get();
-    let all_checks: Vec<Check> = diffs.iter().map(|d| st.check(d)).collect();
-    let diffs_len = diffs.len();
+    let diffs_len = snap.changes.len();
+    let sel = selected.get().min(diffs_len.saturating_sub(1));
+    let file = (sel < diffs_len).then(|| SharedDiff { snap: snap.clone(), index: sel });
+    let places: Sideways = remember_with_key(file.as_ref().map(|f| f.path.clone()), || mutable_state_of(HashMap::new()));
+    let (staged_files, all) = staging.with(|st| {
+        let checks: Vec<Check> = snap.changes.iter().map(|d| st.check(d)).collect();
+        (st.staged_files(&snap.changes), folder_check(&checks))
+    });
+    let tree = TreeCtl { snap: snap.clone(), staging, folded, selected, on_tab: on_tab.clone() };
+    let mut rows = PageRows::default();
 
     match layout {
         PaneLayout::Two => {
             // The panes scroll independently inside a bounded `intrinsic_size = true` row
             // (`Row::equal_height`, compose-rust#389), so both panes stretch to the same height
-            // while each keeps its own `ScrollColumn` and the files card stays in view while a
+            // while each keeps its own scroll and the files card stays in view while a
             // long diff is read (matching the mockup's sticky `.vcs-files`).
-            let d_files = diffs.clone();
-            let st_files = staging;
-            let fold_files = folded;
-            let sel_files = selected;
-            let on_tab_files = on_tab.clone();
-            let branch = snap.branch.clone();
-            let sum_files = summary;
-            let body_files = body;
-            let am_files = amend;
-
             { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().fill_max_height(), alignment = Alignment::TopStart, spacing = GAP_CARD, intrinsic_size = true, content = move || {
                     // One card, as the mockup's `.vcs-files`: the header, the tree (no taller than
                     // its cap, scrolling inside it) and the commit box under a rule on
                     // `surface-2`. The column still scrolls, for a pane shorter than the card.
                     { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().width(files_w).fill_max_height(), content = move || {
                         VcsCard(move || {
-                            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = move || {
-                                FilesHeader(stash_actions.clone(), diffs_len, &all_checks, &st_files, &d_files);
-                                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
-                                FilesTreeCapped(&d_files, &st_files, &fold_files, &sel_files, on_tab_files, tree_cap(VCS_TREE_MAX_H, pane_h));
-                                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
-                                CommitBox(&branch, staged_files, &sum_files, &body_files, &am_files, commit.clone(), false);
-                            }) };
+                            FilesHeader(stash_actions, diffs_len, all, &staging, &snap);
+                            CardRule();
+                            FilesTreeCapped(tree, &tree_list, tree_cap(VCS_TREE_MAX_H, pane_h));
+                            CardRule();
+                            CommitBox(&snap.branch, staged_files, &summary, &body, &amend, commit, false);
                         });
                     }) };
 
-                    // Right card: diff
-                    { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().weight(1.0).fill_max_height(), content = move || {
-                        DiffPane(&diffs, sel, &staging, diff_width);
+                    // Right card: the diff, a list that scrolls by itself. Another file starts at
+                    // its first line.
+                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0).fill_max_height(), content = move || match file {
+                        Some(file) => key(file.path.clone(), || DiffViewAtWidth(file, staging, diff_width)),
+                        None => NoDiff(),
                     }) };
                 }) };
         }
         PaneLayout::Stacked => {
-            let d_files = diffs.clone();
-            let st_files = staging;
-            let fold_files = folded;
-            let sel_files = selected;
-            let on_tab_files = on_tab.clone();
-            let branch = snap.branch.clone();
-            let sum_files = summary;
-            let body_files = body;
-            let am_files = amend;
-
-            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), spacing = GAP_CARD, content = move || {
+            rows.one(0.0, "files", move || {
+                let (stash, tree, list, commit, snap) = (stash_actions.clone(), tree.clone(), tree_list.clone(), commit.clone(), snap.clone());
                 VcsCard(move || {
-                    { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = move || {
-                        FilesHeader(stash_actions.clone(), diffs_len, &all_checks, &st_files, &d_files);
-                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
-                        FilesTreeCapped(&d_files, &st_files, &fold_files, &sel_files, on_tab_files, tree_cap(VCS_TREE_MAX_H_STACKED, None));
-                        // In the sheet the commit box is the footer under the scroll instead.
-                        if !commit_outside {
-                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
-                            CommitBox(&branch, staged_files, &sum_files, &body_files, &am_files, commit.clone(), false);
-                        }
-                    }) };
+                    FilesHeader(stash, diffs_len, all, &staging, &snap);
+                    CardRule();
+                    FilesTreeCapped(tree, &list, tree_cap(VCS_TREE_MAX_H_STACKED, None));
+                    // In the sheet the commit box is the footer under the scroll instead.
+                    if !commit_outside {
+                        CardRule();
+                        CommitBox(&snap.branch, staged_files, &summary, &body, &amend, commit, false);
+                    }
                 });
-                DiffPane(&diffs, sel, &staging, diff_width);
-            }) };
+            });
+            diff_rows(&mut rows, file, staging, diff_width, places);
         }
         PaneLayout::Tabs => {
-            let on_tab_pick = on_tab.clone();
-            let d_files = diffs.clone();
-            let st_files = staging;
-            let fold_files = folded;
-            let sel_files = selected;
-            let on_tab_files = on_tab.clone();
-
-            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), spacing = GAP_CARD, content = move || {
-                PaneTabs(Section::Changes, tab, on_tab_pick);
-                match tab.unwrap_or(PaneTab::Files) {
-                    PaneTab::Diff => DiffPane(&diffs, sel, &staging, diff_width),
-                    PaneTab::Commit => CommitPane(&snap.branch, staged_files, &summary, &body, &amend, commit.clone(), false),
-                    _ => {
-                        VcsCard(move || {
-                            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = move || {
-                                FilesHeader(stash_actions.clone(), diffs_len, &all_checks, &st_files, &d_files);
-                                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
-                                FilesTree(&d_files, &st_files, &fold_files, &sel_files, on_tab_files);
-                            }) };
+            rows.one(0.0, "tabs", move || PaneTabs(Section::Changes, tab, on_tab.clone()));
+            match tab.unwrap_or(PaneTab::Files) {
+                PaneTab::Diff => diff_rows(&mut rows, file, staging, diff_width, places),
+                PaneTab::Commit => rows.one(GAP_CARD, "commit", move || {
+                    CommitPane(&snap.branch, staged_files, &summary, &body, &amend, commit.clone(), false);
+                }),
+                _ => {
+                    rows.one(GAP_CARD, "files", move || {
+                        let (stash, snap) = (stash_actions.clone(), snap.clone());
+                        VcsCardRow(true, false, move || {
+                            FilesHeader(stash, diffs_len, all, &staging, &snap);
+                            CardRule();
                         });
-                    }
+                    });
+                    tree_rows(&mut rows, tree);
                 }
-                // Every tab ends clear of the floating tab bar, not only 커밋: the last tree row
-                // and the last diff line scroll above it (FR-L19.1, #415).
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(super::routines::compact_bottom_clearance())) };
-            }) };
+            }
+            // Every tab ends clear of the floating tab bar, not only 커밋: the last tree row
+            // and the last diff line scroll above it (FR-L19.1, #415).
+            rows.one(GAP_CARD, "end", BarClearance);
         }
     }
+    rows
+}
+
+/// The whole tree as rows of the page's list, the end of the card its header began.
+fn tree_rows<F: FnMut(PaneTab) + Clone + 'static>(rows: &mut PageRows, ctl: TreeCtl<F>) {
+    let tree = ctl.rows();
+    if tree.is_empty() {
+        rows.one(0.0, "no-files", || VcsCardRow(false, true, NoFiles));
+        return;
+    }
+    let (count, keys) = (tree.len(), tree.clone());
+    rows.many(0.0, 0.0, count, move |i| tree_key(&keys[i]), move |i| {
+        VcsCardRow(false, i + 1 == count, || FilesTreeRow(&ctl, &tree, i));
+    });
+}
+
+/// The space at the end of a phone's page that the floating tab bar covers.
+fn BarClearance() {
+    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(super::routines::compact_bottom_clearance())) };
 }
 
 /// Everything the open section draws from: the snapshot, the layout, the shared section state, the widths and the commit draft.
-struct SectionContentProps<'a> {
-    snap: Option<&'a RepoSnapshot>,
+struct SectionContentProps {
+    snap: Option<Snap>,
     sec: Section,
     layout: PaneLayout,
     active_tab: Option<PaneTab>,
-    tab: &'a MutableState<PaneTab>,
+    tab: MutableState<PaneTab>,
     actions: Option<Actions>,
     stash_count: MutableState<Option<usize>>,
     pr_count: MutableState<Option<usize>>,
@@ -2141,25 +2463,32 @@ struct SectionContentProps<'a> {
     commit_outside: bool,
 }
 
+/// The open section. Beside the section list it draws its panes; in one column it returns its rows
+/// for the page's list.
 fn SectionContent(
-    props: SectionContentProps<'_>,
-) {
+    props: SectionContentProps,
+) -> PageRows {
     let SectionContentProps { snap, sec, layout, active_tab, tab, actions, stash_count, pr_count, branch_count, team_count, pr_list, selected_pr, sec_state, diff_width, files_w, pane_h, draft, commit_outside } = props;
     match (snap, sec) {
-        (Some(s), Section::Changes) => {
-            let tab_state = *tab;
-            ChangesPaneWithActions(
-                ChangesPaneProps { snap: s, layout, tab: active_tab, actions, diff_width, files_w, pane_h, draft, commit_outside },
-                move |t| tab_state.set(t),
-            );
-        }
+        (Some(snap), Section::Changes) => ChangesPaneWithActions(
+            ChangesPaneProps { snap, layout, tab: active_tab, actions, diff_width, files_w, pane_h, draft, commit_outside },
+            move |t| tab.set(t),
+        ),
         (Some(s), Section::Conflicts) => ConflictsPane(&s.conflicts, actions, layout),
-        (Some(s), Section::History) => HistoryPane(actions, layout, snapshot_dirty(s), s.branch.clone()),
+        (Some(s), Section::History) => HistoryPane(actions, layout, snapshot_dirty(&s), s.branch.clone()),
         (Some(s), Section::Stash) => StashPane(actions, stash_count, layout, !s.changes.is_empty()),
         (Some(s), Section::PullRequests) => PullRequestsPane(actions, pr_count, pr_list, selected_pr, layout, Some(s.branch.clone())),
-        (_, Section::Team) => TeamPane(actions, team_count, pr_list, Some(selected_pr), layout, sec_state, snap),
+        (snap, Section::Team) => TeamPane(actions, team_count, pr_list, Some(selected_pr), layout, sec_state, snap.as_deref()),
         (Some(_), Section::Branches) => BranchesPane(actions, branch_count, layout),
-        _ => NoSnapshot(sec),
+        _ => {
+            let mut rows = PageRows::default();
+            if layout == PaneLayout::Two {
+                NoSnapshot(sec);
+            } else {
+                rows.one(0.0, "no-snapshot", move || NoSnapshot(sec));
+            }
+            rows
+        }
     }
 }
 
@@ -2213,7 +2542,7 @@ fn auto_disarm_effect(armed: &MutableState<Option<(usize, i64)>>) {
 /// while a merge is in progress, with 병합 취소 and 병합 커밋 (each asks twice). A conflict list
 /// without a merge (a stash pop, a cherry-pick) shows no banner. `actions` is `None` for the
 /// sample screen. A finished abort or commit remounts the body so an open editor closes.
-fn ConflictsPane(paths: &[String], actions: Option<Actions>, layout: PaneLayout) {
+fn ConflictsPane(paths: &[String], actions: Option<Actions>, layout: PaneLayout) -> PageRows {
     let merge = remember(|| mutable_state_of(MergeLoad::Idle));
     let mlocal = remember(|| mutable_state_of(0_u64));
     let mbusy = remember(|| mutable_state_of(false));
@@ -2293,13 +2622,7 @@ fn ConflictsPane(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
     };
 
     let two = layout == PaneLayout::Two;
-    let body_paths = paths.to_vec();
-    let body = {
-        let (actions, generation) = (actions.clone(), generation);
-        move || {
-            key(generation.get(), || ConflictsBody(&body_paths, actions.clone(), layout));
-        }
-    };
+    let has_banner = view.is_some() || failed.is_some();
     let banner = {
         let (armed, mbusy, tap, mlocal) = (armed, mbusy, tap.clone(), mlocal);
         move || {
@@ -2322,15 +2645,21 @@ fn ConflictsPane(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
         }
     };
     if two {
+        let paths = paths.to_vec();
         { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
             banner();
-            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().weight(1.0), content = body.clone()) };
+            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().weight(1.0), content = move || {
+                key(generation.get(), || ConflictsBody(&paths, actions, layout));
+            }) };
         }) };
+        PageRows::default()
     } else {
-        { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), content = move || {
-            banner();
-            body();
-        }) };
+        let mut rows = PageRows::default();
+        if has_banner {
+            rows.one(0.0, "merge", banner);
+        }
+        rows.append(SP[2], key(generation.get(), || ConflictsBody(paths, actions, layout)));
+        rows
     }
 }
 
@@ -2365,7 +2694,7 @@ fn MergeBanner(v: &MergeView, armed: &MutableState<Option<(usize, i64)>>, busy: 
 /// 충돌: the unmerged files, and (after a tap) the editor of one file. `paths` is the list from
 /// the repository snapshot; resolving a file bumps the screen's reload counter so the list and
 /// 변경 사항 read again. `actions` is `None` for the sample screen, which edits a sample file.
-fn ConflictsBody(paths: &[String], actions: Option<Actions>, layout: PaneLayout) {
+fn ConflictsBody(paths: &[String], actions: Option<Actions>, layout: PaneLayout) -> PageRows {
     let p = ember_theme().palette;
     // `EMBER_CR_VCS_CONFLICT=<path>` opens that file's editor directly, for captures without clicks.
     let open = remember(|| mutable_state_of(crate::app::capture::env("EMBER_CR_VCS_CONFLICT").filter(|p| !p.is_empty())));
@@ -2396,225 +2725,339 @@ fn ConflictsBody(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
             });
         }
 
+    let two = layout == PaneLayout::Two;
     let Some(path) = open.get() else {
         // The file list: a tap opens the editor.
+        let mut rows = PageRows::default();
         if paths.is_empty() {
-            EmberCard(false, true, None, Some(SP[3]), None, || {
-                Label("충돌", Fs::Lg, Weight::Semibold, None, None);
-                Label("충돌이 없습니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-            });
-            return;
-        }
-        let paths = paths.to_vec();
-        EmberCard(false, true, None, Some(SP[3]), None, move || {
-            { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), content = move || {
-                { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().fill_max_width(), {
+            rows.one(0.0, "no-conflicts", move || {
+                EmberCard(false, true, None, Some(SP[3]), None, || {
                     Label("충돌", Fs::Lg, Weight::Semibold, None, None);
-                    Label("파일을 눌러 충돌을 해결합니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                }) };
-                // Left-aligned rows with a warning mark, like the mockup's file list, and a gap under
-                // the explanation (the old full-width pills centred the path and touched the text).
-                { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = move || {
-                    for path in paths {
-                        let (open, state, has_server) = (open, state, !use_sample);
-                        let target = path.clone();
-                        ConflictFileRow(&path, move || {
-                            state.set(if has_server { ConflictLoad::Loading } else { ConflictLoad::Ready(sample_conflict()) });
-                            open.set(Some(target.clone()));
-                        });
-                    }
-                }) };
-            }) };
-        });
-        return;
+                    Label("충돌이 없습니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+                });
+            });
+        } else {
+            conflict_file_rows(&mut rows, Rc::new(paths.to_vec()), move |path| {
+                state.set(if use_sample { ConflictLoad::Ready(sample_conflict()) } else { ConflictLoad::Loading });
+                open.set(Some(path.to_string()));
+            });
+        }
+        if two {
+            rows.list(Modifier::new().fill_max_width().fill_max_height(), 0.0);
+            return PageRows::default();
+        }
+        return rows;
     };
 
     let step = remember(|| mutable_state_of(ConflictStep::Editing));
-    let back = {
-        let (open, busy, step, pick_armed) = (open, busy, step, pick_armed);
-        move || {
-            pick_armed.set(None);
-            open.set(None);
-            busy.set(false);
-            step.set(ConflictStep::Editing);
-        }
+    let back = move || {
+        pick_armed.set(None);
+        open.set(None);
+        busy.set(false);
+        step.set(ConflictStep::Editing);
     };
-    let two = layout == PaneLayout::Two;
+    let current = shared_state(state);
     // The scrolling part: the path, then the blocks, or the preview of the merged text.
-    let content = {
-        let (state, local, busy, step, path, pick_armed) = (state, local, busy, step, path.clone(), pick_armed);
-        move || {
-            { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), content = move || {
-                Txt(&path, TypeRole::Mono, Some(paint(p.text)), Some(2), Some(TextOverflow::Ellipsis), None, None);
-                match state.get() {
-                    ConflictLoad::Loading => {
-                        Label("충돌 내용을 불러오는 중입니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                    }
-                    ConflictLoad::Failed(text) => {
-                        Label(&text, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                        let retry = local;
-                        AppButton("다시 시도", None, ButtonKind::Primary, false, true, true, move || retry.set(retry.get() + 1));
-                    }
-                    ConflictLoad::Ready(file) => {
-                        if step.get().is_preview() {
-                            ConflictPreview(&file, &step);
-                        } else {
-                            // 모두 현재 것 / 모두 들어오는 것: settle every block of this file in one tap, or in
-                            // two when a block already has a choice (it would be replaced).
-                            let now = crate::app::demo::now_ms();
-                            let needs_confirm = pick_all_note(&file).is_some();
-                            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = {
-                                let (file, state, pick_armed, busy) = (file.clone(), state, pick_armed, busy);
-                                move || {
-                                    for (text, pick) in [("모두 현재 것", ConflictChoice::Ours), ("모두 들어오는 것", ConflictChoice::Theirs)] {
-                                        let (file, state, pick_armed) = (file.clone(), state, pick_armed);
-                                        let key = pick_all_key(pick);
-                                        let shown = needs_confirm && armed_label_visible(pick_armed.get(), key, now);
-                                        let kind = if shown { ButtonKind::Destructive } else { ButtonKind::Default };
-                                        AppButton(pick_all_text(text, shown), None, kind, true, !busy.get(), false, move || {
-                                            if !needs_confirm {
-                                                state.set(ConflictLoad::Ready(file.pick_all(pick)));
-                                                return;
-                                            }
-                                            let now = crate::app::demo::now_ms();
-                                            match delete_tap(pick_armed.get(), key, now) {
-                                                DeleteTap::Arm | DeleteTap::Expired => pick_armed.set(Some((key, now))),
-                                                DeleteTap::Wait => {}
-                                                DeleteTap::Confirm => {
-                                                    pick_armed.set(None);
-                                                    state.set(ConflictLoad::Ready(file.pick_all(pick)));
-                                                }
-                                            }
-                                        });
-                                    }
-                                }
-                            }) };
-                            if let Some(note) = pick_all_note(&file) {
-                                Label(note, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                            }
-                            ConflictBlocks(&file, layout, busy.get(), &state, &pick_armed);
-                        }
-                    }
-                }
-            }) };
+    let mut rows = PageRows::default();
+    let shown = path.clone();
+    rows.one(0.0, "path", move || Txt(&shown, TypeRole::Mono, Some(paint(p.text)), Some(2), Some(TextOverflow::Ellipsis), None, None));
+    match &*current {
+        ConflictLoad::Loading => {
+            rows.one(SP[2], "loading", move || Label("충돌 내용을 불러오는 중입니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None));
         }
-    };
+        ConflictLoad::Failed(text) => {
+            let text = text.clone();
+            rows.one(SP[2], "failed", move || Label(&text, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None));
+            rows.one(SP[2], "retry", move || {
+                AppButton("다시 시도", None, ButtonKind::Primary, false, true, true, move || local.set(local.get() + 1));
+            });
+        }
+        ConflictLoad::Ready(file) => {
+            if step.get().is_preview() {
+                let preview = remember_with_key((current.clone(), step.get()), || Rc::new(PreviewText::of(file, step.get())));
+                preview_rows(&mut rows, preview, step);
+            } else {
+                // 모두 현재 것 / 모두 들어오는 것: settle every block of this file in one tap, or in
+                // two when a block already has a choice (it would be replaced).
+                let note = pick_all_note(file);
+                rows.one(SP[2], "pick-all", move || PickAllRow(note.is_some(), busy.get(), state, pick_armed));
+                if let Some(note) = note {
+                    rows.one(SP[2], "pick-all-note", move || Label(note, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None));
+                }
+                let pieces = remember_with_key(current.clone(), || Rc::new(conflict_pieces(file)));
+                conflict_rows(&mut rows, current.clone(), pieces, layout, busy, state, pick_armed);
+            }
+        }
+    }
     // The action bar: always visible below the scroll area at the wide layout, after the blocks
     // (with room for the floating tab bar) at the compact one.
-    let bar = {
-        let (state, busy, open, actions, path, step) = (state, busy, open, actions.clone(), path.clone(), step);
-        move || {
-            { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), content = move || {
-                if let ConflictLoad::Ready(file) = state.get() {
-                    ConflictActions(&file, busy.get(), &step, &busy, &open, &actions, &path);
-                }
-                let back = back;
-                AppButton("목록으로", None, ButtonKind::Default, true, !busy.get(), false, back);
-                if !two {
-                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(super::routines::compact_bottom_clearance())) };
-                }
-            }) };
-        }
+    let bar = move || {
+        let (current, actions, path) = (current.clone(), actions.clone(), path.clone());
+        { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), content = move || {
+            if let ConflictLoad::Ready(file) = &*current {
+                ConflictActions(file, state, &step, &busy, &open, &actions, &path);
+            }
+            AppButton("목록으로", None, ButtonKind::Default, true, !busy.get(), false, back);
+            if !two {
+                BarClearance();
+            }
+        }) };
     };
     if two {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
-            { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().weight(1.0), content = content.clone()) };
+            rows.list(Modifier::new().fill_max_width().weight(1.0), 0.0);
             bar();
         }) };
+        PageRows::default()
     } else {
-        { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), content = move || {
-            content();
-            bar();
-        }) };
+        rows.one(SP[2], "bar", bar);
+        rows
     }
 }
 
-/// The blocks of one file as cards, each with its three choices.
-fn ConflictBlocks(file: &ConflictFile, layout: PaneLayout, is_busy: bool, state: &MutableState<ConflictLoad>, pick_armed: &MutableState<Option<(usize, i64)>>) {
-    let p = ember_theme().palette;
-    let mut index = 0;
-    for seg in &file.segments {
-        match seg {
-            ConflictSegment::Common(text) => {
-                if !text.trim().is_empty() {
-                    VcsCard(|| {
-                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().padding(SP[2]), {
-                            Txt(text, TypeRole::Mono, Some(paint(p.text_2)), None, None, None, None);
-                        }) };
-                    });
-                }
+/// The card of the unmerged files, one row of the list for each: left-aligned rows with a warning
+/// mark, like the mockup's file list, and a gap under the explanation (the old full-width pills
+/// centred the path and touched the text).
+fn conflict_file_rows(rows: &mut PageRows, paths: Rc<Vec<String>>, on_open: impl Fn(&str) + Clone + 'static) {
+    const PAD: (f32, f32) = (SP[3], SP[3]);
+    rows.one(0.0, "conflicts", || {
+        let p = ember_theme().palette;
+        CardPiece(CardPart::Top, 0.0, PAD, || {
+            { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().fill_max_width(), {
+                Label("충돌", Fs::Lg, Weight::Semibold, None, None);
+                Label("파일을 눌러 충돌을 해결합니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+            }) };
+        });
+    });
+    let (count, keys) = (paths.len(), paths.clone());
+    rows.many(0.0, 0.0, count, move |i| format!("conflict:{}", keys[i]), move |i| {
+        CardPiece(CardPart::of_row(i, count), if i == 0 { SP[2] } else { SP[1] }, PAD, || {
+            let (on_open, paths) = (on_open.clone(), paths.clone());
+            ConflictFileRow(&paths.clone()[i], move || on_open(&paths[i]));
+        });
+    });
+}
+
+/// 모두 현재 것 and 모두 들어오는 것. `needs_confirm`: a block already has a choice, so a tap asks again.
+fn PickAllRow(needs_confirm: bool, is_busy: bool, state: MutableState<ConflictLoad>, pick_armed: MutableState<Option<(usize, i64)>>) {
+    let now = crate::app::demo::now_ms();
+    let pick_all = move |pick: ConflictChoice| {
+        state.update(|s| {
+            if let ConflictLoad::Ready(file) = s {
+                *file = file.pick_all(pick);
             }
-            ConflictSegment::Block { ours_label, theirs_label, ours, theirs, choice } => {
-                let n = index;
-                index += 1;
-                let (choice, file, state, pick_armed) = (*choice, file.clone(), *state, *pick_armed);
-                VcsCard(|| {
-                    { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[2]), {
-                        Label(&format!("충돌 {}", n + 1), Fs::Sm, Weight::Semibold, None, Some(1));
-                        let two = layout == PaneLayout::Two;
-                        let side = |label: &str, text: &str, ours_side: bool| {
-                            let (bg, fg) = if ours_side { (p.green.soft, p.green.strong) } else { (p.blue.soft, p.blue.strong) };
-                            let size = if two { Modifier::new().weight(1.0) } else { Modifier::new().fill_max_width() };
-                            { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = size.background(paint(bg)).squircle(CORNER_LG).padding(SP[2]), {
-                                Txt(&chip_text(label), TypeRole::Caption, Some(paint(fg)), Some(1), Some(TextOverflow::Ellipsis), None, None);
-                                Txt(text, TypeRole::Mono, Some(paint(p.text)), None, None, None, None);
-                            }) };
-                        };
-                        if two {
-                            { use ::compose_rust::ui::Row; Row!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
-                                side(ours_label, ours, true);
-                                side(theirs_label, theirs, false);
-                            }) };
-                        } else {
-                            side(ours_label, ours, true);
-                            side(theirs_label, theirs, false);
-                        }
-                        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
-                            for (text, pick) in [("내 변경", ConflictChoice::Ours), ("상대 변경", ConflictChoice::Theirs), ("둘 다", ConflictChoice::Both)] {
-                                let (file, state, pick_armed) = (file.clone(), state, pick_armed);
-                                let selected = choice == pick;
-                                let kind = if selected { ButtonKind::Primary } else { ButtonKind::Default };
-                                AppButton(&choice_label(text, selected), None, kind, true, !is_busy, false, move || {
-                                    pick_armed.set(None);
-                                    state.set(ConflictLoad::Ready(file.with_choice(n, pick)));
-                                });
-                            }
-                        }) };
-                    }) };
-                });
+        });
+    };
+    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+        for (text, pick) in [("모두 현재 것", ConflictChoice::Ours), ("모두 들어오는 것", ConflictChoice::Theirs)] {
+            let key = pick_all_key(pick);
+            let shown = needs_confirm && armed_label_visible(pick_armed.get(), key, now);
+            let kind = if shown { ButtonKind::Destructive } else { ButtonKind::Default };
+            AppButton(pick_all_text(text, shown), None, kind, true, !is_busy, false, move || {
+                if !needs_confirm {
+                    pick_all(pick);
+                    return;
+                }
+                let now = crate::app::demo::now_ms();
+                match delete_tap(pick_armed.get(), key, now) {
+                    DeleteTap::Arm | DeleteTap::Expired => pick_armed.set(Some((key, now))),
+                    DeleteTap::Wait => {}
+                    DeleteTap::Confirm => {
+                        pick_armed.set(None);
+                        pick_all(pick);
+                    }
+                }
+            });
+        }
+    }) };
+}
+
+/// How many lines one row of a long text takes in a list: enough that the rows are few, and few
+/// enough that a row is not much more than what shows.
+const TEXT_ROW_LINES: usize = 16;
+
+/// `text` in pieces of [`TEXT_ROW_LINES`] lines, as byte ranges. A piece ends before its line
+/// break, which the next row stands for; the last piece keeps the end of the text as it is.
+fn text_pieces(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut pieces = Vec::new();
+    let (mut start, mut lines) = (0, 0);
+    for (at, _) in text.match_indices('\n') {
+        lines += 1;
+        if lines == TEXT_ROW_LINES && at + 1 < text.len() {
+            pieces.push(start..at);
+            start = at + 1;
+            lines = 0;
+        }
+    }
+    pieces.push(start..text.len());
+    pieces
+}
+
+/// One row of the conflict editor.
+enum ConflictPiece {
+    /// Some lines of the text both sides share (a segment), and whether they begin and end it.
+    Common { seg: usize, text: std::ops::Range<usize>, first: bool, last: bool },
+    /// A block to settle: its segment and its number among the blocks.
+    Block { seg: usize, n: usize },
+}
+
+/// The rows of a conflict file. A shared part is one card cut into rows, for it can be most of a
+/// long file; a blank one is not shown.
+fn conflict_pieces(file: &ConflictFile) -> Vec<ConflictPiece> {
+    let mut pieces = Vec::new();
+    let mut blocks = 0;
+    for (seg, segment) in file.segments.iter().enumerate() {
+        match segment {
+            ConflictSegment::Common(text) if text.trim().is_empty() => {}
+            ConflictSegment::Common(text) => {
+                let parts = text_pieces(text);
+                let end = parts.len() - 1;
+                pieces.extend(parts.into_iter().enumerate().map(|(i, text)| ConflictPiece::Common { seg, text, first: i == 0, last: i == end }));
+            }
+            ConflictSegment::Block { .. } => {
+                pieces.push(ConflictPiece::Block { seg, n: blocks });
+                blocks += 1;
             }
         }
     }
+    pieces
 }
 
-/// The merged text as it will be written, cut to `CONFLICT_PREVIEW_LINES` lines.
-fn ConflictPreview(file: &ConflictFile, step: &MutableState<ConflictStep>) {
-    let p = ember_theme().palette;
-    let Some((text, more)) = file.preview(step.get().preview_max()) else {
-        Label("아직 해결하지 않은 충돌이 있습니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-        return;
-    };
-    VcsCard(|| {
-        { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[2]), {
-            Label("해결 결과 미리 보기", Fs::Sm, Weight::Semibold, None, Some(1));
-            Txt(&text, TypeRole::Mono, Some(paint(p.text)), None, None, None, None);
-            if more > 0 {
-                Label(&format!("... {more}줄 더 있습니다"), Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-            }
-            if more > 0 || step.get() == ConflictStep::PreviewFull {
-                let toggle = *step;
-                let text = if step.get() == ConflictStep::PreviewFull { "접기" } else { "전체 보기" };
-                AppButton(text, None, ButtonKind::Default, true, true, false, move || toggle.set(toggle.get().toggle_full()));
+/// The blocks of one file as cards, each with its three choices, and the text between them. `load`
+/// is the file as `state` holds it now; the buttons change it in place.
+fn conflict_rows(rows: &mut PageRows, load: Rc<ConflictLoad>, pieces: Rc<Vec<ConflictPiece>>, layout: PaneLayout, busy: MutableState<bool>, state: MutableState<ConflictLoad>, pick_armed: MutableState<Option<(usize, i64)>>) {
+    rows.many(SP[2], 0.0, pieces.len(), |i| format!("piece:{i}"), move |i| {
+        let ConflictLoad::Ready(file) = &*load else { return };
+        let p = ember_theme().palette;
+        let apart = match &pieces[i] {
+            ConflictPiece::Common { first, .. } => i > 0 && *first,
+            ConflictPiece::Block { .. } => i > 0,
+        };
+        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding_each(0.0, if apart { SP[2] } else { 0.0 }, 0.0, 0.0), {
+            match &pieces[i] {
+                ConflictPiece::Common { seg, text, first, last } => {
+                    let ConflictSegment::Common(all) = &file.segments[*seg] else { return };
+                    TextCardRow(&all[text.clone()], *first, *last, p.text_2);
+                }
+                ConflictPiece::Block { seg, n } => ConflictBlock(&file.segments[*seg], *n, layout, busy.get(), state, pick_armed),
             }
         }) };
     });
+}
+
+/// Some lines of a mono text whose card is cut into rows of a list.
+fn TextCardRow(text: &str, first: bool, last: bool, ink: Color) {
+    VcsCardRow(first, last, || {
+        let (top, bottom) = (if first { SP[2] } else { 0.0 }, if last { SP[2] } else { 0.0 });
+        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().padding_each(SP[2], top, SP[2], bottom), {
+            Txt(text, TypeRole::Mono, Some(paint(ink)), None, None, None, None);
+        }) };
+    });
+}
+
+/// Block `n` of a conflict file as a card: both sides and the three choices.
+fn ConflictBlock(segment: &ConflictSegment, n: usize, layout: PaneLayout, is_busy: bool, state: MutableState<ConflictLoad>, pick_armed: MutableState<Option<(usize, i64)>>) {
+    let ConflictSegment::Block { ours_label, theirs_label, ours, theirs, choice } = segment else { return };
+    let p = ember_theme().palette;
+    let choice = *choice;
+    VcsCard(|| {
+        { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[2]), {
+            Label(&format!("충돌 {}", n + 1), Fs::Sm, Weight::Semibold, None, Some(1));
+            let two = layout == PaneLayout::Two;
+            let side = |label: &str, text: &str, ours_side: bool| {
+                let (bg, fg) = if ours_side { (p.green.soft, p.green.strong) } else { (p.blue.soft, p.blue.strong) };
+                let size = if two { Modifier::new().weight(1.0) } else { Modifier::new().fill_max_width() };
+                { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = size.background(paint(bg)).squircle(CORNER_LG).padding(SP[2]), {
+                    Txt(&chip_text(label), TypeRole::Caption, Some(paint(fg)), Some(1), Some(TextOverflow::Ellipsis), None, None);
+                    Txt(text, TypeRole::Mono, Some(paint(p.text)), None, None, None, None);
+                }) };
+            };
+            if two {
+                { use ::compose_rust::ui::Row; Row!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
+                    side(ours_label, ours, true);
+                    side(theirs_label, theirs, false);
+                }) };
+            } else {
+                side(ours_label, ours, true);
+                side(theirs_label, theirs, false);
+            }
+            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+                for (text, pick) in [("내 변경", ConflictChoice::Ours), ("상대 변경", ConflictChoice::Theirs), ("둘 다", ConflictChoice::Both)] {
+                    let selected = choice == pick;
+                    let kind = if selected { ButtonKind::Primary } else { ButtonKind::Default };
+                    AppButton(&choice_label(text, selected), None, kind, true, !is_busy, false, move || {
+                        pick_armed.set(None);
+                        state.update(|s| {
+                            if let ConflictLoad::Ready(file) = s {
+                                *file = file.with_choice(n, pick);
+                            }
+                        });
+                    });
+                }
+            }) };
+        }) };
+    });
+}
+
+/// The merged text as it will be written, cut to `CONFLICT_PREVIEW_LINES` lines unless 전체 보기 is
+/// on, and its rows.
+struct PreviewText {
+    /// `None` while a block is not settled. The number is how many lines the cut left out.
+    text: Option<(String, usize)>,
+    pieces: Vec<std::ops::Range<usize>>,
+}
+
+impl PreviewText {
+    fn of(file: &ConflictFile, step: ConflictStep) -> PreviewText {
+        let text = file.preview(step.preview_max());
+        let pieces = text.as_ref().map(|(text, _)| text_pieces(text)).unwrap_or_default();
+        PreviewText { text, pieces }
+    }
+}
+
+/// The preview as one card cut into rows: the title, the text, and what is left out.
+fn preview_rows(rows: &mut PageRows, preview: Rc<PreviewText>, step: MutableState<ConflictStep>) {
+    let Some(more) = preview.text.as_ref().map(|(_, more)| *more) else {
+        rows.one(SP[2], "unsettled", || {
+            let p = ember_theme().palette;
+            Label("아직 해결하지 않은 충돌이 있습니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+        });
+        return;
+    };
+    let full = step.get() == ConflictStep::PreviewFull;
+    let foot = more > 0 || full;
+    rows.one(SP[2], "preview", || {
+        VcsCardRow(true, false, || {
+            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().padding_each(SP[2], SP[2], SP[2], SP[2]), {
+                Label("해결 결과 미리 보기", Fs::Sm, Weight::Semibold, None, Some(1));
+            }) };
+        });
+    });
+    let count = preview.pieces.len();
+    rows.many(0.0, 0.0, count, |i| format!("preview:{i}"), move |i| {
+        let Some((text, _)) = &preview.text else { return };
+        TextCardRow(&text[preview.pieces[i].clone()], false, !foot && i + 1 == count, ember_theme().palette.text);
+    });
+    if foot {
+        rows.one(0.0, "preview-foot", move || {
+            let p = ember_theme().palette;
+            VcsCardRow(false, true, || {
+                { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[2]), {
+                    if more > 0 {
+                        Label(&format!("... {more}줄 더 있습니다"), Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+                    }
+                    AppButton(if full { "접기" } else { "전체 보기" }, None, ButtonKind::Default, true, true, false, move || step.set(step.get().toggle_full()));
+                }) };
+            });
+        });
+    }
 }
 
 /// The progress text and the buttons of the current step: 해결 완료 while editing, 취소 and
 /// 해결하고 스테이징 while previewing. Only the second writes the file.
 fn ConflictActions(
     file: &ConflictFile,
-    is_busy: bool,
+    state: MutableState<ConflictLoad>,
     step: &MutableState<ConflictStep>,
     busy: &MutableState<bool>,
     open: &MutableState<Option<String>>,
@@ -2622,22 +3065,27 @@ fn ConflictActions(
     path: &str,
 ) {
     let p = ember_theme().palette;
-    let content = file.resolved_content();
+    let (resolved, is_busy) = (file.is_resolved(), busy.get());
     if step.get() == ConflictStep::Editing {
         Label(&file.progress_text(), Fs::Sm, Weight::Medium, Some(paint(p.text_2)), Some(1));
-        let (step, file) = (*step, file.clone());
-        AppButton("해결 완료", None, ButtonKind::Primary, false, content.is_some() && !is_busy, true, move || {
-            step.set(ConflictStep::Editing.enter_preview(&file));
+        let step = *step;
+        AppButton("해결 완료", None, ButtonKind::Primary, false, resolved && !is_busy, true, move || {
+            state.with(|s| if let ConflictLoad::Ready(file) = s { step.set(ConflictStep::Editing.enter_preview(file)) });
         });
         return;
     }
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
         let cancel = *step;
         AppButton("취소", None, ButtonKind::Default, true, !is_busy, false, move || cancel.set(cancel_preview(cancel.get())));
-        let (step, busy, open, actions, path, file) = (*step, *busy, *open, actions.clone(), path.to_string(), file.clone());
-        AppButton("해결하고 스테이징", None, ButtonKind::Primary, true, content.is_some() && !is_busy, false, move || {
+        let (step, busy, open, actions, path) = (*step, *busy, *open, actions.clone(), path.to_string());
+        AppButton("해결하고 스테이징", None, ButtonKind::Primary, true, resolved && !is_busy, false, move || {
             // Busy is set before the request is spawned, so a second quick tap is ignored.
-            let ResolveTap::Send(text) = confirm(step.get(), busy.get(), &file) else { return };
+            let (at, is_busy) = (step.get(), busy.get());
+            let tap = state.with(|s| match s {
+                ConflictLoad::Ready(file) => confirm(at, is_busy, file),
+                _ => ResolveTap::Ignore,
+            });
+            let ResolveTap::Send(text) = tap else { return };
             let Some(a) = actions.clone() else {
                 open.set(None);
                 step.set(ConflictStep::Editing);
@@ -2960,7 +3408,7 @@ fn CommitDetailBody(v: &CommitDetailView, ctl: &CommitCtl) {
 /// changes (the node refuses a revert or cherry-pick then). The wide layout shows the list and
 /// the detail side by side, each with its own scroll (the first commit selected until a tap); the
 /// compact one shows one at a time, with 목록으로.
-fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch: String) {
+fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch: String) -> PageRows {
     let p = ember_theme().palette;
     let key_project = actions.as_ref().map(|a| a.project.clone());
     let two = layout == PaneLayout::Two;
@@ -3011,12 +3459,14 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
             }
         });
     }
-    let current = if actions.is_some() { state.get() } else { sample_history() };
-    let first_sha = match &current {
-        HistoryLoad::Ready { entries, .. } if two => {
-            let shown = filter_history_entries(entries, filter.get());
-            shown.first().map(|e| e.sha.clone())
-        }
+    let current = if actions.is_some() { shared_state(state) } else { Rc::new(sample_history()) };
+    // The commits the filter lets through, by their place in the pages read so far.
+    let shown: Rc<Vec<usize>> = Rc::new(match &*current {
+        HistoryLoad::Ready { entries, .. } => (0..entries.len()).filter(|i| history_matches_filter(&entries[*i], filter.get())).collect(),
+        _ => Vec::new(),
+    });
+    let first_sha = match &*current {
+        HistoryLoad::Ready { entries, .. } if two => shown.first().map(|i| entries[*i].sha.clone()),
         _ => None,
     };
     let effective = selected.get().or(first_sha);
@@ -3215,94 +3665,102 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
         }
     };
 
-    let list = {
-        let (selected, retry, effective, filter) = (selected, retry, effective.clone(), filter);
-        move || {
-            { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), content = move || {
-                let cur_filter = filter.get();
-                let filter_row = filter;
-                VcsRadioRow(&HistoryFilter::ALL, HistoryFilter::label, cur_filter, filter_row, || {});
-                match current {
-                    HistoryLoad::Loading => {
-                        Label("히스토리를 불러오는 중입니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                    }
-                    HistoryLoad::Failed(text) => {
-                        Label(&text, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                        AppButton("다시 시도", None, ButtonKind::Primary, false, true, true, move || retry.set(retry.get() + 1));
-                    }
-                    HistoryLoad::Ready { entries, more, loading_more } => {
-                        let shown = filter_history_entries(&entries, cur_filter);
-                        if shown.is_empty() {
-                            EmberCard(false, true, None, Some(SP[3]), None, || {
-                                let msg = if cur_filter == HistoryFilter::LocalOnly {
-                                    "로컬 커밋이 없습니다"
-                                } else {
-                                    "커밋이 없습니다"
-                                };
-                                Label(msg, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                            });
-                            return;
-                        }
-                        VcsCard(|| {
-                            for (i, e) in shown.iter().enumerate() {
-                                if i > 0 {
-                                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
-                                }
-                                let pick = selected;
-                                let sha = e.sha.clone();
-                                HistoryRow(e, layout, effective.as_deref() == Some(e.sha.as_str()), move || pick.set(Some(sha.clone())));
-                            }
-                        });
-                        if more {
-                            let label = if loading_more { "불러오는 중입니다" } else { "더 보기" };
-                            AppButton(label, None, ButtonKind::Default, false, !loading_more, true, load_more);
-                        }
-                    }
-                }
-            }) };
+    // The list, a row for each commit: it grows by a page with every 더 보기.
+    let mut list = PageRows::default();
+    list.one(0.0, "filter", move || VcsRadioRow(&HistoryFilter::ALL, HistoryFilter::label, filter.get(), filter, || {}));
+    match &*current {
+        HistoryLoad::Loading => {
+            list.one(SP[2], "loading", move || Label("히스토리를 불러오는 중입니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None));
         }
-    };
+        HistoryLoad::Failed(text) => {
+            let text = text.clone();
+            list.one(SP[2], "failed", move || Label(&text, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None));
+            list.one(SP[2], "retry", move || {
+                AppButton("다시 시도", None, ButtonKind::Primary, false, true, true, move || retry.set(retry.get() + 1));
+            });
+        }
+        HistoryLoad::Ready { .. } if shown.is_empty() => {
+            list.one(SP[2], "empty", move || {
+                EmberCard(false, true, None, Some(SP[3]), None, || {
+                    let msg = if filter.get() == HistoryFilter::LocalOnly {
+                        "로컬 커밋이 없습니다"
+                    } else {
+                        "커밋이 없습니다"
+                    };
+                    Label(msg, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+                });
+            });
+        }
+        HistoryLoad::Ready { more, loading_more, .. } => {
+            history_rows(&mut list, current.clone(), shown, layout, effective, selected);
+            if *more {
+                let loading_more = *loading_more;
+                list.one(SP[2], "more", move || {
+                    let label = if loading_more { "불러오는 중입니다" } else { "더 보기" };
+                    AppButton(label, None, ButtonKind::Default, false, !loading_more, true, load_more.clone());
+                });
+            }
+        }
+    }
 
-    let detail_view = {
-        let (selected, retry) = (selected, retry);
-        move || {
-            { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), content = move || {
-                if !two {
-                    let back = selected;
-                    AppButton("목록으로", None, ButtonKind::Default, true, true, false, move || back.set(None));
+    let detail_view = move || {
+        { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
+            if !two {
+                let back = selected;
+                AppButton("목록으로", None, ButtonKind::Default, true, true, false, move || back.set(None));
+            }
+            match &detail_now {
+                CommitDetailLoad::Idle => {
+                    EmberCard(false, true, None, Some(SP[3]), None, || {
+                        Label("커밋을 선택해 주세요", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+                    });
                 }
-                match detail_now {
-                    CommitDetailLoad::Idle => {
-                        EmberCard(false, true, None, Some(SP[3]), None, || {
-                            Label("커밋을 선택해 주세요", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                        });
-                    }
-                    CommitDetailLoad::Loading => {
-                        Label("커밋을 불러오는 중입니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                    }
-                    CommitDetailLoad::Failed(text) => {
-                        Label(&text, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                        AppButton("다시 시도", None, ButtonKind::Primary, false, true, true, move || retry.set(retry.get() + 1));
-                    }
-                    CommitDetailLoad::Ready(v) => CommitDetailBody(&v, &ctl),
+                CommitDetailLoad::Loading => {
+                    Label("커밋을 불러오는 중입니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
                 }
-            }) };
-        }
+                CommitDetailLoad::Failed(text) => {
+                    Label(text, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+                    AppButton("다시 시도", None, ButtonKind::Primary, false, true, true, move || retry.set(retry.get() + 1));
+                }
+                CommitDetailLoad::Ready(v) => CommitDetailBody(v, &ctl),
+            }
+        }) };
     };
 
     if two {
         { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().fill_max_height(), alignment = Alignment::TopStart, spacing = GAP_CARD, content = move || {
-                { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().weight(1.0).fill_max_height(), content = list) };
+                list.list(Modifier::new().weight(1.0).fill_max_height(), 0.0);
                 { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().weight(1.4).fill_max_height(), content = detail_view) };
             }) };
+        PageRows::default()
     } else if selected.get().is_some() {
-        { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), content = move || {
-            detail_view();
-            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(super::routines::compact_bottom_clearance())) };
-        }) };
+        let mut rows = PageRows::default();
+        rows.one(0.0, "detail", detail_view);
+        rows.one(SP[2], "end", BarClearance);
+        rows
     } else {
-        list();
+        list
     }
+}
+
+/// The commits of `shown` as one card, a row of the list for each. `load` holds the pages read.
+fn history_rows(rows: &mut PageRows, load: Rc<HistoryLoad>, shown: Rc<Vec<usize>>, layout: PaneLayout, effective: Option<String>, selected: MutableState<Option<String>>) {
+    let (count, keyed, keys) = (shown.len(), load.clone(), shown.clone());
+    let key = move |i: usize| match &*keyed {
+        HistoryLoad::Ready { entries, .. } => format!("commit:{}", entries[keys[i]].sha),
+        _ => format!("commit:{i}"),
+    };
+    rows.many(SP[2], 0.0, count, key, move |i| {
+        let HistoryLoad::Ready { entries, .. } = &*load else { return };
+        let e = &entries[shown[i]];
+        VcsCardRow(i == 0, i + 1 == count, || {
+            if i > 0 {
+                CardRule();
+            }
+            let sha = e.sha.clone();
+            HistoryRow(e, layout, effective.as_deref() == Some(e.sha.as_str()), move || selected.set(Some(sha.clone())));
+        });
+    });
 }
 
 /// Pull requests for the review captures (`EMBER_CR_ROUTE=vcs`) and for a screen without a server.
@@ -3518,6 +3976,7 @@ fn StatusDot(class: CheckClass) {
 /// What the detail card asks of the pane: the review box text, the busy flag, whether the merge
 /// What the detail card asks of the pane: the review box text, the busy flag, whether the merge
 /// button is armed, the merge method choice, the delete branch toggle, and the actions.
+#[derive(Clone)]
 struct DetailControls<R: Fn(GitPrReviewAction) + Clone + 'static, M: Fn() + Clone + 'static> {
     review_text: MutableState<String>,
     review_gen: MutableState<u64>,
@@ -3699,7 +4158,7 @@ fn PrDetailActions<R: Fn(GitPrReviewAction) + Clone + 'static, M: Fn() + Clone +
 /// requests. `count` is written for the section list (the open ones). `branch` is the current
 /// branch, the head of a new pull request. The wide layout shows the list and the detail side by
 /// side (the first one selected until a tap); the compact one shows one at a time, with 목록으로.
-fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>, shared: MutableState<Option<Vec<PrEntry>>>, selected: MutableState<Option<u64>>, layout: PaneLayout, branch: Option<String>) {
+fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>, shared: MutableState<Option<Vec<PrEntry>>>, selected: MutableState<Option<u64>>, layout: PaneLayout, branch: Option<String>) -> PageRows {
     let p = ember_theme().palette;
     let key_project = actions.as_ref().map(|a| a.project.clone());
     let state = remember_with_key(key_project.clone(), || mutable_state_of(PrLoad::Loading));
@@ -3736,9 +4195,9 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
         });
     }
     let shown = filter.get();
-    let current = if actions.is_some() { state.get() } else { sample_prs() };
+    let current = if actions.is_some() { shared_state(state) } else { Rc::new(sample_prs()) };
     let two = layout == PaneLayout::Two;
-    let first = match &current {
+    let first = match &*current {
         PrLoad::Ready(list) if two => list.first().map(|e| e.number),
         _ => None,
     };
@@ -3796,9 +4255,9 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
         _ => String::new(),
     };
     // The review box and 병합 are pinned below the scroll area, for an open pull request only.
-    let actions_view = match &detail_now {
-        PrDetailLoad::Ready(v) if v.open => Some((**v).clone()),
-        _ => None,
+    let has_actions = match &detail_now {
+        PrDetailLoad::Ready(v) => v.open,
+        _ => false,
     };
 
     let signed_in_account = if let Some(s) = crate::app::services::try_services() {
@@ -3952,15 +4411,11 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
         }
     };
 
-    let chips = {
-        move || {
-            VcsRadioRow(&PrFilter::ALL, PrFilter::label, shown, filter, || {});
-        }
-    };
     let open_count = if actions.is_some() { count.get() } else { Some(sample_pr_count()) };
     let new_form = {
         let (form_open, f_title, f_body, f_draft, f_gen, branch) = (form_open, f_title, f_body, f_draft, f_gen, branch.clone());
         move || {
+            let (create, branch) = (create.clone(), branch.clone());
             VcsCard(move || {
                 { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[2]), content = move || {
                     Label("새 풀 리퀘스트", Fs::Md, Weight::Semibold, None, Some(1));
@@ -4007,87 +4462,45 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
         }
     };
 
-    let list = {
-        let (selected, retry, form_open) = (selected, retry, form_open);
-        move || {
-            { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), content = move || {
-                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
-                    Label("풀 리퀘스트", Fs::Lg, Weight::Semibold, None, Some(1));
-                    if let Some(n) = open_count {
-                        Pill(&format!("열림 {n}"), PillTone::Green, true);
-                    }
-                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                    let open = form_open;
-                    AppButton("새 PR", None, ButtonKind::Primary, true, true, false, move || open.set(!open.get()));
-                }) };
-                if form_open.get() {
-                    new_form();
-                }
-                chips();
-                match current {
-                    PrLoad::Loading => {
-                        Label("풀 리퀘스트를 불러오는 중입니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                    }
-                    PrLoad::Failed(text) => {
-                        Label(&text, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                        let retry = retry;
-                        AppButton("다시 시도", None, ButtonKind::Primary, false, true, true, move || retry.set(retry.get() + 1));
-                    }
-                    PrLoad::Ready(entries) => {
-                        if entries.is_empty() {
-                            EmberCard(false, true, None, Some(SP[3]), None, || {
-                                Label(shown.empty_text(), Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                            });
-                            return;
-                        }
-                        VcsCard(|| {
-                            for (i, e) in entries.iter().enumerate() {
-                                if i > 0 {
-                                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
-                                }
-                                let (pick, disarm, disarm_review) = (selected, armed, review_armed);
-                                let number = e.number;
-                                PullRequestRow(e, effective == Some(number), move || {
-                                    disarm.set(None);
-                                    disarm_review.set(None);
-                                    pick.set(Some(number));
-                                });
-                            }
-                        });
-                    }
-                }
-            }) };
+    let mut list = PageRows::default();
+    list.one(0.0, "head", move || {
+        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+            Label("풀 리퀘스트", Fs::Lg, Weight::Semibold, None, Some(1));
+            if let Some(n) = open_count {
+                Pill(&format!("열림 {n}"), PillTone::Green, true);
+            }
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+            AppButton("새 PR", None, ButtonKind::Primary, true, true, false, move || form_open.set(!form_open.get()));
+        }) };
+    });
+    if form_open.get() {
+        list.one(SP[2], "new", new_form);
+    }
+    list.one(SP[2], "filter", move || VcsRadioRow(&PrFilter::ALL, PrFilter::label, shown, filter, || {}));
+    match &*current {
+        PrLoad::Loading => {
+            list.one(SP[2], "loading", move || Label("풀 리퀘스트를 불러오는 중입니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None));
         }
-    };
-
-    let detail_view = {
-        let (selected, retry) = (selected, retry);
-        move || {
-            { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), content = move || {
-                if !two {
-                    let back = selected;
-                    AppButton("목록으로", None, ButtonKind::Default, true, true, false, move || back.set(None));
-                }
-                match detail_now {
-                    PrDetailLoad::Idle => {
-                        EmberCard(false, true, None, Some(SP[3]), None, || {
-                            Label("풀 리퀘스트를 선택해 주세요", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                        });
-                    }
-                    PrDetailLoad::Loading => {
-                        Label("풀 리퀘스트를 불러오는 중입니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                    }
-                    PrDetailLoad::Failed(text) => {
-                        Label(&text, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                        AppButton("다시 시도", None, ButtonKind::Primary, false, true, true, move || retry.set(retry.get() + 1));
-                    }
-                    PrDetailLoad::Ready(v) => {
-                        PrDetailBody(&v);
-                    }
-                }
-            }) };
+        PrLoad::Failed(text) => {
+            let text = text.clone();
+            list.one(SP[2], "failed", move || Label(&text, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None));
+            list.one(SP[2], "retry", move || {
+                AppButton("다시 시도", None, ButtonKind::Primary, false, true, true, move || retry.set(retry.get() + 1));
+            });
         }
-    };
+        PrLoad::Ready(entries) if entries.is_empty() => {
+            list.one(SP[2], "empty", move || {
+                EmberCard(false, true, None, Some(SP[3]), None, || {
+                    Label(shown.empty_text(), Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+                });
+            });
+        }
+        PrLoad::Ready(_) => pr_rows(&mut list, current.clone(), effective, move |number| {
+            armed.set(None);
+            review_armed.set(None);
+            selected.set(Some(number));
+        }),
+    }
 
     let ctl = DetailControls {
         review_text,
@@ -4101,28 +4514,85 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
         on_review,
         on_merge,
     };
+    let detail_now = Rc::new(detail_now);
+    let pinned = {
+        let detail_now = detail_now.clone();
+        move || {
+            if let PrDetailLoad::Ready(v) = &*detail_now {
+                PrDetailActions(v, ctl.clone());
+            }
+        }
+    };
+    let detail_view = move || {
+        { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
+            if !two {
+                let back = selected;
+                AppButton("목록으로", None, ButtonKind::Default, true, true, false, move || back.set(None));
+            }
+            match &*detail_now {
+                PrDetailLoad::Idle => {
+                    EmberCard(false, true, None, Some(SP[3]), None, || {
+                        Label("풀 리퀘스트를 선택해 주세요", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+                    });
+                }
+                PrDetailLoad::Loading => {
+                    Label("풀 리퀘스트를 불러오는 중입니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+                }
+                PrDetailLoad::Failed(text) => {
+                    Label(text, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+                    AppButton("다시 시도", None, ButtonKind::Primary, false, true, true, move || retry.set(retry.get() + 1));
+                }
+                PrDetailLoad::Ready(v) => {
+                    PrDetailBody(v);
+                }
+            }
+        }) };
+    };
+
     if two {
         { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().fill_max_height(), alignment = Alignment::TopStart, spacing = GAP_CARD, content = move || {
-                { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().weight(1.0).fill_max_height(), content = list) };
+                list.list(Modifier::new().weight(1.0).fill_max_height(), 0.0);
                 // Bounded column: the detail scrolls, the review box and 병합 stay below it.
                 { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().weight(1.4).fill_max_height(), content = move || {
                     { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().weight(1.0), content = detail_view) };
-                    if let Some(v) = actions_view {
-                        PrDetailActions(&v, ctl);
+                    if has_actions {
+                        pinned();
                     }
                 }) };
             }) };
+        PageRows::default()
     } else if selected.get().is_some() {
-        { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), content = move || {
-            detail_view();
-            if let Some(v) = actions_view {
-                PrDetailActions(&v, ctl);
-            }
-            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(super::routines::compact_bottom_clearance())) };
-        }) };
+        let mut rows = PageRows::default();
+        rows.one(0.0, "detail", detail_view);
+        if has_actions {
+            rows.one(SP[2], "actions", pinned);
+        }
+        rows.one(SP[2], "end", BarClearance);
+        rows
     } else {
-        list();
+        list
     }
+}
+
+/// The pull requests as one card, a row of the list for each.
+fn pr_rows(rows: &mut PageRows, load: Rc<PrLoad>, effective: Option<u64>, on_pick: impl Fn(u64) + Clone + 'static) {
+    let PrLoad::Ready(entries) = &*load else { return };
+    let (count, keyed) = (entries.len(), load.clone());
+    let key = move |i: usize| match &*keyed {
+        PrLoad::Ready(entries) => format!("pr:{}", entries[i].number),
+        _ => format!("pr:{i}"),
+    };
+    rows.many(SP[2], 0.0, count, key, move |i| {
+        let PrLoad::Ready(entries) = &*load else { return };
+        let e = &entries[i];
+        VcsCardRow(i == 0, i + 1 == count, || {
+            if i > 0 {
+                CardRule();
+            }
+            let (number, on_pick) = (e.number, on_pick.clone());
+            PullRequestRow(e, effective == Some(number), move || on_pick(number));
+        });
+    });
 }
 
 /// Branches for the review captures (`EMBER_CR_ROUTE=vcs`) and for a screen without a server.
@@ -4267,7 +4737,7 @@ pub(super) fn BaseMenu(open: MutableState<bool>, text: &str, names: &[String], c
 /// 브랜치: create a branch from a base and switch to it, then the 기본 브랜치 row and the 작업
 /// 브랜치 rows (the node's order: current, default, newest). `actions` is the project and the
 /// screen's reload counter; `None` shows sample branches. `count` is written for the section list.
-fn BranchesPane(actions: Option<Actions>, count: MutableState<Option<usize>>, layout: PaneLayout) {
+fn BranchesPane(actions: Option<Actions>, count: MutableState<Option<usize>>, layout: PaneLayout) -> PageRows {
     let p = ember_theme().palette;
     let key_project = actions.as_ref().map(|a| a.project.clone());
     let state = remember_with_key(key_project.clone(), || mutable_state_of(BranchLoad::Loading));
@@ -4297,18 +4767,17 @@ fn BranchesPane(actions: Option<Actions>, count: MutableState<Option<usize>>, la
             }
         });
     }
-    let current = if actions.is_some() { state.get() } else { sample_branches() };
-    let names: Vec<String> = if let BranchLoad::Ready(list) = &current { list.iter().map(|b| b.name.clone()).collect() } else { Vec::new() };
+    let current = if actions.is_some() { shared_state(state) } else { Rc::new(sample_branches()) };
+    let names: Vec<String> = if let BranchLoad::Ready(list) = &*current { list.iter().map(|b| b.name.clone()).collect() } else { Vec::new() };
     let base_text = match base.get() {
         Some(b) => format!("기준: {b}"),
         None => "기준: 현재 브랜치".to_string(),
     };
-    let current_name = if let BranchLoad::Ready(list) = &current { list.iter().find(|b| b.current).map(|b| b.name.clone()) } else { None };
+    let current_name = if let BranchLoad::Ready(list) = &*current { list.iter().find(|b| b.current).map(|b| b.name.clone()) } else { None };
     let chosen_base = base_menu_chosen(&names, base.get().as_deref(), current_name.as_deref());
 
     let creator = {
         let (actions, name, generation, base, base_menu) = (actions.clone(), name, generation, base, base_menu);
-        let (names, base_text) = (names.clone(), base_text.clone());
         move || {
             VcsCard(|| {
                 { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[2]), {
@@ -4344,88 +4813,106 @@ fn BranchesPane(actions: Option<Actions>, count: MutableState<Option<usize>>, la
         }
     };
 
-    let switch_actions = actions.clone();
-    let retry_state = retry;
-    let status = current.clone();
-    let list = move || {
-        { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), content = move || {
-            creator();
-            Label(BRANCH_SWITCH_NOTE, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(2));
-            let search = query;
-            EmberField(FieldOptions {
-                fill_max_width: true,
-                text: Some(query.get()),
-                placeholder: "브랜치 검색".to_string(),
-                on_value_change: Some(Box::new(move |v| search.set(v))),
-                ..Default::default()
+    let mut rows = PageRows::default();
+    rows.one(0.0, "new", creator);
+    rows.one(SP[2], "note", move || Label(BRANCH_SWITCH_NOTE, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(2)));
+    rows.one(SP[2], "search", move || {
+        EmberField(FieldOptions {
+            fill_max_width: true,
+            text: Some(query.get()),
+            placeholder: "브랜치 검색".to_string(),
+            on_value_change: Some(Box::new(move |v| query.set(v))),
+            ..Default::default()
+        });
+    });
+    match &*current {
+        BranchLoad::Loading => {
+            rows.one(SP[2], "loading", move || Label("브랜치를 불러오는 중입니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None));
+        }
+        BranchLoad::Failed(text) => {
+            let text = text.clone();
+            rows.one(SP[2], "failed", move || Label(&text, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None));
+            rows.one(SP[2], "retry", move || {
+                AppButton("다시 시도", None, ButtonKind::Primary, false, true, true, move || retry.set(retry.get() + 1));
             });
-            match status {
-                BranchLoad::Loading => {
-                    Label("브랜치를 불러오는 중입니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+        }
+        BranchLoad::Ready(entries) if entries.is_empty() => {
+            rows.one(SP[2], "empty", move || {
+                EmberCard(false, true, None, Some(SP[3]), None, || {
+                    Label("브랜치가 없습니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+                });
+            });
+        }
+        BranchLoad::Ready(_) => {
+            let no_server = actions.is_none();
+            let on_switch = move |target: &str| {
+                let now = crate::app::demo::now_ms();
+                if !branch_switch_allowed(switch_busy.get(), switch_last.get(), now) { return; }
+                if let Some(a) = &actions {
+                    switch_busy.set(true);
+                    switch_last.set(Some(now));
+                    let (project, reload, target) = (a.project.clone(), a.reload, target.to_string());
+                    crate::app::services::run_shared(crate::app::ui::vcs_watch::guarded_ok(&project.clone(), async move {
+                        git_call::<Value>(&project, "checkout", json!({"branch": target})).await
+                    }), move |result| {
+                        match result {
+                            Ok(_) => { notice::post("브랜치를 전환했습니다".to_string()); reload.set(reload.get() + 1); }
+                            Err(e) => notice::post(failure_text("브랜치 전환을 ", &e)),
+                        }
+                        switch_busy.set(false);
+                    });
                 }
-                BranchLoad::Failed(text) => {
-                    Label(&text, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                    AppButton("다시 시도", None, ButtonKind::Primary, false, true, true, move || retry_state.set(retry_state.get() + 1));
-                }
-                BranchLoad::Ready(entries) => {
-                    if entries.is_empty() {
-                        EmberCard(false, true, None, Some(SP[3]), None, || {
-                            Label("브랜치가 없습니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                        });
-                        return;
-                    }
-                    let filtered: Vec<_> = entries.into_iter().filter(|e| branch_matches(&e.name, &query.get())).collect();
-                    if filtered.is_empty() {
-                        Label("검색 결과가 없습니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                        return;
-                    }
-                    let (default, rest) = split_branches(&filtered);
-                    let row = |e: &BranchEntry| {
-                        let (a, target) = (switch_actions.clone(), e.name.clone());
-                        let (busy, last) = (switch_busy, switch_last);
-                        BranchRow(e, switch_busy.get() || a.is_none(), move || {
-                            let now = crate::app::demo::now_ms();
-                            if !branch_switch_allowed(busy.get(), last.get(), now) { return; }
-                            if let Some(a) = &a {
-                                busy.set(true);
-                                last.set(Some(now));
-                                let (project, reload, busy, target) = (a.project.clone(), a.reload, busy, target.clone());
-                                crate::app::services::run_shared(crate::app::ui::vcs_watch::guarded_ok(&project.clone(), async move {
-                                    git_call::<Value>(&project, "checkout", json!({"branch": target})).await
-                                }), move |result| {
-                                    match result {
-                                        Ok(_) => { notice::post("브랜치를 전환했습니다".to_string()); reload.set(reload.get() + 1); }
-                                        Err(e) => notice::post(failure_text("브랜치 전환을 ", &e)),
-                                    }
-                                    busy.set(false);
-                                });
-                            }
-                        });
-                    };
-                    if let Some(d) = default {
-                        Label("기본 브랜치", Fs::Sm, Weight::Semibold, Some(paint(p.text_2)), Some(1));
-                        VcsCard(|| row(d));
-                    }
-                    if !rest.is_empty() {
-                        Label("작업 브랜치", Fs::Sm, Weight::Semibold, Some(paint(p.text_2)), Some(1));
-                        VcsCard(|| {
-                            for (i, e) in rest.iter().enumerate() {
-                                if i > 0 {
-                                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
-                                }
-                                row(e);
-                            }
-                        });
-                    }
-                }
-            }
-        }) };
-    };
-    let content = list;
+            };
+            branch_rows(&mut rows, current.clone(), &query.get(), move || no_server || switch_busy.get(), on_switch);
+        }
+    }
     if layout == PaneLayout::Two {
-        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().fill_max_height(), content = content) };
-    } else {
-        content();
+        rows.list(Modifier::new().fill_max_width().fill_max_height(), 0.0);
+        return PageRows::default();
+    }
+    rows
+}
+
+/// The branches whose name matches `query`, a row of the list for each: 기본 브랜치 in a card of
+/// its own, then 작업 브랜치.
+fn branch_rows(rows: &mut PageRows, load: Rc<BranchLoad>, query: &str, busy: impl Fn() -> bool + Clone + 'static, on_switch: impl Fn(&str) + Clone + 'static) {
+    let BranchLoad::Ready(entries) = &*load else { return };
+    let shown: Vec<usize> = (0..entries.len()).filter(|i| branch_matches(&entries[*i].name, query)).collect();
+    if shown.is_empty() {
+        rows.one(SP[2], "none", || {
+            let p = ember_theme().palette;
+            Label("검색 결과가 없습니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+        });
+        return;
+    }
+    let default = shown.iter().copied().find(|i| entries[*i].default);
+    let rest: Vec<usize> = shown.into_iter().filter(|i| Some(*i) != default).collect();
+    for (key, title, list) in [("default", "기본 브랜치", default.into_iter().collect::<Vec<_>>()), ("work", "작업 브랜치", rest)] {
+        if list.is_empty() {
+            continue;
+        }
+        rows.one(SP[2], key, move || {
+            let p = ember_theme().palette;
+            Label(title, Fs::Sm, Weight::Semibold, Some(paint(p.text_2)), Some(1));
+        });
+        let (count, keyed, load, busy, on_switch) = (list.len(), load.clone(), load.clone(), busy.clone(), on_switch.clone());
+        let list = Rc::new(list);
+        let keys = list.clone();
+        let row_key = move |i: usize| match &*keyed {
+            BranchLoad::Ready(entries) => format!("branch:{}", entries[keys[i]].name),
+            _ => format!("branch:{i}"),
+        };
+        rows.many(SP[2], 0.0, count, row_key, move |i| {
+            let BranchLoad::Ready(entries) = &*load else { return };
+            let e = &entries[list[i]];
+            VcsCardRow(i == 0, i + 1 == count, || {
+                if i > 0 {
+                    CardRule();
+                }
+                let (on_switch, target) = (on_switch.clone(), e.name.clone());
+                BranchRow(e, busy(), move || on_switch(&target));
+            });
+        });
     }
 }
 
@@ -4687,7 +5174,7 @@ fn TeamPane(
     layout: PaneLayout,
     sec_state: Option<MutableState<Section>>,
     snap: Option<&RepoSnapshot>,
-) {
+) -> PageRows {
     let p = ember_theme().palette;
     let key_project = actions.as_ref().map(|a| a.project.clone());
     let state = remember_with_key(key_project.clone(), || mutable_state_of(BranchLoad::Loading));
@@ -4748,7 +5235,7 @@ fn TeamPane(
     }
 
     let project = actions.as_ref().map(|a| a.project.clone()).unwrap_or_default();
-    let status = if actions.is_some() { state.get() } else { sample_branches() };
+    let status = if actions.is_some() { shared_state(state) } else { Rc::new(sample_branches()) };
     let is_demo = crate::app::services::try_services().is_some_and(|s| s.demo.is_some());
     let members = match &actions {
         // Demo sessions run in temporary folders that no demo worktree path can match, so demo
@@ -4765,81 +5252,75 @@ fn TeamPane(
         sample_prs()
     };
 
-    let retry_state = retry;
-    let sec_nav = sec_state;
-    let sel_pr_nav = selected_pr;
-    let snap_owned = snap.cloned();
-    let has_actions = actions.is_some();
-
-    let list = move || {
-        { use ::compose_rust::ui::Column; Column!(spacing = SP[3], modifier = Modifier::new().fill_max_width(), content = move || match status {
-            BranchLoad::Loading => {
-                Label("팀 작업을 불러오는 중입니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-            }
-            BranchLoad::Failed(text) => {
-                Label(&text, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                AppButton("다시 시도", None, ButtonKind::Primary, false, true, true, move || retry_state.set(retry_state.get() + 1));
-            }
-            BranchLoad::Ready(entries) => {
-                let mut rows = if has_actions {
-                    team_rows_with_pr_load(&entries, &members, &pr_load_for_rows)
-                } else {
-                    sample_team_rows()
-                };
-                if rows.is_empty() {
+    let mut rows = PageRows::default();
+    match &*status {
+        BranchLoad::Loading => {
+            rows.one(0.0, "loading", move || Label("팀 작업을 불러오는 중입니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None));
+        }
+        BranchLoad::Failed(text) => {
+            let text = text.clone();
+            rows.one(0.0, "failed", move || Label(&text, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None));
+            rows.one(SP[3], "retry", move || {
+                AppButton("다시 시도", None, ButtonKind::Primary, false, true, true, move || retry.set(retry.get() + 1));
+            });
+        }
+        BranchLoad::Ready(entries) => {
+            let mut team = if actions.is_some() {
+                team_rows_with_pr_load(entries, &members, &pr_load_for_rows)
+            } else {
+                sample_team_rows()
+            };
+            if team.is_empty() {
+                rows.one(0.0, "empty", move || {
                     VcsCard(|| {
                         Label("작업 중인 워크트리가 없습니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
                     });
-                    return;
+                });
+            } else {
+                if actions.is_some() {
+                    apply_team_row_snapshot_and_mode(&mut team, snap, is_demo);
                 }
-                if has_actions {
-                    apply_team_row_snapshot_and_mode(&mut rows, snap_owned.as_ref(), is_demo);
-                }
-                for r in &rows {
-                    let nav_br = sec_nav;
-                    let nav_cf = sec_nav;
-                    let nav_pr = sec_nav;
-                    let pick_pr = sel_pr_nav;
-                    TeamRowView(
-                        r,
-                        &project,
-                        move || {
-                            if let Some(s) = &nav_br {
-                                s.set(Section::Branches);
-                            }
-                        },
-                        move |sid: &str| {
-                            if let Some(s) = crate::app::services::try_services() {
-                                s.open_session(sid);
-                            }
-                        },
-                        move || {
-                            if let Some(s) = &nav_cf {
-                                s.set(Section::Conflicts);
-                            }
-                        },
-                        move |num: u64| {
-                            if let Some(p) = &pick_pr {
-                                p.set(Some(num));
-                            }
-                            if let Some(s) = &nav_pr {
-                                s.set(Section::PullRequests);
-                            }
-                        },
-                    );
-                }
+                team_cards(&mut rows, Rc::new(team), project, sec_state, selected_pr);
                 if compact {
-                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(super::routines::compact_bottom_clearance())) };
+                    rows.one(SP[3], "end", BarClearance);
                 }
             }
-        }) };
-    };
-
-    if layout == PaneLayout::Two {
-        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().fill_max_height(), content = list) };
-    } else {
-        list();
+        }
     }
+    if layout == PaneLayout::Two {
+        rows.list(Modifier::new().fill_max_width().fill_max_height(), 0.0);
+        return PageRows::default();
+    }
+    rows
+}
+
+/// The worktree cards, a row of the list for each.
+fn team_cards(rows: &mut PageRows, team: Rc<Vec<TeamRow>>, project: String, section: Option<MutableState<Section>>, selected_pr: Option<MutableState<Option<u64>>>) {
+    let go = move |to: Section| {
+        if let Some(s) = section {
+            s.set(to);
+        }
+    };
+    let keys = team.clone();
+    rows.many(0.0, SP[3], team.len(), move |i| format!("team:{}", keys[i].worktree), move |i| {
+        TeamRowView(
+            &team[i],
+            &project,
+            move || go(Section::Branches),
+            move |sid: &str| {
+                if let Some(s) = crate::app::services::try_services() {
+                    s.open_session(sid);
+                }
+            },
+            move || go(Section::Conflicts),
+            move |num: u64| {
+                if let Some(p) = selected_pr {
+                    p.set(Some(num));
+                }
+                go(Section::PullRequests);
+            },
+        );
+    });
 }
 
 /// Stashes for the review captures (`EMBER_CR_ROUTE=vcs`) and for a screen without a server.
@@ -4868,7 +5349,7 @@ fn stash_meta(e: &StashEntry) -> String {
 ///
 /// `dirty` is whether the work tree has changes (the snapshot's `changes` is not empty; no snapshot
 /// counts as clean): 적용 and 꺼내기 then ask once before acting (#350).
-fn StashPane(actions: Option<Actions>, count: MutableState<Option<usize>>, layout: PaneLayout, dirty: bool) {
+fn StashPane(actions: Option<Actions>, count: MutableState<Option<usize>>, layout: PaneLayout, dirty: bool) -> PageRows {
     let p = ember_theme().palette;
     let key_project = actions.as_ref().map(|a| a.project.clone());
     let state = remember_with_key(key_project, || mutable_state_of(StashLoad::Loading));
@@ -4899,7 +5380,7 @@ fn StashPane(actions: Option<Actions>, count: MutableState<Option<usize>>, layou
             }
         });
     }
-    let current = if actions.is_some() { state.get() } else { sample_stashes() };
+    let current = if actions.is_some() { shared_state(state) } else { Rc::new(sample_stashes()) };
     let is_busy = busy.get();
 
     // One finished action: say what happened, read the list again after a success.
@@ -4965,49 +5446,54 @@ fn StashPane(actions: Option<Actions>, count: MutableState<Option<usize>>, layou
                         StageCheck(if untracked.get() { Check::On } else { Check::Off }, STAGE_CHECK_SIDE, 32.0, move || flag.set(!flag.get()));
                         Label("추적하지 않는 파일 포함", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), Some(1));
                     }) };
-                    AppButton("스태시 만들기", None, ButtonKind::Primary, false, !is_busy, true, make);
+                    AppButton("스태시 만들기", None, ButtonKind::Primary, false, !is_busy, true, make.clone());
                 }) };
             });
         }
     };
 
-    let (retry, status) = (local, current.clone());
-    let list = move || {
-        { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), content = move || {
-            creator();
-            match status {
-                StashLoad::Loading => {
-                    Label("스태시를 불러오는 중입니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                }
-                StashLoad::Failed(text) => {
-                    Label(&text, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                    AppButton("다시 시도", None, ButtonKind::Primary, false, true, true, move || retry.set(retry.get() + 1));
-                }
-                StashLoad::Ready(entries) => {
-                    if entries.is_empty() {
-                        EmberCard(false, true, None, Some(SP[3]), None, || {
-                            Label("스태시가 없습니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                        });
-                        return;
-                    }
-                    VcsCard(|| {
-                        for (i, e) in entries.iter().enumerate() {
-                            if i > 0 {
-                                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
-                            }
-                            let (run, armed) = (run.clone(), armed);
-                            StashRow(e, layout, is_busy, dirty, armed, run);
-                        }
-                    });
-                }
-            }
-        }) };
-    };
-    if layout == PaneLayout::Two {
-        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().fill_max_height(), content = list) };
-    } else {
-        list();
+    let mut rows = PageRows::default();
+    rows.one(0.0, "new", creator);
+    match &*current {
+        StashLoad::Loading => {
+            rows.one(SP[2], "loading", move || Label("스태시를 불러오는 중입니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None));
+        }
+        StashLoad::Failed(text) => {
+            let text = text.clone();
+            rows.one(SP[2], "failed", move || Label(&text, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None));
+            rows.one(SP[2], "retry", move || {
+                AppButton("다시 시도", None, ButtonKind::Primary, false, true, true, move || local.set(local.get() + 1));
+            });
+        }
+        StashLoad::Ready(entries) if entries.is_empty() => {
+            rows.one(SP[2], "empty", move || {
+                EmberCard(false, true, None, Some(SP[3]), None, || {
+                    Label("스태시가 없습니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+                });
+            });
+        }
+        StashLoad::Ready(_) => stash_rows(&mut rows, current.clone(), layout, is_busy, dirty, armed, run),
     }
+    if layout == PaneLayout::Two {
+        rows.list(Modifier::new().fill_max_width().fill_max_height(), 0.0);
+        return PageRows::default();
+    }
+    rows
+}
+
+/// The stashes as one card, a row of the list for each.
+fn stash_rows(rows: &mut PageRows, load: Rc<StashLoad>, layout: PaneLayout, is_busy: bool, dirty: bool, armed: MutableState<Option<(usize, i64)>>, run: impl Fn(StashAction, u32) + Clone + 'static) {
+    let StashLoad::Ready(entries) = &*load else { return };
+    let count = entries.len();
+    rows.many(SP[2], 0.0, count, |i| format!("stash:{i}"), move |i| {
+        let StashLoad::Ready(entries) = &*load else { return };
+        VcsCardRow(i == 0, i + 1 == count, || {
+            if i > 0 {
+                CardRule();
+            }
+            StashRow(&entries[i], layout, is_busy, dirty, armed, run.clone());
+        });
+    });
 }
 
 /// Whether a stash row keeps its actions on its own line's right end (wide) or puts them on a
@@ -5145,8 +5631,7 @@ pub fn VcsScreen() {
         }
     });
     crate::app::ui::vcs_watch::watch_and_refresh(current.as_deref(), &load);
-    let state = load.get();
-    VcsScreenWithLoad(state, boxes, current, reload, false, None);
+    VcsScreenWithLoad(shared_state(load), boxes, current, reload, false, None);
 }
 
 /// VCS screen with explicit snapshot and projects.
@@ -5161,14 +5646,15 @@ pub fn VcsScreenWith(
 }
 
 fn VcsScreenWithLoad(
-    load: Load,
+    load: impl Into<Rc<Load>>,
     boxes: Vec<ProjectBox>,
     current_id: Option<String>,
     reload: MutableState<u64>,
     sample: bool,
     sheet_ctl: Option<VcsSheetCtl>,
 ) {
-    let snap = load.snapshot().cloned();
+    let load: Rc<Load> = load.into();
+    let snap = Snap::of(&load);
     let p = ember_theme().palette;
     let window = current_window_size();
     let class = window.class;
@@ -5217,6 +5703,7 @@ fn VcsScreenWithLoad(
         .filter(|b| !sheet || Some(&b.id) == current.as_ref())
         .map(|b| (b.id.clone(), b.name.clone()))
         .collect();
+    let has_project = project.is_some();
 
     let sec = section.get();
     let active_tab = effective_tab(sec, tab.get());
@@ -5231,153 +5718,163 @@ fn VcsScreenWithLoad(
     let footer_compact = footer_body_h.is_some_and(|h| sheet_footer_compact(h, pad));
     let footer_actions = project.as_ref().filter(|_| !sample).and_then(|pr| crate::app::services::try_services().map(|_| Actions { project: pr.id.clone(), reload }));
 
-    let body = || {
-        // The sheet's header carries the title and the summary line (FR-L18.1), so the sheet
-        // draws neither again.
-        if !sheet {
-        { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), alignment = Alignment::CenterStart, {
-            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), spacing = 4.0, {
-                // The sheet header carries the title (#495).
-                if !sheet {
+    // The head of the page: the title, the bar and the notes.
+    let mut head = PageRows::default();
+    // The sheet's header carries the title and the summary line (FR-L18.1), so the sheet
+    // draws neither again.
+    if !sheet {
+        let subtitle = project.as_ref().map(|proj| screen_subtitle(proj, snap.as_deref(), sample));
+        head.one(0.0, "title", move || {
+            { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), alignment = Alignment::CenterStart, {
+                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), spacing = 4.0, {
                     Label("버전 관리", Fs::Xl3, PAGE_TITLE_WEIGHT, None, None);
-                }
-                if let Some(ref proj) = project {
-                    let subtitle = screen_subtitle(proj, snap.as_ref(), sample);
-                    Label(&subtitle, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
-                }
+                    if let Some(subtitle) = &subtitle {
+                        Label(subtitle, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    }
+                }) };
+                // The page header carries the theme toggle like 에이전트 and 파일; the sheet and the
+                // phone (where the shell's menu button sits) do not (#495).
+                if !compact
+                    && let Some(s) = crate::app::services::try_services() {
+                        // The icon-only theme button is named `a11y::THEME` (`NamedClickable`, compose-rust#460, #429).
+                        super::project::ThemeButton(&s.ui);
+                    }
             }) };
-            // The page header carries the theme toggle like 에이전트 and 파일; the sheet and the
-            // phone (where the shell's menu button sits) do not (#495).
-            if !sheet && !compact
-                && let Some(s) = crate::app::services::try_services() {
-                    // The icon-only theme button is named `a11y::THEME` (`NamedClickable`, compose-rust#460, #429).
-                    super::project::ThemeButton(&s.ui);
-                }
-        }) };
+        });
+    }
+    let actions = (!sample)
+        .then(crate::app::services::try_services)
+        .flatten()
+        .and_then(|_| project.as_ref().map(|project| Actions { project: project.id.clone(), reload }));
+    if let Some(project) = project {
+        let (sel_proj, bar_snap, bar_actions) = (selected_proj, snap.clone(), actions.clone());
+        head.one(SP[3], "bar", move || {
+            RepoBarWithActions(
+                &projects,
+                &project,
+                bar_snap.as_deref(),
+                bar_grid,
+                move |id: String| {
+                    sel_proj.set(Some(id.clone()));
+                    if !sheet
+                        && let Some(s) = crate::app::services::try_services() {
+                            s.ui.set_selected_project(Some(id));
+                        }
+                },
+                bar_actions.clone(),
+            );
+        });
+        if let Some(noted) = snap.clone() {
+            head.many(SP[3], SP[3], noted.notes.len(), |i| format!("note:{i}"), move |i| {
+                Label(&noted.notes[i], Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+            });
         }
-
-        if let Some(project) = project {
-                    let sel_proj = selected_proj;
-                    let actions = (!sample)
-                        .then(crate::app::services::try_services)
-                        .flatten()
-                        .map(|_| Actions { project: project.id.clone(), reload });
-                    RepoBarWithActions(
-                        &projects,
-                        &project,
-                        snap.as_ref(),
-                        bar_grid,
-                        move |id: String| {
-                            sel_proj.set(Some(id.clone()));
-                            if !sheet
-                                && let Some(s) = crate::app::services::try_services() {
-                                    s.ui.set_selected_project(Some(id));
-                                }
-                        },
-                        actions.clone(),
-                    );
-
-                    if let Some(snapshot) = load.snapshot() {
-                        for n in &snapshot.notes {
-                            Label(n, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                        }
-                    }
-                    if let Some(note) = load.note() {
-                        Label(&note, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
-                        if matches!(load, Load::Failed(_)) {
-                            let retry = reload;
-                            AppButton("다시 시도", None, ButtonKind::Primary, false, true, true, move || retry.set(retry.get() + 1));
-                        }
-                    }
-
-                    if wide {
-                        { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().weight(1.0), spacing = SP[3], {
-                            let sec_state = section;
-                            let sec_for_list = sec_state;
-                            if sheet {
-                                SectionRail(SectionNavProps { active: sec, snap: snap.as_ref(), is_sample: sample, stash_count: stash_count.get(), pr_count: pr_count.get(), branch_count: branch_count.get(), team_count: team_count.get() }, move |s| sec_for_list.set(s));
-                            } else {
-                                { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().width(200.0).fill_max_height(), {
-                                    SectionListWithSample(SectionNavProps { active: sec, snap: snap.as_ref(), is_sample: sample, stash_count: stash_count.get(), pr_count: pr_count.get(), branch_count: branch_count.get(), team_count: team_count.get() }, move |s| sec_for_list.set(s));
-                                }) };
-                            }
-                            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0).fill_max_height(), {
-                                SectionContent(SectionContentProps { snap: snap.as_ref(), sec, layout, active_tab, tab: &tab, actions: actions.clone(), stash_count, pr_count, branch_count, team_count, pr_list, selected_pr, sec_state: Some(sec_state), diff_width, files_w, pane_h, draft: Some(draft.clone()), commit_outside: footer });
-                            }) };
-                        }) };
-                    } else {
-                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), spacing = SP[2], {
-                            let sec_state = section;
-                            let sec_for_pills = sec_state;
-                            let (stashes, prs, branches, team) = (stash_count.get(), pr_count.get(), branch_count.get(), team_count.get());
-                            let pill_snap = snap.as_ref();
-                            // The row is as wide as the page less the shell's navigation, which
-                            // `section_width` leaves in (r12 capture: 충돌 cut at 800, 664 dp row).
-                            let nav = if sheet { 0.0 } else {
-                                match super::shell::current_mode(false) {
-                                    crate::app::ui::shell::ShellMode::BottomTabs => 0.0,
-                                    crate::app::ui::shell::ShellMode::Rail => super::theme::RAIL_W,
-                                    crate::app::ui::shell::ShellMode::Sidebar => crate::app::ui::theme::SIDE_W,
-                                }
-                            };
-                            SectionPillsWithCounts(
-                                sec,
-                                section_width,
-                                (section_width - nav).max(0.0),
-                                &|s| shown_section_count(s, pill_snap, sample, stashes, prs, branches, team),
-                                move |s| sec_for_pills.set(s),
-                            );
-                            if layout == PaneLayout::Tabs && snap.is_none() && !pane_tabs(sec).is_empty() {
-                                let tab_state = tab;
-                                PaneTabs(sec, active_tab, move |t| tab_state.set(t));
-                            }
-                            SectionContent(SectionContentProps { snap: snap.as_ref(), sec, layout, active_tab, tab: &tab, actions: actions.clone(), stash_count, pr_count, branch_count, team_count, pr_list, selected_pr, sec_state: Some(sec_state), diff_width, files_w, pane_h, draft: Some(draft.clone()), commit_outside: footer });
-                        }) };
-                    }
-                } else {
-                    Label("저장소를 둘 수 있는 프로젝트가 없습니다", Fs::Md, Weight::Regular, Some(paint(p.text_2)), None);
-                }
+        if let Some(note) = load.note() {
+            head.one(SP[3], "load", move || Label(&note, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None));
+            if matches!(*load, Load::Failed(_)) {
+                head.one(SP[3], "retry", move || {
+                    AppButton("다시 시도", None, ButtonKind::Primary, false, true, true, move || reload.set(reload.get() + 1));
+                });
+            }
+        }
+    } else {
+        head.one(SP[3], "no-project", move || {
+            Label("저장소를 둘 수 있는 프로젝트가 없습니다", Fs::Md, Weight::Regular, Some(paint(p.text_2)), None);
+        });
+    }
+    // Each section is composed under its own key: one never reads what another remembered.
+    let content = {
+        let (snap, draft) = (snap.clone(), draft.clone());
+        move || {
+            key(sec, || {
+                SectionContent(SectionContentProps { snap, sec, layout, active_tab, tab, actions, stash_count, pr_count, branch_count, team_count, pr_list, selected_pr, sec_state: Some(section), diff_width, files_w, pane_h, draft: Some(draft), commit_outside: footer })
+            })
+        }
     };
     let page = || {
         // In the sheet the body sits under the header on `bg` (`.svcs-box{background:var(--bg)}`)
         // and takes the height the header leaves.
         let outer = if sheet { Modifier::new().fill_max_width().weight(1.0).background(paint(p.bg)) } else { Modifier::new().fill_max_width().fill_max_height() };
+        let counts = (stash_count.get(), pr_count.get(), branch_count.get(), team_count.get());
         if wide {
             // Wide: a bounded page, so the section list and the panes can fill its height.
-            { use ::compose_rust::ui::Column; Column!(modifier = outer.padding(pad), spacing = SP[3], content = body) };
-        } else {
-            if footer {
-                // One column, in the sheet and on the page: the body scrolls above the commit
-                // box, which stays whole at the bottom (`sheet_commit_footer`).
-                let fd = draft.clone();
-                let fsnap = snap.clone();
-                let factions = footer_actions.clone();
-                { use ::compose_rust::ui::Column; Column!(modifier = outer, content = move || {
-                    { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().weight(1.0), {
-                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding(pad), spacing = SP[3], content = body) };
-                    }) };
-                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().padding(pad), content = move || {
-                        if let Some(s) = fsnap.as_ref() {
-                            let staged_files = fd.staging.get().staged_files(&s.changes);
-                            let commit = factions.clone().map(|a| (a, s.clone(), fd.staging));
-                            CommitPane(&s.branch, staged_files, &fd.summary, &fd.body, &fd.amend, commit, footer_compact);
+            { use ::compose_rust::ui::Column; Column!(modifier = outer.padding(pad), spacing = SP[3], {
+                head.all();
+                if has_project {
+                    { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().weight(1.0), spacing = SP[3], {
+                        let (stash_count, pr_count, branch_count, team_count) = counts;
+                        let nav = SectionNavProps { active: sec, snap: snap.as_deref(), is_sample: sample, stash_count, pr_count, branch_count, team_count };
+                        if sheet {
+                            SectionRail(nav, move |s| section.set(s));
+                        } else {
+                            { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().width(200.0).fill_max_height(), {
+                                SectionListWithSample(nav, move |s| section.set(s));
+                            }) };
                         }
+                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0).fill_max_height(), {
+                            content();
+                        }) };
                     }) };
-                }) };
-            } else {
-            { use ::compose_rust::ui::Box; Box!(modifier = outer, {
-                { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
-                    { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding(pad), spacing = SP[3], content = body) };
+                }
+            }) };
+            return;
+        }
+        // One column: the page is one list, so only the rows in view of its section are made
+        // (NFR-L8).
+        let mut rows = head;
+        if has_project {
+            // The row is as wide as the page less the shell's navigation, which
+            // `section_width` leaves in (r12 capture: 충돌 cut at 800, 664 dp row).
+            let nav = if sheet { 0.0 } else {
+                match super::shell::current_mode(false) {
+                    crate::app::ui::shell::ShellMode::BottomTabs => 0.0,
+                    crate::app::ui::shell::ShellMode::Rail => super::theme::RAIL_W,
+                    crate::app::ui::shell::ShellMode::Sidebar => crate::app::ui::theme::SIDE_W,
+                }
+            };
+            let pill_snap = snap.clone();
+            rows.one(SP[3], "sections", move || {
+                let (stashes, prs, branches, team) = counts;
+                SectionPillsWithCounts(
+                    sec,
+                    section_width,
+                    (section_width - nav).max(0.0),
+                    &|s| shown_section_count(s, pill_snap.as_deref(), sample, stashes, prs, branches, team),
+                    move |s| section.set(s),
+                );
+            });
+            if layout == PaneLayout::Tabs && snap.is_none() && !pane_tabs(sec).is_empty() {
+                rows.one(SP[2], "pane-tabs", move || PaneTabs(sec, active_tab, move |t| tab.set(t)));
+            }
+            rows.append(SP[2], content());
+        }
+        if footer {
+            // One column, in the sheet and on the page: the body scrolls above the commit
+            // box, which stays whole at the bottom (`sheet_commit_footer`).
+            let fd = draft.clone();
+            let fsnap = snap.clone();
+            let factions = footer_actions.clone();
+            { use ::compose_rust::ui::Column; Column!(modifier = outer, content = move || {
+                rows.list(Modifier::new().fill_max_width().weight(1.0), pad);
+                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().padding(pad), content = move || {
+                    if let Some(s) = fsnap {
+                        let staged_files = fd.staging.with(|st| st.staged_files(&s.changes));
+                        let commit = factions.map(|a| (a, s.clone(), fd.staging));
+                        CommitPane(&s.branch, staged_files, &fd.summary, &fd.body, &fd.amend, commit, footer_compact);
+                    }
                 }) };
             }) };
-            }
+        } else {
+            { use ::compose_rust::ui::Box; Box!(modifier = outer, {
+                rows.list(Modifier::new().fill_max_width().fill_max_height(), pad);
+            }) };
         }
     };
     match sheet_ctl {
         Some(ctl) => {
             let project_name = boxes.iter().find(|b| Some(&b.id) == current.as_ref()).map(|b| b.name.clone()).unwrap_or_default();
             let prs = if sample { Some(sample_pr_count()) } else { pr_count.get() };
-            let subtitle = vcs_sheet_subtitle(snap.as_ref(), prs);
+            let subtitle = vcs_sheet_subtitle(snap.as_deref(), prs);
             let phone = vcs_sheet_full_window(ctl.window_w);
             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
                 if ctl.top_inset > 0.0 {
@@ -5640,7 +6137,7 @@ pub fn VcsSheet(project_id: &str, open: bool, on_close: impl FnMut() + Clone + '
     let (win_w, win_h) = vcs_sheet_window(window.width_dp, window.height_dp);
     let body_height = vcs_sheet_body_height(win_w, win_h);
     let sheet_w = vcs_sheet_width(win_w);
-    let state = if sample { Load::Ready(sample_snapshot()) } else { load.get() };
+    let state = if sample { Rc::new(Load::Ready(sample_snapshot())) } else { shared_state(load) };
     let boxes = if sample { sample_projects() } else { boxes };
     let current = if sample { Some("ember".to_string()) } else { current };
     let ctl = VcsSheetCtl {
@@ -6428,9 +6925,48 @@ mod tests {
         }
     }
 
+    /// `first` and the rows of every list in it. The renderer asks each list for the rows in view,
+    /// and a list makes none before that.
+    fn with_rows(host: &mut Host, first: &[u8]) -> Vec<Vec<u8>> {
+        let mut batches = vec![first.to_vec()];
+        let mut asked = std::collections::HashSet::new();
+        let mut next = 0;
+        while next < batches.len() {
+            let lists: Vec<(u32, u64)> = decode_batch(&batches[next])
+                .expect("decode")
+                .iter()
+                .filter_map(super::super::transcript_list::tests::range_handler)
+                .filter(|ask| ask.1 != 0 && asked.insert(*ask))
+                .collect();
+            for (list, handler) in lists {
+                let ask = HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: 40, first_visible: 0, focused: None });
+                batches.push(host.dispatch(ask).expect("the rows").0.to_vec());
+            }
+            next += 1;
+        }
+        batches
+    }
+
+    /// What a host draws first, the rows of its lists too.
+    fn drawn(host: &mut Host) -> Vec<Vec<u8>> {
+        let first = host.rebuild().expect("rebuild").to_vec();
+        with_rows(host, &first)
+    }
+
+    /// The mutations of some batches, one after the other.
+    fn all_of(batches: &[Vec<u8>]) -> Vec<Mutation<'_>> {
+        batches.iter().flat_map(|b| decode_batch(b).expect("decode")).collect()
+    }
+
+    /// Draws a section: in one column it returns its rows, which the page lists.
+    fn listed(rows: PageRows) {
+        rows.list(Modifier::new().fill_max_width().fill_max_height(), 0.0);
+    }
+
     fn text_of(content: fn()) -> String {
         let mut host = Host::new(move || Box::new(Recomposer::new(content)));
-        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let batches = drawn(&mut host);
+        let batch = all_of(&batches);
         batch.iter().map(|m| format!("{m:?}")).collect()
     }
 
@@ -6494,12 +7030,12 @@ mod tests {
 
     #[compose_rust::runtime::Composable]
     fn history_sample_wide() {
-        HistoryPane(None, PaneLayout::Two, false, "develop".to_string());
+        listed(HistoryPane(None, PaneLayout::Two, false, "develop".to_string()));
     }
 
     #[compose_rust::runtime::Composable]
     fn history_sample_compact() {
-        HistoryPane(None, PaneLayout::Tabs, false, "develop".to_string());
+        listed(HistoryPane(None, PaneLayout::Tabs, false, "develop".to_string()));
     }
 
     #[test]
@@ -6544,7 +7080,7 @@ mod tests {
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
-                HistoryPane(None, PaneLayout::Two, false, "develop".to_string());
+                listed(HistoryPane(None, PaneLayout::Two, false, "develop".to_string()));
             }))
         });
 
@@ -6602,8 +7138,8 @@ mod tests {
         }
 
         let mut tracker = ButtonTracker::new();
-        let initial_bytes = host.rebuild().expect("rebuild");
-        let initial_batch = decode_batch(initial_bytes).expect("decode");
+        let batches = drawn(&mut host);
+        let initial_batch = all_of(&batches);
         tracker.scan(&initial_batch);
 
         let initial_text: String = initial_batch.iter().map(|m| format!("{m:?}")).collect();
@@ -6673,7 +7209,7 @@ mod tests {
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
-                HistoryPane(None, PaneLayout::Tabs, false, "develop".to_string());
+                listed(HistoryPane(None, PaneLayout::Tabs, false, "develop".to_string()));
             }))
         });
 
@@ -6735,8 +7271,8 @@ mod tests {
         }
 
         let mut tracker = ButtonTracker::new();
-        let initial_bytes = host.rebuild().expect("rebuild");
-        let initial_batch = decode_batch(initial_bytes).expect("decode");
+        let batches = drawn(&mut host);
+        let initial_batch = all_of(&batches);
         tracker.scan(&initial_batch);
 
         // Compact layout initial view shows the commit list with filter chips
@@ -6830,7 +7366,7 @@ mod tests {
         let cnt = remember(|| mutable_state_of(None));
         let shared = remember(|| mutable_state_of(Some(Vec::new())));
         let selected = remember(|| mutable_state_of(None));
-        PullRequestsPane(None, cnt, shared, selected, PaneLayout::Two, Some("feat/x".to_string()));
+        listed(PullRequestsPane(None, cnt, shared, selected, PaneLayout::Two, Some("feat/x".to_string())));
     }
 
     #[compose_rust::runtime::Composable]
@@ -6838,7 +7374,7 @@ mod tests {
         let cnt = remember(|| mutable_state_of(None));
         let shared = remember(|| mutable_state_of(Some(Vec::new())));
         let selected = remember(|| mutable_state_of(None));
-        PullRequestsPane(None, cnt, shared, selected, PaneLayout::Tabs, None);
+        listed(PullRequestsPane(None, cnt, shared, selected, PaneLayout::Tabs, None));
     }
 
     #[test]
@@ -6920,14 +7456,14 @@ mod tests {
     impl PrHostDriver {
         fn new() -> Self {
             let mut host = Host::new(|| Box::new(Recomposer::new(prs_sample_wide)));
-            let bytes = host.rebuild().expect("rebuild").to_vec();
+            let batches = drawn(&mut host);
             let mut driver = Self {
                 host,
                 texts: std::collections::HashMap::new(),
                 handlers: std::collections::HashMap::new(),
                 parents: std::collections::HashMap::new(),
             };
-            driver.absorb(&decode_batch(&bytes).expect("decode"));
+            driver.absorb(&all_of(&batches));
             driver
         }
 
@@ -7112,22 +7648,22 @@ mod tests {
 
     #[compose_rust::runtime::Composable]
     fn stash_sample_wide() {
-        StashPane(None, mutable_state_of(None), PaneLayout::Two, false);
+        listed(StashPane(None, mutable_state_of(None), PaneLayout::Two, false));
     }
 
     #[compose_rust::runtime::Composable]
     fn stash_sample_compact() {
-        StashPane(None, mutable_state_of(None), PaneLayout::Tabs, false);
+        listed(StashPane(None, mutable_state_of(None), PaneLayout::Tabs, false));
     }
 
     #[compose_rust::runtime::Composable]
     fn conflicts_sample_wide() {
-        ConflictsPane(&["a.rs".to_string()], None, PaneLayout::Two);
+        listed(ConflictsPane(&["a.rs".to_string()], None, PaneLayout::Two));
     }
 
     #[compose_rust::runtime::Composable]
     fn conflicts_sample_compact() {
-        ConflictsPane(&["a.rs".to_string()], None, PaneLayout::Tabs);
+        listed(ConflictsPane(&["a.rs".to_string()], None, PaneLayout::Tabs));
     }
 
     #[test]
@@ -7314,7 +7850,8 @@ mod tests {
 
     fn nodes_of(content: fn()) -> Vec<N> {
         let mut host = Host::new(move || Box::new(Recomposer::new(content)));
-        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let batches = drawn(&mut host);
+        let batch = all_of(&batches);
         let mut nodes: Vec<N> = Vec::new();
         for m in batch.iter() {
             match m {
@@ -7437,7 +7974,7 @@ mod tests {
         assert!(badge.mods.iter().any(|m| m == "Height(18.0)"), "{:?}", badge.mods);
         // The screen passes the counts the list and the rail show.
         let production = include_str!("vcs.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(production.contains("&|s| shown_section_count(s, pill_snap, sample, stashes, prs, branches, team),"));
+        assert!(production.contains("&|s| shown_section_count(s, pill_snap.as_deref(), sample, stashes, prs, branches, team),"));
         assert!(!production.contains("PickChip("));
     }
 
@@ -7456,7 +7993,7 @@ mod tests {
         assert_eq!(tree_view_height(VCS_TREE_MIN_H), 110.0);
         assert_eq!(tree_view_height(10.0), VCS_TREE_PAD + VCS_TREE_ROW_H, "at least one row");
         let production = include_str!("vcs.rs").split("#[cfg(test)]").next().unwrap();
-        let capped = production.split("fn FilesTreeCapped(").nth(1).unwrap().split("\nfn ").next().unwrap();
+        let capped = production.split("fn FilesTreeCapped<").nth(1).unwrap().split("\nfn ").next().unwrap();
         assert!(capped.contains(".max_height(tree_view_height(cap))"), "the scroll box is capped at the snapped height");
     }
 
@@ -7499,13 +8036,13 @@ mod tests {
         let rows = build_tree(&sample_snapshot().changes.iter().map(|d| d.path.clone()).collect::<Vec<_>>(), &BTreeSet::new()).len();
         assert!(nodes.iter().filter(|n| n.mods.iter().any(|m| m == "Height(34.0)")).count() >= rows);
         assert!(
-            nodes.iter().any(|n| n.widget == "ScrollColumn" && n.mods.iter().any(|m| m.contains("max_height: 280.0"))),
+            nodes.iter().any(|n| n.widget == "LazyColumn" && n.mods.iter().any(|m| m.contains("max_height: 280.0"))),
             "the tree scrolls inside its cap (SizeIn max_height 280.0)"
         );
         let production = include_str!("vcs.rs").split("#[cfg(test)]").next().unwrap();
         let two = production.split("PaneLayout::Two => {").nth(1).unwrap().split("PaneLayout::Stacked => {").next().unwrap();
         assert_eq!(two.matches("VcsCard(").count(), 1, "one card for the tree and the commit box: {two}");
-        assert!(two.contains("FilesTreeCapped(&d_files, &st_files, &fold_files, &sel_files, on_tab_files, tree_cap(VCS_TREE_MAX_H, pane_h));"));
+        assert!(two.contains("FilesTreeCapped(tree, &tree_list, tree_cap(VCS_TREE_MAX_H, pane_h));"));
         assert!(!production.contains(concat!("TODO(compose-rust#", "778")));
     }
 
@@ -7540,7 +8077,7 @@ mod tests {
 
     #[compose_rust::runtime::Composable]
     fn changes_two_pane_probe() {
-        ChangesPaneWithActions(ChangesPaneProps { snap: &long_snapshot(), layout: PaneLayout::Two, tab: None, actions: None, diff_width: 600.0, files_w: 320.0, pane_h: Some(585.0), draft: None, commit_outside: false }, |_| {});
+        ChangesPaneWithActions(ChangesPaneProps { snap: Snap::new(long_snapshot()), layout: PaneLayout::Two, tab: None, actions: None, diff_width: 600.0, files_w: 320.0, pane_h: Some(585.0), draft: None, commit_outside: false }, |_| {});
     }
 
     #[test]
@@ -7555,7 +8092,7 @@ mod tests {
         assert_eq!(tree_cap(VCS_TREE_MAX_H, Some(585.0)), 281.0);
         let tree = nodes
             .iter()
-            .find(|n| n.widget == "ScrollColumn" && n.mods.iter().any(|m| m.contains("max_height: 280.0")))
+            .find(|n| n.widget == "LazyColumn" && n.mods.iter().any(|m| m.contains("max_height: 280.0")))
             .expect("the tree scrolls inside its cap");
         let row = with_text(&nodes, "f13.rs");
         assert!(up(&nodes, row).contains(&tree.id), "the last file row is inside the scrolling tree");
@@ -7619,12 +8156,13 @@ mod tests {
             let spacers: Vec<&N> = nodes.iter().filter(|n| n.widget == "Spacer" && n.mods.contains(&want)).collect();
             assert_eq!(spacers.len(), 1, "{name}: one clearance");
             let spacer = spacers[0];
-            let column = spacer.parent.expect("the pane's column");
-            let parts = kids(&nodes, column);
-            assert_eq!(parts.last().map(|n| n.id), Some(spacer.id), "{name}: the clearance is the last thing in the pane");
-            // The tab's own content is in the same column, above the clearance.
-            let content = branch_of(&nodes, column, with_text(&nodes, inside));
-            assert!(content.at < spacer.at, "{name}");
+            let above = up(&nodes, spacer);
+            let list = nodes.iter().find(|n| above.contains(&n.id) && n.widget == "LazyColumn").expect("the page's list").id;
+            let end = branch_of(&nodes, list, spacer);
+            assert_eq!(kids(&nodes, list).last().map(|n| n.id), Some(end.id), "{name}: the clearance is the last row of the page");
+            // The tab's own content is in the same list, above the clearance.
+            let content = branch_of(&nodes, list, with_text(&nodes, inside));
+            assert!(content.at < end.at, "{name}");
         }
     }
 
@@ -7866,8 +8404,11 @@ mod tests {
     fn conflicts_preview_composed() {
         let f = sample_conflict().with_choice(0, ConflictChoice::Ours).with_choice(1, ConflictChoice::Theirs);
         let step = mutable_state_of(ConflictStep::Preview);
-        ConflictPreview(&f, &step);
-        ConflictActions(&f, false, &step, &mutable_state_of(false), &mutable_state_of(None), &None, "a.rs");
+        let state = mutable_state_of(ConflictLoad::Ready(f.clone()));
+        let mut rows = PageRows::default();
+        preview_rows(&mut rows, Rc::new(PreviewText::of(&f, ConflictStep::Preview)), step);
+        listed(rows);
+        ConflictActions(&f, state, &step, &mutable_state_of(false), &mutable_state_of(None), &None, "a.rs");
     }
 
     #[test]
@@ -7884,12 +8425,12 @@ mod tests {
 
     #[compose_rust::runtime::Composable]
     fn branches_sample_wide() {
-        BranchesPane(None, mutable_state_of(None), PaneLayout::Two);
+        listed(BranchesPane(None, mutable_state_of(None), PaneLayout::Two));
     }
 
     #[compose_rust::runtime::Composable]
     fn branches_sample_compact() {
-        BranchesPane(None, mutable_state_of(None), PaneLayout::Tabs);
+        listed(BranchesPane(None, mutable_state_of(None), PaneLayout::Tabs));
     }
 
     #[test]
@@ -8112,12 +8653,12 @@ mod tests {
         let summaries: Vec<&N> = nodes.iter().filter(|n| n.props.iter().any(|x| x.contains("요약 (필수) 예: Feat: Wire shim"))).collect();
         assert_eq!(summaries.len(), 1, "one commit box");
         let summary_up = up(&nodes, summaries[0]);
-        let scrolls_above: Vec<&N> = nodes.iter().filter(|n| summary_up.contains(&n.id) && n.widget == "ScrollColumn").collect();
+        let scrolls_above: Vec<&N> = nodes.iter().filter(|n| summary_up.contains(&n.id) && (n.widget == "ScrollColumn" || n.widget == "LazyColumn")).collect();
         assert!(scrolls_above.is_empty(), "the commit box is outside every scroll");
         let header = nodes.iter().find(|n| n.props.iter().any(|x| x.starts_with("Text=String(\"변경 파일 "))).expect("the files header");
         let body_scroll = nodes
             .iter()
-            .find(|n| up(&nodes, header).contains(&n.id) && n.widget == "ScrollColumn" && n.mods.iter().any(|m| m.starts_with("Weight(1.0")))
+            .find(|n| up(&nodes, header).contains(&n.id) && n.widget == "LazyColumn" && n.mods.iter().any(|m| m.starts_with("Weight(1.0")))
             .expect("the body scrolls in the height the footer leaves");
         let footer_col = nodes.iter().find(|n| n.id == body_scroll.parent.unwrap()).unwrap();
         assert!(summary_up.contains(&footer_col.id), "the footer is the scroll's sibling in one column");
@@ -8164,11 +8705,11 @@ mod tests {
         let summaries: Vec<&N> = nodes.iter().filter(|n| n.props.iter().any(|x| x.contains("요약 (필수) 예: Feat: Wire shim"))).collect();
         assert_eq!(summaries.len(), 1, "one commit box");
         let summary_up = up(&nodes, summaries[0]);
-        assert!(!nodes.iter().any(|n| summary_up.contains(&n.id) && n.widget == "ScrollColumn"), "the commit box is outside every scroll");
+        assert!(!nodes.iter().any(|n| summary_up.contains(&n.id) && (n.widget == "ScrollColumn" || n.widget == "LazyColumn")), "the commit box is outside every scroll");
         let header = nodes.iter().find(|n| n.props.iter().any(|x| x.starts_with("Text=String(\"변경 파일 "))).expect("the files header");
         let body_scroll = nodes
             .iter()
-            .find(|n| up(&nodes, header).contains(&n.id) && n.widget == "ScrollColumn" && n.mods.iter().any(|m| m.starts_with("Weight(1.0")))
+            .find(|n| up(&nodes, header).contains(&n.id) && n.widget == "LazyColumn" && n.mods.iter().any(|m| m.starts_with("Weight(1.0")))
             .expect("the page body scrolls in the height the footer leaves");
         let footer_col = nodes.iter().find(|n| n.id == body_scroll.parent.unwrap()).unwrap();
         assert!(summary_up.contains(&footer_col.id), "the footer is the scroll's sibling");
@@ -8250,8 +8791,7 @@ mod tests {
         let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(sample_screen)));
-        let mut text: String = decode_batch(host.rebuild().expect("rebuild"))
-            .expect("decode")
+        let mut text: String = all_of(&drawn(&mut host))
             .iter()
             .map(|m| format!("{m:?}"))
             .collect();
@@ -8265,8 +8805,8 @@ mod tests {
                 safe_area_trailing: 0.0,
                 safe_area_bottom: 0.0,
             });
-        let (bytes, _) = host.dispatch(event).expect("dispatch");
-        text.extend(decode_batch(bytes).expect("decode").iter().map(|m| format!("{m:?}")));
+        let bytes = host.dispatch(event).expect("dispatch").0.to_vec();
+        text.extend(all_of(&with_rows(&mut host, &bytes)).iter().map(|m| format!("{m:?}")));
         assert!(text.contains("feat/session-shim"));
         assert!(text.contains("Pull 1"));
         assert!(text.contains("변경 파일 5"));
@@ -8278,8 +8818,7 @@ mod tests {
         let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(sample_screen)));
-        let mut text: String = decode_batch(host.rebuild().expect("rebuild"))
-            .expect("decode")
+        let mut text: String = all_of(&drawn(&mut host))
             .iter()
             .map(|m| format!("{m:?}"))
             .collect();
@@ -8293,8 +8832,8 @@ mod tests {
                 safe_area_trailing: 0.0,
                 safe_area_bottom: 0.0,
             });
-        let (bytes, _) = host.dispatch(event).expect("dispatch");
-        text.extend(decode_batch(bytes).expect("decode").iter().map(|m| format!("{m:?}")));
+        let bytes = host.dispatch(event).expect("dispatch").0.to_vec();
+        text.extend(all_of(&with_rows(&mut host, &bytes)).iter().map(|m| format!("{m:?}")));
         assert!(text.contains("커밋"), "the commit button is in the wide layout");
         compose_rust::window::reset_window_size();
     }
@@ -8403,8 +8942,7 @@ mod tests {
         let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(sample_screen)));
-        let mut text: String = decode_batch(host.rebuild().expect("rebuild"))
-            .expect("decode")
+        let mut text: String = all_of(&drawn(&mut host))
             .iter()
             .map(|m| format!("{m:?}"))
             .collect();
@@ -8418,8 +8956,8 @@ mod tests {
                 safe_area_trailing: 0.0,
                 safe_area_bottom: 0.0,
             });
-        let (bytes, _) = host.dispatch(event).expect("dispatch");
-        text.extend(decode_batch(bytes).expect("decode").iter().map(|m| format!("{m:?}")));
+        let bytes = host.dispatch(event).expect("dispatch").0.to_vec();
+        text.extend(all_of(&with_rows(&mut host, &bytes)).iter().map(|m| format!("{m:?}")));
         assert!(text.contains("파일"));
         assert!(text.contains("차이"));
         assert!(text.contains("커밋"));
@@ -8500,7 +9038,7 @@ mod tests {
                 }
             }
         };
-        scan(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
+        scan(&all_of(&drawn(&mut host)));
         
         let event = HostEvent::new(0, 0, EventPayload::WindowSizeChanged {
                 width_dp: 1440.0,
@@ -8512,8 +9050,8 @@ mod tests {
                 safe_area_trailing: 0.0,
                 safe_area_bottom: 0.0,
             });
-        let (bytes, _) = host.dispatch(event).expect("dispatch");
-        scan(&decode_batch(bytes).expect("decode"));
+        let bytes = host.dispatch(event).expect("dispatch").0.to_vec();
+        scan(&all_of(&with_rows(&mut host, &bytes)));
 
 
         assert!(
@@ -8584,7 +9122,7 @@ mod tests {
                 }
             }
         };
-        scan(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
+        scan(&all_of(&drawn(&mut host)));
 
         let event = HostEvent::new(0, 0, EventPayload::WindowSizeChanged {
                 width_dp: 390.0,
@@ -8596,8 +9134,8 @@ mod tests {
                 safe_area_trailing: 0.0,
                 safe_area_bottom: 0.0,
             });
-        let (bytes, _) = host.dispatch(event).expect("dispatch");
-        scan(&decode_batch(bytes).expect("decode"));
+        let bytes = host.dispatch(event).expect("dispatch").0.to_vec();
+        scan(&all_of(&with_rows(&mut host, &bytes)));
 
         assert!(
             !button_nodes.is_empty(),
@@ -8678,7 +9216,7 @@ mod tests {
                     }
                 }
             };
-            tab_scan(&decode_batch(tab_host.rebuild().expect("rebuild")).expect("decode"));
+            tab_scan(&all_of(&drawn(&mut tab_host)));
 
             assert!(
                 !tab_nodes.is_empty(),
@@ -8716,15 +9254,15 @@ mod tests {
             Box::new(Recomposer::new(|| {
                 { use ::compose_rust::ui::Column; Column!({
                     SectionList(Section::Changes, None, |_| {});
-                    let diffs = sample_snapshot().changes;
-                    let st = mutable_state_of(Staging::new(&diffs, false));
-                    let folded = mutable_state_of(BTreeSet::new());
-                    let sel = mutable_state_of(0usize);
-                    FilesTree(&diffs, &st, &folded, &sel, |_| {});
+                    let snap = Snap::new(sample_snapshot());
+                    let staging = mutable_state_of(Staging::new(&snap.changes, false));
+                    let (folded, selected) = (mutable_state_of(BTreeSet::new()), mutable_state_of(0usize));
+                    FilesTreeCapped(TreeCtl { snap, staging, folded, selected, on_tab: |_| {} }, &cu::remember_lazy_list_state(), VCS_TREE_MAX_H);
                 }) };
             }))
         });
-        let mutations = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let batches = drawn(&mut host);
+        let mutations = all_of(&batches);
 
         let mut button_texts: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
         for m in &mutations {
@@ -8770,11 +9308,12 @@ mod tests {
             let p = prs;
             let s = sec;
             Box::new(Recomposer::new(move || {
-                TeamPane(None, cnt, p, None, PaneLayout::Two, Some(s), None);
+                listed(TeamPane(None, cnt, p, None, PaneLayout::Two, Some(s), None));
             }))
         });
 
-        let mutations = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let batches = drawn(&mut host);
+        let mutations = all_of(&batches);
         let texts: Vec<String> = mutations
             .iter()
             .filter_map(|m| match m {
@@ -8816,10 +9355,11 @@ mod tests {
             let p = prs;
             let s = sec;
             Box::new(Recomposer::new(move || {
-                TeamPane(None, cnt, p, None, PaneLayout::Two, Some(s), None);
+                listed(TeamPane(None, cnt, p, None, PaneLayout::Two, Some(s), None));
             }))
         });
-        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let batches = drawn(&mut host);
+        let batch = all_of(&batches);
         let mut text_of: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
         let mut size_of: std::collections::HashMap<u32, f32> = std::collections::HashMap::new();
         for m in &batch {
@@ -9053,11 +9593,12 @@ mod tests {
             let sp = sel_pr_capture;
             let s = sec_capture;
             Box::new(Recomposer::new(move || {
-                TeamPane(None, cnt, p, Some(sp), PaneLayout::Two, Some(s), None);
+                listed(TeamPane(None, cnt, p, Some(sp), PaneLayout::Two, Some(s), None));
             }))
         });
 
-        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let batches = drawn(&mut host);
+        let batch = all_of(&batches);
 
         let mut button_texts: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
         let mut clickables: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
@@ -9104,7 +9645,7 @@ mod tests {
         let cnt = compose_rust::runtime::remember(|| mutable_state_of(None::<usize>));
         let p = compose_rust::runtime::remember(|| mutable_state_of(Some(Vec::<PrEntry>::new())));
         let s = compose_rust::runtime::remember(|| mutable_state_of(Section::Team));
-        TeamPane(None, cnt, p, None, PaneLayout::Tabs, Some(s), None);
+        listed(TeamPane(None, cnt, p, None, PaneLayout::Tabs, Some(s), None));
     }
 
     #[test]
@@ -9112,8 +9653,8 @@ mod tests {
         let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(team_compact_probe)));
-        let initial = host.rebuild().expect("rebuild");
-        let batch = decode_batch(initial).expect("decode");
+        let batches = drawn(&mut host);
+        let batch = all_of(&batches);
         let clearance = crate::app::ui::cr::routines::compact_bottom_clearance();
         let has_clearance = batch.iter().any(|m| match m {
             Mutation::SetModifier {
@@ -9164,10 +9705,10 @@ mod tests {
             .find(|n| {
                 n.widget == "Row" && {
                     let children = kids(&nodes, n.id);
-                    children.len() == 2 && children.iter().all(|c| c.widget == "ScrollColumn")
+                    children.len() == 2 && children[0].widget == "ScrollColumn" && children[1].widget == "Box" && children[1].mods.iter().any(|m| m.starts_with("Weight(1.0"))
                 }
             })
-            .expect("ChangesPane in PaneLayout::Two renders a Row with two ScrollColumn panes");
+            .expect("ChangesPane in PaneLayout::Two renders a Row of the files column and the diff pane");
         assert!(
             marks.iter().all(|p| row.props.contains(p)),
             "two-pane ChangesPane Row emits equal_height (intrinsic_size = true): {:?}",
@@ -9205,5 +9746,266 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing {fn_name}"));
             assert!(body.contains("auto_disarm_effect("), "{fn_name} wires auto_disarm_effect");
         }
+    }
+
+    /// NFR-L1: the check of every changed line held its own copy of the whole file, so twice the
+    /// lines took four times the memory.
+    #[test]
+    fn nfr_l1_the_memory_of_a_diff_grows_with_its_lines_and_not_their_square() {
+        fn held(lines: usize) -> i64 {
+            let text = "x".repeat(200);
+            let mut diff = format!("diff --git a/f.rs b/f.rs\n--- a/f.rs\n+++ b/f.rs\n@@ -0,0 +1,{lines} @@\n");
+            for _ in 0..lines {
+                diff.push_str(&format!("+{text}\n"));
+            }
+            let file = crate::app::ui::vcs::parse_unified(&diff).remove(0);
+            assert_eq!(file.added(), lines);
+            super::super::bounded::held(move || {
+                let staging = remember(|| mutable_state_of(Staging::default()));
+                DiffView(&file, &staging);
+            })
+            .bytes
+        }
+        let _guard = crate::app::services::test_guard();
+        let (one, two) = (held(300), held(600));
+        assert!(two < one * 3, "300 lines hold {one} bytes, 600 lines hold {two}");
+    }
+
+    /// A file whose diff has `hunks` hunks of `lines` added lines.
+    fn big_diff(path: &str, hunks: usize, lines: usize) -> FileDiff {
+        let mut file = a_diff();
+        let line = DiffLine { text: "let changed = true;".into(), ..file.hunks[0].lines.iter().find(|l| l.kind == LineKind::Add).expect("an added line").clone() };
+        let hunk = Hunk { lines: vec![line; lines], ..file.hunks[0].clone() };
+        file.path = path.to_string();
+        file.hunks = vec![hunk; hunks];
+        file
+    }
+
+    fn snap_of(changes: Vec<FileDiff>) -> Snap {
+        Snap::new(RepoSnapshot { branch: "main".into(), changes, ..Default::default() })
+    }
+
+    fn many_files(n: usize) -> Snap {
+        snap_of((0..n).map(|i| big_diff(&format!("src/f{i:05}.rs"), 1, 1)).collect())
+    }
+
+    /// `make(n)` fills a page's list from `n` rows of data it has made.
+    fn assert_rows_bounded<R: Fn(&mut PageRows) + Clone + 'static>(name: &str, bytes_a_row: i64, make: impl Fn(usize) -> R) {
+        let _guard = crate::app::services::test_guard();
+        super::super::bounded::assert_bounded(name, 100, bytes_a_row, |n| {
+            let fill = make(n);
+            move || {
+                let mut rows = PageRows::default();
+                fill(&mut rows);
+                listed(rows);
+            }
+        });
+    }
+
+    #[test]
+    fn nfr_l8_ten_times_the_lines_of_a_diff_make_no_more_nodes() {
+        let _guard = crate::app::services::test_guard();
+        super::super::bounded::assert_bounded("diff", 500, 16, |n| {
+            let snap = snap_of(vec![big_diff("src/big.rs", 1, n)]);
+            move || {
+                let staging = remember(|| mutable_state_of(Staging::default()));
+                DiffViewAtWidth(SharedDiff { snap: snap.clone(), index: 0 }, staging, 700.0);
+            }
+        });
+    }
+
+    #[test]
+    fn nfr_l8_a_row_of_a_diff_finds_its_hunk_and_line() {
+        let index = DiffIndex::new(&big_diff("a.rs", 3, 2));
+        assert_eq!((index.starts.clone(), index.rows), (vec![0, 3, 6], 9));
+        let at: Vec<_> = (0..index.rows).map(|i| index.at(i)).collect();
+        assert_eq!(at, [(0, None), (0, Some(0)), (0, Some(1)), (1, None), (1, Some(0)), (1, Some(1)), (2, None), (2, Some(0)), (2, Some(1))]);
+        assert_eq!(mono_columns("a\t가"), 1 + 8 + 2);
+        let mut long = big_diff("a.rs", 1, 2);
+        long.hunks[0].lines[1].text = "x".repeat(500);
+        assert!(DiffIndex::new(&long).width > index.width + 400.0 * 6.0, "the range reaches the end of the longest line");
+        assert_eq!(DiffIndex::new(&FileDiff { hunks: Vec::new(), ..long }).rows, 0, "a binary file has its head only");
+    }
+
+    #[test]
+    fn fr_l19_the_check_of_a_diff_line_stages_that_line() {
+        let _guard = crate::app::services::test_guard();
+        thread_local!(static ON: std::cell::Cell<Option<MutableState<Staging>>> = const { std::cell::Cell::new(None) });
+        let mut host = Host::new(|| {
+            Box::new(Recomposer::new(|| {
+                let staging = remember(|| mutable_state_of(Staging::default()));
+                ON.with(|on| on.set(Some(staging)));
+                DiffView(&big_diff("a.rs", 2, 3), &staging);
+            }))
+        });
+        let batches = drawn(&mut host);
+        let checks: Vec<(u32, u64)> = all_of(&batches)
+            .iter()
+            .filter_map(|m| match m {
+                Mutation::SetProp { node_id, property: PropertyKind::OnValueChange, value: PropertyValue::Integer(h) } => Some((*node_id, *h as u64)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(checks.len(), 6, "a check on every changed line");
+        let (node, handler) = checks[4];
+        host.dispatch(HostEvent::new(node, handler, EventPayload::ValueChanged(1.0))).expect("check");
+        let staging = ON.with(|on| on.get()).expect("the staging").get_untracked();
+        let file = staging.file("a.rs").expect("the file");
+        let on: Vec<(usize, usize)> = (0..2).flat_map(|h| (0..3).map(move |l| (h, l))).filter(|(h, l)| file.is_staged(*h, *l)).collect();
+        assert_eq!(on, [(1, 1)]);
+    }
+
+    #[test]
+    fn nfr_l8_ten_times_the_hunks_of_a_diff_in_one_column_make_no_more_nodes() {
+        assert_rows_bounded("hunks", 16, |n| {
+            let snap = snap_of(vec![big_diff("src/big.rs", n, 2)]);
+            move |rows: &mut PageRows| {
+                let staging = remember(|| mutable_state_of(Staging::default()));
+                let places = remember(|| mutable_state_of(HashMap::new()));
+                diff_rows(rows, Some(SharedDiff { snap: snap.clone(), index: 0 }), staging, 360.0, places);
+            }
+        });
+    }
+
+    #[test]
+    fn nfr_l8_ten_times_the_changed_files_make_no_more_nodes() {
+        for (layout, tab) in [(PaneLayout::Two, None), (PaneLayout::Stacked, None), (PaneLayout::Tabs, Some(PaneTab::Files))] {
+            // A file's staging and its tree row are kept for the files out of view too.
+            assert_rows_bounded(&format!("files {layout:?}"), 2048, |n| {
+                let snap = many_files(n);
+                move |rows: &mut PageRows| {
+                    let pane = ChangesPaneProps { snap: snap.clone(), layout, tab, actions: None, diff_width: 600.0, files_w: 320.0, pane_h: None, draft: None, commit_outside: false };
+                    rows.append(0.0, ChangesPaneWithActions(pane, |_| {}));
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn nfr_l8_ten_times_the_conflict_files_make_no_more_nodes() {
+        assert_rows_bounded("conflict files", 16, |n| {
+            let paths: Rc<Vec<String>> = Rc::new((0..n).map(|i| format!("src/f{i:05}.rs")).collect());
+            move |rows: &mut PageRows| conflict_file_rows(rows, paths.clone(), |_| {})
+        });
+    }
+
+    /// The editor's rows of `file`, whose pieces are made once.
+    fn editor_of(file: ConflictFile) -> impl Fn(&mut PageRows) + Clone + 'static {
+        let pieces = Rc::new(conflict_pieces(&file));
+        let load = Rc::new(ConflictLoad::Ready(file));
+        move |rows: &mut PageRows| {
+            let busy = remember(|| mutable_state_of(false));
+            let state = remember(|| mutable_state_of(ConflictLoad::Loading));
+            let armed = remember(|| mutable_state_of(None));
+            conflict_rows(rows, load.clone(), pieces.clone(), PaneLayout::Two, busy, state, armed);
+        }
+    }
+
+    #[test]
+    fn nfr_l8_a_longer_conflict_file_makes_no_more_nodes() {
+        assert_rows_bounded("conflict blocks", 16, |n| {
+            let block = sample_conflict().segments.into_iter().find(|s| matches!(s, ConflictSegment::Block { .. })).expect("a block");
+            editor_of(ConflictFile { path: "a.rs".into(), segments: vec![block; n] })
+        });
+        assert_rows_bounded("conflict text", 16, |n| {
+            editor_of(ConflictFile { path: "a.rs".into(), segments: vec![ConflictSegment::Common("shared line\n".repeat(n * TEXT_ROW_LINES))] })
+        });
+        assert_rows_bounded("conflict preview", 16, |n| {
+            let file = ConflictFile { path: "a.rs".into(), segments: vec![ConflictSegment::Common("merged line\n".repeat(n * TEXT_ROW_LINES))] };
+            let preview = Rc::new(PreviewText::of(&file, ConflictStep::PreviewFull));
+            move |rows: &mut PageRows| {
+                let step = remember(|| mutable_state_of(ConflictStep::PreviewFull));
+                preview_rows(rows, preview.clone(), step);
+            }
+        });
+    }
+
+    #[test]
+    fn nfr_l8_a_long_text_is_cut_at_line_ends_and_loses_nothing() {
+        for (lines, rows) in [(1, 1), (TEXT_ROW_LINES, 1), (TEXT_ROW_LINES + 1, 2), (3 * TEXT_ROW_LINES, 3)] {
+            let text: String = (0..lines).map(|i| format!("줄 {i}\n")).collect();
+            let pieces = text_pieces(&text);
+            assert_eq!(pieces.len(), rows, "{lines} lines");
+            let whole: Vec<&str> = pieces.iter().map(|r| &text[r.clone()]).collect();
+            assert_eq!(whole.join("\n"), text, "{lines} lines");
+        }
+        assert_eq!(text_pieces(""), vec![0..0]);
+    }
+
+    #[test]
+    fn nfr_l8_ten_times_the_commits_make_no_more_nodes() {
+        assert_rows_bounded("history", 64, |n| {
+            let HistoryLoad::Ready { entries, .. } = sample_history() else { panic!() };
+            let entries = (0..n).map(|i| HistoryEntry { sha: format!("{i:040}"), ..entries[0].clone() }).collect();
+            let load = Rc::new(HistoryLoad::Ready { entries, more: true, loading_more: false });
+            move |rows: &mut PageRows| {
+                let selected = remember(|| mutable_state_of(None));
+                history_rows(rows, load.clone(), Rc::new((0..n).collect()), PaneLayout::Two, None, selected);
+            }
+        });
+    }
+
+    #[test]
+    fn nfr_l8_ten_times_the_pull_requests_make_no_more_nodes() {
+        assert_rows_bounded("pull requests", 16, |n| {
+            let PrLoad::Ready(list) = sample_prs() else { panic!() };
+            let load = Rc::new(PrLoad::Ready((0..n).map(|i| PrEntry { number: i as u64, ..list[0].clone() }).collect()));
+            move |rows: &mut PageRows| pr_rows(rows, load.clone(), None, |_| {})
+        });
+    }
+
+    #[test]
+    fn nfr_l8_ten_times_the_branches_make_no_more_nodes() {
+        assert_rows_bounded("branches", 64, |n| {
+            let BranchLoad::Ready(list) = sample_branches() else { panic!() };
+            let work = list.iter().find(|b| !b.default && !b.current).expect("a work branch");
+            let load = Rc::new(BranchLoad::Ready((0..n).map(|i| BranchEntry { name: format!("feat/{i:05}"), ..work.clone() }).collect()));
+            move |rows: &mut PageRows| branch_rows(rows, load.clone(), "", || false, |_| {})
+        });
+    }
+
+    #[test]
+    fn nfr_l8_ten_times_the_worktrees_make_no_more_nodes() {
+        assert_rows_bounded("team", 16, |n| {
+            let row = sample_team_rows().remove(0);
+            let team: Rc<Vec<TeamRow>> = Rc::new((0..n).map(|i| TeamRow { worktree: format!("/w/{i:05}"), ..row.clone() }).collect());
+            move |rows: &mut PageRows| team_cards(rows, team.clone(), "ember".to_string(), None, None)
+        });
+    }
+
+    #[test]
+    fn nfr_l8_ten_times_the_stashes_make_no_more_nodes() {
+        assert_rows_bounded("stashes", 16, |n| {
+            let StashLoad::Ready(list) = sample_stashes() else { panic!() };
+            let load = Rc::new(StashLoad::Ready((0..n).map(|i| StashEntry { index: i as u32, ..list[0].clone() }).collect()));
+            move |rows: &mut PageRows| {
+                let armed = remember(|| mutable_state_of(None));
+                stash_rows(rows, load.clone(), PaneLayout::Two, false, false, armed, |_, _| {});
+            }
+        });
+    }
+
+    #[test]
+    fn nfr_l8_a_branch_name_being_typed_survives_its_row_leaving_the_view() {
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        let mut host = Host::new(|| Box::new(Recomposer::new(branches_sample_compact)));
+        let first = host.rebuild().expect("rebuild").to_vec();
+        let (list, handler) = decode_batch(&first).expect("decode").iter().find_map(super::super::transcript_list::tests::range_handler).expect("the list");
+        let range = |start, count| HostEvent::new(list, handler, EventPayload::RangeRequested { start, count, first_visible: start, focused: None });
+        let rows = host.dispatch(range(0, 1)).expect("the card").0.to_vec();
+        let (field, typed) = decode_batch(&rows)
+            .expect("decode")
+            .iter()
+            .find_map(|m| match m {
+                Mutation::SetProp { node_id, property: PropertyKind::OnValueChange, value: PropertyValue::Integer(h) } => Some((*node_id, *h as u64)),
+                _ => None,
+            })
+            .expect("the name field");
+        host.dispatch(HostEvent::new(field, typed, EventPayload::TextChanged("feat/typed"))).expect("type");
+        host.dispatch(range(3, 3)).expect("scrolled away");
+        let back = host.dispatch(range(0, 1)).expect("scrolled back").0.to_vec();
+        let text: String = decode_batch(&back).expect("decode").iter().map(|m| format!("{m:?}")).collect();
+        assert!(text.contains("feat/typed"), "{text}");
     }
 }

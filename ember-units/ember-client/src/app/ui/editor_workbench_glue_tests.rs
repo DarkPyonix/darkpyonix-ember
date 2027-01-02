@@ -3002,7 +3002,7 @@ fn fr_l31_editor_chrome_is_evenly_spaced() {
             assert!(close(outer, 5.0) && close(inner, 5.0), "stripe button {b:?} at {width}x{height}: {outer} to the window edge, {inner} to the tool window, both should be 5");
         }
         let t = page_box(&page, top);
-        assert!(close(t.3, 36.0), "the top bar is 36 high at {width}x{height}: {t:?}");
+        assert!(close(t.3, crate::app::ui::cr::shell::EDITOR_BAR_H), "the top bar is as high as its window tells the toolkit at {width}x{height}: {t:?}");
         let doc = page.dom.document();
         let kids: Vec<NodeId> = doc.get_node(top).expect("top").children.to_vec();
         let mut centred = 0;

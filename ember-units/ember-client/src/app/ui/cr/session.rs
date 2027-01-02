@@ -16,6 +16,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use compose_rust::runtime::{
     MutableState, delay, disposable_effect, launched_effect, mutable_state_of, on_dispose, remember,
@@ -55,7 +56,7 @@ use crate::app::ui::coexist::{SharedUi, shared_ui};
 use crate::app::ui::project::{Member, display_name, project_boxes, project_boxes_with_archived, status_pill};
 
 use super::characters::{CharState, Character};
-use super::compat::Spinner;
+use super::compat::{CardPart, CardPiece, Spinner};
 use super::home::{CardHead, Dot as HomeDot};
 use super::components::{
     AppButton, BackButton, ButtonKind, Clickable, CloseButton, NamedClickable, NamedClickableOn, NameThenPill, EmberCard, EmberCardSized, TrackBar, EmberField, EmberSheet,
@@ -63,7 +64,7 @@ use super::components::{
     WrapLabel, SEARCH_FIELD_H_COMPACT,
 };
 use super::conversation::{
-    ConversationView, ICON_SEND_SVG, ICON_TERMINAL_SVG, TranscriptDisplayRow,
+    ConversationView, ICON_SEND_SVG, ICON_TERMINAL_SVG,
 };
 use super::drawn_picture::DrawnPicture;
 use super::notice;
@@ -72,6 +73,7 @@ use super::shell::{
     RedBadge,
 };
 use super::theme::*;
+use super::transcript_list::{FOLLOW_NEAR_END_DP, RowStates, Rows, TranscriptRows};
 
 pub const ICON_GRID_SVG: &str = include_str!("../../../../assets/nav/grid.svg");
 pub const ICON_USER_SVG: &str = include_str!("../../../../assets/nav/user.svg");
@@ -958,6 +960,85 @@ fn StatusDot(s: LauncherStatus) {
             .corner_radius(4.0)) };
 }
 
+/// A row of the side list: the section it is in, and the member's place there; `None` is the
+/// section's own row (the head in the list, the rule in the rail).
+type SideRow = (usize, Option<usize>);
+
+/// The side list's rows: a head for every section, and the members of each open one.
+fn side_rows(sections: &[Section], closed: impl Fn(&str) -> bool) -> Vec<SideRow> {
+    let mut rows = Vec::new();
+    for (sec, s) in sections.iter().enumerate() {
+        rows.push((sec, None));
+        if !closed(&s.project) {
+            rows.extend((0..s.members.len()).map(|m| (sec, Some(m))));
+        }
+    }
+    rows
+}
+
+/// The rail's rows: every member, with a rule above each section but the first.
+fn rail_rows(sections: &[Section]) -> Vec<SideRow> {
+    side_rows(sections, |_| false).into_iter().filter(|row| *row != (0, None)).collect()
+}
+
+/// The head of a section of the side list: its name, its number of members, and how many wait. A
+/// press closes or opens it.
+fn SideSectionHead(s: &Section, is_closed: bool, is_current: bool, on_click: impl FnMut() + 'static) {
+    let p = ember_theme().palette;
+    let waiting = s.members.iter().filter(|m| m.status == LauncherStatus::WaitingForApproval).count();
+    Clickable(
+        Modifier::new().fill_max_width().padding(SP[0]),
+        Alignment::CenterStart,
+        on_click,
+        || {
+            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Xs, modifier = Modifier::new().fill_max_width(), {
+                    NavIcon(
+                        if is_closed { ICON_CHEVRON_RIGHT_SVG } else { ICON_CHEVRON_DOWN_SVG },
+                        p.muted.to_argb(),
+                        12.0,
+                    );
+                    Label(&s.name, Fs::Xs, Weight::Semibold, Some(paint(if is_current { p.text } else { p.muted })), Some(1));
+                    Label(&s.members.len().to_string(), Fs::Xs, Weight::Medium, Some(paint(p.muted)), Some(1));
+                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                    if waiting > 0 {
+                        RedBadge(waiting);
+                    }
+                }) };
+        },
+    );
+}
+
+/// A member of the side list: the character, the name over the task, and the status.
+fn SideMember(m: &Member, project: &str, is_active: bool, on_click: impl FnMut() + 'static) {
+    let p = ember_theme().palette;
+    let bg = if is_active { paint(p.sel) } else { paint(Color::argb(0)) };
+    let resumed = is_resumed(&m.session_id);
+    Clickable(
+        Modifier::new()
+            .fill_max_width()
+            .background(bg)
+            .squircle(CORNER_SM)
+            .padding(SP[1]),
+        Alignment::CenterStart,
+        on_click,
+        || {
+            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), {
+                    Character(&m.agent, m.leader, 26.0, &m.name, project, CharState::from_status(m.status), None);
+                    { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
+                            Label(&m.accessible_name(), Fs::Sm, Weight::Medium, Some(paint(p.text)), Some(1));
+                            Label(&m.task, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                        }) };
+                    ResumedPill(resumed);
+                    if m.status == LauncherStatus::Running {
+                        Spinner(12.0);
+                    } else {
+                        StatusDot(m.status);
+                    }
+                }) };
+        },
+    );
+}
+
 /// The side list: search, then a section per project (FR-L18).
 pub fn SideList(
     sections: &[Section],
@@ -971,7 +1052,7 @@ pub fn SideList(
     let p = ember_theme().palette;
     let cur_proj = current.to_string();
     let active_id = active.map(str::to_string);
-    let sections_vec = sections.to_vec();
+    let sections_vec: Rc<[Section]> = sections.into();
     let closed_secs = remember(|| mutable_state_of(HashSet::<String>::new()));
 
     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new()
@@ -1014,144 +1095,43 @@ pub fn SideList(
                         );
                     }
 
-                    { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().weight(1.0), content = move || {
-                            { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
-                                    for s in sections_vec.iter() {
-                                        let sec_proj = s.project.clone();
-                                        let sec_name = s.name.clone();
-                                        let sec_members = s.members.clone();
-                                        let is_cur_proj = sec_proj == cur_proj;
-                                        let active_in_sec = active_id.clone();
-                                        let open_cb = on_open.clone();
-                                        let is_closed = closed_secs.get().contains(&sec_proj);
-                                        let cs_toggle = closed_secs;
-                                        let sec_proj_toggle = sec_proj.clone();
-                                        let wait_in_sec = sec_members
-                                            .iter()
-                                            .filter(|m| m.status == LauncherStatus::WaitingForApproval)
-                                            .count();
-                                        let sec_len = sec_members.len();
-
-                                        { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Xs, modifier = Modifier::new().fill_max_width(), content = move || {
-                                                Clickable(
-                                                    Modifier::new()
-                                                        .fill_max_width()
-                                                        .padding(SP[0]),
-                                                    Alignment::CenterStart,
-                                                    move || {
-                                                        cs_toggle.update(|set| {
-                                                            if !set.remove(&sec_proj_toggle) {
-                                                                set.insert(sec_proj_toggle.clone());
-                                                            }
-                                                        });
-                                                    },
-                                                    move || {
-                                                        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Xs, modifier = Modifier::new().fill_max_width(), {
-                                                                NavIcon(
-                                                                    if is_closed {
-                                                                        ICON_CHEVRON_RIGHT_SVG
-                                                                    } else {
-                                                                        ICON_CHEVRON_DOWN_SVG
-                                                                    },
-                                                                    p.muted.to_argb(),
-                                                                    12.0,
-                                                                );
-                                                                Label(
-                                                                    &sec_name,
-                                                                    Fs::Xs,
-                                                                    Weight::Semibold,
-                                                                    Some(paint(if is_cur_proj {
-                                                                        p.text
-                                                                    } else {
-                                                                        p.muted
-                                                                    })),
-                                                                    Some(1),
-                                                                );
-                                                                Label(
-                                                                    &sec_len.to_string(),
-                                                                    Fs::Xs,
-                                                                    Weight::Medium,
-                                                                    Some(paint(p.muted)),
-                                                                    Some(1),
-                                                                );
-                                                                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                                                if wait_in_sec > 0 {
-                                                                    RedBadge(wait_in_sec);
-                                                                }
-                                                            }) };
-                                                    },
-                                                );
-
-                                                if !is_closed {
-                                                    for m in sec_members.iter() {
-                                                        let is_active = active_in_sec.as_deref()
-                                                            == Some(m.session_id.as_str());
-                                                        let bg = if is_active {
-                                                            paint(p.sel)
-                                                        } else {
-                                                            paint(Color::argb(0))
-                                                        };
-                                                        let (proj_click, id_click) =
-                                                            (sec_proj.clone(), m.session_id.clone());
-                                                        let cb = open_cb.clone();
-                                                        let m_agent = m.agent.clone();
-                                                        let m_leader = m.leader;
-                                                        let m_name = m.name.clone();
-                                                        let m_acc = m.accessible_name();
-                                                        let m_task = m.task.clone();
-                                                        let m_status = m.status;
-                                                        let m_resumed = is_resumed(&m.session_id);
-                                                        let s_proj = sec_proj.clone();
-
-                                                        Clickable(
-                                                            Modifier::new()
-                                                                .fill_max_width()
-                                                                .background(bg)
-                                                                .squircle(CORNER_SM)
-                                                                .padding(SP[1]),
-                                                            Alignment::CenterStart,
-                                                            move || cb(proj_click.clone(), id_click.clone()),
-                                                            move || {
-                                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
-                                                                        Character(
-                                                                            &m_agent,
-                                                                            m_leader,
-                                                                            26.0,
-                                                                            &m_name,
-                                                                            &s_proj,
-                                                                            CharState::from_status(m_status),
-                                                                            None,
-                                                                        );
-                                                                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = move || {
-                                                                                Label(
-                                                                                    &m_acc,
-                                                                                    Fs::Sm,
-                                                                                    Weight::Medium,
-                                                                                    Some(paint(p.text)),
-                                                                                    Some(1),
-                                                                                );
-                                                                                Label(
-                                                                                    &m_task,
-                                                                                    Fs::Xs,
-                                                                                    Weight::Regular,
-                                                                                    Some(paint(p.muted)),
-                                                                                    Some(1),
-                                                                                );
-                                                                            }) };
-                                                                        ResumedPill(m_resumed);
-                                                                        if m_status == LauncherStatus::Running {
-                                                                            Spinner(12.0);
-                                                                        } else {
-                                                                            StatusDot(m_status);
-                                                                        }
-                                                                    }) };
-                                                            },
-                                                        );
-                                                    }
-                                                }
-                                            }) };
-                                    }
-                                }) };
+                    let closed = closed_secs.get();
+                    let rows = Rc::new(side_rows(&sections_vec, |project| closed.contains(project)));
+                    // One list of section heads and members, so only the ones in view are made
+                    // (NFR-L8). Which sections are closed is held above it. The rows have no key: a list
+                    // stays at the key of its first row, and would scroll with a member that moves.
+                    { use ::compose_rust::ui::LazyColumn; LazyColumn!(modifier = Modifier::new().fill_max_width().weight(1.0), content = move |list| {
+                            list.items(rows.len(), move |i| {
+                                let (sec, member) = rows[i];
+                                let s = &sections_vec[sec];
+                                // 8 between sections and 4 inside one (`SpaceRole::Sm`, `Xs`).
+                                let gap = match member {
+                                    Some(_) => SP[0],
+                                    None if i > 0 => SP[1],
+                                    None => 0.0,
+                                };
+                                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding_each(0.0, gap, 0.0, 0.0), {
+                                        match member {
+                                            None => {
+                                                let project = s.project.clone();
+                                                SideSectionHead(s, closed.contains(&s.project), s.project == cur_proj, move || {
+                                                    closed_secs.update(|set| {
+                                                        if !set.remove(&project) {
+                                                            set.insert(project.clone());
+                                                        }
+                                                    });
+                                                });
+                                            }
+                                            Some(m) => {
+                                                let m = &s.members[m];
+                                                let (cb, project, id) = (on_open.clone(), s.project.clone(), m.session_id.clone());
+                                                SideMember(m, &s.project, active_id.as_deref() == Some(m.session_id.as_str()), move || {
+                                                    cb(project.clone(), id.clone())
+                                                });
+                                            }
+                                        }
+                                    }) };
+                            });
                         }) };
                 }) };
         }) };
@@ -1167,7 +1147,7 @@ pub fn SideListRail(
 ) {
     let p = ember_theme().palette;
     let active_id = active.map(str::to_string);
-    let sections_vec = sections.to_vec();
+    let sections_vec: Rc<[Section]> = sections.into();
 
     { use ::compose_rust::ui::Column; Column!(alignment = Alignment::TopCenter, modifier = Modifier::new()
                 .width(64.0)
@@ -1183,64 +1163,56 @@ pub fn SideListRail(
                 }) };
             { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
 
-            { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().weight(1.0), content = move || {
-                    { use ::compose_rust::ui::Column; Column!(alignment = Alignment::TopCenter, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(SP[1]), content = move || {
-                            for (sec_idx, s) in sections_vec.iter().enumerate() {
-                                if sec_idx > 0 {
-                                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
-                                            .size(28.0, 1.0)
-                                            .background(paint(p.line))) };
+            let rows = Rc::new(rail_rows(&sections_vec));
+            // Only the members in view are made (NFR-L8).
+            { use ::compose_rust::ui::LazyColumn; LazyColumn!(modifier = Modifier::new().fill_max_width().weight(1.0), content = move |list| {
+                    list.items(rows.len(), move |i| {
+                        let (sec, member) = rows[i];
+                        let s = &sections_vec[sec];
+                        // 8 round the rail and 8 between two rows.
+                        let top = if i == 0 { SP[1] } else { 0.0 };
+                        { use ::compose_rust::ui::Column; Column!(alignment = Alignment::TopCenter, modifier = Modifier::new().fill_max_width().padding_each(SP[1], top, SP[1], SP[1]), {
+                                match member {
+                                    None => {
+                                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
+                                                .size(28.0, 1.0)
+                                                .background(paint(p.line))) };
+                                    }
+                                    Some(m) => {
+                                        let m = &s.members[m];
+                                        let (cb, project, id) = (on_open.clone(), s.project.clone(), m.session_id.clone());
+                                        RailMember(m, &s.project, active_id.as_deref() == Some(m.session_id.as_str()), move || {
+                                            cb(project.clone(), id.clone())
+                                        });
+                                    }
                                 }
-                                for m in s.members.iter() {
-                                    let is_active =
-                                        active_id.as_deref() == Some(m.session_id.as_str());
-                                    let bg = if is_active {
-                                        paint(p.sel)
-                                    } else {
-                                        paint(Color::argb(0))
-                                    };
-                                    let (proj_click, id_click) =
-                                        (s.project.clone(), m.session_id.clone());
-                                    let cb = on_open.clone();
-                                    let m_agent = m.agent.clone();
-                                    let m_leader = m.leader;
-                                    let m_name = m.name.clone();
-                                    let m_status = m.status;
-                                    let s_proj = s.project.clone();
-
-                                    Clickable(
-                                        Modifier::new()
-                                            .size(44.0, 44.0)
-                                            .background(bg)
-                                            .squircle(CORNER_MD),
-                                        Alignment::Center,
-                                        move || cb(proj_click.clone(), id_click.clone()),
-                                        move || {
-                                            { use ::compose_rust::ui::Box; Box!(alignment = Alignment::BottomEnd, modifier = Modifier::new().size(30.0, 30.0), content = move || {
-                                                    Character(
-                                                        &m_agent,
-                                                        m_leader,
-                                                        28.0,
-                                                        &m_name,
-                                                        &s_proj,
-                                                        CharState::from_status(m_status),
-                                                        None,
-                                                    );
-                                                    StatusDot(m_status);
-                                                }) };
-                                        },
-                                    );
-                                }
-                            }
-                        }) };
+                            }) };
+                    });
                 }) };
         }) };
 }
 
-/// How close to the end still counts as "at the end", in dp: about one line of the transcript.
-pub const FOLLOW_NEAR_END_DP: f32 = 24.0;
+/// A member of the rail: the 28 dp character with its status dot, in a 44 dp square.
+fn RailMember(m: &Member, project: &str, is_active: bool, on_click: impl FnMut() + 'static) {
+    let p = ember_theme().palette;
+    let bg = if is_active { paint(p.sel) } else { paint(Color::argb(0)) };
+    Clickable(
+        Modifier::new()
+            .size(44.0, 44.0)
+            .background(bg)
+            .squircle(CORNER_MD),
+        Alignment::Center,
+        on_click,
+        || {
+            { use ::compose_rust::ui::Box; Box!(alignment = Alignment::BottomEnd, modifier = Modifier::new().size(30.0, 30.0), {
+                    Character(&m.agent, m.leader, 28.0, &m.name, project, CharState::from_status(m.status), None);
+                    StatusDot(m.status);
+                }) };
+        },
+    );
+}
 
-/// Where a pane's transcript scrolls to when its scrollable distance changes, the usual chat
+/// Where a pane's terminal scrolls to when its scrollable distance changes, the usual chat
 /// rule (NFR-L3, #770): to the end on the first layout, and when new content arrives only if
 /// the view was at the end (within [`FOLLOW_NEAR_END_DP`]). A reader who scrolled up keeps the
 /// position. `prev_max` and `prev_offset` are the distance and the offset before the change
@@ -1284,8 +1256,6 @@ pub fn PaneTranscript(session: &str, agent: &str) {
     let p = ember_theme().palette;
     let sid = session.to_string();
     let agent_name = agent.to_string();
-    let expanded = remember_with_key(sid.clone(), || mutable_state_of(HashSet::<String>::new()));
-    let answering = remember_with_key(sid.clone(), || mutable_state_of(HashSet::<String>::new()));
     // The name of the member's computer, for the approval card's title (#536: a pane's card
     // read 이 컴퓨터에서 because no name was passed).
     let computer = remember_with_key(format!("{sid}:pane-computer"), || mutable_state_of(None::<String>));
@@ -1303,14 +1273,11 @@ pub fn PaneTranscript(session: &str, agent: &str) {
             .client
             .read(|st| st.transcript(&sid).map(|t| t.items.clone()).unwrap_or_default())
     };
-    let count = items.len();
-
-    // Follow the newest message with the toolkit's scroll state (compose-rust#385, closed).
-    let scroll = cu::remember_scroll_state();
-    FollowNewest(scroll.clone(), sid.clone());
+    let states = RowStates::remember(&sid, &items);
+    let rows = Rows::remember(&sid, &items);
 
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().weight(1.0), content = move || {
-            if count == 0 {
+            if rows.is_empty() {
                 { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().fill_max_width().fill_max_height(), {
                         Label(
                             NO_CONVERSATION,
@@ -1321,21 +1288,7 @@ pub fn PaneTranscript(session: &str, agent: &str) {
                         );
                     }) };
             } else {
-                let items_c = crate::app::ui::conversation::group_shell_calls(&items);
-                let a2ui_c = super::a2ui_view::A2uiTurns::for_view(&sid, &items);
-                let sid_c = sid.clone();
-                let agent_c = agent_name.clone();
-                let exp_c = expanded;
-                let ans_c = answering;
-                let computer_c = computer_name.clone();
-                { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
-                        { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(SP[1]), content = move || {
-                                for item in items_c.iter() {
-                                    TranscriptDisplayRow(&sid_c, &agent_c, item, &exp_c, &ans_c, computer_c.as_deref(), true, &a2ui_c);
-                                }
-                                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(12.0)) };
-                            }) };
-                    }) };
+                TranscriptRows(&sid, &agent_name, &rows, &states, computer_name.as_deref(), true, None, || {});
             }
         }) };
 }
@@ -2273,17 +2226,17 @@ fn env_row_icon(key: &str) -> &'static str {
 
 /// The right panel of the single view (environment, 도구 접근, context, outputs, changes).
 /// `tools_open` is the conversation's 도구 접근 sheet, opened by the card's 설정.
-pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
+/// `collapsed` holds the cards the user folded, by their place in [`InfoCard::ALL`]. The view keeps
+/// it, so a card stays folded when the panel or the phone's sheet closes and opens again (NFR-L6).
+pub fn InfoPanel(session: &str, tools_open: MutableState<bool>, collapsed: MutableState<HashSet<usize>>) {
     let ui = shared_ui().clone();
-    let p = ember_theme().palette;
     let sid = session.to_string();
     let computer = remember_with_key(sid.clone(), || mutable_state_of(None::<String>));
     let branch = remember_with_key(sid.clone(), || mutable_state_of(SessionBranch::Loading));
-    let collapsed = remember_with_key(sid.clone(), || mutable_state_of(HashSet::<usize>::new()));
     let is_demo = services().demo.is_some();
     let context = remember_with_key(sid.clone(), || mutable_state_of(ContextCard::Loading));
-    let outputs = remember_with_key(sid.clone(), || mutable_state_of(OutputsCard::Loading));
-    let changes = remember_with_key(sid.clone(), || mutable_state_of(ChangesCard::Loading));
+    let outputs = remember_with_key(sid.clone(), || mutable_state_of(Arc::new(OutputsCard::Loading)));
+    let changes = remember_with_key(sid.clone(), || mutable_state_of(Arc::new(ChangesCard::Loading)));
 
     {
         let sid_load = sid.clone();
@@ -2356,12 +2309,12 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
             let s_out = sid_load.clone();
             run_shared(
                 async move { services().client.api().session_outputs(&s_out).await },
-                move |r| out_st.set(OutputsCard::from_result(r)),
+                move |r| out_st.set(Arc::new(OutputsCard::from_result(r))),
             );
             let s_chg = sid_load;
             run_shared(
                 async move { services().client.api().session_changes(&s_chg).await },
-                move |r| chg_st.set(ChangesCard::from_result(r)),
+                move |r| chg_st.set(Arc::new(ChangesCard::from_result(r))),
             );
         });
     }
@@ -2387,184 +2340,268 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
     // 도구 접근 (FR-L38, owner 2026-11-29): the card's counts; its 설정 opens the sheet.
     let tools_member = super::tools::session_member(&sid);
 
-    { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new()
+    let data = Rc::new(InfoData {
+        rows,
+        agent: agent_str,
+        model: model_str,
+        mode: mode_str.to_string(),
+        computer: comp_str,
+        tools_member,
+        tools_open,
+        context: context.get(),
+        outputs: outputs.get(),
+        changes: changes.get(),
+    });
+    InfoCards(data, collapsed, is_demo);
+}
+
+/// The cards of the right panel in one list: the 결과물 and 변경 사항 rows are items of it, so only the
+/// ones in view are made (NFR-L8). `collapsed` holds the closed cards, by their place.
+fn InfoCards(data: Rc<InfoData>, collapsed: MutableState<HashSet<usize>>, is_demo: bool) {
+    let p = ember_theme().palette;
+    let lines = Rc::new(info_lines(&collapsed.get(), &data));
+    { use ::compose_rust::ui::LazyColumn; LazyColumn!(modifier = Modifier::new()
                 .fill_max_width()
                 .fill_max_height()
                 .background(paint(p.bg))
-                .padding_role(SpaceRole::Sm), content = move || {
-            { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
-                    for (idx, card) in InfoCard::ALL.into_iter().enumerate() {
-                        let rows_c = rows.clone();
-                        let (tm_c, to_c) = (tools_member.clone(), tools_open);
-                        let is_off = collapsed.get().contains(&idx);
-                        let col_toggle = collapsed;
-                        let ag_c = agent_str.clone();
-                        let md_c = model_str.clone();
-                        let comp_c = comp_str.clone();
-                        let title_text = card.label();
-                        let ctx_now = context.get();
-                        let out_now = outputs.get();
-                        let chg_now = changes.get();
-                        let header_ctx = ctx_now.lines().map(|(head, _)| head);
-                        let header_out = if card == InfoCard::Outputs { out_now.count() } else { None };
-                        let header_chg = if card == InfoCard::Changes { chg_now.totals() } else { None };
+                .padding_role(SpaceRole::Sm), content = move |list| {
+            let count = lines.len();
+            list.items(count, move |i| {
+                let line = lines[i];
+                // 8 between two cards (`SpaceRole::Sm`).
+                let below = match lines.get(i + 1) {
+                    Some(InfoLine::Row { .. }) | None => 0.0,
+                    Some(_) => SP[1],
+                };
+                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding_each(0.0, 0.0, 0.0, below), {
+                        match line {
+                            InfoLine::Card { card, open } => {
+                                EmberCard(false, true, None, Some(SP[2]), None, || InfoCardHead(card, open, is_demo, &data, collapsed));
+                            }
+                            InfoLine::Top(card) => {
+                                CardPiece(CardPart::Top, 0.0, (SP[2], SP[2]), || InfoCardHead(card, true, is_demo, &data, collapsed));
+                            }
+                            InfoLine::Row { card, row, count } => {
+                                // 6 between two rows; the 2 dp under the title has 6 on both sides.
+                                let gap = if row == 0 { 6.0 + 2.0 + 6.0 } else { 6.0 };
+                                CardPiece(CardPart::of_row(row, count), gap, (SP[2], SP[2]), || InfoRow(card, row, &data));
+                            }
+                        }
+                    }) };
+            });
+        }) };
+}
 
-                        EmberCard(false, true, None, Some(SP[2]), None, move || {
-                            { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new().fill_max_width(), content = move || {
-                                    Clickable(
-                                        Modifier::new().fill_max_width(),
-                                        Alignment::CenterStart,
-                                        move || {
-                                            col_toggle.update(|set| {
-                                                if !set.remove(&idx) {
-                                                    set.insert(idx);
-                                                }
-                                            });
-                                        },
-                                        move || {
-                                            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, modifier = Modifier::new().fill_max_width(), {
-                                                    Label(
-                                                        title_text,
-                                                        Fs::Sm,
-                                                        Weight::Semibold,
-                                                        None,
-                                                        Some(1),
-                                                    );
-                                                    NavIcon(
-                                                        if is_off {
-                                                            ICON_CHEVRON_RIGHT_SVG
-                                                        } else {
-                                                            ICON_CHEVRON_DOWN_SVG
-                                                        },
-                                                        p.muted.to_argb(),
-                                                        12.0,
-                                                    );
-                                                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                                    if card == InfoCard::Context
-                                                        && let Some(h) = &header_ctx
-                                                    {
-                                                        Label(h, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                                                    }
-                                                    if let Some(n) = header_out {
-                                                        Label(&n.to_string(), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                                                    }
-                                                    if let Some((add, del)) = &header_chg {
-                                                        Label(add, Fs::Xs, Weight::Medium, Some(paint(p.green.strong)), Some(1));
-                                                        Label(del, Fs::Xs, Weight::Medium, Some(paint(p.red.strong)), Some(1));
-                                                    }
-                                                }) };
-                                        },
-                                    );
-                                    if !is_off {
-                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(2.0)) };
-                                        match card {
-                                            InfoCard::Environment if is_demo => {
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), content = move || {
-                                                        NavIcon(ICON_PC_SVG, p.muted.to_argb(), 16.0);
-                                                        Label(&comp_c, Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
-                                                        Label("· macOS 26", Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
-                                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                                        Label("192.168.0.10", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                                                    }) };
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), {
-                                                        NavIcon(ICON_FOLDER_SVG, p.muted.to_argb(), 16.0);
-                                                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
-                                                                WrapLabel("DarkPyonix/darkpyonix-ember", Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
-                                                            }) };
-                                                    }) };
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), {
-                                                        NavIcon(ICON_GIT_SVG, p.muted.to_argb(), 16.0);
-                                                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
-                                                                WrapLabel("feat/shim-wiring", Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
-                                                            }) };
-                                                        Pill("worktree", PillTone::Grey, true);
-                                                    }) };
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), content = move || {
-                                                        Character(&ag_c, false, 18.0, "에이전트", "demo", CharState::Run, None);
-                                                        Label(&md_c, Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
-                                                    }) };
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), content = move || {
-                                                        NavIcon(ICON_SHIELD_SVG, p.muted.to_argb(), 16.0);
-                                                        Label(&format!("{mode_str} · Claude 개인"), Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
-                                                    }) };
-                                            }
-                                            InfoCard::Environment => {
-                                                for (k, v) in rows_c.iter() {
-                                                    let ico = env_row_icon(k);
-                                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), content = move || {
-                                                            NavIcon(ico, p.muted.to_argb(), 16.0);
-                                                            Label(
-                                                                k,
-                                                                Fs::Sm,
-                                                                Weight::Regular,
-                                                                Some(paint(p.muted)),
-                                                                Some(1),
-                                                            );
-                                                            { use ::compose_rust::ui::Column; Column!(alignment = Alignment::CenterEnd, modifier = Modifier::new().weight(1.0), {
-                                                                    WrapLabel(
-                                                                        v,
-                                                                        Fs::Sm,
-                                                                        Weight::Regular,
-                                                                        None,
-                                                                        Some(1),
-                                                                    );
-                                                                }) };
-                                                        }) };
-                                                }
-                                            }
-                                            InfoCard::Tools => {
-                                                if let Some(m) = &tm_c {
-                                                    super::tools::SessionToolsCard(m, to_c);
-                                                } else {
-                                                    Label(SOON, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
-                                                }
-                                            }
-                                            InfoCard::Context => match (ctx_now.note(), ctx_now.lines(), ctx_now.fraction()) {
-                                                (Some(note), _, _) => Label(note, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(2)),
-                                                (None, Some((head, figures)), Some(fraction)) => {
-                                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), content = move || {
-                                                            Label(&head, Fs::Sm, Weight::Semibold, None, Some(1));
-                                                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                                            Label(&figures, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                                                        }) };
-                                                    TrackBar(fraction * 100.0, 6.0, p.blue.strong);
-                                                }
-                                                _ => {}
-                                            },
-                                            InfoCard::Outputs => match &out_now {
-                                                OutputsCard::Loading => Label(crate::app::ui::session::PANEL_LOADING, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1)),
-                                                OutputsCard::Note(note) => Label(note, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(2)),
-                                                OutputsCard::Ready(rows) => {
-                                                    for r in rows.iter() {
-                                                        OutputLine(r);
-                                                    }
-                                                }
-                                            },
-                                            InfoCard::Changes => match &chg_now {
-                                                ChangesCard::Loading => Label(crate::app::ui::session::PANEL_LOADING, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1)),
-                                                ChangesCard::Note(note) => Label(note, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(2)),
-                                                ChangesCard::Ready { rows, .. } => {
-                                                    for r in rows.iter() {
-                                                        let row = r.clone();
-                                                        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), content = move || {
-                                                                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), {
-                                                                    Label(&row.path, Fs::Sm, Weight::Regular, None, Some(1));
-                                                                }) };
-                                                                if let Some((add, del)) = row.counts {
-                                                                    Label(&format!("+{add}"), Fs::Xs, Weight::Medium, Some(paint(p.green.strong)), Some(1));
-                                                                    Label(&format!("-{del}"), Fs::Xs, Weight::Medium, Some(paint(p.red.strong)), Some(1));
-                                                                }
-                                                            }) };
-                                                    }
-                                                }
-                                            },
-                                        }
-                                    }
-                                }) };
-                        });
+/// What the cards of the right panel show.
+struct InfoData {
+    rows: Vec<(&'static str, String)>,
+    agent: String,
+    model: String,
+    mode: String,
+    computer: String,
+    tools_member: Option<crate::app::ui::tools::Member>,
+    tools_open: MutableState<bool>,
+    context: ContextCard,
+    outputs: Arc<OutputsCard>,
+    changes: Arc<ChangesCard>,
+}
+
+impl InfoData {
+    /// How many rows of its own an open `card` has in the panel's list.
+    fn listed(&self, card: InfoCard) -> usize {
+        match (card, &*self.outputs, &*self.changes) {
+            (InfoCard::Outputs, OutputsCard::Ready(rows), _) => rows.len(),
+            (InfoCard::Changes, _, ChangesCard::Ready { rows, .. }) => rows.len(),
+            _ => 0,
+        }
+    }
+}
+
+/// An item of the right panel's list: a whole card, or a piece of a card whose rows are items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InfoLine {
+    Card { card: InfoCard, open: bool },
+    Top(InfoCard),
+    Row { card: InfoCard, row: usize, count: usize },
+}
+
+fn info_lines(collapsed: &HashSet<usize>, data: &InfoData) -> Vec<InfoLine> {
+    let mut lines = Vec::new();
+    for (idx, card) in InfoCard::ALL.into_iter().enumerate() {
+        let open = !collapsed.contains(&idx);
+        let count = if open { data.listed(card) } else { 0 };
+        if count == 0 {
+            lines.push(InfoLine::Card { card, open });
+        } else {
+            lines.push(InfoLine::Top(card));
+            lines.extend((0..count).map(|row| InfoLine::Row { card, row, count }));
+        }
+    }
+    lines
+}
+
+/// A card's title row, which opens and closes it, and what it shows besides its listed rows.
+fn InfoCardHead(card: InfoCard, open: bool, is_demo: bool, d: &InfoData, collapsed: MutableState<HashSet<usize>>) {
+    let p = ember_theme().palette;
+    let idx = InfoCard::ALL.iter().position(|c| *c == card).unwrap_or_default();
+    { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new().fill_max_width(), {
+            Clickable(
+                Modifier::new().fill_max_width(),
+                Alignment::CenterStart,
+                move || {
+                    collapsed.update(|set| {
+                        if !set.remove(&idx) {
+                            set.insert(idx);
+                        }
+                    });
+                },
+                || {
+                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, modifier = Modifier::new().fill_max_width(), {
+                            Label(card.label(), Fs::Sm, Weight::Semibold, None, Some(1));
+                            NavIcon(
+                                if open { ICON_CHEVRON_DOWN_SVG } else { ICON_CHEVRON_RIGHT_SVG },
+                                p.muted.to_argb(),
+                                12.0,
+                            );
+                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                            if card == InfoCard::Context
+                                && let Some((head, _)) = d.context.lines()
+                            {
+                                Label(&head, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                            }
+                            if card == InfoCard::Outputs
+                                && let Some(n) = d.outputs.count()
+                            {
+                                Label(&n.to_string(), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                            }
+                            if card == InfoCard::Changes
+                                && let Some((add, del)) = d.changes.totals()
+                            {
+                                Label(&add, Fs::Xs, Weight::Medium, Some(paint(p.green.strong)), Some(1));
+                                Label(&del, Fs::Xs, Weight::Medium, Some(paint(p.red.strong)), Some(1));
+                            }
+                        }) };
+                },
+            );
+            // The rows of a listed card bring the space under the title with them.
+            if open && d.listed(card) == 0 {
+                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(2.0)) };
+                InfoCardBody(card, is_demo, d);
+            }
+        }) };
+}
+
+/// What an open card shows when it has no listed rows.
+fn InfoCardBody(card: InfoCard, is_demo: bool, d: &InfoData) {
+    let p = ember_theme().palette;
+    match card {
+        InfoCard::Environment if is_demo => {
+            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), content = move || {
+                    NavIcon(ICON_PC_SVG, p.muted.to_argb(), 16.0);
+                    Label(&d.computer, Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
+                    Label("· macOS 26", Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                    Label("192.168.0.10", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                }) };
+            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), {
+                    NavIcon(ICON_FOLDER_SVG, p.muted.to_argb(), 16.0);
+                    { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
+                            WrapLabel("DarkPyonix/darkpyonix-ember", Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
+                        }) };
+                }) };
+            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), {
+                    NavIcon(ICON_GIT_SVG, p.muted.to_argb(), 16.0);
+                    { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
+                            WrapLabel("feat/shim-wiring", Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
+                        }) };
+                    Pill("worktree", PillTone::Grey, true);
+                }) };
+            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), content = move || {
+                    Character(&d.agent, false, 18.0, "에이전트", "demo", CharState::Run, None);
+                    Label(&d.model, Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
+                }) };
+            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), content = move || {
+                    NavIcon(ICON_SHIELD_SVG, p.muted.to_argb(), 16.0);
+                    Label(&format!("{} · Claude 개인", d.mode), Fs::Sm, Weight::Regular, Some(paint(p.text)), Some(1));
+                }) };
+        }
+        InfoCard::Environment => {
+            for (k, v) in d.rows.iter() {
+                let ico = env_row_icon(k);
+                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), content = move || {
+                        NavIcon(ico, p.muted.to_argb(), 16.0);
+                        Label(
+                            k,
+                            Fs::Sm,
+                            Weight::Regular,
+                            Some(paint(p.muted)),
+                            Some(1),
+                        );
+                        { use ::compose_rust::ui::Column; Column!(alignment = Alignment::CenterEnd, modifier = Modifier::new().weight(1.0), {
+                                WrapLabel(
+                                    v,
+                                    Fs::Sm,
+                                    Weight::Regular,
+                                    None,
+                                    Some(1),
+                                );
+                            }) };
+                    }) };
+            }
+        }
+        InfoCard::Tools => {
+            if let Some(m) = &d.tools_member {
+                super::tools::SessionToolsCard(m, d.tools_open);
+            } else {
+                Label(SOON, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
+            }
+        }
+        InfoCard::Context => match (d.context.note(), d.context.lines(), d.context.fraction()) {
+            (Some(note), _, _) => Label(note, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(2)),
+            (None, Some((head, figures)), Some(fraction)) => {
+                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), content = move || {
+                        Label(&head, Fs::Sm, Weight::Semibold, None, Some(1));
+                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                        Label(&figures, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    }) };
+                TrackBar(fraction * 100.0, 6.0, p.blue.strong);
+            }
+            _ => {}
+        },
+        InfoCard::Outputs => match &*d.outputs {
+            OutputsCard::Loading => Label(crate::app::ui::session::PANEL_LOADING, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1)),
+            OutputsCard::Note(note) => Label(note, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(2)),
+            // Its rows are items of the panel's list ([`InfoRow`]).
+            OutputsCard::Ready(_) => {}
+        },
+        InfoCard::Changes => match &*d.changes {
+            ChangesCard::Loading => Label(crate::app::ui::session::PANEL_LOADING, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1)),
+            ChangesCard::Note(note) => Label(note, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(2)),
+            // Its rows are items of the panel's list ([`InfoRow`]).
+            ChangesCard::Ready { .. } => {}
+        },
+    }
+}
+
+/// Row `row` of the 결과물 or 변경 사항 card.
+fn InfoRow(card: InfoCard, row: usize, d: &InfoData) {
+    let p = ember_theme().palette;
+    match (card, &*d.outputs, &*d.changes) {
+        (InfoCard::Outputs, OutputsCard::Ready(rows), _) => OutputLine(&rows[row]),
+        (InfoCard::Changes, _, ChangesCard::Ready { rows, .. }) => {
+            let row = &rows[row];
+            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(4.0), {
+                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), {
+                        Label(&row.path, Fs::Sm, Weight::Regular, None, Some(1));
+                    }) };
+                    if let Some((add, del)) = row.counts {
+                        Label(&format!("+{add}"), Fs::Xs, Weight::Medium, Some(paint(p.green.strong)), Some(1));
+                        Label(&format!("-{del}"), Fs::Xs, Weight::Medium, Some(paint(p.red.strong)), Some(1));
                     }
                 }) };
-        }) };
+        }
+        _ => {}
+    }
 }
 
 /// One pull request of the 결과물 card; a press opens its page in the browser.
@@ -2606,6 +2643,8 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
     let p = ember_theme().palette;
     let sid = session.to_string();
     let env_info = crate::app::capture::env("EMBER_CR_SESSION_INFO");
+    // The info panel's folded cards, kept while the panel or the sheet is closed (NFR-L6).
+    let folded = remember_with_key(format!("{sid}:folded"), || mutable_state_of(HashSet::<usize>::new()));
     let info_open = remember_with_key(sid.clone(), || {
         mutable_state_of(env_info.as_deref() == Some("1"))
     });
@@ -2742,7 +2781,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                                 .fill_max_height()
                                 .background(paint(p.line))) };
                         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(INFO_PANEL_W).fill_max_height(), content = move || {
-                                InfoPanel(&sid_p, tools_p);
+                                InfoPanel(&sid_p, tools_p, folded);
                             }) };
                     }
                 }) };
@@ -2756,7 +2795,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                     None,
                     move || {
                         { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(PANE_H), content = move || {
-                                InfoPanel(&sid_sh, tools_sh);
+                                InfoPanel(&sid_sh, tools_sh, folded);
                             }) };
                     },
                 );
@@ -6092,7 +6131,7 @@ mod tests {
     }
 
     #[test]
-    fn nfr_l3_pane_transcript_opens_at_the_newest_message() {
+    fn nfr_l3_pane_terminal_opens_at_the_newest_line() {
         // First layout: the whole transcript was kept (height unknown), go to the end.
         assert_eq!(follow_newest(412.0, 0.0, 0.0), Some(412.0));
         // Nothing changed: no second request for the same distance.
@@ -6102,7 +6141,7 @@ mod tests {
     }
 
     #[test]
-    fn nfr_l3_pane_transcript_follows_new_content_only_from_the_end() {
+    fn nfr_l3_pane_terminal_follows_new_lines_only_from_the_end() {
         // At the end, or within about a line of it: a new message is followed.
         assert_eq!(follow_newest(520.0, 412.0, 412.0), Some(520.0));
         assert_eq!(follow_newest(520.0, 412.0, 412.0 - FOLLOW_NEAR_END_DP), Some(520.0));
@@ -6559,6 +6598,83 @@ mod tests {
         SessionScreen(Some("demo-s1".to_string()));
     }
 
+    /// `sections` projects of `members` members each.
+    fn crowd(sections: usize, members: usize) -> Vec<super::Section> {
+        (0..sections)
+            .map(|s| super::Section {
+                project: format!("project-{s}"),
+                name: format!("프로젝트 {s}"),
+                members: (0..members)
+                    .map(|m| super::Member {
+                        session_id: format!("s-{s}-{m}"),
+                        name: format!("팀원 {m}"),
+                        task: "작업".into(),
+                        agent: "codex".into(),
+                        status: crate::core::LauncherStatus::Idle,
+                        leader: m == 0,
+                        updated_at: 0,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn nfr_l8_ten_times_the_members_make_no_more_nodes_in_the_side_list_and_the_rail() {
+        let _guard = crate::app::services::test_guard();
+        // A member that is not drawn holds its record (the list's own copy of it) and its row.
+        super::super::bounded::assert_bounded("side list", 200, 768, |n| {
+            let sections = Rc::new(crowd(2, n / 2));
+            move || super::SideList(&sections, "project-0", None, true, None, |_| {}, |_, _| {})
+        });
+        super::super::bounded::assert_bounded("side rail", 200, 768, |n| {
+            let sections = Rc::new(crowd(2, n / 2));
+            move || super::SideListRail(&sections, None, || {}, |_, _| {})
+        });
+    }
+
+    #[test]
+    fn nfr_l8_the_side_list_and_the_rail_keep_their_sections() {
+        let sections = crowd(3, 2);
+        let open = super::side_rows(&sections, |_| false);
+        assert_eq!(open.len(), 9, "a head and two members for each section");
+        assert_eq!(super::side_rows(&sections, |p| p == "project-1")[3..5], [(1, None), (2, None)], "a closed one is its head");
+        let rail = super::rail_rows(&sections);
+        assert_eq!(rail[..4], [(0, Some(0)), (0, Some(1)), (1, None), (1, Some(0))], "no rule above the first section");
+    }
+
+    #[test]
+    fn nfr_l8_ten_times_the_changed_files_make_no_more_nodes_in_the_right_panel() {
+        use crate::app::ui::session::ChangeRow;
+        let _guard = crate::app::services::test_guard();
+        let data = |n: usize| super::InfoData {
+            rows: Vec::new(),
+            agent: "codex".into(),
+            model: "model".into(),
+            mode: "mode".into(),
+            computer: "computer".into(),
+            tools_member: None,
+            tools_open: mutable_state_of(false),
+            context: super::ContextCard::Loading,
+            outputs: std::sync::Arc::new(super::OutputsCard::Loading),
+            changes: std::sync::Arc::new(super::ChangesCard::Ready {
+                rows: (0..n).map(|i| ChangeRow { path: format!("src/file-{i}.rs"), counts: Some((1, 2)) }).collect(),
+                additions: 1,
+                deletions: 2,
+            }),
+        };
+        super::super::bounded::assert_bounded("changes card", 200, 96, |n| {
+            let data = Rc::new(data(n));
+            move || {
+                let collapsed = compose_rust::runtime::remember(|| mutable_state_of(super::HashSet::new()));
+                super::InfoCards(data.clone(), collapsed, false);
+            }
+        });
+        let data = data(3);
+        assert_eq!(super::info_lines(&super::HashSet::new(), &data).len(), 4 + 1 + 3, "four cards, the head and three files");
+        assert_eq!(super::info_lines(&super::HashSet::from([4]), &data).len(), 5, "a closed card is one item");
+    }
+
     #[test]
     fn fr_l18_session_screen_renders_multi_single_and_status_in_compose_rust() {
         let _guard = crate::app::services::test_guard();
@@ -6590,9 +6706,22 @@ mod tests {
         // 2. Single view
         shared_ui().update_prefs(|p| p.session_view = Some("single".to_string()));
         let mut host_s = Host::new(|| Box::new(Recomposer::new(host_session_single)));
-        let mut all_s = texts(&decode_batch(host_s.rebuild().expect("rebuild")).expect("decode"));
-        let (bytes_s, _) = host_s.dispatch(resize.clone()).expect("dispatch");
-        all_s.extend(texts(&decode_batch(bytes_s).expect("decode")));
+        let built_s = host_s.rebuild().expect("rebuild").to_vec();
+        let built_s = decode_batch(&built_s).expect("decode");
+        let mut all_s = texts(&built_s);
+        let sized_s = host_s.dispatch(resize.clone()).expect("dispatch").0.to_vec();
+        let sized_s = decode_batch(&sized_s).expect("decode");
+        all_s.extend(texts(&sized_s));
+        // The renderer asks each list for the rows it can show (NFR-L8). A list the new width took
+        // away has no handler any more.
+        let lists: std::collections::HashMap<u32, u64> =
+            built_s.iter().chain(sized_s.iter()).filter_map(super::super::transcript_list::tests::range_handler).collect();
+        for (list, handler) in lists {
+            let ask = HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: 20, first_visible: 0, focused: None });
+            if let Ok((bytes, _)) = host_s.dispatch(ask) {
+                all_s.extend(texts(&decode_batch(bytes).expect("decode")));
+            }
+        }
         for want in ["환경", "도구 접근"] {
             assert!(
                 all_s.iter().any(|t| t.contains(want)),

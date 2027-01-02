@@ -12,9 +12,10 @@ use crate::app::terminal_stream::{TerminalState, TerminalStatus};
 
 /// Scrollback kept for one pane (FR-P2 asks for at least 10,000 lines).
 pub const SCROLLBACK_LINES: usize = 10_000;
-/// Lines drawn at once; the older ones stay in the buffer. `PaneTerminal` stays on `ScrollColumn`
-/// because it uses `ScrollState` (`FollowNewest`) to track the newest line, and the toolkit's
-/// `LazyColumn` does not take a `ScrollState` in the current pin.
+/// Lines drawn at once. What arrives is the emulator's screen (`TerminalState::lines`), so there
+/// are at most as many lines as the terminal has rows (NFR-L8). `PaneTerminal` therefore draws them
+/// in a plain column: in a `LazyColumn` a selection across lines would copy only the lines on
+/// screen.
 pub const RENDER_LINES: usize = 500;
 
 pub const CONNECTING: &str = "터미널에 연결하는 중입니다";
@@ -191,14 +192,15 @@ pub fn view_from_state(state: &TerminalState) -> TermView {
             TermView::Failed(DROPPED)
         }
         _ => {
-            let mut lines = state.lines.clone();
-            if lines.is_empty() {
-                lines.push(EMPTY.to_owned());
-            }
+            let rows = if state.lines.is_empty() {
+                render_rows(&[EMPTY.to_owned()], RENDER_LINES)
+            } else {
+                render_rows(&state.lines, RENDER_LINES)
+            };
             let notice = state.exit_text().or_else(|| {
                 (state.status == TerminalStatus::Disconnected).then(|| DROPPED.to_owned())
             });
-            TermView::Lines { rows: render_rows(&lines, RENDER_LINES), notice }
+            TermView::Lines { rows, notice }
         }
     }
 }

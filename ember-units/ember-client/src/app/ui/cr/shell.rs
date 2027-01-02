@@ -826,7 +826,11 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
                 .padding(4.0)
                 .role(compose_rust::ui::Role::Menu)
                 .label(super::a11y::MENU);
-            { use ::compose_rust::ui::Popover; Popover!(open.get(), move || dismiss.set(false), placement = compose_rust::PopoverPlacement::Bottom, align = compose_rust::PopoverAlign::End, offset = 4.0, modifier = modifier, anchor = Some(anchor), {
+            { use ::compose_rust::ui::Popover; Popover!(open.get(), move || dismiss.set(false), placement = compose_rust::PopoverPlacement::Bottom, align = compose_rust::PopoverAlign::End, offset = 4.0, modifier = modifier, anchor = Some(anchor), content = || {
+                // NFR-L6: the rows are built while the menu is open.
+                if !open.get() {
+                    return;
+                }
                 { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), {
                     // The account button of a phone (FR-L44.2; mockup `.pmenu-pop`).
                     let o = open;
@@ -1376,6 +1380,9 @@ pub fn editor_size() -> (f32, f32) {
 /// The opening size of a torn-off window (FR-B5): it holds one tab, with no tool windows.
 const TORN_OFF_SIZE: (f32, f32) = (820.0, 620.0);
 
+/// The height of the editor's top bar (`.ed-top`), in dp. macOS centres the traffic lights in it.
+pub const EDITOR_BAR_H: f32 = 36.0;
+
 /// The title of an editor's window.
 pub fn editor_title(editor: &crate::app::open_editors::OpenEditor) -> String {
     format!("{} - Ember", editor.target.project)
@@ -1399,6 +1406,7 @@ pub fn EditorWindow(editor: crate::app::open_editors::OpenEditor, editor_app: fn
         size = (w, h),
         report_size = true,
         chrome = chrome,
+        title_bar_height = EDITOR_BAR_H,
         drag_from_pointer = drag,
         theme = crate::app::ui::fonts::editor_theme(scheme),
         // The platform could not open a torn-off window: its tab goes back to the main one.

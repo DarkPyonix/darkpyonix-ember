@@ -6,57 +6,15 @@
 
 #![allow(non_snake_case)]
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::rc::Rc;
-
-use compose_rust::asset::{register_owned, release_owned};
+use compose_rust::asset::hold;
 use compose_rust::runtime::remember_with_key;
 use compose_rust::ui::Modifier;
 use compose_rust::AssetKind;
 
-thread_local! {
-    /// How many places show each registered picture. `register_owned` answers the same id for the
-    /// same picture, so two places can share one.
-    static SHOWN: RefCell<HashMap<u32, usize>> = RefCell::new(HashMap::new());
-}
-
-/// One place's hold on a registered picture.
-struct Hold {
-    id: u32,
-}
-
-impl Hold {
-    fn new(svg: &str) -> Self {
-        let id = register_owned(AssetKind::Svg, svg.as_bytes().to_vec());
-        SHOWN.with_borrow_mut(|shown| *shown.entry(id).or_default() += 1);
-        Self { id }
-    }
-}
-
-impl Drop for Hold {
-    fn drop(&mut self) {
-        let last = SHOWN.with_borrow_mut(|shown| {
-            let Some(places) = shown.get_mut(&self.id) else {
-                return false;
-            };
-            *places -= 1;
-            let last = *places == 0;
-            if last {
-                shown.remove(&self.id);
-            }
-            last
-        });
-        if last {
-            release_owned(self.id, AssetKind::Svg);
-        }
-    }
-}
-
 /// Shows the SVG document `svg`, which the app has drawn.
 pub fn DrawnPicture(svg: &str, modifier: Modifier) {
-    let hold = remember_with_key(svg.to_string(), || Rc::new(Hold::new(svg)));
-    { use ::compose_rust::ui::Image; Image!(hold.id, modifier = modifier) };
+    let hold = remember_with_key(svg.to_string(), || hold(AssetKind::Svg, svg.as_bytes().to_vec()));
+    { use ::compose_rust::ui::Image; Image!(hold.id(), modifier = modifier) };
 }
 
 #[cfg(test)]

@@ -265,7 +265,7 @@ pub async fn install(screen: WebScreen, mode: AppMode, page: Option<String>) -> 
     let dir = data_dir()?;
     let api = crate::app::services::services().client.api();
     if let Some(home) = home_screen::current() {
-        return install_on_phone(dir, &api, home, screen, mode).await;
+        return install_on_phone(dir, api, home, screen, mode).await;
     }
     // One install of a screen's native app at a time, until its files are written.
     let _building = match mode {
@@ -276,7 +276,7 @@ pub async fn install(screen: WebScreen, mode: AppMode, page: Option<String>) -> 
         AppMode::OnlinePage => Content::Window(present_window()?, None),
         AppMode::OfflinePage => {
             let window = present_window()?;
-            Content::Window(window, Some(snapshot_of(&api, &screen.id).await?))
+            Content::Window(window, Some(snapshot_of(api, &screen.id).await?))
         }
         AppMode::Native => Content::Program(native_app::program(api, &screen.id, page.as_deref(), native_app::POLL).await?),
     };

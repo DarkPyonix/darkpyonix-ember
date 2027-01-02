@@ -2,12 +2,16 @@
 """SPEC NFR-R3 (#1566): fails when a Linux program asks for a newer glibc or libstdc++ than the
 oldest Linux that Ember supports has.
 
-    elf-glibc.py <program>...
+    elf-glibc.py <program or folder>...
+
+Of a folder every ELF file directly in it is read, whatever its name. A folder without one fails,
+and so does an executable in it that is neither an ELF file nor a script (an empty or cut program).
 
 A program names the version of each library function it uses, and does not start where one is
 missing. The limits are those of Ubuntu 22.04; Debian 12 has the same or newer.
 """
 
+import os
 import struct
 import sys
 
@@ -65,12 +69,37 @@ def newer(data: bytes) -> dict[str, list[str]]:
     return {versions[index]: sorted(names) for index, names in found.items()}
 
 
+def programs(folder: str) -> list[str]:
+    """The ELF files directly in a folder."""
+    found = []
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        if not os.path.isfile(path):
+            continue
+        with open(path, "rb") as f:
+            start = f.read(4)
+        if start == b"\x7fELF":
+            found.append(path)
+        elif os.access(path, os.X_OK) and start[:2] != b"#!":
+            raise ValueError(f"{name}: executable, but neither an ELF file nor a script")
+    if not found:
+        raise ValueError("holds no ELF file")
+    return found
+
+
 def main(paths: list[str]) -> int:
     if not paths:
         print(__doc__, file=sys.stderr)
         return 2
     failed = 0
+    files = []
     for path in paths:
+        try:
+            files += programs(path) if os.path.isdir(path) else [path]
+        except (OSError, ValueError) as e:
+            print(f"error: {path}: {e}", file=sys.stderr)
+            failed = 1
+    for path in files:
         try:
             with open(path, "rb") as f:
                 asked = newer(f.read())

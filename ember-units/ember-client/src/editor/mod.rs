@@ -94,7 +94,7 @@ pub use crate::editor::indentation::{convert_indentation, guess_indentation, Ind
 pub use crate::editor::coords::{WidgetPos, WidgetRange};
 pub use crate::editor::debugger::{ConfigSelector, DebugRequest, DebugUpdate};
 pub use crate::editor::language::{LanguageRequest, LanguageUpdate};
-pub use crate::editor::session::{DirLister, EditorSession, ServerSettingsFile, SessionConfig};
+pub use crate::editor::session::{DirLister, EditorSession, ServerSettingsFile, SessionConfig, SourceReader};
 pub use crate::editor::secret_state::{InMemorySecretStore, SecretStore};
 pub use crate::editor::settings::{EditorSettings, SettingsLayer, SettingsScope, SettingsScopes};
 pub use crate::editor::storage::{SharedStorageChange, StorageHub, StorageRoots};

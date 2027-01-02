@@ -1329,6 +1329,7 @@ async fn fr_s8_recovery_without_shims_marks_every_mid_turn_session_idle() {
                 tool: "Bash".into(),
                 input: serde_json::json!({}),
                 needs_person: false,
+                no_allow_once: false,
             },
         )
         .unwrap();

@@ -163,6 +163,7 @@ async fn fr_l26_archive_refused_while_sessions_run() {
                 tool: "bash".into(),
                 input: json!({}),
                 needs_person: false,
+                no_allow_once: false,
             },
         )
         .unwrap();

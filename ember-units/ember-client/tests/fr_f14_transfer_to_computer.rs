@@ -28,7 +28,7 @@ async fn fr_f14_upload_to_a_computer_stores_the_file_on_its_node() {
     let files = prepare(&[src]).await.unwrap();
 
     let target = TransferTarget::Computer(pi);
-    let created = offer_to(&api, &target, "MacBook", None, &files).await.unwrap();
+    let created = offer_to(&api, &target, "MacBook", &files).await.unwrap();
     assert_eq!(created.status, "accepted");
     let opts = UploadOptions {
         chunk_bytes: 256 * 1024,

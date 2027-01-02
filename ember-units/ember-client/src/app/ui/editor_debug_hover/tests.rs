@@ -209,6 +209,25 @@ fn fr_l31_42_a_rest_said_again_asks_for_no_new_value() {
     assert!(matches!(h.rest(&stopped(), &uri(), LINE, at, 0, false), RestStep::Debug(_)), "the pointer came back");
 }
 
+// The same where the debug hover does not show: Shift or Cmd over code does not ask the language
+// extensions again.
+#[test]
+fn fr_l31_42_a_rest_said_again_asks_the_language_hover_once() {
+    let running = DebugView { sessions: vec![session(SessionState::Running)], active: Some("s".into()), ..Default::default() };
+    let other = UriComponents::remote("sample", "/work/util.py");
+    let at = WidgetPos::new(1, 16);
+    for (view, file) in [(DebugView::default(), uri()), (running, uri()), (stopped(), other)] {
+        let mut h = DebugHover::default();
+        assert_eq!(h.rest(&view, &file, LINE, at, 0, false), RestStep::Language);
+        assert_eq!(h.rest(&view, &file, LINE, at, 0, false), RestStep::Keep, "Shift or Cmd went down");
+        assert_eq!(h.rest(&view, &file, LINE, at, 0, true), RestStep::Keep, "Alt went down");
+        assert_eq!(h.rest(&view, &file, LINE, at, 0, false), RestStep::Keep, "Alt was let go");
+        assert_eq!(h.rest(&view, &file, LINE, WidgetPos::new(1, 2), 0, false), RestStep::Language, "another place");
+        h.leave(Instant::now());
+        assert_eq!(h.rest(&view, &file, LINE, WidgetPos::new(1, 2), 0, false), RestStep::Language, "the pointer came back");
+    }
+}
+
 // A modifier key alone arrives as `Key::Other` with its name as the text.
 #[test]
 fn fr_l31_42_modifier_keys_alone_leave_the_hover_up() {
@@ -249,6 +268,27 @@ fn fr_l31_42_debug_hover_card_is_sticky_and_goes_after_the_hiding_delay() {
 
 thread_local! {
     static TOGGLED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+// SPEC FR-L31.42: a card that went is not up any more, so the same expression asks again when the
+// pointer comes back; within the hiding delay the card is still there and stays.
+#[test]
+fn fr_l31_42_the_pointer_that_comes_back_after_the_card_went_asks_again() {
+    let (at, left) = (WidgetPos::new(1, 16), Instant::now());
+    for (after, stays) in [(HIDING_DELAY / 2, true), (HIDING_DELAY, false)] {
+        let mut h = DebugHover::default();
+        let id = hover_id(&h.rest(&stopped(), &uri(), LINE, at, 0, false));
+        h.evaluated(id, &value("[1]", 0));
+        h.leave(left);
+        h.expire(left + after);
+        let step = h.rest(&stopped(), &uri(), LINE, at, 0, false);
+        if stays {
+            assert_eq!(step, RestStep::Keep);
+            assert!(h.card(left + after).is_some());
+        } else {
+            assert_ne!(hover_id(&step), id);
+        }
+    }
 }
 
 fn tree_card() -> Element {

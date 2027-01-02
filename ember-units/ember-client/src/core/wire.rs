@@ -165,7 +165,14 @@ pub enum AgentEvent {
     AssistantMessage { text: String },
     ToolCall { call_id: String, name: String, input: serde_json::Value },
     ToolResult { call_id: String, output: String, is_error: bool },
-    ApprovalRequested { approval_id: String, tool: String, input: serde_json::Value },
+    /// `no_allow_once`: the agent can only be allowed for good, so "allow once" is not offered.
+    ApprovalRequested {
+        approval_id: String,
+        tool: String,
+        input: serde_json::Value,
+        #[serde(default)]
+        no_allow_once: bool,
+    },
     ApprovalResolved { approval_id: String, decision: ApprovalDecision },
     Usage { input_tokens: u64, output_tokens: u64 },
     TurnEnded { outcome: TurnOutcome },
@@ -1042,7 +1049,12 @@ mod question_wire_tests {
             "kind": "approval_requested", "approval_id": "a", "tool": "T", "input": {}, "needs_person": true
         }))
         .unwrap();
-        assert!(matches!(ev, AgentEvent::ApprovalRequested { .. }));
+        assert!(matches!(ev, AgentEvent::ApprovalRequested { no_allow_once: false, .. }));
+        let ev: AgentEvent = serde_json::from_value(json!({
+            "kind": "approval_requested", "approval_id": "a", "tool": "T", "input": {}, "no_allow_once": true
+        }))
+        .unwrap();
+        assert!(matches!(ev, AgentEvent::ApprovalRequested { no_allow_once: true, .. }));
     }
 
     #[test]

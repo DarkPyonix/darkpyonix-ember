@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::computers::{self, Computers};
+use crate::devices::scope::connected_peer;
 use crate::devices::Devices;
 use crate::session::Sessions;
 use crate::store::now_ms;
@@ -822,8 +823,6 @@ fn check_received_dir(data_dir: &Path, dir: &Path) -> Result<PathBuf, TransferAp
 #[derive(Deserialize)]
 struct CreateOfferBody {
     from: String,
-    #[serde(default)]
-    peer_id: Option<String>,
     files: Vec<DeclaredFile>,
 }
 
@@ -913,11 +912,15 @@ async fn get_received_file(
         .into_response())
 }
 
+/// The sender is the device the transport authenticated (`FR-F9`), whatever the body says:
+/// auto-accept decides by it.
 async fn post_offer(
     AxumState(mgr): AxumState<Arc<TransferManager>>,
+    caller: axum::http::Extensions,
     Json(body): Json<CreateOfferBody>,
 ) -> Result<impl IntoResponse, TransferApiError> {
-    let val = mgr.receive_offer(&body.from, body.peer_id.as_deref(), body.files)?;
+    let peer = connected_peer(&caller).map(|p| p.to_string());
+    let val = mgr.receive_offer(&body.from, peer.as_deref(), body.files)?;
     Ok((StatusCode::CREATED, Json(val)))
 }
 

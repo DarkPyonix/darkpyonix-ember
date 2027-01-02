@@ -12,6 +12,7 @@ fn fr_l20_agent_and_session_openapi_matches_the_route_table() {
         ("GET", "/api/agents/profiles", Token),
         ("PUT", "/api/agents/profiles/{id}", Owner),
         ("DELETE", "/api/agents/profiles/{id}", Owner),
+        ("GET", "/api/agents/unreachable-proxies", Token),
         ("GET", "/api/agents/models", Token),
         ("POST", "/api/sessions", Token),
         ("GET", "/api/sessions/{id}", Token),

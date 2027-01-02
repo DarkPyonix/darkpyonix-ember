@@ -16,7 +16,8 @@
 //! On first start with an existing key file and an available keystore, the key is copied into
 //! the keystore, read back and compared, and only then is the file deleted and a
 //! `<file>.migrated` marker written. If the write or the read-back fails, the file stays and is
-//! used: a key is never lost.
+//! used: a key is never lost. Up to v0.2.0 the app kept its device key in a file. This migration is
+//! removed on 2027-06-30 (recorded in the SPEC row FR-S13).
 //!
 //! A key made straight in the keystore gets the same marker. With the marker there and no key
 //! from the keystore or a file, loading fails instead of making another key: a new key would be

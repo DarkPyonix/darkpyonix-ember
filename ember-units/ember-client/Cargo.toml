@@ -208,6 +208,9 @@ regex-syntax = "0.8"
 # The icon of an installed web-screen app (FR-L41.2): a page's PNG or ICO made into the sizes an
 # OS reads. Already in the lock through dioxus-compose; `png` is too.
 image = { version = "0.25.10", default-features = false, features = ["png", "ico"] }
+# Draws the SVG icon of such a page. No features: an icon needs no fonts and no pictures inside it.
+# `usvg`, its parser, is already in the lock through dioxus-compose at this version.
+resvg = { version = "0.51", default-features = false }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }

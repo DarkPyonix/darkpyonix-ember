@@ -8,9 +8,10 @@
 > **Replaced in part, 2027-01-02** [user, INTENT D73]. On a phone the IDE is the OSE web build run on
 > the phone as vscode.dev runs it (`FR-W5j`), and what an extension needs Node for runs in a
 > WebAssembly engine inside the app. A phone does not open the editor server of a computer. This
-> replaces the recommendation of §5 (C as the main path), the online VS Code target (`FR-W5a`) and
-> every statement that a Node extension cannot run on a phone. `docs/SPEC.md` §W holds the current
-> requirements; the text below records the 2026-10-03 design. The engine is not chosen yet.
+> replaces the recommendation of §5 (C as the main path) and the online VS Code target (`FR-W5a`).
+> `docs/SPEC.md` §W holds the current requirements; the text below records the 2026-10-03 design.
+> *[leader 승인 2027-01-02]* The first version's engine is the web view with VS Code's WASI support. Extensions that
+> need Node are not decided (`POST-1-0-MOBILE-NO-NODE.md` section 2.1).
 >
 > **Marking.** **[user]**: from the user. **[provisional]**: team proposal. **[verified]**:
 > checked against the cited source on 2026-10-03 (VS Code sources read at `microsoft/vscode` `main`).

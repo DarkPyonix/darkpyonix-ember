@@ -75,6 +75,11 @@ pub fn record_path_in(apps: &Path, id: &str) -> PathBuf {
     app_dir_in(apps, id).join("app.json")
 }
 
+/// Where a native app's program is, inside its folder.
+pub fn program_path_in(apps: &Path, os: Os, id: &str) -> PathBuf {
+    app_dir_in(apps, id).join(if os.is_windows() { "program.exe" } else { "program" })
+}
+
 /// Where an offline-page app's snapshot is unpacked, inside its folder.
 pub fn snapshot_dir_in(apps: &Path, id: &str) -> PathBuf {
     app_dir_in(apps, id).join("snapshot")
@@ -118,6 +123,8 @@ fn plain_file_name(name: &str) -> bool {
         && name != ".."
         && name != "app.json"
         && name != "snapshot"
+        && name != "program"
+        && name != "program.exe"
         && !name.chars().any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
 }
 
@@ -139,7 +146,7 @@ pub fn entry_dir(place: &Place<'_>) -> Option<PathBuf> {
     os_entry_path(place.os, place.home, place.appdata, &probe).and_then(|p| p.parent().map(Path::to_path_buf))
 }
 
-/// Installs an app: makes its folder under `apps` with the icon and, for an offline page, the
+/// Installs an app that opens in the web screen window `exe`: makes its folder under `apps` with the icon and, for an offline page, the
 /// unpacked `snapshot` (a tar, [`unpack_snapshot`]), writes the record naming the OS entry,
 /// then writes the entry, which starts `exe --app <id>`. `rec.icon` and `rec.paths` are set
 /// here. An id or an entry already taken is `AlreadyExists`; on any failure what was written is
@@ -148,9 +155,40 @@ pub fn install_app(
     apps: &Path,
     place: &Place<'_>,
     exe: &Path,
-    mut rec: InstallRecord,
+    rec: InstallRecord,
     icon: Option<Icon<'_>>,
     snapshot: Option<&[u8]>,
+) -> io::Result<InstallRecord> {
+    if rec.mode == crate::app_entry::AppMode::Native {
+        return Err(invalid("a native app is installed with its program"));
+    }
+    let unpacked = snapshot_dir_in(apps, &rec.id);
+    install(apps, place, exe, rec, icon, || snapshot.map_or(Ok(()), |tar| unpack_snapshot(tar, &unpacked)))
+}
+
+/// Installs a native app (`FR-L41.5`) as [`install_app`] does, with `program` in its folder as
+/// what the OS entry starts.
+pub fn install_program(
+    apps: &Path,
+    place: &Place<'_>,
+    program: &[u8],
+    rec: InstallRecord,
+    icon: Option<Icon<'_>>,
+) -> io::Result<InstallRecord> {
+    if rec.mode != crate::app_entry::AppMode::Native {
+        return Err(invalid("only a native app has a program of its own"));
+    }
+    let path = program_path_in(apps, place.os, &rec.id);
+    install(apps, place, &path, rec, icon, || write_file(&path, program, 0o755))
+}
+
+fn install(
+    apps: &Path,
+    place: &Place<'_>,
+    exe: &Path,
+    mut rec: InstallRecord,
+    icon: Option<Icon<'_>>,
+    content: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<InstallRecord> {
     if !valid_id(&rec.id) {
         return Err(invalid(format!("{:?} is not an app id", rec.id)));
@@ -180,9 +218,7 @@ pub fn install_app(
         if let Some(i) = icon {
             write_file(&dir.join(i.name), i.bytes, 0o644)?;
         }
-        if let Some(tar) = snapshot {
-            unpack_snapshot(tar, &snapshot_dir_in(apps, &rec.id))?;
-        }
+        content()?;
         write_file(&record_path_in(apps, &rec.id), rec.to_json().as_bytes(), 0o644)?;
         write_entry(place, exe, &rec, &dir, &entry, icon)
     })();

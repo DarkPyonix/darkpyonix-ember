@@ -1,0 +1,12 @@
+{
+  "contents": { "title": "Dash", "text": "Seoul 42\nBusan 17", "chars": 17, "images": 1 },
+  "report": {
+    "verdict": "partial",
+    "items": [
+      { "kind": "dropped_element", "count": 1, "first": ["canvas"] },
+      { "kind": "script_lost", "count": 2, "first": ["<script>", "onclick"] }
+    ]
+  },
+  "reason": { "code": "no_rust", "error": "no Rust" },
+  "build": { "state": "failed", "error": "error: linking failed" }
+}

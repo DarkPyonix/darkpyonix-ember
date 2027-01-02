@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use ember_web_native::{
-    DIOXUS_COMPOSE_GIT, DIOXUS_COMPOSE_REV, Error, Kind, Options, Snapshot, Translation, Verdict,
+    Captured, DIOXUS_COMPOSE_GIT, DIOXUS_COMPOSE_REV, Error, Kind, Options, Snapshot, Translation, Verdict,
     translate, translate_dir, translate_tar,
 };
 
@@ -126,6 +126,7 @@ fn fr_l41_1_translation_is_deterministic() {
     assert!(manifest.contains("name = \"ember-web-app\""), "{manifest}");
     assert!(manifest.contains(DIOXUS_COMPOSE_GIT) && manifest.contains(DIOXUS_COMPOSE_REV), "{manifest}");
     assert!(manifest.contains("\n[workspace]\n"), "{manifest}");
+    assert!(manifest.contains("rust-version = \"1.96\""), "{manifest}");
 }
 
 #[test]
@@ -196,10 +197,9 @@ fn fr_l41_1_scripts_only_is_static() {
     assert_eq!(json["items"][0]["kind"], "script_lost");
 }
 
-/// The translator's half of acceptance (4): the PWA window's webview renders the snapshot once
-/// and hands over the settled DOM (that capture is the window's, `FR-L41` (2), and waits on the
-/// toolkit WebView); a settled dashboard, its table filled and its chart drawn as `<svg>`,
-/// translates with that data and needs no network.
+/// The translator's half of acceptance (4) (the capture itself is `web-capture.test.js`): a
+/// settled dashboard, its table filled and its chart drawn as `<svg>`, translates with that data
+/// and needs no network.
 #[test]
 fn fr_l41_1_captures_settled_dom() {
     let settled = r#"<html><head><title>Dash</title></head><body>
@@ -207,8 +207,12 @@ fn fr_l41_1_captures_settled_dom() {
 <svg class="chart" width="120" height="40" viewBox="0 0 120 40"><rect x="0" y="0" width="42" height="40" fill="currentColor"/></svg>
 <details><summary>More</summary><p>Opens with CSS alone</p></details>
 </body></html>"#;
-    let t = translate_tar(&tar_of(&[("index.html", settled.as_bytes())]), &Options::default()).unwrap();
+    let raw = "<body><script>render()</script></body>";
+    let options = Options { captured: Some(Captured { base: String::new(), html: settled.into() }), ..Options::default() };
+    let t = translate_tar(&tar_of(&[("index.html", raw.as_bytes())]), &options).unwrap();
     assert_eq!(t.report.verdict, Verdict::Full, "{}", t.report.to_json());
+    assert_eq!((t.contents.title.as_str(), t.contents.images), ("Dash", 1));
+    assert_eq!(t.contents.text, "Seoul 42\nBusan 17\nMore\nOpens with CSS alone");
     let main = text(&t, "src/main.rs");
     for data in ["\"Seoul\"", "\"42\"", "\"Busan\"", "\"17\"", "details {", "summary {"] {
         assert!(main.contains(data), "{data} not in {main}");
@@ -260,6 +264,60 @@ fn fr_l41_1_pins_the_clients_dioxus_compose() {
     let line = client.lines().find(|l| l.starts_with("dioxus-compose = ")).unwrap();
     assert!(line.contains(DIOXUS_COMPOSE_GIT), "{line}");
     assert!(line.contains(DIOXUS_COMPOSE_REV), "{line}");
+}
+
+/// FR-L41.1 (2): the project carries its lock file, at the same dioxus-compose and with crate
+/// versions ember-client is built with, so a build fetches nothing newer.
+#[test]
+fn fr_l41_1_the_project_locks_the_crates_the_client_uses() {
+    let crates = |lock: &str| -> std::collections::BTreeSet<(String, String)> {
+        let value = |l: &str, key: &str| l.strip_prefix(key).map(|v| v.trim_matches('"').to_string());
+        let lines: Vec<&str> = lock.lines().collect();
+        lines.windows(2).filter_map(|w| Some((value(w[0], "name = ")?, value(w[1], "version = ")?))).collect()
+    };
+    let options = Options { package: "sales-board".into(), ..Options::default() };
+    let t = translate_tar(&static_tar(), &options).unwrap();
+    let lock = text(&t, "Cargo.lock");
+    assert!(lock.contains(&format!("git+{DIOXUS_COMPOSE_GIT}?rev={DIOXUS_COMPOSE_REV}#{DIOXUS_COMPOSE_REV}")), "another dioxus-compose");
+    let client = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../ember-client/Cargo.lock")).unwrap();
+    let client = crates(&client);
+    let other: Vec<_> = crates(&lock).into_iter().filter(|c| !client.contains(c)).collect();
+    assert_eq!(other, [("sales-board".to_string(), "0.1.0".to_string())]);
+}
+
+/// (4): a captured page's references resolve against the page the window was at, and nothing a
+/// person typed is carried. An uncaptured page keeps the values its author wrote.
+#[test]
+fn fr_l41_1_a_captured_page_carries_nothing_typed() {
+    let html = r#"<body><p>Form</p><img src="logo.png">
+<input value="typed-text"><input type="PASSWORD" value="typed-password"><input type="hidden" value="typed-hidden">
+<input type="submit" value="Send"><input type="checkbox" value="weekly">
+<textarea>typed-memo</textarea><div contenteditable><p>typed-note</p></div><div contenteditable="false">Kept</div></body>"#;
+    let logo = png(2, 3);
+    let files = tar_of(&[("sub/page.html", html.as_bytes()), ("sub/logo.png", &logo)]);
+    let captured = Some(Captured { base: "sub/page.html".into(), html: html.into() });
+    let t = translate_tar(&files, &Options { captured, ..Options::default() }).unwrap();
+    let main = text(&t, "src/main.rs");
+    assert!(!main.contains("typed-"), "{main}");
+    for kept in ["\"Send\"", "\"weekly\"", "Kept"] {
+        assert!(main.contains(kept), "{kept} not in {main}");
+    }
+    assert_eq!((t.contents.text.as_str(), t.contents.images), ("Form\nKept", 1));
+    assert!(t.report.item(Kind::MissingUrl).is_none(), "{}", t.report.to_json());
+
+    let written = translate_tar(&files, &Options { entry: Some("sub/page.html".into()), ..Options::default() }).unwrap();
+    assert!(text(&written, "src/main.rs").contains("typed-text"));
+    let out = Some(Captured { base: "../x.html".into(), html: html.into() });
+    assert!(matches!(translate_tar(&files, &Options { captured: out, ..Options::default() }), Err(Error::UnsafePath(_))));
+}
+
+/// (5): what a shadow root draws is not in the app, and the report says so.
+#[test]
+fn fr_l41_1_a_shadow_root_is_reported() {
+    let page = r#"<body><p>Kept</p><div><template shadowrootmode="open"><p>inside</p></template></div><template><p>inert</p></template></body>"#;
+    let t = translate_tar(&tar_of(&[("index.html", page.as_bytes())]), &Options::default()).unwrap();
+    assert_eq!(t.report.item(Kind::DroppedElement).unwrap().first, ["shadow root of <div>"]);
+    assert_eq!((t.report.verdict, t.contents.text.as_str()), (Verdict::Partial, "Kept"));
 }
 
 #[test]

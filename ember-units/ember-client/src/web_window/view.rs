@@ -11,16 +11,20 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use compose_rust::runtime::{Composable, MutableState, disposable_effect, mutable_state_of, on_dispose, remember};
 use compose_rust::schema::{LastWindowClosed, ShapeRole};
 use compose_rust::ui::{Modifier, WebViewConfig, use_web_view_handle};
-use compose_rust::web_view::{WebNavigation, WebResourceRequest, WebViewUnavailable};
+use compose_rust::web_view::{WebNavigation, WebResourceRequest, WebViewHandle, WebViewUnavailable};
 use compose_rust::Alignment;
 use ember_platform::app_entry::{AppMode, InstallRecord};
 use ember_platform::app_install::{record_path_in, snapshot_dir_in};
 
+use super::capture::{self, NOT_CAPTURED};
 use super::cli::{Args, CONVERSATION_LINE, FOCUS_LINE, Show, USER_CLOSED_EXIT_CODE, parse};
 use super::page::{Go, PageError, PageRequest, SCHEME, Source, go, page_path, page_url};
 use crate::app::config::{AppConfig, AppPlatform};
 use crate::app::installed_apps::{self, Offer};
+use crate::app::native_app;
+use crate::app::ui::cr::apps::NativeCheck;
 use crate::app::services::{run_shared, services, try_services};
+use crate::core::api::{NativeStatus, WebScreen};
 use crate::app::ui::cr::components::{AppButton, ButtonKind, Clickable, IconButton, Label, Pill, PillTone, WrapLabel};
 use crate::app::ui::cr::session::ICON_GLOBE_SVG;
 use crate::app::ui::cr::shell::{NavIcon, window_chrome};
@@ -62,6 +66,26 @@ static FOCUS: LazyLock<MutableState<u32>> = LazyLock::new(|| mutable_state_of(0)
 static PROBLEM: LazyLock<MutableState<Option<String>>> = LazyLock::new(|| mutable_state_of(None));
 /// The address the page itself is at or going to.
 static DOCUMENT: Mutex<String> = Mutex::new(String::new());
+
+/// The capture the page was asked for: its number and who waits for it.
+type Waiting = (u32, Box<dyn FnOnce(Option<String>) + Send>);
+static CAPTURE: Mutex<Option<Waiting>> = Mutex::new(None);
+
+/// Asks the page as it stands; `then` hears the script's answer, `None` when there is none.
+fn ask_page(view: &WebViewHandle, then: impl FnOnce(Option<String>) + Send + 'static) {
+    match view.evaluate_javascript(capture::SCRIPT) {
+        Some(number) => *CAPTURE.lock().unwrap_or_else(|e| e.into_inner()) = Some((number, Box::new(then))),
+        None => then(None),
+    }
+}
+
+/// Hands the page's answer over; `number` is `None` when the page ended and none comes.
+fn page_answered(number: Option<u32>, answer: Option<String>) {
+    let waiting = CAPTURE.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(n, _)| number.is_none_or(|a| a == *n));
+    if let Some((_, then)) = waiting {
+        then(answer);
+    }
+}
 
 fn shown() -> &'static Shown {
     SHOWN.get().expect("set before the window opens")
@@ -302,7 +326,7 @@ fn Body() {
         }
     }) };
     if install.get() {
-        InstallSheet(install);
+        InstallSheet(install, &view);
     }
 }
 
@@ -389,7 +413,11 @@ fn Page(source: &'static Source, view: &compose_rust::ui::WebViewHandle, address
             address.set(url);
         }),
         on_resource_requested = Some(move |request: WebResourceRequest| answer(source, request)),
+        on_script_result = Some(|number: u32, answer: Result<String, String>| {
+            page_answered(Some(number), answer.inspect_err(|e| tracing::warn!("a script of the window failed: {e}")).ok());
+        }),
         on_process_gone = Some(|reason: String| {
+            page_answered(None, None);
             tracing::warn!("the page's process ended: {reason}");
             PROBLEM.set(Some(STOPPED.to_owned()));
         }),
@@ -404,8 +432,12 @@ fn Page(source: &'static Source, view: &compose_rust::ui::WebViewHandle, address
 enum Installing {
     Loading,
     /// What the screen offers, and the reason the last try failed.
-    Offers(crate::core::api::WebScreen, Vec<Offer>, Option<String>),
-    Busy,
+    Offers(WebScreen, Vec<Offer>, Option<String>),
+    /// What a native app of the captured page holds and loses, or why the server cannot build it,
+    /// with the page's name.
+    Native(WebScreen, Vec<Offer>, NativeStatus, String),
+    /// Something runs; its line.
+    Busy(&'static str),
     Done,
     Failed(String),
 }
@@ -421,8 +453,37 @@ async fn offers() -> Installing {
     }
 }
 
+/// Installs `screen` in `mode`, from the captured `page` when it is native, saying `line` meanwhile.
+fn start_install(state: MutableState<Installing>, screen: WebScreen, all: Vec<Offer>, mode: AppMode, page: Option<String>, line: &'static str) {
+    state.set(Installing::Busy(line));
+    run_shared(installed_apps::install(screen.clone(), mode, page), move |r| {
+        state.set(match r {
+            Ok(_) => Installing::Done,
+            Err(e) => Installing::Offers(screen, all, Some(installed_apps::error_text(&e))),
+        })
+    });
+}
+
+/// Captures the page as it stands and shows what a native app of it holds (SPEC `FR-L41.1` (4)).
+fn check_native(state: MutableState<Installing>, view: &WebViewHandle, screen: WebScreen, all: Vec<Offer>) {
+    state.set(Installing::Busy(native_app::CHECKING));
+    ask_page(view, move |answer| {
+        let Some(page) = answer.and_then(|a| capture::read(&a, &screen.id)) else {
+            return state.set(Installing::Offers(screen, all, Some(NOT_CAPTURED.to_owned())));
+        };
+        let id = screen.id.clone();
+        let checked = async move { native_app::check_captured(services().client.api(), &id, &page).await };
+        run_shared(checked, move |r| {
+            state.set(match r {
+                Ok((status, name)) => Installing::Native(screen, all, status, name),
+                Err(e) => Installing::Offers(screen, all, Some(installed_apps::error_text(&e))),
+            })
+        });
+    });
+}
+
 /// 앱으로 설치 (mockup `pwa.html#install`): the modes the screen offers, each its own button.
-fn InstallSheet(open: MutableState<bool>) {
+fn InstallSheet(open: MutableState<bool>, view: &WebViewHandle) {
     let theme = ember_theme();
     let p = theme.palette;
     let state = remember(|| {
@@ -431,7 +492,8 @@ fn InstallSheet(open: MutableState<bool>) {
         state
     });
     let now = state.get();
-    let busy = now == Installing::Busy;
+    // A build takes long and goes on without the sheet, and a page that hangs never answers.
+    let busy = matches!(now, Installing::Busy(line) if line == installed_apps::INSTALLING);
     let close = move || {
         if !busy {
             open.set(false);
@@ -448,7 +510,16 @@ fn InstallSheet(open: MutableState<bool>) {
             Label(&shown().title, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
             match now {
                 Installing::Loading => Label(installed_apps::SCREENS_LOADING, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1)),
-                Installing::Busy => Label(installed_apps::INSTALLING, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), Some(1)),
+                Installing::Busy(line) => WrapLabel(line, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None),
+                Installing::Native(screen, all, status, page) => {
+                    let back = Installing::Offers(screen.clone(), all.clone(), None);
+                    NativeCheck(
+                        &status,
+                        true,
+                        move || start_install(state, screen.clone(), all.clone(), AppMode::Native, Some(page.clone()), native_app::BUILDING),
+                        move || state.set(back.clone()),
+                    )
+                }
                 Installing::Done => WrapLabel(INSTALLED, Fs::Sm, Weight::Regular, Some(paint(p.text)), None),
                 Installing::Failed(why) => WrapLabel(&why, Fs::Sm, Weight::Regular, Some(paint(p.red.strong)), None),
                 Installing::Offers(screen, offers, failed) => {
@@ -458,16 +529,13 @@ fn InstallSheet(open: MutableState<bool>) {
                     for offer in &offers {
                         match offer {
                             Offer::Install(mode) => {
-                                let (screen, all, mode) = (screen.clone(), offers.clone(), *mode);
+                                let (screen, all, mode, view) = (screen.clone(), offers.clone(), *mode, view.clone());
                                 AppButton(&installed_apps::install_label(mode), None, ButtonKind::Default, false, true, true, move || {
                                     let (screen, all) = (screen.clone(), all.clone());
-                                    state.set(Installing::Busy);
-                                    run_shared(installed_apps::install(screen.clone(), mode), move |r| {
-                                        state.set(match r {
-                                            Ok(_) => Installing::Done,
-                                            Err(e) => Installing::Offers(screen, all, Some(installed_apps::error_text(&e))),
-                                        })
-                                    });
+                                    if mode != AppMode::Native {
+                                        return start_install(state, screen, all, mode, None, installed_apps::INSTALLING);
+                                    }
+                                    check_native(state, &view, screen, all);
                                 });
                             }
                             Offer::Unavailable(why) => WrapLabel(why, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None),

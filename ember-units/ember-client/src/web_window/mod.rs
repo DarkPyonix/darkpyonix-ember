@@ -4,9 +4,11 @@
 //! - [`cli`]: its arguments, and the lines it and the app exchange. The app starts it with
 //!   `crate::app::web_window`.
 //! - [`page`]: what the page may reach: its requests, its navigation, an offline app's files.
+//! - [`capture`]: the page as it stands, for a native app.
 //! - `view` (feature `web-window`, off by default): the window. It is the only part that names
 //!   the toolkit's web view, so the launcher links none (SPEC NFR-L2).
 
+pub mod capture;
 pub mod cli;
 pub mod page;
 

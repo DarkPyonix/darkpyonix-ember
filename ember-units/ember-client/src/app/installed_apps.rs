@@ -5,18 +5,20 @@
 //!
 //! Every OS entry starts `ember-web-window --app <id>`, the web screen window (`FR-L41.4`), found
 //! beside this binary. While that binary is not there 열기 and the install buttons are disabled
-//! with that reason and install refuses, so no OS entry names a missing program. The native mode
-//! needs the fixed translator (`FR-L41` (3)), which is not built, so it is not offered.
+//! with that reason and install refuses, so no OS entry names a missing program. A native app is a
+//! program of its own, which the server builds ([`native_app`]), and needs no window.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use ember_platform::app_entry::{file_name_for, launch_args, valid_id, AppMode, InstallRecord};
-use ember_platform::app_install::{self, Place};
+use ember_platform::app_entry::{file_name_for, valid_id, AppMode, InstallRecord};
+use ember_platform::app_install::{self, Icon, Place};
 use ember_platform::os::Os;
 
+use crate::app::{app_icon, native_app};
 use crate::web_window::cli::BIN_NAME;
 use crate::core::api::{WebScreen, WebSnapshotError, WebSource};
+use hyper::body::Bytes;
 
 /// The section of 설정.
 pub const TITLE: &str = "앱";
@@ -35,6 +37,7 @@ pub const INSTALLING: &str = "설치하는 중입니다";
 pub const REMOVING: &str = "제거하는 중입니다";
 /// Why a screen whose page needs its server has no offline install (`FR-L41` (3)).
 pub const OFFLINE_NEEDS_SERVER: &str = "오프라인 페이지: 서버가 있어야 열리는 페이지라 설치할 수 없습니다.";
+pub const NATIVE_NEEDS_SERVER: &str = "네이티브: 서버가 있어야 열리는 페이지라 설치할 수 없습니다.";
 /// Why a mode is not offered while another app has the screen's title (`FR-L41.2`).
 pub const NAME_TAKEN: &str = "같은 이름의 앱이 설치되어 있습니다. 그 앱을 제거하면 다시 설치할 수 있습니다.";
 pub const WINDOW_MISSING: &str = "웹 화면 창(ember-web-window)이 이 Ember에 없어 앱을 열 수 없습니다.";
@@ -73,13 +76,19 @@ pub struct ScreenRow {
     pub offers: Vec<Offer>,
 }
 
-/// The modes a screen of `source` offers: the online page always; the offline page for a
-/// conversation's files, and for a CLI's page the reason it has none. A source kind this client
+/// The modes a screen of `source` offers: the online page always; the offline page and the native
+/// app for a conversation's files, and for a CLI's page the reason it has neither. A source kind this client
 /// does not know offers nothing.
 pub fn offers(source: &WebSource) -> Vec<Offer> {
     match source {
-        WebSource::Files { .. } => vec![Offer::Install(AppMode::OnlinePage), Offer::Install(AppMode::OfflinePage)],
-        WebSource::Cli { .. } => vec![Offer::Install(AppMode::OnlinePage), Offer::Unavailable(OFFLINE_NEEDS_SERVER)],
+        WebSource::Files { .. } => {
+            vec![Offer::Install(AppMode::OnlinePage), Offer::Install(AppMode::OfflinePage), Offer::Install(AppMode::Native)]
+        }
+        WebSource::Cli { .. } => vec![
+            Offer::Install(AppMode::OnlinePage),
+            Offer::Unavailable(OFFLINE_NEEDS_SERVER),
+            Offer::Unavailable(NATIVE_NEEDS_SERVER),
+        ],
         WebSource::Unknown => vec![],
     }
 }
@@ -163,6 +172,8 @@ pub enum AppError {
     NeedsServer,
     /// The server did not answer the screen or its snapshot.
     Server(String),
+    /// The server did not build the native app; the line to show.
+    Native(String),
     Io(io::Error),
 }
 
@@ -176,6 +187,7 @@ pub fn error_text(e: &AppError) -> String {
         AppError::NoWindow => WINDOW_MISSING.into(),
         AppError::NeedsServer => OFFLINE_NEEDS_SERVER.into(),
         AppError::Server(t) => format!("웹 화면을 받지 못했습니다: {t}"),
+        AppError::Native(t) => t.clone(),
         AppError::Io(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             "같은 이름의 앱이 이미 설치되어 있습니다. 먼저 제거하세요.".into()
         }
@@ -221,32 +233,48 @@ pub async fn list() -> Vec<InstallRecord> {
     blocking(move || Ok(app_install::list_apps(&apps_dir(&dir)))).await.unwrap_or_default()
 }
 
-/// Installs `screen` in `mode` for this user: for the offline page, the server's snapshot is
-/// fetched first. Returns the apps afterwards.
-pub async fn install(screen: WebScreen, mode: AppMode) -> Result<Vec<InstallRecord>, AppError> {
-    let dir = data_dir()?;
+/// What an app opens with: the web screen window, with the page's files for an offline page, or
+/// its own program.
+enum Content {
+    Window(PathBuf, Option<Bytes>),
+    Program(Bytes),
+}
+
+/// The web screen window. An OS entry must not start a missing program (`FR-L41.2` (2)).
+fn present_window() -> Result<PathBuf, AppError> {
     let window = this_web_window()?;
-    // An OS entry must not start a missing program (FR-L41.2 (2)).
-    if !window.is_file() {
-        return Err(AppError::NoWindow);
-    }
-    let snapshot = match mode {
-        AppMode::OnlinePage => None,
+    if window.is_file() { Ok(window) } else { Err(AppError::NoWindow) }
+}
+
+/// Installs `screen` in `mode` for this user: for the offline page, the server's snapshot is
+/// fetched first, and for a native app the server builds it first. The app's icon is the page's,
+/// else Ember's ([`app_icon`]). `page` names the captured page a native app is built from
+/// ([`native_app::check_captured`]). Returns the apps afterwards.
+pub async fn install(screen: WebScreen, mode: AppMode, page: Option<String>) -> Result<Vec<InstallRecord>, AppError> {
+    let dir = data_dir()?;
+    let api = crate::app::services::services().client.api();
+    // One install of a screen's native app at a time, until its files are written.
+    let _building = match mode {
+        AppMode::Native => Some(native_app::Building::of(&screen.id)?),
+        AppMode::OnlinePage | AppMode::OfflinePage => None,
+    };
+    let content = match mode {
+        AppMode::OnlinePage => Content::Window(present_window()?, None),
         AppMode::OfflinePage => {
-            let api = crate::app::services::services().client.api();
+            let window = present_window()?;
             match api.web_snapshot(&screen.id).await {
-                Ok(b) => Some(b.to_vec()),
+                Ok(b) => Content::Window(window, Some(b)),
                 Err(WebSnapshotError::NeedsServer) => return Err(AppError::NeedsServer),
                 Err(WebSnapshotError::Api(e)) => return Err(AppError::Server(e.to_string())),
             }
         }
-        AppMode::Native => {
-            return Err(AppError::Io(io::Error::new(io::ErrorKind::Unsupported, "the native build is not built (FR-L41 (3))")))
-        }
+        AppMode::Native => Content::Program(native_app::program(api, &screen.id, page.as_deref(), native_app::POLL).await?),
     };
+    let icon = app_icon::of_screen(api, &screen.id).await;
     blocking(move || {
         let homes = app_install::current_homes()?;
         let place = Place::current(&homes);
+        let icon = app_icon::for_os(icon, place.os)?;
         let apps = apps_dir(&dir);
         let id = new_id(&screen.title, |id| apps.join(id).exists());
         let rec = InstallRecord {
@@ -261,7 +289,11 @@ pub async fn install(screen: WebScreen, mode: AppMode) -> Result<Vec<InstallReco
             icon: None,
             paths: vec![],
         };
-        app_install::install_app(&apps, &place, &window, rec, None, snapshot.as_deref())?;
+        let icon = Some(Icon { name: icon.name, bytes: &icon.bytes });
+        match &content {
+            Content::Window(window, snapshot) => app_install::install_app(&apps, &place, window, rec, icon, snapshot.as_deref())?,
+            Content::Program(program) => app_install::install_program(&apps, &place, program, rec, icon)?,
+        };
         Ok(app_install::list_apps(&apps))
     })
     .await
@@ -279,23 +311,18 @@ pub async fn remove(id: String) -> Result<Vec<InstallRecord>, AppError> {
     .await
 }
 
-/// The command 열기 runs for the app `id` with the window at `window`.
-pub fn open_command(window: &Path, id: &str) -> (PathBuf, Vec<String>) {
-    (window.to_path_buf(), launch_args(id))
-}
-
-/// Opens the app `id` in the web screen window, as its OS entry does.
-pub fn open(id: &str) -> Result<(), AppError> {
-    if !valid_id(id) {
+/// Opens the app `rec`, as its OS entry does: a native app's own program, else the web screen
+/// window.
+pub fn open(rec: &InstallRecord) -> Result<(), AppError> {
+    if !valid_id(&rec.id) {
         return Err(AppError::Io(io::Error::new(io::ErrorKind::InvalidInput, "not an app id")));
     }
-    let window = this_web_window()?;
-    if !window.is_file() {
-        return Err(AppError::NoWindow);
-    }
-    let (prog, args) = open_command(&window, id);
-    let mut child = std::process::Command::new(prog)
-        .args(args)
+    let program = match rec.mode {
+        AppMode::OnlinePage | AppMode::OfflinePage => present_window()?,
+        AppMode::Native => app_install::program_path_in(&apps_dir(&data_dir()?), ember_platform::os::current(), &rec.id),
+    };
+    let mut child = std::process::Command::new(program)
+        .args(rec.args())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -324,15 +351,22 @@ mod tests {
         InstallRecord { id: "x".into(), screen: screen.into(), mode, title: "X".into(), entry: None, icon: None, paths: vec![] }
     }
 
-    /// SPEC FR-L41 (3), FR-L41.2: a conversation's page offers the online and offline page; a
-    /// CLI's page offers the online page and says why it has no offline one; an unknown source
-    /// offers nothing; the native mode is not offered (no translator yet).
+    /// SPEC FR-L41 (3), FR-L41.2: a conversation's page offers the three modes; a
+    /// CLI's page offers the online page and says why it has no other; an unknown source offers
+    /// nothing.
     #[test]
     fn fr_l41_2_offers_per_source() {
-        assert_eq!(offers(&files()), vec![Offer::Install(AppMode::OnlinePage), Offer::Install(AppMode::OfflinePage)]);
+        assert_eq!(
+            offers(&files()),
+            [AppMode::OnlinePage, AppMode::OfflinePage, AppMode::Native].map(Offer::Install).to_vec()
+        );
         assert_eq!(
             offers(&WebSource::Cli { cli: "t".into() }),
-            vec![Offer::Install(AppMode::OnlinePage), Offer::Unavailable(OFFLINE_NEEDS_SERVER)]
+            vec![
+                Offer::Install(AppMode::OnlinePage),
+                Offer::Unavailable(OFFLINE_NEEDS_SERVER),
+                Offer::Unavailable(NATIVE_NEEDS_SERVER)
+            ]
         );
         assert!(offers(&WebSource::Unknown).is_empty());
         assert_eq!(install_label(AppMode::OnlinePage), "온라인 페이지로 설치");
@@ -350,9 +384,9 @@ mod tests {
         ];
         let rows = screen_rows(&screens, &[installed("s1", AppMode::OnlinePage)], Os::Linux);
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0], ScreenRow { screen: "s1".into(), title: "Board".into(), offers: vec![Offer::Install(AppMode::OfflinePage)] });
+        assert_eq!(rows[0], ScreenRow { screen: "s1".into(), title: "Board".into(), offers: vec![Offer::Install(AppMode::OfflinePage), Offer::Install(AppMode::Native)] });
         assert_eq!(rows[1].title, "웹 화면");
-        let rows = screen_rows(&screens, &[installed("s1", AppMode::OnlinePage), installed("s1", AppMode::OfflinePage), installed("s2", AppMode::OnlinePage)], Os::Linux);
+        let rows = screen_rows(&screens, &[installed("s1", AppMode::OnlinePage), installed("s1", AppMode::OfflinePage), installed("s1", AppMode::Native), installed("s2", AppMode::OnlinePage)], Os::Linux);
         assert!(rows.is_empty(), "{rows:?}");
     }
 
@@ -369,7 +403,7 @@ mod tests {
             assert_eq!(rows[2].offers, offers(&files()), "{os:?}");
         }
         let rows = screen_rows(&screens, &have, Os::Linux);
-        assert_eq!(rows[0].offers, vec![Offer::Install(AppMode::OfflinePage)]);
+        assert_eq!(rows[0].offers, vec![Offer::Install(AppMode::OfflinePage), Offer::Install(AppMode::Native)]);
         assert_eq!(rows[1].offers, offers(&files()));
     }
 
@@ -389,17 +423,14 @@ mod tests {
         }
     }
 
-    /// SPEC FR-L41 (2), FR-L41.2 (2): the entry and 열기 start the window beside this binary with
-    /// `--app <id>`; an AppImage cannot name it.
+    /// SPEC FR-L41 (2), FR-L41.2 (2): the entry and 열기 start the window beside this binary; an
+    /// AppImage cannot name it.
     #[test]
     fn fr_l41_2_the_window_is_beside_the_app() {
         let exe = Path::new("/opt/Ember/ember-app");
         assert_eq!(web_window_path(exe, None).unwrap(), Path::new("/opt/Ember").join(BIN_NAME));
         assert!(matches!(web_window_path(exe, Some(Path::new("/home/u/Ember.AppImage"))), Err(AppError::AppImage)));
         assert!(web_window_path(exe, Some(Path::new("rel.AppImage"))).is_ok(), "a relative APPIMAGE is not an AppImage run");
-        let (prog, args) = open_command(Path::new("/opt/Ember/ember-web-window"), "sales");
-        assert_eq!(prog, Path::new("/opt/Ember/ember-web-window"));
-        assert_eq!(args, vec!["--app".to_string(), "sales".to_string()]);
     }
 
     /// SPEC FR-L41.2: the list words a taken entry and a missing window.

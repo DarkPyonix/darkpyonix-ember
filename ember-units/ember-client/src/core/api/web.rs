@@ -118,6 +118,95 @@ impl WebSnapshotError {
     }
 }
 
+/// What a page loses in a native app, by kind (`FR-L41.1` (5)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LostKind {
+    DroppedElement,
+    DroppedAttribute,
+    UnsupportedCss,
+    UnsupportedImage,
+    ScriptLost,
+    MissingUrl,
+    /// A kind from a newer server.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One kind of loss: how often, and its first instances.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Lost {
+    pub kind: LostKind,
+    pub count: usize,
+    pub first: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeVerdict {
+    /// Nothing lost.
+    Full,
+    /// Only scripts lost.
+    Static,
+    /// Something of the page's look lost.
+    Partial,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct NativeReport {
+    pub verdict: NativeVerdict,
+    pub items: Vec<Lost>,
+}
+
+/// What goes into the app (`FR-L41.1` (5)): the page's words, hidden ones too, cut to what an
+/// answer shows, with the count of all.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct NativeContents {
+    pub title: String,
+    pub text: String,
+    pub chars: usize,
+    pub images: usize,
+}
+
+/// A page as its window captured it (`FR-L41.1` (4)). `base` is the page's path in the screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedPage {
+    pub base: String,
+    pub html: String,
+}
+
+/// Why the server cannot build the app (`FR-L41.5` (2)).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct NativeReason {
+    pub code: String,
+    pub error: String,
+}
+
+/// Where the server's build stands.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum NativeBuild {
+    None,
+    Building,
+    Done,
+    Failed { error: String },
+}
+
+/// The server's answer about a screen's native app (`GET /api/web-native/{id}`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct NativeStatus {
+    pub contents: NativeContents,
+    pub report: NativeReport,
+    pub reason: Option<NativeReason>,
+    pub build: NativeBuild,
+}
+
+/// The query naming this device, which the app is for, and the captured page it is built from.
+fn wanted(page: Option<&str>) -> String {
+    let page = page.map(|p| format!("&page={}", seg(p))).unwrap_or_default();
+    format!("os={}&arch={}{page}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
 /// The bytes of `part` with `%XX` decoded; a bad escape stays as it is.
 fn decoded(part: &str) -> Vec<u8> {
     let b = part.as_bytes();
@@ -241,6 +330,36 @@ impl Api {
             .await
             .map_err(WebSnapshotError::Api)?;
         Ok(Self::check(raw).map_err(WebSnapshotError::from_api)?.body)
+    }
+
+    /// What a native app of the screen would lose, why the server cannot build it for this device,
+    /// and where its build stands (`FR-L41.5`). `page` is the name [`native_page`](Self::native_page)
+    /// gave, here and below; without it the app is built from the screen's file.
+    pub async fn native_status(&self, id: &str, page: Option<&str>) -> ApiResult<NativeStatus> {
+        self.get(&format!("/web-native/{}?{}", seg(id), wanted(page))).await
+    }
+
+    /// Hand over the page a window captured; its name.
+    pub async fn native_page(&self, id: &str, page: &CapturedPage) -> ApiResult<String> {
+        #[derive(Deserialize)]
+        struct Named {
+            page: String,
+        }
+        let body = serde_json::json!({ "base": page.base, "html": page.html });
+        let named: Named = Self::decode(self.post(&format!("/web-native/{}/page", seg(id)), body).await?)?;
+        Ok(named.page)
+    }
+
+    /// Start building the screen's native app for this device.
+    pub async fn native_build(&self, id: &str, page: Option<&str>) -> ApiResult<NativeStatus> {
+        let body = serde_json::json!({ "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "page": page });
+        Self::decode(self.post(&format!("/web-native/{}", seg(id)), body).await?)
+    }
+
+    /// The built program.
+    pub async fn native_app(&self, id: &str, page: Option<&str>) -> ApiResult<Bytes> {
+        let path = format!("/web-native/{}/app?{}", seg(id), wanted(page));
+        Ok(Self::check(self.send(Method::GET, &path, None).await?)?.body)
     }
 
     async fn send_page(&self, method: Method, path: &str, headers: HeaderMap, body: Bytes) -> ApiResult<WebAnswer> {

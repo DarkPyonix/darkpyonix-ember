@@ -19,6 +19,8 @@
 //! | any    | `/api/web/{screen}/` and `/api/web/{screen}/{*path}` | the file, or the proxied response |
 //! | GET    | `/api/web-snapshots/{screen}` | → the `files` screen's folder as `application/x-tar`; 409 `needs_server` otherwise |
 //!
+//! The native build of a screen has its own routes, `/api/web-native/{screen}` ([`native`]).
+//!
 //! Errors are `{error, code}`. The agent route checks the session's runtime token itself (it is
 //! under `/api/a2a/`, `auth::token_exempt`); every other route sits in the main router behind
 //! `auth::protect`, so it needs the server token or a device key (`FR-S11`) and passes the
@@ -39,6 +41,7 @@
 //! Ember's owner key (`x-ember-owner`) and the hop-by-hop headers; `Host` names the loopback
 //! port. The response comes back with its hop-by-hop headers removed.
 
+pub mod native;
 mod tar;
 
 use std::sync::Arc;
@@ -222,6 +225,7 @@ struct Web {
     sessions: Arc<Sessions>,
     computers: Arc<Computers>,
     a2a: Arc<A2a>,
+    native: Arc<native::Builds>,
 }
 
 impl Web {
@@ -230,7 +234,7 @@ impl Web {
     }
 }
 
-pub fn router(sessions: Arc<Sessions>, computers: Arc<Computers>, a2a: Arc<A2a>) -> Router {
+pub fn router(sessions: Arc<Sessions>, computers: Arc<Computers>, a2a: Arc<A2a>, native: Arc<native::Builds>) -> Router {
     Router::new()
         .route("/api/a2a/web-screens", axum::routing::post(show))
         .route("/api/web", get(list))
@@ -238,7 +242,13 @@ pub fn router(sessions: Arc<Sessions>, computers: Arc<Computers>, a2a: Arc<A2a>)
         .route("/api/web/{screen}/", get(page_entry).post(page_entry).put(page_entry).patch(page_entry).delete(page_entry))
         .route("/api/web/{screen}/{*path}", get(page).post(page).put(page).patch(page).delete(page))
         .route("/api/web-snapshots/{screen}", get(snapshot))
-        .with_state(Web { sessions, computers, a2a })
+        .route("/api/web-native/{screen}", get(native::status).post(native::start))
+        .route("/api/web-native/{screen}/app", get(native::app))
+        .route(
+            "/api/web-native/{screen}/page",
+            axum::routing::post(native::page).layer(axum::extract::DefaultBodyLimit::max(native::MAX_PAGE_BYTES)),
+        )
+        .with_state(Web { sessions, computers, a2a, native })
 }
 
 // ---- (1) web_screen_show -------------------------------------------------------------------
@@ -404,6 +414,7 @@ async fn one(State(w): State<Web>, Path(id): Path<String>) -> Result<Json<Screen
 
 async fn remove(State(w): State<Web>, Path(id): Path<String>) -> Result<StatusCode, WebError> {
     if delete_screen(w.store(), &id).map_err(internal)? {
+        native::forget(&w, &id).await;
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(not_found())

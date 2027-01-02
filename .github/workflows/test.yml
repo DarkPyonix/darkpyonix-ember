@@ -137,6 +137,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: node --test ember-units/ember-client/tests/js/window-controls.test.js
 
+      - name: Page capture script, in Chrome (FR-L41.1)
+        if: ${{ !cancelled() }}
+        run: node --test ember-units/ember-client/tests/js/web-capture.test.js
+
       - name: Bench matrix summarizer (NFR-N1)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/bench/tests/summarize-matrix.test.sh
@@ -425,9 +429,10 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       # The real-CLI tests (feature `live-cli`) need signed-in accounts, so they run before each
       # release by .github/scripts/release/live-cli.sh (SPEC FR-D6); here they are compiled and linted.
-      - name: cargo clippy (server, live-cli tests)
+      # So is the real native build (`native-build`, FR-L41.5), which test-native-build.yml runs.
+      - name: cargo clippy (server, live-cli and native-build tests)
         working-directory: ember-units/ember-server
-        run: cargo clippy --locked --all-targets --features live-cli -- -D warnings
+        run: cargo clippy --locked --all-targets --features live-cli,native-build -- -D warnings
       - name: cargo test (server)
         working-directory: ember-units/ember-server
         run: cargo test --locked --no-fail-fast

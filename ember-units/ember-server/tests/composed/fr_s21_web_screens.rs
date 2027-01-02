@@ -60,6 +60,12 @@ fn write(path: &Path, text: &str) {
 
 async fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
+    let tools = web::native::Tools::in_folders(vec![dir.path().join("tools")]);
+    world_with(dir, tools).await
+}
+
+/// A world whose native builds (FR-L41.5) use `tools`.
+async fn world_with(dir: tempfile::TempDir, tools: web::native::Tools) -> World {
     let root = dir.path().join("node").canonicalize_or_create();
     write(&root.join("work/page/index.html"), "<h1>dashboard</h1>");
     write(&root.join("work/page/assets/app.js"), "console.log('app')");
@@ -83,7 +89,8 @@ async fn world() -> World {
     let data = dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
     let mcp = McpRegistry::open(store.clone(), &data).unwrap();
-    let app = web::router(sessions.clone(), computers.clone(), a2a.clone()).merge(tools::router(store.clone(), mcp));
+    let native = web::native::Builds::new(data.join("web-native"), tools);
+    let app = web::router(sessions.clone(), computers.clone(), a2a.clone(), native).merge(tools::router(store.clone(), mcp));
     let token = auth::load_or_create_token(&data).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr: SocketAddr = listener.local_addr().unwrap();
@@ -522,6 +529,10 @@ async fn fr_s20_every_route_needs_the_token_and_passes_the_origin_rule() {
             ("GET", format!("/api/web/{id}/")),
             ("GET", format!("/api/web/{id}/index.html")),
             ("GET", format!("/api/web-snapshots/{id}")),
+            ("GET", format!("/api/web-native/{id}?os=linux&arch=x86_64")),
+            ("POST", format!("/api/web-native/{id}")),
+            ("GET", format!("/api/web-native/{id}/app?os=linux&arch=x86_64")),
+            ("POST", format!("/api/web-native/{id}/page")),
         ];
         for (method, uri) in &routes {
             let a = w.send(method, uri, None, &[], None).await;
@@ -535,4 +546,341 @@ async fn fr_s20_every_route_needs_the_token_and_passes_the_origin_rule() {
         assert_eq!(w.owner("GET", &format!("/api/web/{id}/"), None).await.status, StatusCode::OK);
     })
     .await;
+}
+
+// ---- FR-L41.5: the native build ---------------------------------------------------------------
+
+/// The query of an app for this computer.
+fn here() -> String {
+    format!("os={}&arch={}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn this_device() -> Value {
+    json!({ "os": std::env::consts::OS, "arch": std::env::consts::ARCH })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fr_l41_5_a_server_that_cannot_build_says_why() {
+    within(async {
+        let w = world().await;
+        let id = w.show("page", "Dashboard").await.json()["id"].as_str().unwrap().to_string();
+        let uri = format!("/api/web-native/{id}");
+
+        // Another system's app is not built here, whatever tools are installed.
+        let a = w.owner("GET", &format!("{uri}?os=plan9&arch=mips"), None).await;
+        assert_eq!(a.status, StatusCode::OK, "{}", a.text());
+        assert_eq!(a.json()["reason"]["code"], "other_system", "{}", a.text());
+        // The report is there before anything is built.
+        assert_eq!(a.json()["report"]["verdict"], "full", "{}", a.text());
+        assert_eq!(a.json()["build"], json!({ "state": "none" }));
+
+        // This computer has no Rust in its folders.
+        let a = w.owner("GET", &format!("{uri}?{}", here()), None).await;
+        assert_eq!(a.json()["reason"]["code"], "no_rust", "{}", a.text());
+        let a = w.owner("POST", &uri, Some(this_device())).await;
+        assert_eq!(a.status, StatusCode::CONFLICT, "{}", a.text());
+        assert_eq!(a.json()["code"], "no_rust");
+        assert!(a.json()["error"].as_str().unwrap().contains("rustup.rs"), "{}", a.text());
+        let a = w.owner("GET", &format!("{uri}/app?{}", here()), None).await;
+        assert_eq!((a.status, a.json()["code"].clone()), (StatusCode::NOT_FOUND, json!("not_built")));
+
+        // A page with nothing to draw, and a screen that is not there.
+        write(&w.root.join("work/empty/index.html"), "<body><script>go()</script></body>");
+        let empty = w.show("empty", "Empty").await.json()["id"].as_str().unwrap().to_string();
+        let a = w.owner("GET", &format!("/api/web-native/{empty}?{}", here()), None).await;
+        assert_eq!((a.status, a.json()["code"].clone()), (StatusCode::UNPROCESSABLE_ENTITY, json!("not_translatable")));
+        assert_eq!(w.owner("GET", &format!("/api/web-native/nope?{}", here()), None).await.status, StatusCode::NOT_FOUND);
+    })
+    .await;
+}
+
+/// Stand-ins for the tools: `cargo` says its version, writes down the environment it got and
+/// makes a program out of the generated `main.rs`; it waits while `hold` is there and fails
+/// while `broken` is.
+#[cfg(unix)]
+fn install_tools(w: &World, version: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let tools = w._dir.path().join("tools");
+    let script = |name: &str, body: &str| {
+        write(&tools.join(name), &format!("#!/bin/sh\n{body}\n"));
+        std::fs::set_permissions(tools.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let at = tools.display();
+    script("cc", "echo cc 1");
+    script("xcode-select", "echo /tools");
+    script(
+        "cargo",
+        &format!(
+            "export PATH=/usr/bin:/bin\n\
+             if [ \"$1\" = --version ]; then echo 'cargo {version} (x)'; exit 0; fi\n\
+             echo \"$*\" > '{at}/args'; env > '{at}/env'\n\
+             while [ -e '{at}/hold' ]; do sleep 0.05; done\n\
+             if [ -e '{at}/broken' ]; then echo 'error: linking failed' >&2; exit 101; fi\n\
+             for a; do target=\"$a\"; done\n\
+             mkdir -p \"$target/release\" && cp src/main.rs \"$target/release/ember-web-app\""
+        ),
+    );
+    tools
+}
+
+#[cfg(unix)]
+async fn ended(w: &World, id: &str) -> Value {
+    loop {
+        let a = w.owner("GET", &format!("/api/web-native/{id}?{}", here()), None).await;
+        let build = a.json()["build"].clone();
+        if build["state"] != "building" {
+            return build;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fr_l41_5_the_server_builds_the_page_and_hands_out_the_program() {
+    within(async {
+        let w = world().await;
+        let tools = install_tools(&w, "1.101.0");
+        let id = w.show("page", "Dashboard").await.json()["id"].as_str().unwrap().to_string();
+        let uri = format!("/api/web-native/{id}");
+        let app = format!("{uri}/app?{}", here());
+
+        write(&tools.join("hold"), "");
+        let a = w.owner("POST", &uri, Some(this_device())).await;
+        assert_eq!(a.status, StatusCode::ACCEPTED, "{}", a.text());
+        assert_eq!(a.json()["build"]["state"], "building");
+        assert_eq!(a.json()["reason"], Value::Null);
+        // Asked again it is the same build; another screen waits for it to end.
+        assert_eq!(w.owner("POST", &uri, Some(this_device())).await.status, StatusCode::ACCEPTED);
+        let other = w.show("single.html", "Single").await.json()["id"].as_str().unwrap().to_string();
+        let a = w.owner("POST", &format!("/api/web-native/{other}"), Some(this_device())).await;
+        assert_eq!((a.status, a.json()["code"].clone()), (StatusCode::CONFLICT, json!("busy")));
+        assert_eq!(w.owner("GET", &app, None).await.status, StatusCode::NOT_FOUND);
+
+        std::fs::remove_file(tools.join("hold")).unwrap();
+        assert_eq!(ended(&w, &id).await, json!({ "state": "done" }));
+        let a = w.owner("GET", &app, None).await;
+        assert_eq!(a.status, StatusCode::OK, "{}", a.text());
+        assert_eq!(a.content_type(), "application/octet-stream");
+        assert!(a.text().contains("dashboard"), "{}", a.text());
+
+        // The crates of the lock file, and nothing of this server's environment but the list.
+        let args = std::fs::read_to_string(tools.join("args")).unwrap();
+        assert!(args.starts_with("build --release --locked --target-dir "), "{args}");
+        let env = std::fs::read_to_string(tools.join("env")).unwrap();
+        assert!(env.contains("CARGO_BUILD_JOBS="), "{env}");
+        assert!(!env.contains("CARGO_MANIFEST_DIR="), "a variable of the server reached the build: {env}");
+
+        // The page changed: what was built is not its app any more.
+        write(&w.root.join("work/page/index.html"), "<h1>second</h1>");
+        assert_eq!(ended(&w, &id).await, json!({ "state": "none" }));
+        assert_eq!(w.owner("GET", &app, None).await.status, StatusCode::NOT_FOUND);
+
+        // A failed build shows cargo's words and can be asked for again.
+        write(&tools.join("broken"), "");
+        assert_eq!(w.owner("POST", &uri, Some(this_device())).await.status, StatusCode::ACCEPTED);
+        assert_eq!(ended(&w, &id).await, json!({ "state": "failed", "error": "error: linking failed" }));
+        std::fs::remove_file(tools.join("broken")).unwrap();
+        assert_eq!(w.owner("POST", &uri, Some(this_device())).await.status, StatusCode::ACCEPTED);
+        assert_eq!(ended(&w, &id).await, json!({ "state": "done" }));
+        assert!(w.owner("GET", &app, None).await.text().contains("second"));
+
+        // Removing the screen removes its program.
+        let kept = w._dir.path().join("data/web-native/apps").join(&id);
+        assert!(kept.is_dir());
+        assert_eq!(w.owner("DELETE", &format!("/api/web/{id}"), None).await.status, StatusCode::NO_CONTENT);
+        assert!(!kept.exists());
+    })
+    .await;
+}
+
+/// FR-L41.1 (4): a page drawn by script is built from what a window captured, and only when the
+/// capture is named. What was typed into it is not in the answer or the program.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fr_l41_5_a_captured_page_is_built_in_place_of_the_file() {
+    within(async {
+        let w = world().await;
+        install_tools(&w, "1.101.0");
+        write(&w.root.join("work/drawn/index.html"), "<body><div id=r></div><script>draw()</script></body>");
+        let id = w.show("drawn", "Drawn").await.json()["id"].as_str().unwrap().to_string();
+        let uri = format!("/api/web-native/{id}");
+        let capture = |html: &str| json!({ "base": "", "html": html });
+
+        let html = "<title>Dash</title><table><tr><td>Seoul<td>42</table><input value=typed-name><script></script>";
+        let a = w.owner("POST", &format!("{uri}/page"), Some(capture(html))).await;
+        assert_eq!(a.status, StatusCode::CREATED, "{}", a.text());
+        let page = a.json()["page"].as_str().unwrap().to_string();
+
+        let a = w.owner("GET", &format!("{uri}?{}&page={page}", here()), None).await;
+        assert_eq!(a.json()["contents"], json!({ "title": "Dash", "text": "Seoul 42", "chars": 8, "images": 0 }), "{}", a.text());
+        assert_eq!(a.json()["build"]["state"], "none");
+        assert!(!a.text().contains("typed-name"), "{}", a.text());
+        // Without the name it is the file, which has no words.
+        let a = w.owner("GET", &format!("{uri}?{}", here()), None).await;
+        assert_eq!(a.json()["contents"]["text"], "", "{}", a.text());
+
+        let wanted = json!({ "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "page": page });
+        let a = w.owner("POST", &uri, Some(wanted)).await;
+        assert_eq!(a.status, StatusCode::ACCEPTED, "{}", a.text());
+        let app = format!("{uri}/app?{}&page={page}", here());
+        let program = loop {
+            let a = w.owner("GET", &app, None).await;
+            if a.status == StatusCode::OK {
+                break a.text();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert!(program.contains("Seoul") && !program.contains("typed-name"), "{program}");
+        assert_eq!(w.owner("GET", &format!("{uri}/app?{}", here()), None).await.json()["code"], "not_built");
+
+        // The next capture takes its place, and a screen that is not there has none.
+        assert_eq!(w.owner("POST", &format!("{uri}/page"), Some(capture("<p>next"))).await.status, StatusCode::CREATED);
+        let a = w.owner("GET", &app, None).await;
+        assert_eq!((a.status, a.json()["code"].clone()), (StatusCode::NOT_FOUND, json!("no_page")));
+        let a = w.owner("POST", "/api/web-native/nope/page", Some(capture("<p>x"))).await;
+        assert_eq!(a.status, StatusCode::NOT_FOUND);
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fr_l41_5_an_old_rust_is_named() {
+    within(async {
+        let w = world().await;
+        install_tools(&w, "1.80.1");
+        let id = w.show("page", "Dashboard").await.json()["id"].as_str().unwrap().to_string();
+        let a = w.owner("GET", &format!("/api/web-native/{id}?{}", here()), None).await;
+        assert_eq!(a.json()["reason"]["code"], "old_rust", "{}", a.text());
+        assert!(a.json()["reason"]["error"].as_str().unwrap().contains("1.80.1"), "{}", a.text());
+    })
+    .await;
+}
+
+/// The same with this computer's own cargo and compiler, and the built app started on a screen.
+/// It needs the network, a display and many minutes, so only `test-native-build.yml` runs it. The
+/// line that starts `NATIVE-BUILD` holds what it measured.
+#[cfg(all(unix, feature = "native-build"))]
+mod native_build {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
+
+    /// What compose-rust prints once a window's first frame is drawn.
+    const FIRST_FRAME: &str = "compose-rust: first frame drawn";
+    /// The longest the app may take to draw it. A CI runner draws without a graphics card.
+    const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(120);
+
+    const PAGE: &str = r##"<!doctype html>
+<html lang="en"><head><title>Sales {board}</title>
+<link rel="stylesheet" href="assets/site.css">
+<style>.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }</style>
+</head><body>
+<header style="display: flex; gap: 8px"><h1>Sales {2027}</h1><img src="assets/mark.svg" alt="mark"></header>
+<main class="grid">
+  <section><h2>Cities</h2><table><thead><tr><th>City</th><th>Sold</th></tr></thead>
+  <tbody><tr><td>서울</td><td>42</td></tr><tr><td>Busan</td><td>17</td></tr></tbody></table></section>
+  <section><h2>Chart</h2><svg width="120" height="40" viewBox="0 0 120 40"><rect width="42" height="40" fill="currentColor"/></svg>
+  <ul><li>one</li><li><a href="#x">two</a></li></ul></section>
+  <form><label for="q">Query</label><input id="q" type="text" value="a"><select><option selected>One</option></select><button>Go</button></form>
+</main></body></html>"##;
+
+    /// The build of `id`, asked for and waited for, and the seconds it took.
+    async fn build(w: &World, id: &str) -> u64 {
+        let begun = Instant::now();
+        let a = w.owner("POST", &format!("/api/web-native/{id}"), Some(this_device())).await;
+        assert_eq!(a.status, StatusCode::ACCEPTED, "{}", a.text());
+        // The server ends a build after an hour by itself. Each question starts cargo and the
+        // compiler for their versions, so they are seconds apart.
+        let end = loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let a = w.owner("GET", &format!("/api/web-native/{id}?{}", here()), None).await;
+            let build = a.json()["build"].clone();
+            if build["state"] != "building" {
+                break build;
+            }
+        };
+        assert_eq!(end["state"], "done", "{}", end["error"].as_str().unwrap_or_default());
+        begun.elapsed().as_secs()
+    }
+
+    fn size_of(path: &Path) -> u64 {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        if !meta.is_dir() {
+            return meta.len();
+        }
+        std::fs::read_dir(path).unwrap().map(|e| size_of(&e.unwrap().path())).sum()
+    }
+
+    /// Starts `program` with its output in `log`, and ends it once its window has drawn.
+    fn first_frame(program: &Path, log: &Path) -> Duration {
+        let out = std::fs::File::create(log).unwrap();
+        let begun = Instant::now();
+        let mut app = Command::new(program)
+            .stdin(Stdio::null())
+            .stdout(out.try_clone().unwrap())
+            .stderr(out)
+            .spawn()
+            .expect("the built app starts");
+        let said = || String::from_utf8_lossy(&std::fs::read(log).unwrap()).into_owned();
+        let drawn = loop {
+            if said().contains(FIRST_FRAME) {
+                break Ok(begun.elapsed());
+            }
+            if let Some(status) = app.try_wait().unwrap() {
+                break Err(format!("the app ended ({status}) before its window drew"));
+            }
+            if begun.elapsed() > FIRST_FRAME_TIMEOUT {
+                break Err(format!("no window drew within {} s", FIRST_FRAME_TIMEOUT.as_secs()));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let _ = app.kill();
+        let _ = app.wait();
+        drawn.unwrap_or_else(|why| panic!("{why}:\n{}", said()))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn fr_l41_5_a_real_cargo_builds_an_app_whose_window_draws() {
+        let w = world_with(tempfile::tempdir().unwrap(), web::native::Tools::from_env()).await;
+        let page = w.root.join("work/page");
+        write(&page.join("index.html"), PAGE);
+        write(&page.join("assets/site.css"), "body { margin: 0; font-family: sans-serif; } h1 { color: #336; }");
+        write(
+            &page.join("assets/mark.svg"),
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#c33"/></svg>"##,
+        );
+        // The world's page has a script file that this page does not name.
+        let id = w.show("page", "Sales").await.json()["id"].as_str().unwrap().to_string();
+        let a = w.owner("GET", &format!("/api/web-native/{id}?{}", here()), None).await;
+        assert_eq!(a.json()["reason"], Value::Null, "{}", a.text());
+        assert_eq!(a.json()["report"]["verdict"], "full", "{}", a.text());
+
+        let first = build(&w, &id).await;
+        let a = w.owner("GET", &format!("/api/web-native/{id}/app?{}", here()), None).await;
+        assert_eq!(a.status, StatusCode::OK, "{}", a.text());
+        // What the client does with it: one file in a folder of its own.
+        let program = w._dir.path().join("installed/program");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, &a.body).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let log = w._dir.path().join("app.log");
+        let drawn = tokio::task::spawn_blocking(move || first_frame(&program, &log)).await.unwrap();
+
+        // Another text on the page: only the app itself is built again.
+        write(&page.join("index.html"), &PAGE.replace("Busan", "Daegu"));
+        let next = build(&w, &id).await;
+
+        const MB: u64 = 1_000_000;
+        // The harness leaves the test's name without a line end, so this starts a line.
+        println!(
+            "\nNATIVE-BUILD os={} arch={} first_build_s={first} next_build_s={next} program_mb={} kept_mb={} first_frame_ms={}",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            a.body.len() as u64 / MB,
+            size_of(&w._dir.path().join("data/web-native")) / MB,
+            drawn.as_millis(),
+        );
+    }
 }

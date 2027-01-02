@@ -12,14 +12,15 @@ use compose_rust::{Alignment, TypeRole};
 
 use ember_platform::app_entry::{AppMode, InstallRecord};
 
-use super::components::{AppButton, ButtonKind, EmberCard, InsetPanel, Label, Pill, PillTone, Txt};
+use super::components::{AppButton, ButtonKind, EmberCard, InsetPanel, Label, Pill, PillTone, Txt, WrapLabel};
 use super::session::ICON_GLOBE_SVG;
 use super::shell::NavIcon;
 use super::theme::*;
 use crate::app::installed_apps::*;
+use crate::app::native_app;
 use crate::app::services::{run_shared, try_services};
 use crate::app::web_window::{self, Target};
-use crate::core::api::WebScreen;
+use crate::core::api::{NativeStatus, WebScreen};
 
 /// A list that loads.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +28,15 @@ pub enum Load<T> {
     Loading,
     Ready(T),
     Failed(String),
+}
+
+/// Where the install of a screen's native app stands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NativeStep {
+    Checking,
+    /// The report is shown, and 빌드하고 설치 waits for a click.
+    Checked(NativeStatus),
+    Building,
 }
 
 /// The section's state, shared by its buttons.
@@ -39,6 +49,8 @@ pub struct AppsState {
     /// The app whose 제거 waits for 제거하기.
     pub confirm: MutableState<Option<String>>,
     pub error: MutableState<Option<String>>,
+    /// The screen whose native app is looked at or built.
+    pub native: MutableState<Option<(String, NativeStep)>>,
     /// Whether the PWA window is beside this binary ([`web_window_present`]): without it 열기
     /// and the install buttons are disabled with [`WINDOW_MISSING`].
     pub window: bool,
@@ -58,6 +70,7 @@ impl AppsState {
             busy: remember(|| mutable_state_of(None)),
             confirm: remember(|| mutable_state_of(None)),
             error: remember(|| mutable_state_of(None)),
+            native: remember(|| mutable_state_of(None)),
             window,
         }
     }
@@ -96,9 +109,83 @@ fn finish(st: AppsState, r: Result<Vec<InstallRecord>, AppError>) {
 }
 
 fn do_install(st: AppsState, screen: WebScreen, mode: AppMode) {
-    if start(st, INSTALLING) {
-        run_shared(install(screen, mode), move |r| finish(st, r));
+    if mode == AppMode::Native {
+        check_native(st, screen.id);
+    } else if start(st, INSTALLING) {
+        run_shared(install(screen, mode, None), move |r| finish(st, r));
     }
+}
+
+/// Shows what the screen's native app would lose, before anything is built.
+fn check_native(st: AppsState, screen: String) {
+    if try_services().is_none() || matches!(st.native.get_untracked(), Some((_, NativeStep::Building))) {
+        return;
+    }
+    st.error.set(None);
+    st.native.set(Some((screen.clone(), NativeStep::Checking)));
+    run_shared(native_app::check(screen.clone()), move |r| {
+        // Another screen was chosen, or 취소 clicked, meanwhile.
+        if st.native.get_untracked() != Some((screen.clone(), NativeStep::Checking)) {
+            return;
+        }
+        match r {
+            Ok(status) => st.native.set(Some((screen, NativeStep::Checked(status)))),
+            Err(e) => {
+                st.native.set(None);
+                st.error.set(Some(error_text(&e)));
+            }
+        }
+    });
+}
+
+/// Builds and installs the native app. Other apps can be installed and removed meanwhile.
+fn build_native(st: AppsState, screen: WebScreen) {
+    if try_services().is_none() {
+        return;
+    }
+    st.error.set(None);
+    st.native.set(Some((screen.id.clone(), NativeStep::Building)));
+    run_shared(install(screen, AppMode::Native, None), move |r| {
+        st.native.set(None);
+        match r {
+            Ok(v) => st.installed.set(Load::Ready(v)),
+            Err(e) => st.error.set(Some(error_text(&e))),
+        }
+    });
+}
+
+/// The height the words of a page scroll in.
+const WORDS_HEIGHT: f32 = 160.0;
+
+/// What a native app of the page holds and loses, or why the server cannot build it, with the
+/// button that builds it (SPEC `FR-L41.5` (5)). `captured`: the page is as its window shows it,
+/// not as its file is.
+pub fn NativeCheck(status: &NativeStatus, captured: bool, build: impl FnMut() + 'static, cancel: impl FnMut() + 'static) {
+    let p = ember_theme().palette;
+    { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+        if captured {
+            WrapLabel(native_app::CAPTURED, Fs::Sm, Weight::Regular, Some(paint(p.text)), None);
+        } else if native_app::has_scripts(status) {
+            WrapLabel(native_app::FROM_WINDOW, Fs::Sm, Weight::Regular, Some(paint(p.text)), None);
+        }
+        WrapLabel(&native_app::contents_line(&status.contents), Fs::Xs, Weight::Regular, Some(paint(p.text_2)), None);
+        if !status.contents.text.is_empty() {
+            { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(WORDS_HEIGHT).background(paint(p.surface_2)).padding(SP[1]), {
+                WrapLabel(&status.contents.text, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), None);
+            }) };
+        }
+        WrapLabel(native_app::verdict_line(status.report.verdict), Fs::Sm, Weight::Regular, Some(paint(p.text)), None);
+        for lost in &status.report.items {
+            WrapLabel(&native_app::lost_line(lost), Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+        }
+        if let Some(reason) = &status.reason {
+            WrapLabel(&native_app::reason_line(reason), Fs::Sm, Weight::Regular, Some(paint(p.red.strong)), None);
+        }
+        { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
+            AppButton(native_app::BUILD, None, ButtonKind::Primary, true, status.reason.is_none(), false, build);
+            AppButton(CANCEL, None, ButtonKind::Default, true, true, false, cancel);
+        }) };
+    }) };
 }
 
 fn do_remove(st: AppsState, id: String) {
@@ -108,9 +195,9 @@ fn do_remove(st: AppsState, id: String) {
     }
 }
 
-fn do_open(st: AppsState, id: &str) {
+fn do_open(st: AppsState, app: &InstallRecord) {
     st.error.set(None);
-    if let Err(e) = open(id) {
+    if let Err(e) = open(app) {
         st.error.set(Some(error_text(&e)));
     }
 }
@@ -167,8 +254,8 @@ pub fn AppsBody(st: AppsState) {
                                     Txt(&app.id, TypeRole::Mono, Some(paint(p.muted)), Some(1), None, None, None);
                                 }) };
                             }) };
-                            let id = app.id.clone();
-                            AppButton(OPEN, None, ButtonKind::Default, true, st.window, false, move || do_open(st, &id));
+                            let (this, can_open) = (app.clone(), st.window || app.mode == AppMode::Native);
+                            AppButton(OPEN, None, ButtonKind::Default, true, can_open, false, move || do_open(st, &this));
                             let id = app.id.clone();
                             AppButton(REMOVE, None, ButtonKind::Destructive, true, true, false, move || {
                                 st.confirm.set(Some(id.clone()))
@@ -212,12 +299,23 @@ pub fn AppsBody(st: AppsState) {
                             for offer in &row.offers {
                                 if let Offer::Install(mode) = offer {
                                     let (screen, mode) = (screen.clone(), *mode);
-                                    AppButton(&install_label(mode), None, ButtonKind::Default, true, st.window, false, move || {
+                                    AppButton(&install_label(mode), None, ButtonKind::Default, true, st.window || mode == AppMode::Native, false, move || {
                                         do_install(st, screen.clone(), mode)
                                     });
                                 }
                             }
                         }) };
+                        match st.native.get() {
+                            Some((id, step)) if id == row.screen => match step {
+                                NativeStep::Checking => Label(native_app::CHECKING, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(1)),
+                                NativeStep::Building => WrapLabel(native_app::BUILDING, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), None),
+                                NativeStep::Checked(status) => {
+                                    let screen = screen.clone();
+                                    NativeCheck(&status, false, move || build_native(st, screen.clone()), move || st.native.set(None))
+                                }
+                            },
+                            _ => {}
+                        }
                         for offer in &row.offers {
                             if let Offer::Unavailable(why) = offer {
                                 Label(why, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
@@ -236,7 +334,7 @@ pub fn AppsBody(st: AppsState) {
         Label(t, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(1));
     }
     if let Some(t) = st.error.get() {
-        Label(&t, Fs::Xs, Weight::Regular, Some(paint(p.red.strong)), Some(3));
+        WrapLabel(&t, Fs::Xs, Weight::Regular, Some(paint(p.red.strong)), None);
     }
 }
 
@@ -299,7 +397,7 @@ mod tests {
         let raw = host.rebuild().expect("rebuild").to_vec();
         let mut all = texts(&decode_batch(&raw).expect("decode"));
         all.extend(texts(&decode_batch(host.render_frame(16_000_000).expect("render")).expect("decode")));
-        for want in ["Sales Board", web_window::OPEN_ROW, "sales-board", "온라인 페이지", OPEN, REMOVE, SCREENS_HEADING, "CLI 화면", "오프라인 페이지로 설치", "온라인 페이지로 설치", OFFLINE_NEEDS_SERVER] {
+        for want in ["Sales Board", web_window::OPEN_ROW, "sales-board", "온라인 페이지", OPEN, REMOVE, SCREENS_HEADING, "CLI 화면", "오프라인 페이지로 설치", "온라인 페이지로 설치", "네이티브 (dioxus-compose)로 설치", OFFLINE_NEEDS_SERVER, NATIVE_NEEDS_SERVER] {
             assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
         }
         assert!(!all.iter().any(|t| t == NO_APPS), "{all:?}");
@@ -326,6 +424,45 @@ mod tests {
         }
         let all = card(Some(WINDOW_MISSING));
         assert!(all.iter().any(|t| t == WINDOW_MISSING), "{all:?}");
+    }
+
+    /// SPEC FR-L41.5 (5): the report and the reason are on the screen before anything is built.
+    #[test]
+    fn fr_l41_5_the_native_check_shows_the_report_and_the_reason() {
+        use crate::core::api::{Lost, LostKind, NativeBuild, NativeContents, NativeReason, NativeReport, NativeVerdict};
+        let _guard = crate::app::services::test_guard();
+        let status = NativeStatus {
+            contents: NativeContents { title: "T".into(), text: "서울 42".into(), chars: 5, images: 0 },
+            report: NativeReport {
+                verdict: NativeVerdict::Static,
+                items: vec![Lost { kind: LostKind::ScriptLost, count: 1, first: vec!["<script>".into()] }],
+            },
+            reason: Some(NativeReason { code: "no_rust".into(), error: "x".into() }),
+            build: NativeBuild::None,
+        };
+        let want = [
+            "서울 42".to_string(),
+            native_app::contents_line(&status.contents),
+            native_app::verdict_line(NativeVerdict::Static).to_string(),
+            native_app::lost_line(&status.report.items[0]),
+            native_app::reason_line(status.reason.as_ref().unwrap()),
+            native_app::BUILD.to_string(),
+        ];
+        for (captured, line, other) in
+            [(true, native_app::CAPTURED, native_app::FROM_WINDOW), (false, native_app::FROM_WINDOW, native_app::CAPTURED)]
+        {
+            let status = status.clone();
+            let mut host = Host::new(move || {
+                let status = status.clone();
+                Box::new(Recomposer::new(move || NativeCheck(&status, captured, || {}, || {})))
+            });
+            let raw = host.rebuild().expect("rebuild").to_vec();
+            let all = texts(&decode_batch(&raw).expect("decode"));
+            for want in want.iter().map(String::as_str).chain([line]) {
+                assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
+            }
+            assert!(!all.iter().any(|t| t == other), "{all:?}");
+        }
     }
 
     /// SPEC FR-L41.2: with nothing installed and no screens, the list says so.

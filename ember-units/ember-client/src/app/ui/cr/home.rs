@@ -978,6 +978,29 @@ impl Composer {
         }
     }
 
+    /// 첨부: the platform's file dialog. A platform that has none answers "unavailable", and there
+    /// (and from then on) the button opens the path field instead (FR-L11).
+    fn pick_attachments(&self) {
+        use crate::app::ui::files::{file_picker_available, note_file_picker_unavailable};
+        let (items, open, error) = (self.attachments, self.attachment_open, self.attachment_error);
+        if !file_picker_available() {
+            open.set(!open.get_untracked());
+            return;
+        }
+        compose_rust::FileDialog::open_files().title(crate::app::ui::home::ATTACH_DIALOG_TITLE).show(move |result| match result {
+            compose_rust::FileDialogResult::Chosen { paths, .. } => {
+                let mut staged = items.get_untracked();
+                error.set(crate::app::ui::home::stage_attachments(&mut staged, &paths).err().map(str::to_string));
+                items.set(staged);
+            }
+            compose_rust::FileDialogResult::Cancelled => {}
+            compose_rust::FileDialogResult::Unavailable => {
+                note_file_picker_unavailable();
+                open.set(true);
+            }
+        });
+    }
+
     fn send(&self, ui: &SharedUi) {
         let message = self.typed.get_untracked().trim().to_string();
         let staged = self.attachments.get_untracked();
@@ -1943,9 +1966,9 @@ fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
         ComposerChip(spec, move || open.set(Some(pick)));
     };
     let add = || {
-        let open = c.attachment_open;
+        let c2 = c.clone();
         // `.bigcomposer .attach`: the `plus` icon button named 첨부.
-        super::components::IconButton(shell::ICON_PLUS_SVG, super::a11y::ATTACH, true, move || open.set(!open.get_untracked()));
+        super::components::IconButton(shell::ICON_PLUS_SVG, super::a11y::ATTACH, true, move || c2.pick_attachments());
     };
     let send = || {
         let (c2, ui2) = (c.clone(), ui.clone());
@@ -1974,8 +1997,14 @@ fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                         });
                     }) };
                 }
-                if c.attachment_open.get() {
+                let path_field = c.attachment_open.get();
+                if path_field || !c.attachments.get().is_empty() {
                     Label(ATTACH_HINT, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
+                }
+                if let Some(error) = c.attachment_error.get() {
+                    Label(&error, Fs::Xs, Weight::Regular, Some(paint(p.red.strong)), Some(2));
+                }
+                if path_field {
                     let path = c.attachment_path;
                     let add = c.clone();
                     EmberField(FieldOptions {
@@ -1985,9 +2014,6 @@ fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                         on_submit: Some(Box::new(move |_| add.add_attachment())),
                         ..Default::default()
                     });
-                    if let Some(error) = c.attachment_error.get() {
-                        Label(&error, Fs::Xs, Weight::Regular, Some(paint(p.red.strong)), Some(2));
-                    }
                     let add = c.clone();
                     PickChip("첨부", None, false, false, move || add.add_attachment());
                 }
@@ -3018,6 +3044,29 @@ mod tests {
         for expected in ["file.png", "×", ATTACH_HINT, "파일의 절대 경로"] {
             assert!(all.iter().any(|text| text == expected), "missing {expected}: {all:?}");
         }
+    }
+
+    #[test]
+    fn fr_l11_attach_opens_the_file_dialog_and_shows_what_it_answered() {
+        let _guard = crate::app::services::test_guard();
+        let production = include_str!("home.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(production.contains("super::a11y::ATTACH, true, move || c2.pick_attachments());"));
+        let pick = production.split_once("fn pick_attachments(&self) {").unwrap().1.split_once("\n    }\n").unwrap().0;
+        assert!(pick.contains("compose_rust::FileDialog::open_files()"));
+        assert!(pick.contains("note_file_picker_unavailable();\n                open.set(true);"), "no dialog: the path field");
+        // Picked files and an unreadable one show without the path field.
+        let mut host = Host::new(|| Box::new(Recomposer::new(|| {
+            let c = Composer::new();
+            c.attachments.set(vec![ComposerAttachment { path: "/sample/file.png".into(), name: "file.png".into() }]);
+            c.attachment_error.set(Some(crate::app::ui::home::ATTACH_INVALID.to_string()));
+            ComposerCard(&c, shared_ui(), 720.0, layout(1440.0));
+        })));
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let all = texts(&batch);
+        for expected in ["file.png", ATTACH_HINT, crate::app::ui::home::ATTACH_INVALID] {
+            assert!(all.iter().any(|text| text == expected), "missing {expected}: {all:?}");
+        }
+        assert!(!all.iter().any(|text| text == "파일의 절대 경로"), "{all:?}");
     }
 
     #[test]

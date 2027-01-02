@@ -34,6 +34,8 @@ pub struct ComposerAttachment {
 
 pub const ATTACH_EMPTY: &str = "파일 경로를 입력해 주세요";
 pub const ATTACH_INVALID: &str = "파일 경로를 읽을 수 없습니다";
+/// The title of the file dialog 첨부 opens.
+pub const ATTACH_DIALOG_TITLE: &str = "첨부할 파일 선택";
 pub const ATTACH_HINT: &str = "파일 경로가 메시지에 포함됩니다. 파일 내용은 전송되지 않습니다";
 
 pub fn stage_attachment(items: &mut Vec<ComposerAttachment>, input: &str) -> Result<(), &'static str> {
@@ -48,6 +50,12 @@ pub fn stage_attachment(items: &mut Vec<ComposerAttachment>, input: &str) -> Res
         items.push(ComposerAttachment { path: path.to_string(), name });
     }
     Ok(())
+}
+
+/// Stages every file a file dialog answered with. The first one that cannot be read is the error;
+/// the others are staged all the same.
+pub fn stage_attachments(items: &mut Vec<ComposerAttachment>, paths: &[String]) -> Result<(), &'static str> {
+    paths.iter().fold(Ok(()), |all, path| all.and(stage_attachment(items, path)))
 }
 
 pub fn attachment_message(message: &str, items: &[ComposerAttachment]) -> String {
@@ -1671,6 +1679,11 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].name, "Cargo.toml");
         assert!(attachment_message("hello", &items).contains(path));
+        // A dialog's answer: one unreadable file is said, and the rest is staged.
+        let mut picked = Vec::new();
+        assert_eq!(stage_attachments(&mut picked, &["/no/such/ember-file".into(), path.to_string()]), Err(ATTACH_INVALID));
+        assert_eq!(picked.len(), 1);
+        assert_eq!(stage_attachments(&mut picked, &[]), Ok(()));
         items.remove(0);
         assert_eq!(attachment_message("hello", &items), "hello");
     }

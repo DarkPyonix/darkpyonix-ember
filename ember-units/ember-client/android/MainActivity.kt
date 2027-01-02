@@ -31,6 +31,7 @@ import dev.darkpyonix.composerust.ui.platform.AndroidNotifications
 import dev.darkpyonix.composerust.ui.platform.ComposeRustRuntime
 import dev.darkpyonix.composerust.ui.platform.installSystemChrome
 import dev.darkpyonix.composerust.ui.platform.installZoomLevelStore
+import dev.darkpyonix.ember.HomeScreen
 
 class MainActivity : ComponentActivity() {
     // Registered before the Activity starts, which is the only time the platform allows.
@@ -49,6 +50,9 @@ class MainActivity : ComponentActivity() {
             exportSettings()
         }
         ComposeRustRuntime.load("main")
+        HomeScreen.start(this)
+        // An Activity the system makes again still has the intent it was first opened with.
+        if (savedInstanceState == null) HomeScreen.handle(intent)
         AndroidNotifications.install(this) {
             notificationPermission.launch("android.permission.POST_NOTIFICATIONS")
         }
@@ -86,9 +90,10 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
-    // A press on a notification while this Activity is already running.
+    // A press on a notification, or on an app's shortcut, while this Activity is already running.
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        HomeScreen.handle(intent)
         AndroidNotifications.handle(intent)
     }
 

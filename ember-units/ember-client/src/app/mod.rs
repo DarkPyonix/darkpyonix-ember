@@ -42,6 +42,7 @@ pub mod hub_pairing;
 pub mod editor_backup;
 pub mod app_icon;
 pub mod installed_apps;
+pub mod home_apps;
 pub mod native_app;
 pub mod lifecycle;
 pub mod login_start;

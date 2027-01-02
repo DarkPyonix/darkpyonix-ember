@@ -14,6 +14,7 @@ fn rec() -> InstallRecord {
         entry: Some("report.html".into()),
         icon: Some("icon.png".into()),
         paths: vec!["/home/u/.local/share/applications/dev.darkpyonix.ember.app.sales-board.desktop".into()],
+        port: None,
     }
 }
 

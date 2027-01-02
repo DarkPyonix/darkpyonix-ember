@@ -30,7 +30,7 @@
 //!
 //! Other features: [`fuse`] (`fuse`) and [`projfs`] (`projfs`), the OS front ends of a
 //! [`vfs::Filesystem`]; [`keychain`] (`keychain`), [`login_item`] (`login-item`),
-//! [`app_entry`] and [`app_install`] (`app-entry`),
+//! [`app_entry`], [`app_install`] and [`home_screen`] (`app-entry`),
 //! [`self_update`] (`self-update`), [`webview`] (`webview`).
 
 pub mod file;
@@ -69,6 +69,8 @@ pub mod types;
 pub mod app_entry;
 #[cfg(feature = "app-entry")]
 pub mod app_install;
+#[cfg(feature = "app-entry")]
+pub mod home_screen;
 #[cfg(feature = "fuse")]
 pub mod fuse;
 #[cfg(feature = "keychain")]

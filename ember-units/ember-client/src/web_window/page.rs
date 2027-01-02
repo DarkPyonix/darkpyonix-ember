@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use http::{header, HeaderMap, HeaderName, Method, StatusCode};
 use hyper::body::Bytes;
 
+use ember_platform::app_entry::InstallRecord;
+use ember_platform::app_install::snapshot_dir_in;
+
 use crate::core::api::{Api, WebAnswer, WebRequest, WebRequestError};
 
 /// The page's URL scheme.
@@ -15,9 +18,11 @@ pub const SCHEME: &str = "ember-web";
 /// Redirects one request may take inside its screen, as browsers allow.
 const MAX_REDIRECTS: usize = 20;
 
-/// What an offline page may load: its own files, and what it makes itself.
-pub const OFFLINE_POLICY: &str = "default-src ember-web: data: blob: 'unsafe-inline' 'unsafe-eval'; \
-     form-action ember-web:; base-uri ember-web:";
+/// What an offline page may load: its own files, which are at `own` (`ember-web:` or the page's
+/// origin), and what it makes itself.
+pub fn offline_policy(own: &str) -> String {
+    format!("default-src {own} data: blob: 'unsafe-inline' 'unsafe-eval'; form-action {own}; base-uri {own}")
+}
 
 /// The page's first address.
 pub fn page_url(screen: &str) -> String {
@@ -116,9 +121,70 @@ impl Source {
     pub async fn answer(&self, screen: &str, request: PageRequest) -> Result<PageAnswer, PageError> {
         match self {
             Source::Online(api) => online(api, screen, request).await.map(|(_, answer)| answer),
-            Source::Offline { root, entry } => offline(root, entry, screen, &request),
+            Source::Offline { root, entry } => offline(root, entry, screen, &request, "ember-web:"),
         }
     }
+
+    /// Answers `request` of a page that is at `origin`, an `http` origin of this device
+    /// (`FR-L41.6` (2)). A browser follows a redirect of such a page itself, so one inside the
+    /// screen is passed on with its address below `origin`.
+    pub async fn answer_at(&self, origin: &str, screen: &str, request: PageRequest) -> Result<PageAnswer, PageError> {
+        let api = match self {
+            Source::Online(api) => api,
+            Source::Offline { root, entry } => return offline(root, entry, screen, &request, origin),
+        };
+        let method = Method::from_bytes(request.method.as_bytes()).map_err(|_| PageError::Refused)?;
+        match ask(api, screen, &method, &request.url, &request.headers, Bytes::from(request.body)).await? {
+            Asked::Answer(answer) => finish(answer, request.document),
+            Asked::Moved(url, status) => {
+                let path = page_path(&url, screen).ok_or(PageError::Refused)?;
+                let part = url.split_once('#').map(|(_, part)| format!("#{part}")).unwrap_or_default();
+                Ok(PageAnswer {
+                    status: status.as_u16(),
+                    mime: "text/plain; charset=utf-8".to_owned(),
+                    headers: vec![
+                        ("Location".to_owned(), format!("{origin}/{path}{part}")),
+                        ("Cache-Control".to_owned(), "no-store".to_owned()),
+                    ],
+                    body: Vec::new(),
+                })
+            }
+        }
+    }
+
+    /// The page of the installed offline app `app`, from its folder under `apps`.
+    pub fn of_offline_app(apps: &Path, app: &InstallRecord) -> Source {
+        Source::Offline {
+            root: snapshot_dir_in(apps, &app.id),
+            entry: app.entry.clone().unwrap_or_else(|| "index.html".to_owned()),
+        }
+    }
+}
+
+/// What the main server says to one request.
+enum Asked {
+    Answer(WebAnswer),
+    /// A redirect to this address, which is inside the screen.
+    Moved(String, StatusCode),
+}
+
+async fn ask(
+    api: &Api,
+    screen: &str,
+    method: &Method,
+    url: &str,
+    headers: &[(String, String)],
+    body: Bytes,
+) -> Result<Asked, PageError> {
+    let path = page_path(url, screen).ok_or(PageError::Refused)?.to_owned();
+    let asked = WebRequest { method: method.clone(), path, headers: headers.to_vec(), body };
+    let answer = api.web_request(screen, asked).await.map_err(|e| match e {
+        WebRequestError::Refused => PageError::Refused,
+        WebRequestError::Api(e) => PageError::Failed(e.to_string()),
+    })?;
+    let Some(target) = redirect(&answer) else { return Ok(Asked::Answer(answer)) };
+    let to = resolve(url, target).filter(|u| page_path(u, screen).is_some()).ok_or(PageError::Refused)?;
+    Ok(Asked::Moved(to, answer.status))
 }
 
 /// A `GET` of `url` of the live page of `screen`, with the address its redirects ended at, which
@@ -133,17 +199,14 @@ async fn online(api: &Api, screen: &str, request: PageRequest) -> Result<(String
     let mut body = Bytes::from(request.body);
     let mut url = request.url;
     for _ in 0..=MAX_REDIRECTS {
-        let path = page_path(&url, screen).ok_or(PageError::Refused)?.to_owned();
-        let asked = WebRequest { method: method.clone(), path, headers: request.headers.clone(), body: body.clone() };
-        let answer = api.web_request(screen, asked).await.map_err(|e| match e {
-            WebRequestError::Refused => PageError::Refused,
-            WebRequestError::Api(e) => PageError::Failed(e.to_string()),
-        })?;
-        let Some(target) = redirect(&answer) else {
-            return finish(answer, request.document).map(|answer| (url, answer));
+        let status = match ask(api, screen, &method, &url, &request.headers, body.clone()).await? {
+            Asked::Answer(answer) => return finish(answer, request.document).map(|answer| (url, answer)),
+            Asked::Moved(to, status) => {
+                url = to;
+                status
+            }
         };
-        url = resolve(&url, target).filter(|u| page_path(u, screen).is_some()).ok_or(PageError::Refused)?;
-        let keeps = matches!(answer.status, StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT);
+        let keeps = matches!(status, StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT);
         if !keeps && method != Method::HEAD {
             method = Method::GET;
             body = Bytes::new();
@@ -218,7 +281,7 @@ fn finish(answer: WebAnswer, document: bool) -> Result<PageAnswer, PageError> {
     Ok(PageAnswer { status: answer.status.as_u16(), mime, headers: given_headers(&answer.headers), body: answer.body.to_vec() })
 }
 
-fn offline(root: &Path, entry: &str, screen: &str, request: &PageRequest) -> Result<PageAnswer, PageError> {
+fn offline(root: &Path, entry: &str, screen: &str, request: &PageRequest, own: &str) -> Result<PageAnswer, PageError> {
     if request.method != "GET" && request.method != "HEAD" {
         return Ok(PageAnswer { status: 405, mime: "text/plain; charset=utf-8".to_owned(), headers: Vec::new(), body: Vec::new() });
     }
@@ -231,7 +294,7 @@ fn offline(root: &Path, entry: &str, screen: &str, request: &PageRequest) -> Res
         status: 200,
         mime: mime_of(&file),
         headers: vec![
-            ("Content-Security-Policy".to_owned(), OFFLINE_POLICY.to_owned()),
+            ("Content-Security-Policy".to_owned(), offline_policy(own)),
             ("X-Content-Type-Options".to_owned(), "nosniff".to_owned()),
         ],
         body,
@@ -321,12 +384,12 @@ mod tests {
         std::fs::write(root.join("sub dir/index.html"), "<p>s").unwrap();
         std::fs::write(root.join("data.pdf"), "%PDF").unwrap();
         std::fs::write(dir.path().join("app.json"), "{}").unwrap();
-        let ask = |url: &str| offline(&root, "report.html", "w1", &get(url));
+        let ask = |url: &str| offline(&root, "report.html", "w1", &get(url), "ember-web:");
 
         let page = ask("ember-web://w1/").unwrap();
         assert_eq!((page.status, page.mime.as_str(), &page.body[..]), (200, "text/html; charset=utf-8", &b"<p>r"[..]));
-        assert!(page.headers.contains(&("Content-Security-Policy".into(), OFFLINE_POLICY.into())));
-        assert!(!OFFLINE_POLICY.contains("http"), "{OFFLINE_POLICY}");
+        assert!(page.headers.contains(&("Content-Security-Policy".into(), offline_policy("ember-web:"))));
+        assert!(!offline_policy("ember-web:").contains("http"));
         assert_eq!(ask("ember-web://w1/sub%20dir/?x=1").unwrap().body, b"<p>s");
         assert_eq!(ask("ember-web://w1/data.pdf").unwrap().mime, "application/pdf");
 
@@ -340,7 +403,7 @@ mod tests {
             assert_eq!(ask("ember-web://w1/link.json"), Err(PageError::Refused));
         }
         let post = PageRequest { method: "POST".into(), ..get("ember-web://w1/") };
-        assert_eq!(offline(&root, "report.html", "w1", &post).unwrap().status, 405);
+        assert_eq!(offline(&root, "report.html", "w1", &post, "ember-web:").unwrap().status, 405);
     }
 
     /// SPEC FR-L41.4 (2): the page goes to a redirect's target by itself, and the target cannot

@@ -222,7 +222,9 @@ dirs = "6"
 sha2 = "0.11"
 http = "1"
 http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http1"] }
+# `server`: the page a phone's web screen loads (`src/web_window/local.rs`, FR-L41.6).
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 serde_urlencoded = "0.7"
 # Feature `tls`.
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }

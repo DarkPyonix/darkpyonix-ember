@@ -39,7 +39,7 @@ impl Env {
 }
 
 fn rec(id: &str, title: &str, mode: AppMode) -> InstallRecord {
-    InstallRecord { id: id.into(), screen: "scr_01".into(), mode, title: title.into(), entry: None, icon: None, paths: vec![] }
+    InstallRecord { id: id.into(), screen: "scr_01".into(), mode, title: title.into(), entry: None, icon: None, paths: vec![], port: None }
 }
 
 const EXE: &str = "/opt/Ember/ember-web-window";
@@ -478,4 +478,16 @@ fn fr_l41_5_a_native_app_starts_its_own_program() {
     assert!(install_app(&e.apps, &place, Path::new(EXE), rec("n", "N", AppMode::Native), None, None).is_err());
     assert!(install_program(&e.apps, &place, b"p", rec("o", "O", AppMode::OnlinePage), None).is_err());
     assert!(list_apps(&e.apps).is_empty());
+}
+
+/// SPEC FR-L41.6 (4): a phone's app keeps the port of its page in its record.
+#[test]
+fn fr_l41_6_the_record_keeps_the_port() {
+    let e = env();
+    let first = install_app(&e.apps, &e.place(Os::Linux), Path::new(EXE), rec("one", "One", AppMode::OnlinePage), None, None).unwrap();
+    assert_eq!(first.port, None);
+    keep_port(&e.apps, "one", 20_123).unwrap();
+    assert_eq!(list_apps(&e.apps), vec![InstallRecord { port: Some(20_123), ..first }]);
+    assert_eq!(keep_port(&e.apps, "none", 20_123).unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert_eq!(keep_port(&e.apps, "../one", 20_123).unwrap_err().kind(), io::ErrorKind::InvalidInput);
 }

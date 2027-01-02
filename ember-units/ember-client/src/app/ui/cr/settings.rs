@@ -193,13 +193,16 @@ pub fn SettingsContent() {
                         crate::app::login_start::apply(on);
                     });
                 });
+            }
 
-                // Installed web-screen apps (FR-L41.2): the desktop app only; a phone installs
-                // through its own path (FR-L41 (5)).
+            // Installed web-screen apps: the desktop app (FR-L41.2), and a phone whose home screen
+            // Ember can ask (FR-L41.6).
+            let phone = ember_platform::home_screen::current().is_some();
+            if desktop || phone {
                 { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
                 SectionBlock(
                     crate::app::installed_apps::TITLE,
-                    crate::app::installed_apps::SUBTITLE,
+                    if phone { crate::app::home_apps::SUBTITLE } else { crate::app::installed_apps::SUBTITLE },
                     super::apps::AppsSection,
                 );
             }

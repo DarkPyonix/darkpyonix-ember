@@ -142,6 +142,7 @@ pub fn entry_dir(place: &Place<'_>) -> Option<PathBuf> {
         entry: None,
         icon: None,
         paths: vec![],
+        port: None,
     };
     os_entry_path(place.os, place.home, place.appdata, &probe).and_then(|p| p.parent().map(Path::to_path_buf))
 }
@@ -182,6 +183,22 @@ pub fn install_program(
     install(apps, place, &path, rec, icon, || write_file(&path, program, 0o755))
 }
 
+/// Installs an app on a phone (`FR-L41.6` (5)): its folder and record as [`install_app`] writes them.
+/// A phone has no OS entry of a file: the shortcut is asked of the home screen afterwards
+/// ([`crate::home_screen`]), and the app is installed without it too.
+pub fn install_on_phone(apps: &Path, rec: InstallRecord, icon: Option<Icon<'_>>, snapshot: Option<&[u8]>) -> io::Result<InstallRecord> {
+    install_app(apps, &phone(), Path::new(""), rec, icon, snapshot)
+}
+
+/// Removes an app of a phone: its folder.
+pub fn uninstall_on_phone(apps: &Path, id: &str) -> io::Result<()> {
+    uninstall_app(apps, &phone(), id)
+}
+
+fn phone() -> Place<'static> {
+    Place { os: Os::Android, home: Path::new(""), appdata: None }
+}
+
 fn install(
     apps: &Path,
     place: &Place<'_>,
@@ -198,13 +215,15 @@ fn install(
             return Err(invalid(format!("{:?} is not an icon file name", i.name)));
         }
     }
-    let entry = os_entry_path(place.os, place.home, place.appdata, &rec)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, format!("{:?} has no app list entry made here", place.os)))?;
+    let entry = os_entry_path(place.os, place.home, place.appdata, &rec);
+    if entry.is_none() && place.os != Os::Android {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, format!("{:?} has no app list entry made here", place.os)));
+    }
     let dir = app_dir_in(apps, &rec.id);
     if std::fs::symlink_metadata(&dir).is_ok() {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("the app {} is installed already", rec.id)));
     }
-    if std::fs::symlink_metadata(&entry).is_ok() {
+    if let Some(entry) = entry.as_deref().filter(|e| std::fs::symlink_metadata(e).is_ok()) {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             format!("{} is taken by another app", entry.display()),
@@ -213,19 +232,24 @@ fn install(
     std::fs::create_dir_all(apps)?;
     std::fs::create_dir(&dir)?;
     rec.icon = icon.map(|i| i.name.to_string());
-    rec.paths = vec![entry.to_string_lossy().into_owned()];
+    rec.paths = entry.iter().map(|e| e.to_string_lossy().into_owned()).collect();
     let written = (|| {
         if let Some(i) = icon {
             write_file(&dir.join(i.name), i.bytes, 0o644)?;
         }
         content()?;
         write_file(&record_path_in(apps, &rec.id), rec.to_json().as_bytes(), 0o644)?;
-        write_entry(place, exe, &rec, &dir, &entry, icon)
+        match &entry {
+            Some(entry) => write_entry(place, exe, &rec, &dir, entry, icon),
+            None => Ok(()),
+        }
     })();
     match written {
         Ok(()) => Ok(rec),
         Err(e) => {
-            let _ = remove_entry_path(&entry);
+            if let Some(entry) = &entry {
+                let _ = remove_entry_path(entry);
+            }
             let _ = ignore_missing(std::fs::remove_dir_all(&dir));
             Err(e)
         }
@@ -253,6 +277,17 @@ fn write_entry(place: &Place<'_>, exe: &Path, rec: &InstallRecord, dir: &Path, e
         }
         os => Err(io::Error::new(io::ErrorKind::Unsupported, format!("{os:?} has no app list entry made here"))),
     }
+}
+
+/// Keeps `port` in the record of the installed app `id` (`FR-L41.6` (4)).
+pub fn keep_port(apps: &Path, id: &str, port: u16) -> io::Result<()> {
+    if !valid_id(id) {
+        return Err(invalid(format!("{id:?} is not an app id")));
+    }
+    let path = record_path_in(apps, id);
+    let mut rec = InstallRecord::from_json(&std::fs::read_to_string(&path)?).map_err(|e| bad_data(format!("{}: {e:?}", path.display())))?;
+    rec.port = Some(port);
+    write_file(&path, rec.to_json().as_bytes(), 0o644)
 }
 
 /// Deletes a file or a folder (a macOS bundle); gone already is no error.

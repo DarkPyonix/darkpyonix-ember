@@ -39,7 +39,7 @@ webview = ["dep:tao", "dep:wry"]
 login-item = ["dep:windows-sys"]
 # Installed web-screen apps (SPEC FR-L41.2, #1243): the install record, the OS app-list entry
 # texts, and writing, listing and removing them (`app_install`). ember-client and ember-web-window take it.
-app-entry = ["dep:serde", "dep:serde_json"]
+app-entry = ["dep:serde", "dep:serde_json", "dep:jni"]
 # A short socket directory inside the repository for tests (SPEC FR-D3a,
 # `test_support::ScratchSocketDir`). Units turn it on in their dev-dependencies only.
 test-support = []
@@ -67,6 +67,10 @@ wry = { version = "0.51", optional = true }
 # `Unsupported` elsewhere.
 [target.'cfg(target_os = "linux")'.dependencies]
 fuser = { version = "0.18", optional = true }
+
+# The home screen's shortcuts (`home_screen`, SPEC FR-L41.6); the version compose-rust uses.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21", optional = true }
 
 # Not on Android or iOS, which Velopack does not install and where the keychain crate has no
 # backend. 1.2.161 matches the `vpk` the release job packs with.

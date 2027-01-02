@@ -13,11 +13,13 @@ use std::path::{Path, PathBuf};
 
 use ember_platform::app_entry::{file_name_for, valid_id, AppMode, InstallRecord};
 use ember_platform::app_install::{self, Icon, Place};
+use ember_platform::home_screen::{self, HomeScreen};
 use ember_platform::os::Os;
 
+use crate::app::home_apps::{self, HomeList};
 use crate::app::{app_icon, native_app};
 use crate::web_window::cli::BIN_NAME;
-use crate::core::api::{WebScreen, WebSnapshotError, WebSource};
+use crate::core::api::{Api, WebScreen, WebSnapshotError, WebSource};
 use hyper::body::Bytes;
 
 /// The section of 설정.
@@ -93,6 +95,15 @@ pub fn offers(source: &WebSource) -> Vec<Offer> {
     }
 }
 
+/// [`offers`] on `os`. Android has no native app yet (`FR-L41.3` (c)), so it is not named there.
+fn offers_on(source: &WebSource, os: Os) -> Vec<Offer> {
+    let mut all = offers(source);
+    if os == Os::Android {
+        all.retain(|o| !matches!(o, Offer::Install(AppMode::Native) | Offer::Unavailable(NATIVE_NEEDS_SERVER)));
+    }
+    all
+}
+
 /// Whether an app titled `title` cannot be installed on `os` because an installed one has the
 /// name: macOS and Windows name the OS entry by the title and their file systems ignore case,
 /// Linux names it by the app id.
@@ -109,7 +120,7 @@ pub fn screen_rows(screens: &[WebScreen], installed: &[InstallRecord], os: Os) -
         .iter()
         .filter_map(|s| {
             let taken = name_taken(&s.title, installed, os);
-            let left: Vec<Offer> = offers(&s.source)
+            let left: Vec<Offer> = offers_on(&s.source, os)
                 .into_iter()
                 .filter(|o| match o {
                     Offer::Install(m) => !installed.iter().any(|r| r.screen == s.id && r.mode == *m),
@@ -253,6 +264,9 @@ fn present_window() -> Result<PathBuf, AppError> {
 pub async fn install(screen: WebScreen, mode: AppMode, page: Option<String>) -> Result<Vec<InstallRecord>, AppError> {
     let dir = data_dir()?;
     let api = crate::app::services::services().client.api();
+    if let Some(home) = home_screen::current() {
+        return install_on_phone(dir, api, home, screen, mode).await;
+    }
     // One install of a screen's native app at a time, until its files are written.
     let _building = match mode {
         AppMode::Native => Some(native_app::Building::of(&screen.id)?),
@@ -262,11 +276,7 @@ pub async fn install(screen: WebScreen, mode: AppMode, page: Option<String>) -> 
         AppMode::OnlinePage => Content::Window(present_window()?, None),
         AppMode::OfflinePage => {
             let window = present_window()?;
-            match api.web_snapshot(&screen.id).await {
-                Ok(b) => Content::Window(window, Some(b)),
-                Err(WebSnapshotError::NeedsServer) => return Err(AppError::NeedsServer),
-                Err(WebSnapshotError::Api(e)) => return Err(AppError::Server(e.to_string())),
-            }
+            Content::Window(window, Some(snapshot_of(api, &screen.id).await?))
         }
         AppMode::Native => Content::Program(native_app::program(api, &screen.id, page.as_deref(), native_app::POLL).await?),
     };
@@ -288,6 +298,7 @@ pub async fn install(screen: WebScreen, mode: AppMode, page: Option<String>) -> 
             },
             icon: None,
             paths: vec![],
+            port: None,
         };
         let icon = Some(Icon { name: icon.name, bytes: &icon.bytes });
         match &content {
@@ -299,16 +310,63 @@ pub async fn install(screen: WebScreen, mode: AppMode, page: Option<String>) -> 
     .await
 }
 
+/// [`install`] on a phone (`FR-L41.6` (5)), which offers no native app.
+async fn install_on_phone(
+    dir: PathBuf,
+    api: &Api,
+    home: &'static dyn HomeScreen,
+    screen: WebScreen,
+    mode: AppMode,
+) -> Result<Vec<InstallRecord>, AppError> {
+    let snapshot = match mode {
+        AppMode::OfflinePage => Some(snapshot_of(api, &screen.id).await?),
+        AppMode::OnlinePage | AppMode::Native => None,
+    };
+    let icon = app_icon::of_screen(api, &screen.id).await;
+    blocking(move || {
+        let icon = app_icon::for_os(icon, Os::Android)?;
+        let apps = apps_dir(&dir);
+        home_apps::install(&apps, home, &screen, mode, Some(Icon { name: icon.name, bytes: &icon.bytes }), snapshot.as_deref())?;
+        Ok(app_install::list_apps(&apps))
+    })
+    .await
+}
+
+/// The files of a screen's page, for an offline app.
+async fn snapshot_of(api: &Api, screen: &str) -> Result<Bytes, AppError> {
+    api.web_snapshot(screen).await.map_err(|e| match e {
+        WebSnapshotError::NeedsServer => AppError::NeedsServer,
+        WebSnapshotError::Api(e) => AppError::Server(e.to_string()),
+    })
+}
+
 /// Removes the app `id`: its OS entry and its folder. Returns the apps afterwards.
 pub async fn remove(id: String) -> Result<Vec<InstallRecord>, AppError> {
     let dir = data_dir()?;
     blocking(move || {
-        let homes = app_install::current_homes()?;
         let apps = apps_dir(&dir);
+        if let Some(home) = home_screen::current() {
+            home_apps::remove(&apps, home, &id)?;
+            return Ok(app_install::list_apps(&apps));
+        }
+        let homes = app_install::current_homes()?;
         app_install::uninstall_app(&apps, &Place::current(&homes), &id)?;
         Ok(app_install::list_apps(&apps))
     })
     .await
+}
+
+/// What the home screen holds; `None` on a computer, and when the system does not say.
+pub async fn home_list() -> Option<HomeList> {
+    let home = home_screen::current()?;
+    blocking(move || HomeList::read(home)).await.inspect_err(|e| tracing::warn!("the home screen cannot be read: {e:?}")).ok()
+}
+
+/// Has the launcher ask for the shortcut of `app` again (홈 화면에 추가).
+pub async fn add_to_home(app: InstallRecord) -> Result<(), AppError> {
+    let Some(home) = home_screen::current() else { return Ok(()) };
+    let dir = data_dir()?;
+    blocking(move || home_apps::add(&apps_dir(&dir), home, &app)).await
 }
 
 /// Opens the app `rec`, as its OS entry does: a native app's own program, else the web screen
@@ -348,7 +406,7 @@ mod tests {
     }
 
     fn installed(screen: &str, mode: AppMode) -> InstallRecord {
-        InstallRecord { id: "x".into(), screen: screen.into(), mode, title: "X".into(), entry: None, icon: None, paths: vec![] }
+        InstallRecord { id: "x".into(), screen: screen.into(), mode, title: "X".into(), entry: None, icon: None, paths: vec![], port: None }
     }
 
     /// SPEC FR-L41 (3), FR-L41.2: a conversation's page offers the three modes; a
@@ -388,6 +446,16 @@ mod tests {
         assert_eq!(rows[1].title, "웹 화면");
         let rows = screen_rows(&screens, &[installed("s1", AppMode::OnlinePage), installed("s1", AppMode::OfflinePage), installed("s1", AppMode::Native), installed("s2", AppMode::OnlinePage)], Os::Linux);
         assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    /// SPEC FR-L41.6, FR-L41.3: a phone offers a conversation's page online and offline, and a CLI's
+    /// page online with the reason it has no offline page.
+    #[test]
+    fn fr_l41_6_a_clis_page_has_no_offline_mode() {
+        let screens = [screen("s1", "Board", files()), screen("s2", "Tool", WebSource::Cli { cli: "t".into() })];
+        let rows = screen_rows(&screens, &[], Os::Android);
+        assert_eq!(rows[0].offers, [Offer::Install(AppMode::OnlinePage), Offer::Install(AppMode::OfflinePage)]);
+        assert_eq!(rows[1].offers, [Offer::Install(AppMode::OnlinePage), Offer::Unavailable(OFFLINE_NEEDS_SERVER)]);
     }
 
     /// SPEC FR-L41.2 (#1549): where the OS entry is named by the title, a screen whose title an

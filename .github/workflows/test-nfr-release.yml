@@ -1,0 +1,72 @@
+# Measures the memory of a released Ember on Windows (NFR-L1) without building anything, in minutes.
+# ci.yml calls it when its input `nfr_release` is on. Run it before test-nfr.yml, whose Windows job
+# builds for an hour: it takes the same readings with the same script.
+#
+# The app has no server here, because a release has none for Windows: it is on its main screen with
+# nothing to show. Home with data is measured by test-nfr.yml. There is no limit to pass: the job
+# fails only when a value could not be read.
+name: NFR-L1 of the release
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  RELEASE: v0.6.0
+
+jobs:
+  released-app:
+    name: Measure the released app (windows-2022)
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Self-test .github/scripts/measure/nfr-l1.py
+        run: python -I .github/scripts/measure/tests/test_nfr_l1.py
+      - name: Download the released app and check its sum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          zip="ember-app-$RELEASE-windows-x86_64.zip"
+          mkdir -p .scratch/release && cd .scratch/release
+          gh release download "$RELEASE" -R "$GITHUB_REPOSITORY" -p "$zip" -p SHA256SUMS
+          grep "$zip\$" SHA256SUMS | sha256sum -c -
+          unzip -q "$zip" -d app
+          ls -l app
+      # The pinned toolkit's own tool. A runner's screen is smaller than Ember's window.
+      - name: Build the display scale tool and take the largest screen
+        run: |
+          rev="$(sed -nE 's/^compose-rust = .*rev = "([0-9a-f]{40})".*/\1/p' ember-units/ember-client/Cargo.toml)"
+          cd .scratch/release
+          curl -fsSL --retry 3 -o set-display-scale.c "https://raw.githubusercontent.com/DarkPyonix/compose-rust/$rev/.github/scripts/set-display-scale.c"
+          clang -O2 -o set-display-scale.exe set-display-scale.c
+          ./set-display-scale.exe 100 --largest
+      - name: Measure at a display scale of 100%
+        run: |
+          set -o pipefail
+          python .github/scripts/measure/nfr-l1.py --app .scratch/release/app/ember-app.exe --state alone --rest 30 --scale 100 --map nfr-map | tee nfr.out
+      - name: Measure at a display scale of 200%
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          .scratch/release/set-display-scale.exe 200 --fit
+          python .github/scripts/measure/nfr-l1.py --app .scratch/release/app/ember-app.exe --state alone --rest 30 --scale 200 --map nfr-map | tee -a nfr.out
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          { echo "### NFR-L1, $RELEASE (windows-2022)"; echo '```'; grep -E '^(NFR-L1|run |state=)' nfr.out || echo "no measurement"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the numbers
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nfr-l1-release-windows
+          path: |
+            nfr.out
+            nfr-map
+          if-no-files-found: warn
+          retention-days: 30

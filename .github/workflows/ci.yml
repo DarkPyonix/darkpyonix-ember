@@ -51,6 +51,11 @@ on:
         type: boolean
         required: false
         default: false
+      nfr_release:
+        description: "Memory of the released Windows app: downloads it, builds nothing, takes minutes"
+        type: boolean
+        required: false
+        default: false
       native_build:
         description: "Native build: build a web page as a native app with the real cargo and open it, on macOS and Linux"
         type: boolean
@@ -124,6 +129,12 @@ jobs:
     uses: ./.github/workflows/test-nfr.yml
     secrets: inherit
 
+  test_nfr_release:
+    name: Measure the released Windows app
+    if: ${{ !inputs.browser_loop && inputs.nfr_release }}
+    uses: ./.github/workflows/test-nfr-release.yml
+    secrets: inherit
+
   test_native_build:
     name: Run the native build test
     if: ${{ !inputs.browser_loop && inputs.native_build }}
@@ -148,7 +159,7 @@ jobs:
   result:
     name: Report the checks result
     if: always()
-    needs: [test, test_ose, test_windows_preview, test_vscode_extension, test_intellij_plugin, test_previews, test_nfr, test_native_build, test_window_cookies, test_browser_loop]
+    needs: [test, test_ose, test_windows_preview, test_vscode_extension, test_intellij_plugin, test_previews, test_nfr, test_nfr_release, test_native_build, test_window_cookies, test_browser_loop]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

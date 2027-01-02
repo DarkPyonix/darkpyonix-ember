@@ -1904,7 +1904,7 @@ pub mod page {
                 }
             }
             MdBlock::Code { lang, text } => rsx! {
-                div { "data-lang": "{lang}", style: "margin:var(--sp1) 0; padding:var(--sp1) var(--sp2); background:var(--surface-2); border-radius:var(--r-xs); font-family:var(--mono); font-size:var(--fs-xs); white-space:pre; overflow-x:auto;", "{text}" }
+                div { "data-lang": "{lang}", style: "margin:var(--sp1) 0; padding:var(--sp1) var(--sp2); background:var(--surface-2); border-radius:var(--r-xs); font-family:var(--mono); font-size:var(--fs-xs); white-space:pre-wrap;", "{text}" }
             },
             MdBlock::Rule => rsx! { div { role: "separator", style: "border-top:1px solid var(--line); margin:var(--sp1) 0;" } },
         }

@@ -2265,6 +2265,59 @@ fn fr_e3_hover_renders_markdown_instead_of_raw_syntax() {
     super::set_hover_rect((0, 0, 0), None);
 }
 
+/// FR-E3, #1647: nothing in the card runs past its right edge. A long line of code wraps, as in
+/// Code-OSS, and so does a single word with no place to break.
+#[test]
+fn fr_e3_a_long_line_wraps_inside_the_hover_card() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open_styled();
+    page.click_row();
+    page.deliver(opened(7));
+    let word = "W".repeat(200);
+    let signature = format!("fn open({})", ["a_rather_long_parameter: Option<String>"; 8].join(", "));
+    let value = format!("```short\nfn f()\n```\n\n```long\n{signature}\n```\n\n```word\n{word}\n```\n\n{word}\n\n- {word}");
+    page.deliver(SessionUpdate::Hover(crate::editor::hover::HoverPopup {
+        doc: uri().key(),
+        generation: 7,
+        pos: crate::editor::WidgetPos::new(0, 5),
+        range: Some(crate::editor::WidgetRange::new(crate::editor::WidgetPos::new(0, 3), crate::editor::WidgetPos::new(0, 7))),
+        diagnostics: vec![word.clone()],
+        contents: vec![crate::editor::hover::MarkdownString { value, is_trusted: false, support_theme_icons: false, support_html: false, raw: serde_json::Value::Null }],
+        complete: true,
+    }));
+    super::set_hover_rect((7, 0, 3), Some(compose_rust::code::CodeRect::new(40.0, 60.0, 2.0, 18.0)));
+    page.redraw();
+    let card = page.find("data-ed", "hover-card").expect("the card");
+    let code = |page: &Page, lang: &str| page.find("data-lang", lang).unwrap_or_else(|| panic!("the {lang} block"));
+    let (short, long, one_word) = (code(&page, "short"), code(&page, "long"), code(&page, "word"));
+    // The blocks that hold the word alone: the diagnostic, the paragraph and the list's text.
+    let doc = page.dom.document();
+    let mut of_word: Vec<NodeId> = Vec::new();
+    let mut open = vec![card];
+    while let Some(id) = open.pop() {
+        let node = doc.get_node(id).expect("node");
+        // A bare `div` only wraps the block that is looked for.
+        let wrapper = node.element_data().is_some_and(|e| &*e.name.local == "div") && page.attr(id, "style").is_none();
+        if id != one_word && !wrapper && node.element_data().is_some() && node.text_content() == word {
+            of_word.push(id);
+        } else {
+            open.extend(node.children.iter().copied());
+        }
+    }
+    assert_eq!(of_word.len(), 3, "the diagnostic, the paragraph and the list item's text");
+    let mut nodes = vec![("card", card), ("short", short), ("long", long), ("word", one_word)];
+    nodes.extend(of_word.iter().map(|id| ("text", *id)));
+    let boxes = page.boxes(&nodes);
+    let (card, line) = (boxes[0], boxes[1].3);
+    assert!(card.2 <= 480.0 && line > 0.0, "{boxes:?}");
+    for (i, (name, _)) in nodes.iter().enumerate().skip(2) {
+        let (x, _, width, height) = boxes[i];
+        assert!(x + width <= card.0 + card.2 + 0.5, "{name} {i} runs past the card: {boxes:?}");
+        assert!(height > line * 1.5, "{name} {i} stays on one line: {boxes:?}");
+    }
+    super::set_hover_rect((0, 0, 0), None);
+}
+
 #[test]
 fn fr_e3_hover_positioning_uses_window_height() {
     use compose_rust::protocol::HostEvent;

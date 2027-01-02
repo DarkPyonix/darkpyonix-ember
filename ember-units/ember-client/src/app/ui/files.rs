@@ -574,6 +574,8 @@ pub enum HistoryResult {
     Declined,
     Expired,
     Cancelled,
+    /// The other device was removed from the allowed devices.
+    DeviceRemoved,
 }
 
 impl HistoryResult {
@@ -584,6 +586,7 @@ impl HistoryResult {
             HistoryResult::Declined => "거절됨",
             HistoryResult::Expired => "만료됨",
             HistoryResult::Cancelled => "취소됨",
+            HistoryResult::DeviceRemoved => "기기 연결이 끊김",
         }
     }
 }

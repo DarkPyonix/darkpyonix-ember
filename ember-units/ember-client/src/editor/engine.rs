@@ -39,6 +39,7 @@ use crate::editor::widget::{Decoration, DecorationKind, WidgetCommand, WidgetEve
 
 mod actors;
 mod debugging;
+mod format_save;
 mod language;
 
 /// How many versions behind the document an answer of the highlighter may be and still be shown.
@@ -312,6 +313,8 @@ pub enum SessionUpdate {
     Indentation { uri: UriComponents, indentation: crate::editor::indentation::Indentation },
     /// Reopening with an encoding failed; the document is unchanged (FR-L31.7).
     FormatFailed { uri: UriComponents, error: String },
+    /// `editor.formatOnSave` changed the document, and the save now writes it at widget version `version`.
+    FormattedForSave { uri: UriComponents, version: u32 },
     /// Something about a file went wrong that no user action caused: the window shows it.
     FileNotice { uri: Option<UriComponents>, kind: FileNoticeKind, detail: String },
     /// Every language the extensions contribute, for the language mode picker (FR-L31.7).
@@ -425,7 +428,10 @@ pub struct SessionCore {
     /// The write in flight per document key: one at a time, so an older write cannot land after a newer one.
     saving: HashMap<String, Token>,
     /// Documents asked to save while a write was in flight: they are written again, with the text of that time.
-    save_queued: HashSet<String>,
+    /// The value says whether that save formats.
+    save_queued: HashMap<String, bool>,
+    /// Saves that wait for the formatter (`editor.formatOnSave`).
+    format_saves: HashMap<String, format_save::FormatSave>,
     /// Documents whose file changed behind a buffer with edits and where the user has not chosen yet; a
     /// save then is the user's explicit overwrite.
     conflicts: HashSet<String>,
@@ -516,7 +522,8 @@ impl SessionCore {
             secret_writes: HashMap::new(),
             saves: HashMap::new(),
             saving: HashMap::new(),
-            save_queued: HashSet::new(),
+            save_queued: HashMap::new(),
+            format_saves: HashMap::new(),
             conflicts: HashSet::new(),
             reopen: HashMap::new(),
             search_provider: None,
@@ -691,7 +698,8 @@ impl SessionCore {
         let d = self.semantic_due.values().filter_map(|d| d.deadline());
         let e = self.log_poll.deadline();
         let f = self.storage.next_wake();
-        a.chain(b).chain(c).chain(d).chain(e).chain(f).chain(self.debug.next_deadline()).min()
+        let g = self.format_saves.values().map(|s| s.deadline());
+        a.chain(b).chain(c).chain(d).chain(e).chain(f).chain(g).chain(self.debug.next_deadline()).min()
     }
 
     /// Whether any extension storage write, retry, or quarantine is still pending.
@@ -1094,6 +1102,7 @@ impl SessionCore {
         let key = uri.key();
         self.restores.remove(&key);
         self.save_queued.remove(&key);
+        self.end_format_save(&key);
         self.conflicts.remove(&key);
         self.language_close(&key);
         let Some(doc) = self.docs.remove(&key) else { return };
@@ -1183,6 +1192,7 @@ impl SessionCore {
             WidgetEvent::CodeChanged { version, range, text } => self.on_code_changed(&key, version, range, &text),
             WidgetEvent::CodeEditRejected { request_id, base_version, current_version, .. } => {
                 tracing::debug!("ember-editor: EditCode {request_id} on {key} rejected (base {base_version}, now {current_version})");
+                self.format_save_edit_rejected(&key, request_id);
                 let detail = format!("edit {request_id} was not applied: the text changed there (version {base_version}, now {current_version})");
                 self.ui(SessionUpdate::FileNotice { uri: Some(uri.clone()), kind: FileNoticeKind::EditRejected, detail });
             }
@@ -1190,7 +1200,8 @@ impl SessionCore {
                 crate::editor::widget::HoverPhase::Rest => self.on_hover_rest(&key, decoration, pos),
                 crate::editor::widget::HoverPhase::Leave => self.end_hover(),
             },
-            WidgetEvent::CodeSaveRequested { .. } => self.on_save(&key),
+            WidgetEvent::CodeSaveRequested { .. } => self.on_save(&key, true),
+            WidgetEvent::CodeDelaySaveRequested { .. } => self.on_save(&key, false),
             WidgetEvent::DecorationActivated { decoration } => self.on_activated(&key, decoration),
             WidgetEvent::SelectionChanged { active, .. } => self.on_selection_changed(&key, active),
             WidgetEvent::VisibleRangeChanged { first_line, last_line, .. } => self.on_visible_range_changed(&key, first_line, last_line),
@@ -1239,6 +1250,7 @@ impl SessionCore {
         self.schedule_folding(key, delay);
         self.schedule_semantic(key, delay);
         self.touched.insert(key.to_owned());
+        self.format_save_text_changed(key);
     }
 
     fn on_selection_changed(&mut self, key: &str, active: WidgetPos) {
@@ -1411,7 +1423,7 @@ impl SessionCore {
                     self.rpc(call);
                 }
                 self.emit_format(&key);
-                self.on_save(&key);
+                self.on_save(&key, true);
             }
             EncodingMode::Reopen => {
                 if doc.encoding() == encoding {
@@ -1473,13 +1485,18 @@ impl SessionCore {
     // ---- save ---------------------------------------------------------------------------------
 
     /// Save document `key`. One write per document is in flight at a time: a request made meanwhile is
-    /// run when that write is done, with the text the document has then.
-    fn on_save(&mut self, key: &str) {
+    /// run when that write is done, with the text the document has then. With `format`, the formatter
+    /// runs first where `editor.formatOnSave` is on; a request made while it runs is covered by the
+    /// write that follows it.
+    fn on_save(&mut self, key: &str, format: bool) {
         if !self.docs.contains_key(key) {
             return;
         }
         if self.saving.contains_key(key) {
-            self.save_queued.insert(key.to_owned());
+            *self.save_queued.entry(key.to_owned()).or_default() |= format;
+            return;
+        }
+        if self.format_saves.contains_key(key) || (format && self.start_format_save(key)) {
             return;
         }
         self.start_save(key);
@@ -1502,8 +1519,8 @@ impl SessionCore {
         if self.saving.get(key) == Some(&token) {
             self.saving.remove(key);
         }
-        if self.save_queued.remove(key) {
-            self.on_save(key);
+        if let Some(format) = self.save_queued.remove(key) {
+            self.on_save(key, format);
         }
     }
 
@@ -2595,6 +2612,7 @@ impl SessionCore {
         if self.log_poll.take_due(now) {
             self.poll_log_channel();
         }
+        self.run_format_save_deadlines();
         let due_inline: Vec<String> =
             self.inline.iter_mut().filter_map(|(k, s)| s.debounce.take_due(now).then(|| k.clone())).collect();
         for k in due_inline {

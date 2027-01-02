@@ -25,7 +25,7 @@ use ember_network::transfer::mode::ReceiveMode;
 use ember_network::transfer::names::clean_offer_paths;
 use ember_network::transfer::store::{
     DeclaredFile, HistoryRecord, ReceiveWriter, StoreError, StoredFile, TransferDirection,
-    TransferResult,
+    TransferResult, EndReason,
 };
 use ember_network::transport::PeerId;
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,9 @@ pub struct TransferItem {
     pub id: String,
     pub name: String,
     pub device: String,
+    /// The sending device, as the transport authenticated it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
     pub direction: TransferDirection,
     pub total: u64,
     pub done: u64,
@@ -180,6 +183,22 @@ impl PendingOfferItem {
             direction: TransferDirection::Receive,
             size: self.total,
             result,
+            reason: None,
+            timestamp_ms: now,
+        }
+    }
+}
+
+impl TransferItem {
+    fn cancelled(self, now: i64) -> HistoryRecord {
+        HistoryRecord {
+            id: self.id,
+            name: self.name,
+            device: self.device,
+            direction: self.direction,
+            size: self.total,
+            result: TransferResult::Cancelled,
+            reason: None,
             timestamp_ms: now,
         }
     }
@@ -210,6 +229,8 @@ impl Inner {
     fn missing_offer(&self, id: &str) -> TransferApiError {
         if self.history.iter().any(|r| r.id == id && r.result == TransferResult::Expired) {
             TransferApiError::Expired(id.to_owned())
+        } else if self.history.iter().any(|r| r.id == id && r.reason == Some(EndReason::DeviceRemoved)) {
+            TransferApiError::Forbidden(format!("the device that offered {id} was removed"))
         } else {
             TransferApiError::NotFound(format!("offer {id} not found"))
         }
@@ -246,7 +267,7 @@ impl TransferManager {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        Arc::new(Self {
+        let manager = Arc::new(Self {
             inner: Mutex::new(Inner {
                 received_dir,
                 history_path,
@@ -262,7 +283,55 @@ impl TransferManager {
             }),
             devices,
             computers,
-        })
+        });
+        if let Some(devices) = &manager.devices {
+            let manager = Arc::downgrade(&manager);
+            devices.on_removed(move |peer| {
+                if let Some(manager) = manager.upgrade() {
+                    manager.end_device(peer);
+                }
+            });
+        }
+        manager
+    }
+
+    /// Ends everything of a device that was removed (`FR-F9`): its waiting offers are withdrawn, its
+    /// transfers end and their partial files go. The history says why.
+    fn end_device(&self, peer: &PeerId) {
+        let peer = peer.to_string();
+        let now = now_ms();
+        let mut g = self.inner.lock().unwrap();
+        g.expire_pending(now);
+        let of_peer = |id: &Option<String>| id.as_deref() == Some(peer.as_str());
+        let mut ended: Vec<HistoryRecord> = g
+            .pending_offers
+            .extract_if(.., |offer| of_peer(&offer.peer_id))
+            .map(|offer| offer.ended(TransferResult::Cancelled, now))
+            .collect();
+        let transfers: Vec<TransferItem> = g.transfers.extract_if(.., |tr| of_peer(&tr.peer_id)).collect();
+        for tr in transfers {
+            // A transfer that failed at its end has no writer, and may have left files.
+            let writer = match g.writers.remove(&tr.id) {
+                Some(writer) => Ok(writer),
+                None => ReceiveWriter::open(&g.received_dir, &tr.id, &tr.device, &tr.files, g.limits),
+            };
+            match writer {
+                Ok(writer) => writer.abort(),
+                Err(error) => tracing::warn!(%error, transfer = %tr.id, "the partial files of a removed device could not be opened"),
+            }
+            ended.push(tr.cancelled(now));
+        }
+        if ended.is_empty() {
+            return;
+        }
+        for record in &mut ended {
+            record.reason = Some(EndReason::DeviceRemoved);
+            g.history.insert(0, record.clone());
+        }
+        g.save_history();
+        for record in ended {
+            g.publish(TransferUpdate::Ended(record));
+        }
     }
 
     /// Connect the receiver's state changes to the server push socket.
@@ -371,11 +440,6 @@ impl TransferManager {
         peer_id: Option<&str>,
         files: Vec<DeclaredFile>,
     ) -> Result< serde_json::Value, TransferApiError> {
-        if let Some(pid) = peer_id {
-            if !self.is_peer_registered(pid) {
-                return Err(TransferApiError::Forbidden("NotRegistered: peer is not a registered device".into()));
-            }
-        }
         if files.is_empty() {
             return Err(TransferApiError::BadRequest("the offer has no files".into()));
         }
@@ -390,6 +454,13 @@ impl TransferManager {
         }
 
         let mut g = self.inner.lock().unwrap();
+        // Asked under the lock: a device removed meanwhile is either refused here, or its offer is
+        // in the list when `end_device` looks.
+        if let Some(pid) = peer_id {
+            if !self.is_peer_registered(pid) {
+                return Err(TransferApiError::Forbidden("NotRegistered: peer is not a registered device".into()));
+            }
+        }
         if let Err(e) = g.limits.check_total(total) {
             return Err(TransferApiError::PayloadTooLarge(format!("TooLarge: {e}")));
         }
@@ -471,6 +542,7 @@ impl TransferManager {
             id: offer.id,
             name: label,
             device: offer.from,
+            peer_id: offer.peer_id,
             direction: TransferDirection::Receive,
             total: offer.total,
             done,
@@ -618,6 +690,7 @@ impl TransferManager {
                         direction: tr.direction,
                         size: s.size,
                         result: TransferResult::Done,
+                        reason: None,
                         timestamp_ms: now_ms(),
                     },
                 );
@@ -690,15 +763,7 @@ impl TransferManager {
             .position(|t| t.id == id)
             .ok_or_else(|| TransferApiError::NotFound(format!("transfer {id} not found")))?;
         let tr = g.transfers.remove(pos);
-        let rec = HistoryRecord {
-            id: tr.id,
-            name: tr.name,
-            device: tr.device,
-            direction: tr.direction,
-            size: tr.total,
-            result: TransferResult::Cancelled,
-            timestamp_ms: now_ms(),
-        };
+        let rec = tr.cancelled(now);
         g.history.insert(0, rec.clone());
         g.save_history();
         g.publish(TransferUpdate::Ended(rec.clone()));

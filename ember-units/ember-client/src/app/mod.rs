@@ -96,7 +96,12 @@ pub fn launch() {
             open_windows::WindowHold::Mine(lock) => lock,
             open_windows::WindowHold::Elsewhere => {
                 open_windows::request_show(&args.window_key());
-                std::process::exit(ide::WINDOW_ALREADY_OPEN_EXIT_CODE);
+                // The window of a run that has just ended is about to close. One that stays is
+                // in front now, and is not opened twice.
+                match open_windows::hold_window_after_close(&args.window_key()) {
+                    Some(lock) => Some(lock),
+                    None => std::process::exit(ide::WINDOW_ALREADY_OPEN_EXIT_CODE),
+                }
             }
         };
         // A request from before this window is met by opening it.

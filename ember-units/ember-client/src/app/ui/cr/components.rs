@@ -136,7 +136,7 @@ pub enum Press {
     Ink,
     /// `.list-row`: `surface-2` under the pointer.
     Row,
-    /// `.cs-card`: the border turns `c-grey` under the pointer and nothing is laid over it.
+    /// `.cs-card`, `.rt` and `.rtcard`: the border turns `c-grey` under the pointer and nothing is laid over it.
     Card,
 }
 
@@ -3412,6 +3412,8 @@ mod tests {
         // The launcher's conversation row and the character style card use them.
         assert!(include_str!("launcher.rs").contains("super::components::Press::Row"));
         assert!(include_str!("characters.rs").contains("super::components::Press::Card"));
+        // So does a routine's card (`.rt:hover`, `.rtcard:hover`).
+        assert!(include_str!("routines.rs").split("#[cfg(test)]").next().unwrap().contains("super::components::Press::Card"));
     }
 
     #[test]

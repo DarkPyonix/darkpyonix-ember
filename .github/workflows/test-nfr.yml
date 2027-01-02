@@ -50,22 +50,14 @@ jobs:
       - name: Linux libraries (renderer build, X server, software GL)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libx11-dev libxext-dev libgl1-mesa-dev libfontconfig1-dev libfreetype-dev xvfb libgl1-mesa-dri
-      - name: Fetch the renderer
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./.github/scripts/preview/fetch-renderer.ps1 -Out "$env:RUNNER_TEMP\renderer" -CargoLock ember-units/ember-client/Cargo.lock
+      # As the release builds them: the toolkit's build script fetches the renderer of its own pin,
+      # and the web window gets the one with web content. So what is measured is what ships.
       - name: Build ember-app (release)
         shell: bash
-        env:
-          COMPOSE_RUST_RENDERER_DIR: ${{ runner.temp }}\renderer
-        run: |
-          if [ "$RUNNER_OS" != Windows ]; then unset COMPOSE_RUST_RENDERER_DIR; fi
-          cd ember-units/ember-client && cargo build --release --locked --bin ember-app
+        run: cd ember-units/ember-client && cargo build --release --locked --bin ember-app
       - name: Build ember-web-window (release)
         if: runner.os == 'Windows'
         shell: bash
-        env:
-          COMPOSE_RUST_RENDERER_DIR: ${{ runner.temp }}\renderer
         run: cd ember-units/ember-client && cargo build --release --locked --features web-window --bin ember-web-window
       # The measurement starts a fresh real server per run (no projects), not a demo mode (#1366).
       - name: Build ember-server (release)

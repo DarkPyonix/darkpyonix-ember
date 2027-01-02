@@ -1,8 +1,7 @@
 //! SPEC FR-N1, FR-N3 and FR-N5: client sync, push and revocation over letify, against the real
 //! ember-server binary on loopback (FR-D1 test hooks).
 
-#[path = "server_bin/mod.rs"]
-mod server_bin;
+use crate::server_bin;
 
 use std::time::Duration;
 

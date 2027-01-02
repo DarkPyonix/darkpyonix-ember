@@ -2,8 +2,7 @@
 //! scripted agent. PR-1 (push, gap recovery, version check), FR-L1 (cache), FR-L2 (status),
 //! FR-S6 (lease).
 
-#[path = "server_bin/mod.rs"]
-mod server_bin;
+use crate::server_bin;
 
 use std::time::Duration;
 

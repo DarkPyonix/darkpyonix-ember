@@ -4,8 +4,7 @@
 //! binary (FR-D1 test hooks, `tests/server_bin`). Each scope is written and read back as the
 //! screen reads it, and `effective_mode` gives what applies to the session.
 
-#[path = "server_bin/mod.rs"]
-mod server_bin;
+use crate::server_bin;
 
 use ember_client::core::api::{effective_mode, AccessLevel, AccessScope, Api, ApiError, ToolAccessEdit, ToolKind, ToolMode};
 use ember_client::core::wire::NewSession;

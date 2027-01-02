@@ -2,7 +2,7 @@
 //! port is picked before the server binds it, so another program can take it in between; the server
 //! then ends at once, and the tests must neither wait for it nor fail for it.
 
-mod server_bin;
+use crate::server_bin;
 
 use std::time::{Duration, Instant};
 

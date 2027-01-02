@@ -1,8 +1,7 @@
 //! The schedules wrapper against the real ember-server binary as a subprocess (SPEC FR-A8,
 //! FR-L25, FR-D1), through its `/api/schedules` routes.
 
-#[path = "server_bin/mod.rs"]
-mod server_bin;
+use crate::server_bin;
 
 use ember_client::core::api::Api;
 use ember_client::core::wire::{NewSchedule, RunStatus, ScheduleKind, SchedulePatch, ScheduleTarget};

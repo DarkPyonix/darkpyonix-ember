@@ -10,8 +10,7 @@ use ember_client::core::fs_watch::{FsChangeKind, FsWatch, FsWatchMessage};
 use ember_network::transport::{LetifyConfig, SecretKey};
 use ember_network::{Network, NetworkConfig};
 
-#[path = "server_bin/mod.rs"]
-mod server_bin;
+use crate::server_bin;
 
 const BOUND: Duration = Duration::from_secs(20);
 

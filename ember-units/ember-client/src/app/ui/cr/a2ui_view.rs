@@ -2,10 +2,8 @@
 //!
 //! The conversation's surfaces are rebuilt from its messages ([`A2uiTurns::build`]); a fenced
 //! `a2ui` block draws the surfaces it was the last block to touch, and an earlier block for the
-//! same surface draws a one-line note instead. What the person changes in an input lives in the
-//! transcript's [`A2uiMemory`], on top of what the messages say, until a later message changes
-//! that path. The row that draws a surface keeps none of it: a lazy list drops a row that is
-//! scrolled out of view, with everything the row remembered.
+//! same surface draws a one-line note instead. What the person changes in an input lives in a
+//! per-surface state on top of what the messages say, until a later message changes that path.
 //! A component the toolkit cannot draw yet is a labelled placeholder naming its type, never
 //! dropped.
 
@@ -16,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use chrono::{NaiveDate, NaiveTime, Timelike};
-use compose_rust::runtime::{MutableState, derived_state_of, mutable_state_of, remember_with_key};
+use compose_rust::runtime::{MutableState, key, mutable_state_of, remember, remember_with_key};
 use compose_rust::ui as cu;
 use compose_rust::schema::MediaErrorCode;
 use compose_rust::ui::Modifier;
@@ -64,6 +62,15 @@ pub fn media_failed(type_name: &str, code: MediaErrorCode) -> String {
     format!("{type_name}: {why}")
 }
 
+/// The placeholder text for an Image whose picture the renderer could not draw.
+pub fn image_failed(code: cu::ImageErrorCode) -> &'static str {
+    match code {
+        cu::ImageErrorCode::Unreadable => "Image: 그림을 읽지 못했습니다",
+        cu::ImageErrorCode::TooLarge => "Image: 그림이 너무 큽니다",
+        cu::ImageErrorCode::Unsupported => "Image: 이 기기에서 지원하지 않는 형식입니다",
+    }
+}
+
 /// The placeholder text for a type outside the basic catalog.
 pub fn unknown_label(type_name: &str) -> String {
     format!("{type_name}: 알 수 없는 컴포넌트")
@@ -106,11 +113,11 @@ struct TurnsInner {
     blocks: HashMap<(i64, usize), BlockInfo>,
     /// The block that last touched each surface.
     last: HashMap<String, (i64, usize)>,
+    /// The block that created each surface as it is now.
+    created: HashMap<String, (i64, usize)>,
     /// The line each `a2ui-action` block of the person draws, keyed by (message seq, index of the
     /// `a2ui-action` block within the message).
     actions: HashMap<(i64, usize), String>,
-    /// The block that created each surface as it is now.
-    created: HashMap<String, (i64, usize)>,
     /// The bodies of the blocks applied, so a sent edit can tell when it has come back.
     bodies: HashSet<String>,
 }
@@ -120,14 +127,74 @@ thread_local! {
     static RELEASED: RefCell<HashSet<(String, i64, usize, String)>> = RefCell::new(HashSet::new());
 }
 
-/// The surfaces of one conversation, rebuilt from its messages, and which block draws each.
-#[derive(Debug, Clone, Default)]
-pub struct A2uiTurns {
-    inner: Rc<TurnsInner>,
-    /// Where the person's work in the surfaces is kept. Turns made without [`A2uiTurns::for_view`]
-    /// have none and draw no surface.
-    memory: Option<A2uiMemory>,
+/// What the person did to one surface. The conversation holds it, not the row that draws the
+/// surface, so it is there when the row scrolls away and comes back (NFR-L7).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfaceState {
+    /// Whether the 편집 sheet is open.
+    editing: MutableState<bool>,
+    /// What is typed in the 편집 sheet and not applied yet.
+    draft: MutableState<Option<String>>,
+    pending: MutableState<Option<PendingEdit>>,
+    overrides: MutableState<Vec<Override>>,
+    /// What is chosen in single components, by component and data path.
+    parts: MutableState<HashMap<String, Part>>,
 }
+
+/// What is chosen in one component, apart from the surface's data.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Part {
+    /// The chosen tab of a Tabs.
+    tab: usize,
+    /// Whether a Modal is open.
+    open: bool,
+    /// The filter typed in a ChoicePicker.
+    filter: String,
+    /// The text typed in a field that is not bound to the data, after the value it had then.
+    typed: Option<(String, String)>,
+    /// The address a player or a picture failed with, and the words shown in its place.
+    failed: Option<(String, String)>,
+}
+
+impl SurfaceState {
+    /// A new state. A composable: it lives as long as the caller remembers it.
+    pub fn remember() -> Self {
+        remember(|| Self {
+            editing: mutable_state_of(false),
+            draft: mutable_state_of(None),
+            pending: mutable_state_of(None),
+            overrides: mutable_state_of(Vec::new()),
+            parts: mutable_state_of(HashMap::new()),
+        })
+    }
+
+    fn part(&self, id: &str) -> Part {
+        self.parts.with(|parts| parts.get(id).cloned().unwrap_or_default())
+    }
+
+    /// What to show in the place of the component `id` when `url` failed there.
+    fn failed(&self, id: &str, url: &str) -> Option<String> {
+        self.part(id).failed.filter(|(tried, _)| tried == url).map(|(_, why)| why)
+    }
+
+    /// What a field without a binding shows when the surface gives it `value`: what the person
+    /// typed over that value, if anything.
+    fn typed(&self, id: &str, value: String) -> String {
+        match self.part(id).typed {
+            Some((over, typed)) if over == value => typed,
+            _ => value,
+        }
+    }
+
+    fn set_part(&self, id: &str, change: impl FnOnce(&mut Part)) {
+        self.parts.update(|parts| change(parts.entry(id.to_string()).or_default()));
+    }
+}
+
+/// The surfaces of one conversation, rebuilt from its messages, which block draws each, and what
+/// the person did to each, by surface id.
+#[derive(Debug, Clone, Default)]
+pub struct A2uiTurns(Rc<TurnsInner>, Rc<HashMap<String, SurfaceState>>);
 
 impl A2uiTurns {
     /// Replay every closed `a2ui` block of the conversation's user and assistant messages in
@@ -174,16 +241,13 @@ impl A2uiTurns {
                                 info.surfaces.push(id);
                             }
                         }
+                        if let Err(e) = inner.store.apply_block(&code) {
+                            info.error = Some(e.to_string());
+                        }
                         for m in &messages {
-                            if let Err(e) = inner.store.apply(m) {
-                                info.error = Some(e.to_string());
-                                break;
-                            }
                             if let Message::CreateSurface { surface_id, .. } = m {
                                 inner.created.insert(surface_id.clone(), key);
                             }
-                        }
-                        for m in &messages {
                             if let Message::DeleteSurface { surface_id } = m
                                 && inner.store.get(surface_id).is_none()
                                 && !info.deleted.contains(surface_id)
@@ -201,27 +265,50 @@ impl A2uiTurns {
                 inner.blocks.insert(key, info);
             }
         }
-        Self { inner: Rc::new(inner), memory: None }
+        Self(Rc::new(inner), Rc::default())
     }
 
     /// [`A2uiTurns::build`] for the screen: the pictures of surfaces deleted since the last
-    /// build are released, once per deleting block. `memory` is the transcript's, made with
-    /// `remember_with_key(sid, A2uiMemory::new)` outside the list's rows.
-    pub fn for_view(sid: &str, items: &[TranscriptItem], memory: A2uiMemory) -> Self {
-        let turns = Self { memory: Some(memory), ..Self::build(sid, items) };
+    /// build are released, once per deleting block.
+    pub fn for_view(sid: &str, items: &[TranscriptItem]) -> Self {
+        let turns = Self::build(sid, items);
         turns.release_deleted(&mut |key: &str| crate::app::a2ui_assets::release_surface(key));
         turns
+    }
+
+    /// These surfaces with a [`SurfaceState`] for each. A composable: a state lives as long as
+    /// its surface is in the conversation. An update keeps it, and a surface created again starts
+    /// clean.
+    pub fn remember_states(self) -> Self {
+        let states = self
+            .store()
+            .surfaces()
+            .iter()
+            .map(|s| (s.id.clone(), key(self.state_key(&s.id), SurfaceState::remember)))
+            .collect();
+        Self(self.0, Rc::new(states))
+    }
+
+    /// The key of the person's state of `surface_id`. It names the block that created the surface.
+    fn state_key(&self, surface_id: &str) -> String {
+        let (seq, index) = self.0.created.get(surface_id).copied().unwrap_or_default();
+        format!("{}\u{1f}{seq}\u{1f}{index}", model_key(&self.0.sid, surface_id))
+    }
+
+    /// Whether an 편집 sheet or a Modal of a surface is open.
+    pub fn dialog_open(&self) -> bool {
+        self.1.values().any(|s| s.editing.get() || s.parts.with(|parts| parts.values().any(|p| p.open)))
     }
 
     /// Call `release` with the surface key ([`model_key`]) of every surface a block deleted, the
     /// first time that block is seen on this thread. A rebuild of the same transcript releases
     /// nothing again.
     pub fn release_deleted(&self, release: &mut dyn FnMut(&str)) {
-        for (&(seq, index), info) in &self.inner.blocks {
+        for (&(seq, index), info) in &self.0.blocks {
             for id in &info.deleted {
-                let mark = (self.inner.sid.clone(), seq, index, id.clone());
+                let mark = (self.0.sid.clone(), seq, index, id.clone());
                 if RELEASED.with(|r| r.borrow_mut().insert(mark)) {
-                    release(&model_key(&self.inner.sid, id));
+                    release(&model_key(&self.0.sid, id));
                 }
             }
         }
@@ -229,37 +316,30 @@ impl A2uiTurns {
 
     /// Whether a block with this body has been applied.
     pub fn applied(&self, body: &str) -> bool {
-        self.inner.bodies.contains(body)
+        self.0.bodies.contains(body)
     }
 
     pub fn sid(&self) -> &str {
-        &self.inner.sid
+        &self.0.sid
     }
 
     pub fn store(&self) -> &SurfaceStore {
-        &self.inner.store
+        &self.0.store
     }
 
     pub fn block(&self, seq: i64, index: usize) -> Option<&BlockInfo> {
-        self.inner.blocks.get(&(seq, index))
+        self.0.blocks.get(&(seq, index))
     }
 
     /// The line for the person's `a2ui-action` block `index` of message `seq`; `None` for an
     /// agent's block and one that does not parse, which stay code.
     pub fn action_line(&self, seq: i64, index: usize) -> Option<&str> {
-        self.inner.actions.get(&(seq, index)).map(String::as_str)
-    }
-
-    /// The key of what the person did in `surface_id`. It names the block that created the
-    /// surface, so an update keeps the person's work and a surface created again starts clean.
-    fn memory_key(&self, surface_id: &str) -> String {
-        let (seq, index) = self.inner.created.get(surface_id).copied().unwrap_or_default();
-        format!("{}\u{1f}{seq}\u{1f}{index}", model_key(&self.inner.sid, surface_id))
+        self.0.actions.get(&(seq, index)).map(String::as_str)
     }
 
     /// Whether the block at (`seq`, `index`) is the one that draws `surface_id`.
     pub fn draws(&self, surface_id: &str, seq: i64, index: usize) -> bool {
-        self.inner.last.get(surface_id) == Some(&(seq, index))
+        self.0.last.get(surface_id) == Some(&(seq, index))
     }
 }
 
@@ -351,7 +431,11 @@ pub fn A2uiBlock(turns: &A2uiTurns, seq: i64, index: usize, closed: bool) {
                 continue;
             }
             match turns.store().get(id) {
-                Some(surface) => A2uiSurfaceEditable(turns, surface),
+                Some(surface) => {
+                    if let Some(state) = turns.1.get(id) {
+                        A2uiSurfaceEditable(turns, surface, *state);
+                    }
+                }
                 None => Txt(&closed_note(id), TypeRole::Caption, muted, Some(1), None, None, None),
             }
         }
@@ -359,41 +443,37 @@ pub fn A2uiBlock(turns: &A2uiTurns, seq: i64, index: usize, closed: bool) {
 }
 
 /// A surface with its 편집 sheet wired: actions and applied edits go to the conversation.
-fn A2uiSurfaceEditable(turns: &A2uiTurns, surface: &Surface) {
-    let Some(memory) = turns.memory else {
-        debug_assert!(false, "a surface is drawn from A2uiTurns::for_view");
-        return;
-    };
+fn A2uiSurfaceEditable(turns: &A2uiTurns, surface: &Surface, state: SurfaceState) {
     let sid = turns.sid().to_string();
-    let key = turns.memory_key(&surface.id);
-    let shown = shown_surface(turns, surface, entry(memory.pending, &key).as_ref());
+    let SurfaceState { editing, draft, pending, overrides, .. } = state;
+    let shown = shown_surface(turns, surface, pending.get().as_ref());
     let on_action: Rc<dyn Fn(String)> = {
         let sid = sid.clone();
         Rc::new(move |text: String| send_to_conversation(&sid, text))
     };
-    let on_edit: Rc<dyn Fn(&Surface)> = {
-        let key = key.clone();
-        Rc::new(move |now: &Surface| put(memory.editing, &key, now.to_edit_json()))
-    };
-    A2uiSurfaceView(&sid, &shown, SurfaceMemory { all: memory, key: key.clone() }, on_action, on_edit);
-    if let Some(initial) = entry(memory.editing, &key) {
+    let on_edit: Rc<dyn Fn(String)> = Rc::new(move |_id: String| {
+        draft.set(None);
+        editing.set(true);
+    });
+    SurfaceBody(&sid, &shown, state, on_action, on_edit);
+    if editing.get() {
+        let initial = effective_surface(&shown, &overrides.get_untracked()).to_edit_json();
         // Read once to start the sheet's field: what is typed must not draw the row again.
-        let draft = memory.drafts.get_untracked().remove(&key).unwrap_or_else(|| initial.clone());
-        let (draft_key, apply_key) = (key.clone(), key.clone());
+        let written = draft.get_untracked().unwrap_or_else(|| initial.clone());
         super::a2ui_edit::A2uiEditSheet(
             initial,
-            draft,
-            move |text: String| put(memory.drafts, &draft_key, text),
+            written,
+            move |text: String| draft.set(Some(text)),
             move |text: String| {
                 if let Ok(edited) = shown.parse_edit(&text) {
                     let block = edited.recreate_block();
-                    put(memory.pending, &apply_key, PendingEdit { body: block_body(&block), surface: edited });
-                    forget(memory.overrides, &apply_key);
-                    memory.close_editor(&apply_key);
+                    pending.set(Some(PendingEdit { body: block_body(&block), surface: edited }));
+                    overrides.set(Vec::new());
+                    editing.set(false);
                     send_to_conversation(&sid, block);
                 }
             },
-            move || memory.close_editor(&key),
+            move || editing.set(false),
         );
     }
 }
@@ -471,122 +551,29 @@ pub fn field_needs_text(last_reported: Option<&str>, model: &str) -> bool {
     last_reported.is_some_and(|last| last != model)
 }
 
-/// What the person typed into a text field that is bound to no path, over the value the
-/// messages gave it (`base`). When a later message changes that value the text gives way.
-#[derive(Debug, Clone, PartialEq)]
-struct TypedText {
-    base: String,
-    text: String,
-}
-
-/// The person's work and choices in the surfaces of one transcript: what they typed, ticked,
-/// chose and opened, by surface and component.
-///
-/// It belongs to the transcript, not to the rows: make it with
-/// `remember_with_key(sid, A2uiMemory::new)` where the list is made. A state belongs to the
-/// `remember` call it is made in, so one made in a row goes when the row is scrolled away.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct A2uiMemory {
-    /// The values set on the data model, by surface.
-    overrides: MutableState<HashMap<String, Vec<Override>>>,
-    /// The structure edit sent and not yet back, by surface.
-    pending: MutableState<HashMap<String, PendingEdit>>,
-    /// The surfaces whose 편집 sheet is open, with the JSON it opened with.
-    editing: MutableState<HashMap<String, String>>,
-    /// What an open 편집 sheet holds, once it was typed in, by surface.
-    drafts: MutableState<HashMap<String, String>>,
-    /// The chosen tab, by component.
-    tabs: MutableState<HashMap<String, usize>>,
-    /// Whether a modal is open, by component.
-    modals: MutableState<HashMap<String, bool>>,
-    /// The text of a field bound to no path, by component.
-    texts: MutableState<HashMap<String, TypedText>>,
-    /// The search text of a choice list, by component.
-    filters: MutableState<HashMap<String, String>>,
-}
-
-impl A2uiMemory {
-    /// An empty memory. Call it inside `remember` only: made elsewhere it is never freed.
-    #[allow(clippy::new_without_default)]
-    pub fn new() -> Self {
-        Self {
-            overrides: mutable_state_of(HashMap::new()),
-            pending: mutable_state_of(HashMap::new()),
-            editing: mutable_state_of(HashMap::new()),
-            drafts: mutable_state_of(HashMap::new()),
-            tabs: mutable_state_of(HashMap::new()),
-            modals: mutable_state_of(HashMap::new()),
-            texts: mutable_state_of(HashMap::new()),
-            filters: mutable_state_of(HashMap::new()),
-        }
-    }
-
-    /// Whether a 편집 sheet or a modal is open. The row draws it, so the list must not scroll the
-    /// row away under it.
-    pub fn sheet_open(&self) -> bool {
-        !self.editing.get().is_empty() || self.modals.get().values().any(|open| *open)
-    }
-
-    fn close_editor(&self, key: &str) {
-        forget(self.editing, key);
-        forget(self.drafts, key);
-    }
-}
-
-/// The entry `key` of `map`, read by the scope composing now. Only a change of this entry
-/// draws that scope again, not one of another surface or component.
-fn entry<V: Clone + PartialEq + Send + 'static>(map: MutableState<HashMap<String, V>>, key: &str) -> Option<V> {
-    let key = key.to_string();
-    remember_with_key((map, key.clone()), move || derived_state_of(move || map.with(|m| m.get(&key).cloned()))).get()
-}
-
-fn put<V: Send + 'static>(map: MutableState<HashMap<String, V>>, key: &str, value: V) {
-    map.update(|m| {
-        m.insert(key.to_string(), value);
-    });
-}
-
-fn forget<V: Send + 'static>(map: MutableState<HashMap<String, V>>, key: &str) {
-    map.update(|m| {
-        m.remove(key);
-    });
-}
-
-/// One surface's part of the transcript's memory.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SurfaceMemory {
-    all: A2uiMemory,
-    key: String,
-}
-
-impl SurfaceMemory {
-    /// The key of a component, for the item path it is drawn for.
-    fn component(&self, id: &str, base: Option<&str>) -> String {
-        format!("{}/{id}/{base:?}", self.key)
-    }
-}
-
 // ---- drawing -----------------------------------------------------------------------------------
 
 #[derive(Clone)]
 struct Ctx {
-    /// The surface's key for its pictures ([`model_key`]).
     key: String,
     base: Rc<Surface>,
     eff: Rc<Surface>,
-    memory: SurfaceMemory,
+    state: SurfaceState,
     on_action: Rc<dyn Fn(String)>,
     depth: usize,
 }
 
 const MAX_DEPTH: usize = 32;
 
+/// The key of a component's [`Part`]: a component drawn for each entry of a list has one per entry.
+fn part_id(id: &str, base: Option<&str>) -> String {
+    format!("{id}/{}", base.unwrap_or_default())
+}
+
 impl Ctx {
     fn write(&self, path: &str, value: Value) {
-        self.memory.all.overrides.update(|m| {
-            let list = m.entry(self.memory.key.clone()).or_default();
-            *list = with_override(&self.base, list, path, value);
-        });
+        let next = with_override(&self.base, &self.state.overrides.get_untracked(), path, value);
+        self.state.overrides.set(next);
     }
 
     fn deeper(&self) -> Self {
@@ -645,19 +632,24 @@ fn child_list(ctx: &Ctx, c: &Component, base: Option<&str>) -> Vec<(String, Opti
     }
 }
 
-/// One surface, drawn from its root under a small header with 편집. What the person does in it
-/// is kept in `memory`; `on_edit` gets the surface as the person sees it.
-pub fn A2uiSurfaceView(
+/// One surface, drawn from its root under a small header with 편집.
+pub fn A2uiSurfaceView(sid: &str, surface: &Surface, on_action: Rc<dyn Fn(String)>, on_edit: Rc<dyn Fn(String)>) {
+    let state = key(model_key(sid, &surface.id), SurfaceState::remember);
+    SurfaceBody(sid, surface, state, on_action, on_edit);
+}
+
+/// [`A2uiSurfaceView`] over a person-side state the caller holds.
+fn SurfaceBody(
     sid: &str,
     surface: &Surface,
-    memory: SurfaceMemory,
+    state: SurfaceState,
     on_action: Rc<dyn Fn(String)>,
-    on_edit: Rc<dyn Fn(&Surface)>,
+    on_edit: Rc<dyn Fn(String)>,
 ) {
     let p = ember_theme().palette;
     let key = model_key(sid, &surface.id);
-    let eff = Rc::new(effective_surface(surface, &entry(memory.all.overrides, &memory.key).unwrap_or_default()));
-    let ctx = Ctx { key, base: Rc::new(surface.clone()), eff, memory, on_action, depth: 0 };
+    let eff = Rc::new(effective_surface(surface, &state.overrides.get()));
+    let ctx = Ctx { key, base: Rc::new(surface.clone()), eff, state, on_action, depth: 0 };
     let surface_id = surface.id.clone();
     { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new()
             .fill_max_width()
@@ -666,8 +658,8 @@ pub fn A2uiSurfaceView(
             .padding(SP[2]), {
         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
             Txt(&surface_id, TypeRole::Caption, Some(paint(p.muted)), Some(1), Some(TextOverflow::Ellipsis), Some(1.0), None);
-            let now = ctx.eff.clone();
-            AppButton("편집", None, ButtonKind::Default, true, true, false, move || on_edit(&now));
+            let id = surface_id.clone();
+            AppButton("편집", None, ButtonKind::Default, true, true, false, move || on_edit(id.clone()));
         }) };
         if ctx.eff.root().is_some() {
             draw(&ctx, "root", None);
@@ -931,17 +923,16 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                         .collect()
                 })
                 .unwrap_or_default();
-            let chosen = ctx.memory.all.tabs;
-            let key = ctx.memory.component(&c.id, base);
-            let current = entry(chosen, &key).unwrap_or(0).min(tabs.len().saturating_sub(1));
+            let (state, part) = (ctx.state, part_id(&c.id, base));
+            let current = state.part(&part).tab.min(tabs.len().saturating_sub(1));
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                 { use ::compose_rust::ui::Tabs; Tabs!(current, modifier = Modifier::new().fill_max_width(), color = paint(p.ink), {
                     for (i, (title, _)) in tabs.iter().enumerate() {
+                        let part = part.clone();
                         // The colours of a chosen chip (`FilterChip`): the toolkit's own mark is the
                         // surface's colour, which a surface does not show.
                         let ink = if i == current { p.ink_text } else { p.text_2 };
-                        let key = key.clone();
-                        { use ::compose_rust::ui::Box; Box!(on_click = Some(move || put(chosen, &key, i)), modifier = Modifier::new().padding(SP[2]).selected(i == current), {
+                        { use ::compose_rust::ui::Box; Box!(on_click = Some(move || state.set_part(&part, |p| p.tab = i)), modifier = Modifier::new().padding(SP[2]).selected(i == current), {
                             Txt(title, TypeRole::Body, Some(paint(ink)), Some(1), None, None, None);
                         }) };
                     }
@@ -954,19 +945,19 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
         ComponentKind::Modal => {
             let trigger = c.prop("trigger").and_then(Value::as_str).unwrap_or_default().to_string();
             let body = c.prop("content").and_then(Value::as_str).unwrap_or_default().to_string();
-            let modals = ctx.memory.all.modals;
-            let key = ctx.memory.component(&c.id, base);
-            let open = entry(modals, &key).unwrap_or(false);
-            let open_key = key.clone();
-            { use ::compose_rust::ui::Box; Box!(on_click = Some(move || put(modals, &open_key, true)), {
+            let (state, part) = (ctx.state, part_id(&c.id, base));
+            let to_open = part.clone();
+            { use ::compose_rust::ui::Box; Box!(on_click = Some(move || state.set_part(&to_open, |p| p.open = true)), {
                 draw(&inner, &trigger, base);
             }) };
-            let inner2 = inner.clone();
-            { use ::compose_rust::ui::Dialog; Dialog!(open, move || put(modals, &key, false), content = || {
-                { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().padding(SP[4]), {
-                    draw(&inner2, &body, base);
+            // NFR-L6: a closed dialog is not built.
+            if state.part(&part).open {
+                { use ::compose_rust::ui::Dialog; Dialog!(true, move || state.set_part(&part, |p| p.open = false), content = || {
+                    { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().padding(SP[4]), {
+                        draw(&inner, &body, base);
+                    }) };
                 }) };
-            }) };
+            }
         }
         ComponentKind::Divider => {
             let vertical = c.prop("axis").and_then(Value::as_str) == Some("vertical");
@@ -1073,21 +1064,16 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
         ComponentKind::TextField => {
             let variant = c.prop("variant").and_then(Value::as_str).unwrap_or("shortText");
             let label = label_of("label");
-            let given = label_of("value");
+            let value = label_of("value");
             let placeholder_text = label_of("placeholder");
             let path = bound_path(&c, "value", base);
+            let (state, part) = (ctx.state, part_id(&c.id, base));
+            let given = value;
+            let value = if path.is_none() { state.typed(&part, given.clone()) } else { given.clone() };
             let failed = ctx.checks(&c.id, base);
-            let texts = ctx.memory.all.texts;
-            let field_key = ctx.memory.component(&c.id, base);
-            // A bound field's text is in the data model; any other field's is kept on its own.
-            let value = match entry(texts, &field_key) {
-                Some(typed) if path.is_none() && typed.base == given => typed.text,
-                _ => given.clone(),
-            };
-            // These two are about the field on screen, so they go with it: a field that comes
-            // back starts with `value`.
+            let field_key = format!("{}/{}/{base:?}", ctx.key, c.id);
             let handle = remember_with_key(field_key.clone(), cu::TextFieldHandle::new);
-            let last = remember_with_key(field_key.clone(), || Rc::new(RefCell::new(None::<String>)));
+            let last = remember_with_key(field_key, || Rc::new(RefCell::new(None::<String>)));
             let push = field_needs_text(last.borrow().as_deref(), &value);
             if push {
                 handle.set_text(&value);
@@ -1111,7 +1097,7 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                     *reported.borrow_mut() = Some(v.clone());
                     match &path {
                         Some(path) => w.write(path, Value::String(v)),
-                        None => put(texts, &field_key, TypedText { base: given.clone(), text: v }),
+                        None => state.set_part(&part, |p| p.typed = Some((given.clone(), v))),
                     }
                 })),
                 ..Default::default()
@@ -1182,6 +1168,11 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
             let url = label_of("url");
             let description = label_of("description");
             use crate::app::a2ui_assets::{asset_state, AssetState};
+            // Kept with its URL, so an image that gets another one tries again.
+            let (state, part) = (ctx.state, part_id(&c.id, base));
+            if let Some(why) = state.failed(&part, &url) {
+                return placeholder(&why);
+            }
             match asset_state(&ctx.key, &url) {
                 AssetState::Unsupported => placeholder(IMAGE_UNSUPPORTED),
                 AssetState::Failed(why) => placeholder(&format!("Image: {why}")),
@@ -1204,7 +1195,9 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
                         _ => Modifier::new().fill_max_width().max_height(300.0),
                     };
                     let modifier = if description.is_empty() { modifier } else { modifier.label(&description) };
-                    { use ::compose_rust::ui::Image; Image!(asset, modifier = modifier, content_scale = scale) };
+                    { use ::compose_rust::ui::Image; Image!(asset, modifier = modifier, content_scale = scale, on_error = Some(move |failure: cu::ImageFailure| {
+                        state.set_part(&part, |p| p.failed = Some((url.clone(), image_failed(failure.code()).to_string())));
+                    })) };
                 }
             }
         }
@@ -1224,13 +1217,15 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
             if !media_url_allowed(&url) {
                 return placeholder(&media_refused(name));
             }
-            // Kept by URL, so a surface that gets another one tries again. It goes with the row:
-            // a player that comes back tries again and finds the failure again.
-            let failed = remember_with_key(format!("{}/{}/{base:?}/media/{url}", ctx.key, c.id), || mutable_state_of(None::<MediaErrorCode>));
-            if let Some(code) = failed.get() {
-                return placeholder(&media_failed(name, code));
+            // Kept with its URL, so a surface that gets another one tries again.
+            let (state, part) = (ctx.state, part_id(&c.id, base));
+            if let Some(why) = state.failed(&part, &url) {
+                return placeholder(&why);
             }
-            let on_error = move |failure: cu::MediaFailure| failed.set(Some(failure.code()));
+            let tried = url.clone();
+            let on_error = move |failure: cu::MediaFailure| {
+                state.set_part(&part, |p| p.failed = Some((tried.clone(), media_failed(name, failure.code()))));
+            };
             if video {
                 let poster = label_of("posterUrl");
                 let poster = if poster.is_empty() { None } else { crate::app::a2ui_assets::poster_for(&ctx.key, &poster) };
@@ -1302,9 +1297,8 @@ fn draw_choice_picker(ctx: &Ctx, c: &Component, base: Option<&str>) {
                 .collect()
         })
         .unwrap_or_default();
-    let filters = ctx.memory.all.filters;
-    let filter_key = ctx.memory.component(&c.id, base);
-    let filter = entry(filters, &filter_key).unwrap_or_default();
+    let (state, part) = (ctx.state, part_id(&c.id, base));
+    let filter = state.part(&part).filter;
     let needle = filter.to_lowercase();
     let shown: Vec<(String, String)> =
         options.into_iter().filter(|(l, _)| needle.is_empty() || l.to_lowercase().contains(&needle)).collect();
@@ -1330,12 +1324,13 @@ fn draw_choice_picker(ctx: &Ctx, c: &Component, base: Option<&str>) {
         Txt(&label, TypeRole::Caption, Some(paint(p.muted)), None, None, None, None);
     }
     if filterable {
+        // What was typed before the row scrolled away; the field keeps its own text from there.
+        let typed = remember_with_key(part.clone(), || filter.clone());
         EmberField(FieldOptions {
             fill_max_width: true,
-            // The text a field that comes back starts with; the one on screen keeps its own.
-            text: Some(filter),
             placeholder: "검색".to_string(),
-            on_value_change: Some(Box::new(move |v: String| put(filters, &filter_key, v))),
+            text: (!typed.is_empty()).then_some(typed),
+            on_value_change: Some(Box::new(move |v: String| state.set_part(&part, |p| p.filter = v))),
             ..Default::default()
         });
     }
@@ -1392,9 +1387,7 @@ mod tests {
     fn view() {
         let s = SURFACE.with(|s| s.borrow().clone()).expect("surface");
         let on_action: Rc<dyn Fn(String)> = Rc::new(|t| SENT.with(|v| v.borrow_mut().push(t)));
-        let all = remember_with_key("test-sid", A2uiMemory::new);
-        let memory = SurfaceMemory { all, key: model_key("test-sid", &s.id) };
-        A2uiSurfaceView("test-sid", &s, memory, on_action, Rc::new(|_: &Surface| {}));
+        A2uiSurfaceView("test-sid", &s, on_action, Rc::new(|_| {}));
     }
 
     #[derive(Default)]
@@ -1420,6 +1413,7 @@ mod tests {
                             PropertyKind::OnClick
                                 | PropertyKind::OnValueChange
                                 | PropertyKind::OnMediaError
+                                | PropertyKind::OnImageError
                                 | PropertyKind::OnRangeRequested
                         ) =>
                     {
@@ -1513,6 +1507,26 @@ mod tests {
             IMAGE_UNSUPPORTED.to_string(),
         ] {
             assert!(tree.has_text(&want), "no placeholder {want}");
+        }
+    }
+
+    #[test]
+    fn fr_l43_a2_a_picture_that_cannot_be_drawn_says_so_in_its_place() {
+        let _guard = crate::app::services::test_guard();
+        for (n, code) in [cu::ImageErrorCode::Unreadable, cu::ImageErrorCode::TooLarge, cu::ImageErrorCode::Unsupported].into_iter().enumerate() {
+            let url = format!("data:,GIF89a%01%00broken{n}");
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while crate::app::a2ui_assets::asset_state("broken", &url) == crate::app::a2ui_assets::AssetState::Loading {
+                assert!(std::time::Instant::now() < until, "the picture never settled");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let (mut host, tree) = host_for(&create(&format!(r#"[{{"id":"root","component":"Image","url":"{url}"}}]"#), "{}"));
+            assert!(!tree.has_text(image_failed(code)));
+            let (node, handler) = tree.handler(PropertyKind::OnImageError, None);
+            let (bytes, _) = host.dispatch(HostEvent::new(node, handler, EventPayload::ImageError { code, message: "refused" })).expect("fail");
+            let mut after = Tree::default();
+            after.take(&decode_batch(bytes).expect("decode"));
+            assert!(after.has_text(image_failed(code)), "{}", after.dump);
         }
     }
 
@@ -1850,7 +1864,7 @@ mod tests {
     }
 
     fn assistant(seq: i64, text: &str, streaming: bool) -> TranscriptItem {
-        TranscriptItem::Assistant { seq, text: text.to_string(), streaming }
+        TranscriptItem::Assistant { seq, first_seq: seq, text: text.to_string(), streaming }
     }
 
     #[test]
@@ -1974,14 +1988,13 @@ mod tests {
         static SESSION: RefCell<Option<MutableState<String>>> = const { RefCell::new(None) };
     }
 
-    /// A transcript as the conversation draws it: the memory beside a lazy list of rows.
+    /// A transcript as the conversation draws it: the states beside a lazy list of rows.
     fn transcript() {
-        let session = compose_rust::runtime::remember(|| mutable_state_of("one".to_string()));
+        let session = remember(|| mutable_state_of("one".to_string()));
         SESSION.with(|s| *s.borrow_mut() = Some(session));
         let sid = session.get();
         let items = ITEMS.with(|i| i.borrow().clone());
-        let memory = remember_with_key(sid.clone(), A2uiMemory::new);
-        let turns = A2uiTurns::for_view(&sid, &items, memory);
+        let turns = A2uiTurns::for_view(&sid, &items).remember_states();
         let seqs: Vec<i64> = items
             .iter()
             .filter_map(|item| match item {
@@ -2023,7 +2036,7 @@ mod tests {
         }
 
         fn show(&mut self, start: u32, count: u32) -> Tree {
-            self.event(self.list, EventPayload::RangeRequested { start, count })
+            self.event(self.list, EventPayload::RangeRequested { start, count, first_visible: start, focused: None })
         }
 
         /// Scroll every row out of view and the first one back: what its new nodes get.
@@ -2121,7 +2134,7 @@ mod tests {
     fn fr_l43_a3_an_update_keeps_the_persons_work_and_a_new_surface_starts_clean() {
         let first = assistant(1, &fenced(BOUND, "{}"), false);
         let update = "```a2ui\n{\"version\":\"1.0\",\"updateDataModel\":{\"surfaceId\":\"s\",\"path\":\"/n\",\"value\":\"2\"}}\n```";
-        let key = |items: &[TranscriptItem]| A2uiTurns::build("sid", items).memory_key("s");
+        let key = |items: &[TranscriptItem]| A2uiTurns::build("sid", items).state_key("s");
         let before = key(std::slice::from_ref(&first));
         assert_eq!(key(&[first.clone(), assistant(2, update, false)]), before);
         assert_ne!(key(&[first, assistant(2, &fenced(BOUND, "{}"), false)]), before);

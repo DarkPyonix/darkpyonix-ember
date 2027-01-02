@@ -63,7 +63,6 @@ use super::components::{
     FieldOptions, IconButton, Label, OptionSheet, PickChip, Pill, PillTone, PopExtra, PopKind, PopMenu, PopRow, PopoverMenu, PopoverMenuWith, SearchField, Select, SheetFooter, Txt,
     WrapLabel, SEARCH_FIELD_H_COMPACT,
 };
-use super::transcript_list::{RowMemory, TranscriptList};
 use super::conversation::{
     ConversationView, ICON_SEND_SVG, ICON_TERMINAL_SVG,
 };
@@ -74,6 +73,7 @@ use super::shell::{
     RedBadge,
 };
 use super::theme::*;
+use super::transcript_list::{FOLLOW_NEAR_END_DP, RowStates, Rows, TranscriptRows};
 
 pub const ICON_GRID_SVG: &str = include_str!("../../../../assets/nav/grid.svg");
 pub const ICON_USER_SVG: &str = include_str!("../../../../assets/nav/user.svg");
@@ -1212,10 +1212,7 @@ fn RailMember(m: &Member, project: &str, is_active: bool, on_click: impl FnMut()
     );
 }
 
-/// How close to the end still counts as "at the end", in dp: about one line of the transcript.
-pub const FOLLOW_NEAR_END_DP: f32 = 24.0;
-
-/// Where a pane's transcript scrolls to when its scrollable distance changes, the usual chat
+/// Where a pane's terminal scrolls to when its scrollable distance changes, the usual chat
 /// rule (NFR-L3, #770): to the end on the first layout, and when new content arrives only if
 /// the view was at the end (within [`FOLLOW_NEAR_END_DP`]). A reader who scrolled up keeps the
 /// position. `prev_max` and `prev_offset` are the distance and the offset before the change
@@ -1259,7 +1256,6 @@ pub fn PaneTranscript(session: &str, agent: &str) {
     let p = ember_theme().palette;
     let sid = session.to_string();
     let agent_name = agent.to_string();
-    let memory = remember_with_key(sid.clone(), RowMemory::new);
     // The name of the member's computer, for the approval card's title (#536: a pane's card
     // read 이 컴퓨터에서 because no name was passed).
     let computer = remember_with_key(format!("{sid}:pane-computer"), || mutable_state_of(None::<String>));
@@ -1277,10 +1273,11 @@ pub fn PaneTranscript(session: &str, agent: &str) {
             .client
             .read(|st| st.transcript(&sid).map(|t| t.items.clone()).unwrap_or_default())
     };
-    let count = items.len();
+    let states = RowStates::remember(&sid, &items);
+    let rows = Rows::remember(&sid, &items);
 
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().weight(1.0), content = move || {
-            if count == 0 {
+            if rows.is_empty() {
                 { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().fill_max_width().fill_max_height(), {
                         Label(
                             NO_CONVERSATION,
@@ -1291,15 +1288,7 @@ pub fn PaneTranscript(session: &str, agent: &str) {
                         );
                     }) };
             } else {
-                TranscriptList(
-                    &sid,
-                    &agent_name,
-                    crate::app::ui::conversation::group_shell_calls(&items),
-                    memory,
-                    computer_name.clone(),
-                    true,
-                    super::a2ui_view::A2uiTurns::for_view(&sid, &items, memory.surfaces),
-                );
+                TranscriptRows(&sid, &agent_name, &rows, &states, computer_name.as_deref(), true, None, || {});
             }
         }) };
 }
@@ -2237,12 +2226,13 @@ fn env_row_icon(key: &str) -> &'static str {
 
 /// The right panel of the single view (environment, 도구 접근, context, outputs, changes).
 /// `tools_open` is the conversation's 도구 접근 sheet, opened by the card's 설정.
-pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
+/// `collapsed` holds the cards the user folded, by their place in [`InfoCard::ALL`]. The view keeps
+/// it, so a card stays folded when the panel or the phone's sheet closes and opens again (NFR-L6).
+pub fn InfoPanel(session: &str, tools_open: MutableState<bool>, collapsed: MutableState<HashSet<usize>>) {
     let ui = shared_ui().clone();
     let sid = session.to_string();
     let computer = remember_with_key(sid.clone(), || mutable_state_of(None::<String>));
     let branch = remember_with_key(sid.clone(), || mutable_state_of(SessionBranch::Loading));
-    let collapsed = remember_with_key(sid.clone(), || mutable_state_of(HashSet::<usize>::new()));
     let is_demo = services().demo.is_some();
     let context = remember_with_key(sid.clone(), || mutable_state_of(ContextCard::Loading));
     let outputs = remember_with_key(sid.clone(), || mutable_state_of(Arc::new(OutputsCard::Loading)));
@@ -2653,6 +2643,8 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
     let p = ember_theme().palette;
     let sid = session.to_string();
     let env_info = crate::app::capture::env("EMBER_CR_SESSION_INFO");
+    // The info panel's folded cards, kept while the panel or the sheet is closed (NFR-L6).
+    let folded = remember_with_key(format!("{sid}:folded"), || mutable_state_of(HashSet::<usize>::new()));
     let info_open = remember_with_key(sid.clone(), || {
         mutable_state_of(env_info.as_deref() == Some("1"))
     });
@@ -2789,7 +2781,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                                 .fill_max_height()
                                 .background(paint(p.line))) };
                         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(INFO_PANEL_W).fill_max_height(), content = move || {
-                                InfoPanel(&sid_p, tools_p);
+                                InfoPanel(&sid_p, tools_p, folded);
                             }) };
                     }
                 }) };
@@ -2803,7 +2795,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                     None,
                     move || {
                         { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(PANE_H), content = move || {
-                                InfoPanel(&sid_sh, tools_sh);
+                                InfoPanel(&sid_sh, tools_sh, folded);
                             }) };
                     },
                 );
@@ -6139,7 +6131,7 @@ mod tests {
     }
 
     #[test]
-    fn nfr_l3_pane_transcript_opens_at_the_newest_message() {
+    fn nfr_l3_pane_terminal_opens_at_the_newest_line() {
         // First layout: the whole transcript was kept (height unknown), go to the end.
         assert_eq!(follow_newest(412.0, 0.0, 0.0), Some(412.0));
         // Nothing changed: no second request for the same distance.
@@ -6149,7 +6141,7 @@ mod tests {
     }
 
     #[test]
-    fn nfr_l3_pane_transcript_follows_new_content_only_from_the_end() {
+    fn nfr_l3_pane_terminal_follows_new_lines_only_from_the_end() {
         // At the end, or within about a line of it: a new message is followed.
         assert_eq!(follow_newest(520.0, 412.0, 412.0), Some(520.0));
         assert_eq!(follow_newest(520.0, 412.0, 412.0 - FOLLOW_NEAR_END_DP), Some(520.0));
@@ -6725,7 +6717,7 @@ mod tests {
         let lists: std::collections::HashMap<u32, u64> =
             built_s.iter().chain(sized_s.iter()).filter_map(super::super::transcript_list::tests::range_handler).collect();
         for (list, handler) in lists {
-            let ask = HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: 20 });
+            let ask = HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: 20, first_visible: 0, focused: None });
             if let Ok((bytes, _)) = host_s.dispatch(ask) {
                 all_s.extend(texts(&decode_batch(bytes).expect("decode")));
             }

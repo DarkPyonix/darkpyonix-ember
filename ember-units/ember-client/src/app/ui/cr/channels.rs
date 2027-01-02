@@ -978,7 +978,7 @@ mod tests {
         let lists: std::collections::HashMap<u32, u64> =
             built.iter().chain(sized.iter()).filter_map(super::super::transcript_list::tests::range_handler).collect();
         for (list, handler) in lists {
-            let ask = HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: 20 });
+            let ask = HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: 20, first_visible: 0, focused: None });
             if let Ok((bytes, _)) = host.dispatch(ask) {
                 text.extend(decode_batch(bytes).expect("decode").iter().map(|m| format!("{m:?}")));
             }

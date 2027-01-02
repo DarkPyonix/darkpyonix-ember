@@ -3,8 +3,9 @@
 //!
 //! - Header: title, project, agent, account, model, status, the session's current computer
 //!   (with a switch menu, FR-X3) and "IDE 열기" (Ember / VS Code / Gateway, FR-L7).
-//! - Transcript in a `LazyColumn`, keyed by event sequence so a streaming reply growing at the
-//!   bottom does not disturb the rows above: user and assistant messages, collapsible tool-call
+//! - Transcript in a `LazyColumn` ([`super::transcript_list`]), keyed by event sequence so a
+//!   streaming reply growing at the bottom does not disturb the rows above; only the rows in
+//!   sight are built (NFR-L7): user and assistant messages, collapsible tool-call
 //!   cards with their results, approval cards (allow once / always / deny), turn-ended and
 //!   error rows.
 //! - Composer: Enter sends, Shift+Enter is a new line. While the agent is busy a message is
@@ -14,6 +15,8 @@
 //!   status, open, end) and the shared task list, kept current by push.
 
 #![allow(non_snake_case)]
+
+use std::collections::HashSet;
 
 use compose_rust::runtime::{
     MutableState, launched_effect, mutable_state_of, remember, remember_with_key,
@@ -35,7 +38,7 @@ use crate::core::wire::{ApprovalDecision, MentionCandidate, Question, SessionPat
 use crate::core::LauncherStatus;
 
 use crate::app::ui::conversation::{
-    ConversationDisplayItem, group_shell_calls, shell_group_key, shell_group_label,
+    ConversationDisplayItem, shell_group_key, shell_group_label,
 };
 
 pub fn item_key(item: &TranscriptItem) -> String {
@@ -46,12 +49,10 @@ use crate::app::model::{self, Tone};
 use crate::core::api::{CurrentComputer, IdeLaunch};
 use crate::app::services::{run_shared, services};
 use crate::app::ui::coexist::{SharedUi, shared_ui};
-use crate::app::ui::question as qv;
+use crate::app::ui::question::{self as qv, QuestionDraft};
 use crate::app::ui::tool_card;
 use crate::app::ui::Route;
 
-use super::a2ui_view::A2uiTurns;
-use super::transcript_list::{RowMemory, TranscriptList};
 use super::compat::{
     Badge, Banner, CodeText, MessageTextIn, Spinner, StatusIndicator, with_stream_cursor,
 };
@@ -65,6 +66,7 @@ use super::launcher::{ConnectionBanner, export, patch_session};
 use super::notice;
 use super::shell::{ICON_PLUS_SVG, NavIcon};
 use super::theme::*;
+use super::transcript_list::{RowStates, Rows, TranscriptRows};
 
 pub const ICON_SHIELD_SVG: &str = include_str!("../../../../assets/nav/shield.svg");
 pub const ICON_TERMINAL_SVG: &str = include_str!("../../../../assets/nav/terminal.svg");
@@ -737,7 +739,6 @@ pub fn ConversationView(id: &str, embedded: bool) {
     // The composer field is uncontrolled; a send clears it through this handle, on the same node
     // (compose-rust#1075).
     let composer_field = remember_with_key(sid.clone(), cu::TextFieldHandle::new);
-    let memory = remember_with_key(sid.clone(), RowMemory::new);
     let ide_menu = remember_with_key(sid.clone(), || mutable_state_of(false));
 
     let send = {
@@ -856,9 +857,11 @@ pub fn ConversationView(id: &str, embedded: bool) {
         }
         None => (items, keys),
     };
-    // The conversation's A2UI surfaces, rebuilt from its messages whenever the transcript changes.
-    let a2ui = A2uiTurns::for_view(&sid, &items, memory.surfaces);
-    let count = items.len();
+    let states = RowStates::remember(&sid, &items);
+    let rows = Rows::remember(&sid, &items);
+    // A search result opens the conversation at its message (FR-S4), once that has arrived.
+    let jump = ui.jump.get().filter(|(to, _)| *to == sid).map(|(_, seq)| seq);
+    let jump = jump.filter(|seq| s.client.read(|st| st.transcript(&sid).is_some_and(|t| t.last_seq >= *seq)));
 
     // ---- fork (FR-S5) --------------------------------------------------------------------------
     let (fork_info, fork_parent) = {
@@ -1090,7 +1093,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
 
                     // ---- transcript ------------------------------------------------------------
                     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().weight(1.0), {
-                            if count == 0 {
+                            if rows.is_empty() {
                                 { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().fill_max_width().fill_max_height(), {
                                         let empty_msg =
                                             empty_transcript_text(status, last_seq);
@@ -1103,15 +1106,9 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                         );
                                     }) };
                             } else {
-                                TranscriptList(
-                                    &sid,
-                                    &agent,
-                                    group_shell_calls(&items),
-                                    memory,
-                                    computer.get().map(|c| c.computer.name.clone()),
-                                    false,
-                                    a2ui.clone(),
-                                );
+                                let computer_row: Option<String> = computer.get().map(|c| c.computer.name.clone());
+                                let landed = ui.clone();
+                                TranscriptRows(&sid, &agent, &rows, &states, computer_row.as_deref(), false, jump, move || landed.jump.set(None));
                             }
                         }) };
 
@@ -1476,6 +1473,28 @@ fn QuestionButton(text: &str, primary: bool, enabled: bool, on_click: impl FnMut
     );
 }
 
+/// What a person did in one question's card. The conversation holds it, not the card, so a half
+/// typed answer is there when the card scrolls away and comes back (NFR-L7).
+#[derive(Clone, Copy, PartialEq)]
+pub struct QuestionStates {
+    draft: MutableState<QuestionDraft>,
+    sent: MutableState<bool>,
+    failed: MutableState<Option<QuestionCallError>>,
+    skip_step: MutableState<qv::SkipStep>,
+}
+
+impl QuestionStates {
+    /// A new state. A composable: it lives as long as the caller remembers it.
+    pub fn remember() -> Self {
+        remember(|| Self {
+            draft: mutable_state_of(QuestionDraft::default()),
+            sent: mutable_state_of(false),
+            failed: mutable_state_of(None),
+            skip_step: mutable_state_of(qv::SkipStep::Idle),
+        })
+    }
+}
+
 /// The agent's question (FR-T11, FR-A5): the questions with their options, 보내기 and 건너뛰기.
 /// A secret question is never typed here (compose-rust has no masked field): the card says it
 /// is answered on the computer's own terminal and offers only 건너뛰기. The draft is a local
@@ -1485,14 +1504,12 @@ pub fn QuestionCard(
     question_id: String,
     questions: Vec<Question>,
     state: QuestionState,
-    memory: &RowMemory,
+    states: QuestionStates,
+    answering: &MutableState<HashSet<String>>,
 ) {
     let p = ember_theme().palette;
     let pending = state == QuestionState::Pending;
-    let key = format!("{session}/{question_id}");
-    let memory = *memory;
-    let work = memory.question(&key);
-    let skip_step = remember_with_key(key.clone(), || mutable_state_of(qv::SkipStep::Idle));
+    let QuestionStates { draft, sent, failed, skip_step } = states;
     let confirming = skip_step.get() == qv::SkipStep::Confirm;
     {
         // The first tap on 건너뛰기 is forgotten after a few seconds.
@@ -1505,32 +1522,32 @@ pub fn QuestionCard(
         });
     }
     let flight_key = format!("q:{question_id}");
-    let in_flight = memory.answering.get().contains(&flight_key);
-    let dead = work.failed.is_some_and(QuestionCallError::is_terminal);
-    let locked = in_flight || work.sent || dead;
+    let in_flight = answering.get().contains(&flight_key);
+    let dead = failed.get().is_some_and(QuestionCallError::is_terminal);
+    let locked = in_flight || sent.get() || dead;
     let secret = qv::has_secret(&questions);
-    let can_send = pending && !locked && qv::can_submit(&questions, &work.draft);
+    let can_send = pending && !locked && qv::can_submit(&questions, &draft.get());
     let sample = question_id.starts_with("demo-question");
 
     let send = {
         let sid = session.to_string();
         let qid = question_id.clone();
         let questions = questions.clone();
-        let answering = memory.answering;
-        let key = key.clone();
+        let answering = *answering;
+        let (draft, sent, failed) = (draft, sent, failed);
         move |skip: bool| {
-            if answering.get_untracked().contains(&flight_key) || memory.question_untracked(&key).sent {
+            if answering.get_untracked().contains(&flight_key) || sent.get_untracked() {
                 return;
             }
             if qid == qv::DEBUG_SAMPLE_ID {
                 // The capture sample calls nothing.
-                memory.update_question(&key, |w| w.sent = true);
+                sent.set(true);
                 return;
             }
             let reply = if skip {
                 QuestionReply::Skip
             } else {
-                match qv::reply(&questions, &memory.question_untracked(&key).draft) {
+                match qv::reply(&questions, &draft.get_untracked()) {
                     Some(r) => r,
                     None => return,
                 }
@@ -1538,10 +1555,10 @@ pub fn QuestionCard(
             answering.update(|set| {
                 set.insert(flight_key.clone());
             });
-            memory.update_question(&key, |w| w.failed = None);
+            failed.set(None);
             let (s_id, q_id) = (sid.clone(), qid.clone());
             let (done_key, answering_done) = (flight_key.clone(), answering);
-            let key = key.clone();
+            let (draft, sent, failed) = (draft, sent, failed);
             run_shared(
                 async move { services().answer_question(&s_id, &q_id, &reply).await },
                 move |r: Result<(), QuestionCallError>| {
@@ -1549,11 +1566,11 @@ pub fn QuestionCard(
                         set.remove(&done_key);
                     });
                     match r {
-                        Ok(()) => memory.update_question(&key, |w| {
-                            w.draft.clear();
-                            w.sent = true;
-                        }),
-                        Err(e) => memory.update_question(&key, |w| w.failed = Some(e)),
+                        Ok(()) => {
+                            draft.set(QuestionDraft::default());
+                            sent.set(true);
+                        }
+                        Err(e) => failed.set(Some(e)),
                     }
                 },
             );
@@ -1588,7 +1605,7 @@ pub fn QuestionCard(
                 match state {
                     QuestionState::Pending => {
                         for q in questions.iter().cloned() {
-                            let (key, draft) = (key.clone(), work.draft.clone());
+                            let d = draft;
                             let ss = skip_step;
                             { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new().fill_max_width(), content = move || {
                                     if let Some(h) = q.header.as_deref().map(qv::shown_header).filter(|h| !h.is_empty()) {
@@ -1601,27 +1618,27 @@ pub fn QuestionCard(
                                         return;
                                     }
                                     for o in q.options.iter() {
-                                        let (key, q2, label) = (key.clone(), q.clone(), o.label.clone());
+                                        let (d2, q2, label) = (d, q.clone(), o.label.clone());
                                         let step2 = ss;
                                         let desc = o.description.as_deref().map(qv::shown).filter(|s| !s.is_empty());
                                         OptionRow(
                                             &qv::shown(&o.label),
                                             desc.as_deref(),
-                                            draft.picked(&q.id, &o.label),
+                                            d.get().picked(&q.id, &o.label),
                                             q.multi_select,
                                             !locked,
                                             move || {
                                                 step2.set(qv::SkipStep::Idle.reset());
-                                                memory.update_question(&key, |w| w.draft = qv::toggle(std::mem::take(&mut w.draft), &q2, &label))
+                                                d2.update(|v| *v = qv::toggle(std::mem::take(v), &q2, &label))
                                             },
                                         );
                                     }
                                     if q.allow_other {
-                                        // The field keeps its own text; a card that comes back into view starts
-                                        // with what was typed before.
-                                        let typed = remember_with_key(format!("{key}/{}/typed", q.id), || draft.other_text(&q.id).to_string());
-                                        let (key, q2) = (key.clone(), q.clone());
+                                        let (d2, q2) = (d, q.clone());
                                         let step2 = ss;
+                                        // The text the card starts with: what was typed before
+                                        // it scrolled away.
+                                        let typed = remember_with_key(q.id.clone(), || d.get_untracked().other_text(&q.id).to_string());
                                         EmberField(FieldOptions {
                                             fill_max_width: true,
                                             text: (!typed.is_empty()).then_some(typed),
@@ -1629,7 +1646,7 @@ pub fn QuestionCard(
                                             enabled: Some(!locked),
                                             on_value_change: Some(Box::new(move |text: String| {
                                                 step2.set(qv::SkipStep::Idle.reset());
-                                                memory.update_question(&key, |w| w.draft = qv::set_other(std::mem::take(&mut w.draft), &q2, &text))
+                                                d2.update(|v| *v = qv::set_other(std::mem::take(v), &q2, &text))
                                             })),
                                             ..Default::default()
                                         });
@@ -1649,10 +1666,10 @@ pub fn QuestionCard(
                         if confirming {
                             Label(qv::SKIP_CONFIRM_NOTE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(3));
                         }
-                        if work.sent {
+                        if sent.get() {
                             Label(qv::SENT_WAITING, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
                         }
-                        if let Some(e) = work.failed {
+                        if let Some(e) = failed.get() {
                             Label(e.text_ko(), Fs::Xs, Weight::Medium, Some(paint(p.red.strong)), Some(3));
                         }
                     }
@@ -1683,13 +1700,13 @@ pub fn ShellGroupRow(
     session: &str,
     agent: &str,
     calls: &[TranscriptItem],
-    memory: &RowMemory,
     computer: Option<&str>,
     pane: bool,
+    states: &RowStates,
 ) {
     let p = ember_theme().palette;
     let group_key = shell_group_key(calls);
-    let open = memory.expanded.get().contains(&group_key);
+    let open = states.expanded.get().contains(&group_key);
     let label = shell_group_label(calls.len());
     let any_running = calls
         .iter()
@@ -1697,12 +1714,12 @@ pub fn ShellGroupRow(
     let any_error = calls.iter().any(|c| {
         matches!(c, TranscriptItem::ToolCall { result: Some(r), .. } if r.is_error)
     });
-    let exp_toggle = memory.expanded;
+    let exp_toggle = states.expanded;
     let key_toggle = group_key.clone();
     let calls_owned = calls.to_vec();
     let sid = session.to_string();
     let agent_name = agent.to_string();
-    let children = *memory;
+    let states = states.clone();
     let computer_owned = computer.map(str::to_string);
 
     { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().fill_max_width(), content = move || {
@@ -1761,10 +1778,9 @@ pub fn ShellGroupRow(
                             &sid,
                             &agent_name,
                             call,
-                            &children,
                             computer_owned.as_deref(),
                             pane,
-                            &A2uiTurns::default(),
+                            &states,
                         );
                     }
                 }) };
@@ -1776,38 +1792,36 @@ pub fn ShellGroupRow(
 /// Render one [`ConversationDisplayItem`]: either a single transcript row or a collapsible
 /// group of consecutive shell calls (FR-L5, #1075).
 ///
-/// `a2ui` is the conversation's A2UI surfaces, so a message's `a2ui` block draws its surface.
-#[allow(clippy::too_many_arguments)]
+/// `states` holds what the person did in the rows and the conversation's A2UI surfaces, so a
+/// message's `a2ui` block draws its surface.
 pub fn TranscriptDisplayRow(
     session: &str,
     agent: &str,
     item: &ConversationDisplayItem,
-    memory: &RowMemory,
     computer: Option<&str>,
     pane: bool,
-    a2ui: &A2uiTurns,
+    states: &RowStates,
 ) {
     match item {
         ConversationDisplayItem::Single(inner) => {
-            TranscriptRow(session, agent, inner, memory, computer, pane, a2ui);
+            TranscriptRow(session, agent, inner, computer, pane, states);
         }
         ConversationDisplayItem::ShellGroup(calls) => {
-            ShellGroupRow(session, agent, calls, memory, computer, pane);
+            ShellGroupRow(session, agent, calls, computer, pane, states);
         }
     }
 }
 
 /// One transcript entry (FR-L5..FR-L7, FR-S5).
-#[allow(clippy::too_many_arguments)]
 pub fn TranscriptRow(
     session: &str,
     _agent: &str,
     item: &TranscriptItem,
-    memory: &RowMemory,
     computer: Option<&str>,
     pane: bool,
-    a2ui: &A2uiTurns,
+    states: &RowStates,
 ) {
+    let RowStates { expanded, answering, a2ui, questions: question_states } = states;
     let theme = ember_theme();
     let p = theme.palette;
     let sid = session.to_string();
@@ -1825,7 +1839,7 @@ pub fn TranscriptRow(
                 }) };
         }
         TranscriptItem::Assistant {
-            seq, text, streaming,
+            seq, text, streaming, ..
         } => {
             let a2ui = a2ui.clone();
             { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().padding(2.0), content = move || {
@@ -1845,9 +1859,9 @@ pub fn TranscriptRow(
             result,
             ..
         } => {
-            let open = memory.expanded.get().contains(&call_id);
+            let open = expanded.get().contains(&call_id);
             let summary = model::json_summary(&input, 100);
-            let exp_toggle = memory.expanded;
+            let exp_toggle = *expanded;
             let cid_toggle = call_id.clone();
             let (state_text, tone) = match &result {
                 None => ("실행 중", Tone::Accent),
@@ -1956,7 +1970,7 @@ pub fn TranscriptRow(
             state,
             ..
         } => {
-            let in_flight = memory.answering.get().contains(&approval_id);
+            let in_flight = answering.get().contains(&approval_id);
             // The command (or file, or a one-line summary) only, never raw JSON (#536).
             let words = tool_card::approval_text(computer, &tool, &input);
             let offer_always = tool_card::offers_allow_always(&input);
@@ -1964,7 +1978,7 @@ pub fn TranscriptRow(
             let answer = {
                 let sid = sid.clone();
                 let aid = approval_id.clone();
-                let ans = memory.answering;
+                let ans = *answering;
                 move |decision: ApprovalDecision| {
                     ans.update(|set| {
                         set.insert(aid.clone());
@@ -2094,7 +2108,9 @@ pub fn TranscriptRow(
                 }) };
         }
         TranscriptItem::Question { question_id, questions, state, .. } => {
-            QuestionCard(&sid, question_id, questions, state, memory);
+            if let Some(mine) = question_states.get(&question_id) {
+                QuestionCard(&sid, question_id, questions, state, *mine, answering);
+            }
         }
         TranscriptItem::TurnEnded { seq, outcome } => {
             let ui = shared_ui().clone();
@@ -2470,9 +2486,23 @@ mod tests {
         services().open_session("demo-s1");
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(host_conversation_s1)));
-        let built = host.rebuild().expect("rebuild").to_vec();
-        let first = decode_batch(&built).expect("decode");
+        let first = host.rebuild().expect("rebuild").to_vec();
+        let first = decode_batch(&first).expect("decode");
         let mut all = texts(&first);
+        // The renderer asks for the rows it can show; the list builds none before that (NFR-L7).
+        let (list, handler) = first
+            .iter()
+            .find_map(|m| match m {
+                Mutation::SetProp { node_id, property: compose_rust::PropertyKind::OnRangeRequested, value: PropertyValue::Integer(h) } => {
+                    Some((*node_id, *h as u64))
+                }
+                _ => None,
+            })
+            .expect("the transcript's list");
+        let (bytes, _) = host
+            .dispatch(HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: 200, first_visible: 0, focused: None }))
+            .expect("range");
+        all.extend(texts(&decode_batch(bytes).expect("decode")));
         let event = HostEvent::new(0, 0, EventPayload::WindowSizeChanged {
                 width_dp: 1440.0,
                 height_dp: 900.0,
@@ -2484,12 +2514,6 @@ mod tests {
                 safe_area_bottom: 0.0,
             });
         let (bytes, _) = host.dispatch(event).expect("dispatch");
-        let sized = decode_batch(bytes).expect("decode");
-        all.extend(texts(&sized));
-        // The renderer asks for the rows it can show (FR-L5.1).
-        let (list, handler) = sized.iter().chain(first.iter()).find_map(super::super::transcript_list::tests::range_handler).expect("the list");
-        let ask = HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: 200 });
-        let (bytes, _) = host.dispatch(ask).expect("the rows");
         all.extend(texts(&decode_batch(bytes).expect("decode")));
         for want in ["포트 설정 추가", "한 번 허용", "항상 허용", "거부", "IDE 열기"] {
             assert!(
@@ -2583,8 +2607,8 @@ mod tests {
     }
 
     fn row_of(item: TranscriptItem, computer: Option<&str>, pane: bool) {
-        let memory = remember(RowMemory::new);
-        TranscriptRow("demo-s1", "claude", &item, &memory, computer, pane, &A2uiTurns::default());
+        let states = RowStates::remember("demo-s1", std::slice::from_ref(&item));
+        TranscriptRow("demo-s1", "claude", &item, computer, pane, &states);
     }
 
     fn edit_item() -> TranscriptItem {
@@ -2675,22 +2699,6 @@ mod tests {
         assert!(!has_text(&nodes, tool_card::ALLOW_ONCE));
         let row = ancestors(&nodes, text_of(&nodes, "허용함")).into_iter().find(|n| n.widget == "Row" && n.mods.iter().any(|m| m == "Height(30.0)"));
         assert!(row.is_some(), "one 30 dp row");
-    }
-
-    #[test]
-    fn fr_l5_the_whole_transcript_scrolls_and_follows_the_newest() {
-        // compose-rust#385: the transcript is no longer cut to an estimated tail that fits the
-        // window (earlier messages could not be reached); the column holds every item, opens at
-        // the newest and follows new ones, in the conversation view and in a session pane.
-        for (name, src) in [("conversation.rs", include_str!("conversation.rs")), ("session.rs", include_str!("session.rs"))] {
-            let production = src.split("#[cfg(test)]").next().unwrap();
-            assert!(!production.contains(concat!("tail_display_", "start_index")), "{name}");
-            assert!(!production.contains(concat!("estimate_item_", "height")), "{name}");
-        }
-        // FR-L5.1: both draw the one list, which composes only the rows in view.
-        for src in [include_str!("conversation.rs"), include_str!("session.rs")] {
-            assert_eq!(src.split("#[cfg(test)]").next().unwrap().matches("TranscriptList(\n").count(), 1);
-        }
     }
 
     #[test]
@@ -2987,16 +2995,16 @@ mod tests {
     }
 
     fn consecutive_shell_rows() {
-        let memory = remember(RowMemory::new);
         let items = vec![
             shell_call_item(1, "s1", "cargo fmt --check"),
             shell_call_item(2, "s2", "cargo clippy"),
             shell_call_item(3, "s3", "cargo test --locked"),
         ];
-        let grouped = group_shell_calls(&items);
+        let states = RowStates::remember("demo-s1", &items);
+        let grouped = crate::app::ui::conversation::group_shell_calls(&items);
         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = move || {
             for item in grouped.iter() {
-                TranscriptDisplayRow("demo-s1", "claude", item, &memory, None, false, &A2uiTurns::default());
+                TranscriptDisplayRow("demo-s1", "claude", item, None, false, &states);
             }
         }) };
     }

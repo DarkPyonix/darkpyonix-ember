@@ -34,7 +34,7 @@ pub use snapshot::Snapshot;
 /// (`ember-units/ember-client/Cargo.toml`), so an installed app draws as Ember's own screens do.
 /// A test keeps the two equal.
 pub const DIOXUS_COMPOSE_GIT: &str = "https://github.com/DarkPyonix/dioxus-compose";
-pub const DIOXUS_COMPOSE_REV: &str = "908972104116d922bbe00b15401eaf0b7da5e3c9";
+pub const DIOXUS_COMPOSE_REV: &str = "736a077980cd3acfdb80f5ef291fce754f1404a1";
 
 /// The oldest Rust that builds the generated project: the `rust-version` of that dioxus-compose.
 pub const RUST_VERSION: (u32, u32) = (1, 96);

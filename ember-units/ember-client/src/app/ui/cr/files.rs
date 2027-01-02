@@ -2543,7 +2543,7 @@ mod tests {
         let lists: std::collections::HashMap<u32, u64> = batches.iter().flat_map(|b| b.iter()).filter_map(range_handler).collect();
         let mut all = Vec::new();
         for (list, handler) in lists {
-            let ask = HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: 40 });
+            let ask = HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: 40, first_visible: 0, focused: None });
             let (bytes, _) = host.dispatch(ask).expect("the rows");
             all.extend(texts(&decode_batch(bytes).expect("decode")));
         }

@@ -7,11 +7,10 @@
 //!    fetch on the services runtime and answers [`AssetState::Loading`]. The UI thread never
 //!    does network or decoding work.
 //! 2. The worker fetches (`http`, `https`) or decodes (`data:`) the bytes, refuses anything
-//!    over [`MAX_IMAGE_BYTES`], sniffs the format by its magic bytes and keeps the bytes. It
-//!    then asks the renderer for a frame, so the view asks again.
-//! 3. That next ask, on the UI thread, registers the bytes with
-//!    `compose_rust::asset::register_owned`, which keeps its registry per thread and so must run
-//!    there, and answers [`AssetState::Ready`].
+//!    over [`MAX_IMAGE_BYTES`], sniffs the format by its magic bytes and sends the bytes to the
+//!    thread that asked. It then asks the renderer for a frame, so the view asks again.
+//! 3. That next ask takes a `compose_rust::asset::hold` on the bytes, which belongs to the UI
+//!    thread, and answers [`AssetState::Ready`].
 //!
 //! PNG, JPEG, WebP, GIF, AVIF and SVG are the pictures the renderer draws, told apart by
 //! `AssetKind::sniff`, never by the URL's name. Any other format is recorded as
@@ -19,20 +18,15 @@
 //!
 //! Every URL remembers which surfaces asked for it. A surface is named by its surface key,
 //! `"<session id>\u{1f}<surface id>"`, because two conversations can use the same surface id.
-//! [`release_surface`] forgets a deleted surface, and a picture no surface uses any more is
-//! released from the renderer.
-//!
-//! Only ids this module got from `register_owned` are ever released. `register_owned` gives
-//! bytes that are already registered their existing id, so a picture byte-identical to one
-//! another part of the client registered would share that id; compose-rust at this pin has no
-//! way to ask whether an id was new. The other registrations in the client are generated
-//! glyph SVGs and compiled-in assets, which a fetched or `data:` picture does not match in
-//! practice.
+//! [`release_surface`] forgets a deleted surface, and with it the hold on a picture no surface
+//! uses any more. The toolkit drops the picture when its last hold goes.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use compose_rust::AssetId;
+use compose_rust::asset::{AssetHold, hold};
 use compose_rust::schema::AssetKind;
 
 /// The largest picture an A2UI surface may load, in bytes. A bigger one is a failure, so a
@@ -52,26 +46,55 @@ pub enum AssetState {
     Failed(String),
 }
 
-/// One URL's progress, shared between the UI thread and the worker.
+/// One URL's progress, on the UI thread.
 enum Slot {
     Loading,
-    /// Fetched and sniffed on the worker, waiting for the UI thread to register it.
-    Fetched(AssetKind, Vec<u8>),
-    Ready(AssetId, AssetKind),
+    Ready(AssetHold, AssetKind),
     Unsupported,
     Failed(String),
 }
+
+/// What the worker found at a URL.
+enum Found {
+    Picture(AssetKind, Vec<u8>),
+    Unsupported,
+    Failed(String),
+}
+
+type Arrival = (String, Found);
 
 struct Entry {
     slot: Slot,
     surfaces: HashSet<String>,
 }
 
-static ENTRIES: Mutex<Option<HashMap<String, Entry>>> = Mutex::new(None);
+thread_local! {
+    /// On the UI thread, because a hold cannot leave the thread that made it.
+    static ENTRIES: RefCell<HashMap<String, Entry>> = RefCell::new(HashMap::new());
+    /// How the worker hands a picture to the thread that asked for it.
+    static ARRIVALS: (Sender<Arrival>, Receiver<Arrival>) = channel();
+}
 
 fn with_entries<R>(f: impl FnOnce(&mut HashMap<String, Entry>) -> R) -> R {
-    let mut guard = ENTRIES.lock().unwrap_or_else(|e| e.into_inner());
-    f(guard.get_or_insert_with(HashMap::new))
+    ENTRIES.with_borrow_mut(f)
+}
+
+/// Takes in what the worker has found since the last call.
+fn take_arrivals() {
+    let arrived: Vec<Arrival> = ARRIVALS.with(|(_, from)| from.try_iter().collect());
+    with_entries(|entries| {
+        for (url, found) in arrived {
+            // A surface deleted while the fetch ran took its entry with it; drop the bytes.
+            let Some(entry) = entries.get_mut(&url).filter(|e| matches!(e.slot, Slot::Loading)) else {
+                continue;
+            };
+            entry.slot = match found {
+                Found::Picture(kind, bytes) => Slot::Ready(hold(kind, bytes), kind),
+                Found::Unsupported => Slot::Unsupported,
+                Found::Failed(why) => Slot::Failed(why),
+            };
+        }
+    });
 }
 
 /// The registered asset for `url` once it can be drawn, else `None`. The first call for a
@@ -88,14 +111,14 @@ pub fn asset_for(surface_key: &str, url: &str) -> Option<AssetId> {
 /// `None` until it is ready, and for an SVG.
 pub fn poster_for(surface_key: &str, url: &str) -> Option<AssetId> {
     let id = asset_for(surface_key, url)?;
-    with_entries(|entries| match entries.get(url)?.slot {
-        Slot::Ready(_, kind) if kind != AssetKind::Svg => Some(id),
+    with_entries(|entries| match &entries.get(url)?.slot {
+        Slot::Ready(_, kind) if *kind != AssetKind::Svg => Some(id),
         _ => None,
     })
 }
 
 /// The state of `url` for `surface_key`, starting the fetch on the first call. Call it on the
-/// UI thread: a picture that has arrived is registered here.
+/// UI thread: a picture that has arrived is taken in here.
 pub fn asset_state(surface_key: &str, url: &str) -> AssetState {
     let start = with_entries(|entries| {
         if let Some(entry) = entries.get_mut(url) {
@@ -114,54 +137,25 @@ pub fn asset_state(surface_key: &str, url: &str) -> AssetState {
     if let Some(url) = start {
         start_fetch(url);
     }
-    with_entries(|entries| {
-        let Some(entry) = entries.get_mut(url) else {
-            return AssetState::Loading;
-        };
-        if let Slot::Fetched(..) = entry.slot {
-            let Slot::Fetched(kind, bytes) = std::mem::replace(&mut entry.slot, Slot::Loading)
-            else {
-                unreachable!()
-            };
-            entry.slot = Slot::Ready(compose_rust::asset::register_owned(kind, bytes), kind);
-        }
-        match &entry.slot {
-            Slot::Loading | Slot::Fetched(..) => AssetState::Loading,
-            Slot::Ready(id, _) => AssetState::Ready(*id),
-            Slot::Unsupported => AssetState::Unsupported,
-            Slot::Failed(why) => AssetState::Failed(why.clone()),
-        }
+    take_arrivals();
+    with_entries(|entries| match entries.get(url).map(|entry| &entry.slot) {
+        None | Some(Slot::Loading) => AssetState::Loading,
+        Some(Slot::Ready(hold, _)) => AssetState::Ready(hold.id()),
+        Some(Slot::Unsupported) => AssetState::Unsupported,
+        Some(Slot::Failed(why)) => AssetState::Failed(why.clone()),
     })
 }
 
 /// Forget every picture the surface `surface_key` (`"<session id>\u{1f}<surface id>"`) asked
-/// for (the surface was deleted). A picture no other surface uses is released from the
-/// renderer. Call it on the UI thread.
+/// for (the surface was deleted). A picture nothing else holds is released from the renderer.
+/// Call it on the UI thread.
 pub fn release_surface(surface_key: &str) {
-    let released = with_entries(|entries| {
-        let mut released = Vec::new();
+    with_entries(|entries| {
         entries.retain(|_, entry| {
             entry.surfaces.remove(surface_key);
-            if !entry.surfaces.is_empty() {
-                return true;
-            }
-            if let Slot::Ready(id, kind) = entry.slot {
-                released.push((id, kind));
-            }
-            false
+            !entry.surfaces.is_empty()
         });
-        // `register_owned` gives identical bytes one id, so two URLs serving the same picture
-        // share it. Keep an id another URL still draws.
-        released.retain(|(id, _)| {
-            !entries
-                .values()
-                .any(|entry| matches!(entry.slot, Slot::Ready(other, _) if other == *id))
-        });
-        released
     });
-    for (id, kind) in released {
-        compose_rust::asset::release_owned(id, kind);
-    }
 }
 
 /// Accept `http`, `https` and `data:` URLs only. Everything else (`file:`, `javascript:`,
@@ -179,13 +173,14 @@ fn check_url(url: &str) -> Result<(), String> {
 /// Run the fetch on the services runtime and wake the UI when it is done. Without services
 /// (isolated unit tests) a `data:` URL is decoded in place and a network URL fails.
 fn start_fetch(url: String) {
+    let to = ARRIVALS.with(|(to, _)| to.clone());
     let Some(s) = crate::app::services::try_services() else {
-        let slot = if url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
+        let found = if url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
             settle(decode_data_url(&url))
         } else {
-            Slot::Failed("no network runtime is running".to_string())
+            Found::Failed("no network runtime is running".to_string())
         };
-        store(&url, slot);
+        let _ = to.send((url, found));
         return;
     };
     s.spawn(async move {
@@ -194,26 +189,18 @@ fn start_fetch(url: String) {
         } else {
             fetch(&url).await
         };
-        store(&url, settle(got));
+        // Nobody listens once the UI thread has ended.
+        let _ = to.send((url, settle(got)));
         compose_rust::request_frame_from_worker();
     });
 }
 
-fn store(url: &str, slot: Slot) {
-    with_entries(|entries| {
-        // A surface deleted while the fetch ran took its entry with it; drop the bytes.
-        if let Some(entry) = entries.get_mut(url) {
-            entry.slot = slot;
-        }
-    });
-}
-
-fn settle(got: Result<Vec<u8>, String>) -> Slot {
+fn settle(got: Result<Vec<u8>, String>) -> Found {
     match got {
-        Err(why) => Slot::Failed(why),
+        Err(why) => Found::Failed(why),
         Ok(bytes) => match AssetKind::sniff(&bytes) {
-            Some(kind) => Slot::Fetched(kind, bytes),
-            None => Slot::Unsupported,
+            Some(kind) => Found::Picture(kind, bytes),
+            None => Found::Unsupported,
         },
     }
 }
@@ -302,15 +289,6 @@ mod tests {
 
     const PNG_HEAD: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 
-    /// Held by each test that registers a picture. The app registers on its one UI thread, and the
-    /// toolkit counts ids per thread, so the first pictures of two test threads have the same id.
-    /// [`ENTRIES`] is one for the process: there, another test's picture would read as a second
-    /// URL that still draws this one, and [`release_surface`] would keep it.
-    fn one_ui_thread() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: Mutex<()> = Mutex::new(());
-        LOCK.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// [`asset_state`] once `url` has been read: a worker reads it when another test has started
     /// the services.
     fn settled(surface_key: &str, url: &str) -> AssetState {
@@ -328,7 +306,7 @@ mod tests {
     #[test]
     fn fr_l43_a2_image_kind_comes_from_the_bytes() {
         let kind = |bytes: &[u8]| match settle(Ok(bytes.to_vec())) {
-            Slot::Fetched(kind, _) => Some(kind),
+            Found::Picture(kind, _) => Some(kind),
             _ => None,
         };
         assert_eq!(kind(PNG_HEAD), Some(AssetKind::Png));
@@ -342,7 +320,6 @@ mod tests {
 
     #[test]
     fn fr_l43_a2_a_poster_is_a_raster_picture() {
-        let _one = one_ui_thread();
         let gif = "data:,GIF89a%01%00poster";
         assert!(matches!(settled("s-poster", gif), AssetState::Ready(_)));
         assert_eq!(poster_for("s-poster", gif), asset_for("s-poster", gif));
@@ -427,7 +404,6 @@ mod tests {
     #[test]
     fn fr_l43_a2_image_keeps_a_picture_another_url_with_the_same_bytes_draws() {
         use base64::Engine;
-        let _one = one_ui_thread();
         let bytes = [PNG_HEAD, b"same-bytes-two-urls"].concat();
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
         let first = format!("data:image/png;base64,{b64}");

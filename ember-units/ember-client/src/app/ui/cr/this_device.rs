@@ -5,7 +5,7 @@
 
 #![allow(non_snake_case)]
 
-use compose_rust::runtime::{mutable_state_of, remember};
+use compose_rust::runtime::{mutable_state_of, MutableState};
 use compose_rust::ui::Modifier;
 use compose_rust::TypeRole;
 
@@ -48,14 +48,27 @@ pub fn id_lines(id: &str) -> (String, String) {
     (id[..split].to_string(), id[split..].to_string())
 }
 
+/// What was typed by hand, kept while the sheet is closed (NFR-L6).
+#[derive(Clone, Copy)]
+pub struct ManualDraft {
+    peer: MutableState<String>,
+    relay: MutableState<String>,
+    error: MutableState<Option<&'static str>>,
+}
+
+impl ManualDraft {
+    /// Called inside `remember`, by what stays on screen while the sheet is closed.
+    pub fn fresh() -> Self {
+        Self { peer: mutable_state_of(String::new()), relay: mutable_state_of(String::new()), error: mutable_state_of(None) }
+    }
+}
+
 /// `enabled` is false when the environment names the server for this run (FR-L44.4).
-pub fn ManualSection(enabled: bool) {
+pub fn ManualSection(enabled: bool, draft: ManualDraft) {
     let p = ember_theme().palette;
     let data_dir = try_services().and_then(|s| s.config.data_dir.clone());
     let me = device_link::this_device(data_dir.as_deref());
-    let typed_peer = remember(|| mutable_state_of(String::new()));
-    let typed_relay = remember(|| mutable_state_of(String::new()));
-    let error = remember(|| mutable_state_of(None::<&'static str>));
+    let ManualDraft { peer: typed_peer, relay: typed_relay, error } = draft;
 
     InsetPanel(true, || {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {

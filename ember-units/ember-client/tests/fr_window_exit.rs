@@ -41,6 +41,9 @@ const P8_RUNNING: &str = "fr_p8_windows_child_runs_until_it_is_killed";
 /// A program that app started, which stays when the app is killed.
 const P8_OUTLIVES: &str = "fr_p8_windows_child_outlives_its_app";
 
+/// Stands in for `ember-web-window`.
+const P8_WEB: &str = "fr_p8_windows_child_stands_in_for_the_web_window";
+
 /// Draws 메인 서버 설정 and prints whether each 연결 can be pressed.
 const L44_4_SHEET: &str = "fr_l44_4_child_draws_the_setup_sheet";
 /// Starts the app on what is saved, up to its window.
@@ -71,6 +74,7 @@ fn main() {
             P8_ANSWER => fr_p8_windows_child_answers_the_question(dir),
             P8_RUNNING => fr_p8_windows_child_runs_until_it_is_killed(dir),
             P8_OUTLIVES => fr_p8_windows_child_outlives_its_app(dir),
+            P8_WEB => fr_p8_windows_child_stands_in_for_the_web_window(dir),
             L44_4_SHEET => fr_l44_4_child_draws_the_setup_sheet(dir),
             L44_4_START => fr_l44_4_child_starts_on_the_saved_choice(dir),
             other => panic!("no child half named {other}"),
@@ -631,12 +635,26 @@ const HOLDS: &str = "holds";
 /// There while the program that outlives the app runs, and what ends it.
 const OUTLIVES: &str = "outlives";
 const DONE: &str = "done";
+/// There once the web screen's window runs, and once it has ended.
+const WEB_OPEN: &str = "web-open";
+const WEB_ENDED: &str = "web-ended";
+
+/// Stays until the app lets go of its stdin, as `ember-web-window` does.
+fn fr_p8_windows_child_stands_in_for_the_web_window(dir: PathBuf) {
+    std::fs::write(dir.join(WEB_OPEN), b"").unwrap();
+    let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+    std::fs::write(dir.join(WEB_ENDED), b"").unwrap();
+    std::process::exit(0);
+}
 
 fn fr_p8_windows_child_runs_until_it_is_killed(dir: PathBuf) {
     let _app = hold_instance(&dir).unwrap().expect("nobody else holds the lock");
     let _window = hold_marker(&dir, &BackupKey::new("local", "alpha", "/a"), 7).unwrap();
+    let mut web = Command::new(std::env::current_exe().unwrap());
+    web.env(CHILD, P8_WEB).env(CHILD_DIR, &dir);
+    assert!(app::web_window::windows().start("w1", web, || {}, |_| {}).unwrap());
     // A program the app started outlives it, as the VS Code window's helper can. It must not keep
-    // the app's locks.
+    // the app's locks, nor the pipe of the web screen's window, which was open before.
     let _outlives = Helper(
         Command::new(std::env::current_exe().unwrap()).env(CHILD, P8_OUTLIVES).env(CHILD_DIR, &dir).stdin(Stdio::null()).spawn().unwrap(),
     );
@@ -658,7 +676,8 @@ fn fr_p8_windows_child_outlives_its_app(dir: PathBuf) {
 }
 
 /// FR-P8 (3), FR-L31.6a, #1613: an app started right after another one was killed is the one that
-/// opens the windows again, and takes over the unsaved text of the killed app's windows.
+/// opens the windows again, and takes over the unsaved text of the killed app's windows. The window of a
+/// web screen ends with the killed app.
 fn fr_p8_windows_a_killed_app_is_finished_at_once() {
     let dir = scratch_dir();
     let marker = dir.path().join(live_marker_name(&BackupKey::new("local", "alpha", "/a"), 7));
@@ -666,14 +685,19 @@ fn fr_p8_windows_a_killed_app_is_finished_at_once() {
         Command::new(std::env::current_exe().unwrap()).env(CHILD, P8_RUNNING).env(CHILD_DIR, dir.path()).stdin(Stdio::null()).spawn().unwrap(),
     );
     let started = Instant::now();
-    while !(dir.path().join(HOLDS).exists() && dir.path().join(OUTLIVES).exists()) {
+    while ![HOLDS, OUTLIVES, WEB_OPEN].iter().all(|name| dir.path().join(name).exists()) {
         assert!(app.0.try_wait().unwrap().is_none(), "the child ended by itself");
         assert!(started.elapsed() < HELPER_TIME, "the child holds nothing");
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(hold_instance(dir.path()).unwrap().is_none(), "the app runs");
     assert!(marker_is_live(&marker), "its window runs");
+    assert!(!dir.path().join(WEB_ENDED).exists(), "its web screen is open");
     app.kill();
+    while !dir.path().join(WEB_ENDED).exists() {
+        assert!(started.elapsed() < HELPER_TIME, "the web screen's window outlived the app");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(dir.path().join(OUTLIVES).exists(), "the program it started still runs");
     assert!(hold_instance(dir.path()).unwrap().is_some(), "the next app opens the windows");
     assert!(!marker_is_live(&marker), "the next app takes over the text");

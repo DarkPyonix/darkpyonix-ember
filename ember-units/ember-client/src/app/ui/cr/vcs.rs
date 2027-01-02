@@ -6939,7 +6939,7 @@ mod tests {
                 .filter(|ask| ask.1 != 0 && asked.insert(*ask))
                 .collect();
             for (list, handler) in lists {
-                let ask = HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: 40 });
+                let ask = HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: 40, first_visible: 0, focused: None });
                 batches.push(host.dispatch(ask).expect("the rows").0.to_vec());
             }
             next += 1;
@@ -9992,7 +9992,7 @@ mod tests {
         let mut host = Host::new(|| Box::new(Recomposer::new(branches_sample_compact)));
         let first = host.rebuild().expect("rebuild").to_vec();
         let (list, handler) = decode_batch(&first).expect("decode").iter().find_map(super::super::transcript_list::tests::range_handler).expect("the list");
-        let range = |start, count| HostEvent::new(list, handler, EventPayload::RangeRequested { start, count });
+        let range = |start, count| HostEvent::new(list, handler, EventPayload::RangeRequested { start, count, first_visible: start, focused: None });
         let rows = host.dispatch(range(0, 1)).expect("the card").0.to_vec();
         let (field, typed) = decode_batch(&rows)
             .expect("decode")

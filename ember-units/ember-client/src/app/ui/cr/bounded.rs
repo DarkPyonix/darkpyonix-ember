@@ -71,7 +71,7 @@ pub fn held(screen: impl Fn() + Clone + 'static) -> Held {
             return Held { nodes, bytes: super::live_bytes::live() - before };
         };
         nodes.asked.insert(list, handler);
-        let ask = HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: IN_VIEW });
+        let ask = HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: IN_VIEW, first_visible: 0, focused: None });
         let (bytes, _) = host.dispatch(ask).expect("the rows");
         nodes.take(&decode_batch(bytes).expect("decode"));
     }

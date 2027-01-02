@@ -3,7 +3,10 @@
 # builds for an hour: it takes the same readings with the same script.
 #
 # The app has no server here, because a release has none for Windows: it is on its main screen with
-# nothing to show. Home with data is measured by test-nfr.yml. There is no limit to pass: the job
+# nothing to show. Home with data is measured by test-nfr.yml. One empty window of the toolkit Ember
+# pins is measured beside it, the only thing built here, so what is over that is Ember's own. Then
+# the heap of both is split by who allocated it, and Ember-memory.cmd, the file people measure their
+# own computer with, runs on the released app. There is no limit to pass: the job
 # fails only when a value could not be read.
 name: NFR-L1 of the release
 
@@ -20,7 +23,7 @@ jobs:
   released-app:
     name: Measure the released app (windows-2022)
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -38,6 +41,17 @@ jobs:
           grep "$zip\$" SHA256SUMS | sha256sum -c -
           python -I -m zipfile -e "$zip" app
           ls -l app
+      - uses: dtolnay/rust-toolchain@1.101.0
+      # -MAP names the program's functions, for the heap below. It changes nothing in the program.
+      - name: Build one empty window of the pinned toolkit
+        run: |
+          pin="$(sed -nE 's/^(compose-rust = .*rev = "[0-9a-f]{40}", default-features = false), optional = true \}.*/\1, features = ["native-renderer"] }/p' ember-units/ember-client/Cargo.toml)"
+          test -n "$pin"
+          mkdir -p .scratch/release/empty/src && cd .scratch/release/empty
+          cp ../../../.github/scripts/measure/empty-window/main.rs src/main.rs
+          printf '[workspace]\n[package]\nname = "empty-window"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\n%s\n' "$pin" | tee Cargo.toml
+          cargo rustc --release --bin empty-window -- -C link-arg=-MAP
+          ls -l target/release
       # The pinned toolkit's own tool. A runner's screen is smaller than Ember's window.
       - name: Build the display scale tool and take the largest screen
         run: |
@@ -50,16 +64,40 @@ jobs:
         run: |
           set -o pipefail
           python .github/scripts/measure/nfr-l1.py --app .scratch/release/app/ember-app.exe --state alone --rest 30 --scale 100 --map nfr-map | tee nfr.out
+          python .github/scripts/measure/nfr-l1.py --app .scratch/release/empty/target/release/empty-window.exe --state alone --rest 30 --scale 100 --map nfr-map | tee nfr-empty.out
       - name: Measure at a display scale of 200%
         if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           .scratch/release/set-display-scale.exe 200 --fit
           python .github/scripts/measure/nfr-l1.py --app .scratch/release/app/ember-app.exe --state alone --rest 30 --scale 200 --map nfr-map | tee -a nfr.out
+          python .github/scripts/measure/nfr-l1.py --app .scratch/release/empty/target/release/empty-window.exe --state alone --rest 30 --scale 200 --map nfr-map | tee -a nfr-empty.out
+      - name: Run Ember-memory.cmd on the released app
+        if: ${{ !cancelled() }}
+        env:
+          EMBER_KEYSTORE: file
+          EMBER_SERVER_URL: http://127.0.0.1:9
+          EMBER_SERVER_TOKEN: ""
+        run: |
+          export EMBER_DATA_DIR="$(cygpath -w "$RUNNER_TEMP/memory-data")"
+          mkdir -p "$RUNNER_TEMP/memory-data"
+          .scratch/release/app/ember-app.exe > /dev/null 2>&1 &
+          app=$!
+          sleep 20
+          EMBER_MEMORY_OUT="$(cygpath -w "$PWD/Ember-memory.txt")" cmd //c ".github\\scripts\\measure\\Ember-memory.cmd" < /dev/null
+          kill "$app"
+          grep -qE '^ember-app.exe +[0-9]+ +[1-9]' Ember-memory.txt
+          grep -qE '^  C and Rust heap +[1-9]' Ember-memory.txt
+      - name: Split the heap of both by who allocated it
+        if: ${{ !cancelled() }}
+        run: |
+          python .github/scripts/measure/heapstacks.py --app .scratch/release/empty/target/release/empty-window.exe --out heap/empty-window
+          python .github/scripts/measure/heapstacks.py --app .scratch/release/app/ember-app.exe --out heap/ember-app
+          cp .scratch/release/empty/target/release/*.map .scratch/release/empty/target/release/empty-window.exe heap/empty-window/ || cp .scratch/release/empty/target/release/deps/*.map heap/empty-window/
       - name: Summary
         if: ${{ !cancelled() }}
         run: |
-          { echo "### NFR-L1, $RELEASE (windows-2022)"; echo '```'; grep -E '^(NFR-L1|run |state=)' nfr.out || echo "no measurement"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### NFR-L1, $RELEASE (windows-2022)"; echo '```'; grep -E '^(NFR-L1|run |state=)' nfr.out || echo "no measurement"; echo "One empty window of the toolkit"; grep -E '^(NFR-L1|run |state=)' nfr-empty.out || echo "no measurement"; cat Ember-memory.txt || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the numbers
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -67,6 +105,9 @@ jobs:
           name: nfr-l1-release-windows
           path: |
             nfr.out
+            nfr-empty.out
             nfr-map
+            Ember-memory.txt
+            heap
           if-no-files-found: warn
           retention-days: 30

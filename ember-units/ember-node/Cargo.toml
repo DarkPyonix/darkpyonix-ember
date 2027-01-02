@@ -1,6 +1,6 @@
 [package]
 name = "ember-node"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "Ember node: the execution daemon that carries out tool actions on each computer"
 license = "Apache-2.0"
@@ -84,3 +84,8 @@ tokio = { version = "1", features = ["full", "test-util"] }
 name = "term_nfr"
 path = "tests/term_nfr.rs"
 required-features = ["measure"]
+
+# The NFR harnesses read a process's memory and CPU time on Windows (tests/common/proc_stats.rs):
+# GetProcessMemoryInfo needs ProcessStatus; Foundation and Threading are already enabled above.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }

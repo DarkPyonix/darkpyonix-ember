@@ -118,25 +118,32 @@ impl MemberDef {
     }
 }
 
-/// The environment that points `agent` at the proxy. `lookup` reads the key variable.
+/// The environment that points `agent` at a member's own proxy. `lookup` reads the key variable.
 pub fn proxy_env(
     agent: AgentKind,
     proxy: &ProxySpec,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<Vec<(String, String)>, MemberError> {
-    let endpoint = proxy.endpoint.trim();
-    if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
+    proxy_env_with(agent, &proxy.endpoint, proxy.key_env.as_deref().and_then(lookup))
+}
+
+/// The environment that points `agent` at the proxy at `endpoint`, with `key` when it needs one.
+pub fn proxy_env_with(
+    agent: AgentKind,
+    endpoint: &str,
+    key: Option<String>,
+) -> Result<Vec<(String, String)>, MemberError> {
+    let endpoint = endpoint.trim();
+    let has_host = reqwest::Url::parse(endpoint)
+        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host());
+    if !has_host {
         return Err(MemberError::Invalid(format!(
-            "proxy endpoint {endpoint:?} must start with http:// or https://"
+            "proxy endpoint {endpoint:?} must start with http:// or https:// and name a host"
         )));
     }
+    let key = key.unwrap_or_else(|| PLACEHOLDER_KEY.to_string());
     match agent {
         AgentKind::ClaudeCode => {
-            let key = proxy
-                .key_env
-                .as_deref()
-                .and_then(&lookup)
-                .unwrap_or_else(|| PLACEHOLDER_KEY.to_string());
             Ok(vec![
                 ("ANTHROPIC_BASE_URL".into(), endpoint.to_string()),
                 ("ANTHROPIC_AUTH_TOKEN".into(), key),
@@ -144,11 +151,6 @@ pub fn proxy_env(
         }
         AgentKind::Codex => {
             // `OPENAI_BASE_URL` is ignored by Codex; the adapter maps these to `-c` overrides.
-            let key = proxy
-                .key_env
-                .as_deref()
-                .and_then(&lookup)
-                .unwrap_or_else(|| PLACEHOLDER_KEY.to_string());
             Ok(vec![
                 (crate::agents::codex::PROXY_BASE_ENV.into(), endpoint.to_string()),
                 (crate::agents::codex::PROXY_KEY_ENV.into(), key),
@@ -160,11 +162,6 @@ pub fn proxy_env(
             // adds `--settings {"modelProvider":"gemini"}` when it sees the base URL variable.
             // agy gives `GOOGLE_API_KEY` precedence over `GEMINI_API_KEY`, so both are set to the
             // member's proxy key so an ambient `GOOGLE_API_KEY` on the server never overrides it.
-            let key = proxy
-                .key_env
-                .as_deref()
-                .and_then(&lookup)
-                .unwrap_or_else(|| PLACEHOLDER_KEY.to_string());
             Ok(vec![
                 (crate::agents::antigravity::PROXY_BASE_ENV.into(), endpoint.to_string()),
                 (crate::agents::antigravity::PROXY_KEY_ENV.into(), key.clone()),

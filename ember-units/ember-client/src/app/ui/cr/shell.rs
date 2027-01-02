@@ -22,10 +22,10 @@ use compose_rust::{
 };
 
 pub use crate::app::ui::shell::{
-    active_menu, badge_text, caption_reserved_width, nav_badge, nav_mode,
+    active_menu, badge_text, brand_mark_argb, caption_reserved_width, nav_badge, nav_mode,
     screen_for, tab_badge, tab_for_menu, toggled_collapse, tinted_svg, BottomTab, NavBadge,
     NavCounts, NavMenu, Screen, ShellMode, BOTTOM_TABS, ICON_GEAR_SVG, ICON_MOON_SVG,
-    ICON_MORE_SVG, ICON_SUN_SVG, MORE_MENUS, ORG_NAME, WINDOWS_CAPTION_HEIGHT_DP,
+    ICON_MORE_SVG, ICON_SUN_SVG, MARK_SIMPLE_SVG, MORE_MENUS, ORG_NAME, WINDOWS_CAPTION_HEIGHT_DP,
 };
 use super::components::{Clickable, EmberSheet, Label, NamedClickable};
 use super::theme::*;
@@ -136,20 +136,20 @@ thread_local! {
     static ICONS: RefCell<IconCache> = RefCell::new(HashMap::new());
 }
 
-/// A generated document (a ring, a mark) as `'static` bytes, leaked once per distinct text.
-pub fn leak_doc(doc: String) -> &'static [u8] {
-    thread_local! {
-        static DOCS: RefCell<HashMap<String, &'static [u8]>> = RefCell::new(HashMap::new());
-    }
-    DOCS.with(|cache| {
-        *cache
-            .borrow_mut()
-            .entry(doc.clone())
-            .or_insert_with(|| Box::leak(doc.into_bytes().into_boxed_slice()))
-    })
+/// Whether an icon may be drawn in `argb`: a colour of either palette or its warning text, the
+/// mark's, or white (on an avatar). Each icon is kept per colour, so the colours must be few (NFR-L5).
+fn is_icon_colour(argb: u32) -> bool {
+    let of = |p: &Palette| {
+        let (_, warning) = super::compat::tone_colors(model::Tone::Warning, p);
+        p.colours().iter().chain([&warning]).any(|c| c.to_argb() == argb)
+    };
+    of(&LIGHT)
+        || of(&DARK)
+        || [brand_mark_argb(false), brand_mark_argb(true), 0xffff_ffff].contains(&argb)
 }
 
 fn icon_bytes(svg: &'static str, argb: u32) -> &'static [u8] {
+    debug_assert!(is_icon_colour(argb), "an icon in {argb:#010x}, which is no colour of the theme");
     ICONS.with(|cache| {
         *cache
             .borrow_mut()
@@ -400,12 +400,11 @@ pub fn Brand(compact: bool, on_dash: impl FnMut() + 'static, on_fold: impl FnMut
     // FR-L40 (#1177): the app bar draws the simplified mark, 28 px in the 32 px slot (the
     // mockup's `BRAND.mark`), in `--brand-mark`. The full logo stays in the editor's top left.
     let mark_size = 28.0;
-    let mark = leak_doc(crate::app::ui::shell::brand_mark_doc(ember_theme().scheme == Scheme::Dark));
     if compact {
         if auto_rail() {
             // The automatic rail (below 1280 dp) keeps its centred layout.
             { use ::compose_rust::ui::Column; Column!(spacing = 2.0, alignment = Alignment::TopCenter, {
-                LogoButton(mark, size, mark_size, on_dash);
+                LogoButton(size, mark_size, on_dash);
                 FoldButton(true, on_fold);
             }) };
             return;
@@ -422,7 +421,7 @@ pub fn Brand(compact: bool, on_dash: impl FnMut() + 'static, on_fold: impl FnMut
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().height(BRAND_ROW_H), {
         // 6 side padding, the 32 px mark, then the 10 px gap.
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
-        LogoButton(mark, size, mark_size, on_dash);
+        LogoButton(size, mark_size, on_dash);
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(10.0)) };
         { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new().weight(1.0), {
             Label("Ember", Fs::Lg, Weight::Semibold, None, None);
@@ -437,7 +436,7 @@ pub fn Brand(compact: bool, on_dash: impl FnMut() + 'static, on_fold: impl FnMut
 pub const BRAND_ROW_H: f32 = Fs::Lg.line_height() + 6.0 + Fs::Xs.line_height();
 
 /// `.logobtn`: the mark as a 32 px button named "대시보드 열기" (FR-L39).
-fn LogoButton(mark: &'static [u8], slot: f32, size: f32, on_dash: impl FnMut() + 'static) {
+fn LogoButton(slot: f32, size: f32, on_dash: impl FnMut() + 'static) {
     let tip = super::a11y::DASH_OPEN.to_string();
     NamedClickable(
         super::a11y::DASH_OPEN,
@@ -446,7 +445,7 @@ fn LogoButton(mark: &'static [u8], slot: f32, size: f32, on_dash: impl FnMut() +
         on_dash,
         move || {
             { use ::compose_rust::ui::Tooltip; Tooltip!(tip, {
-                BrandMark(mark, slot, size);
+                BrandMark(slot, size);
             }) };
         },
     );
@@ -474,9 +473,10 @@ fn FoldButton(rail: bool, on_fold: impl FnMut() + 'static) {
 }
 
 /// The simplified mark centred in its `slot` (FR-L40).
-fn BrandMark(mark: &'static [u8], slot: f32, size: f32) {
+pub fn BrandMark(slot: f32, size: f32) {
+    let argb = brand_mark_argb(ember_theme().scheme == Scheme::Dark);
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(slot, slot), alignment = Alignment::Center, {
-        { use ::compose_rust::ui::Image; Image!(compose_rust::asset(AssetKind::Svg, mark), modifier = Modifier::new().size(size, size)) };
+        NavIcon(MARK_SIMPLE_SVG, argb, size);
     }) };
 }
 
@@ -1039,6 +1039,8 @@ pub fn shell() {
             super::new_session::NewSessionDialog();
             // The owner claim's code entry and requests (FR-S12, #842).
             super::owner_claim::OwnerClaimSheet();
+            // A profile's model proxy that does not answer (FR-U6, #1668).
+            super::proxy_down::ProxyDownSheet();
             // The account button's sheet: 메인 서버 설정 in demo, 계정 otherwise (FR-L44.2).
             super::account::AccountSheets();
         }) };
@@ -1371,6 +1373,9 @@ pub fn editor_size() -> (f32, f32) {
     (f32::from(w), f32::from(h))
 }
 
+/// The opening size of a torn-off window (FR-B5): it holds one tab, with no tool windows.
+const TORN_OFF_SIZE: (f32, f32) = (820.0, 620.0);
+
 /// The title of an editor's window.
 pub fn editor_title(editor: &crate::app::open_editors::OpenEditor) -> String {
     format!("{} - Ember", editor.target.project)
@@ -1383,7 +1388,9 @@ pub fn EditorWindow(editor: crate::app::open_editors::OpenEditor, editor_app: fn
     use compose_rust::ui::Window;
     let key = editor.key;
     let title = editor_title(&editor);
-    let (w, h) = editor_size();
+    let torn = editor.auxiliary.is_some();
+    let (w, h) = if torn { TORN_OFF_SIZE } else { editor_size() };
+    let drag = editor.auxiliary.as_ref().and_then(|a| a.drag);
     let scheme = shared_ui().theme_pref.get().color_scheme();
     let chrome = crate::app::ui::safe_area::chrome_for(crate::app::ui::safe_area::current_platform());
     Window!(
@@ -1392,7 +1399,17 @@ pub fn EditorWindow(editor: crate::app::open_editors::OpenEditor, editor_app: fn
         size = (w, h),
         report_size = true,
         chrome = chrome,
+        drag_from_pointer = drag,
         theme = crate::app::ui::fonts::editor_theme(scheme),
+        // The platform could not open a torn-off window: its tab goes back to the main one.
+        on_unavailable = Some(move || {
+            if torn {
+                if let Some(window) = crate::app::open_editors::window_of(key) {
+                    crate::app::ui::editor_torn::give_back(window, true);
+                }
+                shared_ui().close_editor_key(key);
+            }
+        }),
         on_focus_changed = Some(move |active: bool| crate::app::open_editors::set_active(key, active)),
         {
             EditorPane(editor.clone(), (w, h), editor_app);
@@ -1427,6 +1444,13 @@ pub fn EditorPane(editor: crate::app::open_editors::OpenEditor, opened: (f32, f3
             });
         })
     });
+    // The page is a Dioxus tree, which does not follow the app's theme by itself (NFR-L3).
+    let theme = shared_ui().theme_pref.get();
+    let scheme = theme.resolve(followed_system_scheme());
+    compose_rust::runtime::disposable_effect((theme, scheme), move || {
+        open_editors::look_changed(window);
+        compose_rust::runtime::on_dispose(|| {})
+    });
     // Opening the same editor again brings its window to the front.
     let focus = editor.focus;
     compose_rust::runtime::disposable_effect(focus, move || {
@@ -1438,7 +1462,17 @@ pub fn EditorPane(editor: crate::app::open_editors::OpenEditor, opened: (f32, f3
         compose_rust::runtime::on_dispose(|| {})
     });
     super::notice::NoticeHost(window);
-    dioxus_compose::DioxusView(editor_app, Modifier::new().fill_max_width().fill_max_height());
+    // The page fills the window, so a place in this box is the same place in the page.
+    {
+        use compose_rust::ui::Box;
+        Box!(
+            modifier = Modifier::new().fill_max_width().fill_max_height(),
+            on_window_drag_over = Some(move |over: compose_rust::windows::WindowDragOver| crate::app::ui::editor_torn::dragged_over(window, over)),
+            {
+                dioxus_compose::DioxusView(editor_app, Modifier::new().fill_max_width().fill_max_height());
+            }
+        );
+    }
 }
 
 /// Android's one window: the newest open editor fills it; closing it shows the shell again.
@@ -1616,11 +1650,27 @@ mod tests {
 
     #[test]
     fn fr_l28_icon_documents_are_cached_per_icon_size_and_colour() {
-        let a = icon_bytes(NavMenu::Home.svg(), 0xff112233);
-        let b = icon_bytes(NavMenu::Home.svg(), 0xff112233);
+        let a = icon_bytes(NavMenu::Home.svg(), LIGHT.text.to_argb());
+        let b = icon_bytes(NavMenu::Home.svg(), LIGHT.text.to_argb());
         assert!(std::ptr::eq(a, b));
-        let c = icon_bytes(NavMenu::Home.svg(), 0xff445566);
+        let c = icon_bytes(NavMenu::Home.svg(), DARK.text.to_argb());
         assert!(!std::ptr::eq(a, c));
+    }
+
+    /// #1627: an icon is kept once per theme, however often the theme changes.
+    #[test]
+    fn nfr_l5_100_theme_changes_leave_an_icon_once_per_theme() {
+        fn icon(n: usize) {
+            let p = if n % 2 == 0 { LIGHT } else { DARK };
+            NavIcon(NavMenu::Home.svg(), p.text.to_argb(), 18.0);
+        }
+        assert_eq!(super::super::picture_count::over_100_steps(icon), (1, 2));
+    }
+
+    #[test]
+    #[should_panic(expected = "no colour of the theme")]
+    fn nfr_l5_an_icon_takes_no_colour_outside_the_theme() {
+        icon_bytes(NavMenu::Home.svg(), 0xff11_2233);
     }
 
     #[Composable]
@@ -2594,6 +2644,75 @@ mod tests {
         ui.close_editor_key(b);
         let _ = host.render_frame(64_000_000).expect("render");
         assert_eq!(crate::app::open_editors::window_of(b), None);
+        compose_rust::window::reset_window_size();
+    }
+
+    thread_local! {
+        /// The windows whose page was asked to draw again.
+        static DRAWN: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// An editor's tree that notes when its window is asked to draw again.
+    fn drawing_probe() -> dioxus_compose::Element {
+        use dioxus_compose::prelude::*;
+        let window = crate::app::open_editors::current();
+        use_hook(|| crate::app::open_editors::on_window_change(move || DRAWN.with_borrow_mut(|d| d.push(window))));
+        rsx! { Text { text: "editor" } }
+    }
+
+    /// A change of the theme draws the page of every open editor window again, wherever it was made,
+    /// and so does a change of the system's appearance while the theme is 시스템 (#1585).
+    #[test]
+    fn nfr_l3_a_theme_change_reaches_every_open_editor_window() {
+        use compose_rust::protocol::HostEvent;
+        use compose_rust::{EventPayload, SystemColorScheme};
+        fn root() {
+            ShellWindows(blank_screen, drawing_probe);
+        }
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        compose_rust::theme::reset_system_color_scheme();
+        let ui = shared_ui();
+        let before = ui.theme_pref.get_untracked();
+        ui.theme_pref.set(ThemePref::Light);
+        let mut host = compose_rust::Host::new(dioxus_compose::composition_runtime(root));
+        host.set_window(Window::new().with_windows());
+        host.rebuild().expect("rebuild");
+        let keys = ["alpha", "beta"].map(|project| {
+            ui.open_editor_target(crate::app::ui::editor::EditorTarget { project: project.into(), folder: format!("/{project}"), ..Default::default() })
+        });
+        host.render_frame(16_000_000).expect("render");
+        let mut all = keys.map(|key| crate::app::open_editors::window_of(key).expect("the window is registered")).to_vec();
+        all.sort_unstable();
+        let mut at = 16_000_000;
+        let mut drawn = |host: &mut compose_rust::Host| {
+            at += 16_000_000;
+            host.render_frame(at).expect("render");
+            let mut drawn = DRAWN.with_borrow_mut(std::mem::take);
+            drawn.sort_unstable();
+            drawn
+        };
+        let report = |host: &mut compose_rust::Host, scheme| {
+            host.dispatch(HostEvent::new(0, 0, EventPayload::ColorSchemeChanged(scheme))).expect("report");
+        };
+        drawn(&mut host);
+        assert!(drawn(&mut host).is_empty(), "nothing changed");
+        for theme in [ThemePref::Dark, ThemePref::Light, ThemePref::System] {
+            ui.set_theme_pref(theme);
+            assert_eq!(drawn(&mut host), all, "{theme:?}");
+        }
+        report(&mut host, SystemColorScheme::Dark);
+        assert_eq!(drawn(&mut host), all, "the system turned dark");
+        ui.set_theme_pref(ThemePref::Light);
+        drawn(&mut host);
+        report(&mut host, SystemColorScheme::Light);
+        assert!(drawn(&mut host).is_empty(), "a chosen theme does not follow the system");
+        for key in keys {
+            ui.close_editor_key(key);
+        }
+        host.render_frame(at + 16_000_000).expect("render");
+        ui.set_theme_pref(before);
+        compose_rust::theme::reset_system_color_scheme();
         compose_rust::window::reset_window_size();
     }
 

@@ -900,6 +900,7 @@ impl RunApprovals {
                 tool: call.tool.clone(),
                 input,
                 needs_person: false,
+                no_allow_once: false,
             })
             .await;
         if asked.is_err() {
@@ -2227,7 +2228,7 @@ mod tests {
             let b = broker.clone();
             let p = post(step);
             let waiting = tokio::spawn(async move { b.handle("t", &p).await });
-            let Some(AgentEvent::ApprovalRequested { approval_id, tool, input, needs_person }) = rx.recv().await else {
+            let Some(AgentEvent::ApprovalRequested { approval_id, tool, input, needs_person, .. }) = rx.recv().await else {
                 panic!("step {step}: the second call asks again");
             };
             assert_eq!(tool, "call_mcp_tool");

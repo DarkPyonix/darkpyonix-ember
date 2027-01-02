@@ -8,7 +8,10 @@
 //! workspace's back when it restores them.
 //!
 //! What adapters said about a breakpoint (verified, the line it moved to) is not kept, as
-//! Code-OSS does not keep it. Data breakpoints do not exist in Ember yet.
+//! Code-OSS does not keep it. A breakpoint that waits for another keeps the link (`triggeredBy`);
+//! ids are new in every window, so a stored id only ties the two entries together. Data breakpoints do not exist in Ember yet.
+
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +22,9 @@ use crate::editor_conn::uri::UriComponents;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredBreakpoint {
+    /// Kept only for a breakpoint that another one's `triggered_by` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub path: String,
     pub line_number: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -31,6 +37,9 @@ pub struct StoredBreakpoint {
     pub hit_condition: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_message: Option<String>,
+    /// The `id` of the breakpoint it waits for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggered_by: Option<String>,
 }
 
 /// One function breakpoint (`FunctionBreakpoint.toJSON`).
@@ -98,6 +107,10 @@ impl StoredBreakpoints {
             breakpoints: source
                 .iter()
                 .map(|b| StoredBreakpoint {
+                    id: source
+                        .iter()
+                        .any(|o| o.triggered_by.as_ref() == Some(&b.id))
+                        .then(|| b.id.clone()),
                     path: b.uri.path.clone(),
                     line_number: b.line,
                     column: b.column,
@@ -105,6 +118,7 @@ impl StoredBreakpoints {
                     condition: b.condition.clone(),
                     hit_condition: b.hit_condition.clone(),
                     log_message: b.log_message.clone(),
+                    triggered_by: b.triggered_by.clone(),
                 })
                 .collect(),
             function_breakpoints: functions
@@ -148,22 +162,28 @@ impl Breakpoints {
     ) -> (Vec<String>, Touched) {
         let mut ids = Vec::new();
         let mut touched = Touched::default();
+        // The stored id of a trigger and the one it has here.
+        let mut triggers: HashMap<&str, String> = HashMap::new();
+        let mut waiting: Vec<(String, &str)> = Vec::new();
         for b in &stored.breakpoints {
             if b.line_number == 0 || b.path.is_empty() {
                 continue;
             }
             let uri = UriComponents::new(base.scheme.clone(), base.authority.clone(), &b.path);
-            let exists = self
+            let existing = self
                 .source
                 .iter()
-                .any(|s| s.uri == uri && s.line == b.line_number && s.column == b.column);
-            if exists {
+                .find(|s| s.uri == uri && s.line == b.line_number && s.column == b.column);
+            if let Some(existing) = existing {
+                if let Some(stored_id) = &b.id {
+                    triggers.insert(stored_id, existing.id.clone());
+                }
                 continue;
             }
             if !touched.files.contains(&uri) {
                 touched.files.push(uri.clone());
             }
-            ids.push(self.add_source(
+            let id = self.add_source(
                 None,
                 uri,
                 b.line_number,
@@ -172,7 +192,17 @@ impl Breakpoints {
                 b.hit_condition.clone(),
                 b.log_message.clone(),
                 b.enabled,
-            ));
+            );
+            if let Some(stored_id) = &b.id {
+                triggers.insert(stored_id, id.clone());
+            }
+            if let Some(trigger) = &b.triggered_by {
+                waiting.push((id.clone(), trigger));
+            }
+            ids.push(id);
+        }
+        for (id, trigger) in waiting {
+            self.set_trigger(&id, triggers.get(trigger).cloned());
         }
         for f in &stored.function_breakpoints {
             if f.name.is_empty() || self.functions.iter().any(|b| b.name == f.name) {
@@ -271,9 +301,37 @@ mod tests {
     }
 
     #[test]
+    fn fr_l31_42_a_triggered_breakpoint_keeps_its_link_when_the_window_reopens() {
+        let mut bps = Breakpoints::default();
+        let uri = UriComponents::new("vscode-remote", "old+0", "/w/a.py");
+        // The one that waits comes first, so its trigger is not known yet when it is put back.
+        let waits = bps.add_source(None, uri.clone(), 9, None, None, None, None, true);
+        let trigger = bps.add_source(None, uri.clone(), 3, None, None, None, None, true);
+        bps.set_trigger(&waits, Some(trigger.clone()));
+        let stored = bps.to_stored();
+        assert_eq!(stored.breakpoints[0].id, None, "only a trigger is named");
+        assert_eq!(stored.breakpoints[1].id, Some(trigger));
+
+        // Other breakpoints were added first, so the ids differ.
+        let mut back = Breakpoints::default();
+        back.add_source(None, base(), 1, None, None, None, None, true);
+        back.restore(&stored, &base());
+        assert_eq!(back.source[1].triggered_by.as_ref(), Some(&back.source[2].id));
+        assert_eq!((back.source[1].line, back.source[2].line), (9, 3));
+
+        // The trigger is there already.
+        let mut back = Breakpoints::default();
+        let there = UriComponents::new("vscode-remote", "host+1", "/w/a.py");
+        let own = back.add_source(None, there, 3, None, None, None, None, true);
+        back.restore(&stored, &base());
+        assert_eq!(back.source[1].triggered_by, Some(own));
+    }
+
+    #[test]
     fn fr_l31_42_stored_breakpoints_use_code_oss_names_and_leave_out_empty_lists() {
         let stored = StoredBreakpoints {
             breakpoints: vec![StoredBreakpoint {
+                id: None,
                 path: "/w/a.py".into(),
                 line_number: 7,
                 column: None,
@@ -281,6 +339,7 @@ mod tests {
                 condition: None,
                 hit_condition: Some("3".into()),
                 log_message: None,
+                triggered_by: None,
             }],
             ..Default::default()
         };

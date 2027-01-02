@@ -325,6 +325,216 @@ async fn live_fr_l31_24_external_change_under_ws_root() {
     assert_eq!(text, DOC_TEXT_EXTERNAL);
 }
 
+/// Writes `text` to the workspace's settings file (`None` deletes it) and hands the session's updates
+/// to the settings as the editor window's host does, until `done` holds.
+async fn settings_file_becomes(
+    text: Option<&str>,
+    path: &Path,
+    session: &EditorSession,
+    rx: &mut mpsc::UnboundedReceiver<SessionUpdate>,
+    host: &std::sync::Arc<std::sync::Mutex<ember_client::app::editor_host::HostState>>,
+    done: impl Fn(&ember_client::app::ui::editor_settings::SettingsState) -> bool,
+) {
+    use ember_client::app::ui::editor_settings::{reload_after_save, saved_settings_file, UserFiles};
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        // Again every 3 seconds: the watcher may not be up for the first write.
+        match text {
+            Some(text) => std::fs::write(path, text).unwrap(),
+            None => drop(std::fs::remove_file(path)),
+        }
+        let until = tokio::time::Instant::now() + Duration::from_secs(3);
+        while let Ok(update) = tokio::time::timeout_at(until, rx.recv()).await {
+            let update = update.expect("the session ended");
+            if let SessionUpdate::ConnectionLost { reason } = &update {
+                panic!("connection lost: {reason}");
+            }
+            let file = saved_settings_file(&host.lock().unwrap().settings, &update);
+            if let Some(file) = file {
+                reload_after_save(session, host, &UserFiles::in_dir(None), file).await;
+            }
+            if done(&host.lock().unwrap().settings) {
+                return;
+            }
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the settings did not follow the file: {text:?}");
+    }
+}
+
+/// FR-L31.17 (#1614): `.vscode/settings.json` changed by another program takes effect in the open
+/// session. A text that does not parse gives what can be read of it, and a deleted file empties them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_fr_l31_17_workspace_settings_changed_outside() {
+    use ember_client::app::editor_host::HostState;
+    use ember_client::app::ui::editor_settings::{start_state, UserFiles};
+    let Some(bin) = std::env::var_os("EMBER_OSE_SERVER").map(PathBuf::from) else {
+        eprintln!("[live-session] EMBER_OSE_SERVER not set; skipping");
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("ember-settings-{}", uuid_short()));
+    std::fs::create_dir_all(root.join("ws").join(".vscode")).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
+    let ws = root.join("ws");
+    let file = ws.join(".vscode").join("settings.json");
+    std::fs::write(&file, "{ \"editor.tabSize\": 3 }\n").unwrap();
+
+    let mut server = Server::start(&bin, &root);
+    let addr = format!("127.0.0.1:{}", server.port);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while tokio::net::TcpStream::connect(&addr).await.is_err() {
+        assert!(Instant::now() < deadline, "server not listening on {addr}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let mut config = SessionConfig::new(addr, ws.to_str().unwrap());
+    config.server_settings = true;
+    let (session, mut rx) = tokio::time::timeout(Duration::from_secs(120), EditorSession::connect_tcp(config))
+        .await
+        .expect("connect timed out")
+        .unwrap_or_else(|e| panic!("connect: {e}"));
+    let settings = start_state(&session, &UserFiles::in_dir(None), None);
+    assert_eq!(settings.editor(None).tab_size, 3, "read at connect");
+    let default = HostState::default().settings.editor(None).tab_size;
+    assert_ne!(default, 7);
+    let host = std::sync::Arc::new(std::sync::Mutex::new(HostState { settings, ..HostState::default() }));
+
+    settings_file_becomes(Some("{ \"editor.tabSize\": 7 }\n"), &file, &session, &mut rx, &host, |s| s.editor(None).tab_size == 7).await;
+    settings_file_becomes(Some("{ \"editor.tabSize\": 5, \"files.autoSave\": \n"), &file, &session, &mut rx, &host, |s| s.workspace_error.is_some()).await;
+    assert_eq!(host.lock().unwrap().settings.editor(None).tab_size, 5, "what can be read of a broken file counts");
+    settings_file_becomes(None, &file, &session, &mut rx, &host, |s| s.workspace_error.is_none()).await;
+    assert_eq!(host.lock().unwrap().settings.editor(None).tab_size, default, "nothing is left of a deleted file");
+
+    session.shutdown().await;
+    server.stop();
+}
+
+/// FR-L31.17, INTENT D47: the server's Machine `settings.json` is the remote scope and no edit
+/// writes it. Of the files on this machine only the user's two open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_fr_l31_17_the_machine_settings_are_read_and_never_written() {
+    use ember_client::app::editor_host::HostState;
+    use ember_client::app::ui::editor_settings::{start_state, write_setting, UserFiles};
+    use ember_client::editor::settings::{user_data_uri, SettingsScope};
+    let Some(bin) = std::env::var_os("EMBER_OSE_SERVER").map(PathBuf::from) else {
+        eprintln!("[live-session] EMBER_OSE_SERVER not set; skipping");
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("ember-machine-{}", uuid_short()));
+    std::fs::create_dir_all(root.join("ws")).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
+    let ws = root.join("ws");
+    let mut server = Server::start(&bin, &root);
+    let machine = root.join("data").join("data").join("Machine").join("settings.json");
+    let text = "{\n  // the server's own\n  \"extensions.verifySignature\": false,\n  \"editor.tabSize\": 6\n}\n";
+    std::fs::write(&machine, text).unwrap();
+    let addr = format!("127.0.0.1:{}", server.port);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while tokio::net::TcpStream::connect(&addr).await.is_err() {
+        assert!(Instant::now() < deadline, "server not listening on {addr}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let files = UserFiles::in_dir(Some(root.join("User")));
+    let mut config = SessionConfig::new(addr, ws.to_str().unwrap());
+    config.server_settings = true;
+    config.user_files = files.paths();
+    let (session, mut rx) = tokio::time::timeout(Duration::from_secs(120), EditorSession::connect_tcp(config))
+        .await
+        .expect("connect timed out")
+        .unwrap_or_else(|e| panic!("connect: {e}"));
+
+    let settings = start_state(&session, &files, None);
+    assert_eq!(settings.scopes.winning_scope("editor.tabSize"), Some(SettingsScope::Remote));
+    assert_eq!(settings.editor(None).tab_size, 6);
+    let host = std::sync::Arc::new(std::sync::Mutex::new(HostState { settings, ..HostState::default() }));
+    // An edit aimed at it is refused; edits of the other two scopes go to their own files.
+    write_setting(&session, &host, &files, SettingsScope::Remote, "editor.tabSize", Some(9.into())).await;
+    assert_eq!(host.lock().unwrap().edit_errors.len(), 1);
+    write_setting(&session, &host, &files, SettingsScope::User, "editor.tabSize", Some(3.into())).await;
+    assert_eq!(host.lock().unwrap().settings.editor(None).tab_size, 6, "the remote scope is over the user's");
+    write_setting(&session, &host, &files, SettingsScope::Workspace, "editor.tabSize", Some(7.into())).await;
+    assert_eq!(host.lock().unwrap().settings.editor(None).tab_size, 7);
+    assert_eq!(host.lock().unwrap().edit_errors.len(), 1, "only the edit of the remote scope failed");
+    assert_eq!(std::fs::read_to_string(&machine).unwrap(), text);
+
+    let secret = root.join("User").join("secret.json");
+    std::fs::write(&secret, "{}").unwrap();
+    for (file, opens) in [(files.settings.clone().unwrap(), true), (secret, false)] {
+        let uri = user_data_uri(&file);
+        session.open(uri.clone()).unwrap();
+        let opened = wait_for("the file on this machine", 30, &mut rx, |u| match u {
+            SessionUpdate::Opened { uri: of, .. } if *of == uri => Some(true),
+            SessionUpdate::OpenFailed { uri: of, .. } if *of == uri => Some(false),
+            _ => None,
+        })
+        .await;
+        assert_eq!(opened, opens, "{}", file.display());
+    }
+
+    session.shutdown().await;
+    server.stop();
+}
+
+/// FR-L31.17 (#1614): an extension hears of a settings file changed by another program, reads the
+/// new value, and is told which settings changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_fr_l31_17_an_extension_hears_of_settings_changed_outside() {
+    use ember_client::app::editor_host::HostState;
+    use ember_client::app::ui::editor_settings::{start_state, UserFiles};
+    let Some(bin) = std::env::var_os("EMBER_OSE_SERVER").map(PathBuf::from) else {
+        eprintln!("[live-session] EMBER_OSE_SERVER not set; skipping");
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("ember-heard-{}", uuid_short()));
+    std::fs::create_dir_all(root.join("ws").join(".vscode")).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
+    let ws = root.join("ws");
+    let file = ws.join(".vscode").join("settings.json");
+    std::fs::write(&file, "{ \"editor.tabSize\": 3 }\n").unwrap();
+    let command = "emberSettingsProbe.report";
+    let extensions = install_probe(&bin, &root, "ember-settings-probe", &[command], SETTINGS_PROBE);
+
+    let mut server = Server::start_with(&bin, &root, Some(&extensions));
+    let addr = format!("127.0.0.1:{}", server.port);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while tokio::net::TcpStream::connect(&addr).await.is_err() {
+        assert!(Instant::now() < deadline, "server not listening on {addr}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let mut config = SessionConfig::new(addr, ws.to_str().unwrap());
+    config.server_settings = true;
+    let (session, mut rx) = tokio::time::timeout(Duration::from_secs(120), EditorSession::connect_tcp(config))
+        .await
+        .expect("connect timed out")
+        .unwrap_or_else(|e| panic!("connect: {e}"));
+    let settings = start_state(&session, &UserFiles::in_dir(None), None);
+    let default = HostState::default().settings.editor(None).tab_size;
+    let host = std::sync::Arc::new(std::sync::Mutex::new(HostState { settings, ..HostState::default() }));
+    let first = run_probe_cmd(&session, &mut rx, command, vec![], "HEARD:").await;
+    let first: serde_json::Value = serde_json::from_str(first.trim_start_matches("HEARD:")).unwrap();
+    assert_eq!(first["tabSize"], 3, "read as the session started: {first}");
+
+    // A change, a broken file and a deleted one.
+    let broken = "{ \"editor.tabSize\": 5, \"files.autoSave\": \n";
+    for (text, tab_size) in [(Some("{ \"editor.tabSize\": 7 }\n"), 7), (Some(broken), 5), (None, default)] {
+        settings_file_becomes(text, &file, &session, &mut rx, &host, |s| s.editor(None).tab_size == tab_size).await;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let said = run_probe_cmd(&session, &mut rx, command, vec![], "HEARD:").await;
+            let said: serde_json::Value = serde_json::from_str(said.trim_start_matches("HEARD:")).unwrap();
+            // The last one: a file read while it is written gives one more change before it.
+            let last = said["heard"].as_array().and_then(|heard| heard.last()).cloned().unwrap_or_default();
+            if last == serde_json::json!({ "tabSize": tab_size, "aboutTabSize": true, "aboutFontSize": false }) {
+                assert_eq!(said["tabSize"], tab_size);
+                break;
+            }
+            assert!(Instant::now() < deadline, "after {text:?} the extension heard {said}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    session.shutdown().await;
+    server.stop();
+}
+
 fn uuid_short() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..8].to_owned()
 }
@@ -571,54 +781,31 @@ async fn live_session_probe_hover_codelens_inline() {
     drop(server);
 }
 
-/// Packs a minimal storage-probe VSIX into `vsix_path` for the live OSE storage persistence test.
-fn pack_storage_probe_vsix(vsix_path: &Path) {
+/// Packs an extension of one file into `<root>/<name>.vsix` and installs it, as the server's own
+/// command line does. `commands` are the ones it registers. Returns the `--extensions-dir`.
+fn install_probe(bin: &Path, root: &Path, name: &str, commands: &[&str], extension_js: &str) -> PathBuf {
+    let vsix = root.join(format!("{name}.vsix"));
     let script = r#"
 import json, sys, zipfile
 
+path, name, extension_js, *commands = sys.argv[1:]
 package_json = {
-    "name": "ember-storage-probe",
-    "displayName": "Ember Storage Probe",
+    "name": name,
+    "displayName": name,
     "version": "0.0.1",
     "publisher": "ember-test",
     "engines": {"vscode": "^1.80.0"},
     "main": "./extension.js",
-    "activationEvents": [
-        "*",
-        "onCommand:emberStorageProbe.write",
-        "onCommand:emberStorageProbe.report"
-    ],
-    "contributes": {
-        "commands": [
-            {"command": "emberStorageProbe.write", "title": "Write Storage"},
-            {"command": "emberStorageProbe.report", "title": "Report Storage"}
-        ]
-    }
+    "activationEvents": ["*"] + ["onCommand:" + c for c in commands],
+    "contributes": {"commands": [{"command": c, "title": c} for c in commands]}
 }
-
-extension_js = r'''
-const vscode = require('vscode');
-
-exports.activate = function (context) {
-  context.subscriptions.push(vscode.commands.registerCommand('emberStorageProbe.write', async (gVal, wVal) => {
-    await context.globalState.update('gKey', gVal);
-    await context.workspaceState.update('wKey', wVal);
-    vscode.window.showInformationMessage('WROTE:' + JSON.stringify({ g: context.globalState.get('gKey', null), w: context.workspaceState.get('wKey', null) }));
-  }));
-  context.subscriptions.push(vscode.commands.registerCommand('emberStorageProbe.report', async () => {
-    vscode.window.showInformationMessage('REPORT:' + JSON.stringify({ g: context.globalState.get('gKey', null), w: context.workspaceState.get('wKey', null) }));
-  }));
-};
-
-exports.deactivate = function () {};
-'''
 
 manifest = '''<?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
   <Metadata>
-    <Identity Language="en-US" Id="ember-storage-probe" Version="0.0.1" Publisher="ember-test"/>
-    <DisplayName>Ember Storage Probe</DisplayName>
-    <Description>Test probe for MainThreadStorage persistence</Description>
+    <Identity Language="en-US" Id="''' + name + '''" Version="0.0.1" Publisher="ember-test"/>
+    <DisplayName>''' + name + '''</DisplayName>
+    <Description>Test probe</Description>
   </Metadata>
   <Installation><InstallationTarget Id="Microsoft.VisualStudio.Code"/></Installation>
   <Dependencies/>
@@ -632,7 +819,7 @@ content_types = '''<?xml version="1.0" encoding="utf-8"?>
   <Default Extension=".vsixmanifest" ContentType="text/xml"/>
 </Types>'''
 
-with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
+with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
     z.writestr('[Content_Types].xml', content_types)
     z.writestr('extension.vsixmanifest', manifest)
     z.writestr('extension/package.json', json.dumps(package_json, indent=2))
@@ -642,11 +829,100 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         .arg("-I")
         .arg("-c")
         .arg(script)
-        .arg(vsix_path)
+        .arg(&vsix)
+        .args([name, extension_js])
+        .args(commands)
         .status()
         .expect("python3");
-    assert!(st.success(), "failed to pack storage probe vsix");
+    assert!(st.success(), "failed to pack {name}");
+    let extensions = root.join("ext");
+    let out = Command::new(bin)
+        .arg("--install-extension")
+        .arg(&vsix)
+        .arg("--extensions-dir")
+        .arg(&extensions)
+        .arg("--server-data-dir")
+        .arg(root.join("data"))
+        .arg("--accept-server-license-terms")
+        .stdin(Stdio::null())
+        .output()
+        .expect("install the probe");
+    assert!(
+        out.status.success(),
+        "install failed: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    extensions
 }
+
+const STORAGE_PROBE: &str = r"
+const vscode = require('vscode');
+
+exports.activate = function (context) {
+  context.subscriptions.push(vscode.commands.registerCommand('emberStorageProbe.write', async (gVal, wVal) => {
+    await context.globalState.update('gKey', gVal);
+    await context.workspaceState.update('wKey', wVal);
+    vscode.window.showInformationMessage('WROTE:' + JSON.stringify({ g: context.globalState.get('gKey', null), w: context.workspaceState.get('wKey', null) }));
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand('emberStorageProbe.report', async () => {
+    vscode.window.showInformationMessage('REPORT:' + JSON.stringify({ g: context.globalState.get('gKey', null), w: context.workspaceState.get('wKey', null) }));
+  }));
+};
+";
+
+/// Runs a probe's command and gives the message it shows, retrying briefly while the extension
+/// finishes registering its handler after activation.
+async fn run_probe_cmd(
+    session: &EditorSession,
+    rx: &mut mpsc::UnboundedReceiver<SessionUpdate>,
+    cmd: &str,
+    args: Vec<serde_json::Value>,
+    prefix: &str,
+) -> String {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            session.execute_command(cmd, args.clone()).unwrap();
+            let until = tokio::time::Instant::now() + Duration::from_secs(2);
+            while let Ok(Some(u)) = tokio::time::timeout_at(until, rx.recv()).await {
+                match u {
+                    SessionUpdate::ExtensionMessage(m) if m.message.starts_with(prefix) => {
+                        return m.message;
+                    }
+                    SessionUpdate::CommandFailed { id, error } => {
+                        panic!("command {id} failed: {error}");
+                    }
+                    SessionUpdate::ConnectionLost { reason } => {
+                        panic!("connection lost while running {cmd}: {reason}");
+                    }
+                    SessionUpdate::RunCommand { command } if command.id == cmd => {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {prefix} from {cmd}"))
+}
+
+/// Keeps every configuration change it hears of, and shows them when asked.
+const SETTINGS_PROBE: &str = r"
+const vscode = require('vscode');
+
+exports.activate = function (context) {
+  const heard = [];
+  const tabSize = () => vscode.workspace.getConfiguration('editor').get('tabSize');
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
+    heard.push({ tabSize: tabSize(), aboutTabSize: e.affectsConfiguration('editor.tabSize'), aboutFontSize: e.affectsConfiguration('editor.fontSize') });
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand('emberSettingsProbe.report', () => {
+    vscode.window.showInformationMessage('HEARD:' + JSON.stringify({ tabSize: tabSize(), heard }));
+  }));
+};
+";
 
 /// Live OSE test: `MainThreadStorage` persists `globalState` across sessions and workspaces,
 /// and persists `workspaceState` per workspace while isolating different workspaces.
@@ -664,27 +940,8 @@ async fn live_session_main_thread_storage_persists_across_restarts() {
     std::fs::create_dir_all(&ws_a).unwrap();
     std::fs::create_dir_all(&ws_b).unwrap();
 
-    let vsix = root.join("ember-storage-probe.vsix");
-    pack_storage_probe_vsix(&vsix);
-    let ext = root.join("ext");
-    let data = root.join("data");
-    let out = Command::new(&bin)
-        .arg("--install-extension")
-        .arg(&vsix)
-        .arg("--extensions-dir")
-        .arg(&ext)
-        .arg("--server-data-dir")
-        .arg(&data)
-        .arg("--accept-server-license-terms")
-        .stdin(Stdio::null())
-        .output()
-        .expect("install storage probe");
-    assert!(
-        out.status.success(),
-        "install failed: {}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let commands = ["emberStorageProbe.write", "emberStorageProbe.report"];
+    let ext = install_probe(&bin, &root, "ember-storage-probe", &commands, STORAGE_PROBE);
 
     let server = Server::start_with(&bin, &root, Some(&ext));
     let addr = format!("127.0.0.1:{}", server.port);
@@ -692,43 +949,6 @@ async fn live_session_main_thread_storage_persists_across_restarts() {
     while tokio::net::TcpStream::connect(&addr).await.is_err() {
         assert!(Instant::now() < deadline, "server not listening on {addr}");
         tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-
-    // Helper: invoke a probe command, retrying briefly while the extension finishes registering
-    // its runtime command handler after activation.
-    async fn run_probe_cmd(
-        session: &EditorSession,
-        rx: &mut mpsc::UnboundedReceiver<SessionUpdate>,
-        cmd: &str,
-        args: Vec<serde_json::Value>,
-        prefix: &str,
-    ) -> String {
-        tokio::time::timeout(Duration::from_secs(60), async {
-            loop {
-                session.execute_command(cmd, args.clone()).unwrap();
-                let until = tokio::time::Instant::now() + Duration::from_secs(2);
-                while let Ok(Some(u)) = tokio::time::timeout_at(until, rx.recv()).await {
-                    match u {
-                        SessionUpdate::ExtensionMessage(m) if m.message.starts_with(prefix) => {
-                            return m.message;
-                        }
-                        SessionUpdate::CommandFailed { id, error } => {
-                            panic!("command {id} failed: {error}");
-                        }
-                        SessionUpdate::ConnectionLost { reason } => {
-                            panic!("connection lost while running {cmd}: {reason}");
-                        }
-                        SessionUpdate::RunCommand { command } if command.id == cmd => {
-                            tokio::time::sleep(Duration::from_millis(200)).await;
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("timed out waiting for {prefix} from {cmd}"))
     }
 
     // Session 1 (ws-a): write both globalState and workspaceState.

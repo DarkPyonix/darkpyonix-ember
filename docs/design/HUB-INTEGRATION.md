@@ -158,7 +158,8 @@ hub's `GET /devices/{id}/addresses` lists it in `relay_urls`
 
 Shared (TCP + transport): `GET /api/hub`, `GET /api/hub/devices`,
 `POST /api/hub/devices/{endpoint_id}/computer {name?}`.
-Local only: `POST|DELETE /api/hub/link`, `POST /api/hub/check`,
+Local only: `GET|POST|DELETE /api/hub/link` (the only answers with a pending link's code, owner
+routes; `GET /api/hub` says that a link waits and until when), `POST /api/hub/check`,
 `DELETE /api/hub/registration[?local=1]`, `DELETE /api/hub/devices/{id}`,
 `GET|POST /api/hub/link-codes/{code}`, `POST|PUT /api/hub/sync-devices`.
 A revoked registration answers `410 Gone`; the hub being off (no `EMBER_TRANSPORT`, or

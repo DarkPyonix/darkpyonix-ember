@@ -101,6 +101,10 @@ xattr -dr com.apple.quarantine ember-server-v0.4.0-macos-arm64
     </div>
     <p>This is covered by automated tests with a stand-in agent. A restart in the middle of a real agent's turn has not been checked yet.</p>
 
+    <h4 id="server-service">As a service that starts by itself</h4>
+    <p>The archive holds a service file: <code>ember-server.service</code> for systemd on Linux, <code>ember.server.plist</code> for launchd on macOS. The lines at its top are the commands that install it. To update, point the link <code>~/.local/lib/ember-server</code> at the new folder and restart the service: <code>systemctl --user restart ember-server</code>, or <code>launchctl kickstart -k gui/$(id -u)/dev.darkpyonix.ember.server</code>.</p>
+    <p>With a systemd unit of your own, set <code>KillMode=process</code>. By default systemd ends every program of a service with it, and so the agents too. For launchd the key is <code>AbandonProcessGroup</code>.</p>
+
     <h3 id="client-update">Installing and updating the client</h3>
     <p>Install the app once per computer with one of these files. After that it looks for new versions by itself.</p>
     <ul>
@@ -305,7 +309,7 @@ cargo build --release --locked --features mount-fuse</code></pre>
           <tr><td><code>EMBER_CLAUDE_BIN</code>, <code>EMBER_CODEX_BIN</code>, <code>EMBER_AGY_BIN</code></td><td><code>claude</code>, <code>codex</code>, <code>agy</code> on <code>PATH</code></td><td>Which agent CLI to run.</td></tr>
           <tr><td><code>EMBER_ACP_AGENTS</code></td><td>none</td><td>ACP agents to offer, as JSON, for example <code>["omp"]</code>. See <a href="agents.html">Agents</a>.</td></tr>
           <tr><td><code>EMBER_TRANSPORT</code></td><td>off</td><td><code>1</code> binds the peer-to-peer transport. Needed for every computer, since each one is reached over the transport, and for the hub.</td></tr>
-          <tr><td><code>EMBER_HUB_URL</code></td><td><code>https://darkpyonix.dev</code></td><td>The hub; <code>off</code> disables it. Used only with <code>EMBER_TRANSPORT=1</code>. The default moves to the hub's own subdomain (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/62">#62</a>).</td></tr>
+          <tr><td><code>EMBER_HUB_URL</code></td><td><code>https://api.darkpyonix.dev</code></td><td>The hub; <code>off</code> disables it. Used only with <code>EMBER_TRANSPORT=1</code>. The hub at the default address is not open yet.</td></tr>
           <tr><td><code>EMBER_RELAY_URL</code></td><td>the hub's relay</td><td>Relay server(s) for the transport.</td></tr>
           <tr><td><code>EMBER_TRANSPORT_LISTEN</code></td><td>a random port</td><td>A fixed <code>ip:port</code> for the transport, for example <code>0.0.0.0:7444</code>, so a device's saved address survives a server restart. The server then prints <code>ember server device address: &lt;peer id&gt;@&lt;host&gt;:&lt;port&gt;</code> to paste into the app. Only allowed device keys get in, so <code>0.0.0.0</code> is fine. A bad value stops the start. Not yet compiled (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/863">#863</a>).</td></tr>
           <tr><td><code>EMBER_SERVER_RELAY_PORT</code></td><td><code>7443</code></td><td>The port of the server's own relay (TCP) and address observer (UDP), on with <code>EMBER_TRANSPORT=1</code>. It is the one port to forward for a device outside your network: see <a href="#server-outside">A device outside your network</a>. <code>EMBER_SERVER_RELAY=off</code> turns both off.</td></tr>

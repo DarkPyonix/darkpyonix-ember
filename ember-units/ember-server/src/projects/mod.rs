@@ -193,7 +193,8 @@ fn project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         name: r.get(0)?,
         created_at: r.get(1)?,
         computers: Vec::new(),
-        repository: r.get(2)?,
+        // A row from before `check_repository` refused credentials may hold one.
+        repository: r.get::<_, Option<String>>(2)?.as_deref().map(repository_without_credentials),
         default_branch: r.get(3)?,
         member_defaults: serde_json::from_str(&defaults).unwrap_or_default(),
         character_style: r.get(5)?,
@@ -246,7 +247,23 @@ fn check_new_name(name: &str) -> Result<String, ProjectError> {
     Ok(name.to_string())
 }
 
-/// No whitespace, at most 512 characters; empty clears it.
+/// `v` without the parts that can hold a credential: an `http(s)://` URL loses its user name,
+/// password, query and fragment, any other URL only a password (`ssh://git@host` keeps `git`).
+fn repository_without_credentials(v: &str) -> String {
+    let v = crate::computers::url_for_clients(v);
+    let Some(start) = v.find("://").map(|i| i + 3) else { return v };
+    let end = v[start..].find('/').map_or(v.len(), |i| start + i);
+    match v[start..end].rsplit_once('@') {
+        Some((user, host)) if user.contains(':') => {
+            let name = user.split(':').next().unwrap_or("");
+            format!("{}{name}@{host}{}", &v[..start], &v[end..])
+        }
+        _ => v,
+    }
+}
+
+/// No whitespace, no credentials (every reader gets it back), at most 512 characters; empty
+/// clears it.
 fn check_repository(v: Option<&str>) -> Result<Option<String>, ProjectError> {
     let Some(v) = v.map(str::trim).filter(|v| !v.is_empty()) else { return Ok(None) };
     if v.chars().any(char::is_whitespace) {
@@ -254,6 +271,9 @@ fn check_repository(v: Option<&str>) -> Result<Option<String>, ProjectError> {
     }
     if v.chars().count() > 512 {
         return Err(bad("repository is longer than 512 characters"));
+    }
+    if repository_without_credentials(v) != v {
+        return Err(bad("repository must not contain a password or token"));
     }
     Ok(Some(v.to_string()))
 }
@@ -775,6 +795,23 @@ impl Store {
 mod tests {
     use super::*;
     use crate::agents::AgentKind;
+
+    #[test]
+    fn fr_l26_a_repository_holds_no_credentials() {
+        for ok in ["acme/app", "https://github.com/acme/app.git", "git@github.com:acme/app.git", "ssh://git@host.test:22/a.git"] {
+            assert_eq!(check_repository(Some(ok)).unwrap().as_deref(), Some(ok));
+        }
+        for (bad, shown) in [
+            ("https://me:ghp_x@github.com/acme/app", "https://github.com/acme/app"),
+            ("https://ghp_x@github.com/acme/app", "https://github.com/acme/app"),
+            ("https://github.com/acme/app?token=ghp_x", "https://github.com/acme/app"),
+            ("ssh://git:ghp_x@host.test/a.git", "ssh://git@host.test/a.git"),
+        ] {
+            assert!(check_repository(Some(bad)).is_err(), "{bad}");
+            // A stored row from before the check is answered without it.
+            assert_eq!(repository_without_credentials(bad), shown);
+        }
+    }
 
     #[test]
     fn sessions_create_projects_and_assignment_is_many_to_many() {

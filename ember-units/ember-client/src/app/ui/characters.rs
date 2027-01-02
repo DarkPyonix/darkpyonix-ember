@@ -2,9 +2,9 @@
 //!
 //! A member is drawn as a small character in one of six styles chosen per project. The drawing is
 //! an SVG string generated from (style, name, harness, state, leader, scheme) and registered as an
-//! SVG image once per distinct string (`register_owned` compares content, so the cache key is the
-//! string itself). Everything here except [`Character`] and [`StylePicker`] is a pure function,
-//! tested without a renderer. The port follows the mockup's `chars.js`.
+//! SVG image while it is shown (`cr::drawn_picture`). Everything here except [`Character`] and
+//! [`StylePicker`] is a pure function, tested without a renderer. The port follows the mockup's
+//! `chars.js`.
 //!
 //! The drawing shows a state as a pose (eyes, mouth and a small mark). Motion is the component's:
 //! `ui::cr::characters` moves a running or waiting character with the toolkit's graphics layer

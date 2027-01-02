@@ -22,8 +22,8 @@ for unit in server node; do
 done
 [ "$(grep -c 'cd ember-units/ember-client && \${OLDEST_LINUX:-} cargo build --release --locked' "$f")" = 3 ] \
     || { echo "error: $f: the three client programs must be compiled with oldest-linux.sh on Linux" >&2; fail=1; }
-[ "$(grep -c '^ *python3 \.github/scripts/checks/elf-glibc\.py ' "$f")" = 2 ] \
-    || { echo "error: $f: elf-glibc.py must read the server's, the node's and the client's programs" >&2; fail=1; }
+[ "$(grep -c '^ *python3 \.github/scripts/checks/elf-glibc\.py ' "$f")" = 3 ] \
+    || { echo "error: $f: elf-glibc.py must read the server's, the node's and the client's programs and the Linux packager" >&2; fail=1; }
 need 'check-oldest-linux\.sh programs ' 'the server and the node must be run on the oldest supported Linux'
 need 'check-oldest-linux\.sh client ' 'the client must be run on the oldest supported Linux'
 need 'ember-units/ember-client' 'client job must build ember-units/ember-client'
@@ -50,9 +50,14 @@ pin="$(sed -n 's/^compose-rust = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' ember-unit
     || { echo "error: $f: COMPOSE_RUST_REF is ${ref:-missing}, but ember-units/ember-client/Cargo.toml pins compose-rust ${pin:-nothing}; move them together" >&2; fail=1; }
 # The .deb names the packages of the system it is laid out on (NFR-R3, compose-rust#1323).
 need '^ *"\$OLDEST_LINUX" cargo build .* -p packager-linux$' 'packager-linux must be compiled with oldest-linux.sh, where it lays out the .deb'
-need '^ *"\$OLDEST_LINUX" "\$packager" deb ' '.deb must be laid out by packager-linux deb with oldest-linux.sh'
+# Whoever builds it first decides its glibc: compose-rust's scripts build it on the machine themselves
+# unless PACKAGER_LINUX names it.
+[ "$(grep -nE '^ *echo "PACKAGER_LINUX=\$packager" >> "\$GITHUB_ENV"$' "$f" | cut -d: -f1)" -lt "$(grep -nE '^ *compose-rust/scripts/packager-linux/appimage\.sh' "$f" | head -1 | cut -d: -f1)" ] 2>/dev/null \
+    || { echo "error: $f: the Linux packager must be built, and named in PACKAGER_LINUX, before appimage.sh runs" >&2; fail=1; }
+! grep -nE 'apt-get install' "$f" >&2 || { echo "error: $f: install packages with apt-install.sh, which reads the package list first" >&2; fail=1; }
+need '^ *"\$OLDEST_LINUX" "\$PACKAGER_LINUX" deb ' '.deb must be laid out by packager-linux deb with oldest-linux.sh'
 need 'dpkg-deb --root-owner-group .*--build' '.deb must be built with dpkg-deb'
-need '"\$packager" rpm ' '.rpm must be laid out by packager-linux rpm'
+need '"\$PACKAGER_LINUX" rpm ' '.rpm must be laid out by packager-linux rpm'
 need 'rpmbuild --define' '.rpm must be built with rpmbuild'
 need 'scripts/packager-linux/flatpak\.sh' 'Flatpak packager path missing'
 need 'flatpak build-bundle' 'Flatpak must be exported as a bundle'
@@ -123,6 +128,7 @@ if git ls-files 2>/dev/null | grep -Eiq '\.(jks|keystore)$'; then
 fi
 [ "$(grep -c 'contents: write' "$f")" = 1 ] || { echo "error: $f: only the publish job may have contents: write" >&2; fail=1; }
 need 'cp ember-units/ember-node/scripts/install-bwrap\.sh "stage/\$name/"' 'Linux node archives must bundle install-bwrap.sh'
+need 'cp "ember-units/ember-server/service/\$service" "stage/\$name/"' 'server archives must bundle their service file (FR-S8)'
 for s in .github/scripts/release/check-tag-version.sh .github/scripts/release/check-program-archives.sh \
          .github/scripts/release/check-client-packages.py .github/scripts/release/pack-velopack.sh \
          .github/scripts/release/oldest-linux.sh .github/scripts/release/oldest-linux.Dockerfile \

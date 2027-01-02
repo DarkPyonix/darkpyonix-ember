@@ -168,6 +168,16 @@ impl PeerGate {
         conns.len()
     }
 
+    /// Closes the open connections of `peer`, which stays allowed and may connect again: what it
+    /// may call has changed. Returns how many were closed.
+    pub fn disconnect(&self, peer: &PeerId, reason: &str) -> usize {
+        let conns = self.inner.state.lock().unwrap().live.remove(&Class::of(peer)).unwrap_or_default();
+        for (_, c) in &conns {
+            c.close(0, reason);
+        }
+        conns.len()
+    }
+
     /// Replaces the allow-list (e.g. after reloading configuration). Connections of peers no
     /// longer allowed are closed. Returns how many connections were closed.
     pub fn set_allowed(&self, peers: impl IntoIterator<Item = PeerId>) -> usize {

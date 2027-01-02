@@ -538,7 +538,7 @@ fn SvgGraph(doc: String) {
     if doc.is_empty() {
         return;
     }
-    { use ::compose_rust::ui::Image; Image!(compose_rust::asset(compose_rust::AssetKind::Svg, super::shell::leak_doc(doc)), modifier = Modifier::new().fill_max_width().height(GRAPH_HEIGHT)) };
+    super::drawn_picture::DrawnPicture(&doc, Modifier::new().fill_max_width().height(GRAPH_HEIGHT));
 }
 
 /// `.mon-big`: the number at 40/600 (32/600 on a phone), its unit at 15/500 `muted`, and an
@@ -1279,6 +1279,35 @@ mod tests {
         }
         let text = composed_text(ui);
         assert!(text.matches("Height(44.0)").count() >= 3, "GPU, memory and network each emit a 44 dp SVG graph: {text}");
+    }
+
+    /// #1627: every sample moves the curves, and the pictures of the sample before go.
+    #[test]
+    fn nfr_l5_100_samples_leave_one_picture_for_each_graph() {
+        let _guard = crate::app::services::test_guard();
+        fn cards(n: usize) {
+            let sample = |i: u64| -> crate::core::api::MetricsSample {
+                serde_json::from_value(serde_json::json!({
+                    "at_ms": i * 1000,
+                    "cpu": {"total_percent": 20.0, "cores": [20.0]},
+                    "memory": {"total_bytes": 1000u64, "used_bytes": 100 + i * 7, "swap_total_bytes": 0, "swap_used_bytes": 0},
+                    "network": [{"interface": "en0", "rx_bytes": i * i * 1000, "tx_bytes": i * i * i * 100}],
+                    "gpu": {"devices": [{"name": "Apple M4", "utilization_percent": (i % 97) as f32}]}
+                }))
+                .unwrap()
+            };
+            let mut f = MonitorFeed::default();
+            for i in 1..5 {
+                f.push(sample(n as u64 + i));
+            }
+            for m in [Metric::Gpu, Metric::Memory, Metric::Network] {
+                MetricCard(m, card_view(m, &f), None, "", meter_fraction(m, &f), f.net_tx_series(), false);
+            }
+        }
+        let (first, last) = super::super::picture_count::over_100_steps(cards);
+        assert!(first >= 3, "each card draws a graph: {first}");
+        // A replaced picture goes in the batch that brings the new one.
+        assert_eq!(last, first, "pictures after 100 samples and at first");
     }
 
     #[test]

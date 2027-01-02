@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crate::editor::settings::{
-    parse_keybindings, parse_layer, set_setting, user_data_uri, ExcludeMatcher, KeybindingRule, SettingKind, SettingSchema,
+    read_layer, readable_keybindings, set_setting, user_data_uri, ExcludeMatcher, KeybindingRule, SettingKind, SettingSchema,
     SettingsLayer, SettingsScope, SettingsScopes,
 };
 use crate::editor::{EditorSession, EditorSettings, ServerSettingsFile, SessionUpdate};
@@ -134,15 +134,15 @@ impl SettingsState {
     }
 }
 
-/// The user scope as read from this machine before the session connects, and why it is empty when
-/// the file does not parse.
+/// The user scope as read from this machine before the session connects, and why it is not all of the
+/// file when that does not parse.
 pub fn read_user_layer(files: &UserFiles) -> (SettingsLayer, Option<String>) {
     let Some(path) = &files.settings else { return (SettingsLayer::default(), None) };
     match read_local(path) {
-        Ok(text) => match parse_layer(&text) {
-            Ok(layer) => (layer, None),
-            Err(e) => (SettingsLayer::default(), Some(parse_error_text("settings.json", &e))),
-        },
+        Ok(text) => {
+            let (layer, error) = read_layer(&text);
+            (layer, error.map(|e| parse_error_text("settings.json", &e)))
+        }
         Err(e) => (SettingsLayer::default(), Some(parse_error_text("settings.json", &e))),
     }
 }
@@ -150,8 +150,11 @@ pub fn read_user_layer(files: &UserFiles) -> (SettingsLayer, Option<String>) {
 /// The user's key bindings as read from this machine.
 pub fn read_keybindings(files: &UserFiles) -> (Vec<KeybindingRule>, Option<String>) {
     let Some(path) = &files.keybindings else { return (Vec::new(), None) };
-    match read_local(path).and_then(|text| parse_keybindings(&text).map_err(|e| e.to_string())) {
-        Ok(rules) => (rules, None),
+    match read_local(path) {
+        Ok(text) => {
+            let (rules, error) = readable_keybindings(&text);
+            (rules, error.map(|e| parse_error_text("keybindings.json", &e)))
+        }
         Err(e) => (Vec::new(), Some(parse_error_text("keybindings.json", &e))),
     }
 }
@@ -176,21 +179,16 @@ pub fn start_state(session: &EditorSession, files: &UserFiles, user_error: Optio
     }
 }
 
-/// Take a new text of one scope's file: a text that parses replaces the scope in the session (which
-/// tells the extension host) and in the state; one that does not keeps the last good scope and
-/// records why.
+/// Take a new text of one scope's file: it replaces the scope in the session (which tells the
+/// extension host) and in the state. Of a text that does not parse, what can be read counts, and the
+/// state records why.
 fn take_scope_text(session: &EditorSession, shared: &Arc<Mutex<HostState>>, scope: SettingsScope, text: &str) {
-    let parsed = parse_layer(text);
+    let (layer, error) = read_layer(text);
     let mut state = shared.lock().unwrap();
     let settings = &mut state.settings;
-    let error = match parsed {
-        Ok(layer) => {
-            let _ = session.set_settings(scope, layer.clone());
-            *settings.scopes.layer_mut(scope) = layer;
-            None
-        }
-        Err(e) => Some(parse_error_text(if scope == SettingsScope::User { "settings.json" } else { ".vscode/settings.json" }, &e)),
-    };
+    let _ = session.set_settings(scope, layer.clone());
+    *settings.scopes.layer_mut(scope) = layer;
+    let error = error.map(|e| parse_error_text(if scope == SettingsScope::User { "settings.json" } else { ".vscode/settings.json" }, &e));
     match scope {
         SettingsScope::User => settings.user_error = error,
         SettingsScope::Workspace => settings.workspace_error = error,
@@ -275,10 +273,15 @@ pub fn file_tab_path(settings: &SettingsState, file: SettingsFile) -> Option<Str
     }
 }
 
-/// Which settings file a saved document is, if any. The user's files are told from a server file of
-/// the same path by their scheme.
+/// Which settings file `update` says to read again, if any: the one a saved document is, or the
+/// workspace's when it changed on the server. The user's files are told from a server file of the
+/// same path by their scheme.
 pub fn saved_settings_file(settings: &SettingsState, update: &SessionUpdate) -> Option<SettingsFile> {
-    let SessionUpdate::Saved { uri } = update else { return None };
+    let uri = match update {
+        SessionUpdate::Saved { uri } => uri,
+        SessionUpdate::WorkspaceSettingsChanged => return Some(SettingsFile::Workspace),
+        _ => return None,
+    };
     let local = uri.scheme == crate::editor::settings::SCHEME_USER_DATA;
     let is = |path: &Option<String>| path.as_deref() == Some(uri.path.as_str());
     if local && is(&settings.user_path) {
@@ -292,27 +295,31 @@ pub fn saved_settings_file(settings: &SettingsState, update: &SessionUpdate) -> 
     }
 }
 
-/// After a settings file was saved as a document: read it again and apply it.
+/// After a settings file was saved as a document or changed on the server: read it again and apply it.
 pub async fn reload_after_save(session: &EditorSession, shared: &Arc<Mutex<HostState>>, files: &UserFiles, file: SettingsFile) {
     match file {
         SettingsFile::User => {
             let Some(path) = &files.settings else { return };
             match read_local(path) {
                 Ok(text) => take_scope_text(session, shared, SettingsScope::User, &text),
-                Err(e) => shared.lock().unwrap().settings.user_error = Some(parse_error_text("settings.json", &e)),
+                Err(e) => {
+                    // As in Code-OSS, a file that cannot be read sets nothing.
+                    take_scope_text(session, shared, SettingsScope::User, "");
+                    shared.lock().unwrap().settings.user_error = Some(parse_error_text("settings.json", &e));
+                }
             }
         }
         SettingsFile::Workspace => match session.read_server_settings(ServerSettingsFile::Workspace).await {
             Ok(text) => take_scope_text(session, shared, SettingsScope::Workspace, &text.unwrap_or_default()),
-            Err(e) => shared.lock().unwrap().settings.workspace_error = Some(parse_error_text(".vscode/settings.json", &e)),
+            Err(e) => {
+                take_scope_text(session, shared, SettingsScope::Workspace, "");
+                shared.lock().unwrap().settings.workspace_error = Some(parse_error_text(".vscode/settings.json", &e));
+            }
         },
         SettingsFile::Keybindings => {
             let (rules, error) = read_keybindings(files);
             let mut state = shared.lock().unwrap();
-            // A file that does not parse keeps the last good bindings.
-            if error.is_none() {
-                state.settings.keybindings = Arc::new(rules);
-            }
+            state.settings.keybindings = Arc::new(rules);
             state.settings.keybindings_error = error;
             state.settings.revision += 1;
         }
@@ -562,7 +569,6 @@ pub mod view {
         /// Texts typed into fields and not committed yet, by key.
         drafts: Signal<HashMap<String, String>>,
         limit: Signal<usize>,
-        focus_seq: Signal<u64>,
     }
 
     static UI: crate::app::open_editors::PerWindow<Cell<Option<Ui>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
@@ -582,7 +588,6 @@ pub mod view {
                 target: Signal::new_in_scope(target, root),
                 drafts: Signal::new_in_scope(HashMap::new(), root),
                 limit: Signal::new_in_scope(SETTINGS_PAGE, root),
-                focus_seq: Signal::new_in_scope(0, root),
             };
             cell.set(Some(ui));
             ui
@@ -609,10 +614,9 @@ pub mod view {
     /// Show the settings view and put the cursor in its search field.
     pub fn open(s: &Shared) {
         let mut tabs = s.tabs;
+        let shown = tabs.peek().current_path() == Some(SETTINGS_TAB);
         tabs.write().open(SETTINGS_TAB);
-        let mut focus = ui().focus_seq;
-        let next = *focus.read() + 1;
-        focus.set(next);
+        crate::app::ui::editor_workbench::page::focus_field(s, "settings", shown);
     }
 
     /// Show the settings view with `query` in its search field, so one setting is the whole list.
@@ -761,7 +765,6 @@ pub mod view {
     pub fn pane(s: &Shared) -> Element {
         let ui = ui();
         let (mut query, mut target_sig, mut limit) = (ui.query, ui.target, ui.limit);
-        let focus_seq = *ui.focus_seq.read();
         let settings = s.host.state.lock().unwrap().settings.clone();
         let target = *target_sig.read();
         let q = query.read().clone();
@@ -779,7 +782,7 @@ pub mod view {
                 div { style: "display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp2); padding:var(--sp3) var(--sp4); border-bottom:1px solid var(--line); flex:none;",
                     div { class: "ed-find", role: "search", style: "flex:1 1 240px; min-width:0; width:auto; height:30px; cursor:text;",
                         {icon_tone("search", 14, "muted")}
-                        input { key: "settings-query-{focus_seq}", style: "{FIELD}", "aria-label": "설정 검색", placeholder: "설정 검색", value: "{q}", autofocus: true,
+                        input { onmounted: move |event| crate::app::ui::editor_workbench::page::remember_field("settings", event.data()), style: "{FIELD}", "aria-label": "설정 검색", placeholder: "설정 검색", value: "{q}", autofocus: true,
                             oninput: move |event| { query.set(event.value()); limit.set(SETTINGS_PAGE); },
                             onkeydown: move |event| {
                                 if matches!(event.key(), Key::Escape) && !query.read().is_empty() { event.stop_propagation(); query.set(String::new()); }

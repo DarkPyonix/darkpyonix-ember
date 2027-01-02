@@ -102,7 +102,11 @@ fn fr_l40_app_bar_draws_the_simplified_mark() {
     let start = cr_shell.find("pub fn Brand(").expect("the app bar's Brand block");
     let end = start + cr_shell[start..].find("\n}\n").expect("end of Brand");
     let brand = &cr_shell[start..end];
-    assert!(brand.contains("brand_mark_doc("), "the app bar does not draw the simplified mark");
+    let mark = cr_shell.split("pub fn BrandMark(").nth(1).expect("the mark").split("\n}\n").next().unwrap();
+    assert!(
+        brand.contains("LogoButton(") && mark.contains("NavIcon(MARK_SIMPLE_SVG, argb, size)"),
+        "the app bar does not draw the simplified mark"
+    );
     assert!(!brand.contains("MARK_SM_SVG") && !brand.contains("mark_svg_for"), "the app bar draws the full logo");
 }
 

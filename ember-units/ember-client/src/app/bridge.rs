@@ -657,6 +657,26 @@ async fn fetch_projects_prs(s: &'static Services) {
     }
 }
 
+/// Asks the server which profiles' model proxies do not answer (FR-U6). On its own task: a proxy
+/// that is gone can take seconds to count as such.
+pub fn check_proxies(s: &'static Services) {
+    if s.demo.is_some() {
+        return;
+    }
+    s.rt.spawn(async move {
+        match s.client.api().unreachable_proxies().await {
+            Ok(down) => {
+                // One that answers again is forgotten, so its next failure is shown.
+                s.ui.proxy_down_later.update(|later| later.retain(|p| down.contains(p)));
+                if s.ui.proxy_down.get_untracked() != down {
+                    s.ui.proxy_down.set(down);
+                }
+            }
+            Err(e) => tracing::debug!("proxy check failed: {e}"),
+        }
+    });
+}
+
 /// The 에이전트 data the server stores (FR-L20, FR-L20c to FR-L20e): the new-member defaults,
 /// each harness's settings, the profiles and the pickers' model list. A part that fails keeps
 /// what the screen had. Also called after the screen wrote a change.
@@ -714,6 +734,9 @@ async fn refresh_slow(s: &'static Services, first: bool) {
             let merged = s.client.read(|st| merge_computers(st.computers(), &list));
             s.client.apply(Input::ComputersLoaded(merged));
         }
+    // Before the slow part of the round: right after the app connects, nothing else says why
+    // agents cannot reach a model.
+    check_proxies(s);
     // Every slow round: a switch or activity push missed while disconnected is caught here.
     fetch_owner_name(s).await;
     fetch_placements(s).await;
